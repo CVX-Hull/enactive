@@ -12,13 +12,16 @@ Enactive lets a designated agent play CDDA-class survival/roguelike games from
 visible computer observations while a user watches and can stop automation. The
 [charter](charter.md) owns purpose, the continuous long-horizon play target (with
 operator-initiated pause and resume carrying over game knowledge and prior goals)
-and the non-blocking latency constraints. Today, Pause permanently fences automation
-for the running admission ([pause and timeout](operations/pause-timeout.md)), while
-`player_agenda` carryover across cuts, handoffs and resumed admissions is implemented
-in `player-host/13` (`player-agenda-continuation/1`, verified offline;
-[player working-state agenda](decisions/owner-decisions.md#player-working-state-agenda-1026);
-operator-initiated Pause/Resume continuation remains in
-[#1057](https://github.com/CVX-Hull/enactive/issues/1057)). CDDA is the first actual
+and the non-blocking latency constraints. Today, Pause permanently fences automation and terminates the supervised admission
+([pause and timeout](operations/pause-timeout.md)), while `player_agenda` carryover
+across cuts, handoffs and resumed admissions is implemented in `player-host/13`
+(`player-agenda-continuation/1`, verified offline;
+[player working-state agenda](decisions/owner-decisions.md#player-working-state-agenda-1026)).
+The approved target design for terminal Emergency Pause, CLI Request finish-up and
+clean-stop CLI Resume is in
+[operator Pause and Resume continuation](design/operator-pause-resume.md)
+([decision](decisions/owner-decisions.md#operator-pause-kill-and-clean-resume-1057));
+implementation is tracked in [#1073](https://github.com/CVX-Hull/enactive/issues/1073). CDDA is the first actual
 target; no second game or unattended survival service is qualified.
 The [glossary](glossary.md) defines the project's terms.
 
