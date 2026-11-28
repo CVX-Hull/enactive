@@ -46,7 +46,7 @@ records their rationale. Current owner decisions are in the
 | [Belief under conflicting observations](research-belief-under-conflict.md) | Revision, reliability, staleness and calibration | How do qualitative and numerical representations perform on matched evidence? | [Decision to compare representations](decisions/owner-decisions.md#compare-belief-representations-on-matched-cases) |
 | [Programs, supervision, evaluation and study design](research-curated-programs.md) | Program libraries, model slots, supervision, novelty, expectations, offline evaluation, practice environments and study design | Do programs and monitoring help in play, and can practice instances support valid trials? | [Curator memory study](acceptance/2026-11-12-p1-descriptive-completion-178.md) |
 | [Curator sandbox](research-curator-sandbox.md) | Isolation mechanisms, host checks, session costs and residual risks | Do the residual risks of the adopted mechanism still hold after a host update or a change to the isolation boundary? | [Curator isolation](components/curator.md) and [host checks](operations/curator-hosts.md#claude-code-and-codex-cli-curator-host-rules) |
-| [Gate gaming](research-gate-gaming.md) | Visible tests, feedback and held-out evidence | Can a gate resist gaming when it scores submissions on later traces? | [Prospective gate proposal](design/prospective-curator-gate.md) |
+| [Gate gaming](research-gate-gaming.md) | Visible tests, feedback and held-out evidence | How well does the settled `#996` withholding contract resist gaming once live program qualification runs? | [Prospective gate contract](design/prospective-curator-gate.md) (`#996` settled; live transfer untested until programs run) |
 
 ### Historical: the question is settled
 
