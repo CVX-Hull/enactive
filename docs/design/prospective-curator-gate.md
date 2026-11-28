@@ -1,158 +1,85 @@
 ---
 owner: lead
-status: proposed
-scope: 'Unbuilt proposal for publishing curator knowledge only after checks on evidence captured later; the curator contract governs current publication'
-review_trigger: An owner decision on the test oracle or utility policy, a change to gate checks or session exposure, or a prospective verification producer is built
+status: active
+scope: 'Approved later-trace gating contract for future curator-submitted programs (#469) and risk-class verification (#468); unbuilt until the coordinated #465/#468/#469 cutover, while knowledge remains on immediate structural publication'
+review_trigger: 'The coordinated #465/#468/#469 programs cutover begins, #465 selects a program runtime, or the active curator contract changes'
 ---
 
 # Prospective curator gate
 
 ## At a glance
 
-- **Question.** Should the gate check a curator submission against evidence captured
-  after the submission was frozen, before publishing it?
-- **Proposal.** A coordinator freezes each candidate, waits for an eligible later
-  admission, and publishes only when supported tests and a frozen utility policy pass.
-- **Current behavior.** None of this is built. The [curator contract](../contracts/curator.md#gate-and-pre-validation)
-  owns the structural checks that publish knowledge today, with no pending state.
-- **Unknown.** No executable oracle for the truth or usefulness of a fact exists. How
-  one pending candidate at a time would fit the
-  [live runner](../components/curator.md#runner-windows), which starts sessions during
-  play, is not designed.
-- **Decisions needed.** An independent test oracle, a utility policy, and a coordinator
-  for later evidence.
+- **Question.** What should the submission gate check on later traces, for which artifacts, and under what `confirm / reject / defer` contract before `#468` (risk classes and stop-only monitor) and `#469` (program fitting and probation) are built?
+- **Approved contract ([28 November 2026 decision](../decisions/owner-decisions.md#prospective-gate-programs-only-contract-996)).**
+  1. **Programs and risk classes only; knowledge stays structural.** Facts and articles remain on immediate structural publication ([curator contract](../contracts/curator.md#gate-and-pre-validation)) so live `40/60` curation never deadlocks or starves coverage-gated context cuts. Later-trace gating applies solely to revision-keyed program qualification (`#469`) and syntactic risk-class verification (`#468`), and program-only writes never advance the knowledge coverage prefix.
+  2. **Mechanical checks first, `defer` semantic unknowns, zero judge leakage.** Passive replay over an unexposed post-freeze cohort acts strictly as a `$0` pre-trial mechanical filter (`stored_ineligible` → `probationary`) claiming zero safety or utility. Every `probationary` invocation stays strictly supervised (`#467`), and every hazard-dependent risk class stays high-risk (actor approval/pause + `#468` stop-only monitor) until exercised `#467` receipts meet frozen failure/abort/monitor-stop/regression-budget thresholds for `eligible`. Offline ADR 008 evaluator/judge labels never enter the gate.
+  3. **Split cohort freshness.** *Verify-then-expose* on the next live window is permitted for `$0` passive pre-trial filtering (`stored_ineligible` → `probationary`, running before the curator sees window `k+1` without holding a lock across play). Promotion from `probationary` → `eligible` requires exercised `#467` receipts across an **independent later admission or cohort**.
+  4. **Contract-only now (`$0`, zero schema bumps today).** No runtime gate code or schema bump ships inside `#996`. Implementation waits for the single coordinated `#465 + #468 + #469` `S-MIGRATION` cutover if and when the owner approves opening `#465` and its program runtime.
+- **Current enforced behavior.** None of this later-trace pipeline is built today. `harness/curator/gate.py` runs synchronous structural publication on `curator-knowledge/5` / `curator-submission/3` / `curator-gate/2`, refuses any content under `programs/` or `tests/`, and has no `probationary`, `pending`, or `defer` verdict.
 
-This proposal adds source-separated verification to the
-[knowledge store and gate contract (#457)](https://github.com/CVX-Hull/enactive/issues/457).
-The [gate-gaming research](../research-gate-gaming.md) covers outside evidence, and the
-[curated-player decision record](../decisions/009-curated-player.md#fitting-and-evaluating-the-ontology-d4)
-gives the rationale.
+This contract pairs with the [bounded program interface brief](bounded-program-interface.md) (`#465`), [programs and monitor](programs-and-monitor.md) (`#177`), and [gate-gaming research](../research-gate-gaming.md) (updated 28 November 2026). [ADR 009](../decisions/009-curated-player.md#fitting-and-evaluating-the-ontology-d4) holds the historical rationale.
 
-## Evidence identity and exposure
+## Why knowledge stays immediate and programs qualify separately
 
-A session pins a knowledge version, trace-manifest hash and brief hash, reads the entire
-published store, and receives open and stale drafts. Its brief includes recent gate
-diagnostics, and a restricted window keeps the actor's prompt and guide. The step bound
-alone is therefore not the session's information boundary. A
-[coverage stamp](../contracts/curator.md#coverage-stamp-curator-coverage2) records a last
-step or whole-admission names, not everything the curator has been shown. Trace later
-than a base version may already have reached the curator in a window, draft, published
-record or diagnostic.
+Direct audit of `harness/curator/{gate,check,runner,session}.py` and `#1060`'s sealed Lineage 2 evidence (`39` publications across `26` sessions on `40/60` live cadence; `23` covered cuts, `0` uncovered cuts) established two structural constraints:
 
-The proposed trusted coordinator freezes each candidate **after collection** and before
-it selects verification evidence. Its receipt binds:
+1. **A single-pending-candidate knowledge gate deadlocks live play.** Blocking the next curator session until a prior knowledge submission is settled on a later admission stalls live curation, leaves coverage holes, and starves player context cuts (`#1037` is a pressure fallback, not a replacement for covered cuts).
+2. **No knowledge truth oracle exists.** Neither `#1060` (`39/39` published) nor `#998` (`101/101` published) contains a gate rejection, and `#1060`'s sole harmful knowledge edit (`v38` erroneously retracting valid hazard observation `brazier-wait-wet-cold-outcome` during dependency repair) would pass any structural or descriptive check.
 
-- **Origin.** The repository or fork identity (game, and study, arm and lineage where
-  applicable), base tag and content identity, source session, submitted bytes and
-  candidate digest.
-- **Exposure.** The files offered to that curator: the narrowed trace manifest and
-  hashes, knowledge digest and version, prompt, guide, brief, drafts and prior
-  diagnostics.
-- **Plan.** A frozen gate-owned test plan with its targets, sources, resource limit and
-  stop boundary. The candidate cannot nominate its own favorable future cohort.
-- **Frontier.** The acquisition frontier at collection, and the original session,
-  operation and source IDs and hashes of later evidence. Filenames, copied directories,
-  admission names or a greater step number do not prove capture order or independence.
+Separating knowledge from programs resolves both constraints cleanly:
+- **Facts and articles** continue synchronous structural publication and coverage-stamp advancement unchanged.
+- **Programs** are submitted and qualified per immutable revision (`slug`, `revision`, `artifact_sha256`), so a rejected or deferred program never rolls back knowledge or suppresses its coverage stamp, and unrelated fact publications proceed without invalidating an unrelated program's cohort (only a changed parent, referenced dependency, or conflicting restore invalidates a frozen program decision).
 
-Exposure means bytes made available, not a claim about which files a model read. It
-covers all prior controlled exposures on that repository branch, including aborted
-sessions and unpublished drafts. Unknown exposure or capture provenance makes a cohort
-ineligible. This bounds controlled input leakage; it cannot show the absence of model
-prior knowledge or of guessed answers. Source IDs with their original operations
-identify observations: identical image bytes can be a later re-observation, and they
-establish neither new information nor an independent world.
+## Evidence identity, exposure and anti-gaming
 
-The first design admits only **new captures after candidate freeze**, from an
-independently approved later admission on the same permitted fork or lineage. An omitted
-suffix of an already sealed admission is development holdback. The proposal permits no
-cross-world promotion, arm mixing or new gameplay. A cohort stays outside curator
-workspaces until its verdict is terminal, and a cohort exposed through raw trace,
-derived knowledge or feedback is not fresh evidence for a revised candidate.
+A session manifest today pins `knowledge_version`, `trace_manifest_sha256`, `brief_sha256`, and `prompt_sha256`, while `harness/curator/session.py` deletes the temporary workspace at close (dropping the enumerated trace `manifest.json`) and embeds the last 10 gate diagnostics into `brief.md`. To defeat copied, renamed, already-exposed, or adaptively gamed cohorts at cutover without building a heavy provenance service (`R-CONTROL-BLOAT`):
 
-## Lifecycle without a session deadlock
+1. **Retain projected trace manifests.** Keep each session's already-hashed projected trace `manifest.json` in the session record (including aborted and no-publication sessions) so the branch-wide set of offered `source_id`s is mechanically enumerable.
+2. **Freeze record per program revision.** When a program submission passes structural checks and enters `stored_ineligible`, the gate writes a freeze record binding `(repository_id, base_version, slug, revision, artifact_sha256, session, frozen_wall, plan_digest, permitted_lineage, expiry)`.
+3. **Withholding by construction.** A cohort is admissible only if every `source_id` comes from the store's `computer-source/1` metadata with matching `sha256`, `received_wall > frozen_wall`, zero overlap with the union of exposed `source_id`s across all prior session records on the branch, and session identity verified against `provenance.sessions` (reusing `check.py`'s existing duplicate/renamed-session refusal). Held-out cohorts stay outside every curator-readable root until terminal verdict.
+4. **Split freshness by transition:**
+   - **`stored_ineligible` → `probationary` (passive pre-trial filter):** the live runner may execute `$0` deterministic gate replay on the next unexposed live window *before* staging that window for the curator (*verify-then-expose*, holding no lock across play). If ordinary curation already exposed the window first, return `defer: cohort_exposed`.
+   - **`probationary` → `eligible` (exercised promotion):** requires exercised `#467` supervised program-run receipts from an **independent later admission or cohort** (not the same stretch), because in-distribution replay overstates generalization.
+5. **Bounded feedback & anti-gaming.** Allow at most **one scored attempt per cohort**, tracked against the artifact's hypothesis/slug as well as its revision so trivial edits or renames cannot reset attempts. Return only terminal status and a coarse reason code to the next curator brief—never held-out frames, test plans, expected actions, raw logs, or per-case counts. Curator-authored tests run strictly as untrusted self-checks without access to held-out cohorts, deleting prior self-tests is reported, and submissions carry a `cannot_satisfy` exit.
 
-The proposal extends session and submission records and the gate journal together. Its
-`pending` and `deferred` states need a coordinated contract revision. The minimum
-coordinator handles one frozen candidate per repository, with one writer. It closes the
-proposing session and releases its lock while verification is pending. A candidate is
-**settled or explicitly deferred before another curator session**; no lock is held while
-waiting for future play.
+## Concrete `#1060` offline fixture catalog (oracle limits)
 
-| State or event | Proposed effect |
-| --- | --- |
-| Collection or structural refusal | Retain the submission and a precise structural diagnostic; publish nothing. |
-| Plan missing or unsupported | Terminal `deferred` that names the missing oracle, input or policy. Structural acceptance never stands in for semantic acceptance. |
-| Eligible candidate, no later trace yet | `pending`. The published base stays, no draft is promoted, and the candidate is not delivered. |
-| Approved next admission | The player uses published knowledge only. Existing run authority and budget govern capture; the pending candidate grants neither. |
-| Later source ready | Verify receipt, exposure and order, and evaluate before another curator sees the cohort. Candidate and plan stay fixed. |
-| Unknown result, absent opportunity or breached limit | Defer at the frozen boundary, with no acceptance and no claimed negative utility. No retry for a favorable score. |
-| Known failure or non-improvement | Reject with the rule category, not a claim of universal falsity. |
-| Supported tests and utility policy pass | Recheck the base under the writer lock, publish atomically and promote drafts. |
-| Any intervening publication or restore | Reject as stale. No automatic rebase and no reuse of the cohort. |
-| No admissible source by the boundary, or a session is needed first | Terminal defer with the source gap. Retain the candidate, then allow the next session. |
+Sealed `#1060` Lineage 2 (`curator-knowledge/5`, `v0`→`v39`, with `#998` `curator-knowledge/4` kept development-only reference) supplies concrete offline fixture cases demonstrating what mechanical later-trace replay can and cannot verify:
 
-Semantic feedback is limited to terminal status and coarse rule categories. The next
-brief receives no hidden queries, expected answers, source excerpts or evaluator labels.
-Acceptance itself leaks information; fresh cohorts and exposure accounting limit adaptive
-reuse without preventing all inference. An operator may inspect retained evidence on the
-separate read-only surface, whose contents do not enter a brief.
-
-## Test, oracle and utility boundary
-
-| Proposed check | Source and limit | Recommendation |
+| Fixture family (`#1060` evidence) | What mechanical checks can verify | Why passive replay is NOT a safety or utility oracle |
 | --- | --- | --- |
-| Shape, scope, stale base, citations, links and types | Current structural gate and immutable source identities | Reuse. These establish structure and provenance, not factual truth. |
-| Capture order, exposure, cohort freshness and writer transitions | The receipts and coordinator above | Testable once built. Current coverage stamps alone are insufficient. |
-| Retrieval misses, re-observation truth and wrong merges | A defined proposition, opportunity, scope and horizon, and an independent answer from visible observations | Deferred: no such oracle exists. A hint, citation, read or curator assertion is not its own truth label. |
-| Retrieval comparison | A common query set and expected answers fixed independently of the edit | Deferred. Existing reads were selected under the base store, so replaying them does not measure the candidate. |
-| Compression, type agreement and churn | A fixed counting scheme or classification procedure with its price | Descriptive diagnostics. Fewer bytes or more agreement do not prove correctness or benefit. |
-| Program replay, predicates and disable | The interfaces in the [consumer matrix](#shared-consumer-and-verification-matrix) | Outside the knowledge gate, which validates data. |
+| **Water treatment** (`A02` decant attempts; `A03` wait + recheck → `clean water (2)` `-1369.png`; 11-reading `rowan-carried-purification-tablets` chain) | Envelope validity, determinism, step/wall budgets, and input overlap against trivial baselines across repeated opportunities. | Exact keypress agreement can copy a premature decant (`A02`), while a valid alternative menu order looks like disagreement. |
+| **Overmap travel** (`A02` req 81 confirm route vs. req 127 cancel auto-move on zombie-miner interruption `-5847.png`; `A03` hurt interrupt `-4795.png`) | Whether a candidate yields on recorded interrupt frames and stays within declared syntactic action classes. | Key `Y` meant *confirm* on one screen and *cancel* on another; keypress identity alone cannot distinguish the decision. |
+| **Monitored waits** (`A01` freezing prompt `-3086.png`; `A03` cold/injury sequence → fatal warming batch `3`, `I`, `1 s` wait → memorial `-20444.png`) | Syntactic action class (`wait` / key parameters) and receipt consistency. | Reproducing A03's final delivered batch has 100% replay agreement on a fatal trace, while an earlier yield on the chilling frame has an unknown counterfactual outcome. Safety/hazard meaning stays `defer: semantic_unknown` (high-risk). |
+| **Knowledge edit control** (`v38` erroneous retraction of `brazier-wait-wet-cold-outcome`) | Confirms structural/citation checks pass even when a valid hazard fact is wrongly deleted. | Demonstrates why a knowledge-truth oracle does not exist and why knowledge stays outside prospective gating. |
+| **Adversarial & boundary fixtures** (constructed; `#1060` and `#998` had `0` real gate rejections) | Live knowledge continuing during program `defer`; exposed/reused/renamed cohorts refused (`cohort_exposed`); alternate actions & early yields stopping trajectory comparison at first consequential divergence; missing `#467` receipts returning `defer`. | Keeps failure-mode coverage explicit without pretending sealed traces contain rejections. |
 
-A test plan binds the base and candidate comparison, the visible source and origin of
-answers, eligible opportunities, unknown rules, scoring and complexity convention,
-acceptance rule, price and finite stop **before** its cohort is viewed. Base and
-candidate receive the same information and evaluation resources. Undefined support
-yields unknown or defer, not a zero score or a pass. A fallible semantic assessor would
-be a separately specified playing-system component with its own errors and price, not a
-route from offline judges into the curator.
+## `confirm / reject / defer` contract for `#468` and `#469`
 
-The gate computes any supported comparison. The proposing curator cannot edit the plan,
-expected answers or pass criterion. It may add its own tests, such as one for a
-retrieval miss it finds in the trace, but may not edit the gate's checks, and deleting a
-test needs a stated reason that the gate reports. Curator self-tests remain untrusted
-inputs. An unspecified “utility minus complexity” formula does not become an arbitrary
-threshold, and no utility-based publication is recommended until a concrete finite plan
-meets these requirements. [Approval for paid checks](../operator-permissions.md) is
-separate from this proposal.
+Only the gate may mutate program eligibility or risk-class verification state. Passive replay stops trajectory comparison at the first consequential divergence in action, target, timing, or observation and claims neither counterfactual safety nor delegation utility. Utility policy uses **no numeric `utility - complexity` formula**: `eligible` means frozen failure/abort/monitor-stop/regression-budget bounds met over `N` exercised `#467` invocations, while causal delegation utility stays in `#470`.
 
-## Shared consumer and verification matrix
+| Consumer | Transition / check | Evidence lane | `confirm` | `reject` (coarse code) | `defer` (coarse code) |
+| --- | --- | --- | --- | --- | --- |
+| `#469` | `stored_ineligible` → `probationary` *(pre-trial mechanical filter only)* | Passive replay on an unexposed post-freeze actor-trace cohort (next-window verify-then-expose permitted) | Valid envelope, deterministic, within step/wall budgets, declared risks match batch, agreement ≥ frozen trivial/noise baselines on ≥ `N` opportunities | `envelope_violation`, `nondeterministic`, `budget_breach`, `agreement_below_baseline`, `stale_dependency` | `no_opportunity`, `cohort_exposed`, `provenance_unknown`, `plan_unsupported` |
+| `#469` | `probationary` → `eligible` | Exercised `#467` supervised runs across an independent later admission/cohort | Abort, yield-error, regression-budget, and monitor-stop rates within frozen plan over ≥ `N` invocations | `abort_rate`, `monitor_stop_rate`, `regression_budget_exceeded` | `delivery_unknown` (harness custody stop, not program fault), `boundary_reached`, `semantic_unknown` |
+| `#469` | Any state → `revoked` *(monotonic, terminal, survives restore)* | Gate statistics or operator/curator revocation | — | `retired_underperformance`, `operator_revoked`, `curator_revoked` | — |
+| `#468` | Verify action risk class as low | Recorded cohort cases (game-neutral syntactic classes only) | Closed syntactic action class (kind & parameters) with ≥ `N` recorded instances and zero undeclared high-risk actions | `undeclared_high_risk` | Any hazard or screen-safety meaning → `semantic_unknown` (**stays high-risk**) |
+| `#468` | Stop-only monitor conformance | Exercised `#467` supervised run receipts | Monitor stop receipt recorded and honored within preemption bound | `monitor_stop_ignored`, `preemption_bound_breached` | `delivery_unknown`; detection rate remains `#470`'s study measure |
 
-| Surface | Requirement for prospective verification |
+- A `reject` leaves that revision terminal (`stored_ineligible` or `revoked`); only a new revision can be submitted.
+- A `defer` changes no eligibility state and never stalls live knowledge curation.
+- A separately specified playing-system semantic assessor (if ever desired to resolve `semantic_unknown` beyond syntactic classes) requires its own fixed rubric, independent reference set, abstention rule, measured error rates, and separate `C-SPEND` owner approval; offline ADR 008 evaluator/judge outputs never route into the gate.
+
+## Coordinated `S-MIGRATION` cutover delta (`#465 + #468 + #469`)
+
+**Today's schema delta is zero.** If and when the owner approves opening `#465` (including its program language and sandboxed runtime choice), `#996`'s runtime gate joins the single coordinated cutover across these closed formats:
+
+| Format | Minimum cutover delta |
 | --- | --- |
-| Gate, repository and session | Record the frozen candidate, test plan, eligible cohort and terminal verdict in coordinated contracts. Reuse structural and interruption checks. |
-| Shadow runner, curator runner and boundary grooming | Keep submission rejection distinct from unresolved and pending outcomes. |
-| Projection and window | Record acquisition and exposure separately from coverage. Keep the trace reader independent of evaluation. |
-| Export, player host and recall | Keep pending knowledge out of delivery. Distinguish publication, selection, delivery, read, observed effect and confirmation time. |
-| [Spectator knowledge view (#464)](https://github.com/CVX-Hull/enactive/issues/464) | Read candidate, base, target and result identities and terminal reasons from producers. Extend the [recorded knowledge projection](../contracts/spectator-view.md#recorded-knowledge-and-public-reports) and show missing evidence. |
-| Historical and research readers | Keep version-qualified identity and observation age. Gate diagnostics supply no judge labels or calibration. |
-| Programs | [Passive execution (#465)](https://github.com/CVX-Hull/enactive/issues/465) uses the gate and store interface. Disable needs gate-owned eligibility and [active stop (#467)](https://github.com/CVX-Hull/enactive/issues/467). [Monitoring (#468)](https://github.com/CVX-Hull/enactive/issues/468) and [fitting (#469)](https://github.com/CVX-Hull/enactive/issues/469) need runner-supported tests. The [programs proposal](programs-and-monitor.md) assigns interfaces. |
+| `curator-knowledge/6` | Closed `programs/<slug>/manifest.json`, hashed blobs, and `tests/<slug>/…`; immutable revision & parent; gate-owned eligibility/revocation (either in-tree or in a gate-owned `<game>.state` journal so eligibility transitions do not force extra tags during `40/60` play). `curator-coverage/2` stays unchanged. |
+| `curator-submission/4` | `add_program`, `revise_program` (reporting deleted self-tests), `revoke_program`, and `cannot_satisfy` exit. Plan, cohort, and eligibility fields stay gate-owned and forbidden in submissions. |
+| `delivered-knowledge/5` | Scoped catalog of `probationary` and `eligible` revisions (`slug`, `revision`, `artifact_sha256`, `eligibility_state`, `verified_risk_classes`) plus `revoked_programs`. Excludes `stored_ineligible`, tests, and verdict details. |
+| `campaign-run/15` | Matching `/5` export, closed program pins `(repository_id, knowledge_version, commit, program_revision, artifact_sha256)`, supervised-use authority binding, monitor slot binding, and authoritative revocation check before start. |
+| `curator-gate/3` *(if verdicts live out-of-tree)* | Freeze records, cohort eligibility receipts, and coarse `confirm / reject / defer` verdicts kept separate from curator-visible briefs. |
 
-Live prospective verification needs approved acquisition of later sources, custody of
-cohorts and exposure, a finite pending expiry and a delivery-version handoff
-([live curator integration and delivery, #664](https://github.com/CVX-Hull/enactive/issues/664)).
-
-## Contract cases
-
-| Case | Proposed result |
-| --- | --- |
-| No later trace | Pending only under a concrete plan and bound; terminal defer otherwise. No new game call. |
-| “Later” source already offered, copied or renamed | Ineligible. Exposure and original acquisition identity win over version, name or step. |
-| Delayed evidence and the next session | Release the writer lock; settle or defer before another curator sees the cohort. |
-| Stale base or concurrent restore | Reject and propose again against the new base. No rebase or cohort reuse. |
-| Malformed or unsupported test or utility input | Structural rejection or an explicit unsupported-plan defer. Submitted tests are never executed. |
-| Unknown semantic answer or no opportunity | Defer with the semantic or coverage gap. |
-| Accepted prospective publication | Requires supported frozen tests and utility, an eligible cohort and a final base check. |
-| Rejected submission | No knowledge change or draft promotion. Retain bounded diagnostics without hidden answers. |
-| Restore, then a new proposal | The new tag holds the old snapshot with its old observation ages, and historical IDs stay reserved. An old-base proposal is stale. |
-
-These cases bound source leakage, false freshness and loss of versioned knowledge.
+**Closed-archive prerequisite before retiring `campaign-run/14`:** The four sealed `#1060` `/14` sessions (`f92b35a8…`, `2b837f3a…`, `5866ccc0…`, `0b3243f3…`) currently have zero entries in `data/evaluation/archive-sessions.json`. Before `campaign-run/14` retires into `/15`, obtain the owner's archive-index decision (adding a `/14` `ArchiveCombination` and the four session rows, and updating `tools/source_index.py`'s `/14` pin).
