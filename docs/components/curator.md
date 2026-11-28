@@ -273,8 +273,9 @@ adapter configuration and the zero-spend stand-in lane.
 
 A curator variant is scored on sealed development admissions by comparing its published
 facts with later visible actions and re-observations
-([method and limits](../acceptance/2026-11-13-curator-scoring.md#method)). Publishing
-only after checks on later evidence is an unbuilt
-[proposal](../design/prospective-curator-gate.md), and curator-submitted programs remain
-an unbuilt proposal governed by the
+([method and limits](../acceptance/2026-11-13-curator-scoring.md#method)). Facts and
+articles stay on immediate structural publication; later-trace gating is an approved
+but unbuilt [prospective gate contract](../design/prospective-curator-gate.md) scoped
+strictly to future curator-submitted programs and risk-class verification (awaiting the
+coordinated `#465`/`#468`/`#469` cutover), paired with the
 [bounded program interface brief](../design/bounded-program-interface.md).

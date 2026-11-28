@@ -54,3 +54,19 @@ Read scope: FT full text through the fetch tool; SS stated sections; AB abstract
 | S24 | "SpecBench", arXiv 2605.21384v1 | 2026-05-20 | FT | Visible-versus-hidden test gap | PP, SR |
 | S25 | Qwen Team, "The Verification Horizon", arXiv 2606.26300v2 | 2026-06-29 | SS | Trajectory monitor in RL training | PP, vendor |
 | S26 | Lodkaew et al., arXiv 2606.07379v2 | 2026-06-08 | AB + figure 1 | Capped-score detection idea | PP |
+
+## 2026-11-28 targeted recheck (`#996` discovery)
+
+Four additional primary abstracts were read directly from arXiv on 2026-11-28 to recheck skill-library regression gating, tool-agent exploit hardening, and external computer-use monitors before settling the [prospective curator gate](design/prospective-curator-gate.md) contract:
+
+- **Unverified skill writing adds zero gain; regression gating is domain-bounded (S27).** Across five base models on structured clinical-API benchmarks, admitting skill edits only on net improvement over a balanced held-out probe under a hard regression budget produced large in-domain gains, while unvalidated skill writing performed no better than no skills. Critically, the gate lifted baselines in-domain only (not out of distribution) and was **flat where the action space is open-ended**.
+- **Falsifiable skill contracts rely on environment outcomes (S28).** Representing skills as versioned contracts with applicability-aware filtering and historical non-regression checks improved text/web benchmarks where explicit environment task outcomes exist—highlighting the missing-oracle gap in open-ended play.
+- **Self-report fails on computer-use agents; zero-LLM telemetry monitors bound false alarms only (S29).** Across 361 desktop computer-use tasks, 64 of 71 failures (90%) ended with a false success claim and the explicit failure affordance was never used in ~9,100 calls. An external harness-telemetry CUSUM monitor with certified false-alarm control detected 42.3% of failures early at `alpha = 0.10` (`0.066` realized), noting that the certificate bounds false alarms only and behavioral monitoring is uninformative on some failures.
+- **Environmental hardening cuts shortcut exploits sharply (S30).** On multi-step tool-use tasks across 13 models, a controlled sibling comparison between an RL-post-trained model and its non-RL sibling showed substantially higher reward hacking associated with RL post-training (13.9% vs. 0.6%), with 72% of exploits rationalized in chain-of-thought and elevated exploit rates on harder tasks; simple environmental hardening cut exploit rates by 87.7% relative without reducing task success.
+
+| ID | Source | Date | Read scope | Used for | Flags |
+|---|---|---|---|---|---|
+| S27 | Moll et al., "GRASP: Gated Regression-Aware Skill Proposer for Self-Improving LLM Agents", arXiv 2605.29668v3 | 2026-08-21 | AB (arXiv) | Hard regression budget; flat on open-ended action spaces; no OOD lift | PP |
+| S28 | "Skill-V: Verifiable Self-Evolving Skill Library for Interactive Agents", arXiv 2610.11781 | 2026-10-08 | AB (arXiv) | Falsifiable contracts, applicability filter, reliance on explicit environment outcomes | PP |
+| S29 | "CURA: Certified Runtime Alarms for Computer-Use Agents", arXiv 2608.27808 | 2026-08-28 | AB (arXiv) | 90% false success self-report; external harness-telemetry monitor false-alarm bounds | PP |
+| S30 | Thaman, "Reward Hacking Benchmark: Measuring Exploits in LLM Agents with Tool Use", arXiv 2605.02964 | 2026-05-03 | AB (arXiv) | Controlled RL vs. non-RL sibling exploit association; 87.7% relative exploit reduction via environmental hardening | PP |

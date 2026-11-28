@@ -44,7 +44,7 @@ The first program phase includes a low-cost model slot that watches program prog
 
 ## Fitting and the library
 
-Offline replay filters candidates for supervised play by checking preconditions, success predicates and agreement with recorded inputs. Replay establishes agreement only for observed inputs. A stored program enters as `stored_ineligible`, becomes `probationary` only after passing gate-owned offline qualification, and stays probationary until scored on traces that arrive after publication ([pre-qualification storage and eligibility](bounded-program-interface.md#pre-qualification-storage-and-eligibility)).
+Offline replay filters candidates for supervised play by checking envelope validity, determinism, budgets, and agreement with recorded inputs (claiming neither safety nor utility). A stored program enters via a program-only submission as `stored_ineligible`, becomes `probationary` only after passing gate-owned `$0` passive pre-trial replay on an unexposed post-freeze cohort, and stays `probationary` until exercised `#467` receipts across an independent later admission or cohort meet frozen failure, abort, monitor-stop, and regression-budget bounds ([prospective curator gate](prospective-curator-gate.md), [pre-qualification storage and eligibility](bounded-program-interface.md#pre-qualification-storage-and-eligibility)). Action risk-class verification (`#468`) remains independent: hazard-dependent classes stay high-risk (`semantic_unknown`) even for `eligible` programs.
 
 The library tracks invocations, successes, yields, aborts and regressions. Revisions cite their parents, and programs retire below a performance threshold.
 
