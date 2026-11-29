@@ -1087,3 +1087,23 @@ def test_spend_reserve_reached_triggers_orderly_stop_even_above_raw_ending_reser
             events.finish()
     finally:
         events.close()
+
+
+def test_non_final_actor_time_reserve_checks_admission_remaining_seconds_not_single_host_slice(tmp_path):
+    """B1 (#1071): when another actor slot remains (`index < max_hosts`) and `total_host_seconds` still exceeds
+    `ending_reserve.seconds`, approaching `host_seconds` must not fire an admission-ending `orderly_stop`;
+    the final actor (`index == max_hosts`) still fires `host_seconds` orderly stop against its own slice."""
+    profile, route, application = driver_case(tmp_path, 'Frozen mission HANDOFF_RACE', two_actors=True)
+    # Actor 1 has host_seconds=100 (<= reserve 120) while admission total_host_seconds=300 (> reserve 120).
+    profile['host_seconds'] = 100
+    profile['total_host_seconds'] = 300
+    profile['ending_reserve']['seconds'] = 120
+    with patch('tools.campaign_player._handoff_context', return_value='{"fallible":"unfinished work"}'):
+        result = run_hosts(tmp_path, profile, route, application, 'fixture-secret', threading.Event(), time.monotonic() + 400)
+    # Actor 1 handed off without an orderly stop; Actor 2 (final actor, allocated 100 <= reserve 120) received `host_seconds`.
+    assert result['outcome'] == 'player_external_stop_complete_unassessed', result
+    assert len(result['actors']) == 2
+    assert 'ending_control_id' not in result['actors'][0]
+    assert result['actors'][0]['settled']['reason'] == 'handoff'
+    assert result['ending_request']['trigger'] == 'host_seconds'
+    assert result['actors'][1]['ending_control_id'] == result['ending_request']['id']

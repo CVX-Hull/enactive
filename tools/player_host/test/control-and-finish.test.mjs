@@ -88,6 +88,18 @@ test('partial control lines and duplicate identical commands latch once before A
   const text=JSON.stringify(payloads[0]);assert.ok(text.includes('Automation control: orderly stop requested'));
   assert.ok(text.includes(stopCommand.id));assert.ok(!text.includes('Save/Quit'));
 });
+test('accepted stop overrides handoff advice in a context-capacity notice', async t => {
+  const configuration = {...route(), model:{...model, contextWindow:6000}, context_reserve_tokens:5800};
+  const {result, payloads} = await scenario(t,
+    [reply(null, [['player_finish', finishArgs('external_stop_complete', stopCommand.id)]])], {
+      configuration, enabledTools:handoffTools,
+      controlReady:control => control.write(JSON.stringify(stopCommand) + '\n'),
+    });
+  assert.equal(result.reason, 'external_stop_complete');
+  const notice = payloads[0].messages.at(-1).content[0].text;
+  assert.match(notice, /Host context capacity.*accepted stop ends this admission. Finish up with player_finish/);
+  assert.doesNotMatch(notice, /player_handoff/);
+});
 test('pending control supersedes the unsent pre-control batch without cancelling a dispatched call',async t=>{
   let control;
   const {result,calls,events,payloads}=await scenario(t,[reply(null,[['mutate',{mode:'ok',index:1}],['mutate',{mode:'ok',index:2}]]),

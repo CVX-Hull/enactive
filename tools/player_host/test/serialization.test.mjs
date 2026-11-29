@@ -56,7 +56,7 @@ async function host(t, replies, { session = '2'.repeat(32), actorId = '3'.repeat
   return { result, captured, events, payloads: captured.map(item => item.payload) };
 }
 
-const noticePattern = /^Host (context capacity|request allowance|time allowance)/;
+const noticePattern = /^(Host (context capacity|request allowance|time allowance|hard deadline)|Actor host hard deadline)/;
 const text = message => typeof message.content === 'string' ? message.content : (message.content ?? []).map(part => part.text ?? '').join('');
 const isNotice = message => message.role === 'user' && noticePattern.test(text(message));
 // Notices stay in the history where they were first sent (#489's cache finding), so the whole
@@ -164,7 +164,7 @@ test('the context notice persists on every request once passed and warns before 
   assert.ok(estimates.at(-1) + 1024 >= 24000, 'the stop is the capacity rule');
 });
 
-test('the time notice warns before the work deadline and does not alter the prefix', async t => {
+test('host-timeout notice offers an inside-admission handoff and preserves the prefix', async t => {
   assert.equal(wallWarningMs(100_000), 50_000);
   assert.equal(wallWarningMs(3_600_000), 360_000);
   // Reach the threshold independently of actual MCP startup and runner load.
@@ -172,13 +172,18 @@ test('the time notice warns before the work deadline and does not alter the pref
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let elapsed = 0;
   t.mock.method(performance, 'now', () => elapsed);
-  const reachWarning = () => { elapsed = 2800; return look(2); };
-  const { result, payloads, events } = await host(t, [look(1), reachWarning, look(3), finish()], { timeoutSeconds: 6 });
+  const reachWarning = () => { elapsed = 2_703_400; return look(2); };
+  const { result, payloads, events } = await host(t, [look(1), reachWarning, look(3), finish()], { timeoutSeconds: 3000 });
   assert.equal(result.ok, true);
   assert.equal(payloads.length, 4);
-  const noticed = payloads.map(payload => isNotice(payload.messages.at(-1)) && /^Host time allowance/.test(text(payload.messages.at(-1))));
+  const noticed = payloads.map(payload => isNotice(payload.messages.at(-1)) && /^Actor host hard deadline:/.test(text(payload.messages.at(-1))));
   assert.equal(noticed[0], false);
   assert.deepEqual(noticed, [false, false, true, false]);
+  const notice = text(payloads[2].messages.at(-1));
+  assert.match(notice, /driver issues an earlier orderly stop/);
+  assert.match(notice, /This actor's allowance is ending\. A successor actor may still be available in this admission/);
+  assert.match(notice, /player_handoff to continue with fresh context without saving or quitting/);
+  assert.match(notice, /player_finish to end automation if the handoff reports no successor, play is complete, or you cannot continue/);
   assert.ok(events.some(event => event.type === 'tail-notice' && event.kinds.includes('host-timeout')));
   assertStablePrefixes(payloads);
 });

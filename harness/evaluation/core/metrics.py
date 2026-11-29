@@ -310,6 +310,10 @@ def compute_metrics(timeline: Timeline, operations: Sequence[Operation], events:
     large = [r for r in priced if (r.cache_write_tokens or 0) > LARGE_REWRITE_CACHE_TOKENS]
     rows.append(_row('host.large_rewrite_share', sum(r.dollars for r in large) / dollars if dollars else None,
         len(large), dollars, None if dollars else (no_host or 'zero_dollars')))
+    for cause in ('cut', 'eviction', 'unknown'):
+        attributed = [r for r in large if r.rewrite_cause == cause]
+        rows.append(_row('host.large_rewrite_share_by_cause', sum(r.dollars for r in attributed) / dollars if dollars else None,
+            len(attributed), dollars, None if dollars else (no_host or 'zero_dollars'), key=cause))
     player_requests = [r for r in facts.requests if r.role == 'player']
     response = external.get('response_ms')
     if response is None:

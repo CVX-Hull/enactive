@@ -81,9 +81,10 @@ export const agendaQueryText = agenda => agenda.threads.filter(working)
   .flatMap(thread => [thread.title, thread.notes ?? '']).join(' ');
 export const agendaForPrompt = agenda => ({cut_count:agenda.cut_count, threads:agenda.threads.map(
   ({created_at_cut, updated_at_cut, ...thread}) => thread)});
+export const EMPTY_AGENDA_CUE = 'player_agenda is empty. Use it to carry a working plan.';
 export const agendaPromptBlock = agenda => agenda?.threads.length
   ? `BEGIN PLAYER AGENDA — host-local working threads; grants_authority=false\n${JSON.stringify(agendaForPrompt(agenda))}\nEND PLAYER AGENDA`
-  : '';
+  : EMPTY_AGENDA_CUE;
 
 export function applyAgendaTool(agenda, args, earnedRefs) {
   const allowed = args && Object.hasOwn(operationFields, args.op) ? operationFields[args.op] : null;

@@ -66,6 +66,7 @@ class Request:
     retry_class: str | None = None
     aborted: bool = False
     manifest: bool = False
+    rewrite_cause: str = 'unknown'
 
     @property
     def role(self) -> str:
@@ -225,6 +226,8 @@ def host_facts(actors: Sequence[str], host: dict[str, Sequence[HostEvent]]) -> H
         open_calls: dict[tuple[object, object], ToolCall] = {}
         retries: set[object] = set()
         classes: dict[object, str] = {}
+        cut_requests: set[str] = set()
+        manifest_omissions: dict[str, int] = {}
         calls = 0
         facts._starts[actor] = []
         facts.estimates[actor] = []
@@ -268,6 +271,15 @@ def host_facts(actors: Sequence[str], host: dict[str, Sequence[HostEvent]]) -> H
                 request = by_key.get(fields.get('request_id'))
                 if request is not None:
                     request.manifest = True
+                    base_id = fields.get('base_request_id')
+                    indexes = fields.get('omitted_image_indexes')
+                    if isinstance(indexes, list):
+                        manifest_omissions[request.key] = len(indexes)
+                    elif 'omitted_image_indexes' not in fields:
+                        if 'base_request_id' in fields and base_id is None:
+                            manifest_omissions[request.key] = 0
+                        elif isinstance(base_id, str) and base_id in manifest_omissions:
+                            manifest_omissions[request.key] = manifest_omissions[base_id]
             elif kind in ('request-fetch-start', 'response-first-chunk', 'response-complete', 'abort'):
                 request = request_for(fields.get('request_id'))
                 if request is None:
@@ -354,6 +366,8 @@ def host_facts(actors: Sequence[str], host: dict[str, Sequence[HostEvent]]) -> H
                 facts.knowledge_delivery_events += 1
                 facts.knowledge_delivery_outcomes['undelivered'] += 1
             elif kind == 'context-cut' and fields.get('outcome') == 'cut':
+                if isinstance(fields.get('request_id'), str):
+                    cut_requests.add(fields['request_id'])
                 facts.applied_cuts += 1
                 uncovered = fields.get('uncovered_turns')
                 if type(uncovered) is int and uncovered >= 0:
@@ -365,6 +379,24 @@ def host_facts(actors: Sequence[str], host: dict[str, Sequence[HostEvent]]) -> H
                 facts.finishes.append(event)
             elif kind == 'settled':
                 facts.settles[actor] = event
+        causes: dict[str, str] = {}
+        previous_manifest = previous_projection = 0
+        for request in by_key.values():
+            if request.role != 'player':
+                continue
+            manifest = manifest_omissions.get(request.key)
+            projection = facts.omitted.get((actor, request.key))
+            before, after = (previous_manifest, manifest) if None not in (previous_manifest, manifest) else (
+                previous_projection, projection)
+            if request.key in cut_requests:
+                request.rewrite_cause = 'cut'
+            elif request.logical in causes:
+                # The same logical request retries with the same projected context.
+                request.rewrite_cause = causes[request.logical]
+            elif before is not None and after is not None and after > before:
+                request.rewrite_cause = 'eviction'
+            causes[request.logical] = request.rewrite_cause
+            previous_manifest, previous_projection = manifest, projection
         facts._starts[actor].sort()
         facts._walls[actor] = [wall for wall, _ in facts._starts[actor]]
         offset += len(ordinals)

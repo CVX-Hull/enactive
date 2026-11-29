@@ -1034,7 +1034,7 @@ export async function runHost(options) {
   };
   let workTimer, deadlineTimer;
   let responseProgress, handoff, pendingHandoff, finish, control, unlistenControl, requestControlId;
-  let controlMessage, controlAt, pendingTailNotice, logicalDeliveries = [];
+  let controlMessage, controlAt, pendingTailNotice, pendingCutOverflow, logicalDeliveries = [];
   const controlAccepted = new AbortController();
   let releaseInitialControl;
   const initialControlReady = new Promise(resolve => { releaseInitialControl = resolve; });
@@ -1365,12 +1365,14 @@ export async function runHost(options) {
       const workLeft = largerAmount([0n, 0], [workUnits - spentUnits, remainingScale]);
       const [left, threshold] = alignedUnits(workLeft, spendWarningThreshold);
       const hasHandoff = mcp.enabled_tools.includes('player_handoff');
-      const spendWarning = left <= threshold;
+      const spendWarning = threshold > 0n && left <= threshold;
       const wrapUp = control
-        ? 'Finish up and use player_finish under the accepted automation control.'
-        : !spendWarning && hasHandoff
-          ? 'Request the existing player_handoff with the context you need to retain (if it reports that no successor is available, use player_finish), or use player_finish if you cannot continue.'
-          : 'Use player_finish, reporting where play stands.';
+        ? 'The accepted stop ends this admission. Finish up with player_finish.'
+        : spendWarning
+          ? 'The spend reserve is for ending this admission. Wrap up with player_finish.'
+          : hasHandoff
+            ? "This actor's allowance is ending. A successor actor may still be available in this admission. Use player_handoff to continue with fresh context without saving or quitting. Use player_finish to end automation if the handoff reports no successor, play is complete, or you cannot continue."
+            : 'This admission is ending and no successor actor is available. Use player_finish, reporting where play stands.';
       const add = (kind, step, wording) => {
         if (step <= (steps[kind] ?? 0)) return;
         lines.push(wording(!steps[kind]));
@@ -1379,16 +1381,19 @@ export async function runHost(options) {
       };
       add('context-capacity', halvingStep(room, configuration.context_reserve_tokens - model.maxTokens), first => {
         if (!first) return `Host context capacity: about ${room} tokens of room remain before the host must stop.`;
-        const advice = control || spendWarning || hasHandoff
-          ? `Host context capacity is approaching. ${wrapUp}`
-          : 'Host context capacity is approaching and no successor actor is available. Use player_finish before context runs out, reporting where play stands.';
         const support = configuration.context_cut !== null
           ? 'No text summarization or history restoration is available.' : 'No compaction or history restoration is available.';
-        return `${advice} ${support} About ${room} tokens of room remain before the host must stop.`;
+        return `Host context capacity is approaching. ${wrapUp} ${support} About ${room} tokens of room remain before the host must stop.`;
       });
       add('host-timeout', workLeftMs > 0 ? halvingStep(workLeftMs, wallWarningMs(totalMs - cleanupBudget)) : 0, first => {
         const left = workLeftMs >= 120_000 ? `${Math.ceil(workLeftMs / 60_000)} minutes` : `${Math.ceil(workLeftMs / 1000)} seconds`;
-        const remaining = `Host time allowance: about ${left} remain before the host stops.`;
+        if (!control && !spendWarning && hasHandoff) {
+          const remaining = `Actor host hard deadline: about ${left} remain before this actor process stops.`;
+          return first
+            ? `${remaining} (If an admission reserve is reached sooner, the driver issues an earlier orderly stop.) ${wrapUp}`
+            : remaining;
+        }
+        const remaining = `Host hard deadline: about ${left} remain before this host process stops.`;
         return first ? `${remaining} ${wrapUp}` : remaining;
       });
       // Compare the spend steps as exact decimal amounts even on the boundary.
@@ -1396,8 +1401,7 @@ export async function runHost(options) {
         const step = 1 + Number(left * 2n <= threshold) + Number(left * 4n <= threshold) + Number(left * 8n <= threshold);
         add('spend-limit', step, first => {
           const remaining = `Host spend allowance: about $${amountText(workLeft)} of work budget remains before the ending reserve.`;
-          const handoffAdvice = !control && hasHandoff ? ' Avoid starting a fresh actor with player_handoff.' : '';
-          return first ? `${remaining} Wrap up with player_finish, reporting where play stands.${handoffAdvice}` : remaining;
+          return first ? `${remaining} ${wrapUp}` : remaining;
         });
       }
       return lines.length ? {at, message:userMessage(lines.join('\n')), kinds, tokens} : null;
@@ -1575,7 +1579,7 @@ export async function runHost(options) {
             allowTarget:false, allowBestEffort:false, allowRescue:true}).rescuePlan ?? null;
           if (plan) cutResult = 'rescue';
         }
-        if (plan) return {plan, demand:[], event:{...decision, outcome:'cut', cut_result:cutResult,
+        if (plan) return {plan, demand:[], cutOverflow:{from_version:changesSince.from_version, to_version:changesSince.to_version, overflow:changesSince.overflow ?? null}, event:{...decision, outcome:'cut', cut_result:cutResult,
           uncovered_turns:plan.state.uncoveredTurns, removed_turns:plan.state.removedTurns - alreadyRemoved,
           cumulative_removed_turns:plan.state.removedTurns, tokens_after:plan.estimate.tokens, briefing_tokens:briefingTokens,
           images_after:plan.projection.summary.input_images, source_ids_count:plan.state.sourceIds.length}};
@@ -1646,6 +1650,7 @@ export async function runHost(options) {
       const nextId = `request-${requests + 1}`;
       if (plan.suppressed) emit('knowledge-delivery', plan.suppressed);
       if (choice.event) emit('context-cut', {request_id:nextId, ...choice.event});
+      pendingCutOverflow = choice.event?.outcome === 'cut' ? choice.cutOverflow : null;
       const {projection, estimate} = plan;
       contextImages = projection.images;
       projectedOmissions = projection.summary.omitted_images;
@@ -1788,6 +1793,10 @@ export async function runHost(options) {
             backendModels.clear();
             const inspectionMs = performance.now() - fetchEntered;
             const attemptId = requestId = `request-${++requests}`;
+            if (pendingCutOverflow) {
+              emit('context-cut-overflow', {request_id:attemptId, ...pendingCutOverflow});
+              pendingCutOverflow = null;
+            }
             logicalDeliveries.push(...unsentDeliveries.splice(0));
             if (pendingTailNotice) {
               const {kinds, tokens, steps} = pendingTailNotice;
@@ -2019,9 +2028,9 @@ export async function runHost(options) {
     if (control) agent.steer(controlMessage);
     briefing = openingBriefing(knowledge, {queryText:options.prompt, agenda});
     const agendaBlock = agendaPromptBlock(agenda);
-    const openingText = agendaBlock ? `${options.prompt}\n\n${briefing.text}\n\n${agendaBlock}` : `${options.prompt}\n\n${briefing.text}`;
-    currentBriefingTokens = estimateMessageTokens(userMessage(agendaBlock ? `${briefing.text}\n\n${agendaBlock}` : briefing.text));
-    await agent.prompt(openingText);
+    const openingBriefingText = `${briefing.text}\n\n${agendaBlock}`;
+    currentBriefingTokens = estimateMessageTokens(userMessage(openingBriefingText));
+    await agent.prompt(`${options.prompt}\n\n${openingBriefingText}`);
     if (!fatal && !handoff && !finish) stop('incomplete-terminal-response');
   } catch (error) {
     if (!fatal) stop(error instanceof HostError ? error.reason : 'host-failed');

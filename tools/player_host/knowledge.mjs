@@ -1,4 +1,4 @@
-import { agendaQueryText } from './agenda.mjs';
+import { agendaQueryText, EMPTY_AGENDA_CUE } from './agenda.mjs';
 
 /** Frozen data only. Source text never supplies roles, tools, or control messages. */
 const hex = (value, length) => typeof value === 'string' && value.length === length && /^[0-9a-f]+$/.test(value);
@@ -381,7 +381,8 @@ export function cutMarker({removedTurns, coveredThroughOperationId, knowledgeVer
   const label = uncovered > 0
     ? 'older turns omitted from this request (some not yet curator-covered)'
     : 'older curator-covered turns omitted from this request';
-  return `BEGIN CONTEXT CUT — ${label}; grants_authority=false\n${JSON.stringify(data)}\nEND CONTEXT CUT\nTo inspect any omitted frame again, read its source_id (combining any source_id_prefix and expanding any start..end range) with player_source.`;
+  const cue = agenda && !agenda.threads.length ? ` ${EMPTY_AGENDA_CUE}` : '';
+  return `BEGIN CONTEXT CUT — ${label}; grants_authority=false.${cue}\n${JSON.stringify(data)}\nEND CONTEXT CUT\nTo inspect any omitted frame again, read its source_id (combining any source_id_prefix and expanding any start..end range) with player_source.`;
 }
 
 const terms = text => text.toLowerCase().replaceAll('ß', 'ss').replaceAll('ς', 'σ')
@@ -573,7 +574,7 @@ function restatements(before, after, history) {
   return new Map([...successors].filter(([, id]) => incoming.get(id) === 1));
 }
 
-function boundedDelta(changes, header, maxChars) {
+function boundedDelta(changes, header, maxChars, agendaRefs) {
   const populated = DELTA_BUCKETS.filter(bucket => changes[bucket].length);
   const delta = {...header, empty:false};
   const complete = {...delta, ...Object.fromEntries(populated.map(bucket => [bucket, changes[bucket]]))};
@@ -582,21 +583,21 @@ function boundedDelta(changes, header, maxChars) {
   const overflow = {omitted_count:0, read_ids:[]};
   delta.overflow = overflow;
   let size = JSON.stringify(delta).length;
-  let total = 0, readIdSpace = 0;
-  for (const bucket of populated) {
-    total += changes[bucket].length;
-    for (const row of changes[bucket]) readIdSpace = Math.max(readIdSpace, JSON.stringify(idsFor(row)[0]).length);
+  const linked = [], routine = [];
+  let readIdSpace = 0;
+  for (const bucket of populated) for (const row of changes[bucket]) {
+    const ids = idsFor(row);
+    readIdSpace = Math.max(readIdSpace, JSON.stringify(ids[0]).length);
+    (row.affects_agenda || ids.some(id => agendaRefs.has(id)) ? linked : routine).push({bucket, row});
   }
   // Leave space for the first omitted entry's read ID before admitting lower-priority rows.
-  const reserved = String(total).length - 1 + readIdSpace;
-  for (const bucket of populated) {
-    for (const row of changes[bucket]) {
-      const extra = JSON.stringify(row).length + (delta[bucket] ? 1 : bucket.length + 6);
-      if (size + extra + reserved > maxChars) omitted.push(row);
-      else {
-        (delta[bucket] ??= []).push(row);
-        size += extra;
-      }
+  const reserved = String(linked.length + routine.length).length - 1 + readIdSpace;
+  for (const {bucket, row} of [...linked, ...routine]) {
+    const extra = JSON.stringify(row).length + (delta[bucket] ? 1 : bucket.length + 6);
+    if (size + extra + reserved > maxChars) omitted.push(row);
+    else {
+      (delta[bucket] ??= []).push(row);
+      size += extra;
     }
   }
   overflow.omitted_count = omitted.length;
@@ -691,7 +692,7 @@ export function substantiveDelta(previous, next, {agendaRefs = new Set(), maxCha
       changes.article_changes.push({id:item.id, title:clipText(titleOf(item), 240), change:'removed'});
   }
   if (DELTA_BUCKETS.every(bucket => changes[bucket].length === 0)) return {empty:true, ...header};
-  return boundedDelta(changes, header, maxChars);
+  return boundedDelta(changes, header, maxChars, agendaRefs);
 }
 
 export function updateDelivery(previous, next, options) {

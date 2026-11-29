@@ -585,9 +585,15 @@ def run_hosts(directory: Path,profile: dict,route: dict,application,secret: str,
                 files={name:hashlib.sha256((target/name).read_bytes()).hexdigest() for name in ('actor.json','route.json','mcp.json','context.txt','prompt.txt','delivered-knowledge.json','agenda.json')}))
             # A predecessor may have crossed a reserve after the driver's final live poll.
             # Bind the ending before a host can fetch or take input in that case.
+            # While another actor may still succeed this one (`index < max_hosts`), `ending_reserve.seconds`
+            # tracks the admission's remaining time (`total_host_seconds` and wall deadline) rather than this
+            # actor's single-host slice so the actor can use its final minutes to call `player_handoff`.
             if ending_request is None:
+                now=time.monotonic()
+                admission_seconds_left=min(profile['total_host_seconds']-host_seconds_used-(now-started),deadline-30-now)
+                ending_seconds_left=started+seconds-now if index==profile['max_hosts'] else admission_seconds_left
                 ending_request=_record_ending(directory,profile['ending_reserve'],
-                    started+seconds-time.monotonic(),dollars,application.runtime.remaining())
+                    ending_seconds_left,dollars,application.runtime.remaining())
             arguments=[*profile['host']['argv'],'run','--config',str(target/'route.json'),
                 '--mcp-config',str(target/'mcp.json'),'--context',str(target/'context.txt'),'--prompt',str(target/'prompt.txt'),
                 '--delivered-knowledge',str(target/'delivered-knowledge.json'),'--agenda',str(target/'agenda.json'),
@@ -621,8 +627,10 @@ def run_hosts(directory: Path,profile: dict,route: dict,application,secret: str,
                         dollars_left=EXACT.subtract(dollars,events.counted_usd())
                         reserve_reached=(events.spend_reserve_reached is not None
                             and events.spend_reserve_reached.get('actor_id')==actor['actor_id'])
+                        admission_seconds_left=min(profile['total_host_seconds']-host_seconds_used-(now-started),deadline-30-now)
+                        ending_seconds_left=started+seconds-now if index==profile['max_hosts'] else admission_seconds_left
                         ending_request=_record_ending(directory,profile['ending_reserve'],
-                            started+seconds-now,dollars_left,application.runtime.remaining(),force_spend=reserve_reached)
+                            ending_seconds_left,dollars_left,application.runtime.remaining(),force_spend=reserve_reached)
                         if ending_request is not None:
                             _send_control(child,target,profile['session'],actor['actor_id'],ending_request)
                             record['ending_control_id']=ending_request['id']
