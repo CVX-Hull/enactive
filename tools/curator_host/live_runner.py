@@ -20,9 +20,9 @@ The configuration (`curator-runner-config/2`) is one JSON object; only `schema`,
      "arm": "terra", "cap_usd": "4.00", "session_cap_usd": "0.60", "service_tier": "flex",
      "upstream": "https://openrouter.ai", "prices": "data/curator/openrouter-prices-2026-11-08.json",
      "trigger_steps": 40, "ceiling_steps": 60, "poll_seconds": 15, "watch_seconds": 5,
-     "hygiene": {"enabled": true, "min_windows": 5, "max_unexamined_steps": 10,
+     "hygiene": {"enabled": true, "min_windows": 3, "max_unexamined_steps": 25,
                  "pass_cap_usd": "0.30", "max_spend_share": "0.10",
-                 "max_requests": 10, "wall_seconds": 90, "max_consecutive_failures": 2},
+                 "max_requests": 8, "wall_seconds": 150, "max_consecutive_failures": 2},
      "host": {"effort": "medium", "max_requests": 120, "max_output_tokens": 16384,
               "request_timeout_seconds": 240, "wall_seconds": 1800, "max_context_images": 16}}
 
@@ -90,6 +90,11 @@ HYGIENE_FIELDS = ('enabled', 'min_windows', 'max_unexamined_steps', 'pass_cap_us
 FLEX_DEFAULT_TIMEOUT_SECONDS = 960
 MAX_REQUEST_TIMEOUT_SECONDS = 1800
 PREFLIGHT_MIN_PROMPT_TOKENS = 1024
+# A hygiene pass is text-only and short: #1060's 300 curator requests wrote at most 4,935 output
+# tokens (p99 4,052), and the proxy's byte bound on a text-only grooming first prompt was at most
+# 31,068 tokens. Its output limit and preflight prompt are bounded to those, not the ingestion host's.
+HYGIENE_MAX_OUTPUT_TOKENS = 8192
+HYGIENE_PREFLIGHT_PROMPT_TOKENS = 32768
 STOPPED, FAILED, INTERRUPTED = 1, 2, 130
 
 
@@ -223,7 +228,7 @@ def counted_spend(out: Path, *, lineage: str | None = None) -> Decimal:
 
 def session_host_configuration(config: dict, prices: dict, cap: Decimal, *,
                                text_only: bool = False, max_requests: int | None = None,
-                               wall_seconds: int | None = None) -> dict:
+                               wall_seconds: int | None = None, max_output_tokens: int | None = None) -> dict:
     """Freeze host settings from a runner configuration for admission, hygiene or boundary grooming."""
     host = config['host']
     arm = shadow.ARMS[config['arm']]
@@ -231,7 +236,7 @@ def session_host_configuration(config: dict, prices: dict, cap: Decimal, *,
     return shadow.host_configuration(
         arm, prices, effort=host['effort'] or arm.effort,
         max_requests=max_requests if max_requests is not None else host['max_requests'],
-        max_output_tokens=host['max_output_tokens'],
+        max_output_tokens=max_output_tokens if max_output_tokens is not None else host['max_output_tokens'],
         request_timeout_seconds=host['request_timeout_seconds'], wall_seconds=effective_wall - 30,
         max_context_images=0 if text_only else host['max_context_images'],
         workbench_timeout_seconds=60, budget_usd=float(cap),
@@ -246,9 +251,10 @@ def _host_ran(summary: dict) -> bool:
     return log is not None and log.is_file() and log.stat().st_size > 0
 
 
-def _min_session_headroom(prices: dict, arm_name: str, max_output_tokens: int) -> Decimal:
-    """Worst-case reservation floor for a single minimal request on the configured arm."""
-    return prices[shadow.ARMS[arm_name].model].reservation(PREFLIGHT_MIN_PROMPT_TOKENS, max_output_tokens)
+def _min_session_headroom(prices: dict, arm_name: str, max_output_tokens: int,
+                          prompt_tokens: int = PREFLIGHT_MIN_PROMPT_TOKENS) -> Decimal:
+    """Worst-case reservation floor for a single request of `prompt_tokens` on the configured arm."""
+    return prices[shadow.ARMS[arm_name].model].reservation(prompt_tokens, max_output_tokens)
 
 
 def _flex_deferred(summary: dict) -> bool:
@@ -347,21 +353,29 @@ class HygieneSessions:
         hs: HygieneSettings = self.config['hygiene']
         self.model_config = session_host_configuration(
             self.config, self.prices, hs.pass_cap_usd,
-            text_only=True, max_requests=hs.max_requests, wall_seconds=hs.wall_seconds)
+            text_only=True, max_requests=hs.max_requests, wall_seconds=hs.wall_seconds,
+            max_output_tokens=self.max_output_tokens())
         self.config_dir.mkdir(parents=True, exist_ok=True)
         self.config_path = shadow._write(self.config_dir/f'{self.config["arm"]}-hygiene.json', self.model_config)
 
+    def max_output_tokens(self) -> int:
+        """The hygiene request output limit: the host's, bounded by `HYGIENE_MAX_OUTPUT_TOKENS`."""
+        return min(self.config['host']['max_output_tokens'], HYGIENE_MAX_OUTPUT_TOKENS)
+
     def min_headroom(self) -> Decimal:
-        return _min_session_headroom(self.prices, self.config['arm'], self.config['host']['max_output_tokens'])
+        """One text-only hygiene request's worst-case reservation, which a pass cap must cover."""
+        return _min_session_headroom(self.prices, self.config['arm'], self.max_output_tokens(),
+                                     HYGIENE_PREFLIGHT_PROMPT_TOKENS)
 
     def pass_cap(self) -> Decimal:
-        """Maximum spend allowed for the next hygiene pass under $0.30/pass and <= 10% cumulative runner spend."""
+        """Spend allowed for the next hygiene pass: at most `pass_cap_usd`, what remains of the hygiene
+        share of the runner's cap (`cap_usd * max_spend_share`, less hygiene spend so far) and what
+        remains of the cap itself."""
         hs: HygieneSettings = self.config['hygiene']
         total_spent = counted_spend(self.out)
         total_remaining = self.config['cap'] - total_spent
         hygiene_spent = counted_spend(self.out, lineage=self.LINEAGE)
-        max_hygiene_total = min(self.config['cap'] * hs.max_spend_share, total_spent * hs.max_spend_share)
-        share_remaining = max_hygiene_total - hygiene_spent
+        share_remaining = self.config['cap'] * hs.max_spend_share - hygiene_spent
         return min(hs.pass_cap_usd, share_remaining, total_remaining)
 
     def available(self) -> bool:
@@ -385,7 +399,7 @@ class HygieneSessions:
                 host=self.tools, config_path=self.config_path, config_dir=self.config_dir,
                 model_config=self.model_config, prices=self.prices, key=self.key, upstream=self.config['upstream'],
                 cap=pass_cap, out=self.out, wall_seconds=hs.wall_seconds,
-                max_output_tokens=self.config['host']['max_output_tokens'], window=Window(), session_kind='hygiene')
+                max_output_tokens=self.max_output_tokens(), window=Window(), session_kind='hygiene')
         finally:
             if self.sessions is not None:
                 self.sessions.spent = counted_spend(self.out)

@@ -801,6 +801,21 @@ def _keeps_when(parent: dict, child: dict) -> bool:
     return child.get('when') == previous
 
 
+HISTORICAL_KINDS = ('outcome', 'observation')  # what was seen happen once; a later change never makes it wrong
+STATEMENT_FIELDS = ('text', 'statement_kind', 'state_key', 'anchor', 'when')  # what a fact says
+CONTENT_FIELDS = (*STATEMENT_FIELDS, 'subject', 'tags', 'depiction_source_id')
+
+
+def _statement(fact: dict) -> tuple:
+    return tuple(fact.get(name) for name in STATEMENT_FIELDS)
+
+
+def _content(fact: dict) -> tuple:
+    """Every field a supersession can change apart from the ID and the citations."""
+    return (*(fact.get(name) for name in CONTENT_FIELDS),
+            frozenset((link['rel'], link['target']) for link in fact['links']))
+
+
 def _edit_article(article: dict, change: dict) -> None:
     body = article['body']
     replacements = {}
@@ -942,6 +957,7 @@ class _Batch:
             raise ValueError('supersession requires the same fact scope and world binding')
         fact.update(scope=axes, binds=binds)
         origins = list(dict.fromkeys(c for target in targets for c in target['citations']))
+        same_statement = all(_statement(target) == _statement(fact) for target in targets)
 
         if reason_kind == 'restated':
             if any(target['lifecycle_state'] == 'contested' for target in targets):
@@ -951,13 +967,22 @@ class _Batch:
                    or target.get('anchor') != fact.get('anchor')
                    or target.get('when') != fact.get('when') for target in targets):
                 raise ValueError('restated supersession must keep statement_kind, state_key, anchor, and when equal')
+            # A `depends_on` link already stale on its target may be dropped: that is the link repair.
             required_links = {
                 (lk['rel'], lk['target']) for t in targets for lk in t['links']
                 if lk['rel'] in ('depends_on', 'contradicts') and lk['target'] not in target_ids
+                and not (lk['rel'] == 'depends_on' and lk['target'] in t['stale_citations'])
             }
             new_links = {(lk['rel'], lk['target']) for lk in fact['links']}
             if not required_links <= new_links:
                 raise ValueError('restated supersession must preserve outgoing depends_on and contradicts links')
+            if self.session_kind in ('grooming', 'hygiene') and len(targets) == 1 and same_statement:
+                target = targets[0]
+                added = set(fact['citations']).difference(origins)
+                if not added and _content(target) == _content(fact):
+                    raise ValueError('restated supersession changes nothing: it needs a changed field, link or new frame')
+                if added and {(lk['rel'], lk['target']) for lk in target['links']} != new_links:
+                    raise ValueError('a link-only restated repair must keep the citations unchanged')
             if self.session_kind == 'hygiene' and any('state_key' in t or 'world' in t['scope'] for t in targets):
                 raise ValueError('hygiene session cannot merge or alter keyed or world-bound facts')
             if self.session_kind in ('grooming', 'hygiene') and len(targets) > 1:
@@ -1003,6 +1028,8 @@ class _Batch:
                 )
                 self.changed_or_ended_world_facts.add(target['id'])
         else:
+            if same_statement:
+                raise ValueError('a correction must change what the fact says; repair links with a restated supersession')
             if not set(fact['citations']).difference(origins):
                 raise ValueError('a correction requires at least one new frame')
             new = self.make_fact(fact)
@@ -1038,6 +1065,11 @@ class _Batch:
         if 'world' in fact['scope'] and _citation_world(evidence, provenance) != fact['scope']['world']:
             raise ValueError("retirement citations must belong to the fact's world")
         reason = change['reason']
+        if not ended and fact['statement_kind'] in HISTORICAL_KINDS and fact['stale_citations']:
+            # An upstream reading ending does not make a cited past event wrong (#1068, #1060 v38).
+            raise ValueError(f'a wrong retirement cannot clear stale depends_on link(s) {fact["stale_citations"]!r} '
+                             f'of {fact["statement_kind"]} {fact["id"]!r}; drop or repoint them with a restated '
+                             'supersession first')
         if not ended:
             fact.update(lifecycle_state='retracted', valid_to=None,
                         retired=dict(reason=reason, reason_kind='wrong', citations=citations, **self.metadata))

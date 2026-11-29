@@ -38,8 +38,19 @@ may never introduce a new stale citation.
 - A narrowed fact: cite the child(ren) matching the article's scope via `replace_claims`.
 - A retired fact (`wrong` or `ended`): remove or rewrite the claim so it cites only current facts,
   or retire the article (never silently dropping other still-active world facts).
-- A stale `depends_on` link: repoint or drop it (`edit_article` for an article; `restated`
-  supersession for an unkeyed fact).
+- A stale `depends_on` link: repoint or drop it (`edit_article` for an article; a `restated`
+  supersession for a fact, keyed or world-bound included outside `hygiene`). Copy the fact's
+  `text`, `statement_kind`, `state_key`, `anchor` and `when` unchanged, give `"citations": []`
+  so the citations carry over exactly, keep its other `depends_on` and `contradicts` links,
+  and remap citing articles in the same submission.
+- Never retire an `outcome` or `observation` as `wrong` because a reading it depends on later
+  ended: what was seen still happened. The gate refuses a
+  `wrong` retirement while the record has a stale link. Repair the link first. Retire it as
+  `wrong` only if its own content was wrong, from a later submission.
+- Never use `corrected` for a link repair. A correction must change what the fact says, and
+  the gate refuses one that keeps `text`, `statement_kind`, `state_key`, `anchor` and `when`. A
+  `restated` supersession that changes nothing, or that changes links and adds frames, is also
+  refused.
 
 ## Advisory and structural hygiene
 

@@ -1537,3 +1537,97 @@ def test_only_depends_on_and_body_references_are_stale_in_admission(tmp_path):
     ])['status'] == 'published'
     assert public_rows(repo)['dependent']['stale_citations'] == ['f1']
     assert public_rows(repo)['dependent']['needs_review'] is True
+
+
+ALL_FRAMES = {FRAME1, FRAME2, FRAME3}
+
+
+def world_fact(fact_id, **extra):
+    return fact(fact_id, binds=['world'], **extra)
+
+
+def end_reading(old, new, key):
+    """A keyed `state` reading replaced by a later one: the old reading ends (`changed`)."""
+    return dict(op='supersede_fact', ids=[old], reason_kind='changed',
+                fact=world_fact(new, statement_kind='state', state_key=key, citations=[FRAME2]))
+
+
+def test_an_ended_upstream_reading_never_lets_a_historical_outcome_be_retired_as_wrong(tmp_path):
+    # #1060 v38: `brazier-wait-wet-cold-outcome` depended on the mutable reading `sedan-brazier-lit-and-refueled`;
+    # when the brazier burned to ashes the link went stale and grooming retired the valid outcome as `wrong`.
+    repo = make_repo(tmp_path)
+    world = dict(frames=ALL_FRAMES, session_labels={SEALED: labels()})
+    assert publish(repo, tmp_path, [
+        dict(op='add_fact', fact=world_fact('brazier-lit', statement_kind='state', state_key='brazier')),
+        dict(op='add_fact', fact=world_fact('brazier-wait', statement_kind='outcome',
+                                            links=[dict(rel='depends_on', target='brazier-lit')])),
+        dict(op='add_fact', fact=world_fact('wrong-sighting')),
+        change_article(facts=['brazier-wait']),
+    ], **world)['status'] == 'published'
+    assert publish(repo, tmp_path, [end_reading('brazier-lit', 'brazier-ashes', 'brazier')], **world)['status'] == 'published'
+    assert public_rows(repo)['brazier-wait']['stale_citations'] == ['brazier-lit']
+
+    retire = dict(op='retire_fact', id='brazier-wait', reason_kind='wrong',
+                  reason='Depends on a later-ended fire reading.', citations=[FRAME3])
+    for kind in ('grooming', 'admission'):
+        refused = publish(repo, tmp_path, [retire], name=f'retire-{kind}', session_kind=kind, **world)
+        assert refused['status'] == 'rejected' and 'cannot clear stale depends_on' in refused['diagnostics'][0]
+
+    # The repair: a restated supersession drops the stale link and keeps the outcome and its citations.
+    repair = [dict(op='supersede_fact', ids=['brazier-wait'], reason_kind='restated',
+                   fact=world_fact('brazier-wait-repaired', statement_kind='outcome', text='text brazier-wait',
+                                   citations=[])),
+              dict(op='remap_citations', **{'from': ['brazier-wait'], 'to': 'brazier-wait-repaired', 'in': ['guide']})]
+    verdict = publish(repo, tmp_path, repair, session_kind='grooming', **world)
+    assert verdict['status'] == 'published', verdict
+    rows = public_rows(repo)
+    assert rows['brazier-wait-repaired']['lifecycle_state'] == 'active'
+    assert rows['brazier-wait-repaired']['stale_citations'] == [] and rows['brazier-wait-repaired']['citations'] == [FRAME1]
+    assert rows['guide']['stale_citations'] == []
+
+    # A genuinely wrong record without a stale link is still retired as wrong.
+    wrong = dict(op='retire_fact', id='wrong-sighting', reason_kind='wrong', reason='Misread.', citations=[FRAME3])
+    assert publish(repo, tmp_path, [wrong], session_kind='grooming', **world)['status'] == 'published'
+    assert {row['id']: row for row in repo.facts()}['wrong-sighting']['lifecycle_state'] == 'retracted'
+
+
+def test_link_repairs_neither_copy_a_fact_unchanged_nor_churn_its_citations(tmp_path):
+    # #677 on #1060: grooming link repairs copied byte-identical text, three of them changing citation lists
+    # (`corrected` with a padding frame, which also wrongly retracts a fact whose content was right).
+    repo = make_repo(tmp_path)
+    world = dict(frames=ALL_FRAMES, session_labels={SEALED: labels()})
+    links = [dict(rel='depends_on', target='reading'), dict(rel='depends_on', target='seen')]
+    assert publish(repo, tmp_path, [
+        dict(op='add_fact', fact=world_fact('reading', statement_kind='state', state_key='supplies')),
+        dict(op='add_fact', fact=world_fact('seen', statement_kind='observation')),
+        dict(op='add_fact', fact=world_fact('rollup', statement_kind='synthesis', links=links)),
+    ], **world)['status'] == 'published'
+    assert publish(repo, tmp_path, [end_reading('reading', 'reading-later', 'supplies')], **world)['status'] == 'published'
+    assert public_rows(repo)['rollup']['stale_citations'] == ['reading']
+
+    def supersede(reason_kind, links, citations, fact_id='rollup', statement_kind='synthesis'):
+        return dict(op='supersede_fact', ids=[fact_id], reason_kind=reason_kind,
+                    fact=world_fact(f'{fact_id}-2', statement_kind=statement_kind, text=f'text {fact_id}',
+                                    links=links, citations=citations))
+
+    kept = [dict(rel='depends_on', target='seen')]
+    for name, change, kind, diagnostic in [
+        ('padded-correction', supersede('corrected', kept, [FRAME3]), 'grooming', 'must change what the fact says'),
+        ('padded-correction-live', supersede('corrected', kept, [FRAME3]), 'admission', 'must change what the fact says'),
+        ('padded-restatement', supersede('restated', kept, [FRAME3]), 'grooming', 'keep the citations unchanged'),
+        ('drops-a-live-link', supersede('restated', [dict(rel='depends_on', target='reading-later')], []), 'grooming',
+         'preserve outgoing depends_on'),
+        ('no-op', supersede('restated', [], [], 'seen', 'observation'), 'grooming', 'changes nothing'),
+    ]:
+        refused = publish(repo, tmp_path, [change], name=name, session_kind=kind, **world)
+        assert refused['status'] == 'rejected' and diagnostic in refused['diagnostics'][0], (name, refused)
+
+    # A link-only restated repair drops the stale link and keeps every citation exactly.
+    verdict = publish(repo, tmp_path, [supersede('restated', kept, [])], session_kind='grooming', **world)
+    assert verdict['status'] == 'published', verdict
+    rows = public_rows(repo)
+    assert rows['rollup-2']['citations'] == [FRAME1] and rows['rollup-2']['stale_citations'] == []
+    # A live re-observation that confirms a fact with a new frame is still a restatement.
+    confirm = supersede('restated', [], [FRAME3], 'seen', 'observation')
+    assert publish(repo, tmp_path, [confirm], **world)['status'] == 'published'
+    assert public_rows(repo)['seen-2']['citations'] == [FRAME1, FRAME3]

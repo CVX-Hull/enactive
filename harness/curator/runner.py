@@ -57,7 +57,9 @@ for the rest of the admission without halting ingestion.
 
 **Why it stops** (`stop_reason`). It *ends* with `store-closing` when the closing marker refuses
 its read, `store-closed` when the run directory holds the custodian's `receipt.json`, and
-`interrupted` on a signal. It *stops* for the rest of the admission with
+`interrupted` on a signal. `store-closed` exits at once without draining the unexamined tail; in
+normal supervised teardown it is not reached, as `store-closing` or the guardian's SIGTERM ends it
+first. It *stops* for the rest of the admission with
 `2 consecutive failed sessions`, `3 consecutive snapshots failed or passed their bound`,
 `read refused: no-read-lock` (no reader is configured), `error: <type>` (an unexpected exception
 in the runner itself), or a session's own stop reason: `proxy-revoked` (a charge passed its
@@ -151,12 +153,12 @@ class HygieneSettings:
     """Cadence, sub-cap and failure shutoff bounds for interleaved hygiene-only grooming."""
 
     enabled: bool = True
-    min_windows: int = 5
-    max_unexamined_steps: int = 10
+    min_windows: int = 3
+    max_unexamined_steps: int = 25
     pass_cap_usd: Decimal = Decimal('0.30')
     max_spend_share: Decimal = Decimal('0.10')
-    max_requests: int = 10
-    wall_seconds: int = 90
+    max_requests: int = 8
+    wall_seconds: int = 150
     max_consecutive_failures: int = 2
 
     def __post_init__(self):
