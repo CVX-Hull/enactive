@@ -472,7 +472,7 @@ def test_prelaunch_cancellation_does_not_wait_for_target_or_admit_actor(tmp_path
             handlers[signal.SIGTERM](signal.SIGTERM,None)
             return self.channel
         def wait_target(self):calls.append('wait')
-        def close(self):return dict(native_absence_verified=True,normal_native_exit_zero=False)
+        def close(self, before_unlock=None):return dict(native_absence_verified=True,normal_native_exit_zero=False)
     with patch.object(campaign_run,'preflight',return_value=(profile,dict(api_key_env='OFFLINE_KEY',unpriced_request_usd='0.00063'),{})),\
             patch.object(campaign_run,'OwnedTarget',Owner),patch.object(campaign_run.signal,'signal',side_effect=install),\
             patch.dict(os.environ,{'OFFLINE_KEY':'fixture-secret'}),patch.object(campaign_run,'run_hosts') as host:
@@ -705,7 +705,7 @@ def test_the_store_closes_only_after_input_authority_is_revoked(tmp_path,live):
         def reserve(self):pass
         def start(self):self.channel=channel;return channel
         def wait_target(self):pass
-        def close(self):
+        def close(self, before_unlock=None):
             events.append('native_cleanup');channel.stopped.set()
             return dict(native_absence_verified=True,normal_native_exit_zero=True)
     runtime=Mock();runtime.stop.side_effect=lambda reason:events.append('pause')
@@ -759,7 +759,7 @@ def test_cli_uses_host_finish_and_owned_native_exit_evidence(tmp_path,monkeypatc
         def start(self):
             self.channel=runtime.channel
             return self.channel
-        def close(self):
+        def close(self, before_unlock=None):
             assert self.channel.stopped.is_set()
             native_calls.append('close')
             return dict(native_absence_verified=True,normal_native_exit_zero=returncode==0,
@@ -813,7 +813,7 @@ def test_cli_keeps_operator_signal_during_clean_eof_as_interrupted(tmp_path,monk
         def start(self):
             self.channel=runtime.channel
             return self.channel
-        def close(self):
+        def close(self, before_unlock=None):
             handlers[campaign_run.signal.SIGINT](campaign_run.signal.SIGINT,None)
             return dict(native_absence_verified=True,normal_native_exit_zero=True,
                 native=dict(returncode=0,signals=[]))
@@ -832,3 +832,53 @@ def test_cli_keeps_operator_signal_during_clean_eof_as_interrupted(tmp_path,monk
     assert code==1
     assert report['outcome']==report['driver']['outcome']=='interrupted'
     assert report['normal_native_exit_zero'] is True
+
+
+@pytest.mark.parametrize('case', ['match', 'changed', 'missing'])
+def test_expected_userdir_is_verified_after_reserving_and_before_start(tmp_path, monkeypatch, case):
+    from harness.jsonio import file_sha256
+    from tools.campaign_resume import (EXPECTED_FINGERPRINT, FINGERPRINT, atomic_sidecar,
+                                       capture_userdir_fingerprint, prepared_userdir)
+
+    directory, profile = package(tmp_path)
+    userdir = prepared_userdir(profile)
+    userdir.mkdir(parents=True)
+    checkpoint = userdir / 'checkpoint'
+    checkpoint.write_bytes(b'persisted')
+    expected = dict(capture_userdir_fingerprint(userdir, 'f' * 32, root=tmp_path), receipt_sha256='b' * 64)
+    if case != 'missing':
+        atomic_sidecar(directory / EXPECTED_FINGERPRINT, expected)
+    events = []
+
+    class Owner:
+        channel = None
+        def __init__(self, *args): pass
+        def reserve(self):
+            events.append('reserve')
+            if case == 'changed':
+                checkpoint.write_bytes(b'changed under custody')
+        def start(self):
+            events.append('start')
+            raise ValueError('Offline fixture stops before native creation')
+        def close(self, before_unlock=None):
+            events.append('capture')
+            assert not (directory / 'receipt.json').exists()
+            result = dict(native_absence_verified=True, normal_native_exit_zero=False)
+            before_unlock(result)
+            assert json.loads((directory / FINGERPRINT).read_text())['receipt_sha256'] is None
+            events.append('release')
+            return result
+
+    monkeypatch.setattr(campaign_run, 'ROOT', tmp_path)
+    monkeypatch.setattr(campaign_run, 'preflight', lambda path: (profile, dict(api_key_env='OFFLINE_KEY',
+                        unpriced_request_usd='0.00063'), {}))
+    monkeypatch.setattr(campaign_run, 'OwnedTarget', Owner)
+    monkeypatch.setenv('OFFLINE_KEY', 'fixture-secret')
+    report = campaign_run.run_campaign(directory, require_userdir_fingerprint=True)
+    assert events == ['reserve', *(['start'] if case == 'match' else []), 'capture', 'release']
+    assert ('Missing required' if case == 'missing' else
+            'prepared userdir differs' if case == 'changed' else 'Offline fixture') in report['reason']
+    actual = json.loads((directory / FINGERPRINT).read_text())
+    assert actual['receipt_sha256'] == file_sha256(directory / 'receipt.json')
+    assert actual['session'] == profile['session'] and actual['captured_under_lock'] is True
+    assert actual['entries'][0]['sha256'] == file_sha256(checkpoint)

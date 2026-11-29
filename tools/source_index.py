@@ -12,11 +12,15 @@ from harness.jsonio import canonical, file_sha256, strict_loads
 from harness.player.source_index import (
     IMAGE_LIMIT,
     SOURCE_INDEX_SCHEMA,
+    SourceIndex,
     SourceIndexError,
+    SourceUnavailable,
+    agenda_refs,
     empty_source_index,
     validate_source_index,
 )
 from harness.trace.projection import PACKAGE_LABELS
+from tools.evidence import read_manifest
 
 
 def _read_json(path: Path, limit: int = 4 * 1024 * 1024) -> tuple[bytes, dict]:
@@ -40,58 +44,61 @@ def _verified_run_root(
     before_admission: int | None,
     provenance: str,
     evidence_manifest_sha256: str | None,
-) -> tuple[int, str, dict, list[tuple[str, dict]]] | None:
-    """Return `(admission, session_id, root_entry, [(source_id, source_entry), ...])` or None if ineligible."""
-    run_dir = run_dir.resolve()
-    runtime_root = (root / '.runtime').resolve()
-    if not run_dir.is_relative_to(runtime_root) or not run_dir.is_dir():
-        return None
-    try:
-        manifest_bytes, manifest = _read_json(run_dir / 'manifest.json')
-        _, watch_start = _read_json(run_dir / 'watch-start.json', 65536)
-    except (OSError, ValueError, SourceIndexError):
-        return None
+    seal: tuple[Path, dict[str, str]] | None = None,
+) -> tuple[int, str, dict, list[tuple[str, dict]]]:
+    """Verify one candidate or explain why it cannot be included."""
+    run_dir = run_dir.absolute()
+    if not run_dir.is_relative_to(root / '.runtime') or run_dir != run_dir.resolve() or not run_dir.is_dir():
+        raise SourceIndexError('expected a canonical run directory inside the project runtime')
+    manifest_bytes, manifest = _read_json(run_dir / 'manifest.json')
+    _, watch_start = _read_json(run_dir / 'watch-start.json', 65536)
 
     schema = manifest.get('schema')
     session_id = manifest.get('session')
     if schema not in (*PACKAGE_LABELS, 'campaign-run/14') or not isinstance(session_id, str):
-        return None
+        raise SourceIndexError('unsupported manifest or missing session identity')
     if (watch_start.get('schema') != 'campaign-watch-start/4'
             or watch_start.get('session') != session_id
             or watch_start.get('manifest_sha256') != hashlib.sha256(manifest_bytes).hexdigest()):
-        return None
+        raise SourceIndexError('watch-start does not bind the run manifest')
 
     labels = manifest.get('labels')
     if not isinstance(labels, dict):
-        return None
+        raise SourceIndexError('manifest labels are missing')
     if labels.get('world') != world or labels.get('lineage') != lineage:
-        return None
+        raise SourceIndexError('run world or lineage differs')
     admission = labels.get('admission')
     if type(admission) is not int or admission < 1:
-        return None
+        raise SourceIndexError('invalid run admission')
     if before_admission is not None and admission >= before_admission:
-        return None
+        raise SourceIndexError('run admission is at or above before-admission')
 
     if provenance == 'closed-session':
         # Never rely on `store-closing.json` alone; require sealed receipt.json + closed non-WAL DB.
-        try:
-            _, receipt = _read_json(run_dir / 'receipt.json')
-        except (OSError, ValueError, SourceIndexError):
-            return None
-        if receipt.get('session') != session_id or 'ended_wall' not in receipt:
-            return None
+        _, receipt = _read_json(run_dir / 'receipt.json')
+        if (receipt.get('schema') != 'campaign-receipt/7' or receipt.get('session') != session_id
+                or type(receipt.get('ended_wall')) not in (int, float) or not 0 < receipt['ended_wall'] < float('inf')):
+            raise SourceIndexError('receipt does not establish a closed session')
 
     db_path = run_dir / 'session.sqlite3'
     if db_path.is_symlink() or not db_path.is_file():
-        return None
+        raise SourceIndexError('missing or symlink session database')
     wal_path = run_dir / 'session.sqlite3-wal'
-    if wal_path.exists() and wal_path.stat().st_size > 0:
+    if wal_path.is_symlink() or (wal_path.exists() and wal_path.stat().st_size > 0):
         # Never open an ancestor WAL database with uncheckpointed data.
-        return None
+        raise SourceIndexError('session database has an uncheckpointed or symlink WAL')
+    if (run_dir / 'sources').is_symlink():
+        raise SourceIndexError('source directory is a symlink')
+    if seal is not None:
+        bundle, hashes = seal
+        for name in ('manifest.json', 'watch-start.json', 'session.sqlite3'):
+            path = run_dir / name
+            if hashes.get(path.relative_to(bundle).as_posix()) != file_sha256(path):
+                raise SourceIndexError(f'{name} differs from sealed evidence')
 
     # Read sources and actor/step mapping from immutable closed SQLite store.
     sources_rows: list[tuple[str, dict]] = []
-    uri = f'file:{db_path}?mode=ro&immutable=1'
+    uri = db_path.as_uri() + '?mode=ro&immutable=1'
     with closing(sqlite3.connect(uri, uri=True, timeout=1.0)) as conn:
         actor_dirs: dict[str, str] = {}
         for idx, (aid,) in enumerate(conn.execute('SELECT id FROM actors ORDER BY rowid').fetchall(), 1):
@@ -136,8 +143,13 @@ def _verified_run_root(
             if png_path.is_symlink() or not png_path.is_file():
                 continue
             st = png_path.stat()
-            if st.st_size > IMAGE_LIMIT or file_sha256(png_path) != meta.get('sha256'):
+            if st.st_size > IMAGE_LIMIT or not isinstance(meta, dict):
                 continue
+            digest = file_sha256(png_path)
+            if digest != meta.get('sha256'):
+                continue
+            if seal is not None and hashes.get(png_path.relative_to(bundle).as_posix()) != digest:
+                raise SourceIndexError(f'{rel} differs from sealed evidence')
             actor_label, step = source_origin.get(src_id, ('001', None))
             sources_rows.append((
                 src_id,
@@ -168,6 +180,7 @@ def build_source_index(
     before_admission: int | None = None,
     extra_runs: Sequence[Path] = (),
     include_sealed_evidence: bool = True,
+    require_retained_roots: bool = False,
 ) -> dict:
     """Build a frozen `player-source-index/1` dict for `(world, lineage)` before `before_admission`.
 
@@ -177,10 +190,13 @@ def build_source_index(
     """
     root = root.resolve()
     if world is None or lineage is None:
+        if extra_runs:
+            raise SourceIndexError('explicit --extra-run requires a world and lineage')
         return empty_source_index(world, lineage)
 
     candidates: list[tuple[int, str, dict, list[tuple[str, dict]]]] = []
     seen_sessions: set[str] = set()
+    sealed_bundles: dict[Path, tuple[Path, str | None]] = {}
 
     if include_sealed_evidence:
         ev_index_path = root / 'data' / 'evidence' / 'index.json'
@@ -192,38 +208,48 @@ def build_source_index(
             for name, entry in sorted((ev_index.get('studies') or {}).items()):
                 if not isinstance(entry, dict):
                     continue
-                ev_sha = entry.get('manifest_sha256')
-                if not isinstance(ev_sha, str) or len(ev_sha) != 64:
-                    continue
-                ev_manifest = root / 'data' / 'evidence' / f'{name}.sha256'
-                if not ev_manifest.is_file() or ev_manifest.is_symlink() or file_sha256(ev_manifest) != ev_sha:
+                if entry.get('availability') == 'removed':
                     continue
                 bundle_dir = root / '.runtime' / 'evidence' / name
+                ev_sha = entry.get('manifest_sha256')
+                ev_manifest = root / 'data' / 'evidence' / f'{name}.sha256'
+                verified = (isinstance(ev_sha, str) and len(ev_sha) == 64 and ev_manifest.is_file()
+                            and not ev_manifest.is_symlink() and file_sha256(ev_manifest) == ev_sha)
+                sealed_bundles[bundle_dir] = (ev_manifest, ev_sha if verified else None)
+                if not verified:
+                    continue
                 run_dir = bundle_dir / 'run' if (bundle_dir / 'run' / 'manifest.json').is_file() else bundle_dir
-                found = _verified_run_root(
-                    run_dir,
-                    root=root,
-                    world=world,
-                    lineage=lineage,
-                    before_admission=before_admission,
-                    provenance='sealed-evidence',
-                    evidence_manifest_sha256=ev_sha,
-                )
-                if found is not None and found[1] not in seen_sessions:
+                try:
+                    found = _verified_run_root(
+                        run_dir, root=root, world=world, lineage=lineage, before_admission=before_admission,
+                        provenance='sealed-evidence', evidence_manifest_sha256=ev_sha,
+                        seal=(bundle_dir, read_manifest(ev_manifest)) if require_retained_roots else None,
+                    )
+                except (OSError, ValueError, RecursionError, sqlite3.Error):
+                    # Discovery is optional. Every root required for continuation enters via extra_runs.
+                    continue
+                if found[1] not in seen_sessions:
                     seen_sessions.add(found[1])
                     candidates.append(found)
 
     for extra in extra_runs:
-        found = _verified_run_root(
-            Path(extra),
-            root=root,
-            world=world,
-            lineage=lineage,
-            before_admission=before_admission,
-            provenance='closed-session',
-            evidence_manifest_sha256=None,
-        )
-        if found is not None and found[1] not in seen_sessions:
+        try:
+            extra = Path(extra).absolute()
+            bundle = next((path for path in sealed_bundles if extra.is_relative_to(path)), None)
+            seal, digest = None, None
+            if require_retained_roots and bundle is not None:
+                seal_path, digest = sealed_bundles[bundle]
+                if digest is None:
+                    raise SourceIndexError('required evidence seal is missing or changed')
+                seal = (bundle, read_manifest(seal_path))
+            found = _verified_run_root(
+                extra, root=root, world=world, lineage=lineage, before_admission=before_admission,
+                provenance='sealed-evidence' if seal is not None else 'closed-session', evidence_manifest_sha256=digest,
+                seal=seal,
+            )
+        except (OSError, ValueError, RecursionError, sqlite3.Error) as exc:
+            raise SourceIndexError(f'Explicit --extra-run {extra} rejected: {exc}') from exc
+        if found[1] not in seen_sessions:
             seen_sessions.add(found[1])
             candidates.append(found)
 
@@ -250,6 +276,7 @@ def write_package_continuity(
     extra_runs: Sequence[Path] = (),
     include_sealed_evidence: bool = True,
     prior_agenda: Path | None = None,
+    require_retained_roots: bool = False,
 ) -> dict[str, str]:
     """Write validated `source-index.json` and `agenda.json` into `package_dir` and return their SHA-256 digests."""
     from harness.player.source_index import empty_agenda, validate_agenda
@@ -262,10 +289,17 @@ def write_package_continuity(
         before_admission=before_admission,
         extra_runs=extra_runs,
         include_sealed_evidence=include_sealed_evidence,
+        require_retained_roots=require_retained_roots,
     )
     if prior_agenda is not None:
         _, agenda_obj = _read_json(prior_agenda, 1024 * 1024)
         agenda = validate_agenda(agenda_obj)
+        reader = SourceIndex(source_index, root_dir=root)
+        for source_id in sorted(agenda_refs(agenda)):
+            try:
+                reader.read_verified(source_id)
+            except (OSError, SourceUnavailable) as exc:
+                raise SourceIndexError(f'Prior agenda source {source_id} has no verified retained PNG: {exc}') from exc
     else:
         agenda = empty_agenda()
 
@@ -291,6 +325,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument('--before-admission', type=int, default=None, help='Include only ancestor admissions strictly below N')
     parser.add_argument('--extra-run', type=Path, action='append', default=[], help='Additional verified closed-session run directory')
     parser.add_argument('--no-sealed-evidence', action='store_true', help='Skip data/evidence/index.json sealed bundles')
+    parser.add_argument('--require-retained-roots', action='store_true', help='Verify discovered roots against their seals')
     parser.add_argument('--prior-agenda', type=Path, default=None, help='Prior admission agenda-final.json to carry into agenda.json')
     args = parser.parse_args(argv)
     try:
@@ -303,6 +338,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             extra_runs=args.extra_run,
             include_sealed_evidence=not args.no_sealed_evidence,
             prior_agenda=args.prior_agenda,
+            require_retained_roots=args.require_retained_roots,
         )
     except (OSError, ValueError, SourceIndexError) as exc:
         parser.exit(1, f'source_index refused: {exc}\n')

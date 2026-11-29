@@ -1637,6 +1637,17 @@ def ended_run(directory: Path, *, finish: list[dict] = (), controls: list[dict] 
         pause_reason=None)}), None),
     ('receipt', dict(files={'receipt.json': dict(schema='campaign-receipt/7', outcome='incomplete',
         driver=dict(schema='player-driver/7', ending_request=dict(trigger='spend')))}), 'budget'),
+    ('operator-finish', dict(files={'receipt.json': dict(schema='campaign-receipt/7',
+        driver=dict(schema='player-driver/7', ending_request=dict(trigger='operator')))}), 'operator_stop'),
+    ('operator-finish-custody', dict(status='unknown', receipt='unknown',
+        files={'receipt.json': dict(schema='campaign-receipt/7',
+        driver=dict(schema='player-driver/7', ending_request=dict(trigger='operator')))}), 'custody'),
+    ('operator-finish-player-stop', dict(finish=[dict(disposition='task_complete', control_id=None)],
+        files={'receipt.json': dict(schema='campaign-receipt/7',
+        driver=dict(schema='player-driver/7', ending_request=dict(trigger='operator')))}), 'player_stop'),
+    ('operator-finish-provider-error', dict(settled=dict(ok=False, reason='provider-error'),
+        files={'receipt.json': dict(schema='campaign-receipt/7',
+        driver=dict(schema='player-driver/7', ending_request=dict(trigger='operator')))}), 'infrastructure'),
     ('live', dict(hosts=False), None)])
 def test_censor_reasons(tmp_path, name, options, reason):
     path = evaluate(ended_run(tmp_path / name, **options), FakeBinding(), tmp_path / 'evals', created_wall=1.0)

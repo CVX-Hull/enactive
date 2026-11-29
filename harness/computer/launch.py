@@ -9,7 +9,7 @@ import socket
 import stat
 import subprocess
 import time
-from typing import Any
+from typing import Any, Callable
 
 from .channel import NativeChannel
 from .protocol import ControlError, canonical
@@ -139,7 +139,7 @@ class OwnedTarget:
             time.sleep(.02)
         raise ControlError('Owned mechanical target did not establish within original launch bound')
 
-    def close(self) -> dict[str, Any]:
+    def close(self, before_unlock: Callable[[dict[str, Any]], Any] | None = None) -> dict[str, Any]:
         if self._closed:
             return self.receipt
         self._closed=True
@@ -157,10 +157,17 @@ class OwnedTarget:
                 result['native_absence_verified']=cleanup['process_absent'] and cleanup['group_absent']
                 result['normal_native_exit_zero']=cleanup['normal_exit_zero_before_forced_signal']
         finally:
-            if self.console is not None:
-                self.console.close()
-            if self.lock is not None:
-                # Close this reference, never unlock the child's shared lock.
-                self.lock.close()
-            self.receipt=result
+            try:
+                if self.console is not None:
+                    self.console.close()
+                if before_unlock is not None and self.lock is not None and result['native_absence_verified']:
+                    try:
+                        before_unlock(result)
+                    except Exception as exc:
+                        result['before_unlock_error']=type(exc).__name__
+            finally:
+                if self.lock is not None:
+                    # Close this reference, never unlock the child's shared lock.
+                    self.lock.close()
+                self.receipt=result
         return result

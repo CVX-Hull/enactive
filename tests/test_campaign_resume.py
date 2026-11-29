@@ -1,0 +1,300 @@
+"""Offline coverage of explicit operator requests and evidence-gated Resume."""
+from __future__ import annotations
+
+from argparse import Namespace
+import fcntl
+import json
+from pathlib import Path
+import subprocess
+import time
+
+import pytest
+
+from harness.computer.channel import NATIVE_EOF_REASON
+from harness.computer.protocol import ControlError
+from harness.computer.store import SessionStore
+from harness.curator.knowledge import Repository
+from harness.jsonio import file_sha256
+from tests.test_campaign_run import git, package
+from tools import campaign_package, campaign_resume as resume
+from tools.curator_host import shadow
+
+
+def put(path: Path, value: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value))
+
+
+def read(path: Path) -> dict:
+    return json.loads(path.read_text())
+
+
+def test_request_stop_is_canonical_one_shot_and_closed(tmp_path):
+    run = tmp_path / resume.SESSIONS / 'running'
+    session = 'a' * 32
+    put(run / 'manifest.json', dict(schema='campaign-run/14', session=session))
+    put(run / 'started.json', dict(schema='computer-start/1', session=session))
+    request = resume.request_stop(run, 'End this admission', root=tmp_path)
+    path = run / resume.STOP_REQUEST
+    assert request == read(path)
+    assert set(request) == {'schema', 'session', 'requested_wall', 'reason'}
+    assert type(request['requested_wall']) is float and request['requested_wall'] > 0
+    assert request['schema'] == 'operator-stop-request/1'
+    assert resume.operator_stop_requested(run, session)
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert not list(run.glob('.operator-stop-request.json.*'))
+    with pytest.raises(FileExistsError):
+        resume.request_stop(run, 'No replacement', root=tmp_path)
+    assert read(path) == request
+    alias = run.with_name('alias')
+    alias.symlink_to(run)
+    with pytest.raises(ValueError, match='canonical'):
+        resume.request_stop(alias, root=tmp_path)
+    path.unlink()
+    assert not resume.operator_stop_requested(run, session)
+    put(run / 'receipt.json', {})
+    with pytest.raises(ValueError, match='already ended'):
+        resume.request_stop(run, root=tmp_path)
+
+
+@pytest.mark.parametrize('changes', [dict(reason=' '), dict(reason='x' * 201), dict(requested_wall=float('inf')),
+                                     dict(requested_wall=True), dict(extra='ignored'), dict(session='0' * 32)])
+def test_driver_refuses_malformed_or_foreign_stop_requests(tmp_path, changes):
+    put(tmp_path / resume.STOP_REQUEST, dict(schema='operator-stop-request/1', session='a' * 32,
+        requested_wall=100.0, reason='wrap up') | changes)
+    with pytest.raises(ControlError, match='operator-stop-request'):
+        resume.operator_stop_requested(tmp_path, 'a' * 32)
+
+
+def close_record(run, session, *, reason='task_complete'):
+    ending = dict(id='c' * 32, trigger='operator') if reason == 'external_stop_complete' else None
+    control_id = ending['id'] if ending else None
+    spend = dict(spend_complete=True, reported_usd='0.1', unpriced_requests=2, unpriced_request_usd='0.05')
+    outcome = 'player_' + reason + '_unassessed'
+    receipt = dict(schema='campaign-receipt/7', session=session, ended_wall=500.0, input_authority_revoked=True,
+        deciding_hosts_quiescent=True, native_absence_verified=True, normal_native_exit_zero=True,
+        cleanup=dict(native=dict(returncode=0, signals=[])), outcome=outcome, accounting=spend,
+        driver=dict(schema='player-driver/7', outcome=outcome, ending_request=ending, **spend,
+            actors=[dict(accounting_complete=True,
+                settled=dict(ok=True, reason=reason, control_id=control_id),
+                player_finish=dict(disposition=reason, control_id=control_id),
+                cleanup=dict(returncode=0, signals=[], process_absent=True, group_absent=True))]))
+    put(run / 'receipt.json', receipt)
+    terminal = dict(schema='campaign-watch-terminal/4', session=session, reason='custodian_terminal',
+                    terminal_coverage_verified=True, cleanup_verified=True, custodian_receipt_unchanged=True,
+                    manifest_unchanged=True, manifest_sha256=file_sha256(run / 'manifest.json'), custodian_receipt=receipt)
+    put(run / 'watch-terminal.json', terminal)
+    return receipt
+
+
+def rebind(run, receipt, userdir, *, root):
+    put(run / 'receipt.json', receipt)
+    terminal = read(run / 'watch-terminal.json')
+    put(run / 'watch-terminal.json', dict(terminal, custodian_receipt=receipt))
+    manifest = resume.capture_userdir_fingerprint(userdir, receipt['session'], root=root)
+    put(run / resume.FINGERPRINT, dict(manifest, receipt_sha256=file_sha256(run / 'receipt.json')))
+
+
+@pytest.fixture
+def clean_admission(tmp_path, monkeypatch):
+    run, profile = package(tmp_path, world='Wilderness', lineage='Survivor', context={})
+    session = profile['session']
+    put(run / 'watch-start.json', dict(schema='campaign-watch-start/4', session=session,
+                                      manifest_sha256=file_sha256(run / 'manifest.json')))
+    userdir = resume.prepared_userdir(profile)
+    userdir.mkdir()
+    (userdir / 'checkpoint').write_bytes(b'unchanged checkpoint bytes')
+    lock = Path(profile['shared_lock'])
+    lock.parent.mkdir()
+    lock.touch()
+    store = SessionStore(run, session, profile['limits'], time.monotonic() + 100)
+    actor = 'b' * 32
+    store.add_actor(actor, 'token')
+    for index in (1, 2):
+        operation = dict(schema='computer-operation/1', operation_id=f'{index:032x}', actor_id=actor,
+                         kind='input', created_wall=300.0 + index, deadline_monotonic=400.0)
+        store.begin(operation, [], 1)
+        store.finish(dict(operation, status='completed'))
+    store.close()
+    receipt = close_record(run, session, reason='external_stop_complete')
+    rebind(run, receipt, userdir, root=tmp_path)
+    (run / 'agenda-final.json').write_bytes((run / 'agenda.json').read_bytes())
+    put(run / resume.AGENDA_PROVENANCE, dict(schema=resume.AGENDA_PROVENANCE_SCHEMA, session=session,
+        provenance='carried-initial', actor_index=None, agenda_sha256=file_sha256(run / 'agenda-final.json'),
+        write_error=None))
+    knowledge_root = tmp_path / '.runtime/knowledge/test'
+    repo = Repository(knowledge_root, shadow.GAME)
+    repo.ensure()
+    args = Namespace(run=run, out=run.with_name('next'), persistence_mode='native-exit-zero',
+                     knowledge_root=knowledge_root, curator_config=None, curator_cap_usd=None,
+                     prior_runs=[], grooming=[], envelope_cap_usd='1', spend_limit_usd='0.5',
+                     max_admissions=2, deadline_utc=None, host_seconds=None, total_host_seconds=None, wall_seconds=None)
+    monkeypatch.setattr(campaign_package, 'ROOT', tmp_path)
+    actual_run = subprocess.run
+
+    def run_without_offline_adapter(command, **kwargs):
+        if command[0] == str(tmp_path / 'interpreter'):
+            assert command[2] == 'validate'
+            return subprocess.CompletedProcess(command, 0)
+        return actual_run(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, 'run', run_without_offline_adapter)
+    return args, profile, receipt, userdir, repo
+
+
+def test_resume_builds_preflighted_package_with_exact_three_lane_accounting(tmp_path, clean_admission):
+    args, profile, _, _, repo = clean_admission
+    runner = args.run / 'curator-runner'
+    put(runner / 'status.json', dict(schema='curator-runner-status/2', session=args.run.name, state='ended'))
+    live = runner / 'sessions/window/first'
+    put(live / 'proxy-start.json', dict(cap_usd='0.25'))
+    put(live / 'proxy-close.json', dict(schema='curator-proxy-close/1', receipt_error=None,
+                                       spent_snapshot_usd='0.01', pending_reserved_usd='0.02'))
+    out = tmp_path / '.runtime/groom-result'
+    summary = out / 'boundary/cleanup/summary.json'
+    put(summary, dict(schema='curator-shadow/2'))
+    put(summary.with_name('proxy-start.json'), dict(cap_usd='0.07'))
+    put(out / 'grooming-summary.json', dict(schema='curator-boundary-grooming/2',
+        run=args.run.name, status='failed', summary=summary.relative_to(out).as_posix()))
+    config_path = tmp_path / 'config.json'
+    put(config_path, dict(schema='curator-runner-config/2', knowledge_root=str(args.knowledge_root),
+                          arm='terra', cap_usd='0.2'))
+    args.curator_config, args.grooming = config_path, [out]
+    with git():
+        result = resume.build_resume(args, root=tmp_path)
+        successor, route, _ = campaign_package.preflight(args.out)
+    assert result == read(args.out / resume.RESUME_SUMMARY)
+    assert result['session'] != profile['session'] and result['predecessor_session'] == profile['session']
+    assert successor['schema'] == 'campaign-run/14' and successor['labels']['admission'] == 2
+    assert route['spend_limit_usd'] == successor['spend_limit_usd'] == '0.5'
+    assert result['knowledge']['version'] == repo.published() == 'v0'
+    assert result['knowledge']['uncovered_operations'] == 2
+    assert result['agenda']['provenance'] == 'carried-initial'
+    assert result['spend']['prior_player_usd'] == '0.2'
+    assert result['spend']['prior_live_curator_usd'] == '0.03'
+    assert result['spend']['prior_grooming_usd'] == '0.07'
+    assert result['spend']['total_exposure_usd'] == '1'
+    assert (args.out / 'curator-runner-config.json').read_bytes() == config_path.read_bytes()
+    assert read(args.out / resume.EXPECTED_FINGERPRINT) == read(args.run / resume.FINGERPRINT)
+    assert str(args.out / resume.EXPECTED_FINGERPRINT) in successor['initial_files']
+    assert not (args.out / 'started.json').exists()
+
+
+@pytest.mark.parametrize('fault, match', [
+    ('newer', 'superseded'), ('duplicate', 'ambiguous'), ('pause', 'terminal coverage'),
+    ('unverified', 'terminal coverage'), ('receipt', 'receipt does not establish closure'),
+    ('spend', 'complete spend'), ('host', 'did not finish'), ('control', 'control ID'),
+    ('wal', 'nonempty WAL'), ('unknown', 'unknown delivery'), ('partial', 'partial or unknown'),
+    ('userdir', 'prepared userdir differs'), ('symlink', 'symlink|symbolic link'),
+    ('fingerprint', 'fingerprint digest'), ('agenda', 'continuation provenance'),
+    ('runner', 'runner is not terminal'), ('proxy', 'proxy-start.json'), ('envelope', 'Envelope would reserve'),
+    ('admissions', 'admission count'), ('deadline', 'deadline has expired'), ('native', 'normal native exit zero'),
+])
+def test_resume_refuses_incomplete_evidence(tmp_path, clean_admission, fault, match):
+    args, profile, receipt, userdir, _ = clean_admission
+    if fault in ('newer', 'duplicate'):
+        put(args.run.with_name('sibling') / 'manifest.json',
+            dict(profile, session='d' * 32, labels=dict(profile['labels'], admission=2 if fault == 'newer' else 1)))
+    elif fault in ('pause', 'unverified'):
+        path = args.run / 'watch-terminal.json'
+        put(path, dict(read(path), reason='operator_pause' if fault == 'pause' else 'terminal_watch_unverified'))
+    elif fault == 'receipt':
+        put(args.run / 'receipt.json', dict(receipt, ended_wall=None))
+    elif fault in ('spend', 'host', 'control', 'native'):
+        if fault == 'spend':
+            receipt['accounting']['spend_complete'] = False
+        elif fault == 'host':
+            receipt['driver']['actors'][-1]['settled']['reason'] = 'cannot_continue'
+        elif fault == 'control':
+            receipt['driver']['actors'][-1]['settled']['control_id'] = 'd' * 32
+        else:
+            receipt['normal_native_exit_zero'] = False
+        rebind(args.run, receipt, userdir, root=tmp_path)
+    elif fault == 'wal':
+        (args.run / 'session.sqlite3-wal').write_bytes(b'not checkpointed')
+    elif fault in ('unknown', 'partial'):
+        make_last_delivery(args.run, fault, 'fixture delivery fault')
+    elif fault == 'userdir':
+        (userdir / 'new').write_bytes(b'out-of-band file')
+    elif fault == 'symlink':
+        (userdir / 'alias').symlink_to(userdir / 'checkpoint')
+    elif fault == 'fingerprint':
+        path = args.run / resume.FINGERPRINT
+        put(path, dict(read(path), entries_sha256='e' * 64))
+    elif fault == 'agenda':
+        path = args.run / resume.AGENDA_PROVENANCE
+        put(path, dict(read(path), write_error='PermissionError'))
+    elif fault in ('runner', 'proxy'):
+        runner = args.run / 'curator-runner'
+        put(runner / 'status.json', dict(schema='curator-runner-status/2', session=args.run.name,
+                                         state='polling' if fault == 'runner' else 'ended'))
+        if fault == 'proxy':
+            (runner / 'sessions/window/started').mkdir(parents=True)
+    elif fault == 'envelope':
+        args.envelope_cap_usd = '0.69'
+    elif fault == 'admissions':
+        args.max_admissions = 1
+    else:
+        args.deadline_utc = '2000-01-01T00:00:00Z'
+    with git(), pytest.raises((OSError, ValueError), match=match):
+        resume.build_resume(args, root=tmp_path)
+    assert not args.out.exists()
+
+
+def make_last_delivery(run, status, reason):
+    import sqlite3
+    from contextlib import closing
+
+    with closing(sqlite3.connect(run / 'session.sqlite3')) as db, db:
+        value, = db.execute('SELECT final_json FROM operations ORDER BY rowid DESC LIMIT 1').fetchone()
+        db.execute('UPDATE operations SET final_json=? WHERE rowid=2', (json.dumps(dict(json.loads(value),
+                                                                                      status=status, reason=reason)),))
+
+
+@pytest.mark.parametrize('mode', ['native-exit-zero', 'save-to-title'])
+def test_resume_accepts_the_two_declared_persistence_modes(tmp_path, clean_admission, mode):
+    args, _, receipt, userdir, _ = clean_admission
+    args.persistence_mode = mode
+    if mode == 'native-exit-zero':
+        make_last_delivery(args.run, 'unknown', NATIVE_EOF_REASON)
+    else:
+        receipt['normal_native_exit_zero'] = False
+        receipt['cleanup']['native'] = dict(returncode=-15, signals=['SIGTERM'])
+        rebind(args.run, receipt, userdir, root=tmp_path)
+    with git():
+        assert resume.build_resume(args, root=tmp_path)['persistence_mode'] == mode
+
+
+def test_resume_refuses_active_knowledge_writer_and_preserves_no_partial_package(tmp_path, clean_admission):
+    args, _, _, _, repo = clean_admission
+    repo.state.mkdir(exist_ok=True)
+    with (repo.state / 'lock').open('wb') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(ValueError, match='active process holds the lock'):
+            resume.build_resume(args, root=tmp_path)
+    assert not args.out.exists()
+
+
+def test_resume_uses_pinned_knowledge_coverage_to_count_the_exact_tail(tmp_path, clean_admission):
+    from tests.test_curator_groom import FACT, publish
+
+    args, profile, _, _, repo = clean_admission
+    frame = profile['session'] + '-1'
+    changes = [dict(op='add_fact', fact=FACT | dict(citations=[frame]))]
+    assert publish(tmp_path, repo, 'v0', changes, run=args.run.name, frame=frame)['status'] == 'published'
+    with git():
+        summary = resume.build_resume(args, root=tmp_path)
+    assert summary['knowledge']['version'] == 'v1'
+    assert summary['knowledge']['covered_operations'] == summary['knowledge']['uncovered_operations'] == 1
+
+
+def test_resume_refuses_an_explicit_prior_run_with_incomplete_spend(tmp_path, clean_admission):
+    args, profile, receipt, _, _ = clean_admission
+    other = args.run.with_name('other-lineage')
+    session = 'd' * 32
+    put(other / 'manifest.json', dict(profile, session=session, labels=dict(profile['labels'], lineage='another')))
+    put(other / 'receipt.json', dict(receipt, session=session, accounting=dict(spend_complete=False)))
+    args.prior_runs.append(other)
+    with pytest.raises(ValueError, match='prior player spend is incomplete'):
+        resume.build_resume(args, root=tmp_path)
+    assert not args.out.exists()

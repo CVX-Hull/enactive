@@ -380,6 +380,7 @@ percentile, per status or per handoff. The primary key is (`name`, `key`).
   - `died`;
   - `budget`;
   - `player_stop`;
+  - `operator_stop`;
   - `custody`;
   - `infrastructure`;
   - `owner_pause`.
@@ -440,7 +441,8 @@ percentile, per status or per handoff. The primary key is (`name`, `key`).
      ([owner decision](../decisions/owner-decisions.md#spend-stop-censor-reason-budget-958)),
      otherwise `infrastructure` (such as provider errors or `cost-unreported`);
   5. `player_stop`;
-  6. `budget` (accepted orderly stops or an uncontinued handoff).
+  6. `operator_stop` (the ending request in the receipt has `trigger: "operator"`);
+  7. `budget` (other accepted orderly stops or an uncontinued handoff).
 - **Episodes.**
   - A new episode starts when game time moves back by more than one day, or identity
     changes, and the next reading confirms it.

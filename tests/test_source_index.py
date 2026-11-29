@@ -73,7 +73,7 @@ def _make_closed_run(
     }
     (run_dir / 'watch-start.json').write_text(canonical(watch) + '\n', encoding='utf-8')
     if with_receipt:
-        (run_dir / 'receipt.json').write_text(canonical({'session': session, 'ended_wall': 100.0}) + '\n', encoding='utf-8')
+        (run_dir / 'receipt.json').write_text(canonical({'schema': 'campaign-receipt/7', 'session': session, 'ended_wall': 100.0}) + '\n', encoding='utf-8')
     db = sqlite3.connect(run_dir / 'session.sqlite3')
     try:
         db.execute('CREATE TABLE actors (id TEXT PRIMARY KEY)')
@@ -250,9 +250,14 @@ def test_source_index_ancestry_security_disclosure_and_player_source_read_2(tmp_
         sources={f'{s_no_receipt}-1': PNG_1X1}, with_receipt=False,
     )
 
+    for path, message in ((run_wrong_world, 'world or lineage'), (run_wrong_lineage, 'world or lineage'),
+                          (run_wal, 'uncheckpointed'), (run_no_receipt, 'receipt.json')):
+        with pytest.raises(SourceIndexError, match='Explicit --extra-run.*' + message):
+            build_source_index(root=tmp_path, world='w1', lineage='lin1', before_admission=3,
+                               extra_runs=[path], include_sealed_evidence=False)
     built = build_source_index(
         root=tmp_path, world='w1', lineage='lin1', before_admission=3,
-        extra_runs=[run_anc, run_wrong_world, run_wrong_lineage, run_wal, run_no_receipt],
+        extra_runs=[run_anc],
         include_sealed_evidence=False,
     )
     # Only the verified same-world, same-lineage, closed non-WAL ancestor is eligible!
@@ -447,3 +452,68 @@ def test_source_index_cli_writes_index_and_carries_prior_agenda(tmp_path, capsys
     with pytest.raises(SystemExit) as exc:
         source_index_main(['--package', str(tmp_path / 'pkg2'), '--root', str(tmp_path), '--prior-agenda', str(bad)])
     assert exc.value.code == 1
+
+
+@pytest.mark.parametrize('fault', ['missing', 'symlink', 'oversize', 'hash', 'outside-root'])
+def test_prior_agenda_references_require_retained_png_bytes(tmp_path, fault):
+    from tools.source_index import write_package_continuity
+
+    session = '1' * 32
+    source_id = session + '-1'
+    run = _make_closed_run(tmp_path, '.runtime/runs/prior', session=session, world='w1',
+                           lineage='lin1', admission=1, sources={source_id: PNG_1X1})
+    png = run / 'sources' / f'{source_id}.png'
+    if fault == 'missing':
+        png.unlink()
+    elif fault == 'symlink':
+        other = tmp_path / 'copy.png'
+        png.rename(other)
+        png.symlink_to(other)
+    elif fault == 'oversize':
+        with png.open('r+b') as stream:
+            stream.truncate(IMAGE_LIMIT + 1)
+    elif fault == 'hash':
+        png.write_bytes(PNG_ALT)
+    prior = tmp_path / 'prior.json'
+    prior.write_text(json.dumps(dict(empty_agenda(), threads=[
+        dict(id='goal', title='Keep track', status='active', created_at_cut=0, updated_at_cut=0,
+             refs=['2' * 32 + '-1' if fault == 'outside-root' else source_id])])))
+    with pytest.raises(SourceIndexError, match='no verified retained PNG'):
+        write_package_continuity(tmp_path / 'new', root=tmp_path, world='w1', lineage='lin1',
+                                 before_admission=2, extra_runs=[run], prior_agenda=prior,
+                                 require_retained_roots=True)
+    assert not (tmp_path / 'new/source-index.json').exists()
+
+
+def test_extra_run_refuses_missing_scope_future_admission_and_unreadable_database(tmp_path):
+    run = _make_closed_run(tmp_path, '.runtime/runs/prior', session='1' * 32, world='w1',
+                           lineage='lin1', admission=1, sources={})
+    with pytest.raises(SourceIndexError, match='requires a world and lineage'):
+        build_source_index(root=tmp_path, world=None, lineage=None, extra_runs=[run])
+    with pytest.raises(SourceIndexError, match='at or above before-admission'):
+        build_source_index(root=tmp_path, world='w1', lineage='lin1', before_admission=1, extra_runs=[run])
+    (run / 'session.sqlite3').write_bytes(b'not sqlite')
+    with pytest.raises(SourceIndexError, match='Explicit --extra-run.*not a database'):
+        build_source_index(root=tmp_path, world='w1', lineage='lin1', before_admission=2, extra_runs=[run])
+
+
+def test_required_sealed_root_cannot_silently_downgrade_to_closed_session(tmp_path):
+    from harness.jsonio import file_sha256
+
+    bundle = tmp_path / '.runtime/evidence/retained'
+    run = _make_closed_run(tmp_path, '.runtime/evidence/retained/run', session='1' * 32,
+                           world='w1', lineage='lin1', admission=1, sources={})
+    evidence = tmp_path / 'data/evidence'
+    evidence.mkdir(parents=True)
+    seal = evidence / 'retained.sha256'
+    files = ('manifest.json', 'watch-start.json', 'session.sqlite3')
+    seal.write_text(''.join(f'{file_sha256(run / name)}  {(run / name).relative_to(bundle)}\n' for name in files))
+    (evidence / 'index.json').write_text(json.dumps(dict(schema='evidence-index/1',
+        studies={'retained': dict(manifest_sha256=file_sha256(seal))})))
+    args = dict(root=tmp_path, world='w1', lineage='lin1', before_admission=2, extra_runs=[run],
+                require_retained_roots=True)
+    assert build_source_index(**args)['roots']['s01']['provenance'] == 'sealed-evidence'
+    with sqlite3.connect(run / 'session.sqlite3') as db:
+        db.execute('CREATE TABLE unsealed_change (value TEXT)')
+    with pytest.raises(SourceIndexError, match='Explicit --extra-run.*differs from sealed evidence'):
+        build_source_index(**args)

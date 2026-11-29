@@ -1,8 +1,9 @@
 ---
 owner: lead
-status: active
-scope: 'Approved design for terminal Emergency Pause, CLI Request finish-up, and clean-stop CLI Resume across continuous play; runtime implementation is tracked in #1073'
-review_trigger: 'Issue #1073 implements the CLI Request finish-up and Resume builder, or the campaign-run/14, player-host/13, or computer-control contracts change'
+status: historical
+date: '2026-11-29'
+scope: 'Approved design recorded for #1057 and implemented in #1073'
+replacement: docs/operations/pause-timeout.md
 ---
 
 # Operator Pause and Resume continuation
@@ -42,7 +43,7 @@ Direct audit of the active code and `#1060` sealed evidence establishes five con
 
 The CLI Resume builder (`tools/campaign_resume.py`, tracked in `#1073`) refuses same-lineage continuation unless **all** conditions hold for the **latest** admission of that lineage:
 
-1. **Latest-lineage & positive terminal coverage:** The predecessor is verified to be the latest recorded admission of the lineage (blocking reuse of an older clean admission after a subsequent Emergency Pause or kill). `watch-terminal.json` reports positive terminal coverage (`terminal_coverage_verified: true`, `reason: "custodian_finished"`, never `operator_pause` or `terminal_watch_unverified`), `cleanup_verified: true`, `custodian_receipt_unchanged: true`, and `manifest_unchanged: true`.
+1. **Latest-lineage & positive terminal coverage:** The predecessor is verified to be the latest recorded admission of the lineage (blocking reuse of an older clean admission after a subsequent Emergency Pause or kill). `watch-terminal.json` reports positive terminal coverage (`terminal_coverage_verified: true`, `reason: "custodian_terminal"`, never `operator_pause` or `terminal_watch_unverified`), `cleanup_verified: true`, `custodian_receipt_unchanged: true`, and `manifest_unchanged: true`.
 2. **Closed custodian & quiescent actors:** `receipt.json` reports `ended_wall`, `input_authority_revoked: true`, `deciding_hosts_quiescent: true`, and `native_absence_verified: true`; `session.sqlite3` has no nonempty WAL; no curator runner or grooming process is active.
 3. **Successful driver settlement & independent persistence evidence:** The final actor settles cleanly (`external_stop_complete` with matching `control_id` for a requested finish-up/reserve stop, or `task_complete`—never `cannot_continue`, hard kill, host failure, or partial/unknown input delivery). Independent persistence evidence matches the game binding's clean-save case: either clean native exit `0` (`normal_native_exit_zero: true`) plus verified checkpoint bytes, or—for games whose Save & Quit returns to a title screen before teardown closes the window—explicit save-to-title `player_finish` paired with verified checkpoint persistence outside `harness/computer/`.
 4. **Lock-bound `userdir-fingerprint/1` (closing check-to-use):** Inside `tools/` packaging/launch coordination (never `harness/computer/`, preserving `P-GENERALITY` with zero game-specific save parsing), capture a sorted `(relpath, size, sha256)` manifest over the prepared userdir **under custody right after native exit before releasing the launch lock**, bound to the predecessor session ID and terminal receipt digest. Verify it during Resume packaging and **re-verify it under the successor's launch lock immediately before native launch**. Any out-of-band edit, manual play, or backup swap fails closed for same-lineage continuation.

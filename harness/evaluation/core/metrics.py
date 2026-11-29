@@ -47,7 +47,8 @@ def censor_reason(died: bool, events: Sequence[EventRow], facts: HostFacts, end:
        the host trace or `receipt.json`; `spend-limit` and `spend-reserve-timeout` classify as `budget`,
        while provider errors, `cost-unreported` and other failed settlements classify as `infrastructure`.
     5. `player_stop`: the last player finish was `cannot_continue` or `task_complete`.
-    6. `budget`: an orderly stop was requested (a `control-accepted` host event, or an ending request in
+    6. `operator_stop`: the ending request in the receipt was triggered by the operator.
+    7. `budget`: an orderly stop was requested (a `control-accepted` host event, or an ending request in
        `receipt.json`), or the last actor settled with a handoff that no successor continued (hosts exhausted).
     Otherwise None: the run is still live, or its end is not recorded."""
     if died:
@@ -65,6 +66,8 @@ def censor_reason(died: bool, events: Sequence[EventRow], facts: HostFacts, end:
     finishes = [e.fields.get('disposition') for e in facts.finishes] or [d for d in end.finishes if d]
     if finishes and finishes[-1] in ('cannot_continue', 'task_complete'):
         return 'player_stop'
+    if end.ending_trigger == 'operator':
+        return 'operator_stop'
     if facts.controls or end.ending_trigger:
         return 'budget'
     if last is not None and last.get('reason') == 'handoff':
