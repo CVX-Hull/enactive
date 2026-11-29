@@ -29,8 +29,10 @@ campaign outcomes under #136.
 The proposal tests genuine starts within CDDA and keeps the update and read
 mechanisms game-independent. Its parent is the
 [curated-player outcome (#445)](https://github.com/CVX-Hull/enactive/issues/445).
-The [delayed-memory assessment](delayed-memory-assessment.md) specifies choice
-enrollment, context comparisons and acquisition across waking periods.
+The [delayed-memory assessment](delayed-memory-assessment.md) defines the active
+shared blinded-packet, visible-outcome, and `ordinary_exposure` contract for
+`#681` and `#677` and records the `$0` feasibility stop deferring formal
+qualification under `#666`.
 
 ## Research contract and prior evidence
 
