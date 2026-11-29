@@ -346,10 +346,11 @@ The custodian takes shared exclusion and writes `started.json` before native/DB
 creation. Native inherits the exact shared-lock descriptor/socket, retaining
 exclusion for its own lifetime. After native absence is verified, the custodian hashes the prepared userdir into
 `userdir-fingerprint.json` while it still holds the launch lock. It binds the
-fingerprint to `receipt.json` immediately after writing the receipt. A successor
-rechecks its frozen `expected-userdir-fingerprint.json` under its launch lock
-before it spawns native. Use `--require-userdir-fingerprint` with
-`tools.campaign_run` to require the sidecar explicitly.
+fingerprint to `receipt.json` immediately after writing the receipt. A resumed
+successor freezes `expected-userdir-fingerprint.json` and `resume-summary.json`
+in `initial_files`, and the custodian automatically rechecks both the
+fingerprint and any envelope deadline under its launch lock before spawning
+native.
 The custodian writes `ready.json` after starting
 its service. The driver creates exclusive per-actor inputs/host traces and
 operator-only resource notes. `frozen.json` is `player-host-inputs/5`.
@@ -467,8 +468,9 @@ authority, native absence, and a successful `task_complete` or
 `external_stop_complete` settlement. Resume checks the sealed operation store
 for delivery faults. It requires normal native exit zero and nonempty
 lock-captured checkpoint bytes by default. Pass `--persistence-mode save-to-title`
-after a confirmed Save & Quit to the title screen, with the same successful
-player finish and verified checkpoint bytes.
+only as an explicit operator attestation after a confirmed Save & Quit to the
+title screen, with the same successful player finish and verified checkpoint
+bytes (and on resumed admissions, a userdir fingerprint changed since launch).
 
 ```sh
 python -m tools.campaign_resume resume \
@@ -478,22 +480,30 @@ python -m tools.campaign_resume resume \
   --spend-limit-usd PLAYER_LIMIT --envelope-cap-usd ENVELOPE_CAP
 ```
 
-Pass `--prior-runs` for any other admissions charged to the same envelope
-and `--grooming` for each separately authorized grooming output or summary. The
+Resume reconciles spend and admission counts across the entire lineage from
+admission 1 through the predecessor, plus any additional `--prior-runs` charged
+to the same envelope, and requires `--grooming` for every separately authorized
+grooming output or summary (refusing any uncharged `grooming-summary.json`
+discovered under `.runtime/` for an admission in the envelope). The
 builder totals settled player spend plus the bound for every unpriced request,
 live curator exposure, and grooming exposure. It adds the new player limit and
 the cap in the supplied `--curator-config`, if any. Curator exposure uses the
 closing spend plus pending reservations or the full started proxy cap. Missing
 or incomplete prior accounting blocks admission. Supply `--max-admissions` and
-`--deadline-utc` when the owner’s envelope sets them. The new limits are fresh
-allocations. To change the frozen time allowances, pass `--host-seconds`,
+`--deadline-utc` when the owner’s envelope sets them; `--deadline-utc` must fit
+the planned `wall_seconds` at both build time and launch. The new limits are
+fresh allocations. To change the frozen time allowances, pass `--host-seconds`,
 `--total-host-seconds` or `--wall-seconds`.
 
 Resume pins the latest verified publication and records the exact uncovered
 operation count in `resume-summary.json`. It packages the verified agenda with
-retained source roots and checks every carried PNG reference. Packaging and
-preflight run offline. Start the fresh package through the
+retained source roots and checks every carried PNG reference; carrying a
+`telemetry-fallback` agenda is refused unless `--allow-telemetry-agenda-fallback`
+is passed explicitly. An unlaunched successor package occupies the next
+admission slot and blocks rebuilding from the predecessor until removed.
+Packaging and preflight run offline. Start the fresh package through the
 [supervised launch procedure](campaign-supervision.md#freeze-launch-and-inspect)
-after checking the summary against the approved envelope. When a curator
-configuration was supplied, use the package’s `curator-runner-config.json` for
-the supervisor’s `--curator-runner` argument.
+after checking the summary against the approved envelope. On resumed packages,
+supervision requires `--curator-runner` to match the package’s frozen
+`curator-runner-config.json` byte-for-byte and refuses `--curator-runner` when
+none was budgeted.

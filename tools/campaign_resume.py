@@ -406,7 +406,6 @@ def _live_curator_spend(run: Path, session: str):
     status = _object(runner / 'status.json', 'curator-runner-status/2')
     if status.get('session') not in (run.name, session) or status.get('state') not in ('ended', 'stopped'):
         raise ValueError(f'{runner}: curator runner is not terminal for this admission')
-    _known_pid_absent(status.get('pid'), runner / 'status.json')
     sessions = runner / 'sessions'
     return _proxy_spend(sessions) if _present(sessions) else Decimal(0)
 
@@ -420,7 +419,6 @@ def _grooming_spend(path: Path, admitted_runs: set[str]):
     summary = _object(summary_path, SCHEMA)
     if summary.get('run') not in admitted_runs:
         raise ValueError(f'{summary_path}: grooming run is outside the spend envelope')
-    _known_pid_absent(summary.get('pid'), summary_path)
     if (summary.get('status') == 'skipped' and summary.get('reason') == 'no-published-admission'
             and summary.get('cost_usd') == '0' and summary.get('summary') is None and not _present(out / 'boundary')):
         return Decimal(0)
@@ -435,7 +433,7 @@ def _grooming_spend(path: Path, admitted_runs: set[str]):
     return _proxy_spend(out)
 
 
-def _carried_agenda(run: Path, session: str) -> dict:
+def _carried_agenda(run: Path, session: str, *, allow_telemetry_fallback: bool = False) -> dict:
     from harness.player.source_index import validate_agenda
 
     data = _bytes(run / 'agenda-final.json')
@@ -448,6 +446,8 @@ def _carried_agenda(run: Path, session: str) -> dict:
             or not (origin == 'carried-initial' and actor is None
                     or origin in ('actor-final', 'telemetry-fallback') and type(actor) is int and actor > 0)):
         raise ValueError(f'{run}: agenda continuation provenance is invalid or records a write error')
+    if origin == 'telemetry-fallback' and not allow_telemetry_fallback:
+        raise ValueError(f'{run}: telemetry-fallback agenda refused without --allow-telemetry-agenda-fallback')
     return provenance
 
 
@@ -482,8 +482,40 @@ def _tail_gap(predecessor: Path, session: str, operations: list, coverage: dict,
     return dict(total_operations=len(operations), covered_operations=covered, uncovered_operations=len(operations) - covered)
 
 
+def _discover_uncharged_grooming(runtime: Path, admission_names: set[str], seen: set[Path],
+                                 runs: list[tuple[Path, dict]]) -> None:
+    from tools.curator_host.groom import SCHEMA, SUMMARY
+
+    if not runtime.is_dir():
+        return
+    evidence_root = runtime / 'evidence'
+    skip = {'worktrees', 'Cataclysm.app', 'user', 'computer-builds', 'logs', 'knowledge', 'archive'}
+    for dirpath, dirnames, filenames in os.walk(runtime, followlinks=False):
+        current = Path(dirpath)
+        if current == runtime:
+            dirnames[:] = [name for name in dirnames if name not in skip and not (current / name).is_symlink()]
+        else:
+            dirnames[:] = [name for name in dirnames if not (current / name).is_symlink()]
+        if SUMMARY not in filenames:
+            continue
+        if any(current.is_relative_to(run / 'curator-runner') for run, _ in runs):
+            continue
+        if current in seen or current.is_relative_to(evidence_root):
+            continue
+        summary_path = current / SUMMARY
+        if summary_path.is_symlink():
+            continue
+        try:
+            summary = _object(summary_path, SCHEMA)
+        except (OSError, ValueError):
+            continue
+        if summary.get('run') in admission_names:
+            raise ValueError(f'{summary_path}: uncharged grooming summary for an admission in this envelope; pass --grooming')
+
+
 def _resume_budgets(args, runs: list[tuple[Path, dict]], prior_receipt: dict, predecessor: Path,
-                    prior_runs: tuple[Path, ...], grooming: tuple[Path, ...], curator_cap) -> dict:
+                    prior_runs: tuple[Path, ...], grooming: tuple[Path, ...], curator_cap,
+                    *, runtime: Path | None = None) -> dict:
     from decimal import Decimal
     from tools.campaign_package import usd, usd_sum, usd_text
 
@@ -509,6 +541,8 @@ def _resume_budgets(args, runs: list[tuple[Path, dict]], prior_receipt: dict, pr
         cost = _grooming_spend(path, admission_names)
         totals['grooming'].append(cost)
         grooming_detail.append(dict(path=str(path), exposure_usd=usd_text(cost)))
+    if runtime is not None:
+        _discover_uncharged_grooming(runtime, admission_names, seen, runs)
 
     spent = {lane: usd_sum(values) for lane, values in totals.items()}
     prior = usd_sum(spent.values())
@@ -526,15 +560,19 @@ def _resume_budgets(args, runs: list[tuple[Path, dict]], prior_receipt: dict, pr
                 deadline_utc=args.deadline_utc, admissions=admission_detail, grooming=grooming_detail)
 
 
-def _check_deadline(value: str | None) -> None:
+def check_envelope_deadline(value: str | None, *, wall_seconds: int = 0) -> None:
+    """Verify an optional UTC deadline has not expired and fits the planned wall horizon."""
     from datetime import datetime, timedelta, timezone
 
     if value is not None:
         deadline = datetime.fromisoformat(value)
         if deadline.utcoffset() != timedelta(0):
             raise ValueError('--deadline-utc must be a timezone-aware UTC timestamp')
-        if datetime.now(timezone.utc) >= deadline:
+        now = datetime.now(timezone.utc)
+        if now >= deadline:
             raise ValueError('Envelope deadline has expired')
+        if wall_seconds > 0 and now + timedelta(seconds=wall_seconds) > deadline:
+            raise ValueError('Planned wall_seconds exceeds the envelope deadline')
 
 
 def _lock(path: Path, stack, *, create: bool = False) -> None:
@@ -581,18 +619,22 @@ def _write_package(out: Path, args, *, root: Path, predecessor: Path, profile: d
         extra_runs=ancestor_runs, prior_agenda=predecessor / 'agenda-final.json', require_retained_roots=True))
     # The source index parses the same carried agenda. Verify the source bytes
     # again before freezing the package so provenance cannot describe another edit.
-    if _carried_agenda(predecessor, profile['session']) != summary['agenda']:
+    if _carried_agenda(predecessor, profile['session'],
+                       allow_telemetry_fallback=bool(getattr(args, 'allow_telemetry_agenda_fallback', False))) != summary['agenda']:
         raise ValueError('Carried agenda changed during packaging')
     expected = out / EXPECTED_FINGERPRINT
     atomic_sidecar(expected, fingerprint)
     initial_files = dict(profile['initial_files'])
-    for name in (EXPECTED_FINGERPRINT, 'curator-runner-config.json'):
+    for name in (EXPECTED_FINGERPRINT, 'curator-runner-config.json', RESUME_SUMMARY):
         initial_files.pop(str(predecessor / name), None)
     initial_files[str(expected)] = file_sha256(expected)
     if config_bytes is not None:
         config_path = out / 'curator-runner-config.json'
         atomic_sidecar(config_path, config_bytes)
         initial_files[str(config_path)] = file_sha256(config_path)
+    summary_path = out / RESUME_SUMMARY
+    atomic_sidecar(summary_path, summary)
+    initial_files[str(summary_path)] = file_sha256(summary_path)
     head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
     successor = dict(profile, session=summary['session'], source_commit=head, labels=labels, files=hashes,
                      private_files={name: exports[f'private/{name}'] for name in ('knowledge-full.json', 'units.json')},
@@ -604,7 +646,6 @@ def _write_package(out: Path, args, *, root: Path, predecessor: Path, profile: d
         if override is not None:
             successor[field] = override
     atomic_sidecar(out / 'manifest.json', successor)
-    atomic_sidecar(out / RESUME_SUMMARY, summary)
     campaign_package.preflight(out)
 
 
@@ -614,7 +655,7 @@ def build_resume(args, *, root: Path = ROOT, search_roots: tuple[Path, ...] | No
     from decimal import Decimal
     import shutil
     import uuid
-    from harness.curator.gate import _history
+    from harness.curator.gate import published_history
     from harness.curator.knowledge import Repository
     from harness.player.source_index import SourceIndex
     from harness.prepared_app import game_lock_path
@@ -657,8 +698,9 @@ def build_resume(args, *, root: Path = ROOT, search_roots: tuple[Path, ...] | No
         if usd(args.curator_cap_usd, '--curator-cap-usd') != curator_cap:
             raise ValueError('--curator-cap-usd must match the supplied configuration or be zero without one')
 
+    planned_wall = args.wall_seconds if args.wall_seconds is not None else profile['wall_seconds']
     with ExitStack() as locks:
-        _check_deadline(args.deadline_utc)
+        check_envelope_deadline(args.deadline_utc, wall_seconds=planned_wall)
         _lock(lock_path, locks)
         roots = search_roots if search_roots is not None else (root / SESSIONS, runtime / 'evidence')
         lineage = _lineage_runs(predecessor, profile, roots)
@@ -692,7 +734,14 @@ def build_resume(args, *, root: Path = ROOT, search_roots: tuple[Path, ...] | No
                                                  session=session, receipt_sha256=file_sha256(predecessor / 'receipt.json'))
         if fingerprint['file_count'] == 0 or fingerprint['total_bytes'] == 0:
             raise ValueError('Resume requires nonempty checkpoint bytes')
-        agenda = _carried_agenda(predecessor, session)
+        if args.persistence_mode == 'save-to-title':
+            prior_expected = predecessor / EXPECTED_FINGERPRINT
+            if prior_expected.is_file() and not prior_expected.is_symlink():
+                prior_fp = _object(prior_expected, _FINGERPRINT_SCHEMA)
+                if prior_fp.get('entries_sha256') == fingerprint['entries_sha256']:
+                    raise ValueError('save-to-title refused: userdir fingerprint is unchanged from predecessor launch')
+        agenda = _carried_agenda(predecessor, session,
+                                 allow_telemetry_fallback=bool(getattr(args, 'allow_telemetry_agenda_fallback', False)))
         if agenda['actor_index'] is not None and agenda['actor_index'] > len(receipt['driver']['actors']):
             raise ValueError('Agenda provenance references an unknown actor')
         if agenda['provenance'] == 'carried-initial' and agenda['agenda_sha256'] != profile['files']['agenda.json']:
@@ -709,9 +758,10 @@ def build_resume(args, *, root: Path = ROOT, search_roots: tuple[Path, ...] | No
                 raise ValueError(f"Required ancestor root unavailable: {entry['path']}")
 
         spending = _resume_budgets(args, list(runs.values()), receipt, predecessor, prior_runs,
-                                   tuple(_project_path(path, runtime) for path in args.grooming), curator_cap)
+                                   tuple(_project_path(path, runtime) for path in args.grooming), curator_cap,
+                                   runtime=runtime)
         version = repo.published()
-        snapshots, _, _, _ = _history(repo)
+        snapshots, _, _, _ = published_history(repo)
         snapshot = snapshots[version]
         commit = knowledge_export.tag_commit(repo.path, version)
         gap = _tail_gap(predecessor, session, operations, strict_loads(snapshot.get('coverage.json', b'null')),
@@ -727,7 +777,7 @@ def build_resume(args, *, root: Path = ROOT, search_roots: tuple[Path, ...] | No
             _write_package(out, args, root=root, predecessor=predecessor, profile=profile, fingerprint=fingerprint,
                            repo=repo, version=version, commit=commit, summary=summary,
                            ancestor_runs=[run for run, _ in lineage], config_bytes=config_bytes)
-            _check_deadline(args.deadline_utc)
+            check_envelope_deadline(args.deadline_utc, wall_seconds=planned_wall)
         except BaseException:
             shutil.rmtree(out)
             raise
@@ -738,6 +788,7 @@ def main(argv=None) -> int:
     import json
     import sqlite3
     import subprocess
+    from harness.evaluation.core.sources import EvaluationError
 
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
@@ -748,6 +799,8 @@ def main(argv=None) -> int:
     resume.add_argument('--run', type=Path, required=True, help='latest clean predecessor')
     resume.add_argument('--out', type=Path, required=True, help='fresh runtime computer-sessions directory')
     resume.add_argument('--persistence-mode', choices=('native-exit-zero', 'save-to-title'), default='native-exit-zero')
+    resume.add_argument('--allow-telemetry-agenda-fallback', action='store_true',
+                        help='explicitly accept a telemetry-reconstructed agenda when actor-final output is unavailable')
     resume.add_argument('--knowledge-root', type=Path, required=True)
     resume.add_argument('--curator-config', type=Path)
     resume.add_argument('--curator-cap-usd', help='optional check against the supplied config cap')
@@ -764,7 +817,7 @@ def main(argv=None) -> int:
     try:
         result = request_stop(args.run, args.reason) if args.command == 'request-stop' else build_resume(args)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, ArithmeticError,
-            RecursionError, sqlite3.Error, subprocess.SubprocessError) as exc:
+            RecursionError, sqlite3.Error, subprocess.SubprocessError, EvaluationError) as exc:
         parser.exit(1, f'campaign_resume: {exc}\n')
     print(json.dumps(result, sort_keys=True))
     return 0

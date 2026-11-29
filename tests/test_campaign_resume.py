@@ -298,3 +298,134 @@ def test_resume_refuses_an_explicit_prior_run_with_incomplete_spend(tmp_path, cl
     with pytest.raises(ValueError, match='prior player spend is incomplete'):
         resume.build_resume(args, root=tmp_path)
     assert not args.out.exists()
+
+
+def test_resume_refuses_telemetry_fallback_unless_explicitly_allowed(tmp_path, clean_admission):
+    args, _, _, _, _ = clean_admission
+    prov = args.run / resume.AGENDA_PROVENANCE
+    put(prov, dict(read(prov), provenance='telemetry-fallback', actor_index=1))
+    with git(), pytest.raises(ValueError, match='allow-telemetry-agenda-fallback'):
+        resume.build_resume(args, root=tmp_path)
+    assert not args.out.exists()
+    args.allow_telemetry_agenda_fallback = True
+    with git():
+        summary = resume.build_resume(args, root=tmp_path)
+    assert summary['agenda']['provenance'] == 'telemetry-fallback'
+
+
+def test_resume_refuses_uncharged_grooming_discovered_in_runtime(tmp_path, clean_admission):
+    args, _, _, _, _ = clean_admission
+    from tools.curator_host.groom import SCHEMA, SUMMARY
+
+    forgotten = tmp_path / '.runtime' / 'groom-forgotten'
+    put(forgotten / SUMMARY, dict(schema=SCHEMA, run=args.run.name, status='skipped',
+                                  reason='no-published-admission', cost_usd='0', summary=None))
+    with git(), pytest.raises(ValueError, match='uncharged grooming summary'):
+        resume.build_resume(args, root=tmp_path)
+    assert not args.out.exists()
+    args.grooming.append(forgotten)
+    with git():
+        assert resume.build_resume(args, root=tmp_path)['spend']['prior_grooming_usd'] == '0'
+
+
+def test_resume_refuses_wall_seconds_exceeding_deadline_at_build_and_launch(tmp_path, clean_admission):
+    from datetime import datetime, timedelta, timezone
+
+    args, _, _, _, _ = clean_admission
+    soon = (datetime.now(timezone.utc) + timedelta(seconds=30)).isoformat().replace('+00:00', 'Z')
+    args.deadline_utc = soon
+    with git(), pytest.raises(ValueError, match='Planned wall_seconds exceeds'):
+        resume.build_resume(args, root=tmp_path)
+    assert not args.out.exists()
+    # Direct launch-time check fails closed when deadline is exceeded.
+    with pytest.raises(ValueError, match='Planned wall_seconds exceeds'):
+        resume.check_envelope_deadline(soon, wall_seconds=120)
+
+
+def test_resume_refuses_save_to_title_when_fingerprint_unchanged_from_launch(tmp_path, clean_admission):
+    args, _, receipt, userdir, _ = clean_admission
+    args.persistence_mode = 'save-to-title'
+    receipt['normal_native_exit_zero'] = False
+    receipt['cleanup']['native'] = dict(returncode=-15, signals=['SIGTERM'])
+    rebind(args.run, receipt, userdir, root=tmp_path)
+    # Copy the captured fingerprint as if predecessor launched with identical bytes.
+    put(args.run / resume.EXPECTED_FINGERPRINT, read(args.run / resume.FINGERPRINT))
+    with git(), pytest.raises(ValueError, match='fingerprint is unchanged from predecessor launch'):
+        resume.build_resume(args, root=tmp_path)
+    assert not args.out.exists()
+
+
+def test_supervisor_enforces_frozen_curator_config_on_resumed_packages(tmp_path, clean_admission):
+    from tools.campaign_supervision import run_supervised
+
+    args, _, _, _, _ = clean_admission
+    with git():
+        resume.build_resume(args, root=tmp_path)
+    # Package built with no --curator-config must refuse any --curator-runner.
+    extra_cfg = tmp_path / '.runtime' / 'other-curator.json'
+    put(extra_cfg, dict(schema='curator-runner-config/2'))
+    with pytest.raises(ValueError, match='no frozen curator-runner-config.json'):
+        run_supervised(args.out, curator_runner=extra_cfg)
+    # If a frozen config is present, mismatched bytes must be refused before launch.
+    frozen_cfg = args.out / 'curator-runner-config.json'
+    put(frozen_cfg, dict(schema='curator-runner-config/2', arm='terra'))
+    with pytest.raises(ValueError, match='differs from the resumed package'):
+        run_supervised(args.out, curator_runner=extra_cfg)
+
+
+def test_resume_cli_handles_evaluation_error_cleanly(tmp_path, clean_admission, monkeypatch):
+    args, _, _, _, _ = clean_admission
+    # Corrupt session.sqlite3 so read_operations raises EvaluationError.
+    (args.run / 'session.sqlite3').write_bytes(b'not-a-sqlite-db')
+    monkeypatch.setattr(resume, 'ROOT', tmp_path)
+    with pytest.raises(SystemExit) as exited:
+        resume.main(['resume', '--run', str(args.run), '--out', str(args.out),
+                     '--knowledge-root', str(args.knowledge_root),
+                     '--envelope-cap-usd', '5', '--spend-limit-usd', '1'])
+    assert exited.value.code == 1
+
+
+def test_source_index_rejects_unindexed_evidence_extra_run_when_retained_roots_required(tmp_path, clean_admission):
+    from harness.player.source_index import SourceIndexError
+    from tools.source_index import build_source_index
+
+    args, profile, _, _, _ = clean_admission
+    unindexed = tmp_path / '.runtime' / 'evidence' / 'unsealed-bundle' / 'run'
+    unindexed.parent.mkdir(parents=True)
+    import shutil
+    shutil.copytree(args.run, unindexed)
+    with pytest.raises(SourceIndexError, match='not indexed in data/evidence/index.json'):
+        build_source_index(
+            root=tmp_path, world=profile['labels']['world'], lineage=profile['labels']['lineage'],
+            before_admission=2, extra_runs=[unindexed], require_retained_roots=True,
+        )
+
+
+def test_resume_clean_stop_matches_real_supervisor_terminal_coverage(tmp_path, clean_admission):
+    from tools.campaign_supervision import terminal_coverage
+
+    args, profile, receipt, userdir, _ = clean_admission
+    receipt['source_commit'] = profile['source_commit']
+    receipt['started_wall'] = 100.0
+    receipt['ended_wall'] = 120.0
+    receipt['elapsed_seconds'] = 20.0
+    receipt['cleanup'] = dict(
+        schema='computer-cleanup/1', session=profile['session'],
+        native_absence_verified=True, normal_native_exit_zero=True,
+        native=dict(pid=4242, pgid=4242, returncode=0, signals=[],
+                    process_absent=True, group_absent=True),
+    )
+    rebind(args.run, receipt, userdir, root=tmp_path)
+    covered = terminal_coverage(
+        receipt, session=profile['session'], source_commit=profile['source_commit'],
+        ready_wall=101.0, ready_at=10.0, started_wall=99.5,
+        native_pid=4242, custody_end=1000.0,
+    )
+    assert covered is True
+    terminal = read(args.run / 'watch-terminal.json')
+    terminal['reason'] = 'custodian_terminal' if covered else 'terminal_watch_unverified'
+    terminal['terminal_coverage_verified'] = bool(covered)
+    put(args.run / 'watch-terminal.json', terminal)
+    with git():
+        summary = resume.build_resume(args, root=tmp_path)
+    assert summary['admission'] == 2

@@ -1399,19 +1399,21 @@ def grooming_run(tmp_path, monkeypatch):
     return repo, run, out, grooming_args(run, config, runtime, out)
 
 
-def publish_admission(repo: Repository, submission: Path, name: str) -> None:
+def publish_admission(repo: Repository, submission: Path, name: str, *,
+                      base_version: str = 'v0', fact_id: str = 'control', frame_index: int = 1) -> None:
     repo.ensure()
     submission.mkdir()
-    frame = SESSION_ID + '-1'
-    fact = dict(schema='curator-fact/6', record='fact', id='control', statement_kind='observation',
-                tags=['control'], text='An observed control.', scope={}, links=[],
+    frame = f'{SESSION_ID}-{frame_index}'
+    fact = dict(schema='curator-fact/6', record='fact', id=fact_id, statement_kind='observation',
+                tags=['control'], text=f'An observed {fact_id}.', scope={}, links=[],
                 citations=[frame])
     (submission/'submission.json').write_text(json.dumps(dict(
-        schema='curator-submission/3', base_version='v0', summary='admission fact',
+        schema='curator-submission/3', base_version=base_version, summary='admission fact',
         changes=[dict(op='add_fact', fact=fact)])))
-    positions = {frame: dict(session=name, actor='001', step=1, order=[1, '001', 1])}
-    verdict = gate(repo, submission, session_id='admission', window_frames=positions, session_kind='admission',
-                   coverage=dict(schema=COVERAGE, session=name, actor='001', last_step=1))
+    positions = {frame: dict(session=name, actor='001', step=frame_index, order=[1, '001', frame_index])}
+    verdict = gate(repo, submission, session_id=f'admission-{frame_index}', window_frames=positions,
+                   session_kind='admission',
+                   coverage=dict(schema=COVERAGE, session=name, actor='001', last_step=frame_index))
     assert verdict['status'] == 'published', verdict
 
 
@@ -1439,7 +1441,8 @@ def test_boundary_grooming_refuses_invalid_inputs_before_resolving_the_host(groo
     repo, run, out, args = grooming_run
     db = run/'session.sqlite3'
     if case == 'mismatch':
-        publish_admission(repo, tmp_path/'submission', 'other-admission')
+        publish_admission(repo, tmp_path/'submission-first', run.name, base_version='v0', fact_id='first', frame_index=1)
+        publish_admission(repo, tmp_path/'submission', 'other-admission', base_version='v1', fact_id='second', frame_index=2)
     elif case != 'missing-repo':
         repo.ensure()
     if case == 'journal':

@@ -237,11 +237,14 @@ def build_source_index(
             extra = Path(extra).absolute()
             bundle = next((path for path in sealed_bundles if extra.is_relative_to(path)), None)
             seal, digest = None, None
-            if require_retained_roots and bundle is not None:
-                seal_path, digest = sealed_bundles[bundle]
-                if digest is None:
-                    raise SourceIndexError('required evidence seal is missing or changed')
-                seal = (bundle, read_manifest(seal_path))
+            if require_retained_roots:
+                if bundle is not None:
+                    seal_path, digest = sealed_bundles[bundle]
+                    if digest is None:
+                        raise SourceIndexError('required evidence seal is missing or changed')
+                    seal = (bundle, read_manifest(seal_path))
+                elif extra.is_relative_to(root / '.runtime' / 'evidence'):
+                    raise SourceIndexError('required evidence bundle is not indexed in data/evidence/index.json')
             found = _verified_run_root(
                 extra, root=root, world=world, lineage=lineage, before_admission=before_admission,
                 provenance='sealed-evidence' if seal is not None else 'closed-session', evidence_manifest_sha256=digest,

@@ -26,7 +26,7 @@ from harness.trace.stores import CURATOR_READ_LOCK,READ_HOLD_BOUND_SECONDS,STORE
 from tools.campaign_package import DELIVERED_DIRECTORY,RUNNER_DIRECTORY,preflight,usd_text
 from tools.campaign_player import run_hosts,write_new
 from tools.campaign_resume import (EXPECTED_FINGERPRINT,FINGERPRINT,RESUME_SUMMARY,atomic_sidecar,
-    capture_userdir_fingerprint,prepared_userdir,verify_userdir_fingerprint)
+    capture_userdir_fingerprint,check_envelope_deadline,prepared_userdir,verify_userdir_fingerprint)
 
 
 def accounting(profile: dict,route: dict,driver: dict | None,hosts_started: bool) -> dict:
@@ -113,6 +113,15 @@ def run_campaign(directory: Path, *, require_userdir_fingerprint: bool=False) ->
         owner.reserve()
         expected=directory/EXPECTED_FINGERPRINT
         summary=directory/RESUME_SUMMARY
+        if summary.exists() or summary.is_symlink():
+            if summary.is_symlink() or not summary.is_file():
+                raise ValueError(f'Invalid {RESUME_SUMMARY}')
+            resume_summary=strict_loads(summary.read_bytes())
+            if (not isinstance(resume_summary,dict) or resume_summary.get('schema')!='campaign-resume-summary/1'
+                    or resume_summary.get('session')!=profile['session']):
+                raise ValueError(f'Invalid or mismatched {RESUME_SUMMARY}')
+            check_envelope_deadline((resume_summary.get('spend') or {}).get('deadline_utc'),
+                wall_seconds=profile['wall_seconds'])
         if expected.exists() or expected.is_symlink():
             verify_userdir_fingerprint(expected,prepared_userdir(profile),root=ROOT,
                 frozen_sha256=profile.get('initial_files',{}).get(str(expected)))

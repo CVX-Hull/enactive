@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 from harness.curator import check
-from harness.curator.gate import _history
+from harness.curator.gate import published_history
 from harness.curator.knowledge import Repository
 from harness.jsonio import strict_loads
 from harness.curator.window import Window
@@ -32,7 +32,7 @@ def stale_records(repo: Repository, version: str | None) -> int | None:
 
 def published_for(repo: Repository, run: str) -> bool:
     """Check all verified publications, including admissions superseded or restored away."""
-    snapshots, _, _, _ = _history(repo)
+    snapshots, _, _, _ = published_history(repo)
     return any('coverage.json' in files and strict_loads(files['coverage.json'])['session'] == run
                for files in snapshots.values())
 
