@@ -125,15 +125,15 @@ frames and representative later-admission and curator records via the
 [recorded browser entry](../operations/start-observe.md#recorded-browser-entry);
 inspect an already-running supervised view only for live-only behavior (such as
 freshness and frame handover), using GET-only inspection without activating Pause.
-Sample representative desktop and mobile viewports (for example both sides of a
-changed breakpoint), light and dark themes, and dense or degraded header states in
-at most one sweep (~5–10 minutes of browser time once data is mounted). Fix
-confirmed issues, promote each distinct missed failure mode into a deterministic
-browser or API regression test, run at most one targeted recheck on the fixed views
-(leaving unresolved findings visible after that second pass), and record the
-candidate revision and inspected admissions in the pull request. This is optional
-guidance under [C-REVIEW](../controls.md), not a mandatory CI gate
-(`R-CONTROL-BLOAT`).
+Within one scoped sweep (~5–10 minutes of browser time once data is mounted),
+sample representative desktop and mobile viewports—including both sides of each
+changed breakpoint—light and dark themes, and both dense and degraded header
+states. Fix confirmed issues and promote each distinct missed failure mode into a
+deterministic browser or API regression test. If you made fixes, recheck only the
+fixed views once (leaving unresolved findings visible after that second pass), and
+record the candidate revision and inspected admissions in the pull request. This
+is optional guidance under [C-REVIEW](../controls.md), not a mandatory CI gate
+(`R-CONTROL-BLOAT`; [owner activation](../decisions/owner-decisions.md#activate-post-1060-zero-dollar-workstreams)).
 
 ## Milestone review and controls
 
