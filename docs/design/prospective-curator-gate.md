@@ -1,7 +1,7 @@
 ---
 owner: lead
 status: active
-scope: 'Approved later-trace gating contract for future curator-submitted programs (#469) and risk-class verification (#468); unbuilt until the coordinated #465/#468/#469 cutover, while knowledge remains on immediate structural publication'
+scope: 'Approved later-trace gating contract for future curator-submitted programs (#469) and risk-class verification (#468); applies at the coordinated #465/#468/#469 cutover, while knowledge remains on immediate structural publication'
 review_trigger: 'The coordinated #465/#468/#469 programs cutover begins, #465 selects a program runtime, or the active curator contract changes'
 ---
 
@@ -15,7 +15,7 @@ review_trigger: 'The coordinated #465/#468/#469 programs cutover begins, #465 se
   2. **Program eligibility and action risk-class verification are independent; `defer` semantic unknowns; zero judge leakage.** Passive replay over an unexposed post-freeze cohort acts strictly as a `$0` pre-trial mechanical filter (`stored_ineligible` → `probationary`) claiming zero safety or utility. Promotion from `probationary` → `eligible` requires exercised `#467` supervised run receipts across an independent later admission or cohort meeting frozen failure, abort, monitor-stop, and regression-budget bounds. Independently, syntactic risk-class verification (`#468`) leaves every hazard-dependent class (`semantic_unknown`) **high-risk** (requiring actor approval/pause and the `#468` stop-only monitor) even for `eligible` programs. Offline ADR 008 evaluator/judge labels never enter the gate.
   3. **Split cohort freshness.** *Verify-then-expose* on the next live window is permitted for `$0` passive pre-trial filtering (`stored_ineligible` → `probationary`, running before the curator sees window `k+1` without holding a lock across play). Promotion from `probationary` → `eligible` requires exercised `#467` receipts across an **independent later admission or cohort**.
   4. **Contract-only now (`$0`, zero schema bumps today).** No runtime gate code or schema bump ships inside `#996`. Implementation waits for the single coordinated `#465 + #468 + #469` `S-MIGRATION` cutover if and when the owner approves opening `#465` and its program runtime.
-- **Current enforced behavior.** None of this later-trace pipeline is built today. `harness/curator/gate.py` runs synchronous structural publication on `curator-knowledge/5` / `curator-submission/3` / `curator-gate/2`, refuses any content under `programs/` or `tests/`, and has no `probationary`, `pending`, or `defer` verdict.
+- **Current enforced behavior.** `harness/curator/gate.py` runs synchronous structural publication on `curator-knowledge/5` / `curator-submission/3` / `curator-gate/2`, refuses any content under `programs/` or `tests/`, and has no `probationary`, `pending`, or `defer` verdict.
 
 This contract pairs with the [bounded program interface brief](bounded-program-interface.md) (`#465`), [programs and monitor](programs-and-monitor.md) (`#177`), and [gate-gaming research](../research-gate-gaming.md) (updated 28 November 2026). [ADR 009](../decisions/009-curated-player.md#fitting-and-evaluating-the-ontology-d4) holds the historical rationale.
 
@@ -41,7 +41,7 @@ A live session manifest today pins `knowledge_version`, `trace_manifest_sha256`,
 4. **Split freshness by transition:**
    - **`stored_ineligible` → `probationary` (passive pre-trial filter):** the live runner may execute `$0` deterministic gate replay on the next unexposed live window *before* staging that window for the curator (*verify-then-expose*, holding no lock across play). If ordinary curation already exposed the window first, return `defer: cohort_exposed`.
    - **`probationary` → `eligible` (exercised promotion):** requires exercised `#467` supervised program-run receipts from an **independent later admission or cohort** (not the same stretch), because in-distribution replay overstates generalization.
-5. **Curator-independent cohort identity & bounded feedback.** Define each cohort's identity by a gate-owned digest over `(session, operation_ids, source_digests)`, and track the **one scored attempt per cohort** limit against both the immutable `root_artifact_id` (lineage root) and `revision`—never curator-controlled slugs—so renames and trivial edits cannot reset attempts. Return only terminal status and a coarse reason code to the next curator brief: never held-out frames, test plans, expected actions, raw logs, or per-case counts. Curator-authored tests run strictly as untrusted self-checks without access to held-out cohorts, deleting prior self-tests is reported, and submissions carry a `cannot_satisfy` exit.
+5. **Curator-independent cohort identity & bounded feedback.** Define each cohort's identity by a gate-owned digest over `(session, operation_ids, source_digests)`, and track the **one scored attempt per cohort** limit against both the immutable `root_artifact_id` (lineage root) and `revision`. Revisions inherit their lineage root and share its cohort attempt limit; a candidate submitted as a new lineage receives a new root. Return only terminal status and a coarse reason code to the next curator brief: never held-out frames, test plans, expected actions, raw logs, or per-case counts. Self-tests run strictly as untrusted self-checks without access to held-out cohorts, deleting prior self-tests is reported, and submissions carry a `cannot_satisfy` exit.
 
 ## Concrete `#1060` offline fixture catalog (oracle limits)
 
@@ -72,7 +72,7 @@ Only the gate may mutate program eligibility or risk-class verification state. P
 
 ## Coordinated `S-MIGRATION` cutover delta (`#465 + #468 + #469`)
 
-**Today's schema delta is zero.** Under the [29 November 2026 `#465` decision](../decisions/owner-decisions.md#program-runtime-spike-libraries-and-developer-split-465), `main` stays on `campaign-run/14` through `#1084` live validation while `#1083` runs a bounded `$0` offline runtime and `#1060`-fixture spike first. If and when the spike passes and the owner approves the coordinated cutover, `#996`'s runtime gate joins the single cutover across these closed formats:
+**Today's schema delta is zero.** The [29 November 2026 `#465` decision](../decisions/owner-decisions.md#program-runtime-spike-libraries-and-developer-split-465) keeps `main` on `campaign-run/14` through `#1084` live validation and authorizes the bounded `$0` offline runtime and `#1060`-fixture spike in `#1083`. If and when the spike passes and the owner approves the coordinated cutover, `#996`'s runtime gate joins the single cutover across these closed formats:
 
 | Format | Minimum cutover delta |
 | --- | --- |
