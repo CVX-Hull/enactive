@@ -949,6 +949,34 @@ def test_large_rewrite_attribution_preserves_aggregate_and_exposes_unknowns(tmp_
         assert row.value == pytest.approx(expected / 8)
 
 
+def test_large_rewrite_attribution_resets_per_actor_and_handles_unknown_base_fallback(tmp_path):
+    run = Run(tmp_path / 'run')
+    a1 = run.actor()
+    t1 = run.host[a1]
+    r1 = run.request(a1, run.usage(cache_write=10_000))
+    t1.append(run.event(a1, 'context-manifest', request_id=r1, base_request_id=None, omitted_image_indexes=[1, 2]))
+    # Unknown base_request_id leaves manifest omissions None, falling back to projection counts (0 -> 2 => eviction).
+    r2 = run.request(a1, run.usage(cache_write=10_000))
+    t1.append(run.event(a1, 'context-image-projection', request_id=r2, omitted_images=0))
+    t1.append(run.event(a1, 'context-manifest', request_id=r2, base_request_id='missing-req'))
+    r3 = run.request(a1, run.usage(cache_write=31_000))
+    t1.append(run.event(a1, 'context-image-projection', request_id=r3, omitted_images=2))
+    t1.append(run.event(a1, 'context-manifest', request_id=r3, base_request_id='missing-req'))
+    # Second actor starts fresh at 0 omissions, so a first-request cold-start rewrite is `unknown` (not affected by a1).
+    a2 = run.actor()
+    t2 = run.host[a2]
+    b1 = run.request(a2, run.usage(cache_write=31_000))
+    t2.append(run.event(a2, 'context-manifest', request_id=b1, base_request_id=None))
+    # Cut emitted later in the trace still attributes by request_id.
+    b2 = run.request(a2, run.usage(cache_write=31_000))
+    t2.append(run.event(a2, 'context-cut', request_id=b2, outcome='cut', uncovered_turns=0))
+    metrics = metrics_of(evaluate(run.finish(), FakeBinding(), tmp_path / 'evals'))
+    assert metrics['host.large_rewrite_share'].count == 3
+    assert metrics['host.large_rewrite_share_by_cause', 'eviction'].count == 1
+    assert metrics['host.large_rewrite_share_by_cause', 'unknown'].count == 1
+    assert metrics['host.large_rewrite_share_by_cause', 'cut'].count == 1
+
+
 def test_recall_does_not_enter_player_latency_or_retry_share(tmp_path):
     run=Run(tmp_path/'run');actor=run.actor()
     run.step(actor,'input',[key('j')],F('in_play',3600))

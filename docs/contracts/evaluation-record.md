@@ -318,8 +318,9 @@ image eviction. Otherwise, an increase in omitted image count from the previous
 attempt for that actor indicates an eviction. The evaluator uses manifest counts
 when both are recorded and image projection counts when both are available as a
 fallback. The first attempt starts from zero omissions. Retries inherit the
-attribution of their logical request. Attempts with neither positive signal,
-including legacy attempts without the relevant trace evidence, are `unknown`.
+attribution of their logical request. Attempts with neither positive signal—including
+cold-start first requests, provider prompt-cache expiry rewrites, and legacy attempts
+without the relevant trace evidence—are `unknown`.
 
 The four `lineage.*` metrics are written only by `evaluate-lineage` and are the same in every
 admission's store. An incremental pass keeps them; a fresh `--replace` pass drops them until

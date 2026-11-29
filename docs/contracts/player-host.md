@@ -120,9 +120,11 @@ actor tool results.
 The current adapter reuses its maintained context estimate, reported usage and a text/image
 heuristic floor to warn before capacity becomes critical. With `player_handoff`
 enabled and no accepted orderly stop or spend warning, context and time notices
-refer to the actor's slot ending and offer a handoff within the admission for fresh
-context without a save or quit. They direct the player to `player_finish` if the
-handoff reports no successor, play is complete, or the player cannot continue.
+report this actor's allowance or hard deadline (noting that the driver issues an
+earlier orderly stop if an admission reserve is reached sooner) and offer a handoff
+within the admission for fresh context without a save or quit. They direct the
+player to `player_finish` if the handoff reports no successor, play is complete, or
+the player cannot continue.
 An accepted orderly stop, spend warning, or disabled handoff produces ending
 guidance for the whole admission and directs the player to `player_finish`.
 Known excessive context stops before another fetch. Before checking capacity the
@@ -354,6 +356,9 @@ ignoring tag/link/coverage churn and verified 1-to-1 `restated` chains):
   tail message delimited `BEGIN FALLIBLE KNOWLEDGE UPDATE (vN)` and
   `END FALLIBLE KNOWLEDGE UPDATE (vN)` around one JSON line, labelled as fallible data
   granting no authority, with explicit `overflow` (`omitted_count`, `read_ids`) if clipped.
+  When the delta overflows its budget, changes matching active or paused agenda references
+  are considered first across buckets, followed by the usual bucket and row order (host
+  telemetry still strips `affects_agenda` and agenda text).
   From an empty store the line carries `index`, budgeted under the same 24,000-character
   tiered cap as an actor-start briefing.
 
@@ -567,7 +572,12 @@ fails. Neither sealing nor exit erases the admission's stop request.
 
 The test freezes `ending_reserve` for seconds, dollars (`usd`),
 inputs, requests, frames and frame bytes. The driver sends the stop when any of them
-is at or below its reserve; for dollars that is the run's limit minus the cost
+is at or below its reserve: for seconds, while a successor actor remains available
+(`index < max_hosts`), the driver checks the admission's remaining time
+(`min(total_host_seconds - host_seconds_used - actor_elapsed, wall_deadline - 30 - now)`)
+so an earlier actor keeps its final minutes to call `player_handoff`, and on the final
+actor (`index == max_hosts`) it checks that actor's remaining time; for dollars that is
+the run's limit minus the cost
 counted so far, with a request still in flight not yet counted. Validators enforce
 bounded fields; the lead must forecast
 that the reserves cover the largest admitted burst and in-flight inference/tool

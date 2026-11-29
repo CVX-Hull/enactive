@@ -53,3 +53,23 @@ test('the first spend notice omits handoff advice when the tool is disabled', as
   assert.deepEqual(notices(events).map(event => event.request_id), ['request-1']);
   assert.equal(newestText(payloads[0]), `${spendText('0.15')} The spend reserve is for ending this admission. Wrap up with player_finish.`);
 });
+
+test('host-timeout uses admission-ending wording when spend warning is active or handoff is disabled', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  let elapsed = 0;
+  t.mock.method(performance, 'now', () => elapsed);
+  // Active spend warning + host-timeout with player_handoff enabled -> no handoff offered.
+  const advance = () => { elapsed = 2_703_400; return look(0.01); };
+  const both = await scenario(t, [advance, reply()], {...options('0.9', '0.75'), timeoutSeconds:3000});
+  assert.equal(both.result.ok, true);
+  const bothText = newestText(both.payloads[1]);
+  assert.match(bothText, /Host hard deadline:.*spend reserve is for ending this admission\. Wrap up with player_finish/);
+  assert.doesNotMatch(bothText, /player_handoff/);
+  // No spend warning, but player_handoff disabled -> admission-ending wording.
+  elapsed = 0;
+  const noHandoff = await scenario(t, [advance, reply()], {...options('2.0', '0.5'), timeoutSeconds:3000, enabledTools:['observe']});
+  assert.equal(noHandoff.result.ok, true);
+  const noHandoffText = newestText(noHandoff.payloads[1]);
+  assert.match(noHandoffText, /Host hard deadline:.*This admission is ending and no successor actor is available\. Use player_finish/);
+  assert.doesNotMatch(noHandoffText, /player_handoff/);
+});

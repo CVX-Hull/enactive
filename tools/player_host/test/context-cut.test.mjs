@@ -396,9 +396,8 @@ test('cut markers diff from the previous briefing even after mid-segment deliver
   assert.deepEqual(cutEvents(events).map(event => event.uncovered_turns), [0, 0]);
 });
 
-test('#1060 replay fixture carries a voluntary agenda across cuts and reports sent delta overflow', async t => {
-  // Reproduce the empty agenda and late article-claim overflow from the sealed run
-  // with fixture data large enough to overflow the current cut budget.
+test('agenda-linked changes survive cut delta overflow and sent cuts emit context-cut-overflow', async t => {
+  // Synthetic fixture shaped like #1060's empty opening agenda and overflowing article-claim delta.
   const v2 = knowledge('v2');
   for (let n = 0; n < 25; n++) v2.facts.push(fact(`extra-fact-${n}`, {text:'Extra material. '.repeat(64)}));
   const claim = 'Updated procedure for the working plan. '.repeat(25);
@@ -435,9 +434,12 @@ test('#1060 replay fixture carries a voluntary agenda across cuts and reports se
   assert.ok(JSON.stringify(marker.changes_since).length <= maxChars);
   assert.ok(marker.changes_since.overflow.omitted_count > 0);
   const cuts = cutEvents(events).filter(event => event.outcome === 'cut');
-  assert.deepEqual(cuts.map(event => [event.request_id, event.overflow]),
+  assert.deepEqual(cuts.map(event => event.request_id), ['request-3', 'request-5']);
+  assert.ok(cuts.every(event => !Object.hasOwn(event, 'overflow')));
+  const overflows = events.filter(event => event.type === 'context-cut-overflow');
+  assert.deepEqual(overflows.map(event => [event.request_id, event.overflow]),
     [['request-3', null], ['request-5', marker.changes_since.overflow]]);
-  assert.doesNotMatch(JSON.stringify(cuts), /Verify baseline and target|affects_agenda|"agenda":/);
+  assert.doesNotMatch(JSON.stringify([...cuts, ...overflows]), /Verify baseline and target|affects_agenda|"agenda":/);
 });
 
 test('cut leaves an earlier agenda-related ending visible when the replacement omits it, then retires it on the next cut', async t => {
@@ -630,6 +632,7 @@ test('handoff succeeds after a cut and cut briefing emits knowledge-undelivered 
   assert.deepEqual([res2.ok, res2.reason], [false, 'spend-limit']);
   const unsent = events2.find(e => e.type === 'context-cut' && e.outcome === 'cut' && e.request_id === 'request-3');
   assert.ok(unsent && !Object.hasOwn(unsent, 'overflow'));
+  assert.ok(!events2.some(e => e.type === 'context-cut-overflow' && e.request_id === 'request-3'));
   assert.ok(events2.some(e => e.type === 'knowledge-undelivered' && e.kind === 'briefing' && e.reason === 'actor-ended'));
 });
 
