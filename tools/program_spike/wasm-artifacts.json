@@ -1,0 +1,14 @@
+{
+  "python-3.12.0.wasm": {
+    "url": "https://github.com/vmware-labs/webassembly-language-runtimes/releases/download/python/3.12.0%2B20231211-040d5a6/python-3.12.0.wasm",
+    "sha256": "e5dc5a398b07b54ea8fdb503bf68fb583d533f10ec3f930963e02b9505f7a763"
+  },
+  "qjs-wasi.wasm": {
+    "url": "https://github.com/quickjs-ng/quickjs/releases/download/v0.18.0/qjs-wasi.wasm",
+    "sha256": "2c218412cb8b17e46ee91bea7556ec38f5b9b6bd6312fddd3ceeed14aa71eaaa"
+  },
+  "qjs-wasi-reactor.wasm": {
+    "url": "https://github.com/quickjs-ng/quickjs/releases/download/v0.18.0/qjs-wasi-reactor.wasm",
+    "sha256": "8afa5d73287af5573613e15d5e633e91d8e096b40676f424f104087bc1416678"
+  }
+}
