@@ -88,9 +88,10 @@ owns delivery from the frozen export. The comparison needs a supported
 experimental readout for arbitrary schema data. A revised type or relation is
 useful only when the frozen reader and player can interpret its applicability
 and source support. The [belief, schema and gate work (#457)](https://github.com/CVX-Hull/enactive/issues/457)
-governs any production integration. The [belief-method proposal](belief-method-comparison.md)
-examines those methods on matched prefixes. Its results can inform that choice
-without becoming a prerequisite to it.
+governs any production integration. The [belief-method comparison](belief-method-comparison.md)
+freezes the `$0` matched-prefix replay protocol and `#1060`/`#998` conflict census
+under `#677` and records a `$0` feasibility stop deferring paid belief replay
+alongside `#681`. Its results inform `#457` without becoming a prerequisite to it.
 
 ### Learning feedback, freshness and integration
 

@@ -1,9 +1,9 @@
 ---
 owner: lead
 status: active
-date: 2026-11-08
+date: 2026-11-28
 scope: Evidence for comparing belief representations on matched observations
-review_trigger: New matched-case evidence changes the choice of a belief representation
+review_trigger: 'New matched-case evidence changes the choice of a belief representation or #666 reopens belief replay'
 ---
 
 # Research on belief under conflict
@@ -11,7 +11,7 @@ review_trigger: New matched-case evidence changes the choice of a belief represe
 This review examines how agent memory handles conflicting observations and what evidence
 could decide between qualitative revision and a numerical representation. It shares the
 [search method and read limits](research-curated-memory.md#brief-and-method) of the
-8 November review and includes the targeted recheck of 16 November.
+8 November review and includes the targeted rechecks of 16 November and 28 November 2026.
 
 ## Brief and method
 
@@ -30,10 +30,7 @@ empirical comparison; the newest relevant primary text read is a 2024-12 preprin
 
 ## Belief under conflicting observations
 
-The production representation remains open. The
-[belief comparison decision](decisions/owner-decisions.md#compare-belief-representations-on-matched-cases)
-calls for replaying matched cases with source-linked qualitative revision and a
-specified numerical belief model.
+*Current disposition:* [no belief value in the fact store](decisions/owner-decisions.md#no-belief-value-in-the-fact-store) remains in force for `#457`, and `#677` settled a `$0` replay protocol and feasibility stop in [belief-method comparison](design/belief-method-comparison.md) ([28 November 2026 decision](decisions/owner-decisions.md#belief-method-replay-scoping-and-feasibility-stop-677)). The earlier 8 November analysis and offline-test outline below are retained as research context; current packet, scoring, and reopen rules live in [belief-method comparison](design/belief-method-comparison.md#scoring-and-missing-observations).
 
 **Evidence on LLM-agent belief and conflict.**
 - *Bayesian updating with reliability* (S09, Nous; v1 2026-06-20 / v2 2026-07-16;
@@ -172,7 +169,7 @@ specified numerical belief model.
      Score calibration only for methods that produce probabilities.
    - *Budget.* Report calls, tokens and wall time beside each outcome. Account for
      extra calls from reliability estimation and adjudication when comparing costs.
-   - *Outcomes.* Accuracy of the predicted current value at later re-observation;
+   - *Outcomes (historical 8 November outline; superseded by the active `#677` scoring rule in [belief-method comparison](design/belief-method-comparison.md#scoring-and-missing-observations), which avoids raw small-`n` $L_1$ ECE/ICI).* Accuracy of the predicted current value at later re-observation;
      where a probability exists, Brier or log score with a reliability diagram and ECE
      with intervals; retrieval-miss rate; a double-counting stress (replay one
      observation n times; the score must not rise); legitimate-correction cost
@@ -198,18 +195,24 @@ specified numerical belief model.
 6. Staleness, pooling and calibration have mathematical foundations. Their validity
    and utility for curator memory need evidence from play traces.
 
+## 2026-11-28 open-horizon primary literature recheck
+
+A split open-horizon recheck for [`#677`](design/belief-method-comparison.md) (`15` newly verified primary sources `S31–S45` across formal provenance/scoring theory and empirical agent-memory systems; read scope: abstract and result summaries via web search, no full PDFs inspected) surfaces four evidence points and resulting engineering inferences:
+
+1. **Upstream extraction, write-op classification, and stale-competitor filtering (measured benchmarks; gameplay dominance is an inference).** On `FEB-30` (30 synthetic office-doc trajectories), write-op classification (`create`, `update`, `reinforce`, `supersede`) succeeded `20%` of the time and intrinsic store accuracy diverged from downstream QA by `16` percentage points (`S31`). On tested agent-memory benchmarks, decoupling extraction/assembly added `+10.8` percentage points (`+21` at 262K) whereas changing only the freshness/policy rule added `+2.0` percentage points (`0` at 262K) with a null paired McNemar test ($p = 0.45$) at `n = 45` (`S32`). On single-hop `FactConsolidation`, one obsolete competitor cut accuracy from `100%` to `44.6%` on a 7B model (`87.8%` on a 14B model) despite `100%` gold-fact presence (`S33`), and in a preregistered CTI entity-extraction audit `65.6%` of errors were scope/background contamination where one counterfactual misattribution flipped high-confidence verdicts over `95%` of the time (`S34`). *Inference for CDDA:* upstream extraction, write-op hygiene, and stale-competitor suppression must be held fixed and audited before attributing replay differences to belief-update arithmetic.
+2. **Correlated or relayed observations break naive evidential and Noisy-OR fusion.** Relaying shared origins ("data incest") and correlated multi-view observations spuriously collapse Subjective Logic uncertainty unless provenance deduplication or correlation-aware trust discounting is enforced (`S35`, `S36`). Second-order Dirichlet/Beta loss minimization yields relative regularization-dependent scores rather than calibrated absolute ignorance (`S37`, `S38`), and multi-candidate Noisy-OR updates (`S39`) remain sensitive to retrieval depth, decay, entrenched priors, and independence assumptions violated by correlated trajectory frames.
+3. **Non-stationary drift and state-dependent visiting.** On synthetic shifting-parameter probes, online LLM belief updates behaved like fixed-factor forgetting filters conflating evidence age with true drift (`S40`). On clinical longitudinal EHR data, state-dependent ("informative") visiting severely biased naive biomarker exposure-effect estimates unless visit intensity was modeled jointly (`S41`). *Transfer inference for CDDA:* because a player purposefully revisits containers and threats, fitting staleness or survival rates directly on gameplay traces risks analogous informative-visiting bias.
+4. **Small-`n` calibration summaries and abstention need joint proper-score accounting.** On clinical i.i.d. models, raw small-`n` $L_1$ calibration summaries (ICI/ECE) suffered substantial upward bias when true error was near zero (`S42`), single-turn confidence degraded across multi-step agent trajectories (`S43`), and accuracy-only scoring rewarded overconfident guessing over abstention (`S44`, `S45`).
+
 ## Weakest-evidence summary
 
 | Area | Strength | Why |
 | --- | --- | --- |
-| Belief under conflict: decay, pooling, calibration, reliability without ground truth | Very thin for agent memory | The primary foundations establish methods. No LLM-agent source estimates per-type staleness rates, and one benchmark builds in its reliability signal |
+| Belief under conflict: decay, pooling, calibration, reliability without ground truth | Very thin for agent memory | Primary foundations establish methods, and 2025–2026 negative results confirm that upstream extraction, write-op classification, and stale-competitor filtering dominate update arithmetic; no agent study validates per-type staleness or calibrated numerical fusion on small clustered gameplay corpora |
 
 ## Sources
 
-The table covers the **2026-11-08 literature search**. The **2026-11-16 targeted
-recheck** covers Jøsang, Green et al., Gneiting and Raftery, the NIST censoring
-guidance and Gelman. Their specific read scopes and transfer limits are in the
-[belief-method comparison](design/belief-method-comparison.md#primary-foundations-and-what-they-support).
+The table covers the **2026-11-08 literature search** (`S09–S25`) and the **2026-11-28 open-horizon recheck** (`S31–S45`, abstract and result summary via web search). The **2026-11-16 targeted recheck** covers Jøsang, Green et al., Gneiting and Raftery, the NIST censoring guidance, and Gelman; their read scopes and transfer limits live in [belief-method comparison](design/belief-method-comparison.md#primary-foundations-and-what-they-support).
 
 Dates are the arXiv abs-page submission history. "Extractor" =
 text retrieved through the fetch tool and queried for stated sections (see the [read scope](research-curated-memory.md#brief-and-method)); "first 100k of N" means the remainder was not read and no claim rests on it.
@@ -224,5 +227,20 @@ text retrieved through the fetch tool and queried for stated sections (see the [
 | S15 | Single and Multi Truth Data Fusion using LLMs, arXiv 2606.28062 | v1 2026-06-26 (only version) | Stated sections via extractor | Three tabular datasets vs classical truth discovery; single runs; model variance |
 | S16 | Jøsang, Cumulative and Averaging Fission of Beliefs, arXiv 0712.1182 | v1 2007-12-07 (only version) | Stated sections via ar5iv extractor | Definitions only; **RECENCY** |
 | S25 | Multimodal Learning with Uncertainty Quantification based on Discounted Belief Fusion, arXiv 2412.18024 | v1 2024-12-23 / v2 2025-03-28; AISTATS 2025 (PMLR 258), peer-reviewed; **RECENCY** | Stated sections via extractor | Five small datasets, 10 seeds per experiment; neural classifiers; hyperparameters tuned on one baseline |
+| S31 | Beyond Downstream QA (FEB-30), arXiv 2610.22209 | 2026-10-15 | Abstract and result summary via web search | 30 fact-evolution trajectories; 16 pp intrinsic-vs-QA divergence; 20% write-op classification accuracy; synthetic office docs |
+| S32 | Reliable Post-Retrieval Assembly for Agent Memory, arXiv 2606.01435 | 2026-05 / rev 2026-08; COLM 2026 Workshop | Abstract and result summary via web search | Extraction/assembly decoupling +10.8 pp (+21 pp at 262K) vs policy-rule tweak +2.0 pp (0 at 262K); LongMemEval n=45 McNemar p=0.45 |
+| S33 | When Retrieval Is Not Enough: Obsolete Facts in Agent Memory, arXiv 2610.36308 | 2026-10; NeurIPS 2026 PALM | Abstract and result summary via web search | Expanding BM25 64→512 drops accuracy 45%→32% with 100% gold presence; 1 obsolete competitor drops 100%→44.6% (7B) / 87.8% (14B) |
+| S34 | From Unreliable to Usable: Decomposing Failure Modes and Confidence Signals in LLM Entity Extraction, arXiv 2610.20417 | 2026-10-14 | Abstract and result summary via web search | Preregistered extraction audit; 65.6% scope/background contamination; single misattribution sentence flips high-confidence verdicts >95% |
+| S35 | Provenance-Aware Belief Updating in Human-AI Feedback Loops (LQET), arXiv 2610.13008 | 2026-10-09 / rev 2026-10-27 | Abstract and result summary via web search | Shows naive relay fusion double-counts shared origins; synthetic binary relay benchmark requiring training |
+| S36 | Correlation-Aware Evidential Fusion for Trusted Multi-View Classification (CAFE), arXiv 2611.33900 | 2026-11-25 | Abstract and result summary via web search | Confirms naive Subjective Logic fusion fails under correlated views without correlation constraints and trust discounting |
+| S37 | Is Epistemic Uncertainty Faithfully Represented by Evidential Deep Learning Methods?, arXiv 2402.09056 | 2024-02-20; ICML 2024 | Abstract and result summary via web search | Proves second-order Dirichlet/Beta loss identifiability failures; epistemic scores are relative, not calibrated absolute ignorance |
+| S38 | Evidential Deep Learning is not Evidential Learning, doi:10.1007/978-3-032-23833-7_2 | 2026-02; IDA 2026 | Abstract and result summary via web search | Separates second-order risk minimization from Dempster–Shafer; monotonic epistemic reduction is not guaranteed |
+| S39 | Belief Memory (BeliefMem), arXiv 2605.05583 | 2026-05-07 | Abstract and result summary via web search | Noisy-OR multi-candidate beliefs aid partial-observability recovery (~60.8% vs ~33.3%); assumes independent observations and sensitive to K, decay |
+| S40 | Large Language Models as Discounted Bayesian Filters, arXiv 2512.18489 | 2025-12 | Abstract and result summary via web search | Online LLM updates act as fixed-factor forgetting filters, conflating evidence age with true environmental drift |
+| S41 | Analyzing Longitudinal EHR Data with Clinically Informative Visiting Process, arXiv 2410.13113 | 2024-10 / rev 2025-05 | Abstract and result summary via web search | Clinical EHR study: state-dependent ("informative") visiting biases naive longitudinal biomarker exposure-effect estimates without joint visit modeling |
+| S42 | Correcting the Upward Bias of Calibration Summaries, arXiv 2611.33846 | 2026-11-25 | Abstract and result summary via web search | Proves raw small-n L1 calibration summaries (ICI/ECE) suffer substantial upward bias when true error is small |
+| S43 | Agentic Confidence Calibration (HTC), arXiv 2601.15778 | 2026-01-22 | Abstract and result summary via web search | Single-turn confidence calibration breaks across multi-step trajectories; process-level features reduce trajectory ECE |
+| S44 | When Guessing is Rewarded: Distributional Uncertainty Scoring, arXiv 2510.04302 | v2 2026-10-01; NeurIPS 2026 E&D | Abstract and result summary via web search | Accuracy-only scoring rewards overconfident guessing over abstention; requires joint uncertainty/abstention scoring |
+| S45 | The Missing "I Don't Know", arXiv 2609.17686 | 2026-09-15; AACL-IJCNLP | Abstract and result summary via web search | Position synthesis advocating joint triple-scoring, abstention-rate, and calibration reporting |
 | X2 | Search-snippet leads: Mem-T, AdaMem, AutoSchemaKG, 2609.22133, quallmer, CLARIFY, 2506.02509, 2401.03426, Yao et al. 2024, Haenni, Dezert-Tchamova, CHI 2026 dashboard, 2608.20597, Singapore Consensus, Letta/vendor blogs, Jøsang-Pope 2012, 1805.01388 | various | Snippet only (1805.01388 PDF unreadable) | **Support no conclusion**; vendor items excluded |
 | X3 | Unreadable or unretrieved foundations: Zadeh 1979 memo (scan), Jøsang 2009 slides, Dezert-Tchamova, evidence-based subjective logic flow paper, Dawid–Skene, Kaplan–Meier, Rissanen, Krippendorff, Fellegi-Sunter, Sheridan, Endsley, McClelland, Soar/ACT-R, Tulving | various | **Not read** | No conclusion rests on them |

@@ -1,196 +1,109 @@
 ---
 owner: lead
-status: proposed
-date: '2026-11-16'
-scope: 'Compare provenance-aware belief revision and mathematical uncertainty methods on real CDDA visible-trace replay, with staged mechanical checks and later decision-use tests. No production belief choice, paid study or model switch is authorized.'
-review_trigger: 'A multi-day standard-build campaign under #136 produces contested or retracted belief revisions or recurrence friction across starts that makes #666, #677 or #681 decision-relevant, or the production belief decision or comparison evidence changes'
+status: active
+date: '2026-11-28'
+scope: 'Approved $0 CDDA belief-method replay protocol, #1060/#998 revision-and-conflict census, and feasibility stop deferring paid replay and tools/recurrence_research/ edits under #666'
+review_trigger: 'A recurring curator failure survives provenance-hygiene, scope, and extraction fixes and an owner-named decision reopens #666 under C-STUDY and C-SPEND'
 ---
 
 # Belief methods that earn their cost in CDDA
 
 ## At a glance
 
-Which belief method helps the curator retract wrong inferences and give the
-player better answers? The proposal compares source-linked prose, qualitative
-revision and numerical belief on matched CDDA evidence. Whether numerical
-belief improves predictions or changes decisions remains unknown.
+- **Question.** On the sealed `#1060` (`curator-knowledge/5`) and `#998` (`curator-knowledge/4`) corpora, can provenance-aware belief-method replay separate qualitative revision from numerical uncertainty (Subjective Logic, Beta, decay) in a way that informs `#457`?
+- **Approved disposition ([28 November 2026 decision](../decisions/owner-decisions.md#belief-method-replay-scoping-and-feasibility-stop-677)).**
+  1. **Close `#677` at `$0` with a frozen replay protocol and a feasibility stop.** Across both sealed worlds (`n = 2` already-inspected worlds in `1` scenario profile, `0` reserved unseen worlds, `0` independent label groups), `#1060` (`v0–v39`) contains **`0` genuine empirical revisions**, **`0` `contradicts` edges**, and **`0` `contested` states**; `#998` (`v0–v101`) also contains **`0` `contradicts` edges** and at most `1` state-conditioned control correction. Paid offline replay and edits to `tools/recurrence_research/` (`R-CONTROL-BLOAT`, `R-STUDY-OVERRUN`) are **deferred**, and parent [#666](https://github.com/CVX-Hull/enactive/issues/666) returns to parked backlog behind the sequenced `C-STUDY` / `C-SPEND` reopen gate.
+  2. **Production consequence for `#457`.** [No belief value in the fact store](../decisions/owner-decisions.md#no-belief-value-in-the-fact-store) stays in force: nothing in either world supports adding numerical belief fields (and absence of conflicting-origin cases does not claim numerical methods are useless — `R-FALSE-CLAIM`). The real failures exposed in `#1060` and `#998` — grooming link-repair churn, the erroneous `v38` `depends_on` retirement, entity/scope ambiguity, and end-of-run coverage cursor lag — are extraction, scope, and provenance-hygiene defects routed to existing `#387` / `#457` curator work, not a belief-calculus choice.
+- **Parent policy.** Claims that delivered memory improves gameplay come only from campaign outcomes under [#136](https://github.com/CVX-Hull/enactive/issues/136) ([decision](../decisions/owner-decisions.md#memory-benefit-measured-in-campaigns)). Shared blinded-packet, `ordinary_exposure`, and `unknown`-label rules live in [assessing memory during CDDA play](delayed-memory-assessment.md).
 
-The [memory study (#666)](https://github.com/CVX-Hull/enactive/issues/666)
-is revisited when multi-day standard-build campaigns under the
-[player-owned campaign outcome (#136)](https://github.com/CVX-Hull/enactive/issues/136),
-of which [#998](../acceptance/2026-11-26-multi-day-standard-build-campaign-998.md) is the first, supply
-contested or retracted belief revisions that make a belief-method comparison
-decision-relevant (the bounded [`#963` live validation](../acceptance/2026-11-25-wave3-wave4-live-validation-963.md)
-left too few conflict cases; see the
-[20 November owner decision and 25 November grooming note](../decisions/owner-decisions.md#memory-benefit-measured-in-campaigns)).
-Then the owner can reconsider whether the proposed
-[belief-method comparison (#677)](https://github.com/CVX-Hull/enactive/issues/677)
-is warranted. Any claim of benefit from delivered memory comes from campaign
-outcomes under #136.
+## Sealed-corpus revision and conflict census (`#1060` and `#998`)
 
-The [measurement audit](../acceptance/2026-11-16-experiment-measurement-review.md)
-informs all-assigned scoring, exposure and unknowns, and the distinction between
-justified verification and avoidable lookup.
+Direct inspection of every tagged `facts.jsonl` across `#1060` (`Marysville`, `curator-knowledge/5`, 40 commits `v0–v39`) and `#998` (`Francis Mills`, `curator-knowledge/4`, 102 commits `v0–v101`) plus selected sealed frames and host traces establishes the exact tag-derived census below:
+
+| World & store | Store totals & edges | Exact tag-derived classification | Key boundary finding |
+| --- | --- | --- | --- |
+| **`#1060` (`Marysville`, `curator-knowledge/5`, `v0–v39`)** | `257` records (`243` facts + `14` article revisions): `140` active, `101` ended, `12` superseded (`7` facts + `5` additive-only article revisions), `4` retracted (`3` `corrected`, `1` `wrong`), **`0` contested**, **`0` `contradicts`** edges (`314` `depends_on`, `51` `see_also`). | `7` grooming link repairs (`3` `corrected` retractions + `4` `restated` supersessions: `6` byte-identical text — `3` of which also changed their citation lists — plus `1` `"still showed"` → `"showed"` edit); `100` keyed `superseded_reason: "changed"` records (`81` `state` readings + `19` `synthesis` rollups; `3` of the `81` were inspection refinements rather than world changes: white vehicle → Luxury Sedan, frozen-water sighting → restroom toilet, crawler re-sighting); `1` separately retired synthesis (`ended` on pot inspection `-13814`); `3` confirming live `restated` fact re-observations (`v30`, `v35`) + `5` additive article revisions; `1` erroneous retirement (`v38` `brazier-wait-wet-cold-outcome`); **`0` genuine empirical revisions**. | `v38` retired a valid historical outcome solely because an upstream mutable fire reading ended (`-15755` ashes). A03 curator coverage stopped at op `371`, before the fatal V6 heater frames at ops `376`, `381`, and `385`. *(Clarifies [`campaign-1060.md`](../acceptance/2026-11-28-fresh-world-continuous-memory-campaign-1060.md): `v23` miner/barn supersessions were identical-text link repairs, not revisits.)* |
+| **`#998` (`Francis Mills`, `curator-knowledge/4`, `v0–v101`)** | `610` records (`341` facts + `269` article revisions across `17` slugs): `336` active facts, `3` ended, `1` superseded, `1` retracted, **`0` `contradicts`** edges (`2` `depends_on`, `602` `see_also`). | `3` temporal endings (pickup/inspection); `1` identical-text restatement (`v12–v13`); `1` retraction (`hauling-ground-oversized-tool` → `hauling-menu-stop-and-select`). | Raw frames `-22820` (not hauling: `\` = `"Haul everything"`, `h` = greyed `"Stop hauling"`) and `-23226` (hauling: `\` = `"Stop hauling"`, `h` = `"Haul everything"`) show key bindings swap by hauling state — giving at most `1` state-conditioned control correction and **`0` conflicting-origin source-reliability cases**. |
+
+### Six-regime coverage across `#1060` and `#998`
+
+| Required evidence regime | Coverage in `#1060` + `#998` | Directly verified counts and limits |
+| --- | --- | --- |
+| Repeated descriptions of one event | Abundant | `7` grooming link-repair copies re-citing earlier frames; `19` supply-summary rollups. |
+| New re-observation | Confirming only (`0` contradicting) | `3/3` live confirming fact re-observations (bottle + tablets at `v30`, tablets at `v35`), `1/1` gap closure (`v32`), and `5/5` additive-only article revisions. |
+| Visible counterevidence against an earlier stored claim (conflicting origins) | **Absent (`0` cases)** | Only standalone negative outcomes (`brazier-wait-wet-cold-outcome`, immediate chlorine refusal, uncrushable ice without tools) and `#998`'s state-conditioned hauling menu exist. Independent origins disagreeing on the same scoped proposition never occur. |
+| Changed applicability | Present, sparse | Brazier lit → ashes → relit; stick on brazier; frozen water vs. rock crushing; `#998` hauling state. |
+| Scope or identity uncertainty | Present, few | V6 Sports Sedan vs. eastern Luxury Sedan (both 2.8 L V6); frozen restroom stack vs. central-toilet liquid water; `#998` hauling state. |
+| Later query needing an older distinction | Present, few | A03 requests `85–88` (sedan heater), `123` (toilet water), `420`/`422` (head injury). |
+
+Across both inspected worlds, discovery audited `8` named candidate questions clustered into `6` dependence groups (`A01` brazier wait, `#998` hauling menu, `A03` Luxury Sedan warming, `A03` central-toilet liquid water, `A03` brazier burning and stick on return, `A02`/`A03` frozen-water pickup, and `A03` V6 fatal heater horizon); **`0/8`** contain conflicting independent origins that could separate numerical evidential fusion from provenance-aware qualitative revision.
 
 ## Primary foundations and what they support
 
-Targeted retrieval/read date: **16 November 2026**. These are foundational mechanisms,
-not a new SOTA survey or evidence of CDDA benefit. Earlier agent-memory evidence and
-its limitations remain in [the review of belief under conflict](../research-belief-under-conflict.md).
+Targeted primary-source checks cover **16 November 2026** (foundational methods below) and **28 November 2026** (`15` newly verified 2024–2026 formal and empirical sources, `S31–S45`, in [research on belief under conflict](../research-belief-under-conflict.md#2026-11-28-open-horizon-primary-literature-recheck)). The 2026-11-28 recheck surfaces four constraints inferred for `#677`: on tested agent-memory and extraction benchmarks, write-op, assembly, stale-competitor, and scope-contamination errors outweigh freshness-policy tweaks; correlated or relayed views break naive evidential and Noisy-OR fusion without provenance deduplication; state-dependent visiting biases longitudinal exposure-effect estimates (flagging a parallel risk for CDDA staleness fits); and raw small-`n` $L_1$ calibration summaries suffer upward bias.
 
 | Source and read scope | Applicable idea | Limit in our system |
 | --- | --- | --- |
-| Jøsang, [Subjective Logic](https://www.openphilanthropy.org/wp-content/uploads/Josang2013.pdf), 18 February 2013 draft, §§3.1.1–3.1.3 and 4.7 | Explicit opinion/evidence parameters and fusion operators | Specify the proposition, prior, observation likelihood and dependence before treating weights as evidence; cumulative fusion is not appropriate merely because two citations differ |
-| Green et al., [Provenance Semirings](https://www.cs.ucdavis.edu/~green/papers/pods07.pdf), PODS 2007, §§2–4 | Track alternative and shared derivations | A small origin/dependency graph is sufficient to test the idea; lineage is neither truth nor numerical independence |
-| Gneiting and Raftery, [Proper Scoring Rules](https://sites.stat.washington.edu/raftery/Research/PDF/Gneiting2007jasa.pdf), JASA 2007, §§1–3 | Score probabilistic predictions against their realized outcomes | Lower loss does not establish calibration on unobserved situations or better game decisions; label error remains |
-| [NIST censoring guidance](https://www.itl.nist.gov/div898/handbook/apr/section1/apr131.htm), retrieved 16 November 2026, exact/readout/interval examples | Distinguish exact event times, intervals and right censoring | Gameplay revisits are selected, conditions can change back, and a source statement becoming wrong is not necessarily an irreversible failure |
-| Gelman, [Multilevel Modeling: What It Can and Cannot Do](https://www.stat.columbia.edu/~gelman/research/published/multi2.pdf), 2006, §§2–3 | Partially pool sparse groups | Pooling can transfer a wrong assumption; types/profiles do not become exchangeable because their names are similar |
+| Jøsang, [Subjective Logic](https://www.openphilanthropy.org/wp-content/uploads/Josang2013.pdf), 18 February 2013 draft, §§3.1.1–3.1.3 and 4.7 | Explicit opinion/evidence parameters and fusion operators | Specify proposition, prior, observation likelihood, and dependence before treating weights as evidence; distinct citations do not establish the independence required for cumulative fusion. |
+| Green et al., [Provenance Semirings](https://www.cs.ucdavis.edu/~green/papers/pods07.pdf), PODS 2007, §§2–4 | Track alternative and shared derivations | A small origin/dependency graph suffices to test duplicate resistance; lineage is neither truth nor numerical independence. |
+| Gneiting and Raftery, [Proper Scoring Rules](https://sites.stat.washington.edu/raftery/Research/PDF/Gneiting2007jasa.pdf), JASA 2007, §§1–3 | Score probabilistic predictions against realized outcomes | Lower loss does not establish calibration on unobserved situations or better gameplay decisions; label error and selection bias remain. |
+| [NIST censoring guidance](https://www.itl.nist.gov/div898/handbook/apr/section1/apr131.htm), retrieved 16 November 2026, exact/readout/interval examples | Distinguish exact event times, intervals, and right censoring | Gameplay revisits are state-dependent (informative visiting), conditions can reverse, and staleness is not necessarily refutation. |
+| Gelman, [Multilevel Modeling: What It Can and Cannot Do](https://www.stat.columbia.edu/~gelman/research/published/multi2.pdf), 2006, §§2–3 | Partially pool sparse groups | Pooling can transfer wrong assumptions; types or profiles do not become exchangeable merely because names look similar. |
 
-### Subjective logic is partly a representation comparison
+### Subjective logic and Beta form one numerical arm under matched inputs
 
-For a binary opinion `(b,d,u,a)`, `b+d+u=1` and projected probability is `b+a*u`.
-For finite nonnegative evidence weights r,s, W > 0 and 0 < a < 1:
+For a binary opinion `(b, d, u, a)` with `b + d + u = 1`, projected probability `b + a * u`, finite nonnegative evidence weights `r, s`, `W > 0`, and `0 < a < 1`:
 
 ```text
-b = r/(r+s+W)    d = s/(r+s+W)    u = W/(r+s+W)
-alpha = r+W*a    beta = s+W*(1-a)
-b+a*u = alpha/(alpha+beta)
+b = r / (r + s + W)    d = s / (r + s + W)    u = W / (r + s + W)
+alpha = r + W * a      beta = s + W * (1 - a)
+b + a * u = alpha / (alpha + beta)
 ```
 
-Thus the mapped Beta and binomial opinion agree under matched inputs. An experiment
-must not count different labels for the same update as independent predictive methods.
-Unknown support and balanced substantial support/refutation can share a mean but differ
-in evidence strength. Low u also does not mean conflicting evidence has been resolved.
-A reader-presentation comparison is separate from a changed likelihood/fusion policy.
-The primary mapping is mathematical; whether game observations justify its inputs is
-an empirical question. An LLM-emitted number is not calibrated evidence by definition.
+At fixed `(a, W)`, the Beta parameters and finite opinion are interconvertible and produce identical expected probabilities. An experiment must treat matched Beta and Subjective Logic as **one equivalence-controlled numerical arm**, not two independent predictive methods. Unknown support and balanced substantial support/refutation share mean `a = 1/2` while differing in evidence strength, and low `u` does not resolve conflict. A changed fusion, source-reliability, or transition model is a separate numerical hypothesis; a changed display or abstention policy is a separate reader-presentation intervention. Unit Beta counts require identified Bernoulli trials for a common propensity, which repeated frames about one fixed CDDA fact do not supply.
 
-## Competing methods and controlled factors
+## Frozen `$0` replay protocol and arm boundaries
 
-Keep the claim representation, extraction, source packets, questions and downstream
-reader fixed for the first comparison. Change the belief/revision layer only. Later,
-test the selected belief method across representation variants; do not begin with a
-belief × schema × model factorial that makes costs and attribution unmanageable.
+If `#677` is reopened under `#666`, replay reuses the three-view blinded packet (`prefix-only replay view`, `blinded grading view` with opaque frame aliases, and `private attribution view`), `ordinary_exposure` strata, and `harness/evaluation/core/` seams defined in [assessing memory during CDDA play](delayed-memory-assessment.md#what-to-capture-and-when).
 
-| Method | What changes | Why include it |
+### Status of the `#735` mechanical baseline (`tools/recurrence_research/`)
+
+- `tools/recurrence_research/belief.py`, `belief_replay.py`, and `data/recurrence-research/belief-replay-cases.json` ([case inventory](../acceptance/2026-11-17-belief-replay-case-inventory.md)) remain **untouched** (`R-CONTROL-BLOAT`) as the historical `#735` mechanical check of exact rational arithmetic, repeat-origin invariance, and retraction.
+- `belief-replay-fixture/1` cannot serve as `#677`'s blinded packet: it contains only `5` pre-`/5` fixtures (`#397`, `#711`; `0` cases from `#998` or `#1060`), hard-codes `W = 2, a = 1/2`, counts distinct origins `(r, s)` and derives verdicts from `bool(r), bool(s)` (producing identical qualitative and numerical readouts across all `12` checkpoints by construction), and exposes raw source IDs and pre-authored applicability lists.
+
+### Extraction, attribution, and competing arms
+
+1. **Frozen prefix-only extraction and anti-leakage rules:**
+   - Freeze each proposition, entity/scope, action condition, cutoff request/operation, and finite observation horizon independently of method outputs.
+   - Hold one common, versioned prefix-only extraction set fixed across all arms for the fixed-extraction comparison (reserving model-mediated extraction and joint updating as a separate audit).
+   - Explicitly separate **link repairs** (inspecting both text and citation deltas — byte-identical text alone is insufficient), **temporal endings**, **erroneous retirements**, **repeated reports of one origin**, and **genuine empirical revisions**. Never use store lifecycle tags (`corrected`, `wrong`, `ended`) as ground-truth labels.
+   - Pin article reads to the exact store revision read at cutoff (never join on final slug state, which leaks later outcomes), pass all frame/citation references in tool results, receipts, and article text through the same opaque aliasing boundary, and derive endpoint grading from sealed trace frames rather than end-of-run store snapshots (which miss frames past the curator coverage cursor).
+2. **Competing arms (holding representation, extraction, packets, and reader fixed):**
+
+| Arm | What changes | Control role |
 | --- | --- | --- |
-| Source-linked prose with supersession | Existing-style text plus its known references; preserve explicit unknowns | Main practical comparator; no invented probability required |
-| Provenance-aware qualitative revision | Track original observation IDs and dependent claims; distinguish support only, refutation only, both and neither within scope | Test duplicate resistance, alternative supports, conflict and retraction without a numerical calculus |
-| Evidence model with Beta/opinion views | Specify target and observation model; retain support/refutation strength and prior; apply dependence-aware updates | Compare predictive behavior to simpler methods; matched Beta/opinion arithmetic is an equivalence control |
-| Optional staleness model | Add a development-fitted conditional applicability/change model, including an aging-off comparator | Test whether time or observed changes improve applicability, rather than silently decaying all facts |
-| Optional partial pooling | Share estimated parameters between justified development groups; compare no pooling and full pooling | Test sparse-data gains and negative transfer; do not assume a learned type hierarchy supplies reliable statistical groups |
+| **Source-linked prose with supersession** | Text claims plus recorded provenance and explicit `unknown`; no numerical belief layer. | Main practical comparator. |
+| **Provenance-aware qualitative revision** | Tracks original observation IDs and two-strength `depends_on` (`curator-knowledge/5` semantics); distinguishes `supported`, `refuted`, `conflicting`, and `unknown` within scope without letting mutable-dependency expiry erase directly cited historical outcomes. | Tests duplicate resistance, dependency hygiene, and conflict preservation without numerical arithmetic. |
+| **Equivalence-controlled numerical evidence model (Beta / Subjective Logic)** | Retains positive/negative origin-deduplicated evidence weights `(r, s)` and prior `(a, W)` under an externally specified observation and dependence model; Beta and binomial opinion act as one matched arm. | Tests whether specified numerical weights improve forecast or decision loss beyond qualitative revision. |
+| **Optional staleness and partial-pooling controls** | Adds a development-fitted conditional applicability model (with aging-off comparator) or partial pooling across justified groups, evaluated prospectively on held-out lineages. | Tests temporal drift and sparse-group transfer while guarding against informative-visiting bias and negative transfer. |
 
-All methods get the same permitted observations. Exact replay of one origin adds no
-new support; different frames may still share an error cause. Do not infer source
-reliability from LLM confidence or judge agreement alone. Treat extraction errors,
-unknown identity and ambiguous conditions separately from belief-update arithmetic.
-Dempster–Shafer, latent truth-discovery models, general POMDP filtering and full
-provenance algebra are extension candidates only after a concrete baseline failure.
+3. **Separate reader-use comparison:** Hold evidence, belief model, and query/cost ceilings fixed while varying presentation (e.g., Beta vs. opinion fields or abstention thresholds) so a presentation gain is never misattributed to a superior posterior.
 
-## Staged tests
+## Scoring and missing observations
 
-### Mechanical checks: no model, no gameplay
+Aligned with [assessing memory during CDDA play](delayed-memory-assessment.md#what-to-capture-and-when):
 
-The [matched case inventory](../acceptance/2026-11-17-belief-replay-case-inventory.md)
-defines the scoped development fixtures and identifies the observation-model gaps.
-The [matched offline belief replay (#735)](https://github.com/CVX-Hull/enactive/issues/735)
-uses the [replay implementation](../../tools/recurrence_research/belief_replay.py)
-and [fixed input cases](../../data/recurrence-research/belief-replay-cases.json)
-to check projections, repeat-origin invariance and retraction. Supplied weights
-test the mechanics. A predictive comparison needs enough observable cases and
-an observation model that justifies its weights.
+- **Computable cross-arm adoption comparison (qualitative vs. numerical):** Because the qualitative baseline emits discrete states (`supported`, `refuted`, `conflicting`, `unknown`) rather than raw probabilities, any adoption comparison between a numerical arm and the qualitative baseline must predeclare **either** (a) a frozen **common decision/answer loss** mapping every arm's output onto the same finite answer/abstention set with explicit wrong-answer and abstention penalties, **or** (b) a frozen, development-fitted **forecast readout** mapping every compared arm (including qualitative states) to probabilities before held-out scoring.
+- **Primary probabilistic loss and common adjudicable set:** For probabilistic forecasts (numeric arms, or all arms under a frozen forecast readout), predeclare Brier loss as the primary strictly proper score on the **common adjudicable binary target set** defined solely by the frozen blinded frame-grading rules (independent of whether any arm answered, abstained, or retrieved); log loss may be secondary with frozen numerical clipping. Score both a frozen always-issued forecast and any separate abstention policy so abstaining cannot hide hard cases.
+- **All-assigned coverage and paired unresolved-outcome bounds:** Keep every assigned packet in coverage and report **paired best- and worst-case loss differences** over **every unresolved binary endpoint — explicitly including both `unknown` and unresolved `conflicting` targets —** using the same possible binary outcome for both arms on each unresolved target. Qualitative `unknown` is never converted to `negative` or `p = 0.5`; an unresolved `conflicting` state supplies no binary label by itself.
+- **Calibration and selection-bias limits:** Do not rely on raw small-`n` $L_1$ calibration summaries (ECE/ICI) on clustered CDDA lineages (which carry upward finite-sample bias); report reliability diagrams, per-lineage descriptives, proper-score decompositions, revision accuracy, unsupported confident answers, delayed correction, retrieval usefulness, and complete resource cost. Complete-case loss describes the selected set of visibly revisited endpoints, not an unbiased population rate or live gameplay benefit (`#136`). Do not score a posterior credible interval as if a single binary outcome revealed latent probability.
 
-### Matched CDDA prefix replay: first method evidence
+## Feasibility stop and sequenced reopen gate (`C-STUDY`, `C-SPEND`)
 
-Build a small development inventory spanning actual visible evidence demands:
-repeated descriptions of one event; new re-observation; visible counterevidence;
-changed applicability; scope/identity uncertainty; and later queries requiring an older
-distinction. Record absent regimes honestly. No save/engine oracle or external game
-knowledge supplies assertion truth. Repeat-origin packet checks may repeat an existing
-source reference but add no fabricated game observation.
+- **`$0` feasibility stop verdict (`R-STUDY-OVERRUN`, `R-CONTROL-BLOAT`):** `#677` stops at `$0` because the current corpus has `n = 2` already-inspected worlds in `1` scenario profile, `0` reserved unseen worlds, `0` independent blinded label groups, **`0` conflicting-origin cases**, no externally justified observation model `(r, s)`, and no pending `#457` production decision waiting on a replay score. Paying for additional outputs or labels on these two worlds would leave held-out world count at zero and settle no deployment choice.
+- **Sequenced reopen gate under parked parent `#666` ([`C-STUDY`](../controls.md), [S-EVIDENCE](../standards/evidence.md)):**
+  1. **Reopen planning:** only when a recurring, decision-relevant curator error survives provenance-hygiene, scope/entity, and extraction fixes and the owner names a concrete reader or representation choice, target population, minimum useful improvement, and latency/cost limit.
+  2. **Pre-dispatch feasibility and spend gate (`C-STUDY`, `C-SPEND`):** before broader spend, complete an **affordable sample-size check** grounded in expected adjudicable yield across independent whole worlds (spanning more than one start profile, reserved *before* inspection), pass a **reviewed end-to-end pilot unit** exercising the three-view blinded packet, freeze **preset stop rules** and the complete price (world acquisition, failed/unadjudicable cases, extractor/reader/judge calls), and obtain explicit owner `C-SPEND` approval before dispatch.
+  3. **Qualification and adoption gate:** require two independent blinded label groups scoring frozen packets before claiming qualification. A numerical candidate earns consideration only if its paired gain over the simpler qualitative baseline on the predeclared common decision loss (or frozen forecast readout) clears **both** the paired unresolved-outcome bounds **and** a predeclared **world-level sampling-uncertainty criterion** across independent worlds, after revision-pinned extraction and presentation controls. Any persisted store change still requires its own owner decision and coordinated `S-MIGRATION`.
 
-For every preassigned question, freeze the proposition, conditions, observation horizon
-and answerability rule independently of method outputs. Methods see a prefix only;
-predictions are sealed before the future frame. Construct support/refutation events
-from one common, versioned extraction set for all methods, then separately evaluate
-model-mediated extraction and joint updating. Oracle correctness or independent source
-reliability is not silently granted to an arm.
-
-Two comparisons answer different questions:
-
-1. **Evidence/update comparison:** identical inputs and prediction targets, with a fixed
-   readout path. Score probability predictions from numerical methods, and answer/revision
-   behavior from all methods. Qualitative unknowns are not converted to probability .5.
-2. **Reader-use comparison:** hold the reader, evidence, belief model and query/cost
-   allowances fixed while varying the presentation, such as matching Beta and opinion
-   fields. A presentation gain is not a superior posterior.
-
-Use whole-world/lineage development, selection and final splits; copies, questions and
-multiple moments remain nested. Shared-source transformations remain in one partition.
-Current archives can develop the protocol; only untouched or newly acquired CDDA
-sources can support a later generalization claim. Price acquisition and every
-extractor, updater, reader and judge call before requesting the study envelope.
-
-### Scoring and missing observations
-
-For numeric methods, predeclare Brier loss as the primary predictive loss on the same
-adjudicable target set; log loss may be secondary with its exact numerical treatment
-frozen. Report reliability diagrams and coverage, without calling a low mean loss proof
-of calibration. Score both a frozen always-issued forecast and any separate abstention
-policy so abstaining cannot hide difficult examples. For every method, report revision
-accuracy, unsupported confident answers, delayed correction, retrieval usefulness,
-error versus answer coverage, resource use and per-regime failures.
-
-Source labels are fallible: freeze the frame-based codebook and independent/blinded
-judging before method comparison; keep `cannot_tell` and agreement visible. The primary
-score population is defined by common target/label rules, not whether an arm answered,
-retrieved or the player happened to use a fact. Missing outcomes remain in accounting
-and coverage. Conclusions concern judged player-visible outcomes, not hidden engine
-truth; no requested additional owner labeling or evaluator-to-curator feedback follows.
-
-Do not score a posterior credible interval as if a single binary outcome revealed the
-latent probability. Validate any interval-coverage claim against an identifiable target
-and a justified model, or leave it unclaimed.
-
-A revisit showing changed applicability usually bounds a change somewhere between
-observations; it does not identify an exact change time. A later agreement does not
-prove uninterrupted validity. Informative revisits and possible reversals can defeat a
-simple survival model. Start with prediction conditional on observed prefixes; admit a
-survival/interval-censoring model only after specifying its event and observation process.
-No extrapolation to never-revisited facts is identified by those selected logs alone.
-
-### Later player decisions: separate benefit test
-
-If the memory study is revisited, a supported CDDA pilot is a proposed way to
-test whether a useful replay candidate changes live decisions.
-Hold the player model, effort and route frozen in the package, other role
-configurations, natural player context, source assignments and resource
-ceilings equal across arms. Compare visible progress, wrong or stale advice
-use, information request cost, wall latency and complete cost on all
-assigned trials. A logged choice only supplies an effect for the action
-actually tried. Let the player choose ordinary inputs from genuine evidence.
-Cheaper-player trials follow the
-[responsiveness outcome (#164)](https://github.com/CVX-Hull/enactive/issues/164).
-[Player host operations](../operations/player-host.md)
-
-The production calculus is an owner decision under the
-[belief, schema and gate work (#457)](https://github.com/CVX-Hull/enactive/issues/457).
-Replay measures proposed decisions. A claim-deciding comparison requires a frozen
-analysis, world-level uncertainty, a practical threshold, multiplicity handling
-and affordable power. A smaller pilot supports exploratory findings.
-
-## Delivery and existing owners
-
-The comparison reuses the [source and packet preparation (#668)](https://github.com/CVX-Hull/enactive/issues/668)
-and needs the [recorded knowledge and public-report reader (#689)](https://github.com/CVX-Hull/enactive/issues/689)
-for its input evidence. The [player-ownership migration (#463)](https://github.com/CVX-Hull/enactive/issues/463)
-defines what the player writes. The replay supplies evidence for the belief choice
-without gating the player-ownership migration. A within-admission condition
-depends on [live memory integration (#664)](https://github.com/CVX-Hull/enactive/issues/664).
-
-These procedures apply existing risks: provenance and common-label/split isolation
-reduce R-FALSE-CLAIM and R-GAME-COUPLING at extraction/review cost; explicit complete
-prices and bounded pilots reduce R-OVERSPEND/R-STUDY-OVERRUN at preparation cost;
-existing actor/gate/evaluator ownership addresses R-ARCHITECTURE-DRIFT without new
-runtime authority. R-TECH-DEBT/R-CONTROL-BLOAT favor shared packets and small operators.
-No new global control or dependency is added by this proposed study.
+[Structured recurrence proposal](structured-recurrence-research.md) · [Delayed-memory assessment (`#681`)](delayed-memory-assessment.md) · [Research on belief under conflict](../research-belief-under-conflict.md) · [Case inventory `#735`](../acceptance/2026-11-17-belief-replay-case-inventory.md) · [`#1060` deep dive](../acceptance/2026-11-28-continuous-memory-behavioral-deep-dive-1060.md)
