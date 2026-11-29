@@ -397,8 +397,8 @@ def test_combined_wave3_boundary_grooming_closeout_with_seatbelt_stand_in(tmp_pa
         assert status['schema'] == 'curator-runner-status/2'
         assert status['limits'] == dict(
             cap_usd='2.00', session_cap_usd='1.00', service_tier='flex', flex_deferral_limit=3,
-            hygiene=dict(enabled=True, min_windows=5, max_unexamined_steps=10, pass_cap_usd='0.30',
-                         max_spend_share='0.10', max_requests=10, wall_seconds=90, host_wall_seconds=60,
+            hygiene=dict(enabled=True, min_windows=3, max_unexamined_steps=25, pass_cap_usd='0.30',
+                         max_spend_share='0.10', max_requests=8, wall_seconds=150, host_wall_seconds=120,
                          max_consecutive_failures=2))
         assert status['failures'] == dict(sessions=0, snapshots=0, hygiene=0, flex_deferrals=0)
         json.dumps(status)  # the status file's content stays JSON-serializable
