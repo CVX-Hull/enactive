@@ -301,6 +301,7 @@ its `count` and `denominator`, and the viewer shows an insufficient sample as su
 | `host.dollars_per_decision` | Configured-rate dollars ÷ decisions | decisions | Requests without usage: counted and excluded |
 | `host.cache_write_share` | Cache-write dollars ÷ dollars | dollars | — |
 | `host.large_rewrite_share` | Dollars of requests writing more than 30,000 cache tokens ÷ dollars | dollars | — |
+| `host.large_rewrite_share_by_cause` | Same share and request count, keyed by `cut`, `eviction`, or `unknown` | dollars | — |
 | `host.latency` | Nearest-rank p50 and p95 of response time and of first-chunk time | requests | — |
 | `host.retry_share` | Retries, aborts and non-tool stops ÷ requests | requests | — |
 | `needs.severe_share` | In-play decisions with any `critical` vital ÷ in-play decisions with vital readings | readings | Abstentions excluded and counted |
@@ -310,6 +311,15 @@ its `count` and `denominator`, and the viewer shows an insufficient sample as su
 | `lineage.elapsed` | Game time from admission 1's first in-play clock to the lineage's last accepted reading (a rewind lowers it), with total decisions, overall game seconds per decision (null when elapsed is not positive), long-activity hours and their share of elapsed time (null when elapsed is not positive, and above 1 when a reload undid long activities), and `episode_changes` (a restarted clock or another survivor inside an admission) | game seconds | No accepted reading: missing (`no_game_time`) |
 | `lineage.day_check` | Alive one game day after the lineage's first in-play clock, with no severe need ([rules](#the-one-day-check)) | 1 | No clock: `no_game_time`; not crossed: `not_reached`; needs never legible after the crossing: `needs_not_legible`; death in the lag: `died_in_lag` |
 | `lineage.knowledge_carry` | Per boundary, compares the preceding closing and next opening knowledge versions. The value contains `boundaries` and `matched`. | Boundaries with both versions recorded | `single_admission` or `no_delivered_knowledge` |
+
+The unkeyed `host.large_rewrite_share` keeps the same numerator and denominator.
+In the breakout, an applied cut linked by request ID takes precedence over an
+image eviction. Otherwise, an increase in omitted image count from the previous
+attempt for that actor indicates an eviction. The evaluator uses manifest counts
+when both are recorded and image projection counts when both are available as a
+fallback. The first attempt starts from zero omissions. Retries inherit the
+attribution of their logical request. Attempts with neither positive signal,
+including legacy attempts without the relevant trace evidence, are `unknown`.
 
 The four `lineage.*` metrics are written only by `evaluate-lineage` and are the same in every
 admission's store. An incremental pass keeps them; a fresh `--replace` pass drops them until

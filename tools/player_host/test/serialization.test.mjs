@@ -164,7 +164,7 @@ test('the context notice persists on every request once passed and warns before 
   assert.ok(estimates.at(-1) + 1024 >= 24000, 'the stop is the capacity rule');
 });
 
-test('the time notice warns before the work deadline and does not alter the prefix', async t => {
+test('#1060 time notice replay offers an inside-admission handoff and preserves the prefix', async t => {
   assert.equal(wallWarningMs(100_000), 50_000);
   assert.equal(wallWarningMs(3_600_000), 360_000);
   // Reach the threshold independently of actual MCP startup and runner load.
@@ -172,13 +172,17 @@ test('the time notice warns before the work deadline and does not alter the pref
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let elapsed = 0;
   t.mock.method(performance, 'now', () => elapsed);
-  const reachWarning = () => { elapsed = 2800; return look(2); };
-  const { result, payloads, events } = await host(t, [look(1), reachWarning, look(3), finish()], { timeoutSeconds: 6 });
+  const reachWarning = () => { elapsed = 2_703_400; return look(2); };
+  const { result, payloads, events } = await host(t, [look(1), reachWarning, look(3), finish()], { timeoutSeconds: 3000 });
   assert.equal(result.ok, true);
   assert.equal(payloads.length, 4);
   const noticed = payloads.map(payload => isNotice(payload.messages.at(-1)) && /^Host time allowance/.test(text(payload.messages.at(-1))));
   assert.equal(noticed[0], false);
   assert.deepEqual(noticed, [false, false, true, false]);
+  const notice = text(payloads[2].messages.at(-1));
+  assert.match(notice, /actor's slot is ending.*successor slot may still be available in this admission/);
+  assert.match(notice, /player_handoff to continue with fresh context without saving or quitting/);
+  assert.match(notice, /player_finish to end automation if the handoff reports no successor, play is complete, or you cannot continue/);
   assert.ok(events.some(event => event.type === 'tail-notice' && event.kinds.includes('host-timeout')));
   assertStablePrefixes(payloads);
 });

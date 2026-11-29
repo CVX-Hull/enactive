@@ -916,6 +916,39 @@ def test_survival_pace_and_cost_metrics(tmp_path):
     assert retry.value['value'] == 0 and retry.count == 0 and retry.denominator == 14
 
 
+def test_large_rewrite_attribution_preserves_aggregate_and_exposes_unknowns(tmp_path):
+    run = Run(tmp_path / 'run')
+    actor = run.actor()
+    trace = run.host[actor]
+    baseline = run.request(actor, run.usage(cache_write=30_000))
+    trace.append(run.event(actor, 'context-manifest', request_id=baseline, base_request_id=None))
+    evicted = run.request(actor, run.usage(cache_write=30_001))
+    trace.append(run.event(actor, 'context-manifest', request_id=evicted, base_request_id=baseline, omitted_image_indexes=[6]))
+    held = run.request(actor, run.usage(cache_write=31_000))
+    trace.append(run.event(actor, 'context-cut', request_id=held, outcome='held-back'))
+    trace.append(run.event(actor, 'context-manifest', request_id=held, base_request_id=evicted))
+    trace.append(run.event(actor, 'context-cut', request_id='request-4', outcome='cut', uncovered_turns=0))
+    cut = run.request(actor, run.usage(cache_write=31_000))
+    trace.append(run.event(actor, 'context-manifest', request_id=cut, base_request_id=held, omitted_image_indexes=[7, 8]))
+    trace.append(run.event(actor, 'provider-retry', stage='started', request_id='request-5', previous_request_id=cut))
+    run.request(actor, run.usage(cache_write=31_000))
+    trace[-4]['logical_request_id'] = cut
+    run.request(actor, run.usage(cache_write=31_000))
+    projected = run.request(actor)
+    trace.append(run.event(actor, 'context-image-projection', request_id=projected, omitted_images=0))
+    projected_next = run.request(actor, run.usage(cache_write=31_000))
+    trace.append(run.event(actor, 'context-image-projection', request_id=projected_next, omitted_images=2))
+    metrics = metrics_of(evaluate(run.finish(), FakeBinding(), tmp_path / 'evals'))
+    aggregate = metrics['host.large_rewrite_share']
+    assert aggregate.count == 6
+    assert aggregate.value == pytest.approx(6 / 8)
+    for cause, expected in [('cut', 2), ('eviction', 2), ('unknown', 2)]:
+        row = metrics['host.large_rewrite_share_by_cause', cause]
+        assert row.count == expected
+        assert row.denominator == aggregate.denominator
+        assert row.value == pytest.approx(expected / 8)
+
+
 def test_recall_does_not_enter_player_latency_or_retry_share(tmp_path):
     run=Run(tmp_path/'run');actor=run.actor()
     run.step(actor,'input',[key('j')],F('in_play',3600))

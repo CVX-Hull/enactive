@@ -7,9 +7,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { McpClient } from '@earendil-works/pi-mcp';
-import { emptyAgenda, applyAgendaTool } from '../agenda.mjs';
+import { EMPTY_AGENDA_CUE, emptyAgenda, applyAgendaTool } from '../agenda.mjs';
 import { runHost, validateConfiguration } from '../host.mjs';
-import { compactSourceIds, coverageEntry, cutBriefing, cutMarker, CUT_BRIEFING_ARTICLES, CUT_BRIEFING_CHARS,
+import { compactSourceIds, coverageEntry, cutBriefing, cutMarker, substantiveDelta, CUT_BRIEFING_ARTICLES, CUT_BRIEFING_CHARS,
   CUT_BRIEFING_FACTS, CUT_BRIEFING_SNIPPET_CHARS, validateKnowledge } from '../knowledge.mjs';
 import { contest, knowledge, listUpdate } from './delivery-scenario.mjs';
 import { actorId, article, fact, model, png, position, realDelay, reply, route, sessionId, usageRecord } from './host-scenario.mjs';
@@ -138,7 +138,7 @@ test('a high-mark cut delivers a bounded briefing, clears stale usage and warnin
   assert.ok(!JSON.stringify(after.messages).includes('Host context capacity'), 'cut must drop prior capacity tail notice');
   const marker = markerText(after).split('\n');
   assert.deepEqual(marker, [
-    'BEGIN CONTEXT CUT — older curator-covered turns omitted from this request; grants_authority=false',
+    `BEGIN CONTEXT CUT — older curator-covered turns omitted from this request; grants_authority=false. ${EMPTY_AGENDA_CUE}`,
     JSON.stringify({grants_authority:false, removed_turns:3, uncovered_turns:0, covered_through_operation_id:operationId(3),
       knowledge_version:'v1', source_id_prefix:`${sessionId}-`, source_ids:['1..3'], recent_intents:['State the fixture action']}),
     'END CONTEXT CUT',
@@ -396,6 +396,50 @@ test('cut markers diff from the previous briefing even after mid-segment deliver
   assert.deepEqual(cutEvents(events).map(event => event.uncovered_turns), [0, 0]);
 });
 
+test('#1060 replay fixture carries a voluntary agenda across cuts and reports sent delta overflow', async t => {
+  // Reproduce the empty agenda and late article-claim overflow from the sealed run
+  // with fixture data large enough to overflow the current cut budget.
+  const v2 = knowledge('v2');
+  for (let n = 0; n < 25; n++) v2.facts.push(fact(`extra-fact-${n}`, {text:'Extra material. '.repeat(64)}));
+  const claim = 'Updated procedure for the working plan. '.repeat(25);
+  v2.articles[0].body.push({text:claim, facts:['fact-a']});
+  const maxChars = CUT_BRIEFING_CHARS - 2_000;
+  const routine = substantiveDelta(knowledge('v1'), v2, {maxChars});
+  assert.equal(routine.claim_updates, undefined);
+  assert.ok(routine.overflow.read_ids.includes('article-a'));
+  const {result, events, payloads} = await play(t, async (n, {dir, publish}) => {
+    if (n === 2) await publish(publication(1));
+    if (n === 3) return reply(null, [
+      ['player_agenda', {op:'upsert', id:'test-procedure', title:'Verify baseline and target', status:'active',
+        notes:'Baseline verified. Follow up on the revised procedure.', refs:['article-a']}],
+      ['computer_observe', {}],
+    ]);
+    if (n === 4) { await listUpdate(dir, v2); await publish(publication(3, 'v2')); }
+    return n === 5 ? reply() : observe(n, 1, n === 4 ? 64_000 : 4000);
+  }, {maxImages:1});
+  const opening = payloads[0].messages.map(messageText).join('\n');
+  assert.ok(opening.includes(EMPTY_AGENDA_CUE));
+  assert.ok(!opening.includes('BEGIN PLAYER AGENDA'));
+  const empty = markerText(payloads[2]);
+  assert.ok(empty.split('\n')[0].includes(EMPTY_AGENDA_CUE));
+  assert.equal(JSON.parse(empty.split('\n')[1]).agenda, undefined);
+  const carried = markerText(payloads[4]);
+  assert.ok(carried && !carried.includes(EMPTY_AGENDA_CUE),
+    JSON.stringify(events.filter(event => ['context-cut', 'knowledge-delivery'].includes(event.type))
+      .map(({type, outcome, request_id, reason}) => ({type, outcome, request_id, reason}))));
+  const marker = JSON.parse(carried.split('\n')[1]);
+  assert.equal(marker.agenda.threads[0].title, 'Verify baseline and target');
+  assert.equal(result.agenda.threads[0].id, 'test-procedure');
+  assert.deepEqual(marker.changes_since.claim_updates,
+    [{id:'article-a', text:claim, supporting_statuses:[[]]}]);
+  assert.ok(JSON.stringify(marker.changes_since).length <= maxChars);
+  assert.ok(marker.changes_since.overflow.omitted_count > 0);
+  const cuts = cutEvents(events).filter(event => event.outcome === 'cut');
+  assert.deepEqual(cuts.map(event => [event.request_id, event.overflow]),
+    [['request-3', null], ['request-5', marker.changes_since.overflow]]);
+  assert.doesNotMatch(JSON.stringify(cuts), /Verify baseline and target|affects_agenda|"agenda":/);
+});
+
 test('cut leaves an earlier agenda-related ending visible when the replacement omits it, then retires it on the next cut', async t => {
   const agenda = applyAgendaTool(emptyAgenda(), {op:'upsert', id:'evidence', status:'active', title:'Carry evidence',
     refs:['fact-alone']}, new Set(['fact-alone'])).agenda;
@@ -584,7 +628,8 @@ test('handoff succeeds after a cut and cut briefing emits knowledge-undelivered 
       return reply(null, [['computer_observe', {}]], {...usage(2500), cost:reqs2 === 2 ? 0.002 : 0.0005});
     }, onEvent:event => events2.push(event)});
   assert.deepEqual([res2.ok, res2.reason], [false, 'spend-limit']);
-  assert.ok(events2.some(e => e.type === 'context-cut' && e.outcome === 'cut' && e.request_id === 'request-3'));
+  const unsent = events2.find(e => e.type === 'context-cut' && e.outcome === 'cut' && e.request_id === 'request-3');
+  assert.ok(unsent && !Object.hasOwn(unsent, 'overflow'));
   assert.ok(events2.some(e => e.type === 'knowledge-undelivered' && e.kind === 'briefing' && e.reason === 'actor-ended'));
 });
 

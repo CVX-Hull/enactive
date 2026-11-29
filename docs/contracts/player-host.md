@@ -118,11 +118,13 @@ These operator counts do not enter the assignment, repeated model messages or
 actor tool results.
 
 The current adapter reuses its maintained context estimate, reported usage and a text/image
-heuristic floor to warn before capacity becomes critical. Every actor's tool table
-includes `player_handoff`, so the warning offers the existing handoff and says to use
-`player_finish` if the call reports that no successor is available. The final actor's
-call is refused that way. Once an orderly stop is accepted, the warning names only the
-`player_finish` ending under that control.
+heuristic floor to warn before capacity becomes critical. With `player_handoff`
+enabled and no accepted orderly stop or spend warning, context and time notices
+refer to the actor's slot ending and offer a handoff within the admission for fresh
+context without a save or quit. They direct the player to `player_finish` if the
+handoff reports no successor, play is complete, or the player cannot continue.
+An accepted orderly stop, spend warning, or disabled handoff produces ending
+guidance for the whole admission and directs the player to `player_finish`.
 Known excessive context stops before another fetch. Before checking capacity the
 host may [cut a curator-covered prefix](#coverage-gated-context-cut) from the
 request. The token estimates are approximate.
@@ -179,9 +181,8 @@ response ([R-OVERSPEND](../risks.md#operating-risks)).
   at zero. The host warns on halving steps (`100%`, `50%`, `25%`, `12.5%`) of the
   warning threshold (the greater of 15% of the work budget and $0.25, capped at the
   work budget), with no further spend notice below `12.5%`.
-  The first notice reports the remaining amount and advises wrapping up with
-  `player_finish`. When `player_handoff` is enabled and no orderly-stop control
-  has been accepted, it advises finishing instead of starting a fresh actor.
+  The first notice reports the remaining amount and directs the player to wrap up
+  the admission with `player_finish`.
   The driver's ending reserve and `spend-reserve-reached` handshake still trigger its
   own orderly-stop control ([External control](#external-control)).
 
@@ -293,7 +294,8 @@ and up to 8 evidence-grounded `refs` per thread; `done`/`dropped` threads are ev
 agenda refs, delivered knowledge IDs/`state_key`s/citations, or observed `source_id`s). When
 non-empty at actor start, the host renders the carried agenda in a separate `BEGIN PLAYER AGENDA`
 block appended after `BEGIN FALLIBLE KNOWLEDGE` in the live opening prompt (never inside the
-knowledge briefing or `knowledge-delivery` telemetry). The
+knowledge briefing or `knowledge-delivery` telemetry). An empty agenda gets a short
+`player_agenda` cue in the same location and in the context cut header. The
 player agenda is strictly host-local working state: it carries across context cuts, actor
 handoffs and resumed admissions (`--agenda` / `--agenda-out` and `agenda-final.json`), and is
 never copied or projected into curator snapshots or traces.
@@ -420,9 +422,12 @@ The cut preserves the system prompt and tools. It replaces the first user
 message with the frozen mission prompt and a fallible briefing from the adopted
 version, filling `leads` from tiered articles and `index` from standalone facts
 (with deterministic `bm25_1hop` overflow ranking when over cap). Briefing plus the
-cut marker's `changes_since` delta stay jointly budgeted within 24,000 characters
-(prioritizing `corrections`, `state_changes` and `flag_changes` before routine index
-rows), using the same 64-article / 24-fact caps, 1,000-character snippet clipping,
+cut marker's `changes_since` delta stay jointly budgeted within 24,000 characters.
+When the delta overflows its budget, changes matching active or paused agenda
+references are considered first across buckets, followed by the usual bucket and
+row order. The marker's `changes_since.overflow` records `omitted_count` and a
+bounded list of `read_ids` usable with `player_knowledge_read`. The briefing uses
+the same 64-article / 24-fact caps, 1,000-character snippet clipping,
 skip-if-oversized rule and `unlisted_entries` count as an actor-start briefing.
 `player_knowledge_read` and `player_knowledge_query` still reach every entry.
 The following user message is delimited by `BEGIN CONTEXT CUT` and

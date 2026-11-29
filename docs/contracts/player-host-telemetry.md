@@ -31,7 +31,7 @@ account for, and observers project only known kinds.
 | `tail-notice` | One per request that actually placed a notice at a halving-step crossing (`100%`, `50%`, `25%`, `12.5%` of the warning threshold; earlier notices stay in the history without a new event): `request_id`, `kinds` (`context-capacity`, `host-timeout`, `spend-limit`) and the context `tokens` estimate. The driver ignores this event. |
 | `spend-reserve-reached` | At most one per actor when ordinary-work spend admission fails while `spent < spend_limit`: `actor_id`, `spent_usd`, `spend_limit_usd`, `finish_reserve_usd`, `unpriced_bound_usd`. Consumed by the live driver to issue `orderly_stop` before the host's 2 s wait expires. |
 | `request-start` | Every observed HTTP start, including retries and failures, with contiguous IDs `request-1` onward. |
-| `context-cut` | One per triggered [cut decision](#context-cut) (edge-reported per `(reason, coverage_frontier)` state for holds), before the next player request's image projection. |
+| `context-cut` | One per triggered [cut decision](#context-cut). Holds are edge-reported per `(reason, coverage_frontier)` before image projection. An applied cut is reported when its HTTP attempt starts, or at settlement if it never starts. |
 | `context-manifest` | Exactly one per player HTTP attempt, retries included, after that attempt's `request-start` and before its `request-fetch-start`, with the same `request_id`. It is the exact ordered list of parts of the payload actually sent, as digests only, delta-encoded (below). For a sealed archive trace without this event, the evaluator reports the manifest as `absent`. |
 | `provider-refusal` | A bounded player refusal diagnostic with `request_id`, HTTP `status` and `body_read`. `refusal_class` is `credits-or-limit`, `moderation`, `auth`, `upstream-provider` or `unknown`. `provider_name` is a sanitized label from refusal metadata or null. `error_type`, `error_code`, `provider_error_code`, `limit_source` and `reason` are sanitized identifiers or null. The event excludes raw messages, refusal bodies and credentials. Older archived traces can omit `refusal_class` and `provider_name`. |
 | `response-complete` | One per player HTTP attempt, a failed or aborted one included. Top-level `reported_provider` is the first usable, sanitized `provider` label in the response stream, or null when unavailable. Player events also retain it in `response_progress`. `usage_available` distinguishes unknown usage. `usage.cost` is an estimate from the route's configured rates, labelled `cost_source:"configured-rates"`; it is not counted. `reported_cost_usd` is the cost the provider itself reported for the response, as decimal text in US dollars, or `null` when the response carried no usable cost; a missing or malformed cost stays unknown and is never estimated. `counted_cost_usd` matches the provider cost, or is `null` when the attempt has unknown cost. `cost_counted_as` is `provider-reported` or `unpriced`. `spent_usd` is the running provider subtotal. |
@@ -62,7 +62,12 @@ eviction and any new tail notice.
   `covered_through_operation_id`; `0` on covered cuts and healing toward `0` as coverage
   catches up),
   `cumulative_removed_turns`, `tokens_after`, `briefing_tokens`, `images_after`
-  and `source_ids_count` for the cumulative distinct sources. The logical request
+  and `source_ids_count` for the cumulative distinct sources. On the first attempt
+  carrying the cut, `overflow` copies the exact `changes_since.overflow` object
+  (`omitted_count`, `read_ids`) from the sent marker, or is null if the delta fit.
+  Its absence means overflow evidence was not recorded, including cuts that
+  stopped before send and older traces. The event carries no agenda text or flags.
+  The logical request
   carrying the cut gets a `knowledge-delivery` with `kind: "briefing"` and explicit
   `outcome` (`delivered` or `undelivered`).
 - `outcome: "held-back"` also reports `reason`, `available_turns` and

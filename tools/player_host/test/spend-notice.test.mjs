@@ -20,7 +20,8 @@ test('the spend notice crosses the percentage threshold exactly and extends the 
   const first = newestText(payloads[3]);
   assert.ok(first.startsWith(spendText('0.3')));
   assert.match(first, /Wrap up with player_finish/);
-  assert.match(first, /Avoid starting a fresh actor with player_handoff/);
+  assert.match(first, /spend reserve is for ending this admission/);
+  assert.doesNotMatch(first, /player_handoff/);
   assert.equal(newestText(payloads[5]), spendText('0.15'));
   assert.equal(newestText(payloads[6]), spendText('0.07'));
   assert.equal(newestText(payloads[7]), spendText('0.03'));
@@ -50,5 +51,5 @@ test('the first spend notice omits handoff advice when the tool is disabled', as
   const {result, events, payloads} = await scenario(t, [reply()], {...options('0.9', '0.75'), enabledTools:['observe']});
   assert.equal(result.ok, true);
   assert.deepEqual(notices(events).map(event => event.request_id), ['request-1']);
-  assert.equal(newestText(payloads[0]), `${spendText('0.15')} Wrap up with player_finish, reporting where play stands.`);
+  assert.equal(newestText(payloads[0]), `${spendText('0.15')} The spend reserve is for ending this admission. Wrap up with player_finish.`);
 });
