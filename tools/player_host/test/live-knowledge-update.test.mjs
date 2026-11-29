@@ -7,7 +7,8 @@ import { constants } from 'node:fs';
 import { appendFile, mkdir, mkdtemp, open, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { deliveryScenario, knowledge, listUpdate } from './delivery-scenario.mjs';
+import { setImmediate } from 'node:timers/promises';
+import { deliveryScenario, knowledge, listUpdate, publishUpdateBatch } from './delivery-scenario.mjs';
 import { updateDelivery, updateEntry, validateKnowledge } from '../knowledge.mjs';
 import { INPUT_LIMIT_BYTES } from '../host.mjs';
 import { article, emptyKnowledge as empty, fact, position, realDelay, reply } from './host-scenario.mjs';
@@ -37,7 +38,32 @@ async function directory(t) {
 
 // The player sends one input per request and finishes on request `last`; `during[n]` runs inside request n's fetch,
 // which is where the driver's listing lands between two requests of a running actor.
-const play = (during, last) => async n => { await during[n]?.(); return n < last ? input() : reply('Stand-in finished'); };
+const play = (during, last) => async (n, init) => { await during[n]?.(init); return n < last ? input() : reply('Stand-in finished'); };
+
+function playWithUpdateBatch(t, dir, oldest, newest) {
+  return play({1:async ({signal}) => {
+    const oldestFile = JSON.stringify(oldest);
+    const parsed = Promise.withResolvers();
+    const parse = JSON.parse;
+    const parseMock = t.mock.method(JSON,'parse',(text, reviver) => {
+      const value = parse(text, reviver);
+      if (text === oldestFile) parsed.resolve();
+      return value;
+    });
+    const abort = () => parsed.reject(signal.reason);
+    signal.addEventListener('abort',abort,{once:true});
+    try {
+      if (signal.aborted) abort();
+      await Promise.all([publishUpdateBatch(dir,[oldest,newest]),parsed.promise]);
+      // The refresh verifies newest first. Let validation and the oldest candidate's staging
+      // microtask finish before releasing the first response and allowing another request.
+      await setImmediate();
+    } finally {
+      signal.removeEventListener('abort',abort);
+      parseMock.mock.restore();
+    }
+  }},3);
+}
 
 test('a listed newer version reaches the next request as its own delimited message',async t => {
   const dir = await directory(t), value = newer();
@@ -137,7 +163,8 @@ test('a metadata-only publication adopts silently without moving the announcemen
 
 test('two unread versions deliver the newest and record the other as superseded',async t => {
   const dir = await directory(t);
-  const {result,events} = await deliveryScenario(dir,{knowledgeUpdates:true,playerFetch:play({1:async () => { await listUpdate(dir,newer()); await listUpdate(dir,newer({version:'v4'})); }},3)});
+  const {result,events} = await deliveryScenario(dir,{knowledgeUpdates:true,
+    playerFetch:playWithUpdateBatch(t,dir,newer(),newer({version:'v4'}))});
   assert.equal(result.ok,true);
   assert.deepEqual(updates(events).map(e => [e.outcome,e.version,e.previous_version,e.reason]),
     [['refused','v3','v2','superseded'],['delivered','v4','v2',undefined]]);
@@ -209,7 +236,8 @@ test('an adopted version with no later request is recorded as undelivered',async
 test('an oversized lead stays bounded and the newest verified candidate is adopted',async t => {
   const dir = await directory(t), small = newer({version:'v3'}), big = newer({version:'v4'});
   big.articles[2].lead = 'x'.repeat(600_000);
-  const {result,events} = await deliveryScenario(dir,{knowledgeUpdates:true,playerFetch:play({1:async () => { await listUpdate(dir,small); await listUpdate(dir,big); }},3)});
+  const {result,events} = await deliveryScenario(dir,{knowledgeUpdates:true,
+    playerFetch:playWithUpdateBatch(t,dir,small,big)});
   assert.equal(result.ok,true);
   assert.deepEqual(updates(events).map(e => [e.outcome,e.version,e.reason]),
     [['refused','v3','superseded'],['delivered','v4',undefined]]);

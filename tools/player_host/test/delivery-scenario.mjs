@@ -1,4 +1,4 @@
-import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -35,18 +35,32 @@ export function contest(value, from, to) {
   return value;
 }
 
+async function prepareUpdate(actor, value, change) {
+  await mkdir(actor+'/knowledge',{recursive:true});
+  const data = JSON.stringify(value);
+  if (!change.skipFile) await writeFile(`${actor}/knowledge/${value.version}.json`,change.data ?? data);
+  return {schema:'knowledge-update-entry/1',version:value.version,commit:value.commit,repository_id:value.repository_id,
+    file:`knowledge/${value.version}.json`,sha256:createHash('sha256').update(data).digest('hex'),coverage:value.coverage,...change.entry};
+}
+
 /** A version listed for the scenario's running actor as the driver lists it: the file under `knowledge/`, then one
  * whole `knowledge-update-entry/1` line. `change` makes the faults a test needs: other `data` in the file, no file
  * (`skipFile`), other `entry` fields, a raw `line`, or a line still without its newline (`partial`). */
 export async function listUpdate(directory, value, change = {}) {
   const actor = `${directory}/actors/${change.actorDir ?? '001'}`;
-  await mkdir(actor+'/knowledge',{recursive:true});
-  const data = JSON.stringify(value);
-  if (!change.skipFile) await writeFile(`${actor}/knowledge/${value.version}.json`,change.data ?? data);
-  const entry = {schema:'knowledge-update-entry/1',version:value.version,commit:value.commit,repository_id:value.repository_id,
-    file:`knowledge/${value.version}.json`,sha256:createHash('sha256').update(data).digest('hex'),coverage:value.coverage,...change.entry};
+  const entry = await prepareUpdate(actor,value,change);
   await appendFile(actor+'/knowledge-updates.jsonl',(change.line ?? JSON.stringify(entry))+(change.partial ? '' : '\n'));
   return entry;
+}
+
+/** Publish the fixture actor's initial list with all version files and lines in place. */
+export async function publishUpdateBatch(directory, values) {
+  const actor = `${directory}/actors/001`;
+  const list = actor+'/knowledge-updates.jsonl';
+  const lines = [];
+  for (const value of values) lines.push(JSON.stringify(await prepareUpdate(actor,value,{}))+'\n');
+  await writeFile(list+'.tmp',lines.join(''));
+  await rename(list+'.tmp',list);
 }
 
 export async function deliveryScenario(directory, overrides = {}) {
