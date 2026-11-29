@@ -16,7 +16,7 @@ python3.14 tools/program_spike/setup_env.py --root "$spike_root"
   --mode full-1060 --out "$spike_root/results-macos-arm64.json"
 ```
 
-Run from the main checkout with `spike_root=.runtime/spike-1083` and the project interpreter at `.venv/bin/python`. The full replay reads `<spike root>/../evidence` unless given `--evidence`. It opens both SQLite databases using `mode=ro&immutable=1` and checks each PNG against its sealed source digest. Keep evidence and full reports local. The Ubuntu workflow runs and uploads the synthetic report only.
+Run from the main checkout with `spike_root=.runtime/spike-1083` and the project interpreter at `.venv/bin/python`. The full replay reads `<spike root>/../evidence` unless given `--evidence`. It opens both SQLite databases using `mode=ro&immutable=1` and checks each PNG against its sealed source digest. Keep evidence and full reports local. Native Ubuntu 24.04 x86_64 synthetic numbers were recorded in GitHub Actions run `46318109710` (commit `775176e6`) and summarized in `docs/acceptance/2026-11-29-program-runtime-spike-1083.md`.
 
 ## Runtime measurements
 
