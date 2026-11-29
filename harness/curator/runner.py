@@ -57,9 +57,10 @@ for the rest of the admission without halting ingestion.
 
 **Why it stops** (`stop_reason`). It *ends* with `store-closing` when the closing marker refuses
 its read, `store-closed` when the run directory holds the custodian's `receipt.json`, and
-`interrupted` on a signal. `store-closed` exits at once without draining the unexamined tail; in
-normal supervised teardown it is not reached, as `store-closing` or the guardian's SIGTERM ends it
-first. It *stops* for the rest of the admission with
+`interrupted` on a signal. `store-closed` exits at once without draining the unexamined tail;
+during supervised teardown the runner usually hits `store-closing` or receives SIGTERM from the
+guardian first, though a poll after `receipt.json` is written and before SIGTERM can return
+`store-closed`. It *stops* for the rest of the admission with
 `2 consecutive failed sessions`, `3 consecutive snapshots failed or passed their bound`,
 `read refused: no-read-lock` (no reader is configured), `error: <type>` (an unexpected exception
 in the runner itself), or a session's own stop reason: `proxy-revoked` (a charge passed its

@@ -256,17 +256,23 @@ unexpected keys are refused.
   from the superseded facts (`citations` may be empty when unchanged); `corrected`
   requires non-empty new or trace citations. An `ended` retirement requires novel
   `end_citations` in the session trace (on a surviving segment for world-bound facts).
-- **Link repair.** A `restated` supersession keeps every outgoing `depends_on` and
-  `contradicts` link of its targets, except a `depends_on` link already stale on its target,
-  which it may drop or repoint. In grooming and `hygiene` sessions, a 1→1 `restated`
-  supersession that keeps the target's `text`, `statement_kind`, `state_key`, `anchor` and
-  `when` must change something (`subject`, `tags`, `depiction_source_id`, a link or a new
-  frame), and one that changes links adds no citations. A `corrected` supersession must
-  change at least one of those five fields; a link-only change is a `restated` repair.
+- **Link repair.** An N→1 `restated` merge preserves every outgoing `depends_on` and
+  `contradicts` link of its targets to records outside the merged inputs. A 1→1 `restated`
+  supersession keeps every live outgoing `depends_on` and `contradicts` link of its target,
+  and may drop or repoint a `depends_on` link that is stale on its target (before or after
+  the batch's fact changes). For a `contested` target, a 1→1 `restated` link repair is
+  permitted only when the statement fields stay unchanged, at least one stale `depends_on`
+  link is dropped or repointed, and the replacement remains `contested`. In grooming and
+  `hygiene` sessions, a 1→1 `restated` supersession that keeps the target's `text`,
+  `statement_kind`, `state_key`, `anchor` and `when` must change something (`subject`,
+  `tags`, `depiction_source_id`, a link or a new frame), and one that changes links adds no
+  citations. A `corrected` supersession must change at least one of those five fields
+  relative to every superseded target; a link-only change is a `restated` repair.
 - **Historical retirement.** A `wrong` retirement of an `outcome` or `observation` that has
-  a stale `depends_on` link is refused: an upstream reading that ended does not make a
-  past event wrong. Repair the link with a `restated` supersession first; a record that is
-  still wrong can then be retired from a later version.
+  a stale `depends_on` link (before or after the batch's fact changes) is refused: an
+  upstream reading that ended does not make a past event wrong. Repair the link with a 1→1
+  `restated` supersession first; a record that is still wrong can then be retired from a
+  later version.
 
 ## Gate and pre-validation
 
