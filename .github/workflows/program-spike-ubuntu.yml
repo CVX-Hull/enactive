@@ -1,0 +1,38 @@
+name: Offline program runtime spike (Ubuntu x86_64)
+
+on:
+  pull_request:
+    paths:
+      - 'tools/program_spike/**'
+      - '.github/workflows/program-spike-ubuntu.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic-benchmark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.14'
+      - name: Verify native architecture and set up the isolated environment
+        run: |
+          test "$(uname -m)" = x86_64
+          python tools/program_spike/setup_env.py --root .runtime/spike-1083
+      - name: Exercise all three runtimes
+        run: .runtime/spike-1083/venv/bin/python -m pytest -q tests/test_program_spike.py
+      - name: Generate and print the synthetic report
+        run: |
+          .runtime/spike-1083/venv/bin/python -m tools.program_spike.benchmark \
+            --mode synthetic --out .runtime/spike-1083/results-ubuntu-x86_64.json
+          cat .runtime/spike-1083/results-ubuntu-x86_64.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: program-spike-ubuntu-24.04-x86_64
+          path: .runtime/spike-1083/results-ubuntu-x86_64.json
+          if-no-files-found: error
