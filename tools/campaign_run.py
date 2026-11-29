@@ -18,13 +18,15 @@ if __package__ in (None,''):sys.path.insert(0,str(ROOT))
 from harness.application import Application
 from harness.computer.launch import OwnedTarget
 from harness.computer.runtime import ComputerRuntime
-from harness.jsonio import strict_loads
+from harness.jsonio import file_sha256,strict_loads
 from harness.player.journal import Journal
 from harness.player.source_index import SourceIndex, agenda_refs, validate_agenda
 from harness.server import serve
 from harness.trace.stores import CURATOR_READ_LOCK,READ_HOLD_BOUND_SECONDS,STORE_CLOSING_MARKER
 from tools.campaign_package import DELIVERED_DIRECTORY,RUNNER_DIRECTORY,preflight,usd_text
 from tools.campaign_player import run_hosts,write_new
+from tools.campaign_resume import (EXPECTED_FINGERPRINT,FINGERPRINT,RESUME_SUMMARY,atomic_sidecar,
+    capture_userdir_fingerprint,check_envelope_deadline,prepared_userdir,verify_userdir_fingerprint)
 
 
 def accounting(profile: dict,route: dict,driver: dict | None,hosts_started: bool) -> dict:
@@ -69,7 +71,7 @@ def close_store(directory: Path,session: str,close,attempt) -> None:
     if descriptor is not None:attempt('curator_read_release',lambda:os.close(descriptor))
 
 
-def run_campaign(directory: Path) -> dict:
+def run_campaign(directory: Path, *, require_userdir_fingerprint: bool=False) -> dict:
     directory=directory.resolve(strict=True)
     profile,route,target=preflight(directory)
     secret=os.environ.get(route['api_key_env'])
@@ -78,6 +80,7 @@ def run_campaign(directory: Path) -> dict:
     owner=OwnedTarget(directory,profile['session'],target,Path(profile['library']['path']),Path(profile['shared_lock']),deadline)
     runtime=memory=server=server_thread=None
     stopped=threading.Event();driver=None
+    fingerprint=None
     report=dict(schema='campaign-receipt/7',session=profile['session'],source_commit=profile['source_commit'],
                 started_wall=time.time(),outcome='incomplete',normal_save_claimed_by_harness=False,
                 deciding_hosts_quiescent=False,native_absence_verified=False,input_authority_revoked=False)
@@ -88,8 +91,15 @@ def run_campaign(directory: Path) -> dict:
         try:return function()
         except BaseException as exc:
             report[name+'_error']=type(exc).__name__;return None
+    def capture_before_unlock(_cleanup):
+        nonlocal fingerprint
+        userdir=prepared_userdir(profile)
+        if userdir.exists():
+            value=capture_userdir_fingerprint(userdir,profile['session'],root=ROOT)
+            atomic_sidecar(directory/FINGERPRINT,value)
+            fingerprint=value
     def close_native():
-        cleanup=attempt('native_cleanup',owner.close)
+        cleanup=attempt('native_cleanup',lambda:owner.close(before_unlock=capture_before_unlock))
         if cleanup is None:return False
         report['cleanup']=cleanup
         report['native_absence_verified']=cleanup['native_absence_verified']
@@ -101,6 +111,22 @@ def run_campaign(directory: Path) -> dict:
     previous={sig:signal.signal(sig,cancel) for sig in (signal.SIGINT,signal.SIGTERM)}
     try:
         owner.reserve()
+        expected=directory/EXPECTED_FINGERPRINT
+        summary=directory/RESUME_SUMMARY
+        if summary.exists() or summary.is_symlink():
+            if summary.is_symlink() or not summary.is_file():
+                raise ValueError(f'Invalid {RESUME_SUMMARY}')
+            resume_summary=strict_loads(summary.read_bytes())
+            if (not isinstance(resume_summary,dict) or resume_summary.get('schema')!='campaign-resume-summary/1'
+                    or resume_summary.get('session')!=profile['session']):
+                raise ValueError(f'Invalid or mismatched {RESUME_SUMMARY}')
+            check_envelope_deadline((resume_summary.get('spend') or {}).get('deadline_utc'),
+                wall_seconds=profile['wall_seconds'])
+        if expected.exists() or expected.is_symlink():
+            verify_userdir_fingerprint(expected,prepared_userdir(profile),root=ROOT,
+                frozen_sha256=profile.get('initial_files',{}).get(str(expected)))
+        elif require_userdir_fingerprint or summary.exists() or summary.is_symlink():
+            raise ValueError(f'Missing required {EXPECTED_FINGERPRINT}')
         # Unsupported selected player stores reject before a native child exists.
         player_path=Path(profile['player_store']);player_path.parent.mkdir(parents=True,exist_ok=True)
         memory=Journal(player_path)
@@ -156,7 +182,16 @@ def run_campaign(directory: Path) -> dict:
             report['deciding_hosts_quiescent']=not (directory/'actors').exists()
         report['ended_wall']=time.time();report['elapsed_seconds']=time.monotonic()-started
         report['accounting']=accounting(profile,route,driver,(directory/'actors').exists())
-        attempt('receipt',lambda:write_new(directory/'receipt.json',report))
+        def write_receipt():
+            receipt=directory/'receipt.json'
+            write_new(receipt,report)
+            if fingerprint is not None:
+                try:
+                    atomic_sidecar(directory/FINGERPRINT,
+                        dict(fingerprint,receipt_sha256=file_sha256(receipt)),replace=True)
+                except OSError as exc:
+                    print(f'campaign_run: could not bind {FINGERPRINT} to receipt: {exc}',file=sys.stderr)
+        attempt('receipt',write_receipt)
         for sig,handler in previous.items():attempt('signal_restore',lambda sig=sig,handler=handler:signal.signal(sig,handler))
     return report
 
@@ -164,8 +199,9 @@ def run_campaign(directory: Path) -> dict:
 def main(argv=None) -> int:
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--run',type=Path,required=True)
+    parser.add_argument('--require-userdir-fingerprint',action='store_true')
     args=parser.parse_args(argv)
-    result=run_campaign(args.run)
+    result=run_campaign(args.run,require_userdir_fingerprint=args.require_userdir_fingerprint)
     print(json.dumps(result))
     # This exit code certifies bounded orchestration/owned cleanup, not game save,
     # native normal exit, a win or a qualified gameplay outcome.

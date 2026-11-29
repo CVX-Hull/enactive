@@ -6,16 +6,16 @@ status: active
 
 # Pause, timeout and recovery
 
-Pause permanently stops further automation for the run. Use the browser's
-[Pause control](campaign-supervision.md#freeze-launch-and-inspect) to request an
-immediate stop through the supervisor's gateway. The gateway forwards `{}` to the
-custodian, and the supervisor records the operator's reason (`loop`, `fault`, `spend`
-or `other`). A missing or unknown reason is recorded as `unspecified` and never blocks
-the stop.
+Emergency Pause immediately and permanently fences automation and terminates the
+supervised admission. Use the browser’s
+[Pause control](campaign-supervision.md#freeze-launch-and-inspect). The gateway
+forwards `{}` to the custodian. The supervisor records `loop`, `fault`, `spend`
+or `other` as the operator’s reason, and records `unspecified` if the reason is
+missing or unknown. Emergency Pause pre-empts final-report grace. There is no
+manual save window or same-lineage recovery, including from an autosave.
 [Pause contract](../contracts/computer-control.md#passive-spectator-reads-and-operator-pause).
 
-The actor's `computer_stop` and custodian cancellation also stop automation.
-These paths do not save, quit, win or undo events already delivered.
+The actor’s `computer_stop` and custodian cancellation also fence automation.
 Real input in the native window takes precedence and fences synthetic input.
 
 The Python stop event latches before executor/DB waits. A separate send lock has
@@ -35,12 +35,25 @@ choice. A missing response does not prove nondelivery. The original complete
 sequence is validated before its first effect; native emitted input cannot become
 an undelivered rejection. [Exact contract](../contracts/computer-control.md#computer-operations-and-custody).
 
+## Request finish-up
+
+For a planned stop, request finish-up on the active admission while it still has
+time and budget within its frozen limits.
+
+```sh
+python -m tools.campaign_resume request-stop --run .runtime/computer-sessions/RUN --reason "Ready to stop"
+```
+
+The one-shot request uses the existing orderly-stop control. The deciding
+player chooses how to wrap up. Hard limits and Emergency Pause remain in effect.
+After closure, use [clean-stop Resume](campaign-run.md#clean-stop-resume) to
+verify eligibility and build a fresh admission in the same lineage.
+
 ## Operator recovery
 
-Use ordinary native controls if the application needs interruption, menu recovery,
-saving or quitting after automation stops. The harness has no activity/debug/menu
-recovery handlers or phase-specific Resume. Pause does not guarantee interruption
-of an already running game activity. Record manual intervention and observed effects.
+Inspect the retained evidence after the run closes. Record any manual
+intervention and observed effects. A run whose custody or persistence is
+uncertain is ineligible for clean-stop Resume.
 
 The custodian closes its channel and terminates/reaps only exact owned children
 and groups. Normal exit zero is sampled before forced signals and stays distinct

@@ -85,6 +85,11 @@ class _ValidatedHistory:
     reservations: dict
 
 
+def published_history(repo: Repository) -> tuple[dict[str, dict[str, bytes]], set[str], dict, set[str]]:
+    """Return every verified published version's files, retired keys, aliases, and claims."""
+    return _history(repo)
+
+
 def _history(repo: Repository) -> tuple[dict[str, dict[str, bytes]], set[str], dict, set[str]]:
     """Verify the tagged objects on every call and validate new snapshots in causal order."""
     required = {'knowledge.json', 'facts.jsonl', 'provenance.json', 'programs/.keep', 'tests/.keep'}

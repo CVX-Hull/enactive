@@ -87,13 +87,22 @@ try {
   const remaining = seconds - (performance.now() - started) / 1000;
   if (remaining <= 0) throw new HostError('host-timeout');
   let settlement;
-  const result = await runHost({configuration:JSON.parse(route), mcpConfig:JSON.parse(mcp), context, prompt, agenda, knowledge:JSON.parse(knowledge), knowledgeUpdates:args['--knowledge-updates'] ?? null, finishReserveUsd:args['--finish-reserve-usd'], session:args['--session'], actorId:args['--actor-id'], pendingControlId:args['--pending-control-id'] === 'none' ? null : args['--pending-control-id'], control:process.stdin, model:args['--model'], effort:args['--effort'], timeoutSeconds:remaining, signal:controller.signal, onEvent:event => {
+  const agendaOut = args['--agenda-out'];
+  let agendaWrites = Promise.resolve();
+  const onAgendaChange = agendaOut ? next => {
+    agendaWrites = agendaWrites.then(() => writeAgenda(agendaOut, next)).catch(error => {
+      process.stderr.write(`player_host: failed to refresh agenda output: ${error?.message ?? error}\n`);
+    });
+    return agendaWrites;
+  } : undefined;
+  const result = await runHost({configuration:JSON.parse(route), mcpConfig:JSON.parse(mcp), context, prompt, agenda, onAgendaChange, knowledge:JSON.parse(knowledge), knowledgeUpdates:args['--knowledge-updates'] ?? null, finishReserveUsd:args['--finish-reserve-usd'], session:args['--session'], actorId:args['--actor-id'], pendingControlId:args['--pending-control-id'] === 'none' ? null : args['--pending-control-id'], control:process.stdin, model:args['--model'], effort:args['--effort'], timeoutSeconds:remaining, signal:controller.signal, onEvent:event => {
     if (event.type === 'settled') settlement = event;
     else return output(event);
   }});
   let writeFailed = false;
-  if (args['--agenda-out']) {
-    try { await writeAgenda(args['--agenda-out'], result.agenda); }
+  if (agendaOut) {
+    await agendaWrites;
+    try { await writeAgenda(agendaOut, result.agenda); }
     catch (error) {
       writeFailed = true;
       process.stderr.write(`player_host: failed to write agenda output: ${error?.message ?? error}\n`);

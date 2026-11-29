@@ -415,3 +415,36 @@ def test_expiry_between_keys_is_partial_keeps_receipts_and_fences_input(tmp_path
             runtime.seal_actor(actor['actor_id'], 'b'*32, 'c'*32, 'd'*64)
     finally:
         runtime.close()
+
+
+@pytest.mark.parametrize('case', ['verified', 'callback-error', 'unverified'])
+def test_owned_target_before_unlock_runs_only_under_verified_exclusive_custody(tmp_path, case):
+    import fcntl
+    from harness.computer.launch import OwnedTarget
+
+    path = tmp_path / 'target.lock'
+    owner = OwnedTarget(tmp_path, 'a' * 32, {}, tmp_path / 'library', path, time.monotonic() + 10)
+    owner.reserve()
+    owner.console = (tmp_path / 'console').open('w')
+    seen = []
+    if case == 'unverified':
+        owner.process = Process()
+
+    def before_unlock(result):
+        assert owner.console.closed
+        assert result['native_absence_verified'] is True
+        with path.open('rb') as contender, pytest.raises(BlockingIOError):
+            fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        seen.append(result)
+        if case == 'callback-error':
+            raise ValueError('fixture error')
+
+    with patch('harness.computer.launch.close_group', return_value=dict(process_absent=False, group_absent=False,
+                                                                       normal_exit_zero_before_forced_signal=False)):
+        result = owner.close(before_unlock=before_unlock)
+    assert seen == ([] if case == 'unverified' else [result])
+    assert result.get('before_unlock_error') == ('ValueError' if case == 'callback-error' else None)
+    assert owner.lock.closed
+    with path.open('rb') as contender:
+        fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    assert owner.close(before_unlock=lambda _: pytest.fail('cleanup repeated')) is result

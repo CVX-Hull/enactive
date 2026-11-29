@@ -301,7 +301,9 @@ any permitted successor and the expected finish-up under the original limits.
 Set these values for the planned run in place of the example numbers.
 
 The driver applies the time reserve to host seconds, uses `spend` as the trigger
-for the dollar reserve and records command intent in `control.json`. The
+for the dollar reserve and records command intent in `control.json`. For a
+planned stop, the [Request finish-up command](pause-timeout.md#request-finish-up)
+uses the same control with the `operator` trigger. The
 [external control contract](../contracts/player-host.md#external-control) defines when
 finish-up is requested, how the command is delivered and how it survives handoff.
 
@@ -342,18 +344,26 @@ and open the gateway URL printed by the supervisor.
 
 The custodian takes shared exclusion and writes `started.json` before native/DB
 creation. Native inherits the exact shared-lock descriptor/socket, retaining
-exclusion for its own lifetime. The custodian writes `ready.json` after starting
+exclusion for its own lifetime. After native absence is verified, the custodian hashes the prepared userdir into
+`userdir-fingerprint.json` while it still holds the launch lock. It binds the
+fingerprint to `receipt.json` immediately after writing the receipt. A resumed
+successor freezes `expected-userdir-fingerprint.json` and `resume-summary.json`
+in `initial_files`, and the custodian automatically rechecks both the
+fingerprint and any envelope deadline under its launch lock before spawning
+native.
+The custodian writes `ready.json` after starting
 its service. The driver creates exclusive per-actor inputs/host traces and
 operator-only resource notes. `frozen.json` is `player-host-inputs/5`.
 With [live knowledge updates](#live-knowledge-updates) each actor directory also
 holds `knowledge-updates.jsonl` and the adopted versions under `knowledge/`.
-Each actor receives its starting `agenda.json` (`player-agenda-continuation/1`) and
-writes its final committed `agenda-final.json`, which carries across handoffs and is
-persisted to the run directory's `agenda-final.json` for resumed admissions. When a
-host stops before writing `agenda-final.json` (for example after Pause exhausts
-final-report grace), the driver reconstructs `agenda-final.json` from the last valid
-`player-agenda` telemetry event flushed by the host (which can predate later context
-cuts).
+Each actor receives its starting `agenda.json` (`player-agenda-continuation/1`).
+The host atomically refreshes its `--agenda-out` file after an agenda edit or a
+context cut. The driver uses the verified actor file, then valid agenda telemetry
+when the actor file is unavailable. It writes the carried bytes to the run’s
+`agenda-final.json`. The companion `agenda-continuation.json` records whether
+they came from an actor file, telemetry, or the initial package, together with
+the actor index, SHA-256 and any run-level agenda write error.
+Supervised Emergency Pause pre-empts any 30-second final-report grace period.
 It verifies canonical handoff/context plus actual host/MCP group quiescence before
 a successor, without changing original limits. [Host details](player-host.md).
 
@@ -448,3 +458,52 @@ The [production report](../acceptance/2026-10-29-computer-control.md) retains sc
 actual outcomes; each new admission still needs its own evidence and closeout.
 
 [Operations index](../runbook.md).
+
+
+## Clean-stop Resume
+
+Use Resume after a positively verified supervised close of the latest admission
+in the lineage. The complete receipt must show quiescent actors, revoked input
+authority, native absence, and a successful `task_complete` or
+`external_stop_complete` settlement. Resume checks the sealed operation store
+for delivery faults. It requires normal native exit zero and nonempty
+lock-captured checkpoint bytes by default. Pass `--persistence-mode save-to-title`
+only as an explicit operator attestation after a confirmed Save & Quit to the
+title screen, with the same successful player finish and verified checkpoint
+bytes (and on resumed admissions, a userdir fingerprint changed since launch).
+
+```sh
+python -m tools.campaign_resume resume \
+  --run .runtime/computer-sessions/PREDECESSOR \
+  --out .runtime/computer-sessions/SUCCESSOR \
+  --knowledge-root .runtime/knowledge/LINEAGE \
+  --spend-limit-usd PLAYER_LIMIT --envelope-cap-usd ENVELOPE_CAP
+```
+
+Resume reconciles spend and admission counts across the entire lineage from
+admission 1 through the predecessor, plus any additional `--prior-runs` charged
+to the same envelope, and requires `--grooming` for every separately authorized
+grooming output or summary (refusing any uncharged `grooming-summary.json`
+discovered under `.runtime/` for an admission in the envelope). The
+builder totals settled player spend plus the bound for every unpriced request,
+live curator exposure, and grooming exposure. It adds the new player limit and
+the cap in the supplied `--curator-config`, if any. Curator exposure uses the
+closing spend plus pending reservations or the full started proxy cap. Missing
+or incomplete prior accounting blocks admission. Supply `--max-admissions` and
+`--deadline-utc` when the owner’s envelope sets them; `--deadline-utc` must fit
+the planned `wall_seconds` at both build time and launch. The new limits are
+fresh allocations. To change the frozen time allowances, pass `--host-seconds`,
+`--total-host-seconds` or `--wall-seconds`.
+
+Resume pins the latest verified publication and records the exact uncovered
+operation count in `resume-summary.json`. It packages the verified agenda with
+retained source roots and checks every carried PNG reference; carrying a
+`telemetry-fallback` agenda is refused unless `--allow-telemetry-agenda-fallback`
+is passed explicitly. An unlaunched successor package occupies the next
+admission slot and blocks rebuilding from the predecessor until removed.
+Packaging and preflight run offline. Start the fresh package through the
+[supervised launch procedure](campaign-supervision.md#freeze-launch-and-inspect)
+after checking the summary against the approved envelope. On resumed packages,
+supervision requires `--curator-runner` to match the package’s frozen
+`curator-runner-config.json` byte-for-byte and refuses `--curator-runner` when
+none was budgeted.

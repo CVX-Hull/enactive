@@ -233,6 +233,10 @@ def run_supervised(directory: Path, *, runs: Path | None = None, popen=subproces
     if any((directory/name).exists() or (directory/name).is_symlink() for name in MARKERS):
         raise ValueError('Selected package has prior/partial supervision; never rearm it')
     runner_config = None
+    resume_summary = directory / 'resume-summary.json'
+    is_resumed = os.path.lexists(resume_summary)
+    if is_resumed and (resume_summary.is_symlink() or not resume_summary.is_file()):
+        raise ValueError('Selected resumed package has an invalid resume-summary.json')
     if curator_runner is not None:
         # Refused before the reservation, so a refused start never leaves the package inert.
         if any(os.path.lexists(directory/name) for name in (CURATOR_READ_LOCK, RUNNER_DIRECTORY)):
@@ -240,6 +244,12 @@ def run_supervised(directory: Path, *, runs: Path | None = None, popen=subproces
         runner_config = Path(curator_runner).resolve(strict=True)
         if not runner_config.is_file():
             raise ValueError('The curator runner configuration must be a regular file')
+        if is_resumed:
+            frozen_config = directory / 'curator-runner-config.json'
+            if frozen_config.is_symlink() or not frozen_config.is_file():
+                raise ValueError('Resumed package has no frozen curator-runner-config.json; refusing unbudgeted --curator-runner')
+            if runner_config.read_bytes() != frozen_config.read_bytes():
+                raise ValueError('Supplied --curator-runner differs from the resumed package frozen curator-runner-config.json')
         from tools.curator_host import live_runner
 
         try:

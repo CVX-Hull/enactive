@@ -1311,6 +1311,7 @@ export async function runHost(options) {
         }
         if (result.changed) {
           agenda = result.agenda;
+          await options.onAgendaChange?.(agenda);
           emit('player-agenda', {request_id:requestId, tool_call_id:toolCallId, op:args.op, cut_count:agenda.cut_count,
             thread_count:agenda.threads.length, active_count:agenda.threads.filter(thread =>
               thread.status === 'active' || thread.status === 'paused').length, agenda});
@@ -1591,7 +1592,7 @@ export async function runHost(options) {
         {...decision, outcome:'held-back', reason, available_turns:eligible, min_free:cfg.min_free}};
     };
     let canonicalLength;
-    const prepareRequest = messages => {
+    const prepareRequest = async messages => {
       // Steering wakes Pi if the accepted command arrived during inference. The host places the
       // canonical control message itself, including when it supersedes a body still in backoff.
       const validated = messages.filter(message => message !== controlMessage);
@@ -1631,6 +1632,7 @@ export async function runHost(options) {
       knowledge = target;
       if (plan.state !== cutState) {
         agenda = plan.state.nextAgenda;
+        await options.onAgendaChange?.(agenda);
         boundaryKnowledge = lastAnnouncedKnowledge = target;
       }
       cutState = plan.state;
@@ -1670,7 +1672,7 @@ export async function runHost(options) {
       transformContext:async messages => {
         if (fatal) return messages;
         // Pi requires this hook never to throw/reject. Latch a stop before any fetch.
-        try { return prepareRequest(messages); }
+        try { return await prepareRequest(messages); }
         catch { stop('context-projection-failed'); return messages; }
       },
       beforeToolCall:({toolCall, args, assistantMessage}) => {

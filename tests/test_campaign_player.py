@@ -1,5 +1,6 @@
 """Original host-attempt and spend accounting, and known prelaunch failures."""
 from decimal import Decimal
+import hashlib
 import json
 import subprocess
 import sys
@@ -172,7 +173,7 @@ def test_trace_from_another_host_contract_is_refused(tmp_path,schema,telemetry):
 
 def test_known_prelaunch_failure_has_zero_attempts_and_no_successor(tmp_path):
     application=SimpleNamespace(runtime=SimpleNamespace(add_actor=Mock(side_effect=OSError('fixture store refusal')),stop=Mock()))
-    profile=dict(max_hosts=2,host_seconds=100,total_host_seconds=200,spend_limit_usd='1')
+    profile=dict(max_hosts=2,host_seconds=100,total_host_seconds=200,spend_limit_usd='1',session='e'*32)
     with patch('tools.campaign_player.subprocess.Popen') as launch:
         result=run_hosts(tmp_path,profile,dict(unpriced_request_usd='0.25'),application,'fixture-secret',
             threading.Event(),time.monotonic()+300)
@@ -1107,3 +1108,62 @@ def test_non_final_actor_time_reserve_checks_admission_remaining_seconds_not_sin
     assert result['actors'][0]['settled']['reason'] == 'handoff'
     assert result['ending_request']['trigger'] == 'host_seconds'
     assert result['actors'][1]['ending_control_id'] == result['ending_request']['id']
+
+
+@pytest.mark.parametrize('when', ['pre-launch', 'live'])
+def test_operator_finish_up_uses_existing_one_shot_control(tmp_path, when):
+    from tools.campaign_resume import STOP_REQUEST, atomic_sidecar
+
+    profile, route, application = driver_case(tmp_path, 'Frozen mission READ_CONTROL')
+    profile['ending_reserve']['usd'] = '0.01'
+    request = dict(schema='operator-stop-request/1', session=profile['session'],
+                   requested_wall=time.time(), reason='Wrap up now')
+    popen = subprocess.Popen
+
+    def spawn(*args, **kwargs):
+        child = popen(*args, **kwargs)
+        if when == 'live':
+            atomic_sidecar(tmp_path / STOP_REQUEST, request)
+        return child
+
+    if when == 'pre-launch':
+        atomic_sidecar(tmp_path / STOP_REQUEST, request)
+    with patch('tools.campaign_player.subprocess.Popen', side_effect=spawn):
+        result = run_hosts(tmp_path, profile, route, application, 'fixture-secret', threading.Event(),
+                           time.monotonic() + 300)
+    assert result['outcome'] == 'player_external_stop_complete_unassessed', result
+    intent = json.loads((tmp_path / 'orderly-stop.json').read_text())
+    control = json.loads((tmp_path / 'actors/001/control.json').read_text())
+    launched = json.loads((tmp_path / 'actors/001/host-process.json').read_text())['argv']
+    assert intent['trigger'] == 'operator' and set(intent) == {
+        'id', 'trigger', 'requested_wall', 'remaining', 'spend_remaining_usd'}
+    assert control['id'] == result['actors'][0]['settled']['control_id'] == intent['id']
+    assert launched[launched.index('--pending-control-id') + 1] == (intent['id'] if when == 'pre-launch' else 'none')
+
+
+def test_invalid_operator_request_fences_instead_of_starting_an_actor(tmp_path):
+    from tools.campaign_resume import STOP_REQUEST, atomic_sidecar
+
+    profile, route, application = driver_case(tmp_path, 'Frozen mission')
+    atomic_sidecar(tmp_path / STOP_REQUEST, dict(schema='operator-stop-request/1', session='f' * 32,
+                                                requested_wall=time.time(), reason='Wrong target'))
+    with patch('tools.campaign_player.subprocess.Popen') as popen:
+        result = run_hosts(tmp_path, profile, route, application, 'fixture-secret', threading.Event(),
+                           time.monotonic() + 300)
+    popen.assert_not_called()
+    application.runtime.stop.assert_called_once()
+    assert result['outcome'] == 'incomplete' and 'Invalid operator stop request' in result['reason']
+
+
+def test_agenda_output_failure_is_recorded_in_a_separate_provenance_sidecar(tmp_path):
+    from tools.campaign_resume import AGENDA_PROVENANCE
+
+    profile, route, application = driver_case(tmp_path, 'Frozen mission')
+    (tmp_path / 'agenda-final.json').mkdir()
+    result = run_hosts(tmp_path, profile, route, application, 'fixture-secret', threading.Event(),
+                       time.monotonic() + 300)
+    provenance = json.loads((tmp_path / AGENDA_PROVENANCE).read_text())
+    assert provenance == dict(schema='player-agenda-continuation-provenance/1', session=profile['session'],
+        write_error='FileExistsError', provenance='actor-final', actor_index=1,
+        agenda_sha256=hashlib.sha256((tmp_path / 'actors/001/agenda-final.json').read_bytes()).hexdigest())
+    assert 'agenda_write_error' not in result

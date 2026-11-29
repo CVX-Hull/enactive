@@ -40,9 +40,10 @@ and `--knowledge-updates` occur at most once (`--knowledge-updates` only in a ru
 [delivers newer knowledge versions](#a-newer-version-during-play)). Unknown, missing
 or repeated flags refuse. Frozen regular files other than knowledge are at most 1 MiB each. Delivered text has no hard cap. Session/actor IDs are 32
 lowercase hexadecimal characters. The driver reserves `FINAL`; successful direct
-player reports write it, while handoff/failure leaves it unchanged. `--agenda` supplies
-a validated `player-agenda-continuation/1` starting file (defaulting to empty when omitted),
-and `--agenda-out` writes the committed final `player-agenda-continuation/1` on settlement.
+player reports write it, while handoff/failure leaves it unchanged. `--agenda` supplies a validated `player-agenda-continuation/1` starting file
+(defaulting to empty when omitted), and `--agenda-out` is atomically replaced
+(`0600`) after each committed agenda change or applied context cut and once more
+at settlement.
 
 The driver starts a new session with project cwd, stdout JSONL, bounded stderr
 and only `PATH`, `LANG` and the selected credential variable. `S` is the original

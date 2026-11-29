@@ -24,6 +24,7 @@ from harness.player.knowledge import Knowledge,version_number
 from harness.player.source_index import empty_agenda, validate_agenda
 from harness.player_client import ADAPTER_CLOSE_REASON
 from tools.campaign_package import EXACT,counted_usd,declared_floor,usd_sum,usd_text
+from tools.campaign_resume import AGENDA_PROVENANCE,AGENDA_PROVENANCE_SCHEMA,atomic_sidecar,operator_stop_requested
 from tools.configure_player_tools import ROOT,configuration
 
 #: An actor's append-only list of adopted versions and covered-prefix updates, beside its frozen inputs.
@@ -470,8 +471,8 @@ def ending_trigger(reserve: dict,seconds: float,dollars: Decimal,mechanical: dic
     return None
 
 
-def _record_ending(directory,reserve,seconds,dollars,remaining,*,force_spend: bool=False):
-    trigger=ending_trigger(reserve,seconds,dollars,remaining)
+def _record_ending(directory,session,reserve,seconds,dollars,remaining,*,force_spend: bool=False):
+    trigger='operator' if operator_stop_requested(directory,session) else ending_trigger(reserve,seconds,dollars,remaining)
     if trigger is None and force_spend:trigger='spend'
     if trigger is None:return None
     request=dict(id=uuid.uuid4().hex,trigger=trigger,requested_wall=time.time(),remaining=remaining,
@@ -523,6 +524,8 @@ def run_hosts(directory: Path,profile: dict,route: dict,application,secret: str,
     agenda_bytes = (agenda_path.read_bytes() if agenda_path.is_file()
                     else (canonical(empty_agenda()) + '\n').encode('utf-8'))
     validate_agenda(strict_loads(agenda_bytes, ControlError))
+    agenda_provenance='carried-initial'
+    agenda_actor=None
     # The dollar limit: each actor gets what the actors before it left, counted from their traces.
     limit=Decimal(profile['spend_limit_usd']);bound=Decimal(route['unpriced_request_usd']);recall_bound=Decimal(0);spent=Decimal(0)
     outcome='incomplete';reason='Original actor allowance exhausted'
@@ -592,7 +595,7 @@ def run_hosts(directory: Path,profile: dict,route: dict,application,secret: str,
                 now=time.monotonic()
                 admission_seconds_left=min(profile['total_host_seconds']-host_seconds_used-(now-started),deadline-30-now)
                 ending_seconds_left=started+seconds-now if index==profile['max_hosts'] else admission_seconds_left
-                ending_request=_record_ending(directory,profile['ending_reserve'],
+                ending_request=_record_ending(directory,profile['session'],profile['ending_reserve'],
                     ending_seconds_left,dollars,application.runtime.remaining())
             arguments=[*profile['host']['argv'],'run','--config',str(target/'route.json'),
                 '--mcp-config',str(target/'mcp.json'),'--context',str(target/'context.txt'),'--prompt',str(target/'prompt.txt'),
@@ -629,7 +632,7 @@ def run_hosts(directory: Path,profile: dict,route: dict,application,secret: str,
                             and events.spend_reserve_reached.get('actor_id')==actor['actor_id'])
                         admission_seconds_left=min(profile['total_host_seconds']-host_seconds_used-(now-started),deadline-30-now)
                         ending_seconds_left=started+seconds-now if index==profile['max_hosts'] else admission_seconds_left
-                        ending_request=_record_ending(directory,profile['ending_reserve'],
+                        ending_request=_record_ending(directory,profile['session'],profile['ending_reserve'],
                             ending_seconds_left,dollars_left,application.runtime.remaining(),force_spend=reserve_reached)
                         if ending_request is not None:
                             _send_control(child,target,profile['session'],actor['actor_id'],ending_request)
@@ -709,8 +712,10 @@ def run_hosts(directory: Path,profile: dict,route: dict,application,secret: str,
                     final_agenda=_final_agenda(target/'agenda-final.json')
                 if final_agenda is not None:
                     agenda_bytes=final_agenda
+                    agenda_provenance,agenda_actor='actor-final',index
                 elif events is not None and events.last_agenda is not None:
                     agenda_bytes=(canonical(events.last_agenda)+'\n').encode('utf-8')
+                    agenda_provenance,agenda_actor='telemetry-fallback',index
             finally:
                 if events is not None:events.close()
             if child is not None and outcome=='incomplete' and application.runtime.channel.fault is not None:
@@ -727,13 +732,18 @@ def run_hosts(directory: Path,profile: dict,route: dict,application,secret: str,
             except (OSError,ValueError) as exc:record['receipt_error']=type(exc).__name__
         if outcome=='interrupted' or record.get('orchestration_error'):break
     if live is not None:live.close()
-    if not (directory/'agenda-final.json').exists():
-        try:
-            with (directory/'agenda-final.json').open('xb') as stream:
-                stream.write(agenda_bytes)
-            (directory/'agenda-final.json').chmod(0o600)
-        except OSError:
-            pass
+    agenda_write_error=None
+    try:
+        atomic_sidecar(directory/'agenda-final.json',agenda_bytes)
+    except OSError as exc:
+        agenda_write_error=type(exc).__name__
+        print(f'campaign_player: could not persist agenda-final.json: {exc}',file=sys.stderr)
+    try:
+        atomic_sidecar(directory/AGENDA_PROVENANCE,dict(schema=AGENDA_PROVENANCE_SCHEMA,session=profile['session'],
+            provenance=agenda_provenance,actor_index=agenda_actor,agenda_sha256=hashlib.sha256(agenda_bytes).hexdigest(),
+            write_error=agenda_write_error))
+    except OSError as exc:
+        print(f'campaign_player: could not persist {AGENDA_PROVENANCE}: {exc}',file=sys.stderr)
     reported=usd_sum(Decimal(r['reported_usd']) for r in records);unpriced=sum(r['unpriced_requests'] for r in records)
     recall_unpriced=sum(r['unpriced_recall_requests'] for r in records)
     # The subtotal covers all costs observed, even if a trace could not be reconciled.

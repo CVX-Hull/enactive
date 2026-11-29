@@ -8,7 +8,9 @@ import subprocess
 import sys
 
 from harness.curator import check
+from harness.curator.gate import published_history
 from harness.curator.knowledge import Repository
+from harness.jsonio import strict_loads
 from harness.curator.window import Window
 from harness.trace.stores import sealed
 from tools.curator_host import live_runner, shadow
@@ -26,6 +28,13 @@ def stale_records(repo: Repository, version: str | None) -> int | None:
         return sum(1 for record in records if check.current(record) and record['stale_citations'])
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return None
+
+
+def published_for(repo: Repository, run: str) -> bool:
+    """Check all verified publications, including admissions superseded or restored away."""
+    snapshots, _, _, _ = published_history(repo)
+    return any('coverage.json' in files and strict_loads(files['coverage.json'])['session'] == run
+               for files in snapshots.values())
 
 
 def failure_reason(summary: dict) -> str | None:
@@ -91,7 +100,10 @@ def main(argv: list[str] | None = None) -> int:
         before = repo.published()
         last_admission = repo.provenance(before).get('last_admission')
         report = dict(schema=SCHEMA, run=run.name, knowledge_root=str(config['knowledge_root']), published_before=before)
-        if last_admission is None:
+        admitted_run = last_admission['coverage']['session'] if last_admission is not None else None
+        if admitted_run != run.name:
+            if published_for(repo, run.name):
+                raise ValueError(f'{run.name!r} published earlier and is no longer the last published admission ({admitted_run!r})')
             out.mkdir(parents=True)
             shadow._write(out/SUMMARY, dict(report, status='skipped', reason='no-published-admission',
                                             published_after=before, stale_records=stale_records(repo, before),
@@ -99,9 +111,6 @@ def main(argv: list[str] | None = None) -> int:
             print(f'curator_groom: skipped {run.name}: no published admission')
             return 0
 
-        admitted_run = last_admission['coverage']['session']
-        if admitted_run != run.name:
-            raise ValueError(f'{run.name!r} is not the last published admission ({admitted_run!r})')
         key = shadow.route_key(config['upstream'], args.runtime_root)
         if not key:
             raise ValueError(f'{shadow.KEY_VARIABLE} is not set and not mapped to a keychain item (docs/setup.md)')

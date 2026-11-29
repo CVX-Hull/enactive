@@ -1,5 +1,6 @@
 """Player reserve uses the adapter-validated maximum endpoint rates."""
 from decimal import Decimal
+import json
 
 import pytest
 
@@ -21,3 +22,20 @@ def test_unpriced_request_bound_uses_per_category_maximum_rates(context, output,
     assert bound == Decimal(expected)
     for costs in route["endpoint_costs"].values():
         assert bound > unpriced_request_usd(dict(model=dict(route["model"], cost=costs)))
+
+
+def test_preflight_refuses_a_missing_frozen_resume_fingerprint(tmp_path):
+    from unittest.mock import patch
+
+    from harness.computer.protocol import ControlError
+    from tests.test_campaign_run import git, package
+    from tools import campaign_package
+    from tools.campaign_resume import EXPECTED_FINGERPRINT
+
+    directory, profile = package(tmp_path)
+    fingerprint = directory / EXPECTED_FINGERPRINT
+    profile['initial_files'][str(fingerprint)] = 'e' * 64
+    (directory / 'manifest.json').write_text(json.dumps(profile))
+    with patch.object(campaign_package, 'ROOT', tmp_path), git():
+        with pytest.raises(ControlError, match='canonical project-local regular file'):
+            campaign_package.preflight(directory)

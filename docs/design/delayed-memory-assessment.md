@@ -63,7 +63,7 @@ Both `#681` (visible task outcomes) and `#677` (provenance-aware belief replay) 
      - `dead`: visible death or memorial screen rendered on a player-visible frame (memorial files or save JSON are cross-checks only, never label sources).
      - `unknown`: terminal state is occluded, missing, or lineage continuity is missing or contradictory.
   3. `game_duration`: HUD clock delta in game time (`unknown` when either endpoint clock is occluded or non-monotonic/contradictory).
-  4. `censoring`: `metrics.censor_reason` (`died`, `owner_pause`, `custody`, `infrastructure`, `budget`, `player_stop`, or `none` when `metrics.censor_reason` returns `None`).
+  4. `censoring`: `metrics.censor_reason` (`died`, `owner_pause`, `custody`, `infrastructure`, `budget`, `player_stop`, `operator_stop`, or `none` when `metrics.censor_reason` returns `None`).
 - **Parent primary conjunction (`task_progress AND alive`):**
   - `pass` only when `task_progress == observed` AND `alive == alive`.
   - `fail` whenever **either** `task_progress == contradicted` **or** `alive == dead`. A verified death (`alive == dead`) fails the conjunction even when `task_progress` is `unknown`, while each independently supported axis remains recorded separately.

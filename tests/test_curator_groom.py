@@ -28,14 +28,15 @@ CONTRADICT = [dict(op='add_fact', fact=FACT | dict(id='control-absent', text='Th
                                                    links=[dict(rel='contradicts', target='control')]))]
 
 
-def publish(tmp_path: Path, repo: Repository, base: str, changes: list, kind: str = 'admission') -> dict:
+def publish(tmp_path: Path, repo: Repository, base: str, changes: list, kind: str = 'admission',
+            *, run=RUN, frame=FRAME) -> dict:
     directory = tmp_path/'submissions'/f'{kind}-{base}'
     directory.mkdir(parents=True)
     (directory/'submission.json').write_text(json.dumps(dict(
         schema='curator-submission/3', base_version=base, summary='test', changes=changes)))
-    frames = {FRAME: dict(session=RUN, actor='001', step=1, order=[1, '001', 1])} if kind == 'admission' else {}
+    frames = {frame: dict(session=run, actor='001', step=1, order=[1, '001', 1])} if kind == 'admission' else {}
     return gate(repo, directory, session_id=f'{kind}-{base}', window_frames=frames, session_kind=kind,
-                coverage=dict(schema=COVERAGE, session=RUN, actor='001', last_step=1))
+                coverage=dict(schema=COVERAGE, session=run, actor='001', last_step=1))
 
 
 @pytest.fixture
@@ -197,3 +198,22 @@ def test_a_repository_without_a_published_admission_is_skipped_with_its_stale_co
                            run=RUN, knowledge_root=str(repo.path.parent), published_before='v0', published_after='v0',
                            stale_records=0, cost_usd='0', summary=None)
     assert 'skipped' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('published_before', [False, True])
+def test_grooming_mismatch_checks_verified_publication_history(boundary, tmp_path, monkeypatch, capsys, published_before):
+    repo, out, args = boundary
+    version = 'v0'
+    if published_before:
+        assert publish(tmp_path, repo, version, ADMISSION)['status'] == 'published'
+        version = 'v1'
+    later_frame = 'e' * 32 + '-1'
+    later = [dict(op='add_fact', fact=FACT | dict(id='later-control', citations=[later_frame]))]
+    assert publish(tmp_path, repo, version, later, run='different-admission', frame=later_frame)['status'] == 'published'
+    stand_in(monkeypatch, lambda _repo: pytest.fail('mismatched grooming must start no sessions'))
+    assert groom.main(args) == (2 if published_before else 0)
+    if published_before:
+        assert not out.exists()
+        assert 'published earlier' in capsys.readouterr().err
+    else:
+        assert result(out)['reason'] == 'no-published-admission'

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -197,4 +197,48 @@ test('CLI preserves real settled spend telemetry when --agenda-out cannot be wri
   assert.deepEqual([settled.type, settled.ok, settled.reason, settled.requests, settled.spent_usd],
     ['settled', true, 'task_complete', 1, '0.000038']);
   assert.equal(await readFile(run.paths.final, 'utf8'), 'reserved');
+});
+
+for (const withCut of [false, true]) test(`CLI refreshes the agenda after ${withCut ? 'a context cut' : 'an edit'} before cancellation`, {timeout:12000}, async t => {
+  let ready;
+  const pausedRequest = new Promise(resolve => { ready = resolve; });
+  let requests = 0;
+  const run = await cli(t, async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = Buffer.concat(chunks).toString('utf8');
+    requests++;
+    if ((!withCut && requests > 1) || body.includes('older turns omitted') || requests > 6) {
+      ready();
+      return;
+    }
+    const args = requests === 1 ? {op:'upsert', id:'active', status:'active', title:'Retain this goal'} : {op:'read'};
+    const response = reply(withCut ? 'Planning for the next turn. '.repeat(100) : null,
+      [['player_agenda', args]], true, undefined, `turn-${requests}`);
+    res.writeHead(200, {'content-type':'text/event-stream'});
+    res.end(await response.text());
+  }, {}, ['observe'], async dir => {
+    const path = join(dir, 'agenda-out.json');
+    await writeFile(path, 'reserved');
+    if (withCut) {
+      const config = join(dir, 'route.json');
+      const route = JSON.parse(await readFile(config, 'utf8'));
+      route.context_cut = {high_mark:1200, low_mark:600, min_free:1};
+      await writeFile(config, JSON.stringify(route));
+    }
+    return ['--agenda-out', path];
+  });
+  await pausedRequest;
+  const path = join(run.dir, 'agenda-out.json');
+  try {
+    const agenda = JSON.parse(await readFile(path, 'utf8'));
+    assert.equal(agenda.threads[0]?.id, 'active');
+    assert.equal(agenda.cut_count > 0, withCut);
+    assert.equal((await stat(path)).mode & 0o777, 0o600);
+    assert.equal(run.child.exitCode, null);
+  } finally {
+    run.child.kill('SIGTERM');
+    await run.finished;
+  }
+  assert.equal(run.read().events.at(-1).reason, 'cancelled');
 });
