@@ -7,7 +7,7 @@ from time import perf_counter_ns
 
 import wasmtime as wt
 
-from ..envelope import canonical, require, unique_object
+from ..envelope import canonical_ascii, require, unique_object
 from ..setup_env import HERE
 from . import RuntimeDriver, StepTrap
 
@@ -132,12 +132,12 @@ class Channel:
         require(type(message) is list and not self.received, "Bad guest protocol order")
         if message == ["input"] and not self.input_read:
             self.input_read = True
-            return canonical(self.step).encode()
+            return canonical_ascii(self.step).encode("ascii")
         require(self.input_read, "Guest must request step input first")
         if len(message) == 3 and message[0] == "call":
             start = perf_counter_ns()
             value = self.abi.call(self.functions, message[1], message[2])
-            reply = value if isinstance(value, bytes) else canonical(value).encode()
+            reply = value if isinstance(value, bytes) else canonical_ascii(value).encode("ascii")
             self.bridge_service_ns += perf_counter_ns() - start
             return reply
         if len(message) == 2 and message[0] == "result":
@@ -161,6 +161,7 @@ class WasiDriver(RuntimeDriver):
         self.channel = self.store = self.exports = None
         self.engine = self.module = None
         self.last_bridge_service_ns = 0
+        self.retain_on_trap = False
 
     def cold_start(self):
         self.reset_after_trap()
@@ -196,10 +197,12 @@ class WasiDriver(RuntimeDriver):
             self.exports = linker.instantiate(self.store, self.module).exports(self.store)
 
     def _execute(self, step, abi):
+        failed = False
         try:
             self._guest_step(step, abi)
             return self.channel.finish()
         except (wt.WasmtimeError, wt.Trap, StepTrap) as exc:
+            failed = True
             if self.channel and self.channel.error:
                 raise StepTrap("protocol", self.channel.error) from exc
             stderr = bytes(self.channel.diagnostic).decode("utf-8", "replace") if self.channel else ""
@@ -215,7 +218,7 @@ class WasiDriver(RuntimeDriver):
         finally:
             if self.channel:
                 self.last_bridge_service_ns = self.channel.bridge_service_ns
-            if not self.persistent:
+            if not self.persistent or (failed and not self.retain_on_trap):
                 self.reset_after_trap()
 
     def _command(self):

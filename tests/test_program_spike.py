@@ -71,6 +71,12 @@ def test_bundle_identity_pins_bytes_files_and_capabilities(tmp_path):
     root, manifest = unit_bundle(tmp_path)
     artifact = manifest.pop("artifact_sha256")
     assert artifact == artifact_digest(manifest)
+    # Non-ASCII manifest fields must hash with ensure_ascii=False UTF-8 per bounded-program-interface.md.
+    unicode_manifest = {**manifest, "summary": "café"}
+    assert '"café"' in canonical(unicode_manifest)
+    assert artifact_digest(unicode_manifest) == hashlib.sha256(
+        canonical(unicode_manifest).encode("utf-8")
+    ).hexdigest()
     manifest["host_capabilities"]["functions"] = ["frame_info"]
     assert artifact != artifact_digest(manifest)
     manifest["schema"] = "player-program/1"
@@ -78,6 +84,87 @@ def test_bundle_identity_pins_bytes_files_and_capabilities(tmp_path):
     (root / "manifest.json").write_text(canonical(manifest))
     with pytest.raises(ValueError, match="Unsupported bundle"):
         verify_bundle(root)
+
+
+def test_wasi_channel_rejects_bad_fd_write_bounds(live_root):
+    import struct
+    from tools.program_spike.runtimes.wasi import Channel
+
+    class FakeMemory:
+        def __init__(self, size=64):
+            self.buf = bytearray(size)
+
+        def data_len(self, _caller):
+            return len(self.buf)
+
+        def read(self, _caller, start, end):
+            return bytes(self.buf[start:end])
+
+        def write(self, _caller, data, offset):
+            self.buf[offset:offset + len(data)] = data
+
+    class FakeCaller:
+        def __init__(self, mem):
+            self.mem = mem
+
+        def get(self, name):
+            assert name == "memory"
+            return self.mem
+
+    # Bad fd -> EBADF (8)
+    ch = Channel()
+    ch.start({}, None, ())
+    assert ch.write(FakeCaller(FakeMemory()), 3, 0, 1, 0) == 8
+    # iovec pointer outside memory -> EIO (29) + sticky error
+    mem = FakeMemory(32)
+    ch = Channel()
+    ch.start({}, None, ())
+    assert ch.write(FakeCaller(mem), 1, 28, 1, 0) == 29
+    assert ch.error is not None
+    # RPC length exceeds buffer -> EIO (29)
+    mem = FakeMemory(64)
+    mem.buf[0:8] = struct.pack("<II", 16, 12)  # buffer at 16, size 12
+    mem.buf[16:20] = struct.pack("<I", 20)  # declared length 20 > 12 - 4
+    ch = Channel()
+    ch.start({}, None, ())
+    assert ch.write(FakeCaller(mem), 1, 0, 1, 56) == 29
+    assert "length" in ch.error.lower()
+
+
+def test_eval_1060_frame_pairing_and_scoring():
+    from io import BytesIO
+    from PIL import Image
+    from tools.program_spike.baselines import always_yield
+    from tools.program_spike.eval_1060 import Decision, Frame, Trace, score_trace
+    from tools.program_spike.fixtures import Case
+
+    buf = BytesIO()
+    Image.new("RGBA", (8, 8), (0, 0, 0, 255)).save(buf, "PNG")
+    png_bytes = buf.getvalue()
+    sha = hashlib.sha256(png_bytes).hexdigest()
+
+    class MemFrame(Frame):
+        def read(self):
+            return png_bytes
+
+    frames = {(1, 10): MemFrame(Path("unused"), sha), (1, 20): MemFrame(Path("unused"), sha)}
+    trace = Trace(
+        frames=frames,
+        decisions=[
+            Decision(1, 10, [{"type": "key", "key": "Y", "modifiers": ["SHIFT"]}]),
+            Decision(1, 20, [{"type": "key", "key": "N", "modifiers": ["SHIFT"]}]),
+        ],
+    )
+    cases = {
+        (1, 10): Case("action-case", "overmap", png_bytes, [{"type": "key", "key": "Y", "modifiers": ["SHIFT"]}], None),
+        (1, 20): Case("yield-case", "overmap", png_bytes, None, "precondition_failed"),
+    }
+    res = score_trace(trace, cases, baseline=always_yield)
+    assert res["full"]["decisions"] == 2
+    assert res["full"]["targeted_missed_actions"] == 1
+    assert res["full"]["targeted_correct_yields"] == 1
+    assert res["full"]["useful_action_proxy"] == 0
+    assert res["first_consequential_batch_divergence"] is None
 
 
 def test_bundle_rejects_extra_missing_mismatched_and_linked_files(tmp_path):
@@ -174,16 +261,28 @@ def test_cross_runtime_replays_and_multi_file_helpers(live_root, portable_bundle
 @pytest.mark.parametrize("name", ("cpython_wasi", "pydantic_monty", "quickjs_wasm"))
 def test_live_isolation_and_recovery(live_root, portable_bundles, name):
     from tools.program_spike.probes import OK, isolation, run_probe
-    from tools.program_spike.runtimes import driver_for
+    from tools.program_spike.runtimes import StepTrap, driver_for
 
     _, bundles, cases = portable_bundles
     language = "js" if name == "quickjs_wasm" else "py"
     with driver_for(name, live_root, bundles[language]) as runtime:
         runtime.cold_start()
         matrix = isolation(runtime, cases[0].png)
-        assert all(row["passed"] for check, row in matrix.items() if check != "subprocess_import"), matrix
-        assert matrix["subprocess_import"]["passed"] == (name != "cpython_wasi")
+        for check, row in matrix.items():
+            if check == "subprocess_import":
+                assert row["passed"] == (name != "cpython_wasi"), (name, row)
+            elif check == "cwd_listing":
+                # Monty mounts its read-only /bundle as cwd; CPython/QuickJS deny cwd listing.
+                assert row["passed"] == (name != "pydantic_monty"), (name, row)
+                if name == "pydantic_monty":
+                    assert "CWD_LISTED:" in (row["detail"] or ""), row
+            else:
+                assert row["passed"], (name, check, row)
         assert all(matrix[check]["recovery_passed"] for check in ("memory", "cpu"))
+        # Default production behavior: a trap automatically discards/resets state on the next step.
+        with pytest.raises(StepTrap):
+            run_probe(runtime, cases[0].png, "cpu")
+        assert run_probe(runtime, cases[0].png, "session_state") == OK
         for calls in (1, 10):
             assert run_probe(runtime, cases[0].png, "callback", calls) == OK
             assert runtime.last_calls == calls

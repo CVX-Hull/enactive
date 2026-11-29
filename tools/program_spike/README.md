@@ -24,7 +24,7 @@ Run from the main checkout with `spike_root=.runtime/spike-1083` and the project
 | --- | --- | --- |
 | CPython WASI | Compiled Wasm module and engine. A fresh command instance runs each step. The VMware module contains its own standard library. | 64 MiB Wasm linear memory and a 1 billion fuel allowance including interpreter startup. |
 | Monty 1.7 | Local worker pool with a fresh bounded REPL checkout each step. The mounted Python package and helper imports work directly through a read-only mount. | 8 MiB guest heap accounting, 250 ms feed and 500 ms turn budgets, recursion depth 120, GC interval 512, and 128 suspensions per checkout. Host calls pause and resume via the Python client and local worker protocol. |
-| QuickJS-NG WASI | The reactor keeps the Wasm instance, JS runtime, context, and ESM imports warm. A separate command measurement uses a fresh instance each step. | 64 MiB Wasm linear memory and 80 million fuel per step. |
+| QuickJS-NG WASI | The reactor keeps the Wasm instance, JS runtime, context, and ESM imports warm; any trap automatically discards the Wasm store in default mode. A separate command measurement uses a fresh instance each step. | 64 MiB Wasm linear memory and 80 million fuel per step (no wall-clock timer). |
 
 Both Wasm guests use a synchronous framed exchange through a guest buffer passed to WASI `fd_write`. The host validates the iovec and copies the bounded request and reply. Pixel payloads use raw RGBA bytes. The guest imports source under the read-only `/bundle` preopen, and WASI receives an empty environment. Socket and blocking poll imports are denied. The CPython standard library exposes imports such as `subprocess` while the WASI process boundary denies execution. The report records both observations.
 
