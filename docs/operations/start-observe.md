@@ -85,7 +85,9 @@ compact **Mission Control** bar. It groups the selected run into **Watch**,
 **Memory**, **Curator** and **Diagnostics**. **All Runs** contains Lineage,
 Compare, Explore, Changes, Failures and Archive. URL hashes such as `#watch`,
 `#memory?version=v2`, `#curator` and `#diagnostics` link directly to sections.
-See the [spectator component](../components/spectator.md#viewer) for details.
+See the [spectator component](../components/spectator.md#viewer) for details, and
+[risk-based assurance](../workflows/review.md#risk-based-assurance) for optional
+real-run browser review of spectator and viewer changes.
 
 
 ### Recorded browser entry

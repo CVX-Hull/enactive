@@ -114,6 +114,27 @@ feedback and limited WIP inform this policy; sprint rituals, fixed batch sizes a
 more agents are not requirements. The [research basis](../research-engineering.md#recursive-architecture-and-assurance--2026-10-24)
 distinguishes external guidance from this project's judgment.
 
+**Real-run browser review.** Changes to `web/` layout or interaction or to
+`harness/viewer/` UI payloads may receive one optional, scoped sweep by a browser
+reviewer to catch real-data regressions that compact synthetic fixtures miss
+(such as media containment or cropping on full-size frames, badge overlaps,
+multi-admission payload aliasing, dense or degraded header clipping, horizontal
+overflow, keyboard/Escape/focus-return leaks, console warnings, and unexpected
+HTTP failures; `R-REGRESSION`). Default to compatible sealed admissions with real
+frames and representative later-admission and curator records via the
+[recorded browser entry](../operations/start-observe.md#recorded-browser-entry);
+inspect an already-running supervised view only for live-only behavior (such as
+freshness and frame handover), using GET-only inspection without activating Pause.
+Within one scoped sweep (~5–10 minutes of browser time once data is mounted),
+sample representative desktop and mobile viewports—including both sides of each
+changed breakpoint—light and dark themes, and both dense and degraded header
+states. Fix confirmed issues and promote each distinct missed failure mode into a
+deterministic browser or API regression test. If you made fixes, recheck only the
+fixed views once (leaving unresolved findings visible after that second pass), and
+record the candidate revision and inspected admissions in the pull request. This
+is optional guidance under [C-REVIEW](../controls.md), not a mandatory CI gate
+(`R-CONTROL-BLOAT`; [owner activation](../decisions/owner-decisions.md#activate-post-1060-zero-dollar-workstreams)).
+
 ## Milestone review and controls
 
 A milestone finishes only when its outcomes and required evidence lanes pass,
