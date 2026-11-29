@@ -1158,6 +1158,9 @@ def test_the_runner_configuration_is_refused_before_anything_runs(tmp_path, chan
 def test_runner_settings_defaults():
     assert Settings().trigger_steps == 40
     assert Settings().ceiling_steps == 60
+    # Calibrated on #1060's polls (#1068): every first poll after a window had a backlog of at most 24.
+    hygiene = live.HygieneSettings()
+    assert (hygiene.min_windows, hygiene.max_unexamined_steps, hygiene.max_requests, hygiene.wall_seconds) == (3, 25, 8, 150)
 
 
 def test_the_runner_configuration_takes_the_designs_defaults(tmp_path):
@@ -1310,27 +1313,41 @@ def test_live_sessions_detect_flex_capacity_deferral_and_hygiene_subcaps(tmp_pat
     assert outcome.stop == live.FLEX_DEFERRED and live.classify(outcome) == (live.FLEX_DEFERRED, False, False)
 
     hygiene_sessions = live_runner.HygieneSessions(tmp_path/'runner', config, repo, shadow.LOOPBACK_KEY, sessions=sessions)
-    hygiene_sessions.tools = {}
-    hygiene_sessions.model_config = live_runner.session_host_configuration(
-        config, hygiene_sessions.prices, Decimal('0.30'), text_only=True, max_requests=10, wall_seconds=90)
-    # With $0.50 cumulative spend out of a $4.00 cap, 10% share is $0.05 (< min_headroom ~0.083) -> not available.
+    # The hygiene output limit is bounded below the ingestion host's 16,384, and the preflight floor is one
+    # text-only request: 32,768 prompt tokens at $1.25/M worst input plus 8,192 output tokens at $5/M.
+    assert config['host']['max_output_tokens'] == 16384 and hygiene_sessions.max_output_tokens() == 8192
+    assert hygiene_sessions.min_headroom() == Decimal('0.08192')
+    # The hygiene share is of the runner's cap ($4.00 x 10% = $0.40), not of what it has spent, so the
+    # #1060 shape ($0.50 of live curation spent, which allowed only $0.05) dispatches a full $0.30 pass.
     closed(tmp_path/'runner'/'sessions'/RUN/'flex-win', '0.50')
-    assert hygiene_sessions.available() is False
-    assert hygiene_sessions(Reading(tmp_path/RUN, (), 0., 0., 0.), 'hyg-too-early').stop == live.HYGIENE_SUBCAP_EXHAUSTED
-    # Once cumulative runner curation spend reaches $2.00, 10% cumulative spend is $0.20 (< $0.30 pass cap).
-    closed(tmp_path/'runner'/'sessions'/RUN/'flex-win', '2.00')
-    assert hygiene_sessions.available() is True
+    assert hygiene_sessions.pass_cap() == Decimal('0.30') and hygiene_sessions.available() is True
     h_out = hygiene_sessions(Reading(tmp_path/RUN, (), 0., 0., 0.), 'hyg-1')
     assert h_out.stop is None and seen[-1]['session_kind'] == 'hygiene'
-    assert seen[-1]['cap'] == Decimal('0.20')
+    assert seen[-1]['cap'] == Decimal('0.30') and seen[-1]['max_output_tokens'] == 8192
+    assert seen[-1]['model_config']['model']['maxTokens'] == 8192
     assert seen[-1]['model_config']['text_only'] is True and seen[-1]['model_config']['max_context_images'] == 0
     assert seen[-1]['model_config']['max_requests'] == 10 and seen[-1]['wall_seconds'] == 90
+    assert seen[-1]['model_config']['wall_seconds'] == 60
 
-    # Once hygiene spend reaches $0.18 of the $0.20 10% cumulative share, further hygiene is unavailable.
-    closed(tmp_path/'runner'/'sessions'/'hygiene'/'hyg-1', '0.18')
+    # Hygiene spend counts against the $0.40 share: $0.25 spent leaves a $0.15 pass.
+    closed(tmp_path/'runner'/'sessions'/'hygiene'/'hyg-1', '0.25')
+    assert hygiene_sessions.pass_cap() == Decimal('0.15') and hygiene_sessions.available() is True
+    # $0.33 spent leaves $0.07, below one request's floor: further hygiene is unavailable.
+    closed(tmp_path/'runner'/'sessions'/'hygiene'/'hyg-1', '0.33')
     assert hygiene_sessions.available() is False
     h_blocked = hygiene_sessions(Reading(tmp_path/RUN, (), 0., 0., 0.), 'hyg-2')
     assert h_blocked.stop == live.HYGIENE_SUBCAP_EXHAUSTED and len(seen) == 2
+    # What remains of the runner's own cap still bounds a pass.
+    closed(tmp_path/'runner'/'sessions'/'hygiene'/'hyg-1', '0')
+    closed(tmp_path/'runner'/'sessions'/RUN/'flex-win', '3.85')
+    assert hygiene_sessions.pass_cap() == Decimal('0.15')
+
+
+def test_hygiene_output_limit_never_exceeds_a_smaller_host_limit(tmp_path):
+    config = live_runner.read_config(runner_config(tmp_path, host=dict(max_output_tokens=4096)), tmp_path/'runtime')
+    repo = Repository(config['knowledge_root'], shadow.GAME)
+    hygiene_sessions = live_runner.HygieneSessions(tmp_path/'runner', config, repo, shadow.LOOPBACK_KEY)
+    assert hygiene_sessions.max_output_tokens() == 4096
 
 
 @pytest.mark.parametrize('survivors, host_output, stops', [

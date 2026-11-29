@@ -455,6 +455,55 @@ def stale_review_sources(active: list[dict]) -> set[str]:
     return _propagate(dependents, {owner(row) for row in active if row['stale_citations']})
 
 
+def _stale_depends_on(row: dict, active: dict[str, dict], facts_by_id: dict[str, dict],
+                      incoming: dict[str, set[str]], all_keys: set[str],
+                      active_by_key: dict[tuple[str | None, str], list[str]],
+                      active_any_key: dict[str, list[str]]) -> tuple[set[str], set[str], bool]:
+    """Return `(stale_targets, live_resolved_deps, uncertain_dep)` for a record's `depends_on` links."""
+    stale: set[str] = set()
+    resolved_deps: set[str] = set()
+    uncertain_dep = False
+    world = row['scope'].get('world')
+    for link in row['links']:
+        if link['rel'] != 'depends_on':
+            continue
+        target = link['target']
+        if target in all_keys:
+            # Entity-existence pin: quiet while at least one active or contested reading carries `target`.
+            readings = active_by_key.get((world, target), []) if world is not None else active_any_key.get(target, [])
+            if not readings:
+                stale.add(target)
+            continue
+        # Reading pin: follows verified 1-to-1 same-reading restatement chains silently.
+        if target in active:
+            resolved = target
+        elif target in facts_by_id:
+            resolved = restated_terminal(target, facts_by_id, incoming)
+        else:
+            resolved = None
+        if resolved is None:
+            stale.add(target)
+        else:
+            resolved_deps.add(resolved)
+    return stale, resolved_deps, uncertain_dep
+
+
+def _stale_depends_on_in_snapshot(records: list[dict], row: dict) -> set[str]:
+    """Return the `depends_on` link targets on `row` that are stale in `records`."""
+    facts_by_id = {r['id']: r for r in records if r['record'] == 'fact'}
+    incoming = _incoming_edges(records)
+    active = {owner(r): r for r in records if current(r)}
+    all_keys = state_keys(records)
+    active_by_key: dict[tuple[str | None, str], list[str]] = defaultdict(list)
+    active_any_key: dict[str, list[str]] = defaultdict(list)
+    for key, r in active.items():
+        if r['record'] == 'fact' and 'state_key' in r:
+            active_by_key[(r['scope'].get('world'), r['state_key'])].append(key)
+            active_any_key[r['state_key']].append(key)
+    stale, _, _ = _stale_depends_on(row, active, facts_by_id, incoming, all_keys, active_by_key, active_any_key)
+    return stale
+
+
 def recompute_flags(records: list[dict]) -> None:
     """Classify conflicts and propagate two-strength `depends_on` review to the least fixed point."""
     facts_by_id = {row['id']: row for row in records if row['record'] == 'fact'}
@@ -484,7 +533,6 @@ def recompute_flags(records: list[dict]) -> None:
         row['lifecycle_state'] = 'contested' if key in contested else 'active'
         stale: set[str] = set()
         uncertain_dep = False
-        world = row['scope'].get('world')
 
         # 1. Article claim citations (always reading-level, direct evidence).
         if row['record'] == 'article':
@@ -497,29 +545,13 @@ def recompute_flags(records: list[dict]) -> None:
                     stale.add(fid)
 
         # 2. Explicit two-strength `depends_on` links.
-        for link in row['links']:
-            if link['rel'] != 'depends_on':
-                continue
-            target = link['target']
-            if target in all_keys:
-                # Entity-existence pin: quiet while at least one active or contested reading carries `target`.
-                readings = active_by_key.get((world, target), []) if world is not None else active_any_key.get(target, [])
-                if not readings:
-                    stale.add(target)
-                continue
-            # Reading pin: follows verified 1-to-1 same-reading restatement chains silently.
-            if target in active:
-                resolved = target
-            elif target in facts_by_id:
-                resolved = restated_terminal(target, facts_by_id, incoming)
-            else:
-                resolved = None
-            if resolved is None:
-                stale.add(target)
-            else:
-                dependents[resolved].add(key)
-                if resolved in contested:
-                    uncertain_dep = True
+        dep_stale, resolved_deps, _ = _stale_depends_on(
+            row, active, facts_by_id, incoming, all_keys, active_by_key, active_any_key)
+        stale.update(dep_stale)
+        for resolved in resolved_deps:
+            dependents[resolved].add(key)
+            if resolved in contested:
+                uncertain_dep = True
 
         row['stale_citations'] = sorted(stale)
         if stale or uncertain_dep:
@@ -801,6 +833,21 @@ def _keeps_when(parent: dict, child: dict) -> bool:
     return child.get('when') == previous
 
 
+HISTORICAL_KINDS = ('outcome', 'observation')  # what was seen happen once; a later change never makes it wrong
+STATEMENT_FIELDS = ('text', 'statement_kind', 'state_key', 'anchor', 'when')  # what a fact says
+CONTENT_FIELDS = (*STATEMENT_FIELDS, 'subject', 'tags', 'depiction_source_id')
+
+
+def _statement(fact: dict) -> tuple:
+    return tuple(fact.get(name) for name in STATEMENT_FIELDS)
+
+
+def _content(fact: dict) -> tuple:
+    """Every field a supersession can change apart from the ID and the citations."""
+    return (*(fact.get(name) for name in CONTENT_FIELDS),
+            frozenset((link['rel'], link['target']) for link in fact['links']))
+
+
 def _edit_article(article: dict, change: dict) -> None:
     body = article['body']
     replacements = {}
@@ -862,6 +909,8 @@ class _Batch:
         self.fact_targets = set()
         self.changed_or_ended_world_facts = set()
         self.incoming_edges = defaultdict(set)
+        self.restated_single_checks: list[tuple[int, dict, dict, bool, set[str], bool]] = []
+        self.wrong_historical_retirements: list[tuple[int, dict, set[str]]] = []
         self.base_inbound_fact_pins: dict[str, set[str]] = defaultdict(set)
         for row in base_records:
             if not current(row):
@@ -924,7 +973,7 @@ class _Batch:
         self.fact_targets.add(identity)
         return target
 
-    def supersede(self, change: dict) -> None:
+    def supersede(self, change: dict, index: int = 0) -> None:
         reason_kind = change['reason_kind']
         if self.session_kind == 'hygiene' and reason_kind in ('corrected', 'changed'):
             raise ValueError(f'hygiene session forbids {reason_kind!r} supersession')
@@ -942,22 +991,39 @@ class _Batch:
             raise ValueError('supersession requires the same fact scope and world binding')
         fact.update(scope=axes, binds=binds)
         origins = list(dict.fromkeys(c for target in targets for c in target['citations']))
+        any_same_statement = any(_statement(target) == _statement(fact) for target in targets)
 
         if reason_kind == 'restated':
-            if any(target['lifecycle_state'] == 'contested' for target in targets):
-                raise ValueError('restated supersession cannot clear contested facts')
             if any(target['statement_kind'] != fact['statement_kind']
                    or target.get('state_key') != fact.get('state_key')
                    or target.get('anchor') != fact.get('anchor')
                    or target.get('when') != fact.get('when') for target in targets):
                 raise ValueError('restated supersession must keep statement_kind, state_key, anchor, and when equal')
-            required_links = {
-                (lk['rel'], lk['target']) for t in targets for lk in t['links']
-                if lk['rel'] in ('depends_on', 'contradicts') and lk['target'] not in target_ids
-            }
             new_links = {(lk['rel'], lk['target']) for lk in fact['links']}
-            if not required_links <= new_links:
-                raise ValueError('restated supersession must preserve outgoing depends_on and contradicts links')
+            if len(targets) > 1:
+                if any(target['lifecycle_state'] == 'contested' for target in targets):
+                    raise ValueError('restated supersession cannot clear contested facts')
+                # N->1 merge must preserve every outgoing depends_on and contradicts link outside the merged inputs.
+                required_links = {
+                    (lk['rel'], lk['target']) for t in targets for lk in t['links']
+                    if lk['rel'] in ('depends_on', 'contradicts') and lk['target'] not in target_ids
+                }
+                if not required_links <= new_links:
+                    raise ValueError('restated supersession must preserve outgoing depends_on and contradicts links')
+            else:
+                target = targets[0]
+                required_contradicts = {
+                    (lk['rel'], lk['target']) for lk in target['links']
+                    if lk['rel'] == 'contradicts' and lk['target'] not in target_ids
+                }
+                if not required_contradicts <= new_links:
+                    raise ValueError('restated supersession must preserve outgoing depends_on and contradicts links')
+                if self.session_kind in ('grooming', 'hygiene') and any_same_statement:
+                    added = set(fact['citations']).difference(origins)
+                    if not added and _content(target) == _content(fact):
+                        raise ValueError('restated supersession changes nothing: it needs a changed field, link or new frame')
+                    if added and {(lk['rel'], lk['target']) for lk in target['links']} != new_links:
+                        raise ValueError('a link-only restated repair must keep the citations unchanged')
             if self.session_kind == 'hygiene' and any('state_key' in t or 'world' in t['scope'] for t in targets):
                 raise ValueError('hygiene session cannot merge or alter keyed or world-bound facts')
             if self.session_kind in ('grooming', 'hygiene') and len(targets) > 1:
@@ -966,10 +1032,14 @@ class _Batch:
                 pinned = {pin for tid in target_ids for pin in self.base_inbound_fact_pins.get(tid, ())}
                 if pinned:
                     raise ValueError(f'autonomous N->1 merge rejected due to inbound fact-ID depends_on pin(s) from {sorted(pinned)!r}')
+            was_contested = len(targets) == 1 and targets[0]['lifecycle_state'] == 'contested'
+            base_stale = set(targets[0]['stale_citations']) if len(targets) == 1 else set()
             fact['citations'] = list(dict.fromkeys([*origins, *fact['citations']]))
             new = self.make_fact(fact, origins)
             if new['scope'] != scope:
                 raise ValueError('supersession requires the same fact scope')
+            if len(targets) == 1:
+                self.restated_single_checks.append((index, targets[0], new, was_contested, base_stale, any_same_statement))
             for target in targets:
                 target.update(lifecycle_state='superseded', superseded_by=[new['id']], superseded_reason='restated')
         elif reason_kind == 'changed':
@@ -1003,6 +1073,8 @@ class _Batch:
                 )
                 self.changed_or_ended_world_facts.add(target['id'])
         else:
+            if any_same_statement:
+                raise ValueError('a correction must change what the fact says; repair links with a restated supersession')
             if not set(fact['citations']).difference(origins):
                 raise ValueError('a correction requires at least one new frame')
             new = self.make_fact(fact)
@@ -1025,7 +1097,7 @@ class _Batch:
         parent.update(lifecycle_state='superseded', superseded_by=[child['id'] for child in change['facts']],
                       superseded_reason='narrowed')
 
-    def retire_fact(self, change: dict) -> None:
+    def retire_fact(self, change: dict, index: int = 0) -> None:
         ended = change['reason_kind'] == 'ended'
         fact = self.fact_target(change['id'], allow_ended=ended)
         if self.session_kind == 'hygiene' and 'world' in fact['scope'] and current(fact):
@@ -1039,6 +1111,8 @@ class _Batch:
             raise ValueError("retirement citations must belong to the fact's world")
         reason = change['reason']
         if not ended:
+            if fact['statement_kind'] in HISTORICAL_KINDS:
+                self.wrong_historical_retirements.append((index, fact, set(fact['stale_citations'])))
             fact.update(lifecycle_state='retracted', valid_to=None,
                         retired=dict(reason=reason, reason_kind='wrong', citations=citations, **self.metadata))
             return
@@ -1054,6 +1128,26 @@ class _Batch:
         fact.update(lifecycle_state='ended', valid_to=_fact_end_time(fact))
         if 'world' in fact['scope']:
             self.changed_or_ended_world_facts.add(fact['id'])
+
+    def check_fact_post_conditions(self) -> None:
+        """Validate 1->1 restated link repairs, contested preservation and historical retirements against post-batch state."""
+        records = self.candidate.records
+        for index, target, new, was_contested, base_stale, same_statement in self.restated_single_checks:
+            stale_deps = base_stale | _stale_depends_on_in_snapshot(records, target)
+            target_deps = {lk['target'] for lk in target['links'] if lk['rel'] == 'depends_on' and lk['target'] != target['id']}
+            new_deps = {lk['target'] for lk in new['links'] if lk['rel'] == 'depends_on'}
+            dropped = target_deps - new_deps
+            if dropped - stale_deps:
+                raise ValueError(f'changes[{index}] supersede_fact: restated supersession must preserve outgoing depends_on and contradicts links')
+            if was_contested and not (same_statement and bool(dropped & stale_deps) and new['lifecycle_state'] == 'contested'):
+                raise ValueError(f'changes[{index}] supersede_fact: restated supersession cannot clear contested facts')
+        for index, fact, base_stale in self.wrong_historical_retirements:
+            stale = sorted(base_stale | _stale_depends_on_in_snapshot(records, fact))
+            if stale:
+                # An upstream reading ending does not make a cited past event wrong (#1068, #1060 v38).
+                raise ValueError(f'changes[{index}] retire_fact: a wrong retirement cannot clear stale depends_on link(s) {stale!r} '
+                                 f'of {fact["statement_kind"]} {fact["id"]!r}; drop or repoint them with a restated '
+                                 'supersession first')
 
     def working_article(self, slug: str) -> dict:
         if slug not in self.articles:
@@ -1257,9 +1351,9 @@ def evaluate(data: dict, *, base_records: list[dict], base_provenance: dict, gam
         changes = data['changes']
         _article_retirement_conflicts(changes)
         handlers = {
-            'add_fact': lambda change: batch.make_fact(change['fact']),
+            'add_fact': lambda change, index: batch.make_fact(change['fact']),
             'supersede_fact': batch.supersede,
-            'narrow_fact': batch.narrow,
+            'narrow_fact': lambda change, index: batch.narrow(change),
             'retire_fact': batch.retire_fact,
         }
         # Resolve immutable fact IDs before composing article edits, including forward references in a batch.
@@ -1267,7 +1361,7 @@ def evaluate(data: dict, *, base_records: list[dict], base_provenance: dict, gam
             op = change['op']
             if op in handlers:
                 try:
-                    handlers[op](change)
+                    handlers[op](change, index)
                 except ValueError as error:
                     raise ValueError(f'changes[{index}] {op}: {error}') from error
         for row in batch.facts.values():
@@ -1289,6 +1383,7 @@ def evaluate(data: dict, *, base_records: list[dict], base_provenance: dict, gam
         batch.finish_articles()
         batch.check_world_article_invariants()
         recompute_flags(candidate.records)
+        batch.check_fact_post_conditions()
         validate_snapshot(candidate.records, provenance, game, version)
         if session_kind in ('grooming', 'hygiene'):
             added = _stale_pairs(candidate.records) - _stale_pairs(base_records)

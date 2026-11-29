@@ -101,6 +101,15 @@ Node tests: `cd tools/curator_host && npm test`.
   optional `text_only` mode (for interleaved hygiene passes, omitting `view_frame` and using zero
   retries), request and wall limits, and image cap (`max_context_images`, up to `16`, with zero
   mid-session image eviction). It names no endpoint and holds no key.
+- An interleaved hygiene pass clamps its request output limit to
+  `min(host.max_output_tokens, 8,192)`. Its preflight floor is one text-only request at a
+  `32,768`-token prompt bound and that output limit (for example, `$0.08192` on
+  `openai/gpt-6.1-terra` under the frozen `openrouter-prices-2026-11-08.json` rate card at
+  `8,192` output tokens). Its proxy cap is the smallest of `hygiene.pass_cap_usd`, the
+  hygiene share `cap_usd × hygiene.max_spend_share` less hygiene spend so far, and what
+  remains of `cap_usd`. Configurable `hygiene` defaults in `curator-runner-config/2` are
+  `min_windows: 3`, `max_unexamined_steps: 25`, `max_requests: 8`, `wall_seconds: 150`
+  (`120 s` host wall), `pass_cap_usd: "0.30"`, and `max_spend_share: "0.10"`.
 - The host reads `CURATOR_PROXY_URL` (must be `http://127.0.0.1:<port>`) and presents
   `CURATOR_PROXY_TOKEN` as its API key. Anything else is refused at start.
 - The tools are `list_dir`, `read_file`, `view_frame`, `write_file` (only `submissions/`,
