@@ -326,3 +326,22 @@ def test_export_sealed_v3_tag_projects_v0_and_v1_without_live_exporter(tmp_path)
     git('tag', 'v2')
     with pytest.raises(ValueError, match='curator-knowledge/4'):
         replay.export_sealed_v3_tag(repo, 'v2', selection)
+
+
+def test_current_briefing_replay_checks_synthetic_version_and_pressure_envelopes():
+    """R-REGRESSION: exercise the actual host briefing renderer without sealed data or a provider."""
+    versions = replay.briefing_replay(None)
+    assert set(versions) == {'v100', 'v200'}
+    for name, records in [('v100', 600), ('v200', 1200)]:
+        metrics = versions[name]
+        assert metrics['versions'] == 1 and metrics['countChecks'] == 3
+        assert metrics['visible'] > 0 and metrics['unlisted'] > 0
+        assert metrics['visible'] + metrics['unlisted'] == records * 3
+        assert metrics['maxChars'] <= 24_000
+        assert metrics['maxArticles'] == 64
+        assert metrics['maxRowText'] == 240
+        assert metrics['pressureWorldUnlisted'] > 0
+        assert metrics['pressureStateVisible'] == metrics['pressureState'] == 2
+        assert metrics['pressureFlagsVisible'] == metrics['pressureFlags'] == 2
+        assert metrics['pressureAgendaPins'] == 1
+        assert metrics['byteStablePrefixes'] == 2

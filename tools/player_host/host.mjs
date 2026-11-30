@@ -11,8 +11,8 @@ import { retryProviderRequest } from '@earendil-works/pi-ai/utils/provider-retry
 import { estimateContextTokens, estimateMessageTokens } from '@earendil-works/pi-ai/utils/estimate';
 import { McpClient, StdioTransport, toLlmContent } from '@earendil-works/pi-mcp';
 import { validateKnowledge, updateDelivery, updateEntry, coverageEntry,
-  openingBriefing, cutBriefing, cutMarker, substantiveDelta, representsUpdate,
-  redactDeliveryForTelemetry, CUT_BRIEFING_CHARS, versionNumber } from './knowledge.mjs';
+  openingBriefing, cutKnowledge, cutMarker, representsUpdate,
+  redactDeliveryForTelemetry, versionNumber } from './knowledge.mjs';
 import { advanceAgendaCut, agendaForPrompt, agendaPromptBlock, agendaRefSet, agendaToolParameters, applyAgendaTool,
   emptyAgenda, validateAgenda } from './agenda.mjs';
 
@@ -1042,6 +1042,7 @@ export async function runHost(options) {
   // Each placed message keeps its boundary in canonical history until a cut removes it.
   let placedNotices = [];
   const recentCalls = new Set();
+  const recentReads = new Set();
   const intentByResult = new WeakMap(), dispatchedIntents = new Map();
   const settleDeliveries = (outcome, receivingId) => {
     for (const {value, target} of logicalDeliveries.splice(0)) {
@@ -1244,6 +1245,25 @@ export async function runHost(options) {
       if (configuration.context_cut !== null) dispatchedIntents.set(toolCallId, intent);
       return true;
     };
+    const recordKnowledgeRead = (name, result) => {
+      if (!['player_knowledge_read', 'player_knowledge_query', 'player_knowledge_search'].includes(name)) return;
+      let read = resultRecord(result);
+      if (read === null) {
+        try { read = JSON.parse(result.content?.find(part => part.type === 'text')?.text); }
+        catch { return; }
+      }
+      if (read?.schema !== 'player-knowledge/4' || read.grants_authority !== false) return;
+      const rows = name === 'player_knowledge_read' ? read.records : read.hits;
+      if (!Array.isArray(rows)) return;
+      // Preserve the order of the strongest search hits without letting one query fill the history.
+      for (const row of rows.slice(0, name === 'player_knowledge_read' ? 8 : 3).reverse()) {
+        const id = row?.id;
+        if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9-]{0,63}$/u.test(id)) continue;
+        recentReads.delete(id);
+        recentReads.add(id);
+        if (recentReads.size > 8) recentReads.delete(recentReads.values().next().value);
+      }
+    };
     const tools = mcp.enabled_tools.map(name => {
       const schema = names.get(name);
       requireThat(object(schema.inputSchema), 'invalid-mcp-schema');
@@ -1286,8 +1306,10 @@ export async function runHost(options) {
           stop('invalid-handoff-receipt');
           throw new HostError(fatal);
         }
-        if (result.isError !== true && !['refused', 'rejected'].includes(record?.status))
+        if (result.isError !== true && !['refused', 'rejected'].includes(record?.status)) {
           recordIntent(toolCallId, args.intent);
+          recordKnowledgeRead(name, result);
+        }
         if (result.isError === true) content.unshift({type:'text', text:'MCP isError: true'});
         if (configuration.context_cut !== null && (createsOperation || name === 'player_handoff')) {
           const op = identity(record?.operation_id) && record.actor_id === options.actorId
@@ -1503,12 +1525,9 @@ export async function runHost(options) {
           // Never allow an exactly full starting agenda to block an emergency hard-fit rescue cut.
           nextAgenda = agenda;
         }
-        // Leave room for the briefing envelope before assigning the remainder to substantive changes.
-        const changesSince = substantiveDelta(boundaryKnowledge, target, {
-          agendaRefs:agendaRefSet(nextAgenda), maxChars:CUT_BRIEFING_CHARS - 2_000,
+        const {briefing:fresh, changesSince} = cutKnowledge(boundaryKnowledge, target, {
+          recentIntents:[...recentCalls], recentReadIds:[...recentReads], agenda:nextAgenda,
         });
-        const reservedChars = changesSince.empty ? 0 : JSON.stringify({changes_since:changesSince}).length;
-        const fresh = cutBriefing(target, {queryText:[options.prompt, ...recentCalls].join(' '), agenda:nextAgenda, reservedChars});
         const briefingTokens = estimateMessageTokens(userMessage(fresh.text));
         const replacedUpdates = new Set(placedNotices.flatMap(({update}) =>
           update && representsUpdate(update.delta, changesSince, fresh.text) ? [update] : []));
@@ -2028,7 +2047,7 @@ export async function runHost(options) {
       }
     });
     if (control) agent.steer(controlMessage);
-    briefing = openingBriefing(knowledge, {queryText:options.prompt, agenda});
+    briefing = openingBriefing(knowledge, {agenda});
     const agendaBlock = agendaPromptBlock(agenda);
     const openingBriefingText = `${briefing.text}\n\n${agendaBlock}`;
     currentBriefingTokens = estimateMessageTokens(userMessage(openingBriefingText));
