@@ -394,6 +394,7 @@ test('cut markers diff from the previous briefing even after mid-segment deliver
   assert.deepEqual(result.agenda.threads.map(thread => thread.id), ['evidence']);
   assert.ok(!payloads[2].messages.some(message => messageText(message).startsWith('BEGIN FALLIBLE KNOWLEDGE UPDATE')));
   assert.deepEqual(cutEvents(events).map(event => event.uncovered_turns), [0, 0]);
+  assert.equal(events.filter(event => event.type === 'context-cut-overflow').length, 0);
 });
 
 test('agenda-linked changes survive cut delta overflow and sent cuts emit context-cut-overflow', async t => {
@@ -438,7 +439,7 @@ test('agenda-linked changes survive cut delta overflow and sent cuts emit contex
   assert.ok(cuts.every(event => !Object.hasOwn(event, 'overflow')));
   const overflows = events.filter(event => event.type === 'context-cut-overflow');
   assert.deepEqual(overflows.map(event => [event.request_id, event.overflow]),
-    [['request-3', null], ['request-5', marker.changes_since.overflow]]);
+    [['request-5', marker.changes_since.overflow]]);
   assert.doesNotMatch(JSON.stringify([...cuts, ...overflows]), /Verify baseline and target|affects_agenda|"agenda":/);
 });
 

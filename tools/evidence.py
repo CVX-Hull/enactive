@@ -35,10 +35,10 @@ ROOT =Path(__file__).resolve().parents[1]
 MANIFESTS = ROOT / 'data' / 'evidence'
 EXPECTED = ('enactive.evidenceStore', 'expected')  # local Git configuration: this clone holds the store
 SCHEMA = 'evidence-index/1'
-# Never evidence, at any depth: reproducible game builds, credentials, environments and caches, plus locks.
+# Never copied into new seals: builds, credentials, environments, caches, locks and SQLite sidecars.
 EXCLUDE_NAMES = frozenset({'Cataclysm.app', 'credentials.json', '.env', '.venv', '__pycache__', 'node_modules',
                            '.DS_Store'})
-EXCLUDE_SUFFIXES = ('.lock',)
+EXCLUDE_SUFFIXES = ('.lock', '-shm', '-wal')
 STUDY = re.compile(r'[a-z0-9][a-z0-9-]*')
 LINE = re.compile(r'([0-9a-f]{64})  ([^\x00-\x20\x7f\\][^\x00-\x1f\x7f\\]*)')
 
@@ -112,8 +112,16 @@ def read_manifest(path: Path) -> dict[str, str]:
     return entries
 
 
+def _require_checkpointed_wal(wal: Path) -> None:
+    if wal.is_symlink() or (wal.exists() and (not wal.is_file() or wal.stat().st_size > 0)):
+        raise EvidenceError(f'{wal}: cannot seal a nonempty, non-regular, or linked SQLite WAL; '
+                            'checkpoint and close the SQLite store before sealing')
+
+
 def _copy(source: Path, target: Path, skipped: list[str], origin: Path) -> None:
     if excluded(source.name):
+        if source.name.endswith('-wal'):
+            _require_checkpointed_wal(source)
         skipped.append(source.relative_to(origin).as_posix() or source.name)
         return
     if source.is_symlink():
@@ -176,6 +184,8 @@ def seal(study: str, sources: list[tuple[str, Path, str]], cited_by: list[str], 
                 for child in sorted(source.iterdir()):
                     _copy(child, destination / child.name, skipped, source)
             else:
+                # When given a single file, the walk will not see its sibling WAL.
+                _require_checkpointed_wal(source.with_name(source.name + '-wal'))
                 _copy(source, destination / source.name, skipped, source.parent)
         paths = listing(target) if target.is_dir() else []
         if not paths:

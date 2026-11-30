@@ -67,8 +67,10 @@ Review the deterministic **Hygiene worklist** sections:
   `supersede_fact(reason_kind="restated")` preserving all citations and outgoing
   `depends_on`/`contradicts` links, then remap citing articles via `remap_citations` in the same
   submission. Never clear a `contested` record with `restated`.
-- **Potential contradictions & key-alias candidates:** inspect evidence before acting; leave a
-  draft if the available frames cannot decide.
+- **Potential contradictions & key-alias candidates:** inspect evidence before acting. If the
+  available frames cannot decide, leave a draft as `drafts/<draft-id>/<file>` using a new
+  descriptive ID of 1–64 lowercase letters, digits or hyphens, starting with a letter or digit
+  (avoid reusing archived draft IDs, and do not write `drafts/<draft-id>/manifest.json`).
 
 Use `curator-submission/3` and `curator-fact/6`. Run `validate_submission` on every submission
 before `finish`.

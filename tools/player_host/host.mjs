@@ -1580,7 +1580,7 @@ export async function runHost(options) {
             allowTarget:false, allowBestEffort:false, allowRescue:true}).rescuePlan ?? null;
           if (plan) cutResult = 'rescue';
         }
-        if (plan) return {plan, demand:[], cutOverflow:{from_version:changesSince.from_version, to_version:changesSince.to_version, overflow:changesSince.overflow ?? null}, event:{...decision, outcome:'cut', cut_result:cutResult,
+        if (plan) return {plan, demand:[], cutOverflow:changesSince.overflow != null ? {from_version:changesSince.from_version, to_version:changesSince.to_version, overflow:changesSince.overflow} : null, event:{...decision, outcome:'cut', cut_result:cutResult,
           uncovered_turns:plan.state.uncoveredTurns, removed_turns:plan.state.removedTurns - alreadyRemoved,
           cumulative_removed_turns:plan.state.removedTurns, tokens_after:plan.estimate.tokens, briefing_tokens:briefingTokens,
           images_after:plan.projection.summary.input_images, source_ids_count:plan.state.sourceIds.length}};

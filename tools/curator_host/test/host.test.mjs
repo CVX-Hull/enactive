@@ -222,6 +222,21 @@ test('write_file refuses everything outside the writable directories', async t =
   assert.equal(await readFile(join(root, 'scratch/deep/er/file.txt'), 'utf8'), 'ok');
 });
 
+test('write_file requires a valid draft ID directory and a file beneath it', async t => {
+  const root = await workspace(t);
+  for (const path of ['drafts/idea.md', 'drafts/idea/', 'drafts/idea/.', 'drafts/idea.md/notes.md',
+    'drafts/Idea/notes.md', 'drafts/-idea/notes.md', `drafts/${'a'.repeat(65)}/notes.md`]) {
+    await assert.rejects(writeTool(root, { path, content: 'x' }),
+      { name: 'ToolError', message: /drafts\/<draft-id>\/<file>/ }, path);
+  }
+  await assert.rejects(writeTool(root, { path: 'drafts/1-idea/manifest.json', content: '{}' }),
+    { name: 'ToolError', message: /manifest\.json is reserved/ });
+  assert.deepEqual(await readdir(join(root, 'drafts')), []);
+  const path = 'drafts/1-idea/research/notes.md';
+  assert.equal((await writeTool(root, { path, content: 'notes' })).isError, false);
+  assert.equal(await readFile(join(root, path), 'utf8'), 'notes');
+});
+
 test('write_file replaces a file by renaming a whole new one into its path', async t => {
   const root = await workspace(t);
   await writeTool(root, { path: 'submissions/01/submission.json', content: 'first' });
@@ -234,22 +249,24 @@ test('write_file replaces a file by renaming a whole new one into its path', asy
   // A failed write leaves neither a partial file nor a temporary one.
   await mkdir(join(root, 'scratch/folder'));
   await assert.rejects(writeTool(root, { path: 'scratch/folder', content: 'x' }), { name: 'ToolError' });
-  await chmod(join(root, 'drafts'), 0o555);
+  const draft = join(root, 'drafts/idea');
+  await mkdir(draft);
+  await chmod(draft, 0o555);
   try {
-    await assert.rejects(writeTool(root, { path: 'drafts/new.md', content: 'x' }), { name: 'ToolError' });
-  } finally { await chmod(join(root, 'drafts'), 0o755); }
+    await assert.rejects(writeTool(root, { path: 'drafts/idea/new.md', content: 'x' }), { name: 'ToolError' });
+  } finally { await chmod(draft, 0o755); }
   assert.deepEqual((await readdir(join(root, 'scratch'))).sort(), ['folder', 'old']);
-  assert.deepEqual(await readdir(join(root, 'drafts')), []);
+  assert.deepEqual(await readdir(draft), []);
 });
 
 test('write_file writes a destination name near the file-system limit, since the temporary name is short', async t => {
   const root = await workspace(t);
   for (const length of [240, 255]) {
     const name = 'n'.repeat(length);
-    assert.equal((await writeTool(root, { path: `drafts/${name}`, content: `long ${length}` })).isError, false);
-    assert.equal(await readFile(join(root, 'drafts', name), 'utf8'), `long ${length}`);
+    assert.equal((await writeTool(root, { path: `drafts/idea/${name}`, content: `long ${length}` })).isError, false);
+    assert.equal(await readFile(join(root, 'drafts/idea', name), 'utf8'), `long ${length}`);
   }
-  assert.deepEqual((await readdir(join(root, 'drafts'))).map(name => name.length).sort(), [240, 255], 'no temporary file is left');
+  assert.deepEqual((await readdir(join(root, 'drafts/idea'))).map(name => name.length).sort(), [240, 255], 'no temporary file is left');
 });
 
 test('validate_submission refuses names and files outside one submission directory', async t => {
