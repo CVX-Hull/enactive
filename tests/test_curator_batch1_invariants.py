@@ -255,6 +255,23 @@ def test_hygiene_session_boundaries_safe_merge_invariants_and_worklist(tmp_path)
     assert hygiene.worklist(uni_recs)['duplicate_candidates'][0]['left'] == 'u1'
 
 
+def test_live_hygiene_rejects_world_bound_narrowing_available_at_boundary(tmp_path):
+    repo = _repo(tmp_path)
+    seeded = _submit(repo, tmp_path, [
+        dict(op='add_fact', fact=_fact('world-parent', binds=['world'])),
+    ], name='seed-world-parent')
+    assert seeded['status'] == 'published', seeded
+    operation = dict(op='narrow_fact', id='world-parent', facts=[
+        _fact('child-a', binds=['world'], scope={'ruleset': 'standard'}),
+        _fact('child-b', binds=['world'], scope={'ruleset': 'standard'}),
+    ])
+    rejected = _submit(repo, tmp_path, [operation], name='live-narrow', session_kind='hygiene')
+    assert rejected['status'] == 'rejected' and 'cannot narrow world-bound facts' in rejected['diagnostics'][0]
+    assert repo.published() == seeded['version']
+    boundary = _submit(repo, tmp_path, [operation], name='boundary-narrow', session_kind='grooming')
+    assert boundary['status'] == 'published', boundary
+
+
 def test_b1_fork_changed_and_restore_keyed_uniqueness(tmp_path):
     """B1: Pre-change fork keeps keyed uniqueness, supports changed/retire(ended), and restore never wedges key reuse."""
     from tools import knowledge_export

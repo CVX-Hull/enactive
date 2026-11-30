@@ -609,10 +609,15 @@ def main(argv: list[str] | None = None) -> int:
                       file=sys.stderr, flush=True)
             sessions = Sessions(directory, config, repo, key)
             hygiene_sessions = HygieneSessions(directory, config, repo, key, sessions=sessions)
+
+            def hygiene_check():
+                version = repo.published()
+                return curator_hygiene.hygiene_trigger(repo.records(version), provenance=repo.provenance(version))
+
             runner = DeliveringRunner(
                 directory, run.name, snapshot=staged(run), session_call=sessions,
                 hygiene_call=hygiene_sessions,
-                hygiene_check=lambda: curator_hygiene.hygiene_trigger(repo.records()),
+                hygiene_check=hygiene_check,
                 hygiene_settings=config['hygiene'], limits=limits(config),
                 look=TagLook(repo), settings=config['settings'], run=run, deliver=deliver)
         except (ConfigError, RunnerError, KnowledgeError, shadow.ShadowError, OSError, ValueError) as error:

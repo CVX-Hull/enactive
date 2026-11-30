@@ -13,10 +13,12 @@ directives/plans).
 - **`hygiene` (interleaved autonomous grooming):** text-only, strictly non-destructive cleanup.
   `view_frame` is unavailable. The gate
   rejects retiring any active world-bound fact, running `corrected` or `changed` supersession,
-  merging or altering keyed or world-bound facts, or dropping any active world-bound fact from
+  narrowing world-bound facts (`narrow_fact`), merging or altering keyed or world-bound facts, or dropping any active world-bound fact from
   world articles. Only unkeyed game-wide facts with identical `scope`, `statement_kind`, `anchor`,
   and byte-equal `when`—and with zero inbound fact-ID `depends_on` reading pins—are eligible for
-  autonomous N→1 `restated` merges.
+  autonomous N→1 `restated` merges. In the hygiene worklist, review the listed text-repair owners
+  for stale support, and leave findings marked "Awaiting observation" for fresh evidence or
+  evidenced boundary review.
 - **`grooming` (between admissions):** may also resolve `contested` records with cited evidence
   and perform full structural cleanup, while preserving the same safe-merge invariants on N→1
   merges and introducing zero new stale citations. Use two or three batches of at most four
@@ -71,6 +73,14 @@ Review the deterministic **Hygiene worklist** sections:
   available frames cannot decide, leave a draft as `drafts/<draft-id>/<file>` using a new
   descriptive ID of 1–64 lowercase letters, digits or hyphens, starting with a letter or digit
   (avoid reusing archived draft IDs, and do not write `drafts/<draft-id>/manifest.json`).
+- **Changed-reading cues, durable origins & view-scoped keys:** keep observed origin details in
+  dated `observation` records and completed milestones in dated `observation` or `outcome` records.
+  Give each replaceable proposition one view-scoped `state_key` anchored under its entity key for
+  discovery. Record one-off partial sightings as dated observations; a page or window number alone
+  does not warrant a key. To invalidate a reading from a different view, name the old reading and
+  cite explicit player-visible evidence against it. If coverage leaves the change uncertain,
+  preserve the reading and use a draft to name the observation needed for a recheck. An
+  author-supplied `complete` claim grants no supersession authority.
 
 Use `curator-submission/3` and `curator-fact/6`. Run `validate_submission` on every submission
 before `finish`.

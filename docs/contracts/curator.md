@@ -388,9 +388,7 @@ cannot start a line.
 one current fact or article with its usage count, `df/N`, majority flag (`df > N/2`), and
 tag-vs-scope overlap. Unused tags leave the list automatically; `statement_kind` is fixed
 and needs no list. [`hygiene.py`](../../harness/curator/hygiene.py) supplies the per-world
-`state_key` index in `knowledge/index.md` and the deterministic advisory worklist (article-size
-cutoff `8,192` UTF-8 bytes, bibliographic coupling, near-duplicate candidates, potential
-contradictions, and key-alias candidates) in grooming and `hygiene` briefs.
+`state_key` index in `knowledge/index.md`.
 
 - **Nearest tags.** A tag's words are its lower-cased alphanumeric tokens. Two tags are
   near when their shared words are at least 1/3 of all words of the two. At most 10 pairs
@@ -457,6 +455,27 @@ coverage-gated cuts for the run ([player-host coverage updates](player-host.md#a
 - **Growth.** Grooming addresses the store's growth, and the store has no hard cap
   ([decision](../decisions/owner-decisions.md#groom-the-store-between-admissions)).
   Submission and host resource limits still apply.
+- **Live hygiene authority.** Text-only live `hygiene` rejects `narrow_fact` on a world-bound
+  parent, alongside the operation-specific limits on supersession, active world fact retirement
+  and world-article edits. Boundary `grooming` retains evidence-backed link repair.
+
+#### Hygiene worklist
+
+The brief reports deterministic advisory findings from pinned records and citation provenance.
+Contradiction witnesses require comparable scope, view and units, incompatible readings on the
+same surviving keyed slot with a registered conflict, or on the same unbound subject and
+condition with overlapping evidenced applicability. A dated reading stops at its last evidenced
+position when `valid_to` is null. Alias candidates require direct cited same-instance evidence
+and compatible scope and key role. Each alias candidate refers to the pair the evidence names.
+Similarity also supplies separate near-duplicate candidates for structural cleanup.
+
+The worklist groups a stale premise or conflict with the records it affects. Changed-reading
+cues show missing predecessor terms, carry-forward containment and key churn for inspection.
+Structural signals retain the `8,192` UTF-8 byte article-size cutoff and bibliographic coupling.
+Live trigger thresholds and the runner's clean-pass digest use work available to text-only
+hygiene. Findings awaiting observation or evidenced boundary review and changed-reading
+inspection cues are visible in the brief and excluded from live scheduling. Boundary grooming
+still requires clearing stale citations.
 
 ### Live runner status
 

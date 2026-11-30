@@ -818,13 +818,16 @@ def test_grooming_cannot_follow_windows(tmp_path, monkeypatch, capsys):
 
 @native
 def test_the_run_stops_when_the_cap_is_reached(tmp_path, monkeypatch):
-    # A base-tier request fits once, then the settled charge leaves too little for the prefix-suffix next.
-    with StandIn(cost=0.03) as stand_in:
+    # Leave room for the full authoring prompt on the first request and only $0.022 after settlement.
+    # The next request must reach the smaller prefix-suffix reservation and still be refused.
+    first_cost = Decimal('0.038')
+    cap = first_cost + Decimal('0.022')
+    with StandIn(cost=float(first_cost)) as stand_in:
         runtime = tmp_path/'runtime'
         evidence = synthetic_evidence(tmp_path, '397', ('sd1a1', 'sd1a2'))
         monkeypatch.setenv(shadow.KEY_VARIABLE, KEY)
         out = runtime/'curator-shadow'/'cap'
-        code = shadow.main(['--arm', 'terra', '--lineage', '397', '--sessions', 'sd1a1', 'sd1a2', '--cap-usd', '0.052', '--upstream', stand_in.url, '--runtime-root', str(runtime),
+        code = shadow.main(['--arm', 'terra', '--lineage', '397', '--sessions', 'sd1a1', 'sd1a2', '--cap-usd', str(cap), '--upstream', stand_in.url, '--runtime-root', str(runtime),
                             '--evidence-root', str(evidence), '--out', str(out), '--max-output-tokens', '4096', '--wall-seconds', '120'])
     assert code == 0
     run = json.loads((out/'summary.json').read_text())
@@ -832,7 +835,7 @@ def test_the_run_stops_when_the_cap_is_reached(tmp_path, monkeypatch):
     assert run['stopped'] == 'cap-reached' and run['sessions_run'] == 1 and not (out/'397'/'sd1a2').exists()
     assert first['stopped_by_cap'] is True and 'spend cap reached' in first['proxy']['refusal_reasons']
     assert len(stand_in.requests) == 1
-    assert Decimal(run['total_cost_usd']) == Decimal('0.03') <= Decimal('0.052')
+    assert Decimal(run['total_cost_usd']) == first_cost <= cap
     assert first['session_state'] == 'sealed' and first['host_end'] == dict(reason='spend-reservation-refused', ok=True)
     assert first['model_status'] == [200, 429] and first['published_after'] == 'v0' and first['submissions'] == 0
     ledger = shadow._lines(out/'397'/'sd1a1'/'proxy-ledger.jsonl')
