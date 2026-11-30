@@ -319,8 +319,9 @@ export const CUT_BRIEFING_FACTS = 24;
 export const CUT_BRIEFING_CHARS = 24_000;
 export const CUT_BRIEFING_SNIPPET_CHARS = 240;
 export const CUT_DELTA_CHARS = 22_000;
-const WORLD_SITUATION_CHARS = 800;
-const BRIEFING_METADATA_CHARS = CUT_BRIEFING_CHARS - CUT_DELTA_CHARS - WORLD_SITUATION_CHARS;
+const WORLD_SITUATION_MIN_CHARS = 800;
+const WORLD_SITUATION_TARGET_CHARS = 6_000;
+const BRIEFING_METADATA_RESERVE = CUT_BRIEFING_CHARS - CUT_DELTA_CHARS - WORLD_SITUATION_MIN_CHARS;
 const OVERFLOW_IDS = 3;
 
 /** A clipped string ends with an ellipsis and never splits a surrogate pair. */
@@ -542,48 +543,48 @@ function briefing(knowledge, {recentIntents = [], recentReadIds = [], agenda, re
     data.memory_map.unlisted[classOf(item)]--;
     if (!filed.has(item.id)) data.unlisted_entries--;
   };
-  const longestId = entries => entries.reduce((max, item) => Math.max(max, JSON.stringify(item.id).length), 0);
+  const idSpace = (entries, limit) => entries.map(item => JSON.stringify(item.id).length + 1)
+    .sort((a, b) => b - a).slice(0, limit).reduce((sum, length, i) => sum + length - Number(i === 0), 0);
+  const maxChars = CUT_BRIEFING_CHARS - reservedChars;
+  const worldBudget = Math.min(WORLD_SITUATION_TARGET_CHARS, maxChars - BRIEFING_METADATA_RESERVE);
 
-  // Reserve the IDs and flags of as many pins as fit before adding any prose.
-  const worldOverflow = [], worldListed = [];
-  const worldIdSpace = longestId(protectedEntries);
+  // Protect rows in priority order and leave space for three on-demand reads if rows overflow.
+  const worldOverflow = [], worldListed = [], compactRows = [];
+  const worldIdSpace = idSpace(protectedEntries, OVERFLOW_IDS);
   let worldSize = JSON.stringify(world).length;
+  let worldBoundBudget;
   for (const item of protectedEntries) {
-    const pin = marked(item, {id:item.id, ...(item.state_key ? {state_key:item.state_key} : {})});
-    const extra = JSON.stringify(pin).length + Number(world.rows.length > 0);
-    if (!canList(item) || worldSize + extra + worldIdSpace > WORLD_SITUATION_CHARS) {
+    // Use the expanded space for agenda, flagged and state records. Leave room for tactical rows
+    // by giving the remaining world-bound records at most another 800 characters.
+    if (priority(item) === 3) worldBoundBudget ??= Math.min(worldBudget, worldSize + WORLD_SITUATION_MIN_CHARS);
+    const prose = briefingRow(item);
+    const separator = Number(world.rows.length > 0);
+    const available = (worldBoundBudget ?? worldBudget) - worldSize - worldIdSpace - separator;
+    const proseChars = JSON.stringify(prose).length;
+    const row = proseChars <= available ? prose
+      : marked(item, {id:item.id, ...(item.state_key ? {state_key:item.state_key} : {})});
+    const rowChars = row === prose ? proseChars : JSON.stringify(row).length;
+    if (!canList(item) || rowChars > available) {
       worldOverflow.push(item);
       continue;
     }
-    worldSize += extra;
-    world.rows.push(pin);
+    if (row !== prose) compactRows.push({index:world.rows.length, prose, extra:proseChars - rowChars});
+    worldSize += rowChars + separator;
+    world.rows.push(row);
     worldListed.push(item);
     list(item);
   }
   world.unlisted = worldOverflow.length;
-  world.read_ids = worldOverflow.slice(0, OVERFLOW_IDS).map(item => item.id);
-  while (JSON.stringify(world).length > WORLD_SITUATION_CHARS) world.read_ids.pop();
-  worldSize = JSON.stringify(world).length;
-  for (const [i, item] of worldListed.entries()) {
-    const row = briefingRow(item);
-    const extra = JSON.stringify(row).length - JSON.stringify(world.rows[i]).length;
-    if (worldSize + extra > WORLD_SITUATION_CHARS) continue;
-    worldSize += extra;
-    world.rows[i] = row;
-  }
 
   const protectedIds = new Set(worldListed.map(item => item.id));
   const tactical = records.filter(item => !protectedIds.has(item.id) && !filed.has(item.id));
   tacticalOverflow.unlisted = tactical.length;
-  // A coverage stamp can have an arbitrarily long actor label. Preserve the map and at
-  // least one tactical overflow route when the stamp competes for metadata space.
-  const tacticalIdSpace = longestId(tactical);
-  const metadataSize = () => envelope(label, data).length - worldSize;
-  if (metadataSize() + tacticalIdSpace > BRIEFING_METADATA_CHARS) data.coverage = null;
-  let metadataChars = metadataSize();
-  const maxChars = CUT_BRIEFING_CHARS - reservedChars;
+  // The coverage actor label is unbounded. Drop the stamp only if the envelope and one tactical read ID cannot fit.
+  const tacticalIdSpace = idSpace(tactical, 1);
+  if (envelope(label, data).length + tacticalIdSpace > maxChars) data.coverage = null;
   const rows = new Map(tactical.map(item => [item.id, briefingRow(item)]));
   const base = envelope(label, data).length;
+  const reservedWorldReads = idSpace(worldOverflow, OVERFLOW_IDS);
   const tacticalArticles = tactical.filter(item => item.body).length;
   const overflow = worldOverflow.length > 0 || articles + tacticalArticles > CUT_BRIEFING_ARTICLES
     || standalone + tactical.length - tacticalArticles > CUT_BRIEFING_FACTS
@@ -594,7 +595,7 @@ function briefing(knowledge, {recentIntents = [], recentReadIds = [], agenda, re
     [...agendaIds, ...resolveRefs(knowledge, recentReadIds)], tactical) : tactical;
   const reservedReadId = overflow ? tacticalIdSpace : 0;
   const omitted = new Set(tactical.map(item => item.id));
-  let size = base;
+  let size = base + reservedWorldReads;
   for (const item of order) {
     const destination = item.body ? data.leads : data.index;
     const row = rows.get(item.id);
@@ -605,13 +606,25 @@ function briefing(knowledge, {recentIntents = [], recentReadIds = [], agenda, re
     omitted.delete(item.id);
     list(item);
   }
+  const worldOmitted = worldOverflow.filter(item => filed.has(item.id) || omitted.has(item.id));
+  world.unlisted = worldOmitted.length;
   tacticalOverflow.unlisted = omitted.size;
-  const omittedIds = new Set([...order.map(item => item.id).filter(id => omitted.has(id)), ...omitted].slice(0, OVERFLOW_IDS));
-  for (const id of omittedIds) {
-    const extra = JSON.stringify(id).length + Number(tacticalOverflow.read_ids.length > 0);
-    if (metadataChars + extra > BRIEFING_METADATA_CHARS || envelope(label, data).length + extra > maxChars) continue;
-    tacticalOverflow.read_ids.push(id);
-    metadataChars += extra;
+  size = envelope(label, data).length;
+  const addReadIds = (destination, ids, limit) => {
+    for (const id of ids.slice(0, OVERFLOW_IDS)) {
+      const extra = JSON.stringify(id).length + Number(destination.length > 0);
+      if (size + extra > limit) continue;
+      destination.push(id);
+      size += extra;
+    }
+  };
+  addReadIds(world.read_ids, worldOmitted.map(item => item.id), maxChars - reservedReadId);
+  const omittedIds = [...new Set([...order.map(item => item.id).filter(id => omitted.has(id)), ...omitted])];
+  addReadIds(tacticalOverflow.read_ids, omittedIds, maxChars);
+  for (const {index, prose, extra} of compactRows) {
+    if (size + extra > maxChars) continue;
+    world.rows[index] = prose;
+    size += extra;
   }
   const listedArticles = shown.filter(item => item.body);
   const factIds = shown.filter(item => !item.body).map(item => item.id);
@@ -832,6 +845,7 @@ export function representsUpdate(delta, changesSince, briefingText) {
       return same(old, current);
     });
     return bucket === 'article_changes' && row.change !== 'removed'
-      && articleRows.some(lead => lead.id === row.id && lead.title === row.title && lead.lead === row.lead);
+      && articleRows.some(lead => lead.id === row.id && lead.title === row.title
+        && lead.lead === clipText(row.lead, CUT_BRIEFING_SNIPPET_CHARS));
   }));
 }

@@ -77,13 +77,13 @@ function verify(value, briefing, reserved, metrics, pressure, agendaId) {
   const protectedRows = [...records.values()].filter(row => row.id === agendaId || row.state_key
     || status(row).length || (Object.hasOwn(row.scope, 'world') && !filed.has(row.id)));
   const protectedIds = new Set(protectedRows.map(row => row.id));
-  same(world.unlisted, protectedRows.length - worldIds.size);
-  same(tactical.unlisted, [...records.keys()].filter(id => !filed.has(id) && !visible.has(id)
-    && !worldIds.has(id)).length);
+  same(world.unlisted, protectedRows.filter(row => !visible.has(row.id)).length);
+  same(tactical.unlisted, [...records.keys()].filter(id => !filed.has(id) && !visible.has(id)).length);
   assert.ok(world.rows.every(row => protectedIds.has(row.id)));
-  for (const [overflow, eligible] of [[world, id => protectedIds.has(id) && !worldIds.has(id)],
-    [tactical, id => records.has(id) && !filed.has(id) && !visible.has(id)]]) {
-    assert.ok(overflow.read_ids.length <= 3 && overflow.read_ids.every(eligible));
+  for (const [overflow, eligible] of [[world, id => protectedIds.has(id)],
+    [tactical, id => records.has(id) && !filed.has(id)]]) {
+    assert.ok(overflow.read_ids.length <= 3 && new Set(overflow.read_ids).size === overflow.read_ids.length);
+    assert.ok(overflow.read_ids.every(id => eligible(id) && !visible.has(id)));
     if (overflow.unlisted) assert.ok(overflow.read_ids.length > 0);
   }
   for (const row of actual) same(row.status ?? [], status(records.get(row.id)));
@@ -95,9 +95,11 @@ function verify(value, briefing, reserved, metrics, pressure, agendaId) {
   assert.ok([...visible].filter(id => classOf(id) === 'standalone_facts').length <= 24);
   const chars = briefing.text.length + reserved;
   assert.ok(chars <= 24_000, `${value.version}: ${chars}`);
-  assert.ok(JSON.stringify(world).length <= 800);
   const clip = Math.max(0, ...actual.flatMap(row => [row.title?.length ?? 0, row.lead?.length ?? 0, row.index?.length ?? 0]));
   assert.ok(clip <= 240);
+  const hasProse = row => Boolean(row.lead || row.index);
+  const worldStates = world.rows.filter(row => row.state_key);
+  if (!pressure) assert.ok(worldStates.every(hasProse), `${value.version}: World Situation state rows need prose`);
   metrics.countChecks++;
   metrics.visible += visible.size;
   metrics.unlisted += sum(omitted);
@@ -115,6 +117,8 @@ function verify(value, briefing, reserved, metrics, pressure, agendaId) {
     metrics.pressureFlagsVisible += flagged.filter(row => worldIds.has(row.id)).length;
     metrics.pressureAgendaPins += Number(Boolean(agendaId));
   }
+  return {version:value.version, chars, stateProse:actual.filter(row => records.get(row.id).state_key && hasProse(row)).length,
+    worldStateProse:worldStates.filter(hasProse).length, worldIdOnly:world.rows.filter(row => !hasProse(row)).length};
 }
 
 function replay(schedule) {
@@ -132,7 +136,7 @@ function replay(schedule) {
     const ranking = {agenda, recentIntents:['Check working gear and route'], recentReadIds:value.articles.slice(0, 2).map(row => row.id)};
     const {briefing, changesSince, reservedChars} = cutKnowledge(previous, value, ranking);
     const opening = openingBriefing(value, {agenda});
-    verify(value, opening, 0, metrics, false, agendaId);
+    metrics.latestOpening = verify(value, opening, 0, metrics, false, agendaId);
     verify(value, briefing, reservedChars, metrics, false, agendaId);
     verify(value, cutBriefing(value, {...ranking, reservedChars:22_000}), 22_000, metrics, true, agendaId);
     const marker = cutMarker({removedTurns:1, coveredThroughOperationId:null, knowledgeVersion:value.version,

@@ -902,19 +902,25 @@ test('covered hard-fit rescue evaluates k < min_free even when coveredNormal is 
   // Exact B1 condition: coveredNormal is armed (eligible = 2 >= min_free = 2), uncut exceeds hardLimit,
   // k=2 restores omitted images and STILL exceeds hardLimit, while k=1 fits strictly below hardLimit!
   const smallModel = {...model, contextWindow:5_330, maxTokens:1_000}; // hardLimit = 4,330
+  const hardLimit = smallModel.contextWindow - smallModel.maxTokens;
+  const contextCut = {high_mark:2_300, low_mark:1, min_free:2};
   const {result, events} = await play(t, async (n, {publish}) => {
     if (n === 4) await publish(publication(2));
     if (n === 5) return reply();
     return observe(n, n === 3 ? 2 : 1, 16);
   }, {
     maxImages:3, block:3,
-    contextCut:{high_mark:2_300, low_mark:1, min_free:2},
+    contextCut,
     routeOverrides:{model:smallModel, context_reserve_tokens:1_100},
   });
   assert.equal(result.ok, true);
+  const estimate = events.find(event => event.type === 'context-estimate' && event.request_id === 'request-4');
+  assert.ok(estimate.tokens < hardLimit, `request-4 used ${estimate.tokens} of ${hardLimit} tokens`);
   const [cut] = cutEvents(events).filter(c => c.outcome === 'cut');
-  assert.deepEqual([cut.request_id, cut.cut_result, cut.removed_turns, cut.uncovered_turns],
-    ['request-5', 'rescue', 1, 0]);
+  assert.deepEqual([cut.request_id, cut.cut_result, cut.removed_turns, cut.uncovered_turns, cut.covered_through_operation_id],
+    ['request-5', 'rescue', 1, 0, operationId(2)]);
+  assert.ok(cut.tokens_before >= hardLimit && cut.tokens_after < hardLimit);
+  assert.ok(cut.removed_turns < contextCut.min_free);
 });
 
 test('the host ranks overflow from tool intents, read and query IDs, and agenda while freezing each prefix', async t => {

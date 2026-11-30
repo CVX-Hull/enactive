@@ -1246,7 +1246,7 @@ export async function runHost(options) {
       return true;
     };
     const recordKnowledgeRead = (name, result) => {
-      if (!['player_knowledge_read', 'player_knowledge_query', 'player_knowledge_search'].includes(name)) return;
+      if (!['player_knowledge_read', 'player_knowledge_query'].includes(name)) return;
       let read = resultRecord(result);
       if (read === null) {
         try { read = JSON.parse(result.content?.find(part => part.type === 'text')?.text); }

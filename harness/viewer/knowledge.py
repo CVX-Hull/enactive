@@ -11,6 +11,7 @@ from harness.evaluation.core.records import EvaluationError, loads
 from harness.evaluation.core.sources import MANIFEST_SCHEMA, read_manifest, read_operations
 from .catalog import ID_LIMIT, LIST_LIMIT, TEXT_LIMIT, ViewError
 from .curator import read_rooted
+from .telemetry import briefing_world_rows
 from . import frame, views
 
 #: A delivered position names only an opaque session alias, and a citation only a frame `<session>-<n>`.
@@ -418,12 +419,21 @@ def projection(catalog, info, connection, actor, request_id, after, limit, entry
         if event.type == 'knowledge-delivery' and isinstance(f.get('text'), str):
             try:
                 delivered = json.loads(f['text'].split('\n')[1])
+                world = {'leads': [], 'index': []}
+                if f.get('kind') == 'briefing' and isinstance(delivered, dict):
+                    articles = set(item['article_ids'])
+                    for row in briefing_world_rows(delivered):
+                        rid = row.get('id')
+                        is_article = 'lead' in row or (isinstance(rid, str) and rid in articles)
+                        world['leads' if is_article else 'index'].append(row)
                 for name in DELIVERY_ROWS:
                     rows = delivered.get(name) if isinstance(delivered, dict) else None
                     if rows is None and name not in ('leads', 'index'):
                         continue  # only an update states a difference
                     rows = rows if isinstance(rows, list) else []
-                    item[name] = [fields(v, ('id', 'title', 'lead', 'index')) for v in rows[:20] if isinstance(v, dict)]
+                    rows = world.get(name, []) + rows
+                    item[name] = [fields(v, ('id', 'title', 'lead', 'index', 'state_key')) for v in rows[:20]
+                                  if isinstance(v, dict)]
                     item[name + '_omitted'] = len(rows)-len(item[name])
             except (ValueError, IndexError):
                 item['delivery_text_unavailable'] = True

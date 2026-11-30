@@ -272,8 +272,9 @@ HTTP requests). The first user message carries the frozen mission objective and 
 fallible briefing. The system, tool table and mission objective stay fixed. The briefing uses
 the following allocations within the 24,000-character serialized briefing and cut-delta envelope.
 
-- **Memory Map.** Up to 1,200 characters cover the envelope, map, briefing metadata and tactical
-  overflow routes. The map counts every record under either game-wide (all non-world-bound
+- **Memory Map.** The host leaves a 1,200-character planning allowance for the envelope, map,
+  other briefing metadata and tactical overflow routes when sizing World Situation. The map counts
+  every record under either game-wide (all non-world-bound
   scopes) or world-bound. In each group it names the two most common primary tags, with exact
   counts for other topics and their records. The first tag is the primary tag and untagged
   records form their own topic. The `unlisted` counts separately account for articles,
@@ -281,11 +282,17 @@ the following allocations within the 24,000-character serialized briefing and cu
   fact row. `unlisted_entries` counts unlisted articles and standalone facts together.
   Search with `player_knowledge_query`, read a slug, ID, title or state key with
   `player_knowledge_read`, and open available cited or depiction frames with `player_source`.
-- **World Situation.** Up to 800 serialized characters are protected for exact active or paused
-  agenda references resolved in the adopted snapshot, records with `contested`, `needs_review`
-  or `unverified_branch` flags, current state readings, and other top-level world-bound entries,
-  in that order. The host fits IDs, state keys and flags before adding prose. An exact unlisted
-  count and up to three overflow read IDs remain available when the protected view fills.
+  The host drops the briefing's coverage stamp only if the serialized envelope plus room for
+  the longest tactical read ID exceeds the briefing budget after reserving the cut delta.
+- **World Situation.** The protected allocation starts at 800 serialized characters with a
+  22,000-character cut delta and grows to 6,000 as the delta shrinks. The host lists exact active
+  or paused agenda references resolved in the adopted snapshot, records with `contested`,
+  `needs_review` or `unverified_branch` flags, and current state readings, in that order. Other
+  top-level world-bound entries can use up to 800 of the remaining characters in that allocation.
+  Rows carry article lead or fact index prose when it fits and otherwise use an ID with any
+  state key and flags. After the tactical fill, available envelope space upgrades compact rows
+  to prose. The `unlisted` count includes only protected records absent from World Situation,
+  `leads` and `index`. Up to three `read_ids` point to those omitted records.
 - **Tactical Working Set.** Remaining space carries article `leads` and standalone fact `index`
   rows, including top-level records that overflow the protected view. Across both views,
   the host lists at most 64 articles and 24 standalone facts.
@@ -298,7 +305,7 @@ the following allocations within the 24,000-character serialized briefing and cu
   articles first, then world-bound standalone facts, then game-wide standalone facts, breaking
   ties in favor of earlier delivered records. The host clips titles and lead or index prose to 240
   characters without splitting surrogate pairs. Tactical overflow carries an exact unlisted
-  count and up to three read IDs.
+  count and up to three read IDs as space permits in the full envelope.
 - **Tail deltas.** Substantive updates append mid-segment. Cuts reserve the serialized
   `changes_since` field before filling tactical rows, up to 22,000 characters. The protected
   allocation and Memory Map remain available at that ceiling. Tactical rows may use space

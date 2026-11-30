@@ -1,4 +1,4 @@
-"""Synthetic coverage for the #949 and #1046 replays. No sealed evidence is needed."""
+"""Synthetic replay coverage and optional sealed briefing replays."""
 import json
 import subprocess
 
@@ -345,3 +345,18 @@ def test_current_briefing_replay_checks_synthetic_version_and_pressure_envelopes
         assert metrics['pressureFlagsVisible'] == metrics['pressureFlags'] == 2
         assert metrics['pressureAgendaPins'] == 1
         assert metrics['byteStablePrefixes'] == 2
+
+
+@pytest.mark.skipif(not replay.default_store().is_dir(), reason='sealed evidence store is absent')
+def test_current_briefing_replay_checks_sealed_publications():
+    versions = replay.briefing_replay(replay.default_store())
+    for name, count in [('1060', 40), ('1084', 31)]:
+        metrics = versions[name]
+        assert metrics['versions'] == count
+        assert metrics['countChecks'] == count * 3
+        assert metrics['byteStablePrefixes'] == count * 2
+        assert metrics['maxChars'] <= 24_000
+    opening = versions['1084']['latestOpening']
+    assert opening['version'] == 'v30'
+    assert opening['worldStateProse'] >= 11  # Base renderer's opening showed 11 prose state readings in total.
+    assert opening['worldIdOnly'] == 0
