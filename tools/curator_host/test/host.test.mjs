@@ -229,6 +229,8 @@ test('write_file requires a valid draft ID directory and a file beneath it', asy
     await assert.rejects(writeTool(root, { path, content: 'x' }),
       { name: 'ToolError', message: /drafts\/<draft-id>\/<file>/ }, path);
   }
+  await assert.rejects(writeTool(root, { path: 'drafts/1-idea/manifest.json', content: '{}' }),
+    { name: 'ToolError', message: /manifest\.json is reserved/ });
   assert.deepEqual(await readdir(join(root, 'drafts')), []);
   const path = 'drafts/1-idea/research/notes.md';
   assert.equal((await writeTool(root, { path, content: 'notes' })).isError, false);

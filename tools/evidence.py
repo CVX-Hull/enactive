@@ -113,8 +113,8 @@ def read_manifest(path: Path) -> dict[str, str]:
 
 
 def _require_checkpointed_wal(wal: Path) -> None:
-    if wal.is_symlink() or (wal.is_file() and wal.stat().st_size > 0):
-        raise EvidenceError(f'{wal}: cannot seal a nonempty or linked SQLite WAL; '
+    if wal.is_symlink() or (wal.exists() and (not wal.is_file() or wal.stat().st_size > 0)):
+        raise EvidenceError(f'{wal}: cannot seal a nonempty, non-regular, or linked SQLite WAL; '
                             'checkpoint and close the SQLite store before sealing')
 
 

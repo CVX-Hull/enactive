@@ -112,8 +112,12 @@ export async function readFile(root, { path, offset, max_bytes }) {
 export async function writeFile(root, { path, content }) {
   const names = parts(path);
   if (names[0] === 'drafts' && (names.length < 3 || !DRAFT_ID.test(names[1]))) {
-    throw new ToolError('write drafts as drafts/<draft-id>/<file>, for example drafts/review-notes/notes.md. '
-      + 'Use an extensionless ID of 1–64 lowercase letters, digits or hyphens, starting with a letter or digit.');
+    throw new ToolError('write drafts as drafts/<draft-id>/<file> using a new descriptive, extensionless ID '
+      + 'of 1–64 lowercase letters, digits or hyphens, starting with a letter or digit.');
+  }
+  if (names[0] === 'drafts' && names.length === 3 && names[2] === 'manifest.json') {
+    throw new ToolError('drafts/<draft-id>/manifest.json is reserved for the draft container; '
+      + 'choose another file name inside drafts/<draft-id>/.');
   }
   if (names.length < 2 || !WRITABLE_DIRECTORIES.includes(names[0])) {
     throw new ToolError(`writes are allowed only inside ${WRITABLE_DIRECTORIES.join(', ')} (for example submissions/<id>/submission.json)`);

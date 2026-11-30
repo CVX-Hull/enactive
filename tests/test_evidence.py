@@ -101,6 +101,22 @@ def test_seal_refuses_nonempty_wal_for_directory_and_single_file_sources(tmp_pat
     assert verify(full=True, **where) == ([], ['s1: 1 files verified (every hash)'])
 
 
+def test_seal_refuses_symlinked_wal_for_directory_and_single_file_sources(tmp_path):
+    run = tmp_path / 'run'
+    run.mkdir()
+    db = run / 'session.sqlite3'
+    db.write_bytes(b'db')
+    target = tmp_path / 'outside-wal'
+    target.write_bytes(b'')
+    (run / 'session.sqlite3-wal').symlink_to(target)
+    where = stores(tmp_path)
+    for source in (run, db):
+        with pytest.raises(EvidenceError, match='checkpoint and close the SQLite store'):
+            seal('s1', [('.', source, 'o')], CITED, 'test', **where)
+        assert not (where['store'] / 's1').exists()
+        assert not (where['manifests'] / 's1.sha256').exists()
+
+
 def test_verify_reports_missing_extra_changed_writable_and_tampered_evidence(tmp_path):
     run, _ = sources(tmp_path)
     where = stores(tmp_path)
