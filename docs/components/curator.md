@@ -271,6 +271,17 @@ validation, the gate, sessions, drafts and restore; the
 submission shapes to the curator. [Host operations](../operations/curator-hosts.md) owns
 adapter configuration and the zero-spend stand-in lane.
 
+Admission keeps durable origins and completed milestones in dated facts and tracks replaceable
+readings with keys scoped to their observation domains. Related view keys share an entity anchor
+for discovery. Authoring details are in the [shared prompt](../../tools/curator_host/prompt.md).
+
+[`hygiene.py`](../../harness/curator/hygiene.py) reads pinned facts and provenance to produce
+slot-based contradiction witnesses, direct alias candidates, grouped review findings and
+changed-reading cues. Its literal-reading parser and direct-identity matcher use English-only
+patterns. The live runner uses its digest of actionable text work to schedule bounded hygiene
+passes. The gate restricts live narrowing to keep world-bound or keyed facts out of the operation
+and keeps evidence-backed link repair available at the boundary. [Hygiene worklist and session authority](../contracts/curator.md#admission-and-grooming)
+
 A curator variant is scored on sealed development admissions by comparing its published
 facts with later visible actions and re-observations
 ([method and limits](../acceptance/2026-11-13-curator-scoring.md#method)). Facts and

@@ -1,12 +1,12 @@
-"""Deterministic zero-model hygiene worklist, typed-incidence signals, and live `state_key` index (#1020, #1023).
+"""Deterministic hygiene worklist, text-repair trigger, and live state-key index.
 
-Reads only current records from the pinned snapshot (never dumping full raw `facts.jsonl` into
-model-facing workspaces). Zero hard cardinality or article-size caps; every output is advisory
-and byte-bounded.
+Reads the pinned records and provenance. Current readings supply witnesses and changed
+predecessors supply inspection cues. The rendered worklist is advisory and byte-bounded.
 """
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from decimal import Decimal
 import hashlib
 from itertools import combinations
 import math
@@ -22,19 +22,24 @@ HIGH_DF_TEMPLATE_FRACTION = 0.20
 BIBLIO_OVERLAP_THRESHOLD = 0.50
 DUPLICATE_SIM_THRESHOLD = 0.45
 CONTAINMENT_THRESHOLD = 0.70
-KEY_ALIAS_SIM_THRESHOLD = 0.40
-CONTRADICTION_SIM_THRESHOLD = 0.35
 MAX_SECTION_BYTES = 16_384
 MAX_ITEMS_PER_SECTION = 25
 
 _WORD = re.compile(r'[^\W_]+', re.UNICODE)
-# Known English-only lexical coupling (advisory contradiction signal only; numeric divergence
-# in `_opposing_values` remains script-independent).
-_POLARITY_GROUPS = (
-    frozenset(('open', 'opened', 'unlocked', 'passable', 'clear', 'present', 'available', 'lit', 'burning', 'full', 'on', 'active', 'safe')),
-    frozenset(('closed', 'locked', 'impassable', 'blocked', 'absent', 'missing', 'gone', 'empty', 'out', 'extinguished', 'off', 'broken', 'damaged', 'dead')),
+# Literal-reading and direct-identity recognition use English wording. The lexical
+# similarity signals and structural review do not require these patterns to match.
+_OPPOSITES = {frozenset(pair.split('/')) for pair in (
+    'open/closed', 'locked/unlocked', 'present/absent', 'on/off', 'full/empty', 'lit/unlit',
+)}
+_READING = re.compile(
+    r"(?P<proposition>[^\W\d][^.;:!?\n]*? (?:is|are|reads)) (?:at )?"
+    r"(?:(?P<number>[+-]?\d+(?:\.\d+)?)(?P<unit>%| ?°[cf]| [a-z]+)?|(?P<value>[a-z]+))\.?")
+_KEY_MENTION = r"`?([a-z0-9-]+)`?"
+_IDENTITY = re.compile(
+    rf"(?:{_KEY_MENTION} is (?:the same instance as|an alias for) {_KEY_MENTION}"
+    rf"|{_KEY_MENTION} and {_KEY_MENTION} are the same (?P<entity>[a-z]+))\.?",
+    re.IGNORECASE,
 )
-_NUMBER = re.compile(r'\b\d+(?:\.\d+)?%?\b')
 
 
 def _words(text: str) -> list[str]:
@@ -78,21 +83,75 @@ def _containment(left: set[str], right: set[str]) -> float:
     return len(left & right) / smaller if smaller else 0.0
 
 
-def _same_frame_nogood(left: dict, right: dict) -> bool:
-    """Two facts with distinct `state_key`s citing any common frame are distinct entities."""
-    lk, rk = left.get('state_key'), right.get('state_key')
-    if lk is not None and rk is not None and lk != rk:
-        return bool(set(left['citations']) & set(right['citations']))
-    return False
+def _reading(fact: dict) -> tuple[str, str, str | Decimal] | None:
+    """Recognize a single literal value on a common predicate, without inferring from prose overlap."""
+    match = _READING.fullmatch(' '.join(fact['text'].casefold().split()))
+    if match is None:
+        return None
+    proposition = match['proposition']
+    if set(_words(proposition)) & {'and', 'or', 'not', 'if', 'either', 'maybe', 'possibly', 'probably'}:
+        return None
+    if match['number'] is not None:
+        return proposition, (match['unit'] or '').strip(), Decimal(match['number'])
+    return proposition, '', match['value']
 
 
-def _opposing_values(left: dict, right: dict) -> bool:
-    lw, rw = set(_words(left['text'])), set(_words(right['text']))
-    if ((lw & _POLARITY_GROUPS[0] and rw & _POLARITY_GROUPS[1])
-            or (lw & _POLARITY_GROUPS[1] and rw & _POLARITY_GROUPS[0])):
-        return True
-    ln, rn = set(_NUMBER.findall(left['text'])), set(_NUMBER.findall(right['text']))
-    return bool(ln and rn and ln != rn)
+def _incompatible(left: tuple, right: tuple) -> bool:
+    if left[:2] != right[:2]:
+        return False
+    lv, rv = left[2], right[2]
+    if isinstance(lv, Decimal) and isinstance(rv, Decimal):
+        return lv != rv
+    return frozenset((lv, rv)) in _OPPOSITES
+
+
+def _source_timeline(fact: dict, provenance: dict) -> tuple | None:
+    labels = {(s.get('world'), s.get('lineage'))
+              for frame in fact['citations'] if (s := check._labels(frame, provenance))}
+    if len(labels) == 1:
+        world, lineage = next(iter(labels))
+        if lineage is not None:
+            return world, lineage
+    return None
+
+
+def _on_known_timeline(fact: dict, lineage: str, timeline: dict, provenance: dict) -> bool:
+    positions = [provenance['frames'].get(frame) for frame in fact['citations']]
+    if not positions or any(pos is None or not check._on_timeline(
+            pos, check._lineage(pos, provenance), timeline, provenance) for pos in positions):
+        return False
+    first, last = min(positions, key=check._order), max(positions, key=check._order)
+    return first == last or check._end_on_timeline(first, last, lineage, provenance)
+
+
+def _co_valid(left: dict, right: dict, provenance: dict | None) -> tuple | None:
+    """Find a surviving timeline with an overlapping evidenced span or current keyed reading."""
+    keyed = 'state_key' in left
+    if not keyed:
+        if not all(row.get('valid_from') and row.get('seen') for row in (left, right)):
+            return None
+        starts = [check._order(row['valid_from']) for row in (left, right)]
+        ends = [min(check._order(row['seen']), check._order(row.get('valid_to') or row['seen']))
+                for row in (left, right)]
+        if max(starts) > min(ends):
+            return None
+    if provenance is not None:
+        origins = [_source_timeline(row, provenance) for row in (left, right)]
+        if all(origins) and origins[0][0] == origins[1][0]:
+            world = origins[0][0]
+            # The latest witnessed segment can also contain ancestral readings.
+            for lineage in sorted({origin[1] for origin in origins}):
+                timeline = check._timeline(lineage, provenance)
+                if not all(_on_known_timeline(row, lineage, timeline, provenance) for row in (left, right)):
+                    continue
+                first, last = (fn((left['seen'], right['seen']), key=check._order) for fn in (min, max))
+                if first == last or check._end_on_timeline(first, last, lineage, provenance):
+                    return world, lineage
+            return None
+    if not keyed and set(left['citations']) & set(right['citations']):
+        # A shared source establishes co-observation for unbound claims without branch labels.
+        return left['scope'].get('world'), None
+    return None
 
 
 def state_key_index(records: list[dict], *, world: str | None = None) -> list[dict]:
@@ -172,7 +231,182 @@ def state_key_section(records: list[dict], *, world: str | None = None, max_byte
     return lines
 
 
-def worklist(records: list[dict], *, limit: int | None = MAX_ITEMS_PER_SECTION) -> dict:
+def _alias_view(fact: dict, proposition: str) -> str | None:
+    subject = ' '.join(fact.get('subject', '').casefold().split()).removeprefix('the ')
+    proposition = proposition.removeprefix('the ')
+    for name in (subject, fact['state_key'].replace('-', ' '), fact['state_key']):
+        if name and proposition.startswith(name + ' '):
+            return proposition[len(name):].strip()
+    return None
+
+
+def _compatible_alias_roles(left: dict, right: dict) -> bool:
+    if any(left.get(field) != right.get(field) for field in ('statement_kind', 'anchor', 'when', 'scope')):
+        return False
+    lval, rval = _reading(left), _reading(right)
+    if lval is None or rval is None:
+        return True
+    lview, rview = _alias_view(left, lval[0]), _alias_view(right, rval[0])
+    return lval[1] == rval[1] and (lview is None or rview is None or lview == rview)
+
+
+def _aliases(facts: list[dict], provenance: dict | None) -> list[dict]:
+    if provenance is None:
+        return []
+    by_key = defaultdict(list)
+    for fact in facts:
+        if 'state_key' in fact:
+            by_key[fact['state_key']].append(fact)
+    pairs = {}
+    for witness in facts:
+        identity = _IDENTITY.fullmatch(witness['text'].strip())
+        if (identity is None or witness['statement_kind'] != 'observation'
+                or witness.get('needs_review') or witness['lifecycle_state'] != 'active'):
+            continue
+        singular_left, singular_right, plural_left, plural_right, entity = identity.groups()
+        left_key, right_key = sorted(((singular_left or plural_left).casefold(),
+                                     (singular_right or plural_right).casefold()))
+        if entity is not None:
+            entity = entity.casefold()
+        if left_key == right_key:
+            continue
+        for left in by_key[left_key]:
+            for right in by_key[right_key]:
+                # "Are the same color" can compare a property. Require an entity noun
+                # or a name used for both readings in the plural form.
+                if entity and entity not in {'instance', 'entity', 'object'} and not all(
+                        entity in _words(row['state_key'] + ' ' + row.get('subject', '')) for row in (left, right)):
+                    continue
+                if (not _compatible_alias_roles(left, right) or left['scope'] != witness['scope']
+                        or left.get('when') != witness.get('when')
+                        or 'world' not in left['scope']):
+                    continue
+                co_valid = _co_valid(left, right, provenance)
+                if co_valid is None:
+                    continue
+                _, lineage = co_valid
+                if not _on_known_timeline(witness, lineage, check._timeline(lineage, provenance), provenance):
+                    continue
+                pair_key = tuple(sorted((left['id'], right['id'])))
+                pair = pairs.setdefault(pair_key, dict(
+                    left_id=left['id'], left_key=left_key, right_id=right['id'], right_key=right_key, evidence=[]))
+                pair['evidence'].append(witness['id'])
+    return [pairs[pair] for pair in sorted(pairs)]
+
+
+def _record_review(active: list[dict], records: list[dict]) -> tuple[dict, list[dict]]:
+    """Index reading-level dependents and group direct stale owners by the premise that lapsed."""
+    by_id = {row['id']: row for row in records if row['record'] == 'fact'}
+    incoming = check._incoming_edges(records)
+    keys = check.state_keys(records)
+    dependents = defaultdict(set)
+    stale = defaultdict(list)
+    for row in active:
+        owner = check.owner(row)
+        for target in check._dependencies(row) - keys:
+            resolved = check.restated_terminal(target, by_id, incoming)
+            dependents[resolved or target].add(owner)
+        for target in row.get('stale_citations', ()):
+            stale[(target, row['scope'].get('world'))].append(row)
+    items = []
+    for target, world in sorted(stale, key=lambda slot: (slot[0], slot[1] or '')):
+        owners = stale[(target, world)]
+        actionable = [check.owner(row) for row in owners if row['record'] == 'article' or world is None]
+        direct = {check.owner(row) for row in owners}
+        items.append(dict(
+            kind='stale support', target=target, world=world, owners=sorted(direct),
+            dependents=sorted(check._propagate(dependents, direct) - direct), text_repair_owners=actionable,
+            awaiting_observation=not actionable,
+        ))
+    return dependents, items
+
+
+def _registered_conflicts(facts: list[dict]) -> set[tuple[str, str]]:
+    by_id = {fact['id']: fact for fact in facts}
+    return {
+        tuple(sorted((fact['id'], link['target'])))
+        for fact in facts for link in fact['links']
+        if link['rel'] == 'contradicts' and link['target'] in by_id
+        and check._conflict(fact, by_id[link['target']])
+    }
+
+
+def _unresolved_conflicts(pairs: set[tuple[str, str]], dependents: dict) -> list[dict]:
+    neighbors = defaultdict(set)
+    for left, right in pairs:
+        neighbors[left].add(right)
+        neighbors[right].add(left)
+    items, seen = [], set()
+    for identity in sorted(neighbors):
+        if identity in seen:
+            continue
+        readings = check._propagate(neighbors, {identity})
+        seen.update(readings)
+        items.append(dict(kind='registered conflict', readings=sorted(readings), awaiting_observation=True,
+                          dependents=sorted(check._propagate(dependents, readings) - readings)))
+    return items
+
+
+def _contradictions(facts: list[dict], registered: set, provenance: dict | None) -> list[dict]:
+    slots = defaultdict(list)
+    for fact in facts:
+        key = fact.get('state_key')
+        subject = ' '.join(fact.get('subject', '').casefold().split())
+        reading = _reading(fact)
+        if reading is not None and (key or subject):
+            slot = (key, '' if key else subject, fact.get('when'), canonical(fact['scope'], sort_keys=True),
+                    fact.get('anchor'), reading[:2])
+            slots[slot].append((fact, reading))
+    witnesses = {}
+    for slot, readings in slots.items():
+        key, subject, when, _, _, _ = slot
+        for (left, lval), (right, rval) in combinations(readings, 2):
+            pair = tuple(sorted((left['id'], right['id'])))
+            if (key and pair not in registered) or not _incompatible(lval, rval):
+                continue
+            co_valid = _co_valid(left, right, provenance)
+            if co_valid is None:
+                continue
+            world, lineage = co_valid
+            witness = witnesses.setdefault((slot, co_valid), dict(
+                world=world, timeline=lineage, state_key=key, subject=subject or None, when=when,
+                scope=left['scope'], proposition=lval[0], unit=lval[1], pairs=[]))
+            witness['pairs'].append(pair)
+    return sorted(witnesses.values(), key=lambda item: item['pairs'])
+
+
+def _content_cues(records: list[dict], facts: list[dict]) -> tuple[list[dict], list[dict]]:
+    by_id = {row['id']: row for row in records if row['record'] == 'fact'}
+    current_words = defaultdict(set)
+    for fact in facts:
+        scope = canonical(fact['scope'], sort_keys=True)
+        current_words[(scope, tuple(fact.get('lineages', ())))].update(_words(fact['text']))
+    loss, churn = [], defaultdict(list)
+    for predecessor in by_id.values():
+        if predecessor.get('superseded_reason') != 'changed':
+            continue
+        words = set(_words(predecessor['text']))
+        scope = canonical(predecessor['scope'], sort_keys=True)
+        still_current = current_words[(scope, tuple(predecessor.get('lineages', ())))]
+        for successor_id in predecessor['superseded_by']:
+            successor = by_id[successor_id]
+            carried = words & set(_words(successor['text']))
+            missing = sorted(word for word in words - carried - still_current if len(word) >= 4 and not word.isdecimal())
+            key = predecessor['state_key']
+            edge = (predecessor['id'], successor_id)
+            churn[(predecessor['scope']['world'], key)].append(edge)
+            if missing:
+                loss.append(dict(previous=edge[0], successor=edge[1], state_key=key, missing=missing,
+                                 containment=round(len(carried) / len(words), 3)))
+    loss.sort(key=lambda item: (-len(item['missing']), item['containment'], item['previous'], item['successor']))
+    changes = [dict(world=world, state_key=key, changes=len(edges))
+               for (world, key), edges in churn.items()]
+    changes.sort(key=lambda item: (-item['changes'], item['world'], item['state_key']))
+    return loss, changes
+
+
+def worklist(records: list[dict], *, provenance: dict | None = None,
+             limit: int | None = MAX_ITEMS_PER_SECTION) -> dict:
     """Compute deterministic typed-incidence signals and pairwise advisory hygiene candidates."""
     active = sorted((r for r in records if check.current(r)), key=check.owner)
     facts = [r for r in active if r['record'] == 'fact']
@@ -270,22 +504,31 @@ def worklist(records: list[dict], *, limit: int | None = MAX_ITEMS_PER_SECTION) 
         clean_words[fid] = kept
         idf_vecs[fid] = {tok: math.log((n_facts + 1) / (token_df[tok] + 1)) + 1.0 for tok in sorted(kept)}
 
-    contradicts_pairs: set[tuple[str, str]] = set()
-    for fact in facts:
-        for link in fact['links']:
-            if link['rel'] == 'contradicts':
-                contradicts_pairs.add((fact['id'], link['target']))
-                contradicts_pairs.add((link['target'], fact['id']))
-
+    registered = _registered_conflicts(facts)
+    contradictions = _contradictions(facts, registered, provenance)
+    aliases = _aliases(facts, provenance)
+    content_loss, key_churn = _content_cues(records, facts)
+    dependents, unresolved = _record_review(active, records)
+    covered = {pair for item in contradictions for pair in item['pairs']}
+    unresolved.extend(_unresolved_conflicts(registered - covered, dependents))
+    for item in contradictions:
+        readings = {identity for pair in item['pairs'] for identity in pair}
+        item.update(dependents=sorted(check._propagate(dependents, readings) - readings), awaiting_observation=True)
+    for item in aliases:
+        readings = {item['left_id'], item['right_id']}
+        item.update(dependents=sorted(check._propagate(dependents, readings) - readings), awaiting_observation=True)
     duplicate_candidates = []
-    potential_contradictions = []
-    key_alias_candidates = []
 
     for left, right in combinations(facts, 2):
         lid, rid = left['id'], right['id']
-        if (lid, rid) in contradicts_pairs:
-            continue
-        if _same_frame_nogood(left, right):
+        pair = tuple(sorted((lid, rid)))
+        lk, rk = left.get('state_key'), right.get('state_key')
+        same_scope = left['scope'] == right['scope']
+        same_anchor = left.get('anchor') == right.get('anchor')
+        same_kind = left['statement_kind'] == right['statement_kind']
+        same_when = left.get('when') == right.get('when')
+        if (lk != rk or not (same_scope and same_anchor and same_kind and same_when)
+                or pair in registered or pair in covered):
             continue
         word_sim = _idf_cosine(idf_vecs[lid], idf_vecs[rid])
         tri_sim = _jaccard(doc_trigrams[lid], doc_trigrams[rid])
@@ -293,34 +536,7 @@ def worklist(records: list[dict], *, limit: int | None = MAX_ITEMS_PER_SECTION) 
         contain = _containment(clean_words[lid], clean_words[rid])
         shared_sources = sorted(set(left['citations']) & set(right['citations']))
 
-        same_scope = left['scope'] == right['scope']
-        same_anchor = left.get('anchor') == right.get('anchor')
-        same_kind = left['statement_kind'] == right['statement_kind']
-        same_when = left.get('when') == right.get('when')
-
-        # Key-alias candidates (#1020): distinct state_keys in same (world, anchor), already filtered by same-frame nogood.
-        lk, rk = left.get('state_key'), right.get('state_key')
-        if (lk is not None and rk is not None and lk != rk
-                and left['scope'].get('world') == right['scope'].get('world')
-                and same_anchor and (sim >= KEY_ALIAS_SIM_THRESHOLD or contain >= CONTAINMENT_THRESHOLD)):
-            key_alias_candidates.append(dict(
-                left_id=lid, left_key=lk, right_id=rid, right_key=rk,
-                similarity=round(sim, 3), containment=round(contain, 3),
-            ))
-            continue
-
-        # Potential contradictions: same scope & anchor, high overlap, opposing polarity/numbers.
-        if same_scope and same_anchor and sim >= CONTRADICTION_SIM_THRESHOLD and _opposing_values(left, right):
-            potential_contradictions.append(dict(
-                left=lid, right=rid, similarity=round(sim, 3),
-                shared_sources=shared_sources,
-            ))
-            continue
-
-        # Duplicate / containment candidates: hard cannot-link rules require identical scope, kind, anchor, when.
-        if (same_scope and same_kind and same_anchor and same_when
-                and lk == rk
-                and (sim >= DUPLICATE_SIM_THRESHOLD or contain >= CONTAINMENT_THRESHOLD)):
+        if sim >= DUPLICATE_SIM_THRESHOLD or contain >= CONTAINMENT_THRESHOLD:
             duplicate_candidates.append(dict(
                 left=lid, right=rid, similarity=round(sim, 3), containment=round(contain, 3),
                 shared_sources=shared_sources,
@@ -330,8 +546,6 @@ def worklist(records: list[dict], *, limit: int | None = MAX_ITEMS_PER_SECTION) 
             ))
 
     duplicate_candidates.sort(key=lambda r: (-max(r['similarity'], r['containment']), r['left'], r['right']))
-    potential_contradictions.sort(key=lambda r: (-r['similarity'], r['left'], r['right']))
-    key_alias_candidates.sort(key=lambda r: (-max(r['similarity'], r['containment']), r['left_key'], r['right_key']))
 
     return dict(
         active_records=total_active,
@@ -344,31 +558,53 @@ def worklist(records: list[dict], *, limit: int | None = MAX_ITEMS_PER_SECTION) 
         bibliographic_coupling=bibliographic_coupling[:limit],
         chronological_see_also=chronological_see_also[:limit],
         duplicate_candidates=duplicate_candidates[:limit],
-        potential_contradictions=potential_contradictions[:limit],
-        key_alias_candidates=key_alias_candidates[:limit],
+        potential_contradictions=contradictions[:limit],
+        key_alias_candidates=aliases[:limit],
+        content_loss=content_loss[:limit],
+        key_churn=key_churn[:limit],
+        unresolved_review=unresolved,
     )
 
 
-def hygiene_trigger(records: list[dict]) -> dict:
-    """Identify due hygiene work and fingerprint the full advisory and must-clear lists."""
-    report = worklist(records, limit=None)
-    stale = sorted(check._stale_pairs(records))
+def hygiene_trigger(records: list[dict], *, provenance: dict | None = None) -> dict:
+    """Fingerprint work a text-only pass can act on, using the runner's existing clean-pass digest."""
+    report = worklist(records, provenance=provenance, limit=None)
+    active = {check.owner(row): row for row in records if check.current(row)}
+    stale = [(item['target'], owner)
+             for item in report['unresolved_review'] if item['kind'] == 'stale support'
+             for owner in item['text_repair_owners']]
+    duplicates = [row for row in report['duplicate_candidates'] if row['eligible_for_hygiene_merge']]
     overlapping = {row[side] for row in report['bibliographic_coupling'] for side in ('left', 'right')}
+    oversized = [row['slug'] for row in report['oversized_articles'] if row['slug'] in overlapping]
+    structural = [
+        *(('majority tag', row['tag']) for row in report['majority_tags']),
+        *(('majority subject', row['subject']) for row in report['majority_subjects']),
+        *(('tag overlaps scope', row['tag']) for row in report['tag_scope_overlap']),
+        *(('oversized article', row['slug']) for row in report['oversized_articles']),
+        *(('overlapping articles', row['left'], row['right']) for row in report['bibliographic_coupling']),
+        *(('duplicate facts', row['left'], row['right']) for row in duplicates),
+    ]
     counts = dict(
         stale_citations=len(stale),
-        duplicate_pairs=len(report['duplicate_candidates']),
-        oversized_overlapping_articles=sum(row['slug'] in overlapping for row in report['oversized_articles']),
-        total_advisory=sum(len(rows) for rows in report.values() if isinstance(rows, list)),
+        duplicate_pairs=len(duplicates),
+        oversized_overlapping_articles=len(oversized),
+        total_advisory=len(structural),
     )
     thresholds = dict(stale_citations=1, duplicate_pairs=3, oversized_overlapping_articles=1, total_advisory=8)
     reasons = [key for key, threshold in thresholds.items() if counts[key] >= threshold]
-    digest = hashlib.sha256(canonical({'worklist': report, 'must_clear': stale}, sort_keys=True).encode()).hexdigest()
+    digest_inputs = dict(
+        stale_citations=[(target, active[owner]) for target, owner in stale],
+        duplicate_pairs=duplicates, oversized_overlapping_articles=sorted(oversized),
+        total_advisory=sorted(structural),
+    )
+    digest = hashlib.sha256(canonical({key: digest_inputs[key] for key in reasons}, sort_keys=True).encode()).hexdigest()
     return dict(triggered=bool(reasons), digest=digest, reasons=reasons, counts=counts)
 
 
-def worklist_section(records: list[dict], *, max_bytes: int = MAX_SECTION_BYTES) -> list[str]:
+def worklist_section(records: list[dict], *, provenance: dict | None = None,
+                     max_bytes: int = MAX_SECTION_BYTES) -> list[str]:
     """Render deterministic byte-bounded hygiene worklist sections for grooming/hygiene briefs."""
-    report = worklist(records)
+    report = worklist(records, provenance=provenance)
     lines = ['## Hygiene worklist (deterministic, advisory)', '']
 
     def _append_group(title: str, rows: list[str]) -> None:
@@ -376,6 +612,20 @@ def worklist_section(records: list[dict], *, max_bytes: int = MAX_SECTION_BYTES)
         lines.extend(rows or ['None.'])
         lines.append('')
 
+    def refs(identities) -> str:
+        return ', '.join(f'`{identity}`' for identity in identities) or 'none'
+
+    _append_group(
+        'Unresolved review',
+        [
+            (f"- Stale support `{item['target']}` for {refs(item['owners'])}"
+             if item['kind'] == 'stale support' else f"- Registered conflict between {refs(item['readings'])}")
+            + f". Affected records: {refs(item['dependents'])}."
+            + (" Awaiting observation or evidenced boundary review." if item['awaiting_observation'] else
+               f" Text repair can address {refs(item['text_repair_owners'])}.")
+            for item in report['unresolved_review']
+        ],
+    )
     _append_group(
         'Structural signals',
         [
@@ -403,26 +653,42 @@ def worklist_section(records: list[dict], *, max_bytes: int = MAX_SECTION_BYTES)
     _append_group(
         'Potential contradictions',
         [
-            f"- `{r['left']}` vs `{r['right']}` (sim={r['similarity']}"
-            + (f", co-witness={len(r['shared_sources'])}" if r['shared_sources'] else '') + ')'
-            for r in report['potential_contradictions']
+            f"- {refs(sorted({identity for pair in item['pairs'] for identity in pair}))} disagree "
+            f"on `{item['state_key'] or item['subject']}` ({item['proposition']}). "
+            f"Affected records: {refs(item['dependents'])}. Awaiting observation or evidenced boundary review."
+            for item in report['potential_contradictions']
         ],
     )
     _append_group(
         'Key-alias candidates',
         [
-            f"- `{r['left_key']}` (`{r['left_id']}`) ~ `{r['right_key']}` (`{r['right_id']}`) "
-            f"(sim={r['similarity']}, contain={r['containment']})"
-            for r in report['key_alias_candidates']
+            f"- `{item['left_key']}` (`{item['left_id']}`) and `{item['right_key']}` (`{item['right_id']}`) "
+            f"have direct identity evidence in {refs(item['evidence'])}. "
+            f"Affected records: {refs(item['dependents'])}. Awaiting observation or evidenced boundary review."
+            for item in report['key_alias_candidates']
         ],
     )
-
-    bounded: list[str] = []
+    _append_group(
+        'Changed-reading inspection cues',
+        [
+            *(f"- `{item['previous']}` → `{item['successor']}` on `{item['state_key']}` carries "
+              f"{item['containment']:.0%} of predecessor words. Missing terms: {', '.join(item['missing'])}."
+              for item in report['content_loss']),
+            *(f"- `{item['state_key']}` ({item['world']}) has {item['changes']} changed transition"
+              f"{'s' if item['changes'] != 1 else ''}."
+              for item in report['key_churn']),
+        ],
+    )
+    sizes = [len(line.encode('utf-8')) + 1 for line in lines]
+    if sum(sizes) <= max_bytes:
+        return lines
+    marker = '- … (worklist truncated at byte budget)'
+    available = max_bytes - len(marker.encode('utf-8')) - 1
+    if available < 0:
+        return []
     used = 0
-    for line in lines:
-        used += len(line.encode('utf-8')) + 1
-        if used > max_bytes:
-            bounded.append('- … (worklist truncated at byte budget)')
-            break
-        bounded.append(line)
-    return bounded
+    for index, size in enumerate(sizes):
+        used += size
+        if used > available:
+            return [*lines[:index], marker]
+    return lines

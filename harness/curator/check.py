@@ -446,15 +446,6 @@ def _propagate(dependents: dict, seeds: set[str]) -> set[str]:
     return flagged
 
 
-def stale_review_sources(active: list[dict]) -> set[str]:
-    """Find records whose review flags can be explained by stale citations."""
-    dependents = defaultdict(set)
-    for row in active:
-        for target in _dependencies(row):
-            dependents[target].add(owner(row))
-    return _propagate(dependents, {owner(row) for row in active if row['stale_citations']})
-
-
 def _stale_depends_on(row: dict, active: dict[str, dict], facts_by_id: dict[str, dict],
                       incoming: dict[str, set[str]], all_keys: set[str],
                       active_by_key: dict[tuple[str | None, str], list[str]],
@@ -1085,11 +1076,16 @@ class _Batch:
 
     def narrow(self, change: dict) -> None:
         parent = self.fact_target(change['id'])
+        if self.session_kind == 'hygiene' and 'world' in parent['scope']:
+            raise ValueError('hygiene session cannot narrow world-bound facts')
         carried = {frame for fact in change['facts'] for frame in fact['citations']}
         if not set(parent['citations']) <= carried:
             raise ValueError('narrow_fact must carry over all original citations')
         for fact in change['facts']:
             child = self.make_fact(fact, parent['citations'])
+            if self.session_kind == 'hygiene' and (
+                    'world' in child['scope'] or 'state_key' in child or 'anchor' in child):
+                raise ValueError('hygiene session cannot create world-bound, keyed or anchored narrow_fact children')
             if not parent['scope'].items() < child['scope'].items():
                 raise ValueError('each child must keep the parent scope and strictly narrow it')
             if not _keeps_when(parent, child):

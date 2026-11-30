@@ -233,18 +233,24 @@ def test_hygiene_session_boundaries_safe_merge_invariants_and_worklist(tmp_path)
     art = next(a for a in repo.articles() if check.current(a))
     assert art['body'][0]['facts'] == ['g-keybindings']
 
-    # Deterministic hygiene worklist & same-frame cannot-link nogoods.
+    # Same-frame sibling templates do not establish identity, even with provenance.
     recs = repo.records()
     assert [e['state_key'] for e in hygiene.state_key_index(recs, world='camp-world')] == ['tent-flap']
     assert hygiene.lookup_state_keys(recs, 'tent flap', world='camp-world')[0]['state_key'] == 'tent-flap'
     same_frame_recs = [
-        _fact('k1', statement_kind='state', state_key='brazier-east', scope={'game': 'cdda', 'world': 'w'},
-              text='Metal brazier sits east of the tent.', citations=[F1]) | {'lifecycle_state': 'active', 'seen': FRAMES[F1]},
-        _fact('k2', statement_kind='state', state_key='brazier-west', scope={'game': 'cdda', 'world': 'w'},
-              text='Metal brazier sits west of the tent.', citations=[F1]) | {'lifecycle_state': 'active', 'seen': FRAMES[F1]},
+        _fact(f'k{index}', statement_kind='state', state_key=f'brazier-{side}', anchor='tent-flap',
+              scope={'game': 'cdda', 'world': 'camp-world'}, subject=f'{side} brazier',
+              text=f'The {side} brazier is lit.', citations=[F1])
+        | {'lifecycle_state': 'active', 'seen': FRAMES[F1]}
+        for index, side in enumerate(('east', 'west'), start=1)
     ]
-    wl = hygiene.worklist(same_frame_recs)
-    assert wl['key_alias_candidates'] == []  # same-frame nogood excludes co-cited distinct keys!
+    provenance = repo.provenance()
+    comparison = _fact('equal-color', scope=same_frame_recs[0]['scope'],
+                       text='`brazier-east` and `brazier-west` are the same color.') | {
+                           'lifecycle_state': 'active', 'seen': FRAMES[F1],
+                       }
+    wl = hygiene.worklist([*same_frame_recs, comparison], provenance=provenance)
+    assert wl['key_alias_candidates'] == []
     assert wl['duplicate_candidates'] == []
 
     # N3: Unicode tokenization works on non-Latin scripts without collapsing to empty tokens.
@@ -253,6 +259,23 @@ def test_hygiene_session_boundaries_safe_merge_invariants_and_worklist(tmp_path)
         _fact('u2', text='キャンプの扉は閉じている。', citations=[F2]) | {'lifecycle_state': 'active', 'seen': FRAMES[F2]},
     ]
     assert hygiene.worklist(uni_recs)['duplicate_candidates'][0]['left'] == 'u1'
+
+
+def test_live_hygiene_rejects_world_bound_narrowing_available_at_boundary(tmp_path):
+    repo = _repo(tmp_path)
+    seeded = _submit(repo, tmp_path, [
+        dict(op='add_fact', fact=_fact('world-parent', binds=['world'])),
+    ], name='seed-world-parent')
+    assert seeded['status'] == 'published', seeded
+    operation = dict(op='narrow_fact', id='world-parent', facts=[
+        _fact('child-a', binds=['world'], scope={'ruleset': 'standard'}),
+        _fact('child-b', binds=['world'], scope={'ruleset': 'standard'}),
+    ])
+    rejected = _submit(repo, tmp_path, [operation], name='live-narrow', session_kind='hygiene')
+    assert rejected['status'] == 'rejected' and 'cannot narrow world-bound facts' in rejected['diagnostics'][0]
+    assert repo.published() == seeded['version']
+    boundary = _submit(repo, tmp_path, [operation], name='boundary-narrow', session_kind='grooming')
+    assert boundary['status'] == 'published', boundary
 
 
 def test_b1_fork_changed_and_restore_keyed_uniqueness(tmp_path):

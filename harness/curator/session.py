@@ -185,7 +185,8 @@ def brief(repo: Repository, version: str, trace_manifest: dict, drafts: list[dic
     records = repo.records(version)
     lines += ['', *_axes_section(trace_manifest, records), '', *type_usage.section(records)]
     if session_kind in ('grooming', 'hygiene'):
-        lines += ['', *_grooming_worklist(records), '', *hygiene.worklist_section(records)]
+        lines += ['', *_grooming_worklist(records), '',
+                  *hygiene.worklist_section(records, provenance=repo.provenance(version))]
     lines += ['', '## Close-out', '',
               'Put each proposed change in `submissions/<id>/submission.json`; work to continue later in '
               '`drafts/<id>/`. Everything else is discarded.', '']
@@ -207,18 +208,10 @@ def _grooming_worklist(records: list[dict]) -> list[str]:
     articles = [row for row in rows if row['record'] == 'article']
     filed = set().union(*(check.cited_facts(row) for row in articles))
     worlds = {row['scope'].get('world') for row in articles}
-    stale_sources = check.stale_review_sources(rows)
-    must_clear, advisory = [], []
+    advisory = []
     for row in rows:
-        stale = row['stale_citations']
-        identity, state = check.owner(row), row['lifecycle_state']
-        if stale:
-            must_clear.append(f'- `{identity}` ({state}): stale {", ".join(stale)}')
+        identity = check.owner(row)
         notes = []
-        if state == 'contested':
-            notes.append('contested')
-        elif row['needs_review'] and identity not in stale_sources:
-            notes.append('needs review')
         lineages = row.get('lineages', [])
         if len(lineages) > 1 or None in lineages:
             notes.append(f'lineages {lineages!r}')
@@ -230,8 +223,8 @@ def _grooming_worklist(records: list[dict]) -> list[str]:
             if row['record'] == 'article':
                 names.update(check.cited_facts(row))
             references = f' (references {", ".join(sorted(names))})' if names else ''
-            advisory.append(f'- `{identity}` ({state}): {", ".join(notes)}{references}')
-    return ['## Grooming worklist', '', '### Must clear', '', *(must_clear or ['None.']),
+            advisory.append(f'- `{identity}` ({row["lifecycle_state"]}): {", ".join(notes)}{references}')
+    return ['## Grooming worklist', '', 'Review stale support under Unresolved review in the hygiene worklist.',
             '', '### Advisory', '', *(advisory or ['None.'])]
 
 
