@@ -17,6 +17,11 @@ Telemetry records `knowledge-delivery` with `kind` (`briefing` or `update`), exp
 - `empty-suppressed` (`update` only): emitted when a verified newer knowledge version produces an empty substantive delta relative to `lastAnnouncedKnowledge`; the host adopts the version silently without appending a user message. Carries `version`, `previous_version`, `coverage` and `delivered_knowledge_schema` with no `receiving_player_request_id` or `text`.
 - `refused` (`update` only): pre-request refusal before placement; carries `version`, `previous_version`, `coverage` and `reason` with no `receiving_player_request_id`, `text` or `fact_ids`. `reason` is one of `invalid-entry` (the line failed both supported schemas, with null `version` and `coverage`), `not-newer`, `superseded` (a newer listed version verified), `repository-mismatch`, `file-unreadable`, `sha256-mismatch`, `invalid-delivered-knowledge`, `entry-mismatch`, `context-capacity`, or `update-check-failed` for an unexpected exception, with `error_name` (and null `version` and `coverage` outside per-entry request planning, or the entry's `version` and `coverage` during planning).
 
+Briefing row selection in `world_situation`, `leads` and `index` can reflect active or paused
+agenda references resolved to already-delivered record IDs. This is consistent with active agenda
+prioritization in `bm25_1hop` tactical ranking. The `knowledge-delivery` entry in `host.jsonl`
+carries the selected knowledge rows and their IDs and omits agenda text and `affects_agenda` flags.
+
 `knowledge-undelivered` records unsent update text remaining at actor end (with host-local `agenda` and `affects_agenda` fields stripped from `delta` and `text`). `player-agenda` records committed host-local `player_agenda` tool updates (`request_id`, `tool_call_id`, `op`, `cut_count`, `thread_count`, `active_count`, and the committed `player-agenda-continuation/1` object); curator trace projections exclude `player-agenda` events and defense-in-depth scrub any `agenda`/`affects_agenda` fields from delivery lines so player working state never leaks into durable memory. Background LLM recall is retired in `player-host/13`, so `recall-N` request starts and `knowledge-recall` events are no longer emitted.
 
 ## Telemetry

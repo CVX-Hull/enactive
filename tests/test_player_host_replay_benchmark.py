@@ -1,4 +1,4 @@
-"""Synthetic coverage for the #949 and #1046 replays. No sealed evidence is needed."""
+"""Synthetic replay coverage and optional sealed briefing replays."""
 import json
 import subprocess
 
@@ -326,3 +326,37 @@ def test_export_sealed_v3_tag_projects_v0_and_v1_without_live_exporter(tmp_path)
     git('tag', 'v2')
     with pytest.raises(ValueError, match='curator-knowledge/4'):
         replay.export_sealed_v3_tag(repo, 'v2', selection)
+
+
+def test_current_briefing_replay_checks_synthetic_version_and_pressure_envelopes():
+    """R-REGRESSION: exercise the actual host briefing renderer without sealed data or a provider."""
+    versions = replay.briefing_replay(None)
+    assert set(versions) == {'v100', 'v200'}
+    for name, records in [('v100', 600), ('v200', 1200)]:
+        metrics = versions[name]
+        assert metrics['versions'] == 1 and metrics['countChecks'] == 3
+        assert metrics['visible'] > 0 and metrics['unlisted'] > 0
+        assert metrics['visible'] + metrics['unlisted'] == records * 3
+        assert metrics['maxChars'] <= 24_000
+        assert metrics['maxArticles'] == 64
+        assert metrics['maxRowText'] == 240
+        assert metrics['pressureWorldUnlisted'] > 0
+        assert metrics['pressureStateVisible'] == metrics['pressureState'] == 2
+        assert metrics['pressureFlagsVisible'] == metrics['pressureFlags'] == 2
+        assert metrics['pressureAgendaPins'] == 1
+        assert metrics['byteStablePrefixes'] == 2
+
+
+@pytest.mark.skipif(not replay.default_store().is_dir(), reason='sealed evidence store is absent')
+def test_current_briefing_replay_checks_sealed_publications():
+    versions = replay.briefing_replay(replay.default_store())
+    for name, count in [('1060', 40), ('1084', 31)]:
+        metrics = versions[name]
+        assert metrics['versions'] == count
+        assert metrics['countChecks'] == count * 3
+        assert metrics['byteStablePrefixes'] == count * 2
+        assert metrics['maxChars'] <= 24_000
+    opening = versions['1084']['latestOpening']
+    assert opening['version'] == 'v30'
+    assert opening['worldStateProse'] >= 11  # Base renderer's opening showed 11 prose state readings in total.
+    assert opening['worldIdOnly'] == 0

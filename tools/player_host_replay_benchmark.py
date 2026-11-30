@@ -18,6 +18,7 @@ import json
 from pathlib import Path
 import re
 import statistics
+import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1939,10 +1940,36 @@ def cadence_markdown(result: dict) -> str:
     return '\n'.join(lines)
 
 
+SEALED_BRIEFING_SCHEDULES = {
+    '1060': ('continuous-memory-1060-lineage2-admission-03', 'knowledge/cdda/cdda', 39),
+    '1084': ('post-wave-s2-validation-1084-admission-02', 'knowledge/cdda', 30),
+}
+
+
+def briefing_replay(evidence: Path | None) -> dict:
+    """Run the current JS renderer, independently checking its output against the sealed tag data."""
+    schedules = {}
+    if evidence is not None:
+        from harness.curator.knowledge import Repository as CurrentRepository
+        from tools.knowledge_export import published
+
+        for name, (admission, relative, end) in SEALED_BRIEFING_SCHEDULES.items():
+            directory = evidence / admission
+            repository = directory / relative
+            repo = CurrentRepository(repository.parent, repository.name)
+            selection = json.loads((directory / 'run/private/knowledge-full.json').read_text(encoding='utf-8'))['selection']
+            labels = {key: selection[key] for key in ('world', 'lineage', 'context')}
+            schedules[name] = [published(repo, f'v{n}', **labels) for n in range(end + 1)]
+    path = ROOT / 'tools/player_host/test/briefing-replay.mjs'
+    result = subprocess.run(['node', str(path)], input=json.dumps(schedules), text=True, stdout=subprocess.PIPE, check=True)
+    return json.loads(result.stdout)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--evidence', type=Path, help='sealed evidence directory (default is the main checkout store)')
     parser.add_argument('--lineage', choices=(*LINEAGES, 'all'), default=None)
+    parser.add_argument('--briefing-replay', action='store_true', help='check the live briefing renderer on #1060, #1084 and synthetic stores')
     parser.add_argument('--lag-replay', action='store_true', help='run #1037 curator-lag and flex/429 replay matrix')
     parser.add_argument('--cadence-replay', action='store_true', help='run #1027 curator cadence replay on #1037 tiered 100k fallback')
     output = parser.add_mutually_exclusive_group()
@@ -1950,6 +1977,9 @@ def main(argv: list[str] | None = None) -> int:
     output.add_argument('--markdown', action='store_true')
     args = parser.parse_args(argv)
     evidence = args.evidence if args.evidence is not None else default_store()
+    if args.briefing_replay:
+        print(json.dumps(briefing_replay(evidence), indent=2))
+        return 0
     if args.lag_replay:
         target = '998' if args.lineage in (None, 'all') else args.lineage
         result = lag_replay(evidence, lineage=target)

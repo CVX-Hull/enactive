@@ -7,7 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { PassThrough } from 'node:stream';
 import { McpClient } from '@earendil-works/pi-mcp';
 import { contest, knowledge } from './delivery-scenario.mjs';
-import { cutBriefing, openingBriefing, rankOverflowEntries, substantiveDelta, updateDelivery, validateKnowledge, CUT_BRIEFING_CHARS } from '../knowledge.mjs';
+import { cutBriefing, openingBriefing, rankOverflowEntries, representsUpdate, substantiveDelta, updateDelivery,
+  validateKnowledge, CUT_BRIEFING_CHARS, CUT_BRIEFING_SNIPPET_CHARS } from '../knowledge.mjs';
 import { article, fact, model, position, reply, route, usageRecord, eventStream } from './host-scenario.mjs';
 import { runHost } from '../host.mjs';
 
@@ -218,6 +219,19 @@ test('substantive delta prioritizes lifecycle corrections with agenda scope and 
   assert.ok(bounded.overflow.read_ids.includes('extra-key'));
 });
 
+test('a briefing retires an article update represented by the same clipped lead', () => {
+  const previous = knowledge(), next = knowledge('v3');
+  const article = next.articles[0];
+  article.lead = `${'L'.repeat(CUT_BRIEFING_SNIPPET_CHARS - 2)}\u{1f600}${'lead '.repeat(250)}`;
+  const {delta} = updateDelivery(previous, next);
+  assert.ok(delta.article_changes[0].lead.length > CUT_BRIEFING_SNIPPET_CHARS);
+  for (const refs of [[], [article.id]]) {
+    const agenda = {threads:[{status:'active', title:'Review the article', refs}]};
+    assert.ok(representsUpdate(delta, null, cutBriefing(next, {agenda}).text));
+  }
+  assert.equal(representsUpdate(delta, null, cutBriefing(previous).text), false);
+});
+
 test('overflow ranking walks weighted Unicode matches, citations and state-key dependencies without shadowed hits', () => {
   const value = knowledge();
   value.articles[0].lead = 'Standalone directions.';
@@ -246,4 +260,95 @@ test('overflow ranking walks weighted Unicode matches, citations and state-key d
     assert.ok(briefing.article_ids.includes('article-b'));
     assert.ok(payloadOf(briefing).unlisted_entries > 0);
   }
+});
+
+test('the 22,000-character delta ceiling preserves the protected view and the entire map census', () => {
+  const value = knowledge();
+  const bound = {scope:{game:'example', world:null}, branch_relation:'same'};
+  const first = fact('world-clock', {...bound, statement_kind:'state', state_key:'clock', text:'It is 8:00.', tags:['time']});
+  Object.assign(value.facts[0], {needs_review:true});
+  value.facts.push(first, fact('bad-map', {...bound, branch_relation:'unknown', unverified_branch:true, tags:['map']}),
+    ...Array.from({length:30}, (_, n) => fact(`local-${n}`, {...bound, tags:[`local-${n}`], seen:position(n + 5),
+      text:'A comparatively long observation '.repeat(20)})),
+    ...Array.from({length:40}, (_, n) => fact(`routine-${n}`, {tags:['mechanics'], seen:position(n + 5)})));
+  contest(value, 'world-clock', 'bad-map');
+  validateKnowledge(value);
+  const agenda = {threads:[{status:'active', title:'Check baseline', refs:['clock', 'fact-b']}]};
+  const options = {agenda, recentReadIds:['fact-b'], recentIntents:['Check baseline']};
+  const normal = payloadOf(cutBriefing(value, options));
+  const briefing = cutBriefing(value, {...options, reservedChars:22_000});
+  const data = payloadOf(briefing);
+  assert.ok(briefing.text.length + 22_000 <= CUT_BRIEFING_CHARS);
+  assert.ok(normal.world_situation.rows.length > data.world_situation.rows.length);
+  assert.ok(normal.world_situation.rows.every(row => row.lead || row.index));
+  const pins = new Map(data.world_situation.rows.map(row => [row.id, row]));
+  assert.equal(pins.get('world-clock').state_key, 'clock');
+  assert.deepEqual(pins.get('world-clock').status, ['contested']);
+  assert.deepEqual(pins.get('bad-map').status, ['contested', 'unverified_branch']);
+  assert.deepEqual(pins.get('fact-a').status, ['needs_review']);
+  assert.ok(pins.has('fact-b'));
+  assert.ok(data.world_situation.unlisted > 0);
+  assert.equal(data.world_situation.read_ids.length, 3);
+  assert.ok(data.tactical_overflow.read_ids.length > 0);
+  const visible = new Set([...data.leads, ...data.index, ...data.world_situation.rows].map(row => row.id));
+  assert.deepEqual(data.memory_map.unlisted, {
+    articles:value.articles.filter(item => !visible.has(item.id)).length,
+    filed_facts:0,
+    standalone_facts:value.facts.filter(item => !item.cited_by_articles.length && !visible.has(item.id)).length,
+  });
+  assert.deepEqual(data.memory_map.world_bound, {
+    topics:{'local-0':1, 'local-1':1}, other_topics:30, other_records:30,
+  });
+  assert.deepEqual(data.memory_map.game_wide, {
+    topics:{mechanics:40, '(untagged)':5}, other_topics:0, other_records:0,
+  });
+});
+
+test('long valid map tags keep coverage and three tactical read IDs when the envelope has room', () => {
+  const value = knowledge();
+  const bound = {scope:{game:'example', world:null}, branch_relation:'same'};
+  value.coverage.actor = `actor-${'x'.repeat(256)}`;
+  for (let n = 0; n < 60; n++) {
+    value.facts.push(fact(`extra-${n}`, {tags:[String(n % 4).repeat(32)], seen:position(n + 5),
+      ...(n % 4 < 2 ? bound : {}), text:'A long observation about ordinary activity '.repeat(12)}));
+  }
+  const briefing = openingBriefing(validateKnowledge(value));
+  const data = payloadOf(briefing);
+  assert.ok(briefing.text.length < 10_000);
+  assert.deepEqual(data.coverage, value.coverage);
+  assert.equal(data.tactical_overflow.read_ids.length, 3);
+  assert.equal(new Set(data.tactical_overflow.read_ids).size, 3);
+
+  value.coverage.actor = 'x'.repeat(50_000);
+  const tight = cutBriefing(validateKnowledge(value), {reservedChars:22_000});
+  assert.equal(payloadOf(tight).coverage, null);
+  assert.ok(tight.text.length + 22_000 <= CUT_BRIEFING_CHARS);
+});
+
+test('standalone fact overflow invokes BM25 even without article or character pressure', () => {
+  const value = knowledge();
+  value.facts.push(
+    fact('older', {subject:'Quartz'}),
+    ...Array.from({length:24}, (_, n) => fact(`common-${n}`, {seen:position(n + 10)})),
+  );
+  const data = payloadOf(openingBriefing(validateKnowledge(value), {recentIntents:['Look for quartz']}));
+  assert.equal(data.index.length, 24);
+  assert.equal(data.index[0].id, 'older');
+  assert.equal(data.memory_map.unlisted.standalone_facts, 2);
+  assert.equal(data.tactical_overflow.unlisted, 2);
+  assert.equal(data.tactical_overflow.read_ids.length, 2);
+});
+
+test('read IDs resolve to current records before hop propagation, without matching their slug words', () => {
+  const value = knowledge();
+  value.history.replaced['retired-evidence'] = {reason:'corrected', by:['fact-a']};
+  const ranked = rankOverflowEntries(validateKnowledge(value), '', ['fact-a']);
+  assert.equal(ranked[0].id, 'article-a');
+  for (let n = 0; n < 64; n++) {
+    const id = `routine-${n}`;
+    value.articles.push(article(id, {body:[{text:'Routine', facts:['fact-b']}], last_confirmed:position(n + 3)}));
+    value.facts[1].cited_by_articles.push(id);
+  }
+  const data = payloadOf(cutBriefing(validateKnowledge(value), {recentReadIds:['retired-evidence']}));
+  assert.equal(data.leads[0].id, 'article-a');
 });

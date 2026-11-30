@@ -268,22 +268,53 @@ describes application reads and evaluation. The [delivery rationale](../design/p
 records the prompt measurements and alternatives.
 
 Both opening and mid-play LLM recall are retired (`player-host/13` makes zero recall
-HTTP requests). The host appends a deterministic bounded briefing to the first user message:
-its serialized JSON envelope is budgeted within 24,000 characters (at most 64 articles and
-24 standalone facts total, clipping individual leads/index lines to 1,000 characters and
-skipping any oversized entry). When the store fits within the cap, entries follow deterministic
-recency tier order (articles by `last_confirmed.order` descending, unbound standalone facts
-by `seen.order` descending, world-bound standalone facts by `seen.order` descending, breaking
-ties by ascending delivered order); on overflow, the host ranks candidates deterministically
-with zero-model `bm25_1hop` against the current prompt, active agenda threads and recent intents.
-Kept entries appear in delivered order with `unlisted_entries` counting omissions and the coverage
-stamp. The envelope labels the text as fallible data granting no authority, states explicit
-knowledge-capability orientation (what arrives automatically — deterministic briefings, cut-marker
-`changes_since` deltas and mid-segment substantive updates with no background reminders — versus
-what is queried or written on demand via `player_knowledge_query`, `player_knowledge_read`,
-`player_source`, `player_hint` and `player_agenda`), and states the three scoped precedence rules
-(live same-scope screen overrides memory; off-screen memory stays valid; descriptive memory
-never drops active goals). The system prompt and tool table stay identical across actors.
+HTTP requests). The first user message carries the frozen mission objective and a deterministic
+fallible briefing. The system, tool table and mission objective stay fixed. The briefing uses
+the following allocations within the 24,000-character serialized briefing and cut-delta envelope.
+
+- **Memory Map.** The host leaves a 1,200-character planning allowance for the envelope, map,
+  other briefing metadata and tactical overflow routes when sizing World Situation. The map counts
+  every record under either game-wide (all non-world-bound
+  scopes) or world-bound. In each group it names the two most common primary tags, with exact
+  counts for other topics and their records. The first tag is the primary tag and untagged
+  records form their own topic. The `unlisted` counts separately account for articles,
+  standalone facts and facts filed under articles. A supporting citation alone does not list a
+  fact row. `unlisted_entries` counts unlisted articles and standalone facts together.
+  Search with `player_knowledge_query`, read a slug, ID, title or state key with
+  `player_knowledge_read`, and open available cited or depiction frames with `player_source`.
+  The host drops the briefing's coverage stamp only if the serialized envelope plus room for
+  the longest tactical read ID exceeds the briefing budget after reserving the cut delta.
+- **World Situation.** The protected allocation starts at 800 serialized characters with a
+  22,000-character cut delta and grows to 6,000 as the delta shrinks. The host lists exact active
+  or paused agenda references resolved in the adopted snapshot, records with `contested`,
+  `needs_review` or `unverified_branch` flags, and current state readings, in that order. Other
+  top-level world-bound entries can use up to 800 of the remaining characters in that allocation.
+  Rows carry article lead or fact index prose when it fits and otherwise use an ID with any
+  state key and flags. After the tactical fill, available envelope space upgrades compact rows
+  to prose. The `unlisted` count includes only protected records absent from World Situation,
+  `leads` and `index`. Up to three `read_ids` point to those omitted records.
+- **Tactical Working Set.** Remaining space carries article `leads` and standalone fact `index`
+  rows, including top-level records that overflow the protected view. Across both views,
+  the host lists at most 64 articles and 24 standalone facts.
+  When the character, article or standalone-fact cap binds, or the protected view overflows,
+  tactical selection uses deterministic `bm25_1hop`. Its inputs are the last five distinct
+  validated intents, the eight most recent distinct IDs returned by successful knowledge reads
+  and search (up to three hits per query), and active or paused agenda titles, notes and refs.
+  Exact record, revision and state-key references resolve against the adopted snapshot.
+  The frozen mission objective is excluded from the ranking inputs. Recency tier order places
+  articles first, then world-bound standalone facts, then game-wide standalone facts, breaking
+  ties in favor of earlier delivered records. The host clips titles and lead or index prose to 240
+  characters without splitting surrogate pairs. Tactical overflow carries an exact unlisted
+  count and up to three read IDs as space permits in the full envelope.
+- **Tail deltas.** Substantive updates append mid-segment. Cuts reserve the serialized
+  `changes_since` field before filling tactical rows, up to 22,000 characters. The protected
+  allocation and Memory Map remain available at that ceiling. Tactical rows may use space
+  left over by the delta and preceding tiers.
+
+The envelope labels the briefing as fallible data granting no authority. It explains automatic
+delivery and on-demand knowledge use and states precedence. Live same-scope screen overrides
+memory. Off-screen memory stays valid. Descriptive memory never drops active goals.
+See the [strategic working memory design](../design/strategic-working-memory.md#six-tier-prompt).
 
 **Player working-state agenda (`player_agenda`).** The host registers the host-local tool
 `player_agenda` beside `player_finish` (rejecting any MCP tool named `player_agenda` or
@@ -425,17 +456,12 @@ strictly reduces tokens before falling back to a `context-capacity` stop. Uncove
 eviction still applies after each decision.
 
 The cut preserves the system prompt and tools. It replaces the first user
-message with the frozen mission prompt and a fallible briefing from the adopted
-version, filling `leads` from tiered articles and `index` from standalone facts
-(with deterministic `bm25_1hop` overflow ranking when over cap). Briefing plus the
-cut marker's `changes_since` delta stay jointly budgeted within 24,000 characters.
-When the delta overflows its budget, changes matching active or paused agenda
-references are considered first across buckets, followed by the usual bucket and
-row order. The marker's `changes_since.overflow` records `omitted_count` and a
-bounded list of `read_ids` usable with `player_knowledge_read`. The briefing uses
-the same 64-article / 24-fact caps, 1,000-character snippet clipping,
-skip-if-oversized rule and `unlisted_entries` count as an actor-start briefing.
-`player_knowledge_read` and `player_knowledge_query` still reach every entry.
+message with the frozen mission prompt and a fresh fallible briefing from the adopted
+version. The briefing and the marker's serialized `changes_since` field share the
+24,000-character envelope. Within the delta, changes matching active or paused agenda
+references are considered first across buckets, followed by the usual bucket and row order.
+The marker's `changes_since.overflow` carries the exact `omitted_count` and a bounded
+list of `read_ids` usable with `player_knowledge_read`.
 The following user message is delimited by `BEGIN CONTEXT CUT` and
 `END CONTEXT CUT` (its header notes `(some not yet curator-covered)` whenever
 `uncovered_turns > 0`). Its JSON line contains `grants_authority:false`, the cumulative
@@ -453,7 +479,7 @@ optional `changes_since` (bounded substantive delta since the previous cut bound
 omitted when empty), and optional `agenda` (committed `player_agenda` working threads
 after cut-boundary tombstone eviction, omitted when empty).
 The marker directs the player to `player_source` for those frames. Both
-messages stay fixed until the next cut. Earlier mid-segment knowledge update notices
+messages stay byte-identical within the segment until the next cut. Earlier mid-segment knowledge update notices
 before the cut boundary are dropped when represented by the replacement briefing or
 `changes_since`, and any unrepresented notice survives at most one cut before being
 retired on the following cut; `tail-notice` messages before the cut boundary

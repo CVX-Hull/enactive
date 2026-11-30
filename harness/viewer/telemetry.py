@@ -228,6 +228,12 @@ def _delivery_delta(f):
     return stated if isinstance(stated, dict) else {}
 
 
+def briefing_world_rows(data):
+    world = data.get('world_situation')
+    rows = world.get('rows') if isinstance(world, dict) else None
+    return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+
+
 def delivery_fields(f, *, applied_requests, delivered, undelivered, logical_requests=None):
     delta = _delivery_delta(f)
     changes = delta.get('changes_since') if isinstance(delta.get('changes_since'), dict) else delta
@@ -256,13 +262,18 @@ def delivery_fields(f, *, applied_requests, delivered, undelivered, logical_requ
     if delivered and outcome is None:
         outcome = 'delivered'
 
-    def entries(name):
+    world_rows = briefing_world_rows(delta) if f.get('kind') == 'briefing' else []
+
+    def entries(name, ids_field, prose_field):
+        ids = f.get(ids_field)
+        if world_rows and isinstance(ids, list):
+            # Membership includes ID-only pins. Filed facts have no entry in index_ids.
+            return len(ids)
         if isinstance(delta.get(name), list):
-            return len(delta[name])
-        ids = f.get('article_ids' if name == 'leads' else 'index_ids')
+            return len(delta[name]) + sum(prose_field in row for row in world_rows)
         return len(ids) if isinstance(ids, list) else None
 
-    leads, index = entries('leads'), entries('index')
+    leads, index = entries('leads', 'article_ids', 'lead'), entries('index', 'index_ids', 'index')
     words = [f"{n} {key.replace('_', ' ')}" for key, n in (delta_counts or {}).items() if n] if modern else []
     if omitted:
         words.append(f'{omitted} omitted')

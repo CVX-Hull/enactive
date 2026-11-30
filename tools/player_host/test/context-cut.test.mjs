@@ -68,7 +68,8 @@ const messageText = message => typeof message.content === 'string' ? message.con
 const markerText = payload => payload.messages.map(messageText).find(text => text.startsWith('BEGIN CONTEXT CUT'));
 const cutEvents = events => events.filter(event => event.type === 'context-cut');
 
-async function play(t, playerFetch, {contextCut = imageCut, maxImages = 2, block = 1, onEvent, agenda, routeOverrides} = {}) {
+async function play(t, playerFetch, {contextCut = imageCut, maxImages = 2, block = 1, onEvent, agenda, routeOverrides, startingKnowledge = knowledge('v1'),
+  prompt = 'Offline mission', readTools = {}} = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'player-context-cut-'));
   t.after(() => rm(dir, {recursive:true, force:true}));
   const actor = join(dir, 'actors', '001'), list = join(actor, 'knowledge-updates.jsonl');
@@ -83,8 +84,11 @@ async function play(t, playerFetch, {contextCut = imageCut, maxImages = 2, block
   t.mock.method(McpClient.prototype, 'connect', async () => {});
   t.mock.method(McpClient.prototype, 'close', async () => {});
   t.mock.method(McpClient.prototype, 'listTools', async () => [{name:'computer_observe',
-    inputSchema:{type:'object', properties:{intent:{type:'string'}}, required:['intent'], additionalProperties:false}}]);
-  t.mock.method(McpClient.prototype, 'callTool', async () => {
+    inputSchema:{type:'object', properties:{intent:{type:'string'}}, required:['intent'], additionalProperties:false}},
+    ...Object.keys(readTools).map(name => ({name, inputSchema:{type:'object', properties:{
+      intent:{type:'string'}, id_or_title:{type:'string'}, query:{type:'string'}}}}))]);
+  t.mock.method(McpClient.prototype, 'callTool', async (name, args) => {
+    if (Object.hasOwn(readTools, name)) return readTools[name](args);
     const n = ++operations;
     return {content:[{type:'text', text:`Observation ${n}`}, {type:'image', data:png, mimeType:'image/png'}],
       structuredContent:{schema:'player-computer-operation/1', kind:'observe', status:'completed',
@@ -96,11 +100,11 @@ async function play(t, playerFetch, {contextCut = imageCut, maxImages = 2, block
     // Give the off-path reader a polling interval while the provider holds its response.
     await realDelay(1200);
   };
-  const result = await runHost({configuration, agenda, knowledge:knowledge('v1'), knowledgeUpdates:list,
+  const result = await runHost({configuration, agenda, knowledge:startingKnowledge, knowledgeUpdates:list,
     session:sessionId, actorId, pendingControlId:null, control, finishReserveUsd:'0',
-    context:'Frozen player guide', prompt:'Offline mission', model:model.id, effort:'off', timeoutSeconds:15,
+    context:'Frozen player guide', prompt, model:model.id, effort:'off', timeoutSeconds:15,
     env:{OFFLINE_TEST_KEY:'fixture-only'}, mcpConfig:{command:process.execPath, args:[], cwd:dir,
-      enabled:true, required:true, enabled_tools:['computer_observe'], startup_timeout_sec:2, tool_timeout_sec:2},
+      enabled:true, required:true, enabled_tools:['computer_observe', ...Object.keys(readTools)], startup_timeout_sec:2, tool_timeout_sec:2},
     fetch:async (_url, init) => {
       const payload = JSON.parse(init.body);
       payloads.push(payload);
@@ -250,8 +254,7 @@ test('a cut briefing stays within its serialized size cap however long the entri
   const payload = briefing => JSON.parse(briefing.text.split('\n')[1]);
   const size = briefing => briefing.text.split('\n')[1].length;
   const huge = 100_000;
-  // Five valid articles with 100 KB leads, the newest titled too long to fit even clipped, and thirty standalone
-  // facts of 100 KB with no sentence break, so their index lines are 100 KB before clipping.
+  // Five articles with 100 KB leads and thirty facts with 100 KB unbroken snippets.
   const articles = Array.from({length:5}, (_, n) => article(`article-${n}`, {title:n === 4 ? 'T'.repeat(CUT_BRIEFING_CHARS) : `Article ${n}`,
     lead:'L'.repeat(huge), body:[{text:`Claim ${n}.`, facts:[`filed-${n}`]}], last_confirmed:position(n)}));
   const filed = articles.map((_, n) => fact(`filed-${n}`, {text:`Claim ${n}.`, cited_by_articles:[`article-${n}`], seen:position(n)}));
@@ -267,7 +270,7 @@ test('a cut briefing stays within its serialized size cap however long the entri
   }
   // The newest facts fill what is left; every article and fact not shown is counted.
   const listed = data.index.map(row => row.id);
-  assert.ok(listed.length > 0 && listed.length < CUT_BRIEFING_FACTS, `${listed.length} index lines`);
+  assert.equal(listed.length, CUT_BRIEFING_FACTS);
   assert.deepEqual(listed, Array.from({length:listed.length}, (_, n) => `fact-${29 - n}`));
   assert.equal(data.unlisted_entries, 5 + 30 - data.leads.length - listed.length);
   assert.deepEqual([bounded.article_ids, bounded.index_ids], [data.leads.map(lead => lead.id), listed]);
@@ -306,15 +309,16 @@ test('a cut briefing whose entries carry every status marker stays within its ca
   const bounded = cutBriefing(validateKnowledge(store));
   const text = bounded.text.split('\n')[1], data = JSON.parse(text);
   assert.ok(text.length <= CUT_BRIEFING_CHARS, `payload ${text.length} chars`);
-  assert.ok(data.leads.length > 0 && data.index.length > 0 && data.unlisted_entries > 0, 'the cap, not the counts, bounds it');
-  for (const entry of [...data.leads, ...data.index])
+  assert.ok(data.world_situation.rows.length > 0 && data.world_situation.unlisted > 0);
+  assert.ok(data.world_situation.read_ids.length > 0);
+  for (const entry of data.world_situation.rows)
     assert.deepEqual(entry.status, ['contested', 'unverified_branch', 'needs_review']);
-  // Without the markers the same store fits more entries: the cap counted the added bytes.
+  // The protected view counts flag bytes against its own cap.
   const plain = cutBriefing(validateKnowledge({...knowledge(), articles:articles.map(a => article(a.id, {...a, ...flaggedOff})),
     facts:[...filed, ...standalone].map(f => fact(f.id, {...f, ...flaggedOff}))}));
   const plainData = JSON.parse(plain.text.split('\n')[1]);
-  assert.ok(plainData.unlisted_entries < data.unlisted_entries);
-  assert.ok([...plainData.leads, ...plainData.index].every(entry => !Object.hasOwn(entry, 'status')));
+  assert.ok(plainData.world_situation.unlisted < data.world_situation.unlisted);
+  assert.ok([...plainData.leads, ...plainData.index, ...plainData.world_situation.rows].every(entry => !Object.hasOwn(entry, 'status')));
 });
 const flaggedOff = {scope:{game:'example'}, branch_relation:null, lifecycle_state:'active', unverified_branch:false,
   needs_review:false, links:[], backlinks:[], contradicted_by:[]};
@@ -432,7 +436,11 @@ test('agenda-linked changes survive cut delta overflow and sent cuts emit contex
   assert.equal(result.agenda.threads[0].id, 'test-procedure');
   assert.deepEqual(marker.changes_since.claim_updates,
     [{id:'article-a', text:claim, supporting_statuses:[[]]}]);
-  assert.ok(JSON.stringify(marker.changes_since).length <= maxChars);
+  const cutBriefing = events.find(event => event.kind === 'briefing' && event.receiving_player_request_id === 'request-5');
+  const foldedChars = JSON.stringify({changes_since:marker.changes_since}).length;
+  assert.ok(foldedChars <= maxChars);
+  assert.ok(cutBriefing.text.length + foldedChars <= CUT_BRIEFING_CHARS);
+  assert.ok(JSON.parse(cutBriefing.text.split('\n')[1]).world_situation.rows.some(row => row.id === 'article-a'));
   assert.ok(marker.changes_since.overflow.omitted_count > 0);
   const cuts = cutEvents(events).filter(event => event.outcome === 'cut');
   assert.deepEqual(cuts.map(event => event.request_id), ['request-3', 'request-5']);
@@ -893,18 +901,75 @@ test('uncovered best-effort retains the largest fitting reducing prefix even whe
 test('covered hard-fit rescue evaluates k < min_free even when coveredNormal is armed with eligible >= min_free', async t => {
   // Exact B1 condition: coveredNormal is armed (eligible = 2 >= min_free = 2), uncut exceeds hardLimit,
   // k=2 restores omitted images and STILL exceeds hardLimit, while k=1 fits strictly below hardLimit!
-  const smallModel = {...model, contextWindow:5_180, maxTokens:1_000}; // hardLimit = 4,180
+  const smallModel = {...model, contextWindow:5_330, maxTokens:1_000}; // hardLimit = 4,330
+  const hardLimit = smallModel.contextWindow - smallModel.maxTokens;
+  const contextCut = {high_mark:2_300, low_mark:1, min_free:2};
   const {result, events} = await play(t, async (n, {publish}) => {
     if (n === 4) await publish(publication(2));
     if (n === 5) return reply();
     return observe(n, n === 3 ? 2 : 1, 16);
   }, {
     maxImages:3, block:3,
-    contextCut:{high_mark:2_300, low_mark:1, min_free:2},
+    contextCut,
     routeOverrides:{model:smallModel, context_reserve_tokens:1_100},
   });
   assert.equal(result.ok, true);
+  const estimate = events.find(event => event.type === 'context-estimate' && event.request_id === 'request-4');
+  assert.ok(estimate.tokens < hardLimit, `request-4 used ${estimate.tokens} of ${hardLimit} tokens`);
   const [cut] = cutEvents(events).filter(c => c.outcome === 'cut');
-  assert.deepEqual([cut.request_id, cut.cut_result, cut.removed_turns, cut.uncovered_turns],
-    ['request-5', 'rescue', 1, 0]);
+  assert.deepEqual([cut.request_id, cut.cut_result, cut.removed_turns, cut.uncovered_turns, cut.covered_through_operation_id],
+    ['request-5', 'rescue', 1, 0, operationId(2)]);
+  assert.ok(cut.tokens_before >= hardLimit && cut.tokens_after < hardLimit);
+  assert.ok(cut.removed_turns < contextCut.min_free);
+});
+
+test('the host ranks overflow from tool intents, read and query IDs, and agenda while freezing each prefix', async t => {
+  const startingKnowledge = knowledge('v1');
+  startingKnowledge.facts.push(
+    fact('mission-only', {subject:'Missionmagnet'}),
+    fact('intent-only', {subject:'Intentmagnet'}),
+    fact('agenda-only', {subject:'Agendamagnet'}),
+    fact('read-only'), fact('search-only'),
+    ...Array.from({length:26}, (_, n) => fact(`routine-${n}`, {seen:position(n + 10)})),
+  );
+  const records = startingKnowledge.facts.filter(item => item.id === 'read-only');
+  const readResult = data => ({content:[{type:'text', text:JSON.stringify({
+    schema:'player-knowledge/4', grants_authority:false, version:'v1', ...data,
+  })}]});
+  const prompt = 'The objective contains Missionmagnet. '.repeat(150);
+  const {payloads, events} = await play(t, async (n, {publish}) => {
+    if (n === 1) return reply(null, [
+      ['player_knowledge_read', {id_or_title:'An unrelated lookup title'}],
+      ['player_knowledge_query', {query:'An unrelated search'}],
+      ['player_agenda', {op:'upsert', id:'test-plan', title:'Agendamagnet', status:'active', refs:['fact-a']}],
+      ['computer_observe', {intent:'Intentmagnet'}],
+    ], usage(4000), undefined, 'seed');
+    if (n === 2) {
+      await publish(publication(1));
+      return observe(n);
+    }
+    if (n === 3) return reply(null, [['player_knowledge_query', {query:'An unrelated search'}]], usage(4000), undefined, 'tail');
+    return reply();
+  }, {startingKnowledge, prompt, maxImages:1, readTools:{
+    player_knowledge_read:() => readResult({records}),
+    player_knowledge_query:() => readResult({hits:[{id:'search-only'}]}),
+  }});
+  const briefings = events.filter(event => event.type === 'knowledge-delivery' && event.kind === 'briefing');
+  assert.equal(briefings.length, 2);
+  const opening = JSON.parse(briefings[0].text.split('\n')[1]);
+  const cut = JSON.parse(briefings[1].text.split('\n')[1]);
+  const ids = view => view.index.map(row => row.id);
+  assert.ok(!ids(opening).includes('mission-only'));
+  assert.ok(!ids(cut).includes('mission-only'));
+  for (const id of ['intent-only', 'agenda-only', 'read-only', 'search-only']) {
+    assert.ok(!ids(opening).includes(id), id);
+    assert.ok(ids(cut).includes(id), id);
+  }
+  assert.ok(cut.world_situation.rows.some(row => row.id === 'fact-a'));
+  assert.ok(messageText(payloads[0].messages[1]).startsWith(prompt));
+  assert.ok(messageText(payloads[2].messages[1]).startsWith(prompt));
+  for (const [start, later, count] of [[0, 1, 2], [2, 3, 3]]) {
+    const prefix = payload => Buffer.from(JSON.stringify({tools:payload.tools, messages:payload.messages.slice(0, count)}));
+    assert.deepEqual(prefix(payloads[start]), prefix(payloads[later]));
+  }
 });

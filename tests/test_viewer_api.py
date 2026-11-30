@@ -2503,8 +2503,17 @@ def test_v4_feed_joins_post_cut_briefing_by_actor_and_keeps_delivery_ids(tmp_pat
              outcome='delivered', receiving_player_request_id='request-1')
     run.host[actor].append(run.event(actor, 'context-cut', start, outcome='cut', request_id='request-2',
         uncovered_turns=2, briefing_tokens=320, source_ids_count=4))
-    delivery(actor, 'briefing', 'v1', dict(leads=[], index=[dict(id='fact-2')]),
-             outcome='delivered', receiving_player_request_id='request-2')
+    world_lead = dict(id='world-lead', title='Route', lead='Use the marked trail.')
+    article_pin = dict(id='pinned-lead')
+    world_fact = dict(id='world-fact', title='Water', index='The barrel is full.', state_key='water-state')
+    fact_pin = dict(id='pinned-fact', state_key='gear-state')
+    filed_fact = dict(id='filed-fact', index='The trail crosses a bridge.')
+    tactical_lead, tactical_fact = dict(id='lead-2'), dict(id='fact-2')
+    delivery(actor, 'briefing', 'v1', dict(leads=[tactical_lead], index=[tactical_fact],
+                 world_situation=dict(rows=[world_lead, article_pin, world_fact, fact_pin, filed_fact], unlisted=0, read_ids=[])),
+             outcome='delivered', receiving_player_request_id='request-2',
+             article_ids=['world-lead', 'pinned-lead', 'lead-2'], index_ids=['world-fact', 'pinned-fact', 'fact-2'],
+             fact_ids=['filed-fact'])
     delta = {key: [dict(state_key='water-state', title='water', reason='changed', text='x' * 500)] * 3 for key in DELTA_BUCKETS}
     delta['overflow'] = dict(omitted_count=2, read_ids=['water-state'])
     delivery(actor, 'update', 'v2', delta, outcome='delivered', receiving_player_request_id='request-3', previous_version='v1')
@@ -2526,6 +2535,12 @@ def test_v4_feed_joins_post_cut_briefing_by_actor_and_keeps_delivery_ids(tmp_pat
     assert [deliveries[f'v{i}']['delivery_kind'] for i in range(7)] == [
         'opening_briefing', 'post_cut_briefing', 'update', 'empty_suppressed', 'refused', 'undelivered', 'opening_briefing']
     assert (deliveries['v0']['leads_count'], deliveries['v0']['index_count']) == (1, 1)
+    assert (deliveries['v1']['leads_count'], deliveries['v1']['index_count']) == (3, 3)
+    events = client.get(f'/api/view/run/{SESSION}/knowledge', params=dict(actor=actor)).json()['events']
+    briefings = {event['version']: event for event in events if event['kind'] == 'briefing'}
+    assert (briefings['v0']['leads'], briefings['v0']['index']) == ([dict(id='lead')], [dict(id='fact')])
+    assert briefings['v1']['leads'] == [world_lead, article_pin, tactical_lead]
+    assert briefings['v1']['index'] == [world_fact, fact_pin, filed_fact, tactical_fact]
     assert deliveries['v2']['delta_counts'] == dict.fromkeys(DELTA_BUCKETS, 3)
     assert len(deliveries['v2']['delta_preview']) == 12 and deliveries['v2']['overflow_omitted_count'] == 2
     assert deliveries['v2']['delta_preview'][0] == dict(bucket='corrections', state_key='water-state',
