@@ -1645,6 +1645,56 @@
       },
       "visibility": "private"
     },
+    "post-wave-s2-validation-1084-admission-01": {
+      "availability": "present",
+      "bytes": 39144442,
+      "cited_by": [
+        "docs/acceptance/2026-11-29-post-wave-s2-live-validation-1084.md"
+      ],
+      "files": 460,
+      "manifest_sha256": "77941a35a88131d32a12909258178b20707ea42e9f1e02afe5bf149a9de3b05e",
+      "note": "Admission 1 of #1084 S2 post-wave live validation (Edgerly / Morgan Vale, cab8f419): Actor 1->2 natural handoff, 8 live flex windows + 1 accepted live hygiene pass (v0->v13), planned CLI request-stop (operator_stop), lock-bound userdir-fingerprint/1",
+      "sources": {
+        "config": ".runtime/knowledge/post-wave-s2-validation-1084-curator-a01.json@cab8f419",
+        "run": ".runtime/computer-sessions/post-wave-s2-validation-1084-a01@cab8f419"
+      },
+      "visibility": "private"
+    },
+    "post-wave-s2-validation-1084-admission-02": {
+      "availability": "present",
+      "bytes": 72023281,
+      "cited_by": [
+        "docs/acceptance/2026-11-29-post-wave-s2-live-validation-1084.md"
+      ],
+      "files": 1001,
+      "manifest_sha256": "dca53e5792e79b3f09b13ec1e54d0ee5ad7b9680d58b0b04e481b5ffb2f7ba2b",
+      "note": "Admission 2 of #1084 S2 post-wave live validation (Edgerly / Morgan Vale, CLI Resume, cab8f419): 0 s reload continuity, Actor 1->2 natural handoff, 11 live flex windows + 3 accepted live hygiene passes (v14->v30), ancestor player_source read, mid-segment substantive updates, final save at Spring day 63 3:37:45 PM",
+      "sources": {
+        "knowledge": ".runtime/knowledge/post-wave-s2-validation-1084@cab8f419",
+        "run": ".runtime/computer-sessions/post-wave-s2-validation-1084-a02@cab8f419",
+        "study-userdir/achievements": ".runtime/user/achievements@cab8f419",
+        "study-userdir/save/Edgerly": ".runtime/user/save/Edgerly@cab8f419",
+        "study-userdir/templates": ".runtime/user/templates@cab8f419"
+      },
+      "visibility": "private"
+    },
+    "post-wave-s2-validation-1084-campaign": {
+      "availability": "present",
+      "bytes": 1165611,
+      "cited_by": [
+        "docs/acceptance/2026-11-29-post-wave-s2-live-validation-1084.md"
+      ],
+      "files": 134,
+      "manifest_sha256": "fcea5dd2376675111aec270cc651b2d4fb3dcf5940d62307a7b7cb9b41859d44",
+      "note": "Campaign-level freeze artifacts for #1084 (cab8f419): bridge.dylib build and native/pipeline/lock qualifications, frozen curator-runner-config/2, pre-launch cross-family package review (Codex GPT-6.2 Sol High), and empty operator note",
+      "sources": {
+        "build": ".runtime/computer-builds/cab8f419@cab8f419",
+        "config": ".runtime/knowledge/post-wave-s2-validation-1084-curator-a01.json@cab8f419",
+        "operator-note": "operator-note@cab8f419",
+        "prelaunch-review": "prelaunch-review@cab8f419"
+      },
+      "visibility": "private"
+    },
     "process-measures-620": {
       "availability": "present",
       "bytes": 161736263,
