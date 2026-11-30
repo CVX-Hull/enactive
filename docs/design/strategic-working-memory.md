@@ -62,15 +62,15 @@ The sparse AND-OR forest has at most three levels (goal, subgoal, step) and at m
 
 ### Premise evaluation
 
-Evaluate references against the latest adopted snapshot from `curator-knowledge/5` through the existing delivered projection. Publication deltas can prompt reconsideration. Snapshot evaluation is authoritative for the Board label, including at resume and when a delta overflowed.
+Evaluate references against the latest adopted delivered snapshot (`delivered-knowledge/5`, carrying pre-projection equivalence certification specified in [curator hygiene and temporal semantics](curator-hygiene-and-temporal-semantics.md#strategic-board-premise-equivalence-and-key-refinement)). Publication deltas can prompt reconsideration. Snapshot evaluation is authoritative for the Board label, including at resume and when a delta overflowed.
 
 Map each transition chain via a monoid homomorphism into $(L, \sqcup, \text{ok})$ on the three-value chain `ok < uncertain < stale`, so multi-hop transition labels are order-independent and aligned with the delivered history rank:
 
 | Current evidence or transition | Pin result |
 | --- | --- |
 | Current, in-scope fact or unchanged stamped `state_key`, with no uncertainty flags | `ok` |
-| Verified injective one-to-one `restated` chain | `ok` (follow transparently to the terminal reading; preserves an equivalent `state_key` stamp) |
-| `narrowed`, `changed`, `contested`, `needs_review`, `unverified_branch`, or N→1 `restated` merge | `uncertain` for value-tracking pins (`fact_id` or value-stamped `state_key`), unless a `stale` condition applies. An existence-only `state_key` pin stays `ok` across ordinary `changed` transitions while the key still has an active reading. |
+| Pre-projection certified content- and support-preserving one-to-one `restated` chain | `ok` (follow transparently to the terminal reading; preserves an equivalent `state_key` stamp) |
+| `narrowed`, `changed`, `contested`, `needs_review`, `unverified_branch`, N→1 `restated` merge, or uncertified one-to-one `restated` edit | `uncertain` for value-tracking pins (`fact_id` or value-stamped `state_key`), unless a `stale` condition applies. An existence-only `state_key` pin stays `ok` across ordinary `changed` transitions while the key still has an active reading. |
 | `corrected`, `retracted`, `ended` with no active successor, missing, out of scope, or `state_key` with no active reading | `stale`. A newly present reading does not automatically refresh a prior value stamp. |
 | Earned `source_id` remains eligible | `ok` as provenance (`clickable: false`). A historical frame provides no assertion about present state. An unavailable or out-of-scope source is `stale`. |
 
