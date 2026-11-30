@@ -1,31 +1,94 @@
-"""Opt-in read-only replay of the sealed #1060 and #1084 snapshots against base 83b2a156.
+"""Read-only hygiene replay over synthetic and sealed histories for R-REGRESSION.
 
-Run with `python -m tests.test_curator_hygiene_replay` from the implementation worktree.
-Requires the two sealed stores. No evidence is copied or modified.
+Run `python -m tests.test_curator_hygiene_replay` to compare the sealed #1060 and #1084
+snapshots against base 83b2a156. Pytest also checks a synthetic store without sealed evidence.
 """
 from collections import Counter
 import json
 from pathlib import Path
 import subprocess
 
+import pytest
+
 from harness.curator import check, hygiene
+from harness.curator.knowledge import Repository
+from tests.synthetic_knowledge_repo import SyntheticKnowledgeBuilder, session_hex
+
+
+CAMPAIGNS = [
+    (1060, 39, 'continuous-memory-1060-lineage2-admission-03/knowledge/cdda/cdda',
+     [('rowan-starting-skills-and-proficiencies', 'rowan-fabrication-two')]),
+    (1084, 30, 'post-wave-s2-validation-1084-admission-02/knowledge/cdda',
+     [('morgan-vale-initial-condition', 'morgan-fabrication-two'),
+      ('morgan-shelter-looted-supplies', 'morgan-wears-gas-mask-pouch')]),
+]
+
 
 def git(*args):
     return subprocess.check_output(('git', *args), text=True)
 
+
+EVIDENCE = Path(git('rev-parse', '--git-common-dir').strip()).parent / '.runtime/evidence'
+
+
+@pytest.mark.skipif(not EVIDENCE.is_dir(), reason='local sealed curator evidence is absent')
+def test_sealed_hygiene_replay():
+    main()
+
+
+def test_synthetic_hygiene_replay(tmp_path):
+    builder = SyntheticKnowledgeBuilder(tmp_path)
+    sid = session_hex(1)
+    builder.add_session(sid, 'visit', world='camp', lineage='main', admission=1)
+
+    def fact(identity, text, frame, **fields):
+        return builder.make_fact(fact_id=identity, text=text, citations=[frame], bind_world=True,
+                                 published_in=builder.next_version(), session='curator', **fields)
+
+    first = builder.add_frame(sid, 1, 1)
+    builder.records.extend([
+        fact('north-reading', 'North door is closed and has a brass handle.', first,
+             subject='North door', statement_kind='state', state_key='north-door'),
+        fact('marked-reading', 'The marked door is closed.', first,
+             subject='Marked door', statement_kind='state', state_key='marked-door'),
+        fact('door-route', 'An intact door shelters the landing.', first,
+             links=[dict(rel='depends_on', target='north-reading')]),
+    ])
+    builder.commit_version(coverage_session='visit', last_step=1, admission_citations=[first])
+    second = builder.add_frame(sid, 2, 2)
+    builder.records.append(fact('door-inspection', '`North-door` and `marked-door` are the same door.', second))
+    builder.commit_version(coverage_session='visit', last_step=2, admission_citations=[second])
+    third = builder.add_frame(sid, 3, 3)
+    builder.supersede_fact(['north-reading'], fact('north-open', 'North door is open.', third,
+                           subject='North door', statement_kind='state', state_key='north-door'),
+                           reason_kind='changed')
+    builder.commit_version(coverage_session='visit', last_step=3, admission_citations=[third])
+
+    repo = Repository(tmp_path, builder.game)
+    reports = []
+    for version in ('v0', 'v1', 'v2', 'v3'):
+        rows, provenance = repo.records(version), repo.provenance(version)
+        report = hygiene.worklist(rows, provenance=provenance, limit=None)
+        assert report == hygiene.worklist(rows[::-1], provenance=provenance, limit=None)
+        assert report['potential_contradictions'] == []
+        assert not hygiene.hygiene_trigger(rows, provenance=provenance)['triggered']
+        reports.append(report)
+    assert [row['active_facts'] for row in reports] == [0, 3, 4, 4]
+    assert [len(row['key_alias_candidates']) for row in reports] == [0, 0, 1, 1]
+    assert [len(row['unresolved_review']) for row in reports] == [0, 0, 0, 1]
+    stale, = reports[-1]['unresolved_review']
+    assert (stale['target'], stale['owners'], stale['awaiting_observation']) == (
+        'north-reading', ['door-route'], True,
+    )
+    cue, = reports[-1]['content_loss']
+    assert (cue['previous'], cue['successor']) == ('north-reading', 'north-open')
+
+
 def main():
     old = {'__package__': 'harness.curator'}
     exec(compile(git('show', '83b2a156:harness/curator/hygiene.py'), '<baseline hygiene.py>', 'exec'), old)
-    root = Path(git('rev-parse', '--git-common-dir').strip()).parent / '.runtime/evidence'
-    campaigns = [
-        (1060, 39, 'continuous-memory-1060-lineage2-admission-03/knowledge/cdda/cdda',
-         [('rowan-starting-skills-and-proficiencies', 'rowan-fabrication-two')]),
-        (1084, 30, 'post-wave-s2-validation-1084-admission-02/knowledge/cdda',
-         [('morgan-vale-initial-condition', 'morgan-fabrication-two'),
-          ('morgan-shelter-looted-supplies', 'morgan-wears-gas-mask-pouch')]),
-    ]
-    for campaign, end, path, targets in campaigns:
-        store = root / path
+    for campaign, end, path, targets in CAMPAIGNS:
+        store = EVIDENCE / path
         totals, old_pairs, stale_keys = Counter(), {'contradictions': set(), 'aliases': set()}, set()
         last_digest = {}
         old_eligible_new_ineligible, old_run_new_suppressed = [], []
@@ -35,6 +98,8 @@ def main():
             prov = json.loads(git('-C', str(store), 'show', f'{version}:provenance.json'))
             previous = old['worklist'](rows, limit=None)
             report = hygiene.worklist(rows, provenance=prov, limit=None)
+            assert report['key_alias_candidates'] == [], (campaign, version, report['key_alias_candidates'])
+            assert report['potential_contradictions'] == [], (campaign, version, report['potential_contradictions'])
             triggers = (old['hygiene_trigger'](rows), hygiene.hygiene_trigger(rows, provenance=prov))
             for title, listing, ids in [
                 ('contradictions', 'potential_contradictions', ('left', 'right')),

@@ -13,8 +13,9 @@ directives/plans).
 - **`hygiene` (interleaved autonomous grooming):** text-only, strictly non-destructive cleanup.
   `view_frame` is unavailable. The gate
   rejects retiring any active world-bound fact, running `corrected` or `changed` supersession,
-  narrowing world-bound facts (`narrow_fact`), merging or altering keyed or world-bound facts, or dropping any active world-bound fact from
-  world articles. Only unkeyed game-wide facts with identical `scope`, `statement_kind`, `anchor`,
+  narrowing world-bound parents or creating world-bound, keyed or anchored children with
+  `narrow_fact`, merging or altering keyed or world-bound facts, or dropping any active world-bound
+  fact from world articles. Only unkeyed game-wide facts with identical `scope`, `statement_kind`, `anchor`,
   and byte-equal `when`—and with zero inbound fact-ID `depends_on` reading pins—are eligible for
   autonomous N→1 `restated` merges. In the hygiene worklist, review the listed text-repair owners
   for stale support, and leave findings marked "Awaiting observation" for fresh evidence or

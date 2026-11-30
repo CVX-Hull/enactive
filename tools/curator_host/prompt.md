@@ -243,7 +243,8 @@ Operations apply in order on a working copy:
     `hygiene` sessions.
 - `narrow_fact`: `{"op": "narrow_fact", "id": "<current fact id>", "facts": [<2+ new facts>]}`.
   Each child strictly narrows scope, keeps parent `when` verbatim when present, and together
-  children carry all parent citations. Live `hygiene` cannot narrow a world-bound fact.
+  children carry all parent citations. Live `hygiene` rejects world-bound parents and world-bound,
+  keyed or anchored children.
 - `retire_fact` (`reason_kind: "wrong"` or `"ended"`): retires a fact. Ending a world fact requires
   positive later `end_citations` on a surviving timeline and atomic repair of citing world articles
   in the same submission. Retiring active world facts is forbidden in `hygiene` sessions.

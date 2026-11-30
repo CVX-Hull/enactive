@@ -1,4 +1,4 @@
-"""Deterministic zero-model hygiene worklist, typed-incidence signals, and live `state_key` index (#1020, #1023).
+"""Deterministic hygiene worklist, text-repair trigger, and live state-key index.
 
 Reads the pinned records and provenance. Current readings supply witnesses and changed
 predecessors supply inspection cues. The rendered worklist is advisory and byte-bounded.
@@ -26,13 +26,20 @@ MAX_SECTION_BYTES = 16_384
 MAX_ITEMS_PER_SECTION = 25
 
 _WORD = re.compile(r'[^\W_]+', re.UNICODE)
+# Literal-reading and direct-identity recognition use English wording. The lexical
+# similarity signals and structural review do not require these patterns to match.
 _OPPOSITES = {frozenset(pair.split('/')) for pair in (
     'open/closed', 'locked/unlocked', 'present/absent', 'on/off', 'full/empty', 'lit/unlit',
 )}
 _READING = re.compile(
     r"(?P<proposition>[^\W\d][^.;:!?\n]*? (?:is|are|reads)) (?:at )?"
-    r"(?:(?P<number>[+-]?\d+(?:\.\d+)?)(?P<unit>%|°[cf]| [a-z]+)?|(?P<value>[a-z]+))\.?")
-_IDENTITY = re.compile(r"`?([a-z0-9-]+)`? is the same instance as `?([a-z0-9-]+)`?\.?")
+    r"(?:(?P<number>[+-]?\d+(?:\.\d+)?)(?P<unit>%| ?°[cf]| [a-z]+)?|(?P<value>[a-z]+))\.?")
+_KEY_MENTION = r"`?([a-z0-9-]+)`?"
+_IDENTITY = re.compile(
+    rf"(?:{_KEY_MENTION} is (?:the same instance as|an alias for) {_KEY_MENTION}"
+    rf"|{_KEY_MENTION} and {_KEY_MENTION} are the same (?P<entity>[a-z]+))\.?",
+    re.IGNORECASE,
+)
 
 
 def _words(text: str) -> list[str]:
@@ -85,7 +92,7 @@ def _reading(fact: dict) -> tuple[str, str, str | Decimal] | None:
     if set(_words(proposition)) & {'and', 'or', 'not', 'if', 'either', 'maybe', 'possibly', 'probably'}:
         return None
     if match['number'] is not None:
-        return proposition, match['unit'] or '', Decimal(match['number'])
+        return proposition, (match['unit'] or '').strip(), Decimal(match['number'])
     return proposition, '', match['value']
 
 
@@ -224,12 +231,23 @@ def state_key_section(records: list[dict], *, world: str | None = None, max_byte
     return lines
 
 
-def _alias_role(fact: dict) -> tuple | None:
-    reading = _reading(fact)
-    subject = ' '.join(fact.get('subject', '').casefold().split())
-    if reading is None or not subject or not reading[0].startswith(subject + ' '):
-        return None
-    return reading[0][len(subject):], reading[1], fact['statement_kind'], fact.get('anchor'), fact.get('when')
+def _alias_view(fact: dict, proposition: str) -> str | None:
+    subject = ' '.join(fact.get('subject', '').casefold().split()).removeprefix('the ')
+    proposition = proposition.removeprefix('the ')
+    for name in (subject, fact['state_key'].replace('-', ' '), fact['state_key']):
+        if name and proposition.startswith(name + ' '):
+            return proposition[len(name):].strip()
+    return None
+
+
+def _compatible_alias_roles(left: dict, right: dict) -> bool:
+    if any(left.get(field) != right.get(field) for field in ('statement_kind', 'anchor', 'when', 'scope')):
+        return False
+    lval, rval = _reading(left), _reading(right)
+    if lval is None or rval is None:
+        return True
+    lview, rview = _alias_view(left, lval[0]), _alias_view(right, rval[0])
+    return lval[1] == rval[1] and (lview is None or rview is None or lview == rview)
 
 
 def _aliases(facts: list[dict], provenance: dict | None) -> list[dict]:
@@ -245,14 +263,21 @@ def _aliases(facts: list[dict], provenance: dict | None) -> list[dict]:
         if (identity is None or witness['statement_kind'] != 'observation'
                 or witness.get('needs_review') or witness['lifecycle_state'] != 'active'):
             continue
-        left_key, right_key = sorted(identity.groups())
+        singular_left, singular_right, plural_left, plural_right, entity = identity.groups()
+        left_key, right_key = sorted(((singular_left or plural_left).casefold(),
+                                     (singular_right or plural_right).casefold()))
+        if entity is not None:
+            entity = entity.casefold()
         if left_key == right_key:
             continue
         for left in by_key[left_key]:
             for right in by_key[right_key]:
-                role = _alias_role(left)
-                if (role is None or role != _alias_role(right)
-                        or left['scope'] != right['scope'] or left['scope'] != witness['scope']
+                # "Are the same color" can compare a property. Require an entity noun
+                # or a name used for both readings in the plural form.
+                if entity and entity not in {'instance', 'entity', 'object'} and not all(
+                        entity in _words(row['state_key'] + ' ' + row.get('subject', '')) for row in (left, right)):
+                    continue
+                if (not _compatible_alias_roles(left, right) or left['scope'] != witness['scope']
                         or left.get('when') != witness.get('when')
                         or 'world' not in left['scope']):
                     continue
@@ -262,7 +287,8 @@ def _aliases(facts: list[dict], provenance: dict | None) -> list[dict]:
                 _, lineage = co_valid
                 if not _on_known_timeline(witness, lineage, check._timeline(lineage, provenance), provenance):
                     continue
-                pair = pairs.setdefault((left['id'], right['id']), dict(
+                pair_key = tuple(sorted((left['id'], right['id'])))
+                pair = pairs.setdefault(pair_key, dict(
                     left_id=left['id'], left_key=left_key, right_id=right['id'], right_key=right_key, evidence=[]))
                 pair['evidence'].append(witness['id'])
     return [pairs[pair] for pair in sorted(pairs)]
@@ -289,7 +315,7 @@ def _record_review(active: list[dict], records: list[dict]) -> tuple[dict, list[
         direct = {check.owner(row) for row in owners}
         items.append(dict(
             kind='stale support', target=target, world=world, owners=sorted(direct),
-            dependents=sorted(check._propagate(dependents, direct)), text_repair_owners=actionable,
+            dependents=sorted(check._propagate(dependents, direct) - direct), text_repair_owners=actionable,
             awaiting_observation=not actionable,
         ))
     return dependents, items
@@ -303,6 +329,22 @@ def _registered_conflicts(facts: list[dict]) -> set[tuple[str, str]]:
         if link['rel'] == 'contradicts' and link['target'] in by_id
         and check._conflict(fact, by_id[link['target']])
     }
+
+
+def _unresolved_conflicts(pairs: set[tuple[str, str]], dependents: dict) -> list[dict]:
+    neighbors = defaultdict(set)
+    for left, right in pairs:
+        neighbors[left].add(right)
+        neighbors[right].add(left)
+    items, seen = [], set()
+    for identity in sorted(neighbors):
+        if identity in seen:
+            continue
+        readings = check._propagate(neighbors, {identity})
+        seen.update(readings)
+        items.append(dict(kind='registered conflict', readings=sorted(readings), awaiting_observation=True,
+                          dependents=sorted(check._propagate(dependents, readings) - readings)))
+    return items
 
 
 def _contradictions(facts: list[dict], registered: set, provenance: dict | None) -> list[dict]:
@@ -319,7 +361,7 @@ def _contradictions(facts: list[dict], registered: set, provenance: dict | None)
     for slot, readings in slots.items():
         key, subject, when, _, _, _ = slot
         for (left, lval), (right, rval) in combinations(readings, 2):
-            pair = (left['id'], right['id'])
+            pair = tuple(sorted((left['id'], right['id'])))
             if (key and pair not in registered) or not _incompatible(lval, rval):
                 continue
             co_valid = _co_valid(left, right, provenance)
@@ -468,9 +510,7 @@ def worklist(records: list[dict], *, provenance: dict | None = None,
     content_loss, key_churn = _content_cues(records, facts)
     dependents, unresolved = _record_review(active, records)
     covered = {pair for item in contradictions for pair in item['pairs']}
-    for pair in sorted(registered - covered):
-        unresolved.append(dict(kind='registered conflict', readings=pair, awaiting_observation=True,
-                               dependents=sorted(check._propagate(dependents, set(pair)) - set(pair))))
+    unresolved.extend(_unresolved_conflicts(registered - covered, dependents))
     for item in contradictions:
         readings = {identity for pair in item['pairs'] for identity in pair}
         item.update(dependents=sorted(check._propagate(dependents, readings) - readings), awaiting_observation=True)
@@ -481,13 +521,14 @@ def worklist(records: list[dict], *, provenance: dict | None = None,
 
     for left, right in combinations(facts, 2):
         lid, rid = left['id'], right['id']
+        pair = tuple(sorted((lid, rid)))
         lk, rk = left.get('state_key'), right.get('state_key')
         same_scope = left['scope'] == right['scope']
         same_anchor = left.get('anchor') == right.get('anchor')
         same_kind = left['statement_kind'] == right['statement_kind']
         same_when = left.get('when') == right.get('when')
         if (lk != rk or not (same_scope and same_anchor and same_kind and same_when)
-                or (lid, rid) in registered or (lid, rid) in covered):
+                or pair in registered or pair in covered):
             continue
         word_sim = _idf_cosine(idf_vecs[lid], idf_vecs[rid])
         tri_sim = _jaccard(doc_trigrams[lid], doc_trigrams[rid])
@@ -521,7 +562,7 @@ def worklist(records: list[dict], *, provenance: dict | None = None,
         key_alias_candidates=aliases[:limit],
         content_loss=content_loss[:limit],
         key_churn=key_churn[:limit],
-        unresolved_review=unresolved[:limit],
+        unresolved_review=unresolved,
     )
 
 
@@ -586,34 +627,6 @@ def worklist_section(records: list[dict], *, provenance: dict | None = None,
         ],
     )
     _append_group(
-        'Potential contradictions',
-        [
-            f"- {refs(sorted({identity for pair in item['pairs'] for identity in pair}))} disagree "
-            f"on `{item['state_key'] or item['subject']}` ({item['proposition']}). "
-            f"Affected records: {refs(item['dependents'])}. Awaiting observation or evidenced boundary review."
-            for item in report['potential_contradictions']
-        ],
-    )
-    _append_group(
-        'Key-alias candidates',
-        [
-            f"- `{item['left_key']}` (`{item['left_id']}`) and `{item['right_key']}` (`{item['right_id']}`) "
-            f"have direct identity evidence in {refs(item['evidence'])}. "
-            f"Affected records: {refs(item['dependents'])}. Awaiting observation or evidenced boundary review."
-            for item in report['key_alias_candidates']
-        ],
-    )
-    _append_group(
-        'Changed-reading inspection cues',
-        [
-            *(f"- `{item['previous']}` → `{item['successor']}` on `{item['state_key']}` carries "
-              f"{item['containment']:.0%} of predecessor words. Missing terms: {', '.join(item['missing'])}."
-              for item in report['content_loss']),
-            *(f"- `{item['state_key']}` ({item['world']}) has {item['changes']} changed transitions."
-              for item in report['key_churn']),
-        ],
-    )
-    _append_group(
         'Structural signals',
         [
             *(f"- Majority tag `{r['tag']}`: {r['df']}/{r['n']} (>N/2)" for r in report['majority_tags']),
@@ -637,12 +650,45 @@ def worklist_section(records: list[dict], *, provenance: dict | None = None,
             for r in report['duplicate_candidates']
         ],
     )
-    bounded: list[str] = []
+    _append_group(
+        'Potential contradictions',
+        [
+            f"- {refs(sorted({identity for pair in item['pairs'] for identity in pair}))} disagree "
+            f"on `{item['state_key'] or item['subject']}` ({item['proposition']}). "
+            f"Affected records: {refs(item['dependents'])}. Awaiting observation or evidenced boundary review."
+            for item in report['potential_contradictions']
+        ],
+    )
+    _append_group(
+        'Key-alias candidates',
+        [
+            f"- `{item['left_key']}` (`{item['left_id']}`) and `{item['right_key']}` (`{item['right_id']}`) "
+            f"have direct identity evidence in {refs(item['evidence'])}. "
+            f"Affected records: {refs(item['dependents'])}. Awaiting observation or evidenced boundary review."
+            for item in report['key_alias_candidates']
+        ],
+    )
+    _append_group(
+        'Changed-reading inspection cues',
+        [
+            *(f"- `{item['previous']}` → `{item['successor']}` on `{item['state_key']}` carries "
+              f"{item['containment']:.0%} of predecessor words. Missing terms: {', '.join(item['missing'])}."
+              for item in report['content_loss']),
+            *(f"- `{item['state_key']}` ({item['world']}) has {item['changes']} changed transition"
+              f"{'s' if item['changes'] != 1 else ''}."
+              for item in report['key_churn']),
+        ],
+    )
+    sizes = [len(line.encode('utf-8')) + 1 for line in lines]
+    if sum(sizes) <= max_bytes:
+        return lines
+    marker = '- … (worklist truncated at byte budget)'
+    available = max_bytes - len(marker.encode('utf-8')) - 1
+    if available < 0:
+        return []
     used = 0
-    for line in lines:
-        used += len(line.encode('utf-8')) + 1
-        if used > max_bytes:
-            bounded.append('- … (worklist truncated at byte budget)')
-            break
-        bounded.append(line)
-    return bounded
+    for index, size in enumerate(sizes):
+        used += size
+        if used > available:
+            return [*lines[:index], marker]
+    return lines

@@ -277,9 +277,10 @@ for discovery. Authoring details are in the [shared prompt](../../tools/curator_
 
 [`hygiene.py`](../../harness/curator/hygiene.py) reads pinned facts and provenance to produce
 slot-based contradiction witnesses, direct alias candidates, grouped review findings and
-changed-reading cues. The live runner uses its digest of actionable text work to schedule
-bounded hygiene passes. The gate protects world-bound facts from live narrowing and keeps
-evidence-backed link repair available at the boundary. [Hygiene worklist and session authority](../contracts/curator.md#admission-and-grooming)
+changed-reading cues. Its literal-reading parser and direct-identity matcher use English-only
+patterns. The live runner uses its digest of actionable text work to schedule bounded hygiene
+passes. The gate restricts live narrowing to keep world-bound or keyed facts out of the operation
+and keeps evidence-backed link repair available at the boundary. [Hygiene worklist and session authority](../contracts/curator.md#admission-and-grooming)
 
 A curator variant is scored on sealed development admissions by comparing its published
 facts with later visible actions and re-observations

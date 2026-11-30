@@ -1083,6 +1083,9 @@ class _Batch:
             raise ValueError('narrow_fact must carry over all original citations')
         for fact in change['facts']:
             child = self.make_fact(fact, parent['citations'])
+            if self.session_kind == 'hygiene' and (
+                    'world' in child['scope'] or 'state_key' in child or 'anchor' in child):
+                raise ValueError('hygiene session cannot create world-bound, keyed or anchored narrow_fact children')
             if not parent['scope'].items() < child['scope'].items():
                 raise ValueError('each child must keep the parent scope and strictly narrow it')
             if not _keeps_when(parent, child):

@@ -456,8 +456,9 @@ coverage-gated cuts for the run ([player-host coverage updates](player-host.md#a
   ([decision](../decisions/owner-decisions.md#groom-the-store-between-admissions)).
   Submission and host resource limits still apply.
 - **Live hygiene authority.** Text-only live `hygiene` rejects `narrow_fact` on a world-bound
-  parent, alongside the operation-specific limits on supersession, active world fact retirement
-  and world-article edits. Boundary `grooming` retains evidence-backed link repair.
+  parent and rejects world-bound, keyed or anchored children. The operation-specific limits
+  on supersession, active world fact retirement and world-article edits also apply.
+  Boundary `grooming` retains evidence-backed link repair.
 
 #### Hygiene worklist
 
@@ -467,7 +468,9 @@ same surviving keyed slot with a registered conflict, or on the same unbound sub
 condition with overlapping evidenced applicability. A dated reading stops at its last evidenced
 position when `valid_to` is null. Alias candidates require direct cited same-instance evidence
 and compatible scope and key role. Each alias candidate refers to the pair the evidence names.
-Similarity also supplies separate near-duplicate candidates for structural cleanup.
+Literal-reading parsing and direct identity phrases recognize English wording only. Registered
+conflicts that yield no literal witness remain visible for review. Similarity also supplies
+near-duplicate candidates for structural cleanup.
 
 The worklist groups a stale premise or conflict with the records it affects. Changed-reading
 cues show missing predecessor terms, carry-forward containment and key churn for inspection.
