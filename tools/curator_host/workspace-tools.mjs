@@ -18,6 +18,8 @@ export const WORKBENCH_OUTPUT_BYTES = 49152;
 export const WORKBENCH_MAX_ARGS = 40;
 export const VALIDATOR_OUTPUT_BYTES = 1048576;
 export const VALIDATION_TEXT_CHARS = 49152;
+// Keep in sync with DRAFT_ID in harness/curator/containers.py.
+const DRAFT_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 /** A refusal or failure the model should read; never an internal error. */
@@ -109,6 +111,10 @@ export async function readFile(root, { path, offset, max_bytes }) {
 
 export async function writeFile(root, { path, content }) {
   const names = parts(path);
+  if (names[0] === 'drafts' && (names.length < 3 || !DRAFT_ID.test(names[1]))) {
+    throw new ToolError('write drafts as drafts/<draft-id>/<file>, for example drafts/review-notes/notes.md. '
+      + 'Use an extensionless ID of 1–64 lowercase letters, digits or hyphens, starting with a letter or digit.');
+  }
   if (names.length < 2 || !WRITABLE_DIRECTORIES.includes(names[0])) {
     throw new ToolError(`writes are allowed only inside ${WRITABLE_DIRECTORIES.join(', ')} (for example submissions/<id>/submission.json)`);
   }

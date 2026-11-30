@@ -26,8 +26,10 @@ by hash. It then writes the tracked manifest `data/evidence/<study>.sha256` (one
 origin (repository-relative path, with the commit where it is a checkout), file count,
 total bytes, manifest hash, visibility, availability and a note on what stayed
 elsewhere. It skips and reports the names `Cataclysm.app`, `credentials.json`, `.env`,
-`.venv`, `__pycache__`, `node_modules`, `.DS_Store` and any `*.lock`; refuses links,
-names a manifest line cannot hold and two different origins for one subdir; leaves
+`.venv`, `__pycache__`, `node_modules`, `.DS_Store`, `*.lock`, `*-shm` and empty
+`*-wal` SQLite sidecars; refuses links, nonempty or linked `*-wal` files (checkpoint
+and close SQLite stores before sealing), names a manifest line cannot hold and two
+different origins for one subdir; leaves
 nothing behind if it fails; and only removes write permission. A sealed study is never
 rewritten; removing one is an owner decision, recorded by setting its `availability` to
 `removed` and its `removed` field to the date and reason. `tools/evidence.py verify` runs in the fast checks (file set,

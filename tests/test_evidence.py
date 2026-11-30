@@ -1,7 +1,9 @@
 """The retained-evidence store: sealing once, read-only copies and verification against tracked manifests."""
 from __future__ import annotations
 
+from contextlib import closing
 import json
+import sqlite3
 import stat
 import subprocess
 
@@ -56,6 +58,47 @@ def test_seal_copies_once_excludes_non_evidence_and_verifies_with_stock_shasum(t
     assert verify(full=True, **where) == ([], ['s1: 5 files verified (every hash)'])
     with pytest.raises(EvidenceError, match='never rewritten'):
         seal('s1', [('.', run, 'o')], CITED, 'again', **where)
+
+
+def test_new_seals_skip_empty_wal_and_shm_but_existing_manifests_still_verify(tmp_path, monkeypatch):
+    run, _ = sources(tmp_path)
+    wal = run / 'a-first-file.sqlite3-wal'
+    shm = run / 'a-first-file.sqlite3-shm'
+    wal.touch()
+    shm.write_bytes(b'shared memory')
+    where = stores(tmp_path)
+    inputs = [('.', run, 'o')]
+    with monkeypatch.context() as legacy:
+        legacy.setattr(evidence, 'EXCLUDE_SUFFIXES', ('.lock',))
+        seal('old', inputs, CITED, 'legacy sidecars', **where)
+
+    entry = seal('new', inputs, CITED, 'omit sidecars', **where)
+    manifest = evidence.read_manifest(where['manifests'] / 'new.sha256')
+    for sidecar in (wal, shm):
+        assert sidecar.name in entry['excluded']
+        assert sidecar.name not in manifest
+        assert not (where['store'] / 'new' / sidecar.name).exists()
+        assert sidecar.is_file()
+    assert verify(full=True, **where) == ([], ['new: 4 files verified (every hash)', 'old: 6 files verified (every hash)'])
+
+
+def test_seal_refuses_nonempty_wal_for_directory_and_single_file_sources(tmp_path):
+    run = tmp_path / 'run'
+    run.mkdir()
+    db = run / 'session.sqlite3'
+    where = stores(tmp_path)
+    with closing(sqlite3.connect(db)) as writer:
+        assert writer.execute('PRAGMA journal_mode=WAL').fetchone() == ('wal',)
+        writer.execute('CREATE TABLE observations (value TEXT)')
+        writer.execute("INSERT INTO observations VALUES ('retained')")
+        writer.commit()
+        for source in (run, db):
+            with pytest.raises(EvidenceError, match='checkpoint and close the SQLite store'):
+                seal('s1', [('.', source, 'o')], CITED, 'test', **where)
+            assert not (where['store'] / 's1').exists()
+            assert not (where['manifests'] / 's1.sha256').exists()
+    seal('s1', [('.', db, 'o')], CITED, 'closed store', **where)
+    assert verify(full=True, **where) == ([], ['s1: 1 files verified (every hash)'])
 
 
 def test_verify_reports_missing_extra_changed_writable_and_tampered_evidence(tmp_path):

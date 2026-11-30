@@ -1796,7 +1796,9 @@ export async function runHost(options) {
             const inspectionMs = performance.now() - fetchEntered;
             const attemptId = requestId = `request-${++requests}`;
             if (pendingCutOverflow) {
-              emit('context-cut-overflow', {request_id:attemptId, ...pendingCutOverflow});
+              if (pendingCutOverflow.overflow != null) {
+                emit('context-cut-overflow', {request_id:attemptId, ...pendingCutOverflow});
+              }
               pendingCutOverflow = null;
             }
             logicalDeliveries.push(...unsentDeliveries.splice(0));
