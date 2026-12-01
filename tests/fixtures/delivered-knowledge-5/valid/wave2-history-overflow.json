@@ -1,0 +1,334 @@
+{
+  "schema": "delivered-knowledge/5",
+  "version": "v31",
+  "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "repository_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "coverage": {
+    "schema": "curator-coverage/2",
+    "session": "s01",
+    "actor": "001",
+    "last_step": 30
+  },
+  "frame_clocks": {},
+  "articles": [],
+  "facts": [],
+  "history": {
+    "replaced": {},
+    "ended": [],
+    "retracted": [
+      "reserve-gauge-11",
+      "reserve-gauge-12",
+      "reserve-gauge-13",
+      "reserve-gauge-14",
+      "reserve-gauge-15",
+      "reserve-gauge-16",
+      "reserve-gauge-17",
+      "reserve-gauge-18",
+      "reserve-gauge-19",
+      "reserve-gauge-20",
+      "reserve-gauge-21",
+      "reserve-gauge-index-only"
+    ]
+  },
+  "archive": {
+    "records": [
+      {
+        "id": "reserve-gauge-11",
+        "kind": "fact",
+        "scope": {
+          "game": "example",
+          "world": null
+        },
+        "branch_relation": "same",
+        "tags": [
+          "reserve"
+        ],
+        "observed": {
+          "session": "s01",
+          "actor": "001",
+          "step": 11,
+          "order": [
+            1,
+            "001",
+            11
+          ]
+        },
+        "disposition": "retracted",
+        "successor_ids": [],
+        "sources": [],
+        "statement_kind": "observation",
+        "text": "The reserve gauge showed 11 units."
+      },
+      {
+        "id": "reserve-gauge-12",
+        "kind": "fact",
+        "scope": {
+          "game": "example",
+          "world": null
+        },
+        "branch_relation": "same",
+        "tags": [
+          "reserve"
+        ],
+        "observed": {
+          "session": "s01",
+          "actor": "001",
+          "step": 12,
+          "order": [
+            1,
+            "001",
+            12
+          ]
+        },
+        "disposition": "retracted",
+        "successor_ids": [],
+        "sources": [],
+        "statement_kind": "observation",
+        "text": "The reserve gauge showed 12 units."
+      },
+      {
+        "id": "reserve-gauge-13",
+        "kind": "fact",
+        "scope": {
+          "game": "example",
+          "world": null
+        },
+        "branch_relation": "same",
+        "tags": [
+          "reserve"
+        ],
+        "observed": {
+          "session": "s01",
+          "actor": "001",
+          "step": 13,
+          "order": [
+            1,
+            "001",
+            13
+          ]
+        },
+        "disposition": "retracted",
+        "successor_ids": [],
+        "sources": [],
+        "statement_kind": "observation",
+        "text": "The reserve gauge showed 13 units."
+      },
+      {
+        "id": "reserve-gauge-14",
+        "kind": "fact",
+        "scope": {
+          "game": "example",
+          "world": null
+        },
+        "branch_relation": "same",
+        "tags": [
+          "reserve"
+        ],
+        "observed": {
+          "session": "s01",
+          "actor": "001",
+          "step": 14,
+          "order": [
+            1,
+            "001",
+            14
+          ]
+        },
+        "disposition": "retracted",
+        "successor_ids": [],
+        "sources": [],
+        "statement_kind": "observation",
+        "text": "The reserve gauge showed 14 units."
+      },
+      {
+        "id": "reserve-gauge-15",
+        "kind": "fact",
+        "scope": {
+          "game": "example",
+          "world": null
+        },
+        "branch_relation": "same",
+        "tags": [
+          "reserve"
+        ],
+        "observed": {
+          "session": "s01",
+          "actor": "001",
+          "step": 15,
+          "order": [
+            1,
+            "001",
+            15
+          ]
+        },
+        "disposition": "retracted",
+        "successor_ids": [],
+        "sources": [],
+        "statement_kind": "observation",
+        "text": "The reserve gauge showed 15 units."
+      },
+      {
+        "id": "reserve-gauge-16",
+        "kind": "fact",
+        "scope": {
+          "game": "example",
+          "world": null
+        },
+        "branch_relation": "same",
+        "tags": [
+          "reserve"
+        ],
+        "observed": {
+          "session": "s01",
+          "actor": "001",
+          "step": 16,
+          "order": [
+            1,
+            "001",
+            16
+          ]
+        },
+        "disposition": "retracted",
+        "successor_ids": [],
+        "sources": [],
+        "statement_kind": "observation",
+        "text": "The reserve gauge showed 16 units."
+      },
+      {
+        "id": "reserve-gauge-17",
+        "kind": "fact",
+        "scope": {
+          "game": "example",
+          "world": null
+        },
+        "branch_relation": "same",
+        "tags": [
+          "reserve"
+        ],
+        "observed": {
+          "session": "s01",
+          "actor": "001",
+          "step": 17,
+          "order": [
+            1,
+            "001",
+            17
+          ]
+        },
+        "disposition": "retracted",
+        "successor_ids": [],
+        "sources": [],
+        "statement_kind": "observation",
+        "text": "The reserve gauge showed 17 units."
+      },
+      {
+        "id": "reserve-gauge-18",
+        "kind": "fact",
+        "scope": {
+          "game": "example",
+          "world": null
+        },
+        "branch_relation": "same",
+        "tags": [
+          "reserve"
+        ],
+        "observed": {
+          "session": "s01",
+          "actor": "001",
+          "step": 18,
+          "order": [
+            1,
+            "001",
+            18
+          ]
+        },
+        "disposition": "retracted",
+        "successor_ids": [],
+        "sources": [],
+        "statement_kind": "observation",
+        "text": "The reserve gauge showed 18 units."
+      },
+      {
+        "id": "reserve-gauge-19",
+        "kind": "fact",
+        "scope": {
+          "game": "example",
+          "world": null
+        },
+        "branch_relation": "same",
+        "tags": [
+          "reserve"
+        ],
+        "observed": {
+          "session": "s01",
+          "actor": "001",
+          "step": 19,
+          "order": [
+            1,
+            "001",
+            19
+          ]
+        },
+        "disposition": "retracted",
+        "successor_ids": [],
+        "sources": [],
+        "statement_kind": "observation",
+        "text": "The reserve gauge showed 19 units."
+      },
+      {
+        "id": "reserve-gauge-20",
+        "kind": "fact",
+        "scope": {
+          "game": "example",
+          "world": null
+        },
+        "branch_relation": "same",
+        "tags": [
+          "reserve"
+        ],
+        "observed": {
+          "session": "s01",
+          "actor": "001",
+          "step": 20,
+          "order": [
+            1,
+            "001",
+            20
+          ]
+        },
+        "disposition": "retracted",
+        "successor_ids": [],
+        "sources": [],
+        "statement_kind": "observation",
+        "text": "The reserve gauge showed 20 units."
+      },
+      {
+        "id": "reserve-gauge-21",
+        "kind": "fact",
+        "scope": {
+          "game": "example",
+          "world": null
+        },
+        "branch_relation": "same",
+        "tags": [
+          "reserve"
+        ],
+        "observed": {
+          "session": "s01",
+          "actor": "001",
+          "step": 21,
+          "order": [
+            1,
+            "001",
+            21
+          ]
+        },
+        "disposition": "retracted",
+        "successor_ids": [],
+        "sources": [],
+        "statement_kind": "observation",
+        "text": "The reserve gauge showed 21 units."
+      }
+    ]
+  }
+}

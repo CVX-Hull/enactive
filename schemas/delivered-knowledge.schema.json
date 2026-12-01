@@ -1,0 +1,587 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$ref": "#/$defs/delivery",
+  "$defs": {
+    "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,63}(?![\\s\\S])"},
+    "revision": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,63}@v(0|[1-9][0-9]*)(?![\\s\\S])"},
+    "source_id": {"type": "string", "pattern": "^[0-9a-f]{32}-[1-9][0-9]*(?![\\s\\S])"},
+    "alias": {"type": "string", "pattern": "^s(?:0[1-9]|[1-9][0-9]+)(?![\\s\\S])"},
+    "version": {"type": "string", "pattern": "^v(0|[1-9][0-9]*)(?![\\s\\S])"},
+    "commit": {"type": "string", "pattern": "^[0-9a-f]{40}(?![\\s\\S])"},
+    "ascii": {"type": "string", "pattern": "^[ -~]{1,64}(?![\\s\\S])"},
+    "nonblank": {"type": "string", "minLength": 1},
+    "clock": {
+      "type": "string",
+      "pattern": "^[^\\u0000-\\u001f\\u007f]+(?![\\s\\S])",
+      "maxLength": 64
+    },
+    "statement_kind": {"enum": ["observation", "state", "outcome", "inference", "synthesis"]},
+    "rel": {"enum": ["depends_on", "contradicts", "part_of", "see_also"]},
+    "reason": {"enum": ["restated", "narrowed", "changed", "corrected"]},
+    "disposition": {"enum": ["restated", "narrowed", "changed", "ended", "corrected", "retracted"]},
+    "mode": {"enum": ["history_id", "history_key", "history_topic"]},
+    "via": {"enum": ["match", "hop", "fuzzy"]},
+    "status_badges": {
+      "type": "array",
+      "items": {"enum": ["contested", "unverified_branch", "needs_review"]},
+      "minItems": 1,
+      "maxItems": 3,
+      "uniqueItems": true
+    },
+    "tags": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*(?![\\s\\S])",
+        "maxLength": 32
+      },
+      "maxItems": 8,
+      "uniqueItems": true
+    },
+    "history_id": {"oneOf": [{"$ref": "#/$defs/id"}, {"$ref": "#/$defs/revision"}]},
+    "scope": {
+      "type": "object",
+      "required": ["game"],
+      "minProperties": 1,
+      "maxProperties": 8,
+      "propertyNames": {
+        "allOf": [
+          {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}(?![\\s\\S])"},
+          {"not": {"const": "lineage"}}
+        ]
+      },
+      "properties": {"game": {"$ref": "#/$defs/ascii"}, "world": {"type": "null"}},
+      "additionalProperties": {"$ref": "#/$defs/ascii"}
+    },
+    "coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema", "session", "actor", "last_step"],
+      "properties": {
+        "schema": {"const": "curator-coverage/2"},
+        "session": {"$ref": "#/$defs/alias"},
+        "actor": {"oneOf": [{"$ref": "#/$defs/nonblank"}, {"type": "null"}]},
+        "last_step": {
+          "oneOf": [
+            {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+            {"type": "null"}
+          ]
+        }
+      }
+    },
+    "historical_position": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["session", "actor", "step", "order"],
+      "properties": {
+        "session": {"$ref": "#/$defs/alias"},
+        "actor": {"$ref": "#/$defs/nonblank"},
+        "step": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "order": {
+          "type": "array",
+          "prefixItems": [
+            {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+            {"type": "string"},
+            {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+          ],
+          "minItems": 3,
+          "items": false
+        },
+        "clock_label": {"$ref": "#/$defs/clock"}
+      }
+    },
+    "position": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["session", "actor", "step", "order"],
+      "properties": {
+        "session": {"$ref": "#/$defs/alias"},
+        "actor": {"$ref": "#/$defs/nonblank"},
+        "step": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "order": {
+          "type": "array",
+          "prefixItems": [
+            {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+            {"type": "string"},
+            {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+          ],
+          "minItems": 3,
+          "items": false
+        },
+        "clock_label": {"$ref": "#/$defs/clock"},
+        "prior_clock": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["label", "step_offset"],
+          "properties": {
+            "label": {"$ref": "#/$defs/clock"},
+            "step_offset": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+          }
+        }
+      },
+      "not": {"required": ["clock_label", "prior_clock"]}
+    },
+    "claim": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text", "facts"],
+      "properties": {
+        "text": {"$ref": "#/$defs/nonblank"},
+        "facts": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/id"},
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      }
+    },
+    "link": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rel", "target"],
+      "properties": {"rel": {"$ref": "#/$defs/rel"}, "target": {"$ref": "#/$defs/id"}}
+    },
+    "backlink": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rel", "source"],
+      "properties": {"rel": {"$ref": "#/$defs/rel"}, "source": {"$ref": "#/$defs/id"}}
+    },
+    "article": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "tags",
+        "scope",
+        "branch_relation",
+        "lifecycle_state",
+        "stale_citations",
+        "needs_review",
+        "unverified_branch",
+        "links",
+        "backlinks",
+        "shadowed_by",
+        "contradicted_by",
+        "revision",
+        "title",
+        "lead",
+        "body",
+        "last_confirmed"
+      ],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "tags": {"$ref": "#/$defs/tags"},
+        "scope": {"$ref": "#/$defs/scope"},
+        "branch_relation": {"enum": ["same", "inherited", "unknown", null]},
+        "lifecycle_state": {"enum": ["active", "contested"]},
+        "stale_citations": {"type": "array", "items": {"$ref": "#/$defs/history_id"}, "uniqueItems": true},
+        "needs_review": {"type": "boolean"},
+        "unverified_branch": {"type": "boolean"},
+        "links": {"type": "array", "items": {"$ref": "#/$defs/link"}, "uniqueItems": true},
+        "backlinks": {"type": "array", "items": {"$ref": "#/$defs/backlink"}, "uniqueItems": true},
+        "shadowed_by": {"type": "array", "items": {"$ref": "#/$defs/id"}, "uniqueItems": true},
+        "contradicted_by": {"type": "array", "items": {"$ref": "#/$defs/id"}, "uniqueItems": true},
+        "revision": {"$ref": "#/$defs/revision"},
+        "title": {"$ref": "#/$defs/nonblank"},
+        "lead": {"$ref": "#/$defs/nonblank"},
+        "body": {"type": "array", "items": {"$ref": "#/$defs/claim"}, "minItems": 1},
+        "last_confirmed": {"$ref": "#/$defs/position"}
+      }
+    },
+    "fact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "tags",
+        "scope",
+        "branch_relation",
+        "lifecycle_state",
+        "stale_citations",
+        "needs_review",
+        "unverified_branch",
+        "links",
+        "backlinks",
+        "shadowed_by",
+        "contradicted_by",
+        "statement_kind",
+        "text",
+        "cited_by_articles",
+        "citation_source_ids",
+        "seen"
+      ],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "tags": {"$ref": "#/$defs/tags"},
+        "scope": {"$ref": "#/$defs/scope"},
+        "branch_relation": {"enum": ["same", "inherited", "unknown", null]},
+        "lifecycle_state": {"enum": ["active", "contested"]},
+        "stale_citations": {"type": "array", "items": {"$ref": "#/$defs/history_id"}, "uniqueItems": true},
+        "needs_review": {"type": "boolean"},
+        "unverified_branch": {"type": "boolean"},
+        "links": {"type": "array", "items": {"$ref": "#/$defs/link"}, "uniqueItems": true},
+        "backlinks": {"type": "array", "items": {"$ref": "#/$defs/backlink"}, "uniqueItems": true},
+        "shadowed_by": {"type": "array", "items": {"$ref": "#/$defs/id"}, "uniqueItems": true},
+        "contradicted_by": {"type": "array", "items": {"$ref": "#/$defs/id"}, "uniqueItems": true},
+        "statement_kind": {"$ref": "#/$defs/statement_kind"},
+        "text": {"$ref": "#/$defs/nonblank"},
+        "cited_by_articles": {"type": "array", "items": {"$ref": "#/$defs/id"}, "uniqueItems": true},
+        "citation_source_ids": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/source_id"},
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "seen": {"$ref": "#/$defs/position"},
+        "subject": {"$ref": "#/$defs/nonblank"},
+        "when": {"$ref": "#/$defs/nonblank"},
+        "state_key": {"$ref": "#/$defs/id"},
+        "anchor": {"$ref": "#/$defs/id"},
+        "anchor_display": {"$ref": "#/$defs/nonblank"},
+        "depiction_source_id": {"$ref": "#/$defs/source_id"}
+      }
+    },
+    "replacement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reason", "by", "premise"],
+      "properties": {
+        "reason": {"$ref": "#/$defs/reason"},
+        "by": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/id"},
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "premise": {"enum": ["ok", "uncertain", "stale"]}
+      }
+    },
+    "history": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["replaced", "ended", "retracted"],
+      "properties": {
+        "replaced": {
+          "type": "object",
+          "propertyNames": {"$ref": "#/$defs/history_id"},
+          "additionalProperties": {"$ref": "#/$defs/replacement"}
+        },
+        "ended": {"type": "array", "items": {"$ref": "#/$defs/id"}, "uniqueItems": true},
+        "retracted": {"type": "array", "items": {"$ref": "#/$defs/id"}, "uniqueItems": true}
+      }
+    },
+    "historical_source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source_id", "clickable"],
+      "properties": {"source_id": {"$ref": "#/$defs/source_id"}, "clickable": {"const": false}}
+    },
+    "historical_fact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "scope",
+        "branch_relation",
+        "tags",
+        "observed",
+        "disposition",
+        "successor_ids",
+        "sources",
+        "statement_kind",
+        "text"
+      ],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "kind": {"const": "fact"},
+        "scope": {"$ref": "#/$defs/scope"},
+        "branch_relation": {"enum": ["same", "inherited", null]},
+        "tags": {"$ref": "#/$defs/tags"},
+        "observed": {"$ref": "#/$defs/historical_position"},
+        "disposition": {"$ref": "#/$defs/disposition"},
+        "successor_ids": {"type": "array", "items": {"$ref": "#/$defs/id"}, "uniqueItems": true},
+        "sources": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/historical_source"},
+          "uniqueItems": true
+        },
+        "statement_kind": {"$ref": "#/$defs/statement_kind"},
+        "text": {"$ref": "#/$defs/nonblank"},
+        "subject": {"$ref": "#/$defs/nonblank"},
+        "when": {"$ref": "#/$defs/nonblank"},
+        "state_key": {"$ref": "#/$defs/id"}
+      }
+    },
+    "historical_article": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "scope",
+        "branch_relation",
+        "tags",
+        "observed",
+        "disposition",
+        "successor_ids",
+        "sources",
+        "title",
+        "lead",
+        "body"
+      ],
+      "properties": {
+        "id": {"$ref": "#/$defs/revision"},
+        "kind": {"const": "article"},
+        "scope": {"$ref": "#/$defs/scope"},
+        "branch_relation": {"enum": ["same", "inherited", null]},
+        "tags": {"$ref": "#/$defs/tags"},
+        "observed": {"$ref": "#/$defs/historical_position"},
+        "disposition": {"$ref": "#/$defs/disposition"},
+        "successor_ids": {"type": "array", "items": {"$ref": "#/$defs/id"}, "uniqueItems": true},
+        "sources": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/historical_source"},
+          "uniqueItems": true
+        },
+        "title": {"$ref": "#/$defs/nonblank"},
+        "lead": {"$ref": "#/$defs/nonblank"},
+        "body": {"type": "array", "items": {"$ref": "#/$defs/claim"}, "minItems": 1}
+      }
+    },
+    "historical_record": {
+      "oneOf": [{"$ref": "#/$defs/historical_fact"}, {"$ref": "#/$defs/historical_article"}]
+    },
+    "archive": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["records"],
+      "properties": {
+        "records": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/historical_record"},
+          "uniqueItems": true
+        }
+      }
+    },
+    "delivery": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "version",
+        "commit",
+        "repository_id",
+        "coverage",
+        "frame_clocks",
+        "articles",
+        "facts",
+        "history",
+        "archive"
+      ],
+      "properties": {
+        "schema": {"const": "delivered-knowledge/5"},
+        "version": {"oneOf": [{"$ref": "#/$defs/version"}, {"type": "null"}]},
+        "commit": {"oneOf": [{"$ref": "#/$defs/commit"}, {"type": "null"}]},
+        "repository_id": {"oneOf": [{"$ref": "#/$defs/commit"}, {"type": "null"}]},
+        "coverage": {"oneOf": [{"$ref": "#/$defs/coverage"}, {"type": "null"}]},
+        "frame_clocks": {
+          "type": "object",
+          "propertyNames": {"$ref": "#/$defs/source_id"},
+          "additionalProperties": {"$ref": "#/$defs/clock"}
+        },
+        "articles": {"type": "array", "items": {"$ref": "#/$defs/article"}, "uniqueItems": true},
+        "facts": {"type": "array", "items": {"$ref": "#/$defs/fact"}, "uniqueItems": true},
+        "history": {"$ref": "#/$defs/history"},
+        "archive": {"$ref": "#/$defs/archive"}
+      }
+    },
+    "ordinary_read_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "version",
+        "grants_authority",
+        "identity",
+        "resolution",
+        "resolved_from",
+        "records"
+      ],
+      "properties": {
+        "schema": {"const": "player-knowledge/5"},
+        "version": {"oneOf": [{"$ref": "#/$defs/version"}, {"type": "null"}]},
+        "grants_authority": {"const": false},
+        "identity": {"type": "string"},
+        "resolution": {
+          "enum": [
+            "current",
+            "revision",
+            "state_key",
+            "title",
+            "restated",
+            "narrowed",
+            "corrected",
+            "changed",
+            "ended",
+            "retracted",
+            "unknown"
+          ]
+        },
+        "resolved_from": {"oneOf": [{"type": "string"}, {"type": "null"}]},
+        "records": {
+          "type": "array",
+          "items": {"oneOf": [{"$ref": "#/$defs/fact"}, {"$ref": "#/$defs/article"}]},
+          "uniqueItems": true
+        }
+      }
+    },
+    "historical_read_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "version",
+        "grants_authority",
+        "identity",
+        "resolution",
+        "resolved_from",
+        "by",
+        "records",
+        "more"
+      ],
+      "properties": {
+        "schema": {"const": "player-knowledge/5"},
+        "version": {"oneOf": [{"$ref": "#/$defs/version"}, {"type": "null"}]},
+        "grants_authority": {"const": false},
+        "identity": {"type": "string"},
+        "resolution": {"const": "history"},
+        "resolved_from": {"type": "null"},
+        "by": {"$ref": "#/$defs/mode"},
+        "records": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/historical_record"},
+          "maxItems": 10,
+          "uniqueItems": true
+        },
+        "more": {"type": "boolean"}
+      }
+    },
+    "article_hit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "snippet", "via", "kind", "revision", "title", "tags"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "snippet": {"type": "string", "maxLength": 240, "minLength": 1},
+        "via": {"$ref": "#/$defs/via"},
+        "kind": {"const": "article"},
+        "revision": {"$ref": "#/$defs/revision"},
+        "title": {"$ref": "#/$defs/nonblank"},
+        "tags": {"$ref": "#/$defs/tags"},
+        "status": {"$ref": "#/$defs/status_badges"}
+      }
+    },
+    "fact_hit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "snippet",
+        "via",
+        "kind",
+        "subject",
+        "statement_kind",
+        "scope",
+        "cited_by_articles"
+      ],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "snippet": {"type": "string", "maxLength": 240, "minLength": 1},
+        "via": {"$ref": "#/$defs/via"},
+        "kind": {"const": "fact"},
+        "subject": {"oneOf": [{"$ref": "#/$defs/nonblank"}, {"type": "null"}]},
+        "statement_kind": {"$ref": "#/$defs/statement_kind"},
+        "scope": {"$ref": "#/$defs/scope"},
+        "cited_by_articles": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/id"},
+          "maxItems": 3,
+          "uniqueItems": true
+        },
+        "status": {"$ref": "#/$defs/status_badges"},
+        "when": {"$ref": "#/$defs/nonblank"},
+        "state_key": {"$ref": "#/$defs/id"},
+        "anchor": {"$ref": "#/$defs/id"},
+        "anchor_display": {"$ref": "#/$defs/nonblank"},
+        "depiction_source_id": {"$ref": "#/$defs/source_id"}
+      }
+    },
+    "query_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "version",
+        "grants_authority",
+        "identity",
+        "resolution",
+        "resolved_from",
+        "hits"
+      ],
+      "properties": {
+        "schema": {"const": "player-knowledge/5"},
+        "version": {"oneOf": [{"$ref": "#/$defs/version"}, {"type": "null"}]},
+        "grants_authority": {"const": false},
+        "identity": {"type": "string"},
+        "resolution": {"const": "query"},
+        "resolved_from": {"type": "null"},
+        "hits": {
+          "type": "array",
+          "items": {"oneOf": [{"$ref": "#/$defs/article_hit"}, {"$ref": "#/$defs/fact_hit"}]},
+          "maxItems": 10,
+          "uniqueItems": true
+        }
+      }
+    },
+    "player_result": {
+      "oneOf": [
+        {"$ref": "#/$defs/ordinary_read_result"},
+        {"$ref": "#/$defs/historical_read_result"},
+        {"$ref": "#/$defs/query_result"}
+      ]
+    },
+    "read_arguments": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id_or_title", "intent"],
+      "properties": {
+        "id_or_title": {"type": "string", "minLength": 1},
+        "intent": {"type": "string", "maxLength": 512, "minLength": 1},
+        "by": {"enum": ["any", "id", "history_id", "history_key", "history_topic"]},
+        "cites": {
+          "type": "array",
+          "items": {"type": "string", "maxLength": 128, "minLength": 1},
+          "maxItems": 16,
+          "uniqueItems": true
+        }
+      }
+    },
+    "query_arguments": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["query", "intent"],
+      "properties": {
+        "query": {"type": "string", "minLength": 1},
+        "intent": {"type": "string", "maxLength": 512, "minLength": 1},
+        "cites": {
+          "type": "array",
+          "items": {"type": "string", "maxLength": 128, "minLength": 1},
+          "maxItems": 16,
+          "uniqueItems": true
+        }
+      }
+    }
+  }
+}
