@@ -38,26 +38,26 @@ worker
 At `2026-12-01T00:15Z` (`2026-11-30 19:15 EST`), `agy models` returned `27` selectors, including `gemini-4-argon-{low,medium,high}`, `gemini-3.8-flash-{low,medium,high}`, and `gpt-oss-120b-medium`. At `2026-12-01T00:43Z` (`2026-11-30 19:43 EST`), `agy models` returned the `20` selectors verbatim below (with all `7` Argon, Gemini 3.8 Flash, and GPT-OSS 120B selectors removed):
 
 ```text
-gemini-4-neon-high             Gemini 4 Neon (High)
-gemini-4-neon-xhigh            Gemini 4 Neon (XHigh)
-gemini-4-neon-medium           Gemini 4 Neon (Medium)
-gemini-4-neon-low              Gemini 4 Neon (Low)
-gemini-4-carbon-medium         Gemini 4 Carbon (Medium)
-gemini-4-carbon-high           Gemini 4 Carbon (High)
-gemini-4-carbon-low            Gemini 4 Carbon (Low)
-gemini-4-hydrogen-high         Gemini 4 Hydrogen (High)
-gemini-4-hydrogen-xhigh        Gemini 4 Hydrogen (XHigh)
-gemini-4-hydrogen-medium       Gemini 4 Hydrogen (Medium)
-gemini-4-hydrogen-low          Gemini 4 Hydrogen (Low)
-gemini-pro-orchestrator-neon   Orchestrator (Neon)
-gemini-pro-orchestrator        Orchestrator (Carbon)
-gemini-pro-orchestrator-argon  Orchestrator (Argon)
-claude-opus-5-5-low            Claude Opus 5.5 (Low)
-claude-opus-5-5-medium         Claude Opus 5.5 (Medium)
-claude-opus-5-5-high           Claude Opus 5.5 (High)
-claude-sonnet-5-5-low          Claude Sonnet 5.5 (Low)
-claude-sonnet-5-5-medium       Claude Sonnet 5.5 (Medium)
-claude-sonnet-5-5-high         Claude Sonnet 5.5 (High)
+gemini-4-neon-high	Gemini 4 Neon (High)
+gemini-4-neon-xhigh	Gemini 4 Neon (XHigh)
+gemini-4-neon-medium	Gemini 4 Neon (Medium)
+gemini-4-neon-low	Gemini 4 Neon (Low)
+gemini-4-carbon-medium	Gemini 4 Carbon (Medium)
+gemini-4-carbon-high	Gemini 4 Carbon (High)
+gemini-4-carbon-low	Gemini 4 Carbon (Low)
+gemini-4-hydrogen-high	Gemini 4 Hydrogen (High)
+gemini-4-hydrogen-xhigh	Gemini 4 Hydrogen (XHigh)
+gemini-4-hydrogen-medium	Gemini 4 Hydrogen (Medium)
+gemini-4-hydrogen-low	Gemini 4 Hydrogen (Low)
+gemini-pro-orchestrator-neon	Orchestrator (Neon)
+gemini-pro-orchestrator	Orchestrator (Carbon)
+gemini-pro-orchestrator-argon	Orchestrator (Argon)
+claude-opus-5-5-low	Claude Opus 5.5 (Low)
+claude-opus-5-5-medium	Claude Opus 5.5 (Medium)
+claude-opus-5-5-high	Claude Opus 5.5 (High)
+claude-sonnet-5-5-low	Claude Sonnet 5.5 (Low)
+claude-sonnet-5-5-medium	Claude Sonnet 5.5 (Medium)
+claude-sonnet-5-5-high	Claude Sonnet 5.5 (High)
 ```
 
 | Model family | `00:15Z` count | `00:43Z` count | Docs page (`00:18Z`) | Disposition |
@@ -82,7 +82,7 @@ Raw fetch of `https://aistudio.google.com/docs/pricing` (`118,375` bytes), Stand
 | `gemini-4-argon` | `$4.00` | `$20.00` | `$0.20` | `$2.00 / $10.00 / $0.10` through 30 Nov 2026; `$4.00 / $20.00 / $0.20` starting 1 Dec 2026 (independent of Antigravity availability) |
 | `gemini-4-neon` | `$3.00` | `$15.00` | `$0.15` | Unchanged |
 | `gemini-4-hydrogen` | `$1.50` | `$7.50` | `$0.075` | Unchanged |
-| `gemini-3.8-flash` | `$0.75` | `$3.75` | `$0.075` | Through 31 Dec 2026; `$1.50 / $7.50 / $0.15` (matching Hydrogen) starting 1 Jan 2027 |
+| `gemini-3.8-flash` | `$0.75` | `$3.75` | `$0.075` | Through 31 Dec 2026; `$1.50 / $7.50` input/output (matching Hydrogen's input and output) and `$0.15` cached input (vs. Hydrogen's `$0.075`) starting 1 Jan 2027 |
 
 ## Native Antigravity role starts
 
