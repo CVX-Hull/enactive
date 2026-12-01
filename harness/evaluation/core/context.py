@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Sequence
 
 from .records import EvaluationError
-from .sources import HostEvent, read_json_file
+from .sources import HostEvent, background_requests, read_json_file
 
 PART_FIELDS = ('index', 'role', 'kind', 'bytes', 'sha256', 'tool_call_id', 'tool', 'state', 'image_index', 'source_id')
 
@@ -25,11 +25,14 @@ def replay_manifests(events: Sequence[HostEvent]) -> dict[str, dict]:
     """`request_id -> {parts, omitted_image_indexes, part_count, reused_prefix_parts, base_request_id}`
     for every manifest of one host, in trace order. A manifest that breaks the rule is an error."""
     replayed: dict[str, dict] = {}
+    background = background_requests(events)
     for event in events:
         if event.type != 'context-manifest':
             continue
         fields = event.fields
         request_id = fields.get('request_id')
+        if request_id in background:
+            continue
         base_id = fields.get('base_request_id')
         reused = fields.get('reused_prefix_parts', 0)
         if base_id is None:
@@ -131,7 +134,11 @@ def reconstruct_context(run_dir: Path, actor: str, events: Sequence[HostEvent], 
 
 def request_context(run_dir: Path, actor: str, events: Sequence[HostEvent], request_id: str) -> dict:
     """The exact replayed parts if the host recorded a manifest for `request_id`, else a reconstruction."""
-    if request_id.startswith('recall-'):
+    purpose = background_requests(events).get(request_id)
+    if purpose == 'reflection':
+        return dict(exact=False, actor=actor, request_id=request_id, parts=[], part_count=0,
+                    omitted_image_indexes=[], missing=['reflection_context_not_recorded'], purpose=purpose)
+    if purpose == 'recall':
         return dict(exact=False, actor=actor, request_id=request_id, parts=[], part_count=0,
                     omitted_image_indexes=[], missing=['recall_context_not_recorded'], request_role='recall')
     manifests = replay_manifests(events)

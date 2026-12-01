@@ -447,12 +447,12 @@ def test_summary_projects_only_the_selected_current_custodian_receipt(archive):
     for invalid in ('{', '[]', *(json.dumps(dict(receipt, **change)) for change in (
             dict(schema='campaign-receipt/4'), dict(session='c' * 32), dict(source_commit='different')))):
         path.write_text(invalid)
-        assert client.get(route).json() == baseline
+        assert client.get(route).json()['custodian_receipt'] is None
     path.write_text(json.dumps(dict(receipt, outcome='private fixture')))
     assert client.get(route).json() == dict(baseline, custodian_receipt=dict(expected, outcome=None))
     for change in (dict(schema=MANIFEST_SCHEMA + '-invalid'), dict(session='c' * 32), dict(source_commit='different')):
         manifest_path.write_text(json.dumps(dict(manifest, **change)))
-        assert client.get(route).json() == baseline
+        assert client.get(route).json()['custodian_receipt'] is None
 
 
 def test_summary_reports_complete_provider_cost_and_unpriced_attempts(archive):
@@ -526,8 +526,7 @@ def test_archived_memory_and_handoffs(tmp_path, legacy_player_archive):
     assert len(handoffs) == 1 and handoffs[0]['decisions_to_resume'] == 2 and handoffs[0]['carry_text'] == 'carry'
     assert handoffs[0]['carried_agenda'] is None
     (runs / 'mem' / 'actors' / '002' / 'agenda.json').write_text(json.dumps(agenda_document('Successor agenda', 2)))
-    agenda = client.get(f'/api/view/run/{SESSION}/handoffs').json()['handoffs'][0]['carried_agenda']
-    assert (agenda['cut_count'], agenda['active_count'], agenda['threads'][0]['title']) == (2, 1, 'Successor agenda')
+    assert client.get(f'/api/view/run/{SESSION}/handoffs').json()['handoffs'][0]['carried_agenda'] is None
     assert handoffs[0]['carried_ids'] == [first['id']] and handoffs[0]['carry_ratio'] == pytest.approx(0.25)
     # a human label that names a carried record is the identity check
     (data / 'labels.jsonl').write_text(json.dumps(dict(id='l', session=SESSION, seq_start=0, seq_end=0, target=first['id'],
@@ -773,8 +772,8 @@ def test_the_viewer_reads_only_manifests_of_a_supported_version(tmp_path):
     (tmp_path / 'runs').mkdir()
     current, unversioned, future, replaced = (tmp_path / 'runs' / name for name in ('current', 'unversioned', 'future', 'replaced'))
     # The immediately prior manifest is refused for a session the closed archive does not list.
-    for directory, manifest in ((current, dict(schema='campaign-run/14', session='1' * 32, context={})), (unversioned, dict(session='2' * 32)),
-            (future, dict(schema='campaign-run/15', session='3' * 32, context={})), (replaced, dict(schema='campaign-run/13', session='4' * 32, context={}))):
+    for directory, manifest in ((current, dict(schema='campaign-run/15', session='1' * 32, context={})), (unversioned, dict(session='2' * 32)),
+            (future, dict(schema='campaign-run/16', session='3' * 32, context={})), (replaced, dict(schema='campaign-run/14', session='4' * 32, context={}))):
         directory.mkdir()
         (directory / 'manifest.json').write_text(json.dumps(manifest))
     catalog = Catalog(tmp_path / 'root', (tmp_path / 'runs',), data_dir=data_directory(tmp_path))
@@ -794,7 +793,7 @@ def test_the_live_session_comes_from_a_supported_manifest(tmp_path):
     (run_dir / 'manifest.json').write_text(json.dumps(dict(session=SESSION)))
     evaluator = LiveEvaluator(run_dir, tmp_path / 'root', FakeBinding())
     assert evaluator.session() is None
-    (run_dir / 'manifest.json').write_text(json.dumps(dict(schema='campaign-run/14', session=SESSION, context={})))
+    (run_dir / 'manifest.json').write_text(json.dumps(dict(schema='campaign-run/15', session=SESSION, context={})))
     assert evaluator.session() == SESSION
 
 
@@ -836,6 +835,10 @@ def test_current_journal_hints_are_read_only_public_reports(tmp_path, schema):
         journal.record_call('hint-call',actor,'player_hint',args)
         hint = journal.hint('hint-call',actor,args['text'],[],args['intent'],args['cites'])
     run.call(actor,'player_hint',args,hint)
+    if schema != MANIFEST_SCHEMA:
+        from harness.evaluation.core.sources import archive_sessions
+        versions = archive_sessions()[session].combination.versions
+        run.host[actor][0].update(schema=versions['host'], telemetry_version=versions['host_telemetry'])
     run.finish(memory=store, labels=dict(world='farm') if schema != 'campaign-run/10' else {})
     sealed = {k: v for k, v in run.manifest.items() if k != 'context'}
     (directory/'manifest.json').write_text(json.dumps(run.manifest if schema == MANIFEST_SCHEMA else dict(sealed, schema=schema)))
@@ -877,10 +880,10 @@ def test_recorded_knowledge_projection_keeps_selection_delivery_and_public_calls
     delivery['kind'] = 'briefing'
     run.host[actor].append(delivery)
     run.call(actor, 'player_knowledge_read', dict(intent='inspect', cites=['fact-a'], id_or_title='passage-state', secret='credential'),
-             dict(schema='player-knowledge/4', resolution='state_key', resolved_from=None, records=[dict(id='fact-a', text='A fact')]))
+             dict(schema='player-knowledge/5', resolution='state_key', resolved_from=None, records=[dict(id='fact-a', text='A fact')]))
     run.call(actor, 'player_knowledge_read', dict(intent='Look for missing entry', cites=[], id_or_title='missing-entry'), dict(records=[]))
     run.call(actor, 'player_knowledge_query', dict(intent='search facts', cites=[], query='fact'),
-             dict(schema='player-knowledge/4', version='v18', grants_authority=False, identity='fact', resolution='query',
+             dict(schema='player-knowledge/5', version='v18', grants_authority=False, identity='fact', resolution='query',
                   resolved_from=None, hits=[dict(id='fact-a', kind='fact', subject=None, statement_kind='state', state_key='passage-state',
                   scope=dict(game='cdda', world=None), snippet='A fact', cited_by_articles=['article-a'], via='fuzzy',
                   status=['needs_review'], anchor='entry-state', anchor_display='Entry', when='while open',
@@ -902,7 +905,7 @@ def test_recorded_knowledge_projection_keeps_selection_delivery_and_public_calls
     Knowledge.from_dict(knowledge)
     (actor_dir/'delivered-knowledge.json').write_text(json.dumps(knowledge))
     snapshot_path = actor_dir/'delivered-knowledge.json'
-    frozen = dict(schema='player-host-inputs/5',session=SESSION,actor_id=actor,knowledge_updates=None,files={'delivered-knowledge.json':hashlib.sha256(snapshot_path.read_bytes()).hexdigest()})
+    frozen = dict(schema='player-host-inputs/6',session=SESSION,actor_id=actor,knowledge_updates=None,files={'delivered-knowledge.json':hashlib.sha256(snapshot_path.read_bytes()).hexdigest()})
     (actor_dir/'frozen.json').write_text(json.dumps(frozen))
     evaluate(directory,FakeBinding(),tmp_path/'root',created_wall=1.0)
     client = TestClient(create_app(Catalog(tmp_path/'root',(tmp_path/'runs',),data_dir=data_directory(tmp_path))))
@@ -987,7 +990,7 @@ def test_knowledge_exact_source_anchors_and_omissions(tmp_path):
     path.write_text(json.dumps(delivered_document('v1', [article_record('article', [long_id, 'fact'], title='Example', lead='x'*1100,
             body=[dict(text='y'*1100, facts=[long_id, 'fact'])]*21)],
         [fact_record('fact', [source_id, f'{"c"*32}-1', long_id, *(f'{"c"*32}-{n}' for n in range(2, 20))])])))
-    (path.parent/'frozen.json').write_text(json.dumps(dict(schema='player-host-inputs/5',session=SESSION,actor_id=actor,knowledge_updates=None,files={'delivered-knowledge.json':hashlib.sha256(path.read_bytes()).hexdigest()})))
+    (path.parent/'frozen.json').write_text(json.dumps(dict(schema='player-host-inputs/6',session=SESSION,actor_id=actor,knowledge_updates=None,files={'delivered-knowledge.json':hashlib.sha256(path.read_bytes()).hexdigest()})))
     evaluate(runs/'other',FakeBinding(),tmp_path/'root',created_wall=1.0)
     evaluate(runs/'reader',FakeBinding(),tmp_path/'root',created_wall=1.0)
     client=TestClient(create_app(Catalog(tmp_path/'root',(runs,),data_dir=data_directory(tmp_path))))
@@ -1100,14 +1103,23 @@ def published(articles, facts) -> tuple[list[dict], list[dict]]:
     return records[:len(articles)], records[len(articles):]
 
 
+def bind_opening_delivery(directory: Path, document: dict):
+    path = directory/'delivered-knowledge.json'
+    path.write_text(json.dumps(document))
+    manifest = directory/'manifest.json'
+    value = json.loads(manifest.read_text())
+    value.setdefault('files', {})[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    manifest.write_text(json.dumps(value))
+
+
 def delivered_document(version: str | None, articles=(), facts=(), coverage=COVERAGE, frame_clocks=None) -> dict:
-    return dict(schema='delivered-knowledge/4', version=version, commit=None if version is None else 'c' * 40,
+    return dict(schema='delivered-knowledge/5', version=version, commit=None if version is None else 'c' * 40,
         repository_id=None if version is None else 'd' * 40, coverage=coverage, frame_clocks=frame_clocks or {}, articles=list(articles), facts=list(facts),
-        history=dict(replaced={}, ended=[], retracted=[]))
+        history=dict(replaced={}, ended=[], retracted=[]), archive=dict(records=[]))
 
 
 def mission_run(directory: Path, settle: bool = True, **options):
-    """A run in the shapes of a `player-host/13` trace: priced responses, a held-back and an applied cut, a first
+    """A run in the shapes of a `player-host/14` trace: priced responses, a held-back and an applied cut, a first
     and a later knowledge update and a refused one, live curator sessions and exported versions."""
     run = Run(directory, **options)
     a = run.actor()
@@ -1192,7 +1204,7 @@ def curator_files(directory: Path) -> Path:
         (delivered / f'v{number}.json').write_text(json.dumps(mission_version(number)))
     (delivered / 'covered-prefix.json').write_text(json.dumps(dict(schema='curator-covered-prefix/1')))
     (delivered / 'v03.json').write_text('{}')
-    (directory / 'delivered-knowledge.json').write_text(json.dumps(delivered_document(None, coverage=None)))
+    bind_opening_delivery(directory, delivered_document(None, coverage=None))
     return root
 
 
@@ -1634,8 +1646,8 @@ def test_an_event_before_the_first_frame_has_no_anchor(mission):
     before = iso(BASE - 100)
     early = [dict(type='context-cut', wall_time=before, monotonic_ms=1.0, request_id='request-0', triggers=[], outcome='held-back', reason='uncovered',
             tokens_before=5, images_before=0),
-        dict(type='request-start', wall_time=before, monotonic_ms=2.0, request_id='request-0', logical_request_id='request-0'),
-        dict(type='response-complete', wall_time=before, monotonic_ms=3.0, request_id='request-0', usage_available=False, reported_provider='Endpoint A'),
+        dict(type='request-start', purpose='player', wall_time=before, monotonic_ms=2.0, request_id='request-0', logical_request_id='request-0'),
+        dict(type='response-complete', purpose='player', wall_time=before, monotonic_ms=3.0, request_id='request-0', usage_available=False, reported_provider='Endpoint A'),
         dict(type='tool-start', wall_time=before, monotonic_ms=4.0, request_id='request-0', tool_call_id='early', tool='player_knowledge_read', arguments={})]
     trace.write_text('\n'.join([start, *(json.dumps(e) for e in early), *rest]) + '\n')
     items = client.get('/api/view/run/mission/feed?limit=500').json()['items']
@@ -1724,7 +1736,7 @@ def test_telemetry_series_marks_cuts_at_their_requests_and_keeps_both_costs(miss
     assert body['response_by_endpoint'] == {'Endpoint A': 3, 'Endpoint B': 1}
     assert body['spend'] == dict(player_reported_usd='0.0082000005', player_estimated_usd=pytest.approx(0.04), spend_limit_usd=5.0, spend_complete=True,
         unpriced_requests=0, unpriced_recall_requests=0, curator_spent_usd='1.6714952', curator_spend_complete=False, curator_sessions_settled=2,
-        curator_sessions_total=3)
+        curator_sessions_total=3, unpriced_reflection_requests=0)
 
 
 def test_current_cut_reserve_and_tail_notice_telemetry(tmp_path, monkeypatch):
@@ -1867,7 +1879,7 @@ def test_delivered_knowledge_searches_scopes_and_pages(mission):
     assert [f['id'] for f in client.get(f'{route}?q=wait-state').json()['facts']['items']] == ['fact-b']
     # The files here are what the player itself accepts.
     for path in (*(root / 'delivered').glob('v[0-9].json'), root / 'delivered' / 'v10.json', root.parent / 'delivered-knowledge.json'):
-        assert Knowledge(path).value['schema'] == 'delivered-knowledge/4'
+        assert Knowledge(path).value['schema'] == 'delivered-knowledge/5'
     # The scope filter uses the delivered classes: world-bound (label withheld) or bound to no world.
     for scope, ids in (('world', ['fact-b', 'fact-other']), ('game', ['fact-a', 'fact-far'])):
         listed = client.get(f'{route}?scope={scope}').json()
@@ -1944,8 +1956,8 @@ def test_delivered_knowledge_shows_graph_flags_and_kinds_and_never_reads_private
     ])
     document = delivered_document('v12', articles, facts)
     document['history'] = dict(replaced={
-        'old-water-fact': dict(reason='restated', by=['boil-water']),
-        'tank-reading': dict(reason='changed', by=['tank-full']),
+        'old-water-fact': dict(reason='restated', by=['boil-water'], premise='ok'),
+        'tank-reading': dict(reason='changed', by=['tank-full'], premise='stale'),
     }, ended=['ended-fire'], retracted=[])
     Knowledge.from_dict(document)
     (root / 'delivered' / 'v12.json').write_text(json.dumps(document))
@@ -1992,8 +2004,8 @@ def test_delivered_knowledge_shows_graph_flags_and_kinds_and_never_reads_private
 def test_an_unreadable_delivered_version_is_listed_as_such_and_never_shown(mission):
     client, directory, root, _ = mission
     route = '/api/view/run/mission/delivered-knowledge'
-    for text, status in (('{"schema":"delivered-knowledge/4"', 'malformed'), (json.dumps(dict(schema='delivered-knowledge/2', articles=[], facts=[])), 'unsupported'),
-                         ('', 'empty'), (json.dumps(dict(schema='delivered-knowledge/4', articles={}, facts=[], frame_clocks={})), 'unsupported')):
+    for text, status in (('{"schema":"delivered-knowledge/5"', 'malformed'), (json.dumps(dict(schema='delivered-knowledge/2', articles=[], facts=[])), 'unsupported'),
+                         ('', 'empty'), (json.dumps(dict(schema='delivered-knowledge/5', articles={}, facts=[], frame_clocks={})), 'unsupported')):
         (root / 'delivered' / 'v12.json').write_text(text)
         body = client.get(route).json()
         row = next(v for v in body['versions'] if v['version'] == 'v12')
@@ -2013,9 +2025,9 @@ def test_odd_values_in_a_trace_or_a_version_never_break_the_new_routes(mission):
     trace = directory / 'actors' / '001' / 'host.jsonl'
     lines = trace.read_text().splitlines()
     odd = [dict(type='context-cut', outcome=['cut'], triggers='x', tokens_before=-1, tokens_after=1.5, request_id=7),
-        dict(type='response-complete', request_id='request-9', reported_cost_usd='NaN', reported_provider=dict(a=1), usage_available=True, usage=dict(input='x')),
-        dict(type='response-complete', request_id='request-10', reported_cost_usd='1e400', reported_provider='y' * 600, usage=[]),
-        dict(type='knowledge-delivery', kind='update', outcome='delivered', text='one line', version=['v'], article_ids=7),
+        dict(type='response-complete', purpose='player', request_id='request-9', reported_cost_usd='NaN', reported_provider=dict(a=1), usage_available=True, usage=dict(input='x')),
+        dict(type='response-complete', purpose='player', request_id='request-10', reported_cost_usd='1e400', reported_provider='y' * 600, usage=[]),
+        dict(type='knowledge-delivery', delivered_knowledge_schema='delivered-knowledge/5', kind='update', outcome='delivered', text='one line', version=['v'], article_ids=7),
         dict(type='tool-start', request_id='request-9', tool_call_id='t', tool='player_hint', arguments=dict(intent=5, actions='no')),
         dict(type='tool-result', request_id='request-9', tool_call_id='t', result=dict(structuredContent=dict(receipts=[1, dict(disposition=[])], source=3, reason={})))]
     trace.write_text('\n'.join([*lines[:-1], *(json.dumps(e) for e in odd)]) + '\n')
@@ -2050,6 +2062,10 @@ def test_a_sealed_pre_world_session_keeps_its_frozen_snapshot_readable(tmp_path)
     run.request(actor)
     run.finish()
     (directory/'manifest.json').write_text(json.dumps(dict(run.manifest, schema='campaign-run/10')))
+    trace = directory/'actors'/'001'/'host.jsonl'
+    events = [json.loads(line) for line in trace.read_text().splitlines()]
+    events[0].update(schema='player-host/8', telemetry_version=8)
+    trace.write_text(''.join(json.dumps(e) + '\n' for e in events))
     actor_dir = next((directory/'actors').iterdir())
     path = actor_dir/'delivered-knowledge.json'
     path.write_text(json.dumps(dict(schema='delivered-knowledge/1', version='v7', coverage=None, articles=[],
@@ -2064,7 +2080,7 @@ def test_a_sealed_pre_world_session_keeps_its_frozen_snapshot_readable(tmp_path)
     assert sealed['snapshot_status'] == 'verified' and sealed['snapshot']['version'] == 'v7'
     assert [item['id'] for item in sealed['snapshot']['items']] == ['fact-a']
     # The current versions are not this sealed session's.
-    (actor_dir/'frozen.json').write_text(json.dumps(dict(schema='player-host-inputs/5', session=session, actor_id=actor,
+    (actor_dir/'frozen.json').write_text(json.dumps(dict(schema='player-host-inputs/6', session=session, actor_id=actor,
         knowledge_updates=None, files={'delivered-knowledge.json': digest})))
     assert client.get(url, params=dict(actor=actor)).json()['snapshot_status'] == 'hash_unavailable'
 
@@ -2073,8 +2089,8 @@ def test_a_sealed_pre_world_session_keeps_its_frozen_snapshot_readable(tmp_path)
     ARCHIVED_SESSIONS['campaign-run/12'],
     '7a28b7bea730dce80c4ea14cbb16e421',  # indexed #896 seven-day-896-b-admission-10 campaign-run/12 + player-host/11
 ])
-@pytest.mark.parametrize('frozen_schema, knowledge_schema', [('player-host-inputs/5', 'delivered-knowledge/2'),
-    ('player-host-inputs/3', 'delivered-knowledge/1'), ('player-host-inputs/5', 'delivered-knowledge/4'), (None, None)])
+@pytest.mark.parametrize('frozen_schema, knowledge_schema', [('player-host-inputs/6', 'delivered-knowledge/2'),
+    ('player-host-inputs/3', 'delivered-knowledge/1'), ('player-host-inputs/6', 'delivered-knowledge/5'), (None, None)])
 def test_sealed_campaign_run_12_snapshot_hash_is_unavailable(tmp_path, session, frozen_schema, knowledge_schema):
     """S-MIGRATION, closed archive reads: a sealed `#889` or `#896` `campaign-run/12` session carries
     `delivered-knowledge/2`, which nothing reads now. Its snapshot is `hash_unavailable`, never verified as the
@@ -2117,7 +2133,7 @@ def test_sealed_campaign_run_12_snapshot_hash_is_unavailable(tmp_path, session, 
 
 
 def frozen_reader(tmp_path: Path, articles=(), facts=(), coverage=COVERAGE, *, session=SESSION, document=None, archived=False):
-    """A current run whose actor's verified frozen snapshot is a `delivered-knowledge/4` file of `articles` and `facts`,
+    """A current run whose actor's verified frozen snapshot is a `delivered-knowledge/5` file of `articles` and `facts`,
     also exported as its `v1`, beside another catalog run whose first frame (`OTHER_SESSION-1`) they may cite."""
     runs = tmp_path/'runs'
     other = Run(runs/'other', session=OTHER_SESSION)
@@ -2134,7 +2150,7 @@ def frozen_reader(tmp_path: Path, articles=(), facts=(), coverage=COVERAGE, *, s
     actor_dir = runs/'reader'/'actors'/'001'
     path = actor_dir/'delivered-knowledge.json'
     path.write_text(json.dumps(document if document is not None else delivered_document('v1', articles, facts, coverage=coverage)))
-    (actor_dir/'frozen.json').write_text(json.dumps(dict(schema='player-host-inputs/4' if archived else 'player-host-inputs/5', session=session, actor_id=actor, knowledge_updates=None,
+    (actor_dir/'frozen.json').write_text(json.dumps(dict(schema='player-host-inputs/4' if archived else 'player-host-inputs/6', session=session, actor_id=actor, knowledge_updates=None,
         files={'delivered-knowledge.json': hashlib.sha256(path.read_bytes()).hexdigest()})))
     exported = runs/'reader'/'curator-runner'/'delivered'
     exported.mkdir(parents=True)
@@ -2146,7 +2162,7 @@ def frozen_reader(tmp_path: Path, articles=(), facts=(), coverage=COVERAGE, *, s
 
 
 @pytest.mark.parametrize('session, archived', [*((session, True) for session in MULTI_DAY_SESSIONS),
-                                               (SESSION, False), (next(iter(MULTI_DAY_SESSIONS)), False)])
+                                               (SESSION, False)])
 def test_delivered_v3_reads_are_limited_to_the_approved_archive(tmp_path, session, archived):
     fact = dict(id='old-fact', claim_kind='instance_state', evidence_basis='observed',
                 condition_unverified=True, when=dict(note='while open', requires=dict(phase='late')),
@@ -2278,8 +2294,8 @@ def test_latest_provider_uses_chronologically_last_response_even_if_unlabelled(m
     trace = directory / 'actors' / '001' / 'host.jsonl'
     lines = trace.read_text().splitlines()
     extra = [
-        json.dumps(dict(type='request-start', wall_time=iso(BASE + 90), monotonic_ms=9e6, request_id='request-99', logical_request_id='request-99')),
-        json.dumps(dict(type='response-complete', wall_time=iso(BASE + 91), monotonic_ms=9.1e6, request_id='request-99',
+        json.dumps(dict(type='request-start', purpose='player', wall_time=iso(BASE + 90), monotonic_ms=9e6, request_id='request-99', logical_request_id='request-99')),
+        json.dumps(dict(type='response-complete', purpose='player', wall_time=iso(BASE + 91), monotonic_ms=9.1e6, request_id='request-99',
             usage_available=True, usage=dict(input=10, output=5, cacheRead=0, cacheWrite=0), reported_provider=None, reported_cost_usd='0.001')),
     ]
     trace.write_text('\n'.join([*lines[:-1], *extra, lines[-1]]) + '\n')
@@ -2292,13 +2308,13 @@ def test_delivered_knowledge_confirms_opening_briefing_delivery_for_initial(miss
     initial_version = json.loads((directory / 'delivered-knowledge.json').read_text()).get('version')
     trace = directory / 'actors' / '001' / 'host.jsonl'
     lines = trace.read_text().splitlines()
-    undelivered = json.dumps(dict(type='knowledge-delivery', kind='briefing', outcome='undelivered', version=initial_version,
+    undelivered = json.dumps(dict(type='knowledge-delivery', delivered_knowledge_schema='delivered-knowledge/5', kind='briefing', outcome='undelivered', version=initial_version,
         wall_time=iso(BASE + 0.4), monotonic_ms=4.0, receiving_player_request_id='request-1'))
     trace.write_text('\n'.join([lines[0], undelivered, *lines[1:]]) + '\n')
     # A row tagged undelivered is evidence of a missed placement, not of exposure.
     row = client.get('/api/view/run/mission/delivered-knowledge?version=initial').json()['version_chain'][0]
     assert row['delivery_status'] == 'undelivered' and row['deliveries'][0]['outcome'] == 'undelivered'
-    briefing = json.dumps(dict(type='knowledge-delivery', kind='briefing', outcome='delivered', version=initial_version,
+    briefing = json.dumps(dict(type='knowledge-delivery', delivered_knowledge_schema='delivered-knowledge/5', kind='briefing', outcome='delivered', version=initial_version,
         wall_time=iso(BASE + 0.5), monotonic_ms=5.0, receiving_player_request_id='request-1'))
     trace.write_text('\n'.join([lines[0], briefing, *lines[1:]]) + '\n')
     body = client.get('/api/view/run/mission/delivered-knowledge?version=initial').json()
@@ -2388,7 +2404,7 @@ def test_blinded_markers_drop_source_id_archived_facts_keep_type_and_anchors_omi
     # 4. Update event coverage in a /13 run blinds raw session names.
     trace = directory / 'actors' / '001' / 'host.jsonl'
     lines = trace.read_text().splitlines()
-    bad_update = json.dumps(dict(type='knowledge-delivery', kind='update', outcome='delivered', version='v9',
+    bad_update = json.dumps(dict(type='knowledge-delivery', delivered_knowledge_schema='delivered-knowledge/5', kind='update', outcome='delivered', version='v9',
         previous_version='v1', wall_time=iso(BASE + 5), monotonic_ms=50.0, receiving_player_request_id='request-3',
         coverage=dict(schema='curator-coverage/2', session='raw-secret-world-run', actor='001', last_step=5,
                       source_id='raw-secret-source'),
@@ -2535,7 +2551,7 @@ def test_v4_feed_joins_post_cut_briefing_by_actor_and_keeps_delivery_ids(tmp_pat
     assert [deliveries[f'v{i}']['delivery_kind'] for i in range(7)] == [
         'opening_briefing', 'post_cut_briefing', 'update', 'empty_suppressed', 'refused', 'undelivered', 'opening_briefing']
     assert (deliveries['v0']['leads_count'], deliveries['v0']['index_count']) == (1, 1)
-    assert (deliveries['v1']['leads_count'], deliveries['v1']['index_count']) == (3, 3)
+    assert (deliveries['v1']['leads_count'], deliveries['v1']['index_count']) == (3, 4)
     events = client.get(f'/api/view/run/{SESSION}/knowledge', params=dict(actor=actor)).json()['events']
     briefings = {event['version']: event for event in events if event['kind'] == 'briefing'}
     assert (briefings['v0']['leads'], briefings['v0']['index']) == ([dict(id='lead')], [dict(id='fact')])
@@ -2558,6 +2574,8 @@ def test_v4_coverage_wait_grows_under_one_trace_anchor_then_closes_at_cut(missio
     rows = [start]
 
     def add(kind, offset, **fields):
+        if kind in ('request-start', 'response-complete'):
+            fields.setdefault('purpose', 'player')
         rows.append(dict(type=kind, wall_time=iso(BASE + offset), monotonic_ms=10 + len(rows), **fields))
 
     def response(number, offset, tokens):
@@ -2604,8 +2622,19 @@ def agenda_document(title, cut_count=0):
         threads=[dict(id='water', title=title, status='active', notes='x' * 270, refs=['fact-water'] * 9)])
 
 
-def test_v4_agenda_projects_events_and_rooted_continuation_files(mission):
-    client, directory, _, actor = mission
+def test_archive_agenda_projects_events_and_rooted_continuation_files(tmp_path):
+    from harness.evaluation.core.sources import archive_sessions
+    session = 'f92b35a8c21d725d3a456da073f92b2b'
+    directory = tmp_path/'mission'
+    run = Run(directory, session=session)
+    actor = run.actor()
+    versions = archive_sessions()[session].combination.versions
+    run.host[actor][0].update(schema=versions['host'], telemetry_version=versions['host_telemetry'])
+    run.step(actor, 'observe', [], F('in_play', 3600))
+    run.finish()
+    (directory/'manifest.json').write_text(json.dumps(dict(run.manifest, schema=versions['manifest'])))
+    evaluate(directory, FakeBinding(), tmp_path/'root', created_wall=1.0)
+    client = TestClient(create_app(Catalog(tmp_path/'root', (tmp_path,), data_dir=data_directory(tmp_path))))
     trace = directory / 'actors' / '001' / 'host.jsonl'
     original = trace.read_text()
     append = [
@@ -2651,7 +2680,7 @@ def test_v4_service_tiers_and_top_costliest_use_the_unthinned_request_series(mis
         usage = Run.usage(total=0.7 if i == 3 else 0.0001)
         rows.extend([dict(type='response-service-tier', monotonic_ms=10 + i * 2, wall_time=wall, request_id=key,
                           applied_service_tier='flex' if i < 5 else 'priority'),
-                     dict(type='response-complete', monotonic_ms=11 + i * 2, wall_time=wall, request_id=key,
+                     dict(type='response-complete', purpose='player', monotonic_ms=11 + i * 2, wall_time=wall, request_id=key,
                           usage_available=True, usage=usage, reported_cost_usd=amount)])
     trace.write_text(''.join(json.dumps(row) + '\n' for row in rows))
     (second / 'host.jsonl').write_text(json.dumps(dict(start, actor_id='actor-two')) + '\n' +
@@ -2966,7 +2995,7 @@ def test_delivered_knowledge_aliases_opening_version_without_duplicate_missing_r
     opening['version'] = 'v8'
     opening['facts'] = [dict(id='f-open', subject='camp', text='Brazier warms shelter', scope=dict(world=None),
                              tags=['camp'], statement_kind='outcome', citation_source_ids=[])]
-    (directory / 'delivered-knowledge.json').write_text(json.dumps(opening))
+    bind_opening_delivery(directory, opening)
     root = directory / 'curator-runner'
     root.mkdir(exist_ok=True)
     (root / 'versions.jsonl').write_text(json.dumps(dict(
@@ -2974,7 +3003,7 @@ def test_delivered_knowledge_aliases_opening_version_without_duplicate_missing_r
         first_present_ended_wall=BASE, last_absent_began_wall='unknown', restored_from=None)) + '\n')
     trace = directory / 'actors' / '001' / 'host.jsonl'
     lines = trace.read_text().splitlines()
-    briefing = json.dumps(dict(type='knowledge-delivery', kind='briefing', outcome='delivered', version='v8',
+    briefing = json.dumps(dict(type='knowledge-delivery', delivered_knowledge_schema='delivered-knowledge/5', kind='briefing', outcome='delivered', version='v8',
         wall_time=iso(BASE + 0.5), monotonic_ms=5.0, receiving_player_request_id='request-1'))
     trace.write_text('\n'.join([lines[0], briefing, *lines[1:]]) + '\n')
 
@@ -3001,3 +3030,62 @@ def test_delivered_knowledge_aliases_opening_version_without_duplicate_missing_r
         (delivered_dir / f'v{num}.json').write_text(json.dumps(dict(opening, version=f'v{num}', facts=[])))
     evicted = client.get('/api/view/run/mission/delivered-knowledge?version=v8')
     assert evicted.status_code == 404 and evicted.json()['error'] == 'unknown_version'
+
+
+def test_working_state_metadata_uses_bound_inputs_and_separates_reflection_and_history(mission):
+    from tools.player_working_state import empty_working_state, serialize_working_state
+
+    client, directory, _, actor = mission
+    manifest_path = directory/'manifest.json'
+    manifest = json.loads(manifest_path.read_bytes())
+    private = 'private strategic situation sentinel'
+    board = serialize_working_state(dict(empty_working_state(), situation=private))
+    digest = hashlib.sha256(board).hexdigest()
+    (directory/'working-state.json').write_bytes(board)
+    manifest.setdefault('files', {})['working-state.json'] = digest
+    manifest_path.write_text(json.dumps(manifest))
+    actor_dir = directory/'actors'/'001'
+    (actor_dir/'working-state.json').write_bytes(board)
+    (actor_dir/'frozen.json').write_text(json.dumps(dict(schema='player-host-inputs/6', actor_id=actor,
+        session=SESSION, files={'working-state.json': digest})))
+    (directory/'agenda.json').write_text(json.dumps(agenda_document(private)))
+    trace = actor_dir/'host.jsonl'
+    rows = [json.loads(line) for line in trace.read_text().splitlines()]
+    reflection, player = 'request-9', 'request-4'
+    rows[-1:-1] = [
+        dict(type='request-start', request_id=reflection, purpose='reflection'),
+        dict(type='response-complete', request_id=reflection, purpose='reflection', reported_cost_usd='0.2'),
+        dict(type='working-state-commit', request_id=reflection, cause='reflection', base_version=0, version=1,
+             cut_count=0, active_count=1, tombstone_count=0, changed_nodes=1, working_state_sha256=digest, situation=private),
+        dict(type='working-state-reflection', request_id=reflection, outcome='applied', triggers=['decision_interval', private],
+             base_version=0, reserved_usd='0.2'),
+        dict(type='tail-notice', request_id=player, kinds=['spend-limit'], tokens=10,
+             working_state_version=1, working_state_sha256=digest),
+        dict(type='player-finish', request_id=player, working_state_sha256=digest, disposition='task_complete'),
+        dict(type='tool-start', request_id=player, tool_call_id='history', tool='player_knowledge_read',
+             arguments=dict(by='history_id', id_or_title=private, intent=private, cites=[private])),
+        dict(type='tool-result', request_id=player, tool_call_id='history', tool='player_knowledge_read',
+             result=dict(history=dict(version='v1', by='history_id', record_count=1, more=False, outcome='ok'))),
+    ]
+    rows[-1].update(requests=5, spent_usd='0.2082000005')
+    trace.write_text(''.join(json.dumps(dict(row, wall_time=row.get('wall_time', iso(BASE + 60)))) + '\n' for row in rows))
+    url = '/api/view/run/mission'
+    summary, feed, series, knowledge = [client.get(f'{url}/{route}') for route in (
+        'summary', 'feed', 'telemetry', f'knowledge?actor={actor}&request={player}')]
+    assert all(response.is_success and private not in response.text for response in (summary, feed, series, knowledge))
+    about = summary.json()
+    assert about['agenda'] is None
+    board_view = about['working_state']
+    assert board_view['initial']['working_state_sha256'] == digest
+    assert board_view['latest']['version'] == 1 and board_view['final']['working_state_sha256'] == digest
+    assert board_view['reflections'] == {'applied': 1}
+    spend = about['host_telemetry']
+    assert (spend['player_requests'], spend['reflection_requests'], spend['reported_cost_usd'], spend['spend_complete']) == (
+        4, 1, '0.2082000005', True)
+    assert {row['event'] for row in feed.json()['items'] if row['entry_kind'] == 'working_state'} == {
+        'working-state-commit', 'working-state-reflection', 'tail-notice', 'player-finish'}
+    assert next(row for row in series.json()['requests'] if row['request_id'] == reflection)['seq'] is None
+    reader = knowledge.json()
+    assert reader['initial_working_state']['version'] == 0
+    call = next(row for row in reader['calls'] if row['tool_call_id'] == 'history')
+    assert call['history']['record_count'] == 1 and call['returned_ids'] == []

@@ -19,6 +19,7 @@ from decimal import Context, Decimal, InvalidOperation
 import io
 import json
 import math
+import re
 from pathlib import Path
 import sqlite3
 import stat
@@ -28,7 +29,8 @@ from typing import Any
 from harness.evaluation.core.host import HostFacts, ToolCall, host_facts
 from harness.evaluation.core.metrics import nearest_rank
 from harness.evaluation.core.records import EvaluationError
-from harness.evaluation.core.sources import HOST_TELEMETRY, HostEvent, is_delivered_exposure, read_host, run_archive_entry
+from harness.evaluation.core.sources import (AGENDA_MANIFEST_SCHEMA, HOST_TELEMETRY, INPUTS_BY_MANIFEST, MANIFEST_SCHEMA, HostEvent,
+    archive_entry, attempt_purpose, background_requests, is_delivered_exposure, read_host, read_manifest)
 
 from .catalog import ID_LIMIT, RunInfo
 from .curator import read_file, read_rooted, rooted_entries, rooted_status
@@ -95,7 +97,7 @@ class Response:
     line: int
     request_id: str
     wall: float | None
-    is_recall: bool
+    purpose: str
     prompt_tokens: int | None
     input_tokens: int | None
     cache_read: int | None
@@ -136,6 +138,8 @@ class HostProjection:
     deliveries: list[Mark] = field(default_factory=list)
     coverage_waits: list[dict] = field(default_factory=list)
     agenda_events: list[Mark] = field(default_factory=list)
+    working_state_events: list[Mark] = field(default_factory=list)
+    telemetry_versions: dict[str, int | None] = field(default_factory=dict)
     applied_tiers: dict[tuple[str, str], str] = field(default_factory=dict)
     logical_requests: dict[tuple[str, str], str] = field(default_factory=dict)
     settled: dict[str, dict] = field(default_factory=dict)
@@ -152,7 +156,7 @@ def _tokens(usage: dict, key: str) -> int | None:
     return count(usage.get(key))
 
 
-def _response(actor: str, event: HostEvent, tier: str | None) -> Response | None:
+def _response(actor: str, event: HostEvent, tier: str | None, purpose: str) -> Response | None:
     f = event.fields
     request_id = identifier(f.get('request_id'))
     if request_id is None:
@@ -161,7 +165,7 @@ def _response(actor: str, event: HostEvent, tier: str | None) -> Response | None
     parts = [_tokens(usage, key) for key in ('input', 'cacheRead', 'cacheWrite')]
     cost = usage.get('cost') if isinstance(usage.get('cost'), dict) else {}
     total = cost.get('total')
-    return Response(actor, event.line, request_id, event.wall, request_id.startswith('recall-'),
+    return Response(actor, event.line, request_id, event.wall, purpose,
         None if not usage or any(p is None for p in parts) else sum(parts), *parts, _tokens(usage, 'output'),
         identifier(f.get('reported_provider'), LABEL_LIMIT), usd(f.get('reported_cost_usd')), usd(f.get('spent_usd')),
         float(total) if type(total) in (int, float) and math.isfinite(total) and total >= 0 else None, tier)
@@ -234,6 +238,15 @@ def briefing_world_rows(data):
     return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
 
 
+
+def briefing_rows(data, article_ids, name):
+    articles = set(i for i in article_ids if isinstance(i, str)) if isinstance(article_ids, list) else set()
+    world = [row for row in briefing_world_rows(data)
+             if ('lead' in row or (isinstance(row.get('id'), str) and row['id'] in articles)) == (name == 'leads')]
+    rows = data.get(name)
+    return world + [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else world
+
+
 def delivery_fields(f, *, applied_requests, delivered, undelivered, logical_requests=None):
     delta = _delivery_delta(f)
     changes = delta.get('changes_since') if isinstance(delta.get('changes_since'), dict) else delta
@@ -266,6 +279,8 @@ def delivery_fields(f, *, applied_requests, delivered, undelivered, logical_requ
 
     def entries(name, ids_field, prose_field):
         ids = f.get(ids_field)
+        if f.get('delivered_knowledge_schema') == 'delivered-knowledge/5' and f.get('kind') == 'briefing' and delta:
+            return len(briefing_rows(delta, ids if name == 'leads' else f.get('article_ids'), name))
         if world_rows and isinstance(ids, list):
             # Membership includes ID-only pins. Filed facts have no entry in index_ids.
             return len(ids)
@@ -325,8 +340,98 @@ def update_fields(f: dict, stated: dict) -> dict:
         summary=' · '.join(words) if words else None)
 
 
-def role(request_id: object) -> str:
-    return 'recall' if isinstance(request_id, str) and request_id.startswith('recall-') else 'player'
+BOARD_CAUSES = ('cut', 'reflection', 'handoff', 'finish')
+REFLECTION_OUTCOMES = ('applied', 'unchanged', 'discarded', 'failed', 'skipped')
+REFLECTION_REASONS = ('budget', 'timeout', 'provider', 'invalid_batch', 'stale', 'fenced')
+REFLECTION_TRIGGERS = ('cut_pending', 'decision_interval', 'premise_degraded')
+BOARD_COUNTS = ('version', 'base_version', 'cut_count', 'active_count', 'tombstone_count', 'changed_nodes')
+
+
+def digest(value):
+    return value if isinstance(value, str) and re.fullmatch(r'[0-9a-f]{64}', value) else None
+
+
+def working_state_event(kind, f):
+    common = dict(event=kind, request_id=identifier(f.get('request_id')))
+    if kind == 'working-state-commit':
+        cause = f.get('cause')
+        sha = digest(f.get('working_state_sha256'))
+        counts = {key: count(f.get(key)) for key in BOARD_COUNTS}
+        if cause in BOARD_CAUSES and sha is not None and None not in counts.values():
+            return dict(common, cause=cause, **counts, working_state_sha256=sha,
+                        tool_call_id=identifier(f.get('tool_call_id')))
+    elif kind == 'working-state-reflection':
+        outcome, reason = f.get('outcome'), f.get('reason')
+        triggers = f.get('triggers')
+        if outcome in REFLECTION_OUTCOMES:
+            return dict(common, outcome=outcome, reason=reason if reason in REFLECTION_REASONS else None,
+                base_version=count(f.get('base_version')), reserved_usd=f['reserved_usd'] if usd(f.get('reserved_usd')) is not None else None,
+                triggers=[t for t in REFLECTION_TRIGGERS if isinstance(triggers, list) and t in triggers])
+    elif kind in ('tail-notice', 'handoff', 'player-finish'):
+        sha = digest(f.get('working_state_sha256'))
+        if sha is not None:
+            if kind == 'tail-notice':
+                kinds = f.get('kinds')
+                common.update(version=count(f.get('working_state_version')), tokens=count(f.get('tokens')),
+                    kinds=[k for k in TAIL_NOTICE_KINDS if isinstance(kinds, list) and k in kinds])
+            else:
+                common.update(context_id=identifier(f.get('context_id')), tool_call_id=identifier(f.get('tool_call_id')))
+            return dict(common, working_state_sha256=sha)
+    return None
+
+
+def run_manifest(info):
+    if info.run_dir is not None:
+        try:
+            value = read_manifest(info.run_dir)
+        except (EvaluationError, OSError):
+            return None
+        if value.get('session') == info.session:
+            return value
+    return None
+
+
+def working_state_input(run_dir, parts, bindings):
+    """Metadata from the exact frozen Board bytes, when present and bound by the admitted inputs."""
+    state, snapshot, data = read_rooted(run_dir, *parts, 'working-state.json')
+    if state != 'available' or not isinstance(bindings, dict) or snapshot['sha256'] != bindings.get('working-state.json'):
+        return None
+    _, value = _document((state, snapshot, data))
+    if not isinstance(value, dict) or value.get('schema') != 'player-working-state/1':
+        return None
+    version, cuts = count(value.get('version')), count(value.get('cut_count'))
+    nodes, tombstones = value.get('nodes'), value.get('tombstones')
+    if (version is None or cuts is None or cuts > version or not isinstance(tombstones, list)
+            or not isinstance(nodes, list) or any(not isinstance(node, dict) or 'terminal_cut' not in node for node in nodes)):
+        return None
+    return dict(version=version, cut_count=cuts, active_count=sum(node['terminal_cut'] is None for node in nodes),
+        tombstone_count=len(tombstones), working_state_sha256=snapshot['sha256'])
+
+
+def actor_working_state(run_dir, directory, actor, session, manifest_schema):
+    if manifest_schema != MANIFEST_SCHEMA:
+        return None
+    parts = ('actors', directory)
+    _, frozen = _document(read_rooted(run_dir, *parts, 'frozen.json'))
+    if (isinstance(frozen, dict) and (frozen.get('schema'), frozen.get('actor_id'), frozen.get('session'))
+            == (INPUTS_BY_MANIFEST[manifest_schema][0], actor, session)):
+        return working_state_input(run_dir, parts, frozen.get('files'))
+    return None
+
+
+def working_state_summary(info, host):
+    manifest = run_manifest(info)
+    if manifest is None or manifest['schema'] != MANIFEST_SCHEMA:
+        return None
+    events = host.working_state_events if host else []
+    commits = [mark for mark in events if mark.fields['event'] == 'working-state-commit']
+    terminal = next((mark for mark in reversed(events) if mark.fields['event'] == 'player-finish'), None)
+    reflections = Counter(mark.fields['outcome'] for mark in events if mark.fields['event'] == 'working-state-reflection')
+    initial = working_state_input(info.run_dir, (), manifest.get('files'))
+    return dict(schema='player-working-state/1', initial=initial,
+        latest=None if not commits else dict(**commits[-1].fields, actor=commits[-1].actor, wall_time=commits[-1].wall),
+        final=None if terminal is None else dict(**terminal.fields, actor=terminal.actor, wall_time=terminal.wall),
+        commits_count=len(commits), reflections=dict(reflections))
 
 
 def agenda(value):
@@ -364,7 +469,8 @@ def _agenda_directories(run_dir):
 
 def agenda_for_actor(info, actor, *, previous_actor=None):
     run_dir = info.run_dir
-    if run_dir is None:
+    manifest = run_manifest(info)
+    if manifest is None or manifest['schema'] != AGENDA_MANIFEST_SCHEMA:
         return None
     names = _agenda_directories(run_dir)
     directory = None
@@ -383,6 +489,9 @@ def agenda_for_actor(info, actor, *, previous_actor=None):
 
 
 def agenda_summary(info, host):
+    manifest = run_manifest(info)
+    if manifest is None or manifest['schema'] != AGENDA_MANIFEST_SCHEMA:
+        return None
     initial = read_agenda(info.run_dir, 'agenda.json')
     final = read_agenda(info.run_dir, 'agenda-final.json')
     if final is None and info.run_dir is not None:
@@ -400,10 +509,11 @@ def agenda_summary(info, host):
 def coverage_waits(actor, index, events, responses, *, is_last_actor: bool = True):
     """A held-back event starts a span. Ordinary requests extend it until the next cut or actor settlement."""
     waits, opening, requests, peak = [], None, {}, None
-    prompts = {r.line: r.prompt_tokens for r in responses if not r.is_recall}
+    prompts = {r.line: r.prompt_tokens for r in responses if r.purpose == 'player'}
+    background = background_requests(events)
     request_peaks: dict[str, int] = {}
     for response in responses:
-        if not response.is_recall and response.prompt_tokens is not None:
+        if response.purpose == 'player' and response.prompt_tokens is not None:
             request_peaks[response.request_id] = max(request_peaks.get(response.request_id, 0), response.prompt_tokens)
 
     def finish(ending, ended_by):
@@ -428,7 +538,7 @@ def coverage_waits(actor, index, events, responses, *, is_last_actor: bool = Tru
             finish(event, event.type)
             opening = None
             continue
-        if event.type == 'context-cut':
+        if event.type == 'context-cut' and request_id not in background:
             outcome = CUT_OUTCOMES.get(identifier(fields.get('outcome')))
             if outcome == 'held_back':
                 edge = (fields.get('reason'), fields.get('covered_through_operation_id'))
@@ -447,7 +557,7 @@ def coverage_waits(actor, index, events, responses, *, is_last_actor: bool = Tru
                         peak = max(tokens, peak or 0)
                 finish(event, 'cut')
                 opening = None
-        if opening is not None and request_id and role(request_id) == 'player':
+        if opening is not None and request_id and request_id not in background:
             if event.type in ('request-start', 'response-complete'):
                 requests.setdefault(request_id, None)
                 tokens = prompts.get(event.line)
@@ -458,7 +568,8 @@ def coverage_waits(actor, index, events, responses, *, is_last_actor: bool = Tru
     return waits
 
 
-def project(actors: list[tuple[str, str, tuple[HostEvent, ...]]], untraced: tuple[str, ...] = ()) -> HostProjection:
+def project(actors: list[tuple[str, str, tuple[HostEvent, ...]]], untraced: tuple[str, ...] = (), *,
+            manifest_schema: str | None = None) -> HostProjection:
     """`actors` is (directory name, actor ID, events) in directory order; `untraced` names the directories without any."""
     out = HostProjection(tuple(a for _, a, _ in actors), {d: a for d, a, _ in actors},
         {a: index for index, (_, a, _) in enumerate(actors)}, untraced=untraced)
@@ -467,8 +578,11 @@ def project(actors: list[tuple[str, str, tuple[HostEvent, ...]]], untraced: tupl
     for index, (_, actor, events) in enumerate(actors):
         host_telemetry = (events[0].fields.get('telemetry_version')
             if events and events[0].type == 'host-start' and type(events[0].fields.get('telemetry_version')) is int else None)
+        out.telemetry_versions[actor] = host_telemetry
+        background = background_requests(events)
         logical = {request: (identifier(e.fields.get('logical_request_id')) or request) for e in events
-                   if e.type == 'request-start' if (request := identifier(e.fields.get('request_id'))) is not None}
+                   if e.type == 'request-start' if (request := identifier(e.fields.get('request_id'))) is not None
+                   and request not in background}
         out.logical_requests.update({(actor, request): target for request, target in logical.items()})
         applied = {logical.get(request, request) for e in events if e.type == 'context-cut' and e.fields.get('outcome') in ('cut', 'applied')
                    if (request := identifier(e.fields.get('request_id'))) is not None}
@@ -483,20 +597,26 @@ def project(actors: list[tuple[str, str, tuple[HostEvent, ...]]], untraced: tupl
         priced: Counter = Counter()
         for event in events:
             f = event.fields
+            if manifest_schema == MANIFEST_SCHEMA and (meta := working_state_event(event.type, f)):
+                out.working_state_events.append(Mark(actor, index, event.line, event.wall, meta))
             if event.type == 'request-start':
                 started[identifier(f.get('request_id'))] += 1
             elif event.type == 'response-complete':
                 out.prices_recorded |= 'reported_cost_usd' in f
                 out.endpoints_recorded |= 'reported_provider' in f
-                response = _response(actor, event, tiers.get(identifier(f.get('request_id'))))
+                response = _response(actor, event, tiers.get(identifier(f.get('request_id'))), attempt_purpose(f, host_telemetry))
                 answered[None if response is None else response.request_id] += 1
                 if response is not None:
                     priced[response.request_id] += response.reported_usd is not None
                     actor_responses.append(response)
                     out.responses.append(response)
                     out.by_request[(actor, response.request_id)] = response
-            elif event.type == 'context-cut':
-                out.cuts.append(Mark(actor, index, event.line, event.wall, cut_fields(f)))
+            elif event.type == 'context-cut' and identifier(f.get('request_id')) not in background:
+                fields = cut_fields(f)
+                if manifest_schema == MANIFEST_SCHEMA:
+                    fields.update({k: count(f.get(k)) if fields['outcome'] == 'applied' else None
+                                   for k in ('working_state_version', 'working_state_cut_count')})
+                out.cuts.append(Mark(actor, index, event.line, event.wall, fields))
             elif event.type == 'spend-reserve-reached':
                 amounts = {key: usd(f.get(key)) for key in RESERVE_AMOUNTS}
                 out.spend_reserves.append(Mark(actor, index, event.line, event.wall, dict(
@@ -508,7 +628,9 @@ def project(actors: list[tuple[str, str, tuple[HostEvent, ...]]], untraced: tupl
                 if isinstance(kinds, list):
                     out.tail_notice_kinds.update(kind for kind in kinds if kind in TAIL_NOTICE_KINDS)
             elif event.type in ('knowledge-delivery', 'knowledge-undelivered') and f.get('kind') in ('update', 'briefing'):
-                delivered = event.type == 'knowledge-delivery' and is_delivered_exposure(f, host_telemetry)
+                if (f.get('receiving_player_request_id') or f.get('request_id')) in background:
+                    continue
+                delivered = event.type == 'knowledge-delivery' and is_delivered_exposure(f, host_telemetry, background)
                 delivery = delivery_fields(f, applied_requests=applied, delivered=delivered,
                                            undelivered=event.type == 'knowledge-undelivered', logical_requests=logical)
                 mark = Mark(actor, index, event.line, event.wall, delivery)
@@ -519,7 +641,7 @@ def project(actors: list[tuple[str, str, tuple[HostEvent, ...]]], untraced: tupl
                     out.briefings.append(mark)
                 if delivered:
                     out.latest_version = delivery['knowledge_version'] or out.latest_version
-            elif event.type == 'player-agenda':
+            elif event.type == 'player-agenda' and manifest_schema == AGENDA_MANIFEST_SCHEMA:
                 state = agenda(f.get('agenda'))
                 if state is not None:
                     out.agenda_events.append(Mark(actor, index, event.line, event.wall, dict(
@@ -532,15 +654,16 @@ def project(actors: list[tuple[str, str, tuple[HostEvent, ...]]], untraced: tupl
                     out.refusals[(actor, identifier(f.get('request_id')), identifier(f.get('tool_call_id')))] = reason
             elif event.type == 'settled':
                 out.settled[actor] = {key: f.get(key) for key in
-                    ('player_requests', 'recall_requests', 'spent_usd', 'unpriced_requests', 'unpriced_recall_requests')}
-                if host_telemetry == HOST_TELEMETRY:
+                    ('requests', 'player_requests', 'recall_requests', 'spent_usd', 'unpriced_requests', 'unpriced_recall_requests')}
+                if host_telemetry in (13, HOST_TELEMETRY):
                     for key in ('recall_requests', 'unpriced_recall_requests'):
                         out.settled[actor][key] = f.get(key, 0)
         out.coverage_waits.extend(coverage_waits(actor, index, events, actor_responses, is_last_actor=index == len(actors) - 1))
         out.starts[actor], out.unpriced[actor] = Counter(), Counter()
         for request_id, number in started.items():
-            out.starts[actor][role(request_id)] += number
-            out.unpriced[actor][role(request_id)] += max(0, number - priced[request_id])
+            purpose = background.get(request_id, 'player')
+            out.starts[actor][purpose] += number
+            out.unpriced[actor][purpose] += max(0, number - priced[request_id])
         out.unmatched[actor] = sum(max(0, number - started[request_id]) for request_id, number in answered.items())
     return out
 
@@ -573,7 +696,10 @@ def _state(status: Any) -> tuple | None:
 
 
 def _project_run(info: RunInfo, run_dir: Path, directories: list[str]) -> HostProjection | None:
-    entry = run_archive_entry(run_dir)
+    manifest = read_manifest(run_dir)
+    if manifest.get('session') != info.session:
+        raise EvaluationError(f'{run_dir}: manifest session differs from the evaluation record')
+    entry = archive_entry(manifest)
     actors, untraced = [], []
     for name in directories:
         state, _, data = read_rooted(run_dir, 'actors', name, 'host.jsonl')
@@ -590,7 +716,7 @@ def _project_run(info: RunInfo, run_dir: Path, directories: list[str]) -> HostPr
         actors.append((name, actor, events))
     if len({actor for _, actor, _ in actors}) != len(actors):
         raise EvaluationError('an actor appears in two host traces')
-    return project(actors, tuple(untraced)) if actors else None
+    return project(actors, tuple(untraced), manifest_schema=manifest['schema']) if actors else None
 
 
 def read(info: RunInfo) -> HostProjection | None:
@@ -604,7 +730,8 @@ def read(info: RunInfo) -> HostProjection | None:
             directories = _actor_directories(run_dir)
         except OSError:
             return None
-        stamp = tuple((name, _state(rooted_status(run_dir, 'actors', name, 'host.jsonl'))) for name in directories)
+        stamp = (_state(rooted_status(run_dir, 'manifest.json')),
+                 tuple((name, _state(rooted_status(run_dir, 'actors', name, 'host.jsonl'))) for name in directories))
         cached = _cache.get(run_dir)
         if cached is not None and cached[0] == (info.session, stamp):
             return cached[1]
@@ -687,12 +814,18 @@ def spend(host: HostProjection) -> dict:
     reported = [r.reported_usd for r in host.responses if r.reported_usd is not None]
     spent: list[Decimal] = []
     totals: dict[str, Any] = dict(player_requests=0, recall_requests=0, unpriced_requests=0, unpriced_recall_requests=0)
+    reflection_requests = unpriced_reflection = 0
     complete = not host.untraced
     for actor in host.actors:
         mine = [r for r in host.responses if r.actor == actor]
         settled = host.settled.get(actor)
         observed = dict(player_requests=host.starts[actor]['player'], recall_requests=host.starts[actor]['recall'],
             unpriced_requests=host.unpriced[actor]['player'], unpriced_recall_requests=host.unpriced[actor]['recall'])
+        current = host.telemetry_versions.get(actor) == HOST_TELEMETRY
+        if current:
+            reflection_requests += host.starts[actor]['reflection']
+            unpriced_reflection += host.unpriced[actor]['reflection']
+            observed['unpriced_requests'] += host.unpriced[actor]['reflection']
         total = None if settled is None else usd(settled['spent_usd'])
         stated = {} if settled is None else {key: count(settled[key]) for key in totals}
         if (settled is not None and settled['spent_usd'] is None and not any(host.starts[actor].values())
@@ -705,7 +838,8 @@ def spend(host: HostProjection) -> dict:
                 value = observed[key]
             totals[key] += value
         if (settled is None or total != own or any(stated[key] != observed[key] for key in totals)
-                or any(host.unpriced[actor].values()) or host.unmatched[actor]):
+                or any(host.unpriced[actor].values()) or host.unmatched[actor]
+                or current and settled.get('requests') != sum(host.starts[actor].values())):
             complete = False
         if total is None:
             total = next((r.spent_usd for r in reversed(mine) if r.spent_usd is not None), None)
@@ -715,12 +849,13 @@ def spend(host: HostProjection) -> dict:
         totals.update(unpriced_requests=None, unpriced_recall_requests=None)
     return dict(reported_cost_usd=usd_text(usd_sum(reported)) if reported else None,
         spent_usd=usd_text(usd_sum(spent)) if spent else None, **totals,
+        reflection_requests=reflection_requests, unpriced_reflection_requests=unpriced_reflection if host.prices_recorded else None,
         spend_complete=complete if host.prices_recorded else None)
 
 
 def token_summary(host: HostProjection) -> dict:
     """Prompt sizes are the player's own requests; the cache share is over every response with usage, recall included."""
-    prompts = [r.prompt_tokens for r in host.responses if not r.is_recall and r.prompt_tokens is not None]
+    prompts = [r.prompt_tokens for r in host.responses if r.purpose == 'player' and r.prompt_tokens is not None]
     used = [r for r in host.responses if r.prompt_tokens is not None]
     total = sum(r.prompt_tokens for r in used)
     return dict(latest_prompt_tokens=prompts[-1] if prompts else None,
@@ -735,7 +870,7 @@ def tail_notice_summary(host: HostProjection | None) -> dict:
 
 
 def service_tiers(host):
-    player = [r.applied_service_tier for r in host.responses if not r.is_recall and r.applied_service_tier] if host else []
+    player = [r.applied_service_tier for r in host.responses if r.purpose == 'player' and r.applied_service_tier] if host else []
     return dict(player=dict(Counter(player)), latest_player_tier=player[-1] if player else None)
 
 
@@ -764,9 +899,12 @@ def summary(host: HostProjection | None) -> dict | None:
         mark = applied[-1]
         latest = dict({key: mark.fields[key] for key in ('request_id', 'knowledge_version', 'tokens_before', 'tokens_after',
             'images_before', 'images_after', 'removed_turns', 'triggers', *CUT_DETAIL_FIELDS)}, wall_time=mark.wall)
+        for key in ('working_state_version', 'working_state_cut_count'):
+            if mark.fields.get(key) is not None:
+                latest[key] = mark.fields[key]
     by_result = Counter(mark.fields['cut_result'] for mark in applied)
     reserve = host.spend_reserves[-1] if host.spend_reserves else None
-    return dict(**spend(host), response_by_endpoint=endpoints(host), latest_provider=latest_provider(host),
+    return dict(**spend(host), telemetry_version=next(iter(host.telemetry_versions.values()), None), response_by_endpoint=endpoints(host), latest_provider=latest_provider(host),
         context_cuts=dict(applied=len(applied), held_back=sum(c.fields['outcome'] == 'held_back' for c in host.cuts),
             latest=latest, uncovered_cuts=sum((mark.fields['uncovered_turns'] or 0) > 0 for mark in applied),
             uncovered_turns_total=sum(mark.fields['uncovered_turns'] or 0 for mark in applied), by_result={result: by_result[result] for result in CUT_RESULTS}),
@@ -805,10 +943,10 @@ def telemetry(info: RunInfo, connection: sqlite3.Connection) -> dict:
     waits: list[dict] = []
     reserves = host.spend_reserves if host is not None else []
     if host is not None:
-        rows = [dict(request_id=r.request_id, actor=r.actor, seq=seq(r.wall), wall=r.wall, prompt_tokens=r.prompt_tokens,
+        rows = [dict(request_id=r.request_id, actor=r.actor, seq=seq(r.wall) if r.purpose != 'reflection' else None, wall=r.wall, prompt_tokens=r.prompt_tokens,
             cache_read=r.cache_read, cache_write=r.cache_write, output_tokens=r.output_tokens,
             reported_provider=r.reported_provider, reported_cost_usd=None if r.reported_usd is None else usd_text(r.reported_usd),
-            estimated_dollars=r.estimated_dollars, is_recall=r.is_recall, applied_service_tier=r.applied_service_tier) for r in host.responses]
+            estimated_dollars=r.estimated_dollars, purpose=r.purpose, is_recall=r.purpose == 'recall', applied_service_tier=r.applied_service_tier) for r in host.responses]
         # A request that was retried answers more than once; a cut belongs to its first answer.
         position: dict[tuple[str, str], int] = {}
         for index, r in enumerate(host.responses):
@@ -827,6 +965,8 @@ def telemetry(info: RunInfo, connection: sqlite3.Connection) -> dict:
             rows.append(dict(request_id=request_id, actor=actor, seq=seq(wall), wall=wall,
                 prompt_tokens=None if any(v is None for v in known) else sum(known), cache_read=cache_read, cache_write=cache_write,
                 output_tokens=output, reported_provider=None, reported_cost_usd=None, estimated_dollars=dollars,
+                purpose=None if info.facts.get('manifest_schema') == MANIFEST_SCHEMA else
+                    'recall' if request_id.startswith('recall-') else 'player',
                 is_recall=request_id.startswith('recall-'), applied_service_tier=None))
         money, by_endpoint = {}, {}
     marked = {c['index'] + offset for c in cuts if c['index'] is not None and c['outcome'] == 'applied'
@@ -858,6 +998,7 @@ def telemetry(info: RunInfo, connection: sqlite3.Connection) -> dict:
         spend=dict(player_reported_usd=money.get('reported_cost_usd'), player_estimated_usd=info.dollars,
             spend_limit_usd=info.facts.get('spend_allowance_usd'), spend_complete=money.get('spend_complete'),
             unpriced_requests=money.get('unpriced_requests'), unpriced_recall_requests=money.get('unpriced_recall_requests'),
+            unpriced_reflection_requests=money.get('unpriced_reflection_requests'),
             curator_spent_usd=curator.get('spent_usd'), curator_spend_complete=curator.get('spend_complete'),
             curator_sessions_settled=curator.get('sessions_settled'), curator_sessions_total=curator.get('sessions_total')))
 

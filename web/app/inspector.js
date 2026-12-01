@@ -1,12 +1,13 @@
 // Step Inspector: everything mechanical about one step, in a drawer over the story, below the Mission Control bar.
 import {html, useEffect, useRef, useState, Pv, Insufficient, ShareBar, Swatch, bytes, count, keyText, label} from './ui.js';
 import {store, set, runPath, viewerGet} from './data.js';
-import {agendaAt, toolLabel, sourceReadText} from './continuity.js';
+import {agendaAt, toolLabel, sourceReadText, hasWorkingState, workingStateAt, workingStateText} from './continuity.js';
 
 const PART_COLOURS = ['--series-1', '--p-claim', '--teal', '--watch', '--violet', '--series-2', '--quiet'];
 
 /** What one request carried, by kind of part. `exact` contexts are replayed from the recorded manifest. */
 export function ContextComposition({context}) {
+  if (context.purpose === 'reflection') return html`<${Insufficient}>Reflection request context is unavailable.<//>`;
   const kinds = Object.entries(context.bytes_by_kind || {});
   const images = (context.parts || []).filter(p => p.kind === 'image');
   const colour = i => PART_COLOURS[i % PART_COLOURS.length];
@@ -72,7 +73,9 @@ function Body({entry, handoffs}) {
       <dt>Provider-reported cost</dt><dd>${entry.reported_cost_usd === null ? 'unavailable' : `$${entry.reported_cost_usd}`}</dd><dt>Endpoint</dt><dd>${shown(entry.reported_provider)}</dd>
       <dt>Service tier</dt><dd>${shown(entry.applied_service_tier)}</dd></dl>
       <p class="note">One request may issue several calls; its tokens and cost are the request's, not this call's alone.</p></section>
-    <${AgendaSnapshot} entry=${entry} handoffs=${handoffs} />
+    ${hasWorkingState(store.summary) ? html`<section id="inspect-working-state"><h3>Working state at this request <${Pv} source="recorded" detail="host trace" /></h3>
+      <p>${workingStateText(workingStateAt(entry.seq, store.feed, store.summary, entry.order).state)}</p></section>`
+      : store.summary?.agenda ? html`<${AgendaSnapshot} entry=${entry} handoffs=${handoffs} />` : null}
     <section><h3>Identity</h3><dl class="kv wide ids"><dt>Step</dt><dd>${entry.seq === null ? 'unavailable' : `${entry.seq}${entry.exact_step ? '' : ' (the latest before it; this call made no step)'}`}</dd><dt>Decision of the step</dt><dd>${shown(entry.step_decision)}</dd><dt>Decision of the call</dt><dd>${shown(entry.decision)}</dd>
       ${[['source_id', 'Source'], ['operation_id', 'Operation'], ['request_id', 'Request'], ['tool_call_id', 'Tool call'], ['actor', 'Actor']].map(([key, name]) => html`<dt>${name}</dt><dd class="mono wrapany">${shown(entry[key])}</dd>`)}</dl></section>
     <section><h3>Context composition</h3>${entry.request_id ? html`<${RequestContext} key=${entry.id} run=${store.runId} requestId=${entry.request_id} actor=${entry.actor} />` : html`<${Insufficient}>No request is recorded for this step.<//>`}</section></div>`;

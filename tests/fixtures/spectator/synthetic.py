@@ -1,15 +1,15 @@
 """Synthetic `spectator-view/4` projections for the page tests, built around the captured steps and requests.
 
 The captured fixture run predates the trace fields these routes show, so nothing here is a real response: intents, costs,
-endpoints, cuts, coverage waits, knowledge deliveries, the player's agenda, its source reads, the handoff and every
+endpoints, cuts, coverage waits, knowledge deliveries, the player's working state, its source reads, the handoff and every
 curator figure are invented, and shaped like the viewer's contract (harness/viewer/feed.py, telemetry.py, delivered.py,
 curator_ops.py and curator_runner.py). Standard library only.
 
 The live run's story, by step:
-  2 opening briefing v1 · 20 agenda set · 30 source re-read (player saw it as s01) · 40 cut, post-cut briefing v1
-  50 agenda status · 60 live delta v2 · 65/66 knowledge query and read · 75 handoff 001 → 002
-  78-80 coverage wait, closed by the uncovered rescue cut at 80 (#1037) with briefing v2 · 90 agenda upsert
-  110 v3 adopted (empty-suppressed) · 120 cut, no briefing · 130 agenda cleared · 140 v4 refused · 160 cut, briefing v2
+  2 opening briefing v1 · 20 Board commit · 30 source re-read (player saw it as s01) · 40 cut, post-cut briefing v1
+  50 reflection · 60 live delta v2 · 65/66 knowledge query and read · 75 handoff 001 → 002
+  78-80 coverage wait, closed by the uncovered rescue cut at 80 (#1037) with briefing v2 · 90 Board commit
+  110 v3 adopted (empty-suppressed) · 120 cut, no briefing · 130 Board commit · 140 v4 refused · 160 cut, briefing v2
   170 live delta v6 after v5 (v5 superseded) · 200 cut, briefing v6 · 215 v7 undelivered · 225 coverage wait, still open
   v8 is published by the curator and never exported.
 """
@@ -129,17 +129,19 @@ def delivery(step: dict, offset: int, kind: str, version: str, **extra) -> dict:
     return milestone(step, offset, 'knowledge_delivery', **fields)
 
 
-def agenda(threads: list[tuple[str, str, str]], cuts: int) -> dict:
-    rows = [dict(id=i, title=t, status=s, refs=[]) for i, t, s in threads]
-    return dict(cut_count=cuts, thread_count=len(rows), active_count=sum(r['status'] in ('active', 'paused') for r in rows), threads=rows)
-
-
-AGENDA = {20: ('upsert', agenda([('water', 'Find a water source', 'active'), ('shelter', 'Secure the shelter', 'active')], 0)),
-          50: ('set_status', agenda([('water', 'Find a water source', 'done'), ('shelter', 'Secure the shelter', 'active')], 1)),
-          90: ('upsert', agenda([('water', 'Find a water source', 'done'), ('shelter', 'Secure the shelter', 'active'), ('fire', 'Make a fire ring', 'active')], 2)),
-          130: ('clear_completed', agenda([('shelter', 'Secure the shelter', 'paused'), ('fire', 'Make a fire ring', 'active')], 3))}
-#: What the handoff at step 75 carried to the next actor: the agenda as it stood at step 50.
-CARRIED = AGENDA[50][1]
+BOARD_EVENTS = {
+    20: [dict(event='working-state-commit', cause='reflection', version=1, active_count=2, cut_count=0, tombstone_count=0)],
+    49: [dict(event='tail-notice', version=1, kinds=['context-capacity'])],
+    50: [dict(event='working-state-reflection', outcome='applied', triggers=['decision_interval']),
+         dict(event='working-state-commit', cause='reflection', version=2, active_count=1, cut_count=1, tombstone_count=1)],
+    75: [dict(event='handoff')],
+    90: [dict(event='working-state-commit', cause='cut', version=3, active_count=2, cut_count=2, tombstone_count=1)],
+    130: [dict(event='working-state-reflection', outcome='skipped', reason='budget', triggers=['cut_pending']),
+          dict(event='working-state-commit', cause='cut', version=4, active_count=2, cut_count=3, tombstone_count=0)],
+    225: [dict(event='player-finish')],
+}
+# This fixture server also serves historical captures, whose handoff field is named carried_agenda.
+CARRIED = None
 
 
 def waits(steps: list[dict]) -> list[dict]:
@@ -195,11 +197,9 @@ def feed(steps: list[dict], findings: list[dict], recorded: bool) -> list[dict]:
             items.append(delivery(step, 40, 'update', 'v6', previous_version='v5'))
         if seq == 215:
             items.append(delivery(step, 40, 'undelivered', 'v7', previous_version='v6', reason='host_restarted'))
-        if seq in AGENDA:
-            op, state = AGENDA[seq]
-            items.append(milestone(step, 30, 'agenda_change', request_id=f'request-{seq}', tool_call_id=f'agenda-{seq}', op=op,
-                cut_count=state['cut_count'], thread_count=state['thread_count'], active_count=state['active_count'], agenda=state))
-            items.append(tool_entry(step, 12, 'player_agenda', 'Keep the plan current.', arguments=dict(op=op)))
+        for offset, event in enumerate(BOARD_EVENTS.get(seq, []), 30):
+            sha = None if event['event'] == 'working-state-reflection' else f'{seq:064x}'
+            items.append(milestone(step, offset, 'working_state', request_id=f'request-{seq}', working_state_sha256=sha, **event))
         if seq == SOURCE_STEP:
             items.append(tool_entry(step, 10, 'player_source', 'Look at the earlier frame again.', arguments=dict(source_id='s01:12'),
                 source_read=dict(source_id=ANCESTOR_SOURCE, player_alias='s01', non_clickable=True, origin='ancestor')))
@@ -233,7 +233,7 @@ def terminal_findings(steps: list[dict]) -> list[dict]:
         dict(id=9002, seq_start=steps[-1]['seq'], seq_end=steps[-1]['seq'], kind='run_end', source='recorded', payload=dict(reason='external stop'))]
 
 
-KINDS = ('step', 'context_cut', 'coverage_wait', 'knowledge_delivery', 'agenda_change', 'finding')
+KINDS = ('step', 'context_cut', 'coverage_wait', 'knowledge_delivery', 'working_state', 'finding')
 
 
 def feed_page(items: list[dict], after: int, limit: int, recorded: bool) -> dict:
@@ -251,7 +251,7 @@ def host_telemetry(steps: list[dict]) -> dict:
     active = [w for w in found if w['active']]
     latest = applied[-1]
     delivered = [v for seq, v in ((2, 'v1'), (60, 'v2'), (170, 'v6')) if seq <= last]
-    return dict(reported_cost_usd=spent(steps), spent_usd=spent(steps), player_requests=last, recall_requests=0, unpriced_requests=0,
+    return dict(telemetry_version=14, reflection_requests=2, reported_cost_usd=spent(steps), spent_usd=spent(steps), player_requests=last, recall_requests=0, unpriced_requests=0,
         unpriced_recall_requests=0, spend_complete=False, response_by_endpoint={'endpoint-a': last - 4, 'endpoint-b': 4},
         latest_provider='endpoint-b',     # the last to answer is not the most frequent
         context_cuts=dict(applied=len(applied), held_back=2, latest=dict(cut_fields(latest, BRIEFINGS.get(latest), None), wall_time=steps[-1]['wall']),
@@ -269,8 +269,8 @@ def host_telemetry(steps: list[dict]) -> dict:
         token_summary=dict(latest_prompt_tokens=34983, p50_prompt_tokens=32766, max_prompt_tokens=49902, cache_hit_share=0.9308))
 
 
-def agenda_summary() -> dict:
-    return dict(initial=None, latest=AGENDA[130][1], final=None, tool_calls=4, events_count=4, reconstructed=True)
+def agenda_summary() -> None:
+    return None
 
 
 CORE4_METRICS = [
@@ -279,7 +279,7 @@ CORE4_METRICS = [
     dict(name='knowledge.deliveries', key='empty-suppressed', value=1, count=1, denominator=12.0, missing=None, source='recorded'),
     dict(name='knowledge.reads', key='', value=2, count=2, denominator=None, missing=None, source='recorded'),
     dict(name='context.uncovered_cuts', key='', value=1, count=1, denominator=5.0, missing=None, source='recorded'),
-    dict(name='agenda.calls', key='', value=4, count=4, denominator=None, missing=None, source='recorded'),
+    dict(name='working_state.commits', key='', value=4, count=4, denominator=None, missing=None, source='recorded'),
     dict(name='source.ancestor_reads', key='', value=1, count=1, denominator=1.0, missing=None, source='recorded'),
     dict(name='host.retry_share', key='', value={'aborts': 0, 'non_tool_stops': 0, 'retries': 0, 'value': None}, count=0, denominator=237.0, missing=None, source='recorded'),
     dict(name='input.frame_unchanged_rate', key='', value={'excluded': 0, 'value': None}, count=0, denominator=229.0, missing='no_frames', source='recorded'),
@@ -307,7 +307,7 @@ def telemetry(steps: list[dict], summary: dict, recorded: bool) -> dict:
         rows.append(dict(index=index, request_id=entry['request_id'], actor=entry['actor'], seq=step['seq'], wall=step['wall'],
             prompt_tokens=entry['prompt_tokens'], cache_read=entry['cache_read'], cache_write=entry['cache_write'], output_tokens=41,
             reported_provider=entry['reported_provider'], reported_cost_usd=entry['reported_cost_usd'], estimated_dollars=0.0125,
-            is_recall=False, applied_service_tier=entry['applied_service_tier']))
+            purpose='player', is_recall=False, applied_service_tier=entry['applied_service_tier']))
     position = {r['request_id']: r['index'] for r in rows}
     cuts, found, handoffs = [], [], []
     if not recorded:
@@ -628,7 +628,7 @@ def delivered(version: str | None, query: str, scope: str, kind: str, after: int
     replaced = REPLACED.get(chosen, {'fact-shelter-before': dict(reason='changed', by=['fact-old'], by_omitted=0)} if chosen != 'v1' else {})
     state_groups, anchor_groups = groups(facts, window, replaced)
     return dict(schema=API, source_status='available', versions=rows, version_chain=chain, selected_version=chosen, recorded_version=chosen,
-        knowledge_schema='delivered-knowledge/4', coverage=coverage(chosen), delivery=delivery_of(chosen), quality=quality(ARTICLES[chosen], FACTS[chosen]),
+        knowledge_schema='delivered-knowledge/5', coverage=coverage(chosen), delivery=delivery_of(chosen), quality=quality(ARTICLES[chosen], FACTS[chosen]),
         state_groups=state_groups, anchor_groups=anchor_groups, articles=articles, articles_total=len(articles), articles_omitted=0,
         scope_recorded=True, scope_counts=counts, tag_counts=tags, tag_counts_omitted=0, statement_kind_counts=kinds,
         frame_clocks={SOURCES[20]: '09:00'} if any(SOURCES[20] in f['citation_source_ids'] for f in window) else {},

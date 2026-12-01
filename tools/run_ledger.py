@@ -143,7 +143,7 @@ def package_row(package: Path, *, study: int, label: str, upper_bound: bool = Fa
         attempts=spend['observed_attempts'], wall_seconds=round(receipt['elapsed_seconds']),
         accounting_basis='incomplete-trace' if upper_bound else 'provider-reported', spend_upper_bound_usd=bound,
         spend_usd=spend['spent_usd'], provider_usd=spend['reported_usd'], unpriced_attempts=spend['unpriced_requests'],
-        unpriced_attempt_usd=None, unpriced_recall_attempts=spend['unpriced_recall_requests'], unpriced_recall_attempt_usd=None)
+        unpriced_attempt_usd=None, unpriced_recall_attempts=spend.get('unpriced_recall_requests', 0), unpriced_recall_attempt_usd=None)
 
 
 def decimal_text(value: str, name: str) -> str:

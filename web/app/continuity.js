@@ -61,6 +61,39 @@ export function agendaAt(seq, feed, summary, handoffs = []) {
   return {state, change, carried};
 }
 
+export function hasWorkingState(summary) {
+  return !!(summary?.working_state || summary?.host_telemetry?.telemetry_version === 14);
+}
+
+/** Latest recorded commit up to the selected step or story entry. */
+export function workingStateAt(seq, feed, summary, order = null) {
+  let state = summary?.working_state?.initial ?? null;
+  let change = null;
+  for (const entry of feed) {
+    if (entry.event === 'working-state-commit' && before(entry, seq) && (order === null || entry.order <= order)) {
+      state = entry;
+      change = entry;
+    }
+  }
+  return {state, change};
+}
+
+export function workingStateText(state) {
+  return state ? [`version ${state.version}`, state.active_count == null ? null : `${state.active_count} active`,
+    state.cut_count == null ? null : `${state.cut_count} cuts`,
+    state.tombstone_count == null ? null : `${state.tombstone_count} tombstones`].filter(Boolean).join(' · ') : 'No state recorded';
+}
+
+export function workingStateLabel(entry) {
+  return ({
+    'working-state-commit': `Board commit · ${label(entry.cause)}`,
+    'working-state-reflection': `Reflection · ${label(entry.outcome)}`,
+    'tail-notice': 'Board in tail notice',
+    'handoff': 'Board sealed at handoff',
+    'player-finish': 'Board sealed at finish',
+  })[entry.event] || 'Working state';
+}
+
 /** Each agenda change with what it changed against the state before it: threads added, closed or retitled. */
 export function agendaDiffs(feed, summary) {
   const out = new Map();

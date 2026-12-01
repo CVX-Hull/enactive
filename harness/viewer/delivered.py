@@ -22,13 +22,12 @@ import threading
 from .catalog import ID_LIMIT, Catalog, RunInfo, ViewError
 from .curator import read_rooted, rooted_entries, rooted_status
 from .knowledge import (
-    CURRENT_SNAPSHOT, SOURCE, STATE_KEY, add_fact_fields, add_ids, citations, delivered_shape, fields, frame_clocks, history,
-    manifest_schema_for, marker, record, scope_class, snapshot_schemas,
+    TYPED_DELIVERY_SCHEMAS, SOURCE, STATE_KEY, add_fact_fields, add_ids, citations, delivered_shape, fields, frame_clocks, history,
+    marker, record, scope_class, snapshot_schemas,
 )
-from .telemetry import HostProjection, Steps, identifier, read
+from .telemetry import HostProjection, Steps, identifier, read, run_manifest
 from . import frame
 
-SCHEMA = CURRENT_SNAPSHOT[1]
 INITIAL = 'initial'
 STARTING = ('delivered-knowledge.json',)
 EXPORTS = ('curator-runner', 'delivered')
@@ -57,7 +56,7 @@ CACHED_FILES = 128
 Parts = tuple[str, ...]
 
 
-def load(run_dir: Path, parts: Parts, knowledge_schema: str | None) -> tuple[str, dict | None]:
+def load(run_dir: Path, parts: Parts, knowledge_schema: str | None, expected_digest: str | None = None) -> tuple[str, dict | None]:
     """(`available`, the document) or (why not, None), once per state of the file."""
     status = rooted_status(run_dir, *parts)
     if status is None:
@@ -65,12 +64,14 @@ def load(run_dir: Path, parts: Parts, knowledge_schema: str | None) -> tuple[str
     if knowledge_schema is None:
         return 'unsupported', None
     stamp = (status.st_mode, status.st_ino, status.st_mtime_ns, status.st_size)
-    key = (run_dir, parts, knowledge_schema)
+    key = (run_dir, parts, knowledge_schema, expected_digest)
     with _lock:
         cached = _cache.get(key)
         if cached is not None and cached[0] == stamp:
             return cached[1]
-    state, _, data = read_rooted(run_dir, *parts)
+    state, snapshot, data = read_rooted(run_dir, *parts)
+    if state == 'available' and expected_digest is not None and snapshot['sha256'] != expected_digest:
+        state = 'hash_mismatch'
     document = None
     if state == 'available':
         try:
@@ -103,8 +104,8 @@ def version_files(run_dir: Path) -> list[tuple[str, Parts]]:
     return ([(INITIAL, STARTING)] if rooted_status(run_dir, *STARTING) is not None else []) + rows
 
 
-def version_row(name: str, run_dir: Path, parts: Parts, knowledge_schema: str | None) -> dict:
-    state, document = load(run_dir, parts, knowledge_schema)
+def version_row(name: str, run_dir: Path, parts: Parts, knowledge_schema: str | None, expected_digest: str | None = None) -> dict:
+    state, document = load(run_dir, parts, knowledge_schema, expected_digest)
     if document is None:
         return dict(version=name, status=state, recorded_version=None, articles_count=None, facts_count=None, coverage=None)
     return dict(version=name, status=state, recorded_version=identifier(document.get('version')),
@@ -401,8 +402,14 @@ def browse(catalog: Catalog, info: RunInfo, connection: sqlite3.Connection, vers
         if version is not None:
             raise ViewError(404, 'unknown_version')
         return empty
-    _, knowledge_schema = snapshot_schemas(manifest_schema_for(info.run_dir, info.session))
-    rows = [version_row(name, info.run_dir, parts, knowledge_schema) for name, parts in files]
+    manifest = run_manifest(info)
+    _, knowledge_schema = snapshot_schemas(manifest['schema'] if manifest else None)
+    bindings = manifest.get('files') if manifest else None
+    expected_digest = bindings.get(STARTING[-1]) if isinstance(bindings, dict) else None
+    if knowledge_schema in TYPED_DELIVERY_SCHEMAS and not isinstance(expected_digest, str):
+        expected_digest = ''
+    rows = [version_row(name, info.run_dir, parts, knowledge_schema, expected_digest if parts == STARTING else None)
+            for name, parts in files]
     host = read(info)
     chain, deliveries = version_chain(info.run_dir, rows, host, Steps(connection))
     file_map = dict(files)
@@ -415,7 +422,7 @@ def browse(catalog: Catalog, info: RunInfo, connection: sqlite3.Connection, vers
                                rows[-1]['version'] if rows else None)
     chosen = next((row for row in chain if row['version'] == selected), {})
     parts = file_map.get(selected)
-    state, document = load(info.run_dir, parts, knowledge_schema) if parts is not None else ('missing', None)
+    state, document = load(info.run_dir, parts, knowledge_schema, expected_digest if parts == STARTING else None) if parts is not None else ('missing', None)
     delivery = delivery_for(deliveries.get(selected, []))
     if document is None:
         if version is not None and parts is not None:
@@ -423,7 +430,7 @@ def browse(catalog: Catalog, info: RunInfo, connection: sqlite3.Connection, vers
         return dict(empty, versions=rows, version_chain=chain, selected_version=selected,
                     recorded_version=chosen.get('recorded_version'), coverage=chosen.get('coverage'), delivery=delivery)
     anchors = Anchors(catalog, info, connection, document['facts'])
-    current = document['schema'] == SCHEMA
+    current = document['schema'] in TYPED_DELIVERY_SCHEMAS
     kind_field = 'statement_kind' if current else 'claim_kind'
     needle = (query or '').strip().casefold()
     articles = [a for a in document['articles'] if isinstance(a, dict) and contains(needle, *article_text(a))]

@@ -94,7 +94,7 @@ def read_lineage(runs: Sequence[Path]) -> tuple[list[Run], list[Actor]]:
             tuple(names[actor] for actor in host)))
         spans: dict[str, list] = {}
         for request in facts.requests:
-            if request.role == 'recall':continue
+            if request.role != 'player':continue
             span = spans.setdefault(request.actor, [request.decision, request.decision, request.wall])
             span[0], span[1] = min(span[0], request.decision), max(span[1], request.decision)
         for position, actor in enumerate(host):
@@ -154,7 +154,7 @@ def _entries(objects: Path, tree: str) -> dict[str, str]:
 
 
 def read_versions(repository: Path) -> list[dict]:
-    """Every curator-knowledge/5 snapshot: facts and articles separately, with its byte size."""
+    """Every curator-knowledge/6 snapshot: facts and articles separately, with its byte size."""
     objects, tags = repository / '.git' / 'objects', repository / '.git' / 'refs' / 'tags'
     if not tags.is_dir():
         raise StoreError(f'{repository}: no loose version tags')
@@ -165,18 +165,18 @@ def read_versions(repository: Path) -> list[dict]:
         if kind != 'commit':
             raise StoreError(f'{repository}: {tag.name} is a {kind}, not a commit')
         files = _entries(objects, body.split(b'\n', 1)[0].split()[1].decode())
-        message = f'{repository} {tag.name}: unsupported knowledge schema: expected curator-knowledge/5; start a new repository'
+        message = f'{repository} {tag.name}: unsupported knowledge schema: expected curator-knowledge/6; start a new repository'
         try:
             metadata = json.loads(_object(objects, files['knowledge.json'])[1])
         except (KeyError, StoreError, OSError, ValueError, RecursionError) as error:
             raise StoreError(message) from error
-        if not isinstance(metadata, dict) or metadata.get('schema') != 'curator-knowledge/5':
+        if not isinstance(metadata, dict) or metadata.get('schema') != 'curator-knowledge/6':
             raise StoreError(message)
         data = _object(objects, files['facts.jsonl'])[1]
         records = [json.loads(line) for line in data.decode('utf-8').split('\n') if line.strip()]
         for record in records:
-            if not isinstance(record, dict) or record.get('schema') != 'curator-fact/6':
-                raise StoreError(f'{repository} {tag.name}: unsupported record schema; expected curator-fact/6')
+            if not isinstance(record, dict) or record.get('schema') != 'curator-fact/7':
+                raise StoreError(f'{repository} {tag.name}: unsupported record schema; expected curator-fact/7')
             if record.get('record') not in ('fact', 'article'):
                 raise StoreError(f'{repository} {tag.name}: unsupported record kind; expected fact or article')
         message_lines = body.partition(b'\n\n')[2].decode('utf-8').splitlines()
@@ -539,7 +539,7 @@ def turn_starts(run: Run) -> dict[str, list[tuple[int, float | None]]]:
     that has one, since a retry sends the same context again."""
     found: dict[str, dict[int, float | None]] = {}
     for request in run.facts.requests:  # the first attempt with a start time
-        if request.role != 'recall' and found.setdefault(request.actor, {}).get(request.decision) is None:
+        if request.decision is not None and found.setdefault(request.actor, {}).get(request.decision) is None:
             found[request.actor][request.decision] = request.wall
     return {actor: sorted(walls.items()) for actor, walls in found.items()}
 
@@ -648,7 +648,7 @@ def cut_report(runs: Sequence[Path], model: CutModel, lags: Sequence[int], sched
                     delivery_totals[key] += value
         by_actor: dict[str, dict[int, dict]] = {}
         for request in run.facts.requests:  # a retried player request keeps its last attempt
-            if request.role == 'recall':continue
+            if request.role != 'player':continue
             images = run.facts.images.get((request.actor, request.key))
             omitted = run.facts.omitted.get((request.actor, request.key), 0)
             row = by_actor.setdefault(request.actor, {}).setdefault(request.decision, dict(images=0, omitted=0))

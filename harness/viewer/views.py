@@ -18,12 +18,12 @@ import threading
 from harness.evaluation.core import context as ctx
 from harness.evaluation.core.metrics import nearest_rank
 from harness.evaluation.core.records import EvaluationError, loads
-from harness.evaluation.core.sources import (JOURNAL_MANIFEST_SCHEMAS, RECEIPT_SCHEMA, read_carry, read_host,
+from harness.evaluation.core.sources import (JOURNAL_MANIFEST_SCHEMAS, MANIFEST_SCHEMA, RECEIPT_SCHEMA, read_carry, read_host,
     read_manifest, read_historical_memory, read_player_store, run_archive_entry)
 
 from .catalog import MAX_RESPONSE_BYTES, Catalog, RunInfo, ViewError
 from .curator import read_rooted, rooted_status
-from .telemetry import Captured, agenda_for_actor
+from .telemetry import Captured, agenda_for_actor, read as read_telemetry, run_manifest
 from . import pause
 
 SOURCE_ID = re.compile(r'^[A-Za-z0-9._-]{1,128}$')
@@ -401,7 +401,10 @@ def host_events(catalog: Catalog, info: RunInfo, actor: str):
     if state != 'available':
         raise ViewError(404, 'host_unavailable', f'{actor}: {state}')
     captured = Captured(f'actors/{directory.name}/host.jsonl', data)
-    return read_host(captured, directory.name, run_archive_entry(run_dir))[1]
+    try:
+        return read_host(captured, directory.name, run_archive_entry(run_dir), session=info.session)[1]
+    except EvaluationError as exc:
+        raise ViewError(409, 'unsupported_host_trace', str(exc)) from exc
 
 
 def context(catalog: Catalog, info: RunInfo, connection: sqlite3.Connection, request_id: str, actor: str | None) -> dict:
@@ -471,6 +474,11 @@ def handoffs(catalog: Catalog, info: RunInfo, connection: sqlite3.Connection) ->
     labels = [l for l in catalog.labels() if l.get('session') == info.session]
     items = []
     run_dir = info.run_dir
+    host = read_telemetry(info)
+    manifest = run_manifest(info)
+    current = manifest is not None and manifest['schema'] == MANIFEST_SCHEMA
+    board_digests = {(mark.actor, mark.fields.get('context_id')): mark.fields['working_state_sha256']
+                     for mark in host.working_state_events if mark.fields['event'] == 'handoff'} if host else {}
     for index, (seq, payload, decision, wall) in enumerate(rows):
         value = loads(payload)
         carry, text, ids = None, None, []
@@ -481,7 +489,7 @@ def handoffs(catalog: Catalog, info: RunInfo, connection: sqlite3.Connection) ->
                 packet = loads(data) if state == 'available' else {}
                 if not isinstance(packet, dict):
                     packet = {}
-                text = packet.get('summary')
+                text = None if current else packet.get('summary')
                 knowledge = packet.get('knowledge') or {}
                 ids = [n['id'] for k in ('records', 'programs') for n in knowledge.get(k, ()) if isinstance(n, dict) and 'id' in n]
                 carry = snapshot['bytes'] if state == 'available' else None
@@ -496,7 +504,8 @@ def handoffs(catalog: Catalog, info: RunInfo, connection: sqlite3.Connection) ->
         actor = None if successor is None else successor[0]
         carried_agenda = agenda_for_actor(info, actor, previous_actor=value.get('actor'))
         items.append(dict(index=index, seq=seq, decision=decision, wall=wall, actor=value.get('actor'), context_id=context_id,
-            context_sha256=value.get('context_sha256'), decisions_to_resume=None if resume is None else resume.value,
+            context_sha256=value.get('context_sha256'), working_state_sha256=board_digests.get((value.get('actor'), context_id)),
+            decisions_to_resume=None if resume is None else resume.value,
             carry_ratio=None if ratio is None else ratio.value, carry_bytes=carry, carry_text=text, carried_ids=ids, carried_agenda=carried_agenda,
             identity_check=dict(provenance='human', errors=errors, checked=bool(errors))))
     return dict(handoffs=items)

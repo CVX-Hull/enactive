@@ -20,7 +20,7 @@ def package(root: Path, name: str = 'lh9a1', *, receipt: bool = True, **accounti
     """A finished package with $1.0 reported and one unknown-cost attempt."""
     directory = root / name
     directory.mkdir(parents=True)
-    (directory / 'manifest.json').write_text(json.dumps(dict(schema='campaign-run/14', context={}, session=SESSION, live_knowledge_updates=False,
+    (directory / 'manifest.json').write_text(json.dumps(dict(schema='campaign-run/15', context={}, session=SESSION, live_knowledge_updates=False,
         source_commit=COMMIT, labels=dict(arm='long-horizon', start='S1', scenario='Evacuee', lineage='L9', admission=1))))
     (directory/'delivered-knowledge.json').write_text(json.dumps(empty()))
     if receipt:

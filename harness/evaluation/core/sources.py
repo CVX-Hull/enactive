@@ -24,13 +24,15 @@ SESSION_SCHEMA = 'computer-session/1'
 OPERATION_SCHEMA = 'computer-operation/1'
 #: The current versions. Any other version of these records is an error naming the file and version, except where
 #: the closed archive index below lists that exact version for that session.
-HOST_SCHEMA = 'player-host/13'
-HOST_TELEMETRY = 13
+HOST_SCHEMA = 'player-host/14'
+HOST_TELEMETRY = 14
 #: Admitted historical telemetry versions where `briefing` and `reminder` `knowledge-delivery` events predated `outcome`.
 HISTORICAL_DELIVERY_TELEMETRY = frozenset((5, 8, 9, 11))
-MANIFEST_SCHEMA = 'campaign-run/14'
+MANIFEST_SCHEMA = 'campaign-run/15'
+AGENDA_MANIFEST_SCHEMA = 'campaign-run/14'
+CURRENT_INPUTS = ('player-host-inputs/6', 'delivered-knowledge/5', 'player-knowledge/5')
 #: These package versions use player-journal/1 and player-handoff-context/2.
-JOURNAL_MANIFEST_SCHEMAS = (MANIFEST_SCHEMA, 'campaign-run/13', 'campaign-run/12', 'campaign-run/10')
+JOURNAL_MANIFEST_SCHEMAS = (MANIFEST_SCHEMA, AGENDA_MANIFEST_SCHEMA, 'campaign-run/13', 'campaign-run/12', 'campaign-run/10')
 RECEIPT_SCHEMA = 'campaign-receipt/7'
 DRIVER_SCHEMA = 'player-driver/7'
 WATCH_TERMINAL_SCHEMA = 'campaign-watch-terminal/4'
@@ -47,8 +49,7 @@ MAX_HOST_EVENTS = 2_000_000
 #: labels their manifests predate. The index is closed; adding a session is an owner decision.
 #:
 #: An entry's presence does not by itself make an old version readable. The reader accepts an old version of a
-#: record only where the index lists that exact version for that session; a version that is current is read as
-#: current, whether or not the session is listed.
+#: record only where the index lists that exact version for that session.
 ARCHIVE_INDEX = Path(__file__).resolve().parents[3] / 'data' / 'evaluation' / 'archive-sessions.json'
 ARCHIVE_INDEX_SCHEMA = 'archive-sessions/1'
 #: What `versions` names in an index entry: the manifest, the receipt, the receipt's driver record, the host traces
@@ -64,6 +65,7 @@ class ArchiveCombination:
     versions: dict
     fields: dict[str, tuple[str, ...]]
     labels: bool = False
+    inputs: tuple[str, str, str] | None = None
 
 
 #: An old manifest is returned whole, as a current one is; its fields are the ones `read_run`, `facts.run_facts`
@@ -142,8 +144,17 @@ ARCHIVE_COMBINATIONS = (
     ArchiveCombination(
         dict(manifest='campaign-run/13', receipt='campaign-receipt/7', driver='player-driver/7', host='player-host/12',
              host_telemetry=12, run_ending='campaign-watch-terminal/4'),
-        dict(manifest=(*_MANIFEST_12, 'context'), host=_HOST_3)),
+        dict(manifest=(*_MANIFEST_12, 'context'), host=_HOST_3),
+        inputs=('player-host-inputs/4', 'delivered-knowledge/3', 'player-knowledge/3')),
+    # Sealed continuous-memory and post-Wave-S2 validation admissions.
+    ArchiveCombination(
+        dict(manifest=AGENDA_MANIFEST_SCHEMA, receipt=RECEIPT_SCHEMA, driver=DRIVER_SCHEMA, host='player-host/13',
+             host_telemetry=13, run_ending=WATCH_TERMINAL_SCHEMA),
+        dict(manifest=(*_MANIFEST_12, 'context'), host=_HOST_3),
+        inputs=('player-host-inputs/5', 'delivered-knowledge/4', 'player-knowledge/4')),
 )
+INPUTS_BY_MANIFEST = {MANIFEST_SCHEMA: CURRENT_INPUTS, **{
+    c.versions['manifest']: c.inputs for c in ARCHIVE_COMBINATIONS if c.inputs is not None}}
 #: The manifest versions `read_manifest` names when it refuses one: the archived ones, then the current one.
 MANIFEST_SCHEMAS = tuple(dict.fromkeys([*(c.versions['manifest'] for c in ARCHIVE_COMBINATIONS), MANIFEST_SCHEMA]))
 
@@ -250,10 +261,10 @@ def read_manifest(run_dir: Path) -> dict:
     if not isinstance(value, dict) or value.get('schema') not in MANIFEST_SCHEMAS:
         found = value.get('schema') if isinstance(value, dict) else None
         raise EvaluationError(f'{path}: unsupported manifest version {found!r}; expected one of {", ".join(MANIFEST_SCHEMAS)}')
-    if value['schema'] != MANIFEST_SCHEMA and archive_entry(value) is None:
+    if archive_entry(value) is None and value['schema'] != MANIFEST_SCHEMA:
         raise EvaluationError(f'{path}: {value["schema"]} is read only for the sealed sessions that '
             f'{ARCHIVE_INDEX.name} lists with that version; session {value.get("session")!r} is not listed')
-    if value['schema'] in (MANIFEST_SCHEMA, 'campaign-run/13') and not valid_context(value.get('context')):
+    if value['schema'] in INPUTS_BY_MANIFEST and not valid_context(value.get('context')):
         raise EvaluationError(f'{path}: missing or invalid context axes')
     return value
 
@@ -271,7 +282,8 @@ def archive_sessions() -> dict[str, ArchiveSession]:
     sessions = {}
     for session, entry in value['sessions'].items():
         versions = entry.get('versions') if isinstance(entry, dict) else None
-        combination = next((c for c in ARCHIVE_COMBINATIONS if c.versions == versions), None)
+        combination = (next((c for c in ARCHIVE_COMBINATIONS if c.versions == versions), None)
+                       if isinstance(versions, dict) and type(versions.get('host_telemetry')) is int else None)
         if combination is None:
             raise EvaluationError(f'{path}: session {session!r} records a version combination that is not accepted: {versions!r}')
         expected = {'study', 'run', 'versions'} | ({'labels'} if combination.labels else set())
@@ -286,25 +298,20 @@ def archive_entry(manifest: dict) -> ArchiveSession | None:
     """The index entry of this manifest's session, when the index lists exactly this manifest version for it."""
     session = manifest.get('session')
     entry = archive_sessions().get(session) if isinstance(session, str) else None
-    return entry if entry is not None and entry.combination.versions['manifest'] == manifest.get('schema') else None
+    if entry is not None and entry.combination.versions['manifest'] != manifest.get('schema'):
+        raise EvaluationError(f'{ARCHIVE_INDEX.name}: session {session!r} requires manifest '
+            f'{entry.combination.versions["manifest"]!r}, found {manifest.get("schema")!r}')
+    return entry
 
 
 def run_archive_entry(run_dir: Path) -> ArchiveSession | None:
-    """The index entry of the session whose run directory this is, for a reader that starts from a file inside it
-    (a host trace). None when the directory has no readable manifest or the index does not list its session with
-    that manifest version; only current versions are then read."""
-    path = Path(run_dir) / 'manifest.json'
-    try:
-        value = read_json_file(path) if path.is_file() else None
-    except (EvaluationError, OSError):
-        return None
-    return archive_entry(value) if isinstance(value, dict) else None
+    """Admit the manifest beside a trace, if present, and return its exact archive entry if indexed."""
+    return archive_entry(read_manifest(Path(run_dir))) if (Path(run_dir) / 'manifest.json').exists() else None
 
 
-def accepted_versions(entry: ArchiveSession | None, record: str, current: str) -> tuple[str, ...]:
-    """The versions of one record that are read for a session: the current one, and the one the index lists for it."""
-    listed = entry.combination.versions[record] if entry is not None else current
-    return (current,) if listed == current else (current, listed)
+def accepted_versions(entry: ArchiveSession | None, record: str, current: str | int) -> tuple[str | int, ...]:
+    """The exact record version in the admitted archive tuple, or the current version."""
+    return (entry.combination.versions[record] if entry is not None else current,)
 
 
 def run_name(run_dir: Path) -> str:
@@ -412,7 +419,23 @@ class HostTraceUnsupported(EvaluationError):
         self.kind = kind
 
 
-def is_delivered_exposure(fields: dict, host_telemetry: int | None) -> bool:
+def attempt_purpose(fields: dict, telemetry: int | None) -> str:
+    """Classify an admitted HTTP attempt using its telemetry generation's discriminator."""
+    if telemetry == HOST_TELEMETRY:
+        return fields['purpose']
+    key = fields.get('request_id')
+    return 'recall' if fields.get('request_role') == 'recall' or (
+        isinstance(key, str) and key.startswith('recall-')) else 'player'
+
+
+def background_requests(events) -> dict[str, str]:
+    telemetry = events[0].fields.get('telemetry_version') if events else None
+    return {e.fields['request_id']: purpose for e in events if e.type == 'request-start'
+        and isinstance(e.fields.get('request_id'), str)
+        and (purpose := attempt_purpose(e.fields, telemetry)) != 'player'}
+
+
+def is_delivered_exposure(fields: dict, host_telemetry: int | None, background=()) -> bool:
     """Whether a `knowledge-delivery` event records a placement the player actually received.
 
     Current deliveries always carry an explicit `outcome`, including `empty-suppressed` for an update without
@@ -420,7 +443,8 @@ def is_delivered_exposure(fields: dict, host_telemetry: int | None) -> bool:
     `outcome`.
     """
     kind = fields.get('kind')
-    if kind not in ('briefing', 'reminder', 'update'):
+    if (kind not in ('briefing', 'reminder', 'update')
+            or (fields.get('receiving_player_request_id') or fields.get('request_id')) in background):
         return False
     if fields.get('outcome') == 'delivered':
         return True
@@ -430,7 +454,7 @@ def is_delivered_exposure(fields: dict, host_telemetry: int | None) -> bool:
 
 
 def iter_host(path: Path, actor_hint: str, *, partial_tail: bool = False,
-              entry: ArchiveSession | None = None) -> Iterator[HostEvent]:
+              entry: ArchiveSession | None = None, session: str | None = None) -> Iterator[HostEvent]:
     """Stream one current or indexed host trace: the one offline parser of `host.jsonl` (the evaluator, the viewer and
     host-summary). The supervisor's live incremental reader in tools/campaign_player.py stays separate because
     evaluation never gates the control path (ADR008).
@@ -444,6 +468,9 @@ def iter_host(path: Path, actor_hint: str, *, partial_tail: bool = False,
     it. A newline-terminated malformed line is always an error."""
     actor = actor_hint
     count = 0
+    purposes = {}
+    inputs = None
+    from harness.trace.projection import _result_values
     with path.open('rb') as stream:
         number = 0
         while line := stream.readline(MAX_HOST_LINE_BYTES + 1):
@@ -466,17 +493,40 @@ def iter_host(path: Path, actor_hint: str, *, partial_tail: bool = False,
                 if event.get('type') != 'host-start':
                     raise HostTraceUnsupported(f"{path}: not a host trace; the first event is {event.get('type')!r}", 'format')
                 found = (event.get('schema'), event.get('telemetry_version'))
-                archived = (None if entry is None else
-                    (entry.combination.versions['host'], entry.combination.versions['host_telemetry']))
-                if type(found[1]) is not int or found != (HOST_SCHEMA, HOST_TELEMETRY) and (
-                        found != archived or event.get('session') != entry.session):
+                expected = (accepted_versions(entry, 'host', HOST_SCHEMA)[0],
+                            accepted_versions(entry, 'host_telemetry', HOST_TELEMETRY)[0])
+                named = event.get('session')
+                if type(found[1]) is not int or found != expected or (
+                        entry is not None and named != entry.session) or (session is not None and named != session):
                     raise HostTraceUnsupported(f"{path}: unsupported host trace version {found[0]!r}/{found[1]!r}; "
-                        f"expected {HOST_SCHEMA} telemetry {HOST_TELEMETRY}, or the version {ARCHIVE_INDEX.name} "
-                        "lists for the session this trace names", 'version')
+                        f"expected {expected[0]} telemetry {expected[1]} for the admitted session", 'version')
+                inputs = entry.combination.inputs if entry is not None else CURRENT_INPUTS
+                inputs = inputs if found[1] >= 13 else None
                 if isinstance(event.get('actor_id'), str):
                     actor = event['actor_id']
             elif not isinstance(event.get('type'), str):
                 raise EvaluationError(f'{path}:{number}: expected an event with a type')
+            if expected[1] == HOST_TELEMETRY and event['type'] in ('request-start', 'response-complete'):
+                purpose = event.get('purpose')
+                key = event.get('request_id')
+                if (purpose not in ('player', 'reflection') or 'request_role' in event
+                        or not isinstance(key, str)):
+                    raise EvaluationError(f'{path}:{number}: invalid attempt purpose or request ID')
+                if event['type'] == 'request-start':
+                    purposes[key] = purpose
+                elif key in purposes and purposes[key] != purpose:
+                    raise EvaluationError(f'{path}:{number}: response purpose does not match its request')
+            if inputs is not None and event['type'] in ('knowledge-delivery', 'knowledge-undelivered'):
+                declared = event.get('delivered_knowledge_schema')
+                exposed = event['type'] == 'knowledge-delivery' and is_delivered_exposure(event, expected[1])
+                if (declared is not None or exposed) and declared != inputs[1]:
+                    raise EvaluationError(f'{path}:{number}: expected delivery schema {inputs[1]}')
+            if inputs is not None and event['type'] == 'tool-result' and event.get('tool') in (
+                    'player_knowledge_query', 'player_knowledge_read'):
+                for value in _result_values(event.get('result')):
+                    schema = value.get('schema') if isinstance(value, dict) else None
+                    if isinstance(schema, str) and schema.startswith('player-knowledge/') and schema != inputs[2]:
+                        raise EvaluationError(f'{path}:{number}: expected knowledge result schema {inputs[2]}')
             count += 1
             yield HostEvent(actor, number, event['type'], _wall(event.get('wall_time')),
                 _milliseconds(event.get('monotonic_ms')), event)
@@ -484,11 +534,11 @@ def iter_host(path: Path, actor_hint: str, *, partial_tail: bool = False,
         raise HostTraceUnsupported(f'{path}: empty host trace', 'empty')
 
 
-def read_host(path: Path, actor_hint: str, entry: ArchiveSession | None = None) -> tuple[str, tuple[HostEvent, ...]]:
+def read_host(path: Path, actor_hint: str, entry: ArchiveSession | None = None, *, session: str | None = None) -> tuple[str, tuple[HostEvent, ...]]:
     """One whole host trace and its actor (the `host-start`'s `actor_id`, else `actor_hint`). A trace may
     still be appending, so an unterminated final line that does not parse is ignored on every pass, live or final.
     `entry` is its session's archive index entry, as in `iter_host`."""
-    events = tuple(iter_host(path, actor_hint, partial_tail=True, entry=entry))
+    events = tuple(iter_host(path, actor_hint, partial_tail=True, entry=entry, session=session))
     return events[0].actor, events
 
 
@@ -628,7 +678,7 @@ def read_run(run_dir: Path, *, after_seq: int | None = None, settled_only: bool 
         trace = directory / 'host.jsonl'
         if not trace.is_file():
             continue
-        actor, events = read_host(trace, directory.name, entry)
+        actor, events = read_host(trace, directory.name, entry, session=manifest.get('session'))
         if actor in host:
             raise EvaluationError(f'{trace}: actor {actor} appears in two host traces')
         host[actor] = events
