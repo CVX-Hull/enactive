@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { add, board, node } from './board-fixture.mjs';
 import {
   advanceWorkingStateCut, applyReflectionBatch, boardEvidence, boardProjection, classifySourcePins, emptyWorkingState,
@@ -195,7 +196,7 @@ for value in data['inputs']:
         rows.append(None)
 pins = classify_source_pins(data['ids'], **data['options'])
 print(json.dumps(dict(rows=rows, pins={key:sorted(values) for key, values in pins.items()})))
-`],{input:JSON.stringify({inputs,ids,options}),encoding:'utf8'}));
+`],{cwd:fileURLToPath(new URL('../../..',import.meta.url)),input:JSON.stringify({inputs,ids,options}),encoding:'utf8'}));
   assert.deepEqual(output.rows,inputs.map(state=>{
     try {return [serializeWorkingState(state),workingStateSha256(state)];}
     catch {return null;}

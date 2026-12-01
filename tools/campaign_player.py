@@ -19,11 +19,10 @@ import uuid
 from harness.computer.channel import NATIVE_EOF_REASON
 from harness.computer.launch import close_group
 from harness.computer.protocol import ControlError,canonical,read_json
-from harness.evaluation.core.sources import HOST_SCHEMA
 from harness.jsonio import strict_loads
 from harness.player.knowledge import Knowledge,version_number
 from harness.player_client import ADAPTER_CLOSE_REASON
-from tools.campaign_package import EXACT,counted_usd,declared_floor,usd_sum,usd_text
+from tools.campaign_package import EXACT,HOST_SCHEMA,counted_usd,declared_floor,usd_sum,usd_text
 from tools.campaign_resume import WORKING_STATE_PROVENANCE,WORKING_STATE_PROVENANCE_SCHEMA,atomic_sidecar,operator_stop_requested
 from tools.configure_player_tools import ROOT,configuration
 from tools.source_index import read_board
