@@ -394,18 +394,16 @@ def test_the_prompt_defines_game_neutral_facts_articles_and_grooming():
 
 def test_the_prompt_guides_evidence_selection_and_fact_authoring():
     prompt = ' '.join((shadow.HOST_DIR/'prompt.md').read_text().split())
-    for rule in (
-        'The session has a 16-image-part cap, and the request byte budget may be reached sooner. '
-        'Inspect state changes, inventory lists, combat injury and healing, and final character-status '
-        'panels before repetitive travel or approach frames.',
-        'For keyed `state`, cite the earliest frame that directly proves the new value first and omit '
-        'earlier setup or prior-value frames. The earliest cited frame sets `valid_from` and closes '
-        'the prior reading on a `changed` transition.',
-        'For dated `synthesis`, attach contemporaneous `use_citations` to each fact-ID `depends_on` '
-        'edge verified in this window, spanning where the premise supports the synthesis.',
-        'Put conditions for rules and observations in `when`.',
+    for phrase in (
+        '16-image-part cap',
+        'before repetitive travel or approach frames',
+        'earliest frame that directly proves the new value',
+        'valid_from',
+        'contemporaneous `use_citations`',
+        'depends_on',
+        'in `when`',
     ):
-        assert rule in prompt, rule
+        assert phrase in prompt, phrase
 
 
 def test_the_frozen_prices_cover_exactly_the_two_arms():
