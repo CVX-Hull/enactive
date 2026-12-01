@@ -126,6 +126,10 @@ the owner.
 | <a id="flag-incomplete-spend-at-upper-bound"></a>12 November 2026 | How is a receipt with incomplete spend recorded in the run ledger? | Record its upper bound (paraphrase) | An incomplete receipt is recorded at the declared limit plus one request's bound, only with an explicit flag, and no further run of that study is admitted until the run's dated record marks it. Narrowed by [lost requests are tolerated](#lost-requests-are-tolerated). | [record](../acceptance/2026-11-12-provider-reported-spend-limit.md) |
 | <a id="lead-admits-runs-within-study-envelope"></a>6 November 2026 | How is a study's envelope enforced when admitting runs? | On actual provider-reported spend: a run is admitted only while actual new spend plus twice the largest single run so far stays within the envelope (paraphrase) | The lead admits runs inside an owner-set envelope under the actual-spend rule without per-run approval. | [record](../acceptance/2026-11-06-development-loop.md) |
 
+<a id="wave2-fresh-world-live-validation-approved-1104"></a>
+The [used Wave 2 live validation approval](owner-decisions-archive.md#wave2-fresh-world-live-validation-approved-1104)
+is in the archive.
+
 ### The player and play
 
 | Date | Question | The owner's answer | What it settles | Evidence |
