@@ -23,7 +23,7 @@ PRIVATE_FILES = {'knowledge-full.json', 'units.json'}
 STUDY_DRAW_SCHEMA = 'withholding-study-draw/2'
 WORLD_LABEL = re.compile(r'[ -~]{1,40}')
 COMMIT_SHA = re.compile(r'[0-9a-f]{40}')
-FRAME_REFERENCE = re.compile(r'(?<![0-9a-fA-F])[0-9a-fA-F]{32}-[1-9][0-9]*(?![0-9])')
+FRAME_REFERENCE = re.compile(r'[0-9a-fA-F]{32}-[1-9][0-9]*(?![0-9])')
 SELECTION_FIELDS = {'world', 'lineage', 'context', 'session_aliases', 'excluded_unknown_axis', 'delivered_sha256'}
 
 

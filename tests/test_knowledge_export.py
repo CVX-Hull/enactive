@@ -25,7 +25,7 @@ def test_exporter_rejects_every_invalid_delivery_fixture():
 
 
 @pytest.mark.parametrize('reference', ['{source}', 'snapshot-{source}.png', '{source}-thumbnail.png',
-                                       '{upper}', 'SNAPSHOT-{upper}.PNG'])
+                                       '{upper}', 'SNAPSHOT-{upper}.PNG', 'frame{upper}.png'])
 def test_withholding_scrubs_a_private_frame_id_from_current_prose(reference):
     from tools.knowledge_export import filter_delivery
 
@@ -1056,9 +1056,9 @@ def test_archive_body_source_and_anchor_disclosure_are_independent(tmp_path):
         fact('oversized-reading', 'é' * 16_000, [second], bind_world=True, statement_kind='state',
              state_key='oversized-key', subject='Oversized body subject'),
         fact('raw-label-reading', 'A lookout was visible in private-world.', [second], bind_world=True),
-        fact('frame-in-history', f'An earlier lookout appears in SNAPSHOT-{private_source.upper()}.PNG.', [origin], bind_world=True),
+        fact('frame-in-history', f'An earlier lookout appears in frame{private_source.upper()}.png.', [origin], bind_world=True),
         fact('frame-in-subject', 'The old gate was visible.', [origin], bind_world=True, statement_kind='state',
-             state_key='gate-key', subject=f'Gate from {private_source.upper()}'),
+             state_key='gate-key', subject=f'Gate frame{private_source.upper()}.png'),
         fact('shared-current', 'A cache marker is visible.', [origin], bind_world=True),
     ])
     builder.add_session('3' * 32, 'trial-run', context={'mode': 'trial'})
