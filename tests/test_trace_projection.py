@@ -753,3 +753,19 @@ def test_wave_two_archive_labels_require_explicit_offline_projection(tmp_path):
     offline, = project([session], tmp_path/'offline', offline_archive=True)['sessions']
     assert offline['label_check'] is None and offline['world'] == 'sealed-world'
     assert list((tmp_path/'offline'/'frames').glob('*.png'))
+
+
+def test_live_projection_refuses_an_indexed_archive_with_no_manifest(tmp_path):
+    session_id = 'f92b35a8c21d725d3a456da073f92b2b'
+    session = make_long_session(tmp_path, steps=1, actors=('001',), session_id=session_id)
+    assert not (session/'manifest.json').exists()
+    live = tmp_path/'live'
+    with pytest.raises(ProjectionError, match='requires explicit offline archive projection'):
+        project([session], live)
+    assert not live.exists()
+
+    offline = tmp_path/'offline'
+    entry, = project([session], offline, offline_archive=True)['sessions']
+    assert entry['label_check'] == 'manifest-schema'
+    assert entry['actors'][0]['frames'] == 1
+    assert len(list((offline/'frames').glob('*.png'))) == 1

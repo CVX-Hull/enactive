@@ -23,6 +23,7 @@ PRIVATE_FILES = {'knowledge-full.json', 'units.json'}
 STUDY_DRAW_SCHEMA = 'withholding-study-draw/2'
 WORLD_LABEL = re.compile(r'[ -~]{1,40}')
 COMMIT_SHA = re.compile(r'[0-9a-f]{40}')
+FRAME_REFERENCE = re.compile(r'(?<![0-9a-fA-F])[0-9a-f]{32}-[1-9][0-9]*(?![0-9])')
 SELECTION_FIELDS = {'world', 'lineage', 'context', 'session_aliases', 'excluded_unknown_axis', 'delivered_sha256'}
 
 
@@ -37,6 +38,8 @@ def _empty_history() -> dict:
 def _validate_delivery(value: dict) -> None:
     if not valid_delivery(value):
         raise ValueError('unsupported delivered knowledge: expected delivered-knowledge/5')
+    if value['version'] is not None and value['coverage'] is None:
+        raise ValueError('versioned delivered knowledge requires a coverage stamp')
     json.dumps(value, ensure_ascii=False, allow_nan=False).encode('utf-8')
 
 
@@ -519,14 +522,17 @@ def _archive_size(record: dict) -> int:
 
 
 def _unsafe_strings(private: set[str]):
-    pattern = re.compile(r'(?<![a-z0-9@-])(?:' + '|'.join(map(re.escape, sorted(private))) +
-                         r')(?![a-z0-9@-])', re.IGNORECASE | re.ASCII) if private else None
+    frames = {value for value in private if FRAME_REFERENCE.fullmatch(value)}
+    names = private - frames
+    pattern = re.compile(r'(?<![a-z0-9@-])(?:' + '|'.join(map(re.escape, sorted(names))) +
+                         r')(?![a-z0-9@-])', re.IGNORECASE | re.ASCII) if names else None
 
     def unsafe(value) -> bool:
-        if pattern is None:
+        if not private:
             return False
         if isinstance(value, str):
-            return pattern.search(value) is not None
+            return ((pattern is not None and pattern.search(value) is not None)
+                    or (bool(frames) and any(match[0] in frames for match in FRAME_REFERENCE.finditer(value))))
         if isinstance(value, list):
             return any(unsafe(item) for item in value)
         if isinstance(value, dict):

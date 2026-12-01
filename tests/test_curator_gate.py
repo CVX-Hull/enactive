@@ -1886,6 +1886,29 @@ def test_keyed_synthesis_requires_a_common_evidenced_interval(tmp_path, south_ci
         assert rows['dated-sighting']['needs_review'] is False
 
 
+def test_keyed_synthesis_propagates_nested_supported_intervals(tmp_path):
+    from tools.knowledge_export import published
+
+    repo = make_repo(tmp_path)
+    result = publish(repo, tmp_path, [
+        change_fact('north-reading', binds=['world'], statement_kind='state', state_key='north-tank',
+                    citations=[FRAME1]),
+        change_fact('south-reading', binds=['world'], statement_kind='state', state_key='south-tank',
+                    citations=[FRAME2]),
+        change_fact('north-subtotal', binds=['world'], statement_kind='synthesis', state_key='north-reserve',
+                    citations=[FRAME1, FRAME2], links=[dict(rel='depends_on', target='north-tank')]),
+        change_fact('rolling-total', binds=['world'], statement_kind='synthesis', state_key='total-reserve',
+                    citations=[FRAME1, FRAME2], links=[dict(rel='depends_on', target=key)
+                                                     for key in ('north-reserve', 'south-tank')]),
+    ], frames=ALL_FRAMES, session_labels={SEALED: labels()})
+    assert result['status'] == 'published', result
+    doc = published(repo, repo.published(), world='pond', lineage='main')
+    for rows in (public_rows(repo), {row['id']: row for row in doc['facts']}):
+        assert rows['north-subtotal']['needs_review'] is False
+        assert rows['rolling-total']['needs_review'] is True
+        assert rows['rolling-total']['stale_citations'] == []
+
+
 def test_staged_editorial_replacement_uses_its_original_branch_coverage(tmp_path):
     from tests.synthetic_knowledge_repo import SyntheticKnowledgeBuilder, session_hex
 

@@ -458,6 +458,8 @@ def _project_into(sessions: list[Path], out: Path, memory: Path | None, journal:
         version = re.fullmatch(r'campaign-run/([0-9]{1,4})', schema) if isinstance(schema, str) else None
         if not offline_archive and version and int(version[1]) < int(LIVE_PACKAGE_SCHEMA.partition('/')[2]):
             raise ProjectionError(f'{session / "manifest.json"}: obsolete {schema}; expected {LIVE_PACKAGE_SCHEMA}')
+        if not offline_archive and session_id in _archived_manifests():
+            raise ProjectionError(f'{session}: sealed session {session_id} requires explicit offline archive projection')
         current = schema == LIVE_PACKAGE_SCHEMA
         per_actor, sources = _steps(session, session_id)
         actors = []

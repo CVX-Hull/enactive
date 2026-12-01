@@ -1,6 +1,7 @@
 ---
 owner: lead
 status: historical
+replacement: docs/contracts/player-host.md
 date: '2026-11-30'
 scope: Strategic Board, lifecycle continuity, and the player reflection fork
 ---

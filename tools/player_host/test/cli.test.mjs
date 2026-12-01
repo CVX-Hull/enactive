@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
-import { mkdir, mkdtemp, readFile, writeFile, rm, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile, rm, stat, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -171,16 +171,17 @@ test('CLI stages the Board privately and persists exact bytes before accepting f
   assert.equal(events.at(-1).type, 'settled');
 });
 
-test('CLI marks ancestor Board pins stale when a regular file fails PNG verification', async t => {
+test('CLI marks ancestor Board pins stale for invalid PNGs and symlinked directories', async t => {
   const delivery = JSON.parse(await readFile(new URL('../../../tests/fixtures/delivered-knowledge-5/valid/wave2-full-delivery.json', import.meta.url)));
   const ids = [...new Set(delivery.facts.filter(fact => Object.hasOwn(fact.scope, 'world')
     && ['same','inherited'].includes(fact.branch_relation) && !fact.unverified_branch)
-    .flatMap(fact => fact.citation_source_ids))].slice(0, 3);
-  assert.equal(ids.length, 3);
+    .flatMap(fact => fact.citation_source_ids))].slice(0, 5);
+  assert.equal(ids.length, 5);
   const original = Buffer.from(png, 'base64');
   const changed = Buffer.concat([original, Buffer.from('changed bytes')]);
   const invalid = Buffer.from('corrupt header');
-  const digests = [original, original, invalid].map(bytes => createHash('sha256').update(bytes).digest('hex'));
+  const digests = [original, original, invalid, original, original]
+    .map(bytes => createHash('sha256').update(bytes).digest('hex'));
   let projected;
   const run = await cli(t, async (req, res) => {
     const chunks = [];
@@ -194,20 +195,26 @@ test('CLI marks ancestor Board pins stale when a regular file fails PNG verifica
   }, {}, ['observe'], undefined, async (paths, dir) => {
     const actor = join(dir, 'actors', '001');
     const origin = '.runtime/ancestor';
+    const linked = '.runtime/linked-ancestor';
     await mkdir(actor, {recursive:true});
     await mkdir(join(dir, origin, 'sources'), {recursive:true});
+    await symlink('ancestor', join(dir, linked), 'dir');
+    await symlink('sources', join(dir, origin, 'frames'), 'dir');
     paths.boardIn = join(actor, 'working-state.json');
     const boardState = board(ids.map((id, i) => node(i + 1, {refs:[{kind:'source_id', id}]})));
-    const index = {schema:'player-source-index/1', roots:{ancestor:{path:origin, session_id:ids[0].split('-')[0]}},
-      sources:Object.fromEntries(ids.map((id, i) => [id, {root:'ancestor', relpath:`sources/${id}.png`,
+    const session_id = ids[0].split('-')[0];
+    const index = {schema:'player-source-index/1', roots:{ancestor:{path:origin, session_id}, linked:{path:linked, session_id}},
+      sources:Object.fromEntries(ids.map((id, i) => [id, {root:i === 3 ? 'linked' : 'ancestor',
+        relpath:`${i === 4 ? 'frames' : 'sources'}/${id}.png`,
         source:{sha256:digests[i]}}]))};
+    const images = [original, changed, invalid, original, original];
     await Promise.all([writeFile(paths.boardIn, serializeWorkingState(boardState)),
       writeFile(paths.knowledge, JSON.stringify(delivery)), writeFile(join(dir, 'source-index.json'), JSON.stringify(index)),
-      ...ids.map((id, i) => writeFile(join(dir, origin, 'sources', `${id}.png`), [original, changed, invalid][i]))]);
+      ...ids.map((id, i) => writeFile(join(dir, origin, 'sources', `${id}.png`), images[i]))]);
   });
   assert.equal((await run.finished)[0], 0);
   const badges = new Map(projected.rows.map(row => [row.refs[0].id, row.refs[0].premise]));
-  assert.deepEqual(ids.map(id => badges.get(id)), ['ok', 'stale', 'stale']);
+  assert.deepEqual(ids.map(id => badges.get(id)), ['ok', 'stale', 'stale', 'stale', 'stale']);
 });
 
 test('CLI refuses the retired flags and invalid Board input before provider contact', async t => {

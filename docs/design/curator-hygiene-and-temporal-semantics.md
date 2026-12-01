@@ -1,6 +1,7 @@
 ---
 owner: lead
 status: historical
+replacement: docs/contracts/curator.md
 date: '2026-11-30'
 scope: Curator temporal support, historical reads, origin extraction, and hygiene
 ---

@@ -94,7 +94,14 @@ async function pinSources(path, state, session, signal) {
         || !id.startsWith(origin.session_id + '-')) continue;
     indexed.add(id);
     try {
-      const png = await readBounded(join(process.cwd(), origin.path, entry.relpath), signal, SOURCE_IMAGE_LIMIT, true);
+      const parts = `${origin.path}/${entry.relpath}`.split('/');
+      const filename = parts.pop();
+      let parent = process.cwd();
+      for (const part of parts) {
+        parent = join(parent, part);
+        if (!(await lstat(parent)).isDirectory()) throw new HostError('invalid-input-file');
+      }
+      const png = await readBounded(join(parent, filename), signal, SOURCE_IMAGE_LIMIT, true);
       if (png.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)
           && createHash('sha256').update(png).digest('hex') === entry.source?.sha256) available.add(id);
     } catch {

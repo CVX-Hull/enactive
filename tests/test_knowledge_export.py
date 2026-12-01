@@ -24,12 +24,13 @@ def test_exporter_rejects_every_invalid_delivery_fixture():
             assert refused.type is ValueError, path.name
 
 
-def test_withholding_scrubs_a_private_frame_id_from_current_prose():
+@pytest.mark.parametrize('filename', ['{source}', 'snapshot-{source}.png', '{source}-thumbnail.png'])
+def test_withholding_scrubs_a_private_frame_id_from_current_prose(filename):
     from tools.knowledge_export import filter_delivery
 
     full = json.loads((DELIVERY_FIXTURES / 'valid' / 'wave2-full-delivery.json').read_bytes())
     source, = public_row(full, 'north-v3')['citation_source_ids']
-    public_row(full, 'check-v2')['text'] = f'Inspect frame {source}.'
+    public_row(full, 'check-v2')['text'] = f'Inspect {filename.format(source=source)}.'
     _, selection = draw(full, None)
     selection['units'] = [dict(unit, withheld=unit['id'] == 'north-v3') for unit in selection['units']]
     delivered = filter_delivery(full, selection)
@@ -79,6 +80,14 @@ def delivered_fixture(fact_ids, articles=None):
                               body=[dict(text=identity, facts=facts)], links=[], backlinks=[],
                               last_confirmed=dict(position)) for identity, facts in articles.items()]
     return value
+
+
+def test_exporter_rejects_a_versioned_delivery_without_coverage(tmp_path):
+    delivery = dict(delivered_fixture(['reading']), coverage=None)
+    package = tmp_path/'package'
+    with pytest.raises(ValueError, match='requires a coverage stamp'):
+        export(package, delivery)
+    assert not package.exists()
 
 
 def store():
@@ -1044,9 +1053,9 @@ def test_archive_body_source_and_anchor_disclosure_are_independent(tmp_path):
         fact('oversized-reading', 'é' * 16_000, [second], bind_world=True, statement_kind='state',
              state_key='oversized-key', subject='Oversized body subject'),
         fact('raw-label-reading', 'A lookout was visible in private-world.', [second], bind_world=True),
-        fact('frame-in-history', f'An earlier lookout appears in {private_source}.', [origin], bind_world=True),
+        fact('frame-in-history', f'An earlier lookout appears in snapshot-{private_source}.png.', [origin], bind_world=True),
         fact('frame-in-subject', 'The old gate was visible.', [origin], bind_world=True, statement_kind='state',
-             state_key='gate-key', subject=f'Gate from {private_source}'),
+             state_key='gate-key', subject=f'Gate from {private_source}-thumbnail.png'),
         fact('shared-current', 'A cache marker is visible.', [origin], bind_world=True),
     ])
     builder.add_session('3' * 32, 'trial-run', context={'mode': 'trial'})

@@ -379,6 +379,10 @@ def dated(row: dict) -> bool:
     return row['record'] == 'fact' and 'world' in row['scope'] and 'state_key' not in row
 
 
+def rolling_synthesis(row: dict) -> bool:
+    return row.get('statement_kind') == 'synthesis' and 'state_key' in row and 'world' in row['scope']
+
+
 PREMISE_ORDER = {'ok': 0, 'uncertain': 1, 'stale': 2}
 
 
@@ -403,6 +407,7 @@ class Resolver:
                 self.by_key[row['state_key']].append((row, relation))
         self.certificates = {}
         self.proving = set()
+        self.supported_intervals: dict[str, list[tuple[tuple, tuple]]] = {}
 
     def scope(self, row: dict) -> bool | None:
         if self.world is not None and row['scope'].get('world', self.world) != self.world:
@@ -521,8 +526,31 @@ class Resolver:
             if 'world' not in premise['scope']:
                 return [(tuple(check._order(row['valid_from'])), tuple(check._order(row['seen'])))]
             if self._current_support(identity, rolling=row, follow=False).status == 'ok':
-                intervals.append((tuple(check._order(premise['valid_from'])), tuple(check._order(premise['seen']))))
+                if rolling_synthesis(premise):
+                    intervals.extend(self.synthesis_intervals(premise))
+                else:
+                    intervals.append((tuple(check._order(premise['valid_from'])), tuple(check._order(premise['seen']))))
         return intervals
+
+    def synthesis_intervals(self, row: dict) -> list[tuple[tuple, tuple]]:
+        identity = row['id']
+        if identity in self.supported_intervals:
+            return self.supported_intervals[identity]
+        # An in-progress row supplies no interval. The gate separately rejects cycles in the resolved graph.
+        self.supported_intervals[identity] = []
+        common = [(tuple(check._order(row['valid_from'])), tuple(check._order(row['seen'])))]
+        for link in depends_on(row):
+            proof = self.resolve(row, link)
+            if proof.status != 'ok':
+                common = []
+                break
+            intervals = self.rolling_intervals(row, proof)
+            common = sorted({(max(start, lower), min(end, upper)) for start, end in common
+                             for lower, upper in intervals if max(start, lower) <= min(end, upper)})
+            if not common:
+                break
+        self.supported_intervals[identity] = common
+        return common
 
     def certify_full_graph(self) -> None:
         """Evaluate certificates on the complete private incidence before public projection."""
@@ -611,19 +639,12 @@ def review(resolver: Resolver, rows: dict[str, dict]) -> tuple[dict[str, set[str
         if identity in examined:
             continue
         examined.add(identity)
-        common = ([(tuple(check._order(row['valid_from'])), tuple(check._order(row['seen'])))]
-                  if row.get('statement_kind') == 'synthesis' and 'state_key' in row and 'world' in row['scope']
-                  else None)
         for link in depends_on(row):
             proof = resolver.resolve(row, link)
             if proof.status == 'stale':
                 stale[identity].add(link['target'])
             if proof.status != 'ok':
                 seeds.add(identity)
-            elif common:
-                intervals = resolver.rolling_intervals(row, proof)
-                common = sorted({(max(start, lower), min(end, upper)) for start, end in common
-                                 for lower, upper in intervals if max(start, lower) <= min(end, upper)})
             graph[identity].update(proof.resolved_ids)
             if resolver.existence_only(row, link):
                 continue
@@ -633,7 +654,7 @@ def review(resolver: Resolver, rows: dict[str, dict]) -> tuple[dict[str, set[str
                     resolved = rows.get(premise) or resolver.snap.rows.get(premise)
                     if resolved is not None:
                         pending.append((premise, resolved))
-        if common == []:
+        if rolling_synthesis(row) and not resolver.synthesis_intervals(row):
             seeds.add(identity)
     return stale, check._propagate(dependents, seeds), graph
 

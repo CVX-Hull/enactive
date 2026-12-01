@@ -2633,9 +2633,19 @@ def test_archive_agenda_projects_events_and_rooted_continuation_files(tmp_path):
     run.step(actor, 'observe', [], F('in_play', 3600))
     run.finish()
     (directory/'manifest.json').write_text(json.dumps(dict(run.manifest, schema=versions['manifest'])))
+    actor_dir = directory / 'actors' / '001'
+    delivery = delivered_document(None, coverage=None)
+    del delivery['archive']
+    delivery['schema'] = 'delivered-knowledge/4'
+    payload = json.dumps(delivery).encode()
+    (actor_dir / 'delivered-knowledge.json').write_bytes(payload)
+    (actor_dir / 'frozen.json').write_text(json.dumps(dict(schema='player-host-inputs/5', session=session,
+        actor_id=actor, files={'delivered-knowledge.json': hashlib.sha256(payload).hexdigest()})))
+    (directory / 'receipt.json').write_text(json.dumps(dict(schema=versions['receipt'], session=session,
+        driver=dict(schema=versions['driver'], actors=[dict(actor_id=actor)]))))
     evaluate(directory, FakeBinding(), tmp_path/'root', created_wall=1.0)
     client = TestClient(create_app(Catalog(tmp_path/'root', (tmp_path,), data_dir=data_directory(tmp_path))))
-    trace = directory / 'actors' / '001' / 'host.jsonl'
+    trace = actor_dir / 'host.jsonl'
     original = trace.read_text()
     append = [
         dict(type='tool-start', request_id='request-4', tool_call_id='agenda-1', tool='player_agenda',

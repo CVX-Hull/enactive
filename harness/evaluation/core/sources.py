@@ -15,11 +15,12 @@ from datetime import datetime
 import hashlib
 import os
 from pathlib import Path
+import re
 import sqlite3
 import stat
 from typing import Iterator
 
-from harness.jsonio import file_sha256
+from harness.jsonio import canonical, file_sha256
 
 from .records import EvaluationError, connect_readonly, loads
 
@@ -272,6 +273,23 @@ def _read_frozen_bytes(directory: Path, name: str) -> bytes | None:
             os.close(dir_fd)
 
 
+def _agenda_delivery_shape(value: dict) -> bool:
+    """Check the closed delivery container used by campaign-run/14."""
+    if (set(value) != {'schema', 'version', 'commit', 'repository_id', 'coverage', 'frame_clocks',
+                      'articles', 'facts', 'history'}
+            or not all(isinstance(value[key], list) for key in ('articles', 'facts'))
+            or not all(isinstance(value[key], dict) for key in ('frame_clocks', 'history'))):
+        return False
+    if value['version'] is None:
+        return (all(value[key] is None for key in ('commit', 'repository_id', 'coverage'))
+                and not any(value[key] for key in ('frame_clocks', 'articles', 'facts'))
+                and value['history'] == {'replaced': {}, 'ended': [], 'retracted': []})
+    return (isinstance(value['version'], str) and re.fullmatch(r'v(0|[1-9][0-9]*)', value['version']) is not None
+            and all(isinstance(value[key], str) and re.fullmatch(r'[0-9a-f]{40}', value[key]) is not None
+                    for key in ('commit', 'repository_id'))
+            and (value['coverage'] is None or isinstance(value['coverage'], dict)))
+
+
 def read_bound_knowledge(directory: Path, expected: str, schema: str, *, strict: bool) -> dict | None:
     """Verify a frozen delivery against the digest of the exact bytes being decoded."""
     name = 'delivered-knowledge.json'
@@ -283,7 +301,8 @@ def read_bound_knowledge(directory: Path, expected: str, schema: str, *, strict:
         if not data or len(data) > MAX_JSON_FILE_BYTES or hashlib.sha256(data).hexdigest() != expected:
             raise EvaluationError(f'{path}: frozen knowledge digest differs from its recorded digest')
         value = loads(data, str(path))
-        if not isinstance(value, dict) or value.get('schema') != schema:
+        if (not isinstance(value, dict) or value.get('schema') != schema
+                or (schema == 'delivered-knowledge/4' and not _agenda_delivery_shape(value))):
             raise EvaluationError(f'{path}: expected {schema}')
     except EvaluationError:
         if strict:
@@ -669,26 +688,27 @@ def _optional_json(path: Path, schemas: tuple[str, ...]) -> dict | None:
     return value
 
 
-def read_end_facts(run_dir: Path, manifest: dict) -> EndFacts:
+def read_end_facts(run_dir: Path, manifest: dict, *, archived_actors: list[str] | None = None) -> EndFacts:
     """`receipt.json` (campaign-receipt/7, with its player-driver/7 record) and `watch-terminal.json`
     (campaign-watch-terminal/4), when the run has ended. An older receipt, driver record or terminal is read only
     for a session the archive index lists with this manifest's version and that record's version, and then only
     the fields its combination names: a terminal's `session`, when named, must be the manifest's. The owner Pause
     is the terminal's `reason == 'operator_pause'`."""
     entry = archive_entry(manifest)
-    receipt = _optional_json(run_dir / 'receipt.json', accepted_versions(entry, 'receipt', RECEIPT_SCHEMA)) or {}
+    receipt_path = run_dir / 'receipt.json'
+    receipt = _optional_json(receipt_path, accepted_versions(entry, 'receipt', RECEIPT_SCHEMA)) or {}
     watch_path = run_dir / 'watch-terminal.json'
     watch = _optional_json(watch_path, accepted_versions(entry, 'run_ending', WATCH_TERMINAL_SCHEMA)) or {}
+    session = manifest.get('session')
+    if receipt and receipt.get('session') != session:
+        raise EvaluationError(f'{receipt_path}: session differs from the manifest session {session!r}')
     if watch:
         fields = () if watch['schema'] == WATCH_TERMINAL_SCHEMA else entry.combination.fields['run_ending']
-        session = manifest.get('session')
         if (watch['schema'] == WATCH_TERMINAL_SCHEMA or 'session' in fields) and watch.get('session') != session:
             raise EvaluationError(f'{watch_path}: {watch["schema"]} session '
                 f'{watch.get("session")!r} differs from the manifest session {session!r}')
         if watch['schema'] == WATCH_TERMINAL_SCHEMA:
-            if receipt.get('session') != session:
-                raise EvaluationError(f'{run_dir / "receipt.json"}: session differs from the manifest session {session!r}')
-            if watch.get('custodian_receipt') != receipt:
+            if not receipt or canonical(watch.get('custodian_receipt'), sort_keys=True) != canonical(receipt, sort_keys=True):
                 raise EvaluationError(f'{watch_path}: custodian receipt differs from receipt.json')
         else:
             watch = {key: watch.get(key) for key in fields}
@@ -702,6 +722,14 @@ def read_end_facts(run_dir: Path, manifest: dict) -> EndFacts:
                 f'{driver.get("schema")!r}; expected {" or ".join(drivers)}')
         if driver['schema'] != DRIVER_SCHEMA:
             driver = {key: driver.get(key) for key in entry.combination.fields['driver']}
+    if archived_actors is not None:
+        actor_rows = driver.get('actors')
+        if (not isinstance(actor_rows, list)
+                or any(not isinstance(row, dict) or not isinstance(row.get('actor_id'), str) for row in actor_rows)):
+            raise EvaluationError(f'{receipt_path}: missing or invalid archived driver actor list')
+        expected_actors = {row['actor_id'] for row in actor_rows}
+        if expected_actors != set(archived_actors) or len(actor_rows) != len(archived_actors):
+            raise EvaluationError(f'{receipt_path}: archived driver actor list differs from discovered actor directories')
     actors = [a for a in driver.get('actors') or () if isinstance(a, dict)]
     ending = driver.get('ending_request') if isinstance(driver.get('ending_request'), dict) else {}
     reason = watch.get('pause_reason')
@@ -744,14 +772,15 @@ def read_run(run_dir: Path, *, after_seq: int | None = None, settled_only: bool 
     actors: list[str] = []
     actor_root = run_dir / 'actors'
     entry = archive_entry(manifest)
+    agenda_archive = entry is not None and manifest['schema'] == AGENDA_MANIFEST_SCHEMA
     for directory in sorted(p for p in actor_root.iterdir() if p.is_dir()) if actor_root.is_dir() else ():
         trace = directory / 'host.jsonl'
         if not trace.is_file():
-            if manifest['schema'] == AGENDA_MANIFEST_SCHEMA:
+            if agenda_archive:
                 raise EvaluationError(f'{trace}: missing archived host trace')
             continue
         actor, events = read_host(trace, directory.name, entry, session=manifest.get('session'))
-        if manifest['schema'] == AGENDA_MANIFEST_SCHEMA:
+        if agenda_archive:
             for name, sha256 in _archive_actor_inputs(directory, entry, actor).items():
                 found[f'actors/{directory.name}/{name}'] = sha256 if digests else ''
         if actor in host:
@@ -759,6 +788,7 @@ def read_run(run_dir: Path, *, after_seq: int | None = None, settled_only: bool 
         host[actor] = events
         actors.append(actor)
         found[f'actors/{directory.name}/host.jsonl'] = digest(trace)
+    end = read_end_facts(run_dir, manifest, archived_actors=actors if agenda_archive else None)
     selected = memory_path
     if selected is None and isinstance(manifest.get('player_store'), str):
         candidate = Path(manifest['player_store'])
@@ -769,4 +799,4 @@ def read_run(run_dir: Path, *, after_seq: int | None = None, settled_only: bool 
     if selected is not None:
         found['player-memory'] = digest(Path(selected))
     return RunInputs(run_dir, session, manifest, tuple(operations), operations[-1].seq if operations else None,
-        tuple(actors), host, read_carry(run_dir, historical=legacy_memory), memory, found, read_end_facts(run_dir, manifest))
+        tuple(actors), host, read_carry(run_dir, historical=legacy_memory), memory, found, end)

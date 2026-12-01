@@ -423,7 +423,7 @@ function reconcile(state, previous, {cut = false, authored = false} = {}) {
     const modified = !prior || !equal(stored(prior), stored(node))
       || !equal(oldChildren.get(node.id), newChildren.get(node.id));
     if (modified) changed++;
-    node.rev = prior ? prior.rev + Number(modified) : 1;
+    node.rev = prior ? prior.rev + Number(modified) : node.rev;
     if (!terminal) tombstones.delete(node.id);
     else if (node.terminal_cut === state.cut_count || oldTombstones.has(node.id) || tombstones.has(node.id)) {
       tombstones.set(node.id, {id:node.id, rev:node.rev, title:node.title, status:roll.status[i], terminal_cut:node.terminal_cut});
@@ -686,6 +686,6 @@ function advanceToCut(state, cutCount) {
 }
 
 export function reconcilePendingLifecycleBoard(candidate, current) {
-  // Age the staged graph through intervening cuts, then allocate revisions from the live Board.
+  // Age the staged graph through intervening cuts. A reopened node can survive only in the staged graph.
   return reconcile(advanceToCut(candidate, current.cut_count), current);
 }

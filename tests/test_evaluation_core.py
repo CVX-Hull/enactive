@@ -1635,6 +1635,8 @@ def ended_run(directory: Path, *, finish: list[dict] = (), controls: list[dict] 
         receipt_record = dict(files.get('receipt.json', {'schema': 'campaign-receipt/7'}), session=session)
         files['receipt.json'] = receipt_record
         files['watch-terminal.json'] = dict(watch, session=session, custodian_receipt=receipt_record)
+    elif 'receipt.json' in files:
+        files['receipt.json'] = dict(files['receipt.json'], session=session)
     for name, value in files.items():
         (directory / name).write_text(json.dumps(value))
     return directory
@@ -1736,14 +1738,12 @@ def test_terminal_native_eof_classifies_custody_without_rewriting_delivery(tmp_p
     native_cleanup = dict(signals=native_signals) if scenario == 'missing_returncode' else dict(returncode=returncode, signals=native_signals)
     outcome = ('interrupted' if scenario == 'interrupted_outcome'
         else f'player_{disposition}_unassessed')
-    receipt = dict(schema='campaign-receipt/7', outcome=outcome, driver=driver,
+    receipt = dict(schema='campaign-receipt/7', session=SESSION, outcome=outcome, driver=driver,
         cleanup=dict(native=native_cleanup))
     if scenario != 'missing_flag':
         receipt['normal_native_exit_zero'] = 1 if scenario == 'invalid_flag' else returncode == 0 and not native_signals
     (directory / 'receipt.json').write_text(json.dumps(receipt))
     if scenario == 'operator_pause':
-        receipt['session'] = SESSION
-        (directory / 'receipt.json').write_text(json.dumps(receipt))
         (directory / 'watch-terminal.json').write_text(json.dumps(dict(schema='campaign-watch-terminal/4',
             session=SESSION, reason='operator_pause', custodian_receipt=receipt)))
 
@@ -1801,24 +1801,25 @@ def test_end_facts_read_only_the_supported_receipt_and_terminal_versions(tmp_pat
     terminal.unlink()
     actor = dict(settled=dict(ok=True, reason='task_complete'), player_finish=dict(disposition='task_complete'))
     driver = dict(schema='player-driver/7', actors=[actor], ending_request=dict(trigger='spend'), spent_usd='0.012')
-    receipt.write_text(json.dumps(dict(schema='campaign-receipt/7', outcome='complete', driver=driver)))
+    receipt.write_text(json.dumps(dict(bound_receipt, outcome='complete', driver=driver)))
     facts = read_end_facts(directory, current)
     assert (facts.outcome, facts.ending_trigger, facts.settled, facts.finishes) == (
         'complete', 'spend', (actor['settled'],), ('task_complete',))
     # The receipt and driver versions the dollar limit replaced are read for an archived session, and only the
     # fields its combination lists; every other version, and that one for any other session, is an error.
     old_driver = dict(driver, schema='player-driver/3', ending_request=dict(trigger='http_attempts'))
-    receipt.write_text(json.dumps(dict(schema='campaign-receipt/3', outcome='complete', driver=old_driver)))
+    old_receipt = dict(schema='campaign-receipt/3', session=SESSION, outcome='complete', driver=old_driver)
+    receipt.write_text(json.dumps(old_receipt))
     facts = read_end_facts(directory, archived)
     assert (facts.outcome, facts.ending_trigger, facts.finishes) == ('complete', 'http_attempts', ('task_complete',))
     for manifest in (current, dict(archived, session='f' * 32)):
         with pytest.raises(EvaluationError, match=r'receipt\.json.*campaign-receipt/3'):
             read_end_facts(directory, manifest)
     for found in ('player-driver/2', 'player-driver/4', None):
-        receipt.write_text(json.dumps(dict(schema='campaign-receipt/3', outcome='complete', driver=dict(old_driver, schema=found))))
+        receipt.write_text(json.dumps(dict(old_receipt, driver=dict(old_driver, schema=found))))
         with pytest.raises(EvaluationError, match=rf'receipt\.json: unsupported driver record version.*{found}'):
             read_end_facts(directory, archived)
-    receipt.write_text(json.dumps(dict(schema='campaign-receipt/7', outcome='complete', driver=old_driver)))
+    receipt.write_text(json.dumps(dict(bound_receipt, outcome='complete', driver=old_driver)))
     with pytest.raises(EvaluationError, match=r'receipt\.json: unsupported driver record version.*player-driver/3'):
         read_end_facts(directory, current)
     for found in ('campaign-receipt/2', 'campaign-receipt/4', None):
@@ -2747,19 +2748,27 @@ AGENDA_SESSIONS = {
 }
 
 
-def test_agenda_archive_checks_every_actors_frozen_delivery(tmp_path):
-    from harness.evaluation.core.sources import read_run
+def agenda_delivery():
+    return dict(schema='delivered-knowledge/4', version='v1', commit='a' * 40, repository_id='b' * 40,
+                coverage=dict(schema='curator-coverage/2', session='s01', actor='001', last_step=1),
+                frame_clocks={}, articles=[], facts=[], history=dict(replaced={}, ended=[], retracted=[]))
 
+
+@pytest.fixture
+def two_actor_agenda_archive(tmp_path):
     session = next(iter(AGENDA_SESSIONS))
     run = Run(tmp_path / 'run', session=session)
     for _ in range(2):
         actor = run.actor()
         run.host[actor][0].update(schema='player-host/13', telemetry_version=13)
-    document = {'schema': 'delivered-knowledge/4', 'version': 'v1'}
-    payload = json.dumps(document).encode()
+        run.step(actor, 'observe', [], F('in_play', 3600))
+    payload = json.dumps(agenda_delivery()).encode()
     digest = hashlib.sha256(payload).hexdigest()
     directory = run.finish(files={'delivered-knowledge.json': digest})
     (directory / 'manifest.json').write_text(json.dumps(dict(run.manifest, schema='campaign-run/14')))
+    receipt = dict(schema='campaign-receipt/7', session=session,
+                   driver=dict(schema='player-driver/7', actors=[dict(actor_id=actor) for actor in run.actors]))
+    (directory / 'receipt.json').write_text(json.dumps(receipt))
     (directory / 'delivered-knowledge.json').write_bytes(payload)
     for ordinal, actor in enumerate(run.actors, 1):
         actor_dir = directory / 'actors' / f'{ordinal:03d}'
@@ -2767,23 +2776,45 @@ def test_agenda_archive_checks_every_actors_frozen_delivery(tmp_path):
                       files={'delivered-knowledge.json': digest})
         (actor_dir / 'frozen.json').write_text(json.dumps(frozen))
         (actor_dir / 'delivered-knowledge.json').write_bytes(payload)
-    assert read_run(directory).actors == tuple(run.actors)
+    return directory, tuple(run.actors)
 
-    frozen_path = actor_dir / 'frozen.json'
-    delivery_path = actor_dir / 'delivered-knowledge.json'
+
+def test_agenda_archive_checks_every_actors_frozen_delivery(tmp_path, two_actor_agenda_archive):
+    from harness.evaluation.core.sources import read_run
+
+    directory, actors = two_actor_agenda_archive
+    assert read_run(directory).actors == actors
+    frozen_path = directory / 'actors' / '002' / 'frozen.json'
+    delivery_path = frozen_path.with_name('delivered-knowledge.json')
+    frozen = json.loads(frozen_path.read_bytes())
+    payload = delivery_path.read_bytes()
     frozen_path.write_text(json.dumps(dict(frozen, schema='player-host-inputs/6')))
     with pytest.raises(EvaluationError, match=r'002/frozen\.json: expected player-host-inputs/5'):
         evaluate(directory, FakeBinding(), tmp_path / 'evals')
 
-    wrong_schema = json.dumps(dict(document, schema='delivered-knowledge/5')).encode()
-    delivery_path.write_bytes(wrong_schema)
-    frozen_path.write_text(json.dumps(dict(frozen, files={delivery_path.name: hashlib.sha256(wrong_schema).hexdigest()})))
-    with pytest.raises(EvaluationError, match=r'002/delivered-knowledge\.json: expected delivered-knowledge/4'):
-        evaluate(directory, FakeBinding(), tmp_path / 'evals')
+    for bad in (dict(json.loads(payload), schema='delivered-knowledge/5'),
+                dict(schema='delivered-knowledge/4', version='v1')):
+        malformed = json.dumps(bad).encode()
+        delivery_path.write_bytes(malformed)
+        frozen_path.write_text(json.dumps(dict(frozen, files={delivery_path.name: hashlib.sha256(malformed).hexdigest()})))
+        with pytest.raises(EvaluationError, match=r'002/delivered-knowledge\.json: expected delivered-knowledge/4'):
+            evaluate(directory, FakeBinding(), tmp_path / 'evals')
 
     delivery_path.write_bytes(payload)
     with pytest.raises(EvaluationError, match=r'002/delivered-knowledge\.json: frozen knowledge digest differs'):
         evaluate(directory, FakeBinding(), tmp_path / 'evals')
+
+
+def test_agenda_archive_rejects_a_missing_actor_directory(tmp_path, two_actor_agenda_archive):
+    from harness.evaluation.core.sources import read_run
+
+    directory, actors = two_actor_agenda_archive
+    inputs = read_run(directory)
+    assert inputs.actors == actors
+    assert {operation.actor for operation in inputs.operations} == set(actors)
+    (directory / 'actors' / '002').rename(tmp_path / 'omitted-actor')
+    with pytest.raises(EvaluationError, match='archived driver actor list differs from discovered actor directories'):
+        read_run(directory)
 
 
 @pytest.mark.parametrize('schema', ['campaign-run/14', 'campaign-run/15'])
@@ -2813,6 +2844,26 @@ def test_terminal_and_receipt_must_belong_to_the_manifest_session(tmp_path, sche
     receipt_path.write_text(json.dumps(foreign_receipt))
     with pytest.raises(EvaluationError, match=r'receipt\.json: session differs'):
         read_end_facts(tmp_path, manifest)
+    terminal_path.unlink()
+    with pytest.raises(EvaluationError, match=r'receipt\.json: session differs'):
+        read_end_facts(tmp_path, manifest)
+
+
+def test_terminal_custodian_receipt_compares_json_types(tmp_path):
+    from harness.evaluation.core.sources import read_end_facts
+
+    session = next(iter(AGENDA_SESSIONS))
+    manifest = dict(schema='campaign-run/14', session=session)
+    receipt = dict(schema='campaign-receipt/7', session=session, normal_native_exit_zero=True,
+                   cleanup=dict(native=dict(returncode=0, signals=[])))
+    terminal = dict(schema='campaign-watch-terminal/4', session=session)
+    (tmp_path / 'receipt.json').write_text(json.dumps(receipt))
+    terminal_path = tmp_path / 'watch-terminal.json'
+    terminal_path.write_text(json.dumps(dict(terminal, custodian_receipt=receipt)))
+    assert read_end_facts(tmp_path, manifest).normal_native_exit_zero is True
+    terminal_path.write_text(json.dumps(dict(terminal, custodian_receipt=dict(receipt, normal_native_exit_zero=1))))
+    with pytest.raises(EvaluationError, match='custodian receipt differs from receipt.json'):
+        read_end_facts(tmp_path, manifest)
 
 
 @pytest.mark.parametrize('session, run_name', AGENDA_SESSIONS.items())
@@ -2840,7 +2891,7 @@ def test_agenda_archive_requires_the_exact_tuple(tmp_path, session, run_name):
     manifest['files'] = {delivery.name: hashlib.sha256(delivery.read_bytes()).hexdigest()}
     with pytest.raises(EvaluationError, match='expected delivered-knowledge/4'):
         _read_opening_knowledge(tmp_path, manifest)
-    delivery.write_text(json.dumps(dict(schema='delivered-knowledge/4', version='v1')))
+    delivery.write_text(json.dumps(agenda_delivery()))
     with pytest.raises(EvaluationError, match='digest differs'):
         _read_opening_knowledge(tmp_path, manifest)
     manifest['files'][delivery.name] = hashlib.sha256(delivery.read_bytes()).hexdigest()
