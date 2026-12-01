@@ -31,8 +31,37 @@ def git(*args):
 EVIDENCE = Path(git('rev-parse', '--git-common-dir').strip()).parent / '.runtime/evidence'
 
 
-@pytest.mark.skipif(not EVIDENCE.is_dir(), reason='local sealed curator evidence is absent')
+BASELINE = '83b2a156:harness/curator/hygiene.py'
+
+
+def sealed_availability() -> list[str]:
+    missing = []
+    if not available('cat-file', '-e', BASELINE):
+        missing.append(f'baseline source {BASELINE}')
+    for _, end, relative, _ in CAMPAIGNS:
+        store = EVIDENCE / relative
+        if not store.is_dir() or not available('-C', str(store), 'rev-parse', '--show-toplevel'):
+            missing.append(f'sealed repository {relative}')
+            continue
+        if Path(git('-C', str(store), 'rev-parse', '--show-toplevel').strip()).resolve() != store.resolve():
+            missing.append(f'sealed repository {relative}')
+            continue
+        for n in range(end + 1):
+            tag = f'refs/tags/v{n}'
+            if not all(available('-C', str(store), 'cat-file', '-e', f'{tag}:{name}')
+                       for name in ('facts.jsonl', 'provenance.json')):
+                missing.append(f'{relative} {tag} facts/provenance')
+    return missing
+
+
+def available(*args: str) -> bool:
+    return subprocess.run(('git', *args), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+
+
 def test_sealed_hygiene_replay():
+    missing = sealed_availability()
+    if missing:
+        pytest.skip('unavailable sealed replay inputs: ' + ', '.join(missing))
     main()
 
 
@@ -75,18 +104,14 @@ def test_synthetic_hygiene_replay(tmp_path):
         reports.append(report)
     assert [row['active_facts'] for row in reports] == [0, 3, 4, 4]
     assert [len(row['key_alias_candidates']) for row in reports] == [0, 0, 1, 1]
-    assert [len(row['unresolved_review']) for row in reports] == [0, 0, 0, 1]
-    stale, = reports[-1]['unresolved_review']
-    assert (stale['target'], stale['owners'], stale['awaiting_observation']) == (
-        'north-reading', ['door-route'], True,
-    )
+    assert [len(row['unresolved_review']) for row in reports] == [0, 0, 0, 0]
     cue, = reports[-1]['content_loss']
     assert (cue['previous'], cue['successor']) == ('north-reading', 'north-open')
 
 
 def main():
     old = {'__package__': 'harness.curator'}
-    exec(compile(git('show', '83b2a156:harness/curator/hygiene.py'), '<baseline hygiene.py>', 'exec'), old)
+    exec(compile(git('show', BASELINE), '<baseline hygiene.py>', 'exec'), old)
     for campaign, end, path, targets in CAMPAIGNS:
         store = EVIDENCE / path
         totals, old_pairs, stale_keys = Counter(), {'contradictions': set(), 'aliases': set()}, set()
@@ -153,4 +178,7 @@ def main():
 
 
 if __name__ == '__main__':
+    missing = sealed_availability()
+    if missing:
+        raise SystemExit('unavailable sealed replay inputs: ' + ', '.join(missing))
     main()

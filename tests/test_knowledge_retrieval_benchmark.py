@@ -74,10 +74,10 @@ def test_sealed_v3_projection_preserves_the_frozen_statement_mapping_and_conditi
     snapshot['facts'][1]['when'] = {'note': '  ', 'requires': {}}
     original = json.loads(json.dumps(snapshot))
 
-    projected = bench._project_v3_to_v4(snapshot)
+    projected = bench._project_v3_to_current(snapshot)
     knowledge = bench.production.Knowledge.from_dict(projected)
     assert snapshot == original
-    assert projected['schema'] == 'delivered-knowledge/4' and projected['frame_clocks'] == {}
+    assert projected['schema'] == 'delivered-knowledge/5' and projected['frame_clocks'] == {}
     assert [f['statement_kind'] for f in knowledge.records] == [
         'state', 'observation', 'observation', 'observation', 'inference',
     ]
@@ -333,7 +333,7 @@ def test_compact_hits_use_exact_envelopes_canonical_bytes_and_sorted_distinct_ci
     assert full == dict(schema='player-knowledge/2', version='v1', grants_authority=False, identity='water',
                         resolution='query', resolved_from=None,
                         records=[value['facts'][0], *articles])
-    assert compact['schema'] == 'player-knowledge/4' and 'records' not in compact
+    assert compact['schema'] == 'player-knowledge/5' and 'records' not in compact
     assert compact['hits'][0] == dict(id='match', kind='fact', subject='Water', statement_kind='observation',
                                      scope={'game': 'cdda'}, snippet='é' * 239 + '…',
                                      cited_by_articles=['a-article', 'b-article', 'm-article'], via='match')

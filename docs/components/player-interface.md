@@ -35,8 +35,8 @@ The player journal (`harness/player/journal.py`) retains public calls,
 fallible hints and referenced source images. It is not a player-authored knowledge
 store. The curator writes knowledge through its gate; the player receives deterministic
 briefings, substantive post-cut and mid-segment deltas, on-demand read/query tools,
-same-lineage ancestor frame reads (`player-source-read/2`) and a host-local working-state
-agenda (`player_agenda`, never projected into curator memory). A hint can inform later
+same-lineage ancestor frame reads (`player-source-read/2`) and explicit historical
+reads of eligible original records. Historical results grant no source or input authority. A hint can inform later
 curation but cannot publish a fact or grant input authority. Source references show
 availability, not attention. [Player ports](../contracts/player-ports.md#player-knowledge-and-executable-proposals)
 owns the exact journal, hint, source-read and handoff contracts.
@@ -45,14 +45,14 @@ The [player ports contract](../contracts/player-ports.md#player-journal)
 governs reopening the journal across native sessions. Capacity or source
 registration failure is reported; healthy basic control remains available. Digest
 mismatch refuses source consumption. Unknown or partial physical delivery stops
-further input and is never replayed. Handoff carries a labelled summary hint,
-not a knowledge graph, and does not renew authority.
+further input and is never replayed. The mechanical handoff retains its sealed summary as a custody and audit record.
+Under ADR006 the application remains Board-free.
 
 Journal and application tests cover the supported formats and composition. They do
 not establish learning benefit. Sealed historical evidence retains its original scope.
 The application serves knowledge reads from the delivered export. The host builds
 deterministic briefings and substantive deltas from that same version under the
-[delivery contract](../contracts/player-host.md#delivered-knowledge-and-player-working-state-agenda).
+[delivery contract](../contracts/player-host.md#delivered-knowledge).
 When the package sets live knowledge updates, the driver has the application serve a
 newer version during play, and the host delivers non-empty substantive deltas to the
 running actor while suppressing empty updates ([a newer version during play](../contracts/player-host.md#a-newer-version-during-play)).
@@ -63,6 +63,13 @@ fallible leads and deltas against the current view. The
 runtime. After play, the evaluator reads [delivery evidence](../contracts/measurement-tools.md#adjudication-and-the-standing-use-measures).
 
 ## Context and failure boundaries
+
+The [Strategic Board](../contracts/player-host.md#strategic-board)
+(`player-working-state/1`) replaces `player_agenda`. The host carries it across
+cuts, verified handoffs and clean Resume, outside curator memory. The host wraps
+handoff and owns finish, including confirmation or edits to the Board. The
+[reflection fork](../contracts/player-host.md#reflection) updates it asynchronously
+inside the admission's spend sub-cap.
 
 Initial context consists of the guide, frozen objective and actual selected tool
 schema. The objective is ongoing; experiment countdowns and final-actor policy

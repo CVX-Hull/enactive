@@ -26,7 +26,7 @@ function newer(change = {}) {
     body:[{text:'Third claim.',facts:['fact-c']}],last_confirmed:position(4)}));
   value.facts = [...value.facts.filter(f => f.id !== 'fact-alone'),
     fact('fact-c',{text:'Third claim.',cited_by_articles:['article-c'],seen:position(4)})];
-  value.history = {replaced:{'article-b@v2':{reason:'restated',by:['article-b']}},ended:['fact-alone'],retracted:[]};
+  value.history = {replaced:{'article-b@v2':{reason:'restated',by:['article-b'],premise:'uncertain'}},ended:['fact-alone'],retracted:[]};
   return Object.assign(value,change);
 }
 
@@ -75,7 +75,7 @@ test('a listed newer version reaches the next request as its own delimited messa
   assert.deepEqual([update.type,update.outcome,update.version,update.previous_version,update.receiving_player_request_id],
     ['knowledge-delivery','delivered','v3','v2','request-2']);
   assert.deepEqual(update.coverage,value.coverage);
-  assert.deepEqual([update.delivered_knowledge_schema,update.grants_authority],['delivered-knowledge/4',false]);
+  assert.deepEqual([update.delivered_knowledge_schema,update.grants_authority],['delivered-knowledge/5',false]);
   const [header, json, footer] = update.text.split('\n');
   assert.match(header, /^BEGIN FALLIBLE KNOWLEDGE UPDATE \(v3\)/);
   assert.equal(footer, 'END FALLIBLE KNOWLEDGE UPDATE (v3)');
@@ -284,7 +284,7 @@ test('without the update list a host never looks for one',async t => {
   assert.deepEqual(updates(events),[]);
 });
 
-test('delivered-knowledge/4 names its commit and repository, and the entry and message forms are closed',() => {
+test('delivered-knowledge/5 names its commit and repository, and the entry and message forms are closed',() => {
   const value = knowledge();
   assert.equal(validateKnowledge(value),value);
   assert.equal(validateKnowledge(empty()).version,null);

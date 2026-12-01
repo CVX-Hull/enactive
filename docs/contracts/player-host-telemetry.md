@@ -8,44 +8,63 @@ status: active
 
 This contract covers [player host](player-host.md) JSONL events, accounting and context manifests.
 
-## Knowledge delivery and agenda events
+## Knowledge delivery
 
-Telemetry records `knowledge-delivery` with `kind` (`briefing` or `update`), explicit `outcome`, delivered schema/version and receiving player request. Every `knowledge-delivery` event carries `outcome`:
+Telemetry records `knowledge-delivery` with `kind` (`briefing` or `update`), explicit `outcome`, delivered schema (`delivered-knowledge/5`), version and receiving player request. Every `knowledge-delivery` event carries `outcome`:
 
-- `delivered` (`briefing` or `update`): the logical player request carrying that placement reached a settled successful `response-complete` with usable provider-reported cost. Carries `receiving_player_request_id`, redacted `text` (with host-local `agenda` and `affects_agenda` fields stripped before logging so player working state never enters `host.jsonl`), `article_ids`, `fact_ids`, `index_ids`, `delivered_knowledge_schema` and `version` (plus `previous_version`, `coverage` and `removed_ids` on `kind: "update"`).
+- `delivered` (`briefing` or `update`): the logical player request carrying that placement reached a settled successful `response-complete` with usable provider-reported cost. Carries `receiving_player_request_id`, redacted `text`, `article_ids`, `fact_ids`, `index_ids`, `delivered_knowledge_schema` and `version` (plus `previous_version`, `coverage` and `removed_ids` on `kind: "update"`).
 - `undelivered` (`briefing` or `update`): emitted on every other terminal outcome for a logical player request carrying that placement (including pre-header failure, terminal HTTP error, aborted stream, `cost-unreported`, or priced `length`/`deferred` failure). Carries the same placement fields for diagnostics without crediting player exposure.
 - `empty-suppressed` (`update` only): emitted when a verified newer knowledge version produces an empty substantive delta relative to `lastAnnouncedKnowledge`; the host adopts the version silently without appending a user message. Carries `version`, `previous_version`, `coverage` and `delivered_knowledge_schema` with no `receiving_player_request_id` or `text`.
 - `refused` (`update` only): pre-request refusal before placement; carries `version`, `previous_version`, `coverage` and `reason` with no `receiving_player_request_id`, `text` or `fact_ids`. `reason` is one of `invalid-entry` (the line failed both supported schemas, with null `version` and `coverage`), `not-newer`, `superseded` (a newer listed version verified), `repository-mismatch`, `file-unreadable`, `sha256-mismatch`, `invalid-delivered-knowledge`, `entry-mismatch`, `context-capacity`, or `update-check-failed` for an unexpected exception, with `error_name` (and null `version` and `coverage` outside per-entry request planning, or the entry's `version` and `coverage` during planning).
 
-Briefing row selection in `world_situation`, `leads` and `index` can reflect active or paused
-agenda references resolved to already-delivered record IDs. This is consistent with active agenda
-prioritization in `bm25_1hop` tactical ranking. The `knowledge-delivery` entry in `host.jsonl`
-carries the selected knowledge rows and their IDs and omits agenda text and `affects_agenda` flags.
-
-`knowledge-undelivered` records unsent update text remaining at actor end (with host-local `agenda` and `affects_agenda` fields stripped from `delta` and `text`). `player-agenda` records committed host-local `player_agenda` tool updates (`request_id`, `tool_call_id`, `op`, `cut_count`, `thread_count`, `active_count`, and the committed `player-agenda-continuation/1` object); curator trace projections exclude `player-agenda` events and defense-in-depth scrub any `agenda`/`affects_agenda` fields from delivery lines so player working state never leaks into durable memory. Background LLM recall is retired in `player-host/13`, so `recall-N` request starts and `knowledge-recall` events are no longer emitted.
+The telemetry projection retains selected current rows and their IDs.
+`knowledge-undelivered` records unsent update text at actor end. Keep Board prose,
+raw refs, edits, reflection input/output and historical bodies out of these events
+and all request and tool projections. Current telemetry retires `player-agenda`.
 
 ## Telemetry
 
-Stdout is JSONL telemetry version 13. The driver rejects other versions for live
+Stdout is JSONL telemetry version 14. The driver rejects other versions for live
 accounting. Each line has `type`. The driver ignores event kinds it does not
 account for, and observers project only known kinds.
 
 | Event | Contract |
 | --- | --- |
-| `host-start` | Exactly once and first after admitted inputs, with `telemetry_version:13` and `schema:"player-host/13"`. It records `session_affinity_id` and the route's `spend_limit_usd`, `unpriced_request_usd` and `context_cut`, including null when cuts are disabled. `provider_routing` records the configured routing policy with one or two tags in both `only` and `order`, or null on a direct route. `endpoint_costs` records the frozen rates per declared endpoint on a two-endpoint route and is null otherwise. |
-| `tail-notice` | One per request that actually placed a notice at a halving-step crossing (`100%`, `50%`, `25%`, `12.5%` of the warning threshold; earlier notices stay in the history without a new event): `request_id`, `kinds` (`context-capacity`, `host-timeout`, `spend-limit`) and the context `tokens` estimate. The driver ignores this event. |
+| `host-start` | Exactly once and first after admitted inputs, with `telemetry_version:14` and `schema:"player-host/14"`. It records `session_affinity_id` and the route's `spend_limit_usd`, `unpriced_request_usd` and `context_cut`, including null when cuts are disabled, and effective `reflection` configuration or null. `provider_routing` records the configured routing policy with one or two tags in both `only` and `order`, or null on a direct route. `endpoint_costs` records the frozen rates per declared endpoint on a two-endpoint route and is null otherwise. |
+| `tail-notice` | One per request that actually placed a notice (`100%`, `50%`, `25%`, `12.5%` of the warning threshold; earlier notices stay in the history without a new event): `request_id`, `kinds` (`context-capacity`, `host-timeout`, `spend-limit`, `orderly_stop`, `spend-reserve-reached`) and the context `tokens` estimate. `working_state_version` and `working_state_sha256` are populated only when the notice includes the lifecycle Board projection; otherwise both are null. The driver ignores this event. |
 | `spend-reserve-reached` | At most one per actor when ordinary-work spend admission fails while `spent < spend_limit`: `actor_id`, `spent_usd`, `spend_limit_usd`, `finish_reserve_usd`, `unpriced_bound_usd`. Consumed by the live driver to issue `orderly_stop` before the host's 2 s wait expires. |
-| `request-start` | Every observed HTTP start, including retries and failures, with contiguous IDs `request-1` onward. |
+| `request-start` | Every observed HTTP start, including retries and failures, with one contiguous sequence `request-1` onward and `purpose:"player"\|"reflection"`. Use the same purpose on completion. Reflection has no player context manifest or game tool call. |
 | `context-cut` | One per triggered [cut decision](#context-cut) (edge-reported per `(reason, coverage_frontier)` state for holds), before the next player request's image projection. |
-| `context-cut-overflow` | Additive evidence-only event ([S-MIGRATION](../standards/migration.md)) emitted immediately before that attempt's `request-start` on the first HTTP attempt carrying an applied cut whose `changes_since.overflow` is non-null: `request_id`, `from_version`, `to_version`, and `overflow` (exact `changes_since.overflow` `{omitted_count, read_ids}`). Omitted when the delta fit or if the cut stops before send; carries no agenda text or flags. Older sealed traces may omit the event or carry `overflow: null`. |
+| `context-cut-overflow` | Additive evidence-only event ([S-MIGRATION](../standards/migration.md)) emitted immediately before that attempt's `request-start` on the first HTTP attempt carrying an applied cut whose `changes_since.overflow` is non-null: `request_id`, `from_version`, `to_version`, and `overflow` (exact `changes_since.overflow` `{omitted_count, read_ids}`). Omitted when the delta fit or if the cut stops before send; carries no working-state prose or flags. Older sealed traces may omit the event or carry `overflow: null`. |
 | `context-manifest` | Exactly one per player HTTP attempt, retries included, after that attempt's `request-start` and before its `request-fetch-start`, with the same `request_id`. It is the exact ordered list of parts of the payload actually sent, as digests only, delta-encoded (below). For a sealed archive trace without this event, the evaluator reports the manifest as `absent`. |
 | `provider-refusal` | A bounded player refusal diagnostic with `request_id`, HTTP `status` and `body_read`. `refusal_class` is `credits-or-limit`, `moderation`, `auth`, `upstream-provider` or `unknown`. `provider_name` is a sanitized label from refusal metadata or null. `error_type`, `error_code`, `provider_error_code`, `limit_source` and `reason` are sanitized identifiers or null. The event excludes raw messages, refusal bodies and credentials. Older archived traces can omit `refusal_class` and `provider_name`. |
-| `response-complete` | One per player HTTP attempt, a failed or aborted one included. Top-level `reported_provider` is the first usable, sanitized `provider` label in the response stream, or null when unavailable. Player events also retain it in `response_progress`. `usage_available` distinguishes unknown usage. `usage.cost` is an estimate from the route's configured rates, labelled `cost_source:"configured-rates"`; it is not counted. `reported_cost_usd` is the cost the provider itself reported for the response, as decimal text in US dollars, or `null` when the response carried no usable cost; a missing or malformed cost stays unknown and is never estimated. `counted_cost_usd` matches the provider cost, or is `null` when the attempt has unknown cost. `cost_counted_as` is `provider-reported` or `unpriced`. `spent_usd` is the running provider subtotal. |
+| `response-complete` | One per HTTP attempt of either purpose, a failed or aborted one included. It carries the start's `request_id` and `purpose`. Top-level `reported_provider` is the first usable, sanitized `provider` label in the response stream, or null when unavailable. Player events also retain it in `response_progress`. `usage_available` distinguishes unknown usage. `usage.cost` is an estimate from the route's configured rates, labelled `cost_source:"configured-rates"`; it is not counted. `reported_cost_usd` is the cost the provider itself reported for the response, as decimal text in US dollars, or `null` when the response carried no usable cost; a missing or malformed cost stays unknown and is never estimated. `counted_cost_usd` matches the provider cost, or is `null` when the attempt has unknown cost. `cost_counted_as` is `provider-reported` or `unpriced`. `spent_usd` is the running provider subtotal. |
 | `tool-result` | The MCP result as the host received it, with each image replaced by an `image_reference`. The operation payload follows the [tool server's result formats](player-ports.md#mcp-projection-and-envelopes). Readers take the full record from `structuredContent` when present and from JSON text otherwise, including for sealed traces with text-only records. |
-| `player-agenda` | One per committed host-local `player_agenda` mutation (`request_id`, `tool_call_id`, `op`, `cut_count`, `thread_count`, `active_count`, `agenda`). Excluded from curator trace projections. |
-| `player-finish` | At most one direct accepted disposition/report/source references/control identity; mutually exclusive with accepted handoff. |
-| `handoff` | At most one originating actor/session/operation/context/digest issuance with `grants_authority:false`. |
-| `settled` | Last, with `ok`, reason, control identity where applicable, integer `requests` and `player_requests` counts matching the observed starts, the host's total `spent_usd` and `unpriced_requests` (no retired recall counts). A settlement written before the host started carries neither. |
+| `working-state-commit` | One per applied state change or accepted lifecycle confirmation. Fields: `actor_id`, `cause` (`cut`, `reflection`, `handoff`, `finish`), `base_version`, `version`, `cut_count`, `active_count`, `tombstone_count`, `changed_nodes`, `working_state_sha256`, nullable `request_id` and `tool_call_id`. Keep the originating lifecycle tool ID on a collected seal. |
+| `working-state-reflection` | One final outcome per attempted or budget-declined reservation. Fields: `actor_id`, nullable `request_id`, ordered `triggers`, `base_version`, `outcome` (`applied`, `unchanged`, `discarded`, `failed`, `skipped`), `reason` (null, `budget`, `timeout`, `provider`, `invalid_batch`, `stale`, `fenced`) and `reserved_usd`. A skip has null request ID and a `"0"` bound. |
+| `player-finish` | At most one accepted disposition/report/source references/control identity, mutually exclusive with accepted handoff. Includes `working_state_sha256`. |
+| `handoff` | At most one originating actor/session/operation/context/digest issuance with `grants_authority:false`. Includes `working_state_sha256`. |
+| `settled` | Last, with `ok`, reason, control identity where applicable, `requests` (both purposes), `player_requests` (foreground only), `spent_usd` and `unpriced_requests` (both purposes). A pre-start refusal emits only unsuccessful settlement with zero requests. |
+
+Every event retains `type`, `monotonic_ms` and `wall_time`. The sole attempt
+discriminator is `purpose`; `request_role` is retired. Before settlement, the host
+closes a fenced or timed-out in-flight reflection with one cost record (explicitly
+unpriced if unavailable) and one terminal reflection outcome. The driver reconciles
+both purposes before accepting closure.
+
+Terminal `working_state_sha256` is the 64-lowercase-hex SHA-256 of the exact compact
+actor-final file. The terminal events copy verbatim into the actor driver receipt,
+the run receipt and the watch-terminal custodian receipt. The
+[Resume procedure](../operations/campaign-run.md#clean-stop-resume) verifies that binding.
+
+For explicit historical `player_knowledge_read`, telemetry and the curator
+journal projection use the same closed redactions. `tool-start.arguments` is
+`{by}` and `tool-result.result` is `{history:{version,by,record_count,more,outcome}}`.
+Preserve tool name and request/tool IDs. The count is 0–10 and `outcome` is
+`ok` or `error`; errors use null version, zero count and false `more`. The decision
+stream receives the full result. Handoff logs only sanitized forwarded fields,
+and lifecycle Board arguments stay private.
+
 
 Stop reasons the [host contract](player-host.md) adds to a failed settlement: `spend-limit`, `spend-reserve-timeout` and
 `cost-unreported` ([Spend](player-host.md#spend)).
@@ -55,7 +74,7 @@ Stop reasons the [host contract](player-host.md) adds to a failed settlement: `s
 A `context-cut` event carries the next `request_id`, the `triggers` in order
 (`high_mark`, `image_peak`), `covered_through_operation_id` (null without
 eligible coverage), the adopted `knowledge_version`, `tokens_before` and
-`images_before`. The request may still stop before fetch. Token fields are
+`images_before`, `working_state_version` and `working_state_cut_count` (both null on a refused cut). The request may still stop before fetch. Token fields are
 approximate. `images_before` and `images_after` count images in the active
 history before ordinary image eviction, while `tokens_before` and
 `tokens_after` are estimated from the projected messages after ordinary image
@@ -126,8 +145,7 @@ Privacy: a manifest holds indexes, roles, kinds, sizes, SHA-256 digests and tool
 call and source identities. It never holds text, reasoning, tool arguments, image
 bytes or data URLs, so the bodies stay unrecoverable from telemetry.
 
-Pre-start refusal emits only unsuccessful `settled`. A final-file failure may
-append one unsuccessful settlement after the prior settlement and exits nonzero.
+The CLI exits nonzero on a final report write failure. No event follows `settled`.
 Partial lines, absent/repeated terminal events, a cost record the driver cannot
 count or incomplete accounting charge the whole original host allocation, mark the
 run's spend incomplete and admit no successor. Telemetry retains

@@ -115,11 +115,16 @@ def copy_tree(source: Path, dest: Path, *, limit: int = MAX_DRAFT_BYTES, file_li
     write_tree(read_tree(source, limit=limit, file_limit=file_limit), dest)
 
 
+def _reserved_manifest(relative: str) -> bool:
+    name = relative.partition('/')[0]
+    return name.isascii() and name.lower() == 'manifest.json'
+
+
 def digest(files: dict[str, bytes]) -> str:
     """A content digest of a draft's files (length-prefixed names and bytes), ignoring the manifest."""
     h = hashlib.sha256()
     for relative, content in sorted(files.items()):
-        if relative == 'manifest.json':
+        if _reserved_manifest(relative):
             continue
         name = relative.encode()
         h.update(len(name).to_bytes(8, 'big') + name + len(content).to_bytes(8, 'big') + content)
@@ -159,7 +164,7 @@ class Drafts:
         for manifest in self.list():
             draft_id = manifest['id']
             files = {k: v for k, v in read_tree(self.root/draft_id, limit=MAX_DRAFT_BYTES * 2).items()
-                     if k != 'manifest.json'}
+                     if not _reserved_manifest(k)}
             write_tree(files, target/draft_id)
             before[draft_id] = digest(files)
         return before
@@ -187,7 +192,9 @@ class Drafts:
                 except UnsafeTree as exc:
                     report['refused'].append(dict(id=draft_id, reason=str(exc)))
                     continue
-                files.pop('manifest.json', None)
+                if any(_reserved_manifest(path) for path in files):
+                    report['refused'].append(dict(id=draft_id, reason='draft manifest.json is reserved'))
+                    continue
                 if digest(files) == before.get(draft_id):
                     continue
                 staged = self.staging/draft_id

@@ -14,20 +14,23 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from decimal import Decimal
 from hashlib import sha256
+from io import BytesIO
 import json
 from pathlib import Path
 import re
 import statistics
 import subprocess
 import sys
+import tarfile
+from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 if __package__ in (None, ''):
     sys.path.insert(0, str(ROOT))
 
-from harness.jsonio import canonical  # noqa: E402
+from harness.jsonio import canonical, file_sha256  # noqa: E402
 from tools.curator_history_recount import ADMISSIONS, LINEAGE, Repository  # noqa: E402
-from tools.evidence import default_store  # noqa: E402
+from tools.evidence import default_store, read_index, read_manifest  # noqa: E402
 
 CUT_BRIEFING_CHARS = 24_000
 CUT_BRIEFING_ARTICLES = 64
@@ -234,7 +237,7 @@ LINEAGES = {
 def export_sealed_v3_tag(repo_path: Path, version: str, selection: dict) -> dict:
     """Read-only benchmark projection of a sealed `curator-knowledge/4` tag into `delivered-knowledge/3`.
 
-    Avoids calling the live exporter so sealed `#998` replays continue working after `curator-knowledge/5`.
+    Avoids calling the live exporter so sealed `#998` replays continue working after the live store changes.
     """
     repo = Repository(repo_path)
     meta_raw = repo.show(version, 'knowledge.json')
@@ -1946,23 +1949,78 @@ SEALED_BRIEFING_SCHEDULES = {
 }
 
 
+SEALED_BRIEFING_EXPORTER = 'dd4ea04c7d48d732b013c0fcf8e6a4196ea1e047'
+
+
+def _sealed_briefing_schedule(evidence: Path, checkout: Path, admission: str, relative: str, end: int) -> list[dict]:
+    root = evidence / admission
+    seals = ROOT / 'data' / 'evidence'
+    seal_path = seals / f'{admission}.sha256'
+    if file_sha256(seal_path) != read_index(seals)['studies'][admission]['manifest_sha256']:
+        raise ValueError(f'{admission}: briefing replay seal differs from the evidence index')
+    hashes = read_manifest(seal_path)
+    selection_path = 'run/private/knowledge-full.json'
+    git_dir = Path(relative) / '.git'
+    for name in (selection_path, *[name for name in hashes if name.startswith(f'{git_dir}/refs/tags/')
+                                  or name == f'{git_dir}/packed-refs']):
+        path = root / name
+        if not path.is_file() or path.is_symlink() or file_sha256(path) != hashes[name]:
+            raise ValueError(f'{admission}/{name}: briefing replay input differs from the seal')
+
+    # Run the frozen /5-store exporter in its own import root. Sealed repositories
+    # never enter the live /6 store reader and no repository is checked out or changed.
+    script = """
+import json, sys
+from pathlib import Path
+from harness.curator.knowledge import Repository
+from tools.knowledge_export import published
+
+repo_path, full_path, end = sys.argv[1:]
+repo_path = Path(repo_path)
+repo = Repository(repo_path.parent, repo_path.name)
+selection = json.loads(Path(full_path).read_bytes())['selection']
+labels = {key: selection[key] for key in ('world', 'lineage', 'context')}
+print(json.dumps([published(repo, f'v{number}', **labels) for number in range(int(end) + 1)]))
+"""
+    archived = subprocess.run([sys.executable, '-c', script, str(root / relative), str(root / selection_path), str(end)],
+                              cwd=checkout, capture_output=True, text=True, check=True)
+    values = json.loads(archived.stdout)
+    from harness.player.knowledge import SCHEMA
+
+    for value in values:
+        if value['schema'] != 'delivered-knowledge/4':
+            raise ValueError(f'{admission}: expected the archived delivered-knowledge/4 shape')
+        # Replay the recorded current views through today's renderer. Frozen /4 tags
+        # carry neither Wave 2 certificates nor explicit-read archive bodies.
+        value.update(schema=SCHEMA, archive={'records': []})
+        for entry in value['history']['replaced'].values():
+            entry['by'].sort()
+            entry['premise'] = 'stale' if entry['reason'] == 'corrected' else 'uncertain'
+    return values
+
+
 def briefing_replay(evidence: Path | None) -> dict:
-    """Run the current JS renderer, independently checking its output against the sealed tag data."""
+    """Replay sealed version schedules and limit-pressure fixtures through the current host renderer."""
     schedules = {}
     if evidence is not None:
-        from harness.curator.knowledge import Repository as CurrentRepository
-        from tools.knowledge_export import published
-
-        for name, (admission, relative, end) in SEALED_BRIEFING_SCHEDULES.items():
-            directory = evidence / admission
-            repository = directory / relative
-            repo = CurrentRepository(repository.parent, repository.name)
-            selection = json.loads((directory / 'run/private/knowledge-full.json').read_text(encoding='utf-8'))['selection']
-            labels = {key: selection[key] for key in ('world', 'lineage', 'context')}
-            schedules[name] = [published(repo, f'v{n}', **labels) for n in range(end + 1)]
-    path = ROOT / 'tools/player_host/test/briefing-replay.mjs'
-    result = subprocess.run(['node', str(path)], input=json.dumps(schedules), text=True, stdout=subprocess.PIPE, check=True)
-    return json.loads(result.stdout)
+        archive = subprocess.check_output(['git', 'archive', SEALED_BRIEFING_EXPORTER, 'harness', 'tools', 'schemas'],
+                                          cwd=ROOT)
+        with TemporaryDirectory(prefix='sealed-briefing-exporter-') as directory:
+            checkout = Path(directory)
+            with tarfile.open(fileobj=BytesIO(archive)) as files:
+                files.extractall(checkout, filter='data')
+            schedules = {name: _sealed_briefing_schedule(evidence.resolve(), checkout, *spec)
+                         for name, spec in SEALED_BRIEFING_SCHEDULES.items()}
+    synthetic_runner = ROOT / 'tools/player_host/test/briefing-replay.mjs'
+    synthetic = subprocess.run(['node', str(synthetic_runner)], input='{}', text=True,
+                               stdout=subprocess.PIPE, check=True)
+    metrics = json.loads(synthetic.stdout)
+    if schedules:
+        sealed_runner = ROOT / 'tests/fixtures/combined_rehearsal_replay.mjs'
+        sealed = subprocess.run(['node', str(sealed_runner), '--sealed-briefings'], input=json.dumps(schedules),
+                                text=True, stdout=subprocess.PIPE, check=True)
+        metrics.update(json.loads(sealed.stdout))
+    return metrics
 
 
 def main(argv: list[str] | None = None) -> int:

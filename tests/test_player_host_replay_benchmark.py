@@ -343,7 +343,7 @@ def test_current_briefing_replay_checks_synthetic_version_and_pressure_envelopes
         assert metrics['pressureWorldUnlisted'] > 0
         assert metrics['pressureStateVisible'] == metrics['pressureState'] == 2
         assert metrics['pressureFlagsVisible'] == metrics['pressureFlags'] == 2
-        assert metrics['pressureAgendaPins'] == 1
+        assert metrics['pressureBoardPins'] == 1
         assert metrics['byteStablePrefixes'] == 2
 
 
@@ -358,5 +358,5 @@ def test_current_briefing_replay_checks_sealed_publications():
         assert metrics['maxChars'] <= 24_000
     opening = versions['1084']['latestOpening']
     assert opening['version'] == 'v30'
-    assert opening['worldStateProse'] >= 11  # Base renderer's opening showed 11 prose state readings in total.
+    assert opening['worldStateProse'] >= 17  # Stage 1 #1084 opening scenario basis.
     assert opening['worldIdOnly'] == 0

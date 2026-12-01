@@ -1,0 +1,20 @@
+{
+  "schema":"delivered-knowledge/5",
+  "version":"v31",
+  "commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "repository_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "coverage":{"schema":"curator-coverage/2","session":"s01","actor":"001","last_step":30},
+  "frame_clocks":{},
+  "articles":[],
+  "facts":[
+    {"id":"check-v2","statement_kind":"observation","tags":["reserve"],"text":"The reserve is visually checked.","scope":{"game":"example","world":null},"branch_relation":"same","lifecycle_state":"active","needs_review":false,"stale_citations":[],"unverified_branch":false,"links":[],"backlinks":[],"shadowed_by":[],"contradicted_by":[],"cited_by_articles":[],"citation_source_ids":["11111111111111111111111111111111-20"],"seen":{"session":"s01","actor":"001","step":20,"order":[1,"001",20]}},
+    {"id":"label-v2","statement_kind":"observation","tags":["reserve"],"text":"The label reads nonpotable.","scope":{"game":"example","world":null},"branch_relation":"same","lifecycle_state":"active","needs_review":false,"stale_citations":[],"unverified_branch":false,"links":[],"backlinks":[],"shadowed_by":[],"contradicted_by":[],"cited_by_articles":[],"citation_source_ids":["11111111111111111111111111111111-30"],"seen":{"session":"s01","actor":"001","step":30,"order":[1,"001",30]}},
+    {"id":"north-v3","statement_kind":"state","tags":["reserve"],"text":"The north tank holds six litres.","scope":{"game":"example","world":null},"branch_relation":"same","lifecycle_state":"active","needs_review":false,"stale_citations":[],"unverified_branch":false,"links":[],"backlinks":[],"shadowed_by":[],"contradicted_by":[],"cited_by_articles":[],"citation_source_ids":["11111111111111111111111111111111-15"],"seen":{"session":"s01","actor":"001","step":15,"order":[1,"001",15]},"state_key":"north-tank"},
+    {"id":"south-v3","statement_kind":"state","tags":["reserve"],"text":"The south tank holds seven litres.","scope":{"game":"example","world":null},"branch_relation":"same","lifecycle_state":"active","needs_review":false,"stale_citations":[],"unverified_branch":false,"links":[],"backlinks":[],"shadowed_by":[],"contradicted_by":[],"cited_by_articles":[],"citation_source_ids":["11111111111111111111111111111111-17"],"seen":{"session":"s01","actor":"001","step":17,"order":[1,"001",17]},"state_key":"south-tank"},
+    {"id":"west-v2","statement_kind":"state","tags":["reserve"],"text":"The west tank holds one litre.","scope":{"game":"example","world":null},"branch_relation":"same","lifecycle_state":"active","needs_review":false,"stale_citations":[],"unverified_branch":false,"links":[],"backlinks":[],"shadowed_by":[],"contradicted_by":[],"cited_by_articles":[],"citation_source_ids":["11111111111111111111111111111111-27"],"seen":{"session":"s01","actor":"001","step":27,"order":[1,"001",27]},"state_key":"west-tank"}
+  ],
+  "history":{"replaced":{},"ended":[],"retracted":[]},
+  "archive":{"records":[
+
+  ]}
+}

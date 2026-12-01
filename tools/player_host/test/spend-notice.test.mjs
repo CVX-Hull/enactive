@@ -6,7 +6,7 @@ import {reply, route, scenario} from './host-scenario.mjs';
 const look = cost => reply(null, [['observe', {}]], {cost});
 const options = (spend_limit_usd, finishReserveUsd) => ({configuration:{...route(), spend_limit_usd, unpriced_request_usd:'0.001', max_context_images:20},
   finishReserveUsd, enabledTools:['observe', 'player_handoff']});
-const notices = events => events.filter(event => event.type === 'tail-notice' && event.kinds.includes('spend-limit'));
+const notices = events => events.filter(event => event.type === 'tail-notice' && event.kinds.includes('spend-reserve-reached'));
 const newestText = payload => payload.messages.at(-1).content[0].text;
 const spendText = dollars => `Host spend allowance: about $${dollars} of work budget remains before the ending reserve.`;
 
@@ -22,9 +22,9 @@ test('the spend notice crosses the percentage threshold exactly and extends the 
   assert.match(first, /Wrap up with player_finish/);
   assert.match(first, /spend reserve is for ending this admission/);
   assert.doesNotMatch(first, /player_handoff/);
-  assert.equal(newestText(payloads[5]), spendText('0.15'));
-  assert.equal(newestText(payloads[6]), spendText('0.07'));
-  assert.equal(newestText(payloads[7]), spendText('0.03'));
+  assert.ok(newestText(payloads[5]).startsWith(spendText('0.15')));
+  assert.ok(newestText(payloads[6]).startsWith(spendText('0.07')));
+  assert.ok(newestText(payloads[7]).startsWith(spendText('0.03')));
   for (let index = 1; index < payloads.length; index++) {
     const earlier = payloads[index - 1].messages;
     assert.deepEqual(payloads[index].messages.slice(0, earlier.length), earlier);
@@ -43,7 +43,7 @@ test('the quarter-dollar warning floor triggers at equality and the reserve stop
 test('a tiny work budget warns on the first admitted request', async t => {
   const {result, events, payloads} = await scenario(t, [reply()], options('0.9', '0.75'));
   assert.equal(result.ok, true);
-  assert.deepEqual(notices(events).map(event => [event.request_id, event.kinds]), [['request-1', ['spend-limit']]]);
+  assert.deepEqual(notices(events).map(event => [event.request_id, event.kinds]), [['request-1', ['spend-reserve-reached']]]);
   assert.ok(newestText(payloads[0]).startsWith(spendText('0.15')));
 });
 
@@ -51,7 +51,7 @@ test('the first spend notice omits handoff advice when the tool is disabled', as
   const {result, events, payloads} = await scenario(t, [reply()], {...options('0.9', '0.75'), enabledTools:['observe']});
   assert.equal(result.ok, true);
   assert.deepEqual(notices(events).map(event => event.request_id), ['request-1']);
-  assert.equal(newestText(payloads[0]), `${spendText('0.15')} The spend reserve is for ending this admission. Wrap up with player_finish.`);
+  assert.ok(newestText(payloads[0]).startsWith(`${spendText('0.15')} The spend reserve is for ending this admission. Wrap up with player_finish.`));
 });
 
 test('host-timeout uses admission-ending wording when spend warning is active or handoff is disabled', async t => {

@@ -73,10 +73,12 @@ below own [launch](#freeze-launch-and-inspect) and [cleanup](#failure-and-owned-
 
 ## Freeze, launch and inspect
 
-1. Prepare the exact clean source and fresh `campaign-run/14` package through the
+1. Prepare the exact clean source and fresh `campaign-run/15` package through the
    [campaign procedure](campaign-run.md). Resolve scope, spending, original
    resources, ending reserves and stop rules before admission. Preserve original
    saves and failed chains; old experiment launchers stay historical evidence.
+   Freeze the Board and matching route and package reflection values. On Resume,
+   check the [verified closure and digest](campaign-run.md#clean-stop-resume).
 2. Supply the selected route's credential: export its environment variable, or
    map it to your own keychain item in the git-ignored `.runtime/credentials.json`
    ([setup](../setup.md#install-the-generic-gameplay-host)). The supervisor reads a mapped

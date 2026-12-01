@@ -22,8 +22,8 @@ def validate(workspace: Path, submission: str, backing: Path | None = None) -> d
     knowledge = backing
     context = json.loads((knowledge / 'validation-context.json').read_bytes())
     metadata = json.loads((knowledge / 'knowledge.json').read_bytes())
-    if metadata['schema'] != 'curator-knowledge/5':
-        raise ValueError('expected curator-knowledge/5')
+    if metadata['schema'] != 'curator-knowledge/6':
+        raise ValueError('expected curator-knowledge/6')
     records = [json.loads(line) for line in (knowledge / 'facts.jsonl').read_text(encoding='utf-8').split('\n')
                if line.strip()]
     provenance = json.loads((knowledge / 'provenance.json').read_bytes())
@@ -40,22 +40,29 @@ def validate(workspace: Path, submission: str, backing: Path | None = None) -> d
             or not all(isinstance(value, dict) for value in (reservations, labels, frames))
             or set(reservations) != set(check.empty_reservations())):
         raise ValueError('invalid validation context')
-    check.validate_snapshot(records, provenance, metadata['game'], base)
+    prefixes = knowledge / 'publication-prefixes'
+    history = {path.stem: json.loads(path.read_bytes()) for path in prefixes.glob('v*.json')
+               if check.VERSION.fullmatch(path.stem)}
+    stamp = knowledge / 'coverage.json'
+    base_coverage = json.loads(stamp.read_bytes()) if stamp.is_file() else None
+    check.validate_snapshot(records, provenance, metadata['game'], base, history=history, coverage=base_coverage)
     folder = os.open(workspace / 'submissions', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         return _prefix(folder, submission, records, provenance, metadata['game'], base,
-                       reserved_ids, reserved_state_keys, reservations, session_id, labels, frames, kind, axes)
+                       reserved_ids, reserved_state_keys, reservations, session_id, labels, frames, kind, axes, history,
+                       base_coverage, context.get('publication_coverage'))
     finally:
         os.close(folder)
 
 
 def _prefix(folder: int, submission: str, records: list, provenance: dict, game: str, base: str,
             reserved_ids: set, reserved_state_keys: set, reservations: dict, session_id: str,
-            labels: dict, frames: dict, kind: str, axes: set) -> dict:
+            labels: dict, frames: dict, kind: str, axes: set, history: dict, base_coverage: dict | None, coverage: dict | None) -> dict:
     with os.scandir(folder) as entries:
         directories = sorted(entry.name for entry in entries
                              if entry.is_dir(follow_symlinks=False) or entry.is_symlink())
     prefix = []
+    history[base] = records, provenance, base_coverage
     for name in directories:
         data, diagnostics, digest = check.read_submission(name, dir_fd=folder)
         candidate = None
@@ -64,7 +71,7 @@ def _prefix(folder: int, submission: str, records: list, provenance: dict, game:
                 data, base_records=records, base_provenance=provenance, game=game,
                 base_version=base, reserved_ids=reserved_ids, reserved_sessions=reservations, session_id=session_id,
                 window_frames=frames, session_kind=kind, session_labels=labels, declared_axes=axes,
-                reserved_state_keys=reserved_state_keys)
+                reserved_state_keys=reserved_state_keys, history=history, coverage=coverage)
         row = dict(id=name, path=f'submissions/{name}/submission.json',
                    sha256=digest, status='passed' if candidate else 'rejected',
                    base_version=base, candidate_version=candidate.version if candidate else None,
@@ -75,6 +82,7 @@ def _prefix(folder: int, submission: str, records: list, provenance: dict, game:
                         submission=submission, prefix=prefix, diagnostics=diagnostics, scope_changes=row['scope_changes'])
         if candidate:
             records, provenance, reservations = candidate.records, candidate.provenance, candidate.reservations
+            history[candidate.version] = records, provenance, coverage
             reserved_ids.update(check.owner(record) for record in records)
             reserved_state_keys.update(check.state_keys(records))
             base = candidate.version

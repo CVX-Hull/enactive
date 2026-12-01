@@ -1,7 +1,7 @@
-"""Synthetic `curator-knowledge/5` repository builders for Wave 3 gate and export tests.
+"""Synthetic `curator-knowledge/6` repository builders for Wave 3 gate and export tests.
 
 Each builder commits real Git snapshots (`v0..vN`) using the exact on-disk layout of
-`curator-knowledge/5` (no `ontology/types.json`, `curator-fact/6` rows in `facts.jsonl`,
+`curator-knowledge/6` (no `ontology/types.json`, `curator-fact/7` rows in `facts.jsonl`,
 `provenance.json` with `frames`, `sessions` (including `context`), `branches`, `restores`,
 and `coverage.json` from `v1` onward). Every written record is validated against
 `schemas/curator-fact.schema.json` by default so gate and export slices share one verified
@@ -18,9 +18,11 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
+from harness.curator import check
+
 SCHEMA_DIR = Path(__file__).resolve().parent.parent / 'schemas'
-KNOWLEDGE_SCHEMA = 'curator-knowledge/5'
-FACT_SCHEMA = 'curator-fact/6'
+KNOWLEDGE_SCHEMA = 'curator-knowledge/6'
+FACT_SCHEMA = 'curator-fact/7'
 COVERAGE_SCHEMA = 'curator-coverage/2'
 IDENTITY = (
     '-c', 'user.name=enactive-gate',
@@ -91,14 +93,8 @@ def _order_key(pos: dict[str, Any]) -> tuple[int, str, int]:
     return (order[0], order[1], order[2])
 
 
-def recompute_stored_flags(records: list[dict[str, Any]]) -> None:
-    """Compute stored `lifecycle_state`, `stale_citations`, and `needs_review`."""
-    from harness.curator.check import recompute_flags
-    recompute_flags(records)
-
-
 class SyntheticKnowledgeBuilder:
-    """Imperative builder that writes valid tagged `curator-knowledge/5` snapshots."""
+    """Imperative builder that writes valid tagged `curator-knowledge/6` snapshots."""
 
     def __init__(self, root: Path, game: str = 'example', *, validate: bool = True):
         self.root = Path(root)
@@ -108,6 +104,7 @@ class SyntheticKnowledgeBuilder:
         self.validate = validate
         self.version_num = 0
         self.records: list[dict[str, Any]] = []
+        self.history = {}
         self.provenance: dict[str, Any] = {
             'frames': {},
             'frame_clocks': {},
@@ -120,6 +117,7 @@ class SyntheticKnowledgeBuilder:
     def _init_repo(self) -> None:
         self.path.mkdir(parents=True, exist_ok=True)
         _git(self.path, 'init', '-q', '-b', 'main')
+        self.history['v0'] = [], copy.deepcopy(self.provenance), None
         self._write_tag(
             'v0',
             message=f'Initialize {self.game} knowledge repository',
@@ -583,19 +581,19 @@ class SyntheticKnowledgeBuilder:
     ) -> str:
         self.version_num += 1
         version = self.version
-        recompute_stored_flags(self.records)
         if self.validate:
             for row in self.records:
                 errors = sorted(_FACT_VALIDATOR.iter_errors(row), key=lambda e: list(e.path))
                 if errors:
                     detail = '; '.join(f'{".".join(str(p) for p in e.path)}: {e.message}' for e in errors)
-                    raise ValueError(f'synthetic record {row.get("id")!r} failed curator-fact/6 schema: {detail}')
+                    raise ValueError(f'synthetic record {row.get("id")!r} failed curator-fact/7 schema: {detail}')
         coverage = {
             'schema': COVERAGE_SCHEMA,
             'session': coverage_session,
             'actor': actor,
             'last_step': last_step,
         }
+        check.recompute_flags(self.records, self.provenance, version, history=self.history, coverage=coverage)
         if session_kind == 'admission':
             if admission_citations is None:
                 cites: set[str] = set()
@@ -622,6 +620,7 @@ class SyntheticKnowledgeBuilder:
                 'coverage': copy.deepcopy(coverage),
                 'citations': sorted(cites),
             }
+        self.history[version] = copy.deepcopy(self.records), copy.deepcopy(self.provenance), coverage
         self._write_tag(version, message=message or f'Publish {version}', coverage=coverage)
         return version
 

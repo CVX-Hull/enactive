@@ -135,9 +135,10 @@ def fixture(tmp_path, *, receiver_pid=None, viewer='thread'):
         port_of_viewer = unused_port()
     stops, stop_tx = socket.socketpair(type=socket.SOCK_DGRAM)
     wall, mono = time.time(), time.monotonic()
-    (tmp_path/'manifest.json').write_text('{}')
+    manifest = tmp_path/'manifest.json'
+    put(manifest, dict(schema='campaign-run/15', session=SESSION, source_commit=COMMIT))
     put(tmp_path/'watch-start.json', dict(schema='campaign-watch-start/4', session=SESSION,
-        source_commit=COMMIT, manifest_sha256=sha256(b'{}').hexdigest(), viewer_port=port_of_viewer,
+        source_commit=COMMIT, manifest_sha256=sha256(manifest.read_bytes()).hexdigest(), viewer_port=port_of_viewer,
         started_wall=wall-.1, started_monotonic=mono-.1))
     put(tmp_path/'started.json', dict(schema='computer-start/1', session=SESSION,
         started_wall=wall-.1, deadline_monotonic=mono-.1+60))
@@ -327,9 +328,10 @@ def test_receiver_check_binds_exact_connected_socket_and_handle_pid(monkeypatch)
     dict(schema='campaign-watch-start/5'), dict(schema=None), dict(viewer_port=5001), dict(session='c'*32),
     dict(source_commit='d'*40), dict(manifest_sha256=sha256(b'{"other":1}').hexdigest())])
 def test_gateway_refuses_old_or_mismatched_watch_start(tmp_path, change):
-    (tmp_path/'manifest.json').write_text('{}')
+    manifest = tmp_path/'manifest.json'
+    put(manifest, dict(schema='campaign-run/15', session=SESSION, source_commit=COMMIT))
     opening = dict(schema='campaign-watch-start/4', session=SESSION, source_commit=COMMIT,
-                   manifest_sha256=sha256(b'{}').hexdigest(), viewer_port=5000)
+                   manifest_sha256=sha256(manifest.read_bytes()).hexdigest(), viewer_port=5000)
     put(tmp_path/'watch-start.json', {**opening, **change})
     stops, tx = socket.socketpair(type=socket.SOCK_DGRAM)
     with stops, tx:
@@ -519,3 +521,16 @@ def test_gateway_serves_only_the_page_app_and_vendor_files_with_media_types(tmp_
                      '/api/investigation', '/app/../private/secret.js', '/app/%2e%2e/private/secret.js',
                      '/app//main.js', '/../outside.js']:
             assert f.call(path)[0] in (403, 404), path
+
+
+
+def test_gateway_refuses_a_hash_bound_archive_manifest(tmp_path):
+    manifest = tmp_path/'manifest.json'
+    put(manifest, dict(schema='campaign-run/14', session=SESSION, source_commit=COMMIT))
+    put(tmp_path/'watch-start.json', dict(schema='campaign-watch-start/4', session=SESSION, source_commit=COMMIT,
+        manifest_sha256=sha256(manifest.read_bytes()).hexdigest(), viewer_port=5000))
+    stops, tx = socket.socketpair(type=socket.SOCK_DGRAM)
+    with stops, tx:
+        with pytest.raises(ValueError, match='current exclusively reserved supervision'):
+            watch.worker(tmp_path, SESSION, COMMIT, 1, 1, tx, viewer_port=5000)
+        assert not select.select([stops], [], [], 0)[0]

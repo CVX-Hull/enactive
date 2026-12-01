@@ -12,16 +12,17 @@ import tempfile
 import time
 
 from harness.computer.protocol import ControlError
+from harness.evaluation.core.sources import MANIFEST_SCHEMA
 from harness.jsonio import canonical, file_sha256, strict_loads
 
 ROOT = Path(__file__).resolve().parents[1]
 SESSIONS = Path('.runtime/computer-sessions')
-MANIFEST_SCHEMA = 'campaign-run/14'
 STOP_REQUEST = 'operator-stop-request.json'
 FINGERPRINT = 'userdir-fingerprint.json'
 EXPECTED_FINGERPRINT = 'expected-userdir-fingerprint.json'
-AGENDA_PROVENANCE = 'agenda-continuation.json'
-AGENDA_PROVENANCE_SCHEMA = 'player-agenda-continuation-provenance/1'
+WORKING_STATE_PROVENANCE = 'working-state-provenance.json'
+WORKING_STATE_PROVENANCE_SCHEMA = 'player-working-state-provenance/1'
+RESUME_SCHEMA = 'campaign-resume-summary/2'
 RESUME_SUMMARY = 'resume-summary.json'
 
 _STOP_SCHEMA = 'operator-stop-request/1'
@@ -243,6 +244,8 @@ def _lineage_runs(predecessor: Path, manifest: dict, roots: tuple[Path, ...]) ->
             if not isinstance(labels, dict) or (labels.get('world'), labels.get('lineage')) != (
                     selected['world'], selected['lineage']):
                 continue
+            if candidate.get('schema') != MANIFEST_SCHEMA:
+                raise ValueError(f'{path}: obsolete campaign version cannot continue a live lineage')
             admission, session = labels.get('admission'), candidate.get('session')
             if type(admission) is not int or admission < 1 or not _hex(session, 32):
                 raise ValueError(f'{path}: invalid lineage position or session')
@@ -300,14 +303,17 @@ def _clean_stop(run: Path, manifest: dict, receipt: dict) -> tuple[bool, list]:
     actors = driver.get('actors')
     if (driver.get('schema') != 'player-driver/7' or driver.get('spend_complete') is not True
             or (receipt.get('accounting') or {}).get('spend_complete') is not True
-            or not isinstance(actors, list) or not actors):
+            or not isinstance(actors, list) or not actors or any(not isinstance(actor, dict) for actor in actors)):
         raise ValueError(f'{run}: clean driver settlement and complete spend are required')
     final = actors[-1]
     settled, finish = final.get('settled') or {}, final.get('player_finish') or {}
+    if not isinstance(settled, dict) or not isinstance(finish, dict):
+        raise ValueError(f'{run}: final actor did not finish and settle cleanly')
     reason = settled.get('reason')
     actor_cleanup = final.get('cleanup') or {}
     if (settled.get('ok') is not True or reason not in ('external_stop_complete', 'task_complete')
             or finish.get('disposition') != reason or final.get('orchestration_error') is not None
+            or any(actor.get('receipt_error') is not None for actor in actors)
             or final.get('accounting_complete') is not True or actor_cleanup.get('returncode') != 0
             or actor_cleanup.get('signals') != [] or actor_cleanup.get('process_absent') is not True
             or actor_cleanup.get('group_absent') is not True
@@ -433,22 +439,27 @@ def _grooming_spend(path: Path, admitted_runs: set[str]):
     return _proxy_spend(out)
 
 
-def _carried_agenda(run: Path, session: str, *, allow_telemetry_fallback: bool = False) -> dict:
-    from harness.player.source_index import validate_agenda
+def _carried_working_state(run: Path, session: str, receipt: dict) -> str:
+    from tools.source_index import read_board
 
-    data = _bytes(run / 'agenda-final.json')
-    validate_agenda(strict_loads(data))
-    provenance = _object(run / AGENDA_PROVENANCE, AGENDA_PROVENANCE_SCHEMA)
-    origin, actor = provenance.get('provenance'), provenance.get('actor_index')
-    if (set(provenance) != {'schema', 'session', 'provenance', 'actor_index', 'agenda_sha256', 'write_error'}
-            or provenance['session'] != session or provenance['write_error'] is not None
-            or provenance['agenda_sha256'] != hashlib.sha256(data).hexdigest()
-            or not (origin == 'carried-initial' and actor is None
-                    or origin in ('actor-final', 'telemetry-fallback') and type(actor) is int and actor > 0)):
-        raise ValueError(f'{run}: agenda continuation provenance is invalid or records a write error')
-    if origin == 'telemetry-fallback' and not allow_telemetry_fallback:
-        raise ValueError(f'{run}: telemetry-fallback agenda refused without --allow-telemetry-agenda-fallback')
-    return provenance
+    actors = receipt['driver']['actors']
+    final = actors[-1]
+    index, actor = final.get('index'), final.get('actor_id')
+    digest = final['player_finish'].get('working_state_sha256')
+    if type(index) is not int or index != len(actors) or not _hex(actor, 32) or not _hex(digest, 64):
+        raise ValueError(f'{run}: final actor receipt lacks a bound working state')
+    actor_dir = run / 'actors' / f'{index:03d}'
+    _project_path(actor_dir, run)
+    for path in (run / 'working-state-final.json', actor_dir / 'working-state-final.json'):
+        data, _ = read_board(path)
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError(f'{path}: working state differs from the closed finish digest')
+    provenance = _object(run / WORKING_STATE_PROVENANCE, WORKING_STATE_PROVENANCE_SCHEMA, limit=4096)
+    expected = dict(schema=WORKING_STATE_PROVENANCE_SCHEMA, session=session, actor_id=actor,
+                    actor_index=index, kind='finish', working_state_sha256=digest)
+    if type(provenance.get('actor_index')) is not int or provenance != expected:
+        raise ValueError(f'{run}: working state provenance differs from the closed finish')
+    return digest
 
 
 def _tail_gap(predecessor: Path, session: str, operations: list, coverage: dict, provenance: dict) -> dict:
@@ -593,20 +604,35 @@ def _lock(path: Path, stack, *, create: bool = False) -> None:
 
 def _write_package(out: Path, args, *, root: Path, predecessor: Path, profile: dict, fingerprint: dict,
                    repo, version: str, commit: str, summary: dict, ancestor_runs: list[Path],
-                   config_bytes: bytes | None) -> None:
+                   config_bytes: bytes | None, receipt: dict) -> None:
     import subprocess
     from tools import campaign_package, knowledge_export, source_index
 
     labels = dict(profile['labels'], admission=profile['labels']['admission'] + 1)
     hashes = {}
+    reflection = profile['reflection']
     for name in ('route.json', 'mcp-template.json', 'context.txt', 'prompt.txt', 'target.json'):
         data = _bytes(predecessor / name)
         if hashlib.sha256(data).hexdigest() != profile['files'][name]:
             raise ValueError(f'{predecessor / name}: frozen input differs from predecessor manifest')
-        if name == 'route.json' and args.spend_limit_usd != profile['spend_limit_usd']:
+        if name == 'route.json':
             route = strict_loads(data)
-            route['spend_limit_usd'] = args.spend_limit_usd
-            data = (canonical(route) + '\n').encode()
+            if (route.get('schema') != campaign_package.HOST_SCHEMA or 'reflection' not in route
+                    or route['reflection'] != reflection):
+                raise ValueError('Predecessor route version or reflection differs from the package')
+            bound = campaign_package.usd(route.get('unpriced_request_usd'), 'unpriced_request_usd')
+            old_limit = campaign_package.usd(profile['spend_limit_usd'], 'predecessor spend_limit_usd')
+            new_limit = campaign_package.usd(args.spend_limit_usd, '--spend-limit-usd')
+            campaign_package.reflection_config(route['reflection'], limit=old_limit, bound=bound)
+            campaign_package.reflection_config(reflection, limit=old_limit, bound=bound)
+            if reflection is not None:
+                cap = campaign_package.usd(reflection['spend_cap_usd'], 'reflection.spend_cap_usd')
+                reserve = campaign_package.usd(profile['ending_reserve']['usd'], 'ending_reserve.usd')
+                if campaign_package.usd_sum((cap, bound, reserve)) > new_limit:
+                    reflection = None
+            if route['spend_limit_usd'] != args.spend_limit_usd or route['reflection'] != reflection:
+                route.update(spend_limit_usd=args.spend_limit_usd, reflection=reflection)
+                data = (canonical(route) + '\n').encode()
         atomic_sidecar(out / name, data)
         hashes[name] = hashlib.sha256(data).hexdigest()
     exports = knowledge_export.export(out, repo, version=version, world=labels['world'], lineage=labels['lineage'],
@@ -616,12 +642,10 @@ def _write_package(out: Path, args, *, root: Path, predecessor: Path, profile: d
     hashes['delivered-knowledge.json'] = exports['delivered-knowledge.json']
     hashes.update(source_index.write_package_continuity(
         out, root=root, world=labels['world'], lineage=labels['lineage'], before_admission=labels['admission'],
-        extra_runs=ancestor_runs, prior_agenda=predecessor / 'agenda-final.json', require_retained_roots=True))
-    # The source index parses the same carried agenda. Verify the source bytes
-    # again before freezing the package so provenance cannot describe another edit.
-    if _carried_agenda(predecessor, profile['session'],
-                       allow_telemetry_fallback=bool(getattr(args, 'allow_telemetry_agenda_fallback', False))) != summary['agenda']:
-        raise ValueError('Carried agenda changed during packaging')
+        extra_runs=ancestor_runs, prior_working_state=predecessor / 'working-state-final.json', require_retained_roots=True))
+    if (hashes['working-state.json'] != summary['working_state_sha256']
+            or _carried_working_state(predecessor, profile['session'], receipt) != summary['working_state_sha256']):
+        raise ValueError('Carried working state changed during packaging')
     expected = out / EXPECTED_FINGERPRINT
     atomic_sidecar(expected, fingerprint)
     initial_files = dict(profile['initial_files'])
@@ -639,7 +663,7 @@ def _write_package(out: Path, args, *, root: Path, predecessor: Path, profile: d
     successor = dict(profile, session=summary['session'], source_commit=head, labels=labels, files=hashes,
                      private_files={name: exports[f'private/{name}'] for name in ('knowledge-full.json', 'units.json')},
                      initial_files=initial_files, player_store=str(out / 'player.sqlite3'),
-                     spend_limit_usd=args.spend_limit_usd, live_knowledge_updates=(
+                     spend_limit_usd=args.spend_limit_usd, reflection=reflection, live_knowledge_updates=(
                          config_bytes is not None and profile['live_knowledge_updates']))
     for field in ('wall_seconds', 'host_seconds', 'total_host_seconds'):
         override = getattr(args, field)
@@ -740,12 +764,7 @@ def build_resume(args, *, root: Path = ROOT, search_roots: tuple[Path, ...] | No
                 prior_fp = _object(prior_expected, _FINGERPRINT_SCHEMA)
                 if prior_fp.get('entries_sha256') == fingerprint['entries_sha256']:
                     raise ValueError('save-to-title refused: userdir fingerprint is unchanged from predecessor launch')
-        agenda = _carried_agenda(predecessor, session,
-                                 allow_telemetry_fallback=bool(getattr(args, 'allow_telemetry_agenda_fallback', False)))
-        if agenda['actor_index'] is not None and agenda['actor_index'] > len(receipt['driver']['actors']):
-            raise ValueError('Agenda provenance references an unknown actor')
-        if agenda['provenance'] == 'carried-initial' and agenda['agenda_sha256'] != profile['files']['agenda.json']:
-            raise ValueError('Carried initial agenda differs from the frozen package')
+        working_state_sha256 = _carried_working_state(predecessor, session, receipt)
         source_path = predecessor / 'source-index.json'
         if source_path.is_symlink() or file_sha256(source_path) != profile['files']['source-index.json']:
             raise ValueError('Predecessor source index differs from its frozen package')
@@ -766,17 +785,17 @@ def build_resume(args, *, root: Path = ROOT, search_roots: tuple[Path, ...] | No
         commit = knowledge_export.tag_commit(repo.path, version)
         gap = _tail_gap(predecessor, session, operations, strict_loads(snapshot.get('coverage.json', b'null')),
                         strict_loads(snapshot['provenance.json']))
-        summary = dict(schema='campaign-resume-summary/1', session=uuid.uuid4().hex, predecessor_session=session,
+        summary = dict(schema=RESUME_SCHEMA, session=uuid.uuid4().hex, predecessor_session=session,
                        world=labels['world'], lineage=labels['lineage'], predecessor_admission=labels['admission'],
                        admission=labels['admission'] + 1, persistence_mode=args.persistence_mode,
-                       knowledge=dict(version=version, commit=commit, **gap), agenda=agenda, spend=spending)
+                       knowledge=dict(version=version, commit=commit, **gap), working_state_sha256=working_state_sha256, spend=spending)
         # Reserve the public name. Publish the manifest only after assembling the
         # frozen inputs and remove this builder's directory on preflight refusal.
         out.mkdir(mode=0o700, parents=True)
         try:
             _write_package(out, args, root=root, predecessor=predecessor, profile=profile, fingerprint=fingerprint,
                            repo=repo, version=version, commit=commit, summary=summary,
-                           ancestor_runs=[run for run, _ in lineage], config_bytes=config_bytes)
+                           ancestor_runs=[run for run, _ in lineage], config_bytes=config_bytes, receipt=receipt)
             check_envelope_deadline(args.deadline_utc, wall_seconds=planned_wall)
         except BaseException:
             shutil.rmtree(out)
@@ -799,8 +818,6 @@ def main(argv=None) -> int:
     resume.add_argument('--run', type=Path, required=True, help='latest clean predecessor')
     resume.add_argument('--out', type=Path, required=True, help='fresh runtime computer-sessions directory')
     resume.add_argument('--persistence-mode', choices=('native-exit-zero', 'save-to-title'), default='native-exit-zero')
-    resume.add_argument('--allow-telemetry-agenda-fallback', action='store_true',
-                        help='explicitly accept a telemetry-reconstructed agenda when actor-final output is unavailable')
     resume.add_argument('--knowledge-root', type=Path, required=True)
     resume.add_argument('--curator-config', type=Path)
     resume.add_argument('--curator-cap-usd', help='optional check against the supplied config cap')

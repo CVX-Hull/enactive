@@ -1,29 +1,32 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
-import { mkdtemp, readFile, writeFile, rm, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile, rm, stat, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { once } from 'node:events';
-import { emptyAgenda } from '../agenda.mjs';
-import { emptyKnowledge, reply } from './host-scenario.mjs';
+import { emptyWorkingState, serializeWorkingState, workingStateSha256 } from '../working-state.mjs';
+import { board, node } from './board-fixture.mjs';
+import { emptyKnowledge, png, reply } from './host-scenario.mjs';
 
 const python=process.env.ENACTIVE_TEST_PYTHON;
 const runner=fileURLToPath(new URL('../run.mjs',import.meta.url));
 const fixture=fileURLToPath(new URL('../../../tests/fixtures/player_host_mcp.py',import.meta.url));
-async function cli(t, handle, extraEnv = {}, enabledTools = ['observe'], extraArgs = () => []) {
+async function cli(t, handle, extraEnv = {}, enabledTools = ['observe'], extraArgs = () => [], setup = () => {}) {
   const dir=await mkdtemp(join(tmpdir(),'pi-host-cli-'));
   t.after(()=>rm(dir,{recursive:true,force:true}));
   const server=createServer(handle); server.listen(0,'127.0.0.1'); await once(server,'listening');
   t.after(()=>{server.closeAllConnections();server.close();});
   const model={id:'fixture',name:'fixture',api:'openai-completions',provider:'fixture',baseUrl:`http://127.0.0.1:${server.address().port}/v1`,input:['text','image'],reasoning:false,cost:{input:0,output:0,cacheRead:0,cacheWrite:0},contextWindow:10000,maxTokens:100};
-  const route={schema:'player-host/13',endpoint_costs:null,context_cut:null,context_reserve_tokens:512,service_tier:'default',model,api_key_env:'CLI_FIXTURE_KEY',spend_limit_usd:'1',unpriced_request_usd:'0.25',max_context_images:4,context_image_block:1,request_timeout_seconds:5};
+  const route={schema:'player-host/14',reflection:null,endpoint_costs:null,context_cut:null,context_reserve_tokens:512,service_tier:'default',model,api_key_env:'CLI_FIXTURE_KEY',spend_limit_usd:'1',unpriced_request_usd:'0.25',max_context_images:4,context_image_block:1,request_timeout_seconds:5};
   const mcp={command:resolve(python),args:[fixture,join(dir,'log'),join(dir,'pid')],cwd:dir,enabled:true,required:true,enabled_tools:enabledTools,startup_timeout_sec:3,tool_timeout_sec:1};
-  const paths={route:join(dir,'route.json'),mcp:join(dir,'mcp.json'),context:join(dir,'context.txt'),knowledge:join(dir,'delivered-knowledge.json'),prompt:join(dir,'prompt.txt'),final:join(dir,'final.txt')};
-  await Promise.all([writeFile(paths.route,JSON.stringify(route)),writeFile(paths.mcp,JSON.stringify(mcp)),writeFile(paths.context,'Frozen player guide'),writeFile(paths.prompt,'Offline mission'),writeFile(paths.final,'reserved'),writeFile(paths.knowledge,JSON.stringify(emptyKnowledge()))]);
-  const child=spawn(process.execPath,[runner,'run','--config',paths.route,'--mcp-config',paths.mcp,'--context',paths.context,'--prompt',paths.prompt,'--session','2'.repeat(32),'--actor-id','3'.repeat(32),'--pending-control-id','none','--delivered-knowledge',paths.knowledge,'--finish-reserve-usd','0','--model','fixture','--effort','off','--timeout-seconds','10','-o',paths.final,...await extraArgs(dir)],{env:{PATH:process.env.PATH,CLI_FIXTURE_KEY:'sentinel-private-key',...extraEnv},stdio:['pipe','pipe','pipe']});
+  const paths={route:join(dir,'route.json'),mcp:join(dir,'mcp.json'),context:join(dir,'context.txt'),knowledge:join(dir,'delivered-knowledge.json'),prompt:join(dir,'prompt.txt'),final:join(dir,'final.txt'), boardIn:join(dir,'working-state.json'), boardOut:join(dir,'working-state-final.json')};
+  await Promise.all([writeFile(paths.route,JSON.stringify(route)),writeFile(paths.mcp,JSON.stringify(mcp)),writeFile(paths.context,'Frozen player guide'),writeFile(paths.prompt,'Offline mission'),writeFile(paths.final,'reserved'),writeFile(paths.boardIn,serializeWorkingState(emptyWorkingState())),writeFile(paths.knowledge,JSON.stringify(emptyKnowledge()))]);
+  await setup(paths, dir);
+  const child=spawn(process.execPath,[runner,'run','--config',paths.route,'--mcp-config',paths.mcp,'--context',paths.context,'--prompt',paths.prompt,'--session','2'.repeat(32),'--actor-id','3'.repeat(32),'--pending-control-id','none','--delivered-knowledge',paths.knowledge,'--working-state',paths.boardIn,'--working-state-out',paths.boardOut,'--finish-reserve-usd','0','--model','fixture','--effort','off','--timeout-seconds','10','-o',paths.final,...await extraArgs(dir)],{cwd:dir,env:{PATH:process.env.PATH,CLI_FIXTURE_KEY:'sentinel-private-key',...extraEnv},stdio:['pipe','pipe','pipe']});
   t.after(()=>{if(child.exitCode===null) child.kill('SIGKILL');});
   let stdout='',stderr='';child.stdout.on('data',chunk=>stdout+=chunk);child.stderr.on('data',chunk=>stderr+=chunk);
   child.stdin.on('error',()=>{});
@@ -53,7 +56,7 @@ test('CLI provider API error exits nonzero and redacts response detail',async t=
   assert.equal(await readFile(run.paths.final,'utf8'),'reserved');
 });
 test('CLI writes the driver-reserved final path only after terminal success',async t=>{
-  const run=await cli(t,(_req,res)=>{res.writeHead(200,{'content-type':'text/event-stream'});res.end('data: '+JSON.stringify({id:'fixture',model:'fixture-backend',choices:[{index:0,delta:{role:'assistant',tool_calls:[{index:0,id:'finish',type:'function',function:{name:'player_finish',arguments:JSON.stringify({intent:'Report the fixture result',disposition:'task_complete',report:'final answer',source_ids:[],control_id:null})}}]},finish_reason:'tool_calls'}],usage:{prompt_tokens:11,completion_tokens:5,total_tokens:16,cost:0.000038}})+'\n\ndata: [DONE]\n\n');});
+  const run=await cli(t,(_req,res)=>{res.writeHead(200,{'content-type':'text/event-stream'});res.end('data: '+JSON.stringify({id:'fixture',model:'fixture-backend',choices:[{index:0,delta:{role:'assistant',tool_calls:[{index:0,id:'finish',type:'function',function:{name:'player_finish',arguments:JSON.stringify({summary:'',board:{mode:'confirm',base_version:0},intent:'Report the fixture result',disposition:'task_complete',report:'final answer',source_ids:[],control_id:null})}}]},finish_reason:'tool_calls'}],usage:{prompt_tokens:11,completion_tokens:5,total_tokens:16,cost:0.000038}})+'\n\ndata: [DONE]\n\n');});
   const [code]=await run.finished;
   assert.equal(code,0);assert.equal(await readFile(run.paths.final,'utf8'),'final answer\n');
   const sink=run.read().events.at(-1).event_output;
@@ -62,7 +65,7 @@ test('CLI writes the driver-reserved final path only after terminal success',asy
 });
 
 test('CLI accepts the optional update list once, whether or not the file exists yet, and refuses it repeated or misnamed',async t=>{
-  const finish=(_req,res)=>{res.writeHead(200,{'content-type':'text/event-stream'});res.end('data: '+JSON.stringify({id:'fixture',model:'fixture-backend',choices:[{index:0,delta:{role:'assistant',tool_calls:[{index:0,id:'finish',type:'function',function:{name:'player_finish',arguments:JSON.stringify({intent:'Report the fixture result',disposition:'task_complete',report:'final answer',source_ids:[],control_id:null})}}]},finish_reason:'tool_calls'}],usage:{prompt_tokens:11,completion_tokens:5,total_tokens:16,cost:0.000038}})+'\n\ndata: [DONE]\n\n');};
+  const finish=(_req,res)=>{res.writeHead(200,{'content-type':'text/event-stream'});res.end('data: '+JSON.stringify({id:'fixture',model:'fixture-backend',choices:[{index:0,delta:{role:'assistant',tool_calls:[{index:0,id:'finish',type:'function',function:{name:'player_finish',arguments:JSON.stringify({summary:'',board:{mode:'confirm',base_version:0},intent:'Report the fixture result',disposition:'task_complete',report:'final answer',source_ids:[],control_id:null})}}]},finish_reason:'tool_calls'}],usage:{prompt_tokens:11,completion_tokens:5,total_tokens:16,cost:0.000038}})+'\n\ndata: [DONE]\n\n');};
   const list=dir=>['--knowledge-updates',join(dir,'knowledge-updates.jsonl')];
   const accepted=await cli(t,finish,{},['observe'],list);
   assert.equal((await accepted.finished)[0],0);
@@ -86,7 +89,7 @@ for(const name of ['OPENAI_LOG','OPENAI_CUSTOM_HEADERS','OPENAI_ORG_ID','OPENAI_
 
 test('CLI completed handoff exits zero, leaves the reserved final path unchanged and sends no extra HTTP request',async t=>{
   let requests=0;
-  const args={summary:'Retain current context'};
+  const args={summary:'Retain current context',intent:'Continue the fixture',board:{mode:'confirm',base_version:0}};
   const run=await cli(t,(_req,res)=>{
     requests++;res.writeHead(200,{'content-type':'text/event-stream'});
     res.end('data: '+JSON.stringify({id:'fixture',model:'fixture-backend',choices:[{index:0,delta:{role:'assistant',tool_calls:[{index:0,id:'handoff-call',type:'function',function:{name:'player_handoff',arguments:JSON.stringify(args)}}]},finish_reason:'tool_calls'}],usage:{prompt_tokens:11,completion_tokens:5,total_tokens:16,cost:0.000038}})+'\n\ndata: [DONE]\n\n');
@@ -110,7 +113,7 @@ async function validateFiles(t, mutate = ()=>{}) {
   const dir=await mkdtemp(join(tmpdir(),'pi-host-validate-'));
   t.after(()=>rm(dir,{recursive:true,force:true}));
   const model={id:'fixture',name:'fixture',api:'openai-completions',provider:'fixture',baseUrl:'http://127.0.0.1:1/v1',input:['text','image'],reasoning:false,cost:{input:0,output:0,cacheRead:0,cacheWrite:0},contextWindow:10000,maxTokens:100};
-  const route={schema:'player-host/13',endpoint_costs:null,context_cut:null,context_reserve_tokens:512,service_tier:'default',model,api_key_env:'CLI_FIXTURE_KEY',spend_limit_usd:'1',unpriced_request_usd:'0.25',max_context_images:4,context_image_block:1,request_timeout_seconds:5};
+  const route={schema:'player-host/14',reflection:null,endpoint_costs:null,context_cut:null,context_reserve_tokens:512,service_tier:'default',model,api_key_env:'CLI_FIXTURE_KEY',spend_limit_usd:'1',unpriced_request_usd:'0.25',max_context_images:4,context_image_block:1,request_timeout_seconds:5};
   const mcp={command:resolve(python),args:[fixture],cwd:dir,enabled:true,required:true,enabled_tools:['observe'],startup_timeout_sec:3,tool_timeout_sec:1};
   mutate(route,mcp);
   const paths={route:join(dir,'route.json'),mcp:join(dir,'mcp.json')};
@@ -141,104 +144,102 @@ test('CLI requires a leading mode word and settles unsuccessfully without one',a
   }
 });
 
-test('CLI loads the frozen agenda and atomically replaces the output with committed state', async t => {
-  const carried = {...emptyAgenda(), cut_count:4, threads:[{id:'keep', title:'Retained task', status:'paused',
-    refs:['prior-1'], created_at_cut:1, updated_at_cut:3}]};
-  let requests = 0;
+test('CLI stages the Board privately and persists exact bytes before accepting finish', async t => {
+  const carried = board([node(1, {title:'Retained task'})], {version:4, cut_count:2});
   const run = await cli(t, async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
-    const body = JSON.parse(Buffer.concat(chunks));
-    assert.ok(JSON.stringify(body.messages[1]).includes('Retained task'));
-    const response = ++requests === 1
-      ? reply(null, [['player_agenda',{op:'set_status', id:'keep', status:'active', notes:'Continue the task'}]])
-      : reply();
+    assert.match(Buffer.concat(chunks).toString(), /Retained task/);
+    const response = reply(null, [['player_finish', {
+      summary:'Next task', board:{mode:'edit', base_version:4, base_revs:[{id:'b1',rev:1}],
+        ops:[{op:'update',id:'b1',patch:{title:'Revised task'}}]},
+      disposition:'task_complete', report:'Done', source_ids:[], control_id:null,
+    }]]);
     res.writeHead(200, {'content-type':'text/event-stream'});
     res.end(await response.text());
-  }, {}, ['observe'], async dir => {
-    const input = join(dir, 'agenda.json'), output = join(dir, 'agenda-out.json');
-    await writeFile(input, JSON.stringify(carried));
-    await writeFile(output, 'reserved');
-    return ['--agenda', input, '--agenda-out', output];
+  }, {}, ['observe'], undefined, paths => writeFile(paths.boardIn,serializeWorkingState(carried)));
+  assert.equal((await run.finished)[0], 0);
+  assert.equal(await readFile(run.paths.boardIn, 'utf8'), serializeWorkingState(carried));
+  const savedBytes = await readFile(run.paths.boardOut, 'utf8');
+  const saved = JSON.parse(savedBytes);
+  assert.equal(savedBytes, serializeWorkingState(saved));
+  assert.deepEqual([saved.version,saved.situation,saved.nodes[0].rev,saved.nodes[0].title], [5,'Next task',2,'Revised task']);
+  assert.equal((await stat(run.paths.boardOut)).mode & 0o777, 0o600);
+  const {events} = run.read();
+  assert.equal(events.find(event => event.type === 'player-finish').working_state_sha256,workingStateSha256(saved));
+  assert.doesNotMatch(JSON.stringify(events), /Retained task|Revised task|Next task/);
+  assert.equal(events.at(-1).type, 'settled');
+});
+
+test('CLI marks ancestor Board pins stale for invalid PNGs and symlinked directories', async t => {
+  const delivery = JSON.parse(await readFile(new URL('../../../tests/fixtures/delivered-knowledge-5/valid/wave2-full-delivery.json', import.meta.url)));
+  const ids = [...new Set(delivery.facts.filter(fact => Object.hasOwn(fact.scope, 'world')
+    && ['same','inherited'].includes(fact.branch_relation) && !fact.unverified_branch)
+    .flatMap(fact => fact.citation_source_ids))].slice(0, 5);
+  assert.equal(ids.length, 5);
+  const original = Buffer.from(png, 'base64');
+  const changed = Buffer.concat([original, Buffer.from('changed bytes')]);
+  const invalid = Buffer.from('corrupt header');
+  const digests = [original, original, invalid, original, original]
+    .map(bytes => createHash('sha256').update(bytes).digest('hex'));
+  let projected;
+  const run = await cli(t, async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const payload = JSON.parse(Buffer.concat(chunks));
+    const content = payload.messages[1].content;
+    const prompt = Array.isArray(content) ? content.map(part => part.text).join('') : content;
+    projected = JSON.parse(prompt.split('BEGIN FALLIBLE KNOWLEDGE')[1].split('\n')[1]).strategic_board;
+    res.writeHead(200, {'content-type':'text/event-stream'});
+    res.end(await reply().text());
+  }, {}, ['observe'], undefined, async (paths, dir) => {
+    const actor = join(dir, 'actors', '001');
+    const origin = '.runtime/ancestor';
+    const linked = '.runtime/linked-ancestor';
+    await mkdir(actor, {recursive:true});
+    await mkdir(join(dir, origin, 'sources'), {recursive:true});
+    await symlink('ancestor', join(dir, linked), 'dir');
+    await symlink('sources', join(dir, origin, 'frames'), 'dir');
+    paths.boardIn = join(actor, 'working-state.json');
+    const boardState = board(ids.map((id, i) => node(i + 1, {refs:[{kind:'source_id', id}]})));
+    const session_id = ids[0].split('-')[0];
+    const index = {schema:'player-source-index/1', roots:{ancestor:{path:origin, session_id}, linked:{path:linked, session_id}},
+      sources:Object.fromEntries(ids.map((id, i) => [id, {root:i === 3 ? 'linked' : 'ancestor',
+        relpath:`${i === 4 ? 'frames' : 'sources'}/${id}.png`,
+        source:{sha256:digests[i]}}]))};
+    const images = [original, changed, invalid, original, original];
+    await Promise.all([writeFile(paths.boardIn, serializeWorkingState(boardState)),
+      writeFile(paths.knowledge, JSON.stringify(delivery)), writeFile(join(dir, 'source-index.json'), JSON.stringify(index)),
+      ...ids.map((id, i) => writeFile(join(dir, origin, 'sources', `${id}.png`), images[i]))]);
   });
   assert.equal((await run.finished)[0], 0);
-  assert.deepEqual(JSON.parse(await readFile(join(run.dir, 'agenda.json'), 'utf8')), carried);
-  const saved = JSON.parse(await readFile(join(run.dir, 'agenda-out.json'), 'utf8'));
-  assert.deepEqual(saved, {...carried, threads:[{...carried.threads[0], status:'active',
-    notes:'Continue the task', updated_at_cut:4}]});
-  assert.deepEqual(run.read().events.find(event => event.type === 'player-agenda').agenda, saved);
-  assert.equal(run.read().events.at(-1).type, 'settled');
+  const badges = new Map(projected.rows.map(row => [row.refs[0].id, row.refs[0].premise]));
+  assert.deepEqual(ids.map(id => badges.get(id)), ['ok', 'stale', 'stale', 'stale', 'stale']);
 });
 
-test('CLI rejects a malformed agenda before opening the provider route', async t => {
-  const run = await cli(t, () => assert.fail('no inference for an invalid agenda'), {}, ['observe'], async dir => {
-    const input = join(dir, 'agenda.json');
-    await writeFile(input, JSON.stringify({...emptyAgenda(), unexpected:true}));
-    return ['--agenda', input];
-  });
-  assert.equal((await run.finished)[0], 1);
-  assert.equal(run.read().events.at(-1).reason, 'invalid-agenda');
+test('CLI refuses the retired flags and invalid Board input before provider contact', async t => {
+  const invalid = await cli(t, () => assert.fail('no inference for an invalid Board'), {}, ['observe'],
+    undefined, paths => writeFile(paths.boardIn,JSON.stringify({...emptyWorkingState(), unexpected:true})));
+  assert.equal((await invalid.finished)[0], 1);
+  assert.deepEqual(invalid.read().events.map(({type,reason,requests})=>[type,reason,requests]),
+    [['settled','invalid-working-state',0]]);
+  const retired = await cli(t, () => assert.fail('no inference for a retired flag'), {}, ['observe'],
+    dir => ['--agenda',join(dir,'retired.json')]);
+  assert.equal((await retired.finished)[0], 1);
+  assert.equal(retired.read().events.at(-1).reason,'invalid-arguments');
 });
 
-test('CLI preserves real settled spend telemetry when --agenda-out cannot be written', async t => {
-  const finish = (_req, res) => {
-    res.writeHead(200, {'content-type':'text/event-stream'});
-    res.end('data: ' + JSON.stringify({id:'fixture', model:'fixture-backend',
-      choices:[{index:0, delta:{role:'assistant', tool_calls:[{index:0, id:'finish', type:'function',
-        function:{name:'player_finish', arguments:JSON.stringify({intent:'Report the fixture result',
-          disposition:'task_complete', report:'final answer', source_ids:[], control_id:null})}}]}, finish_reason:'tool_calls'}],
-      usage:{prompt_tokens:11, completion_tokens:5, total_tokens:16, cost:0.000038}}) + '\n\ndata: [DONE]\n\n');
-  };
-  const run = await cli(t, finish, {}, ['observe'], async dir => ['--agenda-out', dir]);
-  assert.equal((await run.finished)[0], 1);
-  const {events, stderr} = run.read();
-  assert.ok(stderr.length > 0);
-  const settled = events.at(-1);
-  assert.deepEqual([settled.type, settled.ok, settled.reason, settled.requests, settled.spent_usd],
-    ['settled', true, 'task_complete', 1, '0.000038']);
-  assert.equal(await readFile(run.paths.final, 'utf8'), 'reserved');
-});
-
-for (const withCut of [false, true]) test(`CLI refreshes the agenda after ${withCut ? 'a context cut' : 'an edit'} before cancellation`, {timeout:12000}, async t => {
-  let ready;
-  const pausedRequest = new Promise(resolve => { ready = resolve; });
+test('CLI refuses finish and preserves attempted spend when Board persistence fails', async t => {
   let requests = 0;
-  const run = await cli(t, async (req, res) => {
-    const chunks = [];
-    for await (const chunk of req) chunks.push(chunk);
-    const body = Buffer.concat(chunks).toString('utf8');
-    requests++;
-    if ((!withCut && requests > 1) || body.includes('older turns omitted') || requests > 6) {
-      ready();
-      return;
-    }
-    const args = requests === 1 ? {op:'upsert', id:'active', status:'active', title:'Retain this goal'} : {op:'read'};
-    const response = reply(withCut ? 'Planning for the next turn. '.repeat(100) : null,
-      [['player_agenda', args]], true, undefined, `turn-${requests}`);
+  const run = await cli(t, async (_req, res) => {
     res.writeHead(200, {'content-type':'text/event-stream'});
-    res.end(await response.text());
-  }, {}, ['observe'], async dir => {
-    const path = join(dir, 'agenda-out.json');
-    await writeFile(path, 'reserved');
-    if (withCut) {
-      const config = join(dir, 'route.json');
-      const route = JSON.parse(await readFile(config, 'utf8'));
-      route.context_cut = {high_mark:1200, low_mark:600, min_free:1};
-      await writeFile(config, JSON.stringify(route));
-    }
-    return ['--agenda-out', path];
-  });
-  await pausedRequest;
-  const path = join(run.dir, 'agenda-out.json');
-  try {
-    const agenda = JSON.parse(await readFile(path, 'utf8'));
-    assert.equal(agenda.threads[0]?.id, 'active');
-    assert.equal(agenda.cut_count > 0, withCut);
-    assert.equal((await stat(path)).mode & 0o777, 0o600);
-    assert.equal(run.child.exitCode, null);
-  } finally {
-    run.child.kill('SIGTERM');
-    await run.finished;
-  }
-  assert.equal(run.read().events.at(-1).reason, 'cancelled');
+    if (++requests === 1) res.end(await reply().text());
+    else res.end('data: {"error":{"message":"offline fixture stopped"}}\n\n');
+  }, {}, ['observe'], undefined, paths => writeFile(paths.boardOut,'reserved'));
+  assert.equal((await run.finished)[0], 1);
+  const {events} = run.read();
+  assert.equal(events.some(event => event.type === 'player-finish'),false);
+  assert.ok(events.at(-1).requests >= 1);
+  assert.equal(await readFile(run.paths.final, 'utf8'), 'reserved');
+  assert.equal(await readFile(run.paths.boardOut, 'utf8'), 'reserved');
 });

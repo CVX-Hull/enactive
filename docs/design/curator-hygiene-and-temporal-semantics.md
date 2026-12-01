@@ -1,14 +1,18 @@
 ---
 owner: lead
-status: active
-review_trigger: Curator temporal support, historical read archive, hygiene worklist, or schema cutover changes
+status: historical
+replacement: docs/contracts/curator.md
+date: '2026-11-30'
+scope: Curator temporal support, historical reads, origin extraction, and hygiene
 ---
 
 # Curator hygiene and temporal semantics
 
+This completed design records the decisions leading to the temporal support migration. The [curator contract](../contracts/curator.md) describes the implemented behavior.
+
 ## At a glance
 
-- **Current runtime.** The live store uses `curator-fact/6` and `curator-knowledge/5`. Its current-support checks can flag dated claims when a premise later changes. `delivered-knowledge/4` and `player-knowledge/4` can redirect a superseded ID without returning its original body. The [curator contract](../contracts/curator.md) and [player guide](../player-guide.md) describe the implemented behavior.
+- **Runtime at design time.** The store used `curator-fact/6` and `curator-knowledge/5`. Its current-support checks could flag dated claims when a premise later changed. `delivered-knowledge/4` and `player-knowledge/4` could redirect a superseded ID without returning its original body.
 - **Approved target for curator hygiene and temporal semantics (`#1089`).** Dated claims retain support from the evidenced use of a premise. Keyed projections require eligible current support. The player can explicitly recall eligible historical records. The hygiene worklist groups actionable findings by their evidence. [owner decision](../decisions/owner-decisions.md#curator-temporal-support-historical-read-and-hygiene-1089)
 - **Delivery order.** Improve the current worklist, live-hygiene guard and authoring rules first on `curator-fact/6` (zero schema bumps), then land the temporal-type store, pre-projection certified delivery wire, historical read archive and origin extraction in one coordinated fresh-world `S-MIGRATION` cutover aligned with `#1094` (`campaign-run/15`, `player-host/14`, `delivered-knowledge/5`, `player-knowledge/5`, `curator-fact/7`, `curator-knowledge/6`, `curator-submission/4`). [curator hygiene and temporal semantics research](../research-curator-hygiene-and-temporal-semantics.md)
 

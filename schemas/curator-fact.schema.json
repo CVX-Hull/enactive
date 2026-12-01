@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "curator-fact/6: stored fact and article revision records in facts.jsonl",
-  "description": "Closed shape for published curator-fact/6 records (facts and article revisions) in a curator-knowledge/5 repository. Cross-record checks (provenance frames, frame_clocks, declared axes, scope lattice, global id/slug/state_key namespace, keyed uniqueness, anchor forest, depends_on acyclicity, lifecycle fixed point) live in harness/curator/check.py.",
+  "title": "curator-fact/7: stored fact and article revision records in facts.jsonl",
+  "description": "Closed shape for published curator-fact/7 records (facts and article revisions) in a curator-knowledge/6 repository. Cross-record checks (provenance frames, frame_clocks, declared axes, scope lattice, global id/slug/state_key namespace, keyed uniqueness, anchor forest, depends_on acyclicity, lifecycle fixed point) live in harness/curator/check.py.",
   "oneOf": [
     {"$ref": "#/$defs/stored_fact"},
     {"$ref": "#/$defs/stored_article"}
@@ -105,6 +105,33 @@
           "enum": ["depends_on", "contradicts", "part_of", "see_also"]
         },
         "target": {"$ref": "#/$defs/id_or_slug"}
+      }
+    },
+    "fact_links": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["rel", "target"],
+            "properties": {
+              "rel": {"const": "depends_on"},
+              "target": {"$ref": "#/$defs/id_or_slug"},
+              "use_citations": {"$ref": "#/$defs/citations_nonempty"}
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["rel", "target"],
+            "properties": {
+              "rel": {"enum": ["contradicts", "part_of", "see_also", "derived_from_history"]},
+              "target": {"$ref": "#/$defs/id_or_slug"}
+            }
+          }
+        ]
       }
     },
     "links": {
@@ -268,7 +295,7 @@
         "session"
       ],
       "properties": {
-        "schema": {"const": "curator-fact/6"},
+        "schema": {"const": "curator-fact/7"},
         "record": {"const": "fact"},
         "id": {"$ref": "#/$defs/id_or_slug"},
         "statement_kind": {"$ref": "#/$defs/statement_kind"},
@@ -280,7 +307,7 @@
         "subject": {"$ref": "#/$defs/nonblank"},
         "scope": {"$ref": "#/$defs/stored_scope"},
         "when": {"$ref": "#/$defs/nonblank"},
-        "links": {"$ref": "#/$defs/links"},
+        "links": {"$ref": "#/$defs/fact_links"},
         "citations": {"$ref": "#/$defs/citations_nonempty"},
         "lineages": {"$ref": "#/$defs/lineages"},
         "seen": {"$ref": "#/$defs/position"},
@@ -320,6 +347,30 @@
         "superseded_reason": ["superseded_by"]
       },
       "allOf": [
+        {
+          "if": {"properties": {"links": {"contains": {"required": ["use_citations"]}}}},
+          "then": {
+            "properties": {"scope": {"required": ["world"]}},
+            "not": {"required": ["state_key"]}
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "links": {"contains": {"properties": {"rel": {"const": "derived_from_history"}}}}
+            }
+          },
+          "then": {
+            "properties": {
+              "statement_kind": {"const": "observation"},
+              "links": {"maxItems": 1},
+              "scope": {"required": ["world"]}
+            },
+            "not": {
+              "anyOf": [{"required": ["state_key"]}, {"required": ["depiction_source_id"]}]
+            }
+          }
+        },
         {
           "if": {"properties": {"scope": {"required": ["world"]}}},
           "then": {"required": ["lineages"]},
@@ -528,7 +579,7 @@
         "session"
       ],
       "properties": {
-        "schema": {"const": "curator-fact/6"},
+        "schema": {"const": "curator-fact/7"},
         "record": {"const": "article"},
         "id": {"$ref": "#/$defs/article_revision_id"},
         "slug": {"$ref": "#/$defs/id_or_slug"},

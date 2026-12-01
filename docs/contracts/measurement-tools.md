@@ -35,7 +35,7 @@ max) of response, tool, timing, usage and context figures. `--format markdown` p
 the tables.
 
 **`response_by_prompt`** is reported per trace, per run directory and for the whole
-selection. It covers all responses and each prompt-size band, where prompt size is input
+selection. It covers foreground responses and each prompt-size band, where prompt size is input
 plus cache-read plus cache-write tokens: under 20,000; 20,000 to 60,000; 60,000 to
 100,000; 100,000 to 150,000; over 150,000. It reports response time (count, p50, p95), the
 share within 2 s and within 5 s, and the mean provider-reported cost per request. For the
@@ -128,7 +128,7 @@ tokens, with the same image treatment.
 **`store`** reads every published version of a curator knowledge repository from its
 loose objects without a Git process. It reports each version's session, its facts and
 articles (all and current), its bytes and the facts whose text matches a pattern. It
-reads `curator-knowledge/5` repositories of `curator-fact/6` records only, so it refuses
+reads `curator-knowledge/6` repositories of `curator-fact/7` records only, so it refuses
 older sealed stores.
 
 **`replay`** reports, for a known loss, the request that returned the frame at which play
@@ -162,7 +162,7 @@ and `admission` labels.
 
 The projector reads the run's `manifest.json` and `watch-start.json` directly.
 It checks both session IDs against the store and the manifest bytes against the
-SHA-256 in the `campaign-watch-start/4` record. A verified `campaign-run/13`
+SHA-256 in the `campaign-watch-start/4` record. A verified current `campaign-run/15`
 manifest supplies `world`, `lineage`, `admission` and `context`. A verified indexed
 `campaign-run/12` manifest supplies `world`, `lineage` and `admission` (empty `context`);
 a verified `campaign-run/10` manifest supplies `lineage` and `admission` and leaves
@@ -178,6 +178,10 @@ diagnostics are null on success.
 | Per-actor tool calls | `tool`, `wall_time`, arguments allowlisted for that tool, and named outcome fields. Refused and unfinished calls carry their respective flags. |
 | Actor inputs and outputs | Prompt, working guide and final report when present, plus allowlisted sealed handoff fields. |
 | Optional store | Historical `memory.json` or current `journal.json`, as described by the [evidence readers](../components/curator.md#projection-and-evidence-readers). |
+
+Explicit history calls use the [closed telemetry redaction](player-host-telemetry.md#telemetry)
+in the curator journal as well. Offline readers select any archived manifest
+through its exact indexed tuple. Live curator staging uses current evidence.
 
 The [curator window](../../harness/curator/window.py) exposes the directory name,
 world, lineage, admission and both diagnostics by sealed session ID through
@@ -281,15 +285,15 @@ is exclusive. `private/units.json.shared` records each fact that several article
 with the IDs of those articles, and any delivered citing article delivers the shared
 fact. The player never sees the private inputs.
 
-The facts builder and pilot read `campaign-run/13` and indexed `campaign-run/10`
-and `campaign-run/7` evidence (sealed `campaign-run/12` packages are read via their
-earlier source, not by `build_facts`). For `/13` the facts builder also verifies the
-[private selection](player-host.md#delivered-knowledge-and-player-working-state-agenda) against the
-package's `world`, `lineage`, `context` and delivered file digest, and expects
-`delivered-knowledge/4`; indexed `/10` and `/7` packages expect `delivered-knowledge/1`.
-The builder refuses a `/13` run that sets [`live_knowledge_updates`](../operations/campaign-run.md#live-knowledge-updates):
-its judged facts are the frozen file's, and a version adopted during play delivers
-facts outside it.
+The facts builder verifies the [private selection](player-host.md#delivered-knowledge)
+against the package world, lineage, context and delivered file digest. It binds
+the delivered version to the admitted manifest, including `delivered-knowledge/5`
+on `campaign-run/15` and the original schemas for the
+[closed offline archive](evaluation-record.md#implementation-rules). The frozen-arm
+builder refuses packages with live updates because an adopted version can deliver
+facts outside the frozen file. Public withholding arms emit empty `history`
+and `archive.records`, including draws with zero withheld units.
+
 
     {"schema": "judged-facts/1",
      "admissions": {"<admission directory name>": {"<actor directory name>": {
@@ -299,9 +303,9 @@ facts outside it.
        "reminders": [{"decision": 40, "text": "..."}]}}}}
 
 - A fact has one route for an actor; an id listed twice is refused.
-- The route is the first delivered lead or full read exposure in time, with `index` only if neither occurs. Only `knowledge-delivery` events with `outcome: "delivered"` (or admitted archived `/5`, `/8`, `/9`, `/11` briefings/reminders without `outcome`) credit `lead` exposure; compact `player-knowledge/4` query `hits` are ignored by `build_facts` (neither promoting to `read` nor pre-populating `index`), while full `player_knowledge_read` results credit `read`. Withheld facts come from `private/units.json`.
+- The route is the first delivered lead or full read exposure in time, with `index` only if neither occurs. Only `knowledge-delivery` events with `outcome: "delivered"` (or admitted archived `/5`, `/8`, `/9`, `/11` briefings/reminders without `outcome`) credit `lead` exposure; compact `player-knowledge/5` query `hits` are ignored by `build_facts` (neither promoting to `read` nor pre-populating `index`), while full current `player_knowledge_read` results credit `read`. Explicit `history_id`, `history_key` and `history_topic` calls are classified as historical reads, outside current fact exposure, retained recall and ranking. Withheld facts come from `private/units.json`.
 - `from_decision` is optional: the last player decision completed before that same
-  exposure. Briefing leads and index lines have none. Recall requests have
+  exposure. Briefing leads and index lines have none. Reflection and archived recall requests have
   `decision: null` and never advance this numbering.
 - The `available_from` frame of a fact is the first kept frame whose carried inputs all
   come from decisions strictly after `from_decision`. A use packet leaves the fact out of
@@ -309,7 +313,7 @@ facts outside it.
   cite a frame from there on, or `events` refuses it, so an action before or during a
   read or a reminder cannot count as using it. A fact with no such frame in any window is
   listed under `not_shown` (actor and fact) in the mapping and the report.
-- Recall has its own accounting. Cumulative player-decision cost includes recall only
+- Archived recall has its own accounting. Cumulative player-decision cost includes recall only
   with the next player request, so a successor's briefing is never charged to the
   preceding actor. Player latency and retry-share denominators exclude recall. A
   delivered reminder is a notice when fitting prompt-composition pairs.

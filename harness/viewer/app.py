@@ -131,6 +131,7 @@ def create_app(catalog: Catalog, evaluator: LiveEvaluator | None = None, now: Ca
         body = views.summary(catalog, info, connection, is_live, evaluator.status if mine else None, clock())
         host = telemetry.read(info)
         return reply(dict(body, host_telemetry=telemetry.summary(host), agenda=telemetry.agenda_summary(info, host),
+            working_state=telemetry.working_state_summary(info, host),
             curator_spend=telemetry.curator_spend(info),
             boundary_grooming=telemetry.boundary_grooming(info, sources.curator_grooming)))
 

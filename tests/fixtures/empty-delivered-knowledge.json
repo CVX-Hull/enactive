@@ -1,5 +1,5 @@
 {
-  "schema": "delivered-knowledge/4",
+  "schema": "delivered-knowledge/5",
   "version": null,
   "commit": null,
   "repository_id": null,
@@ -11,5 +11,6 @@
     "ended": [],
     "retracted": []
   },
+  "archive": {"records": []},
   "frame_clocks": {}
 }

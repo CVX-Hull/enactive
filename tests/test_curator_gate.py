@@ -16,7 +16,7 @@ import zlib
 
 import pytest
 
-from harness.curator import check, containers, knowledge, sandbox, session
+from harness.curator import check, containers, knowledge, sandbox, session, temporal
 from harness.curator.containers import Drafts, UnsafeTree, copy_tree
 from harness.curator.gate import _history, current, gate, restore
 from harness.curator.knowledge import KnowledgeError, Repository
@@ -37,18 +37,18 @@ def make_repo(tmp_path: Path) -> Repository:
 
 
 def fact(fact_id='f1', citations=None, **extra):
-    return dict(schema='curator-fact/6', record='fact', id=fact_id, statement_kind='observation', text=f'text {fact_id}', scope={}, tags=['mechanic'], links=[],
+    return dict(schema='curator-fact/7', record='fact', id=fact_id, statement_kind='observation', text=f'text {fact_id}', scope={}, tags=['mechanic'], links=[],
                 citations=list(citations if citations is not None else [FRAME1]), subject='a thing') | extra
 
 
 def article(slug='guide', title='A subject', facts=('f1',), **extra):
-    return dict(schema='curator-fact/6', record='article', slug=slug, title=title,
+    return dict(schema='curator-fact/7', record='article', slug=slug, title=title,
                 lead='A hypothesis.', body=[dict(text='An arbitrary claim.', facts=list(facts))],
                 links=[], tags=[]) | extra
 
 
 def submission(tmp_path: Path, changes, name='s1', **top) -> Path:
-    body = {'schema': 'curator-submission/3', 'base_version': 'v0', 'summary': 'sum',
+    body = {'schema': 'curator-submission/4', 'base_version': 'v0', 'summary': 'sum',
             'changes': changes, **top}
     directory = tmp_path / 'submissions' / name
     directory.mkdir(parents=True)
@@ -470,7 +470,7 @@ def test_ensure_is_idempotent_and_starts_at_v0(tmp_path):
     assert repo.published() == 'v0'
     assert repo.records() == []
     assert json.loads((repo.path / 'knowledge.json').read_text()) == {
-        'schema': 'curator-knowledge/5', 'game': 'cdda'}
+        'schema': 'curator-knowledge/6', 'game': 'cdda'}
     assert repo.provenance() == {'frames': {}, 'frame_clocks': {}, 'sessions': {}, 'branches': {}, 'restores': []}
     assert 'ontology/types.json' not in repo.snapshot('v0')
     assert (repo.path / 'programs' / '.keep').exists() and (repo.path / 'tests' / '.keep').exists()
@@ -544,7 +544,7 @@ def malformed_cases():
         'extra fact field': [{'op': 'add_fact', 'fact': fact(note='x')}],
         'extra change field': [{**good, 'more': 1}],
         'unknown op': [{'op': 'delete_fact', 'id': 'f1'}],
-        'wrong fact schema': [{'op': 'add_fact', 'fact': {**fact(), 'schema': 'curator-fact/2'}}],
+        'wrong fact schema': [{'op': 'add_fact', 'fact': {**fact(), 'schema': 'curator-fact/6'}}],
         'empty citations': [{'op': 'add_fact', 'fact': fact(citations=())}],
         'scope not object': [{'op': 'add_fact', 'fact': {**fact(), 'scope': 'cdda'}}],
         'obsolete type operation': [dict(op='add_type', type={})],
@@ -567,13 +567,13 @@ def test_envelope_problems_are_rejected(tmp_path):
     before = snapshot(repo)
     change = [dict(op='add_fact', fact=fact('seed-fact'))]
     cases = {
-        'schema': submission(tmp_path, change, name='a', schema='curator-submission/1'),
+        'schema': submission(tmp_path, change, name='a', schema='curator-submission/3'),
         'extra': submission(tmp_path, change, name='b', surprise=1),
         'base': submission(tmp_path, change, name='c', base_version='3'),
     }
     huge = submission(tmp_path, change, name='d')
     (huge / 'submission.json').write_text(json.dumps(
-        {'schema': 'curator-submission/3', 'base_version': 'v0', 'summary': 'x' * 300_000,
+        {'schema': 'curator-submission/4', 'base_version': 'v0', 'summary': 'x' * 300_000,
          'changes': change}))
     garbage = tmp_path / 'submissions' / 'e'
     garbage.mkdir()
@@ -623,7 +623,7 @@ def test_gate_log_gains_one_line_per_call(tmp_path):
 def test_the_gate_reads_neither_links_nor_special_files(tmp_path):
     repo = make_repo(tmp_path)
     secret = tmp_path / 'secret.json'
-    secret.write_text(json.dumps({'schema': 'curator-submission/3', 'base_version': 'v0', 'summary': 's',
+    secret.write_text(json.dumps({'schema': 'curator-submission/4', 'base_version': 'v0', 'summary': 's',
                                   'changes': [dict(op='add_fact', fact=fact('seed-fact'))]}))
     linked = tmp_path / 'submissions' / 'link'
     linked.mkdir(parents=True)
@@ -960,14 +960,14 @@ def test_a_bad_stamp_from_the_runner_publishes_nothing(tmp_path, stamp):
     assert snapshot(repo) == before
 
 
-@pytest.mark.parametrize('schema', ['curator-knowledge/3', 'curator-knowledge/4', None])
+@pytest.mark.parametrize('schema', ['curator-knowledge/3', 'curator-knowledge/4', 'curator-knowledge/5', None])
 def test_repository_refuses_other_layout_schemas_for_every_reader_and_writer(tmp_path, schema):
     repo = make_repo(tmp_path)
     repo.commit({'knowledge.json': json.dumps(dict(schema=schema, game='cdda')).encode()}, 'foreign layout')
     before = snapshot(repo)
     for action in [repo.ensure, repo.published, repo.records, repo.provenance,
                    lambda: repo.export('v1', tmp_path/'export'), lambda: repo.commit({}, 'forbidden')]:
-        with pytest.raises(KnowledgeError, match='expected curator-knowledge/5; start a new repository'):
+        with pytest.raises(KnowledgeError, match='expected curator-knowledge/6; start a new repository'):
             action()
     verdict = run(repo, submission(tmp_path, [dict(op='add_fact', fact=fact('seed-fact'))], base_version='v1'))
     assert not (verdict['status'] == 'published') and 'start a new repository' in verdict['diagnostics'][0]
@@ -991,9 +991,9 @@ def test_run_session_refuses_invalid_session_selection(tmp_path, options, expect
 @pytest.mark.parametrize('problem, expected', [
     ('no-admission', 'grooming needs a published admission'),
     ('wrong-trace', 'grooming trace must be the last admission'),
-    ('old-record', 'curator-fact/6'),
+    ('old-record', 'curator-fact/7'),
     ('old-layout-file', 'unsupported snapshot layout'),
-    ('old-layout', 'expected curator-knowledge/5; start a new repository'),
+    ('old-layout', 'expected curator-knowledge/6; start a new repository'),
 ])
 def test_session_preparation_refuses_invalid_grooming_inputs_before_starting_a_host(tmp_path, monkeypatch, problem, expected):
     from tests.curator_trace import make_long_session
@@ -1244,7 +1244,7 @@ def test_fixed_point_is_idempotent_and_order_independent_on_seeded_and_unseeded_
     baseline = {row['id']: row for row in rows}
     random.Random(712).shuffle(rows)
     for _ in range(2):
-        check.recompute_flags(rows)
+        check.recompute_flags(rows, repo.provenance(), repo.published())
         assert {row['id']: row for row in rows} == baseline
     assert not baseline['clean-cycle-a']['needs_review']
     assert baseline['dirty-cycle-b']['needs_review'] and baseline['stale-cycle-b']['needs_review']
@@ -1399,8 +1399,13 @@ def validation_workspace(repo, tmp_path, frames, *, kind='admission', incoming=N
     backing = tmp_path / 'sess.backing'
     workspace.mkdir(parents=True, exist_ok=True)
     base = repo.published()
-    _, reserved_ids, reservations, reserved_state_keys = _history(repo)
+    snapshots, reserved_ids, reservations, reserved_state_keys = _history(repo)
     repo.export(base, backing)
+    prefixes = backing / 'publication-prefixes'
+    prefixes.mkdir()
+    history = temporal.PinnedHistory(snapshots)
+    for tag in temporal.required_prefixes(repo.records(base), repo.provenance(base), incoming or {}, base, history):
+        (prefixes / f'{tag}.json').write_text(json.dumps(history[tag]))
     context = dict(base_version=base, reserved_ids=sorted(reserved_ids), reserved_state_keys=sorted(reserved_state_keys), reserved_sessions=reservations,
                    session_kind=kind, window_frames=frames, session_labels=incoming or {},
                    declared_axes=sorted(check.declared_axes(reservations, incoming or {})))
@@ -1526,7 +1531,7 @@ def test_only_depends_on_and_body_references_are_stale_in_admission(tmp_path):
                                     change_fact('dependent', links=links)])['status'] == 'published'
     # 1-to-1 same-reading restatement is followed silently by fact-ID depends_on pins (#1022).
     assert publish(repo, tmp_path, [
-        restate('f1', 'new'), restate('also', 'new-also'),
+        restate('f1', 'new', text='text f1'), restate('also', 'new-also'),
         dict(op='retire_article', slug='guide', reason='Editorial removal.', reason_kind='editorial'),
     ])['status'] == 'published'
     assert public_rows(repo)['dependent']['stale_citations'] == []
@@ -1552,43 +1557,92 @@ def end_reading(old, new, key):
                 fact=world_fact(new, statement_kind='state', state_key=key, citations=[FRAME2]))
 
 
-def test_an_ended_upstream_reading_never_lets_a_historical_outcome_be_retired_as_wrong(tmp_path):
-    # #1060 v38: `brazier-wait-wet-cold-outcome` depended on the mutable reading `sedan-brazier-lit-and-refueled`;
-    # when the brazier burned to ashes the link went stale and grooming retired the valid outcome as `wrong`.
+@pytest.mark.parametrize('disposition', ['changed', 'ended', 'corrected', 'retracted'])
+def test_witnessed_dated_support_uses_the_original_reading(tmp_path, disposition):
     repo = make_repo(tmp_path)
     world = dict(frames=ALL_FRAMES, session_labels={SEALED: labels()})
-    assert publish(repo, tmp_path, [
-        dict(op='add_fact', fact=world_fact('brazier-lit', statement_kind='state', state_key='brazier')),
-        dict(op='add_fact', fact=world_fact('brazier-wait', statement_kind='outcome',
-                                            links=[dict(rel='depends_on', target='brazier-lit')])),
-        dict(op='add_fact', fact=world_fact('wrong-sighting')),
-        change_article(facts=['brazier-wait']),
-    ], **world)['status'] == 'published'
-    assert publish(repo, tmp_path, [end_reading('brazier-lit', 'brazier-ashes', 'brazier')], **world)['status'] == 'published'
-    assert public_rows(repo)['brazier-wait']['stale_citations'] == ['brazier-lit']
-
-    retire = dict(op='retire_fact', id='brazier-wait', reason_kind='wrong',
-                  reason='Depends on a later-ended fire reading.', citations=[FRAME3])
-    for kind in ('grooming', 'admission'):
-        refused = publish(repo, tmp_path, [retire], name=f'retire-{kind}', session_kind=kind, **world)
-        assert refused['status'] == 'rejected' and 'cannot clear stale depends_on' in refused['diagnostics'][0]
-
-    # The repair: a restated supersession drops the stale link and keeps the outcome and its citations.
-    repair = [dict(op='supersede_fact', ids=['brazier-wait'], reason_kind='restated',
-                   fact=world_fact('brazier-wait-repaired', statement_kind='outcome', text='text brazier-wait',
-                                   citations=[])),
-              dict(op='remap_citations', **{'from': ['brazier-wait'], 'to': 'brazier-wait-repaired', 'in': ['guide']})]
-    verdict = publish(repo, tmp_path, repair, session_kind='grooming', **world)
+    links = [dict(rel='depends_on', target='reading')]
+    observed = [
+        change_fact('reading', binds=['world'], statement_kind='state', state_key='brazier', citations=[FRAME2]),
+        change_fact('earlier-use', binds=['world'], statement_kind='outcome', citations=[FRAME2], links=links),
+        change_fact('boundary-use', binds=['world'], citations=[FRAME3], links=links),
+        change_fact('unwitnessed-span', binds=['world'], citations=[FRAME1, FRAME2], links=links),
+        change_fact('witnessed-use', binds=['world'], citations=[FRAME3, FRAME2, FRAME1], links=[
+            dict(rel='depends_on', target='reading', use_citations=[FRAME2]),
+            dict(rel='depends_on', target='boundary-use', use_citations=[FRAME3]),
+        ]),
+    ]
+    assert publish(repo, tmp_path, observed, **world)['status'] == 'published'
+    if disposition in ('changed', 'corrected'):
+        event = dict(op='supersede_fact', ids=['reading'], reason_kind=disposition,
+                     fact=world_fact('later-reading', statement_kind='state', state_key='brazier',
+                                     citations=[FRAME3]))
+    elif disposition == 'ended':
+        event = dict(op='retire_fact', id='reading', reason='The brazier went cold.', reason_kind='ended',
+                     end='transition', end_citations=[FRAME3])
+    else:
+        event = dict(op='retire_fact', id='reading', reason_kind='wrong',
+                     reason='The adjacent shadow was mistaken for smoke.', citations=[FRAME2])
+    verdict = publish(repo, tmp_path, [event], **world)
     assert verdict['status'] == 'published', verdict
     rows = public_rows(repo)
-    assert rows['brazier-wait-repaired']['lifecycle_state'] == 'active'
-    assert rows['brazier-wait-repaired']['stale_citations'] == [] and rows['brazier-wait-repaired']['citations'] == [FRAME1]
-    assert rows['guide']['stale_citations'] == []
+    invalidated = disposition in ('corrected', 'retracted')
+    assert rows['earlier-use']['stale_citations'] == (['reading'] if invalidated else [])
+    assert rows['boundary-use']['stale_citations'] == rows['unwitnessed-span']['stale_citations'] == ['reading']
+    assert rows['witnessed-use']['stale_citations'] == (['reading'] if invalidated else [])
+    assert rows['witnessed-use']['needs_review']  # the other support edge retains its own failed proof
 
-    # A genuinely wrong record without a stale link is still retired as wrong.
-    wrong = dict(op='retire_fact', id='wrong-sighting', reason_kind='wrong', reason='Misread.', citations=[FRAME3])
-    assert publish(repo, tmp_path, [wrong], session_kind='grooming', **world)['status'] == 'published'
-    assert {row['id']: row for row in repo.facts()}['wrong-sighting']['lifecycle_state'] == 'retracted'
+
+def test_use_citations_materializes_restated_union_and_canonicalizes_witnesses(tmp_path):
+    repo = make_repo(tmp_path)
+    world = dict(frames=ALL_FRAMES, session_labels={SEALED: labels()})
+    result = publish(repo, tmp_path, [
+        change_fact('premise', binds=['world'], citations=[FRAME2, FRAME3]),
+        change_fact('report', binds=['world'], citations=[FRAME1, FRAME3, FRAME2],
+                    links=[dict(rel='depends_on', target='premise')]),
+    ], **world)
+    assert result['status'] == 'published', result
+
+    def repair(witnesses):
+        return dict(op='supersede_fact', ids=['report'], reason_kind='restated',
+                    fact=world_fact('report-refined', text='text report', citations=[],
+                                    links=[dict(rel='depends_on', target='premise', use_citations=witnesses)]))
+
+    for name, witnesses in [('foreign', [f'{SEALED}-4']), ('duplicate', [FRAME2, FRAME2])]:
+        result = publish(repo, tmp_path, [repair(witnesses)], name=name, **world)
+        assert result['status'] == 'rejected', result
+    result = publish(repo, tmp_path, [repair([FRAME3, FRAME2])], frames={}, session_labels=world['session_labels'],
+                     session_kind='grooming')
+    assert result['status'] == 'published', result
+    row = public_rows(repo)['report-refined']
+    assert row['links'][0]['use_citations'] == [FRAME2, FRAME3]
+    assert row['stale_citations'] == []
+
+    from tools.knowledge_export import published
+    delivered = published(repo, repo.published(), world='pond', lineage='main')
+    assert delivered['history']['replaced']['report']['premise'] == 'uncertain'
+    assert next(f for f in delivered['facts'] if f['id'] == 'report-refined')['links'] == [
+        dict(rel='depends_on', target='premise')]
+
+
+def test_wrong_retirement_with_a_stale_pin_accepts_original_frame_evidence(tmp_path):
+    repo = make_repo(tmp_path)
+    world = dict(frames=ALL_FRAMES, session_labels={SEALED: labels()})
+    observed = [
+        change_fact('reading', binds=['world'], statement_kind='state', state_key='brazier'),
+        change_fact('outcome', binds=['world'], statement_kind='outcome', citations=[FRAME2],
+                    links=[dict(rel='depends_on', target='reading')]),
+    ]
+    assert publish(repo, tmp_path, observed, **world)['status'] == 'published'
+    assert public_rows(repo)['outcome']['stale_citations'] == ['reading']
+    result = publish(repo, tmp_path, [
+        end_reading('reading', 'new-reading', 'brazier'),
+        dict(op='retire_fact', id='outcome', reason_kind='wrong', citations=[FRAME2],
+             reason='The original frame shows the action was cancelled before it took effect.'),
+    ], session_kind='grooming', **world)
+    assert result['status'] == 'published', result
+    row = next(row for row in repo.facts() if row['id'] == 'outcome')
+    assert row['lifecycle_state'] == 'retracted' and row['retired']['citations'] == [FRAME2]
 
 
 def test_link_repairs_neither_copy_a_fact_unchanged_nor_churn_its_citations(tmp_path):
@@ -1599,8 +1653,8 @@ def test_link_repairs_neither_copy_a_fact_unchanged_nor_churn_its_citations(tmp_
     links = [dict(rel='depends_on', target='reading'), dict(rel='depends_on', target='seen')]
     assert publish(repo, tmp_path, [
         dict(op='add_fact', fact=world_fact('reading', statement_kind='state', state_key='supplies')),
-        dict(op='add_fact', fact=world_fact('seen', statement_kind='observation')),
-        dict(op='add_fact', fact=world_fact('rollup', statement_kind='synthesis', links=links)),
+        dict(op='add_fact', fact=world_fact('seen', statement_kind='observation', citations=[FRAME1, FRAME2])),
+        dict(op='add_fact', fact=world_fact('rollup', statement_kind='synthesis', links=links, citations=[FRAME2])),
     ], **world)['status'] == 'published'
     assert publish(repo, tmp_path, [end_reading('reading', 'reading-later', 'supplies')], **world)['status'] == 'published'
     assert public_rows(repo)['rollup']['stale_citations'] == ['reading']
@@ -1626,46 +1680,11 @@ def test_link_repairs_neither_copy_a_fact_unchanged_nor_churn_its_citations(tmp_
     verdict = publish(repo, tmp_path, [supersede('restated', kept, [])], session_kind='grooming', **world)
     assert verdict['status'] == 'published', verdict
     rows = public_rows(repo)
-    assert rows['rollup-2']['citations'] == [FRAME1] and rows['rollup-2']['stale_citations'] == []
+    assert rows['rollup-2']['citations'] == [FRAME2] and rows['rollup-2']['stale_citations'] == []
     # A live re-observation that confirms a fact with a new frame is still a restatement.
     confirm = supersede('restated', [], [FRAME3], 'seen', 'observation')
     assert publish(repo, tmp_path, [confirm], **world)['status'] == 'published'
-    assert public_rows(repo)['seen-2']['citations'] == [FRAME1, FRAME3]
-
-
-def test_same_submission_state_change_blocks_historical_wrong_retirement_and_allows_atomic_repair(tmp_path):
-    repo = make_repo(tmp_path)
-    world = dict(frames=ALL_FRAMES, session_labels={SEALED: labels()})
-    assert publish(repo, tmp_path, [
-        dict(op='add_fact', fact=world_fact('brazier-lit', statement_kind='state', state_key='brazier')),
-        dict(op='add_fact', fact=world_fact('brazier-wait', statement_kind='outcome',
-                                            links=[dict(rel='depends_on', target='brazier-lit')])),
-        change_article(facts=['brazier-wait']),
-    ], **world)['status'] == 'published'
-
-    end_op = end_reading('brazier-lit', 'brazier-ashes', 'brazier')
-    wrong_op = dict(op='retire_fact', id='brazier-wait', reason_kind='wrong',
-                    reason='Upstream ended in same submission.', citations=[FRAME3])
-    for kind in ('admission', 'grooming'):
-        for order_name, ops in [('end-first', [end_op, wrong_op]), ('retire-first', [wrong_op, end_op])]:
-            refused = publish(repo, tmp_path, ops, name=f'{kind}-{order_name}', session_kind=kind, **world)
-            assert refused['status'] == 'rejected' and 'cannot clear stale depends_on' in refused['diagnostics'][0], (kind, order_name, refused)
-
-    # Atomic 1->1 restated link repair succeeds in either operation order when the upstream reading ends in the same batch.
-    repair_op = dict(op='supersede_fact', ids=['brazier-wait'], reason_kind='restated',
-                     fact=world_fact('brazier-wait-repaired', statement_kind='outcome', text='text brazier-wait', citations=[]))
-    remap_op = dict(op='remap_citations', **{'from': ['brazier-wait'], 'to': 'brazier-wait-repaired', 'in': ['guide']})
-    for order_name, ops in [('repair-first', [repair_op, end_op, remap_op]), ('end-first', [end_op, repair_op, remap_op])]:
-        repo_case = make_repo(tmp_path / order_name)
-        assert publish(repo_case, tmp_path / order_name, [
-            dict(op='add_fact', fact=world_fact('brazier-lit', statement_kind='state', state_key='brazier')),
-            dict(op='add_fact', fact=world_fact('brazier-wait', statement_kind='outcome',
-                                                links=[dict(rel='depends_on', target='brazier-lit')])),
-            change_article(facts=['brazier-wait']),
-        ], **world)['status'] == 'published'
-        verdict = publish(repo_case, tmp_path / order_name, ops, name=f'atomic-{order_name}', session_kind='admission', **world)
-        assert verdict['status'] == 'published', (order_name, verdict)
-        assert public_rows(repo_case)['brazier-wait-repaired']['stale_citations'] == []
+    assert public_rows(repo)['seen-2']['citations'] == [FRAME1, FRAME2, FRAME3]
 
 
 def test_contested_historical_observation_can_repair_stale_link_while_staying_contested_then_retire(tmp_path):
@@ -1682,16 +1701,11 @@ def test_contested_historical_observation_can_repair_stale_link_while_staying_co
         assert publish(repo, base_dir, [
             dict(op='add_fact', fact=world_fact('brazier-lit', statement_kind='state', state_key='brazier')),
             dict(op='add_fact', fact=world_fact('rival', statement_kind='observation', links=rival_links)),
-            dict(op='add_fact', fact=world_fact('obs', statement_kind='observation', links=obs_links)),
+            dict(op='add_fact', fact=world_fact('obs', statement_kind='observation', links=obs_links, citations=[FRAME2])),
         ], **world)['status'] == 'published'
         assert publish(repo, base_dir, [end_reading('brazier-lit', 'brazier-ashes', 'brazier')], **world)['status'] == 'published'
         assert public_rows(repo)['obs']['lifecycle_state'] == 'contested'
         assert public_rows(repo)['obs']['stale_citations'] == ['brazier-lit']
-
-        # Direct wrong retirement is refused while the stale depends_on link remains.
-        wrong = dict(op='retire_fact', id='obs', reason_kind='wrong', reason='Contrary frame.', citations=[FRAME3])
-        refused = publish(repo, base_dir, [wrong], name='direct-wrong', session_kind='grooming', **world)
-        assert refused['status'] == 'rejected' and 'cannot clear stale depends_on' in refused['diagnostics'][0]
 
         # A restated repair that drops the contradiction (clearing contested status) is still refused.
         clear_contest = dict(op='supersede_fact', ids=['obs'], reason_kind='restated',
@@ -1750,3 +1764,194 @@ def test_n_to_1_restated_merge_cannot_drop_stale_outgoing_depends_on_link(tmp_pa
     for kind in ('grooming', 'hygiene'):
         refused = publish(repo, tmp_path, [merge_drop], name=f'merge-drop-{kind}', session_kind=kind, **world)
         assert refused['status'] == 'rejected' and 'preserve outgoing depends_on' in refused['diagnostics'][0], (kind, refused)
+
+
+def test_origin_extraction_retains_parent_evidence_and_child_publication(tmp_path):
+    from tools.knowledge_export import published
+
+    repo = make_repo(tmp_path)
+    parent = {SEALED: labels()}
+    assert publish(repo, tmp_path, [change_fact('old-cache', binds=['world'], statement_kind='state',
+                                               state_key='cache', citations=[FRAME1])],
+                   frames=ALL_FRAMES, session_labels=parent)['status'] == 'published'
+    assert publish(repo, tmp_path, [end_fact('old-cache')], frames=ALL_FRAMES,
+                   session_labels=parent)['status'] == 'published'
+    old = next(row for row in repo.facts() if row['id'] == 'old-cache')
+    cut = dict(parent='main', fork_at=position('s1', 2), fork_version='v2')
+    child = '2' * 32
+    sibling_branch = dict(branches={'sibling': cut})
+    child_labels = {child: labels('child-run', lineage='child', branch=cut, **sibling_branch)}
+    extraction = change_fact('cache-origin', binds=['world'], citations=[FRAME1],
+                             links=[dict(rel='derived_from_history', target='old-cache')])
+    for name, op, kind in [
+        ('admission-origin', extraction, 'admission'),
+        ('foreign-frame', dict(extraction, fact=dict(extraction['fact'], citations=[FRAME2])), 'grooming'),
+        ('self-origin', dict(extraction, fact=dict(extraction['fact'],
+                                                  links=[dict(rel='derived_from_history', target='cache-origin')])), 'grooming'),
+    ]:
+        result = publish(repo, tmp_path, [op], name=name, frames={}, session_labels=child_labels, session_kind=kind)
+        assert result['status'] == 'rejected', result
+
+    workspace, backing = validation_workspace(repo, tmp_path, {}, kind='grooming', incoming=child_labels)
+    first = submission(workspace, [extraction], name='01', base_version='v2')
+    second = submission(workspace, [dict(op='retag', assignments={'cache-origin': ['cache']})], name='02', base_version='v3')
+    result = validate(workspace, second.name, backing=backing)
+    assert result['all_passed'], result
+    for path in (first, second):
+        verdict = run(repo, path, frames={}, session_labels=child_labels, session_kind='grooming')
+        assert verdict['status'] == 'published', verdict
+
+    origin = next(row for row in repo.facts() if row['id'] == 'cache-origin')
+    assert origin['lineages'] == ['child']
+    assert origin['seen'] == origin['valid_from'] == old['seen']
+    assert origin['citations'] == [FRAME1]
+    assert next(row for row in repo.facts() if row['id'] == 'old-cache') == old
+
+    def assert_projection(version, lineage, expected):
+        delivery = published(repo, version, world='pond', lineage=lineage)
+        found = [fact for fact in delivery['facts'] if fact['id'] == 'cache-origin']
+        if expected is None:
+            assert found == []
+            assert 'cache-origin' not in json.dumps(delivery)
+        else:
+            reading, = found
+            assert reading['branch_relation'] == expected and reading['links'] == []
+            assert reading['citation_source_ids'] == [FRAME1]
+
+    for lineage, expected in [('child', 'same'), ('main', None), ('sibling', None)]:
+        assert_projection('v4', lineage, expected)
+    grandchild = '4' * 32
+    branch = dict(parent='child', fork_at=position('child-run', 1, order_index=2), fork_version='v4')
+    verdict = publish(repo, tmp_path, [change_fact('grandchild-note', citations=[f'{grandchild}-1'], binds=['world'])],
+                      frames={f'{grandchild}-1': position('grandchild-run', 2, order_index=3)},
+                      session_labels={grandchild: labels('grandchild-run', lineage='grandchild', branch=branch)})
+    assert verdict['status'] == 'published', verdict
+    restore_event = dict(lineage='main', restored_at=position('s1', 4), saved_at=position('s1', 2),
+                         restored_version='v5', saved_version='v2')
+    verdict = publish(repo, tmp_path, [change_fact('parent-note', citations=[f'{SEALED}-4'], binds=['world'])],
+                      frames={f'{SEALED}-4': position('s1', 5)},
+                      session_labels={SEALED: labels(restores=[restore_event])})
+    assert verdict['status'] == 'published', verdict
+    _history(repo)
+    for lineage, expected in [('child', 'same'), ('grandchild', 'inherited'), ('main', None), ('sibling', None)]:
+        assert_projection('v6', lineage, expected)
+
+
+@pytest.mark.parametrize('name', ['manifest.json', 'MANIFEST.JSON', 'Manifest.Json'])
+def test_draft_manifest_reservation_is_ascii_case_insensitive(tmp_path, name):
+    drafts = Drafts(tmp_path/'state')
+    submitted = tmp_path/'submitted'/'draft'
+    submitted.mkdir(parents=True)
+    (submitted / name).write_text('reserved')
+    report = drafts.collect(submitted.parent, 'curator', {})
+    assert report['created'] == [] and report['refused'][0]['id'] == 'draft'
+    assert not (drafts.root / 'draft').exists()
+    assert containers.digest({name: b'reserved'}) == containers.digest({})
+    assert containers.digest({f'trace/{name}': b'notes'}) != containers.digest({})
+    (submitted / name).unlink()
+    (submitted / 'trace').mkdir()
+    (submitted / 'trace' / name).write_text('nested')
+    assert drafts.collect(submitted.parent, 'curator', {})['created'] == ['draft']
+    checkout = tmp_path/'checkout'
+    drafts.checkout(checkout)
+    assert not (checkout / 'draft' / name).exists()
+    assert (checkout / 'draft' / 'trace' / name).read_text() == 'nested'
+
+
+@pytest.mark.parametrize('south_citations, expected_review', [([FRAME2], True), ([FRAME1, FRAME2], False)])
+def test_keyed_synthesis_requires_a_common_evidenced_interval(tmp_path, south_citations, expected_review):
+    from tools.knowledge_export import published
+
+    repo = make_repo(tmp_path)
+    world = dict(frames=ALL_FRAMES, session_labels={SEALED: labels()})
+    reserve_links = [dict(rel='depends_on', target=key) for key in ('north-tank', 'south-tank')]
+    result = publish(repo, tmp_path, [
+        change_fact('north-reading', binds=['world'], statement_kind='state', state_key='north-tank',
+                    citations=[FRAME1]),
+        change_fact('south-reading', binds=['world'], statement_kind='state', state_key='south-tank',
+                    citations=south_citations),
+        change_fact('rolling-total', binds=['world'], statement_kind='synthesis', state_key='total-reserve',
+                    citations=[FRAME1, FRAME2], links=reserve_links),
+        change_fact('dated-sighting', binds=['world'], statement_kind='outcome', citations=[FRAME1, FRAME2],
+                    links=[dict(rel='depends_on', target='north-reading', use_citations=[FRAME1]),
+                           dict(rel='depends_on', target='south-reading', use_citations=[FRAME2])]),
+    ], **world)
+    assert result['status'] == 'published', result
+    stored = public_rows(repo)
+    doc = published(repo, repo.published(), world='pond', lineage='main')
+    delivered = {row['id']: row for row in doc['facts']}
+    for rows in (stored, delivered):
+        assert rows['rolling-total']['needs_review'] is expected_review
+        assert rows['rolling-total']['stale_citations'] == []
+        assert rows['dated-sighting']['needs_review'] is False
+
+
+def test_keyed_synthesis_propagates_nested_supported_intervals(tmp_path):
+    from tools.knowledge_export import published
+
+    repo = make_repo(tmp_path)
+    result = publish(repo, tmp_path, [
+        change_fact('north-reading', binds=['world'], statement_kind='state', state_key='north-tank',
+                    citations=[FRAME1]),
+        change_fact('south-reading', binds=['world'], statement_kind='state', state_key='south-tank',
+                    citations=[FRAME2]),
+        change_fact('north-subtotal', binds=['world'], statement_kind='synthesis', state_key='north-reserve',
+                    citations=[FRAME1, FRAME2], links=[dict(rel='depends_on', target='north-tank')]),
+        change_fact('rolling-total', binds=['world'], statement_kind='synthesis', state_key='total-reserve',
+                    citations=[FRAME1, FRAME2], links=[dict(rel='depends_on', target=key)
+                                                     for key in ('north-reserve', 'south-tank')]),
+    ], frames=ALL_FRAMES, session_labels={SEALED: labels()})
+    assert result['status'] == 'published', result
+    doc = published(repo, repo.published(), world='pond', lineage='main')
+    for rows in (public_rows(repo), {row['id']: row for row in doc['facts']}):
+        assert rows['north-subtotal']['needs_review'] is False
+        assert rows['rolling-total']['needs_review'] is True
+        assert rows['rolling-total']['stale_citations'] == []
+
+
+def test_deep_acyclic_rolling_syntheses_publish_without_review(tmp_path):
+    repo = make_repo(tmp_path)
+    evidence = dict(binds=['world'], citations=[FRAME1, FRAME2])
+    changes = [change_fact('base-reading', statement_kind='state', state_key='reading-0', **evidence)]
+    changes.extend(change_fact(f'rollup-{index}', statement_kind='synthesis', state_key=f'reading-{index}',
+                               links=[dict(rel='depends_on', target=f'reading-{index - 1}')], **evidence)
+                   for index in range(1, 570))
+    for start in range(0, len(changes), 190):
+        result = publish(repo, tmp_path, changes[start:start + 190], frames=ALL_FRAMES,
+                         session_labels={SEALED: labels()})
+        assert result['status'] == 'published', result['diagnostics']
+    rows = public_rows(repo)
+    assert len(rows) == 570
+    assert all(not row['needs_review'] and not row['stale_citations'] for row in rows.values())
+
+
+def test_staged_editorial_replacement_uses_its_original_branch_coverage(tmp_path):
+    from tests.synthetic_knowledge_repo import SyntheticKnowledgeBuilder, session_hex
+
+    builder = SyntheticKnowledgeBuilder(tmp_path / 'repository')
+    main, other = session_hex(1), session_hex(2)
+    builder.add_session(main, 'main-run', world='pond', lineage='main', admission=1)
+    builder.add_session(other, 'other-run', world='pond', lineage='other', admission=1)
+    source = builder.add_frame(main, 1, 1)
+    builder.records.append(builder.make_fact(fact_id='pond-reading', text='The pond is full.',
+        citations=[source], published_in='v1', session='curator', bind_world=True))
+    article = dict(slug='pond-guide', lead='Check the water level.',
+                   body=[dict(text='The pond is full.', facts=['pond-reading'])], session='curator')
+    builder.records.append(builder.make_article(title='Original guide', published_in='v1', **article))
+    builder.commit_version(coverage_session='main-run', last_step=1)
+    builder.revise_article('pond-guide', builder.make_article(title='Revised guide', published_in='v2', **article))
+    builder.commit_version(coverage_session='other-run', last_step=1)
+    version = builder.commit_version(coverage_session='main-run', last_step=1)
+
+    records, provenance, coverage = builder.history[version]
+    tags = temporal.required_prefixes(records, provenance, {}, version, builder.history)
+    assert tags == {'v2'}
+    staged = {tag: builder.history[tag] for tag in tags}
+    old, new = (builder.find_record(f'pond-guide@v{i}') for i in (1, 2))
+    snap = temporal.Snapshot(records, provenance, coverage)
+    for history in (builder.history, staged):
+        check.validate_snapshot(records, provenance, builder.game, version, history=history, coverage=coverage)
+        view = temporal.BranchView(version, snap, history)
+        assert view.transition(old, new, 'main') is False
+        assert view.transition(old, new, 'other') is True
+    assert temporal.BranchView(version, snap, {}).transition(old, new, 'main') is False

@@ -10,7 +10,7 @@ One [campaign custodian](../../tools/campaign_run.py) owns fresh mechanical targ
 store/server lifetime and final cleanup. The [driver](../../tools/campaign_player.py)
 owns the frozen [player host](../contracts/player-host.md)/MCP groups and at most one
 successor. The [package validator](../../tools/campaign_package.py) is authoritative
-for the closed `campaign-run/14` admission. Admission is that package check alone: it reads
+for the closed `campaign-run/15` admission. Admission is that package check alone: it reads
 no game phase or identity, and no semantic mission service exists.
 
 A run is launched through [the maintained supervisor](campaign-supervision.md),
@@ -23,18 +23,18 @@ and original package allowances remain here. Its receipt does not accept gamepla
 Select one fresh canonical project-local directory under `.runtime/computer-sessions/`.
 Its manifest binds the exact clean source commit and SHA256 of eight required inputs
 (`route.json`, `mcp-template.json`, `context.txt`, `prompt.txt`, `target.json`,
-`delivered-knowledge.json`, `source-index.json` and `agenda.json`). The seven inputs
+`delivered-knowledge.json`, `source-index.json` and `working-state.json`). The seven inputs
 other than `delivered-knowledge.json` are each at most 1 MiB. Create the knowledge file in the
 [export step](#freeze-delivered-knowledge), including for empty knowledge, alongside the
 frozen same-lineage `player-source-index/1` (`source-index.json`) and starting
-`player-agenda-continuation/1` (`agenda.json`, empty when starting fresh).
+`player-working-state/1` (`working-state.json`, empty when starting fresh).
 It also freezes native executable/adapter bytes, bounded initial target files,
 shared-lock path, explicit `player-journal/1` store (`player_store`), player host argv, effort,
 loopback port, original wall/host/aggregate-host seconds, one/two-host limit,
 computer input/request/frame/byte capacities,
 `ending_reserve`, the dollar limit `spend_limit_usd`, whether
 [newer knowledge versions reach a running actor](#live-knowledge-updates)
-(`live_knowledge_updates`) and the operator-only [`labels`](#operator-labels). Source/directory mismatch refuses before launch.
+(`live_knowledge_updates`), the configured `reflection` value and the operator-only [`labels`](#operator-labels). Source/directory mismatch refuses before launch.
 The [player ports contract](../contracts/player-ports.md#player-journal)
 governs which journals the package can reopen.
 
@@ -44,7 +44,7 @@ and normal input configuration. The target receives only the permitted environme
 and inherited mechanical descriptors, not provider credentials.
 The custodian creates `.runtime/logs/` before launch for the prepared wrapper's log.
 
-`route.json` uses current `player-host/13` with text/image input and explicit
+`route.json` uses current `player-host/14` with text/image input and explicit
 provider/effort/price metadata and image peak and block, chosen against the
 provider's image limit (background LLM recall is retired). Set `endpoint_costs` for
 the player as specified by the [route envelope](../contracts/player-host.md#route-envelope). Set
@@ -110,7 +110,7 @@ the actual bytes, for example `shasum -a 256 SELECTED_FILE`; preserve those byte
 
 ```json
 {
-  "schema": "campaign-run/14",
+  "schema": "campaign-run/15",
   "session": "NEW_32_LOWERCASE_HEX_ID",
   "source_commit": "EXACT_40_HEX_CLEAN_HEAD",
   "labels": {"arm": "ARM", "start": "S1", "scenario": "SCENARIO", "lineage": null, "admission": null, "world": null},
@@ -119,7 +119,7 @@ the actual bytes, for example `shasum -a 256 SELECTED_FILE`; preserve those byte
     "route.json": "SHA256", "mcp-template.json": "SHA256",
     "context.txt": "SHA256", "prompt.txt": "SHA256", "target.json": "SHA256",
     "delivered-knowledge.json": "SHA256", "source-index.json": "SHA256",
-    "agenda.json": "SHA256"
+    "working-state.json": "SHA256"
   },
   "private_files": {"knowledge-full.json": "SHA256", "units.json": "SHA256"},
   "initial_files": {"ABSOLUTE_PREPARED_WRAPPER": "SHA256", "ABSOLUTE_OPTIONS_FILE": "SHA256"},
@@ -134,6 +134,7 @@ the actual bytes, for example `shasum -a 256 SELECTED_FILE`; preserve those byte
   "limits": {"max_inputs": 6000, "max_requests": 10000, "max_frames": 1500, "max_bytes": 2147483648},
   "ending_reserve": {"seconds": 120, "usd": "0.50", "inputs": 128, "requests": 128, "frames": 128, "frame_bytes": 134217728},
   "spend_limit_usd": "5",
+  "reflection": null,
   "live_knowledge_updates": false
 }
 ```
@@ -172,14 +173,16 @@ with `labels.lineage` when set, and `--context KEY=VALUE` for each declared run-
 and blinds all raw world and lineage labels before drawing units. Omit `--world` to select
 unbound records alone. `--empty --package DIR` creates the required files with no units or
 coverage and takes the same selection options. Then run
-`python -m tools.source_index --package DIR [--world WORLD --lineage LINEAGE --before-admission N] [--extra-run PRIOR_RUN ...] [--prior-agenda PRIOR_RUN/agenda-final.json]`
-to freeze `source-index.json` (`player-source-index/1`, empty when unbound/non-lineage) and
-`agenda.json` (`player-agenda-continuation/1`, empty when starting fresh or validated from a
-prior admission's `agenda-final.json`). Freeze all returned hashes in `files` and
-`private_files`. Preflight verifies the private selection against `labels.world`,
-`labels.lineage`, `context` and the delivered file's SHA-256. The
-[host contract](../contracts/player-host.md#delivered-knowledge-and-player-working-state-agenda) specifies
-which files reach the player.
+`python -m tools.source_index --package DIR [--world WORLD --lineage LINEAGE --before-admission N] [--extra-run PRIOR_RUN ...]`
+to freeze `source-index.json` (`player-source-index/1`, empty when unbound). Freeze
+`working-state.json` as an empty `player-working-state/1` for a fresh lineage or
+use the exact verified bytes from [Resume](#clean-stop-resume). Current live ancestor
+discovery accepts current packages only. Freeze all hashes in `files` and
+`private_files`. Preflight verifies private selection against `labels.world`,
+`labels.lineage`, `context` and the delivery digest. The
+[host contract](../contracts/player-host.md#delivered-knowledge) specifies which
+files reach the player.
+
 
 With `--withhold-seed S`, each unit is withheld independently with probability one
 half in ID order. For a withholding study, use `--study-draw FILE --start-index I`
@@ -201,11 +204,11 @@ fit within context capacity (suppressing empty updates and refusing oversized on
 context capacity), and any successor starts from the driver's latest adopted version. The
 [host contract](../contracts/player-host.md#a-newer-version-during-play) specifies
 adoption, verification and the message the player receives.
-Live delivery also sends the runner's verified coverage to the actor. On `player-host/13`
+Live delivery also sends the runner's verified coverage to the actor. On `player-host/14`
 with context cuts enabled, the host prefers curator-covered turns at `high_mark` /
 `image_peak` and activates a bounded deterministic uncovered-cut fallback above the
 derived Tier-2 pressure ceiling or on strict hard-fit rescue without advancing
-`covered_through_operation_id` (preserving `player_agenda`, `recent_intents`, omitted
+`covered_through_operation_id` (preserving the Strategic Board, `recent_intents`, omitted
 `source_ids` and unchanged disk WAL ingestion;
 [host contract](../contracts/player-host.md#coverage-gated-context-cut)). Play
 continues through ordinary image eviction and handoff while coverage is unavailable or
@@ -237,6 +240,18 @@ The host contract defines [spend accounting and stops](../contracts/player-host.
 The provider may bill attempts with unknown charges. Preserve unpriced counts and
 use the frozen time and mechanical ceilings. Read the counted figures from the
 receipt.
+
+Freeze matching `reflection` values in the manifest and route, using null when
+disabled. Each actor gets the remaining shared allowance after reported charges
+and all prior unpriced bounds, rounded down as declared decimal text. Across
+actors the driver accumulates all-purpose reported dollars and unpriced counts,
+plus reflection starts, reported dollars and unpriced counts. The next actor's
+reflection request limit is the unused admission request count. Its cap is the
+lesser of the remaining reflection sub-cap (after reflection reported and unpriced
+exposure) and the remaining shared dollars after one foreground bound and the
+ending reserve. Disable reflection when either the remaining count is zero or the
+cap cannot fund one bound. Keep actual reported charges and unpriced counts
+distinct. See [host reflection](../contracts/player-host.md#reflection).
 
 The credit limit the owner sets on the provider key is the hard cap, and the code
 cannot read it.
@@ -277,7 +292,7 @@ spectator use these values to describe the admission.
 Strings are printable ASCII only (space through `~`), with no control or non-ASCII
 characters. Preflight checks the start code against the current ledger schema
 before dispatch. A missing field, extra field or out-of-bound value refuses the
-package before effects, like the rest of the manifest. Preflight accepts only `campaign-run/14`.
+package before effects, like the rest of the manifest. Preflight accepts only `campaign-run/15`.
 
 The required top-level `context` object (`{}` by default) declares 0 to 8 **run-wide
 invariant** axes (`[a-z][a-z0-9_]{0,31}`, never `game`, `world` or `lineage`; printable
@@ -353,19 +368,28 @@ fingerprint and any envelope deadline under its launch lock before spawning
 native.
 The custodian writes `ready.json` after starting
 its service. The driver creates exclusive per-actor inputs/host traces and
-operator-only resource notes. `frozen.json` is `player-host-inputs/5`.
+operator-only resource notes. `frozen.json` is `player-host-inputs/6`.
 With [live knowledge updates](#live-knowledge-updates) each actor directory also
 holds `knowledge-updates.jsonl` and the adopted versions under `knowledge/`.
-Each actor receives its starting `agenda.json` (`player-agenda-continuation/1`).
-The host atomically refreshes its `--agenda-out` file after an agenda edit or a
-context cut. The driver uses the verified actor file, then valid agenda telemetry
-when the actor file is unavailable. It writes the carried bytes to the run’s
-`agenda-final.json`. The companion `agenda-continuation.json` records whether
-they came from an actor file, telemetry, or the initial package, together with
-the actor index, SHA-256 and any run-level agenda write error.
-Supervised Emergency Pause pre-empts any 30-second final-report grace period.
-It verifies canonical handoff/context plus actual host/MCP group quiescence before
-a successor, without changing original limits. [Host details](player-host.md).
+The driver passes the frozen `working-state.json` through `--working-state` and
+reserves actor `working-state-final.json` through `--working-state-out`. At handoff
+it checks the sealed actor/session, handoff ID, context ID, context digest, final
+Board validity and digest, and equality of the Board situation and sealed context
+summary. Apply the same checks to an interrupted seal collected by
+`computer_result`. The successor gets those exact Board bytes, evaluated against
+its adopted knowledge, alongside the unchanged mission. The context stays with
+custody and audit. Verify host/MCP quiescence and persist `driver-receipt.json`
+before launching the successor. Receipt persistence failure marks the run
+incomplete and blocks succession.
+
+A verified direct finish likewise requires exact actor-final bytes and the
+terminal digest. The driver writes the accepted bytes to the admission's
+`working-state-final.json` and writes `working-state-provenance.json` as
+`player-working-state-provenance/1` with `session`, `actor_id`, `actor_index`,
+`kind:"finish"` and `working_state_sha256` alongside `schema`. The host writes
+compact state atomically with mode `0600`. Symlinks, nonregular files and files
+over 32,769 raw bytes refuse. An interrupted or incomplete finish supplies no
+verified fallback. Supervised Emergency Pause pre-empts final-report grace.
 
 The spectator scopes status, activity, source and permanent-Pause facts to their
 actual sessions. A fresh admission establishes a new current target while a
@@ -395,13 +419,13 @@ block is closed:
 | --- | --- |
 | `spend_limit_usd` | The package's declared limit |
 | `reported_usd` | The sum of the cost the provider reported, over the responses that reported one |
-| `unpriced_requests` | Observed player attempts without a usable provider charge |
+| `unpriced_requests` | Observed attempts of either purpose without a usable provider charge |
 | `unpriced_request_usd` | Player in-flight and ending planning bound from the route |
-| `unpriced_recall_requests` | Constant `0` on `player-host/13` (retained for `campaign-receipt/7` / `player-driver/7` compatibility) |
-| `unpriced_recall_request_usd` | Constant `"0"` on `player-host/13` (retained for `campaign-receipt/7` / `player-driver/7` compatibility) |
+| `unpriced_recall_requests` | Constant `0` on `player-host/14` (retained for `campaign-receipt/7` / `player-driver/7` compatibility) |
+| `unpriced_recall_request_usd` | Constant `"0"` on `player-host/14` (retained for `campaign-receipt/7` / `player-driver/7` compatibility) |
 | `spent_usd` | Provider subtotal counted toward the dollar limit, equal to `reported_usd` |
-| `observed_attempts` | Player HTTP starts read from the traces |
-| `observed_recall_attempts` | Constant `0` on `player-host/13` (retained for `campaign-receipt/7` / `player-driver/7` compatibility) |
+| `observed_attempts` | HTTP starts of both purposes read from the traces |
+| `observed_recall_attempts` | Constant `0` on `player-host/14` (retained for `campaign-receipt/7` / `player-driver/7` compatibility) |
 | `spend_complete` | Whether [trace reconciliation](../contracts/player-host.md#spend) is complete. When false, the spend is unknown. |
 
 The dollar amounts are decimal text. The invoice is separate from the reported cost.
@@ -495,12 +519,19 @@ the planned `wall_seconds` at both build time and launch. The new limits are
 fresh allocations. To change the frozen time allowances, pass `--host-seconds`,
 `--total-host-seconds` or `--wall-seconds`.
 
-Resume pins the latest verified publication and records the exact uncovered
-operation count in `resume-summary.json`. It packages the verified agenda with
-retained source roots and checks every carried PNG reference; carrying a
-`telemetry-fallback` agenda is refused unless `--allow-telemetry-agenda-fallback`
-is passed explicitly. An unlaunched successor package occupies the next
-admission slot and blocks rebuilding from the predecessor until removed.
+Resume pins the latest verified publication and records the uncovered operation
+count and `working_state_sha256` in `resume-summary.json`
+(`campaign-resume-summary/2`). Verify watch-terminal's custodian receipt against
+`receipt.json`. Its final actor's `player_finish.working_state_sha256` must match
+the exact run-final bytes, final actor bytes and `working-state-provenance.json`.
+Refuse missing, mutated, partial, obsolete or mismatched state. Copy the verified
+bytes into the new package and hash them again. An archived session cannot
+supply a live continuation. A retained source pin remains on the Board even if
+its PNG is unavailable, subject to the host's
+[source pin classification](../contracts/player-host.md#strategic-board).
+Resume retains configured reflection ceilings only when the fresh allowance
+can fund the sub-cap and ending reserve. An unlaunched successor occupies the
+next admission slot and blocks rebuilding from the predecessor until removed.
 Packaging and preflight run offline. Start the fresh package through the
 [supervised launch procedure](campaign-supervision.md#freeze-launch-and-inspect)
 after checking the summary against the approved envelope. On resumed packages,

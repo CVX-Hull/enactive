@@ -115,7 +115,7 @@ export async function writeFile(root, { path, content }) {
     throw new ToolError('write drafts as drafts/<draft-id>/<file> using a new descriptive, extensionless ID '
       + 'of 1–64 lowercase letters, digits or hyphens, starting with a letter or digit.');
   }
-  if (names[0] === 'drafts' && names.length === 3 && names[2] === 'manifest.json') {
+  if (names[0] === 'drafts' && names[2]?.toLowerCase() === 'manifest.json') {
     throw new ToolError('drafts/<draft-id>/manifest.json is reserved for the draft container; '
       + 'choose another file name inside drafts/<draft-id>/.');
   }

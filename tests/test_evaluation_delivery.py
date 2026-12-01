@@ -14,10 +14,12 @@ from test_player_knowledge_query import article, document, fact
 
 
 def delivered_fixture(fact_ids, articles):
-    return document(
+    snapshot = document(
         [article(identity, identity, identity, (identity, cited)) for identity, cited in articles.items()],
         [fact(identity, identity) for identity in fact_ids],
     )
+    snapshot['coverage'] = dict(schema='curator-coverage/2', session='s01', actor='001', last_step=1)
+    return snapshot
 
 
 def test_recall_has_no_player_decision_and_never_charges_a_successor_briefing_to_its_predecessor():
@@ -44,11 +46,11 @@ def test_judged_facts_builder_resolves_shared_facts_from_the_recorded_citing_art
     )
     seed=next(s for s in range(100) if len(draw(full,s)[0]['articles'])==articles_delivered)
     package=tmp_path/'package';hashes=export(package,full,seed)
-    (package/'manifest.json').write_text(json.dumps(dict(schema='campaign-run/14', context={},session='a'*32, labels=dict(world=None, lineage=None),
+    (package/'manifest.json').write_text(json.dumps(dict(schema='campaign-run/15', context={},session='a'*32, labels=dict(world=None, lineage=None),
         live_knowledge_updates=False,files={'delivered-knowledge.json':hashes['delivered-knowledge.json']},
         private_files={n:hashes['private/'+n] for n in ('knowledge-full.json','units.json')})))
     actor=package/'actors/001';actor.mkdir(parents=True)
-    (actor/'host.jsonl').write_text(json.dumps(dict(type='host-start',schema='player-host/13',telemetry_version=13,actor_id='actor'))+'\n')
+    (actor/'host.jsonl').write_text(json.dumps(dict(type='host-start',schema='player-host/14',telemetry_version=14,session='a'*32,actor_id='actor'))+'\n')
     value=build_facts(tmp_path/'memory-measure/result',[package])['admissions']['package']['001']
     route='index' if articles_delivered else 'withheld'
     assert any(f['id']=='fact-3' for f in value[route])
@@ -64,7 +66,7 @@ ARCHIVED_EMPTY = dict(schema='delivered-knowledge/1', version=None, coverage=Non
 
 
 def frozen_package(tmp_path, schema, knowledge, *, selection=True, **manifest):
-    """A package with its frozen knowledge and no actor: `campaign-run/14`, or a sealed `/10` one of the archive."""
+    """A package with its frozen knowledge and no actor: `campaign-run/15`, or a sealed `/10` one of the archive."""
     package = tmp_path/'package'
     from harness.player.knowledge import empty
     hashes = export(package, empty())
@@ -74,7 +76,7 @@ def frozen_package(tmp_path, schema, knowledge, *, selection=True, **manifest):
         delivered.write_text(json.dumps(knowledge))
     private = json.loads(full.read_text())
     full.write_text(json.dumps(dict(knowledge, selection=private['selection']) if selection else knowledge))
-    current = schema == 'campaign-run/14'
+    current = schema == 'campaign-run/15'
     (package/'manifest.json').write_text(json.dumps(dict(dict(schema=schema, session='a' * 32 if current else ARCHIVED_SESSION,
         labels=dict(world=None, lineage=None), files={'delivered-knowledge.json': file_sha256(delivered)},
         private_files={'knowledge-full.json': file_sha256(full), 'units.json': hashes['private/units.json']},
@@ -83,10 +85,10 @@ def frozen_package(tmp_path, schema, knowledge, *, selection=True, **manifest):
     return package
 
 
-@pytest.mark.parametrize('schema', ['campaign-run/14', 'campaign-run/10'])
+@pytest.mark.parametrize('schema', ['campaign-run/15', 'campaign-run/10'])
 def test_facts_builder_requires_private_selection_only_on_current_packages(tmp_path, schema):
     from harness.player.knowledge import empty
-    current = schema == 'campaign-run/14'
+    current = schema == 'campaign-run/15'
     package = frozen_package(tmp_path, schema, empty() if current else ARCHIVED_EMPTY, selection=False)
     run = tmp_path/'memory-measure/result'
     if current:
@@ -96,11 +98,11 @@ def test_facts_builder_requires_private_selection_only_on_current_packages(tmp_p
         assert build_facts(run, [package])['admissions'] == {'package': {}}
 
 
-@pytest.mark.parametrize('schema', ['campaign-run/14', 'campaign-run/10'])
+@pytest.mark.parametrize('schema', ['campaign-run/15', 'campaign-run/10'])
 def test_facts_builder_reads_each_package_version_with_the_knowledge_version_it_was_frozen_with(tmp_path, schema):
-    """Sealed campaign-run/10 packages keep delivered-knowledge/1. Current packages hold delivered-knowledge/4."""
+    """Sealed campaign-run/10 packages keep delivered-knowledge/1. Current packages hold delivered-knowledge/5."""
     from harness.player.knowledge import empty
-    current = schema == 'campaign-run/14'
+    current = schema == 'campaign-run/15'
     other = frozen_package(tmp_path/'other', schema, ARCHIVED_EMPTY if current else empty())
     with pytest.raises(MeasureError, match='unsupported frozen knowledge'):
         build_facts(tmp_path/'memory-measure/other', [other])
@@ -110,7 +112,7 @@ def test_facts_builder_reads_each_package_version_with_the_knowledge_version_it_
 
 def test_facts_builder_refuses_a_run_that_delivered_versions_outside_its_frozen_file(tmp_path):
     from harness.player.knowledge import empty
-    package = frozen_package(tmp_path, 'campaign-run/14', empty(), live_knowledge_updates=True)
+    package = frozen_package(tmp_path, 'campaign-run/15', empty(), live_knowledge_updates=True)
     with pytest.raises(MeasureError, match='live_knowledge_updates delivers versions outside it'):
         build_facts(tmp_path/'memory-measure/result', [package])
 
@@ -135,21 +137,21 @@ def test_builder_uses_first_text_exposure_and_last_completed_player_decision(tmp
                              {'article-' + x: [x] for x in ('brief', 'read-first', 'lead-first', 'withheld')})
     seed=next(n for n in range(1000) if {f['id'] for f in draw(full,n)[0]['facts']}=={'brief','read-first','lead-first','index'})
     hashes=export(package,full,seed)
-    (package/'manifest.json').write_text(json.dumps(dict(schema='campaign-run/14', context={},session='a'*32, labels=dict(world=None, lineage=None),
+    (package/'manifest.json').write_text(json.dumps(dict(schema='campaign-run/15', context={},session='a'*32, labels=dict(world=None, lineage=None),
         live_knowledge_updates=False,files={'delivered-knowledge.json':hashes['delivered-knowledge.json']},
         private_files={name:hashes['private/'+name] for name in ('knowledge-full.json','units.json')})))
-    events=[dict(type='host-start',schema='player-host/13',telemetry_version=13,session='a'*32,actor_id='b'*32),
-            dict(type='request-start',request_id='recall-1',request_role='recall'),
-            dict(type='response-complete',request_id='recall-1',stop_reason='stop'),
-            dict(type='knowledge-delivery',kind='briefing',outcome='delivered',text='briefing',fact_ids=['brief'],receiving_player_request_id='request-1')]
+    events=[dict(type='host-start',schema='player-host/14',telemetry_version=14,session='a'*32,actor_id='b'*32),
+            dict(type='request-start', purpose='reflection',request_id='recall-1'),
+            dict(type='response-complete', purpose='reflection',request_id='recall-1',stop_reason='stop'),
+            dict(type='knowledge-delivery',delivered_knowledge_schema='delivered-knowledge/5',kind='briefing',outcome='delivered',text='briefing',fact_ids=['brief'],receiving_player_request_id='request-1')]
     for number,identity in ((1,None),(2,'read-first'),(3,None),(4,'lead-first')):
         if number==3:
             events.extend([dict(type='knowledge-recall',kind='reminder',status='selected',article_ids=['article-lead-first'],request_id='recall-2'),
-                dict(type='knowledge-delivery',kind='reminder',outcome='delivered',text='reminder',fact_ids=['read-first','lead-first'],
+                dict(type='knowledge-delivery',delivered_knowledge_schema='delivered-knowledge/5',kind='reminder',outcome='delivered',text='reminder',fact_ids=['read-first','lead-first'],
                      recall_request_id='recall-2',receiving_player_request_id='request-3')])
         request=f'request-{number}'
-        events.extend([dict(type='request-start',request_id=request),
-            dict(type='response-complete',request_id=request,stop_reason='toolUse'),
+        events.extend([dict(type='request-start', purpose='player',request_id=request),
+            dict(type='response-complete', purpose='player',request_id=request,stop_reason='toolUse'),
             dict(type='tool-start',request_id=request,tool_call_id='call',tool='player_knowledge_read' if identity else 'computer_input',arguments={}),
             dict(type='tool-result',request_id=request,tool_call_id='call',tool='player_knowledge_read' if identity else 'computer_input',
                  result=dict(content=[dict(type='text',text=json.dumps(dict(records=[dict(id=identity,text=identity)] if identity else [])))]))])
@@ -168,7 +170,7 @@ def test_builder_uses_first_text_exposure_and_last_completed_player_decision(tmp
     actor_id,parsed=read_host(path,'001')
     facts=host_facts([actor_id],{actor_id:parsed})
     assert [c.decision for c in facts.calls]==[1,2,3,4]
-    assert facts.requests[0].role=='recall' and not facts.requests[0].completed
+    assert facts.requests[0].role=='reflection' and not facts.requests[0].completed
     _,actors=read_lineage([package])
     assert (actors[0].first,actors[0].requests)==(1,4)
     report=recall_measure(out,[dict(start='admission',actor='001',fact='lead-first',last=3,label='in_line'),dict(start='admission',actor='001',fact='lead-first',last=4,label='did_not_apply')])
@@ -177,10 +179,10 @@ def test_builder_uses_first_text_exposure_and_last_completed_player_decision(tmp
 
 
 def test_player_host_12_undelivered_exposures_compact_query_hits_and_filtered_recall_precision(tmp_path):
-    """Under player-host/13 and player-knowledge/4:
+    """Under player-host/14 and player-knowledge/5:
     - `outcome='undelivered'` and missing `outcome` never count as delivered exposure, while archived `/11`
       briefings/reminders without `outcome` still do.
-    - Compact `player-knowledge/4` query `hits` are projected by `record_ids` but ignored by `memory_measure`
+    - Compact `player-knowledge/5` query `hits` are projected by `record_ids` but ignored by `memory_measure`
       (never promoted to `'read'` or pre-populating `'index'` before later `'read'`/`'lead'`).
     - `recall_measure` credits precision strictly from delivered placement `fact_ids`, not stripped selections.
     """
@@ -202,20 +204,20 @@ def test_player_host_12_undelivered_exposures_compact_query_hits_and_filtered_re
                              {'article-kept': ['kept'], 'article-stripped': ['stripped']})
     hashes = export(package, full)
     read = Knowledge.from_dict(full).read('hit-then-read')
-    (package / 'manifest.json').write_text(json.dumps(dict(schema='campaign-run/14', context={}, session='a' * 32,
+    (package / 'manifest.json').write_text(json.dumps(dict(schema='campaign-run/15', context={}, session='a' * 32,
         labels=dict(world=None, lineage=None), live_knowledge_updates=False,
         files={'delivered-knowledge.json': hashes['delivered-knowledge.json']},
         private_files={name: hashes['private/' + name] for name in ('knowledge-full.json', 'units.json')})))
     events = [
-        dict(type='host-start', schema='player-host/13', telemetry_version=13, session='a' * 32, actor_id='b' * 32),
+        dict(type='host-start', schema='player-host/14', telemetry_version=14, session='a' * 32, actor_id='b' * 32),
         # Undelivered briefing must not credit 'undelivered'.
-        dict(type='knowledge-delivery', kind='briefing', outcome='undelivered', text='failed',
+        dict(type='knowledge-delivery',delivered_knowledge_schema='delivered-knowledge/5', kind='briefing', outcome='undelivered', text='failed',
              fact_ids=['undelivered'], receiving_player_request_id='request-1'),
-        dict(type='request-start', request_id='request-1'),
-        dict(type='response-complete', request_id='request-1', stop_reason='toolUse'),
+        dict(type='request-start', purpose='player', request_id='request-1'),
+        dict(type='response-complete', purpose='player', request_id='request-1', stop_reason='toolUse'),
         dict(type='tool-start', request_id='request-1', tool_call_id='c1', tool='player_knowledge_query', arguments=dict(query='hit')),
         dict(type='tool-result', request_id='request-1', tool_call_id='c1', tool='player_knowledge_query',
-             result=dict(content=[dict(type='text', text=json.dumps(dict(schema='player-knowledge/4', version='v1',
+             result=dict(content=[dict(type='text', text=json.dumps(dict(schema='player-knowledge/5', version='v1',
                  grants_authority=False, identity='hit', resolution='query', resolved_from=None,
                  hits=[dict(id='hit-only', kind='fact', subject=None, statement_kind='observation', scope=dict(game='cdda'),
                             snippet='hit-only', cited_by_articles=[], via='match'),
@@ -224,18 +226,18 @@ def test_player_host_12_undelivered_exposures_compact_query_hits_and_filtered_re
                        dict(id='article-stripped', kind='article', revision='article-stripped@v1', title='article-stripped',
                             snippet='lead', tags=[], via='hop')])))])),
         # A subsequent full read of hit-then-read must still credit 'read' (proving compact query did not lock 'index').
-        dict(type='request-start', request_id='request-2'),
-        dict(type='response-complete', request_id='request-2', stop_reason='toolUse'),
+        dict(type='request-start', purpose='player', request_id='request-2'),
+        dict(type='response-complete', purpose='player', request_id='request-2', stop_reason='toolUse'),
         dict(type='tool-start', request_id='request-2', tool_call_id='c2', tool='player_knowledge_read', arguments=dict(id_or_title='hit-then-read')),
         dict(type='tool-result', request_id='request-2', tool_call_id='c2', tool='player_knowledge_read',
              result=dict(content=[dict(type='text', text=json.dumps(read))])),
         # Recall selects both article-kept and article-stripped, but placement filtering delivers only 'kept'.
         dict(type='knowledge-recall', kind='reminder', status='selected',
              article_ids=['article-kept', 'article-stripped'], request_id='recall-1'),
-        dict(type='knowledge-delivery', kind='reminder', outcome='delivered', text='reminder',
+        dict(type='knowledge-delivery',delivered_knowledge_schema='delivered-knowledge/5', kind='reminder', outcome='delivered', text='reminder',
              fact_ids=['kept'], recall_request_id='recall-1', receiving_player_request_id='request-3'),
-        dict(type='request-start', request_id='request-3'),
-        dict(type='response-complete', request_id='request-3', stop_reason='stop'),
+        dict(type='request-start', purpose='player', request_id='request-3'),
+        dict(type='response-complete', purpose='player', request_id='request-3', stop_reason='stop'),
     ]
     for n, e in enumerate(events):
         e.update(monotonic_ms=n, wall_time=f'2026-11-25T00:00:{n:02d}Z')
@@ -262,6 +264,6 @@ def test_player_host_12_undelivered_exposures_compact_query_hits_and_filtered_re
     # Historical `/11` trace without `outcome` still records briefing exposure in `host_facts`.
     hist_events = (
         HostEvent('a1', 1, 'host-start', 1.0, 0.0, dict(type='host-start', schema='player-host/11', telemetry_version=11, actor_id='a1')),
-        HostEvent('a1', 2, 'knowledge-delivery', 2.0, 1.0, dict(type='knowledge-delivery', kind='briefing', text='legacy', receiving_player_request_id='request-1')),
+        HostEvent('a1', 2, 'knowledge-delivery', 2.0, 1.0, dict(type='knowledge-delivery',delivered_knowledge_schema='delivered-knowledge/5', kind='briefing', text='legacy', receiving_player_request_id='request-1')),
     )
     assert len(host_facts(['a1'], {'a1': hist_events}).deliveries) == 1

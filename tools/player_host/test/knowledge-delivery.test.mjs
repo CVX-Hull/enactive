@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { board, node } from './board-fixture.mjs';
 import assert from 'node:assert/strict';
 import { readdir, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -8,17 +9,17 @@ import { PassThrough } from 'node:stream';
 import { McpClient } from '@earendil-works/pi-mcp';
 import { contest, knowledge } from './delivery-scenario.mjs';
 import { cutBriefing, openingBriefing, rankOverflowEntries, representsUpdate, substantiveDelta, updateDelivery,
-  validateKnowledge, CUT_BRIEFING_CHARS, CUT_BRIEFING_SNIPPET_CHARS } from '../knowledge.mjs';
+  validateKnowledge, CUT_DELTA_CHARS, CUT_BRIEFING_CHARS, CUT_BRIEFING_SNIPPET_CHARS } from '../knowledge.mjs';
 import { article, fact, model, position, reply, route, usageRecord, eventStream } from './host-scenario.mjs';
 import { runHost } from '../host.mjs';
 
 // Evidence gate 1 (reader parity), Node half: tests/test_shared_shapes.py loads the same directory for the Python
 // reference, and the Python reader's suite loads it too.
-test('the shared delivered-knowledge/4 fixtures are accepted and refused as the Python reader does',async () => {
+test('the shared delivered-knowledge/5 fixtures are accepted and refused as the Python reader does',async () => {
   const fixtures = fileURLToPath(new URL('../../../tests/fixtures/',import.meta.url));
   const load = async path => JSON.parse(await readFile(path,'utf8'));
   const all = async kind => {
-    const directory = join(fixtures,'delivered-knowledge-4',kind);
+    const directory = join(fixtures,'delivered-knowledge-5',kind);
     const names = (await readdir(directory)).filter(name => name.endsWith('.json')).sort();
     return Promise.all(names.map(async name => [name,await load(join(directory,name))]));
   };
@@ -26,7 +27,7 @@ test('the shared delivered-knowledge/4 fixtures are accepted and refused as the 
   assert.ok(valid.length > 0 && invalid.length > 0);
   for (const [name,value] of valid) assert.equal(validateKnowledge(value),value,name);
   for (const [name,value] of invalid) assert.throws(() => validateKnowledge(value),{message:'invalid-delivered-knowledge'},name);
-  assert.equal(validateKnowledge(await load(join(fixtures,'empty-delivered-knowledge.json'))).version,null);
+  assert.equal(validateKnowledge(await load(join(fixtures,'delivered-knowledge-5','valid','empty.json'))).version,null);
 });
 
 // Evidence gate 1 (reader parity): the revision order, derived graph and inherited flags are checked as
@@ -44,14 +45,14 @@ test('revision order, derived fields and inherited flags are refused when they d
       lifecycle_state:'active',links:[{rel:'contradicts',target:'fact-alone'}],backlinks:[],contradicted_by:[]});
     value.facts[2].backlinks.push({rel:'contradicts',source:'fact-local'});
     value.facts[2].shadowed_by.push('fact-local');
-    value.history.replaced['article-a@v1'] = {reason:'restated',by:['article-a']};
+    value.history.replaced['article-a@v1'] = {reason:'restated',by:['article-a'],premise:'uncertain'};
     return value;
   };
   validateKnowledge(valid());
   for (const [name,change] of [
     ['delivered revision later than the file',v => { v.articles[0].revision = 'article-a@v3'; }],
-    ['history revision later than the delivered one',v => { v.history.replaced['article-a@v3'] = {reason:'restated',by:['article-a']}; }],
-    ['history revision equal to the delivered one',v => { v.history.replaced['article-a@v2'] = {reason:'restated',by:['article-a']}; }],
+    ['history revision later than the delivered one',v => { v.history.replaced['article-a@v3'] = {reason:'restated',by:['article-a'],premise:'uncertain'}; }],
+    ['history revision equal to the delivered one',v => { v.history.replaced['article-a@v2'] = {reason:'restated',by:['article-a'],premise:'uncertain'}; }],
     ['cleared cited_by_articles',v => { v.facts[0].cited_by_articles = []; }],
     ['cleared backlinks',v => { v.articles[1].backlinks = []; }],
     ['cleared shadowed_by',v => { v.facts[2].shadowed_by = []; }],
@@ -145,7 +146,7 @@ test('briefing orients the player to automatic delivery and all on-demand tools,
     assert.equal(data.leads.find(row => row.id === 'article-a').lead, injection);
     assert.match(text, /Live same-scope screen overrides memory\. Off-screen memory stays valid\. Descriptive memory never drops active goals\./);
     for (const word of ['changes_since', 'mid-segment', 'player_knowledge_query', 'player_knowledge_read', 'state_key',
-      'player_source', 'depiction_source_id', 'player_hint', 'player_agenda']) assert.ok(data.capabilities.includes(word), word);
+      'player_source', 'depiction_source_id', 'player_hint', 'Strategic Board']) assert.ok(data.capabilities.includes(word), word);
   }
 });
 
@@ -156,14 +157,15 @@ test('coverage, tag, link and verified one-to-one fact restatement churn yield z
   next.articles[0].links = [];
   next.articles[1].backlinks = [];
   next.facts[0].id = 'restatement';
-  next.facts[0].text = 'Same assertion with different wording.';
+  next.facts[0].text = previous.facts[0].text;
   next.articles[0].body[0].facts = ['restatement'];
-  next.history.replaced['fact-a'] = {reason:'restated', by:['restatement']};
+  next.history.replaced['fact-a'] = {reason:'restated', by:['restatement'], premise:'ok'};
   for (const value of [previous, next]) validateKnowledge(value);
   assert.deepEqual(substantiveDelta(previous, next), {empty:true, from_version:'v2', to_version:'v3'});
   assert.equal(updateDelivery(previous, next), null);
   next.facts.push(fact('second-restatement'));
   next.history.replaced['fact-a'].by.push('second-restatement');
+  next.history.replaced['fact-a'].premise = 'uncertain';
   validateKnowledge(next);
   const fork = substantiveDelta(previous, next);
   assert.deepEqual(fork.added_facts.map(row => row.id), ['second-restatement']);
@@ -188,31 +190,31 @@ test('same lead exposes changed claim prose and both directions of support flag 
   ]);
 });
 
-test('substantive delta prioritizes lifecycle corrections with agenda scope and explicit read overflow', () => {
+test('substantive delta prioritizes lifecycle corrections with Board scope and explicit read overflow', () => {
   const old = knowledge(), next = knowledge('v3');
   const scope = {game:'example', world:null};
   const state = (id, key, text) => fact(id, {statement_kind:'state', state_key:key, scope, branch_relation:'same', text,
     subject:'Recorded state'});
   old.facts.push(state('first-reading', 'sample-key', 'Old'), state('retired', 'retired-key', 'Past'), fact('revoked'));
   next.facts.push(state('new-reading', 'sample-key', 'New'), state('other-reading', 'extra-key', 'Standalone'));
-  next.history.replaced['first-reading'] = {reason:'corrected', by:['new-reading']};
+  next.history.replaced['first-reading'] = {reason:'corrected', by:['new-reading'], premise:'stale'};
   next.history.ended.push('retired');
   next.history.retracted.push('revoked');
   next.articles[1].lead = 'A changed lead. ' + 'long '.repeat(100);
   validateKnowledge(old);
   validateKnowledge(next);
-  const agendaRefs = new Set(['sample-key', 'retired']);
-  const delta = substantiveDelta(old, next, {agendaRefs});
+  const boardRefs = new Set(['sample-key', 'retired']);
+  const delta = substantiveDelta(old, next, {boardRefs});
   assert.deepEqual(delta.corrections, [
     {old_id:'first-reading', reason:'corrected', by:['new-reading'], state_key:'sample-key',
-      readings:[{id:'new-reading', text:'New', subject:'Recorded state'}], affects_agenda:true},
-    {old_id:'retired', reason:'ended', by:[], state_key:'retired-key', affects_agenda:true},
+      readings:[{id:'new-reading', text:'New', subject:'Recorded state'}], affects_board:true},
+    {old_id:'retired', reason:'ended', by:[], state_key:'retired-key', affects_board:true},
     {old_id:'revoked', reason:'retracted', by:[]},
   ]);
   assert.deepEqual(delta.state_changes.map(row => row.state_key), ['extra-key']);
   assert.deepEqual(delta.added_facts.map(row => row.id), ['new-reading','other-reading']);
   const maxChars = 520;
-  const bounded = substantiveDelta(old, next, {agendaRefs, maxChars});
+  const bounded = substantiveDelta(old, next, {boardRefs, maxChars});
   assert.ok(JSON.stringify(bounded).length <= maxChars);
   assert.deepEqual(bounded.corrections, delta.corrections);
   assert.ok(bounded.overflow.omitted_count > 0);
@@ -225,10 +227,7 @@ test('a briefing retires an article update represented by the same clipped lead'
   article.lead = `${'L'.repeat(CUT_BRIEFING_SNIPPET_CHARS - 2)}\u{1f600}${'lead '.repeat(250)}`;
   const {delta} = updateDelivery(previous, next);
   assert.ok(delta.article_changes[0].lead.length > CUT_BRIEFING_SNIPPET_CHARS);
-  for (const refs of [[], [article.id]]) {
-    const agenda = {threads:[{status:'active', title:'Review the article', refs}]};
-    assert.ok(representsUpdate(delta, null, cutBriefing(next, {agenda}).text));
-  }
+  assert.ok(representsUpdate(delta, null, cutBriefing(next).text));
   assert.equal(representsUpdate(delta, null, cutBriefing(previous).text), false);
 });
 
@@ -251,9 +250,9 @@ test('overflow ranking walks weighted Unicode matches, citations and state-key d
   assert.ok(ranked.indexOf('article-a') < ranked.indexOf('routine-64'), 'state-key hop ranks the older article');
   assert.ok(ranked.indexOf('article-b') < ranked.indexOf('routine-64'), 'citation hop ranks the older article');
   assert.ok(!ranked.includes('fact-alone'));
-  const agenda = {cut_count:0, threads:[{id:'guide', title:'Éclairs', status:'active'}]};
+  const workingState = board([node(1,{title:'Éclairs'})]);
   for (const make of [openingBriefing, cutBriefing]) {
-    const briefing = make(value, {agenda, reservedChars:2000});
+    const briefing = make(value, {workingState, reservedChars:2000});
     assert.ok(briefing.text.length + 2000 <= CUT_BRIEFING_CHARS);
     assert.equal(briefing.article_ids.length, 64);
     assert.ok(briefing.article_ids.includes('article-a'));
@@ -262,7 +261,7 @@ test('overflow ranking walks weighted Unicode matches, citations and state-key d
   }
 });
 
-test('the 22,000-character delta ceiling preserves the protected view and the entire map census', () => {
+test('the cut delta ceiling preserves the protected view and the entire map census', () => {
   const value = knowledge();
   const bound = {scope:{game:'example', world:null}, branch_relation:'same'};
   const first = fact('world-clock', {...bound, statement_kind:'state', state_key:'clock', text:'It is 8:00.', tags:['time']});
@@ -273,12 +272,12 @@ test('the 22,000-character delta ceiling preserves the protected view and the en
     ...Array.from({length:40}, (_, n) => fact(`routine-${n}`, {tags:['mechanics'], seen:position(n + 5)})));
   contest(value, 'world-clock', 'bad-map');
   validateKnowledge(value);
-  const agenda = {threads:[{status:'active', title:'Check baseline', refs:['clock', 'fact-b']}]};
-  const options = {agenda, recentReadIds:['fact-b'], recentIntents:['Check baseline']};
+  const workingState = board([node(1,{title:'Check baseline',refs:[{kind:'state_key',id:'clock',track:'existence'},{kind:'fact_id',id:'fact-b'}]})]);
+  const options = {workingState, recentReadIds:['fact-b'], recentIntents:['Check baseline']};
   const normal = payloadOf(cutBriefing(value, options));
-  const briefing = cutBriefing(value, {...options, reservedChars:22_000});
+  const briefing = cutBriefing(value, {...options, reservedChars:CUT_DELTA_CHARS});
   const data = payloadOf(briefing);
-  assert.ok(briefing.text.length + 22_000 <= CUT_BRIEFING_CHARS);
+  assert.ok(briefing.text.length + CUT_DELTA_CHARS <= CUT_BRIEFING_CHARS);
   assert.ok(normal.world_situation.rows.length > data.world_situation.rows.length);
   assert.ok(normal.world_situation.rows.every(row => row.lead || row.index));
   const pins = new Map(data.world_situation.rows.map(row => [row.id, row]));
@@ -288,6 +287,7 @@ test('the 22,000-character delta ceiling preserves the protected view and the en
   assert.deepEqual(pins.get('fact-a').status, ['needs_review']);
   assert.ok(pins.has('fact-b'));
   assert.ok(data.world_situation.unlisted > 0);
+  assert.ok(data.tactical_overflow.read_ids.every(id => !data.world_situation.read_ids.includes(id)));
   assert.equal(data.world_situation.read_ids.length, 3);
   assert.ok(data.tactical_overflow.read_ids.length > 0);
   const visible = new Set([...data.leads, ...data.index, ...data.world_situation.rows].map(row => row.id));
@@ -320,9 +320,9 @@ test('long valid map tags keep coverage and three tactical read IDs when the env
   assert.equal(new Set(data.tactical_overflow.read_ids).size, 3);
 
   value.coverage.actor = 'x'.repeat(50_000);
-  const tight = cutBriefing(validateKnowledge(value), {reservedChars:22_000});
+  const tight = cutBriefing(validateKnowledge(value), {reservedChars:CUT_DELTA_CHARS});
   assert.equal(payloadOf(tight).coverage, null);
-  assert.ok(tight.text.length + 22_000 <= CUT_BRIEFING_CHARS);
+  assert.ok(tight.text.length + CUT_DELTA_CHARS <= CUT_BRIEFING_CHARS);
 });
 
 test('standalone fact overflow invokes BM25 even without article or character pressure', () => {
@@ -341,7 +341,7 @@ test('standalone fact overflow invokes BM25 even without article or character pr
 
 test('read IDs resolve to current records before hop propagation, without matching their slug words', () => {
   const value = knowledge();
-  value.history.replaced['retired-evidence'] = {reason:'corrected', by:['fact-a']};
+  value.history.replaced['retired-evidence'] = {reason:'corrected', by:['fact-a'], premise:'stale'};
   const ranked = rankOverflowEntries(validateKnowledge(value), '', ['fact-a']);
   assert.equal(ranked[0].id, 'article-a');
   for (let n = 0; n < 64; n++) {

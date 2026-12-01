@@ -17,8 +17,6 @@ from __future__ import annotations
 import hashlib
 import os
 from pathlib import Path
-import re
-import stat
 import time
 from typing import Any, Mapping
 
@@ -31,8 +29,9 @@ from .host import HostFacts, host_events, host_facts, seq_resolver
 from .metrics import compute_metrics
 from .lineage import DAY_METRIC, ELAPSED_METRIC, KNOWLEDGE_METRIC, METRIC as LINEAGE_METRIC
 LINEAGE_METRICS = (LINEAGE_METRIC, ELAPSED_METRIC, DAY_METRIC, KNOWLEDGE_METRIC)
-from .records import EvaluationError, MetricRow, ReadingRow, RecordWriter, StepRow, loads, record_path
-from .sources import MANIFEST_SCHEMA, MAX_JSON_FILE_BYTES, RunInputs, archive_entry, read_run, run_name
+from .records import EvaluationError, MetricRow, ReadingRow, RecordWriter, StepRow, record_path
+from .sources import (AGENDA_MANIFEST_SCHEMA, INPUTS_BY_MANIFEST, MANIFEST_SCHEMA, RunInputs, archive_entry,
+                      read_bound_knowledge, read_run, run_name)
 
 
 def _frame_matches(png: Path, sha256: str | None) -> bool:
@@ -94,54 +93,38 @@ def _read_new_steps(inputs: RunInputs, binding: Binding, known: list[StepRow], f
     return steps, readings
 
 
-def _read_opening_knowledge(run_dir: Path) -> tuple[str | None, str | None]:
+def _read_opening_knowledge(run_dir: Path, manifest: dict) -> tuple[str | None, str | None]:
     """Read `delivered-knowledge.json` from `run_dir` through a rooted non-symlink descriptor, hashing the exact bytes."""
     name = 'delivered-knowledge.json'
-    dir_fd: int | None = None
-    fd: int | None = None
-    try:
-        dir_fd = os.open(run_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=dir_fd)
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return None, None
-        with os.fdopen(fd, 'rb', closefd=False) as stream:
-            data = stream.read(MAX_JSON_FILE_BYTES + 1)
-    except OSError:
+    files = manifest.get('files')
+    expected = files.get(name) if isinstance(files, dict) else None
+    inputs = INPUTS_BY_MANIFEST.get(manifest['schema'])
+    archived = {'campaign-run/12': 'delivered-knowledge/2', 'campaign-run/10': 'delivered-knowledge/1',
+                'campaign-run/7': 'delivered-knowledge/1'}
+    schema = inputs[1] if inputs else archived.get(manifest['schema'])
+    if schema is None or not isinstance(expected, str):
         return None, None
-    finally:
-        if fd is not None:
-            os.close(fd)
-        if dir_fd is not None:
-            os.close(dir_fd)
-    if not data or len(data) > MAX_JSON_FILE_BYTES:
+    strict = manifest['schema'] in (MANIFEST_SCHEMA, AGENDA_MANIFEST_SCHEMA)
+    snapshot = read_bound_knowledge(run_dir, expected, schema, strict=strict)
+    if snapshot is None:
         return None, None
-    try:
-        snapshot = loads(data, name)
-    except EvaluationError:
-        return None, None
-    if not isinstance(snapshot, dict):
-        return None, None
-    schema = snapshot.get('schema')
     version = snapshot.get('version')
-    if not (isinstance(schema, str) and re.fullmatch(r'delivered-knowledge/[1-9][0-9]*', schema)
-            and isinstance(version, str) and version):
-        return None, None
-    return version, hashlib.sha256(data).hexdigest()
+    return (version if isinstance(version, str) and version else None), expected
 
 
 def _knowledge_versions(inputs: RunInputs, facts: HostFacts, *, digests: bool) -> dict[str, str | None]:
     briefing = next((delivery for delivery in facts.deliveries if delivery.kind == 'briefing'), None)
-    opening = briefing.version if briefing is not None else None
-    if opening is None:
-        opening, digest = _read_opening_knowledge(inputs.run_dir)
-        if digests and opening is not None and digest is not None:
-            inputs.digests['delivered-knowledge.json'] = digest
+    frozen_version, digest = _read_opening_knowledge(inputs.run_dir, inputs.manifest)
+    if digests and digest is not None:
+        inputs.digests['delivered-knowledge.json'] = digest
+    opening = briefing.version if briefing is not None and briefing.version is not None else frozen_version
     return dict(opening_knowledge_version=opening,
         closing_knowledge_version=facts.deliveries[-1].version if facts.deliveries else None)
 
 
 def _derive(writer: RecordWriter, inputs: RunInputs, binding: Binding, facts: HostFacts, external: Mapping[str, Any] | None,
             labels: Mapping[str, object] | None, *, digests: bool) -> dict:
+    knowledge_versions = _knowledge_versions(inputs, facts, digests=digests)
     steps = writer.steps()
     timeline = build_timeline(steps, writer.readings(), binding)
     clock = clock_readings(timeline, binding)
@@ -154,7 +137,7 @@ def _derive(writer: RecordWriter, inputs: RunInputs, binding: Binding, facts: Ho
     metrics = compute_metrics(timeline, inputs.operations, events, facts, binding, inputs.carry, human, external,
         inputs.end, manifest_schema=inputs.manifest['schema'], memory_schema=inputs.memory.schema if inputs.memory else None)
     run = run_facts(inputs.manifest, inputs.host, inputs.actors, labels)
-    run.update(_knowledge_versions(inputs, facts, digests=digests))
+    run.update(knowledge_versions)
     writer.replace_run_facts(run)
     writer.replace_host_rows(facts.tool_rows(), facts.request_rows())
     writer.set_metadata(dict(labels=run['labels']))

@@ -39,7 +39,8 @@ async function stageWorkbench(root) {
   await mkdir(schemas, { recursive: true });
   await writeNodeFile(join(root, 'workbench/harness/__init__.py'), '');
   await writeNodeFile(join(curator, '__init__.py'), '');
-  for (const name of ['check.py', 'validate.py']) await copyFile(join(REPOSITORY, 'harness/curator', name), join(curator, name));
+  for (const name of ['check.py', 'validate.py', 'temporal.py']) await copyFile(join(REPOSITORY, 'harness/curator', name), join(curator, name));
+  await copyFile(join(REPOSITORY, 'harness/jsonio.py'), join(root, 'workbench/harness/jsonio.py'));
   for (const name of ['curator-fact.schema.json', 'curator-submission.schema.json']) {
     await copyFile(join(REPOSITORY, 'schemas', name), join(schemas, name));
   }
@@ -78,7 +79,7 @@ async function workspace(t) {
   return root;
 }
 
-// A minimal curator-knowledge/5 backing snapshot at v0 and a validation context outside workspace/.
+// A minimal curator-knowledge/6 backing snapshot at v0 and a validation context outside workspace/.
 const SEALED = '0123456789abcdef0123456789abcdef';
 const FRAME = `${SEALED}-1`;
 async function knowledge(root, t = null) {
@@ -87,7 +88,7 @@ async function knowledge(root, t = null) {
   if (t) t.after(() => rm(backing, { recursive: true, force: true }));
   await mkdir(backing, { recursive: true });
   await writeNodeFile(join(backing, 'facts.jsonl'), '');
-  await writeNodeFile(join(backing, 'knowledge.json'), JSON.stringify({ schema: 'curator-knowledge/5', game: 'g' }));
+  await writeNodeFile(join(backing, 'knowledge.json'), JSON.stringify({ schema: 'curator-knowledge/6', game: 'g' }));
   await writeNodeFile(join(backing, 'provenance.json'), JSON.stringify({ frames: {}, frame_clocks: {}, sessions: {}, branches: {}, restores: [], last_admission: null }));
   await writeNodeFile(join(backing, 'validation-context.json'), JSON.stringify({
     base_version: 'v0', session_id: 'session', reserved_ids: [], reserved_state_keys: [], reserved_sessions: { sessions: {}, branches: {}, restores: [] },
@@ -95,8 +96,8 @@ async function knowledge(root, t = null) {
     session_labels: { [SEALED]: { name: 's1', world: null, lineage: null, admission: null, context: {} } }, declared_axes: [] }));
   return backing;
 }
-const addFact = (id, base) => JSON.stringify({ schema: 'curator-submission/3', base_version: base, summary: `add ${id}`,
-  changes: [{ op: 'add_fact', fact: { schema: 'curator-fact/6', record: 'fact', id, statement_kind: 'observation',
+const addFact = (id, base) => JSON.stringify({ schema: 'curator-submission/4', base_version: base, summary: `add ${id}`,
+  changes: [{ op: 'add_fact', fact: { schema: 'curator-fact/7', record: 'fact', id, statement_kind: 'observation',
     tags: [], text: 'An observed rule.', scope: {}, links: [], citations: [FRAME] } }] });
 const sha256 = async path => createHash('sha256').update(await readFile(path)).digest('hex');
 const validatorOptions = backing => ({ python: PYTHON, env: { PATH: '/usr/bin:/bin', PYTHONDONTWRITEBYTECODE: '1', CURATOR_KNOWLEDGE_BACKING: backing }, timeoutSeconds: 60 });
@@ -229,8 +230,10 @@ test('write_file requires a valid draft ID directory and a file beneath it', asy
     await assert.rejects(writeTool(root, { path, content: 'x' }),
       { name: 'ToolError', message: /drafts\/<draft-id>\/<file>/ }, path);
   }
-  await assert.rejects(writeTool(root, { path: 'drafts/1-idea/manifest.json', content: '{}' }),
-    { name: 'ToolError', message: /manifest\.json is reserved/ });
+  for (const name of ['manifest.json', 'MANIFEST.JSON', 'Manifest.Json', 'Manifest.Json/notes.md']) {
+    await assert.rejects(writeTool(root, { path: `drafts/1-idea/${name}`, content: '{}' }),
+      { name: 'ToolError', message: /manifest\.json is reserved/ }, name);
+  }
   assert.deepEqual(await readdir(join(root, 'drafts')), []);
   const path = 'drafts/1-idea/research/notes.md';
   assert.equal((await writeTool(root, { path, content: 'notes' })).isError, false);
@@ -287,7 +290,7 @@ test('validate_submission reports a validator that cannot run without leaking it
   const fake = join(root, 'scratch/python');
   for (const [script, expected] of [
     ['echo not json; echo noise >&2', /the validator returned an unexpected result/],
-    ['echo "error: expected curator-knowledge/5" >&2; exit 2', /could not run: error: expected curator-knowledge\/5/],
+    ['echo "error: expected curator-knowledge/6" >&2; exit 2', /could not run: error: expected curator-knowledge\/6/],
     ['echo \'{"ok":true,"all_passed":true,"submission":"02","prefix":[],"diagnostics":[],"scope_changes":[]}\'', /unexpected result/],
   ]) {
     await writeNodeFile(fake, `#!/bin/sh\n${script}\n`);

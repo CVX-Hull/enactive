@@ -28,8 +28,10 @@ import math
 import re
 from typing import Callable, Sequence
 
+from harness.trace.projection import history_mode, history_summary
+
 from .records import EventRow, RequestRow, ToolCallRow
-from .sources import HostEvent, MemoryFacts, Operation, is_delivered_exposure
+from .sources import HostEvent, MemoryFacts, Operation, attempt_purpose, background_requests, is_delivered_exposure
 
 CREATING_TOOLS = ('computer_input', 'computer_observe', 'player_handoff', 'player_program_run')
 MEMORY_READ_TOOLS = ('player_memory_query', 'player_memory_read', 'player_memory_context', 'player_knowledge_read', 'player_knowledge_query')
@@ -68,9 +70,7 @@ class Request:
     manifest: bool = False
     rewrite_cause: str = 'unknown'
 
-    @property
-    def role(self) -> str:
-        return 'recall' if self.key.startswith('recall-') else 'player'
+    role: str = 'player'
 
     @property
     def completed(self) -> bool:
@@ -99,6 +99,11 @@ class ToolCall:
     error: bool = False
     refused: bool = False
     finished: bool = False
+
+    @property
+    def history(self) -> dict | None:
+        by = history_mode(self.tool, self.arguments)
+        return history_summary(self.result, by)['history'] if by else None
 
     @property
     def operation_id(self) -> str | None:
@@ -239,19 +244,25 @@ def host_facts(actors: Sequence[str], host: dict[str, Sequence[HostEvent]]) -> H
         events = host.get(actor, ())
         host_telemetry = (events[0].fields.get('telemetry_version')
             if events and events[0].type == 'host-start' and type(events[0].fields.get('telemetry_version')) is int else None)
+        background = background_requests(events)
         for event in events:
             fields = event.fields
             kind = event.type
+            receiving = fields.get('receiving_player_request_id') or fields.get('request_id')
+            if receiving in background and (kind.startswith(('context-', 'tool-', 'knowledge-'))
+                    or kind == 'provider-retry'):
+                continue
             if kind == 'request-start':
                 key = fields.get('request_id')
                 logical = fields.get('logical_request_id') or key
                 if not isinstance(key, str):
                     continue
-                if not key.startswith('recall-') and logical not in ordinals:
+                role = attempt_purpose(fields, host_telemetry)
+                if role == 'player' and logical not in ordinals:
                     ordinals[logical] = len(ordinals) + 1
                 attempts[logical] = attempts.get(logical, 0) + 1
-                request = Request(key, logical, actor, None if key.startswith('recall-') else offset + ordinals[logical], event.monotonic_ms, event.wall,
-                    attempts[logical], retry=key in retries, retry_class=classes.get(key))
+                request = Request(key, logical, actor, offset + ordinals[logical] if role == 'player' else None, event.monotonic_ms, event.wall,
+                    attempts[logical], retry=key in retries, retry_class=classes.get(key), role=role)
                 by_key[key] = by_logical[logical] = request
                 facts.requests.append(request)
             elif kind == 'provider-retry':
@@ -323,7 +334,13 @@ def host_facts(actors: Sequence[str], host: dict[str, Sequence[HostEvent]]) -> H
                     call.finished = True
                     call.end_ms = event.monotonic_ms
                     call.error = isinstance(result, dict) and result.get('isError') is True
-                    call.result = _text(result)
+                    by = history_mode(call.tool, call.arguments)
+                    if by:
+                        call.arguments = {'by': by}
+                        call.result = history_summary(result, by)
+                        call.error = call.result['history']['outcome'] == 'error'
+                    else:
+                        call.result = _text(result)
                     call.result_bytes = _result_bytes(result)
             elif kind == 'tool-refused':
                 facts.refusals.append(event)
@@ -348,7 +365,7 @@ def host_facts(actors: Sequence[str], host: dict[str, Sequence[HostEvent]]) -> H
                     facts.estimates[actor].append(int(fields['tokens']))
             elif kind == 'knowledge-delivery':
                 facts.knowledge_delivery_events += 1
-                exposed = is_delivered_exposure(fields, host_telemetry)
+                exposed = is_delivered_exposure(fields, host_telemetry, background)
                 outcome = fields.get('outcome', 'delivered' if exposed else None)
                 if outcome in ('delivered', 'empty-suppressed', 'refused', 'undelivered'):
                     facts.knowledge_delivery_outcomes[outcome] += 1
@@ -365,7 +382,7 @@ def host_facts(actors: Sequence[str], host: dict[str, Sequence[HostEvent]]) -> H
             elif kind == 'knowledge-undelivered':
                 facts.knowledge_delivery_events += 1
                 facts.knowledge_delivery_outcomes['undelivered'] += 1
-            elif kind == 'context-cut' and fields.get('outcome') == 'cut':
+            elif kind == 'context-cut' and fields.get('outcome') in ('cut', 'applied'):
                 if isinstance(fields.get('request_id'), str):
                     cut_requests.add(fields['request_id'])
                 facts.applied_cuts += 1
@@ -407,6 +424,8 @@ def returned_records(call: ToolCall) -> list[dict]:
     """Records a memory read returned, in the order returned: a query's or a context's records, or the one record a
     read named."""
     value = call.result
+    if call.history is not None:
+        return []
     if isinstance(value, dict) and isinstance(value.get('records'), list):
         return [n for n in value['records'] if isinstance(n, dict) and isinstance(n.get('id'), str)]
     if isinstance(value, dict) and isinstance(value.get('id'), str):
@@ -417,6 +436,8 @@ def returned_records(call: ToolCall) -> list[dict]:
 def returned_hits(call: ToolCall) -> list[dict]:
     """Compact query hits with a recorded string ID, in the order returned."""
     value = call.result
+    if call.history is not None:
+        return []
     if isinstance(value, dict) and isinstance(value.get('hits'), list):
         return [h for h in value['hits'] if isinstance(h, dict) and isinstance(h.get('id'), str)]
     return []
@@ -526,7 +547,7 @@ def memory_reads(facts: HostFacts, carry: dict[str, frozenset[str]] | None = Non
     received = {taker: (carry or {}).get(giver, frozenset()) for giver, taker in zip(facts.actors, facts.actors[1:])}
     spans: dict[str, tuple[int, int]] = {}
     for request in facts.requests:
-        if request.role == 'recall':continue
+        if request.decision is None:continue
         low, high = spans.get(request.actor, (request.decision, request.decision))
         spans[request.actor] = (min(low, request.decision), max(high, request.decision))
     calls: dict[str, list[ToolCall]] = {}
@@ -583,7 +604,7 @@ def host_events(facts: HostFacts, resolve: Callable[[float | None], int],
                 sources=len(value.get('sources') or ()), call=call.index)))
         elif call.tool in MEMORY_READ_TOOLS:
             events.append(EventRow(seq, seq, 'memory_read', 'harness', None, dict(actor=call.actor, tool=call.tool,
-                record_ids=record_ids(call), call=call.index)))
+                record_ids=record_ids(call), call=call.index, **({'history': call.history} if call.history else {}))))
         elif call.tool == 'player_program_save' and isinstance(value.get('id'), str):
             saved_by[value['id']] = call.actor
             events.append(EventRow(seq, seq, 'program_save', 'player_claim', None, dict(actor=call.actor,

@@ -67,26 +67,25 @@ is their authority. It maps the internal error and transport envelopes to
 `player-error/2` and `player-transport/2` for the model.
 
 **Source retrieval (`player_source`, `player-source-index/1`, `player-source-read/2`).**
-Each `campaign-run/14` package freezes a read-only `player-source-index/1` (`source-index.json`)
+Each `campaign-run/15` package freezes a read-only `player-source-index/1` (`source-index.json`)
 listing verified same-`(world, lineage)` ancestor session roots (`sealed-evidence` or
 verified `closed-session` checkpoints, never copying PNGs or opening live WAL stores).
 `player_source` resolves current-session frames directly and resolves ancestor frames only
 when the `source_id` is both eligible in the frozen index and disclosed to the player via
-delivered knowledge (`citation_source_ids` / `depiction_source_id`) or carried `player_agenda`
-refs (rejecting other worlds/lineages and undisclosed ancestor frames identically as
+delivered knowledge (`citation_source_ids` / `depiction_source_id`) or the verified continuation source-ID allowlist (rejecting other worlds/lineages and undisclosed ancestor frames identically as
 `unavailable` without exposing raw paths or stopping input custody). `player-source-read/2` returns closed JSON with `schema`, `source_id`, `status`
 (`available` or `unavailable`) and `read_wall`:
 - When `status` is `available`: `source` (`computer-source/1`), blinded `origin`
   (`{admission, actor, step}` where `admission` is `"current"` or a session alias `s01`…
   with zero raw world/lineage labels), `clickable` (`true` on current-session frames,
-  `false` on ancestor frames) and optional `clock_label` from `delivered-knowledge/4`.
+  `false` on ancestor frames) and optional `clock_label` from `delivered-knowledge/5`.
 - When `status` is `unavailable`: closed `reason` (`unknown-or-out-of-scope`, `missing`,
   `integrity-failed` or `image-limit`). Ancestor I/O, missing-file, symlink, size-limit or
   digest failures return a clean `unavailable` result and never trip `runtime.stop`.
 
 ## Player knowledge and executable proposals
 
-The player receives curated knowledge through the delivered-knowledge tools (`player-knowledge/4`) and
+The player receives curated knowledge through the delivered-knowledge tools (`player-knowledge/5`) and
 may submit a fallible `player_hint`. `player_knowledge_read` returns `"records": [...]` (trying exact ID/revision/history first, then delivered `state_key`s with `resolution: "state_key"`, then exact literal title, then casefolded title in delivered order when `by` is `"any"`; history replacements use `restated`, `narrowed`, `corrected`, or `changed`); `player_knowledge_query` returns `"resolution": "query", "hits": [...]` (up to 10 compact hits ordered by `bm25_1hop`, or zero-hit-only char-trigram fallback with `via: "fuzzy"`, with closed per-kind fields `{id, kind: "article", revision, title, snippet, tags, via, status?}` and `{id, kind: "fact", subject, statement_kind, scope, snippet, cited_by_articles, via, when?, state_key?, anchor?, anchor_display?, depiction_source_id?, status?}`, snippets clipped to 240 characters (selecting the highest-overlap body claim on an article hit when it matches strictly more query terms than `lead`, otherwise `lead`), `status` from `contested`/`unverified_branch`/`needs_review`, and `cited_by_articles` capped to 3 sorted distinct IDs; follow up with `player_knowledge_read` for full body claims, links or text). The journal is public trace and hint storage;
 it is separate from the curator's assertions and cannot publish facts. Every
 public player tool call, including host-local `player_finish`, requires `intent`:
@@ -94,6 +93,27 @@ nonempty one-line text of at most 512 characters. Optional `cites` contains at
 most 16 unique nonempty IDs of at most 128 characters each. These are public
 reports, not provider reasoning or input eligibility. The application and host
 validate the metadata; only semantic arguments reach the mechanical runtime.
+
+The read arguments are `{id_or_title,intent,?by,?cites}`. The default `any` and
+existing `id` resolve current records and public redirects. Explicit history reads
+use only the eligible `delivered-knowledge/5` archive:
+
+| `by` | Meaning of `id_or_title` |
+| --- | --- |
+| `history_id` | Original fact ID or exact article revision. At most one record. |
+| `history_key` | Exact valid historical fact `state_key`. |
+| `history_topic` | Nonblank topic of at most 200 Unicode scalar values. Match all normalized tokens exactly against original text, subject, title, lead, tags or key, without fuzzy matching or graph expansion. |
+
+History returns `{schema,version,grants_authority:false,identity,resolution:"history",resolved_from:null,by,records,more}`.
+Key and topic order by decreasing original observation order, then ascending ID.
+Take the leading prefix within 10 rows and 32,768 serialized bytes. `more` signals
+eligible overflow. An undisclosed or unknown valid ID returns an empty result and
+false `more`, as does a null version. Malformed arguments return the ordinary tool
+error. Historical sources carry literal `clickable:false` and grant no source
+retrieval or click authority. The full result goes to the decision stream and
+ages out with the ordinary turns. The
+[telemetry contract](player-host-telemetry.md#telemetry) specifies the redacted
+host and curator journal projections.
 
 `player_hint` accepts `text` (1..8192 characters) and optional `source_ids`
 (default empty, at most 16 unique IDs). Unknown source references fail. Its
@@ -114,8 +134,9 @@ keep their original collection and no-replay rules.
 `player_handoff` accepts only a summary and common metadata. Its immutable
 `player-handoff-context/2` contains `context_id`, `session`, `actor_id`, `summary`,
 `created_wall`, `grants_authority:false` and `summary_is_hint:true`; it has no
-record roots or player knowledge graph. The successor receives the summary as a
-labelled predecessor hint. The final actor gets a refusal before sealing and can
+record roots or player knowledge graph. ADR006 keeps `harness/application.py`
+and this custody/audit record free of Strategic Board semantics. The
+[host wrapper](player-host.md#settlement-and-handoff) owns lifecycle working state. The final actor gets a refusal before sealing and can
 continue or finish. The original actor fence, quiescence and finite limits remain.
 
 ## Composed operations and telemetry

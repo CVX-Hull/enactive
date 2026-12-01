@@ -52,6 +52,7 @@ The text equivalent is below.
 | --- | --- | --- |
 | Deciding player / player host | Ongoing user objective, visual interpretation, game choices and fallible claims; direct finish reports, explicit provider/context/tools; the host adopts knowledge updates and applies coverage-gated context cuts between requests | [Player interface](components/player-interface.md) |
 | Finite test controller / driver | Operator-only quotas and ending reserves, external finish-up request, verified succession, adoption of delivered versions and exact owned process cleanup; no game-save guarantee | [Campaign procedure](operations/campaign-run.md) |
+| Strategic Board | Host-owned `player-working-state/1` for goal and situation continuity, with bounded optional reflection | [Host contract](contracts/player-host.md#strategic-board) |
 | Player journal and knowledge | Public calls, hints, source provenance and curated delivery; no custody | [Memory and learning](components/player-interface.md#journal-and-knowledge) |
 | Composition service | Connects player proposals to the computer port; retains service requests and context snapshots | [Execution](components/execution.md) |
 | Computer custodian | Exact child/socket/lock handles, serialized operations, original resources and actor capabilities | [Native control](components/native-control.md) |
@@ -218,6 +219,14 @@ cannot become a resumable handoff.
 
 ## Run ownership and operator takeover
 
+The host carries the Strategic Board across cuts, custody handoffs and verified
+Resume. The harness application and `player-handoff-context/2` retain their
+mechanical custody and audit responsibilities under ADR006. The host wraps
+handoff and verifies the Board locally. The driver verifies actor-final bytes
+against the terminal digest and persists the receipt before succession.
+Background reflection reserves shared spend under an admission sub-cap and fences
+at lifecycle transitions. [Host contract](contracts/player-host.md#settlement-and-handoff)
+
 Handoff persists a canonical bounded context, then seals the actor. A sealed token
 can collect originals and read retained knowledge, but cannot capture anew or
 mutate. Only the driver, after canonical issuance/context verification and actual
@@ -227,14 +236,14 @@ requires no save, menu or identity check. [Run procedure](operations/campaign-ru
 ```mermaid
 flowchart TB
   accTitle: Current actor custody and permanent stop
-  accDescr: One custodian owns original resources and exact target handles. Handoff snapshots context and seals the actor. The final actor's handoff call is refused without a state change. A successor requires canonical issuance and actual old host and MCP group quiescence under original limits, and starts from the latest knowledge version adopted in the run. Pending orderly stop is admission-wide: new handoff is refused, and an already sealed handoff carries the same stop ID to a verified successor gated before MCP or fetch. A host that stops at the dollar limit or on an unreported cost admits no successor. Direct finish claims do not certify saving. Pause and unknown input permanently stop succession.
+  accDescr: One custodian owns original resources and exact target handles. Handoff snapshots context and seals the actor. The final actor's handoff call is refused without a state change. A successor requires canonical issuance, verified Board bytes, a persisted actor receipt and actual old host and MCP group quiescence under original limits, and starts with the sealed Board and latest knowledge version adopted in the run. Pending orderly stop is admission-wide: new handoff is refused, and an already sealed handoff carries the same stop ID to a verified successor gated before MCP or fetch. A host that stops at the dollar limit or on an unreported cost admits no successor. Direct finish claims do not certify saving. Pause and unknown input permanently stop succession.
   C["One custodian<br/>Exact target and original limits"] --> A["Active actor capability<br/>At most max_hosts 2 in turn"]
   A -->|"Basic input"| W["One serialized mechanical writer"]
   A -->|"player_handoff by the final actor"| X["Refused, no state change<br/>Actor plays on or calls player_finish"]
   A -->|"Earlier actor's handoff without<br/>uncertainty or pending stop"| H["Persist canonical context<br/>Seal actor"]
   H --> R["Old actor reads and original collection only"]
-  H --> Q{"Canonical issuance and context<br/>Actual host and MCP quiescence?"}
-  Q -->|"Yes, dollars, host time and<br/>original resources remain"| N["Fresh successor capability<br/>Latest adopted knowledge version"]
+  H --> Q{"Verified seal, context and Board digest<br/>Persisted actor receipt and old groups quiescent?"}
+  Q -->|"Yes, dollars, host time and<br/>original resources remain"| N["Fresh successor capability<br/>Sealed Board and latest adopted knowledge"]
   A -->|"Host stops: spend-limit<br/>or cost-unreported"| S
   T["Admission-wide orderly stop<br/>One retained command ID"] -->|"If handoff already sealed"| B["Successor gate before MCP or fetch<br/>Receive matching inherited control"]
   N --> B
@@ -252,8 +261,8 @@ transfers or requests, not separate processes. The driver retains one stop ID;
 an already sealed handoff requires verified old-group quiescence and a successor
 control gate before MCP/fetch. A package admits one or two hosts in turn. Every actor has
 the same tool table, so the final one learns that it has no successor only from the
-refused call. A successor starts from the latest knowledge version adopted in the run, or
-from the package's frozen file when none was. A host that stops with `spend-limit` or
+refused call. A successor starts with the verified Board and latest adopted
+knowledge, or the opening knowledge version if none was adopted. A host that stops with `spend-limit` or
 `cost-unreported` ends the run's succession, as Pause and unknown input do.
 Direct player finish is a claim, not saving or game acceptance.
 [Exact host control](contracts/player-host.md#external-control) and
@@ -273,10 +282,10 @@ governs storage, preservation of evidence and coherent rollback.
 | --- | --- |
 | Packet/input/custody | Strict schema, socket/backpressure, writer/deadline and uncertainty assertions; [native control](components/native-control.md#assurance-and-evidence) adds compiled behavior. |
 | Journal and hints | Player and composition assertions for provenance, hint isolation and original IDs; [memory](components/player-interface.md#journal-and-knowledge). |
-| Host/driver | Contract conformance and adapter/MCP fixtures, origin-bound handoff, attempt accounting, process-group quiescence, live knowledge adoption, `player_agenda` continuation with zero curator leakage, same-lineage `player-source-read/2`, `spend-reserve-reached` handshake and `context_cut` decisions; `#896` (`77` cuts, `A4`/`A9` handoffs on `/11`), `#963` (`26` cuts on `/12`) and `#998` (four admissions on `/12`) ran live on older schemas; current `campaign-run/14` + `player-host/13` has offline, stand-in and sealed-replay verification only, leaving live multi-actor handoff and `spend-reserve-reached` unexercised ([player interface](components/player-interface.md#assurance-and-evidence)). |
+| Host/driver | Contract conformance and adapter/MCP fixtures, origin-bound handoff, attempt accounting, process-group quiescence, live knowledge adoption, Board continuation and fenced reflection accounting, same-lineage `player-source-read/2`, `spend-reserve-reached` handshake and `context_cut` decisions; `#896` (`77` cuts, `A4`/`A9` handoffs on `/11`), `#963` (`26` cuts on `/12`) and `#998` (four admissions on `/12`) ran live on older schemas; the current `campaign-run/15` and `player-host/14` boundary needs its own live handoff and `spend-reserve-reached` evidence ([player interface](components/player-interface.md#assurance-and-evidence)). |
 | Spectator/operation | Control-path checks and Pause independent of the viewer, provenance labels and viewer-unavailable behaviour; [spectator](components/spectator.md#assurance-and-evidence). |
 | Evaluator/viewer | Synthetic-run evaluator tests, held-out reader validation, viewer API tests and the replayed graphical lane; [evaluation contract](contracts/evaluation-record.md). |
-| Curator, live and shadow | Sandbox escape suite (macOS), projection secret guards, gate/close-out negative tests, proxy allowlist/settlement tests, snapshot staging, runner windows, live delivery, grooming and cut coverage; [#889](acceptance/2026-11-22-live-validation-run-889.md) and [#896](acceptance/2026-11-22-seven-day-campaign-896.md) cover `curator-knowledge/3`, while [#963](acceptance/2026-11-25-wave3-wave4-live-validation-963.md) and [#998](acceptance/2026-11-26-multi-day-standard-build-campaign-998.md) cover one-actor `curator-knowledge/4`; current `curator-knowledge/5` and `delivered-knowledge/4` have offline, stand-in and sealed-replay verification only; [curator](components/curator.md#assurance-and-evidence). |
+| Curator, live and shadow | Sandbox escape suite (macOS), projection secret guards, gate/close-out negative tests, proxy allowlist/settlement tests, snapshot staging, runner windows, live delivery, grooming and cut coverage; [#889](acceptance/2026-11-22-live-validation-run-889.md) and [#896](acceptance/2026-11-22-seven-day-campaign-896.md) cover `curator-knowledge/3`, while [#963](acceptance/2026-11-25-wave3-wave4-live-validation-963.md) and [#998](acceptance/2026-11-26-multi-day-standard-build-campaign-998.md) cover one-actor `curator-knowledge/4`; sealed `#1060` and `#1084` evidence uses `curator-knowledge/5` and `delivered-knowledge/4`. The current `curator-knowledge/6` and `delivered-knowledge/5` boundary needs its own live evidence; [curator](components/curator.md#assurance-and-evidence). |
 
 The [testing guide](testing.md) selects lanes. [Production outcome evidence](acceptance/2026-10-29-computer-control.md)
 covers actual basic input, useful stock, conditional scouting, succession and

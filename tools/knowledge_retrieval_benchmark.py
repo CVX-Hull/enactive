@@ -174,12 +174,15 @@ DIRECT_ANSWERS = (
 )
 
 
-def _project_v3_to_v4(snapshot: dict) -> dict:
+def _project_v3_to_current(snapshot: dict) -> dict:
     """Project a sealed retrieval benchmark input to the current reader contract."""
     if snapshot['schema'] != 'delivered-knowledge/3':
         raise ValueError('expected sealed delivered-knowledge/3 benchmark input')
     value = copy.deepcopy(snapshot)
-    value.update(schema=production.SCHEMA, frame_clocks={})
+    value.update(schema=production.SCHEMA, frame_clocks={}, archive={'records': []})
+    for entry in value['history']['replaced'].values():
+        entry['by'].sort()
+        entry['premise'] = 'stale' if entry['reason'] == 'corrected' else 'uncertain'
     for record in value['articles'] + value['facts']:
         record.pop('condition_unverified', None)
     for fact in value['facts']:
@@ -676,8 +679,8 @@ def load_corpora_998(admission: Path) -> dict[str, production.Knowledge]:
     path = run / 'curator-runner' / 'delivered' / 'v97.json'
     selection = json.loads((run / 'private' / 'knowledge-full.json').read_text(encoding='utf-8'))['selection']
     latest = export_sealed_v3_tag(admission / 'knowledge' / 'cdda' / 'cdda', 'v101', selection)
-    return {'998_v97': production.Knowledge.from_dict(_project_v3_to_v4(json.loads(path.read_text(encoding='utf-8'))), str(path)),
-            '998_v101': production.Knowledge.from_dict(_project_v3_to_v4(latest))}
+    return {'998_v97': production.Knowledge.from_dict(_project_v3_to_current(json.loads(path.read_text(encoding='utf-8'))), str(path)),
+            '998_v101': production.Knowledge.from_dict(_project_v3_to_current(latest))}
 
 
 def benchmark(evidence: Path, repeat: int, *, porter2=None, include_998=True) -> dict:

@@ -7,7 +7,7 @@ import { runHost } from '../host.mjs';
 import { model, route, reply, article, fact, position } from './host-scenario.mjs';
 
 /** The scenario's store as version `version`; its articles are revised at that version, never later than it. */
-export const knowledge = (version = 'v2') => ({schema:'delivered-knowledge/4',version,commit:'c'.repeat(40),repository_id:'d'.repeat(40),
+export const knowledge = (version = 'v2') => ({schema:'delivered-knowledge/5',version,commit:'c'.repeat(40),repository_id:'d'.repeat(40),
   coverage:{schema:'curator-coverage/2',session:'s01',actor:null,last_step:4},
   frame_clocks:{},
   articles:[
@@ -18,7 +18,7 @@ export const knowledge = (version = 'v2') => ({schema:'delivered-knowledge/4',ve
   facts:[fact('fact-a',{text:'First claim.',cited_by_articles:['article-a'],seen:position(1)}),
     fact('fact-b',{text:'Second claim.',cited_by_articles:['article-b'],seen:position(2)}),
     fact('fact-alone',{subject:'Unfiled subject',text:'An unfiled claim.',seen:position(3)})],
-  history:{replaced:{},ended:[],retracted:[]}});
+  history:{replaced:{},ended:[],retracted:[]},archive:{records:[]}});
 
 /** Make records `from` and `to` of `value` contradict each other as a valid file states it: one `contradicts` link
  * and its backlink, each in the other's `contradicted_by`, and both contested. The two must have equal or
@@ -78,7 +78,7 @@ export async function deliveryScenario(directory, overrides = {}) {
   const control = new PassThrough();
   const workspace = await mkdtemp(join(directory,'enactive-player-fixture-'));
   try {
-    const result = await runHost({configuration,knowledge:value,agenda:overrides.agenda,
+    const result = await runHost({configuration,knowledge:value,workingState:overrides.workingState,
       knowledgeUpdates:overrides.knowledgeUpdates ? actor+'/knowledge-updates.jsonl' : null,
       updateReadTimeoutMs:overrides.updateReadTimeoutMs,spendReserveWaitMs:overrides.spendReserveWaitMs,finishReserveUsd:overrides.finishReserveUsd ?? '0.5',
       session:'a'.repeat(32),actorId,pendingControlId:overrides.pendingControlId ?? null,control,
@@ -90,6 +90,7 @@ export async function deliveryScenario(directory, overrides = {}) {
         enabled_tools:overrides.enabledTools ?? ['computer_input','player_knowledge_read','player_knowledge_query'],startup_timeout_sec:5,tool_timeout_sec:2},
       fetch:async (_url,init) => {
         const payload = JSON.parse(init.body);payloads.push(payload);
+        if (payload.response_format) return overrides.reflectionFetch(payload,init);
         player++;
         if (overrides.playerFetch) return overrides.playerFetch(player,init);
         if (player === 2) return reply(null,[['player_knowledge_read',{id_or_title:'article-b'}]]);

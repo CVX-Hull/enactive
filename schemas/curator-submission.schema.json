@@ -1,12 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "curator-submission/3: curator submission payload validated by harness/curator/check.py",
-  "description": "Closed shape for curator-submission/3 submissions and every allowed operation. Cross-record checks (base_version, frame_clocks in window_frames, declared axes, scope lattice, global id/slug/state_key namespace, keyed uniqueness, anchor forest, citation carry-over, end-frame novelty, atomic world-article repair, no-silent-omission, hygiene guards, fixed point) live in harness/curator/check.py.",
+  "title": "curator-submission/4: curator submission payload validated by harness/curator/check.py",
+  "description": "Closed shape for curator-submission/4 submissions and every allowed operation. Cross-record checks (base_version, frame_clocks in window_frames, declared axes, scope lattice, global id/slug/state_key namespace, keyed uniqueness, anchor forest, citation carry-over, end-frame novelty, atomic world-article repair, no-silent-omission, hygiene guards, fixed point) live in harness/curator/check.py.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema", "base_version", "summary", "changes"],
   "properties": {
-    "schema": {"const": "curator-submission/3"},
+    "schema": {"const": "curator-submission/4"},
     "base_version": {"$ref": "#/$defs/version"},
     "summary": {"type": "string"},
     "from_drafts": {
@@ -115,6 +115,33 @@
         "target": {"$ref": "#/$defs/id_or_slug"}
       }
     },
+    "fact_links": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["rel", "target"],
+            "properties": {
+              "rel": {"const": "depends_on"},
+              "target": {"$ref": "#/$defs/id_or_slug"},
+              "use_citations": {"$ref": "#/$defs/citations_nonempty"}
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["rel", "target"],
+            "properties": {
+              "rel": {"enum": ["contradicts", "part_of", "see_also", "derived_from_history"]},
+              "target": {"$ref": "#/$defs/id_or_slug"}
+            }
+          }
+        ]
+      }
+    },
     "links": {
       "type": "array",
       "uniqueItems": true,
@@ -160,7 +187,7 @@
         "citations"
       ],
       "properties": {
-        "schema": {"const": "curator-fact/6"},
+        "schema": {"const": "curator-fact/7"},
         "record": {"const": "fact"},
         "id": {"$ref": "#/$defs/id_or_slug"},
         "statement_kind": {"$ref": "#/$defs/statement_kind"},
@@ -173,10 +200,36 @@
         "scope": {"$ref": "#/$defs/curator_scope"},
         "binds": {"$ref": "#/$defs/binds"},
         "when": {"$ref": "#/$defs/nonblank"},
-        "links": {"$ref": "#/$defs/links"},
+        "links": {"$ref": "#/$defs/fact_links"},
         "citations": {"$ref": "#/$defs/citations_nonempty"}
       },
       "allOf": [
+        {
+          "if": {"properties": {"links": {"contains": {"required": ["use_citations"]}}}},
+          "then": {
+            "required": ["binds"],
+            "properties": {"binds": {"minItems": 1}},
+            "not": {"required": ["state_key"]}
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "links": {"contains": {"properties": {"rel": {"const": "derived_from_history"}}}}
+            }
+          },
+          "then": {
+            "required": ["binds"],
+            "properties": {
+              "statement_kind": {"const": "observation"},
+              "links": {"maxItems": 1},
+              "binds": {"minItems": 1}
+            },
+            "not": {
+              "anyOf": [{"required": ["state_key"]}, {"required": ["depiction_source_id"]}]
+            }
+          }
+        },
         {
           "if": {"properties": {"statement_kind": {"const": "state"}}},
           "then": {
@@ -259,7 +312,7 @@
         "citations"
       ],
       "properties": {
-        "schema": {"const": "curator-fact/6"},
+        "schema": {"const": "curator-fact/7"},
         "record": {"const": "fact"},
         "id": {"$ref": "#/$defs/id_or_slug"},
         "statement_kind": {"$ref": "#/$defs/statement_kind"},
@@ -272,10 +325,21 @@
         "scope": {"$ref": "#/$defs/curator_scope"},
         "binds": {"$ref": "#/$defs/binds"},
         "when": {"$ref": "#/$defs/nonblank"},
-        "links": {"$ref": "#/$defs/links"},
+        "links": {"$ref": "#/$defs/fact_links"},
         "citations": {"$ref": "#/$defs/citations_any"}
       },
       "allOf": [
+        {
+          "if": {"properties": {"links": {"contains": {"required": ["use_citations"]}}}},
+          "then": {"properties": {"binds": {"minItems": 1}}, "not": {"required": ["state_key"]}}
+        },
+        {
+          "properties": {
+            "links": {
+              "not": {"contains": {"properties": {"rel": {"const": "derived_from_history"}}}}
+            }
+          }
+        },
         {
           "if": {"properties": {"statement_kind": {"const": "state"}}},
           "then": {"required": ["state_key"]}
@@ -347,7 +411,7 @@
         "links"
       ],
       "properties": {
-        "schema": {"const": "curator-fact/6"},
+        "schema": {"const": "curator-fact/7"},
         "record": {"const": "article"},
         "slug": {"$ref": "#/$defs/id_or_slug"},
         "title": {"$ref": "#/$defs/nonblank"},
@@ -431,7 +495,14 @@
         "facts": {
           "type": "array",
           "minItems": 2,
-          "items": {"$ref": "#/$defs/submitted_fact"}
+          "items": {
+            "$ref": "#/$defs/submitted_fact",
+            "properties": {
+              "links": {
+                "not": {"contains": {"properties": {"rel": {"const": "derived_from_history"}}}}
+              }
+            }
+          }
         }
       }
     },

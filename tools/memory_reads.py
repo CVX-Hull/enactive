@@ -28,7 +28,7 @@ from pathlib import Path
 from harness.evaluation.core.host import (MEMORY_READ_TOOLS, ToolCall, frame_source, host_facts, memory_reads,
     record_ids, typed_text)
 from harness.evaluation.core.records import open_readonly, read_steps
-from harness.evaluation.core.sources import read_carry, read_host, read_historical_memory, run_archive_entry
+from harness.evaluation.core.sources import JOURNAL_MANIFEST_SCHEMAS, read_carry, read_host, read_historical_memory, run_archive_entry
 
 MEMORY_TOOLS = ('player_memory_append', *MEMORY_READ_TOOLS)
 
@@ -98,11 +98,11 @@ def read_runs(runs: list[Path], clock, before: int, after: int) -> dict:
             authors[actor] = f'{run.name}/{directory.name}'
             for event in events:  # what the model wrote besides its tool calls: counted by the host, never kept
                 progress = event.fields.get('response_progress') if event.type == 'response-complete' else None
-                if isinstance(progress, dict):
+                if isinstance(progress, dict) and event.fields.get('purpose') != 'reflection':
                     responses += 1
                     with_text += bool(progress.get('content_bytes'))
                     with_reasoning += bool(progress.get('reasoning_bytes'))
-        carry = read_carry(run, historical=run_archive_entry(run) is not None)
+        carry = read_carry(run, historical=entry is not None and entry.combination.versions['manifest'] not in JOURNAL_MANIFEST_SCHEMAS)
         facts = host_facts(tuple(host), host)
         traces += len(host)
         calls += len(facts.calls)
@@ -136,7 +136,7 @@ def read_runs(runs: list[Path], clock, before: int, after: int) -> dict:
                     age_game_seconds=records[-1]['age_game_seconds']))
             finish = finishes.get(call.actor)
             reads.append(dict(run=run.name, actor=names[call.actor], successor=order.index(call.actor) > 0,
-                tool=call.tool, arguments=call.arguments, request=read.request, actor_requests=read.actor_requests,
+                tool=call.tool, arguments=call.arguments, history=call.history, request=read.request, actor_requests=read.actor_requests,
                 wall=iso(call.wall), game_time=clock(call.wall), records=records,
                 references=[dict(request=None if r.call.decision is None else r.call.decision - first + 1,
                     record=r.record_id, how=r.how, detail=r.detail, repeated=r.repeated) for r in read.references],

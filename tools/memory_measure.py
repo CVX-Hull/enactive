@@ -202,7 +202,11 @@ def recorded_frames(runs: Sequence[Path], min_changed: float = 0.0) -> tuple[dic
     for directory in runs:
         if HELD_OUT in Path(directory).resolve().parts:
             raise MeasureError(f'{directory}: the held-out lineage is not read for the memory measure')
-    lineage, actors = read_lineage(runs)
+    from harness.evaluation.core.sources import EvaluationError
+    try:
+        lineage, actors = read_lineage(runs)
+    except EvaluationError as exc:
+        raise MeasureError(f'Measurement requires {DELIVERY_VERSIONS} ({exc})') from exc
     offsets = {run.name: run.offset for run in lineage}
     names = {(actor.run, actor.actor): actor.name for actor in actors}
     frames: dict[str, list[Frame]] = {}
@@ -616,18 +620,19 @@ def build_items(run: Path, annotators: Sequence[str], matches: Path) -> dict:
 # --- the facts to judge -------------------------------------------------------------------------------------------------
 
 ARCHIVED_DELIVERY_SCHEMAS = {
+    'campaign-run/14': 'delivered-knowledge/4',
     'campaign-run/13': 'delivered-knowledge/3',
     'campaign-run/10': 'delivered-knowledge/1',
     'campaign-run/7': 'delivered-knowledge/1',
 }
 DELIVERY_MANIFESTS = (MANIFEST_SCHEMA, *ARCHIVED_DELIVERY_SCHEMAS)
-DELIVERY_VERSIONS = f'{MANIFEST_SCHEMA} or indexed historical /13, /10 or /7'
+DELIVERY_VERSIONS = f'{MANIFEST_SCHEMA} or indexed historical /14, /13, /10 or /7'
 
 
 def build_facts(run: Path, runs: Sequence[Path]) -> dict:
     """Build judged-facts from delivered data and the order of actual player exposures."""
     from harness.evaluation.core.host import host_facts, returned_records
-    from harness.evaluation.core.sources import archive_entry, is_delivered_exposure, read_host, read_manifest
+    from harness.evaluation.core.sources import archive_entry, background_requests, is_delivered_exposure, read_host, read_manifest
     from harness.player.knowledge import SCHEMA
     from tools.knowledge_export import units, selection_matches
     admissions, recall_events = {}, []
@@ -637,7 +642,7 @@ def build_facts(run: Path, runs: Sequence[Path]) -> dict:
         knowledge_schema = SCHEMA if schema == MANIFEST_SCHEMA else ARCHIVED_DELIVERY_SCHEMAS.get(schema)
         if knowledge_schema is None:
             raise MeasureError(f'{directory}: delivery requires {DELIVERY_VERSIONS}')
-        scoped = schema in (MANIFEST_SCHEMA, 'campaign-run/13')
+        scoped = schema in (MANIFEST_SCHEMA, 'campaign-run/14', 'campaign-run/13')
         if scoped and manifest.get('live_knowledge_updates') is True:
             # The judged facts are the frozen file's; a version adopted during play delivers facts outside it.
             raise MeasureError(f'{directory}: the facts to judge are those of the frozen delivered file; '
@@ -667,7 +672,7 @@ def build_facts(run: Path, runs: Sequence[Path]) -> dict:
         host, names = {}, {}
         for actor_dir in sorted((directory/'actors').iterdir()):
             if not (actor_dir/'host.jsonl').is_file():continue
-            actor, events = read_host(actor_dir/'host.jsonl', actor_dir.name, archive_entry(manifest))
+            actor, events = read_host(actor_dir/'host.jsonl', actor_dir.name, archive_entry(manifest), session=manifest.get('session'))
             host[actor], names[actor] = events, actor_dir.name
         facts = host_facts(tuple(host), host)
         entries = {}
@@ -678,11 +683,12 @@ def build_facts(run: Path, runs: Sequence[Path]) -> dict:
             entry.update(briefing='', reminders=[])
             exposed, last = {}, 0
             recalls = {}
+            background = background_requests(events)
             calls = {(c.request_id,c.tool_call_id):c for c in facts.calls if c.actor == actor}
             for event in events:
                 fields = event.fields
                 if event.type == 'knowledge-delivery':
-                    if not is_delivered_exposure(fields, host_telemetry):
+                    if not is_delivered_exposure(fields, host_telemetry, background):
                         continue
                     kind = fields['kind']
                     delivered_facts = sorted(set(fields.get('fact_ids', ())) & available)
@@ -700,7 +706,7 @@ def build_facts(run: Path, runs: Sequence[Path]) -> dict:
                     if call is not None:
                         # The result completes this player decision before the next request can use it.
                         last = max(last,call.decision or 0)
-                        # Compact `player-knowledge/4` query hits carry `hits` (never `records`), so `returned_records`
+                        # Compact knowledge query hits carry `hits` (never `records`), so `returned_records`
                         # ignores them without promoting hits to `'read'` or pre-populating `'index'`.
                         if call.tool in ('player_knowledge_read','player_knowledge_query') and not call.error:
                             for record in returned_records(call):

@@ -7,7 +7,7 @@ docs/contracts/evaluation-record.md): each value carries its source and confiden
 evaluator still accepts no run or claim. Acceptance stays with frames, receipts, review
 and the issue's decision rule.
 
-host-summary selects current player-host/13 (telemetry version 13) files, actor directories or campaign
+host-summary selects current player-host/14 (telemetry version 14) files, actor directories or campaign
 folders (4096 files / 8 GiB; 64 MiB per line; two million lines per trace); an older trace is read only inside
 the run directory of a session the closed archive index lists.
 control-summary selects 1..32 computer-session/1 databases/directories (512 MiB
@@ -17,8 +17,9 @@ under --root with the named game binding; it reuses the host and control summari
 latency and delivery counts. evaluate-runs does the same for every run directory (one that
 holds a manifest.json) below one directory, taking each run's memory store from --memory-dir
 (player-memory-<run>.sqlite3) or its manifest, and the operator labels of an archived
-campaign-run/4 run from the closed archive index data/evaluation/archive-sessions.json (keyed by session
-ID; it lists the only campaign-run/4 sessions the evaluator reads). evaluate-lineage takes one lineage's admission run
+campaign-run/4 run from the closed archive index data/evaluation/archive-sessions.json (keyed by session).
+This index also admits exact historical tuples, including the sealed campaign-run/14 runs. Unlisted sessions
+require campaign-run/15. evaluate-lineage takes one lineage's admission run
 directories in order, scores any without a record as evaluate-run does, and writes the lineage's
 continuity rows into each record. evaluate-compare reads evaluation
 records and prints Kaplan-Meier curves, restricted mean survival to --horizon hours, bootstrap

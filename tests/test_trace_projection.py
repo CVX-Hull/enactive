@@ -71,7 +71,7 @@ def make_session(root: Path, name='s1') -> Path:
              result=dict(isError=False, content=[dict(type='text', text=json.dumps(dict(
                  schema='player-computer-result/1', operation_id='op2', status='completed', token=TOKEN,
                  base_url=BASE_URL, source=dict(source_id=f'{"a"*32}-3'))))])),
-        dict(type='response-complete', usage=dict(input=1), route=BASE_URL),
+        dict(type='response-complete', purpose='player', usage=dict(input=1), route=BASE_URL),
     ]
     (actor_dir/'host.jsonl').write_text('\n'.join(json.dumps(e) for e in events))
     (session/'contexts'/'ctx.json').write_text(json.dumps(dict(
@@ -321,7 +321,7 @@ def test_projection_records_verified_session_labels_from_two_worlds(tmp_path, la
 def test_sealed_version_ten_package_supplies_no_world(tmp_path, lineage, admission):
     session = make_long_session(tmp_path, steps=1, actors=('001',))
     record_package(session, schema='campaign-run/10', labels=dict(lineage=lineage, admission=admission))
-    entry, = project([session], tmp_path/'trace')['sessions']
+    entry, = project([session], tmp_path/'trace', offline_archive=True)['sessions']
     assert (entry['world'], entry['lineage'], entry['admission'], entry['label_check'], entry['label_error']) == (
         None, lineage, admission, None, None)
 
@@ -337,7 +337,7 @@ def test_archived_labels_require_closed_archive_index(tmp_path, schema, indexed_
     unindexed = make_long_session(tmp_path, 'unindexed', steps=1, actors=('001',), session_id='c' * 32)
     record_package(unindexed, schema=schema, session_id='c' * 32,
                    labels=dict(world='secret-world', lineage='secret-lineage', admission=1))
-    ok, refused = project([indexed, unindexed], tmp_path/'trace')['sessions']
+    ok, refused = project([indexed, unindexed], tmp_path/'trace', offline_archive=True)['sessions']
     assert (ok['world'], ok['lineage'], ok['admission'], ok['label_check']) == ('campground', 'survivor', 1, None)
     assert ok['context'] == (context or {})
     assert (refused['world'], refused['lineage'], refused['admission'], refused['label_check']) == (
@@ -360,8 +360,8 @@ def refresh_launch_digest(session: Path) -> None:
     launch.write_text(json.dumps(opening))
 
 
-def record_package(session: Path, *, labels, schema='campaign-run/14', session_id=SESSION_ID, context=None):
-    if schema != 'campaign-run/14':
+def record_package(session: Path, *, labels, schema='campaign-run/15', session_id=SESSION_ID, context=None):
+    if schema != 'campaign-run/15':
         shared_record_package(session, labels=labels, schema=schema, session_id=session_id, context=context)
         return
     shared_record_package(session, labels=labels, schema=schema, session_id=session_id)
@@ -461,7 +461,7 @@ def test_unusable_label_evidence_files_keep_the_trace_and_no_labels(
 
 
 @pytest.mark.parametrize('file,field,value,check,diagnostic', [
-    ('manifest.json', 'schema', 'campaign-run/9', 'manifest-schema', 'unsupported run package manifest schema'),
+    ('manifest.json', 'schema', 'campaign-run/999', 'manifest-schema', 'unsupported run package manifest schema'),
     ('manifest.json', 'session', 'private-diagnostic-sentinel', 'manifest-session',
      'manifest session differs from sealed session'),
     ('watch-start.json', 'schema', 'private-diagnostic-sentinel', 'supervisor-digest',
@@ -706,3 +706,66 @@ def test_secret_in_journal_fails_closed(tmp_path):
     with pytest.raises(ProjectionError, match='Secret guard'):
         project([session], tmp_path/'trace', journal=journal)
     assert no_output(tmp_path)
+
+
+@pytest.mark.parametrize('by', ('history_id', 'history_key', 'history_topic'))
+def test_explicit_history_is_closed_in_trace_and_journal(tmp_path, by):
+    session = make_session(tmp_path)
+    actor = session/'actors'/'001'
+    journal = tmp_path/'journal.sqlite3'
+    make_journal(journal)
+    private = 'historical private sentinel'
+    args = dict(by=by, id_or_title=private, intent=private, cites=[private])
+    result = dict(schema='player-knowledge/5', resolution='history', resolved_from=None, grants_authority=False,
+                  by=by, version='v7', identity=private, records=[dict(text=private)], more=True)
+    with sqlite3.connect(journal) as db:
+        db.execute('INSERT INTO calls VALUES(?,?,?,?)', ('history-call', 'actor', 'player_knowledge_read', json.dumps(args)))
+    events = [
+        dict(type='tool-start', request_id='request-1', tool_call_id='history-call', tool='player_knowledge_read', arguments=args),
+        dict(type='tool-result', request_id='request-1', tool_call_id='history-call', result=dict(structuredContent=result)),
+        dict(type='request-start', request_id='request-2', purpose='reflection'),
+        dict(type='tool-start', request_id='request-2', tool_call_id='private-reflection', tool='player_hint',
+             arguments=dict(text=private)),
+        dict(type='working-state-reflection', request_id='request-2', result=private),
+    ]
+    with (actor/'host.jsonl').open('a') as stream:
+        stream.write('\n' + ''.join(json.dumps(event) + '\n' for event in events))
+    out = tmp_path/'trace'
+    project([session], out, journal=journal)
+    calls = [json.loads(line) for line in (out/session.name/'001'/'tools.jsonl').read_text().splitlines()]
+    call, = [call for call in calls if call['tool'] == 'player_knowledge_read']
+    assert call['arguments'] == {'by': by}
+    assert call['outcome'] == {'history': dict(version='v7', by=by, record_count=1, more=True, outcome='ok')}
+    journal_call = json.loads((out/'journal.json').read_bytes())['calls'][-1]
+    assert journal_call['arguments'] == {'by': by}
+    assert private.encode() not in all_bytes(out)
+
+
+def test_wave_two_archive_labels_require_explicit_offline_projection(tmp_path):
+    session_id = 'f92b35a8c21d725d3a456da073f92b2b'
+    session = make_long_session(tmp_path, steps=1, actors=('001',), session_id=session_id)
+    record_package(session, schema='campaign-run/14', session_id=session_id, context={},
+                   labels=dict(world='sealed-world', lineage=None, admission=None))
+    live = tmp_path/'live'
+    with pytest.raises(ProjectionError, match='obsolete campaign-run/14'):
+        project([session], live)
+    assert not live.exists()
+    offline, = project([session], tmp_path/'offline', offline_archive=True)['sessions']
+    assert offline['label_check'] is None and offline['world'] == 'sealed-world'
+    assert list((tmp_path/'offline'/'frames').glob('*.png'))
+
+
+def test_live_projection_refuses_an_indexed_archive_with_no_manifest(tmp_path):
+    session_id = 'f92b35a8c21d725d3a456da073f92b2b'
+    session = make_long_session(tmp_path, steps=1, actors=('001',), session_id=session_id)
+    assert not (session/'manifest.json').exists()
+    live = tmp_path/'live'
+    with pytest.raises(ProjectionError, match='requires explicit offline archive projection'):
+        project([session], live)
+    assert not live.exists()
+
+    offline = tmp_path/'offline'
+    entry, = project([session], offline, offline_archive=True)['sessions']
+    assert entry['label_check'] == 'manifest-schema'
+    assert entry['actors'][0]['frames'] == 1
+    assert len(list((offline/'frames').glob('*.png'))) == 1

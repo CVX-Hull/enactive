@@ -25,11 +25,12 @@ world-scoped articles, all carrying `scope.ruleset == "standard"`,
 [live validation #963](../acceptance/2026-11-25-wave3-wave4-live-validation-963.md))
 and one multi-day standard-build campaign
 ([#998](../acceptance/2026-11-26-multi-day-standard-build-campaign-998.md)).
-The current `curator-knowledge/5` (`curator-fact/6` keyed inertial fluents, kinematic
-anchors and sparse `frame_clocks`, five-value `statement_kind`, two-strength `depends_on`,
-deterministic hygiene worklist) and `delivered-knowledge/4` formats are verified by
-offline fixture, gate, exporter, retrieval-replay and stand-in suites; fresh-world live
-validation and a multi-actor live handoff on `curator-knowledge/5` remain unexercised.
+The current `curator-knowledge/6` store uses `curator-fact/7` facts and article revisions.
+Dated facts keep support tied to witnessed use. Keyed projections track current readings.
+Grooming and hygiene can extract an observation from documented history on a verified
+publication lineage. Player delivery uses `delivered-knowledge/5`, with an archive for
+explicit historical lookup. The tagged gate, scoped exporter and staged validator have
+offline coverage. [Curator contract](../contracts/curator.md)
 Field-weighted BM25 + 1-hop ranking was evaluated offline on projected `#889`/`#896-b`
 `delivered-knowledge/2` exports
 ([retrieval baseline #936](../acceptance/2026-11-24-wave3-retrieval-baseline-and-curator-recount-936.md))
@@ -53,7 +54,7 @@ flowchart LR
   end
   W -->|"Submission"| G["Gate, curator-gate/2<br/>Pure checks, scopes, fixed point"]
   Q -->|"Submission"| G
-  G -->|"Publishes"| K["Knowledge repository<br/>curator-knowledge/5, curator-fact/6<br/>Version tag vN"]
+  G -->|"Publishes"| K["Knowledge repository<br/>curator-knowledge/6, curator-fact/7<br/>Version tag vN"]
   O["Operator restore<br/>of a compatible snapshot"] --> G
   K -->|"Runner exports confirmed live version,<br/>for package world, lineage and context"| D["delivered/vN.json"]
   K -->|"Runner writes unbroken confirmed coverage"| C["delivered/covered-prefix.json"]
@@ -211,7 +212,7 @@ When the package sets [`live_knowledge_updates`](../operations/campaign-run.md#l
 the [runner process](../../tools/curator_host/live_runner.py) looks once after each
 poll that returned for a newly confirmed version. It exports the highest confirmed
 publication that is not a restore and is above the last version it exported, restarts
-included, as `delivered-knowledge/4` for the package's world, lineage and context. It writes the file whole
+included, as `delivered-knowledge/5` for the package's world, lineage and context. It writes the file whole
 to `curator-runner/delivered/vN.json` (temporary name, sync, rename), so the driver
 never sees a partial file. A failed export is reported on stderr once per version and
 error and tried again at the next poll. The runner reads `live_knowledge_updates`
@@ -279,7 +280,7 @@ for discovery. Authoring details are in the [shared prompt](../../tools/curator_
 slot-based contradiction witnesses, direct alias candidates, grouped review findings and
 changed-reading cues. Its literal-reading parser and direct-identity matcher use English-only
 patterns. The live runner uses its digest of actionable text work to schedule bounded hygiene
-passes. The gate restricts live narrowing to keep world-bound or keyed facts out of the operation
+passes. The gate restricts live narrowing to keep world-bound, keyed or anchored facts out of the operation
 and keeps evidence-backed link repair available at the boundary. [Hygiene worklist and session authority](../contracts/curator.md#admission-and-grooming)
 
 A curator variant is scored on sealed development admissions by comparing its published

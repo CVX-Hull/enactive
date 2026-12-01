@@ -12,9 +12,10 @@ import { estimateContextTokens, estimateMessageTokens } from '@earendil-works/pi
 import { McpClient, StdioTransport, toLlmContent } from '@earendil-works/pi-mcp';
 import { validateKnowledge, updateDelivery, updateEntry, coverageEntry,
   openingBriefing, cutKnowledge, cutMarker, representsUpdate,
-  redactDeliveryForTelemetry, versionNumber } from './knowledge.mjs';
-import { advanceAgendaCut, agendaForPrompt, agendaPromptBlock, agendaRefSet, agendaToolParameters, applyAgendaTool,
-  emptyAgenda, validateAgenda } from './agenda.mjs';
+  HISTORY_MODES, redactDeliveryForTelemetry, validKnowledgeResult, versionNumber } from './knowledge.mjs';
+import { advanceWorkingStateCut, applyReflectionBatch, boardEvidence, boardProjection, boardSeeds, BoardError,
+  classifySourcePins, emptyWorkingState, evaluateBoard, prepareLifecycleBoard, validateWorkingState,
+  reconcilePendingLifecycleBoard, validateWorkingStatePayload, workingStateSchema, workingStateSha256 } from './working-state.mjs';
 
 export const INPUT_LIMIT_BYTES = 1_048_576;
 export const CONTROL_LIMIT_BYTES = 4096;
@@ -98,11 +99,18 @@ function listenControl(input, session, actorId, accept, fail) {
 /** One frozen route, without credential values, ambient discovery or effort clamping. */
 export function validateConfiguration(configuration, selectedModel, effort) {
   bounded(configuration);
-  closed(configuration, ['schema', 'model', 'api_key_env', 'max_context_images', 'context_image_block', 'request_timeout_seconds', 'service_tier', 'context_reserve_tokens', 'spend_limit_usd', 'unpriced_request_usd', 'context_cut', 'endpoint_costs']);
-  requireThat(configuration.schema === 'player-host/13');
+  closed(configuration, ['schema', 'model', 'api_key_env', 'max_context_images', 'context_image_block', 'request_timeout_seconds', 'service_tier', 'context_reserve_tokens', 'spend_limit_usd', 'unpriced_request_usd', 'context_cut', 'endpoint_costs', 'reflection']);
+  requireThat(configuration.schema === 'player-host/14');
   // Positive decimal text for this actor's spend limit and one in-flight request allowance.
   const spendLimit = amountFromText(configuration.spend_limit_usd), bound = amountFromText(configuration.unpriced_request_usd);
   requireThat(spendLimit !== null && spendLimit[0] > 0n && bound !== null && bound[0] > 0n);
+  try { validateWorkingStatePayload('reflection_config', configuration.reflection); }
+  catch { throw new HostError('invalid-configuration'); }
+  if (configuration.reflection !== null) {
+    const cap = amountFromText(configuration.reflection.spend_cap_usd);
+    const [subcap, minimum] = alignedUnits(cap, bound), [subcapUnits, limitUnits] = alignedUnits(cap, spendLimit);
+    requireThat(subcap >= minimum && subcapUnits < limitUnits);
+  }
   requireThat(/^[A-Za-z_][A-Za-z0-9_]*$/.test(configuration.api_key_env ?? '') && !AMBIENT_PROVIDER_SETTINGS.includes(configuration.api_key_env));
   requireThat(Number.isSafeInteger(configuration.max_context_images) && configuration.max_context_images > 0);
   requireThat(Number.isSafeInteger(configuration.context_image_block) && configuration.context_image_block > 0
@@ -384,6 +392,18 @@ export function projectToolResultForTelemetry(result) {
 /** The full record of a result the tool server shortened for the model: its structured content (the operation
  * record of a computer observe, input or handoff). Null for a result the model reads whole. */
 const resultRecord = result => object(result?.structuredContent) ? result.structuredContent : null;
+function toolRecord(result) {
+  if (resultRecord(result)) return result.structuredContent;
+  try { return JSON.parse(result.content?.find(part => part.type === 'text')?.text); }
+  catch { return null; }
+}
+const historyMode = (name, args) => name === 'player_knowledge_read' && HISTORY_MODES.includes(args?.by) ? args.by : null;
+function historyTelemetry(result, by) {
+  const value = toolRecord(result);
+  const ok = !result.isError && value?.resolution === 'history' && value.by === by && validKnowledgeResult(value);
+  return {history:{version:ok ? value.version : null, by, record_count:ok ? value.records.length : 0,
+    more:ok ? value.more : false, outcome:ok ? 'ok' : 'error'}};
+}
 
 /** Source identity of a computer/source tool result, else null: `source.source_id` of its full record, or of its
  * JSON text where the model reads the result whole (`computer_result`, `player_source`). */
@@ -420,7 +440,7 @@ function uncertainDelivery(result, record) {
 }
 /** Calls that may still follow an uncertain input in its turn: collection, reads and the input stop. */
 const AFTER_UNCERTAIN_INPUT = new Set(['computer_result', 'player_result', 'player_source', 'player_knowledge_read',
-  'player_knowledge_query', 'player_agenda', 'computer_stop']);
+  'player_knowledge_query', 'computer_stop']);
 
 function assistantNarration(content) {
   const bytes = Buffer.from((content ?? []).filter(part => part.type === 'text').map(part => part.text).join('\n'));
@@ -851,21 +871,61 @@ export async function runHost(options) {
       if (typeof sink[key] === 'number' && Number.isFinite(sink[key]) && sink[key] >= 0) outputStats[key] = (outputStats[key] ?? 0) + sink[key];
     }
   };
-  let agent, client, transport, fatal, closing = false, requests = 0, requestId, requestTimer, requestInFlight = false, requestUsageAvailable = false, requestReportedCost = null;
-  // Every HTTP attempt gets a response-complete record. Only provider prices debit the dollar limit.
-  // A completed attempt without a usable price stays unknown and remains in the observed count.
+  let agent, client, transport, fatal, closing = false, startedHost = false, requests = 0, playerRequests = 0;
+  let requestId, requestTimer, requestInFlight = false, requestUsageAvailable = false, requestReportedCost = null;
+  let foregroundBoundary;
   let spent = [0n, 0], unpricedRequests = 0, spendLimit, unpricedBound;
-  let knowledge, lastAnnouncedKnowledge, boundaryKnowledge, finishReserve, agenda = emptyAgenda();
-  const earnedRefs = new Set();
-  const earnKnowledgeRefs = version => {
-    for (const article of version.articles) earnedRefs.add(article.id);
-    for (const fact of version.facts) {
-      earnedRefs.add(fact.id);
-      if (fact.state_key) earnedRefs.add(fact.state_key);
-      for (const id of fact.citation_source_ids) earnedRefs.add(id);
+  let knowledge, lastAnnouncedKnowledge, boundaryKnowledge, finishReserve, workingState = emptyWorkingState();
+  let pendingBoard, prefixBoard, requestBoard, wrapUpBoard = false;
+  const visibleBoards = new Map();
+  const reflectionCommits = [];
+  const issuedSources = new Set();
+  const evidenceBySnapshot = new WeakMap();
+  const evidence = (target = knowledge) => {
+    const cached = evidenceBySnapshot.get(target);
+    if (cached?.issued === issuedSources.size) return cached.value;
+    const indexed = new Set([...options.workingStateSources?.indexed ?? [], ...issuedSources]);
+    const available = new Set([...options.workingStateSources?.available ?? [], ...issuedSources]);
+    const classified = classifySourcePins(indexed, {
+      session:options.session, issued:issuedSources, indexed, available, knowledge:target,
+    });
+    const value = boardEvidence(target, classified.retrievable);
+    evidenceBySnapshot.set(target, {issued:issuedSources.size, value});
+    return value;
+  };
+  const commitBoard = (change, cause, request, tool = null, base = workingState.version) => {
+    if (cause === 'reflection') {
+      const prior = new Map(workingState.nodes.map(node => [node.id, node.rev]));
+      const ids = change.state.nodes.filter(node => node.rev !== prior.get(node.id)).map(node => node.id);
+      reflectionCommits.push({version:change.state.version, ids});
     }
-    for (const id of [...Object.keys(version.history.replaced), ...version.history.retracted, ...version.history.ended])
-      earnedRefs.add(id);
+    workingState = change.state;
+    const sha = workingStateSha256(workingState);
+    emit('working-state-commit', {actor_id:options.actorId, cause, base_version:base, version:workingState.version,
+      cut_count:workingState.cut_count, active_count:evaluateBoard(workingState).activeCount,
+      tombstone_count:workingState.tombstones.length, changed_nodes:change.changedNodes,
+      working_state_sha256:sha, request_id:request, tool_call_id:tool});
+    return sha;
+  };
+  const showBoard = state => {
+    visibleBoards.set(state.version, state);
+    if (visibleBoards.size > 2) visibleBoards.delete(visibleBoards.keys().next().value);
+  };
+  const boardNotice = (state, target = knowledge) =>
+    `Strategic Board (fallible, no authority): ${JSON.stringify(boardProjection(state, evidence(target)))}`;
+  const reflectionTriggers = new Set();
+  let reflection, reflectionRequests = 0, reflectionExposure = [0n, 0], reflectionFenced = false;
+  const zero = [0n, 0];
+  const attemptExposure = () => [unpricedBound[0] * BigInt(unpricedRequests), unpricedBound[1]];
+  const exposure = () => addAmounts(addAmounts(spent, attemptExposure()), reflection ? unpricedBound : zero);
+  const fenceReflection = (reason = 'fenced', permanent = true) => {
+    if (permanent) wrapUpBoard = true;
+    reflectionFenced = true;
+    reflectionTriggers.clear();
+    if (reflection) {
+      reflection.controller.abort();
+      reflection.close(reason === 'timeout' ? 'failed' : 'discarded', reason);
+    }
   };
   // `projectedOmissions` is how many images the last request's projection omitted from its active history.
   let briefing, currentBriefingTokens, cutState, cutRestored = false, projectedOmissions = 0;
@@ -1043,6 +1103,7 @@ export async function runHost(options) {
   let placedNotices = [];
   const recentCalls = new Set();
   const recentReads = new Set();
+  const historyCalls = new Set(), historicalResults = new WeakSet();
   const intentByResult = new WeakMap(), dispatchedIntents = new Map();
   const settleDeliveries = (outcome, receivingId) => {
     for (const {value, target} of logicalDeliveries.splice(0)) {
@@ -1081,7 +1142,9 @@ export async function runHost(options) {
   const stop = reason => {
     if (fatal) return;
     fatal = reason;
-    emit('abort', {reason, request_id:requestId, response_progress:progressSnapshot()});
+    fenceReflection(reason.includes('timeout') ? 'timeout' : 'fenced');
+    foregroundBoundary?.resolve();
+    if (startedHost) emit('abort', {reason, request_id:requestId, response_progress:progressSnapshot()});
     stopped.abort();
     releaseInitialControl();
     agent?.abort();
@@ -1100,12 +1163,12 @@ export async function runHost(options) {
   const cancellation = () => stop('cancelled');
   let reserveReached = false;
   const reserveWaitMs = options.spendReserveWaitMs ?? 2000;
-  const admitsOrdinary = () => lessThan(addAmounts(spent, addAmounts(finishReserve, unpricedBound)), spendLimit);
+  const admitsOrdinary = () => lessThan(addAmounts(exposure(), addAmounts(finishReserve, unpricedBound)), spendLimit);
   const admitPlayer = async projectedControl => {
     const signal = projectedControl ? stopped.signal : AbortSignal.any([stopped.signal, controlAccepted.signal]);
     const ready = () => {
       if (fatal) throw new HostError(fatal);
-      if (!lessThan(spent, spendLimit)) throw new HostError('spend-limit');
+      if (!lessThan(exposure(), spendLimit)) throw new HostError('spend-limit');
       return control && projectedControl !== control.id ? 'superseded' : null;
     };
     const reason = ready();
@@ -1113,6 +1176,7 @@ export async function runHost(options) {
     if (projectedControl || admitsOrdinary()) return null;
     if (!reserveReached) {
       reserveReached = true;
+      fenceReflection();
       emit('spend-reserve-reached', {actor_id:options.actorId, spent_usd:amountText(spent),
         spend_limit_usd:amountText(spendLimit), finish_reserve_usd:amountText(finishReserve), unpriced_bound_usd:amountText(unpricedBound)});
     }
@@ -1139,7 +1203,7 @@ export async function runHost(options) {
   }
   function settlePlayerAttempt(message) {
     const reported = amountText(requestReportedCost);
-    emit('response-complete', {request_id:requestId, model:message.model, provider:message.provider,
+    emit('response-complete', {request_id:requestId, purpose:'player', model:message.model, provider:message.provider,
       reported_provider:responseProgress?.reported_provider ?? null, stop_reason:message.stopReason,
       usage_available:requestUsageAvailable, usage:requestUsageAvailable ? message.usage : null,
       cost_source:requestUsageAvailable ? 'configured-rates' : null, reported_cost_usd:reported,
@@ -1156,8 +1220,8 @@ export async function runHost(options) {
     deadlineTimer = setTimeout(() => stop('host-timeout'), totalMs);
     options.signal?.addEventListener('abort', cancellation, {once:true});
     if (options.signal?.aborted) stop('cancelled');
-    try { agenda = validateAgenda(options.agenda === undefined ? emptyAgenda() : options.agenda); }
-    catch { throw new HostError('invalid-agenda'); }
+    try { workingState = validateWorkingState(options.workingState ?? emptyWorkingState()); }
+    catch { throw new HostError('invalid-working-state'); }
     const configuration = validateConfiguration(options.configuration, options.model, options.effort);
     const mcp = validateMcpConfiguration(options.mcpConfig);
     requireThat(identity(options.session) && identity(options.actorId) && options.control?.on
@@ -1165,9 +1229,8 @@ export async function runHost(options) {
     requireThat(typeof options.prompt === 'string' && typeof options.context === 'string', 'invalid-input');
     bounded(options.prompt); bounded(options.context);
     requireThat(options.knowledgeUpdates == null || text(options.knowledgeUpdates), 'invalid-input');
-    for (const ref of agendaRefSet(agenda)) earnedRefs.add(ref);
+    if (fatal) throw new HostError(fatal);
     knowledge = lastAnnouncedKnowledge = boundaryKnowledge = validateKnowledge(options.knowledge);
-    earnKnowledgeRefs(knowledge);
     if (options.knowledgeUpdates) {
       // Refreshes start now, on a timer and after each player response; none keeps the process alive.
       refreshUpdates();
@@ -1183,7 +1246,9 @@ export async function runHost(options) {
     const warningBand = largerAmount([25n, 2], [workBudget[0] * 15n, workBudget[1] + 2]);
     const spendWarningThreshold = lessThan(workBudget, warningBand) ? workBudget : warningBand;
     unpricedBound = amountFromText(configuration.unpriced_request_usd);
-    emit('host-start', {telemetry_version:13, schema:configuration.schema, session:options.session, actor_id:options.actorId,
+    startedHost = true;
+    emit('host-start', {telemetry_version:14, schema:configuration.schema, session:options.session, actor_id:options.actorId,
+      reflection:configuration.reflection,
       requested_service_tier:configuration.service_tier, model:configuration.model.id, provider:configuration.model.provider,
       api:configuration.model.api, effort:options.effort, max_output_tokens:configuration.model.maxTokens,
       context_window:configuration.model.contextWindow, context_reserve_tokens:configuration.context_reserve_tokens,
@@ -1205,6 +1270,7 @@ export async function runHost(options) {
         stop('invalid-initial-control'); return;
       }
       control = command;
+      fenceReflection();
       cutDemand = [];
       heldCut = undefined;
       controlMessage = userMessage(`${STOP_TEXT}\ncontrol_id: ${control.id}`);
@@ -1232,18 +1298,51 @@ export async function runHost(options) {
     emit('mcp-connected', {child_pid:transport.pid});
     const discovered = await client.listTools({signal:stopped.signal, timeoutMs:mcp.startup_timeout_sec * 1000});
     const names = new Map(discovered.map(tool => [tool.name, tool]));
-    const localNames = ['player_finish', 'player_agenda'];
+    const localNames = ['player_finish'];
     requireThat(names.size === discovered.length && localNames.every(name => !names.has(name))
       && mcp.enabled_tools.every(name => names.has(name)), 'missing-required-tools');
+    const validIntent = intent => typeof intent === 'string' && intent.isWellFormed() && [...intent].length <= 512
+      && [...intent].some(character => character === '\ufeff' || !/[\s\x1c-\x1f\x85]/u.test(character))
+      && !/[\r\n\v\f\x1c-\x1e\x85\u2028\u2029]/u.test(intent);
     const recordIntent = (toolCallId, intent) => {
-      if (typeof intent !== 'string' || !intent.isWellFormed() || [...intent].length > 512
-          || ![...intent].some(character => character === '\ufeff' || !/[\s\x1c-\x1f\x85]/u.test(character))
-          || /[\r\n\v\f\x1c-\x1e\x85\u2028\u2029]/u.test(intent)) return false;
+      if (!validIntent(intent)) return;
       recentCalls.delete(intent);
       recentCalls.add(intent);
       if (recentCalls.size > 5) recentCalls.delete(recentCalls.values().next().value);
       if (configuration.context_cut !== null) dispatchedIntents.set(toolCallId, intent);
-      return true;
+    };
+    const lifecycleError = (tool, tool_call_id, error) => {
+      const reason = error instanceof BoardError || error instanceof HostError ? error.reason : 'working-state-persist-failed';
+      emit('tool-refused', {request_id:requestId, tool_call_id, tool, reason, dispatched:false});
+      return {content:[{type:'text', text:JSON.stringify({error:reason})}], isError:true};
+    };
+    const lifecycle = async (name, toolCallId, args) => {
+      fenceReflection('fenced', false);
+      requireThat(!fatal && !handoff && !finish, 'host-already-stopped');
+      requireThat(!pendingBoard, 'handoff-pending');
+      validateWorkingStatePayload(name, args);
+      requireThat(validIntent(args.intent), 'invalid-intent');
+      const change = prepareLifecycleBoard(workingState, visibleBoards.get(args.board.base_version), args.board,
+        args.summary, evidence(), reflectionCommits);
+      const staged = await options.stageWorkingState?.(change.state);
+      return {change, staged, request:requestId, tool:toolCallId, base:args.board.base_version};
+    };
+    const acceptBoard = async (candidate, cause) => {
+      if (candidate.change.state.cut_count < workingState.cut_count) {
+        // A transport-unknown handoff can outlive prompt cuts before its receipt is collected.
+        candidate.change = reconcilePendingLifecycleBoard(candidate.change.state, workingState);
+        await candidate.staged?.discard();
+        candidate.staged = await options.stageWorkingState?.(candidate.change.state);
+      }
+      await candidate.staged?.commit();
+      if (fatal) throw new HostError(fatal);
+      return commitBoard(candidate.change, cause, candidate.request, candidate.tool, candidate.base);
+    };
+    const discardBoard = async () => {
+      const discarded = pendingBoard;
+      pendingBoard = undefined;
+      await discarded?.staged?.discard();
+      if (!wrapUpBoard) reflectionFenced = false;
     };
     const recordKnowledgeRead = (name, result) => {
       if (!['player_knowledge_read', 'player_knowledge_query'].includes(name)) return;
@@ -1252,7 +1351,7 @@ export async function runHost(options) {
         try { read = JSON.parse(result.content?.find(part => part.type === 'text')?.text); }
         catch { return; }
       }
-      if (read?.schema !== 'player-knowledge/4' || read.grants_authority !== false) return;
+      if (!validKnowledgeResult(read) || read.resolution === 'history') return;
       const rows = name === 'player_knowledge_read' ? read.records : read.hits;
       if (!Array.isArray(rows)) return;
       // Preserve the order of the strongest search hits without letting one query fill the history.
@@ -1267,11 +1366,33 @@ export async function runHost(options) {
     const tools = mcp.enabled_tools.map(name => {
       const schema = names.get(name);
       requireThat(object(schema.inputSchema), 'invalid-mcp-schema');
-      return {name, label:name, description:schema.description ?? name, parameters:Type.Unsafe(schema.inputSchema), async execute(toolCallId, args, signal) {
+      const isHandoff = name === 'player_handoff';
+      const parameters = isHandoff ? workingStateSchema('handoff_arguments') : schema.inputSchema;
+      return {name, label:name, description:isHandoff
+        ? 'Seal this actor for a successor. Confirm or edit the displayed Strategic Board. Summary becomes the situation.'
+        : schema.description ?? name, parameters:Type.Unsafe(parameters), async execute(toolCallId, args, signal) {
         if (fatal || signal?.aborted) throw new HostError(fatal ?? 'cancelled');
-        emit('tool-start', {request_id:requestId, tool_call_id:toolCallId, tool:name, arguments:args});
+        let forwarded = args;
+        if (isHandoff) {
+          try {
+            pendingBoard = await lifecycle('handoff_arguments', toolCallId, args);
+            if (fatal || control || signal?.aborted) {
+              await discardBoard();
+              throw new HostError(fatal ?? 'handoff-superseded');
+            }
+          } catch (error) {
+            if (!pendingBoard && !wrapUpBoard) reflectionFenced = false;
+            return lifecycleError(name, toolCallId, error);
+          }
+          const {summary, intent, cites} = args;
+          forwarded = {summary, intent, ...(cites === undefined ? {} : {cites})};
+        }
+        const by = historyMode(name, args);
+        const logged = isHandoff ? {...(forwarded.cites === undefined ? {} : {cites:forwarded.cites}), intent:forwarded.intent}
+          : by ? {by} : args;
+        emit('tool-start', {request_id:requestId, tool_call_id:toolCallId, tool:name, arguments:logged});
         let result;
-        try { result = await client.callTool(name, args, {signal, timeoutMs:mcp.tool_timeout_sec * 1000}); }
+        try { result = await client.callTool(name, forwarded, {signal, timeoutMs:mcp.tool_timeout_sec * 1000}); }
         catch { stop('mcp-call-failed'); throw new HostError(fatal); }
         if (fatal) throw new HostError(fatal);
         // A stop or an unverified input receipt never permits a stalled inference
@@ -1290,23 +1411,40 @@ export async function runHost(options) {
         const sourceId = resultSourceId(result);
         if (sourceId !== null) {
           sourcesByContent.set(content, sourceId);
-          earnedRefs.add(sourceId);
+          const origin = !result.isError && toolRecord(result);
+          if ((name === 'player_source' && origin?.schema === 'player-source-read/2' && origin.status === 'available')
+              || (['computer_input','computer_observe','computer_result'].includes(name)
+                && origin?.schema === 'player-computer-operation/1' && origin.status === 'completed')) {
+            issuedSources.add(sourceId);
+          }
         }
-        emit('tool-result', {request_id:requestId, tool_call_id:toolCallId, tool:name, result:projectToolResultForTelemetry(result)});
+        emit('tool-result', {request_id:requestId, tool_call_id:toolCallId, tool:name,
+          result:by ? historyTelemetry(result, by) : projectToolResultForTelemetry(result)});
+        let transition;
         try {
-          const transition = inspectHandoff(name, args, result, pendingHandoff, options.session, options.actorId);
+          transition = inspectHandoff(name, args, result, pendingHandoff, options.session, options.actorId);
           if (transition.pending) pendingHandoff = transition.pending;
-          // A definitive refusal of the pending original leaves nothing to collect.
-          if (transition.refused) pendingHandoff = undefined;
-          if (transition.completed) handoff = transition.completed;
-          if (handoff) emit('handoff', {request_id:requestId, tool_call_id:toolCallId, ...handoff, grants_authority:false});
+          if (transition.refused || (isHandoff && result.isError)) {
+            pendingHandoff = undefined;
+            await discardBoard();
+          }
         } catch {
-          // Pi turns thrown tool errors into model-visible results. Latch the
-          // host failure too so incoherent completion cannot schedule more work.
           stop('invalid-handoff-receipt');
           throw new HostError(fatal);
         }
-        if (result.isError !== true && !['refused', 'rejected'].includes(record?.status)) {
+        if (transition.completed) {
+          try {
+            requireThat(pendingBoard, 'invalid-handoff-receipt');
+            const working_state_sha256 = await acceptBoard(pendingBoard, 'handoff');
+            pendingBoard = undefined;
+            handoff = {...transition.completed, working_state_sha256};
+            emit('handoff', {request_id:requestId, tool_call_id:toolCallId, ...handoff, grants_authority:false});
+          } catch (error) {
+            stop(error instanceof HostError ? error.reason : 'working-state-persist-failed');
+            throw new HostError(fatal);
+          }
+        }
+        if (!by && !isHandoff && result.isError !== true && !['refused', 'rejected'].includes(record?.status)) {
           recordIntent(toolCallId, args.intent);
           recordKnowledgeRead(name, result);
         }
@@ -1319,49 +1457,185 @@ export async function runHost(options) {
         return {content, details:undefined, isError:result.isError === true};
       }};
     });
-    tools.push({name:'player_agenda', label:'player_agenda',
-      description:'Read or maintain your working threads across cuts, handoffs, and resumes. Use read, upsert (id, title, status on creation), set_status (id, status), or clear_completed. Cite earned evidence IDs in refs. Only you interpret stop_when.',
-      parameters:Type.Unsafe(agendaToolParameters),
+    tools.push({name:'player_finish', label:'player_finish',
+      description:'End automation when the task is complete, cannot continue, or an accepted stop is complete. Confirm or edit the displayed Strategic Board. Summary becomes the situation. A finish claim does not verify game persistence or native exit.',
+      parameters:Type.Unsafe(workingStateSchema('finish_arguments')),
       async execute(toolCallId, args) {
-        let result;
+        fenceReflection('fenced', false);
+        let candidate;
         try {
-          requireThat(args.intent?.trim(), 'invalid-agenda-intent');
-          result = applyAgendaTool(agenda, args, earnedRefs);
-          requireThat(recordIntent(toolCallId, args.intent), 'invalid-agenda-intent');
+          requireThat(args.disposition === 'external_stop_complete'
+            ? control !== undefined && args.control_id === control.id
+            : args.control_id === null, 'invalid-finish-control');
+          candidate = await lifecycle('finish_arguments', toolCallId, args);
+          if (control && assistantControls.get(dispatchingTurn) !== control.id) throw new HostError('finish-superseded');
+          const working_state_sha256 = await acceptBoard(candidate, 'finish');
+          const {board, summary, ...claim} = args;
+          finish = structuredClone(claim);
+          emit('player-finish', {request_id:requestId, tool_call_id:toolCallId, ...finish, working_state_sha256,
+            player_claim:true, game_persistence:'unverified', native_exit:'unverified'});
+          return {content:[{type:'text', text:'Player finish claim accepted; automation is ending.'}], details:undefined, terminate:true};
         } catch (error) {
-          return {content:[{type:'text', text:JSON.stringify({error:error.message})}], isError:true};
+          await candidate?.staged?.discard();
+          return lifecycleError('player_finish', toolCallId, error);
         }
-        if (result.changed) {
-          agenda = result.agenda;
-          await options.onAgendaChange?.(agenda);
-          emit('player-agenda', {request_id:requestId, tool_call_id:toolCallId, op:args.op, cut_count:agenda.cut_count,
-            thread_count:agenda.threads.length, active_count:agenda.threads.filter(thread =>
-              thread.status === 'active' || thread.status === 'paused').length, agenda});
-        }
-        return {content:[{type:'text', text:JSON.stringify(result.summary)}]};
-      }});
-    tools.push({name:'player_finish', label:'player_finish', description:'Direct player claim that this task is complete or cannot continue, or that accepted automation stop is complete. This stops automation; it certifies neither game persistence nor native exit.',
-      parameters:Type.Unsafe({type:'object', additionalProperties:false, required:['intent', 'disposition', 'report', 'source_ids', 'control_id'], properties:{
-        intent:{type:'string', minLength:1, maxLength:512, pattern:'^[^\\r\\n\\v\\f\\u0085\\u2028\\u2029]+$'},
-        cites:{type:'array', maxItems:16, uniqueItems:true, items:{type:'string', minLength:1, maxLength:128}},
-        disposition:{enum:['task_complete', 'cannot_continue', 'external_stop_complete']}, report:{type:'string', maxLength:8192},
-        source_ids:{type:'array', maxItems:16, uniqueItems:true, items:{type:'string', minLength:1, maxLength:128}},
-        control_id:{anyOf:[{type:'null'}, {type:'string', pattern:'^[a-f0-9]{32}$'}]}}}),
-      async execute(toolCallId, args) {
-        requireThat(!fatal && !handoff && !finish, 'host-already-stopped');
-        // An unresolved handoff may still seal; collect it with computer_result before finishing.
-        requireThat(!pendingHandoff, 'handoff-pending');
-        requireThat(args.intent.trim().length > 0 && args.intent.isWellFormed()
-          && (args.cites ?? []).every(id => id.isWellFormed()), 'invalid-finish');
-        requireThat(args.report.isWellFormed() && args.source_ids.every(id => id.isWellFormed()), 'invalid-finish');
-        requireThat(args.disposition === 'external_stop_complete'
-          ? control !== undefined && args.control_id === control.id
-          : args.control_id === null, 'invalid-finish-control');
-        finish = structuredClone(args);
-        emit('player-finish', {request_id:requestId, tool_call_id:toolCallId, ...finish, player_claim:true, game_persistence:'unverified', native_exit:'unverified'});
-        return {content:[{type:'text', text:'Player finish claim accepted; automation is ending.'}], details:undefined, terminate:true};
       }});
     const model = configuration.model;
+    let reflectionContext, decisions = 0;
+    const reflectionConfig = configuration.reflection;
+    const reflectionCap = reflectionConfig && amountFromText(reflectionConfig.spend_cap_usd);
+    const triggerOrder = ['cut_pending','decision_interval','premise_degraded'];
+    const forkMessages = messages => messages.flatMap(message => {
+      if (message.role === 'toolResult' && historicalResults.has(message.content)) return [];
+      if (message.role === 'system') {
+        const {tools, ...prefix} = message;
+        return [prefix];
+      }
+      if (message.role !== 'assistant') return [message];
+      const content = message.content.filter(part => part.type !== 'toolCall' || !historyMode(part.name, part.arguments));
+      return content.length ? [{...message, content}] : [];
+    });
+    function startReflection() {
+      if (!reflectionConfig || reflectionFenced || reflection || !reflectionContext || !reflectionTriggers.size) return;
+      const triggers = triggerOrder.filter(trigger => reflectionTriggers.has(trigger));
+      reflectionTriggers.clear();
+      const snapshot = workingState, adopted = knowledge;
+      const reserve = addAmounts(reflectionExposure, unpricedBound);
+      const required = addAmounts(exposure(), addAmounts(unpricedBound, addAmounts(unpricedBound, finishReserve)));
+      const summary = {actor_id:options.actorId, triggers, base_version:snapshot.version};
+      if (reflectionRequests >= reflectionConfig.max_requests || lessThan(reflectionCap, reserve) || !lessThan(required, spendLimit)) {
+        emit('working-state-reflection', {...summary, request_id:null, outcome:'skipped', reason:'budget', reserved_usd:'0'});
+        return;
+      }
+      const controller = new AbortController();
+      const job = {controller, id:null, reported:null, usage:null, usageAvailable:false, closed:false,
+        close(outcome, reason, stopReason = 'aborted', change = null) {
+          if (job.closed) return;
+          job.closed = true;
+          clearTimeout(timer);
+          reflection = undefined;
+          if (job.id !== null) {
+            const reported = amountText(job.reported);
+            reflectionExposure = addAmounts(reflectionExposure, reported === null ? unpricedBound : job.reported);
+            emit('response-complete', {request_id:job.id, purpose:'reflection', model:model.id, provider:model.provider,
+              reported_provider:null, stop_reason:stopReason, usage_available:job.usage !== null, usage:job.usage,
+              cost_source:job.usage === null ? null : 'configured-rates', reported_cost_usd:reported, ...countAttempt(job.reported)});
+          }
+          if (reflectionFenced && change) {
+            outcome = 'discarded';
+            reason = 'fenced';
+          } else if (change) commitBoard(change, 'reflection', job.id, null, snapshot.version);
+          emit('working-state-reflection', {...summary, request_id:job.id, outcome, reason,
+            reserved_usd:job.id === null ? '0' : amountText(unpricedBound)});
+        },
+      };
+      reflection = job;
+      const timer = setTimeout(() => {
+        controller.abort();
+        job.close('failed', 'timeout');
+      }, reflectionConfig.timeout_seconds * 1000);
+      const context = reflectionContext;
+      const profile = providerProfile(model);
+      const forkEvidence = evidence(adopted);
+      const instruction = 'Review the same player context and return one Strategic Board reflection batch. '
+        + 'Do not execute tools or game actions. Use only earned references and the displayed revisions. '
+        + 'Return empty ops with the existing situation and its revision if there is no change.';
+      const {archive, history, ...currentKnowledge} = adopted;
+      const sources = currentKnowledge.facts.length + currentKnowledge.articles.length;
+      const prefix = forkMessages(context.messages);
+      const snapshotText = JSON.stringify(snapshot);
+      const withSnapshot = suffix => [...prefix, userMessage(`${instruction}\nBoard: ${snapshotText}\n${suffix}`)];
+      const full = sources && withSnapshot(`Current knowledge: ${JSON.stringify(currentKnowledge)}`);
+      const messages = full && fits(contextTokens(full).tokens) ? full
+        : withSnapshot(openingBriefing(adopted, {workingState:snapshot, evidence:forkEvidence}).text);
+      if (!fits(contextTokens(messages).tokens)) {
+        job.close('failed', 'provider');
+        return;
+      }
+      const run = async () => {
+        try {
+          const apiKey = (options.env ?? process.env)[configuration.api_key_env];
+          const response = profile.stream(model, {...context, tools:[], messages}, {
+            apiKey, env:{}, sessionId:affinityId, signal:controller.signal, maxRetries:0, cacheRetention:'short',
+            maxTokens:model.maxTokens, timeoutMs:reflectionConfig.timeout_seconds * 1000,
+            reasoningEffort:options.effort === 'off' ? undefined : options.effort,
+            onPayload:payload => profile.serviceTier({...payload,
+              // Pi may synthesize declarations for historical calls. Keep their
+              // transcript but expose no callable tools to the reflection model.
+              ...(Object.hasOwn(payload, 'tools') ? {tools:[]} : {}),
+              response_format:{type:'json_schema', json_schema:{
+                name:'working_state_reflection', schema:workingStateSchema('reflection_batch'), strict:false,
+              }},
+            }, configuration.service_tier),
+            fetch:async (url, init) => {
+              // Projection events predict the next foreground ID. The fork
+              // waits for that boundary to claim its ID, without delaying play.
+              if (foregroundBoundary) {
+                const cancelled = Promise.withResolvers();
+                controller.signal.addEventListener('abort', cancelled.resolve, {once:true});
+                try { await Promise.race([foregroundBoundary.promise, cancelled.promise]); }
+                finally { controller.signal.removeEventListener('abort', cancelled.resolve); }
+              }
+              controller.signal.throwIfAborted();
+              requireThat(job.id === null, 'reflection-retry');
+              // The reservation already contributes one background bound to exposure.
+              const pending = requestInFlight ? unpricedBound : zero;
+              if (!lessThan(addAmounts(exposure(), addAmounts(pending, addAmounts(unpricedBound, finishReserve))), spendLimit)) {
+                job.close('skipped', 'budget');
+                throw new Error('reflection-budget');
+              }
+              const payload = providerPayload(init, model.provider, affinityId);
+              job.id = `request-${++requests}`;
+              reflectionRequests++;
+              emit('request-start', {request_id:job.id, purpose:'reflection', logical_request_id:job.id, model:model.id,
+                provider:model.provider, ...payloadSize(payload), payload_bytes:Buffer.byteLength(init.body),
+                payload_sha256:sha256Hex(init.body)});
+              controller.signal.throwIfAborted();
+              emit('request-fetch-start', {request_id:job.id});
+              const result = await (options.fetch ?? globalThis.fetch)(url, init);
+              if (job.closed) {
+                void result.body?.cancel().catch(() => {});
+                throw new Error('reflection-fenced');
+              }
+              emit('response-headers', {request_id:job.id, status:result.status,
+                provider_request_id:diagnosticId(result.headers.get('x-request-id'), apiKey)});
+              if (result.status < 400) return result;
+              const body = await refusalBody(result, controller.signal);
+              try { job.reported = profile.extractCost(job.reported, JSON.parse(body)); } catch {}
+              return new Response(body, {status:result.status, headers:result.headers});
+            },
+            onProviderStreamEvent:chunk => {
+              if (job.closed) return;
+              job.reported = profile.extractCost(job.reported, chunk);
+              const usage = streamUsage(chunk);
+              if (Number.isFinite(usage?.prompt_tokens) && Number.isFinite(usage?.completion_tokens)) job.usageAvailable = true;
+            },
+          });
+          let terminal;
+          for await (const event of response) {
+            if (job.closed) return;
+            if (event.type === 'done' || event.type === 'error') terminal = event;
+          }
+          if (job.closed) return;
+          if (terminal?.type !== 'done') return job.close('failed', 'provider', 'error');
+          if (job.usageAvailable) job.usage = terminal.message.usage;
+          if (adopted !== knowledge) return job.close('discarded', 'stale', terminal.message.stopReason);
+          let change;
+          try {
+            const output = terminal.message.content.filter(part => part.type === 'text').map(part => part.text).join('');
+            if (terminal.message.content.some(part => part.type === 'toolCall') || Buffer.byteLength(output) > 32_768) throw new BoardError('invalid-board');
+            change = applyReflectionBatch(workingState, snapshot, JSON.parse(output), forkEvidence);
+          } catch (error) {
+            return job.close('discarded', error?.reason === 'board-stale' ? 'stale' : 'invalid_batch', terminal.message.stopReason);
+          }
+          const applied = change.state.version !== workingState.version;
+          job.close(applied ? 'applied' : 'unchanged', null, terminal.message.stopReason, applied ? change : null);
+        } catch {
+          if (!job.closed) job.close('failed', 'provider', 'error');
+        }
+      };
+      void run();
+    }
     const project = messages => projectImageContext(messages, configuration.max_context_images,
       configuration.context_image_block, sourceOf);
     const fits = tokens => tokens + model.maxTokens < model.contextWindow;
@@ -1381,10 +1655,10 @@ export async function runHost(options) {
       return 1 + Number(remaining * 2 <= threshold) + Number(remaining * 4 <= threshold)
         + Number(remaining * 8 <= threshold);
     };
-    const tailNotice = (tokens, steps, at, workLeftMs) => {
+    const tailNotice = (tokens, steps, at, workLeftMs, state = workingState, target = knowledge) => {
       const lines = [], kinds = [];
       const room = Math.max(0, model.contextWindow - model.maxTokens - tokens);
-      const [workUnits, spentUnits, remainingScale] = alignedUnits(workBudget, spent);
+      const [workUnits, spentUnits, remainingScale] = alignedUnits(workBudget, exposure());
       const workLeft = largerAmount([0n, 0], [workUnits - spentUnits, remainingScale]);
       const [left, threshold] = alignedUnits(workLeft, spendWarningThreshold);
       const hasHandoff = mcp.enabled_tools.includes('player_handoff');
@@ -1402,6 +1676,7 @@ export async function runHost(options) {
         kinds.push(kind);
         steps[kind] = step;
       };
+      add('orderly_stop', Number(Boolean(control)), () => 'Orderly stop is active. Follow the accepted control ID and finish obligation.');
       add('context-capacity', halvingStep(room, configuration.context_reserve_tokens - model.maxTokens), first => {
         if (!first) return `Host context capacity: about ${room} tokens of room remain before the host must stop.`;
         const support = configuration.context_cut !== null
@@ -1422,12 +1697,15 @@ export async function runHost(options) {
       // Compare the spend steps as exact decimal amounts even on the boundary.
       if (threshold > 0n && left <= threshold) {
         const step = 1 + Number(left * 2n <= threshold) + Number(left * 4n <= threshold) + Number(left * 8n <= threshold);
-        add('spend-limit', step, first => {
+        add(finishReserve[0] > 0n ? 'spend-reserve-reached' : 'spend-limit', step, first => {
           const remaining = `Host spend allowance: about $${amountText(workLeft)} of work budget remains before the ending reserve.`;
           return first ? `${remaining} ${wrapUp}` : remaining;
         });
       }
-      return lines.length ? {at, message:userMessage(lines.join('\n')), kinds, tokens} : null;
+      const board = kinds.some(kind => ['orderly_stop','host-timeout','spend-reserve-reached','spend-limit','context-capacity'].includes(kind))
+        ? state : null;
+      if (board) lines.push(boardNotice(board, target));
+      return lines.length ? {at, message:userMessage(lines.join('\n')), kinds, tokens, board} : null;
     };
     const planRequest = (validated, target, state, fresh, workLeftMs) => {
       const at = validated.length;
@@ -1451,7 +1729,7 @@ export async function runHost(options) {
         for (let i = notices.length - 1; i >= 0; i--) {
           if (pending.has(notices[i].update)) notices.splice(i, 1);
         }
-        const update = updateDelivery(lastAnnouncedKnowledge, target, {agendaRefs:agendaRefSet(agenda)});
+        const update = updateDelivery(lastAnnouncedKnowledge, target, {boardRefs:boardSeeds(workingState, evidence(target)).ids});
         if (update) {
           notices.push({at, message:userMessage(update.text), update});
           deliveries.push({value:update, target});
@@ -1464,7 +1742,8 @@ export async function runHost(options) {
       const priorSteps = {...noticeSteps};
       if (fresh) delete priorSteps['context-capacity'];
       const steps = {...priorSteps};
-      const tail = tailNotice(contextTokens(projection.messages).tokens, steps, at, workLeftMs);
+      const tail = tailNotice(contextTokens(projection.messages).tokens, steps, at, workLeftMs,
+        state === cutState ? workingState : state.boardCut.state, target);
       if (tail) {
         notices.push(tail);
         projection.messages.push(tail.message);
@@ -1505,28 +1784,24 @@ export async function runHost(options) {
       const uncoveredHighMark = Math.min(Math.max(cfg.high_mark, hardLimit - cfg.low_mark), Math.ceil((cfg.high_mark * 5) / 3));
       const uncoveredPressure = before - currentBriefingTokens > uncoveredHighMark;
       const searchKey = JSON.stringify([target.version, coveredVersion, effectiveCoveredOp, cuttable.at(-1)?.end ?? start,
-        uncoveredPressure ? allCuttable.at(-1)?.end ?? start : null, agenda]);
+        uncoveredPressure ? allCuttable.at(-1)?.end ?? start : null, workingState.version]);
       const decision = {triggers:demand, covered_through_operation_id:effectiveCoveredOp,
         knowledge_version:target.version, tokens_before:before, images_before:images};
       const coveredNormal = demand.length && eligible >= cfg.min_free && heldCut?.searchKey !== searchKey;
       const uncoveredNormal = uncoveredPressure && allCuttable.length >= cfg.min_free && heldCut?.searchKey !== searchKey;
       const rescue = !original.fits && allCuttable.length > 0;
       if (coveredNormal || uncoveredNormal || rescue) {
-        let nextAgenda;
-        try { nextAgenda = advanceAgendaCut(agenda); }
-        catch {
-          if (!rescue) {
-            // The next count can add a byte to an exactly full hand-crafted continuation.
-            const reason = 'insufficient-cover';
-            const edge = JSON.stringify([reason, effectiveCoveredOp]);
-            return {plan:original, demand, held:{edge, searchKey}, event:edge === heldCut?.edge ? null :
-              {...decision, outcome:'held-back', reason, available_turns:eligible, min_free:cfg.min_free}};
-          }
-          // Never allow an exactly full starting agenda to block an emergency hard-fit rescue cut.
-          nextAgenda = agenda;
+        let boardCut;
+        try { boardCut = advanceWorkingStateCut(workingState); }
+        catch (error) {
+          if (!(error instanceof BoardError)) throw error;
+          const reason = 'working-state-cut-invalid';
+          const edge = JSON.stringify([reason, effectiveCoveredOp]);
+          return {plan:original, demand, held:{edge, searchKey}, event:edge === heldCut?.edge ? null :
+            {...decision, outcome:'held-back', reason, available_turns:eligible, min_free:cfg.min_free}};
         }
         const {briefing:fresh, changesSince} = cutKnowledge(boundaryKnowledge, target, {
-          recentIntents:[...recentCalls], recentReadIds:[...recentReads], agenda:nextAgenda,
+          recentIntents:[...recentCalls], recentReadIds:[...recentReads], workingState:boardCut.state, evidence:evidence(target),
         });
         const briefingTokens = estimateMessageTokens(userMessage(fresh.text));
         const replacedUpdates = new Set(placedNotices.flatMap(({update}) =>
@@ -1560,9 +1835,9 @@ export async function runHost(options) {
             const uncoveredTurns = Math.max(0, (lastTurnIndex + 1) - coveredOmitted);
             const markerMessage = userMessage(cutMarker({removedTurns, uncoveredTurns, coveredThroughOperationId:effectiveCoveredOp,
               knowledgeVersion:target.version, sourceIds:[...sourceIds], recentIntents:[...recentIntents],
-              changesSince, agenda:agendaForPrompt(nextAgenda)}));
+              changesSince}));
             const state = {cutMessageIndex, firstFreshMessageIndex:validated.length, promptMessage, markerMessage,
-              nextAgenda, replacedUpdates, briefingTokens, removedTurns, uncoveredTurns,
+              boardCut, replacedUpdates, briefingTokens, removedTurns, uncoveredTurns,
               sourceIds:[...sourceIds], recentIntents:[...recentIntents]};
             const plan = planRequest(validated, target, state, fresh, workLeftMs);
             const reduces = plan.estimate.tokens < before;
@@ -1612,6 +1887,7 @@ export async function runHost(options) {
     };
     let canonicalLength;
     const prepareRequest = async messages => {
+      foregroundBoundary ??= Promise.withResolvers();
       // Steering wakes Pi if the accepted command arrived during inference. The host places the
       // canonical control message itself, including when it supersedes a body still in backoff.
       const validated = messages.filter(message => message !== controlMessage);
@@ -1647,13 +1923,24 @@ export async function runHost(options) {
       }
       choice ??= planVersion(validated, knowledge, workLeftMs);
       const {plan} = choice;
-      if (target !== knowledge) earnKnowledgeRefs(target);
+      if (target !== knowledge) {
+        const readyPremises = (snapshot) => new Map(evaluateBoard(workingState, evidence(snapshot)).frontier
+          .filter(row => ['critical','committed'].includes(row.band)).map(row => [row.node.id, row.premise]));
+        const before = readyPremises(knowledge);
+        if ([...readyPremises(target)].some(([id, label]) => before.get(id) === 'ok' && label !== 'ok')) {
+          reflectionTriggers.add('premise_degraded');
+        }
+      }
       knowledge = target;
-      if (plan.state !== cutState) {
-        agenda = plan.state.nextAgenda;
-        await options.onAgendaChange?.(agenda);
+      const applied = plan.state !== cutState;
+      if (applied) {
+        commitBoard(plan.state.boardCut, 'cut', null);
+        prefixBoard = workingState;
         boundaryKnowledge = lastAnnouncedKnowledge = target;
       }
+      if ((choice.demand.length || applied) && !cutDemand.length) reflectionTriggers.add('cut_pending');
+      if (plan.tail?.board) fenceReflection();
+      requestBoard = plan.tail?.board ?? prefixBoard;
       cutState = plan.state;
       cutDemand = choice.demand;
       heldCut = choice.held;
@@ -1670,7 +1957,8 @@ export async function runHost(options) {
       flushRefusals();
       const nextId = `request-${requests + 1}`;
       if (plan.suppressed) emit('knowledge-delivery', plan.suppressed);
-      if (choice.event) emit('context-cut', {request_id:nextId, ...choice.event});
+      if (choice.event) emit('context-cut', {request_id:nextId, ...choice.event,
+        working_state_version:applied ? workingState.version : null, working_state_cut_count:applied ? workingState.cut_count : null});
       pendingCutOverflow = choice.event?.outcome === 'cut' ? choice.cutOverflow : null;
       const {projection, estimate} = plan;
       contextImages = projection.images;
@@ -1743,6 +2031,8 @@ export async function runHost(options) {
             const steps = {...noticeSteps};
             const tail = tailNotice(contextTokens(messages).tokens, steps, controlAt, totalMs - cleanupBudget - (performance.now() - started));
             if (tail) {
+              if (tail.board) fenceReflection();
+              requestBoard = tail.board ?? prefixBoard;
               placedNotices.push(tail);
               messages.push(tail.message);
             }
@@ -1759,7 +2049,7 @@ export async function runHost(options) {
             do {
               if (await admitPlayer(requestControlId) || (control && requestControlId !== control.id)) return false;
               if (fatal) throw new HostError(fatal);
-              if (!lessThan(spent, spendLimit)) throw new HostError('spend-limit');
+              if (!lessThan(exposure(), spendLimit)) throw new HostError('spend-limit');
             } while (!requestControlId && !admitsOrdinary());
             return true;
           };
@@ -1770,7 +2060,7 @@ export async function runHost(options) {
           // End an eligible first attempt and hand its server delay to the SDK
           // helper. Status is omitted so only the host's declared classes decide.
           const retry = async (attemptId, retryClass, status, headers) => {
-            emit('response-complete', {request_id:attemptId, model:model.id, provider:model.provider,
+            emit('response-complete', {request_id:attemptId, purpose:'player', model:model.id, provider:model.provider,
               reported_provider:responseProgress?.reported_provider ?? null, stop_reason:'error', http_status:status,
               usage_available:false, usage:null, cost_source:null, reported_cost_usd:amountText(requestReportedCost),
               ...countAttempt(requestReportedCost), response_progress:progressSnapshot()});
@@ -1814,15 +2104,22 @@ export async function runHost(options) {
             backendModels.clear();
             const inspectionMs = performance.now() - fetchEntered;
             const attemptId = requestId = `request-${++requests}`;
+            foregroundBoundary?.resolve();
+            foregroundBoundary = undefined;
+            playerRequests++;
+            if (!visibleBoards.size && prefixBoard) showBoard(prefixBoard);
+            if (requestBoard && (!visibleBoards.has(requestBoard.version) || pendingTailNotice?.board)) showBoard(requestBoard);
+            reflectionContext = context;
             if (pendingCutOverflow) {
               emit('context-cut-overflow', {request_id:attemptId, ...pendingCutOverflow});
               pendingCutOverflow = null;
             }
             logicalDeliveries.push(...unsentDeliveries.splice(0));
             if (pendingTailNotice) {
-              const {kinds, tokens, steps} = pendingTailNotice;
+              const {kinds, tokens, steps, board} = pendingTailNotice;
               noticeSteps = steps;
-              emit('tail-notice', {request_id:attemptId, kinds, tokens});
+              emit('tail-notice', {request_id:attemptId, kinds, tokens,
+                working_state_version:board?.version ?? null, working_state_sha256:board ? workingStateSha256(board) : null});
               pendingTailNotice = null;
             }
             const attemptProgress = responseProgress = {request_id:attemptId, body_bytes:0, body_chunks:0,
@@ -1833,7 +2130,7 @@ export async function runHost(options) {
             requestReportedCost = null;
             attempts++;
             if (previousRequestId) emit('provider-retry', {stage:'started', request_id:attemptId, previous_request_id:previousRequestId});
-            emit('request-start', {request_id:attemptId, request_role:'player', logical_request_id:logicalRequestId, model:model.id, provider:model.provider,
+            emit('request-start', {request_id:attemptId, purpose:'player', logical_request_id:logicalRequestId, model:model.id, provider:model.provider,
               sdk_after_payload_ms:(attempts === 1 || stalled) && payloadReadyAt !== undefined ? fetchEntered - payloadReadyAt : null,
               host_inspection_ms:inspectionMs, ...sizes});
             emit('context-manifest', nextContextManifest(attemptId, payload));
@@ -2020,6 +2317,7 @@ export async function runHost(options) {
     agent.subscribe(event => {
       if (event.type === 'message_end' && event.message.role === 'toolResult') {
         const {toolCallId} = event.message;
+        if (historyCalls.delete(toolCallId)) historicalResults.add(event.message.content);
         const intent = dispatchedIntents.get(toolCallId);
         if (dispatchedIntents.delete(toolCallId)) intentByResult.set(event.message, intent);
         const operation = toolOperations.get(toolCallId);
@@ -2029,6 +2327,10 @@ export async function runHost(options) {
       if (event.type === 'message_end' && event.message.role === 'assistant') {
         clearTimeout(requestTimer);
         const message = event.message;
+        historyCalls.clear();
+        for (const part of message.content) {
+          if (part.type === 'toolCall' && historyMode(part.name, part.arguments)) historyCalls.add(part.id);
+        }
         assistantControls.set(message, requestControlId);
         const narration = assistantNarration(message.content);
         if (narration.text || narration.omitted_bytes) emit('assistant-text', {request_id:requestId, ...narration});
@@ -2039,6 +2341,10 @@ export async function runHost(options) {
           settleDeliveries(successful && reported !== null ? 'delivered' : 'undelivered', requestId);
           // A run never continues on a successful response it cannot price.
           if (successful && reported === null) stop('cost-unreported');
+          if (successful && reported !== null && reflectionConfig) {
+            if (++decisions % reflectionConfig.every_decisions === 0) reflectionTriggers.add('decision_interval');
+            startReflection();
+          }
         } else settleDeliveries('undelivered', requestId);
         requestInFlight = false;
         if (failed && !fatal) stop(message.stopReason === 'error' ? 'provider-error' : `provider-${message.stopReason}`);
@@ -2047,15 +2353,17 @@ export async function runHost(options) {
       }
     });
     if (control) agent.steer(controlMessage);
-    briefing = openingBriefing(knowledge, {agenda});
-    const agendaBlock = agendaPromptBlock(agenda);
-    const openingBriefingText = `${briefing.text}\n\n${agendaBlock}`;
-    currentBriefingTokens = estimateMessageTokens(userMessage(openingBriefingText));
-    await agent.prompt(`${options.prompt}\n\n${openingBriefingText}`);
+    prefixBoard = workingState;
+    briefing = openingBriefing(knowledge, {workingState, evidence:evidence()});
+    currentBriefingTokens = estimateMessageTokens(userMessage(briefing.text));
+    await agent.prompt(`${options.prompt}\n\n${briefing.text}`);
     if (!fatal && !handoff && !finish) stop('incomplete-terminal-response');
   } catch (error) {
     if (!fatal) stop(error instanceof HostError ? error.reason : 'host-failed');
   } finally {
+    fenceReflection();
+    try { await pendingBoard?.staged?.discard(); }
+    catch { if (!fatal) stop('working-state-persist-failed'); }
     // An outstanding refresh is terminated rather than awaited: a stalled read must not hold up settlement or CLI exit.
     clearInterval(updatesPoll);
     flushRefusals();
@@ -2072,8 +2380,8 @@ export async function runHost(options) {
   }
   const finalText = !fatal && finish ? finish.report : '';
   const controlId = !fatal && finish ? finish.control_id : control?.id ?? null;
-  const result = {ok:!fatal, reason:fatal ?? (handoff ? 'handoff' : finish.disposition), requests, finalText, agenda, control_id:controlId};
-  emit('settled', {ok:result.ok, reason:result.reason, requests, player_requests:requests, spent_usd:amountText(spent), unpriced_requests:unpricedRequests, control_id:controlId,
+  const result = {ok:!fatal, reason:fatal ?? (handoff ? 'handoff' : finish.disposition), requests, player_requests:playerRequests, finalText, workingState, control_id:controlId};
+  emit('settled', {ok:result.ok, reason:result.reason, requests, player_requests:playerRequests, spent_usd:amountText(spent), unpriced_requests:unpricedRequests, control_id:controlId,
     accepted_control_id:control?.id ?? null, event_output:{...outputStats}, native_cleanup_claimed:false});
   return result;
 }

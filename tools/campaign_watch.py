@@ -1,5 +1,5 @@
 """Private HTTP worker for campaign_supervision; no provider credentials or game inputs."""
-from hashlib import file_digest
+from hashlib import sha256
 import argparse
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -12,7 +12,8 @@ import threading
 import time
 from urllib.parse import urlsplit
 
-from harness.computer.protocol import read_json
+from harness.computer.protocol import decode_json, read_json
+from harness.evaluation.core.sources import MANIFEST_SCHEMA
 from harness.spectator_assets import PAGE_POLICY, WEB, static_file
 
 PAGES = {'/api/status'}
@@ -62,7 +63,12 @@ def worker(package: Path, session: str, source_commit: str, upstream: int, recei
         raise ValueError('Invalid frozen watch binding')
     opening = read_json(package/'watch-start.json')
     with (package/'manifest.json').open('rb') as stream:
-        manifest_sha256 = file_digest(stream, 'sha256').hexdigest()
+        manifest_bytes = stream.read(1048577)
+    manifest = decode_json(manifest_bytes, 1048576)
+    if (type(manifest) is not dict or manifest.get('schema') != MANIFEST_SCHEMA
+            or manifest.get('session') != session or manifest.get('source_commit') != source_commit):
+        raise ValueError('Worker has no current exclusively reserved supervision')
+    manifest_sha256 = sha256(manifest_bytes).hexdigest()
     if (type(opening) is not dict or opening.get('schema') != 'campaign-watch-start/4'
             or opening.get('session') != session
             or type(viewer_port) is not int or opening.get('viewer_port') != viewer_port

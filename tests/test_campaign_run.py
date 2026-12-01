@@ -29,27 +29,29 @@ def package(root, *, world=None, lineage=None, context=None, knowledge=None, liv
     directory=root/'.runtime/computer-sessions/selected';directory.mkdir(parents=True)
     for name in ('native','library','options','interpreter','adapter'):(root/name).write_bytes(name.encode())
     from harness.player.knowledge import empty
-    from harness.player.source_index import empty_agenda, empty_source_index
+    from harness.player.source_index import empty_source_index
+    from tools.player_working_state import empty_working_state, serialize_working_state
+    from tools.campaign_resume import atomic_sidecar
     from tools.knowledge_export import export
     hashes=export(directory,empty() if knowledge is None else knowledge,seed,world=world,lineage=lineage,context=context)
     values={
         # 1000 context tokens at $0.45 and 100 output tokens at $1.80 per million: $0.00063 for a request with no cost record.
-        'route.json':dict(schema='player-host/13',endpoint_costs=None,service_tier='default',context_reserve_tokens=200,context_cut=None,
+        'route.json':dict(schema='player-host/14',reflection=None,endpoint_costs=None,service_tier='default',context_reserve_tokens=200,context_cut=None,
             spend_limit_usd='1',unpriced_request_usd='0.00063',model=dict(id='fixture',
             contextWindow=1000,maxTokens=100,cost=dict(input=.45,cacheRead=.45,cacheWrite=.45,output=1.8))),
         'mcp-template.json':configuration('@ACTOR_CONFIG@'),
         'context.txt':'Frozen context','prompt.txt':'Frozen mission',
         'target.json':dict(argv=[str(root/'native')],cwd=str(root),env={}),
         'source-index.json':empty_source_index(world, lineage),
-        'agenda.json':empty_agenda(),
     }
     for name,value in values.items():(directory/name).write_text(value if isinstance(value,str) else json.dumps(value))
+    atomic_sidecar(directory/'working-state.json', serialize_working_state(empty_working_state()))
     artifact=lambda p:dict(path=str(p),sha256=hashlib.sha256(p.read_bytes()).hexdigest())
-    profile=dict(schema='campaign-run/14',context={} if context is None else context,session='a'*32,
-        source_commit='f'*40,live_knowledge_updates=live,
+    profile=dict(schema='campaign-run/15',context={} if context is None else context,session='a'*32,
+        source_commit='f'*40,live_knowledge_updates=live,reflection=None,
         labels=dict(arm='ceiling',start='S1',scenario='Evacuee',lineage=lineage,
                     admission=None if lineage is None else 1,world=world),
-        files={name:artifact(directory/name)['sha256'] for name in (*values, 'delivered-knowledge.json')},
+        files={name:artifact(directory/name)['sha256'] for name in (*values, 'delivered-knowledge.json', 'working-state.json')},
         private_files={name:hashes['private/'+name] for name in ('knowledge-full.json','units.json')},
         initial_files={str(root/'options'):artifact(root/'options')['sha256']},
         native=artifact(root/'native'),library=artifact(root/'library'),shared_lock=str(root/'.runtime/bridge/game.lock'),
@@ -199,14 +201,14 @@ def test_capture_plan_hash_names_the_manifest_bytes_it_validated(tmp_path, capsy
     assert result['manifest_sha256'] == original_hash != hashlib.sha256(manifest.read_bytes()).hexdigest()
 
 
-def test_knowledge_source_index_and_agenda_are_required_and_reserve_covers_player_bound(tmp_path):
+def test_knowledge_source_index_and_board_are_required_and_reserve_covers_player_bound(tmp_path):
     directory,profile=package(tmp_path)
     profile['ending_reserve']['usd']='0.00063'
     (directory/'manifest.json').write_text(json.dumps(profile))
     assert validate(directory,tmp_path)
     tmp_path_kb = tmp_path/'with-knowledge'
     directory,profile=package(tmp_path_kb, knowledge=KNOWLEDGE)
-    # Recall is retired in player-host/13: ending_reserve.usd covers the player bound alone.
+    # Recall is retired: ending_reserve.usd covers the player bound alone.
     profile['ending_reserve']['usd']='0.00063'
     (directory/'manifest.json').write_text(json.dumps(profile))
     assert validate(directory,tmp_path_kb)
@@ -216,8 +218,8 @@ def test_knowledge_source_index_and_agenda_are_required_and_reserve_covers_playe
     profile['private_files'].pop('unexpected.json');profile['files'].pop('delivered-knowledge.json')
     (directory/'manifest.json').write_text(json.dumps(profile))
     with pytest.raises(ControlError,match='Freeze every'):validate(directory,tmp_path_kb)
-    # Missing source-index.json or agenda.json is refused.
-    for missing_file in ('source-index.json', 'agenda.json'):
+    # Missing source-index.json or working-state.json is refused.
+    for missing_file in ('source-index.json', 'working-state.json'):
         d2, p2 = package(tmp_path / f'missing-{missing_file}')
         p2['files'].pop(missing_file)
         (d2 / 'manifest.json').write_text(json.dumps(p2))
@@ -305,7 +307,7 @@ def test_private_knowledge_hash_mismatch_refuses_preflight(tmp_path,name):
 def test_invalid_selected_package_never_launches_or_opens_store(tmp_path,fault):
     directory,profile=package(tmp_path)
     if fault=='old':profile['schema']='campaign-run/1'
-    if fault=='previous_v13_package':profile['schema']='campaign-run/13'
+    if fault=='previous_v13_package':profile['schema']='campaign-run/14'
     # The version before delivery of a newer knowledge version to a running actor: no `live_knowledge_updates`.
     if fault=='frozen_knowledge_package':profile['schema']='campaign-run/11';del profile['live_knowledge_updates']
     if fault=='frozen_knowledge_route':rewrite_route(directory,profile,schema='player-host/8')
@@ -438,13 +440,13 @@ def test_mismatched_private_selection_refuses_preflight_with_matching_manifest_h
 
 
 def test_a_current_package_with_a_private_export_of_the_retired_knowledge_version_refuses_preflight(tmp_path):
-    """R-REGRESSION (B5), S-MIGRATION: a `/13` package whose private full export is `delivered-knowledge/3` is
+    """R-REGRESSION (B5), S-MIGRATION: a `/15` package whose private full export is `delivered-knowledge/4` is
     refused even when its hashes and selection match the manifest."""
     directory, profile = package(tmp_path, world='the farm')
     path = directory/'private/knowledge-full.json'
     full = json.loads(path.read_text())
-    assert full['schema'] == 'delivered-knowledge/4' and full['selection']['world'] == 'the farm'
-    path.write_text(json.dumps(dict(full, schema='delivered-knowledge/3')))
+    assert full['schema'] == 'delivered-knowledge/5' and full['selection']['world'] == 'the farm'
+    path.write_text(json.dumps(dict(full, schema='delivered-knowledge/4')))
     profile['private_files'][path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
     (directory/'manifest.json').write_text(json.dumps(profile))
     with patch.object(packages, 'ROOT', tmp_path), git(), patch.object(packages.subprocess, 'run') as validator:
@@ -882,3 +884,63 @@ def test_expected_userdir_is_verified_after_reserving_and_before_start(tmp_path,
     assert actual['receipt_sha256'] == file_sha256(directory / 'receipt.json')
     assert actual['session'] == profile['session'] and actual['captured_under_lock'] is True
     assert actual['entries'][0]['sha256'] == file_sha256(checkpoint)
+
+
+@pytest.mark.parametrize('fault', ['manifest-missing', 'route-missing', 'different', 'small', 'large', 'invalid', 'route-bool', None])
+def test_preflight_requires_matching_funded_reflection(tmp_path, fault):
+    directory, profile = package(tmp_path)
+    config = dict(every_decisions=4, max_requests=2, spend_cap_usd='0.01', timeout_seconds=5)
+    profile['reflection'] = config
+    route_path = directory/'route.json'
+    route = json.loads(route_path.read_bytes())
+    route['reflection'] = config.copy()
+    if fault == 'manifest-missing':
+        del profile['reflection']
+    elif fault == 'route-missing':
+        del route['reflection']
+    elif fault == 'different':
+        route['reflection']['timeout_seconds'] += 1
+    elif fault == 'route-bool':
+        config['every_decisions'] = 1
+        route['reflection']['every_decisions'] = True
+    elif fault in ('small', 'large', 'invalid'):
+        if fault == 'invalid':
+            config['every_decisions'] = True
+        else:
+            config['spend_cap_usd'] = '0.00062' if fault == 'small' else '1'
+        route['reflection'] = config
+    route_path.write_text(json.dumps(route))
+    profile['files']['route.json'] = hashlib.sha256(route_path.read_bytes()).hexdigest()
+    (directory/'manifest.json').write_text(json.dumps(profile))
+    if fault:
+        with pytest.raises(ControlError):
+            validate(directory, tmp_path)
+    else:
+        assert validate(directory, tmp_path)[1]['reflection'] == config
+
+
+
+@pytest.mark.parametrize('fault', ['oversize', 'symlink', 'directory', 'permissions', 'nonempty'])
+def test_fresh_preflight_refuses_invalid_working_state_before_adapter_validation(tmp_path, fault):
+    from tools.player_working_state import empty_working_state, serialize_working_state
+
+    directory, profile = package(tmp_path)
+    board = directory/'working-state.json'
+    if fault == 'symlink':
+        copy = board.with_suffix('.copy')
+        board.rename(copy)
+        board.symlink_to(copy)
+    elif fault == 'directory':
+        board.unlink()
+        board.mkdir()
+    elif fault == 'permissions':
+        board.chmod(0o644)
+    else:
+        board.write_bytes(b' ' * 32770 if fault == 'oversize' else serialize_working_state(
+            dict(empty_working_state(), situation='Unexpected continuity', situation_rev=1, version=1)))
+        profile['files'][board.name] = hashlib.sha256(board.read_bytes()).hexdigest()
+    (directory/'manifest.json').write_text(json.dumps(profile))
+    with patch.object(packages, 'ROOT', tmp_path), git(), patch.object(packages.subprocess, 'run') as adapter:
+        with pytest.raises(ControlError):
+            packages.preflight(directory)
+    adapter.assert_not_called()

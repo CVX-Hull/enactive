@@ -37,9 +37,9 @@ frame = sorted(k[7:-4] for k in manifest['files'] if k.startswith('frames/'))[0]
 version = open('brief.md').read().split('`')[1]
 cite = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] != '-' else frame
 os.makedirs('submissions/s1')
-json.dump(dict(schema='curator-submission/3', base_version=version, summary='first fact',
+json.dump(dict(schema='curator-submission/4', base_version=version, summary='first fact',
                from_drafts=[d for d in os.listdir('drafts')],
-               changes=[dict(op='add_fact', fact=dict(schema='curator-fact/6', record='fact', id='f1',
+               changes=[dict(op='add_fact', fact=dict(schema='curator-fact/7', record='fact', id='f1',
                                                       statement_kind='observation', tags=['container'],
                                                       text='the cupboard holds bottles',
                                                       scope={}, links=[], citations=[cite],
@@ -324,6 +324,18 @@ def test_a_failure_before_the_host_runs_is_sealed_as_aborted(tmp_path, world):
     assert not any((repo.state/'workspaces').iterdir())
 
 
+@pytest.mark.parametrize('version', [9, 14])
+def test_live_curator_refuses_obsolete_campaign_evidence_before_starting_host(tmp_path, world, version):
+    repo, traces = world
+    record_package(traces[0], schema=f'campaign-run/{version}', labels=dict(world='pond', lineage=None, admission=None))
+    record = run_session(repo, traces, host(tmp_path, 'would-publish', SUBMIT))
+    lifecycle = record['manifest']['lifecycle']
+    assert lifecycle['state'] == 'aborted'
+    assert any(f'obsolete campaign-run/{version}' in error for error in lifecycle['errors'])
+    assert repo.published() == 'v0' and not record['verdicts']
+    assert not (repo.state/'sessions'/record['manifest']['id']/'host-output.log').exists()
+
+
 def test_only_one_session_runs_per_repository(tmp_path, world):
     repo, trace = world
     import fcntl
@@ -492,10 +504,10 @@ def test_provider_error_seals_only_the_longest_validated_prefix(tmp_path, world,
         for i in range(1, 4):
             directory = workspace/'submissions'/f'{i:02}'
             directory.mkdir()
-            fact = dict(schema='curator-fact/6', record='fact', id=f'f{i}', statement_kind='observation',
+            fact = dict(schema='curator-fact/7', record='fact', id=f'f{i}', statement_kind='observation',
                         tags=[], scope={}, links=[], citations=[frame], text='Observed.')
             (directory/'submission.json').write_text(json.dumps(dict(
-                schema='curator-submission/3', base_version=f'v{i - 1}', summary='valid prefix',
+                schema='curator-submission/4', base_version=f'v{i - 1}', summary='valid prefix',
                 changes=[dict(op='add_fact', fact=fact)])))
         for identifier in ('02', '01'):
             result = validate(workspace, identifier)

@@ -127,7 +127,7 @@ def _graph(active: dict[str, dict]) -> dict[str, set[str]]:
     for identity, row in active.items():
         targets = check.cited_facts(row) if row['record'] == 'article' else set()
         for link in row['links']:
-            if link['rel'] not in ('contradicts', 'shadowed_by'):
+            if link['rel'] not in ('contradicts', 'shadowed_by', 'derived_from_history'):
                 target = link['target']
                 if link['rel'] == 'depends_on' and target in keys:
                     targets.update(keys[target])

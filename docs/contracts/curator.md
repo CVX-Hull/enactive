@@ -14,9 +14,9 @@ Terms are in the [glossary](../glossary.md).
 
 | Format | Where | Written by |
 | --- | --- | --- |
-| [`curator-knowledge/5`](#knowledge-repository-curator-knowledge5) | `knowledge.json` | Repository initialization |
-| [`curator-fact/6`](#facts-curator-fact6) | `facts.jsonl`: [facts](#facts-curator-fact6) and [articles](#articles) | Gate, from submissions |
-| [`curator-submission/3`](#submissions-curator-submission3) | `submissions/<id>/submission.json` | Curator |
+| [`curator-knowledge/6`](#knowledge-repository-curator-knowledge6) | `knowledge.json` | Repository initialization |
+| [`curator-fact/7`](#facts-curator-fact7) | `facts.jsonl`: [facts](#facts-curator-fact7) and [articles](#articles) | Gate, from submissions |
+| [`curator-submission/4`](#submissions-curator-submission4) | `submissions/<id>/submission.json` | Curator |
 | [`curator-coverage/2`](#coverage-stamp-curator-coverage2) | `coverage.json` | Gate, from the session runner's stamp |
 | [`curator-gate/2`](#gate-result-curator-gate2) | `gate.jsonl` | Gate |
 | [`curator-runner-status/2`](#live-runner-status) | Live runner `status.json` | Live runner |
@@ -36,7 +36,7 @@ whether an unbound fact holds in every world, or whether article prose repeats o
 world's detail. Facts are hypotheses that an actor is told to check cheaply before
 relying on them.
 
-## Knowledge repository (`curator-knowledge/5`)
+## Knowledge repository (`curator-knowledge/6`)
 
 One Git repository per game lives under a project-local root, by default
 `.runtime/knowledge/`
@@ -56,7 +56,7 @@ A published tree holds exactly these files:
 
 | File | Content |
 | --- | --- |
-| `knowledge.json` | Exactly `schema` (`curator-knowledge/5`) and `game` |
+| `knowledge.json` | Exactly `schema` (`curator-knowledge/6`) and `game` |
 | `facts.jsonl` | Fact and article revision records, current and historical |
 | `provenance.json` | [Frame positions, sparse `frame_clocks`, session labels, lineage edges and the last admission](#provenance) |
 | `coverage.json` | The [coverage stamp](#coverage-stamp-curator-coverage2); present from the first publication of a submission |
@@ -69,13 +69,13 @@ A published tree holds exactly these files:
   `refs/replace/*` overrides and valid Git object hashes; the gate verifies this
   commit and object chain on every history read.
 - **Other formats.** Readers and writers refuse another repository or record schema with
-  a message to start a new repository. There is no layout migration and no import;
-  `curator-knowledge/4`, `ontology/types.json` and `curator-type/2` are retired.
+  a message to start a new repository. Earlier store versions, `ontology/types.json`
+  and `curator-type/2` are retired.
 
 ### Provenance
 
 `provenance.json` holds `frames`, `frame_clocks`, `sessions`, `branches`, `restores` and, after an
-admission publishes, `last_admission`.
+admission publishes, `last_admission`. Origin extraction publications also write `origin_publications`.
 
 - **`frames`** maps a frame source ID to its position: `session`, `actor`, `step` and
   `order`. `order` is the triple of admission ordinal, actor directory and step. It
@@ -93,6 +93,9 @@ admission publishes, `last_admission`.
   timeline states without exposing raw labels.
 - **`last_admission`** holds the `coverage` stamp of the last admission publication and
   the `citations` accumulated across the published windows of that admission.
+- **`origin_publications`** binds each extraction tag to its curator session, session kind
+  and verified trace session. Its lineage is the publication lineage. The cited frames
+  retain their original positions and evidence lineages.
 
 ### Worlds, lineages and context axes
 
@@ -120,7 +123,9 @@ restore has since replaced, conflicts with the session labels:
 
 A session recorded with no world stays so.
 
-## Facts (`curator-fact/6`)
+<a id="facts-curator-fact6"></a>
+
+## Facts (`curator-fact/7`)
 
 A fact is one durable claim. The JSON Schema in
 [`schemas/curator-fact.schema.json`](../../schemas/curator-fact.schema.json) closes its
@@ -132,7 +137,7 @@ govern the fields.
 
 | Field | Written by | Rule |
 | --- | --- | --- |
-| `schema`, `record` | curator | `curator-fact/6` and `fact` |
+| `schema`, `record` | curator | `curator-fact/7` and `fact` |
 | `id` | curator | Matches `[a-z0-9][a-z0-9-]{0,63}`; unused across compatible tagged history and disjoint from all `state_key`s |
 | `statement_kind` | curator | Fixed kind: `observation`, `state`, `outcome`, `inference` or `synthesis` (Kinds 1–5; `synthesis` requires at least one `depends_on` link) |
 | `state_key` | curator | Optional opaque kebab identifier matching `id`; required on `state`, optional on world-bound `synthesis`, forbidden elsewhere; shares the global namespace with IDs and slugs |
@@ -143,7 +148,7 @@ govern the fields.
 | `subject` | curator | Optional non-blank short name |
 | `scope` | curator + software | Open axis map (1 to 8 keys). Software sets `game` and, when `binds: ["world"]`, `world` |
 | `when` | curator | Optional non-blank UTF-8 condition string (omitted when unconditional) |
-| `links` | curator | Distinct `{rel, target}` edges: `depends_on` (fact ID or `state_key`), `contradicts`, `part_of`, `see_also` |
+| `links` | curator | Distinct `{rel, target}` edges for `depends_on`, `contradicts`, `part_of`, `see_also` and `derived_from_history`. A dated fact-ID `depends_on` edge may include `use_citations` |
 | `citations` | curator | Non-empty distinct frame source IDs |
 | `seen`, `valid_from`, `valid_to` | software | Sighting and end positions (`valid_to` is null until an `ended` retirement or single-timeline `changed` supersession sets it) |
 | `lineages` | software | Lineages observed on cited frames (world-bound facts only) |
@@ -168,12 +173,25 @@ govern the fields.
 - **Current records.** A record is current while its `lifecycle_state` is `active` or
   `contested`. `superseded`, `retracted` and `ended` records stay in `facts.jsonl` as
   evidence; `superseded` records always hold a non-empty `superseded_by` and `superseded_reason`.
-- **Two-strength `depends_on` and acyclicity.** A `depends_on` reading pin (fact ID) follows
-  verified 1-to-1 `restated` chains silently and invalidates on `changed`, `corrected`, `ended`,
-  `retracted`, `narrowed`, N→1 merge, or `contested`; a `state_key` entity-existence pin stays
-  quiet across `restated`, `changed`, and `contested` and invalidates only when no active or
-  contested reading exists for that key on the surviving timeline. The effective `depends_on`
-  graph on every surviving timeline must be acyclic.
+- **Temporal support.** World-bound `state` and `synthesis` facts with a `state_key`
+  project a current reading. World-bound unkeyed facts are dated. A rolling synthesis
+  uses a scoped key and comparable evidence for the same present proposition. The
+  curator reviews the proposition the prose asserts.
+- **Reading pins.** Keyed projections, unbound facts and article `depends_on` edges
+  require an eligible current reading. Only a certified one-to-one restatement may
+  carry a pin forward. Certification compares the original statements, scope,
+  applicability, evidence and resolved support on the full publication graph.
+  Article claims cite current fact IDs directly.
+- **Witnessed use.** A dated reading pin checks its original premise over the closed
+  span of `use_citations`, or the whole interval from `valid_from` through `seen` when
+  omitted. Witnesses are a nonempty subset of the fact's materialized evidence and
+  are ordered by admitted position and frame ID. A keyed premise with a surviving end
+  supports use strictly before that end. Dated premises supply their closed evidence
+  interval. An end or change preserves earlier sound use. A correction or withdrawal
+  defeats the original support. Unknown or incomparable evidence flags review.
+- **Existence pins.** A `state_key` pin requires an eligible active or contested
+  reading of the key and survives ordinary value change. The effective support graph
+  on each surviving timeline must be acyclic.
 - **Scope lattice and replacement.** Scope `A` is at least as general as `B` when every
   key-value pair of `A` is present in `B`. `supersede_fact` preserves the superseded
   facts' scope (and world); `narrow_fact` replaces one fact with two or more strictly
@@ -190,12 +208,12 @@ govern the fields.
 
 Facts are the unit of evidence and articles the unit of reading
 ([decision](../decisions/owner-decisions.md#curator-writes-articles-over-facts)).
-Articles share `facts.jsonl` and `curator-fact/6`. Each article has a stable `slug`
+Articles share `facts.jsonl` and `curator-fact/7`. Each article has a stable `slug`
 across revisions; software assigns each revision ID `<slug>@v<N>`.
 
 | Field | Written by | Rule |
 | --- | --- | --- |
-| `schema`, `record` | curator | `curator-fact/6` and `article` |
+| `schema`, `record` | curator | `curator-fact/7` and `article` |
 | `slug` | curator | Stable identifier (`[a-z0-9][a-z0-9-]{0,63}`); unique among current articles and disjoint from fact IDs and `state_key`s |
 | `id` | software | `<slug>@v<N>` assigned on publication; facts, slugs and `state_key`s share one namespace |
 | `title` | curator | Non-blank; unique among current articles |
@@ -212,15 +230,17 @@ An article's stored scope combines the scopes of its cited facts with any declar
 non-world axes: an unbound article cites unbound facts, and a world-bound article cites
 facts of that one world or unbound facts. Every claim traces through a fact to a frame.
 
-## Submissions (`curator-submission/3`)
+<a id="submissions-curator-submission3"></a>
+
+## Submissions (`curator-submission/4`)
 
 A submission is a directory `submissions/<id>/` with one `submission.json` of at most
 200 changes and 256 KiB, closed by
 [`schemas/curator-submission.schema.json`](../../schemas/curator-submission.schema.json).
 
 ```json
-{"schema": "curator-submission/3", "base_version": "v3", "summary": "…",
- "changes": [{"op": "add_fact", "fact": {"schema": "curator-fact/6", "record": "fact",
+{"schema": "curator-submission/4", "base_version": "v3", "summary": "…",
+ "changes": [{"op": "add_fact", "fact": {"schema": "curator-fact/7", "record": "fact",
               "id": "f12", "statement_kind": "observation",
               "tags": ["doors"], "text": "…", "scope": {}, "links": [],
               "citations": ["00000000000000000000000000000001-1"]}}]}
@@ -268,11 +288,16 @@ unexpected keys are refused.
   `tags`, `depiction_source_id`, a link or a new frame), and one that changes links adds no
   citations. A `corrected` supersession must change at least one of those five fields
   relative to every superseded target; a link-only change is a `restated` repair.
-- **Historical retirement.** A `wrong` retirement of an `outcome` or `observation` that has
-  a stale `depends_on` link (before or after the batch's fact changes) is refused: an
-  upstream reading that ended does not make a past event wrong. Repair the link with a 1→1
-  `restated` supersession first; a record that is still wrong can then be retired from a
-  later version.
+- **Historical correction.** A `wrong` retirement requires admitted citations and
+  a reason directed at the original assertion. An original cited frame can establish
+  the error. The curator judges the contradictory evidence.
+- **Origin extraction.** Grooming or hygiene may add a world-bound unkeyed observation
+  with exactly one `derived_from_history` link and no depiction. The source is an
+  already-published world-bound fact with a surviving ordinary historical disposition.
+  The new scope equals or narrows the source scope. Its citations are a nonempty
+  subset of the source's own surviving frames and may come from outside the trace
+  window. The source stays intact. The edge records provenance and contributes no
+  support, retrieval hop or delivered link.
 
 ## Gate and pre-validation
 
@@ -289,7 +314,7 @@ nothing a submission or repository contains and calls no model. Its controls add
 Stages run in this order, and the first stage with a problem rejects the submission and
 lists that stage's diagnostics:
 
-1. **Well formed.** JSON Schema validation (`curator-submission/3`), exact fields and
+1. **Well formed.** JSON Schema validation (`curator-submission/4`), exact fields and
    size limits.
 2. **Base version.** `base_version` is the published version; otherwise the submission is
    stale.
@@ -303,7 +328,7 @@ lists that stage's diagnostics:
    article (except facts narrowed out); an admission may leave facts unfiled.
 
 `validate_submission` runs the same four stages inside the sandbox against the staged
-workspace and `validation-context.json`, returning identical diagnostics and recording
+workspace, `validation-context.json` and the required pinned branch and restore prefixes, returning identical diagnostics and recording
 each passing prefix's exact file paths and SHA-256 digests (`submission-validated` host
 event).
 
@@ -602,11 +627,15 @@ Proxy shutdown and unsettled accounting are separate
 
 ## Delivery boundary
 
-The exporter selects every current record whose `scope` is satisfied by the package's
-`world`, `lineage` and `context` (with no `world`-bound records when no world is named),
-plus derived timeline history, sparse cited-frame `frame_clocks`, `anchor_display`, and aliases. The delivered `delivered-knowledge/4` file
-contains no raw `world` or `lineage` label anywhere in its bytes, including coverage
-stamps and aliased session identifiers.
+The exporter selects current records for the package's world, lineage and context.
+`delivered-knowledge/5` carries public history redirects, terminal dispositions and
+a separate archive of eligible older bodies. It blinds raw world, lineage and session
+labels. An old ID, old body, old source and current terminal pointer each have their
+own eligibility check. Historical bodies require known surviving ancestry and fit a
+30,720-byte canonical UTF-8 record. Historical articles require all cited facts to
+qualify. Independently shared current frame references carry `clickable: false`.
+Withholding arms have empty public history and archives, including zero-withheld
+draws. Review flags can survive withholding a conflicting reading.
 [Delivered knowledge and player working-state agenda](player-host.md#delivered-knowledge-and-player-working-state-agenda) owns the
 delivered format and its preflight checks,
 [freezing delivered knowledge](../operations/campaign-run.md#freeze-delivered-knowledge)
@@ -621,14 +650,14 @@ A change to a format here migrates its readers and writers in the same change
 
 | Code | Reads or writes |
 | --- | --- |
-| `harness/curator/gate.py`, `knowledge.py`, `check.py`, `validate.py` | Every repository format, JSON Schemas, pure validation, publication, history validation and restore |
+| `harness/curator/gate.py`, `knowledge.py`, `check.py`, `validate.py`, `temporal.py` | Every repository format, JSON Schemas, pure validation, publication, history validation and restore |
 | `harness/curator/session.py`, `type_usage.py`, `hygiene.py`, `containers.py` | Record schemas, tag usage, deterministic hygiene worklist, provenance, gate results, staged workbench, session and draft manifests |
 | `harness/curator/window.py`, `harness/trace/projection.py` | Session labels, `context`, frame positions and coverage stamps, from `trace-projection/3` |
 | `harness/curator/runner.py`, `tools/curator_host/live_runner.py` | Version tags, `last_admission` stamp, `provider-error` outcomes and gate results |
 | `tools/curator_host/host.mjs`, `run.mjs`, `workspace-tools.mjs` | Curator host tool set (`validate_submission`), atomic writes and `provider-error` exit `75` |
 | `tools/curator_host/shadow.py`, `groom.py` | Gate results, `curator-boundary-grooming/2` summaries and `last_admission` |
-| `tools/curator_host/prompt.md`, `grooming.md` | Restate the `curator-submission/3` and `curator-fact/6` shapes to the curator |
-| `tools/knowledge_export.py`, `tools/campaign_package.py` | Scoped selection, timeline history, blinding aliases, `delivered-knowledge/4` and `campaign-run/13` |
-| `harness/player/`, `tools/player_host/` | Delivered `delivered-knowledge/4` validation, `player-knowledge/4` reads and compact query hits, ranking and projections |
+| `tools/curator_host/prompt.md`, `grooming.md` | Restate the `curator-submission/4` and `curator-fact/7` shapes to the curator |
+| `tools/knowledge_export.py`, `tools/campaign_package.py` | Scoped selection, public history, archive, blinding aliases, `delivered-knowledge/5` and `campaign-run/15` |
+| `harness/player/`, `tools/player_host/` | Delivered `delivered-knowledge/5` validation, `player-knowledge/5` reads and compact query hits, ranking and projections |
 | `tools/memory_screen_checks.py` | Fact and article records of every version |
 | `harness/viewer/`, `tools/campaign_watch.py` | Gate results, close-out receipts, coverage stamps, `curator-boundary-grooming/2` and delivered snapshots |

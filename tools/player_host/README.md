@@ -7,7 +7,7 @@ status: active
 # Bounded Pi player host
 
 This private package is the Pi-based adapter that implements the host-neutral
-[player-host contract](../../docs/contracts/player-host.md) (`player-host/13`);
+[player-host contract](../../docs/contracts/player-host.md) (`player-host/14`);
 the campaign driver selects it only through the package's frozen `host.argv`.
 The [player interface component](../../docs/components/player-interface.md) describes
 the adapter's place in the run.
@@ -20,7 +20,7 @@ is independent of whether a particular model passes gameplay qualification.
 
 ## Invocation and settlement
 
-See the [adapter procedure](../../docs/operations/player-host.md#install-and-test-the-adapter) for installation, tests and invocation with the required mode and flags (`validate` with `--config`, `--mcp-config`, `--model` and `--effort`, and `run` with those flags plus `--context`, `--prompt`, `--session`, `--actor-id`, `--pending-control-id`, `--delivered-knowledge`, `--finish-reserve-usd`, `--timeout-seconds` and `-o`, and optional `--knowledge-updates`, `--agenda` and `--agenda-out`).
+See the [adapter procedure](../../docs/operations/player-host.md#install-and-test-the-adapter) for installation, tests and invocation with the required mode and flags (`validate` with `--config`, `--mcp-config`, `--model` and `--effort`, and `run` with those flags plus `--context`, `--prompt`, `--session`, `--actor-id`, `--pending-control-id`, `--delivered-knowledge`, `--finish-reserve-usd`, `--timeout-seconds`, `--working-state`, `--working-state-out` and `-o`, and optional `--knowledge-updates`).
 
 The runner requires regular files of at most 1 MiB for the route, MCP table,
 context and prompt. The delivered knowledge file has no text-size cap. Stdin
@@ -38,15 +38,18 @@ programmatic seam; tests inject `fetch` there. No fake-provider CLI is exposed.
 
 ## Frozen route and serving tier
 
-The closed route has exactly `schema: "player-host/13"`, `model`,
+The closed route has exactly `schema: "player-host/14"`, `model`,
 `api_key_env`, `request_timeout_seconds`, `service_tier`, the required positive
 integer `max_context_images` and the required integer `context_image_block`
 (1 ≤ block ≤ `max_context_images`), plus required safe-integer
 `context_reserve_tokens` (`maxTokens` ≤ reserve < `contextWindow`) and the two dollar
 amounts `spend_limit_usd` (above zero) and `unpriced_request_usd`, each plain decimal
-text ([the dollar limit](#the-dollar-limit)), required `endpoint_costs` and required `context_cut`. Set `context_cut` to null or a closed object with
+text ([the dollar limit](#the-dollar-limit)), required `endpoint_costs`, `reflection` and `context_cut`. Set `context_cut` to null or a closed object with
 safe integers `1 <= low_mark < high_mark < model.contextWindow` and `min_free >= 1`.
-The bounds use the player model's window.
+The bounds use the player model's window. Set `reflection` to null or a closed object
+with `every_decisions` (1–1,000), `max_requests` (1–100), `spend_cap_usd` (decimal
+text covering at least one unpriced bound and below the route limit), and
+`timeout_seconds` (1–120).
 The adapter rejects other schema versions and missing or invalid fields.
 `model` contains Pi's
 explicit `id`, `name`, `api: "openai-completions"`, `provider`, `baseUrl`,
@@ -113,8 +116,10 @@ Notices report context capacity, remaining time, and the spend budget above the
 ending reserve at 100%, 50%, 25%, and 12.5% of each warning threshold. A request
 that crosses several steps of one kind receives a single notice for that kind.
 Simultaneous kinds share one append-only user message. A context cut resets
-the context-capacity steps. The first spend notice asks the player to wrap up
-with `player_finish`. See the contract's
+the context-capacity steps. Lifecycle notices carry the displayed Board version
+and editable revisions. An actor approaching its deadline can hand off to a
+successor without saving or quitting. An accepted orderly stop carries its
+control ID and requires a finish claim. See the contract's
 [request-stability rules](../../docs/contracts/player-host.md#request-stability-and-tail-notices).
 Every actor shares one system prompt and tool table. The ongoing user objective
 survives actor turnover; experiment quotas, final-actor policy and ending reserves
@@ -256,8 +261,9 @@ Every class stays within the original host and custody deadlines. Pi rejects a
 provider-requested retry delay over 60 seconds (the pinned helper's maintained default); its bounded default backoff applies
 when no valid delay is supplied. Cancellation interrupts backoff and bounded error
 reading. An eligible refusal without usable cost records an unpriced attempt.
-Before an ordinary player fetch, including a retry, counted spend plus the
-finish reserve, and proposed player request bound must be strictly below the limit.
+Before an ordinary player fetch, including a retry, reported spend, the bounds
+for unpriced and outstanding attempts, the finish reserve and the proposed
+player request bound must add up to less than the limit.
 At the reserve
 the host emits `spend-reserve-reached` once and waits up to two seconds for
 orderly stop. The hard spend limit, EOF, cancellation, and deadlines retain
@@ -287,9 +293,11 @@ retries a tool/gameplay submission or grants reconnect, replay, fallback,
 automatic compaction or session restoration.
 
 The adapter validates the receipt as part of [custody handoff](../../docs/contracts/computer-control.md#computer-operations-and-custody).
-It reads a collection's JSON from the first MCP text part. Local MCP `isError`
-refusals preserve explicit correction. Invalid successful receipts or incoherent
-collections latch `invalid-handoff-receipt`.
+It privately stages the Board candidate before forwarding only `summary`,
+`intent` and optional `cites` to MCP. A matching successful seal commits the
+Board, whether issued directly or collected from the original operation.
+A definite refusal discards the candidate. Invalid successful receipts or
+incoherent collections latch `invalid-handoff-receipt`.
 
 Pi's `steer` method wakes the loop for an orderly stop. The host places the
 labelled message in the request projection and associates each assistant reply
@@ -297,7 +305,8 @@ with its transmitted control ID. The `beforeToolCall` hook suppresses calls
 that predate the control.
 
 The adapter validates the [direct `player_finish` call](../../docs/contracts/player-host.md#settlement-and-handoff)
-locally. `beforeToolCall` blocks subsequent dispatch in the batch. Pi's `finishTurn`
+locally and persists the Board before accepting the finish claim.
+`beforeToolCall` blocks subsequent dispatch in the batch. Pi's `finishTurn`
 hook ends the turn after accepted finish or handoff, including batches with
 ordinary tool results before the accepted call.
 
@@ -309,7 +318,7 @@ cleanup share the host budget. SIGINT/SIGTERM use the same abort and closure pat
 ## Telemetry and accounting
 
 Events carry UTC `wall_time`, host-relative `monotonic_ms`, request IDs and tool
-call IDs where applicable. Telemetry version 12 retains request text/UTF-8 counts,
+call IDs where applicable. Telemetry version 14 retains request text/UTF-8 counts,
 image/decoded-byte counts, message count, complete serialized payload byte count,
 model/provider and logical request ID. `request-start.payload_sha256` hashes the
 **exact** serialized Fetch `init.body`. No raw request payload, prompt, history,
@@ -320,8 +329,10 @@ stable prefix and Pi serialization.
 `tool-result` retains actual text, structured game JSON and `isError`, replacing
 each image content block with `{type:"image_reference",media_type,bytes,sha256,
 image_index}`. Indexes count images within that result. This evidence-only
-projection does not mutate canonical MCP/Pi objects or the result delivered to
-the agent. Original tool text and raw PNG evidence are retained separately by
+projection preserves the result delivered to the agent. For explicit history,
+events carry only the read mode, version, count, overflow flag and outcome.
+Handoff and finish events bind the accepted Board file by SHA-256. Board commits
+and reflection outcomes carry metadata. Original tool text and raw PNG evidence are retained separately by
 their owners; event image references avoid duplicate base64 histories.
 `assistant-text` at assistant `message_end` records ordinary visible text parts
 only, at most 8192 UTF-8 bytes per message, with explicit `omitted_bytes`. Thinking
@@ -345,6 +356,9 @@ The adapter reads the raw stream usage records to apply the [reported-cost and s
 It converts each parsed JSON number to its shortest round-trippable decimal and
 uses scaled `BigInt` values for sums and comparisons. Telemetry writes plain
 decimal text without trailing fractional zeros, with `"0"` for zero.
+Player and reflection attempts share the same request sequence and carry
+`purpose` on start and completion. Settlement counts all attempts in `requests`
+and foreground attempts in `player_requests`.
 
 HTTP refusal status is retained before SDK rejection. `tool-result`
 text and structured data retain operation/source joins, with image references in
@@ -382,7 +396,7 @@ progress neither extends the active request deadline nor authorizes tool input.
 The bounded timeout recovery requires observed assistant output before the deadline. Its observation overhead belongs in subsequent
 live measurements.
 
-Telemetry version 12 preserves first/last/max consecutive gaps for body chunks, parsed
+Telemetry version 14 preserves first/last/max consecutive gaps for body chunks, parsed
 provider events and nonempty reasoning/content/tool-argument fragments. Missing
 first/last values stay null; max gaps exclude silence after the last fragment.
 `provider-payload-ready`, `request-fetch-start`, projection/inspection timings
@@ -419,26 +433,30 @@ to analyze traces; future telemetry versions are not silently interpreted.
 
 ## Knowledge delivery
 
-The required `--delivered-knowledge` file is `delivered-knowledge/4`; it has no
+The required `--delivered-knowledge` file is `delivered-knowledge/5`; it has no
 text-size cap. `validateKnowledge` accepts only its closed forms (articles,
-facts, `frame_clocks`, `history` and aliased `sN` sessions, as the
+facts, `frame_clocks`, `history`, the eligible archive and aliased `sN` sessions, as the
 [player host contract](../../docs/contracts/player-host.md#delivered-knowledge-and-player-working-state-agenda)
 defines them) and refuses every other file. That includes a file whose revisions are
 out of order, or whose derived fields (`cited_by_articles`, `backlinks`, `shadowed_by`,
 `contradicted_by`, `lifecycle_state` and an article's inherited flags) disagree with
 the links and citations they are derived from. It agrees with
-`harness/player/knowledge.py` on every file in `tests/fixtures/delivered-knowledge-4/`.
+`harness/player/knowledge.py` on every file in `tests/fixtures/delivered-knowledge-5/`.
 `--finish-reserve-usd` is the frozen reserve from the package.
 
-Opening and cut briefings give the player deterministic article leads and a
-standalone fact index, capped at 64 articles, 24 facts and 24,000 serialized
-characters. The recency tiers are articles, unbound standalone facts and
-world-bound standalone facts. Under article or character pressure, zero-model
-`bm25_1hop` ranks entries against the mission prompt, active or paused agenda
-threads, and recent committed intents. The briefing reports omissions and
-orients the player to the delivery surfaces and available knowledge tools.
-Projected entries carry `status` when any of `contested`, `unverified_branch`, or
-`needs_review` apply.
+The mission and tool prefix stays stable. Opening and cut briefings render the
+Memory Map, Strategic Board, protected World Situation and tactical leads, followed
+by substantive tail deltas as knowledge changes. The briefing and folded deltas
+share 24,000 serialized characters. The tactical view caps article leads at 64,
+standalone facts at 24 and lead rows at 240 characters. Under pressure
+`bm25_1hop` ranks by Board frontier and blockers, current pins, recent intents
+and current reads. Counts cover the exact omitted domains. Rows carry
+`contested`, `unverified_branch` and `needs_review` status where applicable.
+
+`player_knowledge_read` offers `history_id`, `history_key` and `history_topic`
+for eligible original records. Browsing returns the newest eligible prefix
+of up to ten records within 32,768 UTF-8 bytes. Historical references are
+non-clickable. Explicit history is excluded from briefing ranking and reflection.
 
 With `--knowledge-updates LIST`, an unref'd refresh in `runHost` (at start, every
 `UPDATE_POLL_MS` and after each player response, one at a time) reads the driver's
@@ -462,7 +480,7 @@ or on strict-fit hard-capacity rescue when covered turns are insufficient (never
 by restore or `orderly_stop`). Independent capacity rescue can remove fewer than
 `min_free` turns. The new prefix carries a bounded briefing and a marker with
 the omitted frames' sources, the last five distinct committed public intents,
-the outstanding `uncovered_turns` count, and the committed agenda when populated.
+and the outstanding `uncovered_turns` count. The replacement briefing carries the committed Board.
 The
 [cut contract](../../docs/contracts/player-host.md#coverage-gated-context-cut)
 defines the boundaries, and the
@@ -479,21 +497,34 @@ Cut projection retains earlier update notices unless their assertions are
 represented in the new briefing or marker. Delivery telemetry records
 `delivered` after a successful priced response, `undelivered` on a terminal
 delivery failure, `refused` for rejected input, and `empty-suppressed` for
-version adoption with no player-facing changes. Host telemetry version is 13.
+version adoption with no player-facing changes. Host telemetry version is 14.
 
-## Player agenda
+## Strategic Board
 
-`player_agenda` and `player_finish` are host-local names reserved from MCP.
-The player can read, upsert, change status, or clear completed threads. There
-can be up to 16 threads, including up to eight active or paused threads. The
-host verifies references against earlier earned sources, delivered knowledge,
-and references from the frozen continuation. The player interprets verbatim
-`stop_when` and decides all status changes. A commit emits a dedicated
-`player-agenda` event. Each selected context cut advances the cut count,
-evicting done and dropped threads after two cuts.
+`--working-state` reads canonical `player-working-state/1` UTF-8 JSON up to
+32,768 bytes with one optional final LF. `--working-state-out` names the fresh
+final artifact. The host stages a candidate privately and writes the accepted
+handoff or finish atomically at mode 0600. The accepted summary becomes the
+Board situation.
 
-`--agenda PATH` loads a closed `player-agenda-continuation/1` object with a
-3 KiB serialized UTF-8 limit. Omission starts an empty agenda. The opening
-briefing and cut marker project the working threads as data.
-`--agenda-out PATH` atomically writes the last committed agenda before CLI
-settlement, so the driver can supply it to a successor or explicit resume.
+The player confirms or edits the visible Board at `player_handoff` or
+`player_finish`. Each edit names the displayed version and the touched node
+revisions. The edit grammar and persisted shapes are defined by the
+[Board schema](../../schemas/player-working-state.schema.json). The host
+limits authored state to 32,000 bytes, validates the forest and prerequisite
+graph, and gives the lifecycle edit precedence over overlapping reflected work.
+Applied cuts age terminal nodes and retain their structural contributions.
+Carried source pins stay fallible and non-clickable. Eligible source retrieval
+stays with the mechanical service.
+
+## Reflection
+
+When enabled, a single background fork can review the recent foreground context,
+adopted current knowledge and the accepted Board. It returns one structured edit
+batch. Pending cut, decision interval and degraded premise triggers coalesce.
+The host checks touched revisions atomically, reserves its cost against both the
+reflection cap and shared budget, and preserves budget for the next foreground
+request and ending reserve. Reflection has no tool execution and no retry.
+Foreground play and cuts proceed while the fork runs. Lifecycle calls and
+wrap-up signals fence reflection, and every attempted fork records its final
+charge or unpriced outcome before settlement.
