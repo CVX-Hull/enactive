@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-import { lstat, mkdtemp, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
-import { emptyAgenda, validateAgenda } from './agenda.mjs';
+import { link, lstat, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
+import { parseWorkingState, serializeWorkingState, WORKING_STATE_MAX_BYTES } from './working-state.mjs';
 import { INPUT_LIMIT_BYTES, HostError, runHost, validateConfiguration, validateMcpConfiguration } from './host.mjs';
 
-// player-host/13 modes: `run` hosts one actor, `validate` checks route and MCP
+// player-host/14 modes: `run` hosts one actor, `validate` checks route and MCP
 // table offline. Each required flag occurs exactly once and each optional flag at
 // most once; values are non-empty. The flag set is closed.
 function parseFlags(argv, required, optional = new Set()) {
@@ -17,12 +18,12 @@ function parseFlags(argv, required, optional = new Set()) {
   if ([...required].some(key => args[key] === undefined)) throw new HostError('invalid-arguments');
   return args;
 }
-async function readBounded(path, signal) {
+async function readBounded(path, signal, limit = INPUT_LIMIT_BYTES, raw = false) {
   const stat = await lstat(path);
-  if (!stat.isFile() || stat.size > INPUT_LIMIT_BYTES) throw new HostError('invalid-input-file');
-  const file = await open(path, 'r');
+  if (!stat.isFile() || stat.size > limit) throw new HostError('invalid-input-file');
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
-    const data = Buffer.alloc(INPUT_LIMIT_BYTES + 1);
+    const data = Buffer.alloc(limit + 1);
     let offset = 0;
     while (offset < data.length) {
       const {bytesRead} = await file.read(data, offset, data.length - offset, null);
@@ -30,18 +31,70 @@ async function readBounded(path, signal) {
       offset += bytesRead;
       if (signal?.aborted) throw new HostError('cancelled');
     }
-    if (offset > INPUT_LIMIT_BYTES) throw new HostError('input-too-large');
-    return data.subarray(0, offset).toString('utf8');
+    if (offset > limit) throw new HostError('input-too-large');
+    const bytes = data.subarray(0, offset);
+    return raw ? bytes : bytes.toString('utf8');
   } finally { await file.close(); }
 }
-async function writeAgenda(path, agenda) {
-  const tmp = await mkdtemp(join(dirname(path), '.player-agenda-'));
+async function stageWorkingState(path, state) {
+  const tmp = await mkdtemp(join(dirname(path), '.player-working-state-'));
+  const file = join(tmp, 'pending.json');
+  const discard = () => rm(tmp, {recursive:true, force:true});
   try {
-    const file = join(tmp, 'agenda.json');
-    await writeFile(file, JSON.stringify(agenda), {mode:0o600});
-    await rename(file, path);
-  } finally { await rm(tmp, {recursive:true, force:true}); }
+    try {
+      await lstat(path);
+      throw new HostError('working-state-output-exists');
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    await writeFile(file, serializeWorkingState(state), {mode:0o600, flag:'wx'});
+    return {
+      async commit() {
+        await link(file, path);
+        await discard();
+      },
+      discard,
+    };
+  } catch (error) {
+    await discard();
+    throw error;
+  }
 }
+
+async function pinSources(path, state, session) {
+  const ids = new Set(state.nodes.flatMap(node => node.refs.filter(ref => ref.kind === 'source_id').map(ref => ref.id)));
+  const indexed = new Set(), available = new Set();
+  const actors = dirname(dirname(resolve(path)));
+  if (!ids.size || basename(actors) !== 'actors') return {indexed, available};
+  const admission = dirname(actors);
+  // The campaign driver verifies the frozen index. Check current file presence for
+  // Board provenance only; the mechanical service still owns source retrieval.
+  let index = null, indexFile;
+  try {
+    indexFile = await open(join(admission, 'source-index.json'), constants.O_RDONLY | constants.O_NOFOLLOW);
+    if ((await indexFile.stat()).isFile()) index = JSON.parse(await indexFile.readFile('utf8'));
+  } catch {
+    // The pin remains in the Board with no current evidence of availability.
+  } finally {
+    await indexFile?.close();
+  }
+  const regular = async path => (await lstat(path).catch(() => null))?.isFile();
+  const relative = value => typeof value === 'string' && value.split('/').every(part => part && part !== '.' && part !== '..');
+  await Promise.all([...ids].map(async id => {
+    if (id.startsWith(session + '-')) {
+      if (await regular(join(admission, 'sources', id + '.png'))) { indexed.add(id); available.add(id); }
+      return;
+    }
+    const entry = index?.schema === 'player-source-index/1' ? index.sources?.[id] : null;
+    const origin = entry && index.roots?.[entry.root];
+    if (!origin?.path?.startsWith('.runtime/') || !relative(origin.path) || !relative(entry.relpath)
+        || !id.startsWith(origin.session_id + '-')) return;
+    indexed.add(id);
+    if (await regular(join(process.cwd(), origin.path, entry.relpath))) available.add(id);
+  }));
+  return {indexed, available};
+}
+
 async function validateMode(argv) {
   try {
     const args = parseFlags(argv, new Set(['--config', '--mcp-config', '--model', '--effort']));
@@ -75,47 +128,34 @@ process.on('SIGTERM', cancel);
 let timer;
 try {
   if (mode !== 'run') throw new HostError('invalid-arguments');
-  const args = parseFlags(process.argv.slice(3), new Set(['--config', '--mcp-config', '--context', '--prompt', '--session', '--actor-id', '--pending-control-id', '--delivered-knowledge', '--finish-reserve-usd', '--model', '--effort', '--timeout-seconds', '-o']),
-    new Set(['--knowledge-updates', '--agenda', '--agenda-out']));
+  const args = parseFlags(process.argv.slice(3), new Set(['--config', '--mcp-config', '--context', '--prompt', '--session', '--actor-id', '--pending-control-id', '--delivered-knowledge', '--finish-reserve-usd', '--model', '--effort', '--timeout-seconds', '--working-state', '--working-state-out', '-o']),
+    new Set(['--knowledge-updates']));
   const seconds = Number(args['--timeout-seconds']);
   if (!Number.isFinite(seconds) || seconds <= 0 || seconds * 1000 > 2_147_483_647) throw new HostError('invalid-host-timeout');
   timer = setTimeout(cancel, seconds * 1000);
-  const [route, mcp, context, prompt, knowledge, agendaText] = await Promise.all([readBounded(args['--config'], controller.signal), readBounded(args['--mcp-config'], controller.signal), readBounded(args['--context'], controller.signal), readBounded(args['--prompt'], controller.signal), readFile(args['--delivered-knowledge'], {encoding:'utf8', signal:controller.signal}), args['--agenda'] ? readBounded(args['--agenda'], controller.signal) : null]);
-  let agenda;
-  try { agenda = agendaText === null ? emptyAgenda() : validateAgenda(JSON.parse(agendaText)); }
-  catch { throw new HostError('invalid-agenda'); }
+  const [route, mcp, context, prompt, knowledge, boardBytes] = await Promise.all([readBounded(args['--config'], controller.signal), readBounded(args['--mcp-config'], controller.signal), readBounded(args['--context'], controller.signal), readBounded(args['--prompt'], controller.signal), readFile(args['--delivered-knowledge'], {encoding:'utf8', signal:controller.signal}), readBounded(args['--working-state'], controller.signal, WORKING_STATE_MAX_BYTES + 1, true)]);
+  let workingState;
+  try { workingState = parseWorkingState(boardBytes); }
+  catch { throw new HostError('invalid-working-state'); }
+  const workingStateSources = await pinSources(args['--working-state'], workingState, args['--session']);
   const remaining = seconds - (performance.now() - started) / 1000;
   if (remaining <= 0) throw new HostError('host-timeout');
   let settlement;
-  const agendaOut = args['--agenda-out'];
-  let agendaWrites = Promise.resolve();
-  const onAgendaChange = agendaOut ? next => {
-    agendaWrites = agendaWrites.then(() => writeAgenda(agendaOut, next)).catch(error => {
-      process.stderr.write(`player_host: failed to refresh agenda output: ${error?.message ?? error}\n`);
-    });
-    return agendaWrites;
-  } : undefined;
-  const result = await runHost({configuration:JSON.parse(route), mcpConfig:JSON.parse(mcp), context, prompt, agenda, onAgendaChange, knowledge:JSON.parse(knowledge), knowledgeUpdates:args['--knowledge-updates'] ?? null, finishReserveUsd:args['--finish-reserve-usd'], session:args['--session'], actorId:args['--actor-id'], pendingControlId:args['--pending-control-id'] === 'none' ? null : args['--pending-control-id'], control:process.stdin, model:args['--model'], effort:args['--effort'], timeoutSeconds:remaining, signal:controller.signal, onEvent:event => {
+  const result = await runHost({configuration:JSON.parse(route), mcpConfig:JSON.parse(mcp), context, prompt, workingState, workingStateSources,
+    stageWorkingState:state => stageWorkingState(args['--working-state-out'], state), knowledge:JSON.parse(knowledge), knowledgeUpdates:args['--knowledge-updates'] ?? null, finishReserveUsd:args['--finish-reserve-usd'], session:args['--session'], actorId:args['--actor-id'], pendingControlId:args['--pending-control-id'] === 'none' ? null : args['--pending-control-id'], control:process.stdin, model:args['--model'], effort:args['--effort'], timeoutSeconds:remaining, signal:controller.signal, onEvent:event => {
     if (event.type === 'settled') settlement = event;
     else return output(event);
   }});
   let writeFailed = false;
-  if (agendaOut) {
-    await agendaWrites;
-    try { await writeAgenda(agendaOut, result.agenda); }
-    catch (error) {
-      writeFailed = true;
-      process.stderr.write(`player_host: failed to write agenda output: ${error?.message ?? error}\n`);
-    }
+  if (result.ok && ['task_complete', 'cannot_continue', 'external_stop_complete'].includes(result.reason)) {
+    try { await writeFile(args['-o'], result.finalText + '\n', {encoding:'utf8', signal:controller.signal}); }
+    catch { writeFailed = true; }
   }
-  // campaign_player owns exclusive reservation of this exact final path; the
-  // contract writes only the report from a direct accepted finish invocation.
-  if (result.ok && !writeFailed && ['task_complete', 'cannot_continue', 'external_stop_complete'].includes(result.reason)) await writeFile(args['-o'], result.finalText + '\n', {encoding:'utf8', signal:controller.signal});
-  // Always emit the real settlement with intact spend/request counts before setting non-zero exit on agenda-out I/O failure.
   output(settlement);
   process.exitCode = result.ok && !writeFailed ? 0 : 1;
 } catch (error) {
-  output({type:'settled', wall_time:new Date().toISOString(), monotonic_ms:performance.now() - started, ok:false, reason:error instanceof HostError ? error.reason : 'invalid-input-or-output', native_cleanup_claimed:false});
+  output({type:'settled', wall_time:new Date().toISOString(), monotonic_ms:performance.now() - started, ok:false, reason:error instanceof HostError ? error.reason : 'invalid-input-or-output', requests:0, player_requests:0,
+    spent_usd:'0', unpriced_requests:0, native_cleanup_claimed:false});
   process.exitCode=1;
 } finally {
   clearTimeout(timer);

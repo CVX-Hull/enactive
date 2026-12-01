@@ -1,4 +1,4 @@
-"""`delivered-knowledge/4` reader, `player-knowledge/4` reads/compact queries and `bm25_1hop` ranking (#937, #950).
+"""`delivered-knowledge/5` reader, `player-knowledge/5` reads/compact queries and `bm25_1hop` ranking (#937, #950).
 
 Gate 1's Python half loads the shared reader fixtures; Gate 9 replays the #924 queries on test-only projections of
 the sealed `#896-b v91` and `#889 v17` files when the main checkout's evidence store holds them, and synthetic
@@ -34,12 +34,12 @@ from harness.player.knowledge import (
     version_number,
 )
 from harness.player_tools import tool_specs
-from harness.player_view import UnsupportedResult, actor_result
+from harness.player_view import UnsupportedResult, actor_error, actor_result
 from test_computer_runtime import make_runtime
 
 FIXTURES = Path(__file__).with_name('fixtures')
-SHARED = FIXTURES / 'delivered-knowledge-4'
-PLAYER_FIXTURES = FIXTURES / 'player-knowledge-4'
+SHARED = FIXTURES / 'delivered-knowledge-5'
+PLAYER_FIXTURES = FIXTURES / 'player-knowledge-5'
 FULL = SHARED / 'valid' / 'full-graph-and-history.json'
 
 
@@ -67,7 +67,7 @@ def fact(identity: str, text: str, subject: str | None = None, *, step: int = 1,
 
 
 def document(articles: list[dict], facts: list[dict], history: dict | None = None, version: str = 'v1') -> dict:
-    """A closed `delivered-knowledge/4` file; backlinks and `cited_by_articles` are derived as the exporter does."""
+    """A closed `delivered-knowledge/5` file; backlinks and `cited_by_articles` are derived as the exporter does."""
     articles, facts = copy.deepcopy(articles), copy.deepcopy(facts)
     records = {r['id']: r for r in articles + facts}
     for record in articles + facts:
@@ -77,7 +77,7 @@ def document(articles: list[dict], facts: list[dict], history: dict | None = Non
         for cited in dict.fromkeys(f for claim in a['body'] for f in claim['facts']):
             records[cited]['cited_by_articles'].append(a['id'])
     return dict(schema=SCHEMA, version=version, commit='a' * 40, repository_id='b' * 40, coverage=None, frame_clocks={},
-                articles=articles, facts=facts, history=history or dict(replaced={}, ended=[], retracted=[]))
+                articles=articles, facts=facts, history=history or dict(replaced={}, ended=[], retracted=[]), archive={'records': []})
 
 
 def store(articles: list[dict], facts: list[dict], history: dict | None = None) -> Knowledge:
@@ -94,7 +94,7 @@ def ids(result: dict) -> list[str]:
 
 # Gate 1, Python half: the shared reader fixtures, which `tools/player_host/knowledge.mjs` loads too.
 
-@pytest.mark.parametrize('path', sorted((SHARED / 'valid').glob('*.json')) + [FIXTURES / 'empty-delivered-knowledge.json'],
+@pytest.mark.parametrize('path', sorted((SHARED / 'valid').glob('*.json')) + [SHARED / 'valid' / 'empty.json'],
                          ids=lambda p: p.name)
 def test_every_shared_valid_fixture_is_accepted(path):
     knowledge = Knowledge(path)
@@ -108,7 +108,7 @@ def test_every_shared_invalid_fixture_is_refused(path):
 
 
 def test_the_empty_file_is_exact_and_the_fixture_directories_are_populated():
-    assert Knowledge.from_dict(empty()).value == json.loads((FIXTURES / 'empty-delivered-knowledge.json').read_text())
+    assert Knowledge.from_dict(empty()).value == json.loads((SHARED / 'valid' / 'empty.json').read_text())
     assert len(list((SHARED / 'valid').glob('*.json'))) >= 5 and len(list((SHARED / 'invalid').glob('*.json'))) >= 25
 
 
@@ -132,7 +132,7 @@ def test_the_empty_file_is_exact_and_the_fixture_directories_are_populated():
     lambda d: d['articles'][0].update(shadowed_by=['guide']),
     lambda d: d['history'].update(ended=['fact-a']),
     lambda d: d['history']['replaced'].update({'guide@v0': dict(reason='corrected', by=['guide'])}),
-    lambda d: d['history']['replaced'].update({'old-fact': dict(reason='restated', by=['guide'])}),
+    lambda d: d['history']['replaced'].update({'old-fact': dict(reason='restated', by=['guide'], premise='uncertain')}),
     lambda d: d.update(version=None, commit=None, repository_id=None),
 ], ids=lambda _: 'mutation')
 def test_closed_forms_refuse_edge_cases_beyond_the_shared_fixtures(change):
@@ -150,7 +150,7 @@ def graph(version: str = 'v3', revision: str = 'v2', **guide) -> dict:
                     [fact('fact-a', 'A claim.', shadowed_by=['fact-b']),
                      fact('fact-b', 'A narrower claim.', step=2, scope=dict(game='example', ruleset='standard'),
                           links=[dict(rel='contradicts', target='fact-a')])],
-                    dict(replaced={'guide@v1': dict(reason='restated', by=['guide'])}, ended=[], retracted=[]),
+                    dict(replaced={'guide@v1': dict(reason='restated', by=['guide'], premise='uncertain')}, ended=[], retracted=[]),
                     version=version)
 
 
@@ -228,8 +228,8 @@ def test_the_full_graph_fixture_refuses_a_cleared_shadow():
     # A revision later than the file, and a history revision not strictly earlier than the delivered one.
     lambda d: d.update(version='v1'),
     lambda d: d['articles'][0].update(revision='guide@v4'),
-    lambda d: d['history']['replaced'].update({'guide@v2': dict(reason='restated', by=['guide'])}),
-    lambda d: d['history']['replaced'].update({'guide@v3': dict(reason='restated', by=['guide'])}),
+    lambda d: d['history']['replaced'].update({'guide@v2': dict(reason='restated', by=['guide'], premise='uncertain')}),
+    lambda d: d['history']['replaced'].update({'guide@v3': dict(reason='restated', by=['guide'], premise='uncertain')}),
     # Derived graph fields that disagree with citations, links or `contradicts` edges.
     lambda d: d['facts'][0].update(cited_by_articles=[]),
     lambda d: d['facts'][1].update(cited_by_articles=['guide']),
@@ -307,7 +307,7 @@ def test_safe_integer_version_revision_and_step_guards_avoid_int_str_limit():
             assert not _valid(value), bad
 
 
-# `player-knowledge/4` reads, in table order.
+# `player-knowledge/5` reads, in table order.
 
 def read(knowledge: Knowledge, identity: str, **options) -> tuple[str, str | None, list[str]]:
     result = knowledge.read(identity, **options)
@@ -318,13 +318,13 @@ def read(knowledge: Knowledge, identity: str, **options) -> tuple[str, str | Non
 
 def test_every_resolution_on_the_shared_full_graph_fixture():
     knowledge = Knowledge(FULL)
-    assert RESULT == 'player-knowledge/4'
+    assert RESULT == 'player-knowledge/5'
     assert read(knowledge, 'camp-water') == ('current', None, ['camp-water'])
     assert read(knowledge, 'boil-water') == ('current', None, ['boil-water'])
     assert read(knowledge, 'camp-water@v12') == ('revision', 'camp-water@v12', ['camp-water'])
     assert read(knowledge, 'camp-water@v4') == ('revision', 'camp-water@v4', ['camp-water'])
     assert read(knowledge, 'old-water-fact') == ('restated', 'old-water-fact', ['boil-water'])
-    assert read(knowledge, 'broad-fire-claim') == ('narrowed', 'broad-fire-claim', ['fire-rule-standard', 'fire-rule-camp'])
+    assert read(knowledge, 'broad-fire-claim') == ('narrowed', 'broad-fire-claim', ['fire-rule-camp', 'fire-rule-standard'])
     assert read(knowledge, 'broken-tank-claim') == ('corrected', 'broken-tank-claim', ['tank-empty'])
     assert read(knowledge, 'tank-previous') == ('changed', 'tank-previous', ['tank-full'])
     assert read(knowledge, 'ended-fire') == ('ended', 'ended-fire', [])
@@ -433,7 +433,7 @@ def test_an_identifier_wins_over_an_equal_title_and_by_id_never_falls_back_to_a_
                        article('later', 'gone-fact', 'Lead.', ('Claim.', ['fact-a'])),
                        article('other', 'withheld-fact', 'Lead.', ('Claim.', ['fact-a']))],
                       [fact('fact-a', 'A claim.')],
-                      dict(replaced={'old-fact': dict(reason='corrected', by=['fact-a'])}, ended=['gone-fact'], retracted=[]))
+                      dict(replaced={'old-fact': dict(reason='corrected', by=['fact-a'], premise='stale')}, ended=['gone-fact'], retracted=[]))
     assert read(knowledge, 'fact-a') == ('current', None, ['fact-a'])
     assert read(knowledge, 'old-fact') == ('corrected', 'old-fact', ['fact-a'])
     assert read(knowledge, 'gone-fact') == ('ended', 'gone-fact', [])
@@ -442,7 +442,7 @@ def test_an_identifier_wins_over_an_equal_title_and_by_id_never_falls_back_to_a_
     assert read(knowledge, 'withheld-fact', by='id') == ('unknown', None, [])
     assert read(knowledge, 'fact-a', by='id') == ('current', None, ['fact-a'])
     for bad in ('title', 'ID', None):
-        with pytest.raises(PlayerError, match='`by`'):
+        with pytest.raises(PlayerError, match='Unsupported knowledge read mode'):
             knowledge.read('fact-a', by=bad)
 
 
@@ -657,7 +657,7 @@ def test_the_read_tool_takes_an_optional_by_and_the_application_passes_it(tmp_pa
     with pytest.raises(UnsupportedResult):
         actor_result(newer_rev)
     _, schema = tool_specs()['player_knowledge_read']
-    assert schema['properties']['by'] == dict(type='string', enum=['any', 'id'])
+    assert schema['properties']['by'] == dict(type='string', enum=['any', 'id', 'history_id', 'history_key', 'history_topic'])
     assert 'by' not in schema['required'] and 'id_or_title' in schema['required']
     query_desc, _ = tool_specs()['player_knowledge_query']
     assert 'compact hits' in query_desc and 'player_knowledge_read' in query_desc
@@ -674,7 +674,7 @@ def test_the_read_tool_takes_an_optional_by_and_the_application_passes_it(tmp_pa
         assert call('player_knowledge_read', id_or_title='old-water-fact', by='any')['records'][0]['id'] == 'boil-water'
         query = call('player_knowledge_query', query='camp water')
         assert query['schema'] == RESULT and query['resolution'] == 'query' and 'hits' in query and 'records' not in query
-        with pytest.raises(PlayerError, match='`by`'):
+        with pytest.raises(PlayerError, match='Unsupported knowledge read mode'):
             call('player_knowledge_read', id_or_title='camp-water', by='title')
         with pytest.raises(PlayerError, match='optional by'):
             call('player_knowledge_read', id_or_title='camp-water', extra=1)
@@ -830,7 +830,7 @@ def test_the_player_view_refuses_malformed_or_oversized_compact_query_results():
             actor_result(bad)
 
 
-# Gate 9: the #924 queries on test-only projections of sealed files into `delivered-knowledge/4`.
+# Gate 9: the #924 queries on test-only projections of sealed files into `delivered-knowledge/5`.
 
 def _sealed(corpus: str) -> Path:
     """The sealed file, or a skip when this checkout holds no store. A clone recorded as holding the store
@@ -895,3 +895,25 @@ def test_query_matched_article_claim_snippet_replaces_generic_lead():
     # When no body claim beats the lead's overlap, the lead stays intact.
     lead_hit = next(h for h in store.query('recheck surroundings')['hits'] if h['id'] == 'camp-overview')
     assert lead_hit['snippet'] == 'Recheck surroundings before acting.'
+
+
+def test_wave_two_read_vectors_and_closed_result_projection():
+    base = SHARED
+    vectors = json.loads((PLAYER_FIXTURES / 'wave2-read-vectors.json').read_text())
+    for vector in vectors:
+        name = vector.get('delivery') or ('valid/wave2-seeded-withholding.json' if vector['case'] == 'withheld'
+                                         else 'valid/wave2-full-delivery.json')
+        knowledge = Knowledge(base / name)
+        args = vector['args']
+        expected = vector['response']
+        if expected['schema'] == 'player-error/2':
+            with pytest.raises(PlayerError, match=expected['reason']) as caught:
+                knowledge.read(args['id_or_title'], by=args.get('by', 'any'))
+            assert actor_error(caught.value) == expected
+        else:
+            actual = knowledge.read(args['id_or_title'], by=args.get('by', 'any'))
+            assert actual == expected, vector['case']
+            assert actor_result(actual) == expected, vector['case']
+        if filename := vector.get('unfiltered_delivery'):
+            with pytest.raises(PlayerError):
+                Knowledge(SHARED / filename)

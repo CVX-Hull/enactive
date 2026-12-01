@@ -152,6 +152,12 @@ test('an accepted orderly stop wakes the backoff and sends a fresh logical reque
   assert.match(JSON.stringify(payloads[1].messages), new RegExp(`control_id: ${stopCommand.id}`));
   assert.deepEqual(events.filter(e=>e.type==='request-start').map(e=>e.logical_request_id),['request-1','request-2']);
   assert.equal(summary(events).settled.unpriced_requests,1);
+  const notice = events.find(event=>event.type==='tail-notice' && event.kinds.includes('orderly_stop'));
+  assert.equal(notice.request_id,'request-2');
+  assert.equal(notice.working_state_version,0);
+  assert.match(notice.working_state_sha256,/^[0-9a-f]{64}$/);
+  assert.ok(events.filter(event=>event.type==='request-start'||event.type==='response-complete')
+    .every(event=>event.purpose==='player'));
 });
 
 test('when the host allowance ends before the request timer, the actor limit cuts the backoff',async t=>{

@@ -9,7 +9,11 @@ import copy
 
 from .computer.protocol import receipt, source
 from .player.contracts import PlayerError, common_arguments, references
-from .player.knowledge import ALIAS, QUERY_LIMIT, _clock_label, delivered_record, query_hit, revision_parts, version_number
+from .player.knowledge import (
+    ALIAS, HISTORY_LIMIT, HISTORY_RESULT_BYTES, QUERY_LIMIT, RESULT, _clock_label, compact_bytes,
+    delivered_record, historical_record, history_identity, history_order, history_terms,
+    query_hit, revision_parts, terms_of, version_number,
+)
 
 
 class UnsupportedResult(PlayerError):
@@ -172,18 +176,19 @@ def _resolution(resolution, identity, resolved_from, records, version):
 
 
 def _knowledge(value):
-    """A discriminated `player-knowledge/4` read (`records`) or query (`hits`): its version, its resolution's row
-    of the read table, and every record or compact hit closed and blinded. The empty file (`version` null) answers
-    only `unknown` (with empty `records`) and `query` (with empty `hits`). Article and fact text is opaque data,
-    never another envelope."""
+    """Project the closed current read, current query, or explicit history result."""
     common = {'schema', 'version', 'grants_authority', 'identity', 'resolution', 'resolved_from'}
     is_query = isinstance(value, dict) and value.get('resolution') == 'query'
-    result = _fields(value, common | ({'hits'} if is_query else {'records'}))
+    is_history = isinstance(value, dict) and value.get('resolution') == 'history'
+    fields = {'by', 'more', 'records'} if is_history else {'hits'} if is_query else {'records'}
+    result = _fields(value, common | fields)
     version, resolution = result['version'], result['resolution']
     identity, resolved_from = result['identity'], result['resolved_from']
     if result['grants_authority'] is not False or not isinstance(identity, str) or not isinstance(resolution, str):
         raise UnsupportedResult('Unsupported delivered knowledge result')
-    if is_query:
+    if is_history:
+        consistent = _history_result(result)
+    elif is_query:
         hits = result['hits']
         if not isinstance(hits, list) or resolved_from is not None or len(hits) > QUERY_LIMIT:
             raise UnsupportedResult('Unsupported delivered knowledge result')
@@ -200,15 +205,36 @@ def _knowledge(value):
             number = version_number(version)
             consistent = (number is not None
                           and all(delivered_record(record, version) for record in records)
+                          and len({record['id'] for record in records}) == len(records)
                           and _resolution(resolution, identity, resolved_from, records, number))
     if not consistent:
         raise UnsupportedResult('Unsupported delivered knowledge result')
     return result
 
 
+def _history_result(result):
+    identity, by, rows, more = (result[k] for k in ('identity', 'by', 'records', 'more'))
+    if (not history_identity(identity, by) or type(more) is not bool or result['resolved_from'] is not None
+            or not isinstance(rows, list) or len(rows) > HISTORY_LIMIT or (not rows and more)):
+        return False
+    if result['version'] is None:
+        return not rows and not more
+    number = version_number(result['version'])
+    if (number is None or not all(historical_record(row, number) for row in rows)
+            or rows != history_order(rows) or len(rows) != len({row['id'] for row in rows})
+            or compact_bytes(result) > HISTORY_RESULT_BYTES):
+        return False
+    if by == 'history_id':
+        return not more and (not rows or (len(rows) == 1 and rows[0]['id'] == identity))
+    if by == 'history_key':
+        return all(row.get('state_key') == identity for row in rows)
+    tokens = set(terms_of(identity))
+    return all(tokens <= history_terms(row) for row in rows) if tokens else not rows and not more
+
+
 def _project(value):
     schema = value.get('schema')
-    if schema == 'player-knowledge/4':
+    if schema == RESULT:
         return _knowledge(value)
     if schema == 'computer-operation/1':
         return _operation(value)

@@ -182,8 +182,8 @@ test('frozen serving tier uses the SDK payload hook and reports only observed st
   }
 });
 
-test('only player-host/13 is accepted and recall is outside its closed route', () => {
-  for (const change of [{schema:'player-host/12'}, {recall:null}, {recall:{}}]) {
+test('only player-host/14 is accepted and recall is outside its closed route', () => {
+  for (const change of [{schema:'player-host/13'}, {reflection:undefined}, {recall:null}, {recall:{}}]) {
     assert.throws(() => validateConfiguration({...route(), ...change}, model.id, 'off'), /invalid-configuration/);
   }
 });
