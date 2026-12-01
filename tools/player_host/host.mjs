@@ -1602,7 +1602,7 @@ export async function runHost(options) {
       }
       const run = async () => {
         try {
-          let sawToolOutput = false;
+          let sawToolOutput = false, sawProviderError = false, rawFinishReason = null;
           const apiKey = (options.env ?? process.env)[configuration.api_key_env];
           // Let Pi return clean EOF so the host can enforce the raw finish reason.
           const reflectionModel = {...model, compat:{...model.compat, supportsFinishReason:false}};
@@ -1657,7 +1657,10 @@ export async function runHost(options) {
             },
             onProviderStreamEvent:chunk => {
               if (job.closed) return;
-              const {delta, message} = chunk?.choices?.[0] ?? {};
+              sawProviderError ||= Boolean(chunk?.error);
+              const choice = chunk?.choices?.[0];
+              if (typeof choice?.finish_reason === 'string') rawFinishReason = choice.finish_reason;
+              const {delta, message} = choice ?? {};
               sawToolOutput ||= delta?.function_call != null || Boolean(delta?.tool_calls?.length)
                 || message?.function_call != null || Boolean(message?.tool_calls?.length);
               job.reported = profile.extractCost(job.reported, chunk);
@@ -1675,7 +1678,12 @@ export async function runHost(options) {
           const stopReason = message?.stopReason ?? 'error';
           if (job.usageAvailable && message) job.usage = message.usage;
           const discard = (code, reason = 'invalid_batch') => job.close('discarded', reason, stopReason, null, code);
-          if (terminal?.type !== 'done') return job.close('failed', 'provider', 'error');
+          if (terminal?.type !== 'done') {
+            if (!sawProviderError && rawFinishReason === 'content_filter') {
+              return discard(sawToolOutput || message?.content?.some(part => part.type === 'toolCall') ? 'tool_output' : 'incomplete_stop');
+            }
+            return job.close('failed', 'provider', 'error');
+          }
           if (sawToolOutput || message.content.some(part => part.type === 'toolCall')) return discard('tool_output');
           if (message.rawStopReason !== 'stop') return discard('incomplete_stop');
           if (adopted !== knowledge) return discard('board_stale', 'stale');

@@ -190,6 +190,7 @@ test('each rejected fork is charged once and discards its whole batch with one b
     ['tool call message with stop','tool_output',background(valid,true,{message:{tool_calls:toolCalls}})],
     ['oversized UTF-8 output','oversized_output',background('é'.repeat(16_385),true,{raw:true})],
     ['length','incomplete_stop',background(valid,true,{stop:'length'})],
+    ['content filter','incomplete_stop',background(valid,true,{stop:'content_filter'})],
     ['tool-call stop without a call','incomplete_stop',background(valid,true,{stop:'tool_calls'})],
     ['missing stop','incomplete_stop',background(valid,true,{stop:null})],
     ['normalized stop alias','incomplete_stop',background(valid,true,{stop:'end'})],
