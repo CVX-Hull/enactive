@@ -14,16 +14,26 @@ import { runHost } from '../host.mjs';
 const realSetTimeout = globalThis.setTimeout;
 const realDelay = ms => new Promise(resolve=>realSetTimeout(resolve,ms));
 const python = process.env.ENACTIVE_TEST_PYTHON;
-const fixture = fileURLToPath(new URL('../../../tests/fixtures/player_host_mcp.py', import.meta.url));
+const fixture = fileURLToPath(new URL('./lifecycle-mcp.py', import.meta.url));
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j1ioAAAAASUVORK5CYII=';
 const model = { id: 'fixture-model', name: 'Offline fixture', api: 'openai-completions', provider: 'fixture', baseUrl: 'https://fixture.invalid/v1', reasoning: false, input: ['text', 'image'], cost: {input:0, output:0, cacheRead:0, cacheWrite:0}, contextWindow: 100000, maxTokens: 1024, compat: { supportsDeveloperRole:false, supportsStore:false, supportsUsageInStreaming:true } };
 // The dollar limit is far above anything these fixtures count, so only a test that sets its own limit meets it.
-const route = () => ({schema:'player-host/13',endpoint_costs:null,context_cut:null,context_reserve_tokens:4096,service_tier:'default', model:structuredClone(model), api_key_env:'OFFLINE_TEST_KEY', spend_limit_usd:'100', unpriced_request_usd:'0.25', max_context_images:4, context_image_block:1, request_timeout_seconds:2});
+const route = () => ({schema:'player-host/14',reflection:null,endpoint_costs:null,context_cut:null,context_reserve_tokens:4096,service_tier:'default', model:structuredClone(model), api_key_env:'OFFLINE_TEST_KEY', spend_limit_usd:'100', unpriced_request_usd:'0.25', max_context_images:4, context_image_block:1, request_timeout_seconds:2});
 // The usage record a fixture response carries unless a test supplies its own: token counts and a reported cost.
 const usageRecord = {prompt_tokens:11,completion_tokens:5,total_tokens:16,cost:0.000038};
 function reply(content = 'finished', calls = [], withUsage = true, reasoning, callPrefix = 'call', provider) {
   if (!calls.length && content !== null) calls = [['player_finish',{disposition:'task_complete',report:content.slice(0,8192),source_ids:[],control_id:null}]];
-  calls = calls.map(([name,args]) => [name, ['computer_observe','computer_input','computer_result','computer_stop','player_source','player_knowledge_read','player_knowledge_query','player_hint','player_result','player_handoff','player_agenda','player_finish'].includes(name) ? {intent:'State the fixture action', ...args} : args]);
+  calls = calls.map(([name,args]) => {
+    if (name === 'player_handoff' || name === 'player_finish') {
+      const {mode, ...fields} = args;
+      return [name, {summary:'', board:{mode:'confirm', base_version:0},
+        intent:mode === undefined ? 'State the fixture action' : `Fixture handoff mode: ${mode}`, ...fields,
+        ...(mode !== undefined ? {intent:`Fixture handoff mode: ${mode}`} : {})}];
+    }
+    if (['computer_observe','computer_input','computer_result','computer_stop','player_source','player_knowledge_read',
+      'player_knowledge_query','player_hint','player_result'].includes(name)) return [name, {intent:'State the fixture action', ...args}];
+    return [name, args];
+  });
   const delta = {role:'assistant', ...(content === null ? {} : {content}), ...(reasoning ? {reasoning_content:reasoning} : {}), ...(calls.length ? {tool_calls:calls.map(([name,args],index)=>({index,id:`${callPrefix}-${index}`,type:'function',function:{name,arguments:JSON.stringify(args)}}))} : {})};
   const chunks = [{id:'fixture-response',model:'fixture-backend',provider,choices:[{index:0,delta,finish_reason:null}]},
     {id:'fixture-response',model:'fixture-backend',choices:[{index:0,delta:{},finish_reason:calls.length?'tool_calls':'stop'}],...(withUsage ? {usage:withUsage === true ? usageRecord : withUsage} : {})}];
@@ -42,8 +52,9 @@ async function scenario(t, sequence, overrides = {}) {
   let index = 0;
   const fetch = async (_url, init) => {
     bodies.push(init.body);
-    payloads.push(JSON.parse(init.body));
-    const item = sequence[index++];
+    const payload = JSON.parse(init.body);
+    payloads.push(payload);
+    const item = typeof sequence === 'function' ? sequence(init,payload) : sequence[index++];
     return typeof item === 'function' ? item(init) : item;
   };
   const mcpConfig = {command:resolve(python),args:[fixture,log,pid],cwd:dir,enabled:true,required:true,enabled_tools:['observe','mutate','integer'],startup_timeout_sec:5,tool_timeout_sec:2,default_tools_approval_mode:'never',tools:{}};
@@ -79,7 +90,8 @@ async function scenario(t, sequence, overrides = {}) {
   const childPid = Number(await readFile(pid,'utf8'));
   assert.throws(()=>process.kill(childPid,0), {code:'ESRCH'}, 'owned MCP child must exit before settlement');
   assertRequestMetadata(events, bodies);
-  return {result,payloads,bodies,events,calls};
+  return {result,payloads,bodies,events,calls:calls.filter(call=>!call.forwarded_handoff),
+    forwardedHandoffs:calls.filter(call=>call.forwarded_handoff).map(call=>call.forwarded_handoff)};
 }
 function assertRequestMetadata(events, bodies) {
   const starts=events.filter(event=>event.type==='request-start');
@@ -103,10 +115,10 @@ const sessionId = '2'.repeat(32);
 const actorId = '3'.repeat(32);
 const collectArgs = {operation_id:handoffId};
 
-// Closed `delivered-knowledge/4` forms for the fixtures: the empty file, a position on an aliased session (`s01`...)
+// Closed `delivered-knowledge/5` forms for the fixtures: the empty file, a position on an aliased session (`s01`...)
 // and plainly active, unbound records that a test changes with `fields`.
-const emptyKnowledge = () => ({schema:'delivered-knowledge/4',version:null,commit:null,repository_id:null,coverage:null,
-  frame_clocks:{},articles:[],facts:[],history:{replaced:{},ended:[],retracted:[]}});
+const emptyKnowledge = () => ({schema:'delivered-knowledge/5',version:null,commit:null,repository_id:null,coverage:null,
+  frame_clocks:{},articles:[],facts:[],history:{replaced:{},ended:[],retracted:[]},archive:{records:[]}});
 const position = (step, session = 1) => ({session:`s${String(session).padStart(2,'0')}`,actor:'001',step,order:[session,'001',step]});
 const shared = () => ({tags:[],scope:{game:'example'},branch_relation:null,lifecycle_state:'active',needs_review:false,
   stale_citations:[],unverified_branch:false,links:[],backlinks:[],shadowed_by:[],contradicted_by:[]});

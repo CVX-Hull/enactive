@@ -1,14 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { emptyWorkingState, workingStateSha256 } from '../working-state.mjs';
 import { McpClient } from '@earendil-works/pi-mcp';
 import { reply, scenario, handoffArgs, handoffTools, handoffId, sessionId, actorId, collectArgs } from './host-scenario.mjs';
 
 test('completed handoff fences later batch inputs and ends even after an earlier ordinary tool',async t=>{
-  const {result,payloads,calls,events}=await scenario(t,[reply('not a final gameplay report',[
+  const {result,payloads,calls,events,forwardedHandoffs}=await scenario(t,[reply('not a final gameplay report',[
     ['mutate',{mode:'ok',index:1}],['player_handoff',handoffArgs],['mutate',{mode:'ok',index:2}]
   ])],{enabledTools:handoffTools});
-  assert.deepEqual(result,{ok:true,reason:'handoff',requests:1,finalText:'',control_id:null,agenda:{schema:'player-agenda-continuation/1',cut_count:0,threads:[]}});
+  assert.deepEqual(result,{ok:true,reason:'handoff',requests:1,player_requests:1,finalText:'',control_id:null,workingState:{...emptyWorkingState(), version:1, situation_rev:1, situation:handoffArgs.summary}});
   assert.equal(payloads.length,1);
+  assert.deepEqual(forwardedHandoffs,[handoffArgs]);
+  assert.doesNotMatch(JSON.stringify(events), /Retain current context|base_version.{0,8}confirm/);
   assert.deepEqual(calls.filter(c=>c.tool==='mutate').map(c=>[c.phase,c.index]),[['start',1],['end',1]]);
   assert.equal(events.filter(e=>e.type==='handoff').length,1);
   const receipt=events.find(e=>e.type==='tool-result'&&e.tool==='player_handoff').result;
@@ -22,12 +25,16 @@ test('direct handoff settles without another model turn',async t=>{
 });
 test('only this host pending or uncertain handoff can settle through collection',async t=>{
   for(const mode of ['pending','transport-uncertain']) await t.test(mode,async sub=>{
-    const {result,calls}=await scenario(sub,[
+    const {result,calls,forwardedHandoffs,events}=await scenario(sub,[
       reply(null,[['player_handoff',{...handoffArgs,mode}]]),
       reply(null,[['computer_result',collectArgs]])
     ],{enabledTools:handoffTools});
     assert.equal(result.reason,'handoff');assert.equal(result.ok,true);assert.equal(result.requests,2);
     assert.deepEqual(calls.map(c=>c.tool),['player_handoff','computer_result']);
+    assert.deepEqual(forwardedHandoffs,[{summary:handoffArgs.summary,intent:`Fixture handoff mode: ${mode}`}]);
+    const commit = events.find(e=>e.type==='working-state-commit');
+    assert.equal(commit.request_id,'request-1');
+    assert.equal(commit.working_state_sha256,workingStateSha256(result.workingState));
   });
 });
 test('a fresh successor can inspect issuance without ending its host',async t=>{
@@ -109,10 +116,10 @@ test('owned cleanup failure dominates handoff settlement',async t=>{
 });
 
 test('handoff event contains only immutable actor context bindings and no authority',async t=>{
-  const {events}=await scenario(t,[reply(null,[['player_handoff',handoffArgs]])],{enabledTools:handoffTools});
+  const {result,events}=await scenario(t,[reply(null,[['player_handoff',handoffArgs]])],{enabledTools:handoffTools});
   const {type,wall_time,monotonic_ms,request_id,tool_call_id,...event}=events.find(e=>e.type==='handoff');
   assert.deepEqual(event,{session:sessionId,actor_id:actorId,handoff_id:handoffId,
-    context_id:'4'.repeat(32),context_sha256:'5'.repeat(64),grants_authority:false});
+    context_id:'4'.repeat(32),context_sha256:'5'.repeat(64),working_state_sha256:workingStateSha256(result.workingState),grants_authority:false});
 });
 test('matching original collection rejects different session actor or nested operation bindings',async t=>{
   for(const mode of ['session','actor','operation','foreign','old','legacy']) await t.test(mode,async sub=>{
@@ -126,9 +133,10 @@ test('matching original collection rejects different session actor or nested ope
 });
 test('one pending original handoff cannot be replaced by another direct receipt',async t=>{
   const {result,calls,payloads}=await scenario(t,[reply(null,[['player_handoff',{mode:'pending'}]]),
-    reply(null,[['player_handoff',{mode:'another-pending'}],['mutate',{mode:'ok'}]])],{enabledTools:handoffTools});
-  assert.equal(result.reason,'invalid-handoff-receipt');assert.equal(payloads.length,2);
-  assert.deepEqual(calls.map(c=>c.tool),['player_handoff','player_handoff']);
+    reply(null,[['player_handoff',{mode:'another-pending'}]]),reply(null,[['computer_result',collectArgs]])],{enabledTools:handoffTools});
+  assert.equal(result.reason,'handoff');assert.equal(payloads.length,3);
+  assert.match(JSON.stringify(payloads[2]), /handoff-pending/);
+  assert.deepEqual(calls.map(c=>c.tool),['player_handoff','computer_result']);
 });
 test('isError handoff cannot establish a pending origin even when it carries a sealed receipt',async t=>{
   const {result,events}=await scenario(t,[reply(null,[['player_handoff',{mode:'error'}]]),

@@ -82,7 +82,7 @@ test('an upstream HTTP 403 retries with the identical body, one notice and separ
   assert.equal(result.ok, true);
   assert.equal(result.requests, 2);
   assert.equal(bodies[1], bodies[0]);
-  assert.deepEqual(ofType(events, 'tail-notice').map(event => [event.request_id, event.kinds]), [['request-1', ['spend-limit']]]);
+  assert.deepEqual(ofType(events, 'tail-notice').map(event => [event.request_id, event.kinds]), [['request-1', ['spend-reserve-reached']]]);
   const [refusal] = ofType(events, 'provider-refusal');
   assert.deepEqual([refusal.refusal_class, refusal.provider_name, refusal.error_code, refusal.provider_error_code],
     ['upstream-provider', 'Fixture Endpoint', '403', 'endpoint_refused']);

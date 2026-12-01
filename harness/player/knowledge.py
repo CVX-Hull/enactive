@@ -10,14 +10,14 @@ import re
 
 from .contracts import PlayerError
 
-SCHEMA = 'delivered-knowledge/4'
-RESULT = 'player-knowledge/4'
+SCHEMA = 'delivered-knowledge/5'
+RESULT = 'player-knowledge/5'
 MAX_SAFE_INT = (1 << 53) - 1
 SNIPPET_LIMIT = 240
 HIT_CITED_BY_LIMIT = 3
 STATUS_MARKERS = ('contested', 'unverified_branch', 'needs_review')
 HIT_VIA = frozenset(('match', 'hop', 'fuzzy'))
-FIELDS = frozenset(('schema', 'version', 'commit', 'repository_id', 'coverage', 'frame_clocks', 'articles', 'facts', 'history'))
+FIELDS = frozenset(('schema', 'version', 'commit', 'repository_id', 'coverage', 'frame_clocks', 'articles', 'facts', 'history', 'archive'))
 # `\Z`, never `$`: `$` also matches before a final newline, so `fullmatch` alone would not refuse `v1\n`.
 VERSION = re.compile(r'v(0|[1-9][0-9]*)\Z')
 COMMIT = re.compile(r'[0-9a-f]{40}\Z')
@@ -34,13 +34,17 @@ LIFECYCLE_STATES = frozenset(('active', 'contested'))
 BRANCH_RELATIONS = frozenset(('same', 'inherited', 'unknown'))
 RELATIONS = frozenset(('depends_on', 'contradicts', 'part_of', 'see_also'))
 REASONS = frozenset(('restated', 'narrowed', 'corrected', 'changed'))
-READ_BY = ('any', 'id')
+HISTORY_BY = ('history_id', 'history_key', 'history_topic')
+READ_BY = ('any', 'id', *HISTORY_BY)
+HISTORY_ROW_BYTES = 30_720
+HISTORY_RESULT_BYTES = 32_768
+HISTORY_LIMIT = 10
 EMPTY_HISTORY = {'replaced': {}, 'ended': [], 'retracted': []}
 
 
 def empty() -> dict:
     return dict(schema=SCHEMA, version=None, commit=None, repository_id=None, coverage=None, frame_clocks={},
-                articles=[], facts=[], history=copy.deepcopy(EMPTY_HISTORY))
+                articles=[], facts=[], history=copy.deepcopy(EMPTY_HISTORY), archive={'records': []})
 
 
 def _safe_digits(digits: str) -> int | None:
@@ -78,7 +82,7 @@ def revision_parts(value: object) -> tuple[str, int] | None:
 
 
 # The public record forms `tools/knowledge_export.py` writes; `tools/player_host/knowledge.mjs` checks the same ones,
-# and both readers are held to the shared fixtures in `tests/fixtures/delivered-knowledge-4/`.
+# and both readers are held to the shared fixtures in `tests/fixtures/delivered-knowledge-5/`.
 COVERAGE_FIELDS = frozenset(('schema', 'session', 'actor', 'last_step'))
 POSITION_REQUIRED = frozenset(('session', 'actor', 'step', 'order'))
 POSITION_FIELDS = POSITION_REQUIRED | {'clock_label', 'prior_clock'}
@@ -158,7 +162,7 @@ def _position(value: object) -> bool:
         return False
     return (_matches(ALIAS, value['session']) and _nonblank(value['actor']) and _safe_nonneg_int(value['step'])
             and isinstance(value['order'], list) and len(value['order']) == 3
-            and _safe_nonneg_int(value['order'][0]) and _valid_utf8(value['order'][1])
+            and _safe_nonneg_int(value['order'][0]) and isinstance(value['order'][1], str) and _valid_utf8(value['order'][1])
             and _safe_nonneg_int(value['order'][2]))
 
 
@@ -286,17 +290,112 @@ def _history(value: object, articles: set[str], facts: set[str], revisions: dict
         return False
     for key, entry in replaced.items():
         if (not isinstance(key, str) or key in public or key in gone or not isinstance(entry, dict)
-                or set(entry) != {'reason', 'by'} or not _distinct(entry['by'], nonempty=True)):
+                or set(entry) != {'reason', 'by', 'premise'} or not _distinct(entry['by'], nonempty=True)
+                or entry['by'] != sorted(entry['by']) or entry['premise'] not in ('ok', 'uncertain', 'stale')):
             return False
         revision = revision_parts(key)
         if revision is not None:  # An earlier revision of a delivered slug redirects to that slug alone.
             slug, number = revision
-            if (entry['reason'] != 'restated' or entry['by'] != [slug] or slug not in articles
+            if (entry['reason'] != 'restated' or entry['premise'] != 'uncertain' or entry['by'] != [slug] or slug not in articles
                     or slug not in revisions or number >= revisions[slug]):
                 return False
         elif not _identifier(key) or not _member(entry['reason'], REASONS) or not set(entry['by']) <= facts:
             return False
+        if entry['premise'] == 'ok' and (entry['reason'] != 'restated' or len(entry['by']) != 1):
+            return False
+        if entry['reason'] == 'corrected' and entry['premise'] != 'stale':
+            return False
     return True
+
+
+def compact_bytes(value: object) -> int:
+    return len(json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode())
+
+
+def historical_record(value, version, articles=None, facts=None, sources=None):
+    """Validate a historical row, including disclosure membership when supplied by a delivery."""
+    common = {'id', 'kind', 'scope', 'branch_relation', 'tags', 'observed', 'disposition', 'successor_ids', 'sources'}
+    if not isinstance(value, dict) or not common <= value.keys():
+        return False
+    bound = isinstance(value['scope'], dict) and 'world' in value['scope']
+    observed, successors = value['observed'], value['successor_ids']
+    if (not _scope(value['scope']) or not _tags(value['tags']) or value['tags'] != sorted(value['tags'])
+            or (value['branch_relation'] not in ('same', 'inherited') if bound else value['branch_relation'] is not None)
+            or not _position(observed) or 'prior_clock' in observed
+            or value['disposition'] not in ('restated', 'narrowed', 'changed', 'ended', 'corrected', 'retracted')
+            or not _distinct(successors, _identifier) or successors != sorted(successors)
+            or (value['disposition'] in ('ended', 'retracted') and successors)):
+        return False
+    if not isinstance(value['sources'], list) or not all(
+        isinstance(src, dict) and set(src) == {'source_id', 'clickable'} and src['clickable'] is False
+        and _matches(SOURCE, src['source_id']) for src in value['sources']
+    ):
+        return False
+    ids = [src['source_id'] for src in value['sources']]
+    if ids != sorted(set(ids)) or (sources is not None and not set(ids) <= sources):
+        return False
+    if value['kind'] == 'fact':
+        kind = value.get('statement_kind')
+        key = value.get('state_key')
+        if (not common | {'text', 'statement_kind'} <= value.keys()
+                or value.keys() - common - {'text', 'statement_kind', 'subject', 'when', 'state_key'}
+                or not _matches(IDENTIFIER, value['id']) or not _member(kind, STATEMENT_KINDS)
+                or not all(_nonblank(value[field]) for field in ('text', 'subject', 'when') if field in value)
+                or (kind == 'state' and 'state_key' not in value)
+                or ('state_key' in value and (not bound or kind not in ('state', 'synthesis') or not _matches(IDENTIFIER, key)))
+                or (facts is not None and not set(successors) <= facts)):
+            return False
+    elif value['kind'] == 'article':
+        revision = revision_parts(value['id'])
+        if (set(value) != common | {'title', 'lead', 'body'} or revision is None or revision[1] > version
+                or not _nonblank(value['title']) or not _nonblank(value['lead'])
+                or not isinstance(value['body'], list) or not value['body']
+                or (articles is not None and not set(successors) <= articles)
+                or not all(isinstance(c, dict) and set(c) == {'text', 'facts'} and _nonblank(c['text'])
+                           and _distinct(c['facts'], _identifier, nonempty=True) for c in value['body'])):
+            return False
+    else:
+        return False
+    return compact_bytes(value) <= HISTORY_ROW_BYTES
+
+
+def _archive(value, version, articles, facts, revisions, keys, sources):
+    if not isinstance(value, dict) or set(value) != {'records'} or not isinstance(value['records'], list):
+        return False
+    rows = value['records']
+    if not all(historical_record(r, version, articles, facts, sources) for r in rows):
+        return False
+    ids = [r['id'] for r in rows]
+    if ids != sorted(set(ids)) or set(ids) & (articles | facts | keys):
+        return False
+    eligible = facts | {r['id'] for r in rows if r['kind'] == 'fact'}
+    for row in rows:
+        if row['kind'] == 'article':
+            slug, revision = revision_parts(row['id'])
+            if revision >= revisions.get(slug, version + 1) or any(
+                not set(claim['facts']) <= eligible for claim in row['body']
+            ):
+                return False
+    return True
+
+
+def history_terms(row):
+    return set(terms_of(' '.join([*(row.get(k, '') for k in ('text', 'subject', 'title', 'lead', 'state_key')),
+                                 *row['tags']])))
+
+
+def history_identity(identity, by):
+    if not isinstance(identity, str) or not _valid_utf8(identity):
+        return False
+    if by == 'history_id':
+        return _historical(identity)
+    if by == 'history_key':
+        return _identifier(identity)
+    return by == 'history_topic' and _nonblank(identity) and len(identity) <= 200
+
+
+def history_order(rows):
+    return sorted(sorted(rows, key=lambda r: r['id']), key=lambda r: r['observed']['order'], reverse=True)
 
 
 def _classified(records: list[dict], links: set[tuple[str, str, str]]) -> tuple[dict, dict]:
@@ -402,7 +501,7 @@ def _article_snippet(record: dict, query_terms: set[str]) -> str:
 
 
 def _hit(record: dict, via: str, *, snippet: str | None = None) -> dict:
-    """Compact `player-knowledge/4` query hit for one delivered article or fact."""
+    """Compact `player-knowledge/5` query hit for one delivered article or fact."""
     if 'body' in record:
         hit = dict(id=record['id'], kind='article', revision=record['revision'], title=record['title'],
                    snippet=_clip_snippet(snippet if snippet is not None else record['lead']),
@@ -423,7 +522,7 @@ def _hit(record: dict, via: str, *, snippet: str | None = None) -> dict:
 
 
 def query_hit(value: object, version: object) -> bool:
-    """One closed compact `player-knowledge/4` query hit for `version`."""
+    """One closed compact `player-knowledge/5` query hit for `version`."""
     number = version_number(version)
     if number is None or not isinstance(value, dict):
         return False
@@ -494,7 +593,7 @@ def _valid(value: object) -> bool:
     if value['version'] is None:
         return (value['commit'] is None and value['repository_id'] is None and value['coverage'] is None
                 and value['frame_clocks'] == {} and value['articles'] == [] and value['facts'] == []
-                and value['history'] == EMPTY_HISTORY)
+                and value['history'] == EMPTY_HISTORY and value['archive'] == {'records': []})
     if version_number(value['version']) is None or not _matches(COMMIT, value['commit']):
         return False
     if not _matches(COMMIT, value['repository_id']) or not _coverage(value['coverage']):
@@ -531,7 +630,8 @@ def _valid(value: object) -> bool:
                          delivered_keys=delivered_keys.__contains__) for a in value['articles'])
             and all(_fact(f, articles, public.__contains__, public_history,
                           delivered_keys=delivered_keys.__contains__) for f in value['facts'])
-            and _derived(value['articles'], value['facts']))
+            and _derived(value['articles'], value['facts'])
+            and _archive(value['archive'], number, articles, facts, revisions, delivered_keys, cited_sources))
 
 
 class Knowledge:
@@ -568,6 +668,13 @@ class Knowledge:
             self._titles.setdefault(a['title'], a)
             self._casefolded_titles.setdefault(a['title'].casefold(), a)
         self._neighbours = _graph(self.records, self._position, self._state_key_positions)
+        self._archive_rows = history_order(value['archive']['records'])
+        self._archive_ids = {row['id']: row for row in self._archive_rows}
+        self._archive_keys = defaultdict(list)
+        self._archive_terms = [(row, history_terms(row)) for row in self._archive_rows]
+        for row in self._archive_rows:
+            if 'state_key' in row:
+                self._archive_keys[row['state_key']].append(row)
 
     def _result(self, identity: str, resolution: str, resolved_from: str | None, records: list[dict]) -> dict:
         return dict(schema=RESULT, version=self.value['version'], grants_authority=False, identity=identity,
@@ -580,7 +687,9 @@ class Knowledge:
     def read(self, identity: str, *, by: str = 'any') -> dict:
         """One delivered record, where an old identifier went, or all current readings for a `state_key`."""
         if by not in READ_BY:
-            raise PlayerError('Knowledge read `by` must be "any" or "id"')
+            raise PlayerError('Unsupported knowledge read mode')
+        if by in HISTORY_BY:
+            return self._read_history(identity, by)
         history = self.value['history']
         if identity in self._position:
             return self._result(identity, 'current', None, [self.records[self._position[identity]]])
@@ -604,6 +713,31 @@ class Knowledge:
             if folded in self._casefolded_titles:
                 return self._result(identity, 'title', None, [self._casefolded_titles[folded]])
         return self._result(identity, 'unknown', None, [])
+
+    def _read_history(self, identity, by):
+        if not history_identity(identity, by):
+            raise PlayerError({
+                'history_id': 'Invalid historical record ID',
+                'history_key': 'Invalid historical state key',
+                'history_topic': 'History topic must be nonblank and at most 200 characters',
+            }[by])
+        if by == 'history_id':
+            rows = [self._archive_ids[identity]] if identity in self._archive_ids else []
+        elif by == 'history_key':
+            rows = self._archive_keys.get(identity, [])
+        else:
+            tokens = set(terms_of(identity))
+            rows = [row for row, terms in self._archive_terms if tokens and tokens <= terms]
+        result = self._result(identity, 'history', None, [])
+        result.update(by=by, more=False)
+        for index, row in enumerate(rows[:HISTORY_LIMIT]):
+            result['more'] = index + 1 < len(rows)
+            result['records'].append(row)
+            if compact_bytes(result) > HISTORY_RESULT_BYTES:
+                result['records'].pop()
+                result['more'] = True
+                break
+        return copy.deepcopy(result)
 
     def query(self, query: str) -> dict:
         """`bm25_1hop` with deterministic pre-read shadow filtering (preserving current `contested`) and
