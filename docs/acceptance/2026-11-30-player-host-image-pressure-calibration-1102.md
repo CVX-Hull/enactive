@@ -20,8 +20,8 @@ scope: '$0 offline #1102 study of image pressure and dynamic covered-first cuts 
 
 ## Predeclared gate and results
 
-- More than 5% combined savings at 573 net billed tokens per image (strictly more than $0.4760261775 on $9.52052355), strictly positive (>0%) on each campaign at 573 and strictly positive combined from 450 to 573 under both cache-read assumptions. The 450/573 endpoints bound the empirical grid. Report both 1,371-token cells as extrapolations.
-- Zero strict hard-fit rescue cuts or hard stops, zero 229,376-token reserve breaches, zero degradation of conservative safeguards with missing/stale usage, zero Tier-2 uncovered cuts attributable to excess image estimation while covered cuts were healthy, and preservation of each campaign's baseline headroom. The replay applies per-campaign preservation to the Tier-2 margin, gross pre-cut hard-fit margin, and gross sent update-reserve margin. A policy's Tier-2 score can change scale. The hard-fit and reserve comparisons use the same conservative scale on both sides.
+- More than 5% combined savings at 573 net billed tokens per image (strictly more than $0.4760261775 on $9.52052355), strictly positive (>0%) on each campaign at 573, and strictly positive combined at both the 450 and 573 endpoints under both cache-read assumptions. The 450/573 endpoints bound the empirical grid. Report both 1,371-token cells as extrapolations.
+- Zero strict hard-fit rescue cuts or hard stops, zero 229,376-token reserve breaches, zero degradation of conservative safeguards with missing/stale usage, zero uncovered cuts where the request fit and the calibrated score was at most 100,000 (stricter than restricting only to windows where covered cuts were healthy), and preservation of each campaign's baseline headroom. The replay applies per-campaign preservation to the Tier-2 margin, gross pre-cut hard-fit margin, and gross sent update-reserve margin. A policy's Tier-2 score can change scale. The hard-fit and reserve comparisons use the same conservative scale on both sides.
 - Recompute cut dates, prefix, eligibility, min_free and imageTarget on every request, including after any divergence. A fixed-timing benefit cannot pass.
 
 | Policy | Billing | Nominal safeguards | Tier-2 headroom | Gross headroom | Usage stress | Verdict |
@@ -40,6 +40,8 @@ scope: '$0 offline #1102 study of image pressure and dynamic covered-first cuts 
 | Tier-2 text floor raise 64 | Pass | Pass | Pass | Fail | Pass | No-Go |
 | Tier-2 text floor defer 64 | Pass | Pass | Pass | Fail | Pass | No-Go |
 | Tier-2 text floor defer 55 | Pass | Pass | Pass | Fail | Pass | No-Go |
+
+*Note on `Gross headroom`:* The `Current 39/20` control itself shows `Fail` against the historical `#1090` baseline because the newer `#1093` briefing builder adds `426` / `460` tokens to the conservative pre-cut peaks (`86,616` vs. `86,190` in `#1084`; `87,947` vs. `87,487` in `#1060`). Every winning-savings candidate also fails conservative headroom preservation against both the historical baseline and the current-source `39/20` control (the 64-image decoupled arms lose `29,780` and `32,432` tokens relative to historical peaks, and `29,354` and `31,972` relative to `Current 39/20`).
 
 ## Sealed baseline reconciliation
 
@@ -246,7 +248,7 @@ Hard-fit margin is 245,760 less the peak conservative pre-cut estimate. Update-r
 | Strict hard fit with missing/stale usage | Gross 274003 → 114829 with below-min_free covered rescue. A 410,000-token stale sample was excluded. Without coverage, one uncovered rescue turn restored fit. |
 | Strict reserve / hard equality | 229,375 accepted and 229,376 refused with missing or stale usage. 245,760 is a hard-fit failure. |
 
-Trace stresses hold adoption constant and delay the eligible coverage frontier by 12 or 30 requests, zero all provider context usages, or inject a +130,000 token perturbation into alternating recent samples. The latter sample still passes timestamp freshness before a cut. Synthetic stale usage is separately excluded by timestamp and all historical pre-cut usage is reset after a cut.
+Trace stresses hold adoption constant and delay the eligible coverage frontier by 12 or 30 requests, zero all provider context usages, or inject a +130,000 token perturbation into alternating historical observed provider samples (from the sealed `<= 39`-image runs rather than each arm's modeled usage). The latter sample still passes timestamp freshness before a cut. Synthetic stale usage is separately excluded by timestamp and all historical pre-cut usage is reset after a cut.
 
 | Policy | Stress | Cohort | Cuts / uncovered / inflated | Rescues / hard / reserve / refusals | Gross sent / pre-cut | Tier-2 margin |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -283,7 +285,7 @@ Trace stresses hold adoption constant and delay the eligible coverage frontier b
 | Tier-2 text floor defer 64 | Inflated prior provider sample | 1084 | 16 / 0 / 0 | 0 / 0 / 0 / 0 | 189,742 / 191,851 | +61,636 |
 | Tier-2 text floor defer 64 | Inflated prior provider sample | 1060 | 23 / 0 / 0 | 0 / 0 / 0 / 0 | 188,940 / 191,742 | +60,824 |
 
-Every arm had zero nominal hard-fit rescues, capacity stops, blocked latest batches, update-reserve breaches and context-capacity update refusals. The missing-usage and inflated-applicable-usage trace checks also recorded zero for those counters across all arms. The synthetic cases intentionally reach hard-fit rescue and exact refusal boundaries. At +30 requests of additional coverage lag, marker-aware raise 60 produced 13/18 uncovered cuts in #1084/#1060. The two decoupled deferral scores kept uncovered counts at zero. The +130,000 applicable-usage perturbation drove the calibrated Tier-2 deferral to 81/109 uncovered cuts. The text-floor deferral kept both at zero. This perturbation exercises an inflated sample that still passes the freshness rule. A truly stale sample was separately excluded in the synthetic case. The full scratch report includes the stress results for all 14 policies.
+Every arm had zero nominal hard-fit rescues, capacity stops, blocked latest batches, update-reserve breaches and context-capacity update refusals. The missing-usage and inflated-applicable-usage trace checks also recorded zero for those counters across all arms. The synthetic cases intentionally reach hard-fit rescue and exact refusal boundaries. At +30 requests of additional coverage lag, marker-aware raise 60 produced 13/18 uncovered cuts in #1084/#1060. The two decoupled deferral scores kept uncovered counts at zero. The +130,000 applicable-usage perturbation drove the calibrated Tier-2 deferral to 81/109 uncovered cuts. The text-floor deferral kept both at zero. This perturbation exercises an inflated sample that still passes the freshness rule. A truly stale sample was separately excluded in the synthetic case. The full sealed report includes the stress results for all 14 policies.
 
 ## Verdict, contract and limits
 
@@ -295,20 +297,20 @@ The study holds player responses, tool results, observed update staging, and tim
 
 ## Corrections to the `#1090` record
 
-Per the [historical-record immutability decision](../decisions/owner-decisions.md#historical-pages-metadata-may-be-fixed-content-never), the body of [the merged `#1090` record](2026-11-30-player-host-eviction-cut-replay-1090.md) is preserved unchanged and two retrospective findings from `#1105` are corrected here:
+Per the [historical-record immutability decision](../decisions/owner-decisions.md#historical-pages-metadata-may-be-fixed-content-never), the body of [the merged `#1090` record](2026-11-30-player-host-eviction-cut-replay-1090.md) ([sealed `#1090` replay manifest](../../data/evidence/player-host-eviction-cut-replay-1090.sha256)) is preserved unchanged and two retrospective findings from `#1105` are corrected here:
 
 - **Reproduction command:** The sealed `#1090` script `.runtime/evidence/player-host-eviction-cut-replay-1090/simulate.py` accepts `--repo` and `--evidence` and writes Markdown to stdout rather than taking `--out`. Run `.venv/bin/python .runtime/evidence/player-host-eviction-cut-replay-1090/simulate.py --repo <83b2a156-worktree> > /tmp/replay-1090-report.md` to reproduce the sealed `report.md` byte-for-byte.
-- **Marker-aware sensitivity retention:** The `1,250`-token marker-aware sensitivity figures cited in the `#1090` text (`17` crossings, `+8.37%`, `+130` tokens) were not retained in the `#1090` sealed bundle (`simulate.py` uses `HOST_IMAGE = 1371` throughout). They are superseded by the sealed, reproducible marker-aware replay in `player-host-image-pressure-calibration-1102` below.
+- **Marker-aware sensitivity retention:** The `1,250`-token marker-aware sensitivity figures cited in the `#1090` text (`17` crossings, `+8.37%`, `+130` tokens) were not retained in the `#1090` sealed bundle (`simulate.py` uses `HOST_IMAGE = 1371` throughout) and cannot be verified from it. The sealed `player-host-image-pressure-calibration-1102` study below provides the retained, reproducible marker-aware measurement under dynamic cut timing.
 
 ## Reproduction
 
 Retained as sealed read-only study `player-host-image-pressure-calibration-1102` ([manifest](../../data/evidence/player-host-image-pressure-calibration-1102.sha256); `calibrate.py` SHA-256 `cfd6d3b65a4c390e91ec42fe367bf051a3a771ed4855624b8068bba9ce6ac18c`, `report.md` SHA-256 `7502faa5df610193fa31800f08a1667424a6c934848299212472a36dedee2aeb`).
 Historical size anchors changed 497 assistant equivalents (max 87 tokens) and 12 post-decision marker/suffix equivalents (max 1 token).
 
-From the repository root:
+From the main checkout, with a worktree at `29c60e90` (note: the reproduction snippet printed inside the sealed `report.md` omits `--repo`):
 
 ```sh
-.venv/bin/python .runtime/evidence/player-host-image-pressure-calibration-1102/calibrate.py --out /tmp/replay-1102-report.md
+.venv/bin/python .runtime/evidence/player-host-image-pressure-calibration-1102/calibrate.py --repo <29c60e90-worktree> --out /tmp/replay-1102-report.md
 ```
 
 End-to-end command output:
@@ -321,4 +323,4 @@ No-Go. Top nominal arm: Marker-aware raise 60, +$1.51275290.
 /tmp/replay-1102-report.md
 ```
 
-The development run exposed an impossible negative prompt in the 1,371-token extrapolation after a newly timed cut removed substantial history. The rerun applied the unchanged prompt floor only where needed. The frozen gate and its 450/573 inputs were unaffected. [Sealed #1090 replay manifest](../../data/evidence/player-host-eviction-cut-replay-1090.sha256)
+The development run exposed an impossible negative prompt in the 1,371-token extrapolation after a newly timed cut removed substantial history. The rerun applied the unchanged prompt floor only where needed. The frozen gate and its 450/573 inputs were unaffected.
