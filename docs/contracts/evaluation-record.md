@@ -19,10 +19,17 @@ rule still decide acceptance. No evaluation value reaches the player.
 The evaluator reads one run directory read-only:
 - `session.sqlite3` (`computer-session/1`);
 - `sources/*.png`;
-- each `actors/NNN/host.jsonl` (`player-host/13`), including its per-request context
+- each `actors/NNN/host.jsonl` (`player-host/14`, telemetry 14), including its per-request context
   manifest;
-- the handoff contexts under `contexts/*.json` (`player-handoff-context/2`);
-- `manifest.json` (`campaign-run/14`, plus indexed archived `campaign-run/13` and earlier runs), including its operator labels and `context`;
+- `actors/NNN/frozen.json` (`player-host-inputs/6`) and matching frozen
+  `delivered-knowledge/5`;
+- available `player-working-state/1` input and lifecycle output,
+  `player-working-state-provenance/1` and `campaign-resume-summary/2` for
+  verified continuation evidence;
+- the handoff contexts under `contexts/*.json` (`player-handoff-context/2`),
+  the unchanged custody and audit record. ADR006 leaves `harness/application.py`
+  and this record free of Board semantics;
+- `manifest.json` (`campaign-run/15` or an indexed sealed archive tuple), including its operator labels and `context`;
 - `receipt.json` (`campaign-receipt/7`, with `player-driver/7`) and
   `watch-terminal.json` (`campaign-watch-terminal/4`), when recorded;
 - the run's `player-journal/1` public call and hint store.
@@ -54,13 +61,13 @@ name (`sources.run_name`), so the runs of two bundles never share the name `run`
   unsupported version is rejected there too.
 - `harness/computer/protocol.py` keeps its own decoder, because the import contracts
   forbid the computer importing evaluation.
-- `sources.iter_host` is the one offline parser of `host.jsonl` (`player-host/13`), used by
+- `sources.iter_host` is the one offline parser of `host.jsonl` (`player-host/14`, telemetry 14), used by
   the evaluator, the viewer and `host-summary`. The supervisor's live incremental reader in
   `tools/campaign_player.py` stays separate because evaluation never gates the control path
   ([ADR008](../decisions/008-evaluation-and-spectator.md)). `iter_host` is bounded to 64 MiB
   per line and two million lines per trace, skips blank lines, and rejects a trace that is
   empty (or only blank lines), whose first event is not a `host-start`, or whose
-  `host-start` is not `player-host/13` telemetry 13. For an [archived run](#implementation-rules),
+  `host-start` is not `player-host/14` telemetry 14. For an [archived run](#implementation-rules),
   the parser also accepts the exact host version and session in its manifest's archive
   entry. An unterminated final line that does not parse is an error for `host-summary`.
   The evaluator and viewer ignore it because a trace may still be appending. A malformed
@@ -130,7 +137,7 @@ program views unavailable for current runs.
 
 Mechanical (from host traces and the session store):
 - `handoff`;
-- `memory_write`, `memory_read` (with the returned record or compact `player-knowledge/4` hit IDs);
+- `memory_write`, `memory_read` (with the returned record or compact `player-knowledge/5` hit IDs);
 - `program_save`, `program_run`;
 - `tool_refused`;
 - `context_eviction` (images omitted or blocked);
@@ -251,14 +258,15 @@ size or layout changes (this follows the custom-code table in
 ## Metrics, version 1
 
 Core 4 uses the journal branch for a `player-journal/1` store or a
-`campaign-run/10` or later manifest, including current `campaign-run/14`. It emits
+`campaign-run/10` or later manifest, including current `campaign-run/15`. It emits
 `knowledge.reads` in place of `memory.reads` on that branch and omits
 `memory.writes`, `memory.records`, `memory.retrieved_beyond_carry`,
 `memory.late_write_share` and `programs.*`. Archived pre-journal inputs, a legacy
 store, or recorded legacy writes or program events select the legacy
 `memory.*` and `programs.*` metrics, preserving the metric names historical
 `changes.json` records reference. Both branches emit the knowledge delivery,
-context, agenda and source metrics using whatever host facts were recorded.
+context and source metrics using the recorded host facts. Working-state lifecycle
+metadata applies to current traces; agenda metrics apply to admitted archives.
 Lineage stitching emits `lineage.knowledge_carry` in place of
 `lineage.memory_reuse`.
 
@@ -289,7 +297,7 @@ its `count` and `denominator`, and the viewer shows an insufficient sample as su
 | `knowledge.reads` | Recorded `player_knowledge_read` and `player_knowledge_query` read events | — | No host trace: `no_host` |
 | `knowledge.deliveries` | Recorded deliveries plus empty suppressions, with keyed rows for recorded outcomes | Delivery events | No host trace: `no_host` |
 | `context.uncovered_cuts` | Applied cuts with positive recorded `uncovered_turns` | Applied cuts recording `uncovered_turns` | `no_host`, `no_cuts` or `unrecorded_uncovered_turns` |
-| `agenda.calls` | Recorded `player_agenda` calls excluding refusals | — | No host trace: `no_host` |
+| `agenda.calls` (archive) | Recorded `player_agenda` calls excluding refusals | — | No host trace: `no_host` |
 | `source.ancestor_reads` | `player-source-read/2` results whose recorded `origin.admission` names an ancestor admission (not `current`) | `player_source` calls | `no_host` or `no_source_reads` |
 | `memory.records` (legacy) | Writes by record kind | Writes | `no_host` or `no_writes` |
 | `memory.writes` / `memory.reads` (legacy) | Append calls; query, read and context calls | — | — |
@@ -411,6 +419,14 @@ percentile, per status or per handoff. The primary key is (`name`, `key`).
   use `campaign-run/12` with `player-host/9` telemetry 9, the 11 [approved #896 seven-day sessions](../decisions/owner-decisions.md#archive-index-adds-seven-day-896-sessions)
   use `campaign-run/12` with `player-host/11` telemetry 11, and the 5 [approved #963 and #998 sessions](../decisions/owner-decisions.md#archive-index-adds-963-and-998-sessions)
   use `campaign-run/13` with `player-host/12` telemetry 12 (all using the current receipt, driver and terminal versions).
+  The six [approved #1060 and #1084 sessions](../decisions/owner-decisions.md#archive-index-adds-1060-and-1084-sessions)
+  use the exact `campaign-run/14`, `campaign-receipt/7`, `player-driver/7`,
+  `player-host/13` (telemetry 13), `campaign-watch-terminal/4` tuple. Their
+  frozen inputs are `player-host-inputs/5`, delivery is `delivered-knowledge/4`
+  and read results are `player-knowledge/4`, with their original public graph and
+  frame-clock semantics. Match the manifest session and verified digests before
+  selecting an archive parser. Mixed tuples are refused and absent fields remain
+  unavailable. The index grants offline evaluator and spectator access only.
   The index also includes `spend-limit-run-555` under the
   [“Add it to the index” decision](../decisions/owner-decisions-archive.md#index-the-spend-limit-check). The
   indexed session `522-held-out/computer-sessions/lh4a1` evaluates from its sealed copy,
@@ -457,6 +473,12 @@ percentile, per status or per handoff. The primary key is (`name`, `key`).
   the allowance is `declared_ceiling_usd` minus `prior_reserved_usd` as recorded in
   `run_facts`. Both reservation fields are null for a run that declares a limit.
   The spend rate uses the last ten minutes of requests.
+- **Attempt purpose.** On current traces the declared `purpose` distinguishes
+  player and reflection. Include reflection in total exposure and cost-per-player-decision
+  numerators, with separate reported and unpriced charges. Only foreground work supplies
+  player denominators, decision timelines, context chains, retry and latency samples
+  and automatic delivery exposure. Explicit historical reads count as reads and supply
+  no current recall or delivery credit. Admitted archives use their recorded units.
 - **Dollars** in the record (`requests.dollars`, the cumulative dollars of a step and
   the cost metrics) are the configured-rate estimate of each response,
   `usage.cost.total`: the one figure every run, archived or not, carries. The cost the

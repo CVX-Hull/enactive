@@ -70,8 +70,8 @@ use the viewer JSON error envelope and the viewer's `no-store` and
 | Route | Returns |
 | --- | --- |
 | `/api/view/runs` | One summary per known run: facts, state (`live` only for the run this viewer evaluates; `unfinished` for any other run whose store is still `live`, because its final pass never ran; otherwise `final`; `versions.state` and the summary's `state` stay the store's own `live` or `final`), outcome (hours, died, `censor_reason`), decisions, dollars, headline metrics, versions. Scans record stores read-only and caches the catalog. Skips stores with a non-current core. `skipped_non_current` counts sessions with older or otherwise non-current stores and no current Core 4 store. |
-| `/api/view/run/<run>/summary` | Facts, evaluator outcome, recorded `custodian_receipt`, Pause conditions (below), game state with provenance, findings, ladder, metrics with `source`, `count`, `denominator`, `missing`, and reader coverage with held-out validation status. [`evaluator_freshness`, `latest_step_seq`, `agenda`, `host_telemetry`, `curator_spend` and `boundary_grooming`](#host-telemetry-and-curator-spend) |
-| `/api/view/run/<run>/feed?after=&limit=` | The [story feed](#story-feed): steps, context cuts, coverage waits, knowledge deliveries, agenda changes and findings in one order |
+| `/api/view/run/<run>/summary` | Facts, evaluator outcome, recorded `custodian_receipt`, Pause conditions (below), game state with provenance, findings, ladder, metrics with `source`, `count`, `denominator`, `missing`, and reader coverage with held-out validation status. [`evaluator_freshness`, `latest_step_seq`, working-state lifecycle, `host_telemetry`, `curator_spend` and `boundary_grooming`](#host-telemetry-and-curator-spend) |
+| `/api/view/run/<run>/feed?after=&limit=` | The [story feed](#story-feed): steps, context cuts, coverage waits, knowledge deliveries, working-state events and findings in one order |
 | `/api/view/run/<run>/telemetry` | The [request series](#request-telemetry), context cuts, coverage waits, costly requests, curator sessions, handoffs, service tiers and spend |
 | `/api/view/run/<run>/delivered-knowledge?version=&q=&scope=&kind=&after=&limit=` | The [knowledge versions exported for the player](#delivered-knowledge) and one version's articles and facts |
 | `/api/view/run/<run>/steps?after=&limit=` | Steps: `seq`, `decision`, `wall`, `kind`, `mode`, `game_time`, `source_id`, `frame_changed`, `dollars`, `keys` |
@@ -82,7 +82,7 @@ use the viewer JSON error envelope and the viewer's `no-store` and
 | `/api/view/run/<run>/context/<request_id>` | Ordered parts replayed from the manifest (`exact: true`). Without a manifest: frozen inputs plus recorded tool results (`exact: false`). |
 | `/api/view/archive/run/<run>/memory` | Recorded player rows, sources and audit labels from a configured store. An available current journal projects hints and public reports. |
 | `/api/view/run/<run>/knowledge?actor=&request=&entry=&after=&limit=` | Actor/request selection, recorded knowledge selection/delivery, verified frozen snapshot entries, explicit reads and public reports, linked mechanical results and separately labelled evaluator outcome |
-| `/api/view/run/<run>/handoffs` | Handoffs with position, decisions to resume, carry ratio, carry text, `carried_agenda` and identity check |
+| `/api/view/run/<run>/handoffs` | Handoffs with position, decisions to resume, carry ratio, carry text, working-state continuation metadata and identity check |
 | `/api/view/improve/changes` | Change records with per-run target, uptake and guard values for each arm, and bootstrap intervals |
 | `/api/view/improve/failures` | Failure modes from derived events and human labels: occurrences, runs, decisions and dollars inside, source |
 | `/api/view/compare?group=arm\|start&runs=` | Per group: n, deaths, censored, Kaplan–Meier with Greenwood bounds, median or `not_reached`, restricted mean to the stated horizon with a bootstrap interval, excluded runs, version facts |
@@ -111,10 +111,13 @@ verification results by run directory, source ID, expected digest and file stat
 
 The summary reports `latest_step_seq` (the maximum sequence in the store, or null)
 and `evaluator_freshness` (`running`, `passes`, `last_seq`, `last_pass_wall`, `error`,
-`finished`, or null when no evaluator status applies). `agenda` projects the recorded
-initial, latest and final agenda, with tool call counts. Handoffs include
-`carried_agenda` from the successor's recorded agenda files or the run's opening
-agenda when available.
+`finished`, or null when no evaluator status applies). For current runs the viewer
+shows bounded working-state lifecycle metadata, including versions, cut counts,
+commit causes, changed-node counts, reflection outcomes and final digest. Current
+handoffs show verified continuation metadata. The legacy agenda and carried agenda
+views use recorded agenda evidence only on admitted archives. Missing events remain
+unavailable.
+
 
 `summary`, `feed` and `telemetry` project the run's `actors/*/host.jsonl` with the
 evaluator's own [trace](player-host-telemetry.md) parser when a request needs them. The
@@ -134,10 +137,10 @@ the same limits and may not itself be a symlink; its directories are the operato
 
 - **Spend.** `reported_cost_usd` is the exact sum of the responses' provider-reported cost
   and `spent_usd` the hosts' own totals, both as decimal text or `null`.
-  `player_requests` and `recall_requests` come from each actor's settlement, else from the
-  events read. `unpriced_requests` and `unpriced_recall_requests` count the request starts
-  without a priced response of the same actor and request ID, in flight or not, and are
-  never below what the events show, whatever a settlement claims.
+  Current `requests` covers both purposes and `player_requests` covers the foreground.
+  Use declared `purpose` for attempts and reconcile by actor and request ID. Unpriced
+  counts include started attempts without a usable provider charge. Older archive
+  recall fields retain their recorded units.
   `spend_complete` is true only when every directory under `actors/` has a readable trace,
   every actor has settled, its settlement equals the events read, every start has a priced
   response and every response a start. Otherwise the cost is a subtotal. A trace that
@@ -201,7 +204,7 @@ settled proxy, or a skip. No path of the receipt is served.
 
 The feed is one list, sorted and paginated by each item's integer `order`; `after` and
 `next` are orders. An item's `id` is its identity and never depends on another item. A
-step, cut, knowledge delivery or agenda change has an integer ID derived from its
+step, cut, knowledge delivery or working-state lifecycle event has an integer ID derived from its
 actor and trace line, or step number when there is no trace. A coverage wait uses
 the actor index and opening trace line. A finding is identified by its kind, first step, source and
 payload as text, because the evaluator renumbers its events on every pass; a stall, whose
@@ -226,7 +229,8 @@ request number; neither replaces the other.
 | `context_cut` | Applied cuts with `outcome: "applied"`, `triggers`, `knowledge_version`, tokens and images before and after, `removed_turns`, `uncovered_turns` and `reason`. They can also record `cut_result` (`target`, `best_effort`, `rescue`), `cumulative_removed_turns`, `briefing_tokens` and `source_ids_count`. Unrecorded values are null. |
 | `coverage_wait` | A span opens on a held-back cut. A repeated reason and covered-operation edge extends the same wait. A different edge, an applied cut, actor settlement, a handoff to a successor actor or the end of the last actor's trace closes the observed span (`ended_by` is `superseded`, `cut`, `settled`, `handoff` or `trace_end`). It remains `active` only at `trace_end`. Fields include `start_request_id`, `end_request_id`, `duration_seconds`, `requests` and `peak_tokens`. |
 | `knowledge_delivery` | `delivery_kind` is `opening_briefing`, `post_cut_briefing`, `update`, `empty_suppressed`, `refused` or `undelivered`. The row carries version and request IDs, outcome, lead/index counts, and recorded delta counts and preview. |
-| `agenda_change` | `request_id`, `tool_call_id`, `op`, `cut_count`, `thread_count`, `active_count` and the projected `agenda`. |
+| Working-state commit or reflection | Bounded metadata from the corresponding host event. |
+| `agenda_change` (archive) | `request_id`, `tool_call_id`, `op`, `cut_count`, `thread_count`, `active_count` and the projected `agenda`. |
 | `finding` | `finding_kind` (`stall`, `death`, `custody_stop`, `handoff` or `run_end`), `seq_end`, `source`, `payload` |
 
 An applied cut joins a delivered post-cut briefing using the cut's request ID and
@@ -267,8 +271,7 @@ The route browses the run package's own `delivered-knowledge.json` (`initial`, t
 the run started with) and `curator-runner/delivered/vN.json`, in version order. It reads no
 curator repository, private export, alias map or withheld-unit file and runs no Git command.
 Files are bounded at 16 MiB. Each of `versions` has its counts, coverage stamp, the version
-the file itself records, and `status`; a file that is not a readable `delivered-knowledge/4`
-(or `delivered-knowledge/3` strictly for the five owner-approved `#963`/`#998` sealed sessions)
+the file itself records, and `status`; a file that fails the versioned reader for its verified manifest
 is listed with its status and no counts.
 
 - `version` defaults to the latest readable one. An unknown version is
@@ -285,12 +288,12 @@ is listed with its status and no counts.
   `branch_relation`, review flags (`stale_citations`, `needs_review`,
   `unverified_branch`) and typed `links`/`backlinks` (`shadowed_by`, `contradicted_by`),
   plus clock labels (`clock_label` or tagged `prior_clock`) on position markers.
-  Current `/4` facts also project `statement_kind`, `state_key`, `anchor` (the kinematic
+  Current `/5` and archived `/4` facts also project `statement_kind`, `state_key`, `anchor` (the kinematic
   `state_key`), `anchor_display`, `when` (string), `depiction_source_id`, `cited_by_articles`
   and `citation_source_ids`. The response includes `knowledge_schema`, `scope_counts`,
   `tag_counts` (with `tag_counts_omitted`), `statement_kind_counts` (or `claim_kind_counts`
   on the five archived `/3` sessions), `frame_clocks` for shown citations, and bounded `history`.
-- `frame_anchor` (on current `/4` facts, `anchor` on articles and archived `/3`
+- `frame_anchor` (on `/5` and archived `/4` facts, `anchor` on articles and archived `/3`
   facts) and `citation_anchors` resolve citations against the run's own steps and
   other admissions in the catalog. A local anchor gives `seq` and `source_id` for a verified frame. A cross-admission
   anchor also identifies the catalog run and session, and reports availability and
@@ -372,9 +375,11 @@ request ID; hints and finish claims remain actor-wide. An unknown actor/request 
   its text. Selection, delivery and an explicit read are distinct.
   Missing delivery text or a missing join stays unavailable; proximity proves no use.
 - `snapshot_status` is `verified`, `unavailable`, `hash_unavailable` or
-  `hash_mismatch`. Entries are served only after the actor's `player-host-inputs/5`
+  `hash_mismatch`. Entries are served only after the actor's version-matched
   `frozen.json` names this actor/session and its `delivered-knowledge.json` digest
-  matches (`delivered-knowledge/4` for current `campaign-run/14` packages). Archived
+  matches. Current `campaign-run/15` uses `player-host-inputs/6` with
+  `delivered-knowledge/5`. The six indexed `campaign-run/14` sessions use
+  `player-host-inputs/5` with `delivered-knowledge/4`. Archived
   `campaign-run/13` sessions listed in `data/evaluation/archive-sessions.json` (the five
   owner-approved `#963`/`#998` runs) use `player-host-inputs/4` with `delivered-knowledge/3`;
   sealed archived sessions before `/12` use `player-host-inputs/3` with `delivered-knowledge/1`;
@@ -383,7 +388,7 @@ request ID; hints and finish claims remain actor-wide. An unknown actor/request 
   to `delivered-knowledge/1`.
   Missing/mismatched bytes are never presented as the frozen contents.
   The snapshot is the version the actor started with, never one adopted during play.
-  The `delivered-knowledge/4` snapshot exposes only public article/fact fields (including
+  The current and archived typed snapshots exposes only public article/fact fields (including
   scope class, non-world axes, `statement_kind`, `state_key`, `anchor`, `anchor_display`,
   `when`, `depiction_source_id`, `tags`, lifecycle/review flags, typed links/backlinks,
   `citation_source_ids`, coverage, `frame_clocks`, bounded `history` and confirmation markers
@@ -393,12 +398,14 @@ request ID; hints and finish claims remain actor-wide. An unknown actor/request 
 - `calls` expose public intent/cites, knowledge query/read `returned_ids`, status and
   explicit operation/source/step IDs, allowlisted tool-result status/reason/delivery/resolution,
   and original operation status/receipt dispositions. `returned_hits` carries the first
-  20 compact `player-knowledge/4` query hits (or `/3` on the five archived `#963`/`#998`
-  sessions) with string IDs, in returned order, with
+  20 compact query hits with string IDs in returned order. Use `player-knowledge/5`
+  for current runs, `/4` for indexed `campaign-run/14` and `/3` for the five
+  archived `#963`/`#998` sessions, with
   `returned_hits_omitted` counting the rest. Each hit exposes bounded `id`, `kind`,
   `title`, `subject`, `via` (`match`, `hop` or `fuzzy`), `snippet`, `status`,
   `cited_by_articles` and current fact metadata (`statement_kind`, `state_key`, `anchor`,
   `anchor_display`, `when`, `depiction_source_id`).
+  Explicit history calls expose only the recorded mode, version, count, overflow and outcome.
   Calls without compact hits have an empty list and zero omitted. Intent, hints and finish
   claims are unverified player reports; SDL delivery and evaluator outcome have
   their separate meanings. No expectation or private reasoning is inferred.
@@ -592,6 +599,11 @@ the rows and those left out. Host paths are withheld in both projections.
 <a id="spectator-frame-spectator-frame1"></a>
 
 ### Archive
+
+Current `campaign-run/15` and the six indexed `campaign-run/14` admissions use
+separate typed readers. The viewer uses the evaluator's [exact tuple and session checks](evaluation-record.md#implementation-rules)
+before accepting an archived trace or export. It preserves the archived agenda,
+knowledge graph and frame clocks at their recorded versions.
 
 The archive routes read tracked containers and forgetting probes, and can project
 player records from a selected run. The container and probe roots default to

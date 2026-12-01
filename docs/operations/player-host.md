@@ -25,8 +25,8 @@ The current campaign accepts the explicit default
 service tier. Configuration metadata/prices are not invoice, quality or latency
 attestation. New live calls remain bounded by the package's dollar limit and operational capacities.
 
-The package freezes `route.json` (`player-host/13`), `delivered-knowledge.json`, `source-index.json`,
-`agenda.json`, `mcp-template.json`, `context.txt`, `prompt.txt` and `target.json`. The route declares explicit model
+The package freezes `route.json` (`player-host/14`), `delivered-knowledge.json`, `source-index.json`,
+`working-state.json`, `mcp-template.json`, `context.txt`, `prompt.txt` and `target.json`. The route declares explicit model
 text/image capabilities, context/output capacities, effort mapping, costs, request
 timeout, the dollar limit, the planning bound for an in-flight
 request, credential environment name, image peak, eviction block and
@@ -46,7 +46,7 @@ The [host reference](../../tools/player_host/README.md) owns exact closed fields
 Unsupported route and player-view configurations are rejected as executable inputs.
 
 The driver creates each actor's `player-adapter/2`, explicit MCP table, fixed
-context, ongoing-objective/knowledge prompt, starting `agenda.json` and `player-host-inputs/5` hashes.
+context, ongoing-objective/knowledge prompt, starting `working-state.json` and `player-host-inputs/6` hashes.
 With [live knowledge updates](campaign-run.md#live-knowledge-updates) it also passes
 `--knowledge-updates`, and a successor starts from the latest version adopted in the
 run ([host contract](../contracts/player-host.md#a-newer-version-during-play)).
@@ -56,9 +56,9 @@ list with the invalidation before the host starts.
 Experiment quotas, host counts and other final-actor policy remain outside player
 context, with one deliberate exception below. Pi loads no coding-agent
 shell/file tools, personal settings, resource discovery or resumed history.
-Both original and successor start fresh; at most two hosts fit `campaign-run/14`.
-Each actor's route carries in `spend_limit_usd` the dollars the run has left, and no
-request count. The driver starts an actor only while dollars and more than 30 s of host time
+Both original and successor start fresh; at most two hosts fit `campaign-run/15`.
+Each actor's route carries in `spend_limit_usd` the dollars available after prior actors' reported spend and unpriced bounds.
+The effective reflection value carries its own remaining attempt limit. The driver starts an actor only while dollars and more than 30 s of host time
 remain and nothing has stopped the run. The
 [request-stability contract](../contracts/player-host.md#request-stability-and-tail-notices)
 defines which request fields stay fixed across actors and how images are omitted.
@@ -162,10 +162,17 @@ node tools/player_host/run.mjs run \
   --session SESSION_32HEX --actor-id ACTOR_32HEX \
   --pending-control-id none \
   --delivered-knowledge FROZEN/delivered-knowledge.json \
+  --working-state FROZEN/working-state.json \
+  --working-state-out ACTOR/working-state-final.json \
   --finish-reserve-usd USD \
   --model MODEL --effort EFFORT --timeout-seconds SECONDS \
   -o DRIVER_RESERVED_FINAL_FILE
 ```
+
+The driver freezes the effective `reflection` value for this actor after
+accounting for [prior actor exposure](campaign-run.md#spend-limit). Null disables
+the fork. It verifies the final Board digest for handoff or finish before using
+the output. See the [lifecycle transaction](../contracts/player-host.md#settlement-and-handoff).
 
 In a run with [live knowledge updates](campaign-run.md#live-knowledge-updates), the
 driver also passes `--knowledge-updates LIST`.
