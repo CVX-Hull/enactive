@@ -58,16 +58,16 @@ many reviewers they get.
 
 | Kind of work here | First choice | Substitutes, in order | Avoid | What it rests on |
 | --- | --- | --- | --- | --- |
-| Hard change across harness, protocol and bridge that must merge | Claude Fable 5.2 at High | Claude Fable 5.2 at Extra-high; Claude Opus 5.5 at Max; Gemini 4 Neon at Extra-high; GPT-6.2 Astra at Extra-high | Fable at Max; Haiku and Luna, read at Max; Argon, effort not read | Index 58 at High and Extra-high; patch score 49 at Extra-high only. Local ledger has 16 unmatched worker attempts (GPT-6.2 Sol High/Extra-high, Claude Opus 5.5 High, one failed Fable High). |
+| Hard change across harness, protocol and bridge that must merge | Claude Fable 5.2 at High | Claude Fable 5.2 at Extra-high; Claude Opus 5.5 at Max; Gemini 4 Neon at Extra-high; GPT-6.2 Astra at Extra-high | Fable at Max; Haiku and Luna, read at Max | Index 58 at High and Extra-high; patch score 49 at Extra-high only. Local ledger has 16 unmatched worker attempts (GPT-6.2 Sol High/Extra-high, Claude Opus 5.5 High, one failed Fable High). |
 | Bounded implementation from a written brief | With an independent check: GPT-6.2 Sol at Low or Medium, GPT-6.1 Terra at Medium, or Claude Sonnet 5.5 at Medium. Without: GPT-6.2 Sol at Extra-high | GPT-6.2 Astra at High/Extra-high, then Claude Opus 5.5 at High | GPT-6.1 Terra at Low (falsely claimed an unrun check in `Userspace` `M21`); Haiku and Luna (slower, weaker on tooling) | Oracle-first decision (`#1032`), `Userspace` `M21` outside-repo evidence (Sol Low and Terra Medium 30/30 in 21 min), and Enactive `#1032` workers (Sol Low 125 s, Sonnet Medium 70 s, both 0 repairs). |
 | Exploration that needs synthesis across files | Gemini 4 Neon at Extra-high | Claude Opus 5.5 at Max; Claude Sonnet 5.5 at Medium/Max; Gemini 4 Carbon at High; GPT-6.1 Terra at Medium | Claude Haiku 5.5 and GPT-6 Luna, both read at Max | Codebase question scores of 64 to 68 for the four read against 34 and 38; Sonnet Medium and Terra Medium are the native explorer defaults. |
 | Locating files and mechanical sweeps | the smallest configuration the host serves that answered every lookup (`claude-haiku-5-5`, `gpt-6.1-terra` at Medium) | none needed | a large model; GPT-6 Luna at Low | Cost, and local [lookup set](../acceptance/2026-11-26-locator-lookups-across-model-tiers.md): Claude Haiku 5.5 and GPT-6.1 Terra at Medium answer 14/14 in 17–18 s; Luna Low misses one (`#1012`). |
-| Shell, checks and Python tooling | With an independent check: GPT-6.2 Sol at Low or Medium, GPT-6.1 Terra at Medium, or Claude Sonnet 5.5 at Medium. Otherwise one of the six overlapping terminal models | whichever of them has quota | Claude Haiku 5.5; GPT-6 Luna; Gemini 3.8 Flash; GPT-6.1 Terra at Low | `Userspace` `M21` outside-repo evidence (Sol Low, Terra Medium, Hydrogen Low 30/30; Haiku 1/4, Luna 2/4 tooling), Enactive `#1032` passes, and public terminal scores. |
-| Reading run ledgers, logs and tables | Claude Opus 5.5 at Medium/High, Claude Fable 5.2 at High, or Claude Sonnet 5.5 at Medium | Gemini 4 Carbon at High (slow); GPT-6.2 Sol/Astra | GPT-6 Luna at Low; Claude Haiku 5.5 (1 wrong cause in 86); GPT-OSS 120B | Local [diagnosis study](../acceptance/2026-11-26-run-evidence-diagnosis.md) and [tier study](../acceptance/2026-11-26-diagnosis-and-frame-reading-across-model-tiers.md): Opus/Fable/Carbon/Argon state 8/8, Sonnet Medium 7/8 in 9–33 s, GPT-6.2 6/8. |
-| Reading retained game frames | a fast reviewer/explorer start in the strongest frame group (`Sonnet 5.5` Med, `Terra` Med, `Haiku 5.5` High, `Hydrogen` High) | any other listed frame-reading start with quota | GPT-OSS 120B; Claude Opus 5.5 through Antigravity | Local probes on 19 configurations: 17 answer 8/8 text/button questions, the fastest in 9–19 s. Frame diffs and map legends remain untested. |
+| Shell, checks and Python tooling | With an independent check: GPT-6.2 Sol at Low or Medium, GPT-6.1 Terra at Medium, or Claude Sonnet 5.5 at Medium. Otherwise one of the six overlapping terminal models | whichever of them has quota | Claude Haiku 5.5; GPT-6 Luna; GPT-6.1 Terra at Low | `Userspace` `M21` outside-repo evidence (Sol Low, Terra Medium, Hydrogen Low 30/30; Haiku 1/4, Luna 2/4 tooling), Enactive `#1032` passes, and public terminal scores. |
+| Reading run ledgers, logs and tables | Claude Opus 5.5 at Medium/High, Claude Fable 5.2 at High, or Claude Sonnet 5.5 at Medium | Gemini 4 Carbon at High (slow); GPT-6.2 Sol/Astra | GPT-6 Luna at Low; Claude Haiku 5.5 (1 wrong cause in 86) | Local [diagnosis study](../acceptance/2026-11-26-run-evidence-diagnosis.md) and [tier study](../acceptance/2026-11-26-diagnosis-and-frame-reading-across-model-tiers.md): Opus/Fable/Carbon/Argon state 8/8, Sonnet Medium 7/8 in 9–33 s, GPT-6.2 6/8. |
+| Reading retained game frames | a fast reviewer/explorer start in the strongest frame group (`Sonnet 5.5` Med, `Terra` Med, `Haiku 5.5` High, `Hydrogen` High) | any other listed frame-reading start with quota | Claude Opus 5.5 through Antigravity | Local probes on 19 configurations: 17 answer 8/8 text/button questions, the fastest in 9–19 s. Frame diffs and map legends remain untested. |
 | Standards and pull-request prose | the lead or the author's family under the [S-DOCS reviewability rules](../standards/documentation.md#writing-for-a-reviewer); GPT-6.2 Sol for short reports, Claude Opus 5.5 for flow/architecture sections | GPT-6.2 Sol at Medium/Extra-high | paying a second writer to rewrite the first's draft | `CVX-Hull/Userspace` `M22`/`M23` outside-repo inference from a small blind owner comparison (same-model with/without the paragraph had 1 preference and 1 tie; Opus won flow diagrams) and Enactive matched run `#811`. |
 | Acceptance and design records | the lead | Claude Opus 5.5 at High | none known | Judgment; four unmatched local worker passes (Claude Opus 5.5 at High on `#925`) and one Neon High record merged unchanged. |
-| Research on outside systems | a large model that fetches the page it cites | Gemini 4 Carbon or Argon where a wrong answer costs more than no answer | answering from memory | First choice is judgment; wrong-answer rates were read for those two models only. |
+| Research on outside systems | a large model that fetches the page it cites | Gemini 4 Carbon where a wrong answer costs more than no answer | answering from memory | First choice is judgment; wrong-answer rates were read for Gemini 4 Carbon (and historically Argon). |
 | Review of code | clean-context reviewer from another model family at High (`gpt-6.2-sol` at High/Extra-high, `gpt-6.2-astra` at High, `claude-opus-5-5` at High) | another family's reviewer when the window is spent | acting on an unverified quote; reading an empty Opus review as clean; dropping below High for primary review | Local [replay](../acceptance/2026-11-25-reviewer-recall-replay.md), [added reviewers](../acceptance/2026-11-26-reviewer-recall-replay-added-reviewers.md) (Sonnet/Terra find 2/6 vs Sol 3/6 on code; 4/16 vs 10/16 across code+docs), and `CVX-Hull/Userspace` `M15` outside-repo evidence (cross-family overlap; Opus empty on 6/21 buggy runs). |
 | Review of documents | clean-context reviewer (another family when the [review workflow](../workflows/review.md) selects one) | none known | unverified quotes; dropping to lowest tier | Local [replay](../acceptance/2026-11-25-reviewer-recall-replay.md) and [current start](../acceptance/2026-11-26-reviewer-recall-current-claude-code-start.md): GPT-6.2 finds 4–7/10 and Opus 4/10 on Claude-coauthored doc commits. |
 
@@ -91,9 +91,9 @@ measured on other tasks, nearly always in the maker's own coding agent and at th
 effort named. A local result from a leaf of
 [the model-tier outcome](https://github.com/CVX-Hull/enactive/issues/987) informs the
 row when it lands. A configuration in the "No figure for this work" column has no
-local or public figure of the kind the row uses, which is not a finding against it. Gemini 4 Argon, Gemini 3.8 Flash and GPT-OSS 120B
-were scheduled to leave Antigravity on 30 November 2026, remained listed in `agy models` on CLI `1.5.20` at the
-[30 November / 1 December UTC check](../acceptance/2026-11-30-antigravity-availability-and-pricing-1011.md) (with `GPT-OSS 120B` absent from the docs page), and keep an open availability recheck.
+local or public figure of the kind the row uses, which is not a finding against it.
+Historical entries in this table preserve earlier measurements for Gemini 4 Argon, Gemini 3.8 Flash and GPT-OSS 120B,
+which are no longer served on this consumer Antigravity account ([retired routes](#what-each-configuration-costs-and-can-do)).
 
 | Work | Strongest group | Middle group | Lowest group | No figure for this work | What the groups rest on |
 | --- | --- | --- | --- | --- | --- |
@@ -145,20 +145,20 @@ limits named are those of the plans the pages describe.
 | GPT-6 Luna, Codex | the plan's Codex allowance | an estimated 350 to 3,000 messages | 100 to 123 | 84 of 84 | |
 | Gemini 4 Neon, Antigravity | the Gemini group's limits | list price between Sonnet and Opus | 84 to 102 | 51 of 79 | Up to 512,000 tokens of context in Antigravity. Most misses are refusals on quota and empty replies after a denied command, from earlier print-mode starts, before the call told a read-only delegate to run no command; with that note, 3 of 3 reviews handed back. The automatic start is not re-measured. |
 | Gemini 4 Carbon, Antigravity | the Gemini group | Opus's list price ($4 / $20 per M tokens from 1 December 2026) | 48 to 61 | 55 of 76 | The slowest: 197 to 474 seconds for an exploration, and reviews past 900 seconds. |
-| Gemini 4 Hydrogen, Antigravity | the Gemini group | below Sonnet by list price | 149 to 176 | 45 of 47 | Includes 1 of 1 `--mode auto` shell locator smoke check (`#1034`, 6 s). |
-| Gemini 4 Argon, Antigravity | the Gemini group | Opus's list price ($4 / $20 per M tokens from 1 December 2026, independent of Antigravity availability) | 69 to 80 | 37 of 37 | One false report as an explorer. Scheduled to leave Antigravity on 30 November 2026; still listed in `agy models` at the 30 November / 1 December UTC check (recheck open). |
-| Gemini 3.8 Flash, Antigravity | the Gemini group | the cheapest Gemini model | 80 to 102 | 42 of 48 | Scheduled to leave Antigravity on 30 November 2026; still listed in `agy models` at the 30 November / 1 December UTC check (recheck open). |
-| GPT-OSS 120B, Antigravity | the Claude and GPT group | list price near Luna's | 174 to 192, a median across 15 providers | 20 of 50 | Reports no tool that renders an image; 131,000-token context; scheduled to leave on 30 November 2026 (absent from the Antigravity models page, still listed in `agy models` at the 30 November / 1 December UTC check; recheck open). |
+| Gemini 4 Hydrogen, Antigravity | the Gemini group | below Sonnet by list price ($1.50 / $7.50 per M tokens) | 149 to 176 | 45 of 47 | Includes 1 of 1 `--mode auto` shell locator smoke check (`#1034`, 6 s). |
 | Claude Opus 5.5 and Sonnet 5.5, Antigravity | the Claude and GPT group, apart from the Claude subscription and from the Gemini group | not published | not measured there | 2 of 9 and 3 of 9 | A separate quota pool for a Claude model. They ask for a shell command on most briefs that do not forbid one. |
 
+**Retired consumer Antigravity routes (historical coverage preserved).** On Antigravity CLI `1.5.20` at `2026-12-01T00:43Z`, `gemini-4-argon`, `gemini-3.8-flash`, and `gpt-oss-120b-medium` dropped out of `agy models` (`27` → `20` selectors; `Orchestrator (Argon)` remained listed with availability recheck open; Google's models page marks Argon and Gemini 3.8 Flash Enterprise-only and omits GPT-OSS 120B; [availability check](../acceptance/2026-11-30-antigravity-availability-and-pricing-1011.md)). Historical local hand-backs stay in the attempts ledger (`37/37` Argon with one false explorer report, `42/48` Gemini 3.8 Flash, `20/50` GPT-OSS 120B). Independent of Antigravity availability, Gemini API standard list prices set Gemini 4 Argon to `$4 / $20` per M tokens starting 1 December 2026 (matching Opus 5.5 and Carbon) and Gemini 3.8 Flash to `$0.75 / $3.75` through 31 December 2026 (`$1.50 / $7.50`, matching Hydrogen, starting 1 January 2027).
+
 What a start can do belongs to the coding agent and not the model
-([starting a delegate](coding-agents.md#starting-a-delegate-on-any-coding-agent)): all
-three coding agents now start on their automatic mode, so no reviewer runs under an
-enforced read-only sandbox and an Antigravity delegate can run commands. The
-call's post-run accidental-edit check reports unexpected changes. Counts and notes in
-the rows above come from earlier starts that used sandboxes, permission limits or a
-no-command note, and are not re-measured on the automatic starts. The frame row above
-lists the starts shown to read an image.
+([starting a delegate](coding-agents.md#starting-a-delegate-on-any-coding-agent)): the
+configured starts request automatic mode on all three coding agents (Antigravity CLI
+`1.5.20` warns that `--mode auto` is unavailable for this account and falls back to
+default mode), so no reviewer runs under an enforced read-only sandbox and an Antigravity
+delegate can run commands. The call's post-run accidental-edit check reports unexpected
+changes. Counts and notes in the rows above come from earlier starts that used sandboxes,
+permission limits or a no-command note, and are not re-measured on the automatic starts.
+The frame row above lists the starts shown to read an image.
 
 ## Roles and their default models
 
@@ -179,10 +179,11 @@ wrappers keep native aliases (`pro`, `flash_lite`) and explicit `tools:` lists
 (worker: `read_file`, `edit_file`, `write_file`, `run_command`; read-only roles:
 `read_file`, `run_command`), because full model identifiers break `agy agents`
 discovery and an omitted `tools:` list leaves a role with no tools (`Userspace`
-`M5`/`M8`). The earlier file-only restriction is removed. All four native Antigravity wrappers passed
-their included-quota acceptance probes on Antigravity CLI `1.5.20`; structured JSON omits
-the served model and CLI startup logs record the default `Gemini 4 Neon (High)` override
-across all four starts ([30 November / 1 December UTC check](../acceptance/2026-11-30-antigravity-availability-and-pricing-1011.md)).
+`M5`/`M8`). The earlier file-only restriction is removed. All four native Antigravity wrappers
+completed included-quota starts on Antigravity CLI `1.5.20` (after falling back from
+`--mode auto` to default mode); structured JSON omits the served model and CLI startup
+logs record only the default `Gemini 4 Neon (High)` override, leaving `flash_lite` vs.
+`pro` server-side resolution open ([availability check](../acceptance/2026-11-30-antigravity-availability-and-pricing-1011.md)).
 See [delegation roles](coding-agents.md#delegation-roles) for wrapper discovery.
 
 ## Quota and spending
