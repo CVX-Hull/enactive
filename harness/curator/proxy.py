@@ -27,8 +27,9 @@ The dollar cap is enforced by reservation:
   its end and carries no usage counts at zero and releases its reservation; the provider
   is trusted not to have billed a request it refused.
 - **Fail closed.** Every other response without usage keeps the whole reservation: a 200, a
-  stream cut after it began, a timeout and a transport failure. A 200 without usage also
-  revokes the session token, as does a charge above its reservation, recorded as a breach.
+  stream cut after it began, a timeout and a transport failure. A 200 without usage revokes
+  the session token unless a fully read Flex stream reports a rate-limit error without
+  accounting or transport errors. A charge above its reservation is a breach and revokes.
 
 Every request is appended to the proxy's ledger, without the key or token. Prices are a frozen
 input supplied by the caller (with their source and date), never a default.
@@ -289,15 +290,19 @@ def usage_of(body: bytes) -> dict[str, int] | None:
     return usage or None
 
 
-def response_events(body: bytes):
-    """Decoded JSON objects from the existing JSON/SSE response framing."""
+def response_events(body: bytes, *, strict: bool = False):
+    """Decode JSON/SSE objects. Strict error observation stops at malformed JSON or the stream sentinel."""
     text = body.decode('utf-8', 'replace')
     documents = [text] if text.lstrip().startswith('{') else [
-        line[5:].strip() for line in text.splitlines() if line.startswith('data:')]
+        line[5:].strip() for line in text.splitlines() if line.startswith('data:') or (strict and line == 'data')]
     for document in documents:
+        if strict and document == '[DONE]':
+            return
         try:
             event = json.loads(document, parse_float=Decimal)
         except ValueError:
+            if strict:
+                return
             continue
         if not isinstance(event, dict):
             continue
@@ -392,7 +397,8 @@ class ModelProxy:
 
     def _settle(self, reservation: Decimal, actual: Decimal | None, status: int, *,
                 request: dict, usage: dict | None, error: str | None,
-                accounting_error: str | None, response_error: dict | None = None) -> tuple[Decimal, bool, str | None]:
+                accounting_error: str | None, response_error: dict | None = None,
+                streamed: bool = False) -> tuple[Decimal, bool, str | None]:
         """Charge the actual cost (or the reservation when unknown). Fail closed on surprises.
 
         A provider refusal passes an actual cost of zero, so it releases its reservation and revokes nothing.
@@ -412,7 +418,13 @@ class ModelProxy:
                 spent = self.spent + charge
             self.reserved -= reservation
             self.spent = spent
-            if breach or settlement_error or (actual is None and status == 200):
+            flex_rate_limited = (
+                status == 200 and streamed and request.get('service_tier') == 'flex' and usage is None
+                and error is None and accounting_error is None and settlement_error is None and not breach
+                and response_error is not None and response_error.get('kind') == 'provider-error-event'
+                and (response_error.get('error_code') == 429 or response_error.get('error_type') == 'rate_limit_exceeded')
+            )
+            if breach or settlement_error or (actual is None and status == 200 and not flex_rate_limited):
                 self.revoked = True
             self.breaches += breach
             messages = request.get('messages')
@@ -538,6 +550,12 @@ class ModelProxy:
                             usage = usage_of(received) if received else None
                             actual = None if usage is None else proxy.provider.cost(proxy.prices[model], usage, received)
                             response_error = proxy.provider.response_error(received) if received else None
+                            if (usage is None and response_error is not None and status == 200
+                                    and request.get('service_tier') == 'flex' and self.upstream_is_sse
+                                    and any(isinstance(container, dict) and container.get('usage') is not None
+                                            for event in response_events(received)
+                                            for container in (event, event.get('message'), event.get('response')))):
+                                raise ValueError('Flex stream error carried unreadable usage')
                         except (ValueError, TypeError, AttributeError, RecursionError, OverflowError, DecimalException) as exc:
                             actual, accounting_error = None, type(exc).__name__
                         # The provider answered with an HTTP error status, the response was read to its end
@@ -548,7 +566,9 @@ class ModelProxy:
                         charge, breach, settlement_error = proxy._settle(
                             reservation, Decimal(0) if provider_refused else actual, status,
                             request=request, usage=usage, error=error, accounting_error=accounting_error,
-                            response_error=response_error)
+                            response_error=response_error,
+                            streamed=(response_error is not None and self.upstream_is_sse
+                                      and not received.lstrip().startswith(b'{')))
                         proxy._record(path=path, model=model, status=status, reserved=reservation, charged=charge,
                                       usage_missing=actual is None or settlement_error is not None,
                                       provider_refused=provider_refused,
@@ -578,6 +598,7 @@ class ModelProxy:
 
             started = False
             client_open = False
+            upstream_is_sse = False
 
             def forward(self, path: str, body: bytes, betas: list[str]) -> tuple[int, bytes]:
                 up = proxy.upstream
@@ -597,6 +618,7 @@ class ModelProxy:
                     connection.request('POST', path, body=body, headers=headers)
                     response = connection.getresponse()
                     self.upstream_status = response.status
+                    self.upstream_is_sse = response.headers.get_content_type() == 'text/event-stream'
                     encoding = (response.getheader('content-encoding') or 'identity').lower()
                     self.started = True
                     client = True
@@ -620,6 +642,9 @@ class ModelProxy:
                                 self.wfile.flush()
                             except OSError:
                                 client = False  # keep reading so the usage is settled
+                    if response.length:
+                        # read1 can report EOF without raising when a Content-Length body is cut short.
+                        raise http.client.IncompleteRead(b'', response.length)
                     # The final chunk is written by the caller after settlement, so a client
                     # never sees a complete response before its charge and any revocation.
                     self.client_open = client

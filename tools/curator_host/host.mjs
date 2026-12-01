@@ -16,6 +16,7 @@ export const CONFIG_LIMIT_BYTES = 65536;
 const MAX_CONTEXT_IMAGES = 16;
 const MAX_SUMMARY_CHARS = 2000;
 const NARRATION_BYTES = 1024;
+const MAX_SSE_EVENT_CHARS = 32 << 20; // the proxy caps the entire upstream response at 32 MiB
 const RETRY_STATUSES = [502, 503, 504];
 const MAX_RETRY_DELAY_MS = { default: 60_000, flex: 120_000 };
 const levels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
@@ -149,8 +150,55 @@ function narration(content) {
   return { text: bytes.subarray(0, end).toString('utf8'), omitted_bytes: bytes.length - end };
 }
 
+// OpenAI's SDK throws on an SSE error before Pi can observe the event. Inspect the
+// framing before passing the original bytes through, retaining only the event position.
+function observeFlexStream(response, onRateLimit) {
+  const decoder = new TextDecoder();
+  let pending = '', precedingEvents = 0, ended = false, skipLeadingLF = false;
+  function observe(text) {
+    if (ended || !text) return;
+    const searchFrom = Math.max(0, pending.length - 1);
+    if (skipLeadingLF && text.startsWith('\n')) text = text.slice(1);
+    skipLeadingLF = text.endsWith('\r');
+    pending += text.replace(/\r\n?/g, '\n');
+    let start = 0, boundary = pending.indexOf('\n\n', searchFrom);
+    while (!ended && boundary !== -1) {
+      const frame = pending.slice(start, boundary);
+      start = boundary + 2;
+      boundary = pending.indexOf('\n\n', start);
+      if (frame.length > MAX_SSE_EVENT_CHARS) { ended = true; break; }
+      const lines = frame.split('\n');
+      const name = lines.findLast(line => line === 'event' || line.startsWith('event:'))?.slice(6).replace(/^ /, '');
+      const dataLines = lines.filter(line => line === 'data' || line.startsWith('data:'));
+      if (!dataLines.length && !name) continue;
+      const data = dataLines.map(line => line.slice(5).replace(/^ /, '')).join('\n');
+      if (data === '[DONE]') { ended = true; break; }
+      let event;
+      try { event = JSON.parse(data); }
+      catch { ended = true; break; }
+      if (name === 'error' || (!name?.startsWith('thread.') && event?.error)) {
+        const error = event?.error;
+        if (object(error) && (error.code === 429 || error.metadata?.error_type === 'rate_limit_exceeded')) {
+          onRateLimit(precedingEvents);
+        }
+        ended = true;
+      } else precedingEvents++;
+    }
+    pending = ended ? '' : pending.slice(start);
+    if (pending.length > MAX_SSE_EVENT_CHARS) { pending = ''; ended = true; }
+  }
+  const body = response.body.pipeThrough(new TransformStream({
+    transform(chunk, controller) {
+      if (!ended) observe(decoder.decode(chunk, { stream: true }));
+      controller.enqueue(chunk);
+    },
+    flush() { observe(decoder.decode() + '\n\n'); },
+  }));
+  return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+}
+
 // These are diagnostic signatures from the pinned SDK, never authority to retry or accept a result.
-// The SDK flattens provider errors into arbitrary text; do not emit that text or guess its typed code.
+// Do not emit the SDK's error text or guess a typed code from it.
 function requestFailure(message, status, chunks, sawFinish, accountingComplete) {
   const failed = ['error', 'aborted', 'length'].includes(message.stopReason);
   if (!failed && accountingComplete) return undefined;
@@ -183,7 +231,7 @@ export async function runCurator(options) {
   const textOnly = Boolean(configuration.text_only);
   const maxRetries = textOnly ? 0 : 1;
   const maxRetryDelayMs = MAX_RETRY_DELAY_MS[configuration.service_tier];
-  let agent, fatal, finished, spendRefused = false, flexDeferred = false;
+  let agent, fatal, finished, spendRefused = false, flexDeferred = false, streamRateLimitAt;
   let requests = 0, toolCalls = 0, requestId, requestTimer, inFlight = false;
   let appliedServiceTier, appendedImages = 0, lastRequestPayloadBytes = 0, pendingAppendedBytes = 0;
   const seenImageHashes = new Map();
@@ -360,6 +408,7 @@ export async function runCurator(options) {
           if (requests >= configuration.max_requests) { stop('request-limit'); return failureStream(streamModel, fatal); }
           try {
             rawUsage = undefined; httpStatus = undefined; providerChunks = 0; sawFinish = false; appliedServiceTier = undefined;
+            streamRateLimitAt = undefined;
             let generationId;
             clearTimeout(requestTimer);
             requestTimer = setTimeout(() => stop('request-timeout'), configuration.request_timeout_seconds * 1000);
@@ -401,7 +450,8 @@ export async function runCurator(options) {
                   throw error;
                 }
                 httpStatus = response.status;
-                if (httpStatus === 429 && response.headers.get('x-curator-spend-refused') === '1') {
+                const proxySpendRefusal = response.headers.get('x-curator-spend-refused') === '1';
+                if (httpStatus === 429 && proxySpendRefusal) {
                   // No generation took place. Close cleanly so the gate can check work
                   // the curator already wrote. The runner can retry an uncovered window.
                   spendRefused = true;
@@ -417,6 +467,10 @@ export async function runCurator(options) {
                   }
                 }
                 if (flexCapacity) flexDeferred = true;
+                if (httpStatus === 200 && configuration.service_tier === 'flex' && !proxySpendRefusal && response.body
+                    && /^text\/event-stream\s*(?:;|$)/i.test(response.headers.get('content-type') ?? '')) {
+                  return observeFlexStream(response, position => { streamRateLimitAt = position; });
+                }
                 return response;
               }, { maxRetries, maxRetryDelayMs, signal });
             };
@@ -449,6 +503,8 @@ export async function runCurator(options) {
         if (event.type !== 'message_end' || event.message.role !== 'assistant') return;
         clearTimeout(requestTimer);
         const message = event.message;
+        const flexStreamError = message.stopReason === 'error' && streamRateLimitAt === providerChunks;
+        if (flexStreamError) flexDeferred = true;
         pendingAppendedBytes += Buffer.byteLength(JSON.stringify(message));
         const text_ = narration(message.content);
         if (text_.text || text_.omitted_bytes) emit('assistant-text', { request_id: requestId ?? null, ...text_ });
@@ -456,7 +512,7 @@ export async function runCurator(options) {
           const usage = rawUsage ?? {};
           const number = value => (typeof value === 'number' && Number.isFinite(value) ? value : null);
           const failure = spendRefused ? { kind: 'spend-reservation-refused', phase: 'http-error' }
-            : flexDeferred ? { kind: 'flex-capacity-deferred', phase: 'http-error' }
+            : flexDeferred ? { kind: 'flex-capacity-deferred', phase: flexStreamError ? 'stream-error' : 'http-error' }
               : requestFailure(message, httpStatus, providerChunks, sawFinish,
                 number(usage.prompt_tokens) !== null && number(usage.completion_tokens) !== null && number(usage.cost) !== null);
           lastPromptTokens = number(usage.prompt_tokens) ?? lastPromptTokens;

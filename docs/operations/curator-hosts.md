@@ -129,10 +129,13 @@ Node tests: `cd tools/curator_host && npm test`.
   `host-end`. Failed requests add bounded `failure` diagnostics: a known SDK error signature
   or explicit unknown, stream phase/chunk count and an allowlisted finish reason. Raw HTTP
   error bodies and SDK/provider error messages are not emitted. The SDK consumes error events
-  before its callback, so the host cannot recover their typed cause. The proxy reuses its
+  before its callback. The host inspects Flex HTTP 200 streams at the fetch boundary and
+  defers the session on a typed SSE rate-limit error (integer code `429` or
+  `metadata.error_type: "rate_limit_exceeded"`). It emits
+  `failure: { kind: "flex-capacity-deferred", phase: "stream-error" }` and exits with code
+  76 without retrying the request or overriding a local spend refusal. The proxy reuses its
   JSON/SSE accounting decoder to retain only an allowlisted OpenRouter `error_type` and
   integer error code in the ledger, when available ([documented envelope](https://github.com/OpenRouterTeam/docs/blob/main/api_reference/errors-and-debugging.mdx)).
-  These diagnostics do not authorize retries or identify the unknown causes of old failures.
   The first bounded `gen-` reference in streamed metadata is retained once per request as
   `provider-generation` for [read-only billing lookup](https://openrouter.ai/docs/api/api-reference/generations/get-generation),
   even if usage is lost later. The reference is private run metadata, not reported cost or
@@ -156,9 +159,11 @@ Node tests: `cd tools/curator_host && npm test`.
   carries no usage (a rate limit, for example) counts at zero and releases its reservation;
   the ledger row has `provider_refused` true and `charged` zero. An error status with
   readable usage is charged what it reports. A 200 with no valid usage or cost, a stream
-  cut after it began, a timeout and a transport failure keep the whole reservation, and a
-  200 without usage also revokes the session. The gap: a refused request is trusted to be
-  unbilled, and nothing checks the provider's account of it.
+  cut after it began, a timeout and a transport failure keep the whole reservation.
+  A 200 without usage revokes the session unless the request uses Flex and a fully read
+  SSE response reports a typed rate-limit error with absent usage and clean transport
+  and accounting. This case still charges the full reservation against the cap and leaves
+  `provider_refused` false. A refused request is trusted to be unbilled.
 - **Malformed and oversized responses.** Invalid containers, numeric parsing or unrepresentable
   charges retain a conservative reservation and fail closed. Accounting arithmetic is
   validated before a reservation is released. Token fallback requires complete nonnegative

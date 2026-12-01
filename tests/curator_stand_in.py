@@ -107,7 +107,8 @@ class StandIn:
     `no-usage` omits usage (the proxy then fails closed).
     """
 
-    def __init__(self, mode: str = 'good', cost: float = 0.0012, delay: float = 0.0, attack: str | None = None):
+    def __init__(self, mode: str = 'good', cost: float = 0.0012, delay: float = 0.0, attack: str | None = None,
+                 *, stream_rate_limits: int = 0):
         self.mode, self.cost, self.delay, self.attack = mode, cost, delay, attack
         self.requests: list[dict] = []
         outer = self
@@ -141,7 +142,12 @@ class StandIn:
                     prompt_tokens=1000 + 100 * turn, completion_tokens=40, total_tokens=1040 + 100 * turn, cost=outer.cost,
                     prompt_tokens_details=dict(cached_tokens=800 if turn else 0, cache_write_tokens=0),
                     completion_tokens_details=dict(reasoning_tokens=10))
-                data = stream(script(body['messages'], outer.attack, unfiled=outer.mode == 'grooming-unfiled'), usage, turn)
+                if len(outer.requests) <= stream_rate_limits:
+                    error = dict(code=429, message='synthetic Flex rate limit', metadata=dict(error_type='rate_limit_exceeded'))
+                    data = (b': OPENROUTER PROCESSING\n\nevent: error\ndata: '
+                            + json.dumps(dict(error=error, usage=None)).encode() + b'\n\n')
+                else:
+                    data = stream(script(body['messages'], outer.attack, unfiled=outer.mode == 'grooming-unfiled'), usage, turn)
                 self.send_response(200)
                 self.send_header('content-type', 'text/event-stream')
                 self.send_header('content-length', str(len(data)))
