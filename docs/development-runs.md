@@ -163,3 +163,17 @@ fault. The [run ledger](../data/evaluation/runs.jsonl) holds the admission total
 | wave2-validation-1104-a01 | wave2-validation | S2 | budget | 6.78 | 504 | 38 | 2.7 | 5 · 5.42 h | 65% | 49% | 16% | 21 | 0.0079 | 39% |
 | wave2-validation-1104-a02 | wave2-validation | S2 | — | — | 0 | 0 | — | 0 · 0.00 h | — | — | — | 0 | — | 0% |
 <!-- /evaluate-table -->
+
+## Fresh-world Wave 2 live validation (#1115)
+
+The two admissions at `7978fe0d` verified Strategic Board transport, resumed
+play at a zero-second reload gap and closed with native exit zero. The live
+curator stayed at its baseline after an upstream rate limit on each admission.
+[Acceptance record](acceptance/2026-12-01-wave2-live-validation-1115.md) · [Run ledger](../data/evaluation/runs.jsonl)
+
+<!-- evaluate-table study=1115 lineage=wave2-validation-1115 core=4 binding=cdda:3 -->
+| Run | Arm | Start | End | Game h | Decisions | Setup | Routine pace | Long activities | Out of play | UI | Interruptions | Longest stall | $ / decision | Large rewrites |
+| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| wave2-validation-1115-a01 | wave2-validation | S2 | budget | 1.72 | 424 | 21 | 5.0 | 1 · 0.96 h | 50% | 42% | 8% | 21 | 0.0064 | 26% |
+| wave2-validation-1115-a02 | wave2-validation | S2 | operator_stop | 0.95 | 171 | 2 | 6.5 | 0 · 0.00 h | 64% | 46% | 18% | 11 | 0.0065 | 26% |
+<!-- /evaluate-table -->

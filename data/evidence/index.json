@@ -2479,6 +2479,54 @@
       },
       "visibility": "private"
     },
+    "wave2-validation-1115-admission-01": {
+      "availability": "present",
+      "bytes": 80745380,
+      "cited_by": [
+        "docs/acceptance/2026-12-01-wave2-live-validation-1115.md"
+      ],
+      "files": 516,
+      "manifest_sha256": "3e3e2bb8a41c93a3ab2d532210b0a762fd4d4480cc1e6afc42fdc95dbde85222",
+      "note": "Sealed #1115 Admission 1 (wave2-validation-1115-a01, Farmington Hills / Rowan Hale, Actors 001->002, clean exit zero)",
+      "sources": {
+        "config": ".runtime/curator-configs/wave2-validation-1115.json@7978fe0d2a253b1132d3d8565777d94d2769fa23",
+        "run": ".runtime/computer-sessions/wave2-validation-1115-a01@7978fe0d2a253b1132d3d8565777d94d2769fa23"
+      },
+      "visibility": "private"
+    },
+    "wave2-validation-1115-admission-02": {
+      "availability": "present",
+      "bytes": 27067594,
+      "cited_by": [
+        "docs/acceptance/2026-12-01-wave2-live-validation-1115.md"
+      ],
+      "files": 237,
+      "manifest_sha256": "23df7adc526e4354eb9627fd142d44db1b58030c8dc8196d20c38f1f656a5b62",
+      "note": "Sealed #1115 Admission 2 (wave2-validation-1115-a02, verified-closure CLI Resume, 0 s reload, clean exit zero)",
+      "sources": {
+        "config": ".runtime/curator-configs/wave2-validation-1115.json@7978fe0d2a253b1132d3d8565777d94d2769fa23",
+        "run": ".runtime/computer-sessions/wave2-validation-1115-a02@7978fe0d2a253b1132d3d8565777d94d2769fa23"
+      },
+      "visibility": "private"
+    },
+    "wave2-validation-1115-campaign": {
+      "availability": "present",
+      "bytes": 2777922,
+      "cited_by": [
+        "docs/acceptance/2026-12-01-wave2-live-validation-1115.md"
+      ],
+      "files": 199,
+      "manifest_sha256": "edef98eb61444e5672f9c5ca6c20fdd2a56e203e9be74981ec78eaf0e2a687fd",
+      "note": "Sealed #1115 campaign build, qualifications, config, cross-family prelaunch review, operator note, and evaluator SQLite records",
+      "sources": {
+        "build": ".runtime/computer-builds/7978fe0d2a253b1132d3d8565777d94d2769fa23@7978fe0d2a253b1132d3d8565777d94d2769fa23",
+        "config": ".runtime/curator-configs/wave2-validation-1115.json@7978fe0d2a253b1132d3d8565777d94d2769fa23",
+        "evaluations": ".runtime/evaluations@7978fe0d2a253b1132d3d8565777d94d2769fa23",
+        "operator-note": "operator-note@7978fe0d2a253b1132d3d8565777d94d2769fa23",
+        "prelaunch-review": "scratch/run_prelaunch_1115_astra@7978fe0d2a253b1132d3d8565777d94d2769fa23"
+      },
+      "visibility": "private"
+    },
     "wave3-wave4-validation-963": {
       "availability": "present",
       "bytes": 145752336,
