@@ -148,3 +148,18 @@ with `python -m tools.evaluate evaluate-table RECORDS --snapshot data/evaluation
 and a record's generated tables are regenerated with
 `python -m tools.evaluate evaluate-table data/evaluation/run-metrics.jsonl --write RECORD`. The fast checks
 validate every ledger row and reject stale generated tables.
+
+## Fresh-world Wave 2 live validation (#1104)
+
+The [dated record](acceptance/2026-12-01-wave2-live-validation-1104.md) scores
+the five frozen checks across the two admissions at `65197882`. The opening
+admission verified play, Board continuity and native exit. Resume carried the
+Board exactly, then ended with zero game inputs and a Stop Rule 2 native closure
+fault. The [run ledger](../data/evaluation/runs.jsonl) holds the admission totals.
+
+<!-- evaluate-table study=1104 lineage=wave2-validation-1104 core=4 binding=cdda:3 -->
+| Run | Arm | Start | End | Game h | Decisions | Setup | Routine pace | Long activities | Out of play | UI | Interruptions | Longest stall | $ / decision | Large rewrites |
+| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| wave2-validation-1104-a01 | wave2-validation | S2 | budget | 6.78 | 504 | 38 | 2.7 | 5 · 5.42 h | 65% | 49% | 16% | 21 | 0.0079 | 39% |
+| wave2-validation-1104-a02 | wave2-validation | S2 | — | — | 0 | 0 | — | 0 · 0.00 h | — | — | — | 0 | — | 0% |
+<!-- /evaluate-table -->
