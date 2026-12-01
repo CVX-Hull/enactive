@@ -1602,9 +1602,11 @@ export async function runHost(options) {
       }
       const run = async () => {
         try {
-          let receivedChoice = false;
+          let sawToolOutput = false;
           const apiKey = (options.env ?? process.env)[configuration.api_key_env];
-          const response = profile.stream(model, {...context, tools:[], messages}, {
+          // Let Pi return clean EOF so the host can enforce the raw finish reason.
+          const reflectionModel = {...model, compat:{...model.compat, supportsFinishReason:false}};
+          const response = profile.stream(reflectionModel, {...context, tools:[], messages}, {
             apiKey, env:{}, sessionId:affinityId, signal:controller.signal, maxRetries:0, cacheRetention:'short',
             maxTokens:model.maxTokens, timeoutMs:reflectionConfig.timeout_seconds * 1000,
             reasoningEffort:options.effort === 'off' ? undefined : options.effort,
@@ -1655,7 +1657,9 @@ export async function runHost(options) {
             },
             onProviderStreamEvent:chunk => {
               if (job.closed) return;
-              receivedChoice ||= Boolean(chunk?.choices?.[0]);
+              const {delta, message} = chunk?.choices?.[0] ?? {};
+              sawToolOutput ||= delta?.function_call != null || Boolean(delta?.tool_calls?.length)
+                || message?.function_call != null || Boolean(message?.tool_calls?.length);
               job.reported = profile.extractCost(job.reported, chunk);
               const usage = streamUsage(chunk);
               if (Number.isFinite(usage?.prompt_tokens) && Number.isFinite(usage?.completion_tokens)) job.usageAvailable = true;
@@ -1671,11 +1675,9 @@ export async function runHost(options) {
           const stopReason = message?.stopReason ?? 'error';
           if (job.usageAvailable && message) job.usage = message.usage;
           const discard = (code, reason = 'invalid_batch') => job.close('discarded', reason, stopReason, null, code);
-          if (message?.content.some(part => part.type === 'toolCall')) return discard('tool_output');
-          if ((receivedChoice || terminal?.type === 'done') && message?.rawStopReason !== 'stop') {
-            return discard('incomplete_stop');
-          }
           if (terminal?.type !== 'done') return job.close('failed', 'provider', 'error');
+          if (sawToolOutput || message.content.some(part => part.type === 'toolCall')) return discard('tool_output');
+          if (message.rawStopReason !== 'stop') return discard('incomplete_stop');
           if (adopted !== knowledge) return discard('board_stale', 'stale');
           const output = message.content.filter(part => part.type === 'text').map(part => part.text).join('');
           if (Buffer.byteLength(output) > WORKING_STATE_MAX_BYTES) return discard('oversized_output');

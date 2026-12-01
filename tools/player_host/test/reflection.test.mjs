@@ -7,19 +7,20 @@ import { add, board, node, versionIn } from './board-fixture.mjs';
 import { scenario, reply, route, handoffArgs, handoffTools, realDelay } from './host-scenario.mjs';
 import { deliveryScenario } from './delivery-scenario.mjs';
 import { readKnowledge, validKnowledgeResult, validateKnowledge } from '../knowledge.mjs';
-import { applyReflectionBatch, serializeWorkingState } from '../working-state.mjs';
+import { advanceWorkingStateCut, applyReflectionBatch, serializeWorkingState } from '../working-state.mjs';
 
 const lock = (id,rev) => ({id,rev});
 const configs = (fields = {}, reflection = {}) => ({...route(), ...fields,
   reflection:{every_decisions:1,max_requests:2,spend_cap_usd:'1',timeout_seconds:5,...reflection}});
 const batch = (ops, base_revs = [], base_version = 0, situation = null) =>
   ({schema:'player-working-state-reflection/1',base_version,base_revs,ops,situation});
-const background = (value, usage = true, {raw = false, stop = 'stop', calls = []} = {}) => {
+const background = (value, usage = true, {raw = false, stop = 'stop', delta = {}, message, error} = {}) => {
   const text = raw ? value : JSON.stringify(value);
   const parts = [
     {id:'reflection-fixture',model:'fixture-backend',choices:[{index:0,
-      delta:{role:'assistant',content:text,...(calls.length ? {tool_calls:calls} : {})},finish_reason:null}]},
-    {id:'reflection-fixture',model:'fixture-backend',choices:[{index:0,delta:{},finish_reason:stop}],
+      delta:{role:'assistant',content:text,...delta},finish_reason:null}]},
+    error ? {error} : {id:'reflection-fixture',model:'fixture-backend',
+      choices:[{index:0,delta:{},message,finish_reason:stop}],
       ...(usage ? {usage:usage === true ? {prompt_tokens:1,completion_tokens:2,cost:0.03} : usage} : {})},
   ];
   return new Response(parts.map(chunk=>'data: '+JSON.stringify(chunk)+'\n\n').join('')+'data: [DONE]\n\n',
@@ -113,6 +114,45 @@ test('reflection situation limits count UTF-8 bytes', () => {
     {diagnostic:'wire_shape'});
 });
 
+test('a cut compacting a terminal dependent does not shrink the fork footprint', () => {
+  const base = board([node(1),node(2,{after:['b1'],status:'done',terminal_cut:0})],{cut_count:1,version:1});
+  const current = advanceWorkingStateCut(base).state;
+  assert.deepEqual(current.nodes,[base.nodes[0]]);
+  const before = serializeWorkingState(current);
+  const drop = [{op:'drop',id:'b1'}];
+  assert.throws(()=>applyReflectionBatch(current,base,batch(drop,[lock('b1',1)],base.version)),
+    {reason:'board-stale',diagnostic:'base_revs_footprint'});
+  const complete = batch(drop,[lock('b1',1),lock('b2',1)],base.version);
+  assert.equal(applyReflectionBatch(base,base,complete).state.nodes[0].status,'dropped');
+  assert.throws(()=>applyReflectionBatch(current,base,complete), error =>
+    error.reason === 'board-stale' && error.diagnostic === undefined);
+  assert.equal(serializeWorkingState(current),before);
+});
+
+test('batch-local parents resolve through their temporary IDs', () => {
+  const base = board();
+  const before = serializeWorkingState(base);
+  const root = add('t1',{join:'and',status:null});
+  assert.throws(()=>applyReflectionBatch(base,base,batch([root,add('t2',{parent:'b1'})])),
+    {reason:'board-reference-unknown'});
+  assert.equal(serializeWorkingState(base),before);
+  const {state} = applyReflectionBatch(base,base,batch([root,add('t2',{parent:'t1'})]));
+  assert.deepEqual(state.nodes.map(({id,parent})=>[id,parent]),[['b1',null],['b2','b1']]);
+});
+
+test('an explicit SSE error after reflection content fails as a provider error', async t => {
+  const state = board();
+  const response = background(batch([add('t1')]),false,{error:{message:'Fixture upstream failure'}});
+  const {result,events} = await singleFork(t,state,response);
+  assert.ok(result.ok);
+  assert.deepEqual(result.workingState,state);
+  assert.deepEqual(eventOf(events,'working-state-reflection').map(({outcome,reason})=>[outcome,reason]),
+    [['failed','provider']]);
+  assert.equal(eventOf(events,diagnosticType).length,0);
+  assert.ok(!eventOf(events,'working-state-commit').some(row=>row.cause === 'reflection'));
+  expectClosed(events);
+});
+
 test('a non-empty Board accepts a numerically sorted footprint with existing parent and prerequisite endpoints', async t => {
   const state = board([node(1,{join:'and',status:null}),node(2,{parent:'b1'}),node(10),node(11)],{version:2});
   const update = {op:'update',id:'b2',patch:{title:'Revised work with "quotes": {detail}'}};
@@ -140,9 +180,14 @@ test('each rejected fork is charged once and discards its whole batch with one b
   const withLocks = (...ids) => ({...valid,base_revs:ids.map(id=>lock(id,1))});
   const withRef = ref => batch([revise,add('t1',{refs:[ref]})],[lock('b2',1)]);
   const exact = JSON.stringify(valid);
+  const functionCall = {name:'mutate',arguments:JSON.stringify({secret})};
+  const toolCalls = [{index:0,id:'private-call',type:'function',function:functionCall}];
   const cases = [
-    ['tool output','tool_output',background(valid,true,{stop:'tool_calls',calls:[{index:0,id:'private-call',
-      type:'function',function:{name:'mutate',arguments:JSON.stringify({secret})}}]})],
+    ['tool output','tool_output',background(valid,true,{stop:'tool_calls',delta:{tool_calls:toolCalls}})],
+    ['tool calls with stop','tool_output',background(valid,true,{delta:{tool_calls:toolCalls}})],
+    ['legacy function delta with stop','tool_output',background(valid,true,{delta:{function_call:functionCall}})],
+    ['legacy function message with stop','tool_output',background(valid,true,{message:{function_call:functionCall}})],
+    ['tool call message with stop','tool_output',background(valid,true,{message:{tool_calls:toolCalls}})],
     ['oversized UTF-8 output','oversized_output',background('é'.repeat(16_385),true,{raw:true})],
     ['length','incomplete_stop',background(valid,true,{stop:'length'})],
     ['tool-call stop without a call','incomplete_stop',background(valid,true,{stop:'tool_calls'})],
