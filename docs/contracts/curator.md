@@ -520,7 +520,11 @@ strings. `host_wall_seconds` is the hygiene wall limit minus 30 seconds.
 `hygiene` counts consecutive failed hygiene outcomes, skipping sessions that did
 not run, were interrupted or were flex-deferred. `flex_deferrals` counts consecutive
 flex-deferred ingestion outcomes, skipping hygiene, sessions that did not run and
-interrupted sessions. The runner records `session_kind: "hygiene"` in `current`
+interrupted sessions. An ingestion deferral without publication returns to polling
+for the same window until the third consecutive deferral, which stops the runner
+as `flex-capacity-deferred`. Proxy revocation, unsettled accounting, unconfirmed
+cleanup and insufficient spend headroom take precedence. The runner records
+`session_kind: "hygiene"` in `current`
 and `examined` for hygiene passes. See the [viewer projection](spectator-view.md#curator-runner-status)
 for reading archived status files.
 

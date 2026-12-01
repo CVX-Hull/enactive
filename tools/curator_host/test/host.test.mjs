@@ -387,7 +387,8 @@ async function runHost(t, respond, args, config = configuration()) {
   let stdout = '';
   child.stdout.on('data', chunk => { stdout += chunk; });
   const code = await new Promise(resolve => child.on('close', resolve));
-  return { code, end: JSON.parse(stdout.trim().split('\n').at(-1)) };
+  const events = stdout.trim().split('\n').map(line => JSON.parse(line));
+  return { code, end: events.at(-1), events };
 }
 
 test('run.mjs distinguishes Flex deferral, provider errors and other failures', async t => {
@@ -403,6 +404,54 @@ test('run.mjs distinguishes Flex deferral, provider errors and other failures', 
   assert.deepEqual([invalid.code, invalid.end.reason], [1, 'invalid-arguments']);
   const finished = await runHost(t, () => sse([['finish', { summary: 'ok' }]]));
   assert.deepEqual([finished.code, finished.end.reason], [0, 'finished']);
+});
+
+test('run.mjs defers only typed Flex rate limits carried by HTTP 200 SSE', async t => {
+  const metadata = { error_type: 'rate_limit_exceeded' };
+  const cases = [
+    ['flex', { code: 429, metadata }, {}, true],
+    ['flex', { code: 429 }, {}, true],
+    ['flex', { metadata }, {}, true],
+    ['default', { code: 429, metadata }, {}, false],
+    ['flex', { code: 502 }, {}, false],
+    ['flex', { code: 429, metadata }, { 'x-curator-spend-refused': '1' }, false],
+  ];
+  for (const [service_tier, error, headers, deferred] of cases) {
+    const body = ': OPENROUTER PROCESSING\n\nevent: error\ndata: ' +
+      JSON.stringify({ error: { message: 'SECRET rate_limit_exceeded 429', ...error }, usage: null }) + '\n\n';
+    const { code, end, events } = await runHost(t,
+      () => new Response(body, { headers: { 'content-type': 'text/event-stream', ...headers } }),
+      undefined, { ...configuration(), service_tier });
+    assert.equal(code, deferred ? FLEX_DEFERRED_EXIT_CODE : PROVIDER_ERROR_EXIT_CODE);
+    assert.equal(end.reason, deferred ? 'flex-capacity-deferred' : 'provider-error');
+    assert.equal(end.requests, 1);
+    const request = events.find(event => event.type === 'request-end');
+    assert.equal(request.status, 200);
+    assert.equal(request.usage_reported, false);
+    assert.deepEqual([request.failure.kind, request.failure.phase], deferred
+      ? ['flex-capacity-deferred', 'stream-error'] : ['sdk-stream-error-unknown', 'before-first-chunk']);
+    assert.ok(!JSON.stringify(events).includes('SECRET'));
+  }
+});
+
+test('Flex observes an error after a normal chunk across response boundaries', async t => {
+  const chunks = [
+    'data: {"id":"gen-test","choices":[]}\r\n\r',
+    '\nevent: error\r\ndata: {"error":{"co',
+    'de":429}}\r\n\r',
+    '\n',
+  ];
+  const encoder = new TextEncoder();
+  const body = new ReadableStream({ start(controller) {
+    for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
+    controller.close();
+  } });
+  const { result, events } = await session(t, [new Response(body, { headers: { 'content-type': 'text/event-stream' } })],
+    { configuration: { ...configuration(), service_tier: 'flex' } });
+  assert.equal(result.reason, 'flex-capacity-deferred');
+  assert.equal(events.find(event => event.type === 'provider-generation').generation_id, 'gen-test');
+  assert.deepEqual(events.find(event => event.type === 'request-end').failure,
+    { kind: 'flex-capacity-deferred', phase: 'stream-error' });
 });
 
 test('read tools stay inside the workspace, refuse links and binary files', async t => {
@@ -475,11 +524,14 @@ test('stream failures have bounded diagnostics without provider error text or ne
   const cases = [
     ['error-event', data({ error: { message: 'SECRET provider detail', metadata: { error_type: 'SECRET-type' } } }), 'sdk-stream-error-unknown', 'before-first-chunk'],
     ['malformed', 'data: {SECRET malformed\n\n', 'malformed-sse-json', 'before-first-chunk'],
+    ['malformed-before-rate-limit', 'data:\n\n' + data({ error: { code: 429 } }), 'malformed-sse-json', 'before-first-chunk'],
     ['eof', data(chunk), 'missing-finish-reason', 'streaming'],
     ['unknown-finish', data({ id: 'g', choices: [{ index: 0, delta: {}, finish_reason: 'SECRET' }] }) + 'data: [DONE]\n\n', 'sdk-stream-error-unknown', 'after-finish'],
   ];
   for (const [name, body, kind, phase] of cases) await t.test(name, async child => {
-    const { result, events, payloads } = await session(child, [new Response(body, { headers: { 'content-type': 'text/event-stream' } })]);
+    const { result, events, payloads } = await session(child,
+      [new Response(body, { headers: { 'content-type': 'text/event-stream' } })],
+      { configuration: { ...configuration(), service_tier: 'flex' } });
     assert.equal(result.reason, 'provider-error');
     assert.equal(payloads.length, 1);
     const end = events.find(event => event.type === 'request-end');

@@ -201,7 +201,7 @@ ERROR_TYPES = frozenset({'context_length_exceeded', 'max_tokens_exceeded', 'toke
 
 
 def _openrouter_error(body: bytes) -> dict | None:
-    for event in response_events(body):
+    for event in response_events(body, strict=True):
         error = event.get('error')
         if not isinstance(error, dict):
             continue

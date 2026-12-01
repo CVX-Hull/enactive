@@ -1284,6 +1284,24 @@ def test_session_preflight_stops_before_opening_when_remaining_is_below_min_head
     assert outcome.stop == live.SPEND_EXHAUSTED and outcome.state is None and called == []
 
 
+@pytest.mark.parametrize('spent,revoked,reason', [
+    ('0.95', False, live.SPEND_EXHAUSTED),
+    ('0.116025', True, 'proxy-revoked'),
+])
+def test_a_flex_host_exit_cannot_override_a_runner_stop(tmp_path, world, monkeypatch, spent, revoked, reason):
+    def behave(directory, kwargs):
+        closed(directory, spent)
+        return summary(directory, state='sealed', proxy=dict(revoked=revoked, breaches=0, settled=True),
+                       sandbox=dict(survivors=[], returncode=live_runner.FLEX_DEFERRED_EXIT_CODE))
+
+    world.reading = read({'001': 20})
+    monkeypatch.setattr(world, 'session', fake_sessions(tmp_path, monkeypatch, behave))
+    runner = world.runner()
+    assert not runner.poll()
+    assert status(world)['stop_reason'] == reason
+    assert runner.flex_deferrals() == 0
+
+
 def test_live_sessions_detect_flex_capacity_deferral_and_hygiene_subcaps(tmp_path, monkeypatch):
     seen = []
 
@@ -1551,6 +1569,44 @@ def test_boundary_grooming_writes_summary_if_published_lookup_fails_after_sessio
 INSTALLED = (shadow.HOST_DIR/'node_modules').is_dir() and shutil.which('node') is not None
 native_host = pytest.mark.skipif(not INSTALLED or sys.platform != 'darwin' or not Path(sandbox.SANDBOX_EXEC).exists(),
                                  reason='Seatbelt lane: macOS with the curator host installed (npm ci in tools/curator_host)')
+
+
+@native_host
+@pytest.mark.parametrize('deferrals', [2, 3])
+def test_live_runner_defers_a_stream_rate_limit_and_recovers_or_stops_at_the_bound(tmp_path, deferrals):
+    trace = make_long_session(tmp_path/'evidence', RUN, steps=4, actors=('001',))
+    reading = Reading(trace, read({'001': 4}).actors, 0., 0., 0.)
+    directory = tmp_path/'runner'
+    with StandIn(stream_rate_limits=deferrals) as stand_in:
+        config = live_runner.read_config(runner_config(tmp_path, upstream=stand_in.url, service_tier='flex',
+                                                       host=dict(max_requests=10, max_output_tokens=4096, wall_seconds=120)),
+                                         tmp_path/'runtime')
+        repo = Repository(config['knowledge_root'], shadow.GAME)
+        repo.ensure()
+        sessions = live_runner.Sessions(directory, config, repo, shadow.LOOPBACK_KEY)
+        runner = Runner(directory, RUN, snapshot=lambda _: reading, session_call=sessions, look=TagLook(repo),
+                        settings=Settings(trigger_steps=4, ceiling_steps=4))
+        for count in range(1, deferrals + 1):
+            assert runner.poll() == (count < live.FLEX_DEFERRALS)
+            assert runner.cursor == {} and runner.flex_deferrals() == count and runner.session_failures() == 0
+            assert len(stand_in.requests) == count
+            result = status_of(runner)
+            assert result['state'] == ('polling' if count < live.FLEX_DEFERRALS else 'stopped')
+        if deferrals < live.FLEX_DEFERRALS:
+            assert runner.poll() and runner.cursor == {'001': 4} and runner.flex_deferrals() == 0
+            assert repo.published() == 'v1'
+        else:
+            assert result['stop_reason'] == live.FLEX_DEFERRED and repo.published() == 'v0'
+
+    reports = [json.loads(path.read_text()) for path in sessions.out.glob('*/*/summary.json')]
+    deferred = [report for report in reports if (report.get('host_end') or {}).get('reason') == live.FLEX_DEFERRED]
+    assert len(deferred) == deferrals and all(report['window'] == Window(RUN, '001', 1, 4).record() for report in reports)
+    for report in deferred:
+        proxy = report['proxy']
+        assert report['model_status'] == [200] and report['sandbox']['returncode'] == live_runner.FLEX_DEFERRED_EXIT_CODE
+        assert proxy['usage_missing'] == 1 and proxy['settled'] and not proxy['revoked'] and not proxy['breaches']
+        assert Decimal(report['cost_usd']) == Decimal(proxy['max_reserved_usd']) > 0
+    assert sessions.spent == sum(Decimal(report['cost_usd']) for report in reports)
 
 
 @native_host

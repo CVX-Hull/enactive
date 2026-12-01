@@ -34,7 +34,7 @@ def sse(usage):
 
 
 @contextmanager
-def openrouter(tmp_path, usage, cap='1', *, broken=False, entered=None, release=None, status=200):
+def openrouter(tmp_path, usage, cap='1', *, broken=False, truncated=False, entered=None, release=None, status=200):
     seen = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -54,7 +54,7 @@ def openrouter(tmp_path, usage, cap='1', *, broken=False, entered=None, release=
             if broken:
                 self.send_header('transfer-encoding', 'chunked')
             else:
-                self.send_header('content-length', str(len(data)))
+                self.send_header('content-length', str(len(data) + int(truncated)))
             self.end_headers()
             self.wfile.write(b'100\r\nshort' if broken else data)
             if broken:
@@ -368,6 +368,55 @@ def test_stream_error_classification_keeps_only_allowlisted_provider_fields(tmp_
         assert row['response_error'] == {'kind': 'provider-error-event', 'error_type': expected_type, 'error_code': expected_code}
         assert 'SECRET' not in proxy.ledger.read_text()
         assert proxy.revoked and row['usage_missing'] and row['charged'] == row['reserved']
+
+
+def rate_limit_event(error, **fields):
+    return b'event: error\ndata: ' + json.dumps(dict(error=error, **fields)).encode() + b'\n\n'
+
+
+RATE_LIMIT = dict(code=429, metadata=dict(error_type='rate_limit_exceeded'), message='SECRET provider detail')
+
+
+@pytest.mark.parametrize('error', [RATE_LIMIT, dict(code=429), dict(metadata=RATE_LIMIT['metadata'])])
+def test_a_complete_flex_stream_rate_limit_charges_the_reservation_without_revoking(tmp_path, error):
+    with openrouter(tmp_path, rate_limit_event(error, usage=None), cap='0.002') as (proxy, port, seen):
+        request = body(service_tier='flex')
+        assert post(port, request, proxy.token)[0] == 200
+        row = json.loads(proxy.ledger.read_text())
+        assert row['status'] == 200 and row['usage_missing'] and not row['provider_refused']
+        assert row['requested_service_tier'] == 'flex' and row['error'] is None and not row['breach']
+        assert row['response_error'] == dict(kind='provider-error-event', error_type=error.get('metadata', {}).get('error_type'),
+                                             error_code=error.get('code'))
+        assert proxy.spent == Decimal(row['reserved']) == Decimal(row['charged']) > 0 and proxy.reserved == 0
+        assert not proxy.revoked and proxy.breaches == 0
+        assert post(port, request, proxy.token)[0] == 429 and len(seen) == 1
+        assert json.loads(proxy.ledger.read_text().splitlines()[-1])['refused'] == 'spend cap reached'
+
+
+@pytest.mark.parametrize('tier,response,accounting_error', [
+    ('default', rate_limit_event(RATE_LIMIT), None),
+    ('flex', json.dumps(dict(error=RATE_LIMIT)).encode(), None),
+    ('flex', b'data: [DONE]\n\n' + rate_limit_event(RATE_LIMIT), None),
+    ('flex', b'data: {malformed\n\n' + rate_limit_event(RATE_LIMIT), None),
+    ('flex', rate_limit_event(dict(code=502, metadata=dict(error_type='provider_unavailable'))), None),
+    ('flex', rate_limit_event(RATE_LIMIT, usage=dict(prompt_tokens='invalid', completion_tokens=0)), 'ValueError'),
+    ('flex', rate_limit_event(RATE_LIMIT, usage='invalid'), 'ValueError'),
+])
+def test_only_a_flex_sse_rate_limit_without_usage_can_keep_the_proxy_open(tmp_path, tier, response, accounting_error):
+    with openrouter(tmp_path, response) as (proxy, port, _seen):
+        assert post(port, body(service_tier=tier), proxy.token)[0] == 200
+        row = json.loads(proxy.ledger.read_text())
+        assert proxy.revoked and row['usage_missing'] and row['charged'] == row['reserved'] and not row['provider_refused']
+        assert row.get('accounting_error') == accounting_error
+
+
+def test_a_cut_flex_stream_with_a_complete_rate_limit_event_still_revokes(tmp_path):
+    with openrouter(tmp_path, rate_limit_event(RATE_LIMIT), truncated=True) as (proxy, port, _seen):
+        with pytest.raises(http.client.IncompleteRead):
+            post(port, body(service_tier='flex'), proxy.token)
+        row = json.loads(proxy.ledger.read_text())
+        assert row['status'] == 200 and row['error'] == 'IncompleteRead'
+        assert proxy.revoked and row['usage_missing'] and row['charged'] == row['reserved'] and not row['provider_refused']
 
 
 def test_a_truncated_upstream_http200_keeps_its_actual_status_and_conservative_charge(tmp_path):
