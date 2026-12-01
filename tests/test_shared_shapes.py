@@ -1,5 +1,5 @@
-"""Shared-shape validation for Batch 1 (`curator-fact/6`, `curator-submission/3`,
-`delivered-knowledge/4` fixtures, and synthetic two-world/two-lineage repositories).
+"""Wave 2 shared-shape validation (`curator-fact/7`, `curator-submission/4`,
+`delivered-knowledge/5` fixtures, and synthetic two-world/two-lineage repositories).
 """
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ from tests.synthetic_knowledge_repo import (
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCHEMAS = REPO_ROOT / 'schemas'
-FIXTURES = REPO_ROOT / 'tests' / 'fixtures' / 'delivered-knowledge-4'
+FIXTURES = REPO_ROOT / 'tests' / 'fixtures' / 'delivered-knowledge-5'
 
 SID1 = session_hex(1)
 SID2 = session_hex(2)
@@ -47,6 +47,11 @@ EXPECTED_VALID_FIXTURES = {
     'max-safe-integer-version.json',
     'minimal.json',
     'standalone-facts-only.json',
+    'wave2-full-delivery.json',
+    'wave2-historical-article.json',
+    'wave2-history-overflow.json',
+    'wave2-oversized-body-omitted.json',
+    'wave2-seeded-withholding.json',
 }
 
 EXPECTED_INVALID_FIXTURES = {
@@ -84,6 +89,16 @@ EXPECTED_INVALID_FIXTURES = {
     'whitespace-control-separators-lead.json',
     'whitespace-nel-title.json',
     'world-bound-null-branch-relation.json',
+    'bad-replacement-premise.json',
+    'certified-article-revision.json',
+    'clickable-historical-source.json',
+    'historical-article-cites-ineligible-fact.json',
+    'historical-position-with-prior-clock.json',
+    'historical-source-outside-current-citations.json',
+    'missing-archive-records.json',
+    'missing-archive.json',
+    'old-schema-v4.json',
+    'oversized-historical-body.json',
 }
 
 
@@ -99,7 +114,7 @@ def _pos(step: int = 10) -> dict:
 
 def _stored_fact(**overrides) -> dict:
     base = {
-        'schema': 'curator-fact/6',
+        'schema': 'curator-fact/7',
         'record': 'fact',
         'id': 'boil-water',
         'statement_kind': 'observation',
@@ -123,7 +138,7 @@ def _stored_fact(**overrides) -> dict:
 
 def _stored_article(**overrides) -> dict:
     base = {
-        'schema': 'curator-fact/6',
+        'schema': 'curator-fact/7',
         'record': 'article',
         'id': 'water-guide@v1',
         'slug': 'water-guide',
@@ -148,7 +163,7 @@ def _stored_article(**overrides) -> dict:
 
 def _submitted_fact(**overrides) -> dict:
     base = {
-        'schema': 'curator-fact/6',
+        'schema': 'curator-fact/7',
         'record': 'fact',
         'id': 'boil-water',
         'statement_kind': 'observation',
@@ -164,7 +179,7 @@ def _submitted_fact(**overrides) -> dict:
 
 def _submission(changes: list[dict], **overrides) -> dict:
     base = {
-        'schema': 'curator-submission/3',
+        'schema': 'curator-submission/4',
         'base_version': 'v0',
         'summary': 'Add initial knowledge.',
         'changes': changes,
@@ -176,6 +191,8 @@ def _submission(changes: list[dict], **overrides) -> dict:
 def test_schemas_are_valid_draft_2020_12():
     _load_validator('curator-fact.schema.json')
     _load_validator('curator-submission.schema.json')
+    _load_validator('player-working-state.schema.json')
+    _load_validator('delivered-knowledge.schema.json')
 
 
 def test_curator_fact_schema_accepts_all_valid_variants():
@@ -352,7 +369,7 @@ def test_curator_submission_schema_accepts_every_operation():
         {
             'op': 'add_article',
             'article': {
-                'schema': 'curator-fact/6', 'record': 'article', 'slug': 'water-guide',
+                'schema': 'curator-fact/7', 'record': 'article', 'slug': 'water-guide',
                 'title': 'Water guide', 'lead': 'Boil water.',
                 'body': [{'text': 'Boil murky water.', 'facts': ['boil-water']}],
                 'tags': ['water'], 'links': [],
@@ -361,7 +378,7 @@ def test_curator_submission_schema_accepts_every_operation():
         {
             'op': 'supersede_fact', 'ids': ['camp-fire'], 'reason_kind': 'restated',
             'fact': {
-                'schema': 'curator-fact/6', 'record': 'fact', 'id': 'camp-fire-2',
+                'schema': 'curator-fact/7', 'record': 'fact', 'id': 'camp-fire-2',
                 'statement_kind': 'state', 'state_key': 'camp-hearth', 'tags': ['fire'],
                 'text': 'Restated inheriting world binding.', 'links': [], 'citations': [],
             },
@@ -369,7 +386,7 @@ def test_curator_submission_schema_accepts_every_operation():
         {
             'op': 'supersede_fact', 'ids': ['boil-water'], 'reason_kind': 'corrected',
             'fact': {
-                'schema': 'curator-fact/6', 'record': 'fact', 'id': 'boil-water-fixed',
+                'schema': 'curator-fact/7', 'record': 'fact', 'id': 'boil-water-fixed',
                 'statement_kind': 'observation', 'tags': ['water'],
                 'text': 'Corrected.', 'links': [], 'citations': [F2],
             },
@@ -428,7 +445,7 @@ def test_curator_submission_schema_accepts_every_operation():
     {
         'op': 'supersede_fact', 'ids': ['camp-fire'], 'reason_kind': 'restated',
         'fact': {
-            'schema': 'curator-fact/6', 'record': 'fact', 'id': 'camp-fire-2',
+            'schema': 'curator-fact/7', 'record': 'fact', 'id': 'camp-fire-2',
             'statement_kind': 'state', 'state_key': 'camp-hearth', 'tags': [],
             'text': 'Explicit empty binds refused for state.', 'binds': [], 'links': [], 'citations': [],
         },
@@ -436,7 +453,7 @@ def test_curator_submission_schema_accepts_every_operation():
     {
         'op': 'supersede_fact', 'ids': ['a'], 'reason_kind': 'corrected',
         'fact': {
-            'schema': 'curator-fact/6', 'record': 'fact', 'id': 'b',
+            'schema': 'curator-fact/7', 'record': 'fact', 'id': 'b',
             'statement_kind': 'observation', 'tags': [],
             'text': 'Corrected without citation.', 'links': [], 'citations': [],
         },
@@ -472,6 +489,9 @@ def test_shared_delivered_knowledge_fixtures_inventory_and_parity():
     invalid_paths = sorted((FIXTURES / 'invalid').glob('*.json'))
     assert {p.name for p in valid_paths} == EXPECTED_VALID_FIXTURES
     assert {p.name for p in invalid_paths} == EXPECTED_INVALID_FIXTURES
+    validator = _load_validator('delivered-knowledge.schema.json')
+    for path in valid_paths:
+        validator.validate(json.loads(path.read_bytes()))
 
     expected = {str(path): True for path in valid_paths} | {str(path): False for path in invalid_paths}
     python = {}
@@ -523,7 +543,7 @@ def test_shared_delivered_knowledge_fixtures_inventory_and_parity():
         assert len(facts_by_id[target_id]['scope']) >= 2
 
 
-def test_synthetic_repositories_build_clean_curator_knowledge_5_trees(tmp_path: Path):
+def test_synthetic_repositories_build_clean_curator_knowledge_6_trees(tmp_path: Path):
     builders = [
         ('two_world', build_two_world_two_lineage_repo),
         ('nested_cut', build_nested_cut_repo),
@@ -540,7 +560,7 @@ def test_synthetic_repositories_build_clean_curator_knowledge_5_trees(tmp_path: 
         ).stdout.splitlines()
         assert 'v0' in tags and info['version'] in tags
         metadata = json.loads((repo_path / 'knowledge.json').read_text(encoding='utf-8'))
-        assert metadata == {'schema': 'curator-knowledge/5', 'game': info['game']}
+        assert metadata == {'schema': 'curator-knowledge/6', 'game': info['game']}
         assert not (repo_path / 'ontology' / 'types.json').exists()
         assert (repo_path / 'coverage.json').exists()
 
@@ -726,21 +746,37 @@ def test_synthetic_builder_enforces_article_lineages_and_end_evidence(tmp_path: 
         )
 
 
-def test_player_knowledge_4_contract_fixtures():
-    fixtures = REPO_ROOT / 'tests' / 'fixtures' / 'player-knowledge-4'
+def test_player_knowledge_5_contract_fixtures():
+    fixtures = REPO_ROOT / 'tests' / 'fixtures' / 'player-knowledge-5'
     knowledge = Knowledge(FIXTURES / 'valid' / 'full-graph-and-history.json')
     read_doc = json.loads((fixtures / 'read-state-key.json').read_text(encoding='utf-8'))
-    assert read_doc['schema'] == 'player-knowledge/4'
+    assert read_doc['schema'] == 'player-knowledge/5'
     assert read_doc['resolution'] == 'state_key'
     assert actor_result(read_doc) == knowledge.read(read_doc['identity']) == read_doc
 
     query_doc = json.loads((fixtures / 'query-compact-hits.json').read_text(encoding='utf-8'))
-    assert query_doc['schema'] == 'player-knowledge/4'
+    assert query_doc['schema'] == 'player-knowledge/5'
     assert query_doc['resolution'] == 'query'
     assert actor_result(query_doc) == knowledge.query(query_doc['identity']) == query_doc
     assert query_doc['hits'] and all(hit['via'] == 'fuzzy' for hit in query_doc['hits'])
     fields = set().union(*(hit.keys() for hit in query_doc['hits']))
     assert {'statement_kind', 'when', 'state_key', 'anchor', 'anchor_display', 'depiction_source_id'} <= fields
+
+    vectors = json.loads((fixtures / 'wave2-read-vectors.json').read_bytes())
+    schema = _load_validator('delivered-knowledge.schema.json')
+    validator = schema.evolve(schema={'$defs': schema.schema['$defs'], '$ref': '#/$defs/player_result'})
+    for vector in vectors:
+        case, arguments, expected = vector['case'], vector['args'], vector['response']
+        name = vector.get('delivery') or ('valid/wave2-seeded-withholding.json' if case == 'withheld'
+                                          else 'valid/wave2-full-delivery.json')
+        reader = Knowledge(FIXTURES / name)
+        kwargs = {'by': arguments['by']} if 'by' in arguments else {}
+        if expected['schema'] == 'player-knowledge/5':
+            validator.validate(expected)
+            assert actor_result(expected) == reader.read(arguments['id_or_title'], **kwargs) == expected, case
+        else:
+            with pytest.raises(PlayerError):
+                reader.read(arguments['id_or_title'], **kwargs)
 
 
 def test_clock_label_astral_code_point_length_parity():
@@ -756,3 +792,23 @@ def test_clock_label_astral_code_point_length_parity():
     doc['facts'][0]['seen']['clock_label'] = too_long
     with pytest.raises(ValueError):
         Knowledge.from_dict(doc)
+
+
+
+def test_board_schema_and_canonical_bytes_match_the_host():
+    from tools.player_working_state import empty_working_state, serialize_working_state, working_state_sha256
+
+    board = dict(empty_working_state(), version=1, situation='Check rain at camp 🌧', situation_rev=1)
+    validator = _load_validator('player-working-state.schema.json')
+    validator.validate(board)
+    assert not validator.is_valid(dict(board, threads=[]))
+    assert not validator.is_valid(dict(board, schema='player-agenda-continuation/1'))
+    script = """
+        import {readFileSync} from 'node:fs';
+        import {serializeWorkingState, workingStateSha256} from './tools/player_host/working-state.mjs';
+        const board = JSON.parse(readFileSync(0, 'utf8'));
+        console.log(JSON.stringify([Buffer.from(serializeWorkingState(board)).toString('hex'), workingStateSha256(board)]));
+    """
+    result = subprocess.run(['node', '--input-type=module', '-e', script], cwd=REPO_ROOT, input=json.dumps(board),
+                            capture_output=True, text=True, check=True)
+    assert json.loads(result.stdout) == [serialize_working_state(board).hex(), working_state_sha256(board)]

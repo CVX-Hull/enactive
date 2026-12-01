@@ -20,12 +20,14 @@ from harness.computer.launch import OwnedTarget
 from harness.computer.runtime import ComputerRuntime
 from harness.jsonio import file_sha256,strict_loads
 from harness.player.journal import Journal
-from harness.player.source_index import SourceIndex, agenda_refs, validate_agenda
+from harness.player.knowledge import Knowledge
+from harness.player.source_index import SourceIndex
 from harness.server import serve
 from harness.trace.stores import CURATOR_READ_LOCK,READ_HOLD_BOUND_SECONDS,STORE_CLOSING_MARKER
 from tools.campaign_package import DELIVERED_DIRECTORY,RUNNER_DIRECTORY,preflight,usd_text
 from tools.campaign_player import run_hosts,write_new
-from tools.campaign_resume import (EXPECTED_FINGERPRINT,FINGERPRINT,RESUME_SUMMARY,atomic_sidecar,
+from tools.source_index import board_source_pins, read_board
+from tools.campaign_resume import (EXPECTED_FINGERPRINT,FINGERPRINT,RESUME_SCHEMA,RESUME_SUMMARY,atomic_sidecar,
     capture_userdir_fingerprint,check_envelope_deadline,prepared_userdir,verify_userdir_fingerprint)
 
 
@@ -33,11 +35,10 @@ def accounting(profile: dict,route: dict,driver: dict | None,hosts_started: bool
     """Preserve the observed provider subtotal and the unknown cost counts separately."""
     bound=Decimal(route['unpriced_request_usd'])
     recall_bound=Decimal(0)
-    recall_unpriced=0
     reported=Decimal(driver['reported_usd']) if driver else Decimal(0)
     unpriced=driver['unpriced_requests'] if driver else 0
     return dict(spend_limit_usd=profile['spend_limit_usd'],reported_usd=usd_text(reported),unpriced_requests=unpriced,
-        unpriced_request_usd=usd_text(bound),unpriced_recall_requests=recall_unpriced,unpriced_recall_request_usd=usd_text(recall_bound),
+        unpriced_request_usd=usd_text(bound),unpriced_recall_requests=0,unpriced_recall_request_usd=usd_text(recall_bound),
         spent_usd=usd_text(reported),
         observed_attempts=driver['observed_attempts'] if driver else 0,
         observed_recall_attempts=0,
@@ -117,8 +118,9 @@ def run_campaign(directory: Path, *, require_userdir_fingerprint: bool=False) ->
             if summary.is_symlink() or not summary.is_file():
                 raise ValueError(f'Invalid {RESUME_SUMMARY}')
             resume_summary=strict_loads(summary.read_bytes())
-            if (not isinstance(resume_summary,dict) or resume_summary.get('schema')!='campaign-resume-summary/1'
-                    or resume_summary.get('session')!=profile['session']):
+            if (not isinstance(resume_summary,dict) or resume_summary.get('schema')!=RESUME_SCHEMA
+                    or resume_summary.get('session')!=profile['session']
+                    or resume_summary.get('working_state_sha256')!=profile['files']['working-state.json']):
                 raise ValueError(f'Invalid or mismatched {RESUME_SUMMARY}')
             check_envelope_deadline((resume_summary.get('spend') or {}).get('deadline_utc'),
                 wall_seconds=profile['wall_seconds'])
@@ -146,12 +148,14 @@ def run_campaign(directory: Path, *, require_userdir_fingerprint: bool=False) ->
             expected_lineage=profile['labels']['lineage'],
             check_labels=True,
         )
-        initial_agenda=validate_agenda(strict_loads((directory/'agenda.json').read_bytes()))
+        _, board = read_board(directory / 'working-state.json')
+        pins = board_source_pins(board, source_index, Knowledge(directory / 'delivered-knowledge.json').value,
+                                 session=profile['session'])
         application=Application(
             runtime,memory,directory/'contexts',
             knowledge=directory/'delivered-knowledge.json',
             source_index=source_index,
-            initial_agenda_refs=agenda_refs(initial_agenda),
+            initial_agenda_refs=pins['retrievable'],
         )
         server,server_thread=serve(application,profile['port'])
         write_new(directory/'ready.json',dict(schema='computer-ready/1',session=profile['session'],pid=owner.process.pid,

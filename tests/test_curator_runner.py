@@ -801,13 +801,13 @@ def test_three_runner_windows_publish_when_the_first_two_share_a_frame(tmp_path,
         base = (workspace/'brief.md').read_text().split('`')[1]
         step = json.loads((workspace/'trace'/RUN/'001'/'steps.jsonl').read_text())
         changes = []
-        changes.append(dict(op='add_fact', fact=dict(schema='curator-fact/6', record='fact', id=f'f{step["seq"]}',
+        changes.append(dict(op='add_fact', fact=dict(schema='curator-fact/7', record='fact', id=f'f{step["seq"]}',
                                                      statement_kind='observation', tags=['container'],
                                                      text='the cupboard holds bottles',
                                                      scope={}, links=[], citations=[step['frame']])))
         directory = workspace/'submissions'/'s1'
         directory.mkdir()
-        (directory/'submission.json').write_text(json.dumps(dict(schema='curator-submission/3', base_version=base,
+        (directory/'submission.json').write_text(json.dumps(dict(schema='curator-submission/4', base_version=base,
                                                                  summary='window fact', changes=changes)))
         return sandbox.Result(0, None, 0, 0, 0., [])
 
@@ -870,13 +870,13 @@ def test_live_runner_leaves_each_confirmed_version_whole_and_retries_a_failed_ex
         # One fact of the game and one of the run's world (the gate stamps the world from the cited session),
         # which only an export for that world selects.
         for identity, binds in ((f'f{step["seq"]}', []), (f'w{step["seq"]}', ['world'])):
-            changes.append(dict(op='add_fact', fact=dict(schema='curator-fact/6', record='fact', id=identity,
+            changes.append(dict(op='add_fact', fact=dict(schema='curator-fact/7', record='fact', id=identity,
                                                          statement_kind='observation', tags=['container'],
                                                          text=f'the cupboard {identity} holds bottles',
                                                          scope={}, binds=binds, links=[], citations=[step['frame']])))
         directory = workspace/'submissions'/'s1'
         directory.mkdir()
-        (directory/'submission.json').write_text(json.dumps(dict(schema='curator-submission/3', base_version=base,
+        (directory/'submission.json').write_text(json.dumps(dict(schema='curator-submission/4', base_version=base,
                                                                  summary='window fact', changes=changes)))
         return sandbox.Result(0, None, 0, 0, 0., [])
 
@@ -910,7 +910,7 @@ def test_live_runner_leaves_each_confirmed_version_whole_and_retries_a_failed_ex
         value = json.loads((delivered/'v1.json').read_text())
         assert value == knowledge_export.published(repo.path, 'v1', world='the farm') and Knowledge.from_dict(value).value == value
         root = _git(repo.path, 'rev-parse', 'v0^{commit}').decode().strip()
-        assert (value['schema'], value['version'], value['repository_id']) == ('delivered-knowledge/4', 'v1', root)
+        assert (value['schema'], value['version'], value['repository_id']) == ('delivered-knowledge/5', 'v1', root)
         assert value['commit'] == _git(repo.path, 'rev-parse', 'v1^{commit}').decode().strip() != root
         # The facts are those of the package's world; the label itself is never written into the file.
         assert [f['id'] for f in value['facts']] == ['f1', 'w1'] and value['coverage']['last_step'] == 1
@@ -1004,7 +1004,7 @@ def test_delivery_is_read_from_the_current_package_manifest(tmp_path):
     record_package(run, labels=dict(world='the farm', lineage='L1', admission=1))
     assert live_runner.delivery_target(run) == (False, 'the farm', 'L1', {}, SESSION_ID)
     record_package(run, labels=dict(lineage='L1', admission=1), schema='campaign-run/10')
-    with pytest.raises(ValueError, match='not a campaign-run/14 manifest'):
+    with pytest.raises(ValueError, match='not a campaign-run/15 manifest'):
         live_runner.delivery_target(run)
     (run/'manifest.json').unlink()
     with pytest.raises(OSError):
@@ -1060,8 +1060,8 @@ manifest = json.load(open('trace/manifest.json'))
 frame = sorted(k[7:-4] for k in manifest['files'] if k.startswith('frames/'))[0]
 version = open('brief.md').read().split('`')[1]
 os.makedirs('submissions/s1')
-json.dump(dict(schema='curator-submission/3', base_version=version, summary='first fact', from_drafts=[],
-               changes=[dict(op='add_fact', fact=dict(schema='curator-fact/6', record='fact', id='f1',
+json.dump(dict(schema='curator-submission/4', base_version=version, summary='first fact', from_drafts=[],
+               changes=[dict(op='add_fact', fact=dict(schema='curator-fact/7', record='fact', id='f1',
                                                       statement_kind='observation', tags=['container'],
                                                       text='the cupboard holds bottles', scope={},
                                                       links=[], citations=[frame], subject='cupboard'))]),
@@ -1404,11 +1404,11 @@ def publish_admission(repo: Repository, submission: Path, name: str, *,
     repo.ensure()
     submission.mkdir()
     frame = f'{SESSION_ID}-{frame_index}'
-    fact = dict(schema='curator-fact/6', record='fact', id=fact_id, statement_kind='observation',
+    fact = dict(schema='curator-fact/7', record='fact', id=fact_id, statement_kind='observation',
                 tags=['control'], text=f'An observed {fact_id}.', scope={}, links=[],
                 citations=[frame])
     (submission/'submission.json').write_text(json.dumps(dict(
-        schema='curator-submission/3', base_version=base_version, summary='admission fact',
+        schema='curator-submission/4', base_version=base_version, summary='admission fact',
         changes=[dict(op='add_fact', fact=fact)])))
     positions = {frame: dict(session=name, actor='001', step=frame_index, order=[1, '001', frame_index])}
     verdict = gate(repo, submission, session_id=f'admission-{frame_index}', window_frames=positions,
@@ -1646,7 +1646,7 @@ def test_boundary_grooming_files_game_facts_and_keeps_world_facts_after_live_win
     assert repo.published() == 'v3' and repo.provenance()['last_admission'] == admission
     facts = {f['id']: f for f in repo.facts() if current(f)}
     assert set(facts) == {'f1', 'f2', 'world-f1', 'world-f2'}
-    assert all(f['schema'] == 'curator-fact/6' for f in facts.values())
+    assert all(f['schema'] == 'curator-fact/7' for f in facts.values())
     assert {f['id']: f['scope'] for f in facts.values() if 'world' in f['scope']} == dict.fromkeys(
         ('world-f1', 'world-f2'), dict(game=shadow.GAME, world='pond'))
     assert {f for a in repo.articles() if current(a) for claim in a['body'] for f in claim['facts']} == {'f1', 'f2'}

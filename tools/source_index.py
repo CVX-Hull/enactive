@@ -4,10 +4,13 @@ from __future__ import annotations
 from contextlib import closing
 import hashlib
 import json
+import os
 from pathlib import Path
 import sqlite3
+import stat
 from typing import Sequence
 
+from harness.evaluation.core.sources import MANIFEST_SCHEMA
 from harness.jsonio import canonical, file_sha256, strict_loads
 from harness.player.source_index import (
     IMAGE_LIMIT,
@@ -15,12 +18,11 @@ from harness.player.source_index import (
     SourceIndex,
     SourceIndexError,
     SourceUnavailable,
-    agenda_refs,
     empty_source_index,
     validate_source_index,
 )
-from harness.trace.projection import PACKAGE_LABELS
 from tools.evidence import read_manifest
+from tools.player_working_state import MAX_BYTES, classify_source_pins, empty_working_state, parse_working_state, serialize_working_state
 
 
 def _read_json(path: Path, limit: int = 4 * 1024 * 1024) -> tuple[bytes, dict]:
@@ -55,7 +57,7 @@ def _verified_run_root(
 
     schema = manifest.get('schema')
     session_id = manifest.get('session')
-    if schema not in (*PACKAGE_LABELS, 'campaign-run/14') or not isinstance(session_id, str):
+    if schema != MANIFEST_SCHEMA or not isinstance(session_id, str):
         raise SourceIndexError('unsupported manifest or missing session identity')
     if (watch_start.get('schema') != 'campaign-watch-start/4'
             or watch_start.get('session') != session_id
@@ -269,6 +271,31 @@ def build_source_index(
     return validate_source_index(result, root_dir=root, expected_world=world, expected_lineage=lineage, check_labels=True)
 
 
+def read_board(path: Path) -> tuple[bytes, dict]:
+    """Read bounded continuation bytes without following a symlink or waiting on a special file."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError(f'{path}: expected a regular working-state file')
+        with os.fdopen(fd, 'rb', closefd=False) as stream:
+            data = stream.read(MAX_BYTES + 2)
+    finally:
+        os.close(fd)
+    return data, parse_working_state(data)
+
+
+def board_source_pins(board: dict, index: SourceIndex, knowledge: dict, *, session: str) -> dict[str, set[str]]:
+    """Keep carried pins intact and authorize only eligible, verified ancestor PNGs."""
+    identities = {ref['id'] for node in board['nodes'] for ref in node['refs'] if ref['kind'] == 'source_id'}
+    pins = classify_source_pins(identities, session=session, indexed=index.sources, knowledge=knowledge)
+    for identity in sorted(pins['retrievable']):
+        try:
+            index.read_verified(identity)
+        except (OSError, SourceUnavailable):
+            pins['retrievable'].remove(identity)
+    return pins
+
+
 def write_package_continuity(
     package_dir: Path,
     *,
@@ -278,12 +305,14 @@ def write_package_continuity(
     before_admission: int | None = None,
     extra_runs: Sequence[Path] = (),
     include_sealed_evidence: bool = True,
-    prior_agenda: Path | None = None,
+    prior_working_state: Path | None = None,
     require_retained_roots: bool = False,
 ) -> dict[str, str]:
-    """Write validated `source-index.json` and `agenda.json` into `package_dir` and return their SHA-256 digests."""
-    from harness.player.source_index import empty_agenda, validate_agenda
+    """Freeze the source index and exact Board input, and return their digests."""
+    from tools.campaign_resume import atomic_sidecar
 
+    board = (read_board(prior_working_state)[0] if prior_working_state is not None
+             else serialize_working_state(empty_working_state()))
     package_dir.mkdir(parents=True, exist_ok=True)
     source_index = build_source_index(
         root=root,
@@ -294,24 +323,11 @@ def write_package_continuity(
         include_sealed_evidence=include_sealed_evidence,
         require_retained_roots=require_retained_roots,
     )
-    if prior_agenda is not None:
-        _, agenda_obj = _read_json(prior_agenda, 1024 * 1024)
-        agenda = validate_agenda(agenda_obj)
-        reader = SourceIndex(source_index, root_dir=root)
-        for source_id in sorted(agenda_refs(agenda)):
-            try:
-                reader.read_verified(source_id)
-            except (OSError, SourceUnavailable) as exc:
-                raise SourceIndexError(f'Prior agenda source {source_id} has no verified retained PNG: {exc}') from exc
-    else:
-        agenda = empty_agenda()
-
     hashes: dict[str, str] = {}
-    for filename, payload in (('source-index.json', source_index), ('agenda.json', agenda)):
-        data = (canonical(payload) + '\n').encode('utf-8')
-        out_path = package_dir / filename
-        out_path.write_bytes(data)
-        hashes[filename] = hashlib.sha256(data).hexdigest()
+    index_bytes = (canonical(source_index) + '\n').encode('utf-8')
+    for filename, data in (('source-index.json', index_bytes), ('working-state.json', board)):
+        atomic_sidecar(package_dir / filename, data)
+        hashes[filename] = file_sha256(package_dir / filename)
     return hashes
 
 
@@ -319,7 +335,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     import argparse
 
     parser = argparse.ArgumentParser(
-        description='Build frozen source-index.json (player-source-index/1) and agenda.json (player-agenda-continuation/1) for a campaign package.'
+        description='Build frozen source-index.json (player-source-index/1) and working-state.json (player-working-state/1) for a campaign package.'
     )
     parser.add_argument('--package', type=Path, required=True, help='Target package directory')
     parser.add_argument('--root', type=Path, default=Path(__file__).resolve().parents[1], help='Project root directory')
@@ -329,7 +345,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument('--extra-run', type=Path, action='append', default=[], help='Additional verified closed-session run directory')
     parser.add_argument('--no-sealed-evidence', action='store_true', help='Skip data/evidence/index.json sealed bundles')
     parser.add_argument('--require-retained-roots', action='store_true', help='Verify discovered roots against their seals')
-    parser.add_argument('--prior-agenda', type=Path, default=None, help='Prior admission agenda-final.json to carry into agenda.json')
+    parser.add_argument('--prior-working-state', type=Path, default=None, help='Prior admission working-state-final.json to carry into working-state.json')
     args = parser.parse_args(argv)
     try:
         hashes = write_package_continuity(
@@ -340,7 +356,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             before_admission=args.before_admission,
             extra_runs=args.extra_run,
             include_sealed_evidence=not args.no_sealed_evidence,
-            prior_agenda=args.prior_agenda,
+            prior_working_state=args.prior_working_state,
             require_retained_roots=args.require_retained_roots,
         )
     except (OSError, ValueError, SourceIndexError) as exc:

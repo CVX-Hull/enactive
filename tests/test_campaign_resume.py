@@ -18,6 +18,7 @@ from harness.jsonio import file_sha256
 from tests.test_campaign_run import git, package
 from tools import campaign_package, campaign_resume as resume
 from tools.curator_host import shadow
+from tools.player_working_state import empty_working_state, serialize_working_state
 
 
 def put(path: Path, value: dict) -> None:
@@ -32,7 +33,7 @@ def read(path: Path) -> dict:
 def test_request_stop_is_canonical_one_shot_and_closed(tmp_path):
     run = tmp_path / resume.SESSIONS / 'running'
     session = 'a' * 32
-    put(run / 'manifest.json', dict(schema='campaign-run/14', session=session))
+    put(run / 'manifest.json', dict(schema='campaign-run/15', session=session))
     put(run / 'started.json', dict(schema='computer-start/1', session=session))
     request = resume.request_stop(run, 'End this admission', root=tmp_path)
     path = run / resume.STOP_REQUEST
@@ -71,13 +72,23 @@ def close_record(run, session, *, reason='task_complete'):
     control_id = ending['id'] if ending else None
     spend = dict(spend_complete=True, reported_usd='0.1', unpriced_requests=2, unpriced_request_usd='0.05')
     outcome = 'player_' + reason + '_unassessed'
+    actor, index = 'b' * 32, 1
+    final = run / 'working-state-final.json'
+    actor_final = run / 'actors' / '001' / final.name
+    actor_final.parent.mkdir(parents=True)
+    board = dict(empty_working_state(), situation='The next observation starts at camp.', situation_rev=1, version=1)
+    for path in (final, actor_final):
+        resume.atomic_sidecar(path, serialize_working_state(board))
+    digest = file_sha256(final)
+    put(run / resume.WORKING_STATE_PROVENANCE, dict(schema=resume.WORKING_STATE_PROVENANCE_SCHEMA, session=session,
+        actor_id=actor, actor_index=index, kind='finish', working_state_sha256=digest))
     receipt = dict(schema='campaign-receipt/7', session=session, ended_wall=500.0, input_authority_revoked=True,
         deciding_hosts_quiescent=True, native_absence_verified=True, normal_native_exit_zero=True,
         cleanup=dict(native=dict(returncode=0, signals=[])), outcome=outcome, accounting=spend,
         driver=dict(schema='player-driver/7', outcome=outcome, ending_request=ending, **spend,
-            actors=[dict(accounting_complete=True,
+            actors=[dict(accounting_complete=True, actor_id=actor, index=index,
                 settled=dict(ok=True, reason=reason, control_id=control_id),
-                player_finish=dict(disposition=reason, control_id=control_id),
+                player_finish=dict(disposition=reason, control_id=control_id, working_state_sha256=digest),
                 cleanup=dict(returncode=0, signals=[], process_absent=True, group_absent=True))]))
     put(run / 'receipt.json', receipt)
     terminal = dict(schema='campaign-watch-terminal/4', session=session, reason='custodian_terminal',
@@ -118,10 +129,6 @@ def clean_admission(tmp_path, monkeypatch):
     store.close()
     receipt = close_record(run, session, reason='external_stop_complete')
     rebind(run, receipt, userdir, root=tmp_path)
-    (run / 'agenda-final.json').write_bytes((run / 'agenda.json').read_bytes())
-    put(run / resume.AGENDA_PROVENANCE, dict(schema=resume.AGENDA_PROVENANCE_SCHEMA, session=session,
-        provenance='carried-initial', actor_index=None, agenda_sha256=file_sha256(run / 'agenda-final.json'),
-        write_error=None))
     knowledge_root = tmp_path / '.runtime/knowledge/test'
     repo = Repository(knowledge_root, shadow.GAME)
     repo.ensure()
@@ -165,11 +172,15 @@ def test_resume_builds_preflighted_package_with_exact_three_lane_accounting(tmp_
         successor, route, _ = campaign_package.preflight(args.out)
     assert result == read(args.out / resume.RESUME_SUMMARY)
     assert result['session'] != profile['session'] and result['predecessor_session'] == profile['session']
-    assert successor['schema'] == 'campaign-run/14' and successor['labels']['admission'] == 2
+    assert successor['schema'] == 'campaign-run/15' and successor['labels']['admission'] == 2
     assert route['spend_limit_usd'] == successor['spend_limit_usd'] == '0.5'
     assert result['knowledge']['version'] == repo.published() == 'v0'
     assert result['knowledge']['uncovered_operations'] == 2
-    assert result['agenda']['provenance'] == 'carried-initial'
+    assert result['schema'] == 'campaign-resume-summary/2'
+    assert result['working_state_sha256'] == successor['files']['working-state.json'] == file_sha256(
+        args.run / 'working-state-final.json')
+    assert (args.out / 'working-state.json').read_bytes() == (args.run / 'working-state-final.json').read_bytes()
+    assert (args.out / 'working-state.json').stat().st_mode & 0o777 == 0o600
     assert result['spend']['prior_player_usd'] == '0.2'
     assert result['spend']['prior_live_curator_usd'] == '0.03'
     assert result['spend']['prior_grooming_usd'] == '0.07'
@@ -186,7 +197,7 @@ def test_resume_builds_preflighted_package_with_exact_three_lane_accounting(tmp_
     ('spend', 'complete spend'), ('host', 'did not finish'), ('control', 'control ID'),
     ('wal', 'nonempty WAL'), ('unknown', 'unknown delivery'), ('partial', 'partial or unknown'),
     ('userdir', 'prepared userdir differs'), ('symlink', 'symlink|symbolic link'),
-    ('fingerprint', 'fingerprint digest'), ('agenda', 'continuation provenance'),
+    ('fingerprint', 'fingerprint digest'), ('provenance', 'working state provenance'),
     ('runner', 'runner is not terminal'), ('proxy', 'proxy-start.json'), ('envelope', 'Envelope would reserve'),
     ('admissions', 'admission count'), ('deadline', 'deadline has expired'), ('native', 'normal native exit zero'),
 ])
@@ -221,9 +232,9 @@ def test_resume_refuses_incomplete_evidence(tmp_path, clean_admission, fault, ma
     elif fault == 'fingerprint':
         path = args.run / resume.FINGERPRINT
         put(path, dict(read(path), entries_sha256='e' * 64))
-    elif fault == 'agenda':
-        path = args.run / resume.AGENDA_PROVENANCE
-        put(path, dict(read(path), write_error='PermissionError'))
+    elif fault == 'provenance':
+        path = args.run / resume.WORKING_STATE_PROVENANCE
+        put(path, dict(read(path), kind='telemetry'))
     elif fault in ('runner', 'proxy'):
         runner = args.run / 'curator-runner'
         put(runner / 'status.json', dict(schema='curator-runner-status/2', session=args.run.name,
@@ -300,17 +311,43 @@ def test_resume_refuses_an_explicit_prior_run_with_incomplete_spend(tmp_path, cl
     assert not args.out.exists()
 
 
-def test_resume_refuses_telemetry_fallback_unless_explicitly_allowed(tmp_path, clean_admission):
-    args, _, _, _, _ = clean_admission
-    prov = args.run / resume.AGENDA_PROVENANCE
-    put(prov, dict(read(prov), provenance='telemetry-fallback', actor_index=1))
-    with git(), pytest.raises(ValueError, match='allow-telemetry-agenda-fallback'):
+@pytest.mark.parametrize('fault, error', [
+    ('admission', 'closed finish digest'),
+    ('actor', 'closed finish digest'),
+    ('symlink', 'symbolic link'),
+    ('missing', 'No such file'),
+    ('large', 'board-capacity'),
+    ('partial', 'Expecting'),
+    ('unclosed-receipt', 'terminal coverage'),
+    ('terminal-digest', 'bound working state'),
+    ('obsolete', 'expected campaign-run/15'),
+])
+def test_resume_requires_current_board_bytes_and_closed_finish_digest(tmp_path, clean_admission, fault, error):
+    args, profile, receipt, userdir, _ = clean_admission
+    final = args.run / 'working-state-final.json'
+    actor_final = args.run / 'actors/001' / final.name
+    if fault in ('admission', 'actor'):
+        (final if fault == 'admission' else actor_final).write_bytes(serialize_working_state(empty_working_state()))
+    elif fault == 'symlink':
+        actor_final.unlink()
+        actor_final.symlink_to(final)
+    elif fault == 'missing':
+        final.unlink()
+    elif fault == 'large':
+        actor_final.write_bytes(b' ' * 32770)
+    elif fault == 'partial':
+        actor_final.write_bytes(b'{"schema":')
+    elif fault in ('unclosed-receipt', 'terminal-digest'):
+        del receipt['driver']['actors'][-1]['player_finish']['working_state_sha256']
+        if fault == 'terminal-digest':
+            rebind(args.run, receipt, userdir, root=tmp_path)
+        else:
+            put(args.run / 'receipt.json', receipt)
+    else:
+        put(args.run / 'manifest.json', dict(profile, schema='campaign-run/14'))
+    with git(), pytest.raises((ValueError, OSError), match=error):
         resume.build_resume(args, root=tmp_path)
     assert not args.out.exists()
-    args.allow_telemetry_agenda_fallback = True
-    with git():
-        summary = resume.build_resume(args, root=tmp_path)
-    assert summary['agenda']['provenance'] == 'telemetry-fallback'
 
 
 def test_resume_refuses_uncharged_grooming_discovered_in_runtime(tmp_path, clean_admission):
@@ -429,3 +466,44 @@ def test_resume_clean_stop_matches_real_supervisor_terminal_coverage(tmp_path, c
     with git():
         summary = resume.build_resume(args, root=tmp_path)
     assert summary['admission'] == 2
+
+
+
+def test_resume_carries_the_driver_bound_successor_finish_after_handoff(tmp_path, clean_admission):
+    import shutil
+    import threading
+
+    from tests.test_campaign_player import driver_case
+    from tools.campaign_player import run_hosts
+
+    args, profile, receipt, userdir, _ = clean_admission
+    staged = tmp_path / 'driver-fixture'
+    staged.mkdir()
+    drivers, route, app = driver_case(staged, 'Frozen mission HANDOFF_RACE FENCED_REFLECTION',
+                                      two_actors=True, session=profile['session'])
+    drivers['ending_reserve']['usd'] = '0.496'
+    route['reflection'] = dict(every_decisions=1, max_requests=2, spend_cap_usd='0.5', timeout_seconds=5)
+    driver = run_hosts(staged, drivers, route, app, 'fixture-secret', threading.Event(), time.monotonic()+300)
+    assert driver['outcome'] == 'player_task_complete_unassessed'
+    first, final = driver['actors']
+    assert first['handoff']['working_state_sha256'] == file_sha256(staged / 'actors/002/working-state.json')
+    assert driver['reflection_unpriced_requests'] == 1
+    assert final['allocated_usd'] == '0.746'
+    assert read(staged / 'actors/002/route.json')['reflection'] is None
+
+    # Install the driver's exact outputs into the closed admission fixture.
+    # The independently written watch terminal binds the resulting receipt.
+    shutil.rmtree(args.run / 'actors')
+    shutil.copytree(staged / 'actors', args.run / 'actors')
+    for name in ('working-state-final.json', resume.WORKING_STATE_PROVENANCE):
+        shutil.copyfile(staged / name, args.run / name)
+    receipt.update(driver=driver, outcome=driver['outcome'],
+                   accounting={field: driver[field] for field in (
+                       'spend_complete', 'reported_usd', 'unpriced_requests', 'unpriced_request_usd')})
+    rebind(args.run, receipt, userdir, root=tmp_path)
+    with git():
+        summary = resume.build_resume(args, root=tmp_path)
+    digest = final['player_finish']['working_state_sha256']
+    assert summary['working_state_sha256'] == file_sha256(args.out / 'working-state.json') == digest
+    assert (args.out / 'working-state.json').read_bytes() == (staged / 'actors/002/working-state-final.json').read_bytes()
+    assert summary['spend']['prior_player_usd'] == '0.258'

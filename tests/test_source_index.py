@@ -1,4 +1,4 @@
-"""Ancestry security fixtures, `player-source-read/2` parity, and `#998 v94` 785-ancestor-frame replay (#1025, #1026)."""
+"""Ancestry security fixtures, `player-source-read/2` parity, and strict live ancestor discovery."""
 from __future__ import annotations
 
 import hashlib
@@ -15,21 +15,18 @@ from harness.computer.runtime import ComputerRuntime
 from harness.player.journal import Journal
 from harness.player.knowledge import Knowledge
 from harness.player.source_index import (
-    AGENDA_MAX_BYTES,
     IMAGE_LIMIT,
     SourceIndex,
     SourceIndexError,
     SourceUnavailable,
-    agenda_refs,
-    empty_agenda,
     empty_source_index,
-    validate_agenda,
     validate_source_index,
 )
 from harness.player_client import PlayerClient
 from harness.player_view import UnsupportedResult, actor_result
 from harness.server import serve
-from tools.source_index import build_source_index
+from tools.player_working_state import empty_working_state, serialize_working_state
+from tools.source_index import board_source_pins, build_source_index, write_package_continuity
 
 PNG_1X1 = (
     b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01'
@@ -54,7 +51,7 @@ def _make_closed_run(
     sources: dict[str, bytes],
     with_receipt: bool = True,
     with_wal: bool = False,
-    schema: str = 'campaign-run/14',
+    schema: str = 'campaign-run/15',
 ) -> Path:
     run_dir = root / rel
     (run_dir / 'sources').mkdir(parents=True, exist_ok=True)
@@ -127,7 +124,7 @@ class _FakeProcess:
         return None
 
 
-def _make_delivered_v4(path: Path, cited: list[str], clocks: dict[str, str] | None = None) -> None:
+def _make_delivered(path: Path, cited: list[str], clocks: dict[str, str] | None = None) -> None:
     facts = []
     for idx, src in enumerate(cited, 1):
         facts.append({
@@ -151,7 +148,7 @@ def _make_delivered_v4(path: Path, cited: list[str], clocks: dict[str, str] | No
             'seen': {'session': 's01', 'actor': '001', 'step': idx, 'order': [1, '001', idx]},
         })
     doc = {
-        'schema': 'delivered-knowledge/4',
+        'schema': 'delivered-knowledge/5',
         'version': 'v1',
         'commit': '1' * 40,
         'repository_id': '2' * 40,
@@ -159,47 +156,18 @@ def _make_delivered_v4(path: Path, cited: list[str], clocks: dict[str, str] | No
         'frame_clocks': clocks or {},
         'articles': [],
         'facts': facts,
+        'archive': {'records': []},
         'history': {'replaced': {}, 'ended': [], 'retracted': []},
     }
     path.write_text(canonical(doc) + '\n', encoding='utf-8')
 
 
-def test_agenda_continuation_validation_and_bounds():
-    ag = empty_agenda()
-    assert validate_agenda(ag) == ag
-    ag_valid = {
-        'schema': 'player-agenda-continuation/1',
-        'cut_count': 3,
-        'threads': [{
-            'id': 'boil-water',
-            'title': 'Boil clean water',
-            'status': 'active',
-            'stop_when': 'At least 4 clean water in bottle',
-            'sub_items': [{'text': 'Light fire', 'done': True}],
-            'refs': ['a' * 32 + '-1', 'rv-battery'],
-            'created_at_cut': 1,
-            'updated_at_cut': 2,
-        }],
-    }
-    assert validate_agenda(ag_valid) == ag_valid
-    assert agenda_refs(ag_valid) == {'a' * 32 + '-1', 'rv-battery'}
-
-    # Dropped requires drop_reason.
-    bad_drop = json.loads(json.dumps(ag_valid))
-    bad_drop['threads'][0]['status'] = 'dropped'
-    with pytest.raises(SourceIndexError, match='drop_reason'):
-        validate_agenda(bad_drop)
-
-    # Exceeding 3072 UTF-8 bytes fails closed.
-    big = {'schema': 'player-agenda-continuation/1', 'cut_count': 0, 'threads': []}
-    for i in range(16):
-        big['threads'].append({
-            'id': f't-{i}', 'title': 'x' * 120, 'status': 'done', 'notes': 'y' * 240,
-            'created_at_cut': 0, 'updated_at_cut': 0,
-        })
-    assert len(canonical(big).encode('utf-8')) > AGENDA_MAX_BYTES
-    with pytest.raises(SourceIndexError, match='serialized bound'):
-        validate_agenda(big)
+def _board(*identities):
+    node = dict(id='b1', rev=1, title='Check camp', parent=None, join=None, status='open',
+                band='committed', group=None, after=[], blocker=None,
+                refs=[dict(kind='source_id', id=identity) for identity in identities],
+                retained_after=[], retained_children=[], terminal_cut=None)
+    return dict(empty_working_state(), next_id=2, nodes=[node])
 
 
 def test_source_index_ancestry_security_disclosure_and_player_source_read_2(tmp_path):
@@ -278,7 +246,7 @@ def test_source_index_ancestry_security_disclosure_and_player_source_read_2(tmp_
     cur_dir = tmp_path / '.runtime/computer-sessions/cur-run'
     cur_dir.mkdir(parents=True)
     k_path = cur_dir / 'delivered-knowledge.json'
-    _make_delivered_v4(
+    _make_delivered(
         k_path,
         cited=[anc_disclosed, anc_corrupt, anc_missing, anc_symlink],
         clocks={anc_disclosed: 'Spring, day 61 8:00 AM'},
@@ -291,9 +259,14 @@ def test_source_index_ancestry_security_disclosure_and_player_source_read_2(tmp_
     actor = runtime.add_actor()
     journal = Journal(cur_dir / 'journal.sqlite3')
     src_index = SourceIndex(built, root_dir=tmp_path)
+    pins = board_source_pins(_board(anc_agenda, anc_disclosed, anc_missing), src_index,
+                             Knowledge(k_path).value, session=s_cur)
+    assert pins['retained'] == {anc_agenda, anc_disclosed, anc_missing}
+    assert pins['provenance'] == {anc_disclosed, anc_missing}
+    assert pins['retrievable'] == {anc_disclosed}
     app = Application(
         runtime, journal, cur_dir / 'contexts',
-        knowledge=k_path, source_index=src_index, initial_agenda_refs=[anc_agenda],
+        knowledge=k_path, source_index=src_index, initial_agenda_refs=pins['retrievable'],
     )
     server, thread = serve(app, 0)
     try:
@@ -317,11 +290,9 @@ def test_source_index_ancestry_security_disclosure_and_player_source_read_2(tmp_
         assert view['clock_label'] == 'Spring, day 61 8:00 AM'
         assert not runtime.store.has_source(anc_disclosed, actor['actor_id'])
 
-        # 2. Disclosed via carried #1026 agenda ref also succeeds (no clock_label when absent)!
-        val_ag, png_ag, err_ag = client.call('player_source', {'source_id': anc_agenda, 'intent': 'inspect agenda ref'})
-        assert err_ag is False and png_ag == PNG_1X1
-        view_ag = actor_result(val_ag)
-        assert view_ag['status'] == 'available' and view_ag['clickable'] is False and 'clock_label' not in view_ag
+        # 2. A copied pin alone cannot disclose an unreferenced ancestral frame.
+        val_ag, png_ag, err_ag = client.call('player_source', {'source_id': anc_agenda, 'intent': 'inspect carried pin'})
+        assert err_ag is False and png_ag is None and actor_result(val_ag)['reason'] == 'unknown-or-out-of-scope'
 
         # 3. Eligible but UNDISCLOSED ancestor returns unavailable (unknown-or-out-of-scope), indistinguishable from unknown!
         val_u, png_u, err_u = client.call('player_source', {'source_id': anc_undisclosed, 'intent': 'probe undisclosed'})
@@ -356,112 +327,53 @@ def test_source_index_ancestry_security_disclosure_and_player_source_read_2(tmp_
         runtime.store.close()
 
 
-def test_998_v94_resolves_all_785_ancestor_frames_read_only(tmp_path):
-    """Read-only `#998` `v94` replay: all 785 ancestor frames resolve and SHA-verify through Application.read_player_source."""
-    from tools.knowledge_retrieval_benchmark import _project_v3_to_v4
-
-    repo_root = Path(__file__).resolve().parents[1]
-    if not (repo_root / '.runtime' / 'evidence' / 'multi-day-standard-build-998-admission-04').is_dir():
-        alt = repo_root.parents[1] if repo_root.parent.name == 'worktrees' else repo_root
-        if (alt.parent / '.runtime' / 'evidence' / 'multi-day-standard-build-998-admission-04').is_dir():
-            repo_root = alt.parent
-    ev_dir = repo_root / '.runtime' / 'evidence' / 'multi-day-standard-build-998-admission-04'
-    if not ev_dir.is_dir():
-        pytest.skip('Sealed #998 evidence store not present in this checkout')
-    v94_path = ev_dir / 'run' / 'delivered-knowledge.json'
-    v94 = json.loads(v94_path.read_text(encoding='utf-8'))
-    assert v94['version'] == 'v94'
-    a04_session = 'a6979727b98c9fde6e8e0f502fea128d'
-    ancestor_cited = sorted({
-        src
-        for fact in v94['facts']
-        for src in fact.get('citation_source_ids', ())
-        if not src.startswith(a04_session + '-')
-    })
-    assert len(ancestor_cited) == 785
-
-    built = build_source_index(
-        root=repo_root,
-        world='campground-standard-multi-day',
-        lineage='campground-standard-multi-day',
-        before_admission=4,
-    )
-    assert set(built['roots'].keys()) == {'s01', 's02', 's03'}
-    idx = SourceIndex(built, root_dir=repo_root)
-
-    v94_v4 = _project_v3_to_v4(v94)
-    delivered_file = tmp_path / 'v94-delivered.json'
-    delivered_file.write_text(json.dumps(v94_v4), encoding='utf-8')
-    channel = _FakeChannel()
-    (tmp_path / 'computer').mkdir()
-    runtime = ComputerRuntime(
-        tmp_path / 'computer', a04_session, channel, _FakeProcess(),
-        time.monotonic() + 120, dict(max_inputs=10, max_requests=10, max_frames=10, max_bytes=1024 * 1024),
-    )
-    journal = Journal(tmp_path / 'player.sqlite3')
-    try:
-        app = Application(runtime, journal, tmp_path / 'contexts', knowledge=delivered_file, source_index=idx)
-        seen_roots = set()
-        for sid in ancestor_cited:
-            env, png = app.read_player_source(sid)
-            assert env['schema'] == 'player-source-read/2'
-            assert env['status'] == 'available', (sid, env)
-            assert env['clickable'] is False
-            assert env['source_id'] == sid and env['source']['source_id'] == sid
-            assert png is not None and png.startswith(b'\x89PNG\r\n\x1a\n')
-            seen_roots.add(env['origin']['admission'])
-        assert seen_roots == {'s01', 's02', 's03'}
-        assert channel.stopped_reasons == []
-    finally:
-        journal.close()
-        runtime.store.close()
+def test_archived_packages_never_qualify_as_live_source_roots(tmp_path):
+    for version in (13, 14):
+        session = f'{version:032x}'
+        run = _make_closed_run(tmp_path, f'.runtime/runs/archive-{version}', session=session, world='w1',
+                               lineage='lin1', admission=1, sources={session+'-1': PNG_1X1},
+                               schema=f'campaign-run/{version}')
+        with pytest.raises(SourceIndexError, match='unsupported manifest'):
+            build_source_index(root=tmp_path, world='w1', lineage='lin1', extra_runs=[run])
 
 
-def test_source_index_cli_writes_index_and_carries_prior_agenda(tmp_path, capsys):
+def test_source_index_cli_freezes_exact_carried_board(tmp_path, capsys):
     from tools.source_index import main as source_index_main
 
-    run1 = _make_closed_run(
-        tmp_path, '.runtime/runs/run1',
-        session='1' * 32, world='w1', lineage='lin1', admission=1,
-        sources={f"{'1' * 32}-1": PNG_1X1},
-    )
-    prior = tmp_path / 'agenda-final.json'
-    carried = dict(
-        schema='player-agenda-continuation/1', cut_count=3,
-        threads=[dict(id='t1', title='Carry goal', status='active', created_at_cut=1, updated_at_cut=2)],
-    )
-    prior.write_text(canonical(carried) + '\n', encoding='utf-8')
+    session = '1' * 32
+    run = _make_closed_run(tmp_path, '.runtime/runs/run1', session=session, world='w1',
+                           lineage='lin1', admission=1, sources={session+'-1': PNG_1X1})
+    prior = tmp_path / 'working-state-final.json'
+    prior.write_bytes(serialize_working_state(_board(session+'-1')))
     pkg = tmp_path / 'pkg'
-    code = source_index_main([
+    assert source_index_main([
         '--package', str(pkg), '--root', str(tmp_path),
         '--world', 'w1', '--lineage', 'lin1', '--before-admission', '2',
-        '--extra-run', str(run1), '--no-sealed-evidence', '--prior-agenda', str(prior),
-    ])
-    assert code == 0
-    out = json.loads(capsys.readouterr().out)
-    assert set(out) == {'source-index.json', 'agenda.json'}
-    assert hashlib.sha256((pkg / 'source-index.json').read_bytes()).hexdigest() == out['source-index.json']
-    assert hashlib.sha256((pkg / 'agenda.json').read_bytes()).hexdigest() == out['agenda.json']
-    idx = json.loads((pkg / 'source-index.json').read_text(encoding='utf-8'))
-    assert f"{'1' * 32}-1" in idx['sources']
-    assert json.loads((pkg / 'agenda.json').read_text(encoding='utf-8')) == carried
+        '--extra-run', str(run), '--no-sealed-evidence', '--prior-working-state', str(prior),
+    ]) == 0
+    hashes = json.loads(capsys.readouterr().out)
+    assert set(hashes) == {'source-index.json', 'working-state.json'}
+    for name, digest in hashes.items():
+        assert hashlib.sha256((pkg / name).read_bytes()).hexdigest() == digest
+    assert (pkg / 'working-state.json').read_bytes() == prior.read_bytes()
+    assert (pkg / 'working-state.json').stat().st_mode & 0o777 == 0o600
 
-    # Invalid prior agenda is refused cleanly.
-    bad = tmp_path / 'bad-agenda.json'
-    bad.write_text(json.dumps(dict(schema='player-agenda-continuation/99', cut_count=0, threads=[])), encoding='utf-8')
+    bad = tmp_path / 'old-board.json'
+    bad.write_text(json.dumps(dict(schema='player-agenda-continuation/1', cut_count=0, threads=[])))
     with pytest.raises(SystemExit) as exc:
-        source_index_main(['--package', str(tmp_path / 'pkg2'), '--root', str(tmp_path), '--prior-agenda', str(bad)])
+        source_index_main(['--package', str(tmp_path / 'pkg2'), '--root', str(tmp_path), '--prior-working-state', str(bad)])
     assert exc.value.code == 1
 
 
 @pytest.mark.parametrize('fault', ['missing', 'symlink', 'oversize', 'hash', 'outside-root'])
-def test_prior_agenda_references_require_retained_png_bytes(tmp_path, fault):
-    from tools.source_index import write_package_continuity
-
-    session = '1' * 32
-    source_id = session + '-1'
+def test_package_retains_unavailable_pins_without_issuing_them(tmp_path, fault):
+    session, current = '1' * 32, '2' * 32
+    source_id, absent = session + '-1', 'f' * 32 + '-1'
     run = _make_closed_run(tmp_path, '.runtime/runs/prior', session=session, world='w1',
                            lineage='lin1', admission=1, sources={source_id: PNG_1X1})
+    index_args = dict(root=tmp_path, world='w1', lineage='lin1', before_admission=2,
+                      extra_runs=[run], require_retained_roots=True)
+    index = SourceIndex(build_source_index(**index_args), root_dir=tmp_path)
     png = run / 'sources' / f'{source_id}.png'
     if fault == 'missing':
         png.unlink()
@@ -474,15 +386,21 @@ def test_prior_agenda_references_require_retained_png_bytes(tmp_path, fault):
             stream.truncate(IMAGE_LIMIT + 1)
     elif fault == 'hash':
         png.write_bytes(PNG_ALT)
+
+    pin = absent if fault == 'outside-root' else source_id
     prior = tmp_path / 'prior.json'
-    prior.write_text(json.dumps(dict(empty_agenda(), threads=[
-        dict(id='goal', title='Keep track', status='active', created_at_cut=0, updated_at_cut=0,
-             refs=['2' * 32 + '-1' if fault == 'outside-root' else source_id])])))
-    with pytest.raises(SourceIndexError, match='no verified retained PNG'):
-        write_package_continuity(tmp_path / 'new', root=tmp_path, world='w1', lineage='lin1',
-                                 before_admission=2, extra_runs=[run], prior_agenda=prior,
-                                 require_retained_roots=True)
-    assert not (tmp_path / 'new/source-index.json').exists()
+    board = _board(pin)
+    prior.write_bytes(serialize_working_state(board))
+    knowledge = dict(facts=[dict(scope={'world': None}, branch_relation='inherited',
+                                 unverified_branch=False, citation_source_ids=[pin])])
+    pins = board_source_pins(board, index, knowledge, session=current)
+    assert pins['retained'] == {pin}
+    assert pins['provenance'] == (set() if fault == 'outside-root' else {pin})
+    assert not pins['retrievable']
+    pkg = tmp_path / 'new'
+    write_package_continuity(pkg, prior_working_state=prior, **index_args)
+    assert (pkg / 'working-state.json').read_bytes() == prior.read_bytes()
+    assert pin not in json.loads((pkg / 'source-index.json').read_bytes())['sources']
 
 
 def test_extra_run_refuses_missing_scope_future_admission_and_unreadable_database(tmp_path):
@@ -517,3 +435,31 @@ def test_required_sealed_root_cannot_silently_downgrade_to_closed_session(tmp_pa
         db.execute('CREATE TABLE unsealed_change (value TEXT)')
     with pytest.raises(SourceIndexError, match='Explicit --extra-run.*differs from sealed evidence'):
         build_source_index(**args)
+
+
+
+def test_sealed_998_v94_sources_still_verify_at_their_original_versions():
+    from harness.jsonio import file_sha256
+    from tools.evidence import default_store, read_manifest
+
+    evidence = default_store()
+    stem = 'multi-day-standard-build-998-admission-'
+    bundles = [evidence / f'{stem}{index:02d}' for index in range(1, 5)]
+    if not all(bundle.is_dir() for bundle in bundles):
+        pytest.skip('sealed #998 admissions are unavailable')
+    seals = Path(__file__).resolve().parents[1] / 'data/evidence'
+    opening = bundles[-1] / 'run/delivered-knowledge.json'
+    assert file_sha256(opening) == read_manifest(seals / f'{bundles[-1].name}.sha256')['run/delivered-knowledge.json']
+    delivery = json.loads(opening.read_bytes())
+    assert (delivery['schema'], delivery['version']) == ('delivered-knowledge/3', 'v94')
+    roots = {}
+    for bundle in bundles[:-1]:
+        manifest = json.loads((bundle / 'run/manifest.json').read_bytes())
+        roots[manifest['session']] = (bundle, read_manifest(seals / f'{bundle.name}.sha256'))
+    pins = {src for fact in delivery['facts'] for src in fact['citation_source_ids']
+            if src.partition('-')[0] in roots}
+    assert len(pins) == 785
+    for pin in pins:
+        bundle, hashes = roots[pin.partition('-')[0]]
+        relative = f'run/sources/{pin}.png'
+        assert file_sha256(bundle / relative) == hashes[relative]

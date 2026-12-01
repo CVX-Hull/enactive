@@ -45,11 +45,13 @@ def frame_id(actor: int, step: int, session_id: str = SESSION_ID) -> str:
     return f'{session_id}-{actor * 1000 + step}'
 
 
-def record_package(session: Path, *, labels: dict, schema: str = 'campaign-run/14',
+def record_package(session: Path, *, labels: dict, schema: str = 'campaign-run/15',
                    session_id: str = SESSION_ID, live: bool = False, context: dict | None = None) -> None:
     source_commit = 'c' * 40
-    current = dict(live_knowledge_updates=live) if schema in ('campaign-run/12', 'campaign-run/13', 'campaign-run/14') else {}
-    if schema in ('campaign-run/13', 'campaign-run/14'):
+    current = dict(live_knowledge_updates=live) if schema in ('campaign-run/12', 'campaign-run/13', 'campaign-run/14', 'campaign-run/15') else {}
+    if schema == 'campaign-run/15':
+        current['reflection'] = None
+    if schema in ('campaign-run/13', 'campaign-run/14', 'campaign-run/15'):
         current['context'] = {} if context is None else context
     package = json.dumps(dict(schema=schema, session=session_id, source_commit=source_commit, **current,
                               labels=labels, private_files={'private-note': 'raw package sentinel'})).encode()
@@ -212,11 +214,15 @@ class _Writer:
 
     def freeze(self) -> dict:
         directory = self.actor['directory']
-        names = ('actor.json', 'route.json', 'mcp.json', 'context.txt', 'prompt.txt')
-        self.write(directory/'frozen.json', dict(schema='player-host-inputs/5', actor_id=self.actor['id'],
+        from tools.campaign_resume import atomic_sidecar
+        from tools.player_working_state import empty_working_state, serialize_working_state
+
+        atomic_sidecar(directory/'working-state.json', serialize_working_state(empty_working_state()))
+        names = ('actor.json', 'route.json', 'mcp.json', 'context.txt', 'prompt.txt', 'working-state.json')
+        self.write(directory/'frozen.json', dict(schema='player-host-inputs/6', actor_id=self.actor['id'],
             session=self.session, knowledge_updates=None,
             files={n: hashlib.sha256((directory/n).read_bytes()).hexdigest() for n in names}))
-        self.log(dict(type='host-start', schema='player-host/13', telemetry_version=13, actor_id=self.actor['id']))
+        self.log(dict(type='host-start', schema='player-host/14', telemetry_version=14, session=self.session, actor_id=self.actor['id'], reflection=None))
         return {}
 
     def frame(self) -> tuple[dict, bytes]:

@@ -26,6 +26,7 @@ from harness.computer.launch import close_group
 from harness.computer.protocol import read_json
 from harness.curator.knowledge import Repository
 from harness.trace.stores import CURATOR_READ_LOCK
+from tools.campaign_resume import RESUME_SUMMARY
 from tools.campaign_package import RUNNER_DIRECTORY, preflight  # the curator runner's own files, in the run directory
 from tools.campaign_player import write_new
 from tools.campaign_watch import PAUSE_RECORDED, UNSPECIFIED
@@ -233,7 +234,7 @@ def run_supervised(directory: Path, *, runs: Path | None = None, popen=subproces
     if any((directory/name).exists() or (directory/name).is_symlink() for name in MARKERS):
         raise ValueError('Selected package has prior/partial supervision; never rearm it')
     runner_config = None
-    resume_summary = directory / 'resume-summary.json'
+    resume_summary = directory / RESUME_SUMMARY
     is_resumed = os.path.lexists(resume_summary)
     if is_resumed and (resume_summary.is_symlink() or not resume_summary.is_file()):
         raise ValueError('Selected resumed package has an invalid resume-summary.json')

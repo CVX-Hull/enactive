@@ -10,6 +10,9 @@ from pathlib import Path
 import re
 import subprocess
 
+from tools.player_working_state import empty_working_state
+from tools.source_index import read_board
+
 from harness.computer.protocol import MAX_FRAME_BYTES, ControlError, closed, decode_json, integer, read_json
 from harness.evaluation.core.sources import HOST_SCHEMA, MANIFEST_SCHEMA
 from harness.jsonio import file_sha256, strict_loads
@@ -18,10 +21,10 @@ from harness.trace.projection import valid_context
 from tools.configure_player_tools import ROOT,configuration
 from tools.run_ledger import validator as ledger_validator
 
-FILES={'route.json','mcp-template.json','context.txt','prompt.txt','target.json','delivered-knowledge.json','source-index.json','agenda.json'}
+FILES={'route.json','mcp-template.json','context.txt','prompt.txt','target.json','delivered-knowledge.json','source-index.json','working-state.json'}
 FIELDS={'schema','session','source_commit','files','initial_files','native','library','shared_lock','player_store',
         'host','effort','port','wall_seconds','host_seconds','total_host_seconds','max_hosts','limits','ending_reserve',
-        'spend_limit_usd','labels','context','private_files','live_knowledge_updates'}
+        'spend_limit_usd','labels','context','private_files','live_knowledge_updates','reflection'}
 #: The curator runner's own directory inside a run directory, and inside that the versions it leaves for
 #: delivery to a running actor when the package sets `live_knowledge_updates`.
 RUNNER_DIRECTORY='curator-runner'
@@ -114,7 +117,7 @@ def local_file(value: str) -> Path:
 
 
 def host_argv(host) -> list[str]:
-    """Validate the closed `player-host/13` adapter selection and return its argv."""
+    """Validate the closed `player-host/14` adapter selection and return its argv."""
     closed(host,{'argv'})
     argv=host['argv']
     if (type(argv) is not list or not 1<=len(argv)<=8
@@ -163,9 +166,11 @@ def _preflight(directory: Path) -> tuple[dict, dict, dict, str]:
     if set(profile['files'])!=FILES:raise ControlError('Freeze every selected driver input')
     for name,sha in profile['files'].items():
         path=local_file(str(directory/name))
-        if (name!='delivered-knowledge.json' and path.stat().st_size>1048576) or file_sha256(path)!=sha:raise ControlError('Frozen driver input differs')
+        if name != 'working-state.json' and ((name != 'delivered-knowledge.json' and path.stat().st_size > 1048576)
+                or file_sha256(path) != sha):
+            raise ControlError('Frozen driver input differs')
     from harness.player.knowledge import Knowledge, SCHEMA
-    from harness.player.source_index import SourceIndex, SourceIndexError, validate_agenda
+    from harness.player.source_index import SourceIndex, SourceIndexError
     from tools.knowledge_export import selection_matches
     knowledge=Knowledge(directory/'delivered-knowledge.json')
     try:
@@ -176,9 +181,14 @@ def _preflight(directory: Path) -> tuple[dict, dict, dict, str]:
             expected_lineage=profile['labels']['lineage'],
             check_labels=True,
         )
-        validate_agenda(strict_loads((directory/'agenda.json').read_bytes(), ControlError))
+        board_path = directory / 'working-state.json'
+        board_bytes, board = read_board(board_path)
+        if board_path.stat().st_mode & 0o777 != 0o600 or sha256(board_bytes).hexdigest() != profile['files'][board_path.name]:
+            raise ValueError('Frozen working state mode or digest differs')
+        if profile['labels']['admission'] in (None, 1) and board != empty_working_state():
+            raise ValueError('A fresh lineage requires an empty working state')
     except (OSError, ValueError, RecursionError, SourceIndexError) as exc:
-        raise ControlError(f'Invalid frozen source index or agenda continuation: {exc}') from exc
+        raise ControlError(f'Invalid frozen source index or working state: {exc}') from exc
     closed(profile['private_files'],{'knowledge-full.json','units.json'})
     full_bytes = local_file(str(directory/'private/knowledge-full.json')).read_bytes()
     units_path = local_file(str(directory/'private/units.json'))
@@ -238,6 +248,11 @@ def _preflight(directory: Path) -> tuple[dict, dict, dict, str]:
     if limit<=0:raise ControlError('spend_limit_usd must be above zero')
     if usd(route.get('spend_limit_usd'),'route.json spend_limit_usd')!=limit:
         raise ControlError(f"route.json spend_limit_usd must be the package's spend_limit_usd, {profile['spend_limit_usd']}")
+    if 'reflection' not in route or route['reflection'] != profile['reflection']:
+        raise ControlError('Route reflection must match the package reflection configuration')
+    declared_bound = usd(route.get('unpriced_request_usd'), 'unpriced_request_usd')
+    reflection_config(route['reflection'], limit=limit, bound=declared_bound)
+    reflection_config(profile['reflection'], limit=limit, bound=declared_bound)
     reserve=profile['ending_reserve']
     closed(reserve,{'seconds','inputs','requests','frames','frame_bytes','usd'})
     bounds=dict(seconds=profile['host_seconds'],
@@ -268,7 +283,7 @@ def _preflight(directory: Path) -> tuple[dict, dict, dict, str]:
     bound=unpriced_request_usd(route)
     # A rate-derived bound must reserve resources for a pending request.
     if bound<=0:raise ControlError("The route's configured rates give no in-flight request bound")
-    if usd(route['unpriced_request_usd'],'route.json unpriced_request_usd')!=bound:
+    if declared_bound!=bound:
         raise ControlError(f"route.json unpriced_request_usd must be {usd_text(bound)} for this route's rates")
     # Allow for an in-flight player request before an orderly finish, and leave room to start ordinary work.
     if Decimal(reserve['usd'])<bound:
@@ -279,6 +294,17 @@ def _preflight(directory: Path) -> tuple[dict, dict, dict, str]:
             f"must be below spend_limit_usd {profile['spend_limit_usd']}, "
             'so ordinary work can start before the ending reserve is reached')
     return profile, route, target, sha256(manifest_bytes).hexdigest()
+
+
+def reflection_config(value, *, limit: Decimal, bound: Decimal) -> None:
+    if value is None:
+        return
+    closed(value, {'every_decisions', 'max_requests', 'spend_cap_usd', 'timeout_seconds'})
+    for field, maximum in (('every_decisions', 1000), ('max_requests', 100), ('timeout_seconds', 120)):
+        integer(value[field], 1, maximum)
+    cap = usd(value['spend_cap_usd'], 'reflection.spend_cap_usd')
+    if not 0 < cap < limit or cap < bound:
+        raise ControlError('Reflection cap must be below the spend limit and at least the unpriced request bound')
 
 
 def capture_headroom(profile: dict, *, work_before_bytes: int, ending_before_bytes: int | None = None) -> dict:

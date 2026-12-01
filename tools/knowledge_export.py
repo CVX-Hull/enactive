@@ -16,7 +16,7 @@ import numpy as np
 from harness.curator import check, temporal
 from harness.curator.knowledge import KnowledgeError, Repository, _git
 from harness.jsonio import canonical, strict_loads
-from harness.player.knowledge import _classified
+from harness.player.knowledge import SCHEMA as DELIVERY, _classified, empty
 from harness.trace.projection import valid_context
 
 PRIVATE_FILES = {'knowledge-full.json', 'units.json'}
@@ -26,18 +26,12 @@ COMMIT_SHA = re.compile(r'[0-9a-f]{40}')
 SELECTION_FIELDS = {'world', 'lineage', 'context', 'session_aliases', 'excluded_unknown_axis', 'delivered_sha256'}
 
 
-DELIVERY = 'delivered-knowledge/5'
 MAX_ARCHIVE_RECORD_BYTES = 30_720
 REASON_ORDER = {'restated': 0, 'narrowed': 1, 'changed': 2, 'corrected': 3}
 
 
 def _empty_history() -> dict:
     return dict(replaced={}, ended=[], retracted=[])
-
-
-def empty() -> dict:
-    return dict(schema=DELIVERY, version=None, commit=None, repository_id=None, coverage=None,
-                frame_clocks={}, articles=[], facts=[], history=_empty_history(), archive={'records': []})
 
 
 def _validate_delivery(value: dict) -> None:

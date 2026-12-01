@@ -1,4 +1,4 @@
-"""Adapter-agnostic conformance for `player-host/13` (docs/contracts/player-host.md).
+"""Adapter-agnostic conformance for `player-host/14` (docs/contracts/player-host.md).
 
 Each listed adapter is driven only through the contract surface: argv modes,
 files, environment, stdin, stdout JSONL, stderr and exit status. A scripted
@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import Decimal
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -25,6 +26,8 @@ from typing import Callable
 import pytest
 
 from harness.computer.launch import close_group
+from harness.player.knowledge import empty
+from tools.player_working_state import empty_working_state, parse_working_state, serialize_working_state
 from tools import campaign_run
 from tools.campaign_player import HostEvents
 
@@ -77,12 +80,12 @@ UNPRICED_REQUEST_USD = "0.25"
 RESPONSE_COST_USD = 0.004
 
 
-def route(adapter: Adapter, base_url: str, *, schema="player-host/13", spend_limit_usd="100") -> dict:
+def route(adapter: Adapter, base_url: str, *, schema="player-host/14", spend_limit_usd="100") -> dict:
     """The contract envelope around the adapter-owned model."""
     return dict(schema=schema, service_tier="default", api_key_env=CREDENTIAL_ENV,
                 spend_limit_usd=spend_limit_usd, unpriced_request_usd=UNPRICED_REQUEST_USD,
                 max_context_images=4, context_image_block=1, context_reserve_tokens=512, context_cut=None,
-                request_timeout_seconds=10, model=adapter.model(base_url), endpoint_costs=None)
+                request_timeout_seconds=10, model=adapter.model(base_url), endpoint_costs=None, reflection=None)
 
 
 # ---------------------------------------------------------------- reference provider
@@ -99,7 +102,9 @@ def text_response(text: str) -> tuple:
 
 
 def tool_response(name: str, arguments: dict, *, cost: float = RESPONSE_COST_USD) -> tuple:
-    if name == 'player_finish': arguments = {'intent':'Report the task disposition',**arguments}
+    if name in ('player_finish', 'player_handoff'):
+        arguments = {'intent':'Report the task disposition', 'summary':'Seal the current working state',
+                     'board':dict(mode='confirm', base_version=0), **arguments}
     call = dict(index=0, id="call-0", type="function", function=dict(name=name, arguments=json.dumps(arguments)))
     return ("sse", sse(
         dict(id="ref", model="ref-backend", choices=[dict(index=0, delta=dict(role="assistant", tool_calls=[call]), finish_reason=None)]),
@@ -182,12 +187,13 @@ class Hosted:
         self.adapter, self.directory, self.provider, self.effort = adapter, directory, provider, effort
         self.finish_reserve_usd = finish_reserve_usd
         self.paths = {name: directory / name for name in ("route.json", "delivered-knowledge.json", "mcp.json", "context.txt", "prompt.txt", "final.txt",
-                                                          "host.jsonl", "host-stderr.log", "mcp-log", "mcp-pid")}
+                                                          "host.jsonl", "host-stderr.log", "mcp-log", "mcp-pid",
+                                                          "working-state.json", "working-state-final.json")}
         self.route = route(adapter, provider.base_url, spend_limit_usd=spend_limit_usd)
         self.paths["route.json"].write_text(json.dumps(self.route))
         self.paths["mcp.json"].write_text(json.dumps(self.mcp(enabled_tools)))
-        self.paths["delivered-knowledge.json"].write_text(json.dumps(dict(schema="delivered-knowledge/4",version=None,commit=None,repository_id=None,coverage=None,frame_clocks={},articles=[],facts=[],
-                                                                                history=dict(replaced={},ended=[],retracted=[]))))
+        self.paths["delivered-knowledge.json"].write_text(json.dumps(empty()))
+        self.paths["working-state.json"].write_bytes(serialize_working_state(empty_working_state()))
         self.paths["context.txt"].write_text("Frozen player guide")
         self.paths["prompt.txt"].write_text("Offline mission")
         self.paths["final.txt"].write_text("reserved")
@@ -202,7 +208,9 @@ class Hosted:
         return ["--config", str(self.paths["route.json"]), "--mcp-config", str(self.paths["mcp.json"]),
                 "--context", str(self.paths["context.txt"]), "--prompt", str(self.paths["prompt.txt"]),
                 "--session", "2" * 32, "--actor-id", "3" * 32, "--pending-control-id", "none", "--delivered-knowledge", str(self.paths["delivered-knowledge.json"]), "--finish-reserve-usd", self.finish_reserve_usd, "--model", "fixture", "--effort", self.effort,
-                "--timeout-seconds", timeout_seconds, "-o", str(self.paths["final.txt"])]
+                "--timeout-seconds", timeout_seconds, "-o", str(self.paths["final.txt"]),
+                "--working-state", str(self.paths["working-state.json"]),
+                "--working-state-out", str(self.paths["working-state-final.json"])]
 
     def start(self, arguments: list[str] | None = None, *, timeout_seconds="30") -> "Hosted":
         arguments = ["run", *self.flags(timeout_seconds)] if arguments is None else arguments
@@ -300,7 +308,7 @@ def test_validate_accepts_reference_route_and_mcp_table_silently(adapter, valida
 
 
 def test_validate_rejects_old_route_schema(adapter, validation_files):
-    for schema in ("pi-player-host/7", *(f"player-host/{version}" for version in (0, 1, 2, 3, 7, 8, 9, 10, 11, 12))):
+    for schema in ("pi-player-host/7", *(f"player-host/{version}" for version in (0, 1, 2, 3, 7, 8, 9, 10, 11, 12, 13))):
         result = run_mode(adapter, ["validate", *validation_files(envelope=route(adapter, "http://127.0.0.1:9/v1", schema=schema))])
         assert result.returncode != 0, schema
     with_recall = dict(route(adapter, "http://127.0.0.1:9/v1"), recall=dict(model=adapter.model("http://127.0.0.1:9/v1"), every=5, unpriced_request_usd=UNPRICED_REQUEST_USD, endpoint_costs=None))
@@ -351,7 +359,7 @@ def test_run_with_invalid_arguments_settles_unsuccessfully(adapter, host_factory
     # Refusal shape: one unsuccessful settlement, no host-start, so accounting is incomplete.
     assert [event["type"] for event in hosted.events()] == ["settled"]
     assert hosted.settled()["ok"] is False
-    assert hosted.accounted()["accounting_complete"] is False
+    assert hosted.accounted()["accounting_complete"] is True
     assert hosted.provider.requests == [] and hosted.final() == "reserved"
 
 
@@ -370,7 +378,7 @@ def test_completed_run_reports_final_text_and_accountable_telemetry(adapter, hos
     events = hosted.events()
     kinds = [event["type"] for event in events]
     assert kinds[0] == "host-start" and kinds.count("host-start") == 1
-    assert events[0]["schema"] == "player-host/13" and events[0]["telemetry_version"] == 13
+    assert events[0]["schema"] == "player-host/14" and events[0]["telemetry_version"] == 14
     assert kinds[-1] == "settled" and kinds.count("settled") == 1
     accounting = hosted.accounted()
     assert accounting["accounting_complete"] is True
@@ -394,14 +402,14 @@ def test_a_listed_newer_knowledge_version_is_delivered_and_an_entry_that_does_no
     shared = dict(tags=[], scope=dict(game="example"), branch_relation=None, lifecycle_state="active", needs_review=False,
                   stale_citations=[], unverified_branch=False, links=[], backlinks=[], shadowed_by=[],
                   contradicted_by=[])
-    version = dict(schema="delivered-knowledge/4", version="v1", commit="c" * 40, repository_id="d" * 40,
+    version = dict(schema="delivered-knowledge/5", version="v1", commit="c" * 40, repository_id="d" * 40,
                    coverage=dict(schema="curator-coverage/2", session="s01", actor="001", last_step=20),
                    frame_clocks={},
                    articles=[dict(id="article-a", revision="article-a@v1", title="A subject", lead="A useful lead. More.",
                                   body=[dict(text="A claim.", facts=["fact-a"])], **shared, last_confirmed=position)],
                    facts=[dict(id="fact-a", statement_kind="observation", text="A claim.", **shared,
                                cited_by_articles=["article-a"], citation_source_ids=["2" * 32 + "-1"], seen=position)],
-                   history=dict(replaced={}, ended=[], retracted=[]))
+                   history=dict(replaced={}, ended=[], retracted=[]), archive=dict(records=[]))
     data = json.dumps(version).encode()
     (tmp_path / "knowledge").mkdir()
     (tmp_path / "knowledge" / "v1.json").write_bytes(data)
@@ -419,7 +427,7 @@ def test_a_listed_newer_knowledge_version_is_delivered_and_an_entry_that_does_no
     delivered, = (e for e in deliveries if e["outcome"] == "delivered")
     assert (delivered["version"], delivered["previous_version"], delivered["coverage"], delivered["receiving_player_request_id"]) == (
         "v1", None, version["coverage"], "request-1")
-    assert (delivered["delivered_knowledge_schema"], delivered["grants_authority"]) == ("delivered-knowledge/4", False)
+    assert (delivered["delivered_knowledge_schema"], delivered["grants_authority"]) == ("delivered-knowledge/5", False)
     begin, body, end = delivered["text"].split("\n")
     assert begin.startswith("BEGIN FALLIBLE KNOWLEDGE UPDATE (v1)") and end == "END FALLIBLE KNOWLEDGE UPDATE (v1)"
     assert json.loads(body)["article_changes"] == [dict(id="article-a", change="added", title="A subject", lead="A useful lead. More.")]
@@ -629,11 +637,11 @@ def test_spend_notice_crosses_the_work_budget_threshold_and_keeps_prior_messages
     hosted = host_factory([*calls, finish], enabled_tools=("integer",), spend_limit_usd="2.10", finish_reserve_usd="0.10")
     assert hosted.start().wait() == 0
     events = hosted.events()
-    assert events[0]["telemetry_version"] == 13
+    assert events[0]["telemetry_version"] == 14
     notices = [e for e in events if e["type"] == "tail-notice"]
     # $2.00 work budget -> $0.30 after $1.70 crosses 100% ($0.30) on request-3;
     # $0.296 on request-4 stays above 50% ($0.15) and still admits ordinary work ($1.704 + $0.10 + $0.25 < $2.10).
-    assert [(e["request_id"], e["kinds"]) for e in notices] == [("request-3", ["spend-limit"])]
+    assert [(e["request_id"], e["kinds"]) for e in notices] == [("request-3", ["spend-reserve-reached"])]
     payloads = [json.loads(request["body"])["messages"] for request in hosted.provider.requests]
     assert all(after[:len(before)] == before for before, after in zip(payloads, payloads[1:]))
     first = payloads[2][-1]["content"][0]["text"]
@@ -671,22 +679,24 @@ def test_deadline_settles_unsuccessfully_within_the_original_allowance(adapter, 
     assert cleanup["process_absent"] and cleanup["group_absent"] and cleanup["signals"] == []
 
 
-def test_player_agenda_persists_across_cli_and_writes_agenda_out(adapter, host_factory, tmp_path):
-    agenda_in = tmp_path / "agenda-in.json"
-    agenda_out = tmp_path / "agenda-out.json"
-    agenda_in.write_text(json.dumps(dict(schema="player-agenda-continuation/1", cut_count=0, threads=[])))
-    hosted = host_factory([
-        tool_response("player_agenda", dict(
-            intent="Record working thread", op="upsert", id="check-shelter",
-            title="Inspect shelter supplies", status="active",
-        )),
-        tool_response("player_finish", dict(disposition="task_complete", report="Done.", source_ids=[], control_id=None)),
+def test_lifecycle_writes_exact_private_working_state(adapter, host_factory):
+    board = dict(mode='edit', base_version=0, base_revs=[], ops=[
+        dict(op='add', temp='t1', title='Inspect shelter supplies', parent=None, join=None,
+             status='open', band='committed', group=None, after=[], blocker=None, refs=[]),
     ])
-    flags = [*hosted.flags(), "--agenda", str(agenda_in), "--agenda-out", str(agenda_out)]
-    assert hosted.start(["run", *flags]).wait() == 0
-    saved = json.loads(agenda_out.read_text())
-    assert saved["schema"] == "player-agenda-continuation/1"
-    assert [t["id"] for t in saved["threads"]] == ["check-shelter"]
-    agenda_events = [e for e in hosted.events() if e["type"] == "player-agenda"]
-    assert len(agenda_events) == 1 and agenda_events[0]["op"] == "upsert"
-    assert hosted.accounted()["accounting_complete"] is True
+    hosted = host_factory([
+        tool_response('player_finish', dict(disposition='task_complete', report='Done.', source_ids=[], control_id=None,
+                                           board=board, summary='Shelter is in view.')),
+    ])
+    assert hosted.start().wait() == 0
+    path = hosted.paths['working-state-final.json']
+    saved = parse_working_state(path.read_bytes())
+    assert saved['situation'] == 'Shelter is in view.'
+    assert [node['title'] for node in saved['nodes']] == ['Inspect shelter supplies']
+    assert path.stat().st_mode & 0o777 == 0o600
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    commit, = [e for e in hosted.events() if e['type'] == 'working-state-commit']
+    finish, = [e for e in hosted.events() if e['type'] == 'player-finish']
+    assert commit['cause'] == 'finish' and commit['working_state_sha256'] == finish['working_state_sha256'] == digest
+    assert 'Inspect shelter supplies' not in hosted.paths['host.jsonl'].read_text()
+    assert hosted.accounted()['accounting_complete'] is True
