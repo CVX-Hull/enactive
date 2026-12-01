@@ -147,6 +147,28 @@ class ModeTests(unittest.TestCase):
             array[360, 100:400] = (150, 150, 150)
         self.assertEqual(read('sidebar_calm', edit=border).mode, 'prompt')
 
+    def test_native_debug_report_is_a_prompt_without_sidebar_or_border(self):
+        def debug_report(array):
+            red = (255, 150, 150)
+            put_text(array, 2, 1, 'An error has occurred!  Written below is the error report:', red)
+            put_text(array, 3, 1, '-' * 59, red)
+            put_text(array, 4, 1, 'DEBUG : cannot fill this container', red)
+            put_text(array, 6, 1, 'REPORTING FUNCTION : int item::fill_with', red)
+            put_text(array, 11, 1, '-' * 59, red)
+            put_text(array, 13, 1, 'Press space bar to continue the game.', red)
+
+        frame_ = read(edit=debug_report)
+        self.assertEqual(frame_.mode, 'prompt')
+        result = reading(frame_, 'mode')
+        self.assertEqual(result.value, 'prompt')
+        self.assertIsNone(result.abstain)
+
+        def missing_debug_marker(array):
+            debug_report(array)
+            array[4 * 16:5 * 16] = 0
+
+        self.assertEqual(read(edit=missing_debug_marker).mode, 'unknown')
+
     def box(self, array, x0, y0, x1, y1, colour=(150, 150, 150)):
         array[y0:y1, x0:x1] = 0
         array[y0, x0:x1] = array[y1 - 1, x0:x1] = colour

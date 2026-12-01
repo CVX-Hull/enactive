@@ -392,6 +392,20 @@ def test_the_prompt_defines_game_neutral_facts_articles_and_grooming():
         assert not re.search(r'\b(places?|goods|items?|hazards?)\b', (shadow.HOST_DIR/brief).read_text().lower()), brief
 
 
+def test_the_prompt_guides_evidence_selection_and_fact_authoring():
+    prompt = ' '.join((shadow.HOST_DIR/'prompt.md').read_text().split())
+    for phrase in (
+        '16-image-part cap',
+        'before repetitive travel or approach frames',
+        'earliest frame that directly proves the new value',
+        'valid_from',
+        'contemporaneous `use_citations`',
+        'depends_on',
+        'in `when`',
+    ):
+        assert phrase in prompt, phrase
+
+
 def test_the_frozen_prices_cover_exactly_the_two_arms():
     assert sorted(PRICES) == sorted(arm.model for arm in shadow.ARMS.values())
     terra, opus = PRICES['openai/gpt-6.1-terra'], PRICES['anthropic/claude-opus-5.5']
