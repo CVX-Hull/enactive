@@ -17,14 +17,19 @@ from tools.host_analysis import (LEFT_OUT, TOKENIZER_SLOPE_TOLERANCE as TOLERANC
 
 
 def test_delivered_reminder_is_a_notice_for_prompt_composition_pairs(tmp_path):
-    def event(type_,at,**fields):return dict(type=type_,monotonic_ms=at,**fields)
+    def event(type_,at,**fields):
+        if type_ in ('request-start', 'response-complete'):
+            fields.setdefault('purpose', 'player')
+        if type_ == 'knowledge-delivery':
+            fields.setdefault('delivered_knowledge_schema', 'delivered-knowledge/5')
+        return dict(type=type_,monotonic_ms=at,**fields)
     def request(key,at):
         return [event('request-start',at,request_id=key),
             event('response-complete',at+1,request_id=key,stop_reason='toolUse',usage_available=True,
                   usage=dict(input=10,output=1,cacheRead=0,cacheWrite=0)),
             event('tool-start',at+2,request_id=key,tool_call_id='call',tool='x',arguments={}),
             event('tool-result',at+3,request_id=key,tool_call_id='call',result={'content':[{'type':'text','text':'x'}]})]
-    events=[event('host-start',0,schema='player-host/13',telemetry_version=13),*request('request-1',1),
+    events=[event('host-start',0,schema='player-host/14',telemetry_version=14),*request('request-1',1),
         event('knowledge-delivery',5,kind='reminder',outcome='delivered',receiving_player_request_id='request-2'),
         *request('request-2',6),
         # A delivered knowledge update is a message the host added too; a refused one added nothing.
@@ -54,8 +59,12 @@ class HostAnalysisTests(unittest.TestCase):
         return p
 
     def event(self, kind, at, **fields):
+        if kind in ("request-start", "response-complete"):
+            fields.setdefault("purpose", "player")
+        if kind == "knowledge-delivery":
+            fields.setdefault("delivered_knowledge_schema", "delivered-knowledge/5")
         if kind == "host-start":
-            fields = {"schema": "player-host/13", "telemetry_version": 13, **fields}
+            fields = {"schema": "player-host/14", "telemetry_version": 14, **fields}
         return dict(type=kind, monotonic_ms=at, **fields)
 
     def test_cut_results_and_reserve_events_roll_up_from_traces_to_runs_and_selection(self):
@@ -144,9 +153,9 @@ class HostAnalysisTests(unittest.TestCase):
     def test_response_time_by_endpoint_uses_completed_player_requests(self):
         e = self.event
 
-        def response(request_id, start, duration, **fields):
-            return [e("request-start", start, request_id=request_id),
-                e("response-complete", start + duration, request_id=request_id,
+        def response(request_id, start, duration, *, purpose="player", **fields):
+            return [e("request-start", start, request_id=request_id, purpose=purpose),
+                e("response-complete", start + duration, request_id=request_id, purpose=purpose,
                     **{"stop_reason": "stop", **fields})]
 
         first = self.trace([e("host-start", 0, endpoint_costs={"primary": {"input": 1, "output": 5, "cacheRead": 0.05, "cacheWrite": 1.25},
@@ -161,7 +170,7 @@ class HostAnalysisTests(unittest.TestCase):
                       usage_available=True, usage={"input": 100, "cacheRead": 0, "cacheWrite": 0, "output": 10, "cost": {"total": 0.008}},
                       reported_cost_usd=None),
             *response("request-4", 11_000, 100, reported_provider="Failed", stop_reason="error"),
-            *response("recall-1", 12_000, 100, reported_provider="Recall"),
+            *response("request-6", 12_000, 100, purpose="reflection", reported_provider="Recall"),
             e("request-start", 13_000, request_id="request-5"), e("settled", 14_000)])
         second = self.trace([e("host-start", 0), *response("request-1", 1, 3_000, reported_provider="Secondary",
                                                            usage_available=True, usage={"input": 100, "cacheRead": 0, "cacheWrite": 0, "output": 10, "cost": {"total": 0.008}},
@@ -354,9 +363,9 @@ class HostAnalysisTests(unittest.TestCase):
                        {"schema": "player-host/9", "telemetry_version": 9},
                        {"schema": "player-host/10", "telemetry_version": 10},
                        {"schema": "player-host/11", "telemetry_version": 11},
-                       {"schema": "player-host/13", "telemetry_version": 11},
-                       {"schema": "player-host/13", "telemetry_version": 1},
-                       {"schema": "player-host/13", "telemetry_version": True}):
+                       {"schema": "player-host/14", "telemetry_version": 11},
+                       {"schema": "player-host/14", "telemetry_version": 1},
+                       {"schema": "player-host/14", "telemetry_version": True}):
             row = analyze_trace(self.trace([dict(type="host-start", monotonic_ms=0, **fields)]))
             self.assertEqual(row["coverage"], "unsupported_version")
             self.assertNotIn("requests", row)
@@ -408,7 +417,7 @@ class HostAnalysisTests(unittest.TestCase):
         actor.mkdir(parents=True)
         path = actor / "host.jsonl"
         path.write_text(json.dumps(self.event("host-start", 0)) + "\n")
-        (self.root / "manifest.json").write_text(json.dumps(dict(schema="campaign-run/14", context={}, source_commit="abc")))
+        (self.root / "manifest.json").write_text(json.dumps(dict(schema="campaign-run/15", context={}, source_commit="abc")))
         receipt = dict(schema="campaign-receipt/7", outcome="player_task_complete_unassessed",
             normal_save_claimed_by_harness=False, driver=dict(schema="player-driver/7", observed_attempts=1,
                 reported_usd="0.004", unpriced_requests=0, unpriced_request_usd="0.25", spent_usd="0.004", spend_complete=True))

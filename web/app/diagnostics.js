@@ -103,7 +103,7 @@ function RoutingCard({s, tools}) {
     chips=${ends.map(([name, n]) => html`<span class="tag endpoint">${name}: <b class="num">${count(n)}</b></span>`)}>
     <dl class="kv"><dt>Model · effort</dt><dd class="wrapany">${facts.model || '—'} · ${facts.effort || '—'}</dd>
       <dt>Player tier</dt><dd id="tier-player">${tierText(player)}</dd><dt>Curator tier</dt><dd id="tier-curator">${curator ? tierText(curator) : 'no session recorded'}</dd>
-      <dt>Requests</dt><dd>${host ? `${count(host.player_requests)} player${host.recall_requests ? ` · ${count(host.recall_requests)} recall` : ''}` : '—'}</dd>
+      <dt>Requests</dt><dd>${host ? `${count(host.player_requests)} player${host.recall_requests ? ` · ${count(host.recall_requests)} recall` : ''}${host.reflection_requests ? ` · ${count(host.reflection_requests)} reflection` : ''}` : '—'}</dd>
       <dt>${input ? `${toolLabel(input.tool)} latency` : 'Tool latency'}</dt><dd>${input ? `p50 ${input.p50_ms === null ? '—' : Math.round(input.p50_ms)} · p95 ${input.p95_ms === null ? '—' : Math.round(input.p95_ms)} ms` : '—'}</dd></dl><//>`;
 }
 
@@ -129,7 +129,7 @@ function CustodyCard({s}) {
 
 /* ---------------------------------------------------------------- charts */
 function ContextChart({data}) {
-  const player = useMemo(() => data.requests.filter(r => !r.is_recall && r.prompt_tokens !== null), [data]);
+  const player = useMemo(() => data.requests.filter(r => (r.purpose === undefined ? !r.is_recall : r.purpose === 'player') && r.prompt_tokens !== null), [data]);
   const cuts = data.cuts.filter(c => c.outcome === 'applied');
   const option = useMemo(() => (player.length ? contextOption(player, cuts, data.coverage_waits || [], data.handoffs || []) : null), [data, store.themeEpoch]);
   const latest = useRef(player);
@@ -154,7 +154,7 @@ function SpendChart({data}) {
   const option = useMemo(() => (data.requests.length ? spendOption(data.requests, data.spend.spend_limit_usd, data.curator_sessions || []) : null), [data, store.themeEpoch]);
   const reported = data.requests.some(r => r.reported_cost_usd !== null);
   const unpriced = data.requests.filter(r => (reported ? r.reported_cost_usd : r.estimated_dollars) === null).length;
-  return html`<${Panel} title="Cumulative spend" note=${reported ? 'provider-reported player requests · curator sessions marked' : 'configured-rate estimate: no provider cost is recorded'} span="s5">
+  return html`<${Panel} title="Cumulative spend" note=${reported ? 'provider-reported host requests · curator sessions marked' : 'configured-rate estimate: no provider cost is recorded'} span="s5">
     ${option && !data.requests_omitted ? html`<${Chart} option=${option} epoch=${`${store.themeEpoch}-${store.runId}`} label="Cumulative spend by request, with curator sessions" className="spendchart" />`
       : html`<${Insufficient}>${data.requests_omitted ? 'Not drawn: this run has more requests than the view carries, so a sum would be partial.' : 'No requests recorded.'}<//>`}
     ${unpriced ? html`<p class="note" id="spend-unpriced">${plural(unpriced, 'request')} with no ${reported ? 'provider price' : 'estimate'} ${unpriced === 1 ? 'is' : 'are'} not in this line, so it is a subtotal.</p>` : null}
@@ -185,7 +185,7 @@ function ReaderCoverage({s}) {
 }
 
 const GROUPS = {survival: 'Survival', custody: 'Custody', pace: 'Pace and game time', stall: 'Stalls', mode: 'Mode', host: 'Host and spend', input: 'Input',
-  knowledge: 'Knowledge', context: 'Context', agenda: 'Agenda', source: 'Source reads', memory: 'Memory (archived)', handoff: 'Handoffs',
+  knowledge: 'Knowledge', context: 'Context', agenda: 'Agenda (archived)', working_state: 'Working state', source: 'Source reads', memory: 'Memory (archived)', handoff: 'Handoffs',
   programs: 'Programs (archived)', tools: 'Tool calls', needs: 'Needs', lineage: 'Lineage', run: 'Run losses'};
 /** One metric's value as words. A recorded object is read for its value, never shown as JSON. */
 export function metricText(m) {

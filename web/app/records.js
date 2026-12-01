@@ -73,7 +73,7 @@ function Memory({run}) {
       <p class="note">Each cited frame opens beside the claim, so it can be checked against what the screen showed.</p><//>` : null}`;
 }
 
-/** Every handoff of the run: what carried over, the agenda the next actor started from, and how fast it resumed. */
+/** Every handoff of the run: what carried over, the working state sealed by the actor, and how fast it resumed. */
 export function Handoffs({run}) {
   const {data, error} = useView(runPath(run, 'handoffs'));
   const [sel, setSel] = useState(0);
@@ -85,15 +85,16 @@ export function Handoffs({run}) {
   return html`<${Panel} title=${`${list.length} handoff${list.length === 1 ? '' : 's'} in this run`} note="how much carried over and how fast the next actor resumed" span="s7">
       <${Table} columns=${[{title: 'At step', num: true, render: x => `#${x.seq}`}, {title: 'Actor', render: x => shortId(x.actor)}, {title: 'Decisions to resume', num: true, render: x => x.decisions_to_resume ?? '—'},
         {title: 'Carry ratio', num: true, render: x => (x.carry_ratio === null || x.carry_ratio === undefined ? '—' : pct(x.carry_ratio, 1))}, {title: 'Carry', num: true, render: x => bytes(x.carry_bytes)},
-        {title: 'Agenda', num: true, render: x => (x.carried_agenda ? `${x.carried_agenda.thread_count} threads` : 'none')},
+        {title: 'Working state', render: x => x.working_state_sha256 ? x.working_state_sha256.slice(0, 12) : x.carried_agenda ? `${x.carried_agenda.thread_count} threads` : '—'},
         {title: 'Identity check', render: x => (x.identity_check.checked ? 'error confirmed' : 'none recorded')}]}
         rows=${list} onPick=${i => setSel(i)} selected=${sel} /><//>
     <${Panel} title=${`Handoff at step ${h.seq}`} span="s5" className="handoff-detail">
       <h3>Carry to the next actor <${Pv} source="recorded" detail="context file" /></h3><pre>${h.carry_text || '(none recorded)'}</pre>
       <p class="note">${(h.carried_ids || []).length} records carried · context ${shortId(h.context_id)}</p>
-      <h3>Carried agenda <${Pv} source="player_claim" detail="player_agenda" /></h3>
-      ${threads.length ? html`<ul class="threads compact" data-carried-agenda>${threads.map(t => html`<li data-status=${t.status}><span class="tstat">${t.status}</span><b>${t.title}</b></li>`)}</ul>`
-        : html`<p class="note">No agenda was carried.</p>`}
+      ${h.working_state_sha256 ? html`<h3>Sealed working state <${Pv} source="recorded" detail="host trace" /></h3>
+        <p class="mono wrapany" data-carried-working-state>${h.working_state_sha256}</p>` : h.carried_agenda ? html`
+        <h3>Carried agenda <${Pv} source="player_claim" detail="player_agenda" /></h3>
+        <ul class="threads compact" data-carried-agenda>${threads.map(t => html`<li data-status=${t.status}><span class="tstat">${t.status}</span><b>${t.title}</b></li>`)}</ul>` : null}
       ${h.identity_check.errors.length ? h.identity_check.errors.map(e => html`<${Callout}>Identity check <${Pv} source="human" detail=${e.author} />: ${e.verdict} ${label(e.code)}. ${e.note}<//>`) : html`<p class="note">No identity or world error was labelled for this handoff.</p>`}<//>`;
 }
 
@@ -493,14 +494,15 @@ export function RecordedKnowledge() {
       <h3>Recorded calls and results</h3>${data.calls.length ? data.calls.map(c => html`<details data-call=${c.tool}><summary class="wrapany">${c.tool} (${toolLabel(c.tool)}) · ${c.status} · ${c.request_id || 'request unavailable'}${c.player_alias ? ` · player saw as ${c.player_alias}` : ''}</summary>
         <${SourceRead} call=${c} />
         <p class="wrapany">Call: ${c.tool_call_id || 'unavailable'} · intent (unverified): ${c.intent || 'unavailable'} · cites: ${c.cites.join(', ') || 'none recorded'}</p>
-        <p class="wrapany">Query: ${c.query || 'unavailable'} · returned IDs: <${EntryButtons} ids=${c.returned_ids} choose=${choose} />${c.result.resolution ? ` · resolution: ${label(c.result.resolution)}${c.result.resolved_from ? ` (${c.result.resolved_from})` : ''}` : ''} · operation: ${c.operation_id || 'unavailable'}</p>
+        ${c.history ? html`<p>Explicit history read · ${label(c.history.by)} · ${plural(c.history.record_count, 'record')}${c.history.more ? ' · more available' : ''} · ${c.history.outcome}</p>` : html`
+        <p class="wrapany">Query: ${c.query || 'unavailable'} · returned IDs: <${EntryButtons} ids=${c.returned_ids} choose=${choose} />${c.result.resolution ? ` · resolution: ${label(c.result.resolution)}${c.result.resolved_from ? ` (${c.result.resolved_from})` : ''}` : ''} · operation: ${c.operation_id || 'unavailable'}</p>`}
         ${c.returned_hits?.length ? html`<${QueryHits} hits=${c.returned_hits} choose=${choose} />` : null}
         <p class="wrapany">Tool result status: ${c.result.status || 'unavailable'} · reason: ${c.result.reason || 'unavailable'} · delivered: ${c.result.delivered ?? 'unavailable'}</p>
         <p class="wrapany">Operation status: ${c.operation ? c.operation.status : 'unavailable'} · reason: ${c.operation && c.operation.reason || 'unavailable'}</p>
         ${c.operation ? c.operation.receipts.map(r => html`<p class="wrapany">Receipt disposition: ${r.disposition || 'unavailable'} · status: ${r.status || 'unavailable'} · reason: ${r.reason || 'unavailable'}</p>`) : null}
         <${SourceAnchors} anchors=${c.anchors} /><${Omissions} value=${c} /></details>`) : html`<p>No matching calls recorded.</p>`}<${Omissions} value=${{calls_omitted:data.calls_omitted}} />
       <h3>Public hints (unverified)</h3><p class="note">Hints and finish claims cover this actor; they are not attributed to the selected request.</p>${!data.journal_available ? html`<p>Public journal unavailable.</p>` : data.hints.length ? data.hints.map(h => html`<div><p class="wrapany">${h.text} · intent: ${h.intent || 'unavailable'} · cites: ${h.cites.join(', ') || 'none recorded'}</p><${SourceAnchors} anchors=${h.anchors} /><${Omissions} value=${h} /></div>`) : html`<p>No public hints recorded.</p>`}<${Omissions} value=${{hints_omitted:data.hints_omitted}} />
-      <h3>Player finish claims (unverified)</h3>${data.finishes.length ? data.finishes.map(f => html`<div><p class="wrapany">${f.disposition || 'unavailable'} · ${f.report || 'unavailable'} · cites: ${f.cites.join(', ') || 'none recorded'}</p><${SourceAnchors} anchors=${f.anchors} /><${Omissions} value=${f} /></div>`) : html`<p>No finish claim recorded.</p>`}<${Omissions} value=${{finishes_omitted:data.finishes_omitted}} /><h3>Evaluator outcome</h3><p class="wrapany"><${RecordedOutcome} value=${data.outcome} /></p>` : null}<//>`;
+      <h3>Player finish claims (unverified)</h3>${data.finishes.length ? data.finishes.map(f => html`<div><p class="wrapany">${f.disposition || 'unavailable'} · ${f.report || 'unavailable'} · cites: ${f.cites.join(', ') || 'none recorded'}</p>${f.working_state_sha256 ? html`<p class="mono wrapany">Working-state SHA-256 ${f.working_state_sha256}</p>` : null}<${SourceAnchors} anchors=${f.anchors} /><${Omissions} value=${f} /></div>`) : html`<p>No finish claim recorded.</p>`}<${Omissions} value=${{finishes_omitted:data.finishes_omitted}} /><h3>Evaluator outcome</h3><p class="wrapany"><${RecordedOutcome} value=${data.outcome} /></p>` : null}<//>`;
 }
 
 function Episodes() {

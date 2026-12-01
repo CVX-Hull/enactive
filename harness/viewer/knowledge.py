@@ -8,10 +8,10 @@ import re
 from harness.evaluation.core import context
 from harness.evaluation.core.host import host_facts, record_ids, returned_hits
 from harness.evaluation.core.records import EvaluationError, loads
-from harness.evaluation.core.sources import MANIFEST_SCHEMA, read_manifest, read_operations
+from harness.evaluation.core.sources import CURRENT_INPUTS, INPUTS_BY_MANIFEST, background_requests, read_manifest, read_operations
 from .catalog import ID_LIMIT, LIST_LIMIT, TEXT_LIMIT, ViewError
 from .curator import read_rooted
-from .telemetry import briefing_world_rows
+from .telemetry import actor_working_state, briefing_rows, working_state_event
 from . import frame, views
 
 #: A delivered position names only an opaque session alias, and a citation only a frame `<session>-<n>`.
@@ -33,12 +33,9 @@ HIT_FIELDS = ('id', 'kind', 'title', 'subject', 'via', 'snippet')
 
 #: The versions of an actor's frozen inputs and delivered knowledge: the current ones for a current run, and
 #: the ones the sealed sessions of the archive index carry (S-MIGRATION, closed archive reads).
-CURRENT_SNAPSHOT = ('player-host-inputs/5', 'delivered-knowledge/4')
+CURRENT_SNAPSHOT = CURRENT_INPUTS[:2]
 LEGACY_SNAPSHOT = ('player-host-inputs/3', 'delivered-knowledge/1')
-SNAPSHOTS_BY_MANIFEST = {
-    MANIFEST_SCHEMA: CURRENT_SNAPSHOT,
-    'campaign-run/13': ('player-host-inputs/4', 'delivered-knowledge/3'),
-}
+TYPED_DELIVERY_SCHEMAS = ('delivered-knowledge/4', CURRENT_INPUTS[1])
 #: Sealed `#889` packages: their delivered knowledge is `delivered-knowledge/2`, which nothing reads any more, so their
 #: snapshot is `hash_unavailable` and never misread as the archived `delivered-knowledge/1`.
 UNREAD_SNAPSHOT_MANIFESTS = frozenset(('campaign-run/12',))
@@ -91,7 +88,7 @@ def delivered_shape(value, schema):
     """The container shape needed for a bounded spectator read, including the current clock map."""
     return (isinstance(value, dict) and value.get('schema') == schema
             and isinstance(value.get('articles'), list) and isinstance(value.get('facts'), list)
-            and (schema != CURRENT_SNAPSHOT[1] or isinstance(value.get('frame_clocks'), dict)))
+            and (schema not in TYPED_DELIVERY_SCHEMAS or isinstance(value.get('frame_clocks'), dict)))
 
 
 def add_fact_fields(target, value, current, *, hit=False):
@@ -297,7 +294,7 @@ def entry(value, kind, catalog, runs, schema=CURRENT_SNAPSHOT[1], facts=None):
     by type: a fact's anchors are its own cited frames, an article's those of the facts its body cites, looked up in
     `facts` (the whole file's facts by ID). Its positions name session aliases, and any other session is withheld. An
     archived (`delivered-knowledge/1`) entry names `source_ids`, positions with a source ID, and plain links."""
-    current = schema == CURRENT_SNAPSHOT[1]
+    current = schema in TYPED_DELIVERY_SCHEMAS
     blinded = schema != LEGACY_SNAPSHOT[1]
     names = ('id', 'revision', 'title', 'subject', 'text', 'lead')
     if not blinded:
@@ -352,7 +349,7 @@ def manifest_schema_for(directory, session):
 def snapshot_schemas(manifest_schema):
     if manifest_schema is None or manifest_schema in UNREAD_SNAPSHOT_MANIFESTS:
         return None, None
-    return SNAPSHOTS_BY_MANIFEST.get(manifest_schema, LEGACY_SNAPSHOT)
+    return INPUTS_BY_MANIFEST.get(manifest_schema, LEGACY_SNAPSHOT)[:2]
 
 
 def frozen_snapshot(directory, actor_parts, frozen_schema, knowledge_schema, actor, session):
@@ -400,11 +397,14 @@ def projection(catalog, info, connection, actor, request_id, after, limit, entry
     runs = catalog.runs()
     manifest_schema = manifest_schema_for(directory, info.session)
     frozen_schema, knowledge_schema = snapshot_schemas(manifest_schema)
-    blinded_run = manifest_schema in SNAPSHOTS_BY_MANIFEST
+    blinded_run = manifest_schema in INPUTS_BY_MANIFEST
     matching = []
+    background = background_requests(events)
     for event in events:
         f = event.fields
         if event.type not in ('knowledge-recall', 'knowledge-delivery', 'knowledge-undelivered'):
+            continue
+        if (f.get('receiving_player_request_id') or f.get('request_id')) in background:
             continue
         if request_id and request_id not in (f.get('request_id'), f.get('recall_request_id'), f.get('receiving_player_request_id')):
             continue
@@ -419,19 +419,14 @@ def projection(catalog, info, connection, actor, request_id, after, limit, entry
         if event.type == 'knowledge-delivery' and isinstance(f.get('text'), str):
             try:
                 delivered = json.loads(f['text'].split('\n')[1])
-                world = {'leads': [], 'index': []}
-                if f.get('kind') == 'briefing' and isinstance(delivered, dict):
-                    articles = set(item['article_ids'])
-                    for row in briefing_world_rows(delivered):
-                        rid = row.get('id')
-                        is_article = 'lead' in row or (isinstance(rid, str) and rid in articles)
-                        world['leads' if is_article else 'index'].append(row)
                 for name in DELIVERY_ROWS:
                     rows = delivered.get(name) if isinstance(delivered, dict) else None
                     if rows is None and name not in ('leads', 'index'):
                         continue  # only an update states a difference
-                    rows = rows if isinstance(rows, list) else []
-                    rows = world.get(name, []) + rows
+                    if f.get('kind') == 'briefing' and isinstance(delivered, dict) and name in ('leads', 'index'):
+                        rows = briefing_rows(delivered, f.get('article_ids'), name)
+                    else:
+                        rows = rows if isinstance(rows, list) else []
                     item[name] = [fields(v, ('id', 'title', 'lead', 'index', 'state_key')) for v in rows[:20]
                                   if isinstance(v, dict)]
                     item[name + '_omitted'] = len(rows)-len(item[name])
@@ -449,7 +444,7 @@ def projection(catalog, info, connection, actor, request_id, after, limit, entry
             raise ViewError(409, 'knowledge_unavailable', str(exc)) from exc
     if value is not None:
         knowledge_schema = value['schema']
-        current = knowledge_schema == CURRENT_SNAPSHOT[1]
+        current = knowledge_schema in TYPED_DELIVERY_SCHEMAS
         blinded = knowledge_schema != LEGACY_SNAPSHOT[1]
         articles, fact_rows = value['articles'], value['facts']
         # An article's anchors come from the facts it cites, wherever they fall in the file, before any selection.
@@ -484,9 +479,13 @@ def projection(catalog, info, connection, actor, request_id, after, limit, entry
         add_ids(projected, 'cites', call.arguments.get('cites'))
         add_ids(projected, 'returned_ids', record_ids(call))
         hits = returned_hits(call)
-        current = result.get('schema') == 'player-knowledge/4'
-        archived = result.get('schema') == 'player-knowledge/3' and manifest_schema == 'campaign-run/13'
+        inputs = INPUTS_BY_MANIFEST.get(manifest_schema)
+        typed_result = inputs is not None and result.get('schema') == inputs[2]
+        current = typed_result and knowledge_schema in TYPED_DELIVERY_SCHEMAS
+        archived = typed_result and result['schema'] == 'player-knowledge/3'
         projected['returned_hits'] = [compact_hit(hit, current, archived) for hit in hits[:HIT_LIMIT]]
+        if call.history is not None and inputs == CURRENT_INPUTS:
+            projected['history'] = call.history
         projected['returned_hits_omitted'] = len(hits) - len(projected['returned_hits'])
         projected['step'] = None if step is None else dict(seq=step[0], **fields({'source_id':step[1]}, ('source_id',)))
         projected['result'] = fields(result, ('status', 'reason', 'delivered', 'operation_id'))
@@ -517,12 +516,18 @@ def projection(catalog, info, connection, actor, request_id, after, limit, entry
     finishes = []
     for event in facts.finishes[:100]:
         item = fields(event.fields, ('request_id', 'tool_call_id', 'intent', 'disposition', 'report'))
+        if manifest_schema in INPUTS_BY_MANIFEST and INPUTS_BY_MANIFEST[manifest_schema] == CURRENT_INPUTS:
+            meta = working_state_event(event.type, event.fields)
+            if meta is not None:
+                item['working_state_sha256'] = meta['working_state_sha256']
         for name in ('source_ids', 'cites'):
             add_ids(item, name, event.fields.get(name), 20)
         item['anchors'] = anchors(catalog, runs, item['source_ids'])
         finishes.append(item)
     visible_requests, requests_omitted = id_list(requests, 500)
+    working_state = actor_working_state(directory, actor_dir.name, actor, info.session, manifest_schema)
     return dict(actors=actors, actors_omitted=actor_omitted, actor=actor, request_id=request_id,
+                initial_working_state=working_state,
         requests=visible_requests, requests_omitted=requests_omitted, events=matching[:100], events_omitted=max(0,len(matching)-100),
         snapshot=snapshot, snapshot_status=snapshot_status, calls=calls, calls_omitted=max(0,len(selected_calls)-100), journal_available=store is not None and store.schema == 'player-journal/1',
         hints=hints, hints_omitted=max(0,len(source_hints)-100), context=selected_context,

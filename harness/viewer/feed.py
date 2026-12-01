@@ -210,6 +210,9 @@ def from_host(host: HostProjection, steps: Steps, keys: dict[int, list[str]]) ->
     for mark in host.agenda_events:
         items.append(dict(id=entry_id(trace_anchor(mark.actor_index, mark.line)), entry_kind='agenda_change',
             **placed(None, steps.nearest(mark.wall), mark.wall, None), actor=mark.actor, **mark.fields))
+    for mark in host.working_state_events:
+        items.append(dict(id=entry_id(trace_anchor(mark.actor_index, mark.line)), entry_kind='working_state',
+            **placed(None, steps.nearest(mark.wall), mark.wall, None), actor=mark.actor, **mark.fields))
     return items, anchors
 
 
@@ -295,7 +298,7 @@ def feed(info: RunInfo, connection: sqlite3.Connection, after: int, limit: int) 
     previous = -1
     for item in items:
         item['order'] = previous = max(item['order'], previous + 1)
-    counts = {kind: 0 for kind in ('step', 'context_cut', 'coverage_wait', 'knowledge_delivery', 'agenda_change', 'finding')}
+    counts = {kind: 0 for kind in ('step', 'context_cut', 'coverage_wait', 'knowledge_delivery', 'agenda_change', 'working_state', 'finding')}
     for item in items:
         counts[item['entry_kind']] += 1
     rows, size = [], 0

@@ -48,12 +48,13 @@ class LiveWriter(curator_trace.LiveWriter):
 class SnapshotWriter(curator_trace._Writer):
     def freeze(self) -> dict:
         directory = self.actor['directory']
-        self.write(directory/'agenda.json', dict(schema='player-agenda-continuation/1', cut_count=0, threads=[]))
-        names = ('actor.json', 'route.json', 'mcp.json', 'context.txt', 'prompt.txt', 'agenda.json')
-        self.write(directory/'frozen.json', dict(schema='player-host-inputs/5', actor_id=self.actor['id'],
+        from tools.player_working_state import empty_working_state
+        self.write(directory/'working-state.json', empty_working_state())
+        names = ('actor.json', 'route.json', 'mcp.json', 'context.txt', 'prompt.txt', 'working-state.json')
+        self.write(directory/'frozen.json', dict(schema='player-host-inputs/6', actor_id=self.actor['id'],
             session=self.session, knowledge_updates=None,
             files={n: hashlib.sha256((directory/n).read_bytes()).hexdigest() for n in names}))
-        self.log(dict(type='host-start', schema='player-host/13', telemetry_version=13, actor_id=self.actor['id']))
+        self.log(dict(type='host-start', schema='player-host/14', telemetry_version=14, actor_id=self.actor['id']))
         return {}
 
 
@@ -153,7 +154,7 @@ def test_snapshot_omits_agenda_files_calls_and_telemetry(tmp_path, ended):
             writer(op='handoff')
         frozen = Stager(tmp_path/'snapshots')(writer.run)
         actor = frozen.directory/'actors'/'001'
-        assert not (actor/'agenda.json').exists() and not (actor/'agenda-final.json').exists()
+        assert not (actor/'working-state.json').exists() and not (actor/'working-state-final.json').exists()
         assert not (frozen.directory/'source-index.json').exists()
         log = (actor/'host.jsonl').read_text()
         assert operation in log
@@ -487,3 +488,29 @@ def test_an_actor_whose_guard_input_is_not_yet_whole_is_left_out_until_it_is(tmp
 if __name__ == '__main__':
     curator_trace._Writer = SnapshotWriter
     curator_trace._serve(Path(sys.argv[1]), SESSION_ID)
+
+
+def test_snapshot_closes_history_and_drops_reflection_and_board_fields():
+    from harness.trace.snapshot import _cut
+
+    by = 'history_key'
+    secret = 'private board and history sentinel'
+    events = [
+        dict(type='request-start', request_id='request-1', purpose='reflection', text=secret),
+        dict(type='request-fetch-start', request_id='request-1', text=secret),
+        dict(type='working-state-commit', situation=secret),
+        dict(type='context-cut', working_state_version=2, working_state_cut_count=1, reason='high_mark'),
+        dict(type='tool-start', request_id='request-2', tool_call_id='history', tool='player_knowledge_read',
+             arguments=dict(by=by, id_or_title=secret, intent=secret, cites=[secret])),
+        dict(type='tool-result', request_id='request-2', tool_call_id='history',
+             result=dict(history=dict(version='v2', by=by, record_count=1, more=False, outcome='ok', text=secret))),
+        dict(type='tool-start', request_id='request-2', tool_call_id='handoff', tool='player_handoff',
+             arguments=dict(summary=secret, board=dict(situation=secret), intent='Hand over')),
+    ]
+    _, lines = _cut([], {}, set(), [((json.dumps(e) + '\n').encode(), e) for e in events], ended=True)
+    assert secret.encode() not in b''.join(lines)
+    cut, start, result, handoff = map(json.loads, lines)
+    assert cut == dict(type='context-cut', reason='high_mark')
+    assert start['arguments'] == {'by': by}
+    assert result['result'] == {'history': dict(version='v2', by=by, record_count=1, more=False, outcome='ok')}
+    assert handoff['arguments'] == {'intent': 'Hand over'}

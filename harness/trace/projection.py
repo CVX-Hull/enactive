@@ -47,8 +47,14 @@ from . import journal_reader, memory_reader
 from .manifest import ProjectionError, SCHEMA
 from .stores import SealedStoreError, sealed
 
+LIVE_PACKAGE_SCHEMA = 'campaign-run/15'
+HISTORY_MODES = ('history_id', 'history_key', 'history_topic')
+PRIVATE_TOOLS = ('player_agenda', 'working_state_reflection')
+PRIVATE_EVENTS = ('player-agenda', 'working-state-commit', 'working-state-reflection', 'tail-notice')
+
 # Label fields supplied by each supported sealed run package version.
 PACKAGE_LABELS = {
+    LIVE_PACKAGE_SCHEMA: ('world', 'lineage', 'admission'),
     'campaign-run/14': ('world', 'lineage', 'admission'),
     'campaign-run/13': ('world', 'lineage', 'admission'),
     'campaign-run/12': ('world', 'lineage', 'admission'),
@@ -77,7 +83,8 @@ TOOL_ARGUMENTS = {
 }
 RESULT_FIELDS = ('schema', 'operation_id', 'kind', 'status', 'reason', 'id', 'error', 'submission')
 NEVER = ('actor.json', 'route.json', 'mcp.json', 'mcp-template.json', 'host-process.json', 'frozen.json',
-         'agenda.json', 'agenda-final.json', 'source-index.json',
+         'agenda.json', 'agenda-final.json', 'working-state.json', 'working-state-final.json',
+         'working-state-provenance.json', 'source-index.json',
          'driver-receipt.json', 'host-stderr.log', 'host.jsonl (raw)', 'custodian-*', 'native-*', 'viewer-*',
          'watch-*', 'receipt.json', 'started.json', 'ready.json', 'target.json', 'orderly-stop.json',
          'session.sqlite3 (raw)', 'manifest.json (raw run package)')
@@ -96,9 +103,39 @@ def _action(value) -> dict | None:
     return _pick(value, ACTION_FIELDS) if isinstance(value, dict) else None
 
 
+def history_mode(tool, arguments) -> str | None:
+    by = arguments.get('by') if isinstance(arguments, dict) else None
+    return by if tool == 'player_knowledge_read' and by in HISTORY_MODES else None
+
+
+def history_summary(result, by: str) -> dict:
+    """Close both raw MCP and already-redacted history results to the same metadata envelope."""
+    summary = dict(version=None, by=by, record_count=0, more=False, outcome='error')
+    if isinstance(result, dict) and not result.get('isError'):
+        recorded = result.get('history')
+        if not isinstance(recorded, dict):
+            value = next((v for v in _result_values(result) if isinstance(v, dict)), result)
+            records = value.get('records')
+            if (value.get('schema') == 'player-knowledge/5' and value.get('resolution') == 'history'
+                    and value.get('grants_authority') is False and value.get('resolved_from') is None
+                    and isinstance(value.get('identity'), str) and isinstance(records, list)
+                    and all(isinstance(record, dict) for record in records)):
+                recorded = dict(version=value.get('version'), by=value.get('by'), record_count=len(records),
+                                more=value.get('more'), outcome='ok')
+        if isinstance(recorded, dict):
+            version, count = recorded.get('version'), recorded.get('record_count')
+            if (recorded.get('by') == by and recorded.get('outcome') == 'ok'
+                    and (version is None or isinstance(version, str) and re.fullmatch(r'v[0-9]{1,16}', version))
+                    and type(count) is int and 0 <= count <= 10 and type(recorded.get('more')) is bool):
+                summary.update(version=version, record_count=count, more=recorded['more'], outcome='ok')
+    return {'history': summary}
+
+
 def _arguments(tool: str, arguments) -> dict:
     if not isinstance(arguments, dict):
         return {}
+    if by := history_mode(tool, arguments):
+        return {'by': by}
     kept = _pick(arguments, (*TOOL_ARGUMENTS.get(tool, ()), 'intent', 'cites') if tool in TOOL_ARGUMENTS else ())
     if 'actions' in kept:
         kept['actions'] = [a for a in map(_action, kept['actions'] or []) if a is not None]
@@ -109,11 +146,10 @@ def _arguments(tool: str, arguments) -> dict:
     return kept
 
 
-def _result(result) -> dict:
-    """The outcome of a tool call: error flag plus allowlisted fields of its JSON text."""
-    out = dict(error=bool(isinstance(result, dict) and result.get('isError')))
+def _result_values(result):
     values = []
-    for part in (result or {}).get('content', []) if isinstance(result, dict) else []:
+    parts = result.get('content') if isinstance(result, dict) else None
+    for part in parts if isinstance(parts, list) else []:
         if isinstance(part, dict) and part.get('type') == 'text':
             try:
                 values.append(json.loads(part['text']))
@@ -122,7 +158,13 @@ def _result(result) -> dict:
     # A computer result the model read short carries its full operation record beside the text; that record wins.
     if isinstance(result, dict) and isinstance(result.get('structuredContent'), dict):
         values.append(result['structuredContent'])
-    for value in values:
+    return values
+
+
+def _result(result) -> dict:
+    """The outcome of a tool call: error flag plus allowlisted fields of its JSON text."""
+    out = dict(error=bool(isinstance(result, dict) and result.get('isError')))
+    for value in _result_values(result):
         if isinstance(value, dict):
             out.update(_pick(value, RESULT_FIELDS))
             source = value.get('source')
@@ -190,14 +232,17 @@ def valid_context(value: object) -> bool:
                     and re.fullmatch(r'[ -~]{1,64}', text) for key, text in value.items()))
 
 
-def _verified_labels(session: Path, session_id: str) -> dict:
+def _verified_labels(session: Path, session_id: str, *, offline_archive=False) -> dict:
     data, package = _label_evidence(session/'manifest.json', 1048576, 'manifest-schema')
     schema = package.get('schema') if isinstance(package, dict) else None
     if not isinstance(schema, str) or schema not in PACKAGE_LABELS:
         raise _LabelEvidenceError('manifest-schema', 'unsupported run package manifest schema')
     if package.get('session') != session_id:
         raise _LabelEvidenceError('manifest-session', 'manifest session differs from sealed session')
-    if schema in ('campaign-run/13', 'campaign-run/12') and _archived_manifests().get(session_id) != schema:
+    indexed = _archived_manifests().get(session_id)
+    if (schema == 'campaign-run/14' and not offline_archive
+            or (schema != LIVE_PACKAGE_SCHEMA and schema != 'campaign-run/10' or indexed is not None)
+            and indexed != schema):
         raise _LabelEvidenceError('manifest-schema', 'unsupported run package manifest schema')
 
     _, opening = _label_evidence(session/'watch-start.json', 65536, 'supervisor-digest')
@@ -225,17 +270,17 @@ def _verified_labels(session: Path, session_id: str) -> dict:
     # Sealed /10 sessions retain their verified lineage with no world.
     if 'world' in fields and selected['lineage'] is not None and selected['world'] is None:
         raise _LabelEvidenceError('manifest-schema', 'run package manifest must label the world of a lineage')
-    context = package.get('context') if schema in ('campaign-run/14', 'campaign-run/13') else {}
+    context = package.get('context') if schema in (LIVE_PACKAGE_SCHEMA, 'campaign-run/14', 'campaign-run/13') else {}
     if not valid_context(context):
         raise _LabelEvidenceError('manifest-schema', 'run package manifest has invalid context axes')
     return dict(selected, context=context)
 
 
-def _session_labels(session: Path, session_id: str) -> dict:
+def _session_labels(session: Path, session_id: str, *, offline_archive=False) -> dict:
     """Read only the label fields bound to this sealed session at launch."""
     labels = dict(world=None, lineage=None, admission=None, context={}, label_check=None, label_error=None)
     try:
-        labels.update(_verified_labels(session, session_id))
+        labels.update(_verified_labels(session, session_id, offline_archive=offline_archive))
     except _LabelEvidenceError as exc:
         labels.update(label_check=exc.check, label_error=str(exc))
     return labels
@@ -328,18 +373,18 @@ def _steps(session: Path, session_id: str) -> tuple[dict[str, list[dict]], dict[
     return per_actor, sources
 
 
-def _agenda_event(event: dict, agenda_calls: set[tuple[object, object]]) -> bool:
-    """Recognize private agenda telemetry and tool traffic, including replies that omit the tool name."""
+def _private_event(event: dict, private_calls: set[tuple[object, object]], reflections: set[str]) -> bool:
+    """Drop private lifecycle events and all traffic for a reflection attempt."""
     kind = event.get('type')
-    if kind == 'player-agenda':
+    if kind in PRIVATE_EVENTS or event.get('purpose') == 'reflection' or event.get('request_id') in reflections:
         return True
     if kind in ('tool-start', 'tool-result', 'tool-refused'):
         call = (event.get('request_id'), event.get('tool_call_id'))
-        if event.get('tool') == 'player_agenda':
+        if event.get('tool') in PRIVATE_TOOLS:
             if kind == 'tool-start':
-                agenda_calls.add(call)
+                private_calls.add(call)
             return True
-        return call in agenda_calls
+        return call in private_calls
     return False
 
 
@@ -348,7 +393,8 @@ def _tools(host: Path) -> list[dict]:
         return []
     if host.is_symlink():
         raise ProjectionError(f'{host}: symbolic link in sealed evidence')
-    starts, calls, agenda_calls = {}, [], set()
+    starts, calls, private_calls, reflections = {}, [], set(), set()
+    current = False
     for number, line in enumerate(host.read_text().splitlines(), 1):
         if not line.strip():
             continue
@@ -356,16 +402,25 @@ def _tools(host: Path) -> list[dict]:
             event = json.loads(line)
         except ValueError as exc:
             raise ProjectionError(f'{host}:{number}: unreadable event') from exc
-        if _agenda_event(event, agenda_calls):
+        if event.get('type') == 'host-start':
+            current = event.get('telemetry_version') == 14
+        if (event.get('type') == 'request-start' and event.get('purpose') == 'reflection'
+                and isinstance(event.get('request_id'), str)):
+            reflections.add(event['request_id'])
+        if _private_event(event, private_calls, reflections):
             continue
         kind = event.get('type')
         if kind == 'tool-start':
+            if current and event.get('tool') == 'player_handoff' and isinstance(event.get('arguments'), dict):
+                event['arguments'].pop('summary', None)
             starts[event.get('tool_call_id')] = event
         elif kind in ('tool-result', 'tool-refused'):
             start = starts.pop(event.get('tool_call_id'), {})
             tool = event.get('tool') or start.get('tool')
             outcome = _result(event.get('result')) if kind == 'tool-result' else dict(
                 refused=True, reason=event.get('reason') if isinstance(event.get('reason'), str) else None)
+            if by := history_mode(tool, start.get('arguments')):
+                outcome = history_summary(event.get('result'), by)
             calls.append(dict(tool=tool, wall_time=event.get('wall_time'),
                               arguments=_arguments(tool, start.get('arguments')), outcome=outcome))
     for start in starts.values():  # started but never answered
@@ -375,7 +430,7 @@ def _tools(host: Path) -> list[dict]:
     return calls
 
 
-def _project_into(sessions: list[Path], out: Path, memory: Path | None, journal: Path | None) -> dict:
+def _project_into(sessions: list[Path], out: Path, memory: Path | None, journal: Path | None, *, offline_archive: bool) -> dict:
     (out/'frames').mkdir(parents=True)
     hashes: dict[str, str] = {}
 
@@ -385,7 +440,7 @@ def _project_into(sessions: list[Path], out: Path, memory: Path | None, journal:
     if len({s.name for s in sessions}) != len(sessions):
         raise ProjectionError('Two sessions share a name')
     projected = []
-    session_ids = set()
+    session_ids, current_actors = set(), set()
     for session in sessions:
         try:
             with sealed(session/'session.sqlite3') as db:
@@ -431,17 +486,30 @@ def _project_into(sessions: list[Path], out: Path, memory: Path | None, journal:
                     record_file(target/out_name)
             actors.append(dict(directory=directory.name, actor_id=actor_id, steps=len(steps), frames=frames,
                                tool_calls=len(tools)))
+        labels = _session_labels(session, session_id, offline_archive=offline_archive)
+        # Invalid label evidence never prevents projection of otherwise sealed operations.
+        current = False
+        if (session/'manifest.json').is_file() and not (session/'manifest.json').is_symlink():
+            try:
+                _, package = _label_evidence(session/'manifest.json', 1048576, 'manifest-schema')
+                current = isinstance(package, dict) and package.get('schema') == LIVE_PACKAGE_SCHEMA
+            except _LabelEvidenceError:
+                pass
+        if current:
+            current_actors.update(actor['actor_id'] for actor in actors)
         handoffs = []
         for path in sorted((session/'contexts').glob('*.json')) if (session/'contexts').is_dir() else []:
             kept = _pick(_json(path), ('schema', 'context_id', 'session', 'actor_id', 'summary', 'knowledge',
                                        'created_wall', 'grants_authority', 'summary_is_hint'))
+            if current:
+                kept.pop('summary', None)
             target = out/session.name/'handoffs'/f'{path.stem}.json'
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(json.dumps(kept, sort_keys=True, ensure_ascii=False, indent=1))
             record_file(target)
             handoffs.append(path.stem)
         projected.append(dict(name=session.name, session_id=session_id, actors=actors, handoffs=handoffs,
-                              **_session_labels(session, session_id)))
+                              **labels))
     if memory is not None:
         try:
             store = memory_reader.read(memory)
@@ -454,8 +522,11 @@ def _project_into(sessions: list[Path], out: Path, memory: Path | None, journal:
             store = journal_reader.read(journal)
         except journal_reader.StoreError as exc:
             raise ProjectionError(str(exc)) from exc
+        store['calls'] = [call for call in store['calls'] if call['tool'] not in PRIVATE_TOOLS]
         for call in store['calls']:
             call['arguments'] = _arguments(call['tool'], call['arguments'])
+            if call['tool'] == 'player_handoff' and call['actor_id'] in current_actors:
+                call['arguments'].pop('summary', None)
         (out/'journal.json').write_text(json.dumps(store, sort_keys=True, ensure_ascii=False, indent=1))
         record_file(out/'journal.json')
     manifest = dict(schema=SCHEMA, sessions=projected, files=hashes, never_projected=list(NEVER),
@@ -475,7 +546,8 @@ def guard(out: Path, secrets: set[bytes]) -> None:
                                   'nothing was projected')
 
 
-def project(sessions: list[Path], out: Path, *, memory: Path | None = None, journal: Path | None = None) -> dict:
+def project(sessions: list[Path], out: Path, *, memory: Path | None = None, journal: Path | None = None,
+            offline_archive: bool = False) -> dict:
     """Project sealed sessions into `out` (which must not exist). Returns the manifest."""
     if memory is not None and journal is not None:
         raise ProjectionError('select either historical memory or current journal')
@@ -483,7 +555,7 @@ def project(sessions: list[Path], out: Path, *, memory: Path | None = None, jour
         raise ProjectionError(f'{out}: projection target must not exist')
     partial = out.with_name(f'.{out.name}.partial-{uuid.uuid4().hex[:8]}')
     try:
-        manifest = _project_into(sessions, partial, memory, journal)
+        manifest = _project_into(sessions, partial, memory, journal, offline_archive=offline_archive)
         guard(partial, set().union(*(_secrets(s) for s in sessions)) if sessions else set())
         partial.rename(out)
         return manifest

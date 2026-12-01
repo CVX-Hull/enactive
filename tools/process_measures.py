@@ -226,7 +226,7 @@ def frozen_milestones(run: Path, admissions: Sequence[str]) -> dict[str, dict]:
 def player_text(runs: Sequence[Path]) -> tuple[dict[tuple[str, str], list[dict]], dict[str, str]]:
     """Allowlist assistant narration and final/handoff reports; exclude tool results and memory text.
 
-    Request decisions are obtained from the shared host reader (including logical retries and recall exclusion).
+    Request decisions are obtained from the shared host reader (including logical retries and exclusion of background attempts).
     Older traces without assistant-text yield only the recorded final/handoff reports, never reconstructed prose.
     """
     lineage, actors = read_lineage(runs)

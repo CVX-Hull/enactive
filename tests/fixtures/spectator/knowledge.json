@@ -9,7 +9,7 @@
   "request_id": null,
   "requests": [
     "request-1",
-    "recall-1"
+    "request-2"
   ],
   "requests_omitted": 0,
   "events": [
@@ -18,7 +18,7 @@
       "kind": "briefing",
       "line": 4,
       "version": "fixture-v1",
-      "recall_request_id": "recall-1",
+      "recall_request_id": null,
       "receiving_player_request_id": "request-1",
       "article_ids": [],
       "article_ids_omitted": 0,
@@ -132,7 +132,7 @@
     "total": 1,
     "limit": 25,
     "next": null,
-    "knowledge_schema": "delivered-knowledge/4",
+    "knowledge_schema": "delivered-knowledge/5",
     "frame_clocks": {
       "c6c09be0b7d43fba2839147651a4f6a5-2": "09:20"
     },

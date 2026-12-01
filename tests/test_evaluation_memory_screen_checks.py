@@ -17,7 +17,7 @@ BASE = 4_000_000_000.0
 
 
 def fact(identity: str, text: str, version: str, session: str, citations: list[str]) -> dict:
-    return dict(schema='curator-fact/6', record='fact', id=identity, statement_kind='observation', text=text, scope=dict(game='cdda'), tags=['resource'],
+    return dict(schema='curator-fact/7', record='fact', id=identity, statement_kind='observation', text=text, scope=dict(game='cdda'), tags=['resource'],
         citations=citations, published_in=version, session=session)
 
 
@@ -45,7 +45,7 @@ class Trace:
 
     def __init__(self, actor: str, start: float) -> None:
         self.actor, self.wall, self.requests, self.images, self.omitted = actor, start, 0, 0, 0
-        self.events = [dict(type='host-start', schema='player-host/13', telemetry_version=13, session=SESSION,
+        self.events = [dict(type='host-start', schema='player-host/14', telemetry_version=14, session=SESSION,
             actor_id=actor, wall_time=self.iso(), monotonic_ms=0)]
 
     def iso(self) -> str:
@@ -57,8 +57,8 @@ class Trace:
         common = dict(wall_time=self.iso(), monotonic_ms=self.requests * 1000.0, request_id=f'request-{self.requests}')
         usage = dict(input=3, output=20, cacheRead=5000 * self.requests, cacheWrite=write, cost=dict(total=0.01, cacheWrite=0.001))
         self.events += [dict(common, type='context-image-projection', input_images=self.images, omitted_images=self.omitted),
-            dict(common, type='request-start', logical_request_id=common['request_id']),
-            dict(common, type='response-complete', stop_reason='toolUse', usage_available=True, usage=usage),
+            dict(common, type='request-start', purpose='player', logical_request_id=common['request_id']),
+            dict(common, type='response-complete', purpose='player', stop_reason='toolUse', usage_available=True, usage=usage),
             dict(common, type='tool-start', tool_call_id='call', tool=tool, arguments=arguments),
             dict(common, type='tool-result', tool_call_id='call', tool=tool,
                 result=dict(content=[dict(type='text', text=json.dumps(result))], isError=False))]
@@ -83,11 +83,11 @@ class Trace:
         usage = dict(input=3, output=20, cacheRead=5000 * self.requests, cacheWrite=1000, cost=dict(total=0.01, cacheWrite=0.001))
         if retry is not None:
             first = datetime.fromtimestamp(self.wall - retry, timezone.utc).isoformat()
-            self.events.append(dict(common, wall_time=first, type='request-start', request_id=f'{logical}-first',
+            self.events.append(dict(common, wall_time=first, type='request-start', purpose='player', request_id=f'{logical}-first',
                 logical_request_id=logical))
         self.events += [dict(common, type='context-image-projection', input_images=self.images, omitted_images=0),
-            dict(common, type='request-start', logical_request_id=logical),
-            dict(common, type='response-complete', stop_reason='toolUse', usage_available=True, usage=usage)]
+            dict(common, type='request-start', purpose='player', logical_request_id=logical),
+            dict(common, type='response-complete', purpose='player', stop_reason='toolUse', usage_available=True, usage=usage)]
         calls = [('computer_input', operation) for operation in operations] + [('computer_result', o) for o in collect]
         for number, (tool, operation) in enumerate(calls):
             self.events += [dict(common, type='tool-start', tool_call_id=f'call-{number}', tool=tool,
@@ -106,6 +106,8 @@ class Trace:
                 **fields) -> None:
         if event_type == 'knowledge-delivery' and 'outcome' not in fields:
             fields['outcome'] = 'delivered'
+        if event_type == 'knowledge-delivery':
+            fields.setdefault('delivered_knowledge_schema', 'delivered-knowledge/5')
         self.events.append(dict(type=event_type, kind=kind, receiving_player_request_id=receiving, text=text, **fields))
 
 
@@ -256,10 +258,10 @@ def test_deliveries_use_the_player_turn_of_a_retried_attempt(tmp_path):
     trace = Trace('a' * 32, BASE)
     trace.operate('first')
     trace.deliver('update', 'request-2', 'abcde', outcome='delivered')
-    trace.events.append(dict(type='request-start', request_id='request-2', logical_request_id='request-2'))
-    trace.events.append(dict(type='request-start', request_id='request-3', logical_request_id='request-2'))
+    trace.events.append(dict(type='request-start', purpose='player', request_id='request-2', logical_request_id='request-2'))
+    trace.events.append(dict(type='request-start', purpose='player', request_id='request-3', logical_request_id='request-2'))
     trace.deliver('reminder', 'request-4', 'abc')
-    trace.events.append(dict(type='request-start', request_id='request-4', logical_request_id='request-4'))
+    trace.events.append(dict(type='request-start', purpose='player', request_id='request-4', logical_request_id='request-4'))
     run_dir = tmp_path / 'run'
     trace.write(run_dir / 'actors' / '001')
     run, = read_lineage([run_dir])[0]
@@ -283,14 +285,14 @@ def test_recorded_deliveries_are_written_at_the_receiving_request_and_cut_with_i
     trace.operate('op-5')
     trace.operate('op-6')
     trace.deliver('update', 'request-7', 'x' * 4000, outcome='delivered')
-    trace.events.append(dict(type='request-start', request_id='recall-1', request_role='recall'))
+    trace.events.append(dict(type='request-start', purpose='reflection', request_id='recall-1'))
     trace.deliver('reminder', 'recall-1', 'x' * 4000)
     run_dir = tmp_path / 'run'
     trace.write(run_dir / 'actors' / '001')
     run, = read_lineage([run_dir])[0]
     briefing, extras, counts = recorded_deliveries_for_run(run)[trace.actor]
     assert (briefing, extras) == (30, [0, 101, 0, 0, 201, 0])
-    assert counts == dict(update_count=1, update_tokens=101, reminder_count=1, reminder_tokens=201, unmatched_deliveries=2)
+    assert counts == dict(update_count=1, update_tokens=101, reminder_count=1, reminder_tokens=201, unmatched_deliveries=1)
 
     model = CutModel(coverage='schedule', high_mark=9500, low_mark=6400)
     coverage = schedule(change(BASE + 5.5, '001', 4, 'op-4'))
@@ -318,7 +320,7 @@ def test_recorded_deliveries_are_written_at_the_receiving_request_and_cut_with_i
     assert main(args) == 0
     output = capsys.readouterr().out
     assert 'recorded deliveries (4 bytes per token) | updates 1 (101 tokens) | reminders 1 (201 tokens)' in output
-    assert '2 without a matching player request' in output
+    assert '1 without a matching player request' in output
     assert 'briefing tokens by actor: 001 = 30' in output
 
 
@@ -336,7 +338,7 @@ def test_recorded_deliveries_refuse_a_nonzero_static_briefing(tmp_path, capsys):
 
 
 def article(identity='article', title='A subject', **extra):
-    return dict(schema='curator-fact/6', record='article', id=f'{identity}@v3', slug=identity, title=title, lead='A hypothesis.',
+    return dict(schema='curator-fact/7', record='article', id=f'{identity}@v3', slug=identity, title=title, lead='A hypothesis.',
                 body=[dict(text='A claim.', facts=['roof-tank'])], links=[], published_in='v3', session='groom', **extra)
 
 
@@ -372,7 +374,7 @@ def test_memory_readers_refuse_other_record_schemas(tmp_path, schema, command):
     repo.ensure()
     invalid = dict(fact('f', 'x', 'v1', 's', [tank]), schema=schema)
     repo.commit({'facts.jsonl': lines(invalid)}, 'unsupported record')
-    with pytest.raises(StoreError, match='unsupported record schema; expected curator-fact/6'):
+    with pytest.raises(StoreError, match='unsupported record schema; expected curator-fact/7'):
         if command == 'store':
             store_report([repo.path], [], [])
         else:
@@ -384,7 +386,7 @@ def test_memory_reader_refuses_other_repository_layouts(tmp_path, schema):
     repo = Repository(tmp_path/'knowledge', 'cdda')
     repo.ensure()
     repo.commit({'knowledge.json': json.dumps(dict(schema=schema, game='cdda')).encode()}, 'unsupported layout')
-    with pytest.raises(StoreError, match='expected curator-knowledge/5; start a new repository'):
+    with pytest.raises(StoreError, match='expected curator-knowledge/6; start a new repository'):
         read_versions(repo.path)
 
 

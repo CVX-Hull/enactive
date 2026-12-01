@@ -33,7 +33,7 @@ connection closed before the lock is released.
 
 **The cutoff, per actor, by identity across the store and the host's log.** An actor is
 included only when, before the read is admitted, its frozen manifest (`frozen.json`,
-`player-host-inputs/5`) is complete and so is every secret-guard input it has. Its frozen prompt
+`player-host-inputs/6`) is complete and so is every secret-guard input it has. Its frozen prompt
 and guide and the custody and route files are copied, each checked against the manifest's
 digest where it names one; a guard input the manifest does not bind (`host-process.json`,
 `mcp-template.json`) that does not parse yet leaves the actor out of this snapshot. An actor has
@@ -82,16 +82,17 @@ import sqlite3
 import time
 import uuid
 
-from .projection import SECRET_FILES, _agenda_event, _result
+from .projection import LIVE_PACKAGE_SCHEMA, SECRET_FILES, _private_event, _result, history_mode, history_summary
 from .stores import CURATOR_READ_LOCK, READ_HOLD_BOUND_SECONDS, STORE_CLOSING_MARKER
 
 TRANSACTION_BOUND_SECONDS = 1.5  # the read transaction is cancelled here, from the lock's taking
 STORE = 'session.sqlite3'
 STORE_SCHEMA = 'computer-session/1'
 STORE_VERSION = 1
-FROZEN_SCHEMA = 'player-host-inputs/5'
+FROZEN_SCHEMA = 'player-host-inputs/6'
 UNKNOWN_TRANSPORT = 'computer-transport/2'
 FROZEN_INPUTS = ('prompt.txt', 'context.txt')
+PRIVATE_FROZEN_INPUT = 'working-state.json'
 RUN_FILES = ('manifest.json', 'watch-start.json')
 TABLES = ('metadata', 'actors', 'operations', 'native_intents', 'collections', 'sources')
 PROGRESS_STEPS = 1000
@@ -308,6 +309,11 @@ def _frozen(run: Path) -> tuple[list[_Actor], list[str], set[str]]:
         if (not isinstance(frozen, dict) or frozen.get('schema') != FROZEN_SCHEMA
                 or not isinstance(frozen.get('actor_id'), str) or not isinstance(frozen.get('files'), dict)):
             raise SnapshotError(f'{path}: unsupported frozen manifest; expected {FROZEN_SCHEMA}')
+        board_digest = frozen['files'].get(PRIVATE_FROZEN_INPUT)
+        if not isinstance(board_digest, str):
+            raise SnapshotError(f'{path}: the frozen manifest does not bind {PRIVATE_FROZEN_INPUT}')
+        if hashlib.sha256(_file(directory/PRIVATE_FROZEN_INPUT)).hexdigest() != board_digest:
+            raise SnapshotError(f'{directory/PRIVATE_FROZEN_INPUT}: SHA-256 differs from the frozen manifest')
         files, incomplete = {'frozen.json': manifest}, None
         for name in dict.fromkeys((*FROZEN_INPUTS, *SECRET_FILES)):
             digest = frozen['files'].get(name)
@@ -347,67 +353,61 @@ def _receipt_schema(receipt: str) -> object:
     return value.get('schema') if isinstance(value, dict) else None
 
 
-def _scrub_agenda_from_delivery(line: bytes, event: dict | None) -> tuple[bytes, dict | None]:
-    """Defense-in-depth (#1026): strip any agenda or affects_agenda fields from delivery telemetry."""
-    if event is None or event.get('type') not in ('knowledge-delivery', 'knowledge-undelivered'):
-        return line, event
-    changed = False
-    cleaned = dict(event)
-    delta = cleaned.get('delta')
-    if isinstance(delta, dict):
-        new_delta = dict(delta)
-        if 'agenda' in new_delta:
-            new_delta.pop('agenda')
-            changed = True
-        if isinstance(new_delta.get('corrections'), list):
-            new_corrs = []
-            for row in new_delta['corrections']:
-                if isinstance(row, dict) and 'affects_agenda' in row:
-                    r = dict(row)
-                    r.pop('affects_agenda')
-                    new_corrs.append(r)
-                    changed = True
-                else:
-                    new_corrs.append(row)
-            new_delta['corrections'] = new_corrs
-        if changed:
-            cleaned['delta'] = new_delta
-    text = cleaned.get('text')
-    if isinstance(text, str):
-        parts = text.split('\n')
-        if len(parts) == 3:
-            try:
-                body = json.loads(parts[1])
-            except ValueError:
-                body = None
-            if isinstance(body, dict):
-                body_changed = False
-                if 'agenda' in body:
-                    body.pop('agenda')
-                    body_changed = True
-                if isinstance(body.get('corrections'), list):
-                    for row in body['corrections']:
-                        if isinstance(row, dict) and 'affects_agenda' in row:
-                            row.pop('affects_agenda')
-                            body_changed = True
-                if body_changed:
-                    parts[1] = json.dumps(body, separators=(',', ':'), ensure_ascii=False)
+PRIVATE_FIELDS = frozenset(('agenda', 'affects_agenda', 'board', 'strategic_board', 'affects_board',
+                            'working_state', 'working_state_version', 'working_state_cut_count', 'working_state_sha256'))
+
+
+def _without_private(value):
+    if isinstance(value, dict):
+        return {k: _without_private(v) for k, v in value.items() if k not in PRIVATE_FIELDS}
+    if isinstance(value, list):
+        return [_without_private(v) for v in value]
+    return value
+
+
+def _scrub_log(lines):
+    reflections = {event['request_id'] for _, event in lines if event and event.get('type') == 'request-start'
+                   and event.get('purpose') == 'reflection' and isinstance(event.get('request_id'), str)}
+    private_calls, history_calls = set(), {}
+    for line, event in lines:
+        if event is None:
+            yield line, event
+            continue
+        if _private_event(event, private_calls, reflections):
+            continue
+        cleaned = _without_private(event)
+        kind, tool = event.get('type'), event.get('tool')
+        key = (event.get('request_id'), event.get('tool_call_id'))
+        if kind == 'tool-start':
+            args = event.get('arguments')
+            if by := history_mode(tool, args):
+                history_calls[key] = by
+                cleaned['arguments'] = {'by': by}
+            elif tool in ('player_handoff', 'player_finish') and isinstance(args, dict):
+                allowed = ('intent', 'cites', 'report', 'source_ids', 'disposition', 'control_id') if tool == 'player_finish' else ('intent', 'cites')
+                cleaned['arguments'] = {k: args[k] for k in allowed if k in args}
+        elif kind == 'tool-result' and key in history_calls:
+            cleaned['result'] = history_summary(event.get('result'), history_calls.pop(key))
+        elif kind in ('knowledge-delivery', 'knowledge-undelivered') and isinstance(event.get('text'), str):
+            parts = event['text'].split('\n')
+            if len(parts) == 3:
+                try:
+                    body = json.loads(parts[1])
+                except ValueError:
+                    body = None
+                public = _without_private(body)
+                if public != body:
+                    parts[1] = json.dumps(public, separators=(',', ':'), ensure_ascii=False)
                     cleaned['text'] = '\n'.join(parts)
-                    changed = True
-    if not changed:
-        return line, event
-    return (json.dumps(cleaned, separators=(',', ':'), ensure_ascii=False) + '\n').encode('utf-8'), cleaned
+        if cleaned != event:
+            line = (json.dumps(cleaned, separators=(',', ':'), ensure_ascii=False) + '\n').encode()
+        yield line, cleaned
 
 
 def _cut(operations: list[dict], natives: dict[str, list[dict]], collected: set[str],
          lines: list[tuple[bytes, dict | None]], ended: bool) -> tuple[list[dict], list[bytes]]:
     """The included prefix of one actor's operations and its host log, by the module's rule."""
-    agenda_calls: set[tuple[object, object]] = set()
-    lines = [
-        _scrub_agenda_from_delivery(line, event)
-        for line, event in lines
-        if event is None or not _agenda_event(event, agenda_calls)
-    ]
+    lines = list(_scrub_log(lines))
     answered: dict[str, int] = {}
     for index, (_, event) in enumerate(lines):
         if event is not None and event.get('type') == 'tool-result':
@@ -489,6 +489,10 @@ def stage(run: Path, parent: Path, *, transaction_bound: float = TRANSACTION_BOU
     try:
         frozen, excluded, known = _frozen(run)
         captured = {name: _file(run/name) for name in RUN_FILES if (run/name).exists()}
+        if 'manifest.json' in captured:
+            manifest = _json(captured['manifest.json'], str(run/'manifest.json'))
+            if not isinstance(manifest, dict) or manifest.get('schema') != LIVE_PACKAGE_SCHEMA:
+                raise SnapshotError(f'{run}: unsupported live manifest; expected {LIVE_PACKAGE_SCHEMA}')
     except OSError as exc:
         raise SnapshotError(f'{run}: unreadable run directory: {exc}') from exc
     with admitted(run) as taken:

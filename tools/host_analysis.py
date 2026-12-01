@@ -19,7 +19,7 @@ from harness.computer.protocol import ControlError, read_json
 from harness.evaluation.core.metrics import nearest_rank
 from harness.evaluation.core.records import EvaluationError
 from harness.evaluation.core.sources import (DRIVER_SCHEMA, MANIFEST_SCHEMA, RECEIPT_SCHEMA, ArchiveSession,
-    HostTraceUnsupported, accepted_versions, iter_host, run_archive_entry)
+    HostTraceUnsupported, accepted_versions, attempt_purpose, iter_host, run_archive_entry)
 
 MAX_REQUESTS = 200_000
 #: Prompt-size bands in tokens, lower bound inclusive and upper bound exclusive: exactly 20,000 tokens is in the
@@ -144,7 +144,7 @@ def composition_pairs(rows, omitted, notices, calls, results, cuts=()):
     dropped images between the two requests, when a context cut or notice changed the second, or when the reply
     made anything other than one call with one result. Returns `(pairs, left_out)`."""
     pairs, left_out = [], Counter()
-    ids = [key for key in rows if not key.startswith("recall-")]
+    ids = [key for key in rows if rows[key].get("purpose", "player") == "player"]
     for first, second in zip(ids, ids[1:]):
         a, b = rows[first], rows[second]
         usage = a["usage"] or {}
@@ -313,7 +313,7 @@ def overlap_ms(first, second):
 
 def response_by_requests(rows):
     """`response_by_prompt` over request rows: completed responses only; a censored request is not a sample."""
-    rows = [row for row in rows if not row["request_id"].startswith("recall-")]
+    rows = [row for row in rows if row.get("purpose", "player") == "player"]
     return response_by_prompt([(row["observed_ms"], row["prompt_tokens"], row["cost_usd"]) for row in rows if not row["censored"]],
         [row["since_previous_first_tool_result_ms"] for row in rows])
 
@@ -322,7 +322,7 @@ def response_by_endpoint(requests):
     """The same completed player responses, grouped by the reported endpoint label."""
     groups = defaultdict(list)
     for row in requests:
-        if not row["request_id"].startswith("recall-") and not row["censored"] and number(row["observed_ms"]):
+        if row.get("purpose", "player") == "player" and not row["censored"] and number(row["observed_ms"]):
             groups[row["reported_provider"] or "unknown"].append(row)
     return [{"endpoint": label, **response_by_requests(group)} for label, group in sorted(groups.items())]
 
@@ -447,8 +447,8 @@ def analyze_trace(path: Path, tokenizers=None) -> dict:
     context, config, output_sink = [], {}, None
     abort = None
     # An older trace is read only inside the run directory of a session the closed archive index lists.
-    archived = run_archive_entry(run_root(path))
     try:
+        archived = run_archive_entry(run_root(path))
         for parsed in iter_host(path, path.parent.name, entry=archived):
             event, line_number = parsed.fields, parsed.line
             kind, at = parsed.type, event.get("monotonic_ms")
@@ -465,6 +465,7 @@ def analyze_trace(path: Path, tokenizers=None) -> dict:
             if number(at):
                 previous = at
             if kind == "host-start":
+                telemetry_version = event.get("telemetry_version")
                 host_count += 1
                 if host_count > 1:
                     raise ControlError(f"Multiple hosts in one trace; split at original host boundaries: {path}")
@@ -502,8 +503,8 @@ def analyze_trace(path: Path, tokenizers=None) -> dict:
                 identity = event.get("request_id")
                 if not isinstance(identity, str) or not identity or identity in rows or len(rows) >= MAX_REQUESTS:
                     raise ControlError(f"Invalid/duplicate request identity or request bound: {path}:{line_number}")
-                rows[identity] = {"request_id": identity, "start_ms": at, "reported_provider": None,
-                    **{key: event.get(key) for key in ("request_role", "logical_request_id", "payload_bytes", "text_bytes", "image_parts",
+                rows[identity] = {"request_id": identity, "purpose": attempt_purpose(event, telemetry_version), "start_ms": at, "reported_provider": None,
+                    **{key: event.get(key) for key in ("logical_request_id", "payload_bytes", "text_bytes", "image_parts",
                         "image_bytes", "host_inspection_ms", "sdk_after_payload_ms")}}
             elif kind in ("request-fetch-start", "response-headers", "response-first-chunk", "response-complete", "provider-refusal"):
                 row = rows.get(event.get("request_id"))
@@ -574,6 +575,7 @@ def analyze_trace(path: Path, tokenizers=None) -> dict:
     usage_fields = {key: [] for key in ("input", "output", "reasoning", "cacheRead", "cacheWrite")}
     incomplete = unknown_usage = 0
     for row in rows.values():
+        sample = row["purpose"] == "player"
         if row["request_id"] in tail_notices:
             row["tail_notice_kinds"] = tail_notices[row["request_id"]]
         progress = row.get("progress") if isinstance(row.get("progress"), dict) else {}
@@ -588,18 +590,18 @@ def analyze_trace(path: Path, tokenizers=None) -> dict:
         row["observed_ms"] = duration
         if duration is not None:
             requests_intervals.append((row["start_ms"], end))
-            if not row["censored"]:
+            if sample and not row["censored"]:
                 durations.append(duration)
         base = row.get("fetch_ms")
         for key, endpoint in (("headers", row.get("headers_ms")), ("first_body", row.get("first_body_ms")),
                 ("first_reasoning", progress.get("first_reasoning_delta_ms")),
                 ("first_content", progress.get("first_content_delta_ms")),
                 ("first_tool_argument", progress.get("first_tool_argument_delta_ms"))):
-            field_times[key].append(delta(endpoint, base) if clock_valid else None)
+            field_times[key].append(delta(endpoint, base) if clock_valid and sample else None)
         for key, value in (("max_body_gap", progress.get("max_body_chunk_gap_ms")),
                 ("max_semantic_gap", progress.get("max_field_delta_gap_ms")),
                 ("host_inspection", row.get("host_inspection_ms")), ("sdk_after_payload", row.get("sdk_after_payload_ms"))):
-            field_times[key].append(value if clock_valid else None)
+            field_times[key].append(value if clock_valid and sample else None)
         usage = row.get("usage")
         if not isinstance(usage, dict):
             unknown_usage += 1
@@ -607,7 +609,7 @@ def analyze_trace(path: Path, tokenizers=None) -> dict:
             for key in usage_fields:
                 usage_fields[key].append(usage.get(key))
             post_body = delta(end, row.get("first_body_ms")) if clock_valid else None
-            if not row["censored"] and post_body and number(usage.get("output")):
+            if sample and not row["censored"] and post_body and number(usage.get("output")):
                 rate = usage["output"] * 1000 / post_body
                 row["reported_output_per_post_body_second"] = rate
                 rates.append(rate)

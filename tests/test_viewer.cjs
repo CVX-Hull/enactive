@@ -143,7 +143,7 @@ test('Pause is calm until a Pause condition is met; the badge beside Pause opens
   } finally { await page.close(); }
 });
 
-test('Continuity feed: steps, joined cut and briefing, the #1037 badge, coverage waits, deliveries, agenda and reads', {timeout: 45000}, async () => {
+test('Continuity feed: steps, joined cut and briefing, the #1037 badge, coverage waits, deliveries, working state and reads', {timeout: 45000}, async () => {
   const page = await openPage(`${fx.url}#watch`, {width: 1440});
   try {
     await S.ready(page);
@@ -182,10 +182,13 @@ test('Continuity feed: steps, joined cut and briefing, the #1037 badge, coverage
     await S.until(page, () => location.hash === '#memory?version=v2' && document.querySelector('#versions [aria-current="true"] b')?.textContent === 'v2');
     await page.click('[data-nav="watch"]');
     await S.until(page, () => document.querySelector('#story .card'));
-    // Agenda & Reads: the agenda's changes, the knowledge reads, the source re-read and the handoff.
+    // Working State & Reads includes lifecycle metadata, knowledge and source reads, and the handoff.
     await page.click('#story-agenda');
-    await S.until(page, () => document.querySelectorAll('#story .card').length === 12);
-    assert.match(await flat(page, '#story [data-kind="agenda_change"]'), /Agenda · Completed threads cleared 2 threads · 2 active Secure the shelter \(active → paused\) · Find a water source \(cleared\)/);
+    await S.until(page, () => document.querySelectorAll('#story [data-kind="working_state"]').length === 9);
+    const continuity = await flat(page, '#story');
+    assert.match(continuity, /Board commit · cut version 4 · 2 active · 3 cuts · 0 tombstones/);
+    assert.match(continuity, /Reflection · skipped budget · cut pending/);
+    assert.match(continuity, /Board sealed at handoff SHA-256/);
     const source = await flat(page, '#story [data-entry="3010"]');
     assert.match(source, /Look at the earlier frame again\. player claim source re-read player saw as s01 non-clickable/);
     assert.equal(await page.$('#story [data-entry="3010"] a[href*="frame"]'), null, 'the alias the player saw is no link');
@@ -225,8 +228,8 @@ test('the timeline has four lanes, and an alert is the same thing on the timelin
     assert.deepEqual(await page.$$eval('.mark-context line', n => n.map(x => x.getAttribute('class'))), ['covered', 'covered', 'covered', 'covered', 'uncovered']);
     assert.deepEqual(await page.$$eval('.mark-context rect.wait', n => n.map(x => x.classList.contains('active'))), [false, true]);
     assert.equal(await page.$$eval('.mark-memory line.quiet', n => n.length), 1, 'the empty-suppressed delivery is muted');
-    assert.equal(await page.$$eval('.mark-memory line.dot', n => n.length), 7, 'reads and agenda calls are dots');
-    assert.match(await flat(page, '#tl-legend'), /^Actors 2 Cuts 5 \(1 uncovered\) Waits 2 Memory 8 Reads 7 Alerts \d+$/);
+    assert.equal(await page.$$eval('.mark-memory line.dot', n => n.length), 3, 'source and knowledge reads are dots');
+    assert.match(await flat(page, '#tl-legend'), /^Actors 2 Cuts 5 \(1 uncovered\) Waits 2 Memory 8 Reads 3 Alerts \d+$/);
     const shared = await page.evaluate(async () => {
       const {isAlertEntry} = await import('/app/continuity.js');
       const {store} = await import('/app/data.js');
@@ -245,40 +248,28 @@ test('the timeline has four lanes, and an alert is the same thing on the timelin
   } finally { await page.close(); }
 });
 
-test('Working state: the agenda as of the playhead, what a handoff carried, and the version held then', {timeout: 30000}, async () => {
+test('Working state follows the playhead and keeps the knowledge link', {timeout: 30000}, async () => {
   const page = await openPage(`${fx.url}#watch`, {width: 1160, height: 860});
   try {
     await S.ready(page);
-    // Above the fold at 1160 × 860: the stage, the timeline and the dock.
-    assert.ok(await page.$eval('#agenda-dock', n => n.getBoundingClientRect().top < innerHeight), 'the dock is above the fold');
-    assert.ok(await page.$eval('#story', n => n.getBoundingClientRect().left > document.querySelector('.player').getBoundingClientRect().right), 'two columns');
-    const dock = () => flat(page, '#agenda-dock');
-    await S.until(page, () => /PAUSED Secure the shelter/.test(document.getElementById('agenda-dock').innerText.replace(/\s+/g, ' ')));
-    assert.match(await dock(), /as of step \d+ · last change #130 v6 → Memory ACTIVE Make a fire ring PAUSED Secure the shelter$/);
+    await S.until(page, () => /version 4/.test(document.getElementById('working-state-dock')?.innerText || ''));
+    assert.ok(await page.$eval('#working-state-dock', n => n.getBoundingClientRect().top < innerHeight), 'the dock is above the fold');
+    const dock = () => flat(page, '#working-state-dock');
+    assert.match(await dock(), /v6 → Memory version 4 · 2 active · 3 cuts · 0 tombstones · cut$/);
     await scrub(page, 10);
-    await S.until(page, () => /Agenda empty/.test(document.getElementById('agenda-dock').innerText));
-    assert.match(await dock(), /as of step 10 v1 → Memory Agenda empty \(0 threads · 0 cuts\)$/);
+    await S.until(page, () => /No state recorded/.test(document.getElementById('working-state-dock').innerText));
+    assert.match(await dock(), /as of step 10 v1 → Memory No state recorded$/);
     await scrub(page, 60);
-    await S.until(page, () => /last change #50/.test(document.getElementById('agenda-dock').innerText));
-    assert.match(await dock(), /v2 → Memory ACTIVE Secure the shelter DONE Find a water source$/);
-    await scrub(page, 80);
-    await S.until(page, () => document.getElementById('dock-carried'));
-    assert.match(await text(page, '#dock-carried'), /^carried at handoff #75 · 001 → 002$/);
-    assert.equal(await page.$$eval('#agenda-threads .tag.carry', n => n.length), 2);
-    await scrub(page, 95);
-    await S.until(page, () => !document.getElementById('dock-carried') && /Make a fire ring/.test(document.getElementById('agenda-dock').innerText));
+    await S.until(page, () => /version 2/.test(document.getElementById('working-state-dock').innerText));
+    assert.match(await dock(), /v2 → Memory version 2 · 1 active · 1 cuts · 1 tombstones · reflection$/);
+    assert.equal(await page.$('#agenda-dock'), null);
     await page.click('#dock-version');
     await S.until(page, () => location.hash === '#memory?version=v2');
-    // A run whose player never used its agenda says so.
-    await S.pick(page, 'aidA1');
-    await go(page, '#watch');
-    await S.until(page, () => /player_agenda unused/.test(document.getElementById('agenda-dock')?.innerText || ''), null, 15000);
-    assert.match(await text(page, '#agenda-empty'), /^Agenda empty \(0 threads · 0 cuts\) — player_agenda unused$/);
     assert.deepEqual(page.problems, []);
   } finally { await page.close(); }
 });
 
-test('Step Inspector: opens by button or key, sits below the bar, shows the agenda at the request, loads the context on request', {timeout: 30000}, async () => {
+test('Step Inspector: opens by button or key, sits below the bar, shows working state at the request, loads the context on request', {timeout: 30000}, async () => {
   const page = await openPage(`${fx.url}#watch`, {width: 1440});
   try {
     await S.ready(page);
@@ -288,7 +279,7 @@ test('Step Inspector: opens by button or key, sits below the bar, shows the agen
     const body = await text(page, '#inspector');
     for (const value of ['player claim', 'computer_input', 'delivered', 'Operation completed; application effect is not certified', 'Uncached input', 'Cache read', 'Cache write', 'Output tokens', '$0.01', 'endpoint-', 'request-', 'call-', 'Source', 'Service tier'])
       assert.ok(body.toLowerCase().includes(value.toLowerCase()), value);
-    assert.match(await flat(page, '#inspect-agenda'), /Agenda at this request player claim player_agenda paused Secure the shelter active Make a fire ring Last changed at step 130 \(clear completed\)\./i);
+    assert.match(await flat(page, '#inspect-working-state'), /Working state at this request recorded host trace version 4 · 2 active/);
     assert.match(await text(page, '#inspect-arguments'), /"key": "ENTER"/);
     const asked = async () => (await fx.state()).view_requests.filter(r => /\/context\//.test(r)).length;
     const before = await asked();
@@ -423,7 +414,7 @@ test('Memory: articles, facts, citations and a frame that opens Watch', {timeout
   } finally { await page.close(); }
 });
 
-test('Memory: Usage & Claims shows reads, the source alias with the real run, hints, finishes and the carried agenda', {timeout: 30000}, async () => {
+test('Memory: Usage & Claims shows reads, the source alias with the real run, hints, finishes and handoffs', {timeout: 30000}, async () => {
   const page = await openPage(`${fx.url}#memory/usage`, {width: 1440});
   try {
     await S.ready(page);
@@ -437,8 +428,8 @@ test('Memory: Usage & Claims shows reads, the source alias with the real run, hi
     assert.match(source, /Original frame \(ceil08\)/, 'the anchor names the real run');
     assert.ok(await page.$('[data-call="player_knowledge_query"]') && await page.$('[data-call="player_knowledge_read"]'));
     assert.match(await flat(page, '.knowledge-reader'), /Player finish claims \(unverified\)/);
-    await S.until(page, () => document.querySelector('[data-carried-agenda]'));
-    assert.match(await flat(page, '.handoff-detail'), /Handoff at step 75 .*Carried agenda player claim player_agenda done Find a water source active Secure the shelter/i);
+    await S.until(page, () => document.querySelector('.handoff-detail'));
+    assert.equal(await page.$('[data-carried-agenda]'), null);
     assert.deepEqual(page.problems, []);
   } finally { await page.close(); }
 });
@@ -520,7 +511,7 @@ test('Diagnostics: four cards, honest spend parts, the context chart, costliest 
     assert.doesNotMatch(spend, /recall|\$0\.00/i, 'no recall row on a run that made no recall request, and no silent zero');
     assert.match(await page.$eval('#kpi-spend [data-exact]', n => n.dataset.exact), /^\d\.\d{4}$/, 'the exact provider text is kept');
     assert.match(await flat(page, '#kpi-context'), /32\.8k tok p50 prompt · max 49\.9k · latest 35\.0k .*Cache hit share 93\.1% Applied cuts 5 · 4 covered · 1 uncovered \(#1037\) · 1 rescue Held back 2 Coverage waits 2 · longest \d+ s · peak 63\.2k tok · 1 holding now Tail notices 2 Knowledge deliveries 11 · head v6/);
-    assert.match(await flat(page, '#kpi-routing'), /endpoint-a most responses .*Player tier default \d+ · flex \d+ Curator tier flex 4 · default 1 Requests \d+ player input latency p50 433 · p95 1698 ms/);
+    assert.match(await flat(page, '#kpi-routing'), /endpoint-a most responses .*Player tier default \d+ · flex \d+ Curator tier flex 4 · default 1 Requests \d+ player · 2 reflection input latency p50 433 · p95 1698 ms/);
     assert.match(await flat(page, '#kpi-custody'), /2\.11 game h censored \(budget\) derived live The custodian writes its receipt when the run ends\. Evaluator core 4/);
     assert.match(await flat(page, '#ctx-legend'), /^5 applied cuts \(1 uncovered\) · 2 coverage waits · 1 handoff$/);
     // The sawtooth draws holds as bands, covered cuts teal, uncovered ones amber, and handoffs as dividers.
@@ -556,7 +547,7 @@ test('Diagnostics: four cards, honest spend parts, the context chart, costliest 
     await S.until(page, () => document.querySelector('#more-metrics .dbody'));
     const metrics = await flat(page, '#more-metrics');
     assert.doesNotMatch(metrics, /\{|\}|"excluded"|null/);
-    for (const pattern of [/Knowledge deliveries/, /Context uncovered cuts/i, /Agenda calls/i, /Source reads ancestor reads/i, /retry share .*none \(aborts 0|retry share[^·]*none/i])
+    for (const pattern of [/Knowledge deliveries/, /Context uncovered cuts/i, /Working state commits/i, /Source reads ancestor reads/i, /retry share .*none \(aborts 0|retry share[^·]*none/i])
       assert.match(metrics, pattern);
     const tools = await page.evaluate(async () => (await import('/app/continuity.js')).TOOL_LABELS);
     for (const tool of ['computer_input', 'computer_observe', 'computer_result', 'player_knowledge_query', 'player_knowledge_read', 'player_source', 'player_agenda', 'player_hint', 'player_handoff', 'player_finish'])
@@ -713,8 +704,8 @@ test('All runs: the lineage, its admissions read on request, and the stores the 
     await S.until(page, () => document.querySelectorAll('#lineage-ceiling-line .lineage-table tbody tr').length === 3 && !/…/.test(document.querySelector('#lineage-ceiling-line').innerText));
     assert.ok((await fx.state()).view_requests.filter(r => r.endsWith('/summary')).length >= before + 3, 'each admission\'s summary is read once opened');
     const rows = await page.$$eval('#lineage-ceiling-line tbody tr', n => n.map(r => r.innerText.replace(/\s+/g, ' ').trim()));
-    assert.match(rows[0], /^a01 · ceil07 final 0\.61 0\.61 ~\$\d\.\d\d est — none$/);
-    assert.match(rows[2], /^a03 · ceil09 live 2\.11 2\.75 \$\d\.\d\d v6 2 threads$/);
+    assert.match(rows[0], /^a01 · ceil07 final 0\.61 0\.61 ~\$\d\.\d\d est — —$/);
+    assert.match(rows[2], /^a03 · ceil09 live 2\.11 2\.75 \$\d\.\d\d v6 —$/);
     await page.click('#lineage-ceiling-line tbody tr:nth-child(2) button.link');
     await S.until(page, session => location.hash === '#watch' && document.getElementById('runpick').value === session, S.SESSIONS.ceil08);
     assert.deepEqual(page.problems, []);
