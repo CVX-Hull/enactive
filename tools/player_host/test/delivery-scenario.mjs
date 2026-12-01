@@ -90,7 +90,7 @@ export async function deliveryScenario(directory, overrides = {}) {
         enabled_tools:overrides.enabledTools ?? ['computer_input','player_knowledge_read','player_knowledge_query'],startup_timeout_sec:5,tool_timeout_sec:2},
       fetch:async (_url,init) => {
         const payload = JSON.parse(init.body);payloads.push(payload);
-        if (payload.response_format) return overrides.reflectionFetch(payload,init);
+        if (payload.tool_choice === 'none') return overrides.reflectionFetch(payload,init);
         player++;
         if (overrides.playerFetch) return overrides.playerFetch(player,init);
         if (player === 2) return reply(null,[['player_knowledge_read',{id_or_title:'article-b'}]]);
