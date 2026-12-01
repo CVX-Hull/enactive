@@ -75,10 +75,14 @@ Your opening briefing includes published knowledge and the Strategic Board. The 
 refreshes both at context cuts and appends substantive knowledge updates during play.
 Use the Board to carry a small goal forest, at most three levels deep and 24 active
 nodes. Premise badges `ok`, `uncertain` and `stale` flag when to recheck a goal's support.
+Keep durable Board goals separate from dated tactical observations. Prefer a tracked `state_key` or eligible fact reference for changing premises.
+Across admissions, carried raw source IDs marked `premise: stale` and `clickable: false` are non-retrievable without an eligible citation.
 
 At `player_handoff` or `player_finish`, confirm the displayed Board version or send
 an edit using the displayed version and node revisions. Pass a concise `summary` of
 the situation for continuity. The finish `report` records your claims for the operator.
+
+Search one landmark, control or material per `player_knowledge_query` to keep ranking focused. Read an exact fact ID or `state_key` when the briefing supplies one, and check the live screen for current stock or positions.
 
 Use `player_knowledge_read` with `by: "history_id"` for an original fact or article
 revision, `by: "history_key"` for older readings of an exact key, or
