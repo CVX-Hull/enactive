@@ -162,9 +162,12 @@ Codex CLI 0.172.0, Claude Code 2.1.329 and Antigravity CLI 1.5.18. The
 on repository tasks. Evidence recorded before this change came from earlier starts with
 sandboxes, permission limits or file-only wrappers; it describes those starts, not these.
 
-All three coding agents run on their automatic mode for every role, by the owner's
+All three coding agents are configured to request automatic mode for every role, by the owner's
 decision of 26 November 2026
-([decision log](../decisions/owner-decisions.md#all-harnesses-on-auto-with-lightweight-accident-checks)).
+([decision log](../decisions/owner-decisions.md#all-harnesses-on-auto-with-lightweight-accident-checks));
+on Antigravity CLI `1.5.20`, `--mode auto` warns that auto mode is unavailable for this
+account and falls back to default mode while still executing shell commands
+([availability check](../acceptance/2026-11-30-antigravity-availability-and-pricing-1011.md)).
 
 | Role | Codex | Claude Code | Antigravity |
 | --- | --- | --- | --- |
@@ -301,7 +304,7 @@ behind after the session ends, the incoming lead brings it up to date under the
 
 ## Per-user activation
 
-Delegated starts through `tools/delegate.py` run all three coding agents in automatic mode;
+Delegated starts through `tools/delegate.py` request automatic mode for all three coding agents (see [starting a delegate](#starting-a-delegate-on-any-coding-agent) for the Antigravity CLI `1.5.20` fallback warning);
 interactive sessions use whatever approval mode the owner sets in each host. The repository
 tracks no permission allowlists, and the project never edits user settings outside the
 repository ([decision log](../decisions/owner-decisions.md#all-harnesses-on-auto-with-lightweight-accident-checks)).
