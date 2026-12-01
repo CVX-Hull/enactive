@@ -529,6 +529,17 @@ bytes into the new package and hash them again. An archived session cannot
 supply a live continuation. A retained source pin remains on the Board even if
 its PNG is unavailable, subject to the host's
 [source pin classification](../contracts/player-host.md#strategic-board).
+
+Before native launch, under the target lock, the custodian verifies both
+manifest-pinned Resume sidecars, the summary's successor session and Board
+digest, the predecessor session shared with the expected fingerprint, the
+envelope deadline, and the prepared userdir against that fingerprint. The
+driver uses the verified persistence mode for the
+[first actor's closure note](../contracts/player-host.md#request-stability-and-tail-notices).
+The sidecar digest checks bind that note to the closed custody session so it
+cannot excuse an unrelated delivery fault. This addresses
+[R-REPEATED-INPUT](../risks.md#operating-risks) with two sidecar hashes at launch.
+
 Resume retains configured reflection ceilings only when the fresh allowance
 can fund the sub-cap and ending reserve. An unlaunched successor occupies the
 next admission slot and blocks rebuilding from the predecessor until removed.

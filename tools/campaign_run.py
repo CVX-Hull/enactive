@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 from decimal import Decimal
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -72,6 +73,42 @@ def close_store(directory: Path,session: str,close,attempt) -> None:
     if descriptor is not None:attempt('curator_read_release',lambda:os.close(descriptor))
 
 
+def _verify_resume_launch(directory: Path, profile: dict, *, require_userdir_fingerprint: bool) -> str | None:
+    """Return the verified persistence mode while the owner holds the launch lock."""
+    expected = directory / EXPECTED_FINGERPRINT
+    summary = directory / RESUME_SUMMARY
+    initial_files = profile['initial_files']
+    if not (summary.exists() or summary.is_symlink() or str(summary) in initial_files):
+        if expected.exists() or expected.is_symlink():
+            verify_userdir_fingerprint(expected, prepared_userdir(profile), root=ROOT,
+                                       frozen_sha256=initial_files.get(str(expected)))
+        elif require_userdir_fingerprint:
+            raise ValueError(f'Missing required {EXPECTED_FINGERPRINT}')
+        return None
+
+    if summary.is_symlink() or not summary.is_file():
+        raise ValueError(f'Invalid {RESUME_SUMMARY}')
+    raw = summary.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != initial_files.get(str(summary)):
+        raise ValueError(f'{RESUME_SUMMARY}: missing manifest pin or frozen bytes differ')
+    resume = strict_loads(raw)
+    if (not isinstance(resume, dict) or resume.get('schema') != RESUME_SCHEMA
+            or resume.get('session') != profile['session']
+            or resume.get('predecessor_session') == profile['session']
+            or resume.get('working_state_sha256') != profile['files']['working-state.json']
+            or resume.get('persistence_mode') not in ('native-exit-zero', 'save-to-title')):
+        raise ValueError(f'Invalid or mismatched {RESUME_SUMMARY}')
+    check_envelope_deadline(resume['spend']['deadline_utc'], wall_seconds=profile['wall_seconds'])
+
+    if str(expected) not in initial_files:
+        raise ValueError(f'{EXPECTED_FINGERPRINT}: missing manifest pin')
+    fingerprint = verify_userdir_fingerprint(expected, prepared_userdir(profile), root=ROOT,
+        frozen_sha256=initial_files[str(expected)])
+    if resume.get('predecessor_session') != fingerprint['session']:
+        raise ValueError(f'{RESUME_SUMMARY}: predecessor session differs from {EXPECTED_FINGERPRINT}')
+    return resume['persistence_mode']
+
+
 def run_campaign(directory: Path, *, require_userdir_fingerprint: bool=False) -> dict:
     directory=directory.resolve(strict=True)
     profile,route,target=preflight(directory)
@@ -112,23 +149,8 @@ def run_campaign(directory: Path, *, require_userdir_fingerprint: bool=False) ->
     previous={sig:signal.signal(sig,cancel) for sig in (signal.SIGINT,signal.SIGTERM)}
     try:
         owner.reserve()
-        expected=directory/EXPECTED_FINGERPRINT
-        summary=directory/RESUME_SUMMARY
-        if summary.exists() or summary.is_symlink():
-            if summary.is_symlink() or not summary.is_file():
-                raise ValueError(f'Invalid {RESUME_SUMMARY}')
-            resume_summary=strict_loads(summary.read_bytes())
-            if (not isinstance(resume_summary,dict) or resume_summary.get('schema')!=RESUME_SCHEMA
-                    or resume_summary.get('session')!=profile['session']
-                    or resume_summary.get('working_state_sha256')!=profile['files']['working-state.json']):
-                raise ValueError(f'Invalid or mismatched {RESUME_SUMMARY}')
-            check_envelope_deadline((resume_summary.get('spend') or {}).get('deadline_utc'),
-                wall_seconds=profile['wall_seconds'])
-        if expected.exists() or expected.is_symlink():
-            verify_userdir_fingerprint(expected,prepared_userdir(profile),root=ROOT,
-                frozen_sha256=profile.get('initial_files',{}).get(str(expected)))
-        elif require_userdir_fingerprint or summary.exists() or summary.is_symlink():
-            raise ValueError(f'Missing required {EXPECTED_FINGERPRINT}')
+        verified_resume_mode = _verify_resume_launch(directory, profile,
+            require_userdir_fingerprint=require_userdir_fingerprint)
         # Unsupported selected player stores reject before a native child exists.
         player_path=Path(profile['player_store']);player_path.parent.mkdir(parents=True,exist_ok=True)
         memory=Journal(player_path)
@@ -163,7 +185,7 @@ def run_campaign(directory: Path, *, require_userdir_fingerprint: bool=False) ->
         # A package that delivers newer knowledge versions reads them where the curator runner leaves them.
         live_updates=directory/RUNNER_DIRECTORY/DELIVERED_DIRECTORY if profile['live_knowledge_updates'] else None
         driver=run_hosts(directory,profile,route,application,secret,stopped,deadline,live_updates,
-            native_exit_zero=close_native)
+            native_exit_zero=close_native,verified_resume_mode=verified_resume_mode)
         report['driver']=driver
         report['deciding_hosts_quiescent']=all(r['cleanup']['process_absent'] and r['cleanup']['group_absent'] for r in driver['actors'])
         report['outcome']=driver['outcome']

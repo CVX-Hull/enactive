@@ -335,6 +335,7 @@ def test_driver_launches_selected_host_without_experimental_prompt_additions(tmp
     launched=json.loads((tmp_path/'actors/001/host-process.json').read_text())['argv']
     assert launched[:3]==[*profile['host']['argv'],'run']
     assert (tmp_path/'actors/001/player-final.txt').read_text()=='report\n'
+    assert 'Verified Resume closure.' not in (tmp_path/'actors/001/prompt.txt').read_text()
     assert result['ending_request'] is None
 
 

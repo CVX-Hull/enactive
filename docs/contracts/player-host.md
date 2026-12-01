@@ -596,6 +596,19 @@ handoff successor and a new admission's first actor, with no provider call:
   gets the same system prompt and the same tool table, so they are byte-identical
   across actors. The final actor keeps `player_handoff`. An actor's own session and
   actor IDs (audit data granting no authority) are in the first user message.
+- **Verified Resume closure.** After [locked launch verification](../operations/campaign-run.md#clean-stop-resume),
+  the driver adds one note to the new admission's first actor prompt before
+  hashing the actor inputs. The note distinguishes independently verified
+  native exit zero without a forced signal from explicit operator attestation
+  of save-to-title persistence. Both modes report the verified userdir
+  fingerprint match. The note scopes predecessor-only shutdown tasks and
+  unknown quit-delivery blockers on the carried Strategic Board to the closed
+  admission. It forbids replay of prior input and directs the actor to observe
+  the current screen, reassess actionable survival goals, and update the Board
+  through its ordinary lifecycle. The package prompt stays byte-identical and
+  the Board carries over byte for byte. Later actors in the same admission
+  receive their own handoff context and Board. Current-session delivery and
+  stop rules apply throughout the admission.
 - **Session affinity.** The host gives its provider serializer one session identifier
   per mechanical session, a digest of the session ID that every actor of the session
   shares, recorded as `session_affinity_id` in `host-start`. For a route whose provider takes a

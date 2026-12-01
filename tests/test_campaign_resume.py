@@ -3,20 +3,24 @@ from __future__ import annotations
 
 from argparse import Namespace
 import fcntl
+import hashlib
 import json
 from pathlib import Path
 import subprocess
+import threading
 import time
+from unittest.mock import Mock
 
 import pytest
 
 from harness.computer.channel import NATIVE_EOF_REASON
 from harness.computer.protocol import ControlError
+from harness.computer.runtime import ComputerRuntime
 from harness.computer.store import SessionStore
 from harness.curator.knowledge import Repository
 from harness.jsonio import file_sha256
 from tests.test_campaign_run import git, package
-from tools import campaign_package, campaign_resume as resume
+from tools import campaign_package, campaign_resume as resume, campaign_run
 from tools.curator_host import shadow
 from tools.player_working_state import empty_working_state, serialize_working_state
 
@@ -262,18 +266,284 @@ def make_last_delivery(run, status, reason):
                                                                                       status=status, reason=reason)),))
 
 
-@pytest.mark.parametrize('mode', ['native-exit-zero', 'save-to-title'])
-def test_resume_accepts_the_two_declared_persistence_modes(tmp_path, clean_admission, mode):
-    args, _, receipt, userdir, _ = clean_admission
-    args.persistence_mode = mode
-    if mode == 'native-exit-zero':
+@pytest.fixture
+def wave2_board():
+    # Exact compact v7 from #1104's Admission 1 seal. Keep the byte digest
+    # from the record so the regression runs without a local evidence archive.
+    session = 'f6a80b3d215fc5021688b56605cdf5aa'
+
+    def node(identity, revision, title, status, band, kind, ref, blocker=None):
+        return dict(id=identity, rev=revision, title=title, parent=None, join=None, status=status,
+                    band=band, group=None, after=[], blocker=blocker, refs=[dict(kind=kind, id=ref)],
+                    retained_after=[], retained_children=[], terminal_cut=None)
+
+    data = serialize_working_state(dict(empty_working_state(), version=7, cut_count=5, next_id=4,
+        situation_rev=2, situation=(
+            'El Porvenir: Morgan Reed saved to title at Spring day 61 2:46:46 PM in the field with Wilbur '
+            'after killing a crowbar feral. Torso heavily injured and bandaged, distressing pain, peckish. '
+            'Save returned to title showing El Porvenir (1). Native quit confirmation was sent but delivery '
+            'remains unknown; original operation collected without replay.'), nodes=[
+        node('b1', 2, 'Treat injuries and carefully return with Wilbur to shelter A-23',
+             'in_progress', 'critical', 'source_id', f'{session}-22689'),
+        node('b2', 1, 'Obtain sustainable clean water and resume useful work after rest when feasible',
+             'open', 'committed', 'fact_id', 'hot-water-spilled-and-bottled'),
+        node('b3', 2, 'Save to title observed; native Quit confirmation delivery unknown',
+             'blocked', 'committed', 'source_id', f'{session}-23342',
+             dict(stop_when='Quit confirmation delivery cannot be determined and no input may be replayed',
+                  recheck_when='Only if original operation receives a late receipt'))]))
+    assert hashlib.sha256(data).hexdigest() == '82ea6d72c9d67fe485c04056c65c0cc6b8486d23ca19e7ef7546ddffb6887478'
+    return data
+
+
+def offline_resume_launch(monkeypatch, root, *, host=None, runtime=None, application=None, on_reserve=None):
+    owner = Mock(channel=None, process=Mock(pid=4242))
+    if on_reserve is not None:
+        owner.reserve.side_effect = on_reserve
+
+    def preflight(directory):
+        profile, route, target = campaign_package.preflight(directory)
+        if host is not None:
+            profile['host'] = host
+        return profile, dict(route, api_key_env='FIXTURE_KEY', model=dict(route['model'], name='fixture')), target
+
+    def close(before_unlock):
+        result = dict(native_absence_verified=True, normal_native_exit_zero=True,
+                      native=dict(returncode=0, signals=[]))
+        before_unlock(result)
+        return result
+
+    owner.close.side_effect = close
+    if runtime is not None:
+        def start():
+            owner.channel = runtime.channel
+            return owner.channel
+
+        owner.start.side_effect = start
+    monkeypatch.setattr(campaign_run, 'ROOT', root)
+    monkeypatch.setattr(campaign_run, 'preflight', preflight)
+    monkeypatch.setattr(campaign_run, 'OwnedTarget', Mock(return_value=owner))
+    monkeypatch.setattr(campaign_run, 'ComputerRuntime', Mock(return_value=runtime))
+    monkeypatch.setattr(campaign_run, 'Application', Mock(return_value=application))
+    monkeypatch.setattr(campaign_run, 'serve', Mock(return_value=(Mock(), Mock())))
+    monkeypatch.setenv('FIXTURE_KEY', 'fixture-secret')
+    return owner
+
+
+def run_offline_actors(directory, root, monkeypatch, *, active_unknown=False):
+    import shutil
+
+    from tests.test_campaign_player import driver_case, fence_on_host_settlement
+
+    profile = read(directory / 'manifest.json')
+    staged = root / directory.name
+    staged.mkdir()
+    fixture, _, app = driver_case(staged, two_actors=True, session=profile['session'])
+    adapter = staged / 'adapter.py'
+    script = adapter.read_text().replace(
+        "board.update(situation='unfinished work', situation_rev=1, version=1)",
+        "board.update(situation='unfinished work', situation_rev=board['situation_rev']+1, version=board['version']+1)")
+    if active_unknown:
+        script = script.replace("handoff = 'HANDOFF_RACE' in prompt and flags['--actor-id'] == 'a'*32", 'handoff = False')
+        fence_on_host_settlement(monkeypatch, app.runtime, 'Active input delivery unknown')
+    adapter.write_text(script)
+    contexts = directory / 'handoff-contexts'
+    shutil.copytree(app.context_directory, contexts)
+    app.context_directory = contexts
+    app.runtime.stop.side_effect = lambda reason: app.runtime.channel.stopped.set()
+    app.runtime.store.close = Mock()
+    owner = offline_resume_launch(monkeypatch, root, host=fixture['host'], runtime=app.runtime, application=app)
+    with git():
+        report = campaign_run.run_campaign(directory)
+    assert [call[0] for call in owner.method_calls[:2]] == ['reserve', 'start'], report
+    return report, app
+
+
+@pytest.mark.parametrize('mode', ['native-exit-zero', 'save-to-title', 'active-unknown'])
+def test_verified_resume_frames_only_actor_one_and_preserves_exact_board(tmp_path, clean_admission, wave2_board,
+                                                                  monkeypatch, mode):
+    args, profile, receipt, userdir, _ = clean_admission
+    active_unknown = mode == 'active-unknown'
+    args.persistence_mode = 'native-exit-zero' if active_unknown else mode
+    if args.persistence_mode == 'native-exit-zero':
         make_last_delivery(args.run, 'unknown', NATIVE_EOF_REASON)
     else:
         receipt['normal_native_exit_zero'] = False
         receipt['cleanup']['native'] = dict(returncode=-15, signals=['SIGTERM'])
-        rebind(args.run, receipt, userdir, root=tmp_path)
+    prompt = args.run / 'prompt.txt'
+    prompt.write_text('Frozen mission HANDOFF_RACE')
+    profile['files'][prompt.name] = file_sha256(prompt)
+    put(args.run / 'manifest.json', profile)
+    for name in ('watch-start.json', 'watch-terminal.json'):
+        path = args.run / name
+        put(path, dict(read(path), manifest_sha256=file_sha256(args.run / 'manifest.json')))
+    final = args.run / 'working-state-final.json'
+    for path in (final, args.run / 'actors/001' / final.name):
+        path.write_bytes(wave2_board)
+    digest = file_sha256(final)
+    receipt['driver']['actors'][0]['player_finish']['working_state_sha256'] = digest
+    provenance = args.run / resume.WORKING_STATE_PROVENANCE
+    put(provenance, dict(read(provenance), working_state_sha256=digest))
+    rebind(args.run, receipt, userdir, root=tmp_path)
+
+    operations_before = file_sha256(args.run / 'session.sqlite3')
     with git():
-        assert resume.build_resume(args, root=tmp_path)['persistence_mode'] == mode
+        summary = resume.build_resume(args, root=tmp_path)
+    assert summary['persistence_mode'] == args.persistence_mode
+    successor = args.out
+    report, app = run_offline_actors(successor, tmp_path, monkeypatch, active_unknown=active_unknown)
+    assert (successor / 'working-state.json').read_bytes() == wave2_board
+    assert (successor / 'prompt.txt').read_bytes() == prompt.read_bytes()
+    first = successor / 'actors/001'
+    assert (first / 'working-state.json').read_bytes() == wave2_board
+    frozen = read(first / 'frozen.json')['files']
+    assert frozen['prompt.txt'] == file_sha256(first / 'prompt.txt')
+    assert frozen['working-state.json'] == digest
+    note = (first / 'prompt.txt').read_text()
+    assert note.count('Verified Resume closure.') == 1
+    for text in ('predecessor custody closed cleanly', 'prior-session unknown quit-delivery blockers',
+                 'historical to the closed admission', 'Never replay prior input',
+                 'observe the current screen', 'reassess actionable survival goals',
+                 'through its ordinary lifecycle', 'prepared userdir fingerprint matches'):
+        assert text in note
+    assert ('normal native exit zero, no forced signal, and native process absence' in note) == (
+        args.persistence_mode == 'native-exit-zero')
+    assert ('explicitly attested save-to-title' in note) == (mode == 'save-to-title')
+    assert file_sha256(args.run / 'session.sqlite3') == operations_before
+
+    second = successor / 'actors/002'
+    if active_unknown:
+        assert report['outcome'] == 'interrupted', report
+        assert report['driver']['actors'][0]['interruption']['stop']['reason'] == 'Active input delivery unknown'
+        app.runtime.store.operation.assert_not_called()
+        assert not second.exists()
+        assert not (successor / final.name).exists()
+        return
+
+    assert report['outcome'] == 'player_task_complete_unassessed', report
+    assert 'Verified Resume closure.' not in (second / 'prompt.txt').read_text()
+    assert read(second / 'frozen.json')['files']['prompt.txt'] == file_sha256(second / 'prompt.txt')
+    assert read(second / 'working-state.json')['nodes'] == json.loads(wave2_board)['nodes']
+    assert (second / 'working-state.json').read_bytes() == (first / final.name).read_bytes() != wave2_board
+    app.runtime.store.operation.assert_called_once_with('d' * 32, 'a' * 32)
+
+    # Close the fake runtime's evidence so the real builder can package another
+    # admission from the actual driver's final Board and original mission prompt.
+    session = summary['session']
+    manifest_digest = file_sha256(successor / 'manifest.json')
+    put(successor / 'watch-start.json', dict(schema='campaign-watch-start/4', session=session,
+                                           manifest_sha256=manifest_digest))
+    put(successor / 'watch-terminal.json', dict(schema='campaign-watch-terminal/4', session=session,
+        reason='custodian_terminal', terminal_coverage_verified=True, cleanup_verified=True,
+        custodian_receipt_unchanged=True, manifest_unchanged=True, manifest_sha256=manifest_digest,
+        custodian_receipt=report))
+    channel = Mock(stopped=threading.Event())
+    runtime = ComputerRuntime(successor, session, channel, Mock(), time.monotonic() + 100, profile['limits'])
+    try:
+        actor = runtime.add_actor()
+        with pytest.raises(ControlError, match='Unknown original operation for this actor'):
+            runtime.result(actor['actor_id'], f'{2:032x}')
+        assert not channel.mock_calls
+    finally:
+        runtime.store.close()
+    args.run, args.out = successor, successor.with_name('third')
+    args.persistence_mode, args.max_admissions = 'native-exit-zero', 3
+    with git():
+        assert resume.build_resume(args, root=tmp_path)['predecessor_session'] == session
+    assert (args.out / 'prompt.txt').read_bytes() == prompt.read_bytes()
+    next_report, _ = run_offline_actors(args.out, tmp_path, monkeypatch)
+    assert next_report['outcome'] == 'player_task_complete_unassessed', next_report
+    assert (args.out / 'actors/001/prompt.txt').read_text().count('Verified Resume closure.') == 1
+
+
+def test_sealed_v7_pins_keep_live_premises_and_ancestor_disclosure_rules(wave2_board):
+    # Both source IDs are indexed for the successor, as in #1104. The admitted
+    # world-bound knowledge cites neither of them and the water fact is active.
+    projection = subprocess.run(['node', '--input-type=module', '--eval', '''
+        import {readFileSync} from 'node:fs';
+        import {boardEvidence, boardProjection, classifySourcePins, parseWorkingState}
+            from './tools/player_host/working-state.mjs';
+        const board = parseWorkingState(readFileSync(0));
+        const ids = board.nodes.flatMap(node => node.refs.filter(ref => ref.kind === 'source_id').map(ref => ref.id));
+        const knowledge = {facts: [{id: 'hot-water-spilled-and-bottled', scope: {world: 'Wilderness'},
+            branch_relation: 'same', lifecycle_state: 'active', citation_source_ids: []}], history: {replaced: {}}};
+        const pins = classifySourcePins(ids, {session: 'b'.repeat(32), indexed: new Set(ids), knowledge});
+        const view = boardProjection(board, boardEvidence(knowledge, pins.provenance));
+        process.stdout.write(JSON.stringify({rows: view.rows, recent: view.recent_terminal,
+            retrievable: [...pins.retrievable], retained: [...pins.retained]}));
+    '''], input=wave2_board, capture_output=True, check=True, cwd=Path(__file__).resolve().parents[1])
+    view = json.loads(projection.stdout)
+    injury, water, shutdown = view['rows']
+    assert (injury['id'], injury['status']) == ('b1', 'in_progress')
+    assert (water['id'], water['status']) == ('b2', 'open')
+    assert (shutdown['id'], shutdown['status']) == ('b3', 'blocked')
+    assert not view['recent'] and not view['retrievable']
+    for row, capture in ((injury, '22689'), (shutdown, '23342')):
+        ref, = row['refs']
+        assert ref['id'] in view['retained'] and ref['id'].endswith('-' + capture)
+        assert ref['premise'] == 'stale' and ref['clickable'] is False
+    assert water['refs'] == [dict(kind='fact_id', id='hot-water-spilled-and-bottled', premise='ok')]
+
+
+@pytest.mark.parametrize('fault, match', [
+    ('foreign-predecessor', 'predecessor session differs'),
+    ('foreign-successor', 'mismatched resume-summary.json'),
+    ('foreign-board', 'mismatched resume-summary.json'),
+    ('invalid-mode', 'mismatched resume-summary.json'),
+    ('expired-deadline', 'Envelope deadline has expired'),
+    ('unpinned-summary', 'resume-summary.json: missing manifest pin'),
+    ('unpinned-fingerprint', 'expected-userdir-fingerprint.json: missing manifest pin'),
+    ('tampered-summary', 'resume-summary.json: missing manifest pin or frozen bytes differ'),
+    ('tampered-fingerprint', 'frozen fingerprint bytes differ'),
+    ('invalid-fingerprint', 'invalid fingerprint identity, lock attestation or receipt binding'),
+    ('changed-userdir', 'prepared userdir differs'),
+])
+def test_locked_resume_verification_refuses_before_native_or_actor(tmp_path, clean_admission, monkeypatch, fault, match):
+    args, _, _, userdir, _ = clean_admission
+    with git():
+        resume.build_resume(args, root=tmp_path)
+    manifest_path = args.out / 'manifest.json'
+    manifest = read(manifest_path)
+    summary_path = args.out / resume.RESUME_SUMMARY
+    fingerprint_path = args.out / resume.EXPECTED_FINGERPRINT
+    summary = read(summary_path)
+
+    def freeze(path, value):
+        put(path, value)
+        manifest['initial_files'][str(path)] = file_sha256(path)
+
+    if fault == 'foreign-predecessor':
+        freeze(summary_path, dict(summary, predecessor_session='d' * 32))
+    elif fault == 'foreign-successor':
+        freeze(summary_path, dict(summary, session='d' * 32))
+    elif fault == 'foreign-board':
+        freeze(summary_path, dict(summary, working_state_sha256='d' * 64))
+    elif fault == 'invalid-mode':
+        freeze(summary_path, dict(summary, persistence_mode='unsupported'))
+    elif fault == 'expired-deadline':
+        freeze(summary_path, dict(summary, spend=dict(summary['spend'], deadline_utc='2000-01-01T00:00:00Z')))
+    elif fault == 'unpinned-summary':
+        del manifest['initial_files'][str(summary_path)]
+    elif fault == 'unpinned-fingerprint':
+        del manifest['initial_files'][str(fingerprint_path)]
+    elif fault == 'invalid-fingerprint':
+        freeze(fingerprint_path, dict(read(fingerprint_path), receipt_sha256=None))
+    put(manifest_path, manifest)
+
+    def under_lock():
+        if fault == 'tampered-summary':
+            put(summary_path, summary)
+        elif fault == 'tampered-fingerprint':
+            put(fingerprint_path, read(fingerprint_path))
+        elif fault == 'changed-userdir':
+            (userdir / 'checkpoint').write_bytes(b'changed after preflight')
+
+    owner = offline_resume_launch(monkeypatch, tmp_path, on_reserve=under_lock)
+    with git():
+        report = campaign_run.run_campaign(args.out)
+    owner.reserve.assert_called_once()
+    owner.start.assert_not_called()
+    assert report['outcome'] == 'incomplete' and match in report['reason'], report
+    assert not (args.out / 'actors').exists()
 
 
 def test_resume_refuses_active_knowledge_writer_and_preserves_no_partial_package(tmp_path, clean_admission):

@@ -530,11 +530,30 @@ def _effective_reflection(config, *, dollars, bound, reserve, requests, spent, u
     return dict(config, max_requests=config['max_requests']-requests, spend_cap_usd=usd_text(declared_floor(cap)))
 
 
+def _resume_closure_note(mode: str) -> str:
+    persistence = {
+        'native-exit-zero': 'The custodian independently verified normal native exit zero, no forced signal, '
+                            'and native process absence. The prepared userdir fingerprint matches the predecessor checkpoint.',
+        'save-to-title': 'The operator explicitly attested save-to-title persistence. '
+                         'The prepared userdir fingerprint matches the predecessor checkpoint.',
+    }[mode]
+    return (
+        'Verified Resume closure. The custodian verified that predecessor custody closed cleanly '
+        f'for the prior admission. {persistence}\n'
+        'Predecessor-only shutdown or quit tasks and prior-session unknown quit-delivery blockers '
+        'on the carried Strategic Board are historical to the closed admission. Never replay prior input. '
+        'In this fresh custody session, observe the current screen, reassess actionable survival goals, '
+        'and update the Strategic Board through its ordinary lifecycle. Follow current-session delivery '
+        'and stop rules for any new uncertainty.'
+    )
+
+
 def run_hosts(directory: Path,profile: dict,route: dict,application,secret: str,
               stopped: threading.Event,deadline: float,live_updates: Path | None=None,
-              *,native_exit_zero: Callable[[], bool] | None=None) -> dict:
+              *,native_exit_zero: Callable[[], bool] | None=None,verified_resume_mode: str | None=None) -> dict:
     """`live_updates` is the directory where newer delivered-knowledge versions arrive during the run,
-    or None when the package does not deliver them (`LiveKnowledge`)."""
+    or None when the package does not deliver them (`LiveKnowledge`). The custodian supplies
+    `verified_resume_mode` only after locked Resume verification."""
     board_bytes, _ = read_board(directory / 'working-state.json')
     actors=directory/'actors';actors.mkdir(mode=0o700)
     live=None
@@ -579,10 +598,11 @@ def run_hosts(directory: Path,profile: dict,route: dict,application,secret: str,
             # The objective survives actor/context turnover. Test counts and the
             # admission's final-actor/ending policy never enter player context.
             write_new(target/'context.txt',(directory/'context.txt').read_text(),text=True)
-            # This actor's audit IDs are the only per-actor part of what it reads first, so they
-            # sit in the first user message and the system prompt stays identical across actors.
+            # Audit IDs and any verified Resume framing belong in the first user message.
             prompt=((directory/'prompt.txt').read_text()
                     +f"\n\nCurrent mechanical session={profile['session']}; your actor={actor['actor_id']}; these audit IDs grant no authority.")
+            if index == 1 and verified_resume_mode is not None:
+                prompt += f'\n\n{_resume_closure_note(verified_resume_mode)}'
             write_new(target/'prompt.txt',prompt,text=True)
             write_new(target/'player-final.txt','',text=True)
             # The actor starts from the latest version adopted in this run: the package's frozen file
