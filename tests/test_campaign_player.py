@@ -172,9 +172,10 @@ def test_trace_from_another_host_contract_is_refused(tmp_path,schema,telemetry):
 
 def test_known_prelaunch_failure_has_zero_attempts_and_no_successor(tmp_path):
     application=SimpleNamespace(runtime=SimpleNamespace(add_actor=Mock(side_effect=OSError('fixture store refusal')),stop=Mock()))
+    board_bytes = serialize_working_state(empty_working_state())
     profile=dict(max_hosts=2,host_seconds=100,total_host_seconds=200,spend_limit_usd='1',session='e'*32,
-                 ending_reserve={'usd':'0.1'})
-    (tmp_path/'working-state.json').write_bytes(serialize_working_state(empty_working_state()))
+                 ending_reserve={'usd':'0.1'},files={'working-state.json':hashlib.sha256(board_bytes).hexdigest()})
+    (tmp_path/'working-state.json').write_bytes(board_bytes)
     with patch('tools.campaign_player.subprocess.Popen') as launch:
         result=run_hosts(tmp_path,profile,dict(unpriced_request_usd='0.25'),application,'fixture-secret',
             threading.Event(),time.monotonic()+300)
@@ -300,7 +301,8 @@ def driver_case(tmp_path,prompt='Frozen mission',*,two_actors=False,low_frames=F
     adapter=tmp_path/'adapter.py';adapter.write_text(FAKE_HOST)
     (tmp_path/'context.txt').write_text('Frozen context');(tmp_path/'prompt.txt').write_text(prompt)
     (tmp_path/'delivered-knowledge.json').write_text(json.dumps(empty()))
-    (tmp_path/'working-state.json').write_bytes(serialize_working_state(empty_working_state()))
+    board_bytes = serialize_working_state(empty_working_state())
+    (tmp_path/'working-state.json').write_bytes(board_bytes)
     actors=[dict(actor_id=c*32,token='t') for c in ('a','c')]
     contexts=tmp_path/'handoff-contexts';contexts.mkdir()
     origin=dict(operation_id='d'*32,actor_id='a'*32,session=session)
@@ -320,10 +322,21 @@ def driver_case(tmp_path,prompt='Frozen mission',*,two_actors=False,low_frames=F
         host=None)
     reserve=dict(seconds=10,inputs=10,requests=10,frames=5,frame_bytes=1000,usd='0.997' if 'READ_CONTROL' in prompt else '0.01')
     profile=dict(max_hosts=2 if two_actors else 1,host_seconds=100,total_host_seconds=200,effort='off',port=8766,
-                 ending_reserve=reserve,session=session,host=dict(argv=[sys.executable,str(adapter)]),spend_limit_usd='1')
+                 ending_reserve=reserve,session=session,host=dict(argv=[sys.executable,str(adapter)]),spend_limit_usd='1',
+                 files={'working-state.json':hashlib.sha256(board_bytes).hexdigest()})
     # Each fake host makes one request that reports $0.004.
     route=dict(reflection=None,spend_limit_usd='1',unpriced_request_usd='0.25',api_key_env='FIXTURE_KEY',model=dict(id='fixture',name='fixture'))
     return profile,route,application
+
+
+def test_direct_driver_rejects_a_valid_board_with_a_different_digest(tmp_path):
+    profile, route, application = driver_case(tmp_path)
+    changed = dict(empty_working_state(), situation='Changed Board', situation_rev=1, version=1)
+    (tmp_path / 'working-state.json').write_bytes(serialize_working_state(changed))
+    with pytest.raises(ValueError, match='Frozen working state digest differs'):
+        run_hosts(tmp_path, profile, route, application, 'fixture-secret', threading.Event(), time.monotonic()+300)
+    application.runtime.add_actor.assert_not_called()
+    assert not (tmp_path / 'actors').exists()
 
 
 def test_driver_launches_selected_host_without_experimental_prompt_additions(tmp_path):
@@ -335,6 +348,7 @@ def test_driver_launches_selected_host_without_experimental_prompt_additions(tmp
     launched=json.loads((tmp_path/'actors/001/host-process.json').read_text())['argv']
     assert launched[:3]==[*profile['host']['argv'],'run']
     assert (tmp_path/'actors/001/player-final.txt').read_text()=='report\n'
+    assert 'Verified Resume closure.' not in (tmp_path/'actors/001/prompt.txt').read_text()
     assert result['ending_request'] is None
 
 
