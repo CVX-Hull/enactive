@@ -78,7 +78,7 @@ const markerText = payload => payload.messages.map(messageText).find(text => tex
 const cutEvents = events => events.filter(event => event.type === 'context-cut');
 
 async function play(t, playerFetch, {contextCut = imageCut, maxImages = 2, block = 1, onEvent, workingState, routeOverrides, startingKnowledge = knowledge('v1'),
-  prompt = 'Offline mission', readTools = {}} = {}) {
+  prompt = 'Offline mission', toolResults = {}} = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'player-context-cut-'));
   t.after(() => rm(dir, {recursive:true, force:true}));
   const actor = join(dir, 'actors', '001'), list = join(actor, 'knowledge-updates.jsonl');
@@ -94,10 +94,11 @@ async function play(t, playerFetch, {contextCut = imageCut, maxImages = 2, block
   t.mock.method(McpClient.prototype, 'close', async () => {});
   t.mock.method(McpClient.prototype, 'listTools', async () => [{name:'computer_observe',
     inputSchema:{type:'object', properties:{intent:{type:'string'}}, required:['intent'], additionalProperties:false}},
-    ...Object.keys(readTools).map(name => ({name, inputSchema:{type:'object', properties:{
-      intent:{type:'string'}, id_or_title:{type:'string'}, query:{type:'string'}, by:{type:'string'}}}}))]);
+    ...Object.keys(toolResults).map(name => ({name, inputSchema:{type:'object', properties:{
+      intent:{type:'string'}, ...(name === 'computer_input' ? {actions:{type:'array'}}
+        : {id_or_title:{type:'string'}, query:{type:'string'}, by:{type:'string'}})}}}))]);
   t.mock.method(McpClient.prototype, 'callTool', async (name, args) => {
-    if (Object.hasOwn(readTools, name)) return readTools[name](args);
+    if (Object.hasOwn(toolResults, name)) return toolResults[name](args);
     const n = ++operations;
     return {content:[{type:'text', text:`Observation ${n}`}, {type:'image', data:png, mimeType:'image/png'}],
       structuredContent:{schema:'player-computer-operation/1', kind:'observe', status:'completed',
@@ -113,7 +114,7 @@ async function play(t, playerFetch, {contextCut = imageCut, maxImages = 2, block
     session:sessionId, actorId, pendingControlId:null, control, finishReserveUsd:'0',
     context:'Frozen player guide', prompt, model:model.id, effort:'off', timeoutSeconds:15,
     env:{OFFLINE_TEST_KEY:'fixture-only'}, mcpConfig:{command:process.execPath, args:[], cwd:dir,
-      enabled:true, required:true, enabled_tools:['computer_observe', ...Object.keys(readTools)], startup_timeout_sec:2, tool_timeout_sec:2},
+      enabled:true, required:true, enabled_tools:['computer_observe', ...Object.keys(toolResults)], startup_timeout_sec:2, tool_timeout_sec:2},
     fetch:async (_url, init) => {
       const payload = JSON.parse(init.body);
       payloads.push(payload);
@@ -721,6 +722,69 @@ test('hard-fit rescue drops uncovered turns when zero coverage exists instead of
     [1, 1, null, [`${sessionId}-1`]]);
 });
 
+// #1104 A01 Actor 001 r45 emitted this error as MCP text, without structured content.
+const rejectedInput = {actions:[{type:'text', text:'\b'.repeat(8)}, {type:'wait', seconds:0.5}],
+  intent:'Try erasing the filter via text-input backspaces.'};
+const preSubmission = {schema:'player-error/2', error:'request_error', reason:'Text must be 1..31 UTF8 bytes without controls',
+  operation_id:'c821d3d65c824e738e2db88873c55361', submission:'none', input_replayed:false};
+const toolError = value => ({isError:true, content:[{type:'text', text:JSON.stringify(value)}]});
+
+// R-REGRESSION and R-UNCOVERED-CONTEXT-LOSS: exercise both cut lanes around
+// an already-cut prefix with the recorded wire shape and two local coverage updates.
+test('#1104 r45 pre-submission input rejection after a cut permits later covered and uncovered cuts', async t => {
+  for (const covered of [true, false]) await t.test(covered ? 'covered prefix' : '#1037 uncovered fallback', async t => {
+    const {events,payloads} = await play(t, async (n, {publish}) => {
+      if (n === 4) await publish(publication(3));
+      if (n === 5) return reply(null, [['computer_input', rejectedInput]], usage(16), undefined, 'r45');
+      if (n === 7 && covered) await publish(publication(5));
+      if (n === 8) return reply();
+      return observe(n, 1, n === 4 || (n === 7 && covered) ? 25_000 : n === 7 ? 60_000 : 16);
+    }, {contextCut:{high_mark:20_000, low_mark:5_000, min_free:3}, maxImages:12,
+      toolResults:{computer_input:args => {
+        assert.deepEqual(args,rejectedInput);
+        return toolError(preSubmission);
+      }}});
+    assert.ok(JSON.stringify(payloads[5].messages).includes(preSubmission.operation_id));
+    assert.ok(!JSON.stringify(payloads[7].messages).includes(preSubmission.operation_id));
+    assert.deepEqual(cutEvents(events).map(row => [row.request_id,row.outcome,row.covered_through_operation_id,row.removed_turns,row.uncovered_turns]), [
+      ['request-5','cut',operationId(3),3,0],
+      ['request-8','cut',operationId(covered ? 5 : 3),3,covered ? 0 : 3],
+    ]);
+  });
+});
+
+test('only an explicit pre-submission MCP error bypasses the covered and uncovered cut barriers', async t => {
+  const operation = {schema:'player-computer-operation/1', kind:'input', status:'completed',
+    actor_id:actorId, session:sessionId, operation_id:operationId(99)};
+  const operationResult = structuredContent => ({content:[{type:'text', text:'Input result'}],structuredContent});
+  const cases = [
+    ['unknown submission', toolError({...preSubmission, submission:'unknown'})],
+    ['missing submission', toolError({...preSubmission, submission:undefined})],
+    ['another error schema', toolError({...preSubmission, schema:'player-error/1'})],
+    ['unparseable error text', {isError:true, content:[{type:'text', text:'not JSON'}]}],
+    ['missing error payload', {isError:true, content:[]}],
+    ['error with operation identity', {...operationResult(operation), isError:true}],
+    ['missing operation ID', operationResult({...operation, operation_id:undefined})],
+    ['mismatched actor', operationResult({...operation, actor_id:'0'.repeat(32)})],
+    ['mismatched session', operationResult({...operation, session:'0'.repeat(32)})],
+    ['no MCP error flag', {...toolError(preSubmission), isError:false}],
+    ['handoff error without submission', toolError({schema:'player-error/2',error:'service_error',
+      reason:'Unsupported player result',input_replayed:false}), 'player_handoff'],
+    ['handoff with submission none', toolError({...preSubmission, reason:'Unsettled input cannot become a handoff'}), 'player_handoff', true],
+  ];
+  for (const [name,result,tool = 'computer_input',cut = false] of cases) await t.test(name, async t => {
+    const {events} = await play(t, async (n, {publish}) => {
+      if (n === 1) return reply(null, [[tool, tool === 'computer_input' ? rejectedInput : {}]], usage(16), undefined, 'first');
+      if (n === 3) await publish(publication(1));
+      if (n === 4) return reply();
+      return observe(n, 1, n === 3 ? 60_000 : 16);
+    }, {contextCut:{high_mark:20_000, low_mark:5_000, min_free:1}, maxImages:12, toolResults:{[tool]:() => result}});
+    assert.ok(events.some(event => event.type === 'tool-result' && event.tool === tool && event.request_id === 'request-1'));
+    assert.deepEqual(cutEvents(events).map(row => [row.request_id,row.outcome,row.covered_through_operation_id,row.reason]),
+      [['request-4',cut ? 'cut' : 'held-back',operationId(1),cut ? undefined : 'uncovered']]);
+  });
+});
+
 test('restore invalidation and orderly_stop still fence uncovered-cut fallback', async t => {
   const {events} = await play(t, async (n, {publish}) => {
     if (n === 2) await publish(restoration);
@@ -950,7 +1014,7 @@ test('the host ranks overflow from tool intents, read and query IDs, and the Boa
     }
     if (n === 3) return reply(null, [['player_knowledge_query', {query:'An unrelated search'}]], usage(4000), undefined, 'tail');
     return reply();
-  }, {workingState:board([node(1,{title:'Boardmagnet',refs:[{kind:'fact_id',id:'fact-a'}]})]), startingKnowledge, prompt, maxImages:1, readTools:{
+  }, {workingState:board([node(1,{title:'Boardmagnet',refs:[{kind:'fact_id',id:'fact-a'}]})]), startingKnowledge, prompt, maxImages:1, toolResults:{
     player_knowledge_read:({by}) => by === 'history_id'
       ? readResult({resolution:'history',identity:'old-rank',by,more:false,records:[old]})
       : readResult({records}),

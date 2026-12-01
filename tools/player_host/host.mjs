@@ -1139,7 +1139,6 @@ export async function runHost(options) {
   let placedNotices = [];
   const recentCalls = new Set();
   const recentReads = new Set();
-  const historyCalls = new Set(), historicalResults = new WeakSet();
   const intentByResult = new WeakMap(), dispatchedIntents = new Map();
   const settleDeliveries = (outcome, receivingId) => {
     for (const {value, target} of logicalDeliveries.splice(0)) {
@@ -1486,9 +1485,13 @@ export async function runHost(options) {
         }
         if (result.isError === true) content.unshift({type:'text', text:'MCP isError: true'});
         if (configuration.context_cut !== null && (createsOperation || name === 'player_handoff')) {
-          const op = identity(record?.operation_id) && record.actor_id === options.actorId
-            && record.session === options.session ? record.operation_id : UNCOVERED_OPERATION;
-          toolOperations.set(toolCallId, op);
+          // The adapter reports pre-submission rejections in text, without a stored operation record.
+          const error = result.isError === true ? toolRecord(result) : null;
+          if (!(error?.schema === 'player-error/2' && error.submission === 'none')) {
+            const op = result.isError !== true && identity(record?.operation_id) && record.actor_id === options.actorId
+              && record.session === options.session ? record.operation_id : UNCOVERED_OPERATION;
+            toolOperations.set(toolCallId, op);
+          }
         }
         return {content, details:undefined, isError:result.isError === true};
       }};
@@ -1521,16 +1524,21 @@ export async function runHost(options) {
     const reflectionConfig = configuration.reflection;
     const reflectionCap = reflectionConfig && amountFromText(reflectionConfig.spend_cap_usd);
     const triggerOrder = ['cut_pending','decision_interval','premise_degraded'];
-    const forkMessages = messages => messages.flatMap(message => {
-      if (message.role === 'toolResult' && historicalResults.has(message.content)) return [];
-      if (message.role === 'system') {
-        const {tools, ...prefix} = message;
-        return [prefix];
-      }
-      if (message.role !== 'assistant') return [message];
-      const content = message.content.filter(part => part.type !== 'toolCall' || !historyMode(part.name, part.arguments));
-      return content.length ? [{...message, content}] : [];
-    });
+    const forkMessages = messages => {
+      const droppedIds = new Set();
+      return messages.flatMap(message => {
+        if (message.role === 'toolResult') return droppedIds.has(message.toolCallId) ? [] : [message];
+        droppedIds.clear();
+        if (message.role !== 'assistant') return [message];
+        const content = message.content.filter(part => {
+          if (part.type !== 'toolCall' || !historyMode(part.name, part.arguments)) return true;
+          droppedIds.add(part.id);
+          return false;
+        });
+        if (content.length === message.content.length) return [message];
+        return content.length ? [{...message, content}] : [];
+      });
+    };
     function startReflection() {
       if (!reflectionConfig || reflectionFenced || reflection || !reflectionContext || !reflectionTriggers.size) return;
       const triggers = triggerOrder.filter(trigger => reflectionTriggers.has(trigger));
@@ -1578,15 +1586,32 @@ export async function runHost(options) {
       const forkEvidence = evidence(adopted);
       const noChange = JSON.stringify({schema:'player-working-state-reflection/1', base_version:snapshot.version,
         base_revs:[], ops:[], situation:null});
-      const instruction = 'Review the same player context and return one Strategic Board reflection batch. '
-        + 'Do not execute tools or game actions. Set base_version to the Board version in this fork snapshot.\n'
+      const instruction = 'Review the same player context. Return only one raw JSON object matching player-working-state-reflection/1, '
+        + 'with no Markdown fences or commentary. Do not execute tools or game actions.\n'
+        + 'Required fields are schema ("player-working-state-reflection/1"), base_version (the snapshot Board version), '
+        + 'base_revs, ops and situation. Use only the listed fields and unique JSON keys.\n'
         + 'If nothing changes, return exactly this JSON:\n' + noChange + '\n'
-        + 'Include only the existing nodes touched by ops in base_revs, with their snapshot revisions, sorted by numeric ID (b1, b2, …, b10). '
+        + 'In base_revs use up to 48 {id, rev} objects for exactly the existing nodes touched by ops, '
+        + 'with their snapshot revisions, sorted by numeric ID (b1, b2, …, b10). '
         + 'Include edited or dropped nodes, affected existing parents and after prerequisite endpoints, '
         + 'and unfinished descendants and affected dependents of a subtree drop. Include removed or replaced endpoints where affected. '
         + 'Omit untouched nodes and temporary IDs. Use base_revs: [] for a no-op, an add-only batch of new roots with no existing endpoints, '
-        + 'or a situation-only edit. Use situation: null to leave it untouched, or supply its snapshot base_rev and at most 2048 UTF-8 bytes of text.\n'
-        + 'For new or replacement refs, supply ref_input objects: kind and id, plus track for state_key. '
+        + 'or a situation-only edit. Set situation to null or {base_rev, text} using the snapshot situation_rev and at most 2048 UTF-8 bytes of text.\n'
+        + 'Use up to 24 ops. Each variant requires exactly the fields shown.\n'
+        + '- {op:"add", temp, title, parent, join, status, band, group, after, blocker, refs}\n'
+        + '- {op:"update", id, patch} with one or more of title, join, status, group, after, blocker, refs, forget_children in patch. '
+        + 'forget_children lists 1–24 distinct IDs from the node’s retained_children.\n'
+        + '- {op:"complete", id} completes a leaf. {op:"drop", id} drops a subtree.\n'
+        + '- {op:"reparent", id, parent} changes the parent. {op:"re-band", id, band} changes the band.\n'
+        + 'Each op’s id names an existing node (b1, b2, …). Each add uses a unique temp from t1 to t999. '
+        + 'Parent is an existing ID, an earlier add’s temp, or null. after is a list of up to 8 distinct existing IDs or earlier temps.\n'
+        + 'Title is 1–120 characters. Band is "critical", "committed", "opportunistic" or "deferred". '
+        + 'Group is null or a 1–48 character label on a root. Leaves use join null and status "open", "in_progress" or "blocked". '
+        + 'Branches use join "and" or "or" and status null. Use complete or drop for terminal states. '
+        + 'Blocker must be null on branches. On leaves, use null or {stop_when, recheck_when} with 1–240 characters per field. '
+        + 'Blocked leaves require a blocker.\n'
+        + 'Refs is a list of up to 8 distinct objects. Use {kind:"fact_id", id}, {kind:"source_id", id}, '
+        + 'or {kind:"state_key", id, track} with track "existence" or "value". '
         + 'Omit host-owned stamp fields and use only evidence already earned at this fork snapshot.';
       const {archive, history, ...currentKnowledge} = adopted;
       const sources = currentKnowledge.facts.length + currentKnowledge.articles.length;
@@ -1606,17 +1631,13 @@ export async function runHost(options) {
           const apiKey = (options.env ?? process.env)[configuration.api_key_env];
           // Let Pi return clean EOF so the host can enforce the raw finish reason.
           const reflectionModel = {...model, compat:{...model.compat, supportsFinishReason:false}};
-          const response = profile.stream(reflectionModel, {...context, tools:[], messages}, {
+          const response = profile.stream(reflectionModel, {...context, messages}, {
             apiKey, env:{}, sessionId:affinityId, signal:controller.signal, maxRetries:0, cacheRetention:'short',
             maxTokens:model.maxTokens, timeoutMs:reflectionConfig.timeout_seconds * 1000,
             reasoningEffort:options.effort === 'off' ? undefined : options.effort,
             onPayload:payload => profile.serviceTier({...payload,
-              // Pi may synthesize declarations for historical calls. Keep their
-              // transcript but expose no callable tools to the reflection model.
-              ...(Object.hasOwn(payload, 'tools') ? {tools:[]} : {}),
-              response_format:{type:'json_schema', json_schema:{
-                name:'working_state_reflection', schema:workingStateSchema('reflection_batch'), strict:false,
-              }},
+              // Retain foreground tool declarations for cache reuse while disabling calls.
+              ...(payload.tools?.length ? {tool_choice:'none'} : {}),
             }, configuration.service_tier),
             fetch:async (url, init) => {
               // Projection events predict the next foreground ID. The fork
@@ -2389,7 +2410,6 @@ export async function runHost(options) {
     agent.subscribe(event => {
       if (event.type === 'message_end' && event.message.role === 'toolResult') {
         const {toolCallId} = event.message;
-        if (historyCalls.delete(toolCallId)) historicalResults.add(event.message.content);
         const intent = dispatchedIntents.get(toolCallId);
         if (dispatchedIntents.delete(toolCallId)) intentByResult.set(event.message, intent);
         const operation = toolOperations.get(toolCallId);
@@ -2399,10 +2419,6 @@ export async function runHost(options) {
       if (event.type === 'message_end' && event.message.role === 'assistant') {
         clearTimeout(requestTimer);
         const message = event.message;
-        historyCalls.clear();
-        for (const part of message.content) {
-          if (part.type === 'toolCall' && historyMode(part.name, part.arguments)) historyCalls.add(part.id);
-        }
         assistantControls.set(message, requestControlId);
         const narration = assistantNarration(message.content);
         if (narration.text || narration.omitted_bytes) emit('assistant-text', {request_id:requestId, ...narration});

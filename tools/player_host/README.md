@@ -478,7 +478,8 @@ pressure ceiling (`min(max(high_mark, hard_limit - low_mark), ceil(high_mark * 5
 or on strict-fit hard-capacity rescue when covered turns are insufficient (never advancing
 `covered_through_operation_id`, never dropping an unknown-transport turn, and still fenced
 by restore or `orderly_stop`). Independent capacity rescue can remove fewer than
-`min_free` turns. The new prefix carries a bounded briefing and a marker with
+`min_free` turns. An MCP `player-error/2` with `submission: "none"` contributes
+no operation to the turn. The new prefix carries a bounded briefing and a marker with
 the omitted frames' sources, the last five distinct committed public intents,
 and the outstanding `uncovered_turns` count. The replacement briefing carries the committed Board.
 The
@@ -521,7 +522,11 @@ stays with the mechanical service.
 
 When enabled, a single background fork can review the recent foreground context,
 adopted current knowledge and the accepted Board. It returns one structured edit
-batch. Pending cut, decision interval and degraded premise triggers coalesce.
+batch as raw JSON. For prompt-cache reuse, the request keeps the foreground tool
+declarations in order and preserves the message prefix, filtering out historical
+knowledge reads. It sets `tool_choice: "none"` and omits `response_format`. The
+host discards responses containing tool calls or invalid batches. Pending cut,
+decision interval and degraded premise triggers coalesce.
 The host checks touched revisions atomically, reserves its cost against both the
 reflection cap and shared budget, and preserves budget for the next foreground
 request and ending reserve. Reflection has no tool execution and no retry.

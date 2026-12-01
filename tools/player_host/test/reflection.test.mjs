@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { add, board, node, versionIn } from './board-fixture.mjs';
 import { scenario, reply, route, handoffArgs, handoffTools, realDelay } from './host-scenario.mjs';
 import { deliveryScenario } from './delivery-scenario.mjs';
+import { sessionAffinityId } from '../host.mjs';
 import { readKnowledge, validKnowledgeResult, validateKnowledge } from '../knowledge.mjs';
 import { advanceWorkingStateCut, applyReflectionBatch, serializeWorkingState } from '../working-state.mjs';
 
@@ -28,7 +29,7 @@ const background = (value, usage = true, {raw = false, stop = 'stop', delta = {}
 };
 const look = (tokens = 16) => reply(null,[['mutate',{mode:'ok'}]],{prompt_tokens:tokens-4,completion_tokens:4,cost:0});
 const eventOf = (events,type) => events.filter(event=>event.type===type);
-const isFork = payload => payload.response_format?.json_schema?.name === 'working_state_reflection';
+const isFork = payload => payload.tool_choice === 'none';
 const waitFor = async predicate => {
   for (let index=0; index<100; index++) {
     if (predicate()) return;
@@ -63,25 +64,50 @@ function expectDiagnostic(events, outcome, code) {
   assert.ok(events.indexOf(outcome) < events.indexOf(row));
 }
 
-async function singleFork(t, state, response) {
+async function singleFork(t, state, response, overrides = {}) {
   let decisions = 0, resolved = false;
-  return scenario(t,async (_init,payload)=>{
+  const sessionHeaders = [];
+  const run = await scenario(t,async (init,payload)=>{
+    sessionHeaders.push(new Headers(init.headers).get('x-session-id'));
     if (isFork(payload)) return response;
     if (++decisions <= 2) return look();
     await waitFor(()=>resolved);
     return reply(null,[['player_finish',{summary:state.situation,board:{mode:'confirm',base_version:versionIn(payload)},
       disposition:'task_complete',report:'Done',source_ids:[],control_id:null}]]);
   },{workingState:state,configuration:configs({}, {every_decisions:2,max_requests:1}),enabledTools:['mutate'],
+    ...overrides,
     onEvent:event=>{if (event.type === 'working-state-reflection' && event.request_id) resolved = true;}});
+  return {...run,sessionHeaders};
 }
 
-test('the serialized fork advertises and accepts the canonical empty Board no-op', async t => {
+// R-REGRESSION and R-OVERSPEND: exercise the cache prefix with the same local
+// wire fixture used to verify canonical output, at the cost of one offline fork.
+test('the serialized OpenRouter fork preserves the foreground cache prefix and accepts the canonical no-op', async t => {
   const state = board();
-  const {result,events,payloads} = await singleFork(t,state,background(batch([])));
-  const [fork] = payloads.filter(isFork);
+  const configuration = configs({}, {every_decisions:2,max_requests:1});
+  const model = configuration.model;
+  configuration.model = {...model, provider:'openrouter', baseUrl:'https://openrouter.ai/api/v1',
+    compat:{...model.compat, openRouterRouting:{only:['openai'], order:['openai'], allow_fallbacks:false, require_parameters:true}}};
+  const {result,events,bodies,sessionHeaders} = await singleFork(t,state,background(batch([])),{
+    configuration, enabledTools:['mutate','observe','integer'],
+  });
+  const payloads = bodies.map(body => JSON.parse(body));
+  const forkIndex = payloads.findIndex(isFork);
+  const foregroundIndex = payloads.findIndex(payload => !isFork(payload) && payload.messages.some(message => message.role === 'tool'));
+  const foreground = payloads[foregroundIndex], fork = payloads[forkIndex];
+  assert.deepEqual(foreground.tools.map(tool => tool.function.name),['mutate','observe','integer','player_finish']);
+  assert.equal(JSON.stringify(fork.tools),JSON.stringify(foreground.tools));
+  assert.equal(foreground.messages[0].role,'system');
+  assert.equal(JSON.stringify(fork.messages.slice(0,-1)),JSON.stringify(foreground.messages));
+  assert.equal(fork.messages.at(-1).role,'user');
+  assert.equal(fork.tool_choice,'none');
+  assert.equal(fork.response_format,undefined);
+  assert.equal(fork.service_tier,foreground.service_tier);
+  assert.equal(fork.service_tier,'default');
+  assert.equal(sessionHeaders[forkIndex],sessionHeaders[foregroundIndex]);
+  assert.equal(sessionHeaders[forkIndex],sessionAffinityId('2'.repeat(32)));
+  assert.match(forkText(fork),/Return only one raw JSON object .*no Markdown fences or commentary/);
   assert.ok(forkText(fork).split('\n').includes(JSON.stringify(batch([]))));
-  assert.deepEqual(fork.response_format.json_schema.schema.required,['schema','base_version','base_revs','ops','situation']);
-  assert.ok(fork.response_format.json_schema.schema.properties.situation.oneOf.some(option=>option.type === 'null'));
   const [row] = eventOf(events,'working-state-reflection');
   assert.deepEqual([row.outcome,row.reason],['unchanged',null]);
   assert.equal(eventOf(events,diagnosticType).length,0);
@@ -226,6 +252,7 @@ test('each rejected fork is charged once and discards its whole batch with one b
     ['missing stop','incomplete_stop',background(valid,true,{stop:null})],
     ['normalized stop alias','incomplete_stop',background(valid,true,{stop:'end'})],
     ['malformed JSON','json_syntax',background(exact.slice(0,-1),true,{raw:true})],
+    ['Markdown-fenced JSON','json_syntax',background('```json\n' + exact + '\n```',true,{raw:true})],
     ['duplicate JSON key','json_syntax',background(exact.replace('"ops":','"ops":[],"ops":'),true,{raw:true})],
     ['duplicate escaped nested key','json_syntax',
       background(exact.replace('"title":','"titl\\u0065":"Other title","title":'),true,{raw:true})],
@@ -296,7 +323,7 @@ test('foreground handoff wins a reflection race and retains disjoint reflected a
     ['b1','Foreground title'],['b2','Work 2'],['b3','Independent reflected work'],['b4','Foreground addition']]);
   assert.deepEqual(forwardedHandoffs,[handoffArgs]);
   assert.equal(payloads.filter(isFork).length,1);
-  assert.ok(!payloads.find(isFork).tools?.length);
+  assert.deepEqual(payloads.find(isFork).tools,payloads.find(payload => !isFork(payload)).tools);
   assert.ok(!eventOf(events,'context-manifest').some(event=>event.request_id==='request-2'),
     'fork has no player context manifest');
   assert.doesNotMatch(JSON.stringify(events),/Foreground title|Independent reflected work|Background-only proposal|Foreground addition/);
@@ -487,30 +514,44 @@ test('history body and arguments reach only the foreground and are excluded from
   const knowledge=await fromFixture('delivered-knowledge-5/valid/wave2-full-delivery.json');
   const privateBody='The portable tank held two litres.';
   const privateIntent='Archive history safety check only';
-  let reflected=false;
+  let reflectionSettled=false;
   const {result,events,payloads}=await deliveryScenario(directory,{knowledge,
-    configuration:configs({}, {every_decisions:3,max_requests:1}),enabledTools:['player_knowledge_read'],
+    configuration:configs({}, {every_decisions:4,max_requests:1}),enabledTools:['player_knowledge_read'],
     playerFetch:async count=>{
       if(count===1)return reply(null,[['player_knowledge_read',{id_or_title:'Malformed private history ID',by:'history_id',
         intent:privateIntent}]],true,undefined,'bad-history');
       if(count===2)return reply(null,[['player_knowledge_read',{id_or_title:'ended-reserve',by:'history_id',
         intent:privateIntent,cites:['private-history-cite']}]],true,undefined,'history');
       if(count===3)return reply(null,[['player_knowledge_read',{id_or_title:'west-tank',by:'id'}]],true,undefined,'ordinary');
-      await waitFor(()=>reflected);
+      if(count===4)return reply(null,[['player_knowledge_read',{id_or_title:'west-tank',by:'id'}]],true,undefined,'ordinary-after');
+      await waitFor(()=>reflectionSettled);
       return reply();
     },
-    reflectionFetch:payload=>{
-      reflected=true;
-      const text=JSON.stringify(payload);
-      assert.ok(!text.includes(privateBody));
-      assert.ok(!text.includes(privateIntent));
-      assert.ok(!text.includes('Malformed private history ID'));
-      assert.ok(!text.includes('private-history-cite'));
-      assert.ok(!text.includes('history_id'));
-      return background(batch([],[],0,{base_rev:0,text:''}));
-    },
+    reflectionFetch:()=>background(batch([],[],0,{base_rev:0,text:''})),
+    onEvent:event=>{if(event.type==='working-state-reflection')reflectionSettled=true;},
   });
   assert.ok(result.ok);
+  const forks=payloads.filter(isFork);
+  assert.equal(forks.length,1);
+  const [fork]=forks;
+  const text=JSON.stringify(fork);
+  for(const privateText of [privateBody,privateIntent,'Malformed private history ID','private-history-cite']) {
+    assert.ok(!text.includes(privateText),`Reflection leaked ${privateText}`);
+  }
+  assert.ok(!JSON.stringify(fork.messages).includes('history_id'));
+  const precedingCallIds=new Set();
+  const resultIds=[];
+  for(const message of fork.messages) {
+    if(message.role==='assistant') {
+      for(const call of message.tool_calls??[])precedingCallIds.add(call.id);
+    } else if(message.role==='tool') {
+      assert.ok(!['bad-history-0','history-0'].includes(message.tool_call_id));
+      assert.ok(precedingCallIds.has(message.tool_call_id),`Missing assistant call for ${message.tool_call_id}`);
+      resultIds.push(message.tool_call_id);
+    }
+  }
+  assert.ok(resultIds.includes('ordinary-0'));
+  assert.equal(eventOf(events,'working-state-reflection')[0].outcome,'unchanged');
   assert.ok(payloads.filter(payload=>!isFork(payload)).some(payload=>JSON.stringify(payload).includes(privateBody)));
   const start=eventOf(events,'tool-start').find(row=>row.tool_call_id==='history-0');
   const outcome=eventOf(events,'tool-result').find(row=>row.tool_call_id==='history-0');
