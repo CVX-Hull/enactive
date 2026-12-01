@@ -406,6 +406,15 @@ def read_creation_name(frame: Frame) -> str | None:
     return name
 
 
+def debug_report(frame: Frame) -> bool:
+    """The native error report replaces the entire screen and has no window border."""
+    heading = 'An error has occurred!  Written below is the error report:'
+    if decode_line(frame.arr, CELL_W, 2 * CELL_H, len(heading), frame.atlas) != heading:
+        return False
+    marker = 'DEBUG :'
+    return decode_line(frame.arr, CELL_W, 4 * CELL_H, len(marker), frame.atlas) == marker
+
+
 def classify_mode(frame: Frame) -> tuple[str, float | None, str | None, str | None]:
     """(mode, confidence, abstain reason, death-dialog name).
 
@@ -414,6 +423,8 @@ def classify_mode(frame: Frame) -> tuple[str, float | None, str | None, str | No
     dead, name = read_death(frame)
     if dead:
         return 'dead', 0.95, None, name
+    if debug_report(frame):
+        return 'prompt', 0.7, None, None
     anchors = frame.anchors_present()
     window = lambda: ('ui', 0.7, None, None) if game_ui(frame) else ('prompt', 0.7, None, None)  # noqa: E731
     if anchors == len(ANCHORS):
