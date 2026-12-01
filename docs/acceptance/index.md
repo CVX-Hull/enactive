@@ -14,6 +14,7 @@ states. Records are dated evidence, not current instructions; the
 
 | Date | Record | Kind | Scope | Status |
 | --- | --- | --- | --- | --- |
+| 2026-12-01 | [Fresh-world Wave 2 live validation freeze and pricing (#1115)](2026-12-01-wave2-live-validation-freeze-and-price-1115.md) | measurement | $0 offline candidate freeze, pricing and prospective acceptance for fresh-world Wave 2 live validation (#1115) at 104d6e2b under campaign-run/15 and player-host/14, with a finite $36.00 three-lane envelope | historical |
 | 2026-12-01 | [Fresh-world Wave 2 live validation freeze and pricing (#1104)](2026-12-01-wave2-live-validation-freeze-and-price-1104.md) | measurement | $0 offline candidate freeze, pricing and prospective acceptance for fresh-world Wave 2 live validation (#1104) at 7176d2c6 under campaign-run/15 and player-host/14, with a finite $36.00 three-lane envelope | historical |
 | 2026-12-01 | [Fresh-world Wave 2 live validation (#1104)](2026-12-01-wave2-live-validation-1104.md) | measurement | Fresh-world Wave 2 live validation (#1104) at 65197882, with verified Board transport and a Stop Rule 2 closure on Resume | historical |
 | 2026-12-01 | [#1103 admission-tail coverage replay and critical vitals](2026-12-01-admission-tail-coverage-and-vitals-1103.md) | study | $0 offline replay of curator admission tails and player-visible critical vitals across six sealed #1060 and #1084 admissions against Wave 2 at c84a4e15 | historical |
