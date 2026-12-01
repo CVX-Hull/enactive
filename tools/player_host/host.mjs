@@ -15,7 +15,8 @@ import { validateKnowledge, updateDelivery, updateEntry, coverageEntry,
   HISTORY_MODES, redactDeliveryForTelemetry, validKnowledgeResult, versionNumber } from './knowledge.mjs';
 import { advanceWorkingStateCut, applyReflectionBatch, boardEvidence, boardProjection, boardSeeds, BoardError,
   classifySourcePins, emptyWorkingState, evaluateBoard, prepareLifecycleBoard, validateWorkingState,
-  reconcilePendingLifecycleBoard, validateWorkingStatePayload, workingStateSchema, workingStateSha256 } from './working-state.mjs';
+  reconcilePendingLifecycleBoard, validateWorkingStatePayload, WORKING_STATE_MAX_BYTES,
+  workingStateSchema, workingStateSha256 } from './working-state.mjs';
 
 export const INPUT_LIMIT_BYTES = 1_048_576;
 export const CONTROL_LIMIT_BYTES = 4096;
@@ -769,6 +770,41 @@ function validateDirectRoute(configuration, url) {
 }
 
 const streamUsage = chunk => chunk?.usage ?? chunk?.choices?.[0]?.usage;
+
+function parseReflectionOutput(output) {
+  const batch = JSON.parse(output);
+  // Inspect the already validated JSON's object keys before accepting the parsed
+  // value, since JSON.parse keeps only the last member with a given name.
+  const scopes = [];
+  for (const [token, quoted, colon] of output.matchAll(/("(?:[^"\\]|\\.)*")(\s*:)?|[{}]/g)) {
+    if (token === '{') scopes.push(new Set());
+    else if (token === '}') scopes.pop();
+    else if (colon) {
+      const keys = scopes.at(-1);
+      const key = JSON.parse(quoted);
+      if (keys.has(key)) throw new SyntaxError('duplicate JSON key');
+      keys.add(key);
+    }
+  }
+  return batch;
+}
+
+function reflectionDiagnostic(error) {
+  if (!(error instanceof BoardError)) return 'other_semantic';
+  switch (error.diagnostic) {
+    case 'wire_shape': return 'wire_shape';
+    case 'base_revs_footprint': return 'base_revs_footprint';
+    case 'oversized_output': return 'oversized_output';
+  }
+  switch (error.reason) {
+    case 'board-stale': return 'board_stale';
+    case 'board-reference-unearned': return 'unearned_ref';
+    case 'board-cycle':
+    case 'invalid-board': return 'invalid_board';
+    default: return 'other_semantic';
+  }
+}
+
 const completionsProfile = {
   stream,
   extractCost(soFar, chunk) {
@@ -1509,7 +1545,7 @@ export async function runHost(options) {
       }
       const controller = new AbortController();
       const job = {controller, id:null, reported:null, usage:null, usageAvailable:false, closed:false,
-        close(outcome, reason, stopReason = 'aborted', change = null) {
+        close(outcome, reason, stopReason = 'aborted', change = null, diagnostic = null) {
           if (job.closed) return;
           job.closed = true;
           clearTimeout(timer);
@@ -1527,6 +1563,9 @@ export async function runHost(options) {
           } else if (change) commitBoard(change, 'reflection', job.id, null, snapshot.version);
           emit('working-state-reflection', {...summary, request_id:job.id, outcome, reason,
             reserved_usd:job.id === null ? '0' : amountText(unpricedBound)});
+          if (outcome === 'discarded' && job.id !== null) {
+            emit('working-state-reflection-diagnostic', {request_id:job.id, code:reason === 'fenced' ? 'fenced' : diagnostic});
+          }
         },
       };
       reflection = job;
@@ -1537,9 +1576,18 @@ export async function runHost(options) {
       const context = reflectionContext;
       const profile = providerProfile(model);
       const forkEvidence = evidence(adopted);
+      const noChange = JSON.stringify({schema:'player-working-state-reflection/1', base_version:snapshot.version,
+        base_revs:[], ops:[], situation:null});
       const instruction = 'Review the same player context and return one Strategic Board reflection batch. '
-        + 'Do not execute tools or game actions. Use only earned references and the displayed revisions. '
-        + 'Return empty ops with the existing situation and its revision if there is no change.';
+        + 'Do not execute tools or game actions. Set base_version to the Board version in this fork snapshot.\n'
+        + 'If nothing changes, return exactly this JSON:\n' + noChange + '\n'
+        + 'Include only the existing nodes touched by ops in base_revs, with their snapshot revisions, sorted by numeric ID (b1, b2, …, b10). '
+        + 'Include edited or dropped nodes, affected existing parents and after prerequisite endpoints, '
+        + 'and unfinished descendants and affected dependents of a subtree drop. Include removed or replaced endpoints where affected. '
+        + 'Omit untouched nodes and temporary IDs. Use base_revs: [] for a no-op, an add-only batch of new roots with no existing endpoints, '
+        + 'or a situation-only edit. Use situation: null to leave it untouched, or supply its snapshot base_rev and at most 2048 UTF-8 bytes of text.\n'
+        + 'For new or replacement refs, supply ref_input objects: kind and id, plus track for state_key. '
+        + 'Omit host-owned stamp fields and use only evidence already earned at this fork snapshot.';
       const {archive, history, ...currentKnowledge} = adopted;
       const sources = currentKnowledge.facts.length + currentKnowledge.articles.length;
       const prefix = forkMessages(context.messages);
@@ -1554,8 +1602,11 @@ export async function runHost(options) {
       }
       const run = async () => {
         try {
+          let sawToolOutput = false, sawProviderError = false;
           const apiKey = (options.env ?? process.env)[configuration.api_key_env];
-          const response = profile.stream(model, {...context, tools:[], messages}, {
+          // Let Pi return clean EOF so the host can enforce the raw finish reason.
+          const reflectionModel = {...model, compat:{...model.compat, supportsFinishReason:false}};
+          const response = profile.stream(reflectionModel, {...context, tools:[], messages}, {
             apiKey, env:{}, sessionId:affinityId, signal:controller.signal, maxRetries:0, cacheRetention:'short',
             maxTokens:model.maxTokens, timeoutMs:reflectionConfig.timeout_seconds * 1000,
             reasoningEffort:options.effort === 'off' ? undefined : options.effort,
@@ -1606,6 +1657,10 @@ export async function runHost(options) {
             },
             onProviderStreamEvent:chunk => {
               if (job.closed) return;
+              sawProviderError ||= Boolean(chunk?.error);
+              const {delta, message} = chunk?.choices?.[0] ?? {};
+              sawToolOutput ||= delta?.function_call != null || Boolean(delta?.tool_calls?.length)
+                || message?.function_call != null || Boolean(message?.tool_calls?.length);
               job.reported = profile.extractCost(job.reported, chunk);
               const usage = streamUsage(chunk);
               if (Number.isFinite(usage?.prompt_tokens) && Number.isFinite(usage?.completion_tokens)) job.usageAvailable = true;
@@ -1617,19 +1672,36 @@ export async function runHost(options) {
             if (event.type === 'done' || event.type === 'error') terminal = event;
           }
           if (job.closed) return;
-          if (terminal?.type !== 'done') return job.close('failed', 'provider', 'error');
-          if (job.usageAvailable) job.usage = terminal.message.usage;
-          if (adopted !== knowledge) return job.close('discarded', 'stale', terminal.message.stopReason);
+          const message = terminal?.type === 'done' ? terminal.message : terminal?.error;
+          const stopReason = message?.stopReason ?? 'error';
+          if (job.usageAvailable && message) job.usage = message.usage;
+          const discard = (code, reason = 'invalid_batch') => job.close('discarded', reason, stopReason, null, code);
+          if (terminal?.type !== 'done') {
+            if (!sawProviderError
+              && message?.rawStopReason === 'content_filter'
+              && message?.errorMessage === 'Provider finish_reason: content_filter') {
+              return discard(sawToolOutput || message?.content?.some(part => part.type === 'toolCall') ? 'tool_output' : 'incomplete_stop');
+            }
+            return job.close('failed', 'provider', 'error');
+          }
+          if (sawToolOutput || message.content.some(part => part.type === 'toolCall')) return discard('tool_output');
+          if (message.rawStopReason !== 'stop') return discard('incomplete_stop');
+          if (adopted !== knowledge) return discard('board_stale', 'stale');
+          const output = message.content.filter(part => part.type === 'text').map(part => part.text).join('');
+          if (Buffer.byteLength(output) > WORKING_STATE_MAX_BYTES) return discard('oversized_output');
+          let batch;
+          try { batch = parseReflectionOutput(output); }
+          catch (error) {
+            return discard(error instanceof SyntaxError ? 'json_syntax' : 'other_semantic');
+          }
           let change;
           try {
-            const output = terminal.message.content.filter(part => part.type === 'text').map(part => part.text).join('');
-            if (terminal.message.content.some(part => part.type === 'toolCall') || Buffer.byteLength(output) > 32_768) throw new BoardError('invalid-board');
-            change = applyReflectionBatch(workingState, snapshot, JSON.parse(output), forkEvidence);
+            change = applyReflectionBatch(workingState, snapshot, batch, forkEvidence);
           } catch (error) {
-            return job.close('discarded', error?.reason === 'board-stale' ? 'stale' : 'invalid_batch', terminal.message.stopReason);
+            return discard(reflectionDiagnostic(error), error instanceof BoardError && error.reason === 'board-stale' ? 'stale' : 'invalid_batch');
           }
           const applied = change.state.version !== workingState.version;
-          job.close(applied ? 'applied' : 'unchanged', null, terminal.message.stopReason, applied ? change : null);
+          job.close(applied ? 'applied' : 'unchanged', null, stopReason, applied ? change : null);
         } catch {
           if (!job.closed) job.close('failed', 'provider', 'error');
         }

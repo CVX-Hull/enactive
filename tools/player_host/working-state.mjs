@@ -18,9 +18,9 @@ const plainObject = value => value !== null && typeof value === 'object' && !Arr
 const nonblank = text => /[^\p{White_Space}\x1c-\x1f]/u.test(text);
 const unique = list => new Set(list).size === list.length;
 const has = (object, key) => Object.hasOwn(object, key);
-const fail = (reason = 'invalid-board') => { throw new BoardError(reason); };
+const fail = (reason = 'invalid-board', diagnostic) => { throw new BoardError(reason, diagnostic); };
 export class BoardError extends Error {
-  constructor(reason) { super(reason); this.reason = reason; }
+  constructor(reason, diagnostic) { super(reason); this.reason = reason; this.diagnostic = diagnostic; }
 }
 
 /** The frozen schema uses this bounded subset of JSON Schema. Keep it as the source of wire field names. */
@@ -480,10 +480,10 @@ function mutate(base, ops, baseRevs, evidence, nextId = base.next_id) {
   const touch = id => { if (original.has(id)) touches.add(id); };
   const resolve = (id, retained = []) => {
     if (id === null) return null;
-    const resolved = aliases.get(id) ?? id;
-    if (!nodes.has(resolved) && !retained.some(edge => edge.id === resolved)) fail('board-reference-unknown');
-    touch(resolved);
-    return resolved;
+    if (aliases.has(id)) return aliases.get(id);
+    if (!original.has(id) && !retained.some(edge => edge.id === id)) fail('board-reference-unknown');
+    touch(id);
+    return id;
   };
   const refs = (inputs, prior = []) => inputs.map(input => evidence.pin(input,
     prior.find(ref => ref.kind === input.kind && ref.id === input.id)));
@@ -565,20 +565,34 @@ function mutate(base, ops, baseRevs, evidence, nextId = base.next_id) {
       }
     }
   }
-  const correctRevs = [...touches].sort(byOrdinal).map(id => ({id, rev:original.get(id).rev}));
-  if (!equal(baseRevs, correctRevs)) fail('board-stale');
+  const requiredIds = [...touches].sort(byOrdinal);
+  if (!equal(baseRevs.map(({id}) => id), requiredIds)) fail('board-stale', 'base_revs_footprint');
+  if (baseRevs.some(({id, rev}) => original.get(id).rev !== rev)) fail('board-stale');
   return {state, touches, authored};
 }
 
 export function applyReflectionBatch(current, base, batch, evidence) {
-  validateWorkingStatePayload('reflection_batch', batch);
-  if (size(batch) > WORKING_STATE_MAX_BYTES || (!batch.ops.length && batch.situation === null)) fail();
+  if (!shape(defs.reflection_batch, batch)) {
+    // Identical revision rows also violate the schema's uniqueItems.
+    const revisions = batch?.base_revs;
+    if (Array.isArray(revisions) && revisions.length <= defs.base_revs.maxItems
+        && revisions.every(row => shape(defs.base_revs.items, row))
+        && !unique(revisions.map(row => row.id))) fail('invalid-board', 'base_revs_footprint');
+    fail('invalid-board', 'wire_shape');
+  }
+  if (batch.situation && Buffer.byteLength(batch.situation.text) > 2048) fail('invalid-board', 'wire_shape');
+  if (size(batch) > WORKING_STATE_MAX_BYTES) fail('invalid-board', 'oversized_output');
   if (batch.base_version !== base.version) fail('board-stale');
+  if (!batch.ops.length && batch.base_revs.length) fail('board-stale', 'base_revs_footprint');
+  // A cut can erase a dependent that was part of the fork's edit footprint.
+  const snapshotEdit = batch.ops.length ? mutate(base, batch.ops, batch.base_revs, evidence) : null;
   const currentNodes = new Map(current.nodes.map(node => [node.id, node]));
-  const baseNodes = new Map(base.nodes.map(node => [node.id, node]));
-  if (batch.base_revs.some(({id, rev}) => currentNodes.get(id)?.rev !== rev || baseNodes.get(id)?.rev !== rev)
+  if (batch.base_revs.some(({id, rev}) => currentNodes.get(id)?.rev !== rev)
       || (batch.situation && (batch.situation.base_rev !== current.situation_rev || batch.situation.base_rev !== base.situation_rev))) fail('board-stale');
-  const {state} = mutate(current, batch.ops, batch.base_revs, evidence);
+  if (!batch.ops.length && (batch.situation === null || batch.situation.text === current.situation)) {
+    return {state:current, changedNodes:0};
+  }
+  const {state} = current === base && snapshotEdit ? snapshotEdit : mutate(current, batch.ops, batch.base_revs, evidence);
   if (batch.situation) state.situation = batch.situation.text;
   return reconcile(state, current, {authored:true});
 }

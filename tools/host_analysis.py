@@ -32,6 +32,13 @@ RESPONSE_LIMITS_MS = {"within_2s": 2000, "within_5s": 5000}
 UNSUPPORTED_COVERAGE = {"empty": "empty", "format": "unsupported_format", "version": "unsupported_version"}
 CUT_RESULTS = ("target", "best_effort", "rescue")
 RESERVE_FIELDS = ("actor_id", "spent_usd", "spend_limit_usd", "finish_reserve_usd", "unpriced_bound_usd", "monotonic_ms")
+REFLECTION_DIAGNOSTIC_CODES = ("tool_output", "oversized_output", "incomplete_stop", "json_syntax", "wire_shape",
+    "base_revs_footprint", "unearned_ref", "board_stale", "invalid_board", "other_semantic", "fenced")
+
+
+def reflection_diagnostic_summary(counts):
+    return {"status": "recorded", "by_code": dict(sorted(counts.items()))} if counts else {
+        "status": "not recorded", "by_code": None}
 
 
 def number(value):
@@ -439,6 +446,7 @@ def analyze_trace(path: Path, tokenizers=None) -> dict:
     cut_results = dict.fromkeys((*CUT_RESULTS, "unrecorded"), 0)
     held_back_cuts = 0
     spend_reserves = []
+    reflection_diagnostics = Counter()
     rows, tools, tool_intervals = {}, {}, []
     counts = Counter()
     start = terminal = previous = None
@@ -499,6 +507,12 @@ def analyze_trace(path: Path, tokenizers=None) -> dict:
                     held_back_cuts += 1
             elif kind == "spend-reserve-reached":
                 spend_reserves.append({key: event.get(key) for key in RESERVE_FIELDS})
+            elif kind == "working-state-reflection-diagnostic":
+                code, identity = event.get("code"), event.get("request_id")
+                if (code not in REFLECTION_DIAGNOSTIC_CODES or not isinstance(identity, str)
+                        or rows.get(identity, {}).get("purpose") != "reflection"):
+                    raise ControlError(f"Invalid reflection diagnostic: {path}:{line_number}")
+                reflection_diagnostics[code] += 1
             elif kind == "request-start":
                 identity = event.get("request_id")
                 if not isinstance(identity, str) or not identity or identity in rows or len(rows) >= MAX_REQUESTS:
@@ -663,6 +677,7 @@ def analyze_trace(path: Path, tokenizers=None) -> dict:
             ("projection_ms", "input_images", "omitted_images", "retained_images")},
         "context_cuts": dict(applied=sum(cut_results.values()), held_back=held_back_cuts, by_result=cut_results),
         "spend_reserve_reached": dict(count=len(spend_reserves), events=spend_reserves),
+        "reflection_diagnostics": reflection_diagnostic_summary(reflection_diagnostics),
         "event_output": output_sink, "campaign_evidence": campaign_evidence(path, archived), "requests": list(rows.values())}
 
 
@@ -682,6 +697,13 @@ def host_summary(paths: list[Path], tokenizers=None) -> dict:
         by_run.setdefault(str(run_root(Path(r["path"]))), []).append(r)
     # The pairs are inputs to the pooled fits; the report carries each trace's own fit, not its raw pairs.
     def summarize_group(group):
+        diagnostics = Counter()
+        recorded = 0
+        for r in group:
+            codes = r["reflection_diagnostics"]["by_code"]
+            if codes is not None:
+                diagnostics.update(codes)
+                recorded += 1
         return {"traces": len(group), "response_by_prompt": response_by_requests(row for r in group for row in r["requests"]),
             "response_by_endpoint": response_by_endpoint(row for r in group for row in r["requests"]),
             "prompt_composition": compositions(group, resolved),
@@ -690,7 +712,9 @@ def host_summary(paths: list[Path], tokenizers=None) -> dict:
                 held_back=sum(r["context_cuts"]["held_back"] for r in group),
                 by_result={result: sum(r["context_cuts"]["by_result"][result] for r in group)
                     for result in (*CUT_RESULTS, "unrecorded")}),
-            "spend_reserve_reached": dict(count=sum(r["spend_reserve_reached"]["count"] for r in group))}
+            "spend_reserve_reached": dict(count=sum(r["spend_reserve_reached"]["count"] for r in group)),
+            "reflection_diagnostics": {**reflection_diagnostic_summary(diagnostics),
+                "recorded_traces": recorded, "not_recorded_traces": len(group) - recorded}}
 
     runs = [{"run": run, **summarize_group(group)} for run, group in sorted(by_run.items())]
     selection = summarize_group(hosts)
@@ -716,10 +740,12 @@ def markdown(report: dict) -> str:
         return "unknown" if value is None else f"{value / scale:.3f}"
     def percent(value):
         return "unknown" if value is None else f"{100 * value:.1f}%"
+    def trace_label(row):
+        path = Path(row["path"])
+        return str(path.relative_to(Path.cwd())) if path.is_relative_to(Path.cwd()) else str(path)
     for row in report["traces"]:
-        name = str(Path(row["path"]).relative_to(Path.cwd())) if Path(row["path"]).is_relative_to(Path.cwd()) else row["path"]
         by_prompt = row.get("response_by_prompt", {})
-        lines.append(f"| {name} | {row['coverage']} | {row.get('http_attempts_observed', 'unknown')} / {row.get('censored_requests', 'unknown')} | {fmt(row.get('host_ms'), 1000)} | {fmt(row.get('request_share'))} | {fmt(row.get('completed_response_ms', {}).get('p50'), 1000)} | {fmt(row.get('tool_ms', {}).get('p50'), 1000)} | {percent(by_prompt.get('within_2s'))} | {percent(by_prompt.get('within_5s'))} |")
+        lines.append(f"| {trace_label(row)} | {row['coverage']} | {row.get('http_attempts_observed', 'unknown')} / {row.get('censored_requests', 'unknown')} | {fmt(row.get('host_ms'), 1000)} | {fmt(row.get('request_share'))} | {fmt(row.get('completed_response_ms', {}).get('p50'), 1000)} | {fmt(row.get('tool_ms', {}).get('p50'), 1000)} | {percent(by_prompt.get('within_2s'))} | {percent(by_prompt.get('within_5s'))} |")
 
     def seconds(value):
         return "unknown" if value is None else f"{value / 1000:.1f}"
@@ -746,6 +772,19 @@ def markdown(report: dict) -> str:
     lines += ["", "## Response time by run", "", header.format("Run").replace("| Responses", "| Traces | Responses", 1), "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
     for run in report["runs"]:
         lines.append(timing_row(Path(run["run"]).name, run["response_by_prompt"], run["traces"]))
+    def diagnostics_text(summary):
+        if summary["status"] == "not recorded":
+            return "not recorded"
+        return ", ".join(f"`{code}` ({count})" for code, count in summary["by_code"].items())
+
+    diagnostics = selection["reflection_diagnostics"]
+    lines += ["", "## Reflection diagnostics", "",
+        f"Codes were recorded in {diagnostics['recorded_traces']} selected traces and "
+        f"were not recorded in {diagnostics['not_recorded_traces']} selected traces.", "",
+        "| Trace | Diagnostic codes |", "| --- | --- |"]
+    lines += [f"| {trace_label(row)} | {diagnostics_text(row['reflection_diagnostics'])} |"
+        for row in report["traces"] if row["coverage"] == "player_host"]
+    lines.append(f"| Selection | {diagnostics_text(diagnostics)} |")
     lines += ["", f"## Prompt composition, {selection['traces']} selected traces", "", *composition_text(selection["prompt_composition"])]
     return "\n".join(lines) + "\n"
 

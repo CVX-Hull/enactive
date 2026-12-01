@@ -50,7 +50,8 @@ from .stores import SealedStoreError, sealed
 LIVE_PACKAGE_SCHEMA = 'campaign-run/15'
 HISTORY_MODES = ('history_id', 'history_key', 'history_topic')
 PRIVATE_TOOLS = ('player_agenda', 'working_state_reflection')
-PRIVATE_EVENTS = ('player-agenda', 'working-state-commit', 'working-state-reflection', 'tail-notice')
+PRIVATE_EVENTS = ('player-agenda', 'working-state-commit', 'working-state-reflection',
+                  'working-state-reflection-diagnostic', 'tail-notice')
 
 # Label fields supplied by each supported sealed run package version.
 PACKAGE_LABELS = {
