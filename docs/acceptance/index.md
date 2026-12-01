@@ -14,6 +14,7 @@ states. Records are dated evidence, not current instructions; the
 
 | Date | Record | Kind | Scope | Status |
 | --- | --- | --- | --- | --- |
+| 2026-12-01 | [#1103 admission-tail coverage replay and critical vitals](2026-12-01-admission-tail-coverage-and-vitals-1103.md) | study | $0 offline replay of curator admission tails and player-visible critical vitals across six sealed #1060 and #1084 admissions against Wave 2 at c84a4e15 | historical |
 | 2026-11-30 | [#1102 player-host image pressure calibration](2026-11-30-player-host-image-pressure-calibration-1102.md) | study | $0 offline #1102 study of image pressure and dynamic covered-first cuts across 1,982 sealed #1084 and #1060 player requests | historical |
 | 2026-11-30 | [`#1090` `$0` offline player-host image-block eviction and cut-coordination replay](2026-11-30-player-host-eviction-cut-replay-1090.md) | study | $0 offline #1090 sealed-trace replay study over #1084 (874 requests) and #1060 (1,108 requests) comparing image-block eviction and cut-coordination strategies on player-host/13 | historical |
 | 2026-11-30 | [Antigravity availability, native role probes, and Gemini API pricing refresh (`#1011`)](2026-11-30-antigravity-availability-and-pricing-1011.md) | measurement | Dated Antigravity CLI 1.5.20 model availability snapshots (2026-12-01T00:15Z and 00:43Z), raw fetch of Antigravity models and 1 December 2026 Gemini API list prices, and included-quota native role probes for issue #1011; operator-confirmed paid overflow off and $0 incremental spend, no game launch or input | historical |

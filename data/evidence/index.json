@@ -478,6 +478,20 @@
       },
       "visibility": "private"
     },
+    "admission-tail-coverage-replay-1103": {
+      "availability": "present",
+      "bytes": 74052,
+      "cited_by": [
+        "docs/acceptance/2026-12-01-admission-tail-coverage-and-vitals-1103.md"
+      ],
+      "files": 2,
+      "manifest_sha256": "280fa7deeeffdb92637d637311c81cb0bedb9af9ce7dd8ef78f44affa1069cff",
+      "note": "$0 offline replay of #1060/#1084 admission-tail coverage and player-visible critical vitals against Wave 2 curator interfaces (No-Go before #1104)",
+      "sources": {
+        ".": "c84a4e15"
+      },
+      "visibility": "private"
+    },
     "campaign-1060-comparative-deep-dive": {
       "availability": "present",
       "bytes": 67166,
