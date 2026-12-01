@@ -1603,6 +1603,20 @@
       },
       "visibility": "private"
     },
+    "player-host-image-pressure-calibration-1102": {
+      "availability": "present",
+      "bytes": 101365,
+      "cited_by": [
+        "docs/acceptance/2026-11-30-player-host-image-pressure-calibration-1102.md"
+      ],
+      "files": 2,
+      "manifest_sha256": "445ad603c9fb356ed1a29a07d82d1660d4a734761e07d1b117ee8d4bc1bafa5d",
+      "note": "#1102 $0 offline player-host image pressure calibration script and full 14-policy x 6-sensitivity x 4-stress report",
+      "sources": {
+        ".": "replay-1102@29c60e90"
+      },
+      "visibility": "private"
+    },
     "post-adoption-backlog-grooming": {
       "availability": "present",
       "bytes": 3859687,
