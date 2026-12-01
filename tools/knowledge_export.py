@@ -13,10 +13,10 @@ import sys
 
 import numpy as np
 
-from harness.curator import check
+from harness.curator import check, temporal
 from harness.curator.knowledge import KnowledgeError, Repository, _git
-from harness.jsonio import strict_loads
-from harness.player.knowledge import Knowledge, _classified, empty
+from harness.jsonio import canonical, strict_loads
+from harness.player.knowledge import _classified
 from harness.trace.projection import valid_context
 
 PRIVATE_FILES = {'knowledge-full.json', 'units.json'}
@@ -24,6 +24,50 @@ STUDY_DRAW_SCHEMA = 'withholding-study-draw/2'
 WORLD_LABEL = re.compile(r'[ -~]{1,40}')
 COMMIT_SHA = re.compile(r'[0-9a-f]{40}')
 SELECTION_FIELDS = {'world', 'lineage', 'context', 'session_aliases', 'excluded_unknown_axis', 'delivered_sha256'}
+
+
+DELIVERY = 'delivered-knowledge/5'
+MAX_ARCHIVE_RECORD_BYTES = 30_720
+REASON_ORDER = {'restated': 0, 'narrowed': 1, 'changed': 2, 'corrected': 3}
+
+
+def _empty_history() -> dict:
+    return dict(replaced={}, ended=[], retracted=[])
+
+
+def empty() -> dict:
+    return dict(schema=DELIVERY, version=None, commit=None, repository_id=None, coverage=None,
+                frame_clocks={}, articles=[], facts=[], history=_empty_history(), archive={'records': []})
+
+
+def _validate_delivery(value: dict) -> None:
+    # The producer validates against the frozen wire schema independently of the player reader.
+    error = next(check._validator('delivered-knowledge.schema.json').iter_errors(value), None)
+    if error is not None:
+        path = '.'.join(map(str, error.path)) or 'root'
+        raise ValueError(f'unsupported delivered knowledge at {path}: {error.message}')
+    records = value['facts'] + value['articles']
+    versioned = value['version'] is not None
+    metadata = (value['commit'], value['repository_id'], value['coverage'])
+    if ((versioned and any(item is None for item in metadata))
+            or (not versioned and (any(item is not None for item in metadata) or value != empty()))
+            or any(not row.get('seen', row.get('last_confirmed'))['actor'].strip() for row in records)):
+        raise ValueError('unsupported delivered knowledge metadata or position')
+    json.dumps(value, ensure_ascii=False, allow_nan=False).encode('utf-8')
+    archive = value['archive']['records']
+    archive_ids = [row['id'] for row in archive]
+    facts = {row['id'] for row in value['facts']}
+    articles = {row['id'] for row in value['articles']}
+    revisions = {row['revision'] for row in value['articles']}
+    qualified_facts = facts | {row['id'] for row in archive if row['kind'] == 'fact'}
+    current_sources = {source for row in value['facts'] for source in row['citation_source_ids']}
+    if (archive_ids != sorted(set(archive_ids)) or set(archive_ids) & (facts | articles | revisions)
+            or any(_archive_size(row) > MAX_ARCHIVE_RECORD_BYTES
+                   or any(source['source_id'] not in current_sources for source in row['sources'])
+                   or not set(row['successor_ids']) <= (facts if row['kind'] == 'fact' else articles)
+                   or (row['kind'] == 'article' and not check.cited_facts(row) <= qualified_facts)
+                   for row in archive)):
+        raise ValueError('unsupported delivered knowledge archive')
 
 
 def world_label(world: str | None) -> str | None:
@@ -86,7 +130,11 @@ def _draw_record(knowledge: dict, seed: int | None) -> dict:
 
 
 def filter_delivery(knowledge: dict, record: dict) -> dict:
-    return _project(knowledge, record, withholds=record['schema'] == 'knowledge-units/2' or record['seed'] is not None)
+    if knowledge.get('schema') != DELIVERY:
+        raise ValueError(f'unsupported delivered knowledge: expected {DELIVERY}')
+    withholds = (record['schema'] == 'knowledge-units/2' or record['seed'] is not None
+                 or any(unit['withheld'] for unit in record['units']))
+    return _project(knowledge, record, withholds=withholds)
 
 
 def _subset(knowledge: dict, record: dict) -> dict:
@@ -191,21 +239,6 @@ def tag_commit(path: Path, version: str) -> str:
     return _git(repo.path, 'rev-parse', f'{version}^{{commit}}').decode().strip()
 
 
-def _match(axes: dict, context: dict) -> bool | None:
-    """Kleene AND: a mismatch wins even if another axis is missing."""
-    if any(context[key] != value for key, value in axes.items() if key in context):
-        return False
-    return True if axes.keys() <= context.keys() else None
-
-
-def _publication(row: dict) -> int:
-    return int(row['published_in'][1:])
-
-
-def _has_cut(branch: dict) -> bool:
-    return all(branch.get(key) is not None for key in ('parent', 'fork_at', 'fork_version'))
-
-
 def _reason(row: dict) -> str:
     if 'superseded_reason' in row:
         return row['superseded_reason']
@@ -214,7 +247,7 @@ def _reason(row: dict) -> str:
     return 'narrowed' if len(row.get('superseded_by', ())) > 1 else 'restated'
 
 
-class _Snapshot:
+class _Snapshot(temporal.Snapshot):
     def __init__(self, repo: Repository, version: str):
         self.rows = {}
         for row in repo.records(version):
@@ -224,14 +257,7 @@ class _Snapshot:
                 raise KnowledgeError(f'{version}: invalid record, expected {check.FACT} for {repo.game}')
             self.rows[row['id']] = row
         self.provenance = repo.provenance(version)
-        self.branches = self.provenance['branches']
-        self.lineages = {row['name']: row['lineage'] for row in self.provenance['sessions'].values()}
-        self.frame_clocks = dict(self.provenance.get('frame_clocks', {}))
-        self.restores = defaultdict(list)
-        for restore in sorted(self.provenance['restores'], key=lambda row: row['restored_at']['order']):
-            self.restores[restore['lineage']].append(restore)
-        self.incoming = check._incoming_edges(list(self.rows.values()))
-        self.all_state_keys = check.state_keys(list(self.rows.values()))
+        super().__init__(list(self.rows.values()), self.provenance)
         self._pos_clocks: dict[tuple[str, str, int], str] = {}
         self._segment_clocks: dict[tuple[str, str], list[tuple[int, str]]] = defaultdict(list)
         for fid, label in self.frame_clocks.items():
@@ -267,78 +293,24 @@ class _Snapshot:
             out['prior_clock'] = {'label': earlier[1], 'step_offset': out['step'] - earlier[0]}
         return out
 
-    def positions(self, row: dict) -> list[dict]:
-        citations = (row['citations'] if row['record'] == 'fact' else
-                     {frame for fact in check.cited_facts(row) for frame in self.rows[fact]['citations']})
-        return check._frame_positions(citations, self.provenance)
-
-    def own_positions(self, row: dict, lineage: str) -> list[list]:
-        return [position['order'] for position in self.positions(row) if self.lineages.get(position['session']) == lineage]
-
-    def survives(self, row: dict, lineage: str | None) -> bool:
-        timeline = self.timeline(lineage)
-        for position in self.positions(row):
-            source = self.lineages.get(position['session'])
-            cut = timeline.get(source)
-            for restore in self.restores.get(source, ()):
-                restored = restore['restored_at']['order']
-                if cut is not None and restored > cut['order']:
-                    break
-                if restore['saved_at'] is not None and restore['saved_at']['order'] < position['order'] < restored:
-                    return False
-        return True
-
-    def branch(self, lineage: str) -> dict:
-        return self.branches.get(lineage, {})
-
-    def timeline(self, lineage: str | None) -> dict:
-        """The known path, bounded at each ancestor's cut."""
-        path, cut = {}, None
-        while lineage is not None:
-            if lineage in path:
-                raise KnowledgeError(f'branch parent cycle at {lineage!r}')
-            path[lineage] = cut
-            branch = self.branch(lineage)
-            if not _has_cut(branch):
-                break
-            lineage, cut = branch['parent'], branch['fork_at']
-        return path
-
-    def cut(self, lineage: str) -> tuple[str, dict, str] | None:
-        for restore in reversed(self.restores.get(lineage, ())):
-            if restore['saved_at'] is not None and restore['saved_version'] is not None:
-                return lineage, restore['saved_at'], restore['saved_version']
-        branch = self.branch(lineage)
-        if _has_cut(branch):
-            return branch['parent'], branch['fork_at'], branch['fork_version']
-        return None
-
-    def after_restore(self, row: dict, lineage: str) -> bool:
-        restore = next((r for r in reversed(self.restores.get(lineage, ())) if r['saved_at'] is not None), None)
-        if restore is None:
-            return True
-        version = restore['restored_version']
-        return ((version is not None and _publication(row) > int(version[1:]))
-                or any(p >= restore['restored_at']['order'] for p in self.own_positions(row, lineage)))
-
-    def uncertain_restore(self, row: dict, lineage: str) -> bool:
-        return any(r['saved_at'] is None and any(p < r['restored_at']['order']
-                                                 for p in self.own_positions(row, lineage))
-                   for r in self.restores.get(lineage, ()))
 
 
-class _TargetView:
+class _TargetView(temporal.BranchView):
     def __init__(self, repo: Repository, version: str, world: str | None, lineage: str | None, context: dict):
         self.repo, self.version = repo, version
         self.world, self.lineage, self.context = world, lineage, context
-        self.snapshots = {}
         self.coverages = {}
-        self.views = {}
-        self.snapshot = self.at(version)
+        self.internal = {}
+        super().__init__(version, self.load(version))
+
+    def load(self, version: str) -> _Snapshot:
+        result = _Snapshot(self.repo, version)
+        result.coverage = self.coverage(version)
+        return result
 
     def at(self, version: str) -> _Snapshot:
         if version not in self.snapshots:
-            self.snapshots[version] = _Snapshot(self.repo, version)
+            self.snapshots[version] = self.load(version)
         return self.snapshots[version]
 
     def coverage(self, version: str) -> dict | None:
@@ -347,133 +319,35 @@ class _TargetView:
             self.coverages[version] = json.loads(self.repo._show(version, 'coverage.json')) if files else None
         return self.coverages[version]
 
-    def visible_end(self, row: dict, lineage: str | None, snap: _Snapshot) -> bool:
-        if row['lifecycle_state'] != 'ended':
-            return False
-        if 'world' not in row['scope']:
-            return True
-        if lineage is None:
-            return False
-        if row['record'] == 'fact':
-            return check._visible_end(row, lineage, snap.provenance, snap.rows)
-        retired = row['retired']
-        version = retired['published_in']
-        retirement = self.at(version)
-        coverage = self.coverage(version) or {}
-        # The publication's stamp names the admitted trace. Grooming/hygiene carries the last admission's stamp.
-        session = coverage.get('session') or retirement.provenance.get('last_admission', {}).get('coverage', {}).get('session')
-        names = {name for name in (session or '').split(',') if name}
-        if not (names <= retirement.lineages.keys() and {retirement.lineages[name] for name in names} == {lineage}):
-            return False
-        branch = snap.branch(lineage)
-        if branch.get('fork_at') is not None and (branch['fork_version'] is None
-                                                  or int(version[1:]) <= int(branch['fork_version'][1:])):
-            return False
-        for restore in snap.restores.get(lineage, ()):
-            saved, restored = restore['saved_version'], restore['restored_version']
-            if not ((saved is not None and int(version[1:]) <= int(saved[1:]))
-                    or (restored is not None and int(version[1:]) > int(restored[1:]))):
-                return False
-        return True
-
-    def resolved(self, lineage: str, version: str) -> dict[str, tuple[dict, str]]:
-        key = lineage, version
-        if key in self.views:
-            return self.views[key]
-        snap = self.at(version)
-        own = [r for r in snap.rows.values() if r.get('lineages') == [lineage] and snap.survives(r, lineage)]
-        cut = snap.cut(lineage)
-        if cut is None:
-            view = {r['id']: (r, 'same') for r in own
-                    if check.current(r) or r['lifecycle_state'] == 'ended'}
-        else:
-            parent, fork_at, fork_version = cut
-            cut_number = int(fork_version[1:])
-            if cut_number >= int(version[1:]):
-                raise KnowledgeError(f'{version}: timeline cut {fork_version} is outside the published prefix')
-            parent_snapshot = self.at(fork_version)
-            view = {identity: (row, 'unknown' if relation == 'unknown' else 'inherited')
-                    for identity, (row, relation) in self.resolved(parent, fork_version).items()
-                    if all(p <= fork_at['order'] for p in parent_snapshot.own_positions(row, parent))}
-            previous = defaultdict(list)
-            for row in snap.rows.values():
-                for successor in row.get('superseded_by', ()):
-                    previous[successor].append(row['id'])
-            for row in sorted(own, key=lambda r: (_publication(r), r['id'])):
-                if _publication(row) > cut_number and snap.after_restore(row, lineage):
-                    for identity in previous[row['id']]:
-                        view.pop(identity, None)
-                    view[row['id']] = row, 'same'
-
-        self.views[key] = {
-            identity: (row, 'unknown' if snap.uncertain_restore(row, lineage) else relation)
-            for identity, (row, relation) in view.items()
-            if snap.survives(row, lineage)
-            and not self.visible_end(snap.rows.get(identity, row), lineage, snap)
-            and (relation == 'inherited' or row['lifecycle_state'] != 'retracted')
-        }
-        return self.views[key]
-
     def applicable(self, row: dict) -> bool | None:
         scope = row['scope']
         if 'world' in scope and scope['world'] != self.world:
             return False
-        return _match(check._axes(scope), self.context)
+        return temporal._match(check._axes(scope), self.context)
 
-    def falsified(self, identity: str) -> bool:
-        pending, visited = [identity], set()
-        while pending:
-            identity = pending.pop()
-            if identity in visited or identity not in self.snapshot.rows:
-                continue
-            visited.add(identity)
-            row = self.snapshot.rows[identity]
-            if row['lifecycle_state'] == 'retracted':
-                return True
-            if row.get('superseded_reason') == 'changed':
-                continue
-            successors = row.get('superseded_by', ())
-            if len(successors) > 1:
-                successors = [i for i in successors if self.applicable(self.snapshot.rows[i]) is True]
-            pending.extend(successors)
-        return False
-
-    def unknown_lineage(self, row: dict) -> bool:
-        sources = row['lineages']
-        if self.lineage is None or len(sources) != 1 or sources[0] is None:
-            return True
-        source = sources[0]
-        return not (self.snapshot.timeline(source).keys() & self.snapshot.timeline(self.lineage).keys())
-
-    def _anchor_display(self, anchor: str, delivered_facts: list[dict], *, withholds: bool) -> str:
-        live_all = [f for f in delivered_facts if f.get('state_key') == anchor]
-        if live_all:
-            live_subj = [f for f in live_all if f.get('subject')]
-            if live_subj:
-                return max(live_subj, key=lambda f: (f['seen']['order'], f['id']))['subject']
-            return anchor.replace('-', ' ')
-        if not withholds:
-            hist = [
-                r for r in self.snapshot.rows.values()
-                if r['record'] == 'fact' and r.get('state_key') == anchor
-                and r['scope'].get('world') == self.world and r.get('subject')
-                and r['lifecycle_state'] != 'retracted'
-                and self.applicable(r) is True
-                and self.historical_lineage(r)
-                and not self.falsified(r['id'])
-            ]
-            if hist:
-                return max(hist, key=lambda r: (r['seen']['order'], r['id']))['subject']
+    def _anchor_display(self, anchor: str, delivered_facts: list[dict], archive: dict) -> str:
+        readings = [row for row in delivered_facts if row.get('state_key') == anchor]
+        if readings:
+            subjects = [row for row in readings if row.get('subject')]
+            return (max(subjects, key=lambda r: (r['seen']['order'], r['id']))['subject']
+                    if subjects else anchor.replace('-', ' '))
+        historical = [row for row in archive['records']
+                      if row.get('state_key') == anchor and row.get('subject')
+                      and row['disposition'] not in ('corrected', 'retracted')]
+        if historical:
+            return max(historical, key=lambda r: (r['observed']['order'], r['id']))['subject']
         return anchor.replace('-', ' ')
 
     def eligible(self) -> tuple[dict, int]:
+        self.internal = {}
         selected = self.resolved(self.lineage, self.version) if self.lineage is not None else {}
         candidates = {identity: (row, None) for identity, row in self.snapshot.rows.items() if check.current(row)}
         candidates.update(selected)
         facts, articles, excluded = {}, {}, 0
+        resolver = temporal.Resolver(self, {}, self.lineage, self.context, world=self.world)
         for kind, result in (('fact', facts), ('article', articles)):
             for identity, (row, relation) in sorted(candidates.items(),
-                                                    key=lambda item: (check.owner(item[1][0]), _publication(item[1][0]))):
+                                                    key=lambda item: (check.owner(item[1][0]), temporal._publication(item[1][0]))):
                 if row['record'] != kind:
                     continue
                 matches = self.applicable(row)
@@ -483,86 +357,177 @@ class _TargetView:
                     continue
                 if 'world' in row['scope']:
                     if identity in selected:
-                        if self.falsified(identity):
+                        if resolver.falsified(row) is True:
                             continue
-                    elif self.unknown_lineage(row) and (self.lineage is None or self.snapshot.survives(row, self.lineage)):
+                    elif (self.relation(row, self.lineage) == 'unknown'
+                          and self.snapshot.survives(row, self.lineage)
+                          and temporal.origin_link(row) is None):
                         relation = 'unknown'
                     else:
                         continue
                 if kind == 'article' and not check.cited_facts(row) <= facts.keys():
                     continue
-                result[check.owner(row)] = _public_record(row, relation, facts, self.snapshot)
+                identity = check.owner(row)
+                result[identity] = _public_record(row, relation, facts, self.snapshot)
+                self.internal[identity] = (row, relation)
         cited_frames = {src for f in facts.values() for src in f['citation_source_ids']}
         frame_clocks = {fid: label for fid, label in sorted(self.snapshot.frame_clocks.items()) if fid in cited_frames}
         return dict(frame_clocks=frame_clocks, articles=list(articles.values()), facts=list(facts.values())), excluded
 
-    def historical_lineage(self, row: dict) -> bool:
-        """Whether this row's positions and publication would qualify if it were still current."""
-        if 'world' not in row['scope']:
-            return True
-        snap, lineage = self.snapshot, self.lineage
-        if lineage is not None and not snap.survives(row, lineage):
+    def disclose_old_id(self, row: dict, live: set[str], withholds: bool) -> bool:
+        return (not withholds and row['id'] not in live and self.applicable(row) is True
+                and ('world' not in row['scope'] or self.relation(row, self.lineage) in ('same', 'inherited')))
+
+    def disclose_old_body(self, record: dict, allowed_facts: set[str], unsafe, size: int) -> bool:
+        return (size <= MAX_ARCHIVE_RECORD_BYTES and not unsafe(record)
+                and (record['kind'] == 'fact' or check.cited_facts(record) <= allowed_facts))
+
+    def disclose_old_source(self, row: dict, source: str, public_sources: set[str]) -> bool:
+        if source not in public_sources or self.applicable(row) is not True:
             return False
-        if self.unknown_lineage(row):
-            return True
-        while lineage is not None:
-            cut = snap.cut(lineage)
-            if row['lineages'] == [lineage] and (cut is None or
-                                                 (_publication(row) > int(cut[2][1:]) and snap.after_restore(row, lineage))):
-                return True
-            if cut is None:
-                break
-            parent, at, version = cut
-            if (_publication(row) > int(version[1:])
-                    or any(p > at['order'] for p in snap.own_positions(row, parent))):
-                break
-            lineage, snap = parent, self.at(version)
-        return False
+        if self.lineage is None or self.world is None:
+            return False
+        return (check._labels(source, self.snapshot.provenance).get('world') == self.world
+                and self.evidence([self.snapshot.provenance['frames'][source]],
+                                  self.lineage, self.snapshot) is True)
 
-    def history(self, eligible: set[str], public: dict[str, dict], withholds: bool) -> dict:
-        history = dict(replaced={}, ended=[], retracted=[])
-        ranks = {'restated': 0, 'narrowed': 1, 'changed': 2, 'corrected': 3}
-        terminals = {}
+    def disclose_terminal_pointer(self, old: dict, terminal: dict, public: dict[str, dict],
+                                  live: set[str]) -> bool:
+        identity = check.owner(terminal)
+        return (self.disclose_old_id(old, live, False) and old['record'] == terminal['record']
+                and identity in public and public[identity].get('revision', identity) == terminal['id'])
 
-        def follow(identity: str) -> dict[str, str]:
-            if identity not in terminals:
-                row = self.snapshot.rows[identity]
-                paths = {}
-                if identity in eligible:
-                    if identity in public:
-                        paths[identity] = 'restated'
-                elif row.get('superseded_by'):
-                    for successor in row['superseded_by']:
-                        for target, reason in follow(successor).items():
-                            paths[target] = max(reason, _reason(row), paths.get(target, 'restated'), key=ranks.get)
-                terminals[identity] = paths
-            return terminals[identity]
+    def _disposition(self, row: dict) -> str | None:
+        if self.withdrawn(row, self.lineage) is True:
+            return 'corrected' if row.get('superseded_reason') == 'corrected' else 'retracted'
+        if any(self.applicable(child) is True and self.transition(row, child, self.lineage) is True
+               for child in (self.snapshot.rows[i] for i in row.get('superseded_by', ()))):
+            return row.get('superseded_reason', 'restated')
+        if self.visible_end(row, self.lineage, self.snapshot):
+            return 'ended'
+        return None
 
-        for identity, row in sorted(self.snapshot.rows.items()):
-            slug = check.owner(row)
-            if (identity in eligible or check.current(row) or self.applicable(row) is not True
-                    or not self.historical_lineage(row)):
+    def support(self) -> temporal.Resolver:
+        resolver = temporal.Resolver(self, self.internal, self.lineage, self.context, world=self.world,
+                                     contested=temporal.contested_ids(self.internal))
+        resolver.certify_full_graph()
+        return resolver
+
+    def public_history(self, delivered: dict, public: dict[str, dict], resolver: temporal.Resolver) -> tuple[dict, dict]:
+        history = _empty_history()
+        rows = self.snapshot.rows
+        live = {row['id'] for row, _ in self.internal.values()}
+        public_ids = {row.get('revision', identity) for identity, row in public.items()}
+        terminal_paths = {}
+
+        def follow(identity: str) -> tuple[set[str], str, str]:
+            if identity in terminal_paths:
+                return terminal_paths[identity]
+            old = rows[identity]
+            reason, premise, by = 'restated', 'ok', set()
+            if identity in live:
+                if identity in public_ids:
+                    by.add(identity)
+                else:
+                    premise = 'stale'
+            else:
+                paths = [(rows[i], self.transition(old, rows[i], self.lineage))
+                         for i in old.get('superseded_by', ())
+                         if self.applicable(rows[i]) is not False]
+                if not paths:
+                    premise = 'stale'
+                for successor, applies in paths:
+                    if applies is False:
+                        continue
+                    if applies is None or self.applicable(successor) is not True:
+                        premise = max(premise, 'uncertain', key=temporal.PREMISE_ORDER.get)
+                        continue
+                    endpoints, later_reason, later_premise = follow(successor['id'])
+                    by.update(endpoints)
+                    reason = max(reason, later_reason, _reason(old), key=REASON_ORDER.get)
+                    premise = max(premise, resolver.hop(old, successor), later_premise,
+                                  key=temporal.PREMISE_ORDER.get)
+                if not by:
+                    premise = 'stale'
+            terminal_paths[identity] = by, reason, premise
+            return terminal_paths[identity]
+
+        historical = {}
+        for identity, row in sorted(rows.items()):
+            if not self.disclose_old_id(row, live, False) or not (disposition := self._disposition(row)):
                 continue
-            if row['record'] == 'article':
-                if not all((fact := self.snapshot.rows.get(fid)) is not None
-                           and self.applicable(fact) is True and self.historical_lineage(fact)
-                           for fid in check.cited_facts(row)):
-                    continue
-                if slug in public:
-                    if _publication(row) < int(public[slug]['revision'].rsplit('@v', 1)[1]):
-                        history['replaced'][identity] = dict(reason='restated', by=[slug])
-                    continue
-            replaced = row['record'] == 'fact' and row.get('superseded_by') and follow(identity)
-            if replaced:
-                history['replaced'][identity] = dict(reason=max(replaced.values(), key=ranks.get), by=sorted(replaced))
-            elif not withholds and not (row.get('superseded_by') and row['lifecycle_state'] != 'ended'):
-                if self.visible_end(row, self.lineage, self.snapshot):
-                    history['ended'].append(slug)
-                elif row['lifecycle_state'] == 'retracted':
-                    history['retracted'].append(slug)
-        history['ended'].sort()
-        history['retracted'].sort()
-        return history
+            by, reason, premise = follow(identity)
+            successors = sorted({check.owner(rows[i]) for i in by
+                                 if self.disclose_terminal_pointer(row, rows[i], public, live)})
+            if successors:
+                if row['record'] == 'article':
+                    reason, premise = 'restated', 'uncertain'
+                history['replaced'][identity] = dict(reason=reason, by=successors, premise=premise)
+            elif check.owner(row) not in public:
+                if disposition == 'ended' or (disposition == 'changed' and self.visible_end(row, self.lineage, self.snapshot)):
+                    history['ended'].append(check.owner(row))
+                elif disposition in ('retracted', 'corrected'):
+                    history['retracted'].append(check.owner(row))
+            historical[identity] = (row, disposition, successors)
+        for key in ('ended', 'retracted'):
+            history[key] = sorted(set(history[key]))
+        # Article slugs can have several historical revisions; terminal states are disjoint.
+        history['ended'] = sorted(set(history['ended']) - set(history['retracted']))
+        return history, self._archive(delivered, public, historical, history)
+
+    def _archive(self, delivered: dict, public: dict, historical: dict, history: dict) -> dict:
+        snap = self.snapshot
+        public_facts = {row['id'] for row in delivered['facts'] if not row['unverified_branch']}
+        current_sources = {row['id']: row['citation_source_ids'] for row in delivered['facts']
+                           if row['id'] in public_facts}
+        entries = {}
+        for identity, (row, disposition, successors) in historical.items():
+            certificate = history['replaced'].get(identity, {}).get('premise')
+            # A substantive successor cannot by itself independently disclose the old citation.
+            shared_sources = {source for fact_id, frames in current_sources.items()
+                              if certificate == 'ok' or fact_id not in successors for source in frames}
+            scope = dict(row['scope'])
+            if 'world' in scope:
+                scope['world'] = None
+            fact = row['record'] == 'fact'
+            if fact:
+                fields = ('statement_kind', 'text', 'subject', 'when', 'state_key')
+                citations = set(row['citations'])
+            else:
+                fields = ('title', 'lead', 'body')
+                citations = {frame for fid in check.cited_facts(row)
+                             for frame in snap.rows[fid]['citations']
+                             if self.disclose_old_source(snap.rows[fid], frame, shared_sources)}
+            sources = [dict(source_id=frame, clickable=False) for frame in sorted(citations)
+                       if self.disclose_old_source(row, frame, shared_sources)]
+            observed = dict(row['seen' if fact else 'last_confirmed'])
+            if any(snap.provenance['frames'][source['source_id']] == observed for source in sources):
+                decorated = snap.decorate_position(observed)
+                if 'clock_label' in decorated:
+                    observed['clock_label'] = decorated['clock_label']
+            entries[identity] = dict(id=identity, kind=row['record'], scope=scope,
+                                     branch_relation=self.relation(row, self.lineage), tags=sorted(row['tags']),
+                                     observed=observed, disposition=disposition, successor_ids=successors,
+                                     sources=sources, **{field: row[field] for field in fields if field in row})
+
+        labels = {label for session in snap.provenance['sessions'].values()
+                  for label in (session['world'], session['lineage'], session['name']) if label}
+        internal_ids = set(snap.rows) | {check.owner(row) for row in snap.rows.values()}
+        named_history = set(history['replaced']) | set(history['ended']) | set(history['retracted'])
+        while entries:
+            permitted = named_history | set(public) | {row.get('revision', row['id']) for row in public.values()} | set(entries)
+            unsafe = _unsafe_strings(internal_ids - permitted | labels)
+            allowed_facts = public_facts | {i for i, row in entries.items() if row['kind'] == 'fact'}
+            probe = copy.deepcopy(dict(delivered, archive={'records': list(entries.values())}))
+            _alias_sessions(probe, snap)
+            checked = {record['id']: record for record in probe['archive']['records']}
+            rejected = {i for i, record in entries.items()
+                        if not self.disclose_old_body(record, allowed_facts, unsafe, _archive_size(checked[i]))}
+            if not rejected:
+                break
+            for identity in rejected:
+                del entries[identity]
+        return {'records': [entries[identity] for identity in sorted(entries)]}
 
     def knowledge(self) -> tuple[dict, int]:
         coverage = self.coverage(self.version)
@@ -576,6 +541,32 @@ class _TargetView:
                     repository_id=tag_commit(self.repo.path, 'v0'), coverage=coverage, **records), excluded
 
 
+def _archive_size(record: dict) -> int:
+    return len(canonical(record, sort_keys=True).encode('utf-8'))
+
+
+def _unsafe_strings(private: set[str]):
+    pattern = re.compile(r'(?<![a-z0-9@-])(?:' + '|'.join(map(re.escape, sorted(private))) +
+                         r')(?![a-z0-9@-])', re.IGNORECASE | re.ASCII) if private else None
+
+    def unsafe(value) -> bool:
+        if pattern is None:
+            return False
+        if isinstance(value, str):
+            return pattern.search(value) is not None
+        if isinstance(value, list):
+            return any(unsafe(item) for item in value)
+        if isinstance(value, dict):
+            return any(unsafe(item) for field, item in value.items()
+                       if field in ('text', 'title', 'lead', 'subject', 'when', 'state_key', 'anchor_display',
+                                    'body', 'tags', 'scope', 'facts', 'clock_label')
+                       or field not in ('id', 'kind', 'branch_relation', 'disposition',
+                                        'successor_ids', 'sources', 'statement_kind', 'world', 'game', 'session', 'actor', 'order'))
+        return False
+
+    return unsafe
+
+
 def _public_record(row: dict, relation: str | None, facts: dict, snapshot: _Snapshot) -> dict:
     scope = dict(row['scope'])
     if 'world' in scope:
@@ -584,130 +575,77 @@ def _public_record(row: dict, relation: str | None, facts: dict, snapshot: _Snap
     fields = ('title', 'lead', 'body') if article else (
         'statement_kind', 'state_key', 'anchor', 'depiction_source_id', 'text', 'subject', 'when')
     value = {key: row[key] for key in fields if key in row}
-    value.update(id=check.owner(row), scope=scope, branch_relation=relation, tags=row['tags'], links=row['links'],
+    value.update(id=check.owner(row), scope=scope, branch_relation=relation, tags=sorted(row['tags']),
+                 links=[dict(rel=link['rel'], target=link['target']) for link in row['links']
+                        if link['rel'] != 'derived_from_history'],
                  unverified_branch=relation == 'unknown')
     if article:
         cited = [facts[i] for i in check.cited_facts(row)]
         value.update(revision=row['id'], last_confirmed=snapshot.decorate_position(row['last_confirmed']),
                      unverified_branch=value['unverified_branch'] or any(f['unverified_branch'] for f in cited))
     else:
-        value.update(citation_source_ids=row['citations'], seen=snapshot.decorate_position(row['seen']))
+        value.update(citation_source_ids=sorted(row['citations']), seen=snapshot.decorate_position(row['seen']))
     return value
 
 
 def _project(eligible: dict, draw_record: dict, *, withholds: bool, target: _TargetView | None = None) -> dict:
     if target is None and not withholds and not any(unit['withheld'] for unit in draw_record['units']):
         return copy.deepcopy(eligible)
+    resolver = target.support() if target is not None else None
     delivered = _subset(eligible, draw_record)
     records = delivered['articles'] + delivered['facts']
     public = {r['id']: r for r in records}
     eligible_rows = eligible['articles'] + eligible['facts']
-    eligible_ids = {r['id'] for r in eligible_rows}
-    eligible_keys = {f['state_key'] for f in eligible['facts'] if 'state_key' in f}
-    all_keys = target.snapshot.all_state_keys if target is not None else eligible_keys
+    eligible_by_id = {row['id']: row for row in eligible_rows}
     delivered_by_key: dict[str, list[str]] = defaultdict(list)
-    for f in delivered['facts']:
-        if 'state_key' in f:
-            delivered_by_key[f['state_key']].append(f['id'])
-    for f in delivered['facts']:
-        if 'anchor' not in f:
-            continue
-        anchor = f['anchor']
-        if target is not None:
-            f['anchor_display'] = target._anchor_display(anchor, delivered['facts'], withholds=withholds)
-        else:
-            live_all = [d for d in delivered['facts'] if d.get('state_key') == anchor]
-            if live_all:
-                live_subj = [d for d in live_all if d.get('subject')]
-                f['anchor_display'] = (
-                    max(live_subj, key=lambda d: (d['seen']['order'], d['id']))['subject']
-                    if live_subj else anchor.replace('-', ' ')
-                )
-            elif withholds:
-                f['anchor_display'] = anchor.replace('-', ' ')
-            elif not f.get('anchor_display'):
-                f['anchor_display'] = anchor.replace('-', ' ')
+    for fact in delivered['facts']:
+        if 'state_key' in fact:
+            delivered_by_key[fact['state_key']].append(fact['id'])
 
-    # Classify conflicts over delivered public links (excluding state_key targets, which only exist on depends_on).
-    record_links: set[tuple[str, str, str]] = set()
-    kept_links: dict[str, list[dict]] = {}
-    for row in records:
-        filtered = []
-        for link in row['links']:
-            rel, dst = link['rel'], link['target']
-            if dst == row['id']:
-                continue
-            if rel == 'depends_on' and dst in delivered_by_key:
-                if dst != row.get('state_key'):
-                    filtered.append(link)
-            elif dst in public:
-                filtered.append(link)
-                record_links.add((row['id'], rel, dst))
-        kept_links[row['id']] = filtered
+    # Classify before withholding, then rebuild the public graph without its hidden peers.
+    full_links = {(row['id'], lk['rel'], lk['target']) for row in eligible_rows for lk in row['links']
+                  if lk['target'] in eligible_by_id and lk['target'] != row['id']}
+    _, conflicts = _classified(eligible_rows, full_links)
+    full_contested = {identity for identity, peers in conflicts.items() if peers}
+    full_contested.update(a['id'] for a in eligible['articles'] if check.cited_facts(a) & full_contested)
 
-    shadowed, contradicted = _classified(records, record_links)
-    contested = {identity for identity, others in contradicted.items() if others}
+    kept_links = {row['id']: sorted(
+        ({'rel': lk['rel'], 'target': lk['target']} for lk in row['links']
+         if lk['rel'] != 'derived_from_history' and lk['target'] != row['id']
+         and (lk['target'] in public or (lk['rel'] == 'depends_on' and lk['target'] in delivered_by_key
+                                        and lk['target'] != row.get('state_key')))),
+         key=lambda lk: (lk['rel'], lk['target'])) for row in records}
+    graph_links = {(identity, lk['rel'], lk['target']) for identity, links in kept_links.items()
+                   for lk in links if lk['target'] in public}
+    shadowed, contradicted = _classified(records, graph_links)
+    contested = {identity for identity, peers in contradicted.items() if peers}
     contested.update(a['id'] for a in delivered['articles'] if check.cited_facts(a) & contested)
-    uncertain = contested | {r['id'] for r in records if r['unverified_branch']}
 
-    # Measure staleness before withholding removes targets, applying two-strength depends_on rules.
-    dependents, seeds = defaultdict(set), set()
-    stale_by_id: dict[str, list[str]] = {}
-    snap_rows = target.snapshot.rows if target is not None else None
-    snap_incoming = target.snapshot.incoming if target is not None else None
-
-    for row in records:
-        identity = row['id']
-        stale: set[str] = set(row.get('stale_citations', ()))
-        uncertain_dep = False
-        if 'body' in row:
-            for fid in check.cited_facts(row):
-                if fid in eligible_ids:
-                    dependents[fid].add(identity)
-                    if fid in uncertain:
-                        uncertain_dep = True
-                else:
-                    stale.add(fid)
-        for link in row['links']:
-            if link['rel'] != 'depends_on':
-                continue
-            dst = link['target']
-            if dst in all_keys:
-                # Entity-existence pin: satisfied while any eligible active/contested reading carries `dst`.
-                if dst not in eligible_keys:
-                    stale.add(dst)
-                continue
-            if dst in eligible_ids:
-                resolved = dst
-            elif snap_rows is not None and dst in snap_rows:
-                cand = check.restated_terminal(dst, snap_rows, snap_incoming)
-                resolved = cand if cand in eligible_ids else None
-            else:
-                resolved = None
-            if resolved is None:
-                stale.add(dst)
-            else:
-                dependents[resolved].add(identity)
-                if resolved in uncertain:
-                    uncertain_dep = True
-        stale_by_id[identity] = sorted(stale)
-        if stale or uncertain_dep:
-            seeds.add(identity)
-    review = check._propagate(dependents, seeds)
-
-    if target is not None:
-        internal_ids = {r.get('revision', r['id']) for r in eligible_rows}
-        history = target.history(internal_ids, public, withholds)
+    if resolver is not None:
+        original = {identity: row for identity, (row, _) in target.internal.items()}
+        stale_by_id, review, _ = temporal.review(resolver, original)
+        if not withholds:
+            delivered['history'], delivered['archive'] = target.public_history(delivered, public, resolver)
     else:
-        history = delivered['history']
-        for identity, entry in list(history['replaced'].items()):
-            entry['by'] = [i for i in entry['by'] if i in public]
-            if not entry['by']:
-                del history['replaced'][identity]
-        if withholds:
-            history.update(ended=[], retracted=[])
-    delivered['history'] = history
+        stale_by_id = {row['id']: row['stale_citations'] for row in eligible_rows}
+        review = {row['id'] for row in eligible_rows if row['needs_review']}
+    if withholds:
+        delivered['history'] = _empty_history()
+        delivered['archive'] = {'records': []}
+    history = delivered['history']
     named_history = set(history['replaced']) | set(history['ended']) | set(history['retracted'])
+    review.update(full_contested - contested)
+    _scrub_projection(delivered, eligible, target)
+
+    for fact in delivered['facts']:
+        if 'anchor' in fact:
+            anchor = fact['anchor']
+            if target is not None:
+                fact['anchor_display'] = target._anchor_display(anchor, delivered['facts'], delivered['archive'])
+            else:
+                candidates = [r for r in delivered['facts'] if r.get('state_key') == anchor and r.get('subject')]
+                fact['anchor_display'] = (max(candidates, key=lambda r: (r['seen']['order'], r['id']))['subject']
+                                          if candidates else anchor.replace('-', ' '))
 
     # Emit backlinks: depends_on state_key targets attach backlinks to every delivered reading carrying that key.
     backlink_tuples: set[tuple[str, str, str]] = set()
@@ -733,7 +671,7 @@ def _project(eligible: dict, draw_record: dict, *, withholds: bool, target: _Tar
         identity = row['id']
         row.update(lifecycle_state='contested' if identity in contested else 'active',
                    needs_review=identity in review,
-                   stale_citations=[i for i in stale_by_id[identity] if i in named_history],
+                   stale_citations=sorted(set(stale_by_id.get(identity, ())) & named_history),
                    backlinks=backlinks[identity], shadowed_by=sorted(shadowed[identity]),
                    contradicted_by=sorted(contradicted[identity]))
         if 'body' not in row:
@@ -741,12 +679,50 @@ def _project(eligible: dict, draw_record: dict, *, withholds: bool, target: _Tar
     return delivered
 
 
+def _scrub_projection(delivered: dict, eligible: dict, target: _TargetView | None) -> None:
+    """Keep indirect references through authored display fields inside disclosure."""
+    def identities(document: dict) -> set[str]:
+        history = document['history']
+        return ({i for row in document['facts'] + document['articles']
+                 for i in (row['id'], row.get('revision', row['id']))}
+                | {row['id'] for row in document['archive']['records']}
+                | set(history['replaced']) | set(history['ended']) | set(history['retracted']))
+
+    known = identities(eligible)
+    private_labels = set()
+    if target is not None:
+        known.update(target.snapshot.rows)
+        known.update(check.owner(row) for row in target.snapshot.rows.values())
+        for session in target.snapshot.provenance['sessions'].values():
+            private_labels.update(value for value in (session['name'], session['world'], session['lineage']) if value)
+    unsafe = _unsafe_strings((known - identities(delivered)) | private_labels)
+    for row in delivered['articles'] + delivered['facts']:
+        for field in ('title', 'lead', 'text'):
+            if field in row and unsafe(row[field]):
+                row[field] = row['id'].replace('-', ' ') if field == 'title' else 'Details unavailable.'
+        for field in ('subject', 'when'):
+            if field in row and unsafe(row[field]):
+                del row[field]
+        row['tags'] = [tag for tag in row['tags'] if not unsafe(tag)]
+        for claim in row.get('body', ()):
+            if unsafe(claim['text']):
+                claim['text'] = 'Details unavailable.'
+        position = row.get('seen', row.get('last_confirmed'))
+        for field in ('clock_label', 'prior_clock'):
+            if field in position and unsafe(position[field]):
+                del position[field]
+    delivered['frame_clocks'] = {frame: label for frame, label in delivered['frame_clocks'].items()
+                                 if not unsafe(label)}
+
+
 def _alias_sessions(delivered: dict, snapshot: _Snapshot, assigned: dict[str, str] | None = None) -> dict[str, str]:
     positions = [a['last_confirmed'] for a in delivered['articles']] + [f['seen'] for f in delivered['facts']]
     coverage = delivered['coverage']
-    names = {p['session'] for p in positions}
+    archived = [row['observed'] for row in delivered['archive']['records']]
+    current = {p['session'] for p in positions}
     if coverage is not None:
-        names.add(coverage['session'])
+        current.add(coverage['session'])
+    names = current | {p['session'] for p in archived}
     first = {}
     for position in snapshot.provenance['frames'].values():
         name = position['session']
@@ -754,9 +730,10 @@ def _alias_sessions(delivered: dict, snapshot: _Snapshot, assigned: dict[str, st
         if name in names and (name not in first or order < first[name]):
             first[name] = order
     aliases = {name: alias for alias, name in (assigned or {}).items()}
-    remaining = sorted(names - aliases.keys(), key=lambda name: (name not in first, first.get(name), name))
-    aliases.update({name: f's{index:02d}' for index, name in enumerate(remaining, len(aliases) + 1)})
-    for position in positions:
+    for group in (current, names - current):
+        remaining = sorted(group - aliases.keys(), key=lambda name: (name not in first, first.get(name), name))
+        aliases.update({name: f's{index:02d}' for index, name in enumerate(remaining, len(aliases) + 1)})
+    for position in positions + archived:
         position['session'] = aliases[position['session']]
     if coverage is not None:
         coverage['session'] = aliases[coverage['session']]
@@ -776,7 +753,7 @@ def published(repository: Path | Repository, version: str, *, world: str | None 
     eligible, _ = target.knowledge()
     delivered = _project(eligible, _draw_record(eligible, None), withholds=False, target=target)
     _alias_sessions(delivered, target.snapshot)
-    Knowledge.from_dict(delivered)
+    _validate_delivery(delivered)
     return delivered
 
 
@@ -788,7 +765,7 @@ def export(package: Path, knowledge: dict | Path | Repository, seed: int | None 
     world, lineage, context = target_labels(world, lineage, context)
     target, excluded = None, 0
     if isinstance(knowledge, dict):
-        Knowledge.from_dict(knowledge)
+        _validate_delivery(knowledge)
     else:
         if version is None:
             raise ValueError('exporting a repository requires a version')
@@ -813,8 +790,8 @@ def export(package: Path, knowledge: dict | Path | Repository, seed: int | None 
         full = _project(knowledge, _draw_record(knowledge, None), withholds=False, target=target)
         # The private map resolves both files. Private-only sessions get aliases after the public ones.
         aliases = _alias_sessions(full, target.snapshot, aliases)
-    Knowledge.from_dict(delivered)
-    Knowledge.from_dict(full)
+    _validate_delivery(delivered)
+    _validate_delivery(full)
 
     package.mkdir(parents=True, exist_ok=True)
     (package / 'private').mkdir(exist_ok=True)

@@ -29,7 +29,7 @@ import uuid
 from harness.trace.projection import project
 from harness.trace.sidecar import validate
 
-from . import check, hygiene, sandbox, type_usage
+from . import check, hygiene, sandbox, temporal, type_usage
 from .containers import Drafts, UnsafeTree, read_tree, write_tree
 from .gate import _history, gate, journal as gate_journal
 from .window import FULL, Window, coverage as window_coverage, restrict, positions, grooming_context
@@ -147,7 +147,8 @@ def _error(exc: BaseException) -> str:
     return f'{type(exc).__name__}: {exc}'
 
 
-def brief(repo: Repository, version: str, trace_manifest: dict, drafts: list[dict], session_kind: str = 'admission') -> str:
+def brief(repo: Repository, version: str, trace_manifest: dict, drafts: list[dict], session_kind: str = 'admission',
+          *, history: temporal.PinnedHistory | None = None) -> str:
     """Software-written brief: what is new, open and stale drafts, recent gate results, axes and tag usage.
 
     Names the curator chose (submission and draft directories) are shown `repr`-escaped, so a
@@ -186,7 +187,7 @@ def brief(repo: Repository, version: str, trace_manifest: dict, drafts: list[dic
     lines += ['', *_axes_section(trace_manifest, records), '', *type_usage.section(records)]
     if session_kind in ('grooming', 'hygiene'):
         lines += ['', *_grooming_worklist(records), '',
-                  *hygiene.worklist_section(records, provenance=repo.provenance(version))]
+                  *hygiene.worklist_section(records, provenance=repo.provenance(version), version=version, history=history)]
     lines += ['', '## Close-out', '',
               'Put each proposed change in `submissions/<id>/submission.json`; work to continue later in '
               '`drafts/<id>/`. Everything else is discarded.', '']
@@ -253,6 +254,36 @@ def _stage_knowledge(knowledge: Path, backing: Path, records: list[dict], world:
     (knowledge / 'index.md').write_text('\n'.join(lines), encoding='utf-8')
 
 
+def _stage_origins(knowledge: Path, records: list[dict], provenance: dict, version: str,
+                   history: temporal.PinnedHistory, labels: dict) -> None:
+    """Expose a bounded set of original bodies eligible for this curator's trace."""
+    lineage = labels.get('lineage')
+    if lineage is None:
+        return
+    view = temporal.BranchView(version, temporal.Snapshot(records, provenance), history)
+    origins = []
+    remaining = hygiene.MAX_SECTION_BYTES
+    for row in sorted(records, key=lambda r: (int(r['published_in'][1:]), r['id']), reverse=True):
+        if row['scope'].get('world') != labels.get('world') or check.current(row):
+            continue
+        if not temporal.origin_eligible(row, view, lineage, labels.get('context', {})):
+            continue
+        body = json.dumps(row, ensure_ascii=False, separators=(',', ':')).encode('utf-8') + b'\n'
+        if len(body) > remaining:
+            continue
+        origins.append((row['id'], body))
+        remaining -= len(body)
+        if len(origins) == hygiene.MAX_ITEMS_PER_SECTION:
+            break
+    if origins:
+        (knowledge / 'origins').mkdir()
+        for identity, body in origins:
+            (knowledge / 'origins' / f'{identity}.json').write_bytes(body)
+        with (knowledge / 'index.md').open('a', encoding='utf-8') as index:
+            index.write('\n## Historical observation sources\n\n')
+            index.writelines(f'- origins/{identity}.json\n' for identity, _ in origins)
+
+
 def _stage_workbench(workspace: Path) -> None:
     workbench = workspace / 'workbench'
     harness = workbench / 'harness'
@@ -261,7 +292,7 @@ def _stage_workbench(workspace: Path) -> None:
     curator = harness / 'curator'
     curator.mkdir()
     (curator / '__init__.py').write_text('')
-    for name in ('check.py', 'validate.py', 'hygiene.py', 'search.py'):
+    for name in ('check.py', 'validate.py', 'hygiene.py', 'search.py', 'temporal.py'):
         shutil.copyfile(Path(__file__).with_name(name), curator / name)
     shutil.copyfile(Path(__file__).resolve().parents[1] / 'jsonio.py', harness / 'jsonio.py')
     schemas = workbench / 'schemas'
@@ -327,7 +358,7 @@ def _run(repo: Repository, trace_sessions: list[Path], config: SessionConfig, me
         home.mkdir()
         home = home.resolve()
         version = repo.published()
-        _, reserved_ids, reservations, reserved_state_keys = _history(repo)
+        snapshots, reserved_ids, reservations, reserved_state_keys = _history(repo)
         records = repo.records(version)
         backing = (repo.state/'workspaces'/f'{session_id}.backing').resolve()
         repo.export(version, backing)
@@ -348,7 +379,16 @@ def _run(repo: Repository, trace_sessions: list[Path], config: SessionConfig, me
         context = dict(base_version=version, session_id=session_id, reserved_ids=sorted(reserved_ids),
                        reserved_state_keys=sorted(reserved_state_keys),
                        reserved_sessions=reservations, session_kind=session_kind, window_frames=window_frames,
-                       session_labels=labels, declared_axes=sorted(check.declared_axes(reservations, labels)))
+                       session_labels=labels, declared_axes=sorted(check.declared_axes(reservations, labels)),
+                       publication_coverage=coverage)
+        history = temporal.PinnedHistory(snapshots)
+        prefixes = temporal.required_prefixes(records, provenance, labels, version, history)
+        prefix_dir = backing / 'publication-prefixes'
+        prefix_dir.mkdir()
+        for tag in sorted(prefixes):
+            path = prefix_dir / f'{tag}.json'
+            path.write_text(json.dumps(history[tag], ensure_ascii=False), encoding='utf-8')
+            path.chmod(0o444)
         validation_context = backing / 'validation-context.json'
         validation_context.write_text(json.dumps(context, ensure_ascii=False), encoding='utf-8')
         validation_context.chmod(0o444)
@@ -366,12 +406,14 @@ def _run(repo: Repository, trace_sessions: list[Path], config: SessionConfig, me
         visible = [record for record in records
                    if check.current(record) or check.ended_still_alive(record, active_labels, timeline, by_id)]
         _stage_knowledge(workspace / 'knowledge', backing, visible, active_labels.get('world'))
+        if session_kind in ('grooming', 'hygiene'):
+            _stage_origins(workspace / 'knowledge', records, timeline, version, history, active_labels)
         for name in WRITABLE:
             (workspace/name).mkdir()
         drafts = Drafts(repo.state)
         before = drafts.checkout(workspace/'drafts')
         open_drafts = drafts.list()
-        (workspace/'brief.md').write_text(brief(repo, version, trace_manifest, open_drafts, session_kind))
+        (workspace/'brief.md').write_text(brief(repo, version, trace_manifest, open_drafts, session_kind, history=history))
         if session_kind in ('grooming', 'hygiene'):
             if config.grooming_brief is None:
                 raise SessionError(f'{session_kind} needs a configured grooming brief')

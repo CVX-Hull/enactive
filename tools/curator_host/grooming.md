@@ -48,11 +48,12 @@ for boundary grooming. Neither `grooming` nor `hygiene` may introduce a new stal
   so the citations carry over exactly, keep its live `depends_on` and `contradicts` links (for a
   `contested` fact, include the `contradicts` link so the replacement stays `contested`), and remap
   citing articles in the same submission.
-- Never retire an `outcome` or `observation` as `wrong` because a reading it depends on ended:
-  what was seen still happened. The gate refuses a `wrong` retirement while any `depends_on` link
-  is stale (including from a change in the same submission). Repair the link with a 1→1 `restated`
-  supersession first; retire the repaired record as `wrong` only if its own content was wrong, from
-  a later submission.
+- Retire a fact as `wrong` only when admitted frames contradict its original assertion.
+  An original frame can establish that error. An upstream reading changing later leaves sound
+  witnessed use of its earlier value intact.
+- Use `knowledge/origins/` for the eligible original bodies listed in the knowledge index.
+  Extract a dated observation only from the source's surviving original citations and keep the
+  historical fact intact.
 - Never use `corrected` for a link repair. A correction must change what the fact says relative to
   every superseded target, and the gate refuses one that keeps `text`, `statement_kind`,
   `state_key`, `anchor` and `when` equal to any target. In grooming and hygiene, a 1→1 `restated`
@@ -73,7 +74,7 @@ Review the deterministic **Hygiene worklist** sections:
 - **Potential contradictions & key-alias candidates:** inspect evidence before acting. If the
   available frames cannot decide, leave a draft as `drafts/<draft-id>/<file>` using a new
   descriptive ID of 1–64 lowercase letters, digits or hyphens, starting with a letter or digit
-  (avoid reusing archived draft IDs, and do not write `drafts/<draft-id>/manifest.json`).
+  (avoid reusing archived draft IDs, and reserve the top-level draft name `manifest.json` in every ASCII case spelling).
 - **Changed-reading cues, durable origins & view-scoped keys:** keep observed origin details in
   dated `observation` records and completed milestones in dated `observation` or `outcome` records.
   Give each replaceable proposition one view-scoped `state_key` anchored under its entity key for
@@ -83,5 +84,5 @@ Review the deterministic **Hygiene worklist** sections:
   preserve the reading and use a draft to name the observation needed for a recheck. An
   author-supplied `complete` claim grants no supersession authority.
 
-Use `curator-submission/3` and `curator-fact/6`. Run `validate_submission` on every submission
+Use `curator-submission/4` and `curator-fact/7`. Run `validate_submission` on every submission
 before `finish`.

@@ -10,7 +10,9 @@ from pathlib import Path
 import re
 import uuid
 
-from . import check
+from harness.jsonio import strict_loads
+
+from . import check, temporal
 from .check import DRAFT_ID, FACT as FACT, SUBMISSION as SUBMISSION, VERSION as _VERSION, current as current
 from .knowledge import SCHEMA, KnowledgeError, Repository, _knowledge_metadata
 
@@ -110,6 +112,7 @@ def _history(repo: Repository) -> tuple[dict[str, dict[str, bytes]], set[str], d
         reservations = deepcopy(cached.reservations)
 
     schema_valid: set[str] = set()
+    history = temporal.PinnedHistory(snapshots)
     for version, files in snapshots.items():
         if cached is not None and version in cached.commits:
             continue
@@ -120,13 +123,13 @@ def _history(repo: Repository) -> tuple[dict[str, dict[str, bytes]], set[str], d
                 raise ValueError('unsupported program or test content')
             if _knowledge_metadata(files['knowledge.json']) != {'schema': SCHEMA, 'game': repo.game}:
                 raise ValueError('foreign knowledge metadata')
-            provenance = json.loads(files['provenance.json'])
+            provenance = strict_loads(files['provenance.json'])
             raw_lines = [line for line in files['facts.jsonl'].decode().split('\n') if line.strip()]
-            rows = [json.loads(line) for line in raw_lines]
-            records = check.validate_snapshot(rows, provenance, repo.game, version,
-                                              _raw_lines=raw_lines, _schema_valid=schema_valid)
-            if 'coverage.json' in files:
-                _coverage(json.loads(files['coverage.json']))
+            rows = [strict_loads(line) for line in raw_lines]
+            json.dumps((rows, provenance), ensure_ascii=False, allow_nan=False).encode('utf-8')
+            coverage = _coverage(strict_loads(files['coverage.json'])) if 'coverage.json' in files else None
+            records = check.validate_snapshot(rows, provenance, repo.game, version, coverage=coverage,
+                                              _raw_lines=raw_lines, _schema_valid=schema_valid, history=history)
             if 'last_admission' in provenance:
                 admission = provenance['last_admission']
                 citations = admission['citations']
@@ -203,7 +206,7 @@ def gate(repo: Repository, submission_dir: Path, *, session_id: str,
                 game=repo.game, base_version=base, reserved_ids=reserved_ids, reserved_sessions=reserved_sessions,
                 session_id=session_id, window_frames=window_frames, session_kind=session_kind,
                 session_labels=session_labels, declared_axes=check.declared_axes(reserved_sessions, session_labels),
-                reserved_state_keys=reserved_state_keys)
+                reserved_state_keys=reserved_state_keys, history=temporal.PinnedHistory(snapshots), coverage=coverage)
             diagnostics.extend(problems)
             if candidate is not None:
                 files = _publication(candidate, coverage, session_kind)

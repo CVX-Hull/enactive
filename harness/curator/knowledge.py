@@ -17,7 +17,9 @@ import re
 import subprocess
 from typing import BinaryIO
 
-SCHEMA = 'curator-knowledge/5'
+from harness.jsonio import strict_loads
+
+SCHEMA = 'curator-knowledge/6'
 BRANCH = 'main'
 IDENTITY = ('-c', 'user.name=enactive-gate', '-c', 'user.email=gate@localhost',
             '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', '-c', 'core.hooksPath=/dev/null')
@@ -149,7 +151,7 @@ def _git_objects(path: Path) -> Iterator[_GitObjects]:
 
 def _knowledge_metadata(data: bytes) -> dict:
     try:
-        metadata = json.loads(data)
+        metadata = strict_loads(data)
     except (ValueError, RecursionError) as error:
         raise KnowledgeError(_SCHEMA_ERROR) from error
     if not isinstance(metadata, dict) or metadata.get('schema') != SCHEMA:
@@ -240,7 +242,7 @@ class Repository:
 
     def records(self, version: str | None = None) -> list[dict]:
         text = self._show(self._resolve(version), 'facts.jsonl').decode('utf-8')
-        return [json.loads(line) for line in text.split('\n') if line.strip()]
+        return [strict_loads(line, KnowledgeError) for line in text.split('\n') if line.strip()]
 
     def facts(self, version: str | None = None) -> list[dict]:
         return [item for item in self.records(version) if item.get('record') == 'fact']
@@ -249,7 +251,7 @@ class Repository:
         return [item for item in self.records(version) if item.get('record') == 'article']
 
     def provenance(self, version: str | None = None) -> dict:
-        return json.loads(self._show(self._resolve(version), 'provenance.json'))
+        return strict_loads(self._show(self._resolve(version), 'provenance.json'), KnowledgeError)
 
     def commit(self, files: dict[str, bytes], message: str) -> str:
         """Write `files`, commit and tag the next version; on any failure restore the tree."""

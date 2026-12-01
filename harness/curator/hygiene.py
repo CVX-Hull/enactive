@@ -14,7 +14,7 @@ import re
 
 from harness.jsonio import canonical
 
-from . import check
+from . import check, temporal
 
 ARTICLE_CUTOFF_BYTES = 8_192
 CUT_BRIEFING_CHARS = 24_000
@@ -294,18 +294,27 @@ def _aliases(facts: list[dict], provenance: dict | None) -> list[dict]:
     return [pairs[pair] for pair in sorted(pairs)]
 
 
-def _record_review(active: list[dict], records: list[dict]) -> tuple[dict, list[dict]]:
+def _record_review(active: list[dict], records: list[dict], provenance: dict | None, version: str | None, history) -> tuple[dict, list[dict]]:
     """Index reading-level dependents and group direct stale owners by the premise that lapsed."""
-    by_id = {row['id']: row for row in records if row['record'] == 'fact'}
-    incoming = check._incoming_edges(records)
-    keys = check.state_keys(records)
+    if version is None:
+        tags = [row.get('published_in', 'v0') for row in records]
+        tags.extend(branch['fork_version'] for branch in (provenance or {}).get('branches', {}).values()
+                    if branch.get('fork_version') is not None)
+        version = f'v{max((int(tag[1:]) for tag in tags), default=-1) + 1}'
+    support = temporal.StoreSupport(records, provenance or dict(check.empty_reservations(), frames={}),
+                                    version, history, advisory=history is None)
     dependents = defaultdict(set)
     stale = defaultdict(list)
     for row in active:
         owner = check.owner(row)
-        for target in check._dependencies(row) - keys:
-            resolved = check.restated_terminal(target, by_id, incoming)
-            dependents[resolved or target].add(owner)
+        for link in temporal.depends_on(row):
+            if link['target'] in support.snapshot.all_state_keys:
+                continue
+            resolved = ({identity for resolver in support.for_owner(row)
+                         for identity in resolver.resolve(row, link).resolved_ids}
+                        if provenance is not None and 'published_in' in row else set())
+            for identity in resolved or {link['target']}:
+                dependents[identity].add(owner)
         for target in row.get('stale_citations', ()):
             stale[(target, row['scope'].get('world'))].append(row)
     items = []
@@ -405,7 +414,7 @@ def _content_cues(records: list[dict], facts: list[dict]) -> tuple[list[dict], l
     return loss, changes
 
 
-def worklist(records: list[dict], *, provenance: dict | None = None,
+def worklist(records: list[dict], *, provenance: dict | None = None, version: str | None = None, history=None,
              limit: int | None = MAX_ITEMS_PER_SECTION) -> dict:
     """Compute deterministic typed-incidence signals and pairwise advisory hygiene candidates."""
     active = sorted((r for r in records if check.current(r)), key=check.owner)
@@ -508,7 +517,7 @@ def worklist(records: list[dict], *, provenance: dict | None = None,
     contradictions = _contradictions(facts, registered, provenance)
     aliases = _aliases(facts, provenance)
     content_loss, key_churn = _content_cues(records, facts)
-    dependents, unresolved = _record_review(active, records)
+    dependents, unresolved = _record_review(active, records, provenance, version, history)
     covered = {pair for item in contradictions for pair in item['pairs']}
     unresolved.extend(_unresolved_conflicts(registered - covered, dependents))
     for item in contradictions:
@@ -601,10 +610,10 @@ def hygiene_trigger(records: list[dict], *, provenance: dict | None = None) -> d
     return dict(triggered=bool(reasons), digest=digest, reasons=reasons, counts=counts)
 
 
-def worklist_section(records: list[dict], *, provenance: dict | None = None,
-                     max_bytes: int = MAX_SECTION_BYTES) -> list[str]:
+def worklist_section(records: list[dict], *, provenance: dict | None = None, version: str | None = None,
+                     history=None, max_bytes: int = MAX_SECTION_BYTES) -> list[str]:
     """Render deterministic byte-bounded hygiene worklist sections for grooming/hygiene briefs."""
-    report = worklist(records, provenance=provenance)
+    report = worklist(records, provenance=provenance, version=version, history=history)
     lines = ['## Hygiene worklist (deterministic, advisory)', '']
 
     def _append_group(title: str, rows: list[str]) -> None:

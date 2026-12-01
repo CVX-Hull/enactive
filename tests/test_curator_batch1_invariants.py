@@ -31,12 +31,12 @@ def _repo(tmp_path: Path) -> Repository:
 
 
 def _fact(fid: str, *, citations=(F1,), **extra) -> dict:
-    return dict(schema='curator-fact/6', record='fact', id=fid, statement_kind='observation',
+    return dict(schema='curator-fact/7', record='fact', id=fid, statement_kind='observation',
                 tags=['camp'], text=f'Claim {fid}.', scope={}, links=[], citations=list(citations)) | extra
 
 
 def _article(slug: str, facts: list[str], **extra) -> dict:
-    return dict(schema='curator-fact/6', record='article', slug=slug, title=f'Title {slug}',
+    return dict(schema='curator-fact/7', record='article', slug=slug, title=f'Title {slug}',
                 lead=f'Lead {slug}.', body=[{'text': f'Body {slug}.', 'facts': list(facts)}],
                 tags=['camp'], links=[]) | extra
 
@@ -46,7 +46,7 @@ def _submit(repo: Repository, tmp_path: Path, changes: list[dict], *, name: str 
     base = base or repo.published()
     folder = tmp_path / 'sub' / name
     folder.mkdir(parents=True, exist_ok=True)
-    body = dict(schema='curator-submission/3', base_version=base, summary=name, changes=changes, **top)
+    body = dict(schema='curator-submission/4', base_version=base, summary=name, changes=changes, **top)
     (folder / 'submission.json').write_text(json.dumps(body), encoding='utf-8')
     return gate(repo, folder, session_id=f'sess-{name}', window_frames=FRAMES, coverage=COV,
                 session_kind=session_kind, session_labels=LABELS)
@@ -233,7 +233,7 @@ def test_hygiene_session_boundaries_safe_merge_invariants_and_worklist(tmp_path)
     art = next(a for a in repo.articles() if check.current(a))
     assert art['body'][0]['facts'] == ['g-keybindings']
 
-    # Same-frame sibling templates do not establish identity, even with provenance.
+    # The plural-entity property filter excludes the shared color claim from key identity evidence.
     recs = repo.records()
     assert [e['state_key'] for e in hygiene.state_key_index(recs, world='camp-world')] == ['tent-flap']
     assert hygiene.lookup_state_keys(recs, 'tent flap', world='camp-world')[0]['state_key'] == 'tent-flap'
@@ -313,7 +313,7 @@ def test_b1_fork_changed_and_restore_keyed_uniqueness(tmp_path):
     def run(changes, name, labels, cov_sess, cov_step):
         folder = tmp_path / 'b1' / name
         folder.mkdir(parents=True, exist_ok=True)
-        body = dict(schema='curator-submission/3', base_version=repo.published(), summary=name, changes=changes)
+        body = dict(schema='curator-submission/4', base_version=repo.published(), summary=name, changes=changes)
         (folder / 'submission.json').write_text(json.dumps(body), encoding='utf-8')
         return gate(repo, folder, session_id=f's-{name}', window_frames=frames,
                     coverage={'schema': 'curator-coverage/2', 'session': cov_sess, 'actor': '001', 'last_step': cov_step},
@@ -367,9 +367,9 @@ def test_b1_fork_changed_and_restore_keyed_uniqueness(tmp_path):
     d_fork = knowledge_export.published(repo, tip, world='w', lineage='fork')
     d_fork2 = knowledge_export.published(repo, tip, world='w', lineage='fork2')
     assert [f['id'] for f in d_main['facts']] == ['door-closed']
-    assert d_main['history']['replaced']['door-open'] == {'reason': 'changed', 'by': ['door-closed']}
+    assert d_main['history']['replaced']['door-open'] == {'reason': 'changed', 'by': ['door-closed'], 'premise': 'uncertain'}
     assert [f['id'] for f in d_fork['facts']] == ['door-broken']
-    assert d_fork['history']['replaced']['door-open'] == {'reason': 'changed', 'by': ['door-broken']}
+    assert d_fork['history']['replaced']['door-open'] == {'reason': 'changed', 'by': ['door-broken'], 'premise': 'uncertain'}
     assert d_fork2['facts'] == []
     assert 'door-open' in d_fork2['history']['ended']
 
@@ -387,7 +387,7 @@ def test_b1_fork_changed_and_restore_keyed_uniqueness(tmp_path):
     f_add1 = tmp_path / 'r-sub1'
     f_add1.mkdir()
     (f_add1 / 'submission.json').write_text(json.dumps({
-        'schema': 'curator-submission/3', 'base_version': 'v0', 'summary': 'r1',
+        'schema': 'curator-submission/4', 'base_version': 'v0', 'summary': 'r1',
         'changes': [{'op': 'add_fact', 'fact': _fact('lamp-on', statement_kind='state', state_key='lamp-k',
                                                      binds=['world'], text='Lamp is on.', citations=[r2])}],
     }))
@@ -410,7 +410,7 @@ def test_b1_fork_changed_and_restore_keyed_uniqueness(tmp_path):
     f_add2 = tmp_path / 'r-sub2'
     f_add2.mkdir()
     (f_add2 / 'submission.json').write_text(json.dumps({
-        'schema': 'curator-submission/3', 'base_version': 'v1', 'summary': 'r2',
+        'schema': 'curator-submission/4', 'base_version': 'v1', 'summary': 'r2',
         'changes': [{'op': 'add_fact', 'fact': _fact('lamp-off', statement_kind='state', state_key='lamp-k',
                                                      binds=['world'], text='Lamp is off.', citations=[r3])}],
     }))
@@ -443,7 +443,7 @@ def test_b1_fork_changed_and_restore_keyed_uniqueness(tmp_path):
     def run_m(changes, name, step):
         folder = tmp_path / 'k1' / name
         folder.mkdir(parents=True, exist_ok=True)
-        body = dict(schema='curator-submission/3', base_version=repo_m.published(), summary=name, changes=changes)
+        body = dict(schema='curator-submission/4', base_version=repo_m.published(), summary=name, changes=changes)
         (folder / 'submission.json').write_text(json.dumps(body), encoding='utf-8')
         return gate(repo_m, folder, session_id=f'sm-{name}', window_frames=m_frames,
                     coverage={'schema': 'curator-coverage/2', 'session': 'f-s1', 'actor': '001', 'last_step': step},

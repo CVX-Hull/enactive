@@ -1,4 +1,4 @@
-"""Shared, Git-free submission and snapshot checks for curator knowledge (`curator-knowledge/5`)."""
+"""Shared, Git-free submission and snapshot checks for curator knowledge (`curator-knowledge/6`)."""
 
 from __future__ import annotations
 
@@ -15,8 +15,12 @@ import stat
 
 from jsonschema import Draft202012Validator
 
-SUBMISSION = 'curator-submission/3'
-FACT = 'curator-fact/6'
+from harness.jsonio import strict_loads
+
+from . import temporal
+
+SUBMISSION = 'curator-submission/4'
+FACT = 'curator-fact/7'
 MAX_BYTES = 256 * 1024
 VERSION = re.compile(r'v(0|[1-9][0-9]*)')
 DRAFT_ID = re.compile(r'[a-z0-9][a-z0-9-]{0,63}')
@@ -36,10 +40,6 @@ def _validator(name: str, definition: str | None = None) -> Draft202012Validator
     if definition is not None:
         schema = {'$defs': schema['$defs'], '$ref': f'#/$defs/{definition}'}
     return Draft202012Validator(schema)
-
-
-def _json_error(value: str) -> None:
-    raise ValueError(f'invalid JSON constant {value}')
 
 
 def valid_clock_label(value: object) -> bool:
@@ -65,8 +65,8 @@ def read_submission(directory: Path | str, *, dir_fd: int | None = None) -> tupl
         return None, [f'submission.json exceeds the limit of {MAX_BYTES} bytes'], None
     digest = hashlib.sha256(raw).hexdigest()
     try:
-        data = json.loads(raw.decode('utf-8'), parse_constant=_json_error)
-        json.dumps(data, ensure_ascii=False).encode('utf-8')
+        data = strict_loads(raw.decode('utf-8'))
+        json.dumps(data, ensure_ascii=False, allow_nan=False).encode('utf-8')
         errors = list(_validator('curator-submission.schema.json').iter_errors(data))
     except (ValueError, RecursionError, UnicodeError) as error:
         return None, [f'submission.json is not valid JSON: {type(error).__name__}'], digest
@@ -416,26 +416,6 @@ def _incoming_edges(records: list[dict]) -> dict[str, set[str]]:
     return incoming
 
 
-def restated_terminal(identity: str, facts_by_id: dict[str, dict], incoming: dict[str, set[str]]) -> str | None:
-    """Follow a verified 1-to-1 same-reading `restated` chain to a current fact, or return None."""
-    node = identity
-    visited = set()
-    while node in facts_by_id and node not in visited:
-        visited.add(node)
-        row = facts_by_id[node]
-        if current(row):
-            return node
-        successors = row.get('superseded_by', ())
-        if (row.get('superseded_reason') != 'restated' or row['lifecycle_state'] != 'superseded'
-                or len(successors) != 1):
-            return None
-        nxt = successors[0]
-        if incoming.get(nxt) != {node}:
-            return None
-        node = nxt
-    return None
-
-
 def _propagate(dependents: dict, seeds: set[str]) -> set[str]:
     flagged = set(seeds)
     pending = list(seeds)
@@ -446,111 +426,57 @@ def _propagate(dependents: dict, seeds: set[str]) -> set[str]:
     return flagged
 
 
-def _stale_depends_on(row: dict, active: dict[str, dict], facts_by_id: dict[str, dict],
-                      incoming: dict[str, set[str]], all_keys: set[str],
-                      active_by_key: dict[tuple[str | None, str], list[str]],
-                      active_any_key: dict[str, list[str]]) -> tuple[set[str], set[str], bool]:
-    """Return `(stale_targets, live_resolved_deps, uncertain_dep)` for a record's `depends_on` links."""
-    stale: set[str] = set()
-    resolved_deps: set[str] = set()
-    uncertain_dep = False
-    world = row['scope'].get('world')
+def recompute_flags(records: list[dict], provenance: dict, version: str, *, history=None, coverage=None) -> temporal.StoreSupport:
+    """Derive review and conflicts on the owner's surviving branch and scope."""
+    support = temporal.StoreSupport(records, provenance, version, history, coverage=coverage)
+    for row in records:
+        if current(row):
+            stale, review, contested = support.flags(row)
+            row.update(lifecycle_state='contested' if contested else 'active',
+                       stale_citations=sorted(stale), needs_review=review)
+    return support
+
+
+def _canonical_links(row: dict, facts: dict, provenance: dict) -> list[dict]:
+    seen = set()
+    links = []
     for link in row['links']:
-        if link['rel'] != 'depends_on':
-            continue
-        target = link['target']
-        if target in all_keys:
-            # Entity-existence pin: quiet while at least one active or contested reading carries `target`.
-            readings = active_by_key.get((world, target), []) if world is not None else active_any_key.get(target, [])
-            if not readings:
-                stale.add(target)
-            continue
-        # Reading pin: follows verified 1-to-1 same-reading restatement chains silently.
-        if target in active:
-            resolved = target
-        elif target in facts_by_id:
-            resolved = restated_terminal(target, facts_by_id, incoming)
-        else:
-            resolved = None
-        if resolved is None:
-            stale.add(target)
-        else:
-            resolved_deps.add(resolved)
-    return stale, resolved_deps, uncertain_dep
+        key = link['rel'], link['target']
+        if key in seen:
+            raise ValueError(f'{owner(row)!r} repeats link {key!r}')
+        seen.add(key)
+        if 'use_citations' in link:
+            witnesses = link['use_citations']
+            if not temporal.dated(row) or link['target'] not in facts:
+                raise ValueError('use_citations requires a dated fact and a fact-ID depends_on pin')
+            if not set(witnesses) <= set(row['citations']):
+                raise ValueError('use_citations must be a subset of the effective fact citations')
+            link = dict(link, use_citations=sorted(witnesses, key=lambda frame: (_order(provenance['frames'][frame]), frame)))
+        links.append(link)
+    return links
 
 
-def _stale_depends_on_in_snapshot(records: list[dict], row: dict) -> set[str]:
-    """Return the `depends_on` link targets on `row` that are stale in `records`."""
-    facts_by_id = {r['id']: r for r in records if r['record'] == 'fact'}
-    incoming = _incoming_edges(records)
-    active = {owner(r): r for r in records if current(r)}
-    all_keys = state_keys(records)
-    active_by_key: dict[tuple[str | None, str], list[str]] = defaultdict(list)
-    active_any_key: dict[str, list[str]] = defaultdict(list)
-    for key, r in active.items():
-        if r['record'] == 'fact' and 'state_key' in r:
-            active_by_key[(r['scope'].get('world'), r['state_key'])].append(key)
-            active_any_key[r['state_key']].append(key)
-    stale, _, _ = _stale_depends_on(row, active, facts_by_id, incoming, all_keys, active_by_key, active_any_key)
-    return stale
+def _origin_publication(row: dict, provenance: dict) -> tuple[str, dict]:
+    entry = provenance.get('origin_publications', {}).get(row['published_in'])
+    if not entry or entry['session'] != row['session']:
+        raise ValueError('origin extraction has no matching publication provenance')
+    labels = provenance['sessions'][entry['trace_session']]
+    lineage = labels['lineage']
+    if lineage is None or row['lineages'] != [lineage] or row['scope']['world'] != labels['world']:
+        raise ValueError('origin extraction has invalid publication lineage')
+    return lineage, labels['context']
 
 
-def recompute_flags(records: list[dict]) -> None:
-    """Classify conflicts and propagate two-strength `depends_on` review to the least fixed point."""
-    facts_by_id = {row['id']: row for row in records if row['record'] == 'fact'}
-    incoming = _incoming_edges(records)
-    active = {owner(r): r for r in records if current(r)}
-    all_keys = state_keys(records)
-    active_by_key: dict[tuple[str | None, str], list[str]] = defaultdict(list)
-    active_any_key: dict[str, list[str]] = defaultdict(list)
-    for key, row in active.items():
-        if row['record'] == 'fact' and 'state_key' in row:
-            active_by_key[(row['scope'].get('world'), row['state_key'])].append(key)
-            active_any_key[row['state_key']].append(key)
-
-    contested = set()
-    for key, row in active.items():
-        for link in row['links']:
-            target = link['target']
-            if link['rel'] == 'contradicts' and target in active and _conflict(row, active[target]):
-                contested.update((key, target))
-    for key, row in active.items():
-        if row['record'] == 'article' and cited_facts(row) & contested:
-            contested.add(key)
-
-    dependents = defaultdict(set)
-    flagged = set()
-    for key, row in active.items():
-        row['lifecycle_state'] = 'contested' if key in contested else 'active'
-        stale: set[str] = set()
-        uncertain_dep = False
-
-        # 1. Article claim citations (always reading-level, direct evidence).
-        if row['record'] == 'article':
-            for fid in cited_facts(row):
-                if fid in active:
-                    dependents[fid].add(key)
-                    if fid in contested:
-                        uncertain_dep = True
-                else:
-                    stale.add(fid)
-
-        # 2. Explicit two-strength `depends_on` links.
-        dep_stale, resolved_deps, _ = _stale_depends_on(
-            row, active, facts_by_id, incoming, all_keys, active_by_key, active_any_key)
-        stale.update(dep_stale)
-        for resolved in resolved_deps:
-            dependents[resolved].add(key)
-            if resolved in contested:
-                uncertain_dep = True
-
-        row['stale_citations'] = sorted(stale)
-        if stale or uncertain_dep:
-            flagged.add(key)
-
-    flagged = _propagate(dependents, flagged)
-    for key, row in active.items():
-        row['needs_review'] = key in flagged
+def _validate_origin_publications(provenance: dict, version: str) -> None:
+    entries = provenance.get('origin_publications', {})
+    if not isinstance(entries, dict):
+        raise ValueError('invalid origin publication provenance')
+    for tag, entry in entries.items():
+        if (not VERSION.fullmatch(tag) or not 0 < int(tag[1:]) <= int(version[1:])
+                or not isinstance(entry, dict) or set(entry) != {'session', 'trace_session', 'kind'}
+                or entry['kind'] not in ('grooming', 'hygiene') or not isinstance(entry['session'], str)
+                or entry['trace_session'] not in provenance['sessions']):
+            raise ValueError('invalid origin publication provenance')
 
 
 def _article_fields(article: dict, facts: dict, provenance: dict) -> dict:
@@ -565,7 +491,15 @@ def _article_fields(article: dict, facts: dict, provenance: dict) -> dict:
     fields = dict(scope=scope, last_confirmed=max((facts[i]['seen'] for i in cited), key=_order),
                   valid_from=max((facts[i]['valid_from'] for i in cited), key=_order))
     if 'world' in scope:
-        fields['lineages'] = _lineages([frame for i in cited for frame in facts[i]['citations']], provenance)
+        fields['lineages'] = sorted(
+            {lineage for i in cited for lineage in facts[i].get('lineages', ())
+             if 'world' in facts[i]['scope']},
+            key=lambda lineage: (lineage is None, lineage or ''))
+        # Unbound claim citations still carry evidence lineage for a world-bound article.
+        frames = [frame for i in cited if 'world' not in facts[i]['scope'] for frame in facts[i]['citations']]
+        if frames:
+            fields['lineages'] = sorted(set(fields['lineages']) | set(_lineages(frames, provenance)),
+                                        key=lambda lineage: (lineage is None, lineage or ''))
     return fields
 
 
@@ -657,7 +591,7 @@ def _survives_on_lineage(row: dict, lineage: str, provenance: dict) -> bool:
     timeline = _timeline(lineage, provenance)
     if src not in timeline:
         return False
-    return all(_on_timeline(p, src, timeline, provenance)
+    return all(_on_timeline(p, _lineage(p, provenance), timeline, provenance)
                for p in _frame_positions(row['citations'], provenance))
 
 
@@ -754,57 +688,26 @@ def _validate_anchors(records: list[dict]) -> None:
                 dfs(start)
 
 
-def _validate_depends_on_acyclicity(records: list[dict], provenance: dict) -> None:
-    """Enforce surviving-timeline `depends_on` acyclicity across current records."""
-    active = {owner(r): r for r in records if current(r)}
-    facts_by_id = {row['id']: row for row in records if row['record'] == 'fact'}
-    incoming = _incoming_edges(records)
-    all_keys = state_keys(records)
-    active_by_key: dict[tuple[str | None, str], list[str]] = defaultdict(list)
-    active_any_key: dict[str, list[str]] = defaultdict(list)
-    for key, row in active.items():
-        if row['record'] == 'fact' and 'state_key' in row:
-            active_by_key[(row['scope'].get('world'), row['state_key'])].append(key)
-            active_any_key[row['state_key']].append(key)
+def _validate_depends_on_acyclicity(support: temporal.StoreSupport, records: list[dict]) -> None:
+    """Reject cycles in the same effective support graph used for review."""
+    for row in records:
+        if current(row):
+            support.flags(row)
+    for _, _, graph in support.results.values():
+        color: dict[str, int] = {}
 
-    graph: dict[str, set[str]] = defaultdict(set)
-    for key, row in active.items():
-        world = row['scope'].get('world')
-        if row['record'] == 'article':
-            for fid in cited_facts(row):
-                if fid in active:
-                    graph[key].add(fid)
-        for link in row['links']:
-            if link['rel'] != 'depends_on':
-                continue
-            target = link['target']
-            if target in all_keys:
-                targets = active_by_key.get((world, target), []) if world is not None else active_any_key.get(target, [])
-                for dst in targets:
-                    if world is None or _co_live_on_timeline(row, active[dst], provenance, facts_by_id):
-                        graph[key].add(dst)
-            else:
-                resolved = target if target in active else (
-                    restated_terminal(target, facts_by_id, incoming) if target in facts_by_id else None)
-                if resolved is not None and resolved in active:
-                    if (world is None or 'world' not in active[resolved]['scope']
-                            or _co_live_on_timeline(row, active[resolved], provenance, facts_by_id)):
-                        graph[key].add(resolved)
+        def dfs(node: str) -> None:
+            color[node] = 1
+            for nxt in graph.get(node, ()):
+                if color.get(nxt) == 1:
+                    raise ValueError(f'depends_on cycle detected involving {nxt!r}')
+                if color.get(nxt, 0) == 0:
+                    dfs(nxt)
+            color[node] = 2
 
-    color: dict[str, int] = {}
-
-    def dfs(node: str) -> None:
-        color[node] = 1
-        for nxt in graph.get(node, ()):
-            if color.get(nxt) == 1:
-                raise ValueError(f'depends_on cycle detected involving {nxt!r}')
-            if color.get(nxt, 0) == 0:
-                dfs(nxt)
-        color[node] = 2
-
-    for start in sorted(active):
-        if color.get(start, 0) == 0:
-            dfs(start)
+        for start in sorted(graph):
+            if color.get(start, 0) == 0:
+                dfs(start)
 
 
 @dataclass
@@ -824,7 +727,6 @@ def _keeps_when(parent: dict, child: dict) -> bool:
     return child.get('when') == previous
 
 
-HISTORICAL_KINDS = ('outcome', 'observation')  # what was seen happen once; a later change never makes it wrong
 STATEMENT_FIELDS = ('text', 'statement_kind', 'state_key', 'anchor', 'when')  # what a fact says
 CONTENT_FIELDS = (*STATEMENT_FIELDS, 'subject', 'tags', 'depiction_source_id')
 
@@ -833,10 +735,14 @@ def _statement(fact: dict) -> tuple:
     return tuple(fact.get(name) for name in STATEMENT_FIELDS)
 
 
+def _link_fields(link: dict) -> tuple:
+    return link['rel'], link['target'], frozenset(link.get('use_citations', ()))
+
+
 def _content(fact: dict) -> tuple:
     """Every field a supersession can change apart from the ID and the citations."""
     return (*(fact.get(name) for name in CONTENT_FIELDS),
-            frozenset((link['rel'], link['target']) for link in fact['links']))
+            frozenset(_link_fields(link) for link in fact['links']))
 
 
 def _edit_article(article: dict, change: dict) -> None:
@@ -880,7 +786,8 @@ def _retag(record: dict, tags: list, version: str) -> None:
 
 class _Batch:
     def __init__(self, candidate: Candidate, game: str, session_id: str, session_kind: str, window_frames: dict,
-                 reserved_ids: set[str], reserved_state_keys: set[str], axes: set[str], base_records: list[dict]):
+                 reserved_ids: set[str], reserved_state_keys: set[str], axes: set[str], base_records: list[dict],
+                 base_view: temporal.BranchView, session_labels: dict):
         self.candidate = candidate
         self.metadata = dict(published_in=candidate.version, session=session_id)
         self.game = game
@@ -891,6 +798,7 @@ class _Batch:
         self.state_keys = reserved_state_keys | state_keys(candidate.records)
         self.facts = {row['id']: row for row in candidate.records if row['record'] == 'fact'}
         self.base_facts = {row['id']: row for row in base_records if row['record'] == 'fact'}
+        self.base_view, self.session_labels = base_view, session_labels
         self.base_articles = {row['slug']: row for row in candidate.records
                               if row['record'] == 'article' and current(row)}
         self.articles = {}
@@ -899,9 +807,7 @@ class _Batch:
         self.retired_articles = set()
         self.fact_targets = set()
         self.changed_or_ended_world_facts = set()
-        self.incoming_edges = defaultdict(set)
         self.restated_single_checks: list[tuple[int, dict, dict, bool, set[str], bool]] = []
-        self.wrong_historical_retirements: list[tuple[int, dict, set[str]]] = []
         self.base_inbound_fact_pins: dict[str, set[str]] = defaultdict(set)
         for row in base_records:
             if not current(row):
@@ -953,6 +859,27 @@ class _Batch:
         self.candidate.records.append(row)
         return row
 
+    def add_fact(self, submitted: dict) -> None:
+        if temporal.origin_link(submitted) is None:
+            self.make_fact(submitted)
+            return
+        if self.session_kind not in ('grooming', 'hygiene'):
+            raise ValueError('derived_from_history requires grooming or hygiene')
+        labels = self.session_labels
+        lineages = {label.get('lineage') for label in labels.values()}
+        if len(lineages) != 1 or None in lineages:
+            raise ValueError('origin extraction requires one verified publication lineage')
+        trace_session = next(reversed(labels))
+        lineage = labels[trace_session]['lineage']
+        row = self.make_fact(submitted, inherited=submitted['citations'])
+        row['lineages'] = [lineage]
+        provenance = self.candidate.provenance
+        provenance.setdefault('origin_publications', {})[self.candidate.version] = dict(
+            session=self.metadata['session'], trace_session=trace_session, kind=self.session_kind)
+        _, context = _origin_publication(row, provenance)
+        publication = temporal.Snapshot(self.candidate.records, provenance)
+        temporal.validate_origin(row, self.base_view, lineage, context, publication=publication)
+
     def fact_target(self, identity: str, *, allow_ended: bool = False) -> dict:
         target = self.facts.get(identity)
         if target is None:
@@ -990,13 +917,13 @@ class _Batch:
                    or target.get('anchor') != fact.get('anchor')
                    or target.get('when') != fact.get('when') for target in targets):
                 raise ValueError('restated supersession must keep statement_kind, state_key, anchor, and when equal')
-            new_links = {(lk['rel'], lk['target']) for lk in fact['links']}
+            new_links = {_link_fields(link) for link in fact['links']}
             if len(targets) > 1:
                 if any(target['lifecycle_state'] == 'contested' for target in targets):
                     raise ValueError('restated supersession cannot clear contested facts')
                 # N->1 merge must preserve every outgoing depends_on and contradicts link outside the merged inputs.
                 required_links = {
-                    (lk['rel'], lk['target']) for t in targets for lk in t['links']
+                    _link_fields(lk) for t in targets for lk in t['links']
                     if lk['rel'] in ('depends_on', 'contradicts') and lk['target'] not in target_ids
                 }
                 if not required_links <= new_links:
@@ -1004,7 +931,7 @@ class _Batch:
             else:
                 target = targets[0]
                 required_contradicts = {
-                    (lk['rel'], lk['target']) for lk in target['links']
+                    _link_fields(lk) for lk in target['links']
                     if lk['rel'] == 'contradicts' and lk['target'] not in target_ids
                 }
                 if not required_contradicts <= new_links:
@@ -1013,7 +940,7 @@ class _Batch:
                     added = set(fact['citations']).difference(origins)
                     if not added and _content(target) == _content(fact):
                         raise ValueError('restated supersession changes nothing: it needs a changed field, link or new frame')
-                    if added and {(lk['rel'], lk['target']) for lk in target['links']} != new_links:
+                    if added and {_link_fields(link) for link in target['links']} != new_links:
                         raise ValueError('a link-only restated repair must keep the citations unchanged')
             if self.session_kind == 'hygiene' and any('state_key' in t or 'world' in t['scope'] for t in targets):
                 raise ValueError('hygiene session cannot merge or alter keyed or world-bound facts')
@@ -1107,8 +1034,6 @@ class _Batch:
             raise ValueError("retirement citations must belong to the fact's world")
         reason = change['reason']
         if not ended:
-            if fact['statement_kind'] in HISTORICAL_KINDS:
-                self.wrong_historical_retirements.append((index, fact, set(fact['stale_citations'])))
             fact.update(lifecycle_state='retracted', valid_to=None,
                         retired=dict(reason=reason, reason_kind='wrong', citations=citations, **self.metadata))
             return
@@ -1125,25 +1050,19 @@ class _Batch:
         if 'world' in fact['scope']:
             self.changed_or_ended_world_facts.add(fact['id'])
 
-    def check_fact_post_conditions(self) -> None:
-        """Validate 1->1 restated link repairs, contested preservation and historical retirements against post-batch state."""
-        records = self.candidate.records
+    def check_fact_post_conditions(self, support: temporal.StoreSupport) -> None:
+        """Validate 1->1 restated link repairs and contested preservation against post-batch state."""
         for index, target, new, was_contested, base_stale, same_statement in self.restated_single_checks:
-            stale_deps = base_stale | _stale_depends_on_in_snapshot(records, target)
+            stale_deps = base_stale | support.stale_links(target)
             target_deps = {lk['target'] for lk in target['links'] if lk['rel'] == 'depends_on' and lk['target'] != target['id']}
-            new_deps = {lk['target'] for lk in new['links'] if lk['rel'] == 'depends_on'}
-            dropped = target_deps - new_deps
+            old_witnesses = {lk['target']: lk.get('use_citations') for lk in temporal.depends_on(target)}
+            new_witnesses = {lk['target']: lk.get('use_citations') for lk in temporal.depends_on(new)}
+            dropped = {key for key in target_deps
+                       if key not in new_witnesses or new_witnesses[key] != old_witnesses[key]}
             if dropped - stale_deps:
                 raise ValueError(f'changes[{index}] supersede_fact: restated supersession must preserve outgoing depends_on and contradicts links')
             if was_contested and not (same_statement and bool(dropped & stale_deps) and new['lifecycle_state'] == 'contested'):
                 raise ValueError(f'changes[{index}] supersede_fact: restated supersession cannot clear contested facts')
-        for index, fact, base_stale in self.wrong_historical_retirements:
-            stale = sorted(base_stale | _stale_depends_on_in_snapshot(records, fact))
-            if stale:
-                # An upstream reading ending does not make a cited past event wrong (#1068, #1060 v38).
-                raise ValueError(f'changes[{index}] retire_fact: a wrong retirement cannot clear stale depends_on link(s) {stale!r} '
-                                 f'of {fact["statement_kind"]} {fact["id"]!r}; drop or repoint them with a restated '
-                                 'supersession first')
 
     def working_article(self, slug: str) -> dict:
         if slug not in self.articles:
@@ -1313,7 +1232,7 @@ def _article_retirement_conflicts(changes: list) -> None:
 def evaluate(data: dict, *, base_records: list[dict], base_provenance: dict, game: str, base_version: str,
              reserved_ids: set[str], reserved_sessions: dict, session_id: str, window_frames: dict,
              session_kind: str, session_labels: dict, declared_axes: set[str],
-             reserved_state_keys: set[str] | None = None) -> tuple[Candidate | None, list[str]]:
+             reserved_state_keys: set[str] | None = None, history=None, coverage=None) -> tuple[Candidate | None, list[str]]:
     """Evaluate a well-formed submission without mutating the base or its reservations."""
     diagnostics = base_diagnostics(data, base_version)
     if diagnostics:
@@ -1342,12 +1261,14 @@ def evaluate(data: dict, *, base_records: list[dict], base_provenance: dict, gam
             provenance['frame_clocks'][frame] = label
 
         candidate = Candidate(version, deepcopy(base_records), provenance, reservations)
+        base_view = temporal.BranchView(base_version, temporal.Snapshot(base_records, base_provenance), history)
         batch = _Batch(candidate, game, session_id, session_kind, window_frames,
-                       reserved_ids, set(reserved_state_keys or ()), declared_axes, base_records)
+                       reserved_ids, set(reserved_state_keys or ()), declared_axes, base_records,
+                       base_view, session_labels)
         changes = data['changes']
         _article_retirement_conflicts(changes)
         handlers = {
-            'add_fact': lambda change, index: batch.make_fact(change['fact']),
+            'add_fact': lambda change, index: batch.add_fact(change['fact']),
             'supersede_fact': batch.supersede,
             'narrow_fact': lambda change, index: batch.narrow(change),
             'retire_fact': batch.retire_fact,
@@ -1360,9 +1281,6 @@ def evaluate(data: dict, *, base_records: list[dict], base_provenance: dict, gam
                     handlers[op](change, index)
                 except ValueError as error:
                     raise ValueError(f'changes[{index}] {op}: {error}') from error
-        for row in batch.facts.values():
-            for successor in row.get('superseded_by', []):
-                batch.incoming_edges[successor].add(row['id'])
         for index, change in enumerate(changes):
             op = change['op']
             if op in handlers:
@@ -1377,10 +1295,14 @@ def evaluate(data: dict, *, base_records: list[dict], base_provenance: dict, gam
             except ValueError as error:
                 raise ValueError(f'changes[{index}] {op}: {error}') from error
         batch.finish_articles()
+        for row in candidate.records:
+            if row['published_in'] == version:
+                row['links'] = _canonical_links(row, batch.facts, provenance)
         batch.check_world_article_invariants()
-        recompute_flags(candidate.records)
-        batch.check_fact_post_conditions()
-        validate_snapshot(candidate.records, provenance, game, version)
+        support = recompute_flags(candidate.records, provenance, version, history=history, coverage=coverage)
+        batch.check_fact_post_conditions(support)
+        validate_snapshot(candidate.records, provenance, game, version, history=history,
+                          base_view=base_view, coverage=coverage)
         if session_kind in ('grooming', 'hygiene'):
             added = _stale_pairs(candidate.records) - _stale_pairs(base_records)
             if added:
@@ -1443,15 +1365,16 @@ def _validate_retirement(row: dict, provenance: dict, version: str, facts_by_id:
 
 def validate_snapshot(records: list[dict], provenance: dict, game: str, version: str, *,
                       _raw_lines: list[str] | None = None,
-                      _schema_valid: set[str] | None = None) -> dict[str, dict]:
+                      _schema_valid: set[str] | None = None, history=None, base_view=None, coverage=None) -> dict[str, dict]:
     """Validate a complete stored snapshot, including derived positions, keys, anchors, references and flags."""
     if (not isinstance(provenance, dict) or not set(provenance) <=
-            {'frames', 'frame_clocks', 'sessions', 'branches', 'restores', 'last_admission'}
+            {'frames', 'frame_clocks', 'sessions', 'branches', 'restores', 'last_admission', 'origin_publications'}
             or any(not isinstance(provenance.get(key), dict) for key in ('frames', 'sessions', 'branches'))
             or not isinstance(provenance.get('restores'), list)
             or ('frame_clocks' in provenance and not isinstance(provenance['frame_clocks'], dict))):
         raise ValueError('invalid provenance')
     _merge_sessions(empty_reservations(), provenance)
+    _validate_origin_publications(provenance, version)
     frames = provenance['frames']
     for frame, position in frames.items():
         if not _FRAME_ID.fullmatch(frame) or not _position(position):
@@ -1495,7 +1418,8 @@ def validate_snapshot(records: list[dict], provenance: dict, game: str, version:
             if (row['seen'] != max(positions, key=_order) or row['valid_from'] != min(positions, key=_order)):
                 raise ValueError(f'{identity!r} has invalid fact positions')
             if 'world' in row['scope'] and (row['scope']['world'] != _citation_world(row['citations'], provenance)
-                                            or row['lineages'] != _lineages(row['citations'], provenance)):
+                                            or (temporal.origin_link(row) is None
+                                                and row['lineages'] != _lineages(row['citations'], provenance))):
                 raise ValueError(f'{identity!r} has invalid world or lineage provenance')
         else:
             if identity != f'{public_id}@{row["published_in"]}':
@@ -1509,8 +1433,32 @@ def validate_snapshot(records: list[dict], provenance: dict, game: str, version:
     if overlap:
         raise ValueError(f'state_key collides with record ID or article slug: {sorted(overlap)!r}')
     facts = {identity: row for identity, row in by_id.items() if row['record'] == 'fact'}
+    publication = temporal.Snapshot(records, provenance)
     for row in records:
         identity = row['id']
+        if row['links'] != _canonical_links(row, facts, provenance):
+            raise ValueError(f'{identity!r} has noncanonical use_citations')
+        if temporal.origin_link(row) is not None:
+            lineage, context = _origin_publication(row, provenance)
+            tag = row['published_in']
+            known_publication = publication
+            prior_view = base_view if tag == version else None
+            if prior_view is None:
+                previous = f'v{int(tag[1:]) - 1}'
+                if history is None or previous not in history:
+                    raise ValueError(f'{identity!r}: origin extraction needs the pinned publication prefix')
+                older, earlier_provenance, coverage = history[previous]
+                prior_view = temporal.BranchView(previous, temporal.Snapshot(older, earlier_provenance, coverage), history)
+                if tag != version:
+                    original, original_provenance, coverage = history[tag]
+                    known_publication = temporal.Snapshot(original, original_provenance, coverage)
+                    original_row = known_publication.rows[identity]
+                    if (temporal.origin_link(original_row), original_row['citations'], original_row['scope'],
+                        original_row['lineages']) != (temporal.origin_link(row), row['citations'], row['scope'], row['lineages']):
+                        raise ValueError(f'{identity!r} changes origin extraction provenance')
+                    if _origin_publication(original_row, original_provenance) != (lineage, context):
+                        raise ValueError(f'{identity!r} changes origin publication')
+            temporal.validate_origin(row, prior_view, lineage, context, publication=known_publication)
         if 'retired' in row:
             _validate_retirement(row, provenance, version, facts)
         if row['record'] == 'article':
@@ -1538,11 +1486,15 @@ def validate_snapshot(records: list[dict], provenance: dict, game: str, version:
         _validate_successors(row, replacements, provenance, version, facts)
     _validate_keyed_uniqueness(records, provenance)
     _validate_anchors(records)
-    _validate_depends_on_acyclicity(records, provenance)
-    recomputed = [dict(row) for row in records]
-    recompute_flags(recomputed)
-    for row, expected in zip(records, recomputed):
-        for key in ('lifecycle_state', 'stale_citations', 'needs_review'):
-            if row[key] != expected[key]:
+    support = temporal.StoreSupport(records, provenance, version, history, coverage=coverage)
+    _validate_depends_on_acyclicity(support, records)
+    for row in records:
+        if not current(row):
+            continue
+        stale, review, contested = support.flags(row)
+        expected = dict(lifecycle_state='contested' if contested else 'active',
+                        stale_citations=sorted(stale), needs_review=review)
+        for key, value in expected.items():
+            if row[key] != value:
                 raise ValueError(f'{row["id"]!r} has incorrect stored {key}')
     return by_id
