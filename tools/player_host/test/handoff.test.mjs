@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { emptyWorkingState, workingStateSha256 } from '../working-state.mjs';
 import { McpClient } from '@earendil-works/pi-mcp';
-import { reply, scenario, handoffArgs, handoffTools, handoffId, sessionId, actorId, collectArgs } from './host-scenario.mjs';
+import { board, node } from './board-fixture.mjs';
+import { reply, route, scenario, handoffArgs, handoffTools, handoffId, sessionId, actorId, collectArgs, usageRecord } from './host-scenario.mjs';
 
 test('completed handoff fences later batch inputs and ends even after an earlier ordinary tool',async t=>{
   const {result,payloads,calls,events,forwardedHandoffs}=await scenario(t,[reply('not a final gameplay report',[
@@ -37,6 +38,38 @@ test('only this host pending or uncertain handoff can settle through collection'
     assert.equal(commit.working_state_sha256,workingStateSha256(result.workingState));
   });
 });
+test('collecting a pending handoff keeps the intervening cut and restages its compacted Board', async t => {
+  const initial = board([node(1, {status:'done', terminal_cut:0}), node(2, {after:['b1']})],
+    {version:4, cut_count:1});
+  const staged = [], discarded = [], persisted = [];
+  const {result, events} = await scenario(t, [
+    reply(null, [['mutate', {mode:'ok', index:1}]], true, undefined, 'earlier'),
+    reply(null, [['player_handoff', {...handoffArgs, mode:'pending', board:{mode:'confirm', base_version:4}}]],
+      {...usageRecord, prompt_tokens:40_000, total_tokens:40_005}, undefined, 'pending'),
+    reply(null, [['computer_result', collectArgs]], true, undefined, 'collect'),
+  ], {enabledTools:handoffTools, workingState:initial,
+    configuration:{...route(), context_cut:{high_mark:20_000, low_mark:5_000, min_free:1}},
+    stageWorkingState:async state => {
+      staged.push(state);
+      return {discard:async () => discarded.push(state), commit:async () => persisted.push(state)};
+    }});
+  assert.equal(result.reason, 'handoff');
+  const cut = events.find(event => event.type === 'context-cut' && event.outcome === 'cut');
+  assert.equal(cut?.request_id, 'request-3');
+  assert.equal(cut.working_state_cut_count, 2);
+  assert.equal(result.workingState.cut_count, 2);
+  assert.equal(result.workingState.version, cut.working_state_version + 1);
+  assert.equal(result.workingState.situation, handoffArgs.summary);
+  const [remaining] = result.workingState.nodes;
+  assert.deepEqual(result.workingState.nodes.map(node => node.id), ['b2']);
+  assert.deepEqual(remaining.after, []);
+  assert.deepEqual(remaining.retained_after, [{id:'b1', status:'done'}]);
+  assert.equal(staged.length, 2);
+  assert.deepEqual(discarded, [staged[0]]);
+  assert.deepEqual(persisted, [result.workingState]);
+  assert.equal(events.find(event => event.type === 'handoff').working_state_sha256, workingStateSha256(persisted[0]));
+});
+
 test('a fresh successor can inspect issuance without ending its host',async t=>{
   const {result,events}=await scenario(t,[
     reply(null,[['computer_result',collectArgs]]),reply()

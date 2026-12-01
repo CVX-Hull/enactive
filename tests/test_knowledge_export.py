@@ -1,10 +1,40 @@
 """Frozen delivery, independent withholding and private judging inputs (R-FALSE-CLAIM)."""
 import json
+from pathlib import Path
 import random
 
 import pytest
 
 from tools.knowledge_export import _validate_delivery, draw, empty, export, main, units
+
+DELIVERY_FIXTURES = Path(__file__).parent / 'fixtures' / 'delivered-knowledge-5'
+
+
+def test_exporter_rejects_every_invalid_delivery_fixture():
+    from tools.knowledge_export import filter_delivery
+
+    fixtures = sorted((DELIVERY_FIXTURES / 'invalid').glob('*.json'))
+    assert len(fixtures) == 44
+    _, selection = draw(empty(), None)
+    for path in fixtures:
+        document = json.loads(path.read_bytes())
+        for validate in (_validate_delivery, lambda value: filter_delivery(value, selection)):
+            with pytest.raises(ValueError, match='unsupported delivered knowledge') as refused:
+                validate(document)
+            assert refused.type is ValueError, path.name
+
+
+def test_withholding_scrubs_a_private_frame_id_from_current_prose():
+    from tools.knowledge_export import filter_delivery
+
+    full = json.loads((DELIVERY_FIXTURES / 'valid' / 'wave2-full-delivery.json').read_bytes())
+    source, = public_row(full, 'north-v3')['citation_source_ids']
+    public_row(full, 'check-v2')['text'] = f'Inspect frame {source}.'
+    _, selection = draw(full, None)
+    selection['units'] = [dict(unit, withheld=unit['id'] == 'north-v3') for unit in selection['units']]
+    delivered = filter_delivery(full, selection)
+    assert public_row(delivered, 'check-v2')['text'] == 'Details unavailable.'
+    assert source not in json.dumps(delivered)
 
 
 def rows(value):
@@ -493,6 +523,41 @@ def test_restore_replays_postsaves_and_applies_visible_end_under_withholding(tmp
     assert resolution(withheld, 'lit-fire') == 'unknown'
 
 
+def test_two_restores_cannot_readmit_a_discarded_publication_with_surviving_evidence(tmp_path):
+    from tests.synthetic_knowledge_repo import SyntheticKnowledgeBuilder, position, session_hex
+    from tools import knowledge_export as ke
+
+    builder = SyntheticKnowledgeBuilder(tmp_path / 'repository')
+    sid, run = session_hex(1), 'sealed-run'
+    builder.add_session(sid, run, world='pond', lineage='main', admission=1)
+    origin = builder.add_frame(sid, 1, 1)
+    end = builder.add_frame(sid, 2, 2)
+    builder.commit_version(coverage_session=run, last_step=2)  # v1
+    old = builder.make_fact(fact_id='abandoned-reading', text='A reading from the discarded publication.',
+                            citations=[origin], published_in='v2', session='curator', bind_world=True)
+    builder.records.append(old)
+    builder.commit_version(coverage_session=run, last_step=2)
+    builder.retire_fact_ended(old['id'], reason='The reading ended.', end='transition', end_citations=[end],
+                              published_in='v3', session='curator')
+    builder.commit_version(coverage_session=run, last_step=2)
+    builder.add_restore(lineage='main', saved_at=position(run, 5), saved_version='v1',
+                        restored_at=position(run, 10), restored_version='v3')
+    builder.commit_version(coverage_session=run, last_step=11)  # v4
+    builder.commit_version(coverage_session=run, last_step=13)
+    builder.commit_version(coverage_session=run, last_step=15)
+    builder.add_restore(lineage='main', saved_at=position(run, 11), saved_version='v4',
+                        restored_at=position(run, 20), restored_version='v6')
+    version = builder.commit_version(coverage_session=run, last_step=21)
+    assert version == 'v7'
+
+    target = ke._target(builder.path, version, 'pond', 'main', {})
+    assert target.evidence(target.snapshot.positions(old), 'main', target.snapshot) is True
+    assert target.relation(old, 'main') is None
+    assert not target.disclose_old_id(old, set(), False)
+    delivered = ke.published(builder.path, version, world='pond', lineage='main')
+    assert old['id'] not in json.dumps(delivered)
+
+
 def test_post_fork_parent_falsity_stays_out_of_inherited_view(tmp_path):
     from tests.synthetic_knowledge_repo import build_falsity_propagation_repo
     fixture = build_falsity_propagation_repo(tmp_path/'falsity')
@@ -979,6 +1044,9 @@ def test_archive_body_source_and_anchor_disclosure_are_independent(tmp_path):
         fact('oversized-reading', 'é' * 16_000, [second], bind_world=True, statement_kind='state',
              state_key='oversized-key', subject='Oversized body subject'),
         fact('raw-label-reading', 'A lookout was visible in private-world.', [second], bind_world=True),
+        fact('frame-in-history', f'An earlier lookout appears in {private_source}.', [origin], bind_world=True),
+        fact('frame-in-subject', 'The old gate was visible.', [origin], bind_world=True, statement_kind='state',
+             state_key='gate-key', subject=f'Gate from {private_source}'),
         fact('shared-current', 'A cache marker is visible.', [origin], bind_world=True),
     ])
     builder.add_session('3' * 32, 'trial-run', context={'mode': 'trial'})
@@ -988,7 +1056,8 @@ def test_archive_body_source_and_anchor_disclosure_are_independent(tmp_path):
             body=[dict(text='Inspect each visible cache.', facts=cited)], published_in=builder.next_version(),
             session='curator'))
     builder.commit_version(coverage_session='private-run', last_step=3)
-    for identity in ('safe-reading', 'private-reading', 'unsafe-reading', 'oversized-reading', 'raw-label-reading'):
+    for identity in ('safe-reading', 'private-reading', 'unsafe-reading', 'oversized-reading', 'raw-label-reading',
+                     'frame-in-history', 'frame-in-subject'):
         builder.retire_fact_ended(identity, reason='The reading ended.', end='transition', end_citations=[end],
                                   published_in=builder.next_version(), session='curator')
     for slug in ('safe-guide', 'unsafe-guide'):
@@ -997,6 +1066,7 @@ def test_archive_body_source_and_anchor_disclosure_are_independent(tmp_path):
     builder.records.extend([
         fact('door-sighting', 'A chalk mark is visible.', [last], bind_world=True, anchor='door-key'),
         fact('large-sighting', 'A small tag is visible.', [last], bind_world=True, anchor='oversized-key'),
+        fact('gate-sighting', 'A latch is visible.', [last], bind_world=True, anchor='gate-key'),
     ])
     version = builder.commit_version(coverage_session='private-run', last_step=5)
     doc = ke.published(builder.path, version, world=world, lineage=lineage)
@@ -1009,6 +1079,7 @@ def test_archive_body_source_and_anchor_disclosure_are_independent(tmp_path):
     assert {'unsafe-reading', 'oversized-reading', 'raw-label-reading'} <= set(doc['history']['ended'])
     assert public_row(doc, 'door-sighting')['anchor_display'] == 'door key'
     assert public_row(doc, 'large-sighting')['anchor_display'] == 'oversized key'
+    assert public_row(doc, 'gate-sighting')['anchor_display'] == 'gate key'
     for hidden in ('private-reading', 'Oversized body subject', world, lineage, private_source):
         assert hidden not in json.dumps(doc)
     unknown = ke.published(builder.path, version, world=world)

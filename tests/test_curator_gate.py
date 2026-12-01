@@ -1858,7 +1858,8 @@ def test_draft_manifest_reservation_is_ascii_case_insensitive(tmp_path, name):
     assert (checkout / 'draft' / 'trace' / name).read_text() == 'nested'
 
 
-def test_keyed_synthesis_needs_comparable_current_evidence(tmp_path):
+@pytest.mark.parametrize('south_citations, expected_review', [([FRAME2], True), ([FRAME1, FRAME2], False)])
+def test_keyed_synthesis_requires_a_common_evidenced_interval(tmp_path, south_citations, expected_review):
     from tools.knowledge_export import published
 
     repo = make_repo(tmp_path)
@@ -1868,9 +1869,9 @@ def test_keyed_synthesis_needs_comparable_current_evidence(tmp_path):
         change_fact('north-reading', binds=['world'], statement_kind='state', state_key='north-tank',
                     citations=[FRAME1]),
         change_fact('south-reading', binds=['world'], statement_kind='state', state_key='south-tank',
-                    citations=[FRAME2]),
+                    citations=south_citations),
         change_fact('rolling-total', binds=['world'], statement_kind='synthesis', state_key='total-reserve',
-                    citations=[FRAME2], links=reserve_links),
+                    citations=[FRAME1, FRAME2], links=reserve_links),
         change_fact('dated-sighting', binds=['world'], statement_kind='outcome', citations=[FRAME1, FRAME2],
                     links=[dict(rel='depends_on', target='north-reading', use_citations=[FRAME1]),
                            dict(rel='depends_on', target='south-reading', use_citations=[FRAME2])]),
@@ -1880,6 +1881,38 @@ def test_keyed_synthesis_needs_comparable_current_evidence(tmp_path):
     doc = published(repo, repo.published(), world='pond', lineage='main')
     delivered = {row['id']: row for row in doc['facts']}
     for rows in (stored, delivered):
-        assert rows['rolling-total']['needs_review'] is True
+        assert rows['rolling-total']['needs_review'] is expected_review
         assert rows['rolling-total']['stale_citations'] == []
         assert rows['dated-sighting']['needs_review'] is False
+
+
+def test_staged_editorial_replacement_uses_its_original_branch_coverage(tmp_path):
+    from tests.synthetic_knowledge_repo import SyntheticKnowledgeBuilder, session_hex
+
+    builder = SyntheticKnowledgeBuilder(tmp_path / 'repository')
+    main, other = session_hex(1), session_hex(2)
+    builder.add_session(main, 'main-run', world='pond', lineage='main', admission=1)
+    builder.add_session(other, 'other-run', world='pond', lineage='other', admission=1)
+    source = builder.add_frame(main, 1, 1)
+    builder.records.append(builder.make_fact(fact_id='pond-reading', text='The pond is full.',
+        citations=[source], published_in='v1', session='curator', bind_world=True))
+    article = dict(slug='pond-guide', lead='Check the water level.',
+                   body=[dict(text='The pond is full.', facts=['pond-reading'])], session='curator')
+    builder.records.append(builder.make_article(title='Original guide', published_in='v1', **article))
+    builder.commit_version(coverage_session='main-run', last_step=1)
+    builder.revise_article('pond-guide', builder.make_article(title='Revised guide', published_in='v2', **article))
+    builder.commit_version(coverage_session='other-run', last_step=1)
+    version = builder.commit_version(coverage_session='main-run', last_step=1)
+
+    records, provenance, coverage = builder.history[version]
+    tags = temporal.required_prefixes(records, provenance, {}, version, builder.history)
+    assert tags == {'v2'}
+    staged = {tag: builder.history[tag] for tag in tags}
+    old, new = (builder.find_record(f'pond-guide@v{i}') for i in (1, 2))
+    snap = temporal.Snapshot(records, provenance, coverage)
+    for history in (builder.history, staged):
+        check.validate_snapshot(records, provenance, builder.game, version, history=history, coverage=coverage)
+        view = temporal.BranchView(version, snap, history)
+        assert view.transition(old, new, 'main') is False
+        assert view.transition(old, new, 'other') is True
+    assert temporal.BranchView(version, snap, {}).transition(old, new, 'main') is False

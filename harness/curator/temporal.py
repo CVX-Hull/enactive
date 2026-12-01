@@ -132,7 +132,7 @@ class BranchView:
         try:
             publication = self.at(event['published_in'])
         except KeyError:
-            publication = snap
+            return False
         coverage = publication.coverage or {}
         # Grooming/hygiene can carry the last admission's stamp.
         session = coverage.get('session') or publication.provenance.get('last_admission', {}).get('coverage', {}).get('session')
@@ -214,7 +214,6 @@ class BranchView:
                     return None
                 if number <= int(restored[1:]):
                     horizon = min(horizon, int(saved[1:])) if horizon is not None else int(saved[1:])
-                break
             if horizon is not None and number > horizon:
                 return False
             if source == lineage:
@@ -514,6 +513,17 @@ class Resolver:
         rolling = row if row.get('statement_kind') == 'synthesis' and 'state_key' in row else None
         return self._current_support(identity, rolling=rolling)
 
+    def rolling_intervals(self, row: dict, proof: Support) -> list[tuple[tuple, tuple]]:
+        """The evidenced intervals of the eligible readings that can satisfy one rolling premise."""
+        intervals = []
+        for identity in proof.resolved_ids:
+            premise = self.active[identity][0]
+            if 'world' not in premise['scope']:
+                return [(tuple(check._order(row['valid_from'])), tuple(check._order(row['seen'])))]
+            if self._current_support(identity, rolling=row, follow=False).status == 'ok':
+                intervals.append((tuple(check._order(premise['valid_from'])), tuple(check._order(premise['seen']))))
+        return intervals
+
     def certify_full_graph(self) -> None:
         """Evaluate certificates on the complete private incidence before public projection."""
         for row in self.snap.rows.values():
@@ -601,12 +611,19 @@ def review(resolver: Resolver, rows: dict[str, dict]) -> tuple[dict[str, set[str
         if identity in examined:
             continue
         examined.add(identity)
+        common = ([(tuple(check._order(row['valid_from'])), tuple(check._order(row['seen'])))]
+                  if row.get('statement_kind') == 'synthesis' and 'state_key' in row and 'world' in row['scope']
+                  else None)
         for link in depends_on(row):
             proof = resolver.resolve(row, link)
             if proof.status == 'stale':
                 stale[identity].add(link['target'])
             if proof.status != 'ok':
                 seeds.add(identity)
+            elif common:
+                intervals = resolver.rolling_intervals(row, proof)
+                common = sorted({(max(start, lower), min(end, upper)) for start, end in common
+                                 for lower, upper in intervals if max(start, lower) <= min(end, upper)})
             graph[identity].update(proof.resolved_ids)
             if resolver.existence_only(row, link):
                 continue
@@ -616,6 +633,8 @@ def review(resolver: Resolver, rows: dict[str, dict]) -> tuple[dict[str, set[str
                     resolved = rows.get(premise) or resolver.snap.rows.get(premise)
                     if resolved is not None:
                         pending.append((premise, resolved))
+        if common == []:
+            seeds.add(identity)
     return stale, check._propagate(dependents, seeds), graph
 
 
@@ -745,13 +764,22 @@ def required_prefixes(records: list[dict], provenance: dict, labels: dict,
         yield from (r['saved_version'] for r in provenance['restores']
                     if r['saved_at'] is not None and r['saved_version'] is not None)
 
+    def editorial_tags(rows: list[dict]):
+        by_id = {row['id']: row for row in rows}
+        for row in rows:
+            if row['record'] != 'article':
+                continue
+            if 'retired' in row:
+                yield row['retired']['published_in']
+            for identity in row.get('superseded_by', ()):
+                yield by_id[identity]['published_in']
+
     pending = list(cuts(provenance)) + list(cuts(check._incoming_provenance(labels, provenance)))
+    pending.extend(editorial_tags(records))
     for row in records:
         if origin_link(row) is not None:
             tag = row['published_in']
             pending.extend((tag, f'v{_publication(row) - 1}'))
-        if row['record'] == 'article' and 'retired' in row:
-            pending.append(row['retired']['published_in'])
     required = set()
     while pending:
         tag = pending.pop()
@@ -760,5 +788,7 @@ def required_prefixes(records: list[dict], provenance: dict, labels: dict,
         if int(tag[1:]) > int(version[1:]) or tag not in history:
             raise ValueError(f'missing pinned publication {tag!r}')
         required.add(tag)
-        pending.extend(cuts(history[tag][1]))
+        rows, prefix_provenance, _ = history[tag]
+        pending.extend(cuts(prefix_provenance))
+        pending.extend(editorial_tags(rows))
     return required

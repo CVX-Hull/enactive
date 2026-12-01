@@ -1,9 +1,13 @@
 #!/usr/bin/env node
 import { link, lstat, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
 import { parseWorkingState, serializeWorkingState, WORKING_STATE_MAX_BYTES } from './working-state.mjs';
 import { INPUT_LIMIT_BYTES, HostError, runHost, validateConfiguration, validateMcpConfiguration } from './host.mjs';
+
+const PNG_SIGNATURE = Buffer.from('89504e470d0a1a0a', 'hex');
+const SOURCE_IMAGE_LIMIT = 16 * 1024 * 1024;
 
 // player-host/14 modes: `run` hosts one actor, `validate` checks route and MCP
 // table offline. Each required flag occurs exactly once and each optional flag at
@@ -61,14 +65,13 @@ async function stageWorkingState(path, state) {
   }
 }
 
-async function pinSources(path, state, session) {
+async function pinSources(path, state, session, signal) {
   const ids = new Set(state.nodes.flatMap(node => node.refs.filter(ref => ref.kind === 'source_id').map(ref => ref.id)));
   const indexed = new Set(), available = new Set();
   const actors = dirname(dirname(resolve(path)));
   if (!ids.size || basename(actors) !== 'actors') return {indexed, available};
   const admission = dirname(actors);
-  // The campaign driver verifies the frozen index. Check current file presence for
-  // Board provenance only; the mechanical service still owns source retrieval.
+  // The driver freezes the index. Check the indexed bytes for the Board badge.
   let index = null, indexFile;
   try {
     indexFile = await open(join(admission, 'source-index.json'), constants.O_RDONLY | constants.O_NOFOLLOW);
@@ -80,18 +83,24 @@ async function pinSources(path, state, session) {
   }
   const regular = async path => (await lstat(path).catch(() => null))?.isFile();
   const relative = value => typeof value === 'string' && value.split('/').every(part => part && part !== '.' && part !== '..');
-  await Promise.all([...ids].map(async id => {
+  for (const id of ids) {
     if (id.startsWith(session + '-')) {
       if (await regular(join(admission, 'sources', id + '.png'))) { indexed.add(id); available.add(id); }
-      return;
+      continue;
     }
     const entry = index?.schema === 'player-source-index/1' ? index.sources?.[id] : null;
     const origin = entry && index.roots?.[entry.root];
     if (!origin?.path?.startsWith('.runtime/') || !relative(origin.path) || !relative(entry.relpath)
-        || !id.startsWith(origin.session_id + '-')) return;
+        || !id.startsWith(origin.session_id + '-')) continue;
     indexed.add(id);
-    if (await regular(join(process.cwd(), origin.path, entry.relpath))) available.add(id);
-  }));
+    try {
+      const png = await readBounded(join(process.cwd(), origin.path, entry.relpath), signal, SOURCE_IMAGE_LIMIT, true);
+      if (png.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)
+          && createHash('sha256').update(png).digest('hex') === entry.source?.sha256) available.add(id);
+    } catch {
+      // The retained pin renders stale when the indexed bytes cannot be verified.
+    }
+  }
   return {indexed, available};
 }
 
@@ -137,7 +146,7 @@ try {
   let workingState;
   try { workingState = parseWorkingState(boardBytes); }
   catch { throw new HostError('invalid-working-state'); }
-  const workingStateSources = await pinSources(args['--working-state'], workingState, args['--session']);
+  const workingStateSources = await pinSources(args['--working-state'], workingState, args['--session'], controller.signal);
   const remaining = seconds - (performance.now() - started) / 1000;
   if (remaining <= 0) throw new HostError('host-timeout');
   let settlement;

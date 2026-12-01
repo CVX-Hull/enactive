@@ -1,15 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
-import { mkdtemp, readFile, writeFile, rm, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { once } from 'node:events';
 import { emptyWorkingState, serializeWorkingState, workingStateSha256 } from '../working-state.mjs';
 import { board, node } from './board-fixture.mjs';
-import { emptyKnowledge, reply } from './host-scenario.mjs';
+import { emptyKnowledge, png, reply } from './host-scenario.mjs';
 
 const python=process.env.ENACTIVE_TEST_PYTHON;
 const runner=fileURLToPath(new URL('../run.mjs',import.meta.url));
@@ -24,8 +25,8 @@ async function cli(t, handle, extraEnv = {}, enabledTools = ['observe'], extraAr
   const mcp={command:resolve(python),args:[fixture,join(dir,'log'),join(dir,'pid')],cwd:dir,enabled:true,required:true,enabled_tools:enabledTools,startup_timeout_sec:3,tool_timeout_sec:1};
   const paths={route:join(dir,'route.json'),mcp:join(dir,'mcp.json'),context:join(dir,'context.txt'),knowledge:join(dir,'delivered-knowledge.json'),prompt:join(dir,'prompt.txt'),final:join(dir,'final.txt'), boardIn:join(dir,'working-state.json'), boardOut:join(dir,'working-state-final.json')};
   await Promise.all([writeFile(paths.route,JSON.stringify(route)),writeFile(paths.mcp,JSON.stringify(mcp)),writeFile(paths.context,'Frozen player guide'),writeFile(paths.prompt,'Offline mission'),writeFile(paths.final,'reserved'),writeFile(paths.boardIn,serializeWorkingState(emptyWorkingState())),writeFile(paths.knowledge,JSON.stringify(emptyKnowledge()))]);
-  await setup(paths);
-  const child=spawn(process.execPath,[runner,'run','--config',paths.route,'--mcp-config',paths.mcp,'--context',paths.context,'--prompt',paths.prompt,'--session','2'.repeat(32),'--actor-id','3'.repeat(32),'--pending-control-id','none','--delivered-knowledge',paths.knowledge,'--working-state',paths.boardIn,'--working-state-out',paths.boardOut,'--finish-reserve-usd','0','--model','fixture','--effort','off','--timeout-seconds','10','-o',paths.final,...await extraArgs(dir)],{env:{PATH:process.env.PATH,CLI_FIXTURE_KEY:'sentinel-private-key',...extraEnv},stdio:['pipe','pipe','pipe']});
+  await setup(paths, dir);
+  const child=spawn(process.execPath,[runner,'run','--config',paths.route,'--mcp-config',paths.mcp,'--context',paths.context,'--prompt',paths.prompt,'--session','2'.repeat(32),'--actor-id','3'.repeat(32),'--pending-control-id','none','--delivered-knowledge',paths.knowledge,'--working-state',paths.boardIn,'--working-state-out',paths.boardOut,'--finish-reserve-usd','0','--model','fixture','--effort','off','--timeout-seconds','10','-o',paths.final,...await extraArgs(dir)],{cwd:dir,env:{PATH:process.env.PATH,CLI_FIXTURE_KEY:'sentinel-private-key',...extraEnv},stdio:['pipe','pipe','pipe']});
   t.after(()=>{if(child.exitCode===null) child.kill('SIGKILL');});
   let stdout='',stderr='';child.stdout.on('data',chunk=>stdout+=chunk);child.stderr.on('data',chunk=>stderr+=chunk);
   child.stdin.on('error',()=>{});
@@ -168,6 +169,45 @@ test('CLI stages the Board privately and persists exact bytes before accepting f
   assert.equal(events.find(event => event.type === 'player-finish').working_state_sha256,workingStateSha256(saved));
   assert.doesNotMatch(JSON.stringify(events), /Retained task|Revised task|Next task/);
   assert.equal(events.at(-1).type, 'settled');
+});
+
+test('CLI marks ancestor Board pins stale when a regular file fails PNG verification', async t => {
+  const delivery = JSON.parse(await readFile(new URL('../../../tests/fixtures/delivered-knowledge-5/valid/wave2-full-delivery.json', import.meta.url)));
+  const ids = [...new Set(delivery.facts.filter(fact => Object.hasOwn(fact.scope, 'world')
+    && ['same','inherited'].includes(fact.branch_relation) && !fact.unverified_branch)
+    .flatMap(fact => fact.citation_source_ids))].slice(0, 3);
+  assert.equal(ids.length, 3);
+  const original = Buffer.from(png, 'base64');
+  const changed = Buffer.concat([original, Buffer.from('changed bytes')]);
+  const invalid = Buffer.from('corrupt header');
+  const digests = [original, original, invalid].map(bytes => createHash('sha256').update(bytes).digest('hex'));
+  let projected;
+  const run = await cli(t, async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const payload = JSON.parse(Buffer.concat(chunks));
+    const content = payload.messages[1].content;
+    const prompt = Array.isArray(content) ? content.map(part => part.text).join('') : content;
+    projected = JSON.parse(prompt.split('BEGIN FALLIBLE KNOWLEDGE')[1].split('\n')[1]).strategic_board;
+    res.writeHead(200, {'content-type':'text/event-stream'});
+    res.end(await reply().text());
+  }, {}, ['observe'], undefined, async (paths, dir) => {
+    const actor = join(dir, 'actors', '001');
+    const origin = '.runtime/ancestor';
+    await mkdir(actor, {recursive:true});
+    await mkdir(join(dir, origin, 'sources'), {recursive:true});
+    paths.boardIn = join(actor, 'working-state.json');
+    const boardState = board(ids.map((id, i) => node(i + 1, {refs:[{kind:'source_id', id}]})));
+    const index = {schema:'player-source-index/1', roots:{ancestor:{path:origin, session_id:ids[0].split('-')[0]}},
+      sources:Object.fromEntries(ids.map((id, i) => [id, {root:'ancestor', relpath:`sources/${id}.png`,
+        source:{sha256:digests[i]}}]))};
+    await Promise.all([writeFile(paths.boardIn, serializeWorkingState(boardState)),
+      writeFile(paths.knowledge, JSON.stringify(delivery)), writeFile(join(dir, 'source-index.json'), JSON.stringify(index)),
+      ...ids.map((id, i) => writeFile(join(dir, origin, 'sources', `${id}.png`), [original, changed, invalid][i]))]);
+  });
+  assert.equal((await run.finished)[0], 0);
+  const badges = new Map(projected.rows.map(row => [row.refs[0].id, row.refs[0].premise]));
+  assert.deepEqual(ids.map(id => badges.get(id)), ['ok', 'stale', 'stale']);
 });
 
 test('CLI refuses the retired flags and invalid Board input before provider contact', async t => {

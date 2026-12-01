@@ -450,6 +450,15 @@ def _project_into(sessions: list[Path], out: Path, memory: Path | None, journal:
         if session_id in session_ids:
             raise ProjectionError('Two session directories share a sealed identifier')
         session_ids.add(session_id)
+        try:
+            _, package = _label_evidence(session/'manifest.json', 1048576, 'manifest-schema')
+        except _LabelEvidenceError:
+            package = None
+        schema = package.get('schema') if isinstance(package, dict) else None
+        version = re.fullmatch(r'campaign-run/([0-9]{1,4})', schema) if isinstance(schema, str) else None
+        if not offline_archive and version and int(version[1]) < int(LIVE_PACKAGE_SCHEMA.partition('/')[2]):
+            raise ProjectionError(f'{session / "manifest.json"}: obsolete {schema}; expected {LIVE_PACKAGE_SCHEMA}')
+        current = schema == LIVE_PACKAGE_SCHEMA
         per_actor, sources = _steps(session, session_id)
         actors = []
         for directory in sorted(p for p in (session/'actors').iterdir() if p.is_dir() and not p.is_symlink()):
@@ -487,14 +496,6 @@ def _project_into(sessions: list[Path], out: Path, memory: Path | None, journal:
             actors.append(dict(directory=directory.name, actor_id=actor_id, steps=len(steps), frames=frames,
                                tool_calls=len(tools)))
         labels = _session_labels(session, session_id, offline_archive=offline_archive)
-        # Invalid label evidence never prevents projection of otherwise sealed operations.
-        current = False
-        if (session/'manifest.json').is_file() and not (session/'manifest.json').is_symlink():
-            try:
-                _, package = _label_evidence(session/'manifest.json', 1048576, 'manifest-schema')
-                current = isinstance(package, dict) and package.get('schema') == LIVE_PACKAGE_SCHEMA
-            except _LabelEvidenceError:
-                pass
         if current:
             current_actors.update(actor['actor_id'] for actor in actors)
         handoffs = []

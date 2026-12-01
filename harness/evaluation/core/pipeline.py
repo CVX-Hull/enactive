@@ -17,7 +17,6 @@ from __future__ import annotations
 import hashlib
 import os
 from pathlib import Path
-import stat
 import time
 from typing import Any, Mapping
 
@@ -30,8 +29,9 @@ from .host import HostFacts, host_events, host_facts, seq_resolver
 from .metrics import compute_metrics
 from .lineage import DAY_METRIC, ELAPSED_METRIC, KNOWLEDGE_METRIC, METRIC as LINEAGE_METRIC
 LINEAGE_METRICS = (LINEAGE_METRIC, ELAPSED_METRIC, DAY_METRIC, KNOWLEDGE_METRIC)
-from .records import EvaluationError, MetricRow, ReadingRow, RecordWriter, StepRow, loads, record_path
-from .sources import AGENDA_MANIFEST_SCHEMA, INPUTS_BY_MANIFEST, MANIFEST_SCHEMA, MAX_JSON_FILE_BYTES, RunInputs, archive_entry, read_run, run_name
+from .records import EvaluationError, MetricRow, ReadingRow, RecordWriter, StepRow, record_path
+from .sources import (AGENDA_MANIFEST_SCHEMA, INPUTS_BY_MANIFEST, MANIFEST_SCHEMA, RunInputs, archive_entry,
+                      read_bound_knowledge, read_run, run_name)
 
 
 def _frame_matches(png: Path, sha256: str | None) -> bool:
@@ -104,36 +104,9 @@ def _read_opening_knowledge(run_dir: Path, manifest: dict) -> tuple[str | None, 
     schema = inputs[1] if inputs else archived.get(manifest['schema'])
     if schema is None or not isinstance(expected, str):
         return None, None
-    dir_fd: int | None = None
-    fd: int | None = None
-    try:
-        dir_fd = os.open(run_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=dir_fd)
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return None, None
-        with os.fdopen(fd, 'rb', closefd=False) as stream:
-            data = stream.read(MAX_JSON_FILE_BYTES + 1)
-    except OSError:
-        return None, None
-    finally:
-        if fd is not None:
-            os.close(fd)
-        if dir_fd is not None:
-            os.close(dir_fd)
     strict = manifest['schema'] in (MANIFEST_SCHEMA, AGENDA_MANIFEST_SCHEMA)
-    if not data or len(data) > MAX_JSON_FILE_BYTES or hashlib.sha256(data).hexdigest() != expected:
-        if strict:
-            raise EvaluationError(f'{run_dir / name}: frozen knowledge digest differs from the manifest')
-        return None, None
-    try:
-        snapshot = loads(data, name)
-    except EvaluationError:
-        if strict:
-            raise
-        return None, None
-    if not isinstance(snapshot, dict) or snapshot.get('schema') != schema:
-        if strict:
-            raise EvaluationError(f'{run_dir / name}: expected {schema} for {manifest["schema"]}')
+    snapshot = read_bound_knowledge(run_dir, expected, schema, strict=strict)
+    if snapshot is None:
         return None, None
     version = snapshot.get('version')
     return (version if isinstance(version, str) and version else None), expected

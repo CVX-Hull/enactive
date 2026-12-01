@@ -321,7 +321,7 @@ def test_projection_records_verified_session_labels_from_two_worlds(tmp_path, la
 def test_sealed_version_ten_package_supplies_no_world(tmp_path, lineage, admission):
     session = make_long_session(tmp_path, steps=1, actors=('001',))
     record_package(session, schema='campaign-run/10', labels=dict(lineage=lineage, admission=admission))
-    entry, = project([session], tmp_path/'trace')['sessions']
+    entry, = project([session], tmp_path/'trace', offline_archive=True)['sessions']
     assert (entry['world'], entry['lineage'], entry['admission'], entry['label_check'], entry['label_error']) == (
         None, lineage, admission, None, None)
 
@@ -337,7 +337,7 @@ def test_archived_labels_require_closed_archive_index(tmp_path, schema, indexed_
     unindexed = make_long_session(tmp_path, 'unindexed', steps=1, actors=('001',), session_id='c' * 32)
     record_package(unindexed, schema=schema, session_id='c' * 32,
                    labels=dict(world='secret-world', lineage='secret-lineage', admission=1))
-    ok, refused = project([indexed, unindexed], tmp_path/'trace')['sessions']
+    ok, refused = project([indexed, unindexed], tmp_path/'trace', offline_archive=True)['sessions']
     assert (ok['world'], ok['lineage'], ok['admission'], ok['label_check']) == ('campground', 'survivor', 1, None)
     assert ok['context'] == (context or {})
     assert (refused['world'], refused['lineage'], refused['admission'], refused['label_check']) == (
@@ -461,7 +461,7 @@ def test_unusable_label_evidence_files_keep_the_trace_and_no_labels(
 
 
 @pytest.mark.parametrize('file,field,value,check,diagnostic', [
-    ('manifest.json', 'schema', 'campaign-run/9', 'manifest-schema', 'unsupported run package manifest schema'),
+    ('manifest.json', 'schema', 'campaign-run/999', 'manifest-schema', 'unsupported run package manifest schema'),
     ('manifest.json', 'session', 'private-diagnostic-sentinel', 'manifest-session',
      'manifest session differs from sealed session'),
     ('watch-start.json', 'schema', 'private-diagnostic-sentinel', 'supervisor-digest',
@@ -746,7 +746,10 @@ def test_wave_two_archive_labels_require_explicit_offline_projection(tmp_path):
     session = make_long_session(tmp_path, steps=1, actors=('001',), session_id=session_id)
     record_package(session, schema='campaign-run/14', session_id=session_id, context={},
                    labels=dict(world='sealed-world', lineage=None, admission=None))
-    live, = project([session], tmp_path/'live')['sessions']
+    live = tmp_path/'live'
+    with pytest.raises(ProjectionError, match='obsolete campaign-run/14'):
+        project([session], live)
+    assert not live.exists()
     offline, = project([session], tmp_path/'offline', offline_archive=True)['sessions']
-    assert live['label_check'] == 'manifest-schema' and live['world'] is None
     assert offline['label_check'] is None and offline['world'] == 'sealed-world'
+    assert list((tmp_path/'offline'/'frames').glob('*.png'))

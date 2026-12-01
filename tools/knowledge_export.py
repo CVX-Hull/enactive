@@ -16,7 +16,7 @@ import numpy as np
 from harness.curator import check, temporal
 from harness.curator.knowledge import KnowledgeError, Repository, _git
 from harness.jsonio import canonical, strict_loads
-from harness.player.knowledge import SCHEMA as DELIVERY, _classified, empty
+from harness.player.knowledge import _classified, _valid as valid_delivery, empty
 from harness.trace.projection import valid_context
 
 PRIVATE_FILES = {'knowledge-full.json', 'units.json'}
@@ -35,33 +35,9 @@ def _empty_history() -> dict:
 
 
 def _validate_delivery(value: dict) -> None:
-    # The producer validates against the frozen wire schema independently of the player reader.
-    error = next(check._validator('delivered-knowledge.schema.json').iter_errors(value), None)
-    if error is not None:
-        path = '.'.join(map(str, error.path)) or 'root'
-        raise ValueError(f'unsupported delivered knowledge at {path}: {error.message}')
-    records = value['facts'] + value['articles']
-    versioned = value['version'] is not None
-    metadata = (value['commit'], value['repository_id'], value['coverage'])
-    if ((versioned and any(item is None for item in metadata))
-            or (not versioned and (any(item is not None for item in metadata) or value != empty()))
-            or any(not row.get('seen', row.get('last_confirmed'))['actor'].strip() for row in records)):
-        raise ValueError('unsupported delivered knowledge metadata or position')
+    if not valid_delivery(value):
+        raise ValueError('unsupported delivered knowledge: expected delivered-knowledge/5')
     json.dumps(value, ensure_ascii=False, allow_nan=False).encode('utf-8')
-    archive = value['archive']['records']
-    archive_ids = [row['id'] for row in archive]
-    facts = {row['id'] for row in value['facts']}
-    articles = {row['id'] for row in value['articles']}
-    revisions = {row['revision'] for row in value['articles']}
-    qualified_facts = facts | {row['id'] for row in archive if row['kind'] == 'fact'}
-    current_sources = {source for row in value['facts'] for source in row['citation_source_ids']}
-    if (archive_ids != sorted(set(archive_ids)) or set(archive_ids) & (facts | articles | revisions)
-            or any(_archive_size(row) > MAX_ARCHIVE_RECORD_BYTES
-                   or any(source['source_id'] not in current_sources for source in row['sources'])
-                   or not set(row['successor_ids']) <= (facts if row['kind'] == 'fact' else articles)
-                   or (row['kind'] == 'article' and not check.cited_facts(row) <= qualified_facts)
-                   for row in archive)):
-        raise ValueError('unsupported delivered knowledge archive')
 
 
 def world_label(world: str | None) -> str | None:
@@ -124,11 +100,13 @@ def _draw_record(knowledge: dict, seed: int | None) -> dict:
 
 
 def filter_delivery(knowledge: dict, record: dict) -> dict:
-    if knowledge.get('schema') != DELIVERY:
-        raise ValueError(f'unsupported delivered knowledge: expected {DELIVERY}')
+    _validate_delivery(knowledge)
     withholds = (record['schema'] == 'knowledge-units/2' or record['seed'] is not None
                  or any(unit['withheld'] for unit in record['units']))
-    return _project(knowledge, record, withholds=withholds)
+    delivered = _project(knowledge, record, withholds=withholds)
+    if withholds:
+        _validate_delivery(delivered)
+    return delivered
 
 
 def _subset(knowledge: dict, record: dict) -> dict:
@@ -507,10 +485,11 @@ class _TargetView(temporal.BranchView):
         labels = {label for session in snap.provenance['sessions'].values()
                   for label in (session['world'], session['lineage'], session['name']) if label}
         internal_ids = set(snap.rows) | {check.owner(row) for row in snap.rows.values()}
+        private_sources = snap.provenance['frames'].keys() - _citation_sources(delivered)
         named_history = set(history['replaced']) | set(history['ended']) | set(history['retracted'])
         while entries:
             permitted = named_history | set(public) | {row.get('revision', row['id']) for row in public.values()} | set(entries)
-            unsafe = _unsafe_strings(internal_ids - permitted | labels)
+            unsafe = _unsafe_strings(internal_ids - permitted | labels | private_sources)
             allowed_facts = public_facts | {i for i, row in entries.items() if row['kind'] == 'fact'}
             probe = copy.deepcopy(dict(delivered, archive={'records': list(entries.values())}))
             _alias_sessions(probe, snap)
@@ -673,6 +652,10 @@ def _project(eligible: dict, draw_record: dict, *, withholds: bool, target: _Tar
     return delivered
 
 
+def _citation_sources(document: dict) -> set[str]:
+    return {source for row in document['facts'] for source in row['citation_source_ids']}
+
+
 def _scrub_projection(delivered: dict, eligible: dict, target: _TargetView | None) -> None:
     """Keep indirect references through authored display fields inside disclosure."""
     def identities(document: dict) -> set[str]:
@@ -683,13 +666,15 @@ def _scrub_projection(delivered: dict, eligible: dict, target: _TargetView | Non
                 | set(history['replaced']) | set(history['ended']) | set(history['retracted']))
 
     known = identities(eligible)
+    sources = _citation_sources(eligible)
     private_labels = set()
     if target is not None:
         known.update(target.snapshot.rows)
         known.update(check.owner(row) for row in target.snapshot.rows.values())
+        sources.update(target.snapshot.provenance['frames'])
         for session in target.snapshot.provenance['sessions'].values():
             private_labels.update(value for value in (session['name'], session['world'], session['lineage']) if value)
-    unsafe = _unsafe_strings((known - identities(delivered)) | private_labels)
+    unsafe = _unsafe_strings((known - identities(delivered)) | private_labels | (sources - _citation_sources(delivered)))
     for row in delivered['articles'] + delivered['facts']:
         for field in ('title', 'lead', 'text'):
             if field in row and unsafe(row[field]):

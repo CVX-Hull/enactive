@@ -588,8 +588,9 @@ export function prepareLifecycleBoard(current, base, board, summary, evidence, r
   validateWorkingStatePayload('situation', summary);
   if (Buffer.byteLength(summary) > 2048 || size(board) > WORKING_STATE_MAX_BYTES) fail();
   if (!base || board.base_version !== base.version) fail('board-stale');
-  if (board.mode === 'confirm') return reconcile({...structuredClone(current), situation:summary}, current, {authored:true});
-  const edit = mutate(base, board.ops, board.base_revs, evidence, current.next_id);
+  const edit = board.mode === 'confirm'
+    ? {state:{...structuredClone(base), next_id:current.next_id}, authored:[], touches:[]}
+    : mutate(base, board.ops, board.base_revs, evidence, current.next_id);
   edit.state.situation = summary;
   const validated = reconcile(edit.state, base, {authored:true}).state;
   if (current.version === base.version) return reconcile(validated, current, {authored:true});
@@ -682,4 +683,9 @@ export function prepareLifecycleBoard(current, base, board, summary, evidence, r
 function advanceToCut(state, cutCount) {
   while (state.cut_count < cutCount) state = advanceWorkingStateCut(state).state;
   return state;
+}
+
+export function reconcilePendingLifecycleBoard(candidate, current) {
+  // Age the staged graph through intervening cuts, then allocate revisions from the live Board.
+  return reconcile(advanceToCut(candidate, current.cut_count), current);
 }

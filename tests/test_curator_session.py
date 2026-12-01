@@ -324,6 +324,18 @@ def test_a_failure_before_the_host_runs_is_sealed_as_aborted(tmp_path, world):
     assert not any((repo.state/'workspaces').iterdir())
 
 
+@pytest.mark.parametrize('version', [9, 14])
+def test_live_curator_refuses_obsolete_campaign_evidence_before_starting_host(tmp_path, world, version):
+    repo, traces = world
+    record_package(traces[0], schema=f'campaign-run/{version}', labels=dict(world='pond', lineage=None, admission=None))
+    record = run_session(repo, traces, host(tmp_path, 'would-publish', SUBMIT))
+    lifecycle = record['manifest']['lifecycle']
+    assert lifecycle['state'] == 'aborted'
+    assert any(f'obsolete campaign-run/{version}' in error for error in lifecycle['errors'])
+    assert repo.published() == 'v0' and not record['verdicts']
+    assert not (repo.state/'sessions'/record['manifest']['id']/'host-output.log').exists()
+
+
 def test_only_one_session_runs_per_repository(tmp_path, world):
     repo, trace = world
     import fcntl

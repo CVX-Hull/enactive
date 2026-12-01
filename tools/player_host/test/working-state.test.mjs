@@ -166,6 +166,28 @@ test('reflection CAS discards an entire stale batch and lifecycle preserves inde
   assert.equal(merged.situation,'Continue');
 });
 
+test('deadline confirmation fits the displayed Board before replaying unseen reflection', () => {
+  const nodes = Array.from({length:18}, (_, i) => node(i + 1, {title:'😀'.repeat(120),
+    blocker:{stop_when:'😀'.repeat(120), recheck_when:'😀'.repeat(120)}}));
+  const displayed = {...emptyWorkingState(), nodes, next_id:19};
+  while (Buffer.byteLength(JSON.stringify(displayed)) > 29_179) {
+    const rich = nodes.find(row => row.blocker.recheck_when.length > 2);
+    rich.blocker.recheck_when = rich.blocker.recheck_when.slice(2);
+  }
+  const base = validateWorkingState(displayed);
+  const reflected = apply(base, [add('t1', {title:'Small reflected task'}), add('t2', {title:'😀'.repeat(120),
+    blocker:{stop_when:'😀'.repeat(155), recheck_when:'😀'.repeat(155)}})]);
+  const summary = 'x'.repeat(2040);
+  assert.ok(Buffer.byteLength(serializeWorkingState(base)) >= 29_176);
+  assert.ok(Buffer.byteLength(JSON.stringify({...reflected, situation:summary})) > 32_000);
+  const change = prepareLifecycleBoard(reflected, base, {mode:'confirm', base_version:base.version}, summary, evidence,
+    [{version:reflected.version, ids:['b19','b20']}]);
+  assert.equal(change.state.situation, summary);
+  assert.ok(Buffer.byteLength(serializeWorkingState(change.state)) <= 32_000);
+  assert.deepEqual(change.state.nodes.slice(18).map(({id,title}) => [id,title]), [['b19','Small reflected task']]);
+  assert.equal(change.state.next_id, reflected.next_id);
+});
+
 test('Python and JS serialize identical canonical Board bytes, digests, validation and source tiers', () => {
   const session='a'.repeat(32), ancestor='b'.repeat(32);
   const ids=[session+'-1',session+'-2',ancestor+'-1',ancestor+'-2',ancestor+'-3'];

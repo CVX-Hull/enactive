@@ -12,8 +12,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
+import hashlib
+import os
 from pathlib import Path
 import sqlite3
+import stat
 from typing import Iterator
 
 from harness.jsonio import file_sha256
@@ -249,6 +252,65 @@ def read_json_lines(path: Path, maximum: int = MAX_JSON_FILE_BYTES) -> list[obje
     if path.stat().st_size > maximum:
         raise EvaluationError(f'{path}: larger than {maximum} bytes')
     return [loads(line, f'{path}:{number}') for number, line in enumerate(path.read_bytes().splitlines(), 1) if line.strip()]
+
+
+def _read_frozen_bytes(directory: Path, name: str) -> bytes | None:
+    dir_fd = fd = None
+    try:
+        dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=dir_fd)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        with os.fdopen(fd, 'rb', closefd=False) as stream:
+            return stream.read(MAX_JSON_FILE_BYTES + 1)
+    except OSError:
+        return None
+    finally:
+        if fd is not None:
+            os.close(fd)
+        if dir_fd is not None:
+            os.close(dir_fd)
+
+
+def read_bound_knowledge(directory: Path, expected: str, schema: str, *, strict: bool) -> dict | None:
+    """Verify a frozen delivery against the digest of the exact bytes being decoded."""
+    name = 'delivered-knowledge.json'
+    data = _read_frozen_bytes(directory, name)
+    if data is None:
+        return None
+    path = directory / name
+    try:
+        if not data or len(data) > MAX_JSON_FILE_BYTES or hashlib.sha256(data).hexdigest() != expected:
+            raise EvaluationError(f'{path}: frozen knowledge digest differs from its recorded digest')
+        value = loads(data, str(path))
+        if not isinstance(value, dict) or value.get('schema') != schema:
+            raise EvaluationError(f'{path}: expected {schema}')
+    except EvaluationError:
+        if strict:
+            raise
+        return None
+    return value
+
+
+def _archive_actor_inputs(directory: Path, entry: ArchiveSession, actor: str) -> dict[str, str]:
+    frozen_schema, delivery_schema, _ = entry.combination.inputs
+    path = directory / 'frozen.json'
+    data = _read_frozen_bytes(directory, path.name)
+    if data is None or len(data) > MAX_JSON_FILE_BYTES:
+        raise EvaluationError(f'{path}: missing or oversized frozen actor inputs')
+    frozen = loads(data, str(path))
+    if not isinstance(frozen, dict) or frozen.get('schema') != frozen_schema:
+        raise EvaluationError(f'{path}: expected {frozen_schema}')
+    if frozen.get('actor_id') != actor or frozen.get('session') != entry.session:
+        raise EvaluationError(f'{path}: actor or session differs from the archived host trace')
+    files = frozen.get('files')
+    name = 'delivered-knowledge.json'
+    expected = files.get(name) if isinstance(files, dict) else None
+    if not isinstance(expected, str):
+        raise EvaluationError(f'{path}: missing bound {name} digest')
+    if read_bound_knowledge(directory, expected, delivery_schema, strict=True) is None:
+        raise EvaluationError(f'{directory / name}: missing frozen actor delivery')
+    return {path.name: hashlib.sha256(data).hexdigest(), name: expected}
 
 
 def read_manifest(run_dir: Path) -> dict:
@@ -615,6 +677,21 @@ def read_end_facts(run_dir: Path, manifest: dict) -> EndFacts:
     is the terminal's `reason == 'operator_pause'`."""
     entry = archive_entry(manifest)
     receipt = _optional_json(run_dir / 'receipt.json', accepted_versions(entry, 'receipt', RECEIPT_SCHEMA)) or {}
+    watch_path = run_dir / 'watch-terminal.json'
+    watch = _optional_json(watch_path, accepted_versions(entry, 'run_ending', WATCH_TERMINAL_SCHEMA)) or {}
+    if watch:
+        fields = () if watch['schema'] == WATCH_TERMINAL_SCHEMA else entry.combination.fields['run_ending']
+        session = manifest.get('session')
+        if (watch['schema'] == WATCH_TERMINAL_SCHEMA or 'session' in fields) and watch.get('session') != session:
+            raise EvaluationError(f'{watch_path}: {watch["schema"]} session '
+                f'{watch.get("session")!r} differs from the manifest session {session!r}')
+        if watch['schema'] == WATCH_TERMINAL_SCHEMA:
+            if receipt.get('session') != session:
+                raise EvaluationError(f'{run_dir / "receipt.json"}: session differs from the manifest session {session!r}')
+            if watch.get('custodian_receipt') != receipt:
+                raise EvaluationError(f'{watch_path}: custodian receipt differs from receipt.json')
+        else:
+            watch = {key: watch.get(key) for key in fields}
     if receipt and receipt['schema'] != RECEIPT_SCHEMA:
         receipt = {key: receipt.get(key) for key in entry.combination.fields['receipt']}
     driver = receipt.get('driver') if isinstance(receipt.get('driver'), dict) else {}
@@ -627,13 +704,6 @@ def read_end_facts(run_dir: Path, manifest: dict) -> EndFacts:
             driver = {key: driver.get(key) for key in entry.combination.fields['driver']}
     actors = [a for a in driver.get('actors') or () if isinstance(a, dict)]
     ending = driver.get('ending_request') if isinstance(driver.get('ending_request'), dict) else {}
-    watch = _optional_json(run_dir / 'watch-terminal.json', accepted_versions(entry, 'run_ending', WATCH_TERMINAL_SCHEMA)) or {}
-    if watch and watch['schema'] != WATCH_TERMINAL_SCHEMA:
-        fields = entry.combination.fields['run_ending']
-        if 'session' in fields and watch.get('session') != manifest.get('session'):
-            raise EvaluationError(f'{run_dir / "watch-terminal.json"}: {watch["schema"]} session '
-                f'{watch.get("session")!r} differs from the manifest session {manifest.get("session")!r}')
-        watch = {key: watch.get(key) for key in fields}
     reason = watch.get('pause_reason')
     cleanup = receipt.get('cleanup')
     native = cleanup.get('native') if isinstance(cleanup, dict) else None
@@ -677,8 +747,13 @@ def read_run(run_dir: Path, *, after_seq: int | None = None, settled_only: bool 
     for directory in sorted(p for p in actor_root.iterdir() if p.is_dir()) if actor_root.is_dir() else ():
         trace = directory / 'host.jsonl'
         if not trace.is_file():
+            if manifest['schema'] == AGENDA_MANIFEST_SCHEMA:
+                raise EvaluationError(f'{trace}: missing archived host trace')
             continue
         actor, events = read_host(trace, directory.name, entry, session=manifest.get('session'))
+        if manifest['schema'] == AGENDA_MANIFEST_SCHEMA:
+            for name, sha256 in _archive_actor_inputs(directory, entry, actor).items():
+                found[f'actors/{directory.name}/{name}'] = sha256 if digests else ''
         if actor in host:
             raise EvaluationError(f'{trace}: actor {actor} appears in two host traces')
         host[actor] = events

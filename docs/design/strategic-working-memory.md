@@ -1,15 +1,18 @@
 ---
 owner: lead
-status: active
-review_trigger: Strategic working memory implementation, briefing contract, or schema cutover changes
+status: historical
+date: '2026-11-30'
+scope: Strategic Board, lifecycle continuity, and the player reflection fork
 ---
 
 # Strategic working memory
 
+This completed design records the decisions leading to the Strategic Board migration. The [player host contract](../contracts/player-host.md#strategic-board) describes the implemented behavior.
+
 ## At a glance
 
 - **Approved target.** One player-owned Strategic Board (`player-working-state`) carries a bounded prose situation summary alongside goals, blockers and their evidence across cuts, handoffs and clean resumes. The host derives the executable frontier and signals when evidence needs a recheck. Host-enforced lifecycle updates provide the guaranteed floor while keeping the harness Board-free. A same-context reflection fork updates the Board between those boundaries without delaying play.
-- **Current runtime.** `player-host/13` and `campaign-run/14` carry the voluntary `player_agenda` separately from the harness's `player-handoff-context/2` prose handoff summary. The Board and its reflection fork are approved for follow-up implementation.
+- **Runtime at design time.** `player-host/13` and `campaign-run/14` carried the voluntary `player_agenda` separately from the harness's `player-handoff-context/2` prose handoff summary.
 - **Delivery.** Fix briefing selection and replay it offline under the current schemas. Then migrate the host and campaign together to the Board on `player-host/14` and `campaign-run/15`. See the [owner decision](../decisions/owner-decisions.md#strategic-working-memory-and-board-1088) and [strategic working memory research](../research-strategic-working-memory.md).
 
 ## Why the current surfaces change

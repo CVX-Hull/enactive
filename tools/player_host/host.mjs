@@ -15,7 +15,7 @@ import { validateKnowledge, updateDelivery, updateEntry, coverageEntry,
   HISTORY_MODES, redactDeliveryForTelemetry, validKnowledgeResult, versionNumber } from './knowledge.mjs';
 import { advanceWorkingStateCut, applyReflectionBatch, boardEvidence, boardProjection, boardSeeds, BoardError,
   classifySourcePins, emptyWorkingState, evaluateBoard, prepareLifecycleBoard, validateWorkingState,
-  validateWorkingStatePayload, workingStateSchema, workingStateSha256 } from './working-state.mjs';
+  reconcilePendingLifecycleBoard, validateWorkingStatePayload, workingStateSchema, workingStateSha256 } from './working-state.mjs';
 
 export const INPUT_LIMIT_BYTES = 1_048_576;
 export const CONTROL_LIMIT_BYTES = 4096;
@@ -1328,6 +1328,12 @@ export async function runHost(options) {
       return {change, staged, request:requestId, tool:toolCallId, base:args.board.base_version};
     };
     const acceptBoard = async (candidate, cause) => {
+      if (candidate.change.state.cut_count < workingState.cut_count) {
+        // A transport-unknown handoff can outlive prompt cuts before its receipt is collected.
+        candidate.change = reconcilePendingLifecycleBoard(candidate.change.state, workingState);
+        await candidate.staged?.discard();
+        candidate.staged = await options.stageWorkingState?.(candidate.change.state);
+      }
       await candidate.staged?.commit();
       if (fatal) throw new HostError(fatal);
       return commitBoard(candidate.change, cause, candidate.request, candidate.tool, candidate.base);
