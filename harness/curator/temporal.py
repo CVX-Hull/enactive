@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import lru_cache
 import json
@@ -518,39 +519,48 @@ class Resolver:
         rolling = row if row.get('statement_kind') == 'synthesis' and 'state_key' in row else None
         return self._current_support(identity, rolling=rolling)
 
-    def rolling_intervals(self, row: dict, proof: Support) -> list[tuple[tuple, tuple]]:
-        """The evidenced intervals of the eligible readings that can satisfy one rolling premise."""
-        intervals = []
-        for identity in proof.resolved_ids:
-            premise = self.active[identity][0]
-            if 'world' not in premise['scope']:
-                return [(tuple(check._order(row['valid_from'])), tuple(check._order(row['seen'])))]
-            if self._current_support(identity, rolling=row, follow=False).status == 'ok':
-                if rolling_synthesis(premise):
-                    intervals.extend(self.synthesis_intervals(premise))
-                else:
-                    intervals.append((tuple(check._order(premise['valid_from'])), tuple(check._order(premise['seen']))))
-        return intervals
-
     def synthesis_intervals(self, row: dict) -> list[tuple[tuple, tuple]]:
         identity = row['id']
-        if identity in self.supported_intervals:
-            return self.supported_intervals[identity]
-        # An in-progress row supplies no interval. The gate separately rejects cycles in the resolved graph.
-        self.supported_intervals[identity] = []
-        common = [(tuple(check._order(row['valid_from'])), tuple(check._order(row['seen'])))]
+        if identity not in self.supported_intervals:
+            # An in-progress row supplies no interval. The gate separately rejects cycles in the resolved graph.
+            self.supported_intervals[identity] = []
+            work = [self._intersect_synthesis_intervals(row)]
+            while work:
+                premise = next(work[-1], None)
+                if premise is None:
+                    work.pop()
+                elif premise['id'] not in self.supported_intervals:
+                    self.supported_intervals[premise['id']] = []
+                    work.append(self._intersect_synthesis_intervals(premise))
+        return self.supported_intervals[identity]
+
+    def _intersect_synthesis_intervals(self, row: dict) -> Iterator[dict]:
+        """Yield each nested premise before using its memoized intervals."""
+        bounds = (tuple(check._order(row['valid_from'])), tuple(check._order(row['seen'])))
+        common = [bounds]
         for link in depends_on(row):
             proof = self.resolve(row, link)
             if proof.status != 'ok':
                 common = []
                 break
-            intervals = self.rolling_intervals(row, proof)
+            intervals = []
+            for identity in proof.resolved_ids:
+                premise = self.active[identity][0]
+                if 'world' not in premise['scope']:
+                    intervals = [bounds]
+                    break
+                if self._current_support(identity, rolling=row, follow=False).status != 'ok':
+                    continue
+                if rolling_synthesis(premise):
+                    yield premise
+                    intervals.extend(self.supported_intervals[identity])
+                else:
+                    intervals.append((tuple(check._order(premise['valid_from'])), tuple(check._order(premise['seen']))))
             common = sorted({(max(start, lower), min(end, upper)) for start, end in common
                              for lower, upper in intervals if max(start, lower) <= min(end, upper)})
             if not common:
                 break
-        self.supported_intervals[identity] = common
-        return common
+        self.supported_intervals[row['id']] = common
 
     def certify_full_graph(self) -> None:
         """Evaluate certificates on the complete private incidence before public projection."""

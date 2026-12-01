@@ -1909,6 +1909,22 @@ def test_keyed_synthesis_propagates_nested_supported_intervals(tmp_path):
         assert rows['rolling-total']['stale_citations'] == []
 
 
+def test_deep_acyclic_rolling_syntheses_publish_without_review(tmp_path):
+    repo = make_repo(tmp_path)
+    evidence = dict(binds=['world'], citations=[FRAME1, FRAME2])
+    changes = [change_fact('base-reading', statement_kind='state', state_key='reading-0', **evidence)]
+    changes.extend(change_fact(f'rollup-{index}', statement_kind='synthesis', state_key=f'reading-{index}',
+                               links=[dict(rel='depends_on', target=f'reading-{index - 1}')], **evidence)
+                   for index in range(1, 570))
+    for start in range(0, len(changes), 190):
+        result = publish(repo, tmp_path, changes[start:start + 190], frames=ALL_FRAMES,
+                         session_labels={SEALED: labels()})
+        assert result['status'] == 'published', result['diagnostics']
+    rows = public_rows(repo)
+    assert len(rows) == 570
+    assert all(not row['needs_review'] and not row['stale_citations'] for row in rows.values())
+
+
 def test_staged_editorial_replacement_uses_its_original_branch_coverage(tmp_path):
     from tests.synthetic_knowledge_repo import SyntheticKnowledgeBuilder, session_hex
 

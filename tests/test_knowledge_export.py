@@ -24,18 +24,21 @@ def test_exporter_rejects_every_invalid_delivery_fixture():
             assert refused.type is ValueError, path.name
 
 
-@pytest.mark.parametrize('filename', ['{source}', 'snapshot-{source}.png', '{source}-thumbnail.png'])
-def test_withholding_scrubs_a_private_frame_id_from_current_prose(filename):
+@pytest.mark.parametrize('reference', ['{source}', 'snapshot-{source}.png', '{source}-thumbnail.png',
+                                       '{upper}', 'SNAPSHOT-{upper}.PNG'])
+def test_withholding_scrubs_a_private_frame_id_from_current_prose(reference):
     from tools.knowledge_export import filter_delivery
 
-    full = json.loads((DELIVERY_FIXTURES / 'valid' / 'wave2-full-delivery.json').read_bytes())
+    payload = (DELIVERY_FIXTURES / 'valid' / 'wave2-full-delivery.json').read_bytes()
+    full = json.loads(payload.replace(b'1' * 32 + b'-15', b'a' * 32 + b'-15'))
     source, = public_row(full, 'north-v3')['citation_source_ids']
-    public_row(full, 'check-v2')['text'] = f'Inspect {filename.format(source=source)}.'
+    assert source != source.upper()
+    public_row(full, 'check-v2')['text'] = f'Inspect {reference.format(source=source, upper=source.upper())}.'
     _, selection = draw(full, None)
     selection['units'] = [dict(unit, withheld=unit['id'] == 'north-v3') for unit in selection['units']]
     delivered = filter_delivery(full, selection)
     assert public_row(delivered, 'check-v2')['text'] == 'Details unavailable.'
-    assert source not in json.dumps(delivered)
+    assert source not in json.dumps(delivered).lower()
 
 
 def rows(value):
@@ -1033,7 +1036,7 @@ def test_archive_body_source_and_anchor_disclosure_are_independent(tmp_path):
     from tools import knowledge_export as ke
 
     builder = SyntheticKnowledgeBuilder(tmp_path/'repository')
-    sid = '2' * 32
+    sid = 'a' * 32
     world, lineage = 'private-world', 'private-main'
     builder.add_session(sid, 'private-run', world=world, lineage=lineage, admission=1)
     origin, private_source, second, end, last = [builder.add_frame(sid, i, i) for i in range(1, 6)]
@@ -1053,9 +1056,9 @@ def test_archive_body_source_and_anchor_disclosure_are_independent(tmp_path):
         fact('oversized-reading', 'é' * 16_000, [second], bind_world=True, statement_kind='state',
              state_key='oversized-key', subject='Oversized body subject'),
         fact('raw-label-reading', 'A lookout was visible in private-world.', [second], bind_world=True),
-        fact('frame-in-history', f'An earlier lookout appears in snapshot-{private_source}.png.', [origin], bind_world=True),
+        fact('frame-in-history', f'An earlier lookout appears in SNAPSHOT-{private_source.upper()}.PNG.', [origin], bind_world=True),
         fact('frame-in-subject', 'The old gate was visible.', [origin], bind_world=True, statement_kind='state',
-             state_key='gate-key', subject=f'Gate from {private_source}-thumbnail.png'),
+             state_key='gate-key', subject=f'Gate from {private_source.upper()}'),
         fact('shared-current', 'A cache marker is visible.', [origin], bind_world=True),
     ])
     builder.add_session('3' * 32, 'trial-run', context={'mode': 'trial'})
@@ -1091,6 +1094,7 @@ def test_archive_body_source_and_anchor_disclosure_are_independent(tmp_path):
     assert public_row(doc, 'gate-sighting')['anchor_display'] == 'gate key'
     for hidden in ('private-reading', 'Oversized body subject', world, lineage, private_source):
         assert hidden not in json.dumps(doc)
+    assert private_source.upper() not in json.dumps(doc)
     unknown = ke.published(builder.path, version, world=world)
     assert unknown['archive']['records'] == []
     assert unknown['history'] == {'replaced': {}, 'ended': [], 'retracted': []}

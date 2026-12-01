@@ -15,13 +15,13 @@ from datetime import datetime
 import hashlib
 import os
 from pathlib import Path
-import re
 import sqlite3
 import stat
 from typing import Iterator
 
 from harness.jsonio import canonical, file_sha256
 
+from ._archive_knowledge import valid_archive_delivery
 from .records import EvaluationError, connect_readonly, loads
 
 SESSION_SCHEMA = 'computer-session/1'
@@ -273,23 +273,6 @@ def _read_frozen_bytes(directory: Path, name: str) -> bytes | None:
             os.close(dir_fd)
 
 
-def _agenda_delivery_shape(value: dict) -> bool:
-    """Check the closed delivery container used by campaign-run/14."""
-    if (set(value) != {'schema', 'version', 'commit', 'repository_id', 'coverage', 'frame_clocks',
-                      'articles', 'facts', 'history'}
-            or not all(isinstance(value[key], list) for key in ('articles', 'facts'))
-            or not all(isinstance(value[key], dict) for key in ('frame_clocks', 'history'))):
-        return False
-    if value['version'] is None:
-        return (all(value[key] is None for key in ('commit', 'repository_id', 'coverage'))
-                and not any(value[key] for key in ('frame_clocks', 'articles', 'facts'))
-                and value['history'] == {'replaced': {}, 'ended': [], 'retracted': []})
-    return (isinstance(value['version'], str) and re.fullmatch(r'v(0|[1-9][0-9]*)', value['version']) is not None
-            and all(isinstance(value[key], str) and re.fullmatch(r'[0-9a-f]{40}', value[key]) is not None
-                    for key in ('commit', 'repository_id'))
-            and (value['coverage'] is None or isinstance(value['coverage'], dict)))
-
-
 def read_bound_knowledge(directory: Path, expected: str, schema: str, *, strict: bool) -> dict | None:
     """Verify a frozen delivery against the digest of the exact bytes being decoded."""
     name = 'delivered-knowledge.json'
@@ -302,7 +285,7 @@ def read_bound_knowledge(directory: Path, expected: str, schema: str, *, strict:
             raise EvaluationError(f'{path}: frozen knowledge digest differs from its recorded digest')
         value = loads(data, str(path))
         if (not isinstance(value, dict) or value.get('schema') != schema
-                or (schema == 'delivered-knowledge/4' and not _agenda_delivery_shape(value))):
+                or (schema == 'delivered-knowledge/4' and not valid_archive_delivery(value))):
             raise EvaluationError(f'{path}: expected {schema}')
     except EvaluationError:
         if strict:
@@ -700,8 +683,11 @@ def read_end_facts(run_dir: Path, manifest: dict, *, archived_actors: list[str] 
     watch_path = run_dir / 'watch-terminal.json'
     watch = _optional_json(watch_path, accepted_versions(entry, 'run_ending', WATCH_TERMINAL_SCHEMA)) or {}
     session = manifest.get('session')
-    if receipt and receipt.get('session') != session:
-        raise EvaluationError(f'{receipt_path}: session differs from the manifest session {session!r}')
+    if receipt:
+        if not isinstance(session, str) or not session:
+            raise EvaluationError(f'{run_dir / "manifest.json"}: expected a non-empty session for receipt.json')
+        if receipt.get('session') != session:
+            raise EvaluationError(f'{receipt_path}: session differs from the manifest session {session!r}')
     if watch:
         fields = () if watch['schema'] == WATCH_TERMINAL_SCHEMA else entry.combination.fields['run_ending']
         if (watch['schema'] == WATCH_TERMINAL_SCHEMA or 'session' in fields) and watch.get('session') != session:

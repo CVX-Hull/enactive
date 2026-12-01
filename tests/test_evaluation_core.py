@@ -2754,6 +2754,84 @@ def agenda_delivery():
                 frame_clocks={}, articles=[], facts=[], history=dict(replaced={}, ended=[], retracted=[]))
 
 
+def agenda_delivery_with_graph():
+    delivery = agenda_delivery()
+    source = f'{SESSION}-1'
+    position = dict(session='s01', actor='001', step=1.0, order=[1, '001', 1], clock_label='Day one')
+    shared = dict(tags=['water'], scope=dict(game='example', world=None), branch_relation='same',
+                  lifecycle_state='active', stale_citations=[], needs_review=False, unverified_branch=False,
+                  links=[], backlinks=[], shadowed_by=[], contradicted_by=[])
+    delivery['facts'] = [dict(shared, id='tank-reading', statement_kind='state', state_key='water-level',
+                             text='The tank is full.', cited_by_articles=['camp-water'],
+                             citation_source_ids=[source], seen=position, depiction_source_id=source,
+                             backlinks=[dict(rel='depends_on', source='camp-water')])]
+    delivery['articles'] = [dict(shared, id='camp-water', revision='camp-water@v1', title='Camp water',
+                                lead='Check the tank.', body=[dict(text='The tank is full.', facts=['tank-reading'])],
+                                last_confirmed=dict(position, order=position['order'].copy()),
+                                links=[dict(rel='depends_on', target='water-level')])]
+    delivery['history']['replaced'] = {'old-tank-reading': dict(reason='restated', by=['tank-reading']),
+                                      'camp-water@v0': dict(reason='restated', by=['camp-water'])}
+    delivery['frame_clocks'][source] = 'Day one'
+    return delivery
+
+
+@pytest.mark.parametrize('version', [None, 'v0', 'v9007199254740991'])
+def test_bound_agenda_delivery_accepts_historical_values(tmp_path, version):
+    from harness.evaluation.core.sources import read_bound_knowledge
+
+    if version is None:
+        document = dict(agenda_delivery(), version=None, commit=None, repository_id=None, coverage=None)
+    elif version == 'v0':
+        document = dict(agenda_delivery(), version=version)
+    else:
+        document = dict(agenda_delivery_with_graph(), version=version)
+    payload = json.dumps(document).encode()
+    (tmp_path / 'delivered-knowledge.json').write_bytes(payload)
+    assert read_bound_knowledge(tmp_path, hashlib.sha256(payload).hexdigest(), 'delivered-knowledge/4',
+                                strict=True) == document
+
+
+@pytest.mark.parametrize('path, invalid', [
+    (('version',), 'v9007199254740992'),
+    (('version',), 'v1\n'),
+    (('version',), None),
+    (('archive',), {}),
+    (('coverage', 'session'), 'raw-run-name'),
+    (('coverage', 'last_step'), 2**53),
+    (('history', 'ended'), ['old-tank-reading']),
+    (('history', 'replaced', 'camp-water@v0', 'by'), ['tank-reading']),
+    (('frame_clocks',), {f'{SESSION}-2': 'Day two'}),
+    (('facts', 0, 'seen', 'order', 1), '\ud800'),
+    (('facts', 0, 'seen', 'order', 1), ['001']),
+    (('facts', 0, 'seen', 'step'), 0.5),
+    (('facts', 0, 'seen', 'prior_clock'), dict(label='Day zero', step_offset=1)),
+    (('facts', 0, 'scope', 'world'), 'private-world'),
+    (('facts', 0, 'scope', 'lineage'), 'private-lineage'),
+    (('facts', 0, 'state_key'), 'camp-water'),
+    (('facts', 0, 'id'), 'camp-water'),
+    (('facts', 0, 'tags'), ['Water']),
+    (('facts', 0, 'depiction_source_id'), f'{SESSION}-2'),
+    (('facts', 0, 'backlinks'), []),
+    (('facts', 0, 'cited_by_articles'), []),
+    (('articles', 0, 'lifecycle_state'), 'contested'),
+    (('articles', 0, 'links', 0, 'target'), 'unknown-key'),
+    (('articles', 0, 'body', 0, 'facts'), ['missing-fact']),
+    (('articles', 0, 'title'), '\u0085'),
+])
+def test_bound_agenda_delivery_rejects_historical_violations_with_matching_digest(tmp_path, path, invalid):
+    from harness.evaluation.core.sources import read_bound_knowledge
+
+    document = agenda_delivery_with_graph()
+    field = document
+    for component in path[:-1]:
+        field = field[component]
+    field[path[-1]] = invalid
+    payload = json.dumps(document).encode()
+    (tmp_path / 'delivered-knowledge.json').write_bytes(payload)
+    with pytest.raises(EvaluationError, match=r'delivered-knowledge\.json: expected delivered-knowledge/4'):
+        read_bound_knowledge(tmp_path, hashlib.sha256(payload).hexdigest(), 'delivered-knowledge/4', strict=True)
+
+
 @pytest.fixture
 def two_actor_agenda_archive(tmp_path):
     session = next(iter(AGENDA_SESSIONS))
@@ -2864,6 +2942,21 @@ def test_terminal_custodian_receipt_compares_json_types(tmp_path):
     terminal_path.write_text(json.dumps(dict(terminal, custodian_receipt=dict(receipt, normal_native_exit_zero=1))))
     with pytest.raises(EvaluationError, match='custodian receipt differs from receipt.json'):
         read_end_facts(tmp_path, manifest)
+
+
+def test_receipt_requires_a_manifest_session_even_without_a_terminal(tmp_path):
+    from harness.evaluation.core.sources import read_run
+
+    run = Run(tmp_path)
+    actor = run.actor()
+    run.step(actor, 'observe', [], F('in_play', 3600))
+    directory = run.finish()
+    run.manifest.pop('session')
+    (directory / 'manifest.json').write_text(json.dumps(run.manifest))
+    (directory / 'receipt.json').write_text(json.dumps(dict(schema='campaign-receipt/7', outcome='complete')))
+
+    with pytest.raises(EvaluationError, match=r'manifest\.json: expected a non-empty session for receipt\.json'):
+        read_run(directory)
 
 
 @pytest.mark.parametrize('session, run_name', AGENDA_SESSIONS.items())
