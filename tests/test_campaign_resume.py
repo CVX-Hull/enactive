@@ -455,23 +455,25 @@ def test_verified_resume_frames_only_actor_one_and_preserves_exact_board(tmp_pat
     assert (args.out / 'actors/001/prompt.txt').read_text().count('Verified Resume closure.') == 1
 
 
-def test_sealed_v7_pins_keep_live_premises_and_ancestor_disclosure_rules(wave2_board):
-    # Both source IDs are indexed for the successor, as in #1104. The admitted
-    # world-bound knowledge cites neither of them and the water fact is active.
+def project_board(board_bytes, knowledge, indexed, session):
     projection = subprocess.run(['node', '--input-type=module', '--eval', '''
         import {readFileSync} from 'node:fs';
         import {boardEvidence, boardProjection, classifySourcePins, parseWorkingState}
             from './tools/player_host/working-state.mjs';
-        const board = parseWorkingState(readFileSync(0));
+        const {bytes, knowledge, indexed, session} = JSON.parse(readFileSync(0, 'utf8'));
+        const board = parseWorkingState(Buffer.from(bytes));
         const ids = board.nodes.flatMap(node => node.refs.filter(ref => ref.kind === 'source_id').map(ref => ref.id));
-        const knowledge = {facts: [{id: 'hot-water-spilled-and-bottled', scope: {world: 'Wilderness'},
-            branch_relation: 'same', lifecycle_state: 'active', citation_source_ids: []}], history: {replaced: {}}};
-        const pins = classifySourcePins(ids, {session: 'b'.repeat(32), indexed: new Set(ids), knowledge});
+        const pins = classifySourcePins(ids, {session, indexed: new Set(indexed), knowledge});
         const view = boardProjection(board, boardEvidence(knowledge, pins.provenance));
         process.stdout.write(JSON.stringify({rows: view.rows, recent: view.recent_terminal,
             retrievable: [...pins.retrievable], retained: [...pins.retained]}));
-    '''], input=wave2_board, capture_output=True, check=True, cwd=Path(__file__).resolve().parents[1])
-    view = json.loads(projection.stdout)
+    '''], input=json.dumps(dict(bytes=board_bytes.decode(), knowledge=knowledge, indexed=list(indexed),
+                                 session=session)).encode(),
+        capture_output=True, check=True, cwd=Path(__file__).resolve().parents[1])
+    return json.loads(projection.stdout)
+
+
+def assert_wave2_projection(view):
     injury, water, shutdown = view['rows']
     assert (injury['id'], injury['status']) == ('b1', 'in_progress')
     assert (water['id'], water['status']) == ('b2', 'open')
@@ -484,16 +486,121 @@ def test_sealed_v7_pins_keep_live_premises_and_ancestor_disclosure_rules(wave2_b
     assert water['refs'] == [dict(kind='fact_id', id='hot-water-spilled-and-bottled', premise='ok')]
 
 
+def test_sealed_v7_pins_keep_live_premises_and_ancestor_disclosure_rules(wave2_board):
+    # Both source IDs are indexed for the successor, as in #1104. The admitted
+    # world-bound knowledge cites neither of them and the water fact is active.
+    ids = [ref['id'] for node in json.loads(wave2_board)['nodes'] for ref in node['refs']
+           if ref['kind'] == 'source_id']
+    knowledge = dict(facts=[dict(id='hot-water-spilled-and-bottled', scope=dict(world='Wilderness'),
+                                 branch_relation='same', lifecycle_state='active', citation_source_ids=[])],
+                     history=dict(replaced={}))
+    assert_wave2_projection(project_board(wave2_board, knowledge, ids, 'b' * 32))
+
+
+def test_sealed_1104_resume_replays_verified_closure_and_board_projection(tmp_path, monkeypatch):
+    from tests.test_campaign_player import driver_case
+    from tools.evidence import MANIFESTS, default_store, read_manifest
+
+    store = default_store()
+    if not store.exists():
+        pytest.skip('private sealed evidence store is absent')
+
+    def sealed_run(admission):
+        study = f'wave2-validation-1104-admission-{admission:02d}'
+        manifest = read_manifest(MANIFESTS / f'{study}.sha256')
+
+        def artifact(name):
+            relative = f'run/{name}'
+            data = (store / study / relative).read_bytes()
+            assert hashlib.sha256(data).hexdigest() == manifest[relative], relative
+            return data
+
+        return artifact
+
+    a01, a02 = sealed_run(1), sealed_run(2)
+    receipt_bytes = a01('receipt.json')
+    receipt = json.loads(receipt_bytes)
+    fingerprint_bytes = a01(resume.FINGERPRINT)
+    fingerprint = json.loads(fingerprint_bytes)
+    board_bytes = a01('working-state-final.json')
+    digest = hashlib.sha256(board_bytes).hexdigest()
+    assert digest == '82ea6d72c9d67fe485c04056c65c0cc6b8486d23ca19e7ef7546ddffb6887478'
+    assert receipt['driver']['actors'][-1]['player_finish']['working_state_sha256'] == digest
+    assert all(receipt[key] is True for key in ('normal_native_exit_zero', 'native_absence_verified',
+                                               'input_authority_revoked', 'deciding_hosts_quiescent'))
+    assert receipt['cleanup']['native']['returncode'] == 0 and not receipt['cleanup']['native']['signals']
+    assert fingerprint['session'] == receipt['session']
+    assert fingerprint['receipt_sha256'] == hashlib.sha256(receipt_bytes).hexdigest()
+    assert a02(resume.EXPECTED_FINGERPRINT) == fingerprint_bytes
+    assert a02('working-state.json') == board_bytes
+
+    summary_bytes = a02(resume.RESUME_SUMMARY)
+    summary = json.loads(summary_bytes)
+    session = summary['session']
+    knowledge_bytes = a02('delivered-knowledge.json')
+    knowledge = json.loads(knowledge_bytes)
+    assert knowledge['version'] == 'v17'
+    index_bytes = a02('source-index.json')
+    index = json.loads(index_bytes)
+    assert all(f"{receipt['session']}-{capture}" in index['sources'] for capture in (22689, 23342))
+    load_frame = a02(f'sources/{session}-2.png')
+    assert len(load_frame) > 24 and load_frame.startswith(b'\x89PNG\r\n\x1a\n')
+    assert_wave2_projection(project_board(board_bytes, knowledge, index['sources'], session))
+
+    directory, profile = package(tmp_path, world=index['world'], lineage=index['lineage'])
+    profile['session'] = session
+    profile['labels']['admission'] = 2
+    for name, data in (('working-state.json', board_bytes), ('delivered-knowledge.json', knowledge_bytes),
+                       ('source-index.json', index_bytes)):
+        (directory / name).write_bytes(data)
+        profile['files'][name] = hashlib.sha256(data).hexdigest()
+    for name, data in ((resume.EXPECTED_FINGERPRINT, fingerprint_bytes), (resume.RESUME_SUMMARY, summary_bytes)):
+        path = directory / name
+        resume.atomic_sidecar(path, data)
+        profile['initial_files'][str(path)] = hashlib.sha256(data).hexdigest()
+
+    # Replay the historical package with a stand-in host and the sealed checkpoint inventory.
+    # The synthetic admission tests exercise the live filesystem and deadline checks.
+    staged = tmp_path / 'stand-in'
+    staged.mkdir()
+    driver, route, app = driver_case(staged, session=session)
+    profile.update(host=driver['host'], max_hosts=1)
+    app.runtime.store.close = Mock()
+    owner = offline_resume_launch(monkeypatch, tmp_path, runtime=app.runtime, application=app)
+    monkeypatch.setattr(campaign_run, 'preflight', Mock(return_value=(profile, route, {})))
+    monkeypatch.setattr(resume, '_userdir_entries', Mock(return_value=fingerprint['entries']))
+    deadline_check = Mock()
+    monkeypatch.setattr(campaign_run, 'check_envelope_deadline', deadline_check)
+    classify = Mock(wraps=campaign_run.board_source_pins)
+    monkeypatch.setattr(campaign_run, 'board_source_pins', classify)
+    # Replace the package Board after locked verification and before classification or Actor 1.
+    owner.wait_target.side_effect = lambda: (directory / 'working-state.json').write_bytes(
+        serialize_working_state(empty_working_state()))
+    report = campaign_run.run_campaign(directory)
+    assert report['outcome'] == 'player_task_complete_unassessed', report
+    deadline_check.assert_called_once_with(summary['spend']['deadline_utc'], wall_seconds=profile['wall_seconds'])
+    assert classify.call_args.args[0] == json.loads(board_bytes)
+    assert campaign_run.Application.call_args.kwargs['initial_agenda_refs'] == set()
+    actor = directory / 'actors/001'
+    note = (actor / 'prompt.txt').read_text()
+    assert 'Verified Resume closure.' in note and 'Never replay prior input.' in note
+    assert 'normal native exit zero' in note and 'fingerprint matches the predecessor checkpoint' in note
+    assert (actor / 'working-state.json').read_bytes() == board_bytes
+    assert read(actor / 'frozen.json')['files']['working-state.json'] == digest
+
+
 @pytest.mark.parametrize('fault, match', [
     ('foreign-predecessor', 'predecessor session differs'),
     ('foreign-successor', 'mismatched resume-summary.json'),
     ('foreign-board', 'mismatched resume-summary.json'),
     ('invalid-mode', 'mismatched resume-summary.json'),
     ('expired-deadline', 'Envelope deadline has expired'),
+    ('missing-summary-and-pin', 'Missing required resume-summary.json'),
     ('unpinned-summary', 'resume-summary.json: missing manifest pin'),
     ('unpinned-fingerprint', 'expected-userdir-fingerprint.json: missing manifest pin'),
     ('tampered-summary', 'resume-summary.json: missing manifest pin or frozen bytes differ'),
     ('tampered-fingerprint', 'frozen fingerprint bytes differ'),
+    ('tampered-board', 'Frozen working state digest differs'),
     ('invalid-fingerprint', 'invalid fingerprint identity, lock attestation or receipt binding'),
     ('changed-userdir', 'prepared userdir differs'),
 ])
@@ -521,6 +628,11 @@ def test_locked_resume_verification_refuses_before_native_or_actor(tmp_path, cle
         freeze(summary_path, dict(summary, persistence_mode='unsupported'))
     elif fault == 'expired-deadline':
         freeze(summary_path, dict(summary, spend=dict(summary['spend'], deadline_utc='2000-01-01T00:00:00Z')))
+    elif fault == 'missing-summary-and-pin':
+        summary_path.unlink()
+        del manifest['initial_files'][str(summary_path)]
+        assert manifest['labels']['admission'] == 2
+        assert manifest['initial_files'][str(fingerprint_path)] == file_sha256(fingerprint_path)
     elif fault == 'unpinned-summary':
         del manifest['initial_files'][str(summary_path)]
     elif fault == 'unpinned-fingerprint':
@@ -534,6 +646,9 @@ def test_locked_resume_verification_refuses_before_native_or_actor(tmp_path, cle
             put(summary_path, summary)
         elif fault == 'tampered-fingerprint':
             put(fingerprint_path, read(fingerprint_path))
+        elif fault == 'tampered-board':
+            changed = dict(empty_working_state(), situation='Changed after preflight', situation_rev=1, version=1)
+            resume.atomic_sidecar(args.out / 'working-state.json', serialize_working_state(changed), replace=True)
         elif fault == 'changed-userdir':
             (userdir / 'checkpoint').write_bytes(b'changed after preflight')
 

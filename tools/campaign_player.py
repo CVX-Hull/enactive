@@ -550,11 +550,15 @@ def _resume_closure_note(mode: str) -> str:
 
 def run_hosts(directory: Path,profile: dict,route: dict,application,secret: str,
               stopped: threading.Event,deadline: float,live_updates: Path | None=None,
-              *,native_exit_zero: Callable[[], bool] | None=None,verified_resume_mode: str | None=None) -> dict:
+              *,native_exit_zero: Callable[[], bool] | None=None,verified_resume_mode: str | None=None,
+              board_bytes: bytes | None=None) -> dict:
     """`live_updates` is the directory where newer delivered-knowledge versions arrive during the run,
     or None when the package does not deliver them (`LiveKnowledge`). The custodian supplies
-    `verified_resume_mode` only after locked Resume verification."""
-    board_bytes, _ = read_board(directory / 'working-state.json')
+    the verified Board bytes and, for Resume, `verified_resume_mode` after locked verification."""
+    if board_bytes is None:
+        board_bytes, _ = read_board(directory / 'working-state.json')
+        if hashlib.sha256(board_bytes).hexdigest() != profile['files']['working-state.json']:
+            raise ValueError('Frozen working state digest differs')
     actors=directory/'actors';actors.mkdir(mode=0o700)
     live=None
     total_attempts=0;host_seconds_used=0.;records=[];ending_request=None
