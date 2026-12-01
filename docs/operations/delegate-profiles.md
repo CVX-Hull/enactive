@@ -90,12 +90,16 @@ separately, as in `gemini-4-neon` at `xhigh`.
 | Reviewer, Gemini 4 Carbon at High | The delegate call supports a bias check on a brief and its scoring sheet, with findings the lead confirmed. For review requiring clean context, use the [host guidance](coding-agents.md#delegation-roles). |
 | Reviewer, print mode | A reviewer can use a diff supplied in the brief (no retained review report). Under pre-auto print-mode starts without a no-command note, Gemini 4 Carbon at High handed back 7 reviews in 12 starts (636 to 1,471 s) and Gemini 4 Neon at High 1 in 17; the rest ended empty on a denied command ([replay](../acceptance/2026-11-25-reviewer-recall-replay.md#the-gemini-starts)). Adding a no-command note raised Neon to 3 of 3 and Carbon to 2 of 3, with one stopped at 1,500 s ([start check](../acceptance/2026-11-26-reviewer-start-check.md)). `delegates/4` now runs Antigravity in `--mode auto` with shell access (unmeasured for full reviews; 1 of 1 locator smoke check on `#1034` ran a shell command in 6 s). |
 | App lead, Gemini 4 Neon at High | The [watched documentation leaf](../acceptance/2026-11-19-antigravity-lead-trial-810.md) supports leading as far as a queued merge with the owner present. Verification was partial, the report overstated what was checked, and another lead completed the merge. There is no comparable evidence for source work. |
+| Native roles (`locator`, `explorer`, `reviewer`, `worker`) | All four tracked `.agents/agents/` wrappers passed included-quota acceptance probes on CLI `1.5.20` (`22`–`58 s`, `4/4` `SUCCESS`, shell commands working; [check](../acceptance/2026-11-30-antigravity-availability-and-pricing-1011.md)). `--mode auto` warns that auto mode is unavailable for this account and falls back to default mode; structured JSON omits served models and CLI startup logs record `Gemini 4 Neon (High)` on all four starts. |
 
 Antigravity has two quota groups, each with a weekly limit and, on the paid plans its
 pages describe, a five-hour limit: the Gemini
 models share one, so a refusal on Gemini 4 Neon can be followed by the same refusal on
 Gemini 4 Carbon, and the Claude and GPT models it serves share the other. Gemini 4
-Argon, Gemini 3.8 Flash and GPT-OSS 120B leave on 30 November 2026. The CLI changelog places `/usage`, `/quota` and `/credits` in an
+Argon, Gemini 3.8 Flash and GPT-OSS 120B were scheduled to leave on 30 November 2026;
+all three remained listed in `agy models` on CLI `1.5.20` at the
+[30 November / 1 December UTC check](../acceptance/2026-11-30-antigravity-availability-and-pricing-1011.md)
+(`GPT-OSS 120B` absent from the docs page), so the availability recheck stays open. The CLI changelog places `/usage`, `/quota` and `/credits` in an
 interactive session. They return exit code 2 in print mode.
 
 ## Keeping this page current

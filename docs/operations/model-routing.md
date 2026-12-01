@@ -92,7 +92,8 @@ effort named. A local result from a leaf of
 [the model-tier outcome](https://github.com/CVX-Hull/enactive/issues/987) informs the
 row when it lands. A configuration in the "No figure for this work" column has no
 local or public figure of the kind the row uses, which is not a finding against it. Gemini 4 Argon, Gemini 3.8 Flash and GPT-OSS 120B
-leave Antigravity on 30 November 2026.
+were scheduled to leave Antigravity on 30 November 2026, remained listed in `agy models` on CLI `1.5.20` at the
+[30 November / 1 December UTC check](../acceptance/2026-11-30-antigravity-availability-and-pricing-1011.md) (with `GPT-OSS 120B` absent from the docs page), and keep an open availability recheck.
 
 | Work | Strongest group | Middle group | Lowest group | No figure for this work | What the groups rest on |
 | --- | --- | --- | --- | --- | --- |
@@ -143,11 +144,11 @@ limits named are those of the plans the pages describe.
 | GPT-6.1 Terra, Codex | the plan's Codex allowance | an estimated 35 to 285 messages | 61 to 66 | 99 of 99 | |
 | GPT-6 Luna, Codex | the plan's Codex allowance | an estimated 350 to 3,000 messages | 100 to 123 | 84 of 84 | |
 | Gemini 4 Neon, Antigravity | the Gemini group's limits | list price between Sonnet and Opus | 84 to 102 | 51 of 79 | Up to 512,000 tokens of context in Antigravity. Most misses are refusals on quota and empty replies after a denied command, from earlier print-mode starts, before the call told a read-only delegate to run no command; with that note, 3 of 3 reviews handed back. The automatic start is not re-measured. |
-| Gemini 4 Carbon, Antigravity | the Gemini group | list price doubles on 1 December 2026 to Opus's | 48 to 61 | 55 of 76 | The slowest: 197 to 474 seconds for an exploration, and reviews past 900 seconds. |
+| Gemini 4 Carbon, Antigravity | the Gemini group | Opus's list price ($4 / $20 per M tokens from 1 December 2026) | 48 to 61 | 55 of 76 | The slowest: 197 to 474 seconds for an exploration, and reviews past 900 seconds. |
 | Gemini 4 Hydrogen, Antigravity | the Gemini group | below Sonnet by list price | 149 to 176 | 45 of 47 | Includes 1 of 1 `--mode auto` shell locator smoke check (`#1034`, 6 s). |
-| Gemini 4 Argon, Antigravity | the Gemini group | Sonnet's list price until it leaves | 69 to 80 | 37 of 37 | One false report as an explorer. Leaves on 30 November 2026. |
-| Gemini 3.8 Flash, Antigravity | the Gemini group | the cheapest Gemini model | 80 to 102 | 42 of 48 | Leaves on 30 November 2026. |
-| GPT-OSS 120B, Antigravity | the Claude and GPT group | list price near Luna's | 174 to 192, a median across 15 providers | 20 of 50 | Reports no tool that renders an image; 131,000-token context; leaves on 30 November 2026. |
+| Gemini 4 Argon, Antigravity | the Gemini group | Opus's list price ($4 / $20 per M tokens from 1 December 2026, independent of Antigravity availability) | 69 to 80 | 37 of 37 | One false report as an explorer. Scheduled to leave Antigravity on 30 November 2026; still listed in `agy models` at the 30 November / 1 December UTC check (recheck open). |
+| Gemini 3.8 Flash, Antigravity | the Gemini group | the cheapest Gemini model | 80 to 102 | 42 of 48 | Scheduled to leave Antigravity on 30 November 2026; still listed in `agy models` at the 30 November / 1 December UTC check (recheck open). |
+| GPT-OSS 120B, Antigravity | the Claude and GPT group | list price near Luna's | 174 to 192, a median across 15 providers | 20 of 50 | Reports no tool that renders an image; 131,000-token context; scheduled to leave on 30 November 2026 (absent from the Antigravity models page, still listed in `agy models` at the 30 November / 1 December UTC check; recheck open). |
 | Claude Opus 5.5 and Sonnet 5.5, Antigravity | the Claude and GPT group, apart from the Claude subscription and from the Gemini group | not published | not measured there | 2 of 9 and 3 of 9 | A separate quota pool for a Claude model. They ask for a shell command on most briefs that do not forbid one. |
 
 What a start can do belongs to the coding agent and not the model
@@ -178,7 +179,10 @@ wrappers keep native aliases (`pro`, `flash_lite`) and explicit `tools:` lists
 (worker: `read_file`, `edit_file`, `write_file`, `run_command`; read-only roles:
 `read_file`, `run_command`), because full model identifiers break `agy agents`
 discovery and an omitted `tools:` list leaves a role with no tools (`Userspace`
-`M5`/`M8`). The earlier file-only restriction is removed.
+`M5`/`M8`). The earlier file-only restriction is removed. All four native Antigravity wrappers passed
+their included-quota acceptance probes on Antigravity CLI `1.5.20`; structured JSON omits
+the served model and CLI startup logs record the default `Gemini 4 Neon (High)` override
+across all four starts ([30 November / 1 December UTC check](../acceptance/2026-11-30-antigravity-availability-and-pricing-1011.md)).
 See [delegation roles](coding-agents.md#delegation-roles) for wrapper discovery.
 
 ## Quota and spending
