@@ -514,30 +514,44 @@ test('history body and arguments reach only the foreground and are excluded from
   const knowledge=await fromFixture('delivered-knowledge-5/valid/wave2-full-delivery.json');
   const privateBody='The portable tank held two litres.';
   const privateIntent='Archive history safety check only';
-  let reflected=false;
+  let reflectionSettled=false;
   const {result,events,payloads}=await deliveryScenario(directory,{knowledge,
-    configuration:configs({}, {every_decisions:3,max_requests:1}),enabledTools:['player_knowledge_read'],
+    configuration:configs({}, {every_decisions:4,max_requests:1}),enabledTools:['player_knowledge_read'],
     playerFetch:async count=>{
       if(count===1)return reply(null,[['player_knowledge_read',{id_or_title:'Malformed private history ID',by:'history_id',
         intent:privateIntent}]],true,undefined,'bad-history');
       if(count===2)return reply(null,[['player_knowledge_read',{id_or_title:'ended-reserve',by:'history_id',
         intent:privateIntent,cites:['private-history-cite']}]],true,undefined,'history');
       if(count===3)return reply(null,[['player_knowledge_read',{id_or_title:'west-tank',by:'id'}]],true,undefined,'ordinary');
-      await waitFor(()=>reflected);
+      if(count===4)return reply(null,[['player_knowledge_read',{id_or_title:'west-tank',by:'id'}]],true,undefined,'ordinary-after');
+      await waitFor(()=>reflectionSettled);
       return reply();
     },
-    reflectionFetch:payload=>{
-      reflected=true;
-      const text=JSON.stringify(payload);
-      assert.ok(!text.includes(privateBody));
-      assert.ok(!text.includes(privateIntent));
-      assert.ok(!text.includes('Malformed private history ID'));
-      assert.ok(!text.includes('private-history-cite'));
-      assert.ok(!text.includes('history_id'));
-      return background(batch([],[],0,{base_rev:0,text:''}));
-    },
+    reflectionFetch:()=>background(batch([],[],0,{base_rev:0,text:''})),
+    onEvent:event=>{if(event.type==='working-state-reflection')reflectionSettled=true;},
   });
   assert.ok(result.ok);
+  const forks=payloads.filter(isFork);
+  assert.equal(forks.length,1);
+  const [fork]=forks;
+  const text=JSON.stringify(fork);
+  for(const privateText of [privateBody,privateIntent,'Malformed private history ID','private-history-cite']) {
+    assert.ok(!text.includes(privateText),`Reflection leaked ${privateText}`);
+  }
+  assert.ok(!JSON.stringify(fork.messages).includes('history_id'));
+  const precedingCallIds=new Set();
+  const resultIds=[];
+  for(const message of fork.messages) {
+    if(message.role==='assistant') {
+      for(const call of message.tool_calls??[])precedingCallIds.add(call.id);
+    } else if(message.role==='tool') {
+      assert.ok(!['bad-history-0','history-0'].includes(message.tool_call_id));
+      assert.ok(precedingCallIds.has(message.tool_call_id),`Missing assistant call for ${message.tool_call_id}`);
+      resultIds.push(message.tool_call_id);
+    }
+  }
+  assert.ok(resultIds.includes('ordinary-0'));
+  assert.equal(eventOf(events,'working-state-reflection')[0].outcome,'unchanged');
   assert.ok(payloads.filter(payload=>!isFork(payload)).some(payload=>JSON.stringify(payload).includes(privateBody)));
   const start=eventOf(events,'tool-start').find(row=>row.tool_call_id==='history-0');
   const outcome=eventOf(events,'tool-result').find(row=>row.tool_call_id==='history-0');

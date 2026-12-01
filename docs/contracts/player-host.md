@@ -365,7 +365,7 @@ the package spend limit. The driver freezes each actor's effective configuration
 after applying the [admission-wide accounting](../operations/campaign-run.md#spend-limit).
 
 At most one asynchronous fork uses the same authorized model, route and effort,
-with no retry, tools or game input. The host coalesces triggers in order
+with no retry, tool execution or game input. The host coalesces triggers in order
 `cut_pending`, `decision_interval`, `premise_degraded`. Decisions count completed
 logical foreground responses entering the loop. Premise degradation triggers
 when a critical or committed ready frontier moves from ok to uncertain or stale.

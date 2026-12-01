@@ -1139,7 +1139,6 @@ export async function runHost(options) {
   let placedNotices = [];
   const recentCalls = new Set();
   const recentReads = new Set();
-  const historyCalls = new Set(), historicalResults = new WeakSet();
   const intentByResult = new WeakMap(), dispatchedIntents = new Map();
   const settleDeliveries = (outcome, receivingId) => {
     for (const {value, target} of logicalDeliveries.splice(0)) {
@@ -1525,13 +1524,21 @@ export async function runHost(options) {
     const reflectionConfig = configuration.reflection;
     const reflectionCap = reflectionConfig && amountFromText(reflectionConfig.spend_cap_usd);
     const triggerOrder = ['cut_pending','decision_interval','premise_degraded'];
-    const forkMessages = messages => messages.flatMap(message => {
-      if (message.role === 'toolResult' && historicalResults.has(message.content)) return [];
-      if (message.role !== 'assistant') return [message];
-      const content = message.content.filter(part => part.type !== 'toolCall' || !historyMode(part.name, part.arguments));
-      if (content.length === message.content.length) return [message];
-      return content.length ? [{...message, content}] : [];
-    });
+    const forkMessages = messages => {
+      const droppedIds = new Set();
+      return messages.flatMap(message => {
+        if (message.role === 'toolResult') return droppedIds.has(message.toolCallId) ? [] : [message];
+        droppedIds.clear();
+        if (message.role !== 'assistant') return [message];
+        const content = message.content.filter(part => {
+          if (part.type !== 'toolCall' || !historyMode(part.name, part.arguments)) return true;
+          droppedIds.add(part.id);
+          return false;
+        });
+        if (content.length === message.content.length) return [message];
+        return content.length ? [{...message, content}] : [];
+      });
+    };
     function startReflection() {
       if (!reflectionConfig || reflectionFenced || reflection || !reflectionContext || !reflectionTriggers.size) return;
       const triggers = triggerOrder.filter(trigger => reflectionTriggers.has(trigger));
@@ -1601,7 +1608,8 @@ export async function runHost(options) {
         + 'Title is 1–120 characters. Band is "critical", "committed", "opportunistic" or "deferred". '
         + 'Group is null or a 1–48 character label on a root. Leaves use join null and status "open", "in_progress" or "blocked". '
         + 'Branches use join "and" or "or" and status null. Use complete or drop for terminal states. '
-        + 'Blocker is null or {stop_when, recheck_when} with 1–240 characters per field, required for blocked leaves.\n'
+        + 'Blocker must be null on branches. On leaves, use null or {stop_when, recheck_when} with 1–240 characters per field. '
+        + 'Blocked leaves require a blocker.\n'
         + 'Refs is a list of up to 8 distinct objects. Use {kind:"fact_id", id}, {kind:"source_id", id}, '
         + 'or {kind:"state_key", id, track} with track "existence" or "value". '
         + 'Omit host-owned stamp fields and use only evidence already earned at this fork snapshot.';
@@ -2402,7 +2410,6 @@ export async function runHost(options) {
     agent.subscribe(event => {
       if (event.type === 'message_end' && event.message.role === 'toolResult') {
         const {toolCallId} = event.message;
-        if (historyCalls.delete(toolCallId)) historicalResults.add(event.message.content);
         const intent = dispatchedIntents.get(toolCallId);
         if (dispatchedIntents.delete(toolCallId)) intentByResult.set(event.message, intent);
         const operation = toolOperations.get(toolCallId);
@@ -2412,10 +2419,6 @@ export async function runHost(options) {
       if (event.type === 'message_end' && event.message.role === 'assistant') {
         clearTimeout(requestTimer);
         const message = event.message;
-        historyCalls.clear();
-        for (const part of message.content) {
-          if (part.type === 'toolCall' && historyMode(part.name, part.arguments)) historyCalls.add(part.id);
-        }
         assistantControls.set(message, requestControlId);
         const narration = assistantNarration(message.content);
         if (narration.text || narration.omitted_bytes) emit('assistant-text', {request_id:requestId, ...narration});
