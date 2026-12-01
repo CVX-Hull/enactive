@@ -153,6 +153,32 @@ test('an explicit SSE error after reflection content fails as a provider error',
   expectClosed(events);
 });
 
+test('a provider error or transport failure after a content_filter frame fails as a provider error', async t => {
+  const state = board();
+  const sseAfterFilter = background(batch([add('t1')]),false,{stop:'content_filter',error:{message:'Fixture upstream failure after filter'}});
+  for (const response of [
+    sseAfterFilter,
+    new Response(new ReadableStream({
+      start(controller) {
+        const enc = new TextEncoder();
+        const chunk1 = {id:'reflection-fixture',model:'fixture-backend',choices:[{index:0,delta:{role:'assistant',content:JSON.stringify(batch([add('t1')]))},finish_reason:null}]};
+        const chunk2 = {id:'reflection-fixture',model:'fixture-backend',choices:[{index:0,delta:{},finish_reason:'content_filter'}]};
+        controller.enqueue(enc.encode(`data: ${JSON.stringify(chunk1)}\n\ndata: ${JSON.stringify(chunk2)}\n\n`));
+        controller.error(new Error('Fixture stream transport disconnect'));
+      },
+    }), {headers:{'content-type':'text/event-stream'}}),
+  ]) {
+    const {result,events} = await singleFork(t,state,response);
+    assert.ok(result.ok);
+    assert.deepEqual(result.workingState,state);
+    assert.deepEqual(eventOf(events,'working-state-reflection').map(({outcome,reason})=>[outcome,reason]),
+      [['failed','provider']]);
+    assert.equal(eventOf(events,diagnosticType).length,0);
+    assert.ok(!eventOf(events,'working-state-commit').some(row=>row.cause === 'reflection'));
+    expectClosed(events);
+  }
+});
+
 test('a non-empty Board accepts a numerically sorted footprint with existing parent and prerequisite endpoints', async t => {
   const state = board([node(1,{join:'and',status:null}),node(2,{parent:'b1'}),node(10),node(11)],{version:2});
   const update = {op:'update',id:'b2',patch:{title:'Revised work with "quotes": {detail}'}};
