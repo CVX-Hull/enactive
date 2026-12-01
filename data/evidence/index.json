@@ -2430,6 +2430,55 @@
       },
       "visibility": "private"
     },
+    "wave2-validation-1104-admission-01": {
+      "availability": "present",
+      "bytes": 60245666,
+      "cited_by": [
+        "docs/acceptance/2026-12-01-wave2-live-validation-1104.md"
+      ],
+      "files": 677,
+      "manifest_sha256": "eee6456baec098131ca8ba689408b670bc027ea15a7ca39f40db45a1e9cac9b5",
+      "note": "Issue #1104 Wave 2 fresh-world live validation Admission 1 (El Porvenir / Morgan Reed, natural handoff + natural spend-reserve Save and Quit)",
+      "sources": {
+        "config": ".runtime/campaigns/wave2-validation-1104/curator-runner-config.json@65197882",
+        "run": ".runtime/computer-sessions/wave2-validation-1104-a01@65197882"
+      },
+      "visibility": "private"
+    },
+    "wave2-validation-1104-admission-02": {
+      "availability": "present",
+      "bytes": 3905462,
+      "cited_by": [
+        "docs/acceptance/2026-12-01-wave2-live-validation-1104.md"
+      ],
+      "files": 330,
+      "manifest_sha256": "8ae18e7ad67f2c49f428849c18bb17feefbbb8fa77ef0232c181072baf54f337",
+      "note": "Issue #1104 Wave 2 fresh-world live validation Admission 2 (CLI Resume, cannot_continue on carried shutdown blocker b3, Stop Rule 2), final curator-knowledge/6 store v17, and post-campaign userdir",
+      "sources": {
+        "config": ".runtime/campaigns/wave2-validation-1104/curator-runner-config.json@65197882",
+        "knowledge": ".runtime/knowledge/wave2-validation-1104/cdda@65197882",
+        "run": ".runtime/computer-sessions/wave2-validation-1104-a02@65197882",
+        "study-userdir": ".runtime/user@65197882"
+      },
+      "visibility": "private"
+    },
+    "wave2-validation-1104-campaign": {
+      "availability": "present",
+      "bytes": 828234,
+      "cited_by": [
+        "docs/acceptance/2026-12-01-wave2-live-validation-1104.md"
+      ],
+      "files": 134,
+      "manifest_sha256": "9691340bf62565a86c701d32f104a9d221cefede09ef7ac9fac846ddd058a2ca",
+      "note": "Issue #1104 Wave 2 live validation qualified native build, curator runner config, pre-launch GPT-6.2 Astra review, and zero-intervention operator note",
+      "sources": {
+        "build": ".runtime/computer-builds/65197882@65197882",
+        "config": ".runtime/campaigns/wave2-validation-1104/curator-runner-config.json@65197882",
+        "operator-note": ".runtime/campaigns/wave2-validation-1104/operator-note-1104.md@65197882",
+        "prelaunch-review": "scratch/run_1104_prelaunch_astra@65197882"
+      },
+      "visibility": "private"
+    },
     "wave3-wave4-validation-963": {
       "availability": "present",
       "bytes": 145752336,
