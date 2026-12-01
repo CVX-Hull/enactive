@@ -371,9 +371,29 @@ logical foreground responses entering the loop. Premise degradation triggers
 when a critical or committed ready frontier moves from ok to uncertain or stale.
 The fork sees a recent same-context foreground prefix, adopted current knowledge
 and an immutable Board snapshot. It returns one structured
-`player-working-state-reflection/1` batch. Apply atomically against the actor and
-knowledge epoch and the touched revisions, including an independent situation
-revision. Reject a stale or invalid batch whole; valid disjoint edits can coexist.
+`player-working-state-reflection/1` batch. The prompt gives the exact no-op JSON
+with the snapshot version substituted for `base_version`. For example, at version 7
+it gives `{"schema":"player-working-state-reflection/1","base_version":7,"base_revs":[],"ops":[],"situation":null}`.
+This returns `unchanged` even if the current situation has advanced. A situation
+object uses the snapshot `base_rev` and up to 2,048 UTF-8 bytes of `text`. Echoing
+the same text with a matching situation revision and empty `ops` also returns
+`unchanged`.
+
+`base_revs` lists exactly the existing nodes in the edit footprint, in numeric ID
+order (`b1`, `b2`, …, `b10`). It includes edited or dropped nodes, affected
+parents and `after` prerequisite endpoints, and unfinished descendants and
+affected dependents of a subtree drop. Omit untouched nodes and temporary IDs.
+Use an empty list for no-ops, situation-only edits, and new roots without existing
+endpoints. New or replacement references use `ref_input` fields (`kind`, `id` and
+`track` for a state key) and only evidence earned by the snapshot. The host
+supplies the stored Board reference stamp.
+
+The host requires a provider `stop` completion with one JSON batch, unique JSON
+object keys, no tool calls, and at most 32,768 output bytes. It applies the batch
+atomically against the actor and knowledge epoch and the exact touched revisions,
+including a situation revision only when a situation object is supplied. Valid
+disjoint edits can coexist. A discarded sent fork emits a bounded private code
+for offline diagnosis under the [telemetry contract](player-host-telemetry.md#telemetry).
 
 Before a fork starts, reserve one unpriced request bound against both the
 `R-OVERSPEND` sub-cap and shared exposure, plus room for the next foreground

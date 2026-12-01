@@ -67,6 +67,37 @@ class HostAnalysisTests(unittest.TestCase):
             fields = {"schema": "player-host/14", "telemetry_version": 14, **fields}
         return dict(type=kind, monotonic_ms=at, **fields)
 
+    def test_reflection_diagnostic_codes_roll_up_and_older_version_14_has_no_recorded_codes(self):
+        e = self.event
+
+        def rejection(index, code=None):
+            request = dict(request_id=f"request-{index}")
+            at = 4 * index
+            events = [e("request-start", at, purpose="reflection", **request),
+                e("response-complete", at + 1, purpose="reflection", stop_reason="stop", **request),
+                e("working-state-reflection", at + 2, outcome="discarded", reason="invalid_batch", **request)]
+            if code:
+                events.append(e("working-state-reflection-diagnostic", at + 3, code=code, **request))
+            return events
+
+        legacy = self.trace([e("host-start", 0), *rejection(1), e("settled", 20)], "legacy.jsonl")
+        current = self.trace([e("host-start", 0), *rejection(1, "json_syntax"), *rejection(2, "wire_shape"),
+            *rejection(3, "json_syntax"), e("settled", 20)], "current.jsonl")
+        old_summary = {"status": "not recorded", "by_code": None}
+        new_summary = {"status": "recorded", "by_code": {"json_syntax": 2, "wire_shape": 1}}
+        self.assertEqual(analyze_trace(legacy)["reflection_diagnostics"], old_summary)
+        self.assertEqual(analyze_trace(current)["reflection_diagnostics"], new_summary)
+        self.assertEqual(host_summary([legacy])["selection"]["reflection_diagnostics"],
+            {**old_summary, "recorded_traces": 0, "not_recorded_traces": 1})
+        report = host_summary([legacy, current])
+        summary = {**new_summary, "recorded_traces": 1, "not_recorded_traces": 1}
+        self.assertTrue(report["complete"])
+        self.assertEqual(report["selection"]["reflection_diagnostics"], summary)
+        self.assertEqual(report["runs"][0]["reflection_diagnostics"], summary)
+        rendered = markdown(report)
+        self.assertIn(f"| {legacy.resolve()} | not recorded |", rendered)
+        self.assertIn(f"| {current.resolve()} | `json_syntax` (2), `wire_shape` (1) |", rendered)
+
     def test_cut_results_and_reserve_events_roll_up_from_traces_to_runs_and_selection(self):
         e = self.event
         reserve = dict(actor_id="actor-a", spent_usd="4.7500", spend_limit_usd="5",

@@ -201,7 +201,7 @@
         "terminal_cut": {"$ref": "#/$defs/uint"}
       }
     },
-    "situation": {"type": "string", "maxLength": 2048},
+    "situation": {"type": "string", "maxLength": 2048, "description": "At most 2048 UTF-8 bytes."},
     "state": {
       "type": "object",
       "additionalProperties": false,
@@ -393,12 +393,13 @@
     },
     "reflection_batch": {
       "type": "object",
+      "description": "For no changes, use the snapshot version, empty base_revs and ops arrays, and null situation.",
       "additionalProperties": false,
       "required": ["schema", "base_version", "base_revs", "ops", "situation"],
       "properties": {
         "schema": {"const": "player-working-state-reflection/1"},
-        "base_version": {"$ref": "#/$defs/uint"},
-        "base_revs": {"$ref": "#/$defs/base_revs"},
+        "base_version": {"$ref": "#/$defs/uint", "description": "Board version shown in the fork snapshot."},
+        "base_revs": {"$ref": "#/$defs/base_revs", "description": "Revisions for exactly the existing nodes touched by ops, in numeric node ID order. Empty when no existing nodes are touched."},
         "ops": {
           "type": "array",
           "items": {"$ref": "#/$defs/edit"},
@@ -406,6 +407,7 @@
           "maxItems": 24
         },
         "situation": {
+          "description": "Null leaves situation untouched and requires no situation revision.",
           "oneOf": [
             {
               "type": "object",

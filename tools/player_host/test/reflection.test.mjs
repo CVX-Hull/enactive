@@ -7,17 +7,19 @@ import { add, board, node, versionIn } from './board-fixture.mjs';
 import { scenario, reply, route, handoffArgs, handoffTools, realDelay } from './host-scenario.mjs';
 import { deliveryScenario } from './delivery-scenario.mjs';
 import { readKnowledge, validKnowledgeResult, validateKnowledge } from '../knowledge.mjs';
+import { applyReflectionBatch, serializeWorkingState } from '../working-state.mjs';
 
 const lock = (id,rev) => ({id,rev});
 const configs = (fields = {}, reflection = {}) => ({...route(), ...fields,
   reflection:{every_decisions:1,max_requests:2,spend_cap_usd:'1',timeout_seconds:5,...reflection}});
 const batch = (ops, base_revs = [], base_version = 0, situation = null) =>
   ({schema:'player-working-state-reflection/1',base_version,base_revs,ops,situation});
-const background = (value, usage = true) => {
-  const text = JSON.stringify(value);
+const background = (value, usage = true, {raw = false, stop = 'stop', calls = []} = {}) => {
+  const text = raw ? value : JSON.stringify(value);
   const parts = [
-    {id:'reflection-fixture',model:'fixture-backend',choices:[{index:0,delta:{role:'assistant',content:text},finish_reason:null}]},
-    {id:'reflection-fixture',model:'fixture-backend',choices:[{index:0,delta:{},finish_reason:'stop'}],
+    {id:'reflection-fixture',model:'fixture-backend',choices:[{index:0,
+      delta:{role:'assistant',content:text,...(calls.length ? {tool_calls:calls} : {})},finish_reason:null}]},
+    {id:'reflection-fixture',model:'fixture-backend',choices:[{index:0,delta:{},finish_reason:stop}],
       ...(usage ? {usage:usage === true ? {prompt_tokens:1,completion_tokens:2,cost:0.03} : usage} : {})},
   ];
   return new Response(parts.map(chunk=>'data: '+JSON.stringify(chunk)+'\n\n').join('')+'data: [DONE]\n\n',
@@ -47,6 +49,149 @@ function expectClosed(events) {
   assert.equal(events.at(-1).requests,starts.length);
   assert.equal(events.at(-1).player_requests,starts.filter(event=>event.purpose==='player').length);
 }
+
+const diagnosticType = 'working-state-reflection-diagnostic';
+function expectDiagnostic(events, outcome, code) {
+  const rows = eventOf(events,diagnosticType);
+  assert.equal(rows.length,1);
+  const [row] = rows;
+  assert.deepEqual(Object.keys(row).sort(),['code','monotonic_ms','request_id','type','wall_time']);
+  assert.deepEqual([row.request_id,row.code],[outcome.request_id,code]);
+  assert.ok(Number.isFinite(row.monotonic_ms) && row.monotonic_ms >= outcome.monotonic_ms);
+  assert.ok(Number.isFinite(Date.parse(row.wall_time)));
+  assert.ok(events.indexOf(outcome) < events.indexOf(row));
+}
+
+async function singleFork(t, state, response) {
+  let decisions = 0, resolved = false;
+  return scenario(t,async (_init,payload)=>{
+    if (isFork(payload)) return response;
+    if (++decisions <= 2) return look();
+    await waitFor(()=>resolved);
+    return reply(null,[['player_finish',{summary:state.situation,board:{mode:'confirm',base_version:versionIn(payload)},
+      disposition:'task_complete',report:'Done',source_ids:[],control_id:null}]]);
+  },{workingState:state,configuration:configs({}, {every_decisions:2,max_requests:1}),enabledTools:['mutate'],
+    onEvent:event=>{if (event.type === 'working-state-reflection' && event.request_id) resolved = true;}});
+}
+
+test('the serialized fork advertises and accepts the canonical empty Board no-op', async t => {
+  const state = board();
+  const {result,events,payloads} = await singleFork(t,state,background(batch([])));
+  const [fork] = payloads.filter(isFork);
+  assert.ok(forkText(fork).split('\n').includes(JSON.stringify(batch([]))));
+  assert.deepEqual(fork.response_format.json_schema.schema.required,['schema','base_version','base_revs','ops','situation']);
+  assert.ok(fork.response_format.json_schema.schema.properties.situation.oneOf.some(option=>option.type === 'null'));
+  const [row] = eventOf(events,'working-state-reflection');
+  assert.deepEqual([row.outcome,row.reason],['unchanged',null]);
+  assert.equal(eventOf(events,diagnosticType).length,0);
+  assert.ok(result.ok);
+  assert.equal(serializeWorkingState(result.workingState),serializeWorkingState(state));
+  expectClosed(events);
+});
+
+test('canonical no-op ignores a concurrent situation change but an echo requires its revision', () => {
+  const base = board([node(1)],{version:2,situation_rev:1,situation:'Original situation'});
+  const echo = batch([],[],base.version,{base_rev:base.situation_rev,text:base.situation});
+  const unchanged = applyReflectionBatch(base,base,echo);
+  assert.deepEqual(unchanged,{state:base,changedNodes:0});
+  const next = applyReflectionBatch(base,base,batch([],[],base.version,{base_rev:1,text:'Newer situation'})).state;
+  assert.deepEqual([next.version,next.situation_rev],[3,2]);
+  const noOp = batch([],[],base.version);
+  assert.deepEqual(applyReflectionBatch(next,base,noOp),{state:next,changedNodes:0});
+  assert.throws(()=>applyReflectionBatch(next,base,echo),{reason:'board-stale'});
+  assert.throws(()=>applyReflectionBatch(next,base,batch([],[lock('b1',1)],base.version)),
+    {diagnostic:'base_revs_footprint'});
+});
+
+test('reflection situation limits count UTF-8 bytes', () => {
+  const base = board();
+  const text = '🙂'.repeat(512);
+  const change = applyReflectionBatch(base,base,batch([],[],0,{base_rev:0,text}));
+  assert.equal(change.state.situation,text);
+  assert.equal(change.state.situation_rev,1);
+  assert.throws(()=>applyReflectionBatch(base,base,batch([],[],0,{base_rev:0,text:text + 'x'})),
+    {diagnostic:'wire_shape'});
+});
+
+test('a non-empty Board accepts a numerically sorted footprint with existing parent and prerequisite endpoints', async t => {
+  const state = board([node(1,{join:'and',status:null}),node(2,{parent:'b1'}),node(10),node(11)],{version:2});
+  const update = {op:'update',id:'b2',patch:{title:'Revised work with "quotes": {detail}'}};
+  const newChild = add('t1',{parent:'b1',after:['b10']});
+  const value = batch([update,newChild],[lock('b1',1),lock('b2',1),lock('b10',1)],state.version);
+  const {result,events,payloads} = await singleFork(t,state,background(value));
+  const fork = payloads.find(isFork);
+  assert.equal(versionFromFork(fork),state.version);
+  assert.ok(forkText(fork).split('\n').includes(JSON.stringify(batch([],[],state.version))));
+  assert.ok(result.ok);
+  assert.equal(result.workingState.nodes.find(row=>row.id === 'b2').title,update.patch.title);
+  assert.deepEqual(result.workingState.nodes.at(-1).after,['b10']);
+  assert.deepEqual(eventOf(events,'working-state-reflection').map(({outcome,reason})=>[outcome,reason]),[['applied',null]]);
+  assert.equal(eventOf(events,'working-state-commit').filter(row=>row.cause === 'reflection').length,1);
+  assert.equal(eventOf(events,diagnosticType).length,0);
+  expectClosed(events);
+});
+
+test('each rejected fork is charged once and discards its whole batch with one bounded diagnostic', async t => {
+  const state = board([node(1,{join:'and',status:null}),node(2,{parent:'b1'}),node(10,{after:['b2']}),node(11)]);
+  const secret = 'private-reflection-sentinel';
+  const revise = {op:'update',id:'b2',patch:{title:secret}};
+  const child = add('t1',{parent:'b1',after:['b10']});
+  const valid = batch([revise,child],[lock('b1',1),lock('b2',1),lock('b10',1)]);
+  const withLocks = (...ids) => ({...valid,base_revs:ids.map(id=>lock(id,1))});
+  const withRef = ref => batch([revise,add('t1',{refs:[ref]})],[lock('b2',1)]);
+  const exact = JSON.stringify(valid);
+  const cases = [
+    ['tool output','tool_output',background(valid,true,{stop:'tool_calls',calls:[{index:0,id:'private-call',
+      type:'function',function:{name:'mutate',arguments:JSON.stringify({secret})}}]})],
+    ['oversized UTF-8 output','oversized_output',background('é'.repeat(16_385),true,{raw:true})],
+    ['length','incomplete_stop',background(valid,true,{stop:'length'})],
+    ['tool-call stop without a call','incomplete_stop',background(valid,true,{stop:'tool_calls'})],
+    ['missing stop','incomplete_stop',background(valid,true,{stop:null})],
+    ['normalized stop alias','incomplete_stop',background(valid,true,{stop:'end'})],
+    ['malformed JSON','json_syntax',background(exact.slice(0,-1),true,{raw:true})],
+    ['duplicate JSON key','json_syntax',background(exact.replace('"ops":','"ops":[],"ops":'),true,{raw:true})],
+    ['duplicate escaped nested key','json_syntax',
+      background(exact.replace('"title":','"titl\\u0065":"Other title","title":'),true,{raw:true})],
+    ['wire shape','wire_shape',background({...valid,extra:secret})],
+    ['situation byte limit','wire_shape',background({...valid,situation:{base_rev:0,text:'é'.repeat(1025)}})],
+    ['extra node','base_revs_footprint',background(withLocks('b1','b2','b10','b11')),'stale'],
+    ['missing parent','base_revs_footprint',background(withLocks('b2','b10')),'stale'],
+    ['missing prerequisite','base_revs_footprint',background(withLocks('b1','b2')),'stale'],
+    ['wrong order','base_revs_footprint',background(withLocks('b1','b10','b2')),'stale'],
+    ['duplicate footprint ID','base_revs_footprint',background(withLocks('b1','b2','b2','b10'))],
+    ['duplicate footprint ID with another revision','base_revs_footprint',
+      background({...valid,base_revs:[...valid.base_revs,lock('b2',2)]}),'stale'],
+    ['unearned reference','unearned_ref',background(withRef({kind:'fact_id',id:secret}))],
+    ['copied host stamp','wire_shape',
+      background(withRef({kind:'state_key',id:secret,track:'value',stamp:{readings:[{id:secret,digest:'a'.repeat(64)}]}}))],
+    ['stale snapshot version','board_stale',background({...valid,base_version:1}),'stale'],
+    ['stale node revision','board_stale',background({...valid,base_revs:[lock('b1',1),lock('b2',2),lock('b10',1)]}),'stale'],
+    ['stale situation revision','board_stale',background({...valid,situation:{base_rev:1,text:secret}}),'stale'],
+    ['graph cycle','invalid_board',background(batch([
+      {...revise,patch:{...revise.patch,after:['b10']}},
+    ],[lock('b2',1),lock('b10',1)]))],
+    ['unknown endpoint','other_semantic',background(batch([revise,add('t1',{parent:'b99'})],[lock('b2',1)]))],
+  ];
+  for (const [name,code,response,reason = 'invalid_batch'] of cases) await t.test(name,async t => {
+    const before = serializeWorkingState(state);
+    const {result,events} = await singleFork(t,state,response);
+    assert.ok(result.ok);
+    assert.equal(serializeWorkingState(result.workingState),before);
+    assert.equal(serializeWorkingState(state),before);
+    assert.ok(!eventOf(events,'working-state-commit').some(row=>row.cause === 'reflection'));
+    const [row,...rest] = eventOf(events,'working-state-reflection');
+    assert.deepEqual(rest,[]);
+    assert.deepEqual([row.outcome,row.reason],['discarded',reason]);
+    assert.deepEqual(Object.keys(row).sort(),[
+      'actor_id','base_version','monotonic_ms','outcome','reason','request_id','reserved_usd','triggers','type','wall_time',
+    ]);
+    expectDiagnostic(events,row,code);
+    assert.doesNotMatch(JSON.stringify(events),/private-reflection-sentinel|private-call|duplicate JSON key|board-reference-unknown|board-cycle/);
+    const [completion] = eventOf(events,'response-complete').filter(row=>row.purpose === 'reflection');
+    assert.deepEqual([completion.reported_cost_usd,completion.counted_cost_usd],['0.03','0.03']);
+    expectClosed(events);
+  });
+});
 
 test('foreground handoff wins a reflection race and retains disjoint reflected additions', async t => {
   const state = board([node(1),node(2)]);
@@ -117,10 +262,13 @@ test('reflection coalesces cut and interval triggers behind one in-flight reques
   expectClosed(events);
 });
 
-function versionFromFork(payload) {
+function forkText(payload) {
   const message=payload.messages.at(-1).content;
-  const text=typeof message==='string'?message:message[0].text;
-  return JSON.parse(text.split('\n').find(line=>line.startsWith('Board: ')).slice(7)).version;
+  return typeof message==='string'?message:message[0].text;
+}
+
+function versionFromFork(payload) {
+  return JSON.parse(forkText(payload).split('\n').find(line=>line.startsWith('Board: ')).slice(7)).version;
 }
 
 test('reserve declines strict shared equality and charges reported cost against the reflection sub-cap', async t => {
@@ -149,6 +297,47 @@ test('reserve declines strict shared equality and charges reported cost against 
   expectClosed(cap.events);
 });
 
+test('#1104 reflection charges reconcile once per request and the sub-cap declines all nine later triggers', async t => {
+  const charges = ['0.02814550','0.04107445','0.04549945','0.02884195',
+    '0.04572570','0.05049070','0.06398820','0.07291195'];
+  let settledForks = 0, sent = 0, player = 0;
+  const activationCount = charges.length + 9;
+  const {result,events} = await scenario(t,async (_init,payload)=>{
+    if (isFork(payload)) {
+      const cost = charges[sent++];
+      assert.ok(cost,'a budget decline never reaches the provider');
+      return background(batch([]),{prompt_tokens:1,completion_tokens:2,cost:Number(cost)});
+    }
+    const previous = player++;
+    if (previous >= 2) await waitFor(()=>settledForks === Math.floor(previous / 2));
+    if (previous === 2 * activationCount) {
+      return reply(null,[['player_finish',{summary:'',board:{mode:'confirm',base_version:0},
+        disposition:'task_complete',report:'Done',source_ids:[],control_id:null}]],{prompt_tokens:1,completion_tokens:2,cost:0});
+    }
+    // Replay the 17 guard opportunities, with foreground headroom at least as tight as in #1104.
+    return previous === 0
+      ? reply(null,[['mutate',{mode:'ok'}]],{prompt_tokens:12,completion_tokens:4,cost:2.29928815})
+      : look();
+  },{configuration:configs({spend_limit_usd:'5.50',unpriced_request_usd:'0.4096'},
+    {every_decisions:2,max_requests:12,spend_cap_usd:'0.75'}),finishReserveUsd:'1.25',enabledTools:['mutate'],
+    onEvent:event=>{if(event.type==='working-state-reflection') settledForks++;}});
+  assert.ok(result.ok);
+  const outcomes = eventOf(events,'working-state-reflection');
+  assert.equal(outcomes.length,activationCount);
+  assert.ok(outcomes.slice(0,charges.length).every(row=>row.outcome==='unchanged' && row.reserved_usd==='0.4096'));
+  const declined = outcomes.slice(charges.length);
+  assert.deepEqual(declined.map(({outcome,reason,request_id,reserved_usd})=>[outcome,reason,request_id,reserved_usd]),
+    Array.from({length:9},()=>['skipped','budget',null,'0']));
+  const completions = eventOf(events,'response-complete').filter(row=>row.purpose==='reflection');
+  assert.deepEqual(completions.map(row=>row.request_id),outcomes.slice(0,charges.length).map(row=>row.request_id));
+  assert.deepEqual(completions.map(row=>Number(row.counted_cost_usd).toFixed(8)),charges);
+  assert.ok(completions.every(row=>row.counted_cost_usd===row.reported_cost_usd && row.cost_counted_as==='provider-reported'));
+  assert.equal(completions.reduce((sum,row)=>sum+Math.round(Number(row.counted_cost_usd)*1e8),0),37_667_790);
+  assert.deepEqual([events.at(-1).spent_usd,events.at(-1).unpriced_requests],['2.67596605',0]);
+  assert.equal(eventOf(events,diagnosticType).length,0);
+  expectClosed(events);
+});
+
 test('a fenced HTTP attempt closes unpriced before settlement, with one foreground slot preserved for succession', async t => {
   let player=0, reflectionStarted=false, cancelled=false, released;
   const parked = new Promise(resolve=>{released=resolve;});
@@ -172,7 +361,11 @@ test('a fenced HTTP attempt closes unpriced before settlement, with one foregrou
   assert.equal(events.length,length,'a late transport does not emit events after settled');
   const reflection=eventOf(events,'response-complete').find(row=>row.purpose==='reflection');
   assert.deepEqual([reflection.cost_counted_as,reflection.reported_cost_usd,reflection.counted_cost_usd],['unpriced',null,null]);
-  assert.deepEqual(eventOf(events,'working-state-reflection').map(({reason,outcome})=>[reason,outcome]),[['fenced','discarded']]);
+  const rows = eventOf(events,'working-state-reflection');
+  assert.deepEqual(rows.map(({reason,outcome})=>[reason,outcome]),[['fenced','discarded']]);
+  expectDiagnostic(events,rows[0],'fenced');
+  assert.ok(!eventOf(events,'working-state-commit').some(row=>row.cause==='reflection'));
+  assert.ok(!result.workingState.nodes.some(row=>row.title==='Late result'));
   const settled=events.at(-1);
   const successorAllowance=limit-0.4*settled.unpriced_requests-Number(settled.spent_usd);
   const next=await scenario(t,[reply(null,[['player_finish',{board:{mode:'confirm',base_version:result.workingState.version},

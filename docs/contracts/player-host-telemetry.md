@@ -42,6 +42,7 @@ account for, and observers project only known kinds.
 | `tool-result` | The MCP result as the host received it, with each image replaced by an `image_reference`. The operation payload follows the [tool server's result formats](player-ports.md#mcp-projection-and-envelopes). Readers take the full record from `structuredContent` when present and from JSON text otherwise, including for sealed traces with text-only records. |
 | `working-state-commit` | One per applied state change or accepted lifecycle confirmation. Fields: `actor_id`, `cause` (`cut`, `reflection`, `handoff`, `finish`), `base_version`, `version`, `cut_count`, `active_count`, `tombstone_count`, `changed_nodes`, `working_state_sha256`, nullable `request_id` and `tool_call_id`. Keep the originating lifecycle tool ID on a collected seal. |
 | `working-state-reflection` | One final outcome per attempted or budget-declined reservation. Fields: `actor_id`, nullable `request_id`, ordered `triggers`, `base_version`, `outcome` (`applied`, `unchanged`, `discarded`, `failed`, `skipped`), `reason` (null, `budget`, `timeout`, `provider`, `invalid_batch`, `stale`, `fenced`) and `reserved_usd`. A skip has null request ID and a `"0"` bound. |
+| `working-state-reflection-diagnostic` | Additive private evidence-only event ([S-MIGRATION](../standards/migration.md)). Once after the terminal `discarded` outcome of a sent fork, with `type`, `wall_time`, `monotonic_ms`, `request_id` and `code` only. The code is one of the values below. The driver ignores it. Player-facing and curator and public trace projections exclude it. Offline host analysis reports codes when present and `not recorded` when absent, including for older telemetry version 14 traces. |
 | `player-finish` | At most one accepted disposition/report/source references/control identity, mutually exclusive with accepted handoff. Includes `working_state_sha256`. |
 | `handoff` | At most one originating actor/session/operation/context/digest issuance with `grants_authority:false`. Includes `working_state_sha256`. |
 | `settled` | Last, with `ok`, reason, control identity where applicable, `requests` (both purposes), `player_requests` (foreground only), `spent_usd` and `unpriced_requests` (both purposes). A pre-start refusal emits only unsuccessful settlement with zero requests. |
@@ -51,6 +52,23 @@ discriminator is `purpose`; `request_role` is retired. Before settlement, the ho
 closes a fenced or timed-out in-flight reflection with one cost record (explicitly
 unpriced if unavailable) and one terminal reflection outcome. The driver reconciles
 both purposes before accepting closure.
+
+Reflection diagnostic codes carry no response bodies, exception messages, IDs
+other than the request ID, or Board or historical prose.
+
+| Code | Rejection |
+| --- | --- |
+| `tool_output` | The fork returned a tool call. |
+| `oversized_output` | The text or serialized batch exceeded 32,768 bytes. |
+| `incomplete_stop` | The provider began a completion without an explicit `stop` finish reason. |
+| `json_syntax` | Malformed JSON or duplicate object keys. |
+| `wire_shape` | The batch violates the closed wire shape, including a copied host stamp or an oversized situation string. |
+| `base_revs_footprint` | Missing, extra, duplicate or misordered node revision entries. |
+| `unearned_ref` | A reference could not be pinned using the fork's evidence. |
+| `board_stale` | The batch's base version or a revision is stale, or the host adopted a new knowledge epoch. |
+| `invalid_board` | The edit would violate a Board invariant, including graph acyclicity. |
+| `other_semantic` | The batch was otherwise rejected during validation or application, such as for an unknown endpoint or a Board capacity limit. |
+| `fenced` | The host closed the sent fork under a lifecycle or external control fence. |
 
 Terminal `working_state_sha256` is the 64-lowercase-hex SHA-256 of the exact compact
 actor-final file. The terminal events copy verbatim into the actor driver receipt,

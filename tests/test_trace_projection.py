@@ -19,7 +19,7 @@ import sys
 import pytest
 
 from harness.trace import memory_reader
-from harness.trace.projection import ProjectionError, _result, project
+from harness.trace.projection import ProjectionError, _private_event, _result, project
 from tests.curator_trace import SESSION_ID, make_long_session, png, record_package as shared_record_package
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -105,6 +105,22 @@ def test_projection_omits_agenda_files_calls_and_telemetry(tmp_path):
     assert {'agenda.json', 'agenda-final.json', 'source-index.json'} <= set(package['never_projected'])
     data = all_bytes(out)
     assert all(value.encode() not in data for value in (*private, 'player_agenda', 'player-agenda', 'agenda-edit'))
+
+
+def test_reflection_diagnostic_is_private_without_a_request_join(tmp_path):
+    session = make_session(tmp_path)
+    diagnostic = dict(type='working-state-reflection-diagnostic', request_id='request-2',
+                      code='unearned_ref', monotonic_ms=10, wall_time='2026-12-01T00:00:00.000Z')
+    assert _private_event(diagnostic, set(), set())
+    with (session/'actors'/'001'/'host.jsonl').open('a') as stream:
+        stream.write('\n' + json.dumps(diagnostic) + '\n')
+    out = tmp_path/'trace'
+    manifest = project([session], out)
+    assert manifest['schema'] == 'trace-projection/3'
+    assert manifest['secret_guard'] == 'passed'
+    data = all_bytes(out)
+    assert diagnostic['type'].encode() not in data
+    assert diagnostic['code'].encode() not in data
 
 
 def test_projection_keeps_what_the_actor_saw_and_drops_every_secret(tmp_path):
