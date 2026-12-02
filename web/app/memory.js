@@ -3,7 +3,7 @@
 // state by key and anchor, the articles, every fact, and how the player used memory and what it claimed.
 import {html, useEffect, useRef, useState, Panel, Pv, Segmented, Waiting, Insufficient, count, label, plural, pct, runName} from './ui.js';
 import {store, runPath, useView, jumpToSeq, framePath, sessionOf, selectRun} from './data.js';
-import {Replacements, RecordedKnowledge, Handoffs, clockText, conditionText} from './records.js';
+import {Replacements, RecordedKnowledge, Handoffs, clockText, conditionText, replacementText} from './records.js';
 import {CHAIN_STATUS, DELTA_BUCKETS, LEGACY_BUCKETS, deliveryWord, deliveryTone, deltaChips} from './continuity.js';
 
 /* ---------------------------------------------------------------- the version chain */
@@ -167,7 +167,7 @@ function StateView({data, open}) {
       ${g.facts.map((f, i) => html`<div class="reading-row ${i ? 'older' : 'current'}"><span class="tag">${i ? 'also' : 'current'}</span><button type="button" class="link" data-open-fact=${f.id} onClick=${() => open(f.id)}>${f.text || f.subject || f.id}</button>
         ${f.statement_kind ? html`<span class="tag" data-kind>${label(f.statement_kind)}</span>` : null}${f.when ? html`<span class="note">When: ${conditionText(f.when)}</span>` : null}
         ${f.frame_anchor ? html`<${FrameAnchor} anchor=${f.frame_anchor} thumb=${i === 0} />` : null}</div>`)}
-      ${Object.keys(g.replaced || {}).length ? html`<p class="chips replaced" data-replaced>Replaced: ${Object.entries(g.replaced).map(([from, r]) => html`<span class="link-row"><span class="mono">${from}</span> (${label(r.reason || 'replaced')}) → ${(r.by || []).map(id => html`<button type="button" class="factpill" onClick=${() => open(id)}>${id}</button>`)}</span>`)}</p>` : null}
+      ${Object.keys(g.replaced || {}).length ? html`<p class="chips replaced" data-replaced>Replaced: ${Object.entries(g.replaced).map(([from, r]) => html`<span class="link-row"><span class="mono">${from}</span> (${replacementText(r)}) → ${(r.by || []).map(id => html`<button type="button" class="factpill" onClick=${() => open(id)}>${id}</button>`)}</span>`)}</p>` : null}
     </article>`)}</div>
     ${places.length ? html`<aside class="anchorgroups" id="kb-anchors"><h3>Anchors</h3><ul>${places.map(p => html`<li data-anchor-key=${p.anchor}><b>${p.anchor_display || p.anchor}</b> <span class="note num">${plural(p.fact_count, 'fact')}</span>
       ${p.state_keys.length ? html`<span class="chips">${p.state_keys.map(k => html`<span class="tag mono">${k}</span>`)}</span>` : null}</li>`)}</ul></aside>` : null}</div>`;

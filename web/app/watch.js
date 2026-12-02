@@ -6,7 +6,8 @@ import {store, set, framePath, selectedRun, setCursorIndex, setCursorSeq, cursor
 import {findingText, vitalBadges} from './supervise.js';
 import {Inspector} from './inspector.js';
 import {isAlertEntry, isReadTool, isKnowledgeTool, toolLabel, cutTone, uncoveredCut, deliveryWord, deliveryTone, deltaChips,
-  agendaAt, agendaDiffs, versionAt, cutsUpTo, actorNumbers, sourceReadText, hasWorkingState, workingStateAt, workingStateText, workingStateLabel} from './continuity.js';
+  agendaAt, agendaDiffs, versionAt, cutsUpTo, actorNumbers, sourceReadText, hasWorkingState, workingStateAt, workingStateText,
+  workingStateLabel, changedNodesText, reflectionsText} from './continuity.js';
 
 export {isAlertEntry};
 
@@ -325,16 +326,19 @@ function WorkingStateDock() {
   const seq = store.steps[cursorIndex()]?.seq ?? null;
   const {state, change} = workingStateAt(seq, store.feed, store.summary);
   const version = versionAt(seq, store.feed);
+  const changed = change && changedNodesText(change);
   return html`<section class="dock panel interp" id="working-state-dock" aria-label="Working state">
     <header><h2>Working state</h2><span class="note num">${seq === null ? '' : `as of step ${seq}`}</span><span class="gap"></span>
       ${version ? html`<a class="spill head" id="dock-version" href=${`#memory?version=${encodeURIComponent(version)}`}>${version} → Memory</a>` : null}</header>
-    <p class="num">${workingStateText(state)}${change ? ` · ${label(change.cause)}` : ''}</p></section>`;
+    <p class="num">${workingStateText(state)}${change ? ` · ${label(change.cause)}` : ''}${changed ? ` · ${changed}` : ''}</p>
+    <p class="note" id="watch-reflections">Reflections in this run · ${reflectionsText(store.summary?.working_state)}</p></section>`;
 }
 
 function WorkingStateCard({entry}) {
   const sha = entry.working_state_sha256;
-  const details = entry.event === 'working-state-commit' ? workingStateText(entry)
+  const details = entry.event === 'working-state-commit' ? [workingStateText(entry), changedNodesText(entry)].filter(Boolean).join(' · ')
     : entry.event === 'working-state-reflection' ? [entry.reason && label(entry.reason), ...(entry.triggers || []).map(label)].filter(Boolean).join(' · ')
+    : entry.event === 'working-state-reflection-diagnostic' ? entry.code
     : entry.version == null ? null : `version ${entry.version} · ${(entry.kinds || []).map(label).join(', ')}`;
   return html`<span class="mtitle">${workingStateLabel(entry)}</span>
     ${details ? html`<span class="num">${details}</span>` : null}
@@ -350,7 +354,7 @@ const WINDOW = 60, MORE = 120;
 
 const searchText = e => [e.intent, e.tool, e.tool && toolLabel(e.tool), e.summary, e.knowledge_version, e.reason, e.cut_result, e.cut_result && label(e.cut_result),
   e.delivery_kind && deliveryWord(e.delivery_kind), e.op, e.agenda && e.agenda.threads.map(t => t.title).join(' '),
-  e.entry_kind === 'working_state' && workingStateLabel(e), e.entry_kind === 'coverage_wait' && 'coverage wait', e.entry_kind === 'context_cut' && 'context cut',
+  e.entry_kind === 'working_state' && workingStateLabel(e), e.code, e.entry_kind === 'coverage_wait' && 'coverage wait', e.entry_kind === 'context_cut' && 'context cut',
   e.finding_kind && findingText({kind: e.finding_kind, payload: e.payload}), (e.keys || []).map(keyText).join(' '),
   e.seq === null ? '' : `#${e.seq}`].filter(Boolean).join(' ').toLowerCase();
 export const usd = (value, digits = 4) => (value === null || value === undefined ? null : `$${Number(value).toFixed(digits)}`);

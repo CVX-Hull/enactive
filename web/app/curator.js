@@ -27,7 +27,8 @@ function RunnerCard({runner}) {
     <div class="big">${RUNNER_STATES[s.state] || 'state unknown'}</div><div class="sub">${s.current && s.current !== 'unknown' ? `in a ${(KINDS[s.current.session_kind] || 'session').toLowerCase()} session` : s.status_schema}</div>
     <dl class="kv"><dt>Cadence</dt><dd>${known(set, 'trigger_steps')} / ${known(set, 'ceiling_steps')} steps</dd>
       <dt>Lag</dt><dd>${known(s, 'lag')} operations</dd><dt>Backlog</dt><dd>${known(s, 'backlog')} steps</dd>
-      <dt>Latest version</dt><dd>${versionLink(latest)}</dd><dt>Confirmed</dt><dd>${versionLink(confirmed)}</dd></dl></section>`;
+      <dt>Latest version</dt><dd>${versionLink(latest)}</dd><dt>Confirmed</dt><dd>${versionLink(confirmed)}</dd>
+      <${RunnerDetail} data=${runner} compact /></dl></section>`;
 }
 
 /** Card 2: ingestion against interleaved hygiene, the tiers sessions ran at, and flex deferrals; limits when recorded. */
@@ -54,7 +55,7 @@ function HygieneCard({spend, sessions, runner}) {
   const passes = sessions.filter(r => r.session_kind === 'hygiene');
   const failed = spend && typeof spend.hygiene_failed === 'number'
     ? spend.hygiene_failed
-    : passes.filter(r => (r.host_end && r.host_end.ok === false) || r.session_state === 'failed').length;
+    : passes.filter(r => !r.flex_deferred && (r.host_end?.ok === false || r.session_state === 'failed')).length;
   const hygiene = s && s.limits && s.limits !== 'unknown' && s.limits.hygiene && s.limits.hygiene !== 'unknown' ? s.limits.hygiene : null;
   const failures = s && s.failures && s.failures !== 'unknown' ? s.failures : null;
   return html`<section class="kpi panel interp" id="cur-hygiene" aria-label="Hygiene health"><h3>Hygiene health</h3>
@@ -110,11 +111,15 @@ function SessionDrawer({run, id, close}) {
       <section><h3>Verdicts</h3>${s.verdicts.length ? html`<ul class="plain">${s.verdicts.map(v => html`<li><b>${label(v.status || 'unknown')}</b> ${v.operation || ''} ${v.version ? `→ ${v.version}` : ''}${v.diagnostics.length ? html` <span class="note">${v.diagnostics.join('; ')}</span>` : null}</li>`)}</ul>` : html`<p class="note">No verdicts.</p>`}</section>
       <section><h3>Drafts</h3><p class="note">${['created', 'renewed', 'refused'].map(k => `${(s.drafts[k] || []).length} ${k}`).join(' · ')}</p></section>
       <section><h3>Proxy</h3><p class="note wrapany">${plainValue(s.proxy)}</p></section>
+      ${s.response_errors?.length ? html`<section><h3>Response errors</h3><ul class="plain">${s.response_errors.map(error => html`<li class="wrapany">${responseErrorText(error)}</li>`)}</ul></section>` : null}
       <section id="cur-ledger"><h3>Proxy ledger <${Pv} source="recorded" detail="proxy-ledger.jsonl" /></h3>
-        <${Table} columns=${[{title: 'Model', render: r => r.model || '—'}, {title: 'HTTP', num: true, render: r => r.status ?? '—'}, {title: 'Charged', num: true, render: r => usd2(r.charged)},
+        <${Table} columns=${[{title: 'Model', render: r => r.model || '—'}, {title: 'HTTP', num: true, render: r => r.status ?? '—'},
+          {title: 'Response error', wrap: true, render: r => r.response_error ? responseErrorText(r.response_error) : '—'}, {title: 'Charged', num: true, render: r => usd2(r.charged)},
           {title: 'Tier', render: r => r.applied_service_tier || r.service_tier || '—'}, {title: 'ms', num: true, render: r => (isNumber(r.latency_ms) ? Math.round(r.latency_ms) : '—')}]} rows=${data.ledger} empty="No ledger rows recorded." />
         <p class="note">${count(data.ledger_total)} rows${data.ledger_omitted ? `, ${count(data.ledger_omitted)} not shown` : ''}.</p></section>`}</div></aside>`;
 }
+
+const responseErrorText = error => [error.code, error.type].filter(value => value != null).join(' / ');
 
 function GateRows({gates, drafts}) {
   return html`<${Panel} title="Gate verdicts" note=${`Filtered to this run's sessions (${count(gates.total)} of ${count(gates.total_lineage)} lineage total)`} span="s7" className="run-filtered">

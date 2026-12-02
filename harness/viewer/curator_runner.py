@@ -136,6 +136,21 @@ def _baselines(document: dict) -> dict:
             if isinstance(row, dict) and isinstance(row.get('version'), str)}
 
 
+def _unexamined_steps(value):
+    """Count the complete recorded tail, including ranges outside the display limit."""
+    if value is None:
+        return None
+    if not isinstance(value, list):
+        return UNKNOWN
+    steps = 0
+    for row in value:
+        first, last = (row.get('first'), row.get('last')) if isinstance(row, dict) else (None, None)
+        if type(first) is not int or type(last) is not int or not 1 <= first <= last:
+            return UNKNOWN
+        steps += last - first + 1
+    return steps if steps < 2**53 else UNKNOWN
+
+
 def projection(document: dict) -> dict:
     current = document['schema'] == SCHEMA
     shape = dict(STATUS, failures=dict(STATUS['failures'], hygiene=_count, flex_deferrals=_count))
@@ -154,7 +169,9 @@ def projection(document: dict) -> dict:
             out[key]['baseline'] = _flag(baselines.get(out[key]['version'], UNKNOWN))
     out['examined'] = _rows(document.get('examined', UNKNOWN), EXAMINED, last=True)
     # Unexamined ranges are written only once the runner has stopped or ended; null before that.
-    out['unexamined'] = _rows(document.get('unexamined', UNKNOWN), RANGE, last=False)
+    unexamined = document.get('unexamined', UNKNOWN)
+    out['unexamined'] = _rows(unexamined, RANGE, last=False)
+    out['unexamined_steps'] = _unexamined_steps(unexamined)
     unconfirmed = document.get('unconfirmed', UNKNOWN)
     out['unconfirmed'] = len(unconfirmed) if isinstance(unconfirmed, list) else UNKNOWN
     return out

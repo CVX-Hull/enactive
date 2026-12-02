@@ -113,6 +113,7 @@ def summary_of(state: State, run: str, session: str, shown: list[dict], traced: 
     body['metrics'] = body['metrics'] + synthetic.CORE4_METRICS
     body['host_telemetry'] = synthetic.host_telemetry(shown) if traced else None
     body['agenda'] = synthetic.agenda_summary() if traced else dict(initial=None, latest=None, final=None, tool_calls=0, events_count=0, reconstructed=False)
+    body['working_state'] = synthetic.working_state_summary() if traced else None
     body['curator_spend'] = synthetic.curator_spend() if traced else None
     body['boundary_grooming'] = synthetic.boundary_grooming()
     if traced:
@@ -343,12 +344,18 @@ def make_handler(state: State):
                         body['calls'].append(dict(read, tool='player_knowledge_query', tool_call_id='query-call',
                             query='passage', returned_hits=[hit], returned_hits_omitted=0))
                         body['calls'].append(synthetic.source_call(session))
+                        body['calls'].append(dict(synthetic.source_call(session), tool_call_id='source-current',
+                            source_id=f'{session}-30', player_alias=None, non_clickable=False, origin='current', anchors=[]))
+                        body['calls'].append(dict(read, tool_call_id='read-history', query=None, intent=None, cites=[],
+                            returned_ids=[], history=dict(version='v6', by='history_id', record_count=1, more=False, outcome='ok')))
                 self.json(200, body); return
             if sub == 'handoffs':
                 body = load('handoffs.json')
                 if traced:
                     for h in body['handoffs']:
                         h['carried_agenda'] = synthetic.CARRIED
+                        h['carry_text'] = None
+                        h['working_state_sha256'] = f'{h["seq"]:064x}'
                 else:
                     body['handoffs'] = []
                 self.json(200, body); return

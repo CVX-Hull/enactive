@@ -32,6 +32,26 @@ for (const [name, width, scheme, mobile] of CONFIGS) {
       for (const route of ROUTES) {
         await go(page, route);
         await S.settle(page, 900);
+        if (route === '#memory/usage') {
+          await page.select('[data-reader-actor]', 'actor-1');
+          await S.until(page, () => document.querySelectorAll('[data-call="player_source"]').length === 2);
+          await page.$$eval('.knowledge-reader details', rows => rows.forEach(d => { d.open = true; }));
+          assert.match(await flat(page, '.knowledge-reader'), /Explicit history read · history id · version v6 · 1 record · ok/);
+          assert.match(await flat(page, '.knowledge-reader'), /Replaces passage-before \(changed · premise uncertain\)/);
+          assert.deepEqual(await page.$$eval('[data-source-read] .quiet', tags => tags.map(t => t.textContent)), ['non-clickable', 'clickable']);
+          await S.until(page, () => document.querySelector('[data-carried-working-state]'));
+          assert.equal(await page.$('.handoff-detail pre'), null);
+        }
+        if (route === '#curator') {
+          assert.equal(await page.$eval('#cur-wal', node => node.open), false);
+          assert.match(await flat(page, '#cur-runner'), /Stop reason flex-capacity-deferred Last read error SnapshotError: read timed out Consecutive Flex deferrals 3 Unexamined tail 20 steps as of the last read/);
+        }
+        if (route === '#diagnostics/requests') {
+          assert.match(await flat(page, '.working-state-diagnostics'), /1 applied · 1 discarded · 1 skipped.*1 node changed.*wire_shape/);
+          assert.match(await flat(page, '#kpi-spend'), /Player \+ reflection subtotal.*0 player · 1 reflection/);
+          assert.match(await flat(page, '#top-costliest thead'), /Purpose/);
+          assert.match(await flat(page, '#top-costliest tbody'), /reflection-50 reflection —/);
+        }
         const body = await page.$eval('#app', node => node.innerText);
         const panels = await page.$$eval('#app .panel', nodes => nodes.length);
         assert.ok(panels > 0, `${route} rendered no panels`);
@@ -67,7 +87,7 @@ for (const width of [1440, 1160]) {
       assert.equal(bar.clipped, false, 'no pill is cut off');
       assert.equal(await page.$eval('#runpick', s => getComputedStyle(s).whiteSpace), 'nowrap');
       assert.deepEqual(await page.$$eval('#runpick optgroup', g => g.map(x => x.label)), ['Lineage reflection-aid', 'Lineage ceiling-line']);
-      assert.match(await page.$eval('#pill-spend', n => n.title), /^Loop spend \$\d\.\d\d \(partial\)\. Player \$\d\.\d\d of a \$5\.00 limit\. Player: \$\d\.\d\d · Curator ingestion: \$0\.98 · Interleaved hygiene: \$0\.25 · Boundary grooming: unavailable$/);
+      assert.match(await page.$eval('#pill-spend', n => n.title), /^Loop spend \$\d\.\d\d \(partial\)\. Player \+ reflection \$\d\.\d\d of a \$5\.00 limit\. Player \+ reflection: \$\d\.\d\d · Curator ingestion: \$0\.98 · Interleaved hygiene: \$0\.25 · Boundary grooming: unavailable$/);
       assert.match(await flat(page, '#pill-context'), /^35\.0k tok 5 cuts WAIT \d+s$/);
       assert.equal(await page.$eval('#wait-badge', n => getComputedStyle(n).animationName), 'pulse', 'a held wait pulses');
       assert.equal(await flat(page, '#pill-curator').then(t => t.replace(/^Head /, '')), 'v6 lag 20');
@@ -184,10 +204,11 @@ test('Continuity feed: steps, joined cut and briefing, the #1037 badge, coverage
     await S.until(page, () => document.querySelector('#story .card'));
     // Working State & Reads includes lifecycle metadata, knowledge and source reads, and the handoff.
     await page.click('#story-agenda');
-    await S.until(page, () => document.querySelectorAll('#story [data-kind="working_state"]').length === 9);
+    await S.until(page, () => document.querySelectorAll('#story [data-kind="working_state"]').length === 11);
     const continuity = await flat(page, '#story');
     assert.match(continuity, /Board commit · cut version 4 · 2 active · 3 cuts · 0 tombstones/);
     assert.match(continuity, /Reflection · skipped budget · cut pending/);
+    assert.match(continuity, /Reflection rejection wire_shape/);
     assert.match(continuity, /Board sealed at handoff SHA-256/);
     const source = await flat(page, '#story [data-entry="3010"]');
     assert.match(source, /Look at the earlier frame again\. player claim source re-read player saw as s01 non-clickable/);
@@ -255,13 +276,14 @@ test('Working state follows the playhead and keeps the knowledge link', {timeout
     await S.until(page, () => /version 4/.test(document.getElementById('working-state-dock')?.innerText || ''));
     assert.ok(await page.$eval('#working-state-dock', n => n.getBoundingClientRect().top < innerHeight), 'the dock is above the fold');
     const dock = () => flat(page, '#working-state-dock');
-    assert.match(await dock(), /v6 → Memory version 4 · 2 active · 3 cuts · 0 tombstones · cut$/);
+    assert.match(await dock(), /v6 → Memory version 4 · 2 active · 3 cuts · 0 tombstones · cut · 0 nodes changed/);
+    assert.match(await flat(page, '#watch-reflections'), /^Reflections in this run · 1 applied · 1 discarded · 1 skipped$/);
     await scrub(page, 10);
     await S.until(page, () => /No state recorded/.test(document.getElementById('working-state-dock').innerText));
-    assert.match(await dock(), /as of step 10 v1 → Memory No state recorded$/);
+    assert.match(await dock(), /as of step 10 v1 → Memory No state recorded/);
     await scrub(page, 60);
     await S.until(page, () => /version 2/.test(document.getElementById('working-state-dock').innerText));
-    assert.match(await dock(), /v2 → Memory version 2 · 1 active · 1 cuts · 1 tombstones · reflection$/);
+    assert.match(await dock(), /v2 → Memory version 2 · 1 active · 1 cut · 1 tombstone · reflection · 1 node changed/);
     assert.equal(await page.$('#agenda-dock'), null);
     await page.click('#dock-version');
     await S.until(page, () => location.hash === '#memory?version=v2');
@@ -335,7 +357,7 @@ test('Memory: a facts-only head opens on World State, with the full version chai
     assert.deepEqual(await page.$$eval('#kb-state .stategroup', n => n.map(g => g.dataset.stateKey)), ['water-course', 'shelter-door', 'food-cache']);
     const water = await flat(page, '[data-state-key="water-course"]');
     assert.match(water, /water-course 2 readings current The stream is frozen over\. state When: while it is below zero Frame #150 also A stream runs past the east wall\./);
-    assert.match(water, /Replaced: fact-water2@v5 \(changed\) → fact-water3/);
+    assert.match(water, /Replaced: fact-water2@v5 \(changed · premise stale\) → fact-water3/);
     assert.match(await flat(page, '#kb-anchors'), /Anchors East wall 3 facts water-course shelter-door Cellar 1 fact food-cache/);
     // A frame another admission recorded names that run and opens it at its step.
     assert.match(await flat(page, '[data-state-key="food-cache"] .fanchor.cross'), /ceil08 · step #12 Open in ceil08/);
@@ -458,10 +480,10 @@ test('Curator: operations, sessions with a detail drawer, honest limits and run-
     await S.ready(page);
     await S.until(page, () => document.querySelectorAll('#cur-sessions tbody tr').length === 5);
     assert.equal(await page.$eval('#app section[data-view]', n => n.getAttribute('aria-label')), 'Curator');
-    assert.match(await flat(page, '#cur-runner'), /Coverage & runner polling curator-runner-status\/2 Cadence 20 \/ 60 steps Lag 20 operations Backlog 20 steps Latest version v7 → Memory Confirmed v6 → Memory/);
+    assert.match(await flat(page, '#cur-runner'), /Coverage & runner stopped for the rest of the admission curator-runner-status\/2 Cadence 20 \/ 60 steps Lag 20 operations Backlog 20 steps Latest version v7 → Memory Confirmed v6 → Memory/);
     assert.match(await flat(page, '#cur-spend'), /\$1\.23 proxy-accounted · 4\/5 settled incomplete Ingestion \$0\.98 · 3 sessions Interleaved hygiene \$0\.25 · 2 sessions Hygiene share 20\.6% Tiers applied flex 4 · default 1 Flex 429 deferrals 1/);
     assert.match(await flat(page, '#cur-limits'), /^Run cap \$5\.00 Session cap \$1\.00 Service tier flex Deferral limit 3 Hygiene share cap 40%$/);
-    assert.match(await flat(page, '#cur-hygiene'), /2 passes 1 consecutive failures · 1 failed in all Enabled yes Host wall watch 7 m 00 s Pass cap \$0\.20/);
+    assert.match(await flat(page, '#cur-hygiene'), /2 passes 0 consecutive failures · 0 failed in all Enabled yes Host wall watch 7 m 00 s Pass cap \$0\.20/);
     // The sessions table is above the fold.
     assert.ok(await page.$eval('#cur-sessions', n => n.getBoundingClientRect().top < innerHeight));
     const deferred = await flat(page, '[data-session="session-h-002-1"]');
@@ -471,6 +493,7 @@ test('Curator: operations, sessions with a detail drawer, honest limits and run-
     const drawer = await flat(page, '#cur-session-drawer');
     for (const pattern of [/Tokens prompt 36,000/, /Tool calls Calls 14 Failed 1/, /knowledge_query 6/, /Sandbox Stopped flex-capacity-deferred/, /HTTP 429 · 200/])
       assert.match(drawer, pattern);
+    assert.match(await flat(page, '#cur-ledger'), /200 429 \/ rate_limit_exceeded/);
     assert.match(await flat(page, '#cur-ledger'), /6 rows, 2 not shown\./);
     assert.ok(await page.evaluate(() => document.getElementById('cur-session-drawer').getBoundingClientRect().top >= document.querySelector('header.ctl').getBoundingClientRect().bottom), 'below the bar');
     await page.keyboard.press('Escape');
@@ -484,6 +507,8 @@ test('Curator: operations, sessions with a detail drawer, honest limits and run-
     await page.click('#cur-wal > summary');
     await S.until(page, () => document.querySelector('#cur-wal dl'));
     assert.match(await flat(page, '#cur-wal'), /Hold 12 ms Transaction 34 ms Staging 210 ms/);
+    await click(page, '.runnerbox > summary');
+    assert.match(await flat(page, '[data-runner-facts]'), /Stop reason flex-capacity-deferred Last read error SnapshotError: read timed out Consecutive Flex deferrals 3 Unexamined tail 20 steps as of the last read/);
     await page.click('#cur-grooming > summary');
     await S.until(page, () => document.getElementById('cur-grooming-none'));
     // An archived runner status records no limits: none are shown, and the grooming receipt of that admission is.
@@ -506,11 +531,12 @@ test('Diagnostics: four cards, honest spend parts, the context chart, costliest 
     assert.equal(await page.$eval('#app section[data-view]', n => n.getAttribute('aria-label')), 'Diagnostics');
     assert.deepEqual(await page.$$eval('.kpi', n => n.map(x => x.id)), ['kpi-spend', 'kpi-context', 'kpi-routing', 'kpi-custody']);
     const spend = await flat(page, '#kpi-spend');
-    assert.match(spend, /^Loop spend \$\d\.\d\d player \+ curator partial recorded host trace player open curator incomplete Player provider-reported \$\d\.\d\d of \$5\.00/);
+    assert.match(spend, /^Loop spend \$\d\.\d\d player \+ reflection \+ curator partial recorded host trace host open curator incomplete unpriced Player \+ reflection subtotal provider-reported \$\d\.\d\d of \$5\.00/);
+    assert.match(spend, /Player priced subtotal \$\d\.\d\d Reflection priced subtotal \$0\.18 Unpriced or in flight 0 player · 1 reflection/);
     assert.match(spend, /Curator ingestion proxy-accounted \$0\.98 Interleaved hygiene proxy-accounted \$0\.25 Curator total \$1\.23 · 4\/5 settled Boundary grooming proxy-accounted recorded outside admission Configured-rate estimate \$3\.98/);
     assert.doesNotMatch(spend, /recall|\$0\.00/i, 'no recall row on a run that made no recall request, and no silent zero');
     assert.match(await page.$eval('#kpi-spend [data-exact]', n => n.dataset.exact), /^\d\.\d{4}$/, 'the exact provider text is kept');
-    assert.match(await flat(page, '#kpi-context'), /32\.8k tok p50 prompt · max 49\.9k · latest 35\.0k .*Cache hit share 93\.1% Applied cuts 5 · 4 covered · 1 uncovered \(#1037\) · 1 rescue Held back 2 Coverage waits 2 · longest \d+ s · peak 63\.2k tok · 1 holding now Tail notices 2 Knowledge deliveries 11 · head v6/);
+    assert.match(await flat(page, '#kpi-context'), /32\.8k tok p50 prompt · max 49\.9k · latest 35\.0k .*Player cache hit share 93\.1% Reflection cache hit share 75\.0% Applied cuts 5 · 4 covered · 1 uncovered \(#1037\) · 1 rescue Held back 2 Coverage waits 2 · longest \d+ s · peak 63\.2k tok · 1 holding now Tail notices 2 Knowledge deliveries 11 · head v6/);
     assert.match(await flat(page, '#kpi-routing'), /endpoint-a most responses .*Player tier default \d+ · flex \d+ Curator tier flex 4 · default 1 Requests \d+ player · 2 reflection input latency p50 433 · p95 1698 ms/);
     assert.match(await flat(page, '#kpi-custody'), /2\.11 game h censored \(budget\) derived live The custodian writes its receipt when the run ends\. Evaluator core 4/);
     assert.match(await flat(page, '#ctx-legend'), /^5 applied cuts \(1 uncovered\) · 2 coverage waits · 1 handoff$/);
@@ -540,7 +566,7 @@ test('Diagnostics: four cards, honest spend parts, the context chart, costliest 
     // The costliest requests come from the viewer's ranking over every request.
     await page.click('#more-requests > summary');
     await S.until(page, () => document.querySelector('#top-costliest tbody tr'));
-    assert.match(await flat(page, '#top-costliest tbody tr:first-child'), /^request-100 #100 .* \$0\.2500 recorded provider$/);
+    assert.match(await flat(page, '#top-costliest tbody tr:first-child'), /^request-100 player #100 .* \$0\.2500 recorded provider$/);
     assert.equal(await page.$$eval('#top-costliest tbody tr', n => n.length), 15);
     // Every metric reads as words: a recorded object is never raw JSON, and core=4 metrics are grouped.
     await page.click('#more-metrics > summary');
@@ -563,7 +589,8 @@ test('Diagnostics: four cards, honest spend parts, the context chart, costliest 
 
 test('Diagnostics: each part of the spend keeps its basis, and a combined figure is whole only when every part is closed', {timeout: 45000}, async () => {
   const page = await openPage(`${fx.url}#diagnostics`, {width: 1440});
-  const closedPlayer = {reported_cost_usd: '3.6427473', spent_usd: '3.6427473', spend_complete: true, unpriced_requests: 0, unpriced_recall_requests: 0};
+  const closedPlayer = {reported_cost_usd: '3.6427473', spent_usd: '3.6427473', spend_complete: true, reflection_requests: 0,
+    unpriced_requests: 0, unpriced_player_requests: 0, unpriced_recall_requests: 0, unpriced_reflection_requests: 0};
   const closedCurator = {sessions_total: 2, sessions_settled: 2, sessions_unsettled: 0, spent_usd: '1.5', unsettled_requests: 0, spend_complete: true,
     ingestion_usd: '1.2', hygiene_usd: '0.3', hygiene_share: 0.2, ingestion_sessions: 1, hygiene_sessions: 1, applied_tiers: {flex: 2}, deferrals: 0};
   const groomed = {source_status: 'available', status: 'completed', reason: null, spent_usd: '0.36140535', spend_complete: true, published_before: 'v31', published_after: 'v33', stale_records: 0};
@@ -593,7 +620,7 @@ test('Diagnostics: each part of the spend keeps its basis, and a combined figure
     await shows(closedPlayer, {...closedCurator, spent_usd: null, ingestion_usd: null, hygiene_usd: null, spend_complete: false, sessions_settled: 0}, groomed, '$4.00', true, 'Curator ingestion proxy-accounted Unavailable .*Curator total Unavailable · 0/2 settled');
     await shows(closedPlayer, {...closedCurator, hygiene_usd: null, hygiene_sessions: 0}, groomed, '$5.50', false, 'Interleaved hygiene proxy-accounted none · no hygiene pass');
     await shows(closedPlayer, null, groomed, '$4.00', true, 'Curator ingestion proxy-accounted no session recorded');
-    await shows({...closedPlayer, spend_complete: false, unpriced_requests: 1}, closedCurator, groomed, '$5.50', true, 'player open .*Player subtotal provider-reported \\$3\\.64 .*Unpriced or in flight 1 player · 0 recall');
+    await shows({...closedPlayer, spend_complete: false, unpriced_requests: 1, unpriced_player_requests: 1}, closedCurator, groomed, '$5.50', true, 'player open .*Player subtotal provider-reported \\$3\\.64 .*Unpriced or in flight 1 player · 0 recall');
     await shows({...closedPlayer, recall_requests: 3}, closedCurator, groomed, '$5.50', false, 'player \\+ recall \\+ curator .*Player \\+ recall provider-reported \\$3\\.64');
     await shows({...closedPlayer, reported_cost_usd: null}, closedCurator, groomed, '—', true, 'no combined figure .*Player provider-reported Unavailable .*\\$1\\.50 .*\\$0\\.36');
     assert.doesNotMatch(await text(page, '#kpi-spend'), /\$0\.00/);
@@ -705,7 +732,7 @@ test('All runs: the lineage, its admissions read on request, and the stores the 
     assert.ok((await fx.state()).view_requests.filter(r => r.endsWith('/summary')).length >= before + 3, 'each admission\'s summary is read once opened');
     const rows = await page.$$eval('#lineage-ceiling-line tbody tr', n => n.map(r => r.innerText.replace(/\s+/g, ' ').trim()));
     assert.match(rows[0], /^a01 · ceil07 final 0\.61 0\.61 ~\$\d\.\d\d est — —$/);
-    assert.match(rows[2], /^a03 · ceil09 live 2\.11 2\.75 \$\d\.\d\d v6 —$/);
+    assert.match(rows[2], /^a03 · ceil09 live 2\.11 2\.75 \$\d\.\d\d v6 version 4 · 2 active · 3 cuts · 0 tombstones$/);
     await page.click('#lineage-ceiling-line tbody tr:nth-child(2) button.link');
     await S.until(page, session => location.hash === '#watch' && document.getElementById('runpick').value === session, S.SESSIONS.ceil08);
     assert.deepEqual(page.problems, []);
@@ -843,7 +870,7 @@ test('recorded reader keeps delivery, reports, operation and outcome distinct on
     const entry = await text(page, '[data-reader-entry]');
     for (const expected of [/Kind: state · scope: world \(ruleset: standard\) · state: active · needs review · tags: passage/,
       /Links: see_also fact-other · cited frames: c6c09be0b7d43fba2839147651a4f6a5-2/, /Anchor: Entry/, /When: when the gate is open/,
-      /Replaces passage-before \(changed\)/, /09:20 \(1 step earlier\)/, /Depiction c6c09be0b7d43fba2839147651a4f6a5-2 · 09:20/])
+      /Replaces passage-before \(changed · premise uncertain\)/, /09:20 \(1 step earlier\)/, /Depiction c6c09be0b7d43fba2839147651a4f6a5-2 · 09:20/])
       assert.match(entry, expected);
     assert.doesNotMatch(entry, /source IDs/, 'a current entry names its frames only as citations');
     assert.equal(await S.overflow(page), 0);

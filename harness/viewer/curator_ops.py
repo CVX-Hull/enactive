@@ -7,6 +7,7 @@ from decimal import Decimal
 import json
 import math
 from pathlib import Path
+import re
 import stat
 import threading
 
@@ -21,6 +22,9 @@ MAX_SESSIONS = 500
 CACHED_RUNS = 8
 SESSION_FILES = ('summary.json', 'proxy-start.json', 'proxy-close.json', 'proxy-ledger.jsonl')
 TIERS = ('default', 'priority', 'flex')
+# Recorded curator lifecycle values. The viewer does not import the curator.
+FLEX_DEFERRED = 'flex-capacity-deferred'
+FLEX_DEFERRED_EXIT_CODE = 76
 
 
 def _safe(value):
@@ -92,6 +96,38 @@ class Ledger:
     tiers: Counter
 
 
+def _recorded_error(value):
+    """Read an error from a retained JSON envelope or a data line of a recorded SSE payload."""
+    documents = (value,) if value.lstrip().startswith('{') else (
+        line[5:].strip() for line in value.splitlines() if line.startswith('data:'))
+    for document in documents:
+        if document == '[DONE]':
+            break
+        try:
+            error = _response_error(_object(_object(json.loads(document)).get('error')))
+        except (ValueError, RecursionError):
+            break
+        if error is not None:
+            return error
+    return None
+
+
+def _response_error(value):
+    """Project only the code and type from a recorded error."""
+    if isinstance(value, str):
+        return _recorded_error(value)
+    if not isinstance(value, dict):
+        return None
+    error = _object(value.get('error')) or value
+    code = error.get('error_code', error.get('code'))
+    kind = (error.get('error_type') or _object(error.get('metadata')).get('error_type') or error.get('type'))
+    if isinstance(code, str) and re.fullmatch(r'[1-5][0-9]{2}', code):
+        code = int(code)
+    code = code if type(code) is int and 100 <= code <= 599 else None
+    kind = kind if isinstance(kind, str) and re.fullmatch(r'[a-z][a-z0-9_]{0,63}', kind) else None
+    return dict(code=code, type=kind) if code is not None or kind is not None else None
+
+
 def _ledger(run_dir, parts, *, detail=False):
     state, _, data = read_rooted(run_dir, *parts, 'proxy-ledger.jsonl')
     if state != 'available':
@@ -123,6 +159,7 @@ def _ledger(run_dir, parts, *, detail=False):
             if isinstance(row.get('tokens'), dict):
                 item['tokens'] = _fields(row['tokens'], ('prompt', 'completion', 'cached', 'cache_write', 'reasoning',
                                                         'prompt_tokens', 'completion_tokens', 'total_tokens'))
+            item['response_error'] = _response_error(row.get('response_error')) or _response_error(row.get('error'))
             items.append(item)
     return Ledger(items, total, usd_sum(amounts) if amounts or not unpriced else None, unpriced, tiers)
 
@@ -166,12 +203,13 @@ def _compact(run_dir, group, label):
     tiers = {tier for tier in _list(summary.get('applied_service_tiers')) if tier in TIERS} | set(ledger.tiers)
     host_end = _fields(summary['host_end'], ('reason', 'ok')) if isinstance(summary.get('host_end'), dict) else None
     deferrals = count(summary.get('deferrals'))
-    close_reason = _object(summary.get('sandbox')).get('stopped')
+    sandbox = _object(summary.get('sandbox'))
+    deferred = (sandbox.get('stopped') == FLEX_DEFERRED or sandbox.get('returncode') == FLEX_DEFERRED_EXIT_CODE
+                or host_end is not None and host_end['reason'] == FLEX_DEFERRED)
     raw_statuses = _list(summary.get('model_status'))
     statuses = [v for x in raw_statuses[:12] if (v := _scalar(x)) is not None]
     saw_429 = any(v == 429 and type(v) is int for v in raw_statuses)
-    if deferrals is None and (close_reason == 'flex-capacity-deferred'
-                              or host_end is not None and host_end['reason'] == 'flex-capacity-deferred'):
+    if deferrals is None and deferred:
         deferrals = 1
     elif deferrals is None and host_end is not None and host_end['reason'] is not None and not saw_429:
         deferrals = 0
@@ -184,7 +222,8 @@ def _compact(run_dir, group, label):
                             'requested_service_tier', 'requests', 'published_before', 'published_after')),
         cost_usd=None if amount is None else usd_text(amount), cap_usd=_money(summary.get('cap_usd', start.get('cap_usd'))),
         settled=settled, unsettled_requests=unsettled, applied_service_tiers=sorted(tiers), deferrals=deferrals,
-        model_status=statuses,
+        model_status=statuses, flex_deferred=deferred and not any(
+            _object(v).get('status') in ('published', 'unknown') for v in _list(summary.get('verdicts'))),
         verdicts_summary=_outcomes(summary), drafts_summary=_drafts_summary(summary), host_end=host_end)
     return row
 
@@ -202,6 +241,8 @@ _cache: OrderedDict[Path, tuple[tuple, SessionIndex]] = OrderedDict()
 
 def _session_failed(row: dict) -> bool:
     """Match runner terminal failure classification across aborted, error, failed host end, and rejected verdicts."""
+    if row['flex_deferred']:
+        return False
     if row['session_state'] in ('aborted', 'failed'):
         return True
     if isinstance(row['run_state'], str) and row['run_state'].startswith('error:'):
@@ -349,7 +390,11 @@ def _detail(summary):
     proxy = _fields(summary.get('proxy'), ('entries', 'charged_usd', 'max_reserved_usd', 'refusals', 'forwarded',
         'cap_refused', 'usage_missing', 'settled', 'unsettled_requests', 'pending_reserved_usd', 'revoked', 'breaches', 'receipt_error'))
     proxy['refusal_reasons'] = _strings(_object(summary.get('proxy')).get('refusal_reasons'))
-    return dict(tokens=tokens, tool_calls=tools, sandbox=sandbox, errors=_strings(summary.get('errors')),
+    errors = _list(summary.get('errors'))[:LIST_LIMIT]
+    return dict(tokens=tokens, tool_calls=tools, sandbox=sandbox,
+                errors=_strings([value for value in errors if isinstance(value, str)
+                                 and not value.lstrip().startswith(('{', 'data:', 'event:', ':'))]),
+                response_errors=[error for value in errors if (error := _response_error(value)) is not None],
                 refused=_strings(summary.get('refused')), verdicts=verdicts,
                 drafts={k: [_fields(v, ('id', 'draft_id', 'reason')) if isinstance(v, dict) else _safe(v)
                             for v in _list(drafts.get(k))[:LIST_LIMIT]] for k in ('created', 'renewed', 'refused')},
