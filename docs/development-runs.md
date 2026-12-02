@@ -177,3 +177,26 @@ curator stayed at its baseline after an upstream rate limit on each admission.
 | wave2-validation-1115-a01 | wave2-validation | S2 | budget | 1.72 | 424 | 21 | 5.0 | 1 · 0.96 h | 50% | 42% | 8% | 21 | 0.0064 | 26% |
 | wave2-validation-1115-a02 | wave2-validation | S2 | operator_stop | 0.95 | 171 | 2 | 6.5 | 0 · 0.00 h | 64% | 46% | 18% | 11 | 0.0065 | 26% |
 <!-- /evaluate-table -->
+
+## Fresh-world Wave 2 live validation (#1128)
+
+The three admissions at `617a7cfe` ended Partial (`4` Pass, `1` Fail, `1`
+Unverified): they verified live `curator-knowledge/6` publication (`v0`→`v19`,
+`139` `curator-fact/7` records), nine covered `#1118` cuts (`uncovered_turns: 0`),
+Strategic Board byte-for-byte transport across actor handoff and two `0 s` CLI
+Resumes (with seven intermediate cut digests unverified independently), an
+`ok`→`stale` delivered-knowledge premise transition with predecessor-blocker
+reassessment, `23/23` usable live reflections with spend isolation, and
+custody/provenance, while failing the `#1120` curator-hygiene row on two
+exercised sub-checks (coarse `mara-vale` temporal alignment closing at exclusive
+step `106` over step-85 frame `-3302` and one ungrounded cross-window synthesis
+edge resolving `stale` with `needs_review: true`).
+[Acceptance record](acceptance/2026-12-01-wave2-live-validation-1128.md) · [Run ledger](../data/evaluation/runs.jsonl)
+
+<!-- evaluate-table study=1128 lineage=wave2-validation-1128 core=4 binding=cdda:3 -->
+| Run | Arm | Start | End | Game h | Decisions | Setup | Routine pace | Long activities | Out of play | UI | Interruptions | Longest stall | $ / decision | Large rewrites |
+| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| wave2-validation-1128-a01 | wave2-validation | S2 | operator_stop | 6.51 | 370 | 32 | 4.0 | 4 · 5.70 h | 70% | 55% | 15% | 22 | 0.0064 | 22% |
+| wave2-validation-1128-a02 | wave2-validation | S2 | operator_stop | 15.93 | 164 | 1 | 3.0 | 8 · 15.51 h | 77% | 61% | 17% | 29 | 0.0084 | 16% |
+| wave2-validation-1128-a03 | wave2-validation | S2 | operator_stop | 0.01 | 23 | 1 | 0.4 | 0 · 0.00 h | 77% | 64% | 14% | 8 | 0.0083 | 21% |
+<!-- /evaluate-table -->
