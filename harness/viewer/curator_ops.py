@@ -119,7 +119,9 @@ def _response_error(value):
     if not isinstance(value, dict):
         return None
     error = _object(value.get('error')) or value
-    code = error.get('error_code', error.get('code'))
+    code = error.get('error_code')
+    if code is None:
+        code = error.get('code')
     kind = (error.get('error_type') or _object(error.get('metadata')).get('error_type') or error.get('type'))
     if isinstance(code, str) and re.fullmatch(r'[1-5][0-9]{2}', code):
         code = int(code)

@@ -532,7 +532,7 @@ test('Diagnostics: four cards, honest spend parts, the context chart, costliest 
     assert.deepEqual(await page.$$eval('.kpi', n => n.map(x => x.id)), ['kpi-spend', 'kpi-context', 'kpi-routing', 'kpi-custody']);
     const spend = await flat(page, '#kpi-spend');
     assert.match(spend, /^Loop spend \$\d\.\d\d player \+ reflection \+ curator partial recorded host trace host open curator incomplete unpriced Player \+ reflection subtotal provider-reported \$\d\.\d\d of \$5\.00/);
-    assert.match(spend, /Player priced subtotal \$\d\.\d\d Reflection priced subtotal \$0\.18 Unpriced or in flight 0 player · 1 reflection/);
+    assert.match(spend, /Player priced subtotal \$\d\.\d\d Reflection priced subtotal \$0\.02 Unpriced or in flight 0 player · 1 reflection/);
     assert.match(spend, /Curator ingestion proxy-accounted \$0\.98 Interleaved hygiene proxy-accounted \$0\.25 Curator total \$1\.23 · 4\/5 settled Boundary grooming proxy-accounted recorded outside admission Configured-rate estimate \$3\.98/);
     assert.doesNotMatch(spend, /recall|\$0\.00/i, 'no recall row on a run that made no recall request, and no silent zero');
     assert.match(await page.$eval('#kpi-spend [data-exact]', n => n.dataset.exact), /^\d\.\d{4}$/, 'the exact provider text is kept');

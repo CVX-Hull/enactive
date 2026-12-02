@@ -40,7 +40,7 @@ def actor_at(seq: int) -> str:
 
 
 def cost(seq: int) -> str:
-    return '0.2500' if seq == 100 else f'{0.0125 + (seq % 7) * 0.001:.4f}'
+    return '0.2500' if seq == 100 else '0.0500' if seq == 6 else f'{0.0125 + (seq % 7) * 0.001:.4f}'
 
 
 def spent(steps: list[dict]) -> str:
@@ -253,9 +253,9 @@ def host_telemetry(steps: list[dict]) -> dict:
     active = [w for w in found if w['active']]
     latest = applied[-1]
     delivered = [v for seq, v in ((2, 'v1'), (60, 'v2'), (170, 'v6')) if seq <= last]
-    total = f'{float(spent(steps)) + .18:.4f}'
+    total = f'{float(spent(steps)) + .02:.4f}'
     return dict(telemetry_version=14, reflection_requests=2, reported_cost_usd=total, spent_usd=total,
-        player_reported_cost_usd=spent(steps), reflection_reported_cost_usd='0.1800',
+        player_reported_cost_usd=spent(steps), reflection_reported_cost_usd='0.0200',
         player_requests=last, recall_requests=0, unpriced_requests=1, unpriced_player_requests=0, unpriced_reflection_requests=1,
         unpriced_recall_requests=0, spend_complete=False, response_by_endpoint={'endpoint-a': last - 4, 'endpoint-b': 4},
         latest_provider='endpoint-b',     # the last to answer is not the most frequent
@@ -335,7 +335,7 @@ def telemetry(steps: list[dict], summary: dict, recorded: bool) -> dict:
         found = [dict(w, start_index=position.get(w['start_request_id']), end_index=position.get(w['end_request_id']),
             start_seq=int(w['start_request_id'].split('-')[1]), end_seq=int(w['end_request_id'].split('-')[1])) for w in waits(steps)]
         handoffs = [dict(actor=ACTOR2, index=r['index'], seq=r['seq'], wall=r['wall']) for r in rows if r['seq'] == HANDOFF + 1]
-        for seq, price in ((50, '0.1800'), (55, None)):
+        for seq, price in ((50, '0.0200'), (55, None)):
             rows.append(dict(index=len(rows), request_id=f'reflection-{seq}', actor=actor_at(seq), seq=None,
                 wall=steps[seq - 1]['wall'], prompt_tokens=400, cache_read=300, cache_write=0, output_tokens=10,
                 reported_provider='endpoint-a', reported_cost_usd=price, estimated_dollars=0.001,
