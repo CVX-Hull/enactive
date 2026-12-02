@@ -2430,6 +2430,21 @@
       },
       "visibility": "private"
     },
+    "wave2-behavioral-deep-dive-2026-12-02": {
+      "availability": "present",
+      "bytes": 74587,
+      "cited_by": [
+        "docs/acceptance/2026-12-02-wave2-behavioral-comparative-deep-dive.md"
+      ],
+      "files": 6,
+      "manifest_sha256": "990a50e452e1950a5311d3880a2573cbb4256fac233a4e1e77b0e89e066cbc79",
+      "note": "Three parallel clean-context explorer briefs and reports for the $0 Wave 2 behavioral and comparative deep dive (#1104, #1115, #1128 vs #1060, #1084)",
+      "sources": {
+        "briefs": ".runtime/wave2-behavioral-deep-dive/briefs@1a828234",
+        "reports": ".runtime/wave2-behavioral-deep-dive/reports@1a828234"
+      },
+      "visibility": "private"
+    },
     "wave2-validation-1104-admission-01": {
       "availability": "present",
       "bytes": 60245666,
