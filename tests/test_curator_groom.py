@@ -11,6 +11,7 @@ import pytest
 
 from harness.curator.gate import COVERAGE, gate
 from harness.curator.knowledge import Repository
+from harness.curator.runner import FLEX_DEFERRED
 from tests.curator_trace import SESSION_ID, make_long_session
 from tools.curator_host import groom, shadow
 
@@ -106,6 +107,8 @@ GOOD = dict(run_state='completed', proxy=dict(settled=True, revoked=False, breac
     (dict(session_state='aborted', stale_records=2), 'session-not-sealed'),
     (dict(sandbox=dict(survivors=[], stopped='provider-error'), stale_records=2), 'provider-error'),
     (dict(sandbox=dict(survivors=[], stopped='provider-error'), stale_records=0), 'provider-error'),
+    (dict(sandbox=dict(survivors=[], stopped=FLEX_DEFERRED), stale_records=2), FLEX_DEFERRED),
+    (dict(sandbox=dict(survivors=[7], stopped=FLEX_DEFERRED)), FLEX_DEFERRED),
     (dict(sandbox=dict(survivors=[7], stopped=None), stale_records=None), 'cleanup-unconfirmed'),
 ])
 def test_failure_reason_checks_stale_citations_after_every_session_failure(changes, reason):
@@ -155,6 +158,15 @@ def test_a_provider_error_is_reported_before_remaining_stale_citations(tmp_path,
     assert groom.main(args) == 1
     summary = result(out)
     assert (summary['status'], summary['reason'], summary['stale_records']) == ('failed', 'provider-error', 1)
+
+
+def test_flex_capacity_deferral_fails_even_with_clean_grooming_closeout(tmp_path, boundary, monkeypatch):
+    repo, out, args = boundary
+    publish(tmp_path, repo, 'v0', ADMISSION)
+    stand_in(monkeypatch, lambda _repo: sealed_session('v1', sandbox=dict(survivors=[], stopped=FLEX_DEFERRED)))
+    assert groom.main(args) == 1
+    summary = result(out)
+    assert (summary['status'], summary['reason'], summary['stale_records']) == ('failed', 'flex-capacity-deferred', 0)
 
 
 def test_advisory_review_flags_without_stale_citations_complete(tmp_path, boundary, monkeypatch):

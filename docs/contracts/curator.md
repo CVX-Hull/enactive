@@ -547,10 +547,11 @@ last published admission, and writes `grooming-summary.json`.
 
 A failure reason is the session error, `unresolved-result`, `proxy-unsettled`,
 `proxy-revoked-or-breached`, `cap-reached`, `session-not-sealed`, `provider-error`,
-`cleanup-unconfirmed`, `stale-citations-unreadable` or `stale-citations-remain`.
-When a session stops on a local spend refusal or a provider error after earlier
-validated submissions already published, `status` is `failed` while `published_after`
-reflects the published version. A clean rejection that leaves no stale citations
+`flex-capacity-deferred`, `cleanup-unconfirmed`, `stale-citations-unreadable` or
+`stale-citations-remain`.
+When a session stops on a local spend refusal, a provider error or a flex
+capacity deferral after earlier validated submissions already published,
+`status` is `failed` while `published_after` reflects the published version. A clean rejection that leaves no stale citations
 completes.
 
 ## Drafts
