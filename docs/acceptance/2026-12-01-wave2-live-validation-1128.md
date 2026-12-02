@@ -3,7 +3,7 @@ owner: lead
 status: historical
 kind: measurement
 date: '2026-12-01'
-scope: 'Integrated live curated Wave 2 validation (#1128) at 617a7cfe across three admissions (Wakpala / Mara Vale, 22.45 h continuous play): 4 Pass, 1 Fail (#1120 curator hygiene), 1 Partial/Unverified (Board per-cut SHA-256 on 7 intermediate cuts) — #387 and #136 core remain open under the frozen all-six rule, at $4.787289000 reported / $4.936087750 conservative exposure'
+scope: 'Integrated live curated Wave 2 validation (#1128) at 617a7cfe across three admissions (Wakpala / Mara Vale, 22.45 h continuous play): 4 Pass, 1 Fail (#1120 curator hygiene), 1 Unverified (Board per-cut SHA-256 on 7 intermediate cuts) — #387 and #136 core remain open under the frozen all-six rule, at $4.787289000 reported / $4.936087750 conservative exposure'
 ---
 
 # Fresh-world integrated live curated Wave 2 validation (#1128)
