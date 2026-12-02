@@ -2527,6 +2527,70 @@
       },
       "visibility": "private"
     },
+    "wave2-validation-1128-admission-01": {
+      "availability": "present",
+      "bytes": 45821275,
+      "cited_by": [
+        "docs/acceptance/2026-12-01-wave2-live-validation-1128.md"
+      ],
+      "files": 523,
+      "manifest_sha256": "568c655aa715f8831e2f6068ebc891ac1ef9aecacb1317ca667899008c02c494",
+      "note": "Sealed #1128 Admission 1 (wave2-validation-1128-a01, Wakpala / Mara Vale, Actors 001->002, live curation v0->v15, clean exit zero)",
+      "sources": {
+        "config": ".runtime/curator-configs/wave2-validation-1128.json@617a7cfed4a92986ad59ae99895c8b23faea3b64",
+        "run": ".runtime/computer-sessions/wave2-validation-1128-a01@617a7cfed4a92986ad59ae99895c8b23faea3b64"
+      },
+      "visibility": "private"
+    },
+    "wave2-validation-1128-admission-02": {
+      "availability": "present",
+      "bytes": 18795222,
+      "cited_by": [
+        "docs/acceptance/2026-12-01-wave2-live-validation-1128.md"
+      ],
+      "files": 258,
+      "manifest_sha256": "0cd0452d754403c84bc287b2afba59ef66bc4d118923eded9156d9128905607e",
+      "note": "Sealed #1128 Admission 2 (wave2-validation-1128-a02, CLI Resume pinning v15, 0 s reload, overnight sleep & needle crafting, live curation v15->v19, clean exit zero)",
+      "sources": {
+        "config": ".runtime/curator-configs/wave2-validation-1128.json@617a7cfed4a92986ad59ae99895c8b23faea3b64",
+        "run": ".runtime/computer-sessions/wave2-validation-1128-a02@617a7cfed4a92986ad59ae99895c8b23faea3b64"
+      },
+      "visibility": "private"
+    },
+    "wave2-validation-1128-admission-03": {
+      "availability": "present",
+      "bytes": 5282798,
+      "cited_by": [
+        "docs/acceptance/2026-12-01-wave2-live-validation-1128.md"
+      ],
+      "files": 302,
+      "manifest_sha256": "72721458626e57781f179dc8b291e6471b6dc78381832e51bccaed1e9781cf86",
+      "note": "Sealed #1128 Admission 3 (wave2-validation-1128-a03, contingency CLI Resume pinning v19, 0 s reload, ok->stale premise transition & b3 reassessment, clean exit zero) and final curator-knowledge/6 store v0..v19",
+      "sources": {
+        "config": ".runtime/curator-configs/wave2-validation-1128.json@617a7cfed4a92986ad59ae99895c8b23faea3b64",
+        "knowledge": ".runtime/knowledge/wave2-validation-1128/cdda@617a7cfed4a92986ad59ae99895c8b23faea3b64",
+        "run": ".runtime/computer-sessions/wave2-validation-1128-a03@617a7cfed4a92986ad59ae99895c8b23faea3b64"
+      },
+      "visibility": "private"
+    },
+    "wave2-validation-1128-campaign": {
+      "availability": "present",
+      "bytes": 2553646,
+      "cited_by": [
+        "docs/acceptance/2026-12-01-wave2-live-validation-1128.md"
+      ],
+      "files": 140,
+      "manifest_sha256": "b1716878960536b9a3611e6010cb9b15e024c24927d085ba939717dd5f35cf58",
+      "note": "Sealed #1128 campaign build, qualifications, config, cross-family prelaunch review, operator note & live spectator probes, and evaluator SQLite records",
+      "sources": {
+        "build": ".runtime/computer-builds/617a7cfe@617a7cfed4a92986ad59ae99895c8b23faea3b64",
+        "config": ".runtime/curator-configs/wave2-validation-1128.json@617a7cfed4a92986ad59ae99895c8b23faea3b64",
+        "evaluations": ".runtime/campaigns/wave2-validation-1128/evaluations@617a7cfed4a92986ad59ae99895c8b23faea3b64",
+        "operator-note": ".runtime/campaigns/wave2-validation-1128/operator-note@617a7cfed4a92986ad59ae99895c8b23faea3b64",
+        "prelaunch-review": ".runtime/campaigns/wave2-validation-1128/prelaunch-review@617a7cfed4a92986ad59ae99895c8b23faea3b64"
+      },
+      "visibility": "private"
+    },
     "wave3-wave4-validation-963": {
       "availability": "present",
       "bytes": 145752336,
