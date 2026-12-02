@@ -2,7 +2,7 @@
 // handoffs, and the archive behind All runs: forgetting episodes, the container inventory, an archived run's pre-journal
 // memory and the operator's configured curator sources for the whole lineage.
 // Read-only: every value comes from the viewer's routes; anchors open Watch or the original frame.
-import {html, useState, useEffect, Panel, Pv, Waiting, Table, Insufficient, Callout, SubNav, bytes, fmtMoney, pct, shortId, trim, label} from './ui.js';
+import {html, useState, useEffect, Panel, Pv, Waiting, Table, Insufficient, Callout, SubNav, bytes, fmtMoney, pct, shortId, trim, label, plural} from './ui.js';
 import {store, framePath, runPath, selectRun, sessionOf, setCursorSeq, useStore, useView, API} from './data.js';
 import {sourceReadText, toolLabel} from './continuity.js';
 
@@ -89,7 +89,7 @@ export function Handoffs({run}) {
         {title: 'Identity check', render: x => (x.identity_check.checked ? 'error confirmed' : 'none recorded')}]}
         rows=${list} onPick=${i => setSel(i)} selected=${sel} /><//>
     <${Panel} title=${`Handoff at step ${h.seq}`} span="s5" className="handoff-detail">
-      <h3>Carry to the next actor <${Pv} source="recorded" detail="context file" /></h3><pre>${h.carry_text || '(none recorded)'}</pre>
+      ${h.carry_text || !h.working_state_sha256 ? html`<h3>Carry to the next actor <${Pv} source="recorded" detail="context file" /></h3><pre>${h.carry_text || '(none recorded)'}</pre>` : null}
       <p class="note">${(h.carried_ids || []).length} records carried · context ${shortId(h.context_id)}</p>
       ${h.working_state_sha256 ? html`<h3>Sealed working state <${Pv} source="recorded" detail="host trace" /></h3>
         <p class="mono wrapany" data-carried-working-state>${h.working_state_sha256}</p>` : h.carried_agenda ? html`
@@ -174,9 +174,19 @@ function prefixText(prefix) {
   return `${end} · unknown past the restore of ${known(prefix.restore, 'version')} to ${known(prefix.restore, 'restored_from')} (versions counted through ${known(prefix.restore, 'counted_through')})`;
 }
 
-/** Every figure of the status file. `data` is the one response the Memory tab's curator strip also shows. */
-export function RunnerDetail({data, error}) {
+function RunnerSignals({status}) {
+  const steps = status.unexamined_steps;
+  return html`<dt>Stop reason</dt><dd class="wrapany">${known(status, 'stop_reason')}</dd>
+    <dt>Last read error</dt><dd class="wrapany">${known(status, 'look_error')}</dd>
+    <dt>Consecutive Flex deferrals</dt><dd>${known(status.failures, 'flex_deferrals', 'not recorded')}</dd>
+    <dt>Unexamined tail</dt><dd>${typeof steps === 'number' ? `${plural(steps, 'step')} as of the last read`
+      : steps === null ? 'recorded at stop' : 'unknown'}</dd>`;
+}
+
+/** The status highlights in the card, and the full status below the snapshot timings. */
+export function RunnerDetail({data, error, compact = false}) {
   const s = data?.status;
+  if (compact) return s ? html`<${RunnerSignals} status=${s} />` : null;
   const confirmed = s && s.last_confirmed;
   const latest = s && s.latest_version;
   const failures = s && s.failures;
@@ -200,7 +210,7 @@ export function RunnerDetail({data, error}) {
         <dt>Unconfirmed publications</dt><dd>${known(s, 'unconfirmed')}</dd>
         <dt>Session in flight</dt><dd class="wrapany">${s.current === null ? 'none' : !s.current || s.current === 'unknown' ? 'unknown' : `${windowText(s.current.window)} · started ${wallText(s.current.started_wall)}`}</dd>
         <dt>Consecutive failures</dt><dd>${!failures || failures === 'unknown' ? 'unknown' : `${known(failures, 'sessions')} sessions · ${known(failures, 'snapshots')} snapshots`}</dd>
-        <dt>Stop reason</dt><dd class="wrapany">${known(s, 'stop_reason')}</dd>
+        <${RunnerSignals} status=${s} />
         <dt>Status written</dt><dd>${wallText(s.updated_wall)} · read by the viewer ${wallText(data.read_wall)}</dd></dl>
       <h3>Examined ranges</h3>${!examined || examined.items === 'unknown' ? html`<p>Examined ranges unknown.</p>` : examined.items === null ? html`<p>No examined ranges recorded.</p>` : html`<${Table} columns=${[{title:'Range', render:r => windowText(r.window)}, {title:'Outcome', render:r => known(r, 'outcome')}, {title:'Cursor advanced', render:r => r.advanced === true ? 'yes' : r.advanced === false ? 'no' : 'unknown'}, {title:'Started', render:r => wallText(r.started_wall)}, {title:'Ended', render:r => wallText(r.ended_wall)}]} rows=${rows} empty="No range examined yet." />${examined.omitted ? html`<p class="note">The ${examined.omitted} earliest of ${examined.total} ranges are not shown.</p>` : null}`}
       ${unexamined && unexamined.items === 'unknown' ? html`<h3>Left unexamined</h3><p>Unknown.</p>` : unexamined && Array.isArray(unexamined.items) ? html`<h3>Left unexamined</h3>${unexamined.items.length ? unexamined.items.map(r => html`<p class="wrapany">actor ${known(r, 'actor')} · steps ${known(r, 'first')}–${known(r, 'last')}</p>`) : html`<p>None as of the last read.</p>`}` : null}
@@ -399,9 +409,11 @@ export function conditionText(when) {
   return [when.note, ...Object.entries(when.requires || {}).map(([k, v]) => `${label(k)}: ${v}`)].filter(Boolean).join(' · ');
 }
 
+export const replacementText = row => `${label(row.reason || 'replaced')}${row.premise ? ` · premise ${row.premise}` : ''}`;
+
 export function Replacements({history, id}) {
   const rows = Object.entries(history?.replaced || {}).filter(([, row]) => row.by.includes(id));
-  return rows.length ? html`<p class="note wrapany">Replaces ${rows.map(([from, row]) => `${from} (${label(row.reason)})`).join(', ')}</p>` : null;
+  return rows.length ? html`<p class="note wrapany">Replaces ${rows.map(([from, row]) => `${from} (${replacementText(row)})`).join(', ')}</p>` : null;
 }
 
 function RecordedMarker({value}) {
@@ -451,7 +463,8 @@ function QueryHits({hits, choose}) {
 /** A `player_source` call names the real frame and the alias the player saw; the alias is never a link. */
 function SourceRead({call}) {
   if (call.tool !== 'player_source') return null;
-  return html`<p class="wrapany" data-source-read>Source re-read: ${call.source_id || 'frame unavailable'} · <span class="tag alias">${sourceReadText(call)}</span> <span class="tag quiet">non-clickable</span></p>`;
+  return html`<p class="wrapany" data-source-read>Source re-read: ${call.source_id || 'frame unavailable'} · <span class="tag alias">${sourceReadText(call)}</span>
+    ${typeof call.non_clickable === 'boolean' ? html` <span class="tag quiet">${call.non_clickable ? 'non-clickable' : 'clickable'}</span>` : null}</p>`;
 }
 
 export function RecordedKnowledge() {
@@ -494,7 +507,7 @@ export function RecordedKnowledge() {
       <h3>Recorded calls and results</h3>${data.calls.length ? data.calls.map(c => html`<details data-call=${c.tool}><summary class="wrapany">${c.tool} (${toolLabel(c.tool)}) · ${c.status} · ${c.request_id || 'request unavailable'}${c.player_alias ? ` · player saw as ${c.player_alias}` : ''}</summary>
         <${SourceRead} call=${c} />
         <p class="wrapany">Call: ${c.tool_call_id || 'unavailable'} · intent (unverified): ${c.intent || 'unavailable'} · cites: ${c.cites.join(', ') || 'none recorded'}</p>
-        ${c.history ? html`<p>Explicit history read · ${label(c.history.by)} · ${plural(c.history.record_count, 'record')}${c.history.more ? ' · more available' : ''} · ${c.history.outcome}</p>` : html`
+        ${c.history ? html`<p class="wrapany">Explicit history read · ${label(c.history.by)} · version ${c.history.version ?? 'unavailable'} · ${plural(c.history.record_count, 'record')}${c.history.more ? ' · more available' : ''} · ${c.history.outcome}</p>` : html`
         <p class="wrapany">Query: ${c.query || 'unavailable'} · returned IDs: <${EntryButtons} ids=${c.returned_ids} choose=${choose} />${c.result.resolution ? ` · resolution: ${label(c.result.resolution)}${c.result.resolved_from ? ` (${c.result.resolved_from})` : ''}` : ''} · operation: ${c.operation_id || 'unavailable'}</p>`}
         ${c.returned_hits?.length ? html`<${QueryHits} hits=${c.returned_hits} choose=${choose} />` : null}
         <p class="wrapany">Tool result status: ${c.result.status || 'unavailable'} · reason: ${c.result.reason || 'unavailable'} · delivered: ${c.result.delivered ?? 'unavailable'}</p>

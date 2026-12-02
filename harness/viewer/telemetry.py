@@ -6,7 +6,7 @@ opened from the run directory down without following a symlink, and read up to t
 readable traces, or with one that is larger, a symlink or damaged, has no projection (`None`): nothing is guessed from a
 trace this reader does not support.
 
-Player and recall dollars are the provider's own decimal text and curator dollars its proxy's, each summed exactly. The
+Player, reflection and recall dollars are the provider's own decimal text and curator dollars its proxy's, each summed exactly. The
 configured-rate estimate is a separate field and never stands in for either.
 """
 from __future__ import annotations
@@ -32,7 +32,7 @@ from harness.evaluation.core.records import EvaluationError
 from harness.evaluation.core.sources import (AGENDA_MANIFEST_SCHEMA, HOST_TELEMETRY, INPUTS_BY_MANIFEST, MANIFEST_SCHEMA, HostEvent,
     archive_entry, attempt_purpose, background_requests, is_delivered_exposure, read_host, read_manifest)
 
-from .catalog import ID_LIMIT, RunInfo
+from .catalog import ID_LIMIT, LIST_LIMIT, RunInfo
 from .curator import read_file, read_rooted, rooted_entries, rooted_status
 
 #: Sums are exact: no provider amount here approaches this many digits.
@@ -344,6 +344,8 @@ BOARD_CAUSES = ('cut', 'reflection', 'handoff', 'finish')
 REFLECTION_OUTCOMES = ('applied', 'unchanged', 'discarded', 'failed', 'skipped')
 REFLECTION_REASONS = ('budget', 'timeout', 'provider', 'invalid_batch', 'stale', 'fenced')
 REFLECTION_TRIGGERS = ('cut_pending', 'decision_interval', 'premise_degraded')
+REFLECTION_CODES = ('tool_output', 'oversized_output', 'incomplete_stop', 'json_syntax', 'wire_shape',
+                    'base_revs_footprint', 'unearned_ref', 'board_stale', 'invalid_board', 'other_semantic', 'fenced')
 BOARD_COUNTS = ('version', 'base_version', 'cut_count', 'active_count', 'tombstone_count', 'changed_nodes')
 
 
@@ -367,6 +369,9 @@ def working_state_event(kind, f):
             return dict(common, outcome=outcome, reason=reason if reason in REFLECTION_REASONS else None,
                 base_version=count(f.get('base_version')), reserved_usd=f['reserved_usd'] if usd(f.get('reserved_usd')) is not None else None,
                 triggers=[t for t in REFLECTION_TRIGGERS if isinstance(triggers, list) and t in triggers])
+    elif kind == 'working-state-reflection-diagnostic':
+        if common['request_id'] is not None and f.get('code') in REFLECTION_CODES:
+            return dict(common, code=f['code'])
     elif kind in ('tail-notice', 'handoff', 'player-finish'):
         sha = digest(f.get('working_state_sha256'))
         if sha is not None:
@@ -806,15 +811,18 @@ def latest_provider(host: HostProjection) -> str | None:
 
 
 def spend(host: HostProjection) -> dict:
-    """Provider-reported spend of the player and recall requests. `spend_complete` is true only when every actor
+    """Provider-reported spend of player, reflection and archived recall requests. `spend_complete` is true only when every actor
     directory has a trace, every actor has settled, its settlement agrees with the events read here, and every request
     started has a priced response. A settlement that claims fewer unpriced requests than the events show is not
     believed: the larger count stands. A trace that records no provider cost has unknown (null) completeness and
     unpriced counts."""
-    reported = [r.reported_usd for r in host.responses if r.reported_usd is not None]
+    reported = {purpose: [] for purpose in ('player', 'reflection', 'recall')}
+    for response in host.responses:
+        if response.reported_usd is not None:
+            reported[response.purpose].append(response.reported_usd)
     spent: list[Decimal] = []
     totals: dict[str, Any] = dict(player_requests=0, recall_requests=0, unpriced_requests=0, unpriced_recall_requests=0)
-    reflection_requests = unpriced_reflection = 0
+    reflection_requests = unpriced_player = unpriced_reflection = 0
     complete = not host.untraced
     for actor in host.actors:
         mine = [r for r in host.responses if r.actor == actor]
@@ -822,6 +830,7 @@ def spend(host: HostProjection) -> dict:
         observed = dict(player_requests=host.starts[actor]['player'], recall_requests=host.starts[actor]['recall'],
             unpriced_requests=host.unpriced[actor]['player'], unpriced_recall_requests=host.unpriced[actor]['recall'])
         current = host.telemetry_versions.get(actor) == HOST_TELEMETRY
+        unpriced_player += observed['unpriced_requests']
         if current:
             reflection_requests += host.starts[actor]['reflection']
             unpriced_reflection += host.unpriced[actor]['reflection']
@@ -837,6 +846,8 @@ def spend(host: HostProjection) -> dict:
             if value is None or (key.startswith('unpriced') and value < observed[key]):
                 value = observed[key]
             totals[key] += value
+            if key == 'unpriced_requests' and not current:
+                unpriced_player += value - observed[key]
         if (settled is None or total != own or any(stated[key] != observed[key] for key in totals)
                 or any(host.unpriced[actor].values()) or host.unmatched[actor]
                 or current and settled.get('requests') != sum(host.starts[actor].values())):
@@ -847,21 +858,30 @@ def spend(host: HostProjection) -> dict:
             spent.append(total)
     if not host.prices_recorded:
         totals.update(unpriced_requests=None, unpriced_recall_requests=None)
-    return dict(reported_cost_usd=usd_text(usd_sum(reported)) if reported else None,
+    return dict(reported_cost_usd=usd_text(usd_sum(amount for prices in reported.values() for amount in prices))
+        if any(reported.values()) else None,
+        **{f'{purpose}_reported_cost_usd': usd_text(usd_sum(reported[purpose])) if reported[purpose] else None
+           for purpose in ('player', 'reflection')},
         spent_usd=usd_text(usd_sum(spent)) if spent else None, **totals,
-        reflection_requests=reflection_requests, unpriced_reflection_requests=unpriced_reflection if host.prices_recorded else None,
+        reflection_requests=reflection_requests, unpriced_player_requests=unpriced_player if host.prices_recorded else None,
+        unpriced_reflection_requests=unpriced_reflection if host.prices_recorded else None,
         spend_complete=complete if host.prices_recorded else None)
 
 
 def token_summary(host: HostProjection) -> dict:
-    """Prompt sizes are the player's own requests; the cache share is over every response with usage, recall included."""
+    """Foreground prompt sizes and cache shares across all responses and by purpose."""
     prompts = [r.prompt_tokens for r in host.responses if r.purpose == 'player' and r.prompt_tokens is not None]
     used = [r for r in host.responses if r.prompt_tokens is not None]
-    total = sum(r.prompt_tokens for r in used)
+    def share(responses):
+        total = sum(r.prompt_tokens for r in responses)
+        return sum(r.cache_read or 0 for r in responses) / total if total else None
+
     return dict(latest_prompt_tokens=prompts[-1] if prompts else None,
         p50_prompt_tokens=int(nearest_rank(prompts, .5)) if prompts else None,
         max_prompt_tokens=max(prompts) if prompts else None,
-        cache_hit_share=sum(r.cache_read or 0 for r in used) / total if total else None)
+        cache_hit_share=share(used),
+        player_cache_hit_share=share([r for r in used if r.purpose == 'player']),
+        reflection_cache_hit_share=share([r for r in used if r.purpose == 'reflection']))
 
 
 def tail_notice_summary(host: HostProjection | None) -> dict:
@@ -987,6 +1007,8 @@ def telemetry(info: RunInfo, connection: sqlite3.Connection) -> dict:
     curator = index.spend or {}
     sessions = [dict({key: row[key] for key in ('label', 'session_id', 'session_kind', 'started_wall',
                 'wall_seconds', 'cost_usd', 'settled')}, seq=seq(row['started_wall'])) for row in index.rows[-curator_ops.MAX_SESSIONS:]]
+    working_state = [mark for mark in host.working_state_events if mark.fields['event'] in
+        ('working-state-commit', 'working-state-reflection-diagnostic')] if host is not None else []
     return dict(source='host_trace' if host is not None else 'evaluation_record',
         requests=[dict(index=i, **rows[i]) for i in kept], requests_total=len(rows), requests_omitted=len(rows) - len(kept),
         top_costliest=top_costliest, coverage_waits=waits[-MAX_CUTS:], coverage_waits_omitted=max(0, len(waits) - MAX_CUTS),
@@ -995,10 +1017,15 @@ def telemetry(info: RunInfo, connection: sqlite3.Connection) -> dict:
         spend_reserve_reached=[dict(actor=mark.actor, seq=seq(mark.wall), wall=mark.wall, **mark.fields)
             for mark in reserves[-MAX_CUTS:]],
         spend_reserve_reached_omitted=max(0, len(reserves) - MAX_CUTS), tail_notices=tail_notice_summary(host),
+        working_state_events=[dict(actor=mark.actor, wall=mark.wall, **mark.fields) for mark in working_state[-LIST_LIMIT:]],
+        working_state_events_omitted=max(0, len(working_state) - LIST_LIMIT),
         spend=dict(player_reported_usd=money.get('reported_cost_usd'), player_estimated_usd=info.dollars,
             spend_limit_usd=info.facts.get('spend_allowance_usd'), spend_complete=money.get('spend_complete'),
             unpriced_requests=money.get('unpriced_requests'), unpriced_recall_requests=money.get('unpriced_recall_requests'),
+            unpriced_player_requests=money.get('unpriced_player_requests'),
             unpriced_reflection_requests=money.get('unpriced_reflection_requests'),
+            player_reported_cost_usd=money.get('player_reported_cost_usd'),
+            reflection_reported_cost_usd=money.get('reflection_reported_cost_usd'),
             curator_spent_usd=curator.get('spent_usd'), curator_spend_complete=curator.get('spend_complete'),
             curator_sessions_settled=curator.get('sessions_settled'), curator_sessions_total=curator.get('sessions_total')))
 

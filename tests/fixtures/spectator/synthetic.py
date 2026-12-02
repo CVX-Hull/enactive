@@ -40,7 +40,7 @@ def actor_at(seq: int) -> str:
 
 
 def cost(seq: int) -> str:
-    return '0.2500' if seq == 100 else f'{0.0125 + (seq % 7) * 0.001:.4f}'
+    return '0.2500' if seq == 100 else '0.0500' if seq == 6 else f'{0.0125 + (seq % 7) * 0.001:.4f}'
 
 
 def spent(steps: list[dict]) -> str:
@@ -130,14 +130,16 @@ def delivery(step: dict, offset: int, kind: str, version: str, **extra) -> dict:
 
 
 BOARD_EVENTS = {
-    20: [dict(event='working-state-commit', cause='reflection', version=1, active_count=2, cut_count=0, tombstone_count=0)],
+    20: [dict(event='working-state-commit', cause='reflection', version=1, active_count=2, cut_count=0, tombstone_count=0, changed_nodes=2)],
     49: [dict(event='tail-notice', version=1, kinds=['context-capacity'])],
     50: [dict(event='working-state-reflection', outcome='applied', triggers=['decision_interval']),
-         dict(event='working-state-commit', cause='reflection', version=2, active_count=1, cut_count=1, tombstone_count=1)],
+         dict(event='working-state-commit', cause='reflection', version=2, active_count=1, cut_count=1, tombstone_count=1, changed_nodes=1)],
+    55: [dict(event='working-state-reflection', outcome='discarded', reason='invalid_batch'),
+         dict(event='working-state-reflection-diagnostic', code='wire_shape')],
     75: [dict(event='handoff')],
-    90: [dict(event='working-state-commit', cause='cut', version=3, active_count=2, cut_count=2, tombstone_count=1)],
+    90: [dict(event='working-state-commit', cause='cut', version=3, active_count=2, cut_count=2, tombstone_count=1, changed_nodes=1)],
     130: [dict(event='working-state-reflection', outcome='skipped', reason='budget', triggers=['cut_pending']),
-          dict(event='working-state-commit', cause='cut', version=4, active_count=2, cut_count=3, tombstone_count=0)],
+          dict(event='working-state-commit', cause='cut', version=4, active_count=2, cut_count=3, tombstone_count=0, changed_nodes=0)],
     225: [dict(event='player-finish')],
 }
 # This fixture server also serves historical captures, whose handoff field is named carried_agenda.
@@ -198,7 +200,7 @@ def feed(steps: list[dict], findings: list[dict], recorded: bool) -> list[dict]:
         if seq == 215:
             items.append(delivery(step, 40, 'undelivered', 'v7', previous_version='v6', reason='host_restarted'))
         for offset, event in enumerate(BOARD_EVENTS.get(seq, []), 30):
-            sha = None if event['event'] == 'working-state-reflection' else f'{seq:064x}'
+            sha = None if event['event'].startswith('working-state-reflection') else f'{seq:064x}'
             items.append(milestone(step, offset, 'working_state', request_id=f'request-{seq}', working_state_sha256=sha, **event))
         if seq == SOURCE_STEP:
             items.append(tool_entry(step, 10, 'player_source', 'Look at the earlier frame again.', arguments=dict(source_id='s01:12'),
@@ -251,7 +253,10 @@ def host_telemetry(steps: list[dict]) -> dict:
     active = [w for w in found if w['active']]
     latest = applied[-1]
     delivered = [v for seq, v in ((2, 'v1'), (60, 'v2'), (170, 'v6')) if seq <= last]
-    return dict(telemetry_version=14, reflection_requests=2, reported_cost_usd=spent(steps), spent_usd=spent(steps), player_requests=last, recall_requests=0, unpriced_requests=0,
+    total = f'{float(spent(steps)) + .02:.4f}'
+    return dict(telemetry_version=14, reflection_requests=2, reported_cost_usd=total, spent_usd=total,
+        player_reported_cost_usd=spent(steps), reflection_reported_cost_usd='0.0200',
+        player_requests=last, recall_requests=0, unpriced_requests=1, unpriced_player_requests=0, unpriced_reflection_requests=1,
         unpriced_recall_requests=0, spend_complete=False, response_by_endpoint={'endpoint-a': last - 4, 'endpoint-b': 4},
         latest_provider='endpoint-b',     # the last to answer is not the most frequent
         context_cuts=dict(applied=len(applied), held_back=2, latest=dict(cut_fields(latest, BRIEFINGS.get(latest), None), wall_time=steps[-1]['wall']),
@@ -266,11 +271,17 @@ def host_telemetry(steps: list[dict]) -> dict:
         knowledge_deliveries=dict(total=11, briefings=5, post_cut_briefings=4, updates=2, empty_suppressed=1, refused=1, undelivered=1, latest_version=delivered[-1]),
         service_tiers=dict(player={'default': sum(tier(s['seq']) == 'default' for s in steps), 'flex': sum(tier(s['seq']) == 'flex' for s in steps)},
             latest_player_tier=tier(last)),
-        token_summary=dict(latest_prompt_tokens=34983, p50_prompt_tokens=32766, max_prompt_tokens=49902, cache_hit_share=0.9308))
+        token_summary=dict(latest_prompt_tokens=34983, p50_prompt_tokens=32766, max_prompt_tokens=49902, cache_hit_share=0.9308,
+            player_cache_hit_share=0.931, reflection_cache_hit_share=0.75))
 
 
 def agenda_summary() -> None:
     return None
+
+
+def working_state_summary() -> dict:
+    return dict(schema='player-working-state/1', initial=None, latest=BOARD_EVENTS[130][-1], final=None,
+                commits_count=4, reflections=dict(applied=1, discarded=1, skipped=1))
 
 
 CORE4_METRICS = [
@@ -289,7 +300,7 @@ CORE4_METRICS = [
 def curator_spend() -> dict:
     return dict(sessions_total=5, sessions_settled=4, sessions_unsettled=1, spent_usd='1.23456789', unsettled_requests=0, spend_complete=False,
         ingestion_usd='0.98', hygiene_usd='0.25456789', hygiene_share=0.2062, ingestion_sessions=3, hygiene_sessions=2,
-        applied_tiers={'flex': 4, 'default': 1}, deferrals=1)
+        hygiene_failed=0, applied_tiers={'flex': 4, 'default': 1}, deferrals=1)
 
 
 def boundary_grooming() -> dict:
@@ -324,6 +335,11 @@ def telemetry(steps: list[dict], summary: dict, recorded: bool) -> dict:
         found = [dict(w, start_index=position.get(w['start_request_id']), end_index=position.get(w['end_request_id']),
             start_seq=int(w['start_request_id'].split('-')[1]), end_seq=int(w['end_request_id'].split('-')[1])) for w in waits(steps)]
         handoffs = [dict(actor=ACTOR2, index=r['index'], seq=r['seq'], wall=r['wall']) for r in rows if r['seq'] == HANDOFF + 1]
+        for seq, price in ((50, '0.0200'), (55, None)):
+            rows.append(dict(index=len(rows), request_id=f'reflection-{seq}', actor=actor_at(seq), seq=None,
+                wall=steps[seq - 1]['wall'], prompt_tokens=400, cache_read=300, cache_write=0, output_tokens=10,
+                reported_provider='endpoint-a', reported_cost_usd=price, estimated_dollars=0.001,
+                purpose='reflection', is_recall=False, applied_service_tier='flex'))
     def price(r):
         return float(r['reported_cost_usd']) if r['reported_cost_usd'] is not None else r['estimated_dollars']
     top = sorted(rows, key=price, reverse=True)[:15]
@@ -337,9 +353,15 @@ def telemetry(steps: list[dict], summary: dict, recorded: bool) -> dict:
         spend_reserve_reached=[dict(actor=ACTOR2, actor_id=ACTOR2, seq=steps[-1]['seq'], wall=steps[-1]['wall'], spent_usd='2.5', spend_limit_usd='5',
             finish_reserve_usd='2.5', unpriced_bound_usd='0.05')] if not recorded else [], spend_reserve_reached_omitted=0,
         tail_notices=host.get('tail_notices') or dict(count=0, by_kind={'context-capacity': 0, 'host-timeout': 0, 'spend-limit': 0}),
+        working_state_events=[] if recorded else [dict(event, actor=actor_at(seq), request_id=f'reflection-{seq}', wall=steps[seq - 1]['wall'])
+            for seq, events in BOARD_EVENTS.items() for event in events
+            if event['event'] in ('working-state-commit', 'working-state-reflection-diagnostic')],
+        working_state_events_omitted=0,
         spend=dict(player_reported_usd=host.get('reported_cost_usd'), player_estimated_usd=summary['dollars'],
             spend_limit_usd=summary['facts'].get('spend_allowance_usd'), spend_complete=host.get('spend_complete'),
             unpriced_requests=host.get('unpriced_requests'), unpriced_recall_requests=host.get('unpriced_recall_requests'),
+            unpriced_player_requests=host.get('unpriced_player_requests'), unpriced_reflection_requests=host.get('unpriced_reflection_requests'),
+            player_reported_cost_usd=host.get('player_reported_cost_usd'), reflection_reported_cost_usd=host.get('reflection_reported_cost_usd'),
             curator_spent_usd=curator.get('spent_usd'), curator_spend_complete=curator.get('spend_complete'),
             curator_sessions_settled=curator.get('sessions_settled'), curator_sessions_total=curator.get('sessions_total')))
 
@@ -362,7 +384,7 @@ def curator_sessions(steps: list[dict]) -> list[dict]:
             coverage=dict(session='s01', actor='001', last_step=window[1]) if window else None, started_wall=step['wall'], wall_seconds=42.5 + seq / 10,
             run_state='live', session_state='failed' if end else 'ended', stopped_by_cap=False, requested_service_tier='flex', requests=len(statuses) * 3,
             published_before=None, published_after=None, cost_usd=usd, cap_usd='1', settled=settled, unsettled_requests=0 if settled else 2,
-            applied_service_tiers=['flex'] if deferrals == 0 else ['default'], deferrals=deferrals, model_status=statuses,
+            applied_service_tiers=['flex'] if deferrals == 0 else ['default'], deferrals=deferrals, flex_deferred=end is not None, model_status=statuses,
             verdicts_summary=dict(published=1 if kind == 'admission' else 0, rejected=0, unchanged=0 if kind == 'admission' else 1, total=1),
             drafts_summary=dict(created=1 if kind == 'admission' else 0, renewed=0, refused=0), host_end=end, _seq=seq))
     return rows
@@ -380,24 +402,26 @@ def runner_status(available: bool, archived: bool = False, now: float = 17000000
     place = dict(actor='001', step=180, operation='op-180', ordinal=180)
     walls = dict(began=1700000000, ended=1700000001)
     stamp = dict(session='fixture-run', actor='001', last_step=160)
-    status = dict(session='fixture-run', state='polling', updated_wall=1700000002, stop_reason=None, look_error=None,
+    status = dict(session='fixture-run', state='stopped', updated_wall=1700000002,
+        stop_reason='flex-capacity-deferred', look_error='SnapshotError: read timed out',
         settings=dict(trigger_steps=20, ceiling_steps=60, poll_seconds=5, watch_seconds=600),
         position=dict(place, read_wall=walls), as_of=dict(place, read_wall=walls),
         snapshot=dict(hold_seconds=0.012, transaction_seconds=0.034, staging_seconds=0.21, read_wall=walls),
         current=None, covered_prefix=dict(end=dict(place, step=160, ordinal=160), restore=None), lag=20, stamp_distance=20, backlog=20,
         last_confirmed=dict(version='v6', label='w-002-76-160', window=dict(session='fixture-run', actor='002', first=76, last=160), coverage=stamp, baseline=False),
         latest_version=dict(version='v7', coverage=stamp, baseline=False),
-        failures=dict(sessions=0, snapshots=0, hygiene=1, flex_deferrals=1), status_schema='curator-runner-status/2',
+        failures=dict(sessions=0, snapshots=0, hygiene=0, flex_deferrals=3), status_schema='curator-runner-status/2',
         limits=dict(cap_usd='5', session_cap_usd='1', service_tier='flex', flex_deferral_limit=3,
             hygiene=dict(enabled=True, min_windows=2, max_unexamined_steps=200, pass_cap_usd='0.2', max_spend_share='0.4', max_requests=40,
                 wall_seconds=300, host_wall_seconds=420, max_consecutive_failures=2)),
         after_last_read='unknown',
         examined=dict(items=[dict(session_kind='admission', label='w-001-1-40', window=dict(session='fixture-run', actor='001', first=1, last=40),
             session_id='session-w-001-1-40', outcome='accepted', advanced=True, started_wall=1699999990, ended_wall=1700000000)], total=1, omitted=0),
-        unexamined=dict(items=None, total=None, omitted=None), unconfirmed=0)
+        unexamined=dict(items=[dict(actor='002', first=161, last=180)], total=1, omitted=0), unexamined_steps=20, unconfirmed=0)
     if archived:
         status.update(status_schema='curator-runner-status/1', limits=None, settings='unknown', snapshot='unknown', state='ended',
-            failures=dict(sessions=0, snapshots=0, hygiene=None, flex_deferrals=None), unexamined=dict(items=[], total=0, omitted=0))
+            failures=dict(sessions=0, snapshots=0, hygiene=None, flex_deferrals=None),
+            stop_reason=None, look_error=None, unexamined=dict(items=[], total=0, omitted=0), unexamined_steps=0)
     return dict(base, source_status='available', snapshot=dict(sha256='a' * 64, bytes=900), status=status)
 
 
@@ -433,6 +457,7 @@ def curator_session(steps: list[dict], wanted: str) -> dict | None:
         return None
     ledger = [dict(ts=None, wall=row['started_wall'] + i, model='curator-model', status=code, reserved='0.05', charged=None if code == 429 else '0.04',
         refused=code == 429, usage_missing=False, service_tier='flex', applied_service_tier=None if code == 429 else 'flex', latency_ms=800 + i * 40,
+        response_error=dict(code=429, type='rate_limit_exceeded') if row['flex_deferred'] and code == 200 else None,
         tokens=dict(prompt=12000, completion=300, cached=9000, cache_write=0, reasoning=0, prompt_tokens=None, completion_tokens=None, total_tokens=None))
         for i, code in enumerate(row['model_status'] * 3)]
     detail = dict(public_session(row), tokens=dict(prompt=36000, completion=900, cached=27000, cache_write=1200, reasoning=0),
@@ -517,8 +542,8 @@ FACTS['v6'] = [fact('fact-water3', 'The stream is frozen over.', 'state', 150, t
 FACTS['v7'] = [*FACTS['v6'], fact('fact-late', 'The cellar may flood in a thaw.', 'inference', 210, tags=['cellar'], needs_review=True)]
 for name in ('v5', 'v6', 'v7'):
     ARTICLES[name] = []
-REPLACED = {'v6': {'fact-water2@v5': dict(reason='changed', by=['fact-water3'], by_omitted=0)},
-            'v7': {'fact-water2@v5': dict(reason='changed', by=['fact-water3'], by_omitted=0)}}
+REPLACED = {'v6': {'fact-water2@v5': dict(reason='changed', by=['fact-water3'], by_omitted=0, premise='stale')},
+            'v7': {'fact-water2@v5': dict(reason='changed', by=['fact-water3'], by_omitted=0, premise='stale')}}
 EXPORTED = ['v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'v7']
 #: Each version's place in the chain and the deliveries the trace records of it: (status, [(kind, outcome, seq, summary)]).
 CHAIN = {'v1': ('delivered', [('opening_briefing', 'delivered', 2), ('post_cut_briefing', 'delivered', 40)]),

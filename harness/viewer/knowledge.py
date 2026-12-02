@@ -175,6 +175,8 @@ def history(document):
         if HISTORY_ID.fullmatch(identity) and isinstance(row, dict) and row.get('reason') in reasons:
             item = dict(reason=row['reason'])
             add_ids(item, 'by', row.get('by'), pattern=STATE_KEY)
+            if row.get('premise') in ('ok', 'uncertain', 'stale'):
+                item['premise'] = row['premise']
             result['replaced'][identity] = item
     result['replaced_omitted'] = len(replaced) - len(result['replaced']) if isinstance(replaced, dict) else 0
     for name in ('ended', 'retracted'):

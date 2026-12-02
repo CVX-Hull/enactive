@@ -93,22 +93,28 @@ verify absence stays unknown. No unrelated process scan/adoption is supported.
 The viewer can fail independently of the run under the
 [launch and lifetime rules](../contracts/spectator-view.md#control-path-and-viewer).
 
-The viewer lists only its own live run as `live`. Another run whose store is still
-`live`, because its final `evaluate-run` pass never ran, is listed as `unfinished`, so the
-page follows the [current live run (#435)](https://github.com/CVX-Hull/enactive/issues/435).
+The viewer lists its own active run as `live`. It lists other runs with live
+evaluation stores as `unfinished`, and the page follows the active run by default.
 
 The [Mission Control](../contracts/spectator-view.md#the-page-mission-control)
 bar keeps run selection, essential run figures, control status and Pause in a
 compact row. Four run tabs organize one selected run:
 
-- **Watch** aligns the screen, four-lane continuity timeline and working-state agenda dock with the
+- **Watch** aligns the screen, four-lane continuity timeline and Strategic Board dock with the
   [story feed](../contracts/spectator-view.md#story-feed), including player intent,
-  mechanical results, context cuts, coverage waits, deliveries and findings.
+  mechanical results, context cuts, coverage waits, deliveries, Board commits,
+  reflection outcomes and rejection codes, and findings. The dock follows the
+  playhead and shows a run-wide count of reflection outcomes.
 - **Memory** browses [exported knowledge](../contracts/spectator-view.md#delivered-knowledge),
-  world-state groups, recorded deliveries, usage/claims and citations that can open a verified frame.
-- **Curator** shows [runner progress, spend, sessions, grooming and run-filtered
+  world-state groups with recorded replacement premises, deliveries, explicit
+  history and source reads, handoffs and citations that can open a verified frame.
+- **Curator** shows runner progress, the stop reason, last read error, consecutive
+  Flex deferrals and the unexamined tail as of the runner's last read. It also shows
+  [spend, sessions, grooming and run-filtered
   gate results and drafts](../contracts/spectator-view.md#run-curator-sessions).
-- **Diagnostics** shows Pause conditions, spend, context, routing, findings and
+- **Diagnostics** shows Pause conditions, player and reflection spend and cache
+  shares, request purpose, Board commits and reflection diagnostics, context,
+  routing, findings and
   [custodian receipt facts](../contracts/spectator-view.md#recorded-custodian-receipt)
   alongside the evaluator's outcome.
 

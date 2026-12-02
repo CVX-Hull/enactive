@@ -140,6 +140,7 @@
       "replaced": {
         "passage-before": {
           "reason": "changed",
+          "premise": "uncertain",
           "by": [
             "fact-visible"
           ],

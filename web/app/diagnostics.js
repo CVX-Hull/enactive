@@ -6,7 +6,7 @@ import {store, useView, runPath, framePath, runStart, jumpToSeq} from './data.js
 import {Chart, contextOption, spendOption, transitionsOption} from './charts.js';
 import {PauseConditions, GameState, findingText} from './supervise.js';
 import {RequestContext} from './inspector.js';
-import {toolLabel} from './continuity.js';
+import {toolLabel, workingStateLabel, changedNodesText, reflectionsText} from './continuity.js';
 
 export {toolLabel};
 
@@ -20,18 +20,20 @@ function Card({id, title, big, sub, chips, children}) {
 const GROOMING = {not_configured: 'recorded outside admission', other_run: 'recorded outside admission', missing: 'receipt missing', unreadable: 'receipt unreadable',
   too_large: 'receipt unreadable', empty: 'receipt unreadable', malformed: 'receipt unreadable', unsupported: 'receipt unsupported'};
 
-/** The parts of the loop's spend, each on the basis it was counted: what the provider reported for the player (and its
- *  recall requests, where a run made any), and what the curator's proxy charged for ingestion windows, interleaved hygiene
+/** The parts of the loop's spend, each on the basis it was counted: what the provider reported for the player,
+ *  reflection and archived recall, and what the curator's proxy charged for ingestion windows, interleaved hygiene
  *  and boundary grooming. A part that states no amount is never zero, and their sum is a partial one unless every part is
  *  there and closed. */
 export function spendParts(s) {
   const host = s.host_telemetry, curator = s.curator_spend, grooming = s.boundary_grooming, receipt = s.custodian_receipt && s.custodian_receipt.accounting;
   const traced = !!host && host.reported_cost_usd !== null;
   const counted = host && host.unpriced_requests !== null ? host : receipt;
-  const unpriced = {player: counted ? counted.unpriced_requests || 0 : 0, recall: counted ? counted.unpriced_recall_requests || 0 : 0};
-  const open = unpriced.player + unpriced.recall;
+  const unpriced = {player: counted?.unpriced_player_requests ?? counted?.unpriced_requests ?? 0,
+    reflection: host?.unpriced_reflection_requests ?? 0, recall: counted?.unpriced_recall_requests ?? 0};
+  const open = (counted?.unpriced_requests ?? 0) + unpriced.recall;
   const settled = host && host.spend_complete !== null ? host.spend_complete : receipt ? true : null;
   const recallRequests = host ? host.recall_requests || 0 : receipt ? (receipt.unpriced_recall_requests || 0) : 0;
+  const reflectionRequests = host?.reflection_requests ?? 0;
   const player = {usd: traced ? host.reported_cost_usd : receipt ? receipt.reported_usd : null, closed: settled === true && !open};
   const live = {usd: curator ? curator.spent_usd : null, closed: !!curator && curator.spend_complete};
   const ingestion = {usd: curator ? curator.ingestion_usd ?? null : null};
@@ -39,8 +41,9 @@ export function spendParts(s) {
   const boundary = {usd: grooming ? grooming.spent_usd : null, closed: !!grooming && grooming.spend_complete === true};
   const parts = [player, live, boundary];
   const present = parts.filter(p => p.usd !== null);
-  return {player, live, ingestion, hygiene, boundary, unpriced, open, settled, recallRequests,
-    playerName: recallRequests > 0 ? 'Player + recall' : 'Player', source: traced ? 'host trace' : 'custodian receipt',
+  return {player, live, ingestion, hygiene, boundary, unpriced, open, settled, reflectionRequests,
+    playerName: ['Player', reflectionRequests > 0 && 'reflection', recallRequests > 0 && 'recall'].filter(Boolean).join(' + '),
+    source: traced ? 'host trace' : 'custodian receipt',
     // Without the player's part the rest is not a spend of the loop; each part then stands alone.
     sum: player.usd === null ? null : present.reduce((a, p) => a + Number(p.usd), 0),
     partial: parts.some(p => p.usd === null || !p.closed), any: present.length > 0};
@@ -48,7 +51,7 @@ export function spendParts(s) {
 
 function SpendCard({s}) {
   const p = spendParts(s), curator = s.curator_spend, grooming = s.boundary_grooming;
-  const reserve = s.host_telemetry?.spend_reserve_reached;
+  const host = s.host_telemetry, reserve = host?.spend_reserve_reached;
   const limit = s.facts && typeof s.facts.spend_allowance_usd === 'number' ? s.facts.spend_allowance_usd : null;
   const reported = p.player.usd, curated = p.live.usd;
   const included = [reported !== null && p.playerName.toLowerCase(), curated !== null && 'curator', p.boundary.usd !== null && 'boundary grooming'].filter(Boolean).join(' + ');
@@ -58,12 +61,16 @@ function SpendCard({s}) {
   return html`<${Card} id="kpi-spend" title="Loop spend" big=${p.sum === null ? '—' : `$${p.sum.toFixed(2)}`} sub=${p.sum === null ? 'no provider-reported cost, so no combined figure' : included}
     chips=${html`${p.any && p.partial ? html`<span class="state watch" id="spend-partial" title="Not the whole loop: a part below is unavailable, not attached or not closed">partial</span>` : null}
       ${reported === null ? null : html`<${Pv} source="recorded" detail=${p.source} />`}
-      ${p.settled === false ? html`<span class="state watch" title="An actor has not settled or has no trace, its settlement differs from the events read, or a request has no provider price">player open</span>` : null}
+      ${p.settled === false ? html`<span class="state watch" title="An actor has not settled or has no trace, its settlement differs from the events read, or a request has no provider price">${p.reflectionRequests ? 'host open' : 'player open'}</span>` : null}
       ${curator && !curator.spend_complete ? html`<span class="state watch">curator incomplete</span>` : null}
       ${p.open ? html`<span class="state watch">unpriced</span>` : null}`}>
     <dl class="kv"><dt>${p.open ? `${p.playerName} subtotal` : p.playerName} <small>provider-reported</small></dt><dd title=${reported === null ? '' : `$${reported}`} data-exact=${reported}>${reported === null ? 'Unavailable' : usd2(reported)}${reported !== null && limit !== null ? ` of ${fmtMoney(limit)}` : ''}</dd></dl>
     ${reported !== null && limit ? html`<progress class="meterbar" max=${limit} value=${Number(reported)} aria-label="Player spend against its limit"></progress>` : null}
-    <dl class="kv">${p.open ? html`<dt>${s.live ? 'Unpriced or in flight' : 'Unpriced attempts'}</dt><dd>${p.unpriced.player} player · ${p.unpriced.recall} recall</dd>` : null}
+    <dl class="kv">${p.reflectionRequests ? html`
+        <dt>Player priced subtotal</dt><dd>${usd2(host.player_reported_cost_usd)}</dd>
+        <dt>Reflection priced subtotal</dt><dd>${usd2(host.reflection_reported_cost_usd)}</dd>` : null}
+      ${p.open ? html`<dt>${s.live ? 'Unpriced or in flight' : 'Unpriced attempts'}</dt><dd>${p.unpriced.player} player${p.reflectionRequests ? ` · ${p.unpriced.reflection} reflection` : ''}${!p.reflectionRequests || p.unpriced.recall ? ` · ${p.unpriced.recall} recall` : ''}
+        ${p.open > p.unpriced.player + p.unpriced.reflection + p.unpriced.recall ? ` · ${p.open - p.unpriced.player - p.unpriced.reflection - p.unpriced.recall} unattributed` : ''}</dd>` : null}
       ${reserve?.count > 0 ? html`<dt>Spend reserve</dt><dd>Reached ${plural(reserve.count, 'time')}${reserve.latest ? ` · latest ${usd2(reserve.latest.spent_usd)} spent of ${usd2(reserve.latest.spend_limit_usd)} · ${usd2(reserve.latest.finish_reserve_usd)} finish reserve` : ''}</dd>` : null}
       <dt>Curator ingestion <small>proxy-accounted</small></dt><dd id="spend-ingestion">${curatorPart(p.ingestion, 'no window session')}</dd>
       <dt>Interleaved hygiene <small>proxy-accounted</small></dt><dd id="spend-hygiene">${curatorPart(p.hygiene, 'no hygiene pass')}</dd>
@@ -79,7 +86,8 @@ function ContextCard({s}) {
   const rescue = (cuts.by_result || {}).rescue || 0;
   const head = d ? d.latest_version : host.knowledge_updates.latest_version;
   return html`<${Card} id="kpi-context" title="Context and cuts" big=${`${kilo(t.p50_prompt_tokens)} tok`} sub=${`p50 prompt · max ${kilo(t.max_prompt_tokens)} · latest ${kilo(t.latest_prompt_tokens)}`} chips=${html`<${Pv} source="recorded" detail="host trace" />`}>
-    <dl class="kv"><dt>Cache hit share</dt><dd>${pct(t.cache_hit_share, 1)}</dd>
+    <dl class="kv">${host.reflection_requests ? html`<dt>Player cache hit share</dt><dd>${pct(t.player_cache_hit_share, 1)}</dd>
+      <dt>Reflection cache hit share</dt><dd>${pct(t.reflection_cache_hit_share, 1)}</dd>` : html`<dt>Cache hit share</dt><dd>${pct(t.cache_hit_share, 1)}</dd>`}
       <dt>Applied cuts</dt><dd id="ctx-cuts">${cuts.applied} · ${cuts.applied - (cuts.uncovered_cuts || 0)} covered · ${cuts.uncovered_cuts || 0} uncovered (#1037)${rescue ? ` · ${rescue} rescue` : ''}</dd>
       ${cuts.held_back ? html`<dt>Held back</dt><dd>${count(cuts.held_back)}</dd>` : null}
       <dt>Coverage waits</dt><dd id="ctx-waits">${waits ? `${count(waits.count)}${waits.count ? ` · longest ${secs(waits.longest_seconds)} · peak ${kilo(waits.peak_tokens)} tok` : ''}${waits.active_count ? ` · ${waits.active_count} holding now` : ''}` : '—'}</dd>
@@ -159,6 +167,18 @@ function SpendChart({data}) {
       : html`<${Insufficient}>${data.requests_omitted ? 'Not drawn: this run has more requests than the view carries, so a sum would be partial.' : 'No requests recorded.'}<//>`}
     ${unpriced ? html`<p class="note" id="spend-unpriced">${plural(unpriced, 'request')} with no ${reported ? 'provider price' : 'estimate'} ${unpriced === 1 ? 'is' : 'are'} not in this line, so it is a subtotal.</p>` : null}
     ${(data.curator_sessions || []).length ? html`<p class="note">${plural(data.curator_sessions.length, 'curator session')} marked where it started; its cost is in the Loop spend card.</p>` : html`<p class="note">No curator session was recorded for this run.</p>`}<//>`;
+}
+
+function WorkingStateDiagnostics({board, data}) {
+  const events = data?.working_state_events || [];
+  const omitted = data?.working_state_events_omitted;
+  return html`<${Panel} className="working-state-diagnostics" title="Working state" span="s12">
+    <dl class="kv"><dt>Reflections in this run</dt><dd>${reflectionsText(board)}</dd></dl>
+    ${data ? html`<div class="tall"><${Table} columns=${[{title: 'Event', render: workingStateLabel},
+      {title: 'Request', render: e => e.request_id ?? '—', wrap: true},
+      {title: 'Details', render: e => e.code ?? changedNodesText(e) ?? '—'}]}
+      rows=${events} empty="No Board commits or reflection rejection codes recorded." /></div>` : null}
+    ${omitted ? html`<p class="note">${plural(omitted, 'earlier event')} omitted.</p>` : null}<//>`;
 }
 
 function ToolTable({tools}) {
@@ -259,7 +279,7 @@ function Requests({run, data}) {
   const row = top.find(r => r.index === sel) || top[0];
   if (!row) return html`<${Panel} title="Top costliest requests" span="s12"><${Insufficient}>No priced request recorded.<//><//>`;
   return html`<${Panel} title="Top costliest requests" note=${`ranked over all ${count(data.requests_total)} requests · open one to replay its context`} span="s6">
-      <div id="top-costliest"><${Table} columns=${[{title: 'Request', render: r => r.request_id}, {title: 'Step', num: true, render: r => (r.seq === null ? '—' : `#${r.seq}`)}, {title: 'Prompt', num: true, render: r => kilo(r.prompt_tokens)}, {title: 'Cache write', num: true, render: r => kilo(r.cache_write)},
+      <div id="top-costliest"><${Table} columns=${[{title: 'Request', render: r => r.request_id}, {title: 'Purpose', render: r => r.purpose ? label(r.purpose) : '—'}, {title: 'Step', num: true, render: r => (r.seq === null ? '—' : `#${r.seq}`)}, {title: 'Prompt', num: true, render: r => kilo(r.prompt_tokens)}, {title: 'Cache write', num: true, render: r => kilo(r.cache_write)},
         {title: 'Cost', num: true, render: r => `$${cost(r).toFixed(4)}`}, {title: 'Basis', render: r => html`<${Pv} source="recorded" detail=${r.reported_cost_usd !== null ? 'provider' : 'configured rate'} />`}]}
         rows=${top} onPick=${(i, r) => setSel(r.index)} selected=${top.findIndex(r => r.index === row.index)} /></div><//>
     <${Panel} title=${`Context of ${row.request_id}`} note=${`actor ${shortId(row.actor)}`} span="s6"><${RequestContext} key=${`${row.actor}-${row.request_id}`} run=${run} requestId=${row.request_id} actor=${row.actor} /><//>`;
@@ -283,6 +303,7 @@ export function Diagnostics({section}) {
     ${telemetry.data ? html`<${ContextChart} data=${telemetry.data} /><${SpendChart} data=${telemetry.data} />` : html`<${Panel} title="Telemetry" span="s12"><${Waiting} store=${store} what="request telemetry" error=${telemetry.error} /><//>`}
     ${tools.data ? html`<${ToolTable} tools=${tools.data} />` : html`<${Panel} title="Tool usage" span="s12"><${Waiting} store=${store} what="tool statistics" error=${tools.error} /><//>`}
     <${GameState} summary=${s} span="s5" /><${Findings} s=${s} />
+    ${s.working_state ? html`<${WorkingStateDiagnostics} board=${s.working_state} data=${telemetry.data} />` : null}
     <${Disclosure} id="more-requests" title="Top costliest requests and their context" open=${section === 'requests'}>${() => (telemetry.data ? html`<${Requests} run=${run} data=${telemetry.data} key=${run} />` : html`<${Waiting} store=${store} what="requests" error=${telemetry.error} />`)}<//>
     <${Disclosure} id="more-calls" title="Tool calls and transitions" open=${section === 'calls'}>${() => (tools.data ? html`<${Calls} run=${run} tools=${tools.data} key=${run} />` : html`<${Waiting} store=${store} what="tool calls" error=${tools.error} />`)}<//>
     <${Disclosure} id="more-metrics" title="All metrics and the milestone ladder" note="with their provenance, n and missing data" open=${section === 'metrics'}>${() => html`<${Metrics} s=${s} />`}<//>

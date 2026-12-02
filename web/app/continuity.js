@@ -1,7 +1,7 @@
 // What the story feed says about the player's continuity: actors and handoffs, context cuts and coverage waits, memory
 // deliveries, the player's own agenda and its reads. Pure functions over the feed, the summary and the handoffs; shared by
 // Watch, the Step Inspector, Memory and Diagnostics so that each names a thing the same way.
-import {label, actorNumber} from './ui.js';
+import {label, actorNumber, plural} from './ui.js';
 
 export const TOOL_LABELS = {computer_input: 'input', computer_observe: 'observe', computer_result: 'collect result',
   player_knowledge_query: 'knowledge query', player_knowledge_read: 'knowledge read', player_source: 'source re-read',
@@ -80,14 +80,22 @@ export function workingStateAt(seq, feed, summary, order = null) {
 
 export function workingStateText(state) {
   return state ? [`version ${state.version}`, state.active_count == null ? null : `${state.active_count} active`,
-    state.cut_count == null ? null : `${state.cut_count} cuts`,
-    state.tombstone_count == null ? null : `${state.tombstone_count} tombstones`].filter(Boolean).join(' · ') : 'No state recorded';
+    state.cut_count == null ? null : plural(state.cut_count, 'cut'),
+    state.tombstone_count == null ? null : plural(state.tombstone_count, 'tombstone')].filter(Boolean).join(' · ') : 'No state recorded';
+}
+
+export const changedNodesText = entry => entry.changed_nodes == null ? null : `${plural(entry.changed_nodes, 'node')} changed`;
+
+export function reflectionsText(board) {
+  const outcomes = Object.entries(board?.reflections || {});
+  return outcomes.length ? outcomes.map(([outcome, count]) => `${count} ${label(outcome)}`).join(' · ') : 'No outcomes recorded';
 }
 
 export function workingStateLabel(entry) {
   return ({
     'working-state-commit': `Board commit · ${label(entry.cause)}`,
     'working-state-reflection': `Reflection · ${label(entry.outcome)}`,
+    'working-state-reflection-diagnostic': 'Reflection rejection',
     'tail-notice': 'Board in tail notice',
     'handoff': 'Board sealed at handoff',
     'player-finish': 'Board sealed at finish',

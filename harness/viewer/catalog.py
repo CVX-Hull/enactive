@@ -100,13 +100,15 @@ class Catalog:
         for directory in self.runs_dirs:
             candidates.extend(sorted(p for p in directory.iterdir() if p.is_dir())) if directory.is_dir() else None
         for candidate in candidates:
-            if (candidate / 'manifest.json').is_file():
+            for package in (candidate, candidate / 'run'):
+                if not (package / 'manifest.json').is_file():
+                    continue
                 try:
-                    session = read_manifest(candidate).get('session')
+                    session = read_manifest(package).get('session')
                 except (OSError, EvaluationError):
                     continue
                 if isinstance(session, str):
-                    found.setdefault(session, candidate)
+                    found.setdefault(session, package)
         return found
 
     def run_dir_for(self, session: str, meta: dict) -> Path | None:

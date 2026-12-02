@@ -787,6 +787,23 @@ def test_the_viewer_reads_only_manifests_of_a_supported_version(tmp_path):
     assert views.memory_store(catalog, info_for(current)) is None  # a supported manifest naming no store
 
 
+def test_sealed_bundle_resolves_the_nested_run_package(mission, tmp_path):
+    client, directory, _, _ = mission
+    bundles = tmp_path / 'sealed'
+    bundle = bundles / 'admission'
+    bundle.mkdir(parents=True)
+    (bundle / 'manifest.json').write_text('{}')  # an outer bundle manifest is not a run manifest
+    package = directory.rename(bundle / 'run')
+    original = client.app.state.catalog
+    catalog = Catalog(original.root, (bundles,), data_dir=original.data_dir)
+    assert catalog.run_dir_for(SESSION, {}) == package
+    with TestClient(create_app(catalog)) as replay:
+        summary = replay.get('/api/view/run/mission/summary')
+        assert summary.status_code == 200
+        assert summary.json()['host_telemetry']['player_requests'] == 4
+        assert replay.get('/api/view/run/mission/delivered-knowledge').json()['selected_version'] == 'v10'
+
+
 def test_the_live_session_comes_from_a_supported_manifest(tmp_path):
     run_dir = tmp_path / 'run'
     run_dir.mkdir()
@@ -1233,7 +1250,8 @@ def test_summary_reads_real_spend_endpoints_cuts_and_prompts_from_the_host_trace
     assert host['knowledge_updates'] == dict(count=2, latest_version='v2')     # the refused one is not an update the player holds
     # Prompt sizes are the player's own requests; the cache share is over every response with usage.
     assert host['token_summary'] == dict(latest_prompt_tokens=2100, p50_prompt_tokens=2100, max_prompt_tokens=2100,
-        cache_hit_share=pytest.approx(4000 / (4 * 2100)))
+        cache_hit_share=pytest.approx(4000 / (4 * 2100)), player_cache_hit_share=pytest.approx(4000 / (4 * 2100)),
+        reflection_cache_hit_share=None)
     path = directory / 'actors' / '001' / 'host.jsonl'
     # A settlement that differs from the responses, or an actor that has not settled, leaves the spend open.
     lines = path.read_text().splitlines()
@@ -1736,7 +1754,8 @@ def test_telemetry_series_marks_cuts_at_their_requests_and_keeps_both_costs(miss
     assert body['response_by_endpoint'] == {'Endpoint A': 3, 'Endpoint B': 1}
     assert body['spend'] == dict(player_reported_usd='0.0082000005', player_estimated_usd=pytest.approx(0.04), spend_limit_usd=5.0, spend_complete=True,
         unpriced_requests=0, unpriced_recall_requests=0, curator_spent_usd='1.6714952', curator_spend_complete=False, curator_sessions_settled=2,
-        curator_sessions_total=3, unpriced_reflection_requests=0)
+        curator_sessions_total=3, unpriced_player_requests=0, unpriced_reflection_requests=0,
+        player_reported_cost_usd='0.0082000005', reflection_reported_cost_usd=None)
 
 
 def test_current_cut_reserve_and_tail_notice_telemetry(tmp_path, monkeypatch):
@@ -1981,7 +2000,7 @@ def test_delivered_knowledge_shows_graph_flags_and_kinds_and_never_reads_private
     body = response.json()
     assert body['schema'] == 'spectator-view/4' and body['scope_counts'] == dict(world=3, game=3, unrecorded=0)
     assert body['statement_kind_counts'] == dict(state=2, observation=3, inference=1)
-    assert body['history']['replaced']['tank-reading'] == dict(reason='changed', by=['tank-full'], by_omitted=0)
+    assert body['history']['replaced']['tank-reading'] == dict(reason='changed', by=['tank-full'], by_omitted=0, premise='stale')
     assert body['tag_counts'] == [dict(tag='camp', count=4), dict(tag='fire', count=4), dict(tag='water', count=4)]
     article = body['articles'][0]
     assert (article['scope'], article['scope_axes'], article['lifecycle_state'], article['branch_relation']) == ('world', dict(ruleset='standard'), 'contested', 'unknown')
@@ -2713,7 +2732,12 @@ def test_v4_delivered_chain_state_quality_and_kind_filter(mission):
     (root / 'versions.jsonl').write_text(''.join(json.dumps(row) + '\n' for row in publications) + '{partial')
     (root / 'delivered' / 'v0.json').write_text(json.dumps(delivered_document('v0')))
     latest = json.loads((root / 'delivered' / 'v10.json').read_text())
-    latest['history']['replaced']['previous-reading'] = dict(reason='changed', by=['fact-b'])
+    latest['history']['replaced'].update({
+        'previous-reading': dict(reason='changed', by=['fact-b'], premise='stale'),
+        'prior-reading': dict(reason='narrowed', by=['fact-b'], premise='uncertain'),
+        'earlier-reading': dict(reason='restated', by=['fact-b'], premise='ok'),
+        'bad-premise': dict(reason='restated', by=['fact-b'], premise='invalid'),
+    })
     latest['facts'][1].update(stale_citations=['previous-reading'], lifecycle_state='contested', needs_review=True,
                               unverified_branch=True)
     (root / 'delivered' / 'v10.json').write_text(json.dumps(latest))
@@ -2725,6 +2749,9 @@ def test_v4_delivered_chain_state_quality_and_kind_filter(mission):
     [group] = body['state_groups']
     assert group['state_key'] == 'wait-state' and group['count'] == 1 and group['facts'][0]['id'] == 'fact-b'
     assert group['replaced']['previous-reading']['by'] == ['fact-b']
+    assert group['replaced'] == body['history']['replaced']
+    assert {key: row.get('premise') for key, row in group['replaced'].items()} == {
+        'previous-reading': 'stale', 'prior-reading': 'uncertain', 'earlier-reading': 'ok', 'bad-premise': None}
     assert body['anchor_groups'] == [dict(anchor='landmark-state', anchor_display='Landmark', fact_count=1, state_keys=['wait-state'])]
     quality = body['quality']
     assert (quality['default_view'], quality['state_count'], quality['when_count'], quality['when_coverage']) == ('articles', 1, 1, 0.25)
@@ -2881,6 +2908,50 @@ def test_v4_run_curator_filters_lineage_and_withholds_unlisted_session_fields(mi
     assert empty['gate_verdicts']['total_lineage'] == empty['drafts']['total_lineage'] == 3
     relinked(first / 'proxy-ledger.jsonl', directory / 'outside-ledger')
     assert client.get(f'{url}/curator/session/w1').json()['ledger_total'] == 0
+
+
+def test_curator_deferral_is_not_a_hygiene_failure_and_stream_error_is_visible(mission):
+    from harness.curator.runner import FLEX_DEFERRED
+    from harness.curator.session import FLEX_DEFERRED_EXIT_CODE
+
+    client, _, root, _ = mission
+    group = root / 'sessions' / 'admission-a'
+    first, second, third = (group / name for name in ('w1', 'w2', 'w3'))
+    private = 'private upstream message'
+    error = dict(code=429, metadata=dict(error_type='rate_limit_exceeded'), message=private)
+    sse = f'event: error\ndata: {json.dumps(dict(error=error))}\n\n'
+    deferred = dict(session_kind='hygiene', session_state='aborted', run_state='completed',
+                    sandbox=dict(returncode=FLEX_DEFERRED_EXIT_CODE), host_end=dict(reason=FLEX_DEFERRED, ok=False))
+    (first / 'summary.json').write_text(json.dumps(dict(deferred, errors=[sse, {'error': error}])))
+    (second / 'summary.json').write_text(json.dumps(dict(deferred, sandbox={}, host_end=dict(reason='provider-error', ok=False))))
+    (third / 'summary.json').write_text(json.dumps(dict(deferred, verdicts=[dict(status='unknown')])))
+    records = [
+        dict(status=200, response_error=dict(kind='provider-error-event', error_code=429, error_type='rate_limit_exceeded')),
+        dict(status=200, error={'error': error}),
+        dict(status=200, error=sse),
+        dict(status=200, response_error=dict(error_code=True, error_type='/private/path')),
+    ]
+    (first / 'proxy-ledger.jsonl').write_text(''.join(json.dumps(record) + '\n' for record in records))
+    (root / 'status.json').write_text(json.dumps(dict(schema='curator-runner-status/2', state='stopped',
+        stop_reason=FLEX_DEFERRED, look_error='SnapshotError: read timed out', failures=dict(flex_deferrals=3),
+        unexamined=[dict(actor=f'actor-{i}', first=8, last=9) for i in range(LIST_LIMIT + 1)])))
+    base = '/api/view/run/mission/curator'
+    response = client.get(base)
+    assert response.status_code == 200
+    data = response.json()
+    assert data['spend']['hygiene_failed'] == 2
+    assert [row['flex_deferred'] for row in data['sessions']] == [True, False, False]
+    status = data['runner']['status']
+    assert status['stop_reason'] == FLEX_DEFERRED and status['look_error'] == 'SnapshotError: read timed out'
+    assert status['failures']['flex_deferrals'] == 3
+    assert status['unexamined_steps'] == 2 * (LIST_LIMIT + 1) and status['unexamined']['omitted'] == 1
+    detail = client.get(f'{base}/session/w1')
+    assert detail.status_code == 200 and private not in detail.text
+    data = detail.json()
+    classification = dict(code=429, type='rate_limit_exceeded')
+    assert data['session']['errors'] == [] and data['session']['response_errors'] == [classification, classification]
+    assert [row['status'] for row in data['ledger']] == [200] * 4
+    assert [row['response_error'] for row in data['ledger']] == [classification] * 3 + [None]
 
 
 def test_v4_primary_review_regressions_retry_join_settled_wait_and_foreign_status(tmp_path):
@@ -3061,14 +3132,21 @@ def test_working_state_metadata_uses_bound_inputs_and_separates_reflection_and_h
     (directory/'agenda.json').write_text(json.dumps(agenda_document(private)))
     trace = actor_dir/'host.jsonl'
     rows = [json.loads(line) for line in trace.read_text().splitlines()]
-    reflection, player = 'request-9', 'request-4'
+    reflection, rejected, player = 'request-9', 'request-10', 'request-4'
     rows[-1:-1] = [
         dict(type='request-start', request_id=reflection, purpose='reflection'),
-        dict(type='response-complete', request_id=reflection, purpose='reflection', reported_cost_usd='0.2'),
+        dict(type='response-complete', request_id=reflection, purpose='reflection', reported_cost_usd='0.2',
+             usage_available=True, usage=dict(input=100, cacheRead=300, cacheWrite=0)),
         dict(type='working-state-commit', request_id=reflection, cause='reflection', base_version=0, version=1,
              cut_count=0, active_count=1, tombstone_count=0, changed_nodes=1, working_state_sha256=digest, situation=private),
         dict(type='working-state-reflection', request_id=reflection, outcome='applied', triggers=['decision_interval', private],
              base_version=0, reserved_usd='0.2'),
+        dict(type='request-start', request_id=rejected, purpose='reflection'),
+        dict(type='response-complete', request_id=rejected, purpose='reflection', reported_cost_usd=None),
+        dict(type='working-state-reflection', request_id=rejected, outcome='discarded', reason='invalid_batch',
+             triggers=['cut_pending'], base_version=1, reserved_usd='0.2'),
+        dict(type='working-state-reflection-diagnostic', request_id=rejected, code='wire_shape', raw=private),
+        dict(type='working-state-reflection-diagnostic', request_id=rejected, code=private),
         dict(type='tail-notice', request_id=player, kinds=['spend-limit'], tokens=10,
              working_state_version=1, working_state_sha256=digest),
         dict(type='player-finish', request_id=player, working_state_sha256=digest, disposition='task_complete'),
@@ -3077,7 +3155,7 @@ def test_working_state_metadata_uses_bound_inputs_and_separates_reflection_and_h
         dict(type='tool-result', request_id=player, tool_call_id='history', tool='player_knowledge_read',
              result=dict(history=dict(version='v1', by='history_id', record_count=1, more=False, outcome='ok'))),
     ]
-    rows[-1].update(requests=5, spent_usd='0.2082000005')
+    rows[-1].update(requests=6, spent_usd='0.2082000005', unpriced_requests=1)
     trace.write_text(''.join(json.dumps(dict(row, wall_time=row.get('wall_time', iso(BASE + 60)))) + '\n' for row in rows))
     url = '/api/view/run/mission'
     summary, feed, series, knowledge = [client.get(f'{url}/{route}') for route in (
@@ -3087,14 +3165,29 @@ def test_working_state_metadata_uses_bound_inputs_and_separates_reflection_and_h
     assert about['agenda'] is None
     board_view = about['working_state']
     assert board_view['initial']['working_state_sha256'] == digest
-    assert board_view['latest']['version'] == 1 and board_view['final']['working_state_sha256'] == digest
-    assert board_view['reflections'] == {'applied': 1}
+    assert board_view['latest']['version'] == 1 and board_view['latest']['changed_nodes'] == 1
+    assert board_view['final']['working_state_sha256'] == digest
+    assert board_view['reflections'] == {'applied': 1, 'discarded': 1}
     spend = about['host_telemetry']
     assert (spend['player_requests'], spend['reflection_requests'], spend['reported_cost_usd'], spend['spend_complete']) == (
-        4, 1, '0.2082000005', True)
-    assert {row['event'] for row in feed.json()['items'] if row['entry_kind'] == 'working_state'} == {
-        'working-state-commit', 'working-state-reflection', 'tail-notice', 'player-finish'}
-    assert next(row for row in series.json()['requests'] if row['request_id'] == reflection)['seq'] is None
+        4, 2, '0.2082000005', False)
+    money = dict(player_reported_cost_usd='0.0082000005', reflection_reported_cost_usd='0.2',
+        unpriced_requests=1, unpriced_player_requests=0, unpriced_reflection_requests=1)
+    detail = series.json()
+    for projection in (spend, detail['spend']):
+        assert {key: projection[key] for key in money} == money
+    assert spend['token_summary']['player_cache_hit_share'] == pytest.approx(4000 / 8400)
+    assert spend['token_summary']['reflection_cache_hit_share'] == .75
+    assert spend['token_summary']['cache_hit_share'] == pytest.approx(4300 / 8800)
+    events = [row for row in feed.json()['items'] if row['entry_kind'] == 'working_state']
+    assert {row['event'] for row in events} == {'working-state-commit', 'working-state-reflection',
+        'working-state-reflection-diagnostic', 'tail-notice', 'player-finish'}
+    [diagnostic] = [row for row in events if row['event'] == 'working-state-reflection-diagnostic']
+    assert (diagnostic['code'], diagnostic['request_id']) == ('wire_shape', rejected)
+    assert [row.get('code', row.get('changed_nodes')) for row in detail['working_state_events']] == [1, 'wire_shape']
+    priced = detail['top_costliest'][0]
+    assert (priced['request_id'], priced['purpose'], priced['seq']) == (reflection, 'reflection', None)
+    assert detail['top_costliest'][1]['purpose'] == 'player'
     reader = knowledge.json()
     assert reader['initial_working_state']['version'] == 0
     call = next(row for row in reader['calls'] if row['tool_call_id'] == 'history')

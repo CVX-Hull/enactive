@@ -116,7 +116,7 @@ function SpendPill({s}) {
   if (total === null && estimate === null) return null;
   const parts = [[p.playerName, p.player.usd], ['Curator ingestion', p.ingestion.usd], ['Interleaved hygiene', p.hygiene.usd], ['Boundary grooming', p.boundary.usd]];
   const title = `${total !== null ? `Loop spend ${usd2(total)}${p.partial ? ' (partial)' : ''}` : `Configured-rate estimate ${usd2(estimate)}; no provider cost is recorded`}`
-    + `${limit === null ? '' : `. Player ${usd2(player)} of a ${usd2(limit)} limit`}. ${parts.map(([n, v]) => `${n}: ${v === null || v === undefined ? 'unavailable' : usd2(v)}`).join(' · ')}`;
+    + `${limit === null ? '' : `. ${p.playerName} ${usd2(player)} of a ${usd2(limit)} limit`}. ${parts.map(([n, v]) => `${n}: ${v === null || v === undefined ? 'unavailable' : usd2(v)}`).join(' · ')}`;
   return html`<a class="spill spend" id="pill-spend" href="#diagnostics" title=${title}><span class="sub">Spend</span>
     <b class="num">${total !== null ? usd2(total) : `~${usd2(estimate)}`}</b>${total !== null && p.partial ? html`<span class="sub">*</span>` : estimate !== null ? html`<span class="sub">est</span>` : null}
     ${limit && player !== null ? html`<progress max=${limit} value=${Math.min(player, limit)} aria-label="Player spend against its limit"></progress>` : null}</a>`;
