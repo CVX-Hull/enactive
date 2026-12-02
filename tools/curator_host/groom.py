@@ -10,6 +10,7 @@ import sys
 from harness.curator import check
 from harness.curator.gate import published_history
 from harness.curator.knowledge import Repository
+from harness.curator.runner import FLEX_DEFERRED
 from harness.jsonio import strict_loads
 from harness.curator.window import Window
 from harness.trace.stores import sealed
@@ -38,8 +39,10 @@ def published_for(repo: Repository, run: str) -> bool:
 
 
 def failure_reason(summary: dict) -> str | None:
-    """The first failure in priority order. The stale-citation rule comes last, so a cap, proxy, sealing or
-    provider failure is reported first; a missing `stale_records` counts as unreadable."""
+    """The first failure in priority order, with stale citations checked last.
+
+    A missing `stale_records` counts as unreadable.
+    """
     if summary['run_state'] != 'completed':
         return summary['run_state']
     if summary.get('unresolved'):
@@ -53,9 +56,11 @@ def failure_reason(summary: dict) -> str | None:
         return 'cap-reached'
     if summary.get('session_state') != 'sealed':
         return 'session-not-sealed'
-    if summary.get('sandbox', {}).get('stopped') == 'provider-error':
-        return 'provider-error'
-    if summary.get('sandbox', {}).get('survivors') != []:
+    sandbox = summary.get('sandbox', {})
+    stopped = sandbox.get('stopped')
+    if stopped in ('provider-error', FLEX_DEFERRED):
+        return stopped
+    if sandbox.get('survivors') != []:
         return 'cleanup-unconfirmed'
     stale = summary.get('stale_records')
     if stale is None:
