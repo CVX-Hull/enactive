@@ -180,16 +180,17 @@ curator stayed at its baseline after an upstream rate limit on each admission.
 
 ## Fresh-world Wave 2 live validation (#1128)
 
-The three admissions at `617a7cfe` passed five of six required prospective
-criteria — live `curator-knowledge/6` publication (`v0`→`v19`, `139`
-`curator-fact/7` records), nine covered `#1118` cuts (`uncovered_turns: 0`),
-Strategic Board transport across actor handoff and two `0 s` CLI Resumes, an
+The three admissions at `617a7cfe` ended Partial (`4` Pass, `1` Fail, `1`
+Unverified): they verified live `curator-knowledge/6` publication (`v0`→`v19`,
+`139` `curator-fact/7` records), nine covered `#1118` cuts (`uncovered_turns: 0`),
+Strategic Board byte-for-byte transport across actor handoff and two `0 s` CLI
+Resumes (with seven intermediate cut digests unverified independently), an
 `ok`→`stale` delivered-knowledge premise transition with predecessor-blocker
 reassessment, `23/23` usable live reflections with spend isolation, and
-custody/provenance — while failing the `#1120` curator-hygiene row on two
-exercised sub-checks (coarse `mara-vale` temporal alignment contradicting
-step-85 frame `-3302` and one ungrounded cross-window synthesis edge resolving
-`stale` with `needs_review: true`).
+custody/provenance, while failing the `#1120` curator-hygiene row on two
+exercised sub-checks (coarse `mara-vale` temporal alignment closing at exclusive
+step `106` over step-85 frame `-3302` and one ungrounded cross-window synthesis
+edge resolving `stale` with `needs_review: true`).
 [Acceptance record](acceptance/2026-12-01-wave2-live-validation-1128.md) · [Run ledger](../data/evaluation/runs.jsonl)
 
 <!-- evaluate-table study=1128 lineage=wave2-validation-1128 core=4 binding=cdda:3 -->
