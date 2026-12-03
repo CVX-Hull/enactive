@@ -200,3 +200,25 @@ edge resolving `stale` with `needs_review: true`).
 | wave2-validation-1128-a02 | wave2-validation | S2 | operator_stop | 15.93 | 164 | 1 | 3.0 | 8 · 15.51 h | 77% | 61% | 17% | 29 | 0.0084 | 16% |
 | wave2-validation-1128-a03 | wave2-validation | S2 | operator_stop | 0.01 | 23 | 1 | 0.4 | 0 · 0.00 h | 77% | 64% | 14% | 8 | 0.0083 | 21% |
 <!-- /evaluate-table -->
+
+## Consolidated live curated Wave 4 validation (#1142)
+
+Admission 1 at `077979ed` (Spry / Morgan Hale) halted cleanly under Stop Rules 2
+and 4 (`2` Pass, `1` Fail, `3` Unexercised on the six required rows; optional
+deferral row Pass; `#387` and `#136` required core stay open): it verified
+`#1138` reflection efficiency (`94.69%` cache reuse, `$0.0061`/call mean),
+`#1139` Board steering and setup filter recovery, `7/7` `#1141` intermediate
+Board commit byte verification plus byte-identical inside-admission handoff,
+two covered `#1118` cuts (`uncovered_turns: 0`), `21/21` pixel-accurate
+`curator-fact/7` records across `v0`→`v4` with zero `#1120` regressions, and
+live `#1125` capacity-deferral handling, while twin upstream stream-start
+provider errors aborted Actor 002 (`normal_native_exit_zero: false`) and three
+consecutive capacity deferrals stopped live curation before window 3 and live
+`#1136` hygiene.
+[Acceptance record](acceptance/2026-12-03-wave4-live-validation-1142.md) · [Run ledger](../data/evaluation/runs.jsonl)
+
+<!-- evaluate-table study=1142 lineage=wave4-validation-1142 core=4 binding=cdda:3 -->
+| Run | Arm | Start | End | Game h | Decisions | Setup | Routine pace | Long activities | Out of play | UI | Interruptions | Longest stall | $ / decision | Large rewrites |
+| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| wave4-validation-1142-a01 | wave4-validation | S2 | infrastructure | 0.19 | 128 | 18 | 4.0 | 0 · 0.00 h | 55% | 48% | 6% | 13 | 0.0055 | 6% |
+<!-- /evaluate-table -->
