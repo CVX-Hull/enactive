@@ -601,7 +601,7 @@ and deletes the workspace.
 
 - **Clean exit (`exit_code == 0`).** Gates all collected submissions in directory-name
   order and seals the session `sealed`. On text-only passes or after a replacement,
-  the Pi host requires an all-passing validation prefix matching the submission paths
+  the curator host requires an all-passing validation prefix matching the submission paths
   and SHA-256 digests before a clean exit.
   On an eight-request text-only hygiene pass, reads are allowed through request 4
   subject to the dollar budget. Writes, validation and finish use the remaining four
