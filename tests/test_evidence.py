@@ -60,6 +60,25 @@ def test_seal_copies_once_excludes_non_evidence_and_verifies_with_stock_shasum(t
         seal('s1', [('.', run, 'o')], CITED, 'again', **where)
 
 
+def test_seal_excludes_interrupted_working_state_staging_and_keeps_commits(tmp_path):
+    run, _ = sources(tmp_path)
+    actor = run / 'actors' / '001'
+    stage = actor / '.player-working-state-interrupted'
+    commits = actor / 'working-state-commits'
+    stage.mkdir(parents=True)
+    commits.mkdir()
+    (stage / 'pending.json').write_text('unpublished')
+    (commits / 'v2.json').write_text('published')
+    where = stores(tmp_path)
+
+    entry = seal('board', [('.', run, 'o')], CITED, 'intermediate Board evidence', **where)
+    manifest = evidence.read_manifest(where['manifests'] / 'board.sha256')
+    assert str(stage.relative_to(run)) in entry['excluded']
+    assert not (where['store'] / 'board' / stage.relative_to(run)).exists()
+    assert str((commits / 'v2.json').relative_to(run)) in manifest
+    assert (stage / 'pending.json').read_text() == 'unpublished'
+
+
 def test_new_seals_skip_empty_wal_and_shm_but_existing_manifests_still_verify(tmp_path, monkeypatch):
     run, _ = sources(tmp_path)
     wal = run / 'a-first-file.sqlite3-wal'

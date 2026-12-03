@@ -3,12 +3,13 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
-import { mkdir, mkdtemp, readFile, writeFile, rm, stat, symlink } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, writeFile, rm, stat, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { once } from 'node:events';
-import { emptyWorkingState, serializeWorkingState, workingStateSha256 } from '../working-state.mjs';
+import { createInterface } from 'node:readline';
+import { advanceWorkingStateCut, emptyWorkingState, serializeWorkingState, workingStateSha256 } from '../working-state.mjs';
 import { board, node } from './board-fixture.mjs';
 import { emptyKnowledge, png, reply } from './host-scenario.mjs';
 
@@ -170,6 +171,194 @@ test('CLI stages the Board privately and persists exact bytes before accepting f
   assert.doesNotMatch(JSON.stringify(events), /Retained task|Revised task|Next task/);
   assert.equal(events.at(-1).type, 'settled');
 });
+
+const privateBoard = board([node(1, {title:'Private Board task – café'})]);
+const privateReflection = 'Private reflection – verify the route';
+const commitDir = dir => join(dir, 'working-state-commits');
+const firstCommit = dir => join(commitDir(dir), 'v1.json');
+const configureBoardRun = async (paths, settings) => {
+  const route = JSON.parse(await readFile(paths.route, 'utf8'));
+  await writeFile(paths.route, JSON.stringify({...route, ...settings, model:{...route.model, ...settings.model}}));
+  await writeFile(paths.boardIn, serializeWorkingState(privateBoard));
+};
+const cutRoute = {context_cut:{low_mark:7_000, high_mark:8_000, min_free:1}};
+
+async function serveReply(res, response) {
+  res.writeHead(200, {'content-type':'text/event-stream'});
+  res.end(await response.text());
+}
+
+function assertPrivateTelemetry(run) {
+  const {events, stderr} = run.read();
+  assert.doesNotMatch(JSON.stringify(events), /Private Board task|Private reflection/);
+  assert.equal(stderr, '');
+  return events;
+}
+
+async function assertCommitFile(run, cause, expected) {
+  const events = assertPrivateTelemetry(run);
+  const commit = events.find(event => event.type === 'working-state-commit' && event.cause === cause);
+  assert.equal(commit?.version, 1);
+  const bytes = await readFile(firstCommit(run.dir));
+  assert.deepEqual(bytes, Buffer.from(serializeWorkingState(expected)));
+  assert.equal(commit.working_state_sha256, createHash('sha256').update(bytes).digest('hex'));
+  assert.deepEqual(await readdir(commitDir(run.dir)), ['v1.json']);
+  assert.equal((await stat(commitDir(run.dir))).mode & 0o777, 0o700);
+  assert.equal((await stat(firstCommit(run.dir))).mode & 0o777, 0o600);
+  await assertNoCommitStaging(run);
+  return {events, commit};
+}
+
+async function assertNoCommitStaging(run) {
+  assert.ok((await readdir(run.dir)).every(name => !name.startsWith('.player-working-state-')));
+}
+
+async function cliWithCut(t, {terminal, held = false, stopBeforeFetch = false, obstruct = () => {}} = {}) {
+  let requests = 0;
+  const run = await cli(t, async (_req, res) => {
+    if (++requests <= 2) {
+      const usage = {prompt_tokens:11, completion_tokens:5, total_tokens:16,
+        cost:stopBeforeFetch && requests === 2 ? 1 : 0};
+      await serveReply(res, reply(null, [['observe', {}]], usage, undefined, `look-${requests}`));
+      return;
+    }
+    assert.equal(requests, 3);
+    assert.ok(terminal, 'a stopped actor cannot fetch after the cut boundary');
+    await serveReply(res, reply(null, [[terminal, {
+      board:{mode:'confirm', base_version:held ? 0 : 1},
+      ...(terminal === 'player_finish' ? {disposition:'task_complete',report:'Done',source_ids:[],control_id:null} : {}),
+    }]]));
+  }, {}, terminal === 'player_handoff' ? ['observe', terminal] : ['observe'], undefined, async (paths, dir) => {
+    await configureBoardRun(paths, {
+      context_cut:{...cutRoute.context_cut, min_free:held ? 10 : 1},
+      model:{contextWindow:40_000},
+    });
+    await obstruct(paths, dir);
+  });
+  return {...run, requestCount:() => requests};
+}
+
+for (const terminal of ['player_handoff', 'player_finish']) {
+  test(`CLI persists an applied cut before same-version ${terminal} confirmation`, async t => {
+    const run = await cliWithCut(t, {terminal});
+    assert.equal((await run.finished)[0], 0, JSON.stringify(run.read()));
+    const {events, commit} = await assertCommitFile(run, 'cut', advanceWorkingStateCut(privateBoard).state);
+    const cut = events.find(event => event.type === 'context-cut' && event.outcome === 'cut');
+    const confirmation = events.find(event => event.type === 'working-state-commit' && event.cause === terminal.slice(7));
+    assert.equal(cut.working_state_version, commit.version);
+    assert.ok(['target', 'best_effort'].includes(cut.cut_result), cut.cut_result);
+    assert.ok(events.indexOf(commit) < events.indexOf(cut));
+    assert.equal(confirmation.version, commit.version);
+    assert.deepEqual(await readFile(run.paths.boardOut), await readFile(firstCommit(run.dir)));
+  });
+}
+
+test('CLI leaves no intermediate artifact for a held-back cut', async t => {
+  const run = await cliWithCut(t, {terminal:'player_finish', held:true});
+  assert.equal((await run.finished)[0], 0, JSON.stringify(run.read()));
+  const events = assertPrivateTelemetry(run);
+  assert.ok(events.some(event => event.type === 'context-cut' && event.outcome === 'held-back'));
+  await assert.rejects(stat(commitDir(run.dir)), {code:'ENOENT'});
+  await assertNoCommitStaging(run);
+});
+
+test('CLI retains an applied cut when spend stops the next request before fetch', async t => {
+  const run = await cliWithCut(t, {stopBeforeFetch:true});
+  assert.equal((await run.finished)[0], 1);
+  const {events, commit} = await assertCommitFile(run, 'cut', advanceWorkingStateCut(privateBoard).state);
+  const cut = events.find(event => event.type === 'context-cut' && event.outcome === 'cut');
+  assert.equal(cut.working_state_version, commit.version);
+  assert.equal(events.at(-1).reason, 'spend-limit');
+  assert.equal(run.requestCount(), 2);
+  assert.ok(!events.some(event => event.type === 'request-fetch-start' && event.request_id === cut.request_id));
+});
+
+async function cliWithReflection(t, obstruct = () => {}) {
+  let requests = 0;
+  return cli(t, async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    if (JSON.parse(Buffer.concat(chunks)).tool_choice === 'none') {
+      const content = JSON.stringify({
+        schema:'player-working-state-reflection/1', base_version:0, base_revs:[], ops:[],
+        situation:{base_rev:0, text:privateReflection},
+      });
+      const response = {id:'reflection-fixture', model:'fixture-backend', choices:[
+        {index:0, delta:{role:'assistant', content}, finish_reason:'stop'},
+      ], usage:{prompt_tokens:11, completion_tokens:5, total_tokens:16, cost:0}};
+      await serveReply(res, new Response(`data: ${JSON.stringify(response)}\n\ndata: [DONE]\n\n`));
+    } else if (++requests === 1) await serveReply(res, reply(null, [['observe_source', {n:1}]]));
+    // Keep the foreground open so a tool or lifecycle fence cannot win the race.
+  }, {}, ['observe_source'], undefined, async (paths, dir) => {
+    await configureBoardRun(paths, {reflection:{every_decisions:1, max_requests:1, spend_cap_usd:'0.5', timeout_seconds:3}});
+    await obstruct(paths, dir);
+  });
+}
+
+test('CLI persists a reflection before emitting the applied outcome', async t => {
+  const run = await cliWithReflection(t);
+  const lines = createInterface({input:run.child.stdout});
+  for await (const line of lines) {
+    const event = JSON.parse(line);
+    if (event.type === 'working-state-reflection' && event.outcome === 'applied') {
+      run.child.kill('SIGTERM');
+      break;
+    }
+  }
+  assert.equal((await run.finished)[0], 1);
+  const {events, commit} = await assertCommitFile(run, 'reflection',
+    {...privateBoard, version:1, situation:privateReflection, situation_rev:1});
+  assert.equal(events.at(-1).reason, 'cancelled');
+  assert.ok(events.indexOf(commit) < events.findIndex(event => event.type === 'working-state-reflection'));
+});
+
+for (const [name, prepare, verify] of [
+  ['symlinked output parent', async (paths, dir) => {
+    const parent = join(dir, 'linked-parent');
+    await symlink(dir, parent, 'dir');
+    paths.boardOut = join(parent, 'working-state-final.json');
+  }, async dir => assert.rejects(stat(commitDir(dir)), {code:'ENOENT'})],
+  ['symlinked commit directory', async (_paths, dir) => {
+    const destination = join(dir, 'private-destination');
+    await mkdir(destination);
+    await symlink(destination, commitDir(dir), 'dir');
+  }, async dir => {
+    assert.ok((await lstat(commitDir(dir))).isSymbolicLink());
+    assert.deepEqual(await readdir(join(dir, 'private-destination')), []);
+  }],
+  ['existing target', async (_paths, dir) => {
+    await mkdir(commitDir(dir));
+    await writeFile(firstCommit(dir), 'existing evidence');
+  }, async dir => assert.equal(await readFile(firstCommit(dir), 'utf8'), 'existing evidence')],
+  ['nonwritable commit directory', async (_paths, dir) => {
+    await mkdir(commitDir(dir));
+    await chmod(commitDir(dir), 0o500);
+  }, async dir => {
+    assert.deepEqual(await readdir(commitDir(dir)), []);
+    await chmod(commitDir(dir), 0o700);
+  }],
+]) {
+  for (const cause of ['cut', 'reflection']) {
+    test(`CLI fails closed for a ${cause} blocked by ${name}`, {
+      skip:name === 'nonwritable commit directory' && process.getuid() === 0,
+    }, async t => {
+      const run = cause === 'cut' ? await cliWithCut(t, {obstruct:prepare}) : await cliWithReflection(t, prepare);
+      assert.equal((await run.finished)[0], 1);
+      const events = assertPrivateTelemetry(run);
+      assert.equal(events.at(-1).reason, 'working-state-persist-failed');
+      assert.ok(!events.some(event => event.type === 'working-state-commit'
+        || (event.type === 'context-cut' && event.outcome === 'cut')));
+      if (cause === 'reflection') {
+        const outcomes = events.filter(event => event.type === 'working-state-reflection');
+        assert.deepEqual(outcomes.map(event => [event.outcome, event.reason]), [['failed', null]]);
+        assert.ok(events.some(event => event.type === 'response-complete' && event.request_id === outcomes[0].request_id));
+      } else assert.equal(run.requestCount(), 2);
+      await assert.rejects(stat(run.paths.boardOut), {code:'ENOENT'});
+      await assertNoCommitStaging(run);
+      await verify(run.dir);
+    });
+  }
+}
 
 test('CLI marks ancestor Board pins stale for invalid PNGs and symlinked directories', async t => {
   const delivery = JSON.parse(await readFile(new URL('../../../tests/fixtures/delivered-knowledge-5/valid/wave2-full-delivery.json', import.meta.url)));

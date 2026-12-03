@@ -128,12 +128,15 @@ def test_at_the_writers_start_a_snapshot_holds_only_actors_with_frozen_inputs(tm
 
 
 @pytest.mark.parametrize('ended', [False, True])
-def test_snapshot_omits_agenda_files_calls_and_telemetry(tmp_path, ended):
+def test_snapshot_and_projection_omit_agenda_and_working_state(tmp_path, ended):
     with LiveWriter(tmp_path/'run') as writer:
         writer(op='new_actor')
         actor = writer.run/'actors'/'001'
         secret = 'private-agenda-thread'
         (actor/'agenda-final.json').write_text(json.dumps({'threads': [secret]}))
+        (actor/'working-state-commits').mkdir()
+        commit_bytes = json.dumps({'situation': secret})
+        (actor/'working-state-commits'/'v2.json').write_text(commit_bytes)
         (writer.run/'source-index.json').write_text(json.dumps({'private': secret}))
         with (actor/'host.jsonl').open('a') as stream:
             events = [
@@ -155,13 +158,21 @@ def test_snapshot_omits_agenda_files_calls_and_telemetry(tmp_path, ended):
         frozen = Stager(tmp_path/'snapshots')(writer.run)
         actor = frozen.directory/'actors'/'001'
         assert not (actor/'working-state.json').exists() and not (actor/'working-state-final.json').exists()
+        assert not (actor/'working-state-commits').exists()
         assert not (frozen.directory/'source-index.json').exists()
         log = (actor/'host.jsonl').read_text()
         assert operation in log
         assert all(value not in log for value in (secret, 'agenda-edit', 'player_agenda', 'player-agenda', 'affects_agenda'))
         parsed = [json.loads(line) for line in log.splitlines() if line.strip()]
         assert {event['type'] for event in parsed} >= {'knowledge-delivery', 'knowledge-undelivered'}
-        _, _, tools = _project(frozen.directory, tmp_path/'trace')
+        # A sealed projection input can contain artifacts that the live stager omits.
+        (actor/'working-state-commits').mkdir()
+        (actor/'working-state-commits'/'v2.json').write_text(commit_bytes)
+        trace = tmp_path/'trace'
+        manifest, _, tools = _project(frozen.directory, trace)
+        assert 'working-state-commits' in manifest['never_projected']
+        assert not list(trace.rglob('working-state-commits'))
+        assert all(secret.encode() not in path.read_bytes() for path in trace.rglob('*') if path.is_file())
         assert all(tool['tool'] != 'player_agenda' for tool in tools['001'])
         writer(op='close')
 
