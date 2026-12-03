@@ -44,7 +44,9 @@ test('a 503 whose refusal body cannot be read stays eligible by status',async t=
     assert.equal(observed.events.find(e=>e.type==='provider-refusal').body_read,false);
   });
 });
-test('one retry is shared across classes and a second transient failure is terminal',async t=>{
+test('the three-retry budget is shared by stream-start, HTTP and pre-header failures',async t=>{
+  const streamStart = () => new Response('data: {"error":{"code":502}}\n\n',
+    {headers:{'content-type':'text/event-stream','retry-after-ms':'0'}});
   for (const [name,sequence,classes] of [
     ['429-503',()=>[rateLimit(),serverError()],['rate-limit']],
     ['503-503',()=>[serverError(),serverError()],['server-error']],
@@ -52,7 +54,10 @@ test('one retry is shared across classes and a second transient failure is termi
     ['429-402',()=>[rateLimit(),inFlightBudget()],['rate-limit']],
     ['rejection-503',()=>[()=>Promise.reject(new TypeError('fixture-key')),serverError()],['pre-header-rejection']],
   ]) await t.test(name,async sub=>{
-    assertRetry(await scenario(sub,[...sequence(),reply()]),{ok:false,attempts:2,classes});
+    const failures = [...sequence(),streamStart(),serverError()];
+    const secondClass = name === '429-402' ? 'in-flight-budget' : 'server-error';
+    assertRetry(await scenario(sub,[...failures,reply()]),
+      {ok:false,attempts:4,classes:[...classes,secondClass,'stream-start-error']});
   });
 });
 test('suppressed, undeclared and partial-stream failures are terminal without retry',async t=>{

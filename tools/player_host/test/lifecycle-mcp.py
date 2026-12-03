@@ -1,6 +1,17 @@
 """Use the shared mechanical double with the production handoff argument boundary."""
-from pathlib import Path
+import json
+import os
 import runpy
+import sys
+import time
+from pathlib import Path
+
+# Publish process identity before startup can reach third-party imports.
+pid = Path(sys.argv[2])
+pid.write_text(str(os.getpid()))
+pid.with_name(pid.name + '.env').write_text(json.dumps(dict(os.environ)))
+if len(sys.argv) > 3:
+    time.sleep(float(sys.argv.pop(3)))
 
 from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult

@@ -1,4 +1,4 @@
-// R-KEY-LEAK and R-OVERSPEND: bounded, redacted classification and one shared retry.
+// R-KEY-LEAK and R-OVERSPEND: bounded, redacted classification and a shared retry budget.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {rateLimit, reply, route, scenario} from './host-scenario.mjs';
@@ -93,16 +93,16 @@ test('an upstream HTTP 403 retries with the identical body, one notice and separ
 });
 
 test('the HTTP 403 retry shares the attempt budget with other refusals', async t => {
-  for (const [first, second, retryClass] of [
-    [response(upstream()), response(upstream(), {nested:false}), 'provider-403-failover'],
-    [response(upstream()), rateLimit(), 'provider-403-failover'],
-    [rateLimit(), response(upstream()), 'rate-limit'],
+  for (const [first, second, classes] of [
+    [response(upstream()), response(upstream(), {nested:false}), ['provider-403-failover','provider-403-failover']],
+    [response(upstream()), rateLimit(), ['provider-403-failover','rate-limit']],
+    [rateLimit(), response(upstream()), ['rate-limit','provider-403-failover']],
   ]) {
-    const {result, bodies, events} = await scenario(t, [first, second, reply()]);
+    const {result, bodies, events} = await scenario(t, [first, second, rateLimit(), response(upstream()), reply()]);
     assert.equal(result.reason, 'provider-error');
-    assert.equal(result.requests, 2);
-    assert.equal(bodies[1], bodies[0]);
-    assert.deepEqual(ofType(events, 'provider-retry').filter(event => event.stage === 'eligible').map(event => event.retry_class), [retryClass]);
+    assert.equal(result.requests, 4);
+    assert.ok(bodies.every(body => body === bodies[0]));
+    assert.deepEqual(ofType(events, 'provider-retry').filter(event => event.stage === 'eligible').map(event => event.retry_class), [...classes,'rate-limit']);
   }
 });
 

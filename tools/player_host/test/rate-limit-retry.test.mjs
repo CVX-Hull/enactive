@@ -72,13 +72,140 @@ test('a stream error after delivered data is not retried',async t=>{
   assert.equal(result.ok,false);assert.equal(result.requests,1);
   assert.ok(!events.some(e=>e.type==='provider-retry'));
 });
-test('repeated stream-start errors stop after two charged attempts',async t=>{
-  const failed=()=>eventStream('data: {"error":{"message":"Upstream error","code":502},"usage":{"cost":0.25}}\n\n');
-  const {result,payloads,events}=await scenario(t,[failed(),failed(),reply()]);
-  assert.equal(result.ok,false);assert.equal(result.requests,2);assert.equal(payloads.length,2);
-  assert.deepEqual(events.filter(e=>e.type==='response-complete').map(e=>e.reported_cost_usd),['0.25','0.25']);
-  assert.equal(events.find(e=>e.type==='settled').spent_usd,'0.5');
+test('repeated stream-start errors stop after four charged attempts',async t=>{
+  const failed=()=>streamError({message:'Upstream error',code:502},{usage:{cost:0.25}});
+  const {result,payloads,events}=await scenario(t,[failed,failed,failed,failed,reply()]);
+  assert.equal(result.reason,'provider-error');assert.equal(result.requests,4);assert.equal(payloads.length,4);
+  assert.deepEqual(events.filter(e=>e.type==='response-complete').map(e=>e.reported_cost_usd),['0.25','0.25','0.25','0.25']);
+  assert.equal(events.find(e=>e.type==='settled').spent_usd,'1');
 });
+
+function streamError(error, {usage, headers} = {}) {
+  return new Response(`data: ${JSON.stringify({error,usage})}\n\n`,
+    {headers:{'content-type':'text/event-stream','retry-after-ms':'0',...headers}});
+}
+
+// R-PROVIDER-FAILURE, R-KEY-LEAK and R-OVERSPEND: reproduce #1142's recorded
+// wire size and pre-output failure with synthetic identifiers, no live traffic.
+test('every 431-byte stream-start refusal is parsed, closed and accounted for',async t=>{
+  const privateMessage = 'private upstream error text fixture-key';
+  const error = {message:privateMessage, code:502, metadata:{
+    provider_name:'Fixture Endpoint', error_type:'upstream_unavailable',
+    provider_code:'backend_unavailable', reason:'upstream_unavailable',
+    raw:'private upstream response body',
+  }};
+  const serialize = () => `data: ${JSON.stringify({error})}\n\n`;
+  error.metadata.raw += 'x'.repeat(431 - Buffer.byteLength(serialize()));
+  const bytes = new TextEncoder().encode(serialize());
+  assert.equal(bytes.length,431);
+  for (const recover of [true,false]) await t.test(recover ? 'recovery' : 'terminal',async sub=>{
+    let cancelled = 0;
+    const failed = () => new Response(new ReadableStream({
+      start(controller) { controller.enqueue(bytes); },
+      cancel() { cancelled++; return new Promise(()=>{}); },
+    }),{headers:{'content-type':'text/event-stream','retry-after-ms':'0'}});
+    const failures = recover ? 3 : 4;
+    const configuration = {...route(),unpriced_request_usd:'0.4096'};
+    const {result,events,bodies} = await scenario(sub,[...Array(failures).fill(failed),reply()],{configuration});
+    assert.equal(result.reason,recover ? 'task_complete' : 'provider-error');
+    assert.equal(result.requests,4);
+    assert.equal(cancelled,failures);
+    assert.ok(bodies.every(body=>body===bodies[0]));
+    const refusals = events.filter(e=>e.type==='provider-refusal');
+    const completions = events.filter(e=>e.type==='response-complete');
+    assert.equal(refusals.length,failures);
+    assert.equal(completions.length,4);
+    for (const [i,event] of refusals.entries()) {
+      const {type,monotonic_ms,wall_time,...diagnostic} = event;
+      assert.deepEqual(diagnostic,{request_id:`request-${i+1}`,status:200,body_read:true,stream_start_error:true,
+        refusal_class:'upstream-provider',provider_name:'Fixture Endpoint',error_type:'upstream_unavailable',
+        error_code:'502',provider_error_code:'backend_unavailable',reason:'upstream_unavailable',limit_source:null});
+      const completion = completions[i];
+      assert.equal(completion.request_id,event.request_id);
+      assert.equal(completion.response_progress.body_bytes,431);
+      assert.equal(completion.response_progress.provider_events,0);
+      assert.equal(completion.cost_counted_as,'unpriced');
+      assert.equal(completion.reported_cost_usd,null);
+      assert.equal(completion.counted_cost_usd,null);
+    }
+    const settlement = events.at(-1);
+    assert.equal(settlement.unpriced_requests,failures);
+    assert.equal(settlement.spent_usd,recover ? '0.000038' : '0');
+    const trace = JSON.stringify({result,events});
+    for (const value of [privateMessage,'private upstream response body','fixture-key']) assert.ok(!trace.includes(value));
+  });
+});
+
+test('terminal stream-start evidence wins over upstream attribution and rate-limit wording',async t=>{
+  for (const [name,error,refusalClass,headers] of [
+    ['moderation',{metadata:{reasons:['content_filter'],flagged_input:'private input'}},'moderation'],
+    ['auth',{code:401,metadata:{provider_code:'invalid_api_key'}},'auth'],
+    ['forbidden',{message:'Forbidden'},'auth'],
+    ['invalid-request',{type:'invalid_request_error'},'unknown'],
+    ['invalid-arguments',{code:'invalid_arguments',message:'Invalid arguments'},'unknown'],
+    ['bad-request',{code:400},'unknown'],
+    ['http-400',{message:'Upstream returned HTTP 400'},'unknown'],
+    ['context',{metadata:{raw:'{"error":{"code":"context_length_exceeded"}}'}},'unknown'],
+    ...['billing','credits','quota','payment','spend','account','key'].map(kind=>
+      [kind,{metadata:{provider_code:`${kind}_limit_exceeded`}},'credits-or-limit']),
+    ['suppressed',{code:429},'credits-or-limit',{'x-should-retry':'false'}],
+  ]) await t.test(name,async sub=>{
+    const failure = streamError({message:'fixture-key; too many requests',...error,
+      metadata:{provider_name:'Fixture Endpoint',...error.metadata}},{headers});
+    const {result,events} = await scenario(sub,[failure,reply()]);
+    assert.equal(result.reason,'provider-error');
+    assert.equal(result.requests,1);
+    assert.equal(events.some(e=>e.type==='provider-retry'),false);
+    const [refusal] = events.filter(e=>e.type==='provider-refusal');
+    assert.equal(refusal.stream_start_error,true);
+    assert.equal(refusal.refusal_class,refusalClass);
+    assert.ok(!JSON.stringify({result,events}).includes('fixture-key'));
+  });
+});
+
+// R-PROVIDER-FAILURE and R-OVERSPEND: account limits must end either response path before another attempt.
+test('OpenRouter spend and usage limits stop retries on both response paths',async t=>{
+  for (const limit_source of ['openrouter_spend','openrouter_spending','openrouter_usage']) {
+    const error = {code:429,metadata:{limit_source}};
+    for (const [name,failure] of [['stream start',streamError(error)],['HTTP 429',rateLimit(error)]]) {
+      await t.test(`${limit_source} on ${name}`,async sub=>{
+        const {result,events} = await scenario(sub,[failure,reply()]);
+        assert.equal(result.reason,'provider-error');
+        assert.equal(result.requests,1);
+        assert.equal(events.some(e=>e.type==='provider-retry'),false);
+      });
+    }
+  }
+});
+
+test('stream-start 429 deferrals retain rate-limit identifiers without echoing credentials',async t=>{
+  const {result,events} = await scenario(t,[streamError({code:429, type:'rate_limit_error',
+    metadata:{provider_name:'Fixture Endpoint',provider_code:'throttled-fixture-key',
+      limit_source:'shared_pool',reason:'capacity_busy',raw:'private upstream response body'}}),reply()]);
+  assert.equal(result.ok,true);
+  assert.equal(result.requests,2);
+  const refusal = events.find(e=>e.type==='provider-refusal');
+  assert.deepEqual([refusal.refusal_class,refusal.error_type,refusal.error_code,refusal.provider_error_code,
+    refusal.limit_source,refusal.reason],['credits-or-limit','rate_limit_error','429',null,'shared_pool','capacity_busy']);
+  assert.ok(!JSON.stringify({result,events}).includes('fixture-key'));
+});
+test('unpriced stream-start attempts use the full configured bound before retry admission',async t=>{
+  const failed = () => streamError({code:502});
+  const configuration = {...route(),unpriced_request_usd:'0.4096',spend_limit_usd:'1.3'};
+  const controller = new AbortController();
+  const {result,events} = await scenario(t,[failed,failed,reply()],{
+    configuration,finishReserveUsd:'0.1',signal:controller.signal,
+    onEvent:event=>{if (event.type === 'spend-reserve-reached') controller.abort();},
+  });
+  // The first two $0.4096 bounds and the proposed third leave less than $0.10.
+  assert.equal(result.reason,'cancelled');
+  assert.equal(result.requests,2);
+  const reserve = events.find(e=>e.type==='spend-reserve-reached');
+  assert.equal(reserve.unpriced_bound_usd,'0.4096');
+  assert.equal(reserve.spent_usd,'0');
+  assert.equal(events.at(-1).unpriced_requests,2);
+});
+
 test('message-less OpenRouter admission-control 429 is retried once',async t=>{
   const {result,events}=await scenario(t,[
     rateLimit({code:429,metadata:{limit_source:'openrouter_admission_control'}}),reply()]);
@@ -96,11 +223,11 @@ test('message-less OpenRouter admission-control 429 is retried once',async t=>{
     assert.equal(terminal.result.ok,false);assert.equal(terminal.result.requests,1);
   }
 });
-test('repeated 429 stops after exactly two charged attempts',async t=>{
-  const {result,payloads,events,calls}=await scenario(t,[rateLimit(),rateLimit(),reply()]);
+test('repeated 429 stops after exactly four attempts',async t=>{
+  const {result,payloads,events,calls}=await scenario(t,[rateLimit(),rateLimit(),rateLimit(),rateLimit(),reply()]);
   assert.equal(result.ok,false);assert.equal(result.reason,'provider-error');
-  assert.equal(result.requests,2);assert.equal(payloads.length,2);assert.equal(calls.length,0);
-  assert.deepEqual(events.filter(e=>e.type==='response-complete').map(e=>e.request_id),['request-1','request-2']);
+  assert.equal(result.requests,4);assert.equal(payloads.length,4);assert.equal(calls.length,0);
+  assert.deepEqual(events.filter(e=>e.type==='response-complete').map(e=>e.request_id),['request-1','request-2','request-3','request-4']);
 });
 test('top-level 429 message does not authorize a retry', async t => {
   const refusal = new Response(JSON.stringify({message:'Too many requests'}), {status:429,

@@ -249,6 +249,22 @@ test('an explicit SSE error after reflection content fails as a provider error',
   expectClosed(events);
 });
 
+test('reflection closes a transient refusal without retrying', async t => {
+  // R-PROVIDER-FAILURE: the foreground retry budget cannot extend a fork.
+  for (const response of [
+    new Response('{"error":{"code":503}}',{status:503,headers:{'retry-after':'0'}}),
+    new Response('data: {"error":{"code":503}}\n\n',{headers:{'content-type':'text/event-stream'}}),
+  ]) {
+    const {result,events,payloads} = await singleFork(t,board(),response);
+    assert.ok(result.ok);
+    assert.equal(payloads.filter(isFork).length,1);
+    assert.equal(eventOf(events,'provider-retry').length,0);
+    assert.deepEqual(eventOf(events,'working-state-reflection').map(({outcome,reason})=>[outcome,reason]),
+      [['failed','provider']]);
+    expectClosed(events);
+  }
+});
+
 test('a provider error or transport failure after a content_filter frame fails as a provider error', async t => {
   const state = board();
   const chunk1 = {id:'reflection-fixture',model:'fixture-backend',choices:[{index:0,delta:{role:'assistant',content:JSON.stringify(batch([add('t1')]))},finish_reason:null}]};
