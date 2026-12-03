@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as realDelay } from 'node:timers/promises';
-import { FLEX_DEFERRED_EXIT_CODE, PROVIDER_ERROR_EXIT_CODE, REQUEST_BODY_BUDGET_BYTES, proxyFrom, runCurator, validateConfiguration } from '../host.mjs';
+import { FLEX_DEFERRED_EXIT_CODE, PROVIDER_ERROR_EXIT_CODE, REQUEST_BODY_BUDGET_BYTES, budgetNote, proxyFrom, runCurator, validateConfiguration } from '../host.mjs';
 import { listDir, readFile as readTool, validateSubmission, viewFrame, writeFile as writeTool } from '../workspace-tools.mjs';
 
 // The repository root, whose harness/curator validator and schemas the validation tests stage into workbench/.
@@ -214,6 +214,29 @@ test('a local spend refusal ends cleanly and retains submitted work without a re
   assert.equal(refusal.failure.kind, 'spend-reservation-refused');
 });
 
+test('a local spend refusal aborts when required submission validation is missing', async t => {
+  requirePythonForValidator();
+  const path = 'submissions/01/submission.json';
+  const replacement = addFact('unchecked', 'v0');
+  const refusal = () => rateLimit({ 'x-curator-spend-refused': '1', 'retry-after': '1' });
+  await t.test('text-only submission', async t => {
+    const config = { ...configuration(), text_only: true, max_context_images: 0 };
+    const { result, payloads } = await session(t, [sse([['write_file', { path, content: replacement }]]), refusal],
+      { python: PYTHON, configuration: config }, knowledge);
+    assert.deepEqual(result, { ok: false, reason: 'unvalidated-submissions', requests: 2, tool_calls: 1 });
+    assert.equal(payloads.length, 2);
+  });
+  await t.test('replacement of a validated file', async t => {
+    const { result, payloads } = await session(t, [
+      sse([['write_file', { path, content: addFact('initial', 'v0') }], ['validate_submission', { submission: '01' }]]),
+      sse([['write_file', { path, content: replacement }]]),
+      refusal,
+    ], { python: PYTHON }, knowledge);
+    assert.deepEqual(result, { ok: false, reason: 'unvalidated-submissions', requests: 3, tool_calls: 3 });
+    assert.equal(payloads.length, 3);
+  });
+});
+
 test('write_file refuses everything outside the writable directories', async t => {
   const root = await workspace(t);
   await symlink(tmpdir(), join(root, 'drafts/out'));
@@ -393,6 +416,14 @@ test('eight-request hygiene reads four times, repairs a rejection, revalidates a
   const verdicts = events.filter(event => event.type === 'submission-validated');
   assert.deepEqual(verdicts.map(({ ok, all_passed }) => [ok, all_passed]), [[false, false], [true, true]]);
   assert.equal(verdicts[1].prefix[0].sha256, await sha256(join(root, 'submissions/01/submission.json')));
+});
+
+test('a text-only budget below four requests closes reading after request zero', () => {
+  const limits = { maxRequests: 3, spent: 0, budget: 1, textOnly: true };
+  const before = budgetNote({ ...limits, requests: 0 });
+  assert.equal(before.readingClosed, false);
+  assert.match(before.text, /Reading tools are refused from the next request/);
+  assert.equal(budgetNote({ ...limits, requests: 1 }).readingClosed, true);
 });
 
 test('changing validated submission bytes without revalidation prevents clean finish', async t => {

@@ -125,13 +125,14 @@ export function withPlacedNotes(messages, placed) {
  * stops when it passes. */
 export function budgetNote({ requests, maxRequests, spent, budget, elapsedSeconds = 0, wallSeconds = Infinity, textOnly = false }) {
   const share = Math.max(requests / maxRequests, spent / budget);
-  const readingClosed = share >= FINISH_AT || (textOnly && requests > Math.max(0, maxRequests - 4));
+  const readLimit = Math.max(0, maxRequests - 4);
+  const readingClosed = share >= FINISH_AT || (textOnly && requests > readLimit);
   const time = Number.isFinite(wallSeconds) ? elapsedSeconds / wallSeconds : 0;
   const status = `Budget: ${requests} of ${maxRequests} requests used; about $${spent.toFixed(2)} of $${budget.toFixed(2)} spent`
     + (Number.isFinite(wallSeconds) ? `; ${Math.floor(elapsedSeconds)} of ${wallSeconds} s of time used.` : '.');
   const clock = time >= FINISH_AT ? ' The time is nearly up: the host stops the session when it runs out. Write your submission or draft with write_file now, check each submission with validate_submission, then call finish.'
     : time >= WRITE_AT ? ' More than half the time is used. Start writing what you have found.' : '';
-  if (readingClosed || (textOnly && requests === maxRequests - 4)) return { share, readingClosed,
+  if (readingClosed || (textOnly && requests === readLimit)) return { share, readingClosed,
     text: `${status} ${readingClosed ? 'The budget is nearly spent. Reading tools are now refused' : 'The investigation budget is spent. Reading tools are refused from the next request'}: write your submission or draft with write_file now, check each submission with validate_submission, then call finish. Pair a corrected write with revalidation in one reply.${clock}` };
   if (share >= WRITE_AT) return { share, readingClosed, text: `${status} More than half is spent. Start writing what you have found: a submission for changes you can support, a draft for the rest.${clock}` };
   return { share, readingClosed, text: status + clock };

@@ -197,13 +197,20 @@ govern the fields.
   interval. An end or change preserves earlier sound use. A correction or withdrawal
   defeats the original support. Unknown or incomparable evidence flags review.
   A newly submitted dated synthesis must supply `use_citations` on each fact-ID
-  pin whose premise has evidence outside the trace window. Each fact-ID pin must
-  resolve to sound support at submission time. When an older premise does not cover
-  the use, cite a contemporaneously witnessed premise or omit that claim.
+  pin whose premise has evidence outside the trace window. A `restated` replacement
+  may carry a pin forward with its witnesses unchanged (including an omitted witness list).
+  The gate checks each pin over the replacement's effective use interval. A carried pin
+  may remain uncertain when it is also uncertain on a superseded fact in the same branch
+  and scope. When an older premise does not cover the use, cite a contemporaneously
+  witnessed premise or omit that claim.
+  For a synthesis with only lineageless evidence, the submission gate checks scope,
+  falsification and the closed evidence interval of each original premise, also enforcing
+  any recorded exclusive end on a keyed premise. Branch applicability remains uncertain.
 - **Creation evidence.** Keep exact displayed character or start summary labels, ratings
   and starting skills in a searchable dated observation with the eligible summary frame
   citation. Later admissions can use the verified text for closeout and retrieve the
-  frame when direct evidence is needed. The gameplay briefing remains capped at 24 facts.
+  frame when direct evidence is needed. The gameplay briefing lists at most 24 standalone
+  facts ([Six-tier briefing](player-host.md#six-tier-briefing)).
 - **Existence pins.** A `state_key` pin requires an eligible active or contested
   reading of the key and survives ordinary value change. The effective support graph
   on each surviving timeline must be acyclic.

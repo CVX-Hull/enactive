@@ -1621,6 +1621,144 @@ def test_cross_window_synthesis_needs_sound_explicit_use(tmp_path, identity, pre
     assert not public_rows(repo)[identity]['needs_review']
 
 
+def test_later_restatement_keeps_implicit_use_but_rechecks_the_interval(tmp_path):
+    repo = make_repo(tmp_path)
+    incoming = {SEALED: labels()}
+    kept = dict(rel='depends_on', target='p')
+    removed = dict(rel='depends_on', target='q')
+    assert publish(repo, tmp_path, [
+        change_fact('p'), change_fact('q'),
+        change_fact('s1', binds=['world'], statement_kind='synthesis', links=[kept, removed]),
+        change_fact('s1-duplicate', binds=['world'], statement_kind='synthesis', links=[kept]),
+    ], frames={FRAME1: position('s1', 1)}, session_labels=incoming)['status'] == 'published'
+
+    later = dict(frames={FRAME2: position('s1', 2)}, session_labels=incoming)
+    assert publish(repo, tmp_path, [dict(op='retire_fact', id='q', reason_kind='wrong',
+                                        reason='The premise was misidentified.', citations=[FRAME2])],
+                   **later)['status'] == 'published'
+    assert public_rows(repo)['s1']['stale_citations'] == ['q']
+
+    repair = restate('s1', 's2', text='text s1', statement_kind='synthesis', links=[kept])
+    extended = repair | {'fact': repair['fact'] | {'citations': [FRAME2]}}
+    refused = publish(repo, tmp_path, [extended], name='extended', **later)
+    assert refused['status'] == 'rejected', refused
+    assert "depends_on 'p': support is stale at the cited use" in refused['diagnostics'][0]
+
+    verdict = publish(repo, tmp_path, [repair], session_kind='grooming', **later)
+    assert verdict['status'] == 'published', verdict
+    replacement = public_rows(repo)['s2']
+    assert replacement['citations'] == [FRAME1] and replacement['links'] == [kept]
+    assert replacement['stale_citations'] == [] and not replacement['needs_review']
+
+    merge = restate('s2', 's3', statement_kind='synthesis', links=[kept]) | {'ids': ['s2', 's1-duplicate']}
+    verdict = publish(repo, tmp_path, [merge], **later)
+    assert verdict['status'] == 'published', verdict
+    assert public_rows(repo)['s3']['links'] == [kept]
+
+
+def test_restated_synthesis_can_keep_a_contested_sibling_during_link_repair(tmp_path):
+    repo = make_repo(tmp_path)
+    incoming = {SEALED: labels()}
+    kept = dict(rel='depends_on', target='p')
+    removed = dict(rel='depends_on', target='q')
+    assert publish(repo, tmp_path, [
+        change_fact('p'), change_fact('q'), change_fact('other'),
+        change_fact('s1', binds=['world'], statement_kind='synthesis', links=[kept, removed]),
+    ], frames={FRAME1: position('s1', 1)}, session_labels=incoming)['status'] == 'published'
+
+    later = dict(frames={FRAME2: position('s1', 2)}, session_labels=incoming, session_kind='grooming')
+    assert publish(repo, tmp_path, [
+        change_fact('rival', citations=[FRAME2], links=[dict(rel='contradicts', target='p'),
+                                                       dict(rel='contradicts', target='other')]),
+        dict(op='retire_fact', id='q', reason_kind='wrong', reason='The premise was misidentified.',
+             citations=[FRAME2]),
+    ], **(later | {'session_kind': 'admission'}))['status'] == 'published'
+    rows = public_rows(repo)
+    assert rows['p']['lifecycle_state'] == rows['other']['lifecycle_state'] == 'contested'
+    assert rows['s1']['stale_citations'] == ['q']
+
+    new_pin = dict(rel='depends_on', target='other', use_citations=[FRAME1])
+    introduced = restate('s1', 's2', text='text s1', statement_kind='synthesis', links=[kept, new_pin])
+    refused = publish(repo, tmp_path, [introduced], name='new-uncertain-pin', **later)
+    assert refused['status'] == 'rejected', refused
+    assert "depends_on 'other': support is uncertain at the cited use" in refused['diagnostics'][0]
+
+    repair = restate('s1', 's2', text='text s1', statement_kind='synthesis', links=[kept])
+    verdict = publish(repo, tmp_path, [repair], **later)
+    assert verdict['status'] == 'published', verdict
+    row = public_rows(repo)['s2']
+    assert row['links'] == [kept] and row['stale_citations'] == [] and row['needs_review']
+
+
+def test_lineageless_dated_synthesis_checks_witnesses_and_retraction(tmp_path):
+    repo = make_repo(tmp_path)
+    incoming = {SEALED: labels(world='w1', lineage=None, admission=None)}
+    first = {FRAME1: position('s1', 1), FRAME2: position('s1', 2)}
+    pin = dict(rel='depends_on', target='premise')
+    verdict = publish(repo, tmp_path, [
+        change_fact('premise', binds=['world'], citations=[FRAME1, FRAME2]),
+        change_fact('same-frame', binds=['world'], statement_kind='synthesis', citations=[FRAME1], links=[pin]),
+    ], frames=first, session_labels=incoming)
+    assert verdict['status'] == 'published', verdict
+    assert public_rows(repo)['same-frame']['lineages'] == [None]
+
+    later = dict(frames={FRAME2: first[FRAME2], FRAME3: position('s1', 3)}, session_labels=incoming)
+    missing = change_fact('missing', binds=['world'], statement_kind='synthesis', citations=[FRAME2], links=[pin])
+    refused = publish(repo, tmp_path, [missing], name='missing', **later)
+    assert refused['status'] == 'rejected', refused
+    assert 'cross-window fact pin requires contemporaneous use_citations' in refused['diagnostics'][0]
+
+    witnessed = pin | {'use_citations': [FRAME2]}
+    valid = change_fact('witnessed', binds=['world'], statement_kind='synthesis', citations=[FRAME2], links=[witnessed])
+    assert publish(repo, tmp_path, [valid], **later)['status'] == 'published'
+
+    late = change_fact('late', binds=['world'], statement_kind='synthesis', citations=[FRAME3],
+                       links=[pin | {'use_citations': [FRAME3]}])
+    refused = publish(repo, tmp_path, [late], name='late', **later)
+    assert refused['status'] == 'rejected', refused
+    assert 'support is stale at the cited use' in refused['diagnostics'][0]
+
+    withdraw = dict(op='retire_fact', id='premise', reason_kind='wrong', reason='The evidence was misread.',
+                    citations=[FRAME3])
+    assert publish(repo, tmp_path, [withdraw], **later)['status'] == 'published'
+    invalidated = change_fact('invalidated', binds=['world'], statement_kind='synthesis', citations=[FRAME2],
+                              links=[witnessed])
+    refused = publish(repo, tmp_path, [invalidated], **later)
+    assert refused['status'] == 'rejected', refused
+    assert 'support is stale at the cited use' in refused['diagnostics'][0]
+
+
+@pytest.mark.parametrize('other_context', [{'ruleset': 'alternate'}, {}], ids=['conflicting', 'partly-undeclared'])
+def test_fact_citations_reject_mixed_rulesets_across_sessions(tmp_path, other_context):
+    repo = make_repo(tmp_path)
+    other_session = '2' * 32
+    other_frame = f'{other_session}-1'
+    frames = {FRAME1: position('s1', 1), other_frame: position('s2', 1, order_index=2)}
+    incoming = {SEALED: labels(context={'ruleset': 'standard'}),
+                other_session: labels('s2', admission=2, context=other_context)}
+    refused = publish(repo, tmp_path, [change_fact('mixed', citations=[FRAME1, other_frame])],
+                      frames=frames, session_labels=incoming)
+    assert refused['status'] == 'rejected', refused
+    assert 'citations span different or undeclared rulesets' in refused['diagnostics'][0]
+
+
+def test_restatement_preserves_legacy_scope_without_ruleset(tmp_path):
+    repo = make_repo(tmp_path)
+    assert publish(repo, tmp_path, [change_fact('legacy')], frames={FRAME1: position('s1', 1)},
+                   session_labels={SEALED: labels()})['status'] == 'published'
+    original_scope = public_rows(repo)['legacy']['scope']
+    new_session = '2' * 32
+    new_frame = f'{new_session}-1'
+    replacement = restate('legacy', 'legacy-restated')
+    replacement['fact']['citations'] = [new_frame]
+    verdict = publish(repo, tmp_path, [replacement], frames={new_frame: position('s2', 1, order_index=2)},
+                      session_labels={new_session: labels('s2', admission=2, context={'ruleset': 'standard'})})
+    assert verdict['status'] == 'published', verdict
+    row = public_rows(repo)['legacy-restated']
+    assert row['scope'] == original_scope == {'game': 'cdda'}
+    assert row['citations'] == [FRAME1, new_frame]
+
+
 @pytest.mark.parametrize('identity', [
     'shelter-water-crafting-obstacles', 'curtain-salvage-makeshift-bed-gap', 'carried-rocks-versus-dirt-fire-ring',
 ])
