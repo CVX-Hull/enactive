@@ -291,6 +291,20 @@ details.disclosure > summary::before { content: "▸"; color: var(--muted); } de
 .tstat { display: inline-block; min-width: 56px; font: 650 .66rem/1.6 var(--body); text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
 .threads li[data-status="active"] .tstat { color: var(--ok); } .threads li[data-status="paused"] .tstat { color: var(--watch); }
 .threads li[data-status="done"], .threads li[data-status="dropped"] { opacity: .7; }
+.board-reader, .board-snapshot, .board-history, .reflection-context { display: grid; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
+.board-select, .board-pages { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; }
+.board-select select { min-width: 0; max-width: 100%; }
+.board-situation { white-space: pre-wrap; }
+.board-tree, .board-tombstones, .board-fields ul, .board-diff ul { margin: 0; padding-inline-start: 16px; }
+.board-tree { list-style: none; }
+.board-snapshot > .board-tree { padding-inline-start: 0; }
+.board-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 4px 10px; margin: 6px 0; font-size: .82rem; }
+.board-fields dt { color: var(--muted); }
+.board-fields dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.board-tree li, .board-history details, .board-diff, .story-reflection { padding: 5px 0; border-top: 1px solid var(--line); }
+.board-history details > * { padding-inline: 6px; }
+.board-diff h4 { margin: 8px 0 2px; }
+.story-reflection { grid-column: 1 / -1; margin-inline: 8px; overflow-wrap: anywhere; }
 
 /* The continuity feed. */
 .story { padding: 0; gap: 0; grid-template-rows: auto minmax(0, 1fr); height: calc(100vh - var(--sticky-height) - 28px); min-height: 420px; overflow: hidden; }

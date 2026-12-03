@@ -16,7 +16,7 @@ from starlette.routing import Route
 from harness.evaluation.core.records import EvaluationError
 from harness.spectator_assets import PAGE_POLICY, WEB, static_file
 
-from . import cross, views, knowledge, curator, curator_ops, delivered, feed as story, telemetry
+from . import cross, views, knowledge, curator, curator_ops, delivered, feed as story, telemetry, working_state
 from . import frame as frame_view
 from .catalog import API, MAX_RESPONSE_BYTES, Catalog, RunInfo, ViewError
 from .live import LiveEvaluator
@@ -142,6 +142,13 @@ def create_app(catalog: Catalog, evaluator: LiveEvaluator | None = None, now: Ca
 
     def telemetry_(request: Request, info: RunInfo, connection) -> Response:
         return reply(telemetry.telemetry(info, connection))
+
+    def board_snapshots(request: Request, info: RunInfo, connection) -> Response:
+        return reply(working_state.snapshots(info))
+
+    def board_history(request: Request, info: RunInfo, connection) -> Response:
+        after, limit = paging(request)
+        return reply(telemetry.board_history(telemetry.read(info), after, limit))
 
     def delivered_knowledge(request: Request, info: RunInfo, connection) -> Response:
         after, limit = paging(request)
@@ -274,6 +281,8 @@ def create_app(catalog: Catalog, evaluator: LiveEvaluator | None = None, now: Ca
         Route(f'{prefix}/run/{{run}}/knowledge', with_run(knowledge_), methods=['GET']),
         Route(f'{prefix}/run/{{run}}/feed', with_run(feed), methods=['GET']),
         Route(f'{prefix}/run/{{run}}/telemetry', with_run(telemetry_), methods=['GET']),
+        Route(f'{prefix}/run/{{run}}/working-state', with_run(board_snapshots), methods=['GET']),
+        Route(f'{prefix}/run/{{run}}/working-state/events', with_run(board_history), methods=['GET']),
         Route(f'{prefix}/run/{{run}}/delivered-knowledge', with_run(delivered_knowledge), methods=['GET']),
         Route(f'{prefix}/run/{{run}}/curator', with_run(run_curator), methods=['GET']),
         Route(f'{prefix}/run/{{run}}/curator/session/{{session_id:path}}', with_run(run_curator_session), methods=['GET']),

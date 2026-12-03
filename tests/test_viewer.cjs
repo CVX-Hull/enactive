@@ -56,6 +56,7 @@ for (const [name, width, scheme, mobile] of CONFIGS) {
           assert.match(await flat(page, '#cur-runner'), /Stop reason flex-capacity-deferred Last read error SnapshotError: read timed out Consecutive Flex deferrals 3 Unexamined tail 20 steps as of the last read/);
         }
         if (route === '#diagnostics/requests') {
+          await S.until(page, () => document.querySelector('.working-state-diagnostics [data-board-event="working-state-reflection-diagnostic"]'));
           assert.match(await flat(page, '.working-state-diagnostics'), /1 applied · 1 discarded · 1 skipped.*1 node changed.*wire_shape/);
           assert.match(await flat(page, '#kpi-spend'), /Player \+ reflection subtotal.*0 player · 1 reflection/);
           assert.match(await flat(page, '#top-costliest thead'), /Purpose/);
@@ -302,6 +303,59 @@ test('Working state follows the playhead and keeps the knowledge link', {timeout
     assert.equal(await page.$('#agenda-dock'), null);
     await page.click('#dock-version');
     await S.until(page, () => location.hash === '#memory?version=v2');
+    assert.deepEqual(page.problems, []);
+  } finally { await page.close(); }
+});
+
+test('Strategic Board snapshots, reflection details and closed request context work on a phone', {timeout: 45000}, async () => {
+  const page = await openPage(`${fx.url}#watch`, {width: 390, height: 800, mobile: true});
+  const checkOverflow = async () => assert.equal(await S.overflow(page), 0);
+  const dock = '#working-state-dock';
+  const diagnostic = '[data-board-event="working-state-reflection-diagnostic"]';
+  try {
+    await S.ready(page);
+    await click(page, `${dock} > .disclosure > summary`);
+    await S.until(page, () => document.querySelector('[data-board-sha]'));
+    assert.match(await flat(page, '[data-board-progression]'), /v0 → v2 → v4$/);
+    assert.match(await flat(page, '[data-board-gap]'), /Intermediate mid-actor Board bytes are not recorded for 2 commits/);
+    assert.match(await flat(page, '.board-situation'), /The west trail is clear\. <img src=x onerror=window.boardExecuted=true>/);
+    assert.equal(await page.evaluate(() => window.boardExecuted), undefined, 'Board text stays inert');
+    assert.match(await flat(page, '[data-board-sha]'), /^[a-f0-9]{64}$/);
+    await click(page, '[data-board-node="b1"] summary');
+    assert.match(await flat(page, '[data-board-node="b1"]'), /Find drinking water.*blocked.*critical.*Stop when The crossing is unsafe.*Recheck when The water level falls.*fact-water/);
+    assert.match(await flat(page, '[data-board-node="b3"]'), /Plan a route back.*Mark the trailhead/);
+    assert.match(await flat(page, '.board-tombstones'), /b2 · Scout the trail · done · cut 2/);
+    await click(page, '.board-diff summary');
+    assert.match(await flat(page, '.board-diff'), /since Actor 2 opening · v2.*Added · 2.*Removed · 1.*Changed · 1.*Situation changed.*Water is west/);
+    await page.select('[aria-label="Board snapshot"]', '0');
+    await S.until(page, () => document.querySelector('[data-board-source="opening"]'));
+    assert.equal(await flat(page, '.board-situation'), 'At the trailhead.');
+    await click(page, '#watch-board-events > summary');
+    await S.until(page, selector => document.querySelector(`#watch-board-events ${selector}`), diagnostic);
+    await click(page, `#watch-board-events ${diagnostic} summary`);
+    assert.match(await flat(page, '#watch-board-events [open] > [data-reflection-detail]'),
+      /Request ID reflection-55 Base version 2 Outcome discarded Reason invalid_batch Rejection code wire_shape/);
+    await checkOverflow();
+
+    await go(page, '#memory/usage?version=v0');
+    await S.until(page, () => document.querySelector('.handoff-detail .disclosure summary'));
+    await click(page, '.handoff-detail .disclosure summary');
+    await S.until(page, () => document.querySelector('.handoff-detail [data-board-source="actor-final"]'));
+    assert.equal(await flat(page, '.handoff-detail [data-board-sha]'), await flat(page, '[data-carried-working-state]'));
+    assert.equal(await flat(page, '.handoff-detail .board-situation'), 'Water is west of the trail.');
+    await checkOverflow();
+
+    await go(page, '#diagnostics/requests');
+    await S.until(page, selector => document.querySelector(`.working-state-diagnostics ${selector}`), diagnostic);
+    assert.equal(await page.$$eval('[data-board-event="working-state-reflection"][data-outcome="discarded"]', rows => rows.length), 1);
+    await click(page, `.working-state-diagnostics ${diagnostic} summary`);
+    assert.match(await flat(page, '.working-state-diagnostics [open] > [data-reflection-detail]'), /Base version 2.*wire_shape/);
+    await S.until(page, () => document.querySelector('#top-costliest tbody button'));
+    await page.$$eval('#top-costliest tbody button', buttons => buttons.find(b => b.textContent === 'reflection-55').click());
+    await click(page, '#load-context');
+    await S.until(page, () => document.querySelector('.reflection-context'));
+    assert.match(await flat(page, '.reflection-context'), /no foreground context-manifest.*redaction.*host\.jsonl.*reflection-55.*Prompt tokens 400.*Output tokens 10.*Base version 2.*Outcome discarded.*wire_shape/);
+    await checkOverflow();
     assert.deepEqual(page.problems, []);
   } finally { await page.close(); }
 });

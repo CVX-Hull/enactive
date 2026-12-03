@@ -5,9 +5,27 @@ import {agendaAt, toolLabel, sourceReadText, hasWorkingState, workingStateAt, wo
 
 const PART_COLOURS = ['--series-1', '--p-claim', '--teal', '--watch', '--violet', '--series-2', '--quiet'];
 
+function ReflectionContext({context}) {
+  const reflection = context.reflection || {};
+  const tokenFields = [['Prompt tokens', 'prompt_tokens'], ['Uncached input tokens', 'input_tokens'],
+    ['Cache read tokens', 'cache_read'], ['Cache write tokens', 'cache_write'], ['Output tokens', 'output_tokens']];
+  const fields = [['Base version', reflection.base_version], ['Outcome', reflection.outcome],
+    ['Reason', reflection.reason], ['Rejection code', reflection.rejection_code]];
+  return html`<section class="reflection-context" aria-label="Recorded reflection request">
+    <p class="note">Reflection forks have no foreground <code>context-manifest</code>. Closed-trace redaction withholds reflection prompt and output bodies from <code>host.jsonl</code>. The trace retains the request metadata below.</p>
+    <dl class="board-fields">
+      <dt>Request ID</dt><dd><code>${context.request_id}</code></dd>
+      ${tokenFields.map(([title, key]) => html`<dt>${title}</dt><dd>${reflection[key] == null ? 'Not recorded' : count(reflection[key])}</dd>`)}
+      <dt>Reported spend</dt><dd>${reflection.reported_cost_usd == null ? 'Not recorded' : `$${reflection.reported_cost_usd}`}</dd>
+      ${reflection.estimated_dollars == null ? null : html`<dt>Configured-rate estimate</dt><dd>$${reflection.estimated_dollars}</dd>`}
+      ${fields.map(([title, value]) => html`<dt>${title}</dt><dd>${value ?? 'Not recorded'}</dd>`)}
+    </dl>
+  </section>`;
+}
+
 /** What one request carried, by kind of part. `exact` contexts are replayed from the recorded manifest. */
 export function ContextComposition({context}) {
-  if (context.purpose === 'reflection') return html`<${Insufficient}>Reflection request context is unavailable.<//>`;
+  if (context.context_limit === 'closed_reflection') return html`<${ReflectionContext} context=${context} />`;
   const kinds = Object.entries(context.bytes_by_kind || {});
   const images = (context.parts || []).filter(p => p.kind === 'image');
   const colour = i => PART_COLOURS[i % PART_COLOURS.length];

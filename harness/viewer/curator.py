@@ -95,17 +95,17 @@ DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 FILE = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
 
 
-def contents(fd):
-    """(status, snapshot, bytes) of one opened regular file, at most the 16 MiB input limit. Closes `fd`."""
+def contents(fd, maximum=MAX_JSON_FILE_BYTES):
+    """(status, snapshot, bytes) of one opened regular file, up to its input limit. Closes `fd`."""
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             return 'unreadable', None, None
         with os.fdopen(fd, 'rb', closefd=False) as stream:
-            data = stream.read(MAX_JSON_FILE_BYTES + 1)
+            data = stream.read(maximum + 1)
     finally:
         os.close(fd)
     snapshot = {'sha256': hashlib.sha256(data).hexdigest(), 'bytes': len(data)}
-    if len(data) > MAX_JSON_FILE_BYTES:
+    if len(data) > maximum:
         return 'too_large', snapshot, None
     if not data:
         return 'empty', snapshot, None
@@ -146,12 +146,12 @@ def component(name):
     return name
 
 
-def read_rooted(root, *parts):
+def read_rooted(root, *parts, maximum=MAX_JSON_FILE_BYTES):
     """`read_file` for a file of a run package, with no symlink on the way from `root`."""
     def read():
         with opened_directory(root, *parts[:-1]) as directory:
             fd = os.open(component(parts[-1]), FILE, dir_fd=directory)
-        return contents(fd)
+        return contents(fd, maximum)
     return attempt(read)
 
 

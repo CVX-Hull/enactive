@@ -23,7 +23,7 @@ from harness.evaluation.core.sources import (JOURNAL_MANIFEST_SCHEMAS, MANIFEST_
 
 from .catalog import MAX_RESPONSE_BYTES, Catalog, RunInfo, ViewError
 from .curator import read_rooted, rooted_status
-from .telemetry import Captured, agenda_for_actor, read as read_telemetry, run_manifest
+from .telemetry import Captured, agenda_for_actor, read as read_telemetry, reflection_context, run_manifest
 from . import pause
 
 SOURCE_ID = re.compile(r'^[A-Za-z0-9._-]{1,128}$')
@@ -411,12 +411,20 @@ def context(catalog: Catalog, info: RunInfo, connection: sqlite3.Connection, req
     owners = [a for (a,) in connection.execute('SELECT actor FROM requests WHERE request_id=? ORDER BY rowid', (request_id,))]
     if actor is not None:
         owners = [a for a in owners if a == actor]
+        if not owners:
+            # Request telemetry can arrive before the evaluator indexes the response.
+            host = read_telemetry(info)
+            response = host.by_request.get((actor, request_id)) if host else None
+            if response is not None and response.purpose == 'reflection':
+                owners = [actor]
     if not owners:
         raise ViewError(404, 'unknown_request', request_id)
     if len(owners) > 1:
         raise ViewError(409, 'ambiguous_request', ','.join(owners))
     events = host_events(catalog, info, owners[0])
     value = ctx.request_context(catalog.need_run_dir(info), owners[0], events, request_id)
+    if value.get('purpose') == 'reflection':
+        value.update(context_limit='closed_reflection', reflection=reflection_context(read_telemetry(info), owners[0], request_id))
     kinds: dict[str, int] = {}
     for part in value['parts']:
         kinds[part['kind']] = kinds.get(part['kind'], 0) + (part.get('bytes') or 0)

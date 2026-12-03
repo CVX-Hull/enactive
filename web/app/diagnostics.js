@@ -6,7 +6,8 @@ import {store, useView, runPath, framePath, runStart, jumpToSeq} from './data.js
 import {Chart, contextOption, spendOption, transitionsOption} from './charts.js';
 import {PauseConditions, GameState, findingText} from './supervise.js';
 import {RequestContext} from './inspector.js';
-import {toolLabel, workingStateLabel, changedNodesText, reflectionsText} from './continuity.js';
+import {toolLabel, reflectionsText} from './continuity.js';
+import {BoardHistory, BoardReader} from './records.js';
 
 export {toolLabel};
 
@@ -172,16 +173,11 @@ function SpendChart({data}) {
     ${(data.curator_sessions || []).length ? html`<p class="note">${plural(data.curator_sessions.length, 'curator session')} marked where it started; its cost is in the Loop spend card.</p>` : html`<p class="note">No curator session was recorded for this run.</p>`}<//>`;
 }
 
-function WorkingStateDiagnostics({board, data}) {
-  const events = data?.working_state_events || [];
-  const omitted = data?.working_state_events_omitted;
+function WorkingStateDiagnostics({board, run}) {
   return html`<${Panel} className="working-state-diagnostics" title="Working state" span="s12">
     <dl class="kv"><dt>Reflections in this run</dt><dd>${reflectionsText(board)}</dd></dl>
-    ${data ? html`<div class="tall"><${Table} columns=${[{title: 'Event', render: workingStateLabel},
-      {title: 'Request', render: e => e.request_id ?? '—', wrap: true},
-      {title: 'Details', render: e => e.code ?? changedNodesText(e) ?? '—'}]}
-      rows=${events} empty="No Board commits or reflection rejection codes recorded." /></div>` : null}
-    ${omitted ? html`<p class="note">${plural(omitted, 'earlier event')} omitted.</p>` : null}<//>`;
+    <${BoardHistory} run=${run} />
+    <${BoardReader} run=${run} /><//>`;
 }
 
 function ToolTable({tools}) {
@@ -281,7 +277,7 @@ function Requests({run, data}) {
   const top = data.top_costliest || [];
   const row = top.find(r => r.index === sel) || top[0];
   if (!row) return html`<${Panel} title="Top costliest requests" span="s12"><${Insufficient}>No priced request recorded.<//><//>`;
-  return html`<${Panel} title="Top costliest requests" note=${`ranked over all ${count(data.requests_total)} requests · open one to replay its context`} span="s6">
+  return html`<${Panel} title="Top costliest requests" note=${`ranked over all ${count(data.requests_total)} requests · select one to inspect its context`} span="s6">
       <div id="top-costliest"><${Table} columns=${[{title: 'Request', render: r => r.request_id}, {title: 'Purpose', render: r => r.purpose ? label(r.purpose) : '—'}, {title: 'Step', num: true, render: r => (r.seq === null ? '—' : `#${r.seq}`)}, {title: 'Prompt', num: true, render: r => kilo(r.prompt_tokens)}, {title: 'Cache write', num: true, render: r => kilo(r.cache_write)},
         {title: 'Cost', num: true, render: r => `$${cost(r).toFixed(4)}`}, {title: 'Basis', render: r => html`<${Pv} source="recorded" detail=${r.reported_cost_usd !== null ? 'provider' : 'configured rate'} />`}]}
         rows=${top} onPick=${(i, r) => setSel(r.index)} selected=${top.findIndex(r => r.index === row.index)} /></div><//>
@@ -306,7 +302,7 @@ export function Diagnostics({section}) {
     ${telemetry.data ? html`<${ContextChart} data=${telemetry.data} /><${SpendChart} data=${telemetry.data} />` : html`<${Panel} title="Telemetry" span="s12"><${Waiting} store=${store} what="request telemetry" error=${telemetry.error} /><//>`}
     ${tools.data ? html`<${ToolTable} tools=${tools.data} />` : html`<${Panel} title="Tool usage" span="s12"><${Waiting} store=${store} what="tool statistics" error=${tools.error} /><//>`}
     <${GameState} summary=${s} span="s5" /><${Findings} s=${s} />
-    ${s.working_state ? html`<${WorkingStateDiagnostics} board=${s.working_state} data=${telemetry.data} />` : null}
+    ${s.working_state ? html`<${WorkingStateDiagnostics} board=${s.working_state} run=${run} key=${run} />` : null}
     <${Disclosure} id="more-requests" title="Top costliest requests and their context" open=${section === 'requests'}>${() => (telemetry.data ? html`<${Requests} run=${run} data=${telemetry.data} key=${run} />` : html`<${Waiting} store=${store} what="requests" error=${telemetry.error} />`)}<//>
     <${Disclosure} id="more-calls" title="Tool calls and transitions" open=${section === 'calls'}>${() => (tools.data ? html`<${Calls} run=${run} tools=${tools.data} key=${run} />` : html`<${Waiting} store=${store} what="tool calls" error=${tools.error} />`)}<//>
     <${Disclosure} id="more-metrics" title="All metrics and the milestone ladder" note="with their provenance, n and missing data" open=${section === 'metrics'}>${() => html`<${Metrics} s=${s} />`}<//>

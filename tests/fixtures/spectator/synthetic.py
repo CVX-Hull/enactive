@@ -15,6 +15,7 @@ The live run's story, by step:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -142,6 +143,61 @@ BOARD_EVENTS = {
           dict(event='working-state-commit', cause='cut', version=4, active_count=2, cut_count=3, tombstone_count=0, changed_nodes=0)],
     225: [dict(event='player-finish')],
 }
+
+
+def board_history(steps):
+    rows = []
+    for seq, events in BOARD_EVENTS.items():
+        if seq > len(steps):
+            break
+        for event in events:
+            kind = event['event']
+            if kind not in ('working-state-commit', 'working-state-reflection', 'working-state-reflection-diagnostic'):
+                continue
+            fields = dict(event)
+            if kind == 'working-state-commit':
+                fields.update(base_version=event['version'] - 1, working_state_sha256=f'{seq:064x}')
+            if seq == 55:
+                fields.update(outcome='discarded', reason='invalid_batch', base_version=2, rejection_code='wire_shape')
+            rows.append(dict(fields, actor=actor_at(seq), line=len(rows) + 1,
+                request_id=None if fields.get('outcome') == 'skipped' else f'reflection-{seq}', wall=steps[seq - 1]['wall']))
+    return rows
+
+
+def board_snapshots():
+    opening, handoff, final = json.loads((HERE / 'working-state-boards.json').read_text())
+
+    def snapshot(board, source, actor=None, actor_index=None, sealed_at=None, diff=None):
+        canonical = json.dumps(board, ensure_ascii=False, separators=(',', ':')).encode()
+        nodes = [dict(id=n['id'], title=n['title'], status=n['status'] or 'open', kind='branch' if n['join'] else 'leaf',
+            join=n['join'], parent=n['parent'], after=n['after'], retained_after=n['retained_after'],
+            retained_children=n['retained_children'], priority=n['band'], group=n['group'], refs=n['refs'],
+            stop_when=(n['blocker'] or {}).get('stop_when'), recheck_when=(n['blocker'] or {}).get('recheck_when')) for n in board['nodes']]
+        return dict(source=source, actor=actor, actor_index=actor_index, sealed_at=sealed_at,
+            **{k: board[k] for k in ('schema', 'version', 'cut_count', 'situation', 'tombstones')},
+            nodes=nodes, working_state_sha256=hashlib.sha256(canonical).hexdigest(), diff_from_previous=diff)
+
+    added = dict(from_index=1, situation_changed=True, added=[dict(id=n['id'], title=n['title']) for n in handoff['nodes']],
+                 removed=[], changed=[])
+    changes = dict(from_index=3, situation_changed=True, added=[dict(id=n['id'], title=n['title']) for n in final['nodes'][1:]],
+        removed=[dict(id='b2', title='Scout the trail')],
+        changed=[dict(id='b1', title='Find drinking water', fields=['after', 'retained_after'])])
+    return [snapshot(opening, 'opening'), snapshot(opening, 'actor-opening', ACTOR, 1),
+        snapshot(handoff, 'actor-final', ACTOR, 1, 'handoff', added),
+        snapshot(handoff, 'actor-opening', ACTOR2, 2, diff=added),
+        snapshot(final, 'actor-final', ACTOR2, 2, 'player-finish', changes),
+        snapshot(final, 'admission-final', ACTOR2, 2, 'player-finish', changes)]
+
+
+def reflection_context(request_id, actor):
+    discarded = request_id == 'reflection-55'
+    return dict(schema=API, exact=False, actor=actor, request_id=request_id, purpose='reflection',
+        context_limit='closed_reflection', parts=[], bytes_by_kind={}, part_count=0, omitted_image_indexes=[],
+        missing=['reflection_context_not_recorded'], reflection=dict(base_version=2 if discarded else 1,
+            outcome='discarded' if discarded else 'applied', reason='invalid_batch' if discarded else None,
+            rejection_code='wire_shape' if discarded else None, reserved_usd='0.02',
+            reported_cost_usd=None if discarded else '0.02', estimated_dollars=0.0199 if discarded else 0.001,
+            prompt_tokens=400, input_tokens=100, cache_read=300, cache_write=0, output_tokens=10))
 # This fixture server also serves historical captures, whose handoff field is named carried_agenda.
 CARRIED = None
 
@@ -202,7 +258,10 @@ def feed(steps: list[dict], findings: list[dict], recorded: bool) -> list[dict]:
             items.append(delivery(step, 40, 'undelivered', 'v7', previous_version='v6', reason='host_restarted'))
         for offset, event in enumerate(BOARD_EVENTS.get(seq, []), 30):
             sha = None if event['event'].startswith('working-state-reflection') else f'{seq:064x}'
-            items.append(milestone(step, offset, 'working_state', request_id=f'request-{seq}', working_state_sha256=sha, **event))
+            fields = dict(event)
+            if event['event'] == 'working-state-reflection-diagnostic':
+                fields.update(outcome='discarded', reason='invalid_batch', base_version=2, rejection_code='wire_shape')
+            items.append(milestone(step, offset, 'working_state', request_id=f'reflection-{seq}', working_state_sha256=sha, **fields))
         if seq == SOURCE_STEP:
             items.append(tool_entry(step, 10, 'player_source', 'Look at the earlier frame again.', arguments=dict(source_id='s01:12'),
                 source_read=dict(source_id=ANCESTOR_SOURCE, player_alias='s01', non_clickable=True, origin='ancestor')))
@@ -340,7 +399,7 @@ def telemetry(steps: list[dict], summary: dict, recorded: bool) -> dict:
         for seq, price in ((50, '0.0200'), (55, None)):
             rows.append(dict(index=len(rows), request_id=f'reflection-{seq}', actor=actor_at(seq), seq=None,
                 wall=steps[seq - 1]['wall'], prompt_tokens=400, cache_read=300, cache_write=0, output_tokens=10,
-                reported_provider='endpoint-a', reported_cost_usd=price, estimated_dollars=0.001,
+                reported_provider='endpoint-a', reported_cost_usd=price, estimated_dollars=0.0199 if price is None else 0.001,
                 purpose='reflection', is_recall=False, applied_service_tier='flex'))
     def price(r):
         return float(r['reported_cost_usd']) if r['reported_cost_usd'] is not None else r['estimated_dollars']
@@ -355,9 +414,7 @@ def telemetry(steps: list[dict], summary: dict, recorded: bool) -> dict:
         spend_reserve_reached=[dict(actor=ACTOR2, actor_id=ACTOR2, seq=steps[-1]['seq'], wall=steps[-1]['wall'], spent_usd='2.5', spend_limit_usd='5',
             finish_reserve_usd='2.5', unpriced_bound_usd='0.05')] if not recorded else [], spend_reserve_reached_omitted=0,
         tail_notices=host.get('tail_notices') or dict(count=0, by_kind={'context-capacity': 0, 'host-timeout': 0, 'spend-limit': 0}),
-        working_state_events=[] if recorded else [dict(event, actor=actor_at(seq), request_id=f'reflection-{seq}', wall=steps[seq - 1]['wall'])
-            for seq, events in BOARD_EVENTS.items() for event in events
-            if event['event'] in ('working-state-commit', 'working-state-reflection-diagnostic')],
+        working_state_events=[] if recorded else board_history(steps),
         working_state_events_omitted=0,
         spend=dict(player_reported_usd=host.get('reported_cost_usd'), player_estimated_usd=summary['dollars'],
             spend_limit_usd=summary['facts'].get('spend_allowance_usd'), spend_complete=host.get('spend_complete'),

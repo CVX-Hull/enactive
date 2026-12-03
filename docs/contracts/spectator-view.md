@@ -75,14 +75,16 @@ use the viewer JSON error envelope and the viewer's `no-store` and
 | `/api/view/runs` | One summary per known run: facts, state (`live` only for the run this viewer evaluates; `unfinished` for any other run whose store is still `live`, because its final pass never ran; otherwise `final`; `versions.state` and the summary's `state` stay the store's own `live` or `final`), outcome (hours, died, `censor_reason`), decisions, dollars, headline metrics, versions. Scans record stores read-only and caches the catalog. Skips stores with a non-current core. `skipped_non_current` counts sessions with older or otherwise non-current stores and no current Core 4 store. |
 | `/api/view/run/<run>/summary` | Facts, evaluator outcome, recorded `custodian_receipt`, Pause conditions (below), game state with provenance, findings, ladder, metrics with `source`, `count`, `denominator`, `missing`, and reader coverage with held-out validation status. [`evaluator_freshness`, `latest_step_seq`, working-state lifecycle, `host_telemetry`, `curator_spend` and `boundary_grooming`](#host-telemetry-and-curator-spend) |
 | `/api/view/run/<run>/feed?after=&limit=` | The [story feed](#story-feed): steps, context cuts, coverage waits, knowledge deliveries, working-state events and findings in one order |
-| `/api/view/run/<run>/telemetry` | The [request series](#request-telemetry), context cuts, coverage waits, costly requests, Board commits and reflection rejection codes, curator sessions, handoffs, service tiers and spend |
+| `/api/view/run/<run>/telemetry` | The [request series](#request-telemetry), context cuts, coverage waits, costly requests, recent Board events, curator sessions, handoffs, service tiers and spend |
+| `/api/view/run/<run>/working-state` | [Verified Strategic Board snapshots](#strategic-board-snapshots) in lifecycle order and differences between persisted versions |
+| `/api/view/run/<run>/working-state/events?after=&limit=` | Paginated commits and reflection outcomes and diagnostics in actor and trace order |
 | `/api/view/run/<run>/delivered-knowledge?version=&q=&scope=&kind=&needs_review=&after=&limit=` | The [knowledge versions exported for the player](#delivered-knowledge) and one version's articles and facts |
 | `/api/view/run/<run>/steps?after=&limit=` | Steps: `seq`, `decision`, `wall`, `kind`, `mode`, `game_time`, `source_id`, `frame_changed`, `dollars`, `keys` |
 | `/api/view/run/<run>/frame/<source_id>` | The [verified original PNG](#recorded-frames) (`image/png`) |
 | `/api/view/run/<run>/tools` | Per-tool aggregates (calls, p50 and p95 latency, refused, errors, result bytes) and transitions `[from, to, n]` |
 | `/api/view/run/<run>/calls?tool=&status=&after=&limit=` | Tool-call rows, each with the step it produced (and its frame) where one exists |
 | `/api/view/run/<run>/requests?after=&limit=` | Request rows, plus eviction and handoff markers |
-| `/api/view/run/<run>/context/<request_id>` | Ordered parts replayed from the manifest (`exact: true`). Without a manifest: frozen inputs plus recorded tool results (`exact: false`). |
+| `/api/view/run/<run>/context/<request_id>` | Ordered parts replayed from the foreground manifest (`exact: true`), reconstructed foreground parts when absent (`exact: false`), or recorded reflection metadata with its closed-trace limit |
 | `/api/view/archive/run/<run>/memory` | Recorded player rows, sources and audit labels from a configured store. An available current journal projects hints and public reports. |
 | `/api/view/run/<run>/knowledge?actor=&request=&entry=&after=&limit=` | Actor/request selection, recorded knowledge selection/delivery, verified frozen snapshot entries, explicit reads and public reports, linked mechanical results and separately labelled evaluator outcome |
 | `/api/view/run/<run>/handoffs` | Handoffs with position, decisions to resume, carry ratio, carry text, working-state continuation metadata and identity check |
@@ -119,14 +121,46 @@ shows bounded working-state lifecycle metadata, including versions, cut counts,
 commit causes, `changed_nodes`, and the final digest. `working_state.reflections`
 counts terminal reflection outcomes across the run, including skips. Watch
 shows the recorded Board state at the playhead and labels reflection counts
-as run-wide. Watch and Diagnostics show recorded rejection codes from the
-[host telemetry](player-host-telemetry.md#telemetry). Current
+as run-wide. Watch and Diagnostics show recorded reflection outcomes and
+allowlisted rejection details from the [host telemetry](player-host-telemetry.md#telemetry). Current
 handoffs show the recorded working-state digest. The handoff detail shows
 recorded carry text when present and omits the empty text block when a Board
 digest is available. The legacy agenda and carried agenda
 views use recorded agenda evidence only on admitted archives. Missing events remain
 unavailable.
 
+### Strategic Board snapshots
+
+The snapshot route reads canonical `player-working-state/1` bytes in the current
+run format. `available` indicates a supported run manifest. `snapshots` lists
+only readable, schema-valid Boards whose bytes match the recorded SHA-256. For
+the admission opening and actor openings, the binding is the run manifest or
+that actor's frozen inputs. An actor-final snapshot matches that actor's
+handoff or finish event. An admission-final snapshot matches the final actor's
+finish and the admission's working-state provenance. The reads are rooted,
+bounded to 32 KiB plus an optional newline and reject symlinks.
+
+Each snapshot has `source` (`opening`, `actor-opening`, `actor-final` or
+`admission-final`), the actor and its ordinal when applicable, `sealed_at`,
+`version`, `cut_count`, `situation`, active `nodes`, `tombstones` and the
+`working_state_sha256` of the original bytes. Nodes include title, status, kind,
+priority, parent, dependencies, group, blocker stop and recheck conditions and
+the typed references that record premises. Free text passes through the
+viewer's host-path withholding. `diff_from_previous` identifies the earlier
+snapshot with different bytes by `from_index` and lists added, removed and
+changed active nodes with the changed fields. `situation_changed` indicates a
+situation text change. Copies with the same digest keep their individual source
+labels. The comparison uses lifecycle snapshots, with no reconstruction of
+intermediate content. `intermediate_commits_without_bytes` counts recorded cuts
+and reflections whose Board files are absent, or is null without a trace.
+
+The full event history uses offset paging and exposes `items`, `next` and
+`total`. A reflection outcome or diagnostic keeps its own event row. When
+recorded, the viewer joins the allowlisted `rejection_code`, `reason`,
+`base_version`, triggers and reservation by actor and `request_id`. A skipped
+reflection can have a null request ID. Raw reflection traffic stays private.
+
+### Trace and spend sources
 
 `summary`, `feed` and `telemetry` project the run's `actors/*/host.jsonl` with the
 evaluator's own [trace](player-host-telemetry.md) parser when a request needs them. The
@@ -252,7 +286,7 @@ request number; neither replaces the other.
 | `context_cut` | Applied cuts with `outcome: "applied"`, `triggers`, `knowledge_version`, tokens and images before and after, `removed_turns`, `uncovered_turns` and `reason`. They can also record `cut_result` (`target`, `best_effort`, `rescue`), `cumulative_removed_turns`, `briefing_tokens` and `source_ids_count`. Unrecorded values are null. |
 | `coverage_wait` | A span opens on a held-back cut. A repeated reason and covered-operation edge extends the same wait. A different edge, an applied cut, actor settlement, a handoff to a successor actor or the end of the last actor's trace closes the observed span (`ended_by` is `superseded`, `cut`, `settled`, `handoff` or `trace_end`). It remains `active` only at `trace_end`. Fields include `start_request_id`, `end_request_id`, `duration_seconds`, `requests` and `peak_tokens`. |
 | `knowledge_delivery` | `delivery_kind` is `opening_briefing`, `post_cut_briefing`, `update`, `empty_suppressed`, `refused` or `undelivered`. The row carries version and request IDs, outcome, lead/index counts, and recorded delta counts and preview. |
-| `working_state` | `event` identifies a Board commit, reflection outcome, reflection rejection diagnostic, tail notice, handoff or finish. A commit includes `changed_nodes`. A rejection diagnostic includes `request_id` and the allowlisted `code`, with no raw response or Board content. |
+| `working_state` | `event` identifies a Board commit, reflection outcome, reflection rejection diagnostic, tail notice, handoff or finish. A commit includes `changed_nodes`. A diagnostic includes `request_id`, the allowlisted `code` and the matching outcome fields when recorded. |
 | `agenda_change` (archive) | `request_id`, `tool_call_id`, `op`, `cut_count`, `thread_count`, `active_count` and the projected `agenda`. |
 | `finding` | `finding_kind` (`stall`, `death`, `custody_stop`, `handoff` or `run_end`), `seq_end`, `source`, `payload` |
 
@@ -285,8 +319,8 @@ lists reserve events with the same actor and amount fields as the summary, plus
 keep up to the last 1,000 entries in actor and trace order. The reserve list reports
 `spend_reserve_reached_omitted`. `tail_notices` repeats the summary counts, with zeros
 when no trace is available. `working_state_events` lists the last 100 Board
-commits and reflection rejection diagnostics in actor and trace order, with
-`actor`, `wall` and `working_state_events_omitted` for the count left out.
+commits and reflection outcomes and diagnostics in actor and trace order, with
+`actor`, `line`, `wall` and `working_state_events_omitted` for the count left out.
 `spend` carries the purpose-specific reported amounts and unpriced counts,
 the combined host reported subtotal (`player_reported_usd`), the limit and
 the curator figures.
@@ -295,6 +329,14 @@ the configured estimate when reported cost is unavailable. `coverage_waits` list
 spans and exposes `coverage_waits_omitted`. `curator_sessions` contains compact session
 rows. `handoffs` marks actor transitions and `service_tiers` repeats the player tier
 summary.
+
+For a reflection, the context route returns `purpose: reflection`,
+`context_limit: closed_reflection`, `exact: false` and empty parts. The fork has
+no foreground `context-manifest`, and closed telemetry withholds its prompt and
+output bodies. The `reflection` object supplies recorded token counts,
+reported spend, the configured-rate estimate, reservation, base version, outcome,
+reason and rejection code when available. The viewer never reconstructs a
+reflection from foreground inputs.
 
 ### Delivered knowledge
 

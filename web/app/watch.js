@@ -1,11 +1,11 @@
 // Watch: the game screen, the continuity timeline, the player's working state and the story feed, on one shared step.
-import {html, useEffect, useLayoutEffect, useMemo, useRef, useState, Panel, Pv, Segmented, Waiting, clockTime, gameClock, keyText, kilo,
+import {html, useEffect, useLayoutEffect, useMemo, useRef, useState, Panel, Pv, Segmented, Waiting, Disclosure, clockTime, gameClock, keyText, kilo,
   label, mmss, count, plural, readingNote, secs, actorNumber} from './ui.js';
 import {store, set, framePath, selectedRun, setCursorIndex, setCursorSeq, cursorIndex, goLive, isLive, runStart, setFeedWide,
   recordedPage, runPath, useView} from './data.js';
 import {findingText, vitalBadges} from './supervise.js';
 import {Inspector} from './inspector.js';
-import {BriefingText} from './records.js';
+import {BoardHistory, BoardReader, BriefingText, ReflectionDetails} from './records.js';
 import {isAlertEntry, isReadTool, isKnowledgeTool, toolLabel, cutTone, uncoveredCut, deliveryWord, deliveryTone, deltaChips,
   agendaAt, agendaDiffs, versionAt, cutsUpTo, actorNumbers, sourceReadText, hasWorkingState, workingStateAt, workingStateText,
   workingStateLabel, changedNodesText, reflectionsText} from './continuity.js';
@@ -332,7 +332,11 @@ function WorkingStateDock() {
     <header><h2>Working state</h2><span class="note num">${seq === null ? '' : `as of step ${seq}`}</span><span class="gap"></span>
       ${version ? html`<a class="spill head" id="dock-version" href=${`#memory?version=${encodeURIComponent(version)}`}>${version} → Memory</a>` : null}</header>
     <p class="num">${workingStateText(state)}${change ? ` · ${label(change.cause)}` : ''}${changed ? ` · ${changed}` : ''}</p>
-    <p class="note" id="watch-reflections">Reflections in this run · ${reflectionsText(store.summary?.working_state)}</p></section>`;
+    <p class="note" id="watch-reflections">Reflections in this run · ${reflectionsText(store.summary?.working_state)}</p>
+    <${BoardReader} run=${store.runId} key=${store.runId} />
+    <${Disclosure} title="Board commits and reflections" id="watch-board-events" key=${store.runId}>
+      ${() => html`<${BoardHistory} run=${store.runId} />`}<//>
+  </section>`;
 }
 
 function WorkingStateCard({entry}) {
@@ -487,7 +491,9 @@ function StoryFeed() {
               ${canReadBriefing ? html`<button type="button" class="inspect" data-briefing=${entry.briefing.delivery_id} aria-expanded=${expanded}
                 aria-controls=${expanded ? `briefing-${entry.id}` : null} onClick=${() => setBriefing(expanded ? null : entry.id)}>Briefing</button>` : null}
               ${version ? html`<a class="inspect" data-version=${version} href=${`#memory?version=${encodeURIComponent(version)}`}>${version} → Memory</a>` : null}</div>
-            ${expanded ? html`<${CutBriefing} entry=${entry} />` : null}</li>`;
+            ${expanded ? html`<${CutBriefing} entry=${entry} />` : null}
+            ${entry.event === 'working-state-reflection-diagnostic' ? html`<details class="story-reflection">
+              <summary>Reflection details</summary><${ReflectionDetails} event=${entry} /></details>` : null}</li>`;
         })}
         ${to < rows.length ? html`<li class="more"><button type="button" class="btn" onClick=${() => setExtra({...extra, older: extra.older + MORE})}>${count(rows.length - to)} older</button></li>` : null}
         ${rows.length ? null : html`<li class="more note" role="status">${needle ? 'No entry matches.' : 'Nothing of this kind in this run.'}</li>`}

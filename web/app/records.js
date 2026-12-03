@@ -2,9 +2,9 @@
 // handoffs, and the archive behind All runs: forgetting episodes, the container inventory, an archived run's pre-journal
 // memory and the operator's configured curator sources for the whole lineage.
 // Read-only: every value comes from the viewer's routes; anchors open Watch or the original frame.
-import {html, useState, useEffect, Panel, Pv, Waiting, Table, Insufficient, Callout, SubNav, bytes, fmtMoney, pct, shortId, trim, label, plural} from './ui.js';
+import {html, useState, useEffect, Panel, Pv, Waiting, Table, Insufficient, Callout, Disclosure, SubNav, bytes, fmtMoney, pct, shortId, trim, label, plural} from './ui.js';
 import {store, framePath, runPath, selectRun, sessionOf, setCursorSeq, useStore, useView, API} from './data.js';
-import {sourceReadText, toolLabel} from './continuity.js';
+import {sourceReadText, toolLabel, workingStateLabel, changedNodesText, hasWorkingState} from './continuity.js';
 
 const CURATOR_SOURCES = [['curator-drafts', 'Curator drafts'], ['results', 'Gate results'], ['sessions', 'Curator sessions']];
 const ARCHIVE_SOURCES = [['episodes', 'Forgetting episodes'], ['containers', 'Containers'], ['player', 'Archived player memory']];
@@ -73,13 +73,138 @@ function Memory({run}) {
       <p class="note">Each cited frame opens beside the claim, so it can be checked against what the screen showed.</p><//>` : null}`;
 }
 
+const boardSource = board => ({
+  opening: 'Admission opening', 'actor-opening': `Actor ${board.actor_index} opening`,
+  'actor-final': `Actor ${board.actor_index} final (${board.sealed_at === 'handoff' ? 'handoff' : 'finish'})`,
+  'admission-final': 'Admission final',
+})[board.source];
+const boardLabel = board => `${boardSource(board)} · v${board.version}`;
+
+function BoardTree({nodes, parent = null}) {
+  const ids = new Set(nodes.map(node => node.id));
+  const children = nodes.filter(node => (ids.has(node.parent) ? node.parent : null) === parent);
+  if (!children.length) return null;
+  return html`<ul class="board-tree">${children.map(node => html`<li key=${node.id} data-board-node=${node.id}>
+    <details><summary><b>${node.title}</b> <span class="note">${node.id} · ${label(node.status)} · ${label(node.priority)}</span></summary>
+      <dl class="board-fields">
+        <dt>Kind</dt><dd>${node.kind}${node.join ? ` (${node.join.toUpperCase()})` : ''}</dd>
+        <dt>Parent</dt><dd>${node.parent ?? 'Root'}</dd>
+        ${node.group ? html`<dt>Group</dt><dd>${node.group}</dd>` : null}
+        ${node.after.length ? html`<dt>After</dt><dd>${node.after.join(', ')}</dd>` : null}
+        ${node.retained_after.length ? html`<dt>Retained prerequisites</dt><dd>${node.retained_after.map(edge => `${edge.id} (${edge.status})`).join(', ')}</dd>` : null}
+        ${node.retained_children.length ? html`<dt>Retained children</dt><dd>${node.retained_children.map(edge => `${edge.id} (${edge.status})`).join(', ')}</dd>` : null}
+        ${node.stop_when ? html`<dt>Stop when</dt><dd>${node.stop_when}</dd><dt>Recheck when</dt><dd>${node.recheck_when}</dd>` : null}
+        <dt>Premise references</dt><dd>${node.refs.length ? html`<ul>${node.refs.map(ref => html`<li key=${`${ref.kind}:${ref.id}`}>
+          ${label(ref.kind)} <code>${ref.id}</code>${ref.track ? ` · ${ref.track}` : ''}
+          ${ref.stamp?.readings.map(reading => html`<div class="note" key=${reading.id}>${reading.id} · <code>${reading.digest}</code></div>`)}
+        </li>`)}</ul>` : 'None recorded'}</dd>
+      </dl>
+    </details>
+    <${BoardTree} nodes=${nodes} parent=${node.id} />
+  </li>`)}</ul>`;
+}
+
+function BoardDiff({before, board}) {
+  const diff = board.diff_from_previous;
+  if (!diff) return null;
+  const changes = [['Added', diff.added], ['Removed', diff.removed], ['Changed', diff.changed]];
+  return html`<details class="board-diff"><summary>Changes since ${boardLabel(before)}</summary>
+    ${changes.map(([title, nodes]) => html`<div key=${title}>
+      <h4>${title} · ${nodes.length}</h4>
+      ${nodes.length ? html`<ul>${nodes.map(node => html`<li key=${node.id}>${node.id} · ${node.title}
+        ${node.fields ? html`<span class="note"> · ${node.fields.map(label).join(', ')}</span>` : null}</li>`)}</ul>` : null}
+    </div>`)}
+    ${diff.situation_changed ? html`<h4>Situation changed</h4><dl class="board-fields"><dt>Before</dt><dd>${before.situation || '(empty)'}</dd>
+      <dt>After</dt><dd>${board.situation || '(empty)'}</dd></dl>` : html`<p class="note">Situation unchanged.</p>`}
+  </details>`;
+}
+
+function BoardSnapshots({run, handoff}) {
+  const {data, error} = useView(runPath(run, 'working-state'), store.summary?.live ? 5000 : 0);
+  const [picked, setPicked] = useState(null);
+  if (!data) return html`<${Waiting} store=${store} what="Board snapshots" error=${error} />`;
+  const snapshots = data.snapshots || [];
+  const progression = snapshots.filter((board, i) => board.working_state_sha256 !== snapshots[i - 1]?.working_state_sha256);
+  if (!snapshots.length) return html`<${Insufficient}>No verified Board snapshot is available.<//>`;
+  const carried = handoff ? snapshots.findIndex(board => board.source === 'actor-final' && board.sealed_at === 'handoff'
+    && board.actor === handoff.actor && board.working_state_sha256 === handoff.working_state_sha256) : -1;
+  const index = picked ?? (carried >= 0 ? carried : snapshots.length - 1);
+  const board = snapshots[index] || snapshots.at(-1);
+  return html`<section class="board-reader s12" aria-label="Persisted Board snapshots">
+    <p class="note" data-board-progression>Persisted progression · ${progression.map(item => `v${item.version}`).join(' → ')}</p>
+    ${data.intermediate_commits_without_bytes > 0 ? html`<p class="note" data-board-gap>Intermediate mid-actor Board bytes are not recorded for ${plural(data.intermediate_commits_without_bytes, 'commit')}. The comparison uses verified lifecycle snapshots.</p>` : null}
+    ${handoff?.working_state_sha256 && carried < 0 ? html`<p class="note">No verified snapshot matches this handoff digest.</p>` : null}
+    <label class="board-select">Snapshot <select aria-label="Board snapshot" value=${String(snapshots.indexOf(board))} onChange=${e => setPicked(Number(e.currentTarget.value))}>
+      ${snapshots.map((item, i) => html`<option key=${`${item.source}-${item.actor_index}`} value=${String(i)}>${boardLabel(item)}</option>`)}
+    </select></label>
+    <div class="board-snapshot" data-board-source=${board.source}>
+      <p class="note">${plural(board.cut_count, 'cut')} · ${plural(board.nodes.length, 'active node')}</p>
+      <p class="note wrapany">Verified SHA-256 <code data-board-sha>${board.working_state_sha256}</code></p>
+      <h3>Situation</h3><p class="board-situation">${board.situation || 'No situation recorded.'}</p>
+      <h3>Active goal tree</h3>
+      ${board.nodes.length ? html`<${BoardTree} nodes=${board.nodes} />` : html`<p class="note">No active nodes.</p>`}
+      <h3>Tombstones</h3>
+      ${board.tombstones.length ? html`<ul class="board-tombstones">${board.tombstones.map(node => html`
+        <li key=${node.id}>${node.id} · ${node.title} · ${label(node.status)} · cut ${node.terminal_cut}</li>`)}</ul>`
+        : html`<p class="note">No tombstones.</p>`}
+      <${BoardDiff} key=${index} before=${snapshots[board.diff_from_previous?.from_index]} board=${board} />
+    </div>
+  </section>`;
+}
+
+export function BoardReader({run, handoff}) {
+  return html`<${Disclosure} title="Inspect Strategic Board snapshots">${() => html`
+    <${BoardSnapshots} run=${run} handoff=${handoff} />`}<//>`;
+}
+
+export function ReflectionDetails({event}) {
+  return html`<dl class="board-fields" data-reflection-detail>
+    <dt>Actor</dt><dd>${event.actor}</dd>
+    <dt>Request ID</dt><dd>${event.request_id ?? 'No request sent'}</dd>
+    <dt>Base version</dt><dd>${event.base_version ?? 'Not recorded'}</dd>
+    <dt>Outcome</dt><dd>${event.outcome ?? 'Not recorded'}</dd>
+    ${event.reason ? html`<dt>Reason</dt><dd><code>${event.reason}</code></dd>` : null}
+    ${event.outcome === 'discarded' || event.rejection_code || event.code ? html`
+      <dt>Rejection code</dt><dd><code>${event.rejection_code || event.code || 'Not recorded'}</code></dd>` : null}
+    ${event.triggers?.length ? html`<dt>Triggers</dt><dd>${event.triggers.map(label).join(', ')}</dd>` : null}
+    ${event.reserved_usd != null ? html`<dt>Reserved</dt><dd>$${event.reserved_usd}</dd>` : null}
+  </dl>`;
+}
+
+export function BoardHistory({run}) {
+  const pageSize = 100;
+  const [after, setAfter] = useState(0);
+  const {data, error} = useView(runPath(run, `working-state/events?after=${after}&limit=${pageSize}`), store.summary?.live ? 5000 : 0);
+  return html`<section class="board-history s12" aria-label="Board commits and reflection events">
+    ${!data ? html`<${Waiting} store=${store} what="Board events" error=${error} />` : !data.items.length
+      ? html`<p class="note">No Board commits or reflection events recorded.</p>` : html`
+      <div class="tall" role="region" aria-label="Recorded Board events" tabindex="0">
+        ${data.items.map(event => html`<details key=${`${event.actor}:${event.line}`} data-board-event=${event.event} data-outcome=${event.outcome}>
+          <summary>${workingStateLabel(event)} <span class="note">${event.event === 'working-state-commit'
+            ? `v${event.base_version} → v${event.version} · ${changedNodesText(event)}` : event.rejection_code || event.reason || ''}</span></summary>
+          ${event.event === 'working-state-commit' ? html`<dl class="board-fields">
+            <dt>Actor</dt><dd>${event.actor}</dd><dt>Request ID</dt><dd>${event.request_id ?? 'Not recorded'}</dd>
+            <dt>Cut count</dt><dd>${event.cut_count}</dd><dt>SHA-256 in trace</dt><dd><code>${event.working_state_sha256}</code></dd></dl>`
+            : html`<${ReflectionDetails} event=${event} />`}
+        </details>`)}
+      </div>
+      ${after || data.next != null ? html`<div class="board-pages">
+        <button type="button" class="btn" disabled=${!after} onClick=${() => setAfter(Math.max(0, after - pageSize))}>Previous events</button>
+        <span class="note">${after + 1}–${after + data.items.length} of ${data.total}</span>
+        <button type="button" class="btn" disabled=${data.next == null} onClick=${() => setAfter(data.next)}>Next events</button>
+      </div>` : null}`}
+  </section>`;
+}
+
 /** Every handoff of the run: what carried over, the working state sealed by the actor, and how fast it resumed. */
 export function Handoffs({run}) {
   const {data, error} = useView(runPath(run, 'handoffs'));
   const [sel, setSel] = useState(0);
   if (!data) return html`<${Panel} title="Handoffs" span="s12"><${Waiting} store=${store} what="handoffs" error=${error} /><//>`;
   const list = data.handoffs || [];
-  if (!list.length) return html`<${Panel} title="Handoffs" span="s12"><${Insufficient}>No handoffs in this run.<//><//>`;
+  const current = hasWorkingState(store.summary);
+  if (!list.length) return html`<${Panel} title="Handoffs" span="s12"><${Insufficient}>No handoffs in this run.<//>
+    ${current ? html`<${BoardReader} run=${run} key=${run} />` : null}<//>`;
   const h = list[Math.min(sel, list.length - 1)];
   const threads = h.carried_agenda ? h.carried_agenda.threads : [];
   return html`<${Panel} title=${`${list.length} handoff${list.length === 1 ? '' : 's'} in this run`} note="how much carried over and how fast the next actor resumed" span="s7">
@@ -95,6 +220,7 @@ export function Handoffs({run}) {
         <p class="mono wrapany" data-carried-working-state>${h.working_state_sha256}</p>` : h.carried_agenda ? html`
         <h3>Carried agenda <${Pv} source="player_claim" detail="player_agenda" /></h3>
         <ul class="threads compact" data-carried-agenda>${threads.map(t => html`<li data-status=${t.status}><span class="tstat">${t.status}</span><b>${t.title}</b></li>`)}</ul>` : null}
+      ${current ? html`<${BoardReader} run=${run} handoff=${h} key=${`${run}/${h.index}`} />` : null}
       ${h.identity_check.errors.length ? h.identity_check.errors.map(e => html`<${Callout}>Identity check <${Pv} source="human" detail=${e.author} />: ${e.verdict} ${label(e.code)}. ${e.note}<//>`) : html`<p class="note">No identity or world error was labelled for this handoff.</p>`}<//>`;
 }
 
