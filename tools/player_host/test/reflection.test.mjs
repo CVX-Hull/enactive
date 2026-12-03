@@ -134,7 +134,7 @@ test('the serialized OpenRouter fork preserves the foreground cache prefix and a
   const instruction = forkText(fork).split('\nBoard: ')[0];
   assert.match(instruction,/Return only one raw JSON object matching player-working-state-reflection\/1, with no Markdown fences or commentary/);
   assert.ok(instruction.split('\n').includes('{"schema":"player-working-state-reflection/1","base_version":0,"base_revs":[],"ops":[],"situation":null}'));
-  assert.match(instruction,/Return noChange if .*node structure, status, blocker and refs.*material.*posture or constraint/);
+  assert.match(instruction,/Return that JSON if .*node structure, status, blocker and refs.*material.*posture or constraint/);
   assert.match(instruction,/Change situation only.*routine turns or incremental movement/);
   assert.match(instruction,/Decompose.*subgoals.*3 levels.*24 active nodes.*after/);
   assert.match(instruction,/verified failure.*blocked.*stop_when.*recheck_when/);

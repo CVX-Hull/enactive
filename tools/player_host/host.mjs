@@ -1613,7 +1613,7 @@ export async function runHost(options) {
         + 'Required fields are schema ("player-working-state-reflection/1"), base_version (the snapshot Board version), '
         + 'base_revs, ops and situation. Use only the listed fields and unique JSON keys.\n'
         + 'If nothing changes, return exactly this JSON:\n' + noChange + '\n'
-        + 'Return noChange if node structure, status, blocker and refs stay fixed and no material posture or constraint changes. Change situation only for material shifts. Skip routine turns or incremental movement.\n'
+        + 'Return that JSON if node structure, status, blocker and refs stay fixed and no material posture or constraint changes. Change situation only for material shifts. Skip routine turns or incremental movement.\n'
         + 'Decompose broad goals into distinct subgoals (3 levels, 24 active nodes max). Put prerequisites in the dependent node’s after.\n'
         + 'If live evidence or verified failure shows a missing prerequisite, mark the leaf blocked. Give the obstacle in stop_when and a retry condition in recheck_when.\n'
         + 'Use the Current knowledge reference index or briefing to pin new state_key or fact_id refs on dependent goals, even existing v0 goals with refs: []. '
