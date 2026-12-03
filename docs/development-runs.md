@@ -222,3 +222,32 @@ and before live `#1136` hygiene.
 | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | wave4-validation-1142-a01 | wave4-validation | S2 | infrastructure | 0.19 | 128 | 18 | 4.0 | 0 · 0.00 h | 55% | 48% | 6% | 13 | 0.0055 | 6% |
 <!-- /evaluate-table -->
+
+### Consolidated live curated Wave 6 re-validation (#1156)
+
+Fresh unseen standard-build `S2` lineage (`wave6-validation-1156`, world
+Waucousta, survivor Morgan Hale) at `dbb5f096` (`campaign-run/15`,
+`player-host/14`, `curator-knowledge/6`, `delivered-knowledge/5`,
+`curator-runner-config/3`, `spectator-view/4`), halted cleanly after Admission 1
+under Stop Rule 2 (`2` Pass, `2` Fail, `2` Unexercised on required rows;
+optional `/curator/session/<id>` Pass, `#1154` and `#1155`/`#1125` Unexercised
+— `#387`, `#445`, and `#136` core stay open). Admission 1 survived `24.04`
+in-game hours (`Spring day 61 8:00:00 AM` → `Spring day 62 8:02:22 AM`) with
+`normal_native_exit_zero: true`, `0` unpriced attempts, `0` capacity deferrals
+across `4/4` advancing curator windows (`v0`→`v6`), `4/4` covered `#1118` cuts
+(`uncovered_turns: 0`), `14/14` `#1141` raw-byte Board commit verifications,
+`#1138` reflection efficiency (`94.34%` cache reuse, `$0.00685`/call mean),
+`#1139` Board steering (`5/5` earned pins, live setup filter recovery), and
+`4/4` live spectator probes including `/curator/session/<id>`. Independent
+pixel auditing caught one `#1120` covered-frame step-`153` flashlight-activation
+alignment defect (`0` live `#1136` hygiene passes ran), and autonomous
+`player_finish(disposition="cannot_continue")` after CDDA's unknown
+quit-confirmation delivery caused `driver.outcome: "interrupted"` and clean
+CLI Resume refusal.
+[Acceptance record](acceptance/2026-12-03-wave6-live-validation-1156.md) · [Run ledger](../data/evaluation/runs.jsonl)
+
+<!-- evaluate-table study=1156 lineage=wave6-validation-1156 core=4 binding=cdda:3 -->
+| Run | Arm | Start | End | Game h | Decisions | Setup | Routine pace | Long activities | Out of play | UI | Interruptions | Longest stall | $ / decision | Large rewrites |
+| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| wave6-validation-1156-a01 | wave6-validation | S2 | custody | 24.04 | 204 | 23 | 4.0 | 7 · 23.18 h | 57% | 34% | 23% | 13 | 0.0063 | 10% |
+<!-- /evaluate-table -->
