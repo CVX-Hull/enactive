@@ -213,8 +213,8 @@ two covered `#1118` cuts (`uncovered_turns: 0`), `21/21` pixel-accurate
 `curator-fact/7` records across `v0`→`v4` with zero `#1120` regressions, and
 live `#1125` capacity-deferral handling, while twin upstream stream-start
 provider errors aborted Actor 002 (`normal_native_exit_zero: false`) and three
-consecutive capacity deferrals stopped live curation before window 3 and live
-`#1136` hygiene.
+consecutive capacity deferrals stopped live curation before window 3 advanced
+and before live `#1136` hygiene.
 [Acceptance record](acceptance/2026-12-03-wave4-live-validation-1142.md) · [Run ledger](../data/evaluation/runs.jsonl)
 
 <!-- evaluate-table study=1142 lineage=wave4-validation-1142 core=4 binding=cdda:3 -->
