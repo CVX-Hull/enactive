@@ -12,12 +12,13 @@ look at the knowledge repository's tags, and signal handling. SIGTERM or SIGINT 
 session in flight (which seals its own aborted record), closes its proxy and any read, records the
 interruption and exits.
 
-The configuration (`curator-runner-config/2`) is one JSON object; only `schema`, `knowledge_root`,
+The configuration (`curator-runner-config/3`) is one JSON object; only `schema`, `knowledge_root`,
 `arm` and `cap_usd` are required:
 
-    {"schema": "curator-runner-config/2",
+    {"schema": "curator-runner-config/3",
      "knowledge_root": ".runtime/knowledge/live-845/first-run",   # inside <runtime-root>/knowledge
      "arm": "terra", "cap_usd": "4.00", "session_cap_usd": "0.60", "service_tier": "flex",
+     "flex_escalation": null,
      "upstream": "https://openrouter.ai", "prices": "data/curator/openrouter-prices-2026-11-08.json",
      "trigger_steps": 40, "ceiling_steps": 60, "poll_seconds": 15, "watch_seconds": 5,
      "hygiene": {"enabled": true, "min_windows": 3, "max_unexamined_steps": 25,
@@ -56,9 +57,10 @@ if __package__ in (None, ''):
 from harness.curator import hygiene as curator_hygiene  # noqa: E402
 from harness.curator.gate import journal  # noqa: E402
 from harness.curator.knowledge import KnowledgeError, Repository  # noqa: E402
+from harness.curator.proxy import SSE_RELEASES_PER_SESSION, SseReleaseBudget  # noqa: E402
 from harness.curator.runner import (  # noqa: E402
-    FLEX_DEFERRALS,
     FLEX_DEFERRED,
+    FlexEscalation,
     HYGIENE_SUBCAP_EXHAUSTED,
     SPEND_EXHAUSTED,
     SPEND_REFUSED,
@@ -79,14 +81,15 @@ from tools import knowledge_export  # noqa: E402
 from tools.campaign_package import DELIVERED_DIRECTORY  # noqa: E402
 from tools.curator_host import shadow  # noqa: E402
 
-CONFIG_SCHEMA = 'curator-runner-config/2'
+CONFIG_SCHEMA = 'curator-runner-config/3'
 REQUIRED = {'schema', 'knowledge_root', 'arm', 'cap_usd'}
 SETTINGS = ('trigger_steps', 'ceiling_steps', 'poll_seconds', 'watch_seconds')
-OPTIONAL = {'session_cap_usd', 'service_tier', 'provider', 'hygiene', 'upstream', 'prices', 'host', *SETTINGS}
+OPTIONAL = {'session_cap_usd', 'service_tier', 'provider', 'flex_escalation', 'hygiene', 'upstream', 'prices', 'host', *SETTINGS}
 HOST = ('effort', 'max_requests', 'max_output_tokens', 'request_timeout_seconds', 'wall_seconds',
         'max_context_images')
 HYGIENE_FIELDS = ('enabled', 'min_windows', 'max_unexamined_steps', 'pass_cap_usd', 'max_spend_share',
                   'max_requests', 'wall_seconds', 'max_consecutive_failures')
+ESCALATION_FIELDS = ('after_deferrals', 'cooldown_windows', 'cooldown_seconds')
 FLEX_DEFAULT_TIMEOUT_SECONDS = 960
 MAX_REQUEST_TIMEOUT_SECONDS = 1800
 PREFLIGHT_MIN_PROMPT_TOKENS = 1024
@@ -140,6 +143,19 @@ def _hygiene_settings(raw: object) -> HygieneSettings:
         raise ConfigError(str(exc)) from exc
 
 
+def _escalation_settings(raw: object, tier: str, provider: str | None, arm: shadow.Arm) -> FlexEscalation | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or raw.keys() - set(ESCALATION_FIELDS):
+        raise ConfigError(f'flex_escalation may have {list(ESCALATION_FIELDS)}')
+    if tier != 'flex' or provider is not None or not arm.flex_provider:
+        raise ConfigError('flex_escalation requires service_tier flex, a Flex-capable arm and no provider override')
+    try:
+        return FlexEscalation(**raw)
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from exc
+
+
 def read_config(path: Path, runtime: Path) -> dict:
     """The validated configuration, with paths resolved and defaults filled in."""
     try:
@@ -162,6 +178,7 @@ def read_config(path: Path, runtime: Path) -> dict:
     provider = data.get('provider')
     if provider is not None and (not isinstance(provider, str) or not provider.strip()):
         raise ConfigError('provider must be a non-empty string')
+    escalation = _escalation_settings(data.get('flex_escalation'), service_tier, provider, arm)
     host_raw = data.get('host', {})
     if not isinstance(host_raw, dict) or host_raw.keys() - set(HOST):
         raise ConfigError(f'host may have {list(HOST)}')
@@ -186,7 +203,7 @@ def read_config(path: Path, runtime: Path) -> dict:
         raise ConfigError(str(exc)) from exc
     return dict(knowledge_root=knowledge, arm=data['arm'], cap=_usd(data['cap_usd'], 'cap_usd'),
                 session_cap=_usd(data['session_cap_usd'], 'session_cap_usd') if 'session_cap_usd' in data else None,
-                service_tier=service_tier, provider=provider, hygiene=hygiene, upstream=upstream,
+                service_tier=service_tier, provider=provider, flex_escalation=escalation, hygiene=hygiene, upstream=upstream,
                 prices=_path(data['prices'], 'prices') if 'prices' in data else shadow.DEFAULT_PRICES,
                 settings=settings, host=host)
 
@@ -196,7 +213,7 @@ def limits(config: dict) -> dict:
     hygiene = config['hygiene']
     return dict(cap_usd=str(config['cap']),
                 session_cap_usd=None if config['session_cap'] is None else str(config['session_cap']),
-                service_tier=config['service_tier'], flex_deferral_limit=FLEX_DEFERRALS,
+                service_tier=config['service_tier'], flex_deferral_limit=None,
                 hygiene=dict(enabled=hygiene.enabled, min_windows=hygiene.min_windows,
                              max_unexamined_steps=hygiene.max_unexamined_steps,
                              pass_cap_usd=str(hygiene.pass_cap_usd), max_spend_share=str(hygiene.max_spend_share),
@@ -226,9 +243,26 @@ def counted_spend(out: Path, *, lineage: str | None = None) -> Decimal:
     return sum((_session_spend(session) for session in sorted(p for p in out.glob(pattern) if p.is_dir())), Decimal(0))
 
 
+def _prior_sse_releases(out: Path) -> int:
+    """Recover the admission allowance; an uncertain close can have used both session releases."""
+    used = 0
+    for start in out.glob('*/*/proxy-start.json'):
+        session = start.parent
+        try:
+            closure = json.loads((session/'proxy-close.json').read_text())
+            if closure['settled'] is not True:
+                raise ValueError('unsettled proxy')
+            entries = (json.loads(line) for line in (session/'proxy-ledger.jsonl').read_text().splitlines())
+            used += sum(row.get('status') == 200 and row.get('provider_refused') is True for row in entries)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            used += SSE_RELEASES_PER_SESSION
+    return used
+
+
 def session_host_configuration(config: dict, prices: dict, cap: Decimal, *,
                                text_only: bool = False, max_requests: int | None = None,
-                               wall_seconds: int | None = None, max_output_tokens: int | None = None) -> dict:
+                               wall_seconds: int | None = None, max_output_tokens: int | None = None,
+                               escalation_reason: str | None = None) -> dict:
     """Freeze host settings from a runner configuration for admission, hygiene or boundary grooming."""
     host = config['host']
     arm = shadow.ARMS[config['arm']]
@@ -240,7 +274,7 @@ def session_host_configuration(config: dict, prices: dict, cap: Decimal, *,
         request_timeout_seconds=host['request_timeout_seconds'], wall_seconds=effective_wall - 30,
         max_context_images=0 if text_only else host['max_context_images'],
         workbench_timeout_seconds=60, budget_usd=float(cap),
-        service_tier=config.get('service_tier', 'flex' if arm.flex_provider else 'default'), text_only=text_only,
+        service_tier='default' if escalation_reason else config['service_tier'], text_only=text_only,
         provider=config.get('provider'))
 
 
@@ -262,6 +296,13 @@ def _flex_deferred(summary: dict) -> bool:
             or (summary.get('host_end') or {}).get('reason') == FLEX_DEFERRED)
 
 
+def _session_details(summary: dict, path: Path) -> dict:
+    return dict(cost_usd=summary['cost_usd'], summary=str(path),
+                requested_service_tier=summary.get('requested_service_tier'),
+                applied_service_tiers=summary.get('applied_service_tiers', []),
+                escalation_reason=summary.get('escalation_reason'))
+
+
 class Sessions:
     """The session call: one `shadow.run_one` per window, each through its own proxy under what remains of the cap."""
 
@@ -274,6 +315,7 @@ class Sessions:
         self.tools = self.model_config = self.config_path = None
         # Spend counted by earlier runs of this runner for the same admission counts against the cap.
         self.spent = counted_spend(self.out)
+        self.sse_release_budget = SseReleaseBudget(_prior_sse_releases(self.out))
 
     def _host(self) -> None:
         self.tools = shadow.host_tools()
@@ -284,11 +326,12 @@ class Sessions:
     def min_headroom(self) -> Decimal:
         return _min_session_headroom(self.prices, self.config['arm'], self.config['host']['max_output_tokens'])
 
-    def __call__(self, read: Reading, window: Window, label: str) -> Outcome:
+    def __call__(self, read: Reading, window: Window, label: str, *, escalation_reason: str | None = None) -> Outcome:
         self.spent = counted_spend(self.out)
         remaining = self.config['cap'] - self.spent
+        cap = min(remaining, self.config['session_cap'] or remaining)
         min_headroom = self.min_headroom()
-        if remaining <= 0 or remaining < min_headroom:
+        if cap <= 0 or cap < min_headroom:
             return Outcome(state=None, stop=SPEND_EXHAUSTED)
         if self.tools is None:
             try:
@@ -296,12 +339,15 @@ class Sessions:
             except (shadow.ShadowError, OSError, subprocess.CalledProcessError) as exc:
                 return Outcome(state=None, stop=f'host-unavailable: {exc}')
         try:
+            model_config = (session_host_configuration(self.config, self.prices, cap, escalation_reason=escalation_reason)
+                            if escalation_reason else self.model_config)
             summary = shadow.run_one(
                 arm_name=self.config['arm'], lineage=read.directory.name, name=label, trace=read.directory,
                 repo=self.repo, memory=None, memory_note='a window never reads the sealed memory store',
                 host=self.tools, config_path=self.config_path, config_dir=self.config_dir,
-                model_config=self.model_config, prices=self.prices, key=self.key, upstream=self.config['upstream'],
-                cap=min(remaining, self.config['session_cap'] or remaining), out=self.out,
+                model_config=model_config, prices=self.prices, key=self.key, upstream=self.config['upstream'],
+                cap=cap, out=self.out, live_ingestion=True, escalation_reason=escalation_reason,
+                sse_release_budget=self.sse_release_budget,
                 wall_seconds=self.config['host']['wall_seconds'],
                 max_output_tokens=self.config['host']['max_output_tokens'], window=window)
         finally:
@@ -324,7 +370,7 @@ class Sessions:
             stop = SPEND_REFUSED
         elif _flex_deferred(summary):
             stop = FLEX_DEFERRED
-        details = dict(cost_usd=summary['cost_usd'], summary=str(self.out/read.directory.name/label/'summary.json'))
+        details = _session_details(summary, self.out/read.directory.name/label/'summary.json')
         error = summary['run_state'] if summary['run_state'] != 'completed' else None
         provider_error = summary.get('sandbox', {}).get('stopped') == 'provider-error'
         if 'session_id' not in summary and error and error.startswith('error: SessionError:'):
@@ -345,18 +391,23 @@ class HygieneSessions:
         self.out, self.config, self.repo, self.key = directory/'sessions', config, repo, key
         self.config_dir = directory/'host-config'
         self.sessions = sessions
+        self.sse_release_budget = (sessions.sse_release_budget if sessions is not None
+                                   else SseReleaseBudget(_prior_sse_releases(self.out)))
         self.prices = sessions.prices if sessions is not None else shadow.load_prices(config['prices'])
         self.tools = self.model_config = self.config_path = None
 
     def _host(self) -> None:
         self.tools = self.sessions.tools if (self.sessions is not None and self.sessions.tools is not None) else shadow.host_tools()
-        hs: HygieneSettings = self.config['hygiene']
-        self.model_config = session_host_configuration(
-            self.config, self.prices, hs.pass_cap_usd,
-            text_only=True, max_requests=hs.max_requests, wall_seconds=hs.wall_seconds,
-            max_output_tokens=self.max_output_tokens())
+        self.model_config = self._configuration(self.config['hygiene'].pass_cap_usd)
         self.config_dir.mkdir(parents=True, exist_ok=True)
         self.config_path = shadow._write(self.config_dir/f'{self.config["arm"]}-hygiene.json', self.model_config)
+
+    def _configuration(self, cap: Decimal, *, escalation_reason: str | None = None) -> dict:
+        hs: HygieneSettings = self.config['hygiene']
+        return session_host_configuration(
+            self.config, self.prices, cap, text_only=True, max_requests=hs.max_requests,
+            wall_seconds=hs.wall_seconds, max_output_tokens=self.max_output_tokens(),
+            escalation_reason=escalation_reason)
 
     def max_output_tokens(self) -> int:
         """The hygiene request output limit: the host's, bounded by `HYGIENE_MAX_OUTPUT_TOKENS`."""
@@ -369,20 +420,20 @@ class HygieneSessions:
 
     def pass_cap(self) -> Decimal:
         """Spend allowed for the next hygiene pass: at most `pass_cap_usd`, what remains of the hygiene
-        share of the runner's cap (`cap_usd * max_spend_share`, less hygiene spend so far) and what
-        remains of the cap itself."""
+        share of the runner's cap (`cap_usd * max_spend_share`, less hygiene spend so far), the
+        session cap when configured, and what remains of the admission cap."""
         hs: HygieneSettings = self.config['hygiene']
         total_spent = counted_spend(self.out)
         total_remaining = self.config['cap'] - total_spent
         hygiene_spent = counted_spend(self.out, lineage=self.LINEAGE)
         share_remaining = self.config['cap'] * hs.max_spend_share - hygiene_spent
-        return min(hs.pass_cap_usd, share_remaining, total_remaining)
+        return min(hs.pass_cap_usd, self.config['session_cap'] or hs.pass_cap_usd, share_remaining, total_remaining)
 
     def available(self) -> bool:
         cap = self.pass_cap()
         return cap > 0 and cap >= self.min_headroom()
 
-    def __call__(self, read: Reading, label: str) -> Outcome:
+    def __call__(self, read: Reading, label: str, *, escalation_reason: str | None = None) -> Outcome:
         hs: HygieneSettings = self.config['hygiene']
         pass_cap = self.pass_cap()
         if pass_cap <= 0 or pass_cap < self.min_headroom():
@@ -393,12 +444,15 @@ class HygieneSessions:
             except (shadow.ShadowError, OSError, subprocess.CalledProcessError) as exc:
                 return Outcome(state=None, stop=f'host-unavailable: {exc}')
         try:
+            model_config = (self._configuration(pass_cap, escalation_reason=escalation_reason)
+                            if escalation_reason else self.model_config)
             summary = shadow.run_one(
                 arm_name=self.config['arm'], lineage=self.LINEAGE, name=label, trace=read.directory,
                 repo=self.repo, memory=None, memory_note='hygiene is text-only over published records',
                 host=self.tools, config_path=self.config_path, config_dir=self.config_dir,
-                model_config=self.model_config, prices=self.prices, key=self.key, upstream=self.config['upstream'],
+                model_config=model_config, prices=self.prices, key=self.key, upstream=self.config['upstream'],
                 cap=pass_cap, out=self.out, wall_seconds=hs.wall_seconds,
+                escalation_reason=escalation_reason, sse_release_budget=self.sse_release_budget,
                 max_output_tokens=self.max_output_tokens(), window=Window(), session_kind='hygiene')
         finally:
             if self.sessions is not None:
@@ -416,7 +470,7 @@ class HygieneSessions:
             stop = SPEND_REFUSED
         elif _flex_deferred(summary):
             stop = FLEX_DEFERRED
-        details = dict(cost_usd=summary['cost_usd'], summary=str(self.out/self.LINEAGE/label/'summary.json'))
+        details = _session_details(summary, self.out/self.LINEAGE/label/'summary.json')
         error = summary['run_state'] if summary['run_state'] != 'completed' else None
         provider_error = summary.get('sandbox', {}).get('stopped') == 'provider-error'
         if 'session_id' not in summary and error and error.startswith('error: SessionError:'):
@@ -569,7 +623,7 @@ def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--run', required=True, type=Path, help='the live run directory')
     p.add_argument('--directory', required=True, type=Path, help="the runner's own directory")
-    p.add_argument('--config', required=True, type=Path, help='a curator-runner-config/2 file')
+    p.add_argument('--config', required=True, type=Path, help='a curator-runner-config/3 file')
     p.add_argument('--session', default=None, help='expected 32-hex live session id verified by supervision')
     p.add_argument('--runtime-root', type=Path, default=ROOT/'.runtime')
     return p
@@ -618,7 +672,7 @@ def main(argv: list[str] | None = None) -> int:
                 directory, run.name, snapshot=staged(run), session_call=sessions,
                 hygiene_call=hygiene_sessions,
                 hygiene_check=hygiene_check,
-                hygiene_settings=config['hygiene'], limits=limits(config),
+                hygiene_settings=config['hygiene'], flex_escalation=config['flex_escalation'], limits=limits(config),
                 look=TagLook(repo), settings=config['settings'], run=run, deliver=deliver)
         except (ConfigError, RunnerError, KnowledgeError, shadow.ShadowError, OSError, ValueError) as error:
             print(f'curator_runner: {error}', file=sys.stderr)

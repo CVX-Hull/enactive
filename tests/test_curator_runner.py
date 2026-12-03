@@ -13,6 +13,7 @@ import sys
 import textwrap
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -368,23 +369,42 @@ def test_a_spend_exhausted_closeout_advances_covered_prefix_only_when_gate_confi
     assert now['covered_prefix']['end']['operation'] == 'op-001-20'
 
 
-def test_flex_capacity_deferrals_retry_same_window_up_to_bound_without_halving(world):
+def test_flex_backoff_checks_regular_polls_caps_delay_and_resets_on_success(world):
+    world.clock = SimpleNamespace(now=1000.0, time=lambda: world.clock.now, monotonic=lambda: world.clock.now)
     world.reading = read({'001': 20})
-    world.outcomes = [
-        lambda _: Outcome('aborted', (), stop=live.FLEX_DEFERRED),
-        lambda _: Outcome('aborted', (), stop=live.FLEX_DEFERRED),
-        'accepted',
-    ]
+    deferral = lambda _: Outcome('aborted', (), stop=live.FLEX_DEFERRED)  # noqa: E731
+    world.outcomes = [deferral] * 6 + ['accepted', deferral]
     runner = world.runner()
-    assert runner.poll() and runner.cursor == {} and runner.session_failures() == 0 and runner.flex_deferrals() == 1
-    assert runner.poll() and runner.cursor == {} and runner.session_failures() == 0 and runner.flex_deferrals() == 2
-    assert runner.poll() and runner.cursor == {'001': 20} and runner.flex_deferrals() == 0
-    assert world.calls == [Window(RUN, '001', 1, 20)] * 3
-    # Three consecutive deferrals stop cleanly.
+    runner.sleep = lambda _: pytest.fail('polling a Flex deferral must not sleep')
+    for streak, delay in enumerate((30, 60, 120, 240, 300, 300), 1):
+        assert runner.poll() and runner.cursor == {} and runner.flex_deferrals() == streak
+        assert runner.session_failures() == 0
+        snapshots = world.snapshots
+        world.clock.now += delay - 1
+        assert runner.poll() and len(world.calls) == streak and world.snapshots == snapshots + 1
+        assert status(world)['state'] == 'polling' and status(world)['updated_wall'] == world.clock.now
+        assert not (world.directory/'stopped.json').exists()
+        world.clock.now += 1
+    assert runner.poll() and runner.cursor == {'001': 20}
+    assert runner.flex_deferrals() == 0 and world.calls == [Window(RUN, '001', 1, 20)] * 7
     world.reading = read({'001': 40})
-    world.outcomes = [lambda _: Outcome('aborted', (), stop=live.FLEX_DEFERRED)] * live.FLEX_DEFERRALS
-    assert runner.poll() and runner.poll() and not runner.poll()
-    assert status(world)['stop_reason'] == live.FLEX_DEFERRED and runner.cursor == {'001': 20}
+    assert runner.poll() and runner.flex_deferrals() == 1
+    world.clock.now += 29
+    assert runner.poll() and len(world.calls) == 8
+    world.outcomes = ['nothing']
+    world.clock.now += 1
+    assert runner.poll() and runner.cursor == {'001': 40} and runner.flex_deferrals() == 0
+
+
+def test_flex_backoff_survives_restart_and_still_checks_for_closing(world):
+    world.reading = read({'001': 20})
+    world.outcomes = [lambda _: Outcome('aborted', stop=live.FLEX_DEFERRED)]
+    assert world.runner().poll()
+    restarted = world.runner()
+    assert restarted.poll() and len(world.calls) == 1
+    world.reading = ReadRefused('closing', 'closing during Flex backoff')
+    assert not restarted.poll()
+    assert status(world)['stop_reason'] == 'store-closing'
 
 
 def test_interleaved_hygiene_respects_cooldown_backlog_digest_and_two_failure_shutoff(tmp_path):
@@ -549,7 +569,7 @@ def test_flex_deferral_with_validated_prefix_publication_advances_and_continues(
                                              stop=live.FLEX_DEFERRED)]
     runner = world.runner()
     assert runner.poll()
-    assert runner.cursor == {'001': 20} and runner.flex_deferrals() == 0
+    assert runner.cursor == {'001': 20} and runner.flex_deferrals() == 1
     assert status(world)['covered_prefix']['end']['operation'] == 'op-001-20'
     # A rejected Flex-deferred prefix (e.g. published + rejected verdicts) still respects the 2-consecutive-failure stop.
     world.reading = read({'001': 80})
@@ -560,6 +580,7 @@ def test_flex_deferral_with_validated_prefix_publication_advances_and_continues(
             {'operation': 'submission', 'status': 'rejected', 'version': None},
         ), stop=live.FLEX_DEFERRED),
     ]
+    world.clock.now += 30
     assert runner.poll()
     assert not runner.poll()
     assert status(world)['stop_reason'] == '2 consecutive failed sessions'
@@ -772,7 +793,7 @@ def test_the_status_file_at_a_sessions_start_and_end(world):
 
 
 def test_the_status_file_reports_configured_limits_and_the_flex_deferral_count(world):
-    limits = dict(cap_usd='4.00', session_cap_usd=None, service_tier='flex', flex_deferral_limit=live.FLEX_DEFERRALS,
+    limits = dict(cap_usd='4.00', session_cap_usd=None, service_tier='flex', flex_deferral_limit=None,
                   hygiene=dict(enabled=True, min_windows=5))
     world.reading = read({'001': 20})
     world.outcomes = [lambda _: Outcome('aborted', (), stop=live.FLEX_DEFERRED)]
@@ -1135,13 +1156,14 @@ def status_of(runner: Runner) -> dict:
 # ---------------------------------------------------------------- the process's own session call and configuration
 def runner_config(tmp_path: Path, **values) -> Path:
     path = tmp_path/'runner.json'
-    path.write_text(json.dumps(dict(dict(schema='curator-runner-config/2', knowledge_root=str(tmp_path/'runtime'/'knowledge'/'live'),
+    path.write_text(json.dumps(dict(dict(schema='curator-runner-config/3', knowledge_root=str(tmp_path/'runtime'/'knowledge'/'live'),
                                          arm='terra', cap_usd='1'), **values)))
     return path
 
 
 @pytest.mark.parametrize('change, message', [
-    (dict(schema='curator-runner-config/1'), 'not a curator-runner-config/2'),
+    (dict(schema='curator-runner-config/1'), 'not a curator-runner-config/3'),
+    (dict(schema='curator-runner-config/2'), 'not a curator-runner-config/3'),
     (dict(knowledge_root='data/knowledge'), 'knowledge_root must be inside'),
     (dict(arm='nobody'), 'unknown arm'), (dict(cap_usd=1), 'decimal string'), (dict(cap_usd='0'), 'positive'),
     (dict(service_tier='batch'), 'service_tier must be one of'),
@@ -1149,6 +1171,17 @@ def runner_config(tmp_path: Path, **values) -> Path:
     (dict(host=dict(gpu=1)), 'host may have'),
     (dict(host=dict(context_image_block=8)), 'host may have'),
     (dict(hygiene=dict(extra=1)), 'hygiene may have'),
+    (dict(flex_escalation=True), 'flex_escalation may have'),
+    (dict(flex_escalation=dict(extra=1)), 'flex_escalation may have'),
+    (dict(flex_escalation=dict(after_deferrals=0)), 'after_deferrals must be a positive integer'),
+    (dict(flex_escalation=dict(after_deferrals=True)), 'after_deferrals must be a positive integer'),
+    (dict(flex_escalation=dict(cooldown_windows=1.5)), 'cooldown_windows must be a positive integer'),
+    (dict(flex_escalation=dict(cooldown_seconds=-1)), 'cooldown_seconds must be a positive integer'),
+    (dict(flex_escalation=dict(cooldown_windows=3)), 'cooldown must not exceed'),
+    (dict(flex_escalation=dict(cooldown_seconds=601)), 'cooldown must not exceed'),
+    (dict(service_tier='default', flex_escalation={}), 'requires service_tier flex'),
+    (dict(provider='openai/flex', flex_escalation={}), 'no provider override'),
+    (dict(arm='opus', service_tier='flex', flex_escalation={}), 'Flex-capable arm'),
     (dict(extra=1), 'may have')])
 def test_the_runner_configuration_is_refused_before_anything_runs(tmp_path, change, message):
     with pytest.raises(live_runner.ConfigError, match=message):
@@ -1167,7 +1200,18 @@ def test_the_runner_configuration_takes_the_designs_defaults(tmp_path):
     config = live_runner.read_config(runner_config(tmp_path), tmp_path/'runtime')
     assert config['settings'] == Settings() and config['upstream'] == shadow.OPENROUTER_ORIGIN
     assert config['hygiene'] == live.HygieneSettings()
+    assert config['flex_escalation'] is None
     assert config['host']['max_requests'] == 120 and config['host']['effort'] is None and config['session_cap'] is None
+
+
+@pytest.mark.parametrize('raw, expected', [
+    (None, None),
+    ({}, live.FlexEscalation()),
+    (dict(after_deferrals=4, cooldown_windows=1, cooldown_seconds=300), live.FlexEscalation(4, 1, 300)),
+])
+def test_flex_escalation_requires_explicit_opt_in(tmp_path, raw, expected):
+    config = live_runner.read_config(runner_config(tmp_path, flex_escalation=raw), tmp_path/'runtime')
+    assert config['flex_escalation'] == expected
 
 
 @pytest.mark.parametrize('overrides, tier, timeout, provider', [
@@ -1359,6 +1403,105 @@ def test_live_sessions_detect_flex_capacity_deferral_and_hygiene_subcaps(tmp_pat
     closed(tmp_path/'runner'/'sessions'/'hygiene'/'hyg-1', '0')
     closed(tmp_path/'runner'/'sessions'/RUN/'flex-win', '3.85')
     assert hygiene_sessions.pass_cap() == Decimal('0.15')
+
+
+@pytest.mark.parametrize('expires', ['windows', 'time'])
+def test_escalation_is_frozen_at_boundaries_inherited_by_hygiene_and_then_reprobes(tmp_path, monkeypatch, expires):
+    world = World(tmp_path/'runner', Settings(trigger_steps=20, ceiling_steps=20))
+    world.clock = SimpleNamespace(now=1000.0, time=lambda: world.clock.now, monotonic=lambda: world.clock.now)
+    config = live_runner.read_config(
+        runner_config(tmp_path, cap_usd='2.00', session_cap_usd='0.20', flex_escalation={},
+                      upstream='http://127.0.0.1:1', hygiene=dict(min_windows=1, max_spend_share='0.50')),
+        tmp_path/'runtime')
+    repo = Repository(config['knowledge_root'], shadow.GAME)
+    repo.ensure()
+    monkeypatch.setattr(shadow, 'host_tools', lambda: dict(roots=(), env={}, python='offline', node='offline'))
+    monkeypatch.setattr(shadow, 'host_identity', lambda *_: {})
+    seen = []
+
+    def run_session_fixture(repository, _traces, options, *, window, session_id, session_kind, **_):
+        host = json.loads(Path(options.argv[-1]).read_text())
+        tier = host['service_tier']
+        deferred = len(seen) < 3
+        seen.append((tier, options.proxy.routing['only'], host['text_only'], options.proxy.cap,
+                     options.extra_env.get('CURATOR_LIVE_INGESTION')))
+        record = repository.state/'sessions'/session_id
+        record.mkdir(parents=True)
+        events = [dict(type='host-start', requested_service_tier=tier),
+                  dict(type='request-start', monotonic_ms=1),
+                  dict(type='request-end', status=200, applied_service_tier=None if deferred else tier),
+                  dict(type='host-end', reason=live.FLEX_DEFERRED if deferred else 'finished', ok=not deferred)]
+        (record/'host-output.log').write_text(''.join(json.dumps(event) + '\n' for event in events))
+        verdicts = []
+        version = 'v0'
+        if not deferred and session_kind != 'hygiene':
+            version = world.publish(window)
+            verdicts.append(dict(schema=shadow.VERDICT, operation='submission', status='published', version=version))
+        return dict(manifest=dict(id=session_id, inputs={}, provenance={},
+                                  lifecycle=dict(state='sealed', survivors=[],
+                                                 returncode=live_runner.FLEX_DEFERRED_EXIT_CODE if deferred else 0)),
+                    verdicts=verdicts, drafts={}, published_after=version)
+
+    monkeypatch.setattr(shadow, 'run_session', run_session_fixture)
+    sessions = live_runner.Sessions(world.directory, config, repo, shadow.LOOPBACK_KEY)
+    hygiene = live_runner.HygieneSessions(world.directory, config, repo, shadow.LOOPBACK_KEY, sessions=sessions)
+    assert sessions.sse_release_budget is hygiene.sse_release_budget
+
+    def runner_for_world():
+        return Runner(world.directory, RUN, snapshot=world.snapshot, session_call=sessions, look=world.look,
+                      clock=world.clock, settings=world.settings, flex_escalation=config['flex_escalation'],
+                      hygiene_call=hygiene, hygiene_check=lambda: dict(triggered=True, digest='cleanup'),
+                      hygiene_settings=config['hygiene'], limits=live_runner.limits(config))
+
+    runner = runner_for_world()
+    world.reading = read({'001': 20})
+    for rounds, delay in enumerate((30, 60, 120), 1):
+        assert runner.poll() and len(seen) == rounds
+        world.clock.now += delay - 1
+        assert runner.poll() and len(seen) == rounds
+        world.clock.now += 1
+    assert runner.poll() and runner.cursor == {'001': 20}
+    assert [tier for tier, *_ in seen] == ['flex', 'flex', 'flex', 'default']
+    started = world.clock.now
+    runner = runner_for_world()
+    assert runner.poll() and len(seen) == 5 and seen[-1][0] == 'default' and seen[-1][2] is True
+    world.reading = read({'001': 40})
+    if expires == 'windows':
+        assert runner.poll() and seen[-1][0] == 'default'
+        world.reading = read({'001': 60})
+    else:
+        world.clock.now = started + 600
+    assert runner.poll() and seen[-1][0] == 'flex' and runner.flex_deferrals() == 0
+
+    ends = [row for row in shadow._lines(world.directory/'examined.jsonl') if row['event'] == 'end']
+    assert len(ends) == len(seen)
+    for index, (row, (tier, pins, text_only, cap, live_ingestion)) in enumerate(zip(ends, seen, strict=True)):
+        assert pins == ['openai/flex' if tier == 'flex' else 'openai']
+        assert cap == Decimal('0.20') and live_ingestion == (None if text_only else '1')
+        assert row['advanced'] == (index >= 3 and not text_only)
+        expected = dict(requested_service_tier=tier, applied_service_tiers=[] if index < 3 else [tier],
+                        escalation_reason=live.FLEX_ESCALATION_REASON if tier == 'default' else None)
+        report = json.loads(Path(row['details']['summary']).read_text())
+        assert {key: report[key] for key in expected} == expected
+        assert {key: row['details'][key] for key in expected} == expected
+    assert status(world)['schema'] == 'curator-runner-status/2'
+
+
+def test_admission_zero_charge_allowance_is_recovered_from_all_proxy_groups(tmp_path):
+    out = tmp_path/'sessions'
+    for group, label, close in [('run', 'previous-window', True), ('hygiene', 'previous-pass', True),
+                                ('run', 'interrupted-window', False), ('run', 'damaged-ledger', True)]:
+        directory = out/group/label
+        directory.mkdir(parents=True)
+        (directory/'proxy-start.json').write_text('{"cap_usd":"0.2"}')
+        if close:
+            (directory/'proxy-close.json').write_text('{"settled":true}')
+        ledger = '{broken' if label == 'damaged-ledger' else (
+            '{"status":200,"provider_refused":true,"charged":"0"}\n'
+            '{"status":429,"provider_refused":true,"charged":"0"}\n')
+        (directory/'proxy-ledger.jsonl').write_text(ledger)
+    budget = live_runner.SseReleaseBudget(live_runner._prior_sse_releases(out))
+    assert all(budget.take() for _ in range(6)) and not budget.take()
 
 
 def test_hygiene_output_limit_never_exceeds_a_smaller_host_limit(tmp_path):
@@ -1572,40 +1715,37 @@ native_host = pytest.mark.skipif(not INSTALLED or sys.platform != 'darwin' or no
 
 
 @native_host
-@pytest.mark.parametrize('deferrals', [2, 3])
-def test_live_runner_defers_a_stream_rate_limit_and_recovers_or_stops_at_the_bound(tmp_path, deferrals):
+def test_live_runner_defers_after_one_stream_rate_limit_retry_and_recovers(tmp_path):
     trace = make_long_session(tmp_path/'evidence', RUN, steps=4, actors=('001',))
     reading = Reading(trace, read({'001': 4}).actors, 0., 0., 0.)
     directory = tmp_path/'runner'
-    with StandIn(stream_rate_limits=deferrals) as stand_in:
+    with StandIn(stream_rate_limits=2) as stand_in:
         config = live_runner.read_config(runner_config(tmp_path, upstream=stand_in.url, service_tier='flex',
                                                        host=dict(max_requests=10, max_output_tokens=4096, wall_seconds=120)),
                                          tmp_path/'runtime')
         repo = Repository(config['knowledge_root'], shadow.GAME)
         repo.ensure()
         sessions = live_runner.Sessions(directory, config, repo, shadow.LOOPBACK_KEY)
+        clock = Clock()
         runner = Runner(directory, RUN, snapshot=lambda _: reading, session_call=sessions, look=TagLook(repo),
-                        settings=Settings(trigger_steps=4, ceiling_steps=4))
-        for count in range(1, deferrals + 1):
-            assert runner.poll() == (count < live.FLEX_DEFERRALS)
-            assert runner.cursor == {} and runner.flex_deferrals() == count and runner.session_failures() == 0
-            assert len(stand_in.requests) == count
-            result = status_of(runner)
-            assert result['state'] == ('polling' if count < live.FLEX_DEFERRALS else 'stopped')
-        if deferrals < live.FLEX_DEFERRALS:
-            assert runner.poll() and runner.cursor == {'001': 4} and runner.flex_deferrals() == 0
-            assert repo.published() == 'v1'
-        else:
-            assert result['stop_reason'] == live.FLEX_DEFERRED and repo.published() == 'v0'
+                        settings=Settings(trigger_steps=4, ceiling_steps=4), clock=clock)
+        assert runner.poll() and runner.cursor == {} and runner.flex_deferrals() == 1 and runner.session_failures() == 0
+        assert len(stand_in.requests) == 2
+        assert stand_in.requests[0]['body'] == stand_in.requests[1]['body']
+        assert status_of(runner)['state'] == 'polling'
+        assert runner.poll() and len(stand_in.requests) == 2
+        clock.now += 30
+        assert runner.poll() and runner.cursor == {'001': 4} and runner.flex_deferrals() == 0
+        assert repo.published() == 'v1'
 
     reports = [json.loads(path.read_text()) for path in sessions.out.glob('*/*/summary.json')]
     deferred = [report for report in reports if (report.get('host_end') or {}).get('reason') == live.FLEX_DEFERRED]
-    assert len(deferred) == deferrals and all(report['window'] == Window(RUN, '001', 1, 4).record() for report in reports)
+    assert len(deferred) == 1 and all(report['window'] == Window(RUN, '001', 1, 4).record() for report in reports)
     for report in deferred:
         proxy = report['proxy']
         assert report['model_status'] == [200] and report['sandbox']['returncode'] == live_runner.FLEX_DEFERRED_EXIT_CODE
-        assert proxy['usage_missing'] == 1 and proxy['settled'] and not proxy['revoked'] and not proxy['breaches']
-        assert Decimal(report['cost_usd']) == Decimal(proxy['max_reserved_usd']) > 0
+        assert proxy['usage_missing'] == 2 and proxy['settled'] and not proxy['revoked'] and not proxy['breaches']
+        assert Decimal(report['cost_usd']) == 0 < Decimal(proxy['max_reserved_usd'])
     assert sessions.spent == sum(Decimal(report['cost_usd']) for report in reports)
 
 

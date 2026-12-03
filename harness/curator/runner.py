@@ -45,9 +45,10 @@ neither advance nor fail. An interruption that lands after a session returned bu
 overstated.
 
 A spend reservation refusal without a gate-confirmed close-out publication leaves the cursor
-in place and stops the runner cleanly (no blind step halving). Temporary non-real-time capacity
-deferrals (`flex-capacity-deferred`) retry the same window on the next poll up to `FLEX_DEFERRALS`
-consecutive times without halving steps or counting against session failures.
+in place and stops the runner cleanly. Temporary non-real-time capacity deferrals
+(`flex-capacity-deferred`) delay the next ingestion attempt on regular polls without halving
+steps or counting against session failures. An opt-in escalation can change the tier for a
+bounded cooldown at the next eligible session boundary.
 
 Between ingestion windows, when the unexamined backlog is small and enough confirmed ingestion
 windows have published since the last hygiene attempt, the runner may dispatch a bounded
@@ -66,7 +67,6 @@ guardian first, though a poll after `receipt.json` is written and before SIGTERM
 in the runner itself), or a session's own stop reason: `proxy-revoked` (a charge passed its
 reservation), `spend-cap-exhausted` (the runner's cap, session preflight headroom, or a refused
 reservation stopped the runner after recording any confirmed close-out publication),
-`flex-capacity-deferred` (consecutive non-real-time capacity deferrals hit their bound),
 `proxy-unsettled` (requests the proxy could not settle), `cleanup-unconfirmed` (host processes
 survived, or the host ran and its result is missing) and `host-unavailable: <why>`.
 
@@ -117,7 +117,8 @@ HYGIENE_SUBCAP_EXHAUSTED = 'hygiene-subcap-exhausted'
 UNKNOWN = 'unknown'
 NOT_RUN = ('lock-refused', 'not-started', 'host-unavailable', HYGIENE_SUBCAP_EXHAUSTED)  # endings in which no session ran
 SESSION_FAILURES = 2  # consecutive failed sessions that stop the runner
-FLEX_DEFERRALS = 3  # consecutive flex capacity deferrals that stop the runner
+FLEX_BACKOFF_SECONDS = (30, 60, 120, 240, 300)
+FLEX_ESCALATION_REASON = 'consecutive-flex-deferrals'
 SNAPSHOT_FAILURES = 3  # consecutive snapshots that failed or passed their bound
 HARD_STOP_REASONS = ('proxy-revoked', 'proxy-unsettled', 'cleanup-unconfirmed')
 
@@ -147,6 +148,23 @@ class Settings:
             value = getattr(self, name)
             if type(value) not in (int, float) or not 0 < value < 86400:
                 raise ValueError(f'{name} must be a positive number of seconds')
+
+
+@dataclass(frozen=True)
+class FlexEscalation:
+    """Explicit permission to use the real-time tier for a bounded cooldown."""
+
+    after_deferrals: int = 3
+    cooldown_windows: int = 2
+    cooldown_seconds: int = 600
+
+    def __post_init__(self):
+        for name in ('after_deferrals', 'cooldown_windows', 'cooldown_seconds'):
+            value = getattr(self, name)
+            if type(value) is not int or value < 1:
+                raise ValueError(f'flex_escalation.{name} must be a positive integer')
+        if self.cooldown_windows > 2 or self.cooldown_seconds > 600:
+            raise ValueError('flex_escalation cooldown must not exceed 2 windows or 600 seconds')
 
 
 @dataclass(frozen=True)
@@ -392,7 +410,7 @@ class Runner:
                  settings: Settings = Settings(), clock=time, sleep: Callable[[float], None] = time.sleep,
                  run: Path | None = None, hygiene_call: HygieneSession | None = None,
                  hygiene_check: HygieneCheck | None = None, hygiene_settings: HygieneSettings = HygieneSettings(),
-                 limits: dict | None = None):
+                 limits: dict | None = None, flex_escalation: FlexEscalation | None = None):
         """`run` is the live run directory, checked at each poll for the custodian's receipt. `limits` is the
         bounded, JSON-serializable record of the configured spend and hygiene limits the status file reports."""
         self.directory, self.session, self.run_directory = Path(directory), session, run
@@ -400,6 +418,7 @@ class Runner:
         self.hygiene_call, self.hygiene_check, self.hygiene_settings = hygiene_call, hygiene_check, hygiene_settings
         self.settings, self.clock, self.sleep = settings, clock, sleep
         self.limits = limits
+        self.flex_escalation = flex_escalation
         self.directory.mkdir(parents=True, exist_ok=True)
         shutil.rmtree(self.directory/SNAPSHOTS, ignore_errors=True)  # a killed runner's staged snapshot
         _cut(self.directory/POLLS)
@@ -475,16 +494,44 @@ class Runner:
         return count
 
     def flex_deferrals(self) -> int:
+        return self._flex_streak()[0]
+
+    def _flex_streak(self) -> tuple[int, float | None]:
         count = 0
-        for row in reversed(self._ends()):
+        last = None
+        for row in reversed(self.rows):
             if row.get('session_kind') == 'hygiene':
+                continue
+            if row['event'] == 'start':
+                if 'flex_cooldown_until' in (row.get('details') or {}):
+                    break  # the next Flex probe starts a fresh streak
                 continue
             if row['outcome'] in (*NOT_RUN, 'interrupted'):
                 continue
-            if row['outcome'] != FLEX_DEFERRED:
+            if row.get('stop') != FLEX_DEFERRED:
                 break
+            if last is None:
+                last = row['ended_wall']
             count += 1
-        return count
+        return count, last
+
+    def _active_escalation(self, now: float) -> str | None:
+        settings = self.flex_escalation
+        if settings is None:
+            return None
+        completed = 0
+        for row in reversed(self.rows):
+            if row.get('session_kind') == 'hygiene':
+                continue
+            if row['event'] == 'end':
+                completed += row['advanced']
+                if completed >= settings.cooldown_windows:
+                    break
+            else:
+                deadline = (row.get('details') or {}).get('flex_cooldown_until')
+                if deadline is not None:
+                    return FLEX_ESCALATION_REASON if now < deadline else None
+        return None
 
     def hygiene_failures(self) -> int:
         count = 0
@@ -816,6 +863,12 @@ class Runner:
                 return self._hygiene_session(read, trigger)
             self._write_status()
             return True
+        deferrals, last_deferral = self._flex_streak()
+        if last_deferral is not None:
+            delay = FLEX_BACKOFF_SECONDS[min(deferrals, len(FLEX_BACKOFF_SECONDS)) - 1]
+            if self.clock.time() < last_deferral + delay:
+                self._write_status()
+                return True
         return self._session(read, window)
 
     def _due_hygiene(self, read: Reading) -> dict | None:
@@ -856,6 +909,7 @@ class Runner:
                      hygiene_trigger=dict(digest=trigger.get('digest'), reasons=trigger.get('reasons', []),
                                           counts=trigger.get('counts', {})),
                      started_wall=self.clock.time(), coverage=self.progress())
+        escalation_reason = self._active_escalation(start['started_wall'])
         with self.lock:
             self.rows.append(start)
             self._append(EXAMINED, start)
@@ -864,7 +918,8 @@ class Runner:
         self._write_status()
         stop, watcher = self._watching()
         try:
-            outcome = self.hygiene_call(read, label)
+            route = {'escalation_reason': escalation_reason} if escalation_reason else {}
+            outcome = self.hygiene_call(read, label, **route)
         except Exception as exc:  # noqa: BLE001 - a failed hygiene pass never crashes ingestion
             outcome = Outcome(state=None, error=f'{type(exc).__name__}: {str(exc)[:400]}')
         finally:
@@ -896,6 +951,11 @@ class Runner:
         start = dict(schema=EXAMINED_SCHEMA, event='start', label=label, window=record,
                      first_operation=operations[window.first - 1], last_operation=operations[window.last - 1],
                      started_wall=self.clock.time(), coverage=self.progress())
+        escalation_reason = self._active_escalation(start['started_wall'])
+        policy = self.flex_escalation
+        if escalation_reason is None and policy is not None and self.flex_deferrals() >= policy.after_deferrals:
+            escalation_reason = FLEX_ESCALATION_REASON
+            start['details'] = dict(flex_cooldown_until=start['started_wall'] + policy.cooldown_seconds)
         with self.lock:
             self.rows.append(start)
             self._append(EXAMINED, start)
@@ -904,7 +964,8 @@ class Runner:
         self._write_status()
         stop, watcher = self._watching()
         try:
-            outcome = self.session_call(read, window, label)
+            route = {'escalation_reason': escalation_reason} if escalation_reason else {}
+            outcome = self.session_call(read, window, label, **route)
         except Exception as exc:  # noqa: BLE001 - a session that raised is a failed session, not a crashed runner
             outcome = Outcome(state=None, error=f'{type(exc).__name__}: {str(exc)[:400]}')
         finally:
@@ -913,24 +974,12 @@ class Runner:
         self._look()  # once after it returns
         how = classify(outcome)
         self._end(label, outcome, how)
-        if outcome.stop == FLEX_DEFERRED:
-            if how[0] == FLEX_DEFERRED:
-                if self.flex_deferrals() >= FLEX_DEFERRALS:
-                    self._finish('stopped', FLEX_DEFERRED)
-                    return False
-                self.state = 'polling'
-                self._write_status()
-                return True
-            if not how[1]:
-                self._finish('stopped', FLEX_DEFERRED)
-                return False
-            # Validated prefix advanced; fall through to the shared session_failures check.
-        elif outcome.stop == SPEND_REFUSED:
+        if outcome.stop == SPEND_REFUSED:
             # Per #1027: blind step halving is removed. Any gate-confirmed close-out publication
             # already advanced covered_prefix via _end; stop cleanly as SPEND_EXHAUSTED either way.
             self._finish('stopped', SPEND_EXHAUSTED)
             return False
-        elif outcome.stop is not None:
+        elif outcome.stop not in (None, FLEX_DEFERRED):
             self._finish('stopped', outcome.stop)
             return False
         if self.session_failures() >= SESSION_FAILURES:

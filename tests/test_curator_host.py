@@ -502,7 +502,7 @@ SUMMARY_FIELDS = {'window', 'coverage', 'schema', 'kind', 'arm', 'model', 'effor
                   'run_state', 'wall_seconds', 'cost_usd', 'proxy', 'stopped_by_cap', 'session_id', 'record', 'session_state',
                   'sandbox', 'errors', 'refused', 'submissions', 'accepted', 'rejected', 'unresolved', 'verdicts', 'drafts', 'published_after',
                   'requests', 'time_to_first_request_seconds', 'first_request_prompt_tokens', 'requested_service_tier', 'applied_service_tiers',
-                  'tokens', 'host_reported_cost_usd',
+                  'tokens', 'host_reported_cost_usd', 'escalation_reason',
                   'tool_calls', 'host_end', 'model_status', 'host_budget_usd', 'published_before', 'session_kind'}
 
 
@@ -514,6 +514,7 @@ def test_a_dry_run_writes_a_complete_summary_per_session_and_per_run(tmp_path, m
     session = json.loads((out/'397'/'sd1a1'/'summary.json').read_text())
     assert set(session) == SUMMARY_FIELDS, set(session) ^ SUMMARY_FIELDS
     assert session['schema'] == 'curator-shadow/2' and session['kind'] == 'session' and session['session_state'] == 'sealed'
+    assert session['escalation_reason'] is None
     assert session['cost_usd'] == '0.0036' and session['requests'] == 3 and session['first_request_prompt_tokens'] == 1000
     assert session['tokens'] == dict(prompt=3300, completion=120, cached=1600, cache_write=0, reasoning=30)
     proxy = dict(session['proxy'])

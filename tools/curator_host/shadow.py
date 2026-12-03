@@ -42,7 +42,7 @@ if __package__ in (None, ''):
 
 from harness.curator import sandbox  # noqa: E402
 from harness.curator.knowledge import Repository  # noqa: E402
-from harness.curator.proxy import ModelProxy, Price  # noqa: E402
+from harness.curator.proxy import ModelProxy, Price, SseReleaseBudget  # noqa: E402
 from harness.curator.session import SessionConfig, run_session  # noqa: E402
 from harness.curator.gate import journal, VERDICT  # noqa: E402
 from harness.curator.window import FULL, Window, WindowError  # noqa: E402
@@ -390,7 +390,8 @@ def _write(path: Path, value: dict) -> Path:
 def run_one(*, arm_name: str, lineage: str, name: str, trace: Path, repo: Repository, memory: Path | None,
             memory_note: str, host: dict, config_path: Path, config_dir: Path, model_config: dict, prices: dict[str, Price],
             key: str, upstream: str, cap: Decimal, out: Path, wall_seconds: int, max_output_tokens: int,
-            window: Window = FULL, session_kind: str = 'admission') -> dict:
+            window: Window = FULL, session_kind: str = 'admission', live_ingestion: bool = False,
+            escalation_reason: str | None = None, sse_release_budget: SseReleaseBudget | None = None) -> dict:
     """One curator session through its own proxy. Returns the `curator-shadow/2` session summary."""
     session_dir = out/lineage/name
     session_dir.mkdir(parents=True)
@@ -399,7 +400,7 @@ def run_one(*, arm_name: str, lineage: str, name: str, trace: Path, repo: Reposi
     proxy = ModelProxy(provider=OPENROUTER, upstream=upstream, key=key, prices={arm.model: prices[arm.model]},
                        cap_usd=cap, ledger=session_dir/'proxy-ledger.jsonl', max_output_tokens=max_output_tokens,
                        routing=model_config['model']['compat']['openRouterRouting'],
-                       upstream_timeout=upstream_timeout)
+                       upstream_timeout=upstream_timeout, sse_release_budget=sse_release_budget)
     # A killed runner may leave a billed request without a settlement receipt.
     # Hold this session's entire cap across a restart until its closure is recorded.
     _write(session_dir/'proxy-start.json', dict(cap_usd=str(cap)))
@@ -411,17 +412,19 @@ def run_one(*, arm_name: str, lineage: str, name: str, trace: Path, repo: Reposi
                    lineage=lineage, trace_session=trace.name, session_kind=session_kind, window=window.record() or None,
                    memory=dict(passed=memory is not None, note=memory_note),
                    cap_usd=str(cap), host_budget_usd=budget, published_before=repo.published(),
-                   started_wall=time.time())
+                   started_wall=time.time(), escalation_reason=escalation_reason,
+                   requested_service_tier=model_config['service_tier'], applied_service_tiers=[])
     started = time.monotonic()
     record = None
     pending = None
     port = proxy.start()
     try:
+        env = dict(host['env'], CURATOR_LIVE_INGESTION='1') if live_ingestion else host['env']
         config = SessionConfig(
             argv=host_argv(host, session_config),
             tools=(*host['roots'], config_dir.resolve()),
             limits=sandbox.Limits(wall_seconds=wall_seconds), proxy=proxy, proxy_port=port,
-            extra_env=host['env'], host=host_identity(host, model_config), grooming_brief=HOST_DIR/'grooming.md')
+            extra_env=env, host=host_identity(host, model_config), grooming_brief=HOST_DIR/'grooming.md')
         record = run_session(repo, [trace], config, window=window, memory=memory, session_id=f'{name}-{uuid.uuid4().hex[:8]}',
                              session_kind=session_kind)
         state = 'completed'
@@ -464,6 +467,8 @@ def run_one(*, arm_name: str, lineage: str, name: str, trace: Path, repo: Reposi
                         refused=drafts.get('refused', [])),
             published_after=record['published_after'],
             **telemetry(_lines(record_dir/'host-output.log')))
+        if summary['requested_service_tier'] is None:
+            summary['requested_service_tier'] = model_config['service_tier']
     _write(session_dir/'summary.json', summary)
     return summary
 

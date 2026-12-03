@@ -45,7 +45,7 @@ function SpendCard({spend, runner}) {
       <dt>Tiers applied</dt><dd>${tiers.length ? tiers.map(([t, n]) => `${t} ${n}`).join(' · ') : 'none recorded'}</dd>
       <dt>Flex 429 deferrals</dt><dd>${spend.deferrals === null || spend.deferrals === undefined ? 'unknown' : `${count(spend.deferrals)}${spend.deferrals_complete === false ? ' (partial)' : ''}`}</dd></dl>` : null}
     ${limits && limits !== 'unknown' ? html`<dl class="kv limits" id="cur-limits"><dt>Run cap</dt><dd>${usd2(limits.cap_usd)}</dd><dt>Session cap</dt><dd>${usd2(limits.session_cap_usd)}</dd>
-      <dt>Service tier</dt><dd>${known(limits, 'service_tier')}</dd><dt>Deferral limit</dt><dd>${known(limits, 'flex_deferral_limit')}</dd>
+      <dt>Service tier</dt><dd>${known(limits, 'service_tier')}</dd>
       ${limits.hygiene && limits.hygiene !== 'unknown' ? html`<dt>Hygiene share cap</dt><dd>${isNumber(Number(limits.hygiene.max_spend_share)) ? pct(Number(limits.hygiene.max_spend_share)) : 'unknown'}</dd>` : null}</dl>`
       : html`<p class="note" id="cur-limits-none">No configured limits recorded${runner.status ? ` (${runner.status.status_schema})` : ''}.</p>`}</section>`;
 }
@@ -72,6 +72,7 @@ const verdictText = v => (v && v.total ? [v.published && `${v.published} publish
 const draftText = d => (d ? [d.created && `${d.created} new`, d.renewed && `${d.renewed} renewed`, d.refused && `${d.refused} refused`].filter(Boolean).join(' · ') || 'none' : '—');
 const outcomeText = r => (r.host_end ? `${label(r.host_end.reason || 'ended')}${r.host_end.ok === false ? ' (failed)' : ''}` : r.session_state ? label(r.session_state) : '—');
 const statusText = r => (r.model_status || []).length ? [...new Set(r.model_status)].join(' · ') : '—';
+const escalationText = reason => reason === 'consecutive-flex-deferrals' ? 'Consecutive Flex deferrals' : label(reason);
 
 function SessionsTable({sessions, selected, open, omitted}) {
   if (!sessions.length) return html`<${Insufficient}>No curator session was recorded for this run.<//>`;
@@ -80,7 +81,9 @@ function SessionsTable({sessions, selected, open, omitted}) {
       <td><button type="button" class="link" aria-pressed=${selected === r.id} onClick=${() => open(r.id)}>${r.label || r.id}</button></td>
       <td><span class=${`kindbadge ${r.session_kind || 'unknown'}`}>${KINDS[r.session_kind] || 'unknown'}</span></td><td>${windowText(r)}</td>
       <td class="num">${secs(r.wall_seconds)}</td><td class="num">${usd2(r.cost_usd)}${r.settled ? '' : html` <span class="state watch">open</span>`}</td>
-      <td>${(r.applied_service_tiers || []).join(', ') || r.requested_service_tier || '—'}${r.deferrals ? html` <span class="tag defer">${plural(r.deferrals, 'deferral')}</span>` : null}</td>
+      <td>${(r.applied_service_tiers || []).join(', ') || r.requested_service_tier || '—'}
+        ${r.escalation_reason ? html` <span class="tag" title=${escalationText(r.escalation_reason)}>Escalated</span>` : null}
+        ${r.deferrals ? html` <span class="tag defer">${plural(r.deferrals, 'deferral')}</span>` : null}</td>
       <td class="num">${statusText(r)}</td><td>${verdictText(r.verdicts_summary)}</td><td>${draftText(r.drafts_summary)}</td><td>${outcomeText(r)}</td></tr>`)}</tbody></table></div>
     ${omitted ? html`<p class="note">${count(omitted)} earlier sessions are not listed.</p>` : null}`;
 }
@@ -126,6 +129,9 @@ function SessionDrawer({run, id, close}) {
       <section><h3>Session <${Pv} source="recorded" /></h3><dl class="kv wide"><dt>Session ID</dt><dd class="mono wrapany">${s.session_id || '—'}</dd>
         <dt>Kind</dt><dd>${KINDS[s.session_kind] || 'not recorded'}</dd><dt>Window</dt><dd>${windowText(s)}</dd><dt>Started</dt><dd>${wall(s.started_wall)}</dd><dt>Duration</dt><dd>${secs(s.wall_seconds)}</dd>
         <dt>Cost</dt><dd>${usd2(s.cost_usd)}${s.cap_usd ? ` of a ${usd2(s.cap_usd)} cap` : ''}</dd><dt>Settled</dt><dd>${s.settled ? 'yes' : `no · ${s.unsettled_requests} open`}</dd>
+        ${s.requested_service_tier ? html`<dt>Requested tier</dt><dd>${s.requested_service_tier}</dd>` : null}
+        ${s.applied_service_tiers?.length ? html`<dt>Applied tiers</dt><dd>${s.applied_service_tiers.join(', ')}</dd>` : null}
+        ${s.escalation_reason ? html`<dt>Escalation reason</dt><dd>${escalationText(s.escalation_reason)}</dd>` : null}
         <dt>Published</dt><dd>${s.published_before || '—'} → ${s.published_after ? versionLink(s.published_after) : '—'}</dd><dt>HTTP</dt><dd>${statusText(s)}</dd><dt>Outcome</dt><dd>${outcomeText(s)}</dd></dl></section>
       <section id="cur-session-tokens"><h3>Tokens</h3><dl class="kv">${Object.entries(s.tokens || {}).map(([k, v]) => html`<dt>${label(k)}</dt><dd>${count(v)}</dd>`)}</dl></section>
       <section><h3>Tool calls</h3><dl class="kv"><dt>Calls</dt><dd>${count(s.tool_calls.count)}</dd><dt>Failed</dt><dd>${count(s.tool_calls.failed)}</dd><dt>Result bytes</dt><dd>${bytes(s.tool_calls.bytes)}</dd>
@@ -143,7 +149,8 @@ function SessionDrawer({run, id, close}) {
       ${s.response_errors?.length ? html`<section><h3>Response errors</h3><ul class="plain">${s.response_errors.map(error => html`<li class="wrapany">${responseErrorText(error)}</li>`)}</ul></section>` : null}
       <section id="cur-ledger"><h3>Proxy ledger <${Pv} source="recorded" detail="proxy-ledger.jsonl" /></h3>
         <${Table} columns=${[{title: 'Model', render: r => r.model || 'not recorded'}, {title: 'HTTP', num: true, render: r => r.status ?? '—'},
-          {title: 'Response error', wrap: true, render: r => r.response_error ? responseErrorText(r.response_error) : '—'}, {title: 'Charged', num: true, render: r => usd2(r.charged)},
+          {title: 'Response error', wrap: true, render: r => r.response_error ? responseErrorText(r.response_error) : '—'},
+          {title: 'Charged', num: true, render: r => r.status === 200 && r.provider_refused ? `${usd2(r.charged)} · released` : usd2(r.charged)},
           {title: 'Tier', render: r => r.applied_service_tier || r.service_tier || '—'}, {title: 'Latency (ms)', num: true, render: r => (isNumber(r.latency_ms) ? Math.round(r.latency_ms) : 'not recorded')}]} rows=${data.ledger} empty="No ledger rows recorded." />
         <p class="note">${count(data.ledger_total)} rows${data.ledger_omitted ? `, ${count(data.ledger_omitted)} not shown` : ''}.</p></section>`}</div></aside>`;
 }

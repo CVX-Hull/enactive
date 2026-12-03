@@ -106,8 +106,9 @@ Node tests: `cd tools/curator_host && npm test`.
   `32,768`-token prompt bound and that output limit (for example, `$0.08192` on
   `openai/gpt-6.1-terra` under the frozen `openrouter-prices-2026-11-08.json` rate card at
   `8,192` output tokens). Its proxy cap is the smallest of `hygiene.pass_cap_usd`, the
-  hygiene share `cap_usd × hygiene.max_spend_share` less hygiene spend so far, and what
-  remains of `cap_usd`. Configurable `hygiene` defaults in `curator-runner-config/2` are
+  hygiene share `cap_usd × hygiene.max_spend_share` less hygiene spend so far, the
+  configured `session_cap_usd` when set, and what remains of `cap_usd`. Configurable
+  `hygiene` defaults in `curator-runner-config/3` are
   `min_windows: 3`, `max_unexamined_steps: 25`, `max_requests: 8`, `wall_seconds: 150`
   (`120 s` host wall), `pass_cap_usd: "0.30"`, and `max_spend_share: "0.10"`.
 - The host reads `CURATOR_PROXY_URL` (must be `http://127.0.0.1:<port>`) and presents
@@ -133,8 +134,13 @@ Node tests: `cd tools/curator_host && npm test`.
   defers the session on a typed SSE rate-limit error (integer code `429` or
   `metadata.error_type: "rate_limit_exceeded"`). It emits
   `failure: { kind: "flex-capacity-deferred", phase: "stream-error" }` and exits with code
-  76 without retrying the request or overriding a local spend refusal. The proxy reuses its
-  JSON/SSE accounting decoder to retain only an allowlisted OpenRouter `error_type` and
+  76 if capacity is still unavailable. Live ingestion may retry one HTTP 200 Flex SSE
+  rate limit per session when it is the first data event and precedes any model output.
+  The live launcher enables this through `CURATOR_LIVE_INGESTION`. The retry replays
+  the same body after a cancellable 5–10 second jittered wait, with the original wall,
+  request and proxy limits. An upstream `x-should-retry: false`, a local spend refusal,
+  or insufficient time or request headroom precludes retry. Text-only hygiene retains
+  zero retries. The proxy records only an allowlisted OpenRouter `error_type` and
   integer error code in the ledger, when available ([documented envelope](https://github.com/OpenRouterTeam/docs/blob/main/api_reference/errors-and-debugging.mdx)).
   The first bounded `gen-` reference in streamed metadata is retained once per request as
   `provider-generation` for [read-only billing lookup](https://openrouter.ai/docs/api/api-reference/generations/get-generation),
@@ -155,15 +161,14 @@ Node tests: `cd tools/curator_host && npm test`.
   is false; reconcile the original ledger and explicit reserved exposure before another
   owner decision. Later settlement never renews the stopped run. Older frozen records
   have their original assurance; missing shutdown metadata is not retroactive success.
-- **Refused requests.** A response with an HTTP error status that was read to its end and
-  carries no usage (a rate limit, for example) counts at zero and releases its reservation;
-  the ledger row has `provider_refused` true and `charged` zero. An error status with
-  readable usage is charged what it reports. A 200 with no valid usage or cost, a stream
-  cut after it began, a timeout and a transport failure keep the whole reservation.
-  A 200 without usage revokes the session unless the request uses Flex and a fully read
-  SSE response reports a typed rate-limit error with absent usage and clean transport
-  and accounting. This case still charges the full reservation against the cap and leaves
-  `provider_refused` false. A refused request is trusted to be unbilled.
+- **Refused requests.** An HTTP error response read to completion without usage,
+  with clean transport and accounting, is trusted to be unbilled and releases its
+  reservation. The ledger row has `provider_refused` true and `charged` zero. An error
+  status with readable usage is charged what it reports. An HTTP 200 without usage
+  keeps its reservation and revokes the session unless the response qualifies for
+  release under the capped Flex rate-limit conditions in **SSE capacity settlement**
+  below. An HTTP 200 with invalid usage or cost, a cut stream, a timeout and a transport
+  failure keep the whole reservation.
 - **Malformed and oversized responses.** Invalid containers, numeric parsing or unrepresentable
   charges retain a conservative reservation and fail closed. Accounting arithmetic is
   validated before a reservation is released. Token fallback requires complete nonnegative
@@ -218,7 +223,7 @@ refuses `max_tokens`. The curator explicitly requests its configured `service_ti
 `flex`) via the pinned SDK's `onPayload` hook, records `requested_service_tier` at host start and
 `applied_service_tier` per response, and its proxy refuses an omitted or unlisted tier (default
 upstream timeout `>= 960 s` accommodates `flex` queueing; upstream `flex` `429` capacity responses
-yield exit code `76` for bounded same-window deferral). OpenRouter can fill an omitted tier from a
+yield exit code `76` for runner backoff). OpenRouter can fill an omitted tier from a
 [workspace default](https://openrouter.ai/docs/guides/features/service-tiers#workspace-default-service-tier),
 so a request that omitted the tier does not establish its applied tier. Requests and failures
 recorded without the explicit tier retain their original provenance
@@ -226,6 +231,31 @@ recorded without the explicit tier retain their original provenance
 and scientific use requires an approved runtime freeze that includes the explicit tier.
 Nothing else Pi sends may be refused: the proxy allowlist and the ledger's refusal count are the check
 (the [#454 record](../acceptance/2026-11-08-curator-shadow-454.md#isolation) holds the runs' result).
+
+**Live route escalation.** A fresh admission uses `curator-runner-config/3`, with
+`flex_escalation` omitted or `null` by default. On a Flex-capable arm with the
+Flex tier and its automatic provider pin, set `"flex_escalation": {}` to opt in.
+The three closed keys let the operator set the deferral threshold (`after_deferrals`,
+default 3) and shorten the cooldown (`cooldown_windows` and `cooldown_seconds`,
+default and maximum 2 and 600). Each escalated session freezes the arm's
+`default` route. This includes eligible interleaved hygiene. Boundary grooming
+starts from the frozen configuration's base tier. [Live runner configuration](../contracts/curator.md#live-runner-configuration)
+
+**SSE capacity settlement.** The proxy releases a reservation only for an
+identity-encoded HTTP 200 SSE response that reaches EOF with clean accounting
+and transport, has no breach or non-null usage, and answers a `flex` request.
+The first and only JSON data event must be a typed rate limit. It can carry an
+integer code `429` or `metadata.error_type: "rate_limit_exceeded"`. The event
+must have no `choices`, `delta`, `content`, `tool_calls` or applied or response
+tier fields. Any other data event besides the optional `[DONE]` prevents
+release. The ledger records `provider_refused: true`, `charged: "0"` and
+`usage_missing: true` on release. An existing revocation stays latched.
+At most two such responses release per proxy session and 12 per live admission
+across ingestion and hygiene. On restart, the runner recovers the count from
+complete ledgers and counts both possible releases for an uncertain session.
+Missing any precondition or exhausting either allowance retains the full
+reservation, with any larger known charge still counted as a breach
+([R-OVERSPEND](../risks.md#operating-risks)).
 
 **Tool roots.** Node is a Homebrew build linked against about twenty kegs through
 `/opt/homebrew/opt/<name>` links. The tool roots are the node keg, each keg its libraries live in

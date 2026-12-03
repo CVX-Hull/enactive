@@ -1,11 +1,15 @@
 """Offline checks for prefix reservations and atomic spend admission."""
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from decimal import Decimal
+from http.client import HTTPConnection, IncompleteRead
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
 import threading
 
 import pytest
 
-from harness.curator.proxy import IMAGE_TOKENS, ModelProxy, Price, body_token_bound, canonical_bytes
+from harness.curator.proxy import IMAGE_TOKENS, ModelProxy, Price, SseReleaseBudget, body_token_bound, canonical_bytes
 from tools.curator_host.providers import ANTHROPIC, OPENROUTER
 
 
@@ -140,3 +144,173 @@ def test_zero_prompt_tokens_never_seeds_prefix_baseline(tmp_path):
     second = dict(first, messages=[*first['messages'], dict(role='assistant', content='ok')])
     amount, mode = _reserve(proxy, second)
     assert isinstance(amount, Decimal) and mode == 'full-bound'
+
+
+def sse(value):
+    return b'data: ' + canonical_bytes(value) + b'\n\n'
+
+
+RATE_LIMIT = dict(error=dict(message='capacity temporarily unavailable', code=429,
+                             metadata=dict(error_type='rate_limit_exceeded', provider_name='stand-in')))
+DONE = b'data: [DONE]\n\n'
+
+
+@pytest.fixture
+def upstream():
+    class Upstream(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers['content-length']))
+            reply = self.server.reply
+            if 'before_reply' in reply:
+                reply['before_reply']()
+            self.send_response(reply.get('status', 200))
+            self.send_header('content-type', reply.get('content_type', 'text/event-stream'))
+            if 'encoding' in reply:
+                self.send_header('content-encoding', reply['encoding'])
+            body = reply.get('body', sse(RATE_LIMIT) + DONE)
+            self.send_header('content-length', str(len(body) + reply.get('missing_bytes', 0)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    with ThreadingHTTPServer(('127.0.0.1', 0), Upstream) as server:
+        server.reply = {}
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield server
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def stream_proxy(tmp_path, upstream, *, provider=OPENROUTER, admission=None):
+    return ModelProxy(provider=provider, upstream=f'http://127.0.0.1:{upstream.server_port}', key='offline',
+                      prices={MODEL: Price(Decimal(1), Decimal(1))}, cap_usd=Decimal(1),
+                      ledger=tmp_path, sse_release_budget=admission)
+
+
+def send(proxy, port, request):
+    client = HTTPConnection('127.0.0.1', port, timeout=5)
+    try:
+        client.request('POST', '/api/v1/chat/completions', body=canonical_bytes(request),
+                       headers={'authorization': f'Bearer {proxy.token}'})
+        response = client.getresponse()
+        try:
+            response.read()
+        except IncompleteRead:
+            pass  # the proxy closes an unfinished downstream response after settlement
+    finally:
+        client.close()
+    return json.loads(proxy.ledger.read_text().splitlines()[-1])
+
+
+@pytest.mark.parametrize('body', [
+    sse(RATE_LIMIT) + DONE,
+    b': queued\r\n\r\nevent: error\r\n' + sse(dict(RATE_LIMIT, usage=None)).replace(b'\n', b'\r\n') + DONE,
+    b'\xef\xbb\xbfdata: {"error":\ndata: {"code":429,"metadata":{"error_type":"rate_limit_exceeded"}}}\n\n' + DONE,
+    sse(dict(error=dict(metadata=dict(error_type='rate_limit_exceeded')))),
+])
+def test_empty_flex_stream_rate_limit_releases_the_reservation(tmp_path, request_body, upstream, body):
+    upstream.reply = dict(body=body, encoding='identity')
+    proxy = stream_proxy(tmp_path/'ledger', upstream)
+    try:
+        row = send(proxy, proxy.start(), dict(request_body, service_tier='flex'))
+    finally:
+        closed = proxy.close()
+    assert row['status'] == 200 and row['usage_missing'] and row['provider_refused']
+    assert row['response_error']['error_type'] == 'rate_limit_exceeded'
+    assert Decimal(row['reserved']) > 0 and Decimal(row['charged']) == 0 and not row['breach']
+    assert closed['settled'] and not closed['revoked'] and Decimal(closed['spent_snapshot_usd']) == 0
+
+
+@pytest.mark.parametrize('override', [
+    pytest.param(dict(content_type='application/json'), id='media-type'),
+    pytest.param(dict(encoding='gzip'), id='content-encoding'),
+    pytest.param(dict(missing_bytes=4), id='truncated-transport'),
+    pytest.param(dict(body=sse(dict(RATE_LIMIT, usage={'prompt_tokens': 0}))), id='accounting-error'),
+    pytest.param(dict(body=sse(dict(RATE_LIMIT, usage={'prompt_tokens': 4, 'completion_tokens': 2}))), id='valid-usage'),
+    pytest.param(dict(body=sse(dict(RATE_LIMIT, response={'message': {'usage': {}}}))), id='nested-usage'),
+    pytest.param(dict(body=sse(dict(RATE_LIMIT, usage={}))), id='empty-usage'),
+    pytest.param(dict(body=sse(dict(error=dict(code='429')))), id='untyped-code'),
+    pytest.param(dict(body=sse(dict(id='gen-before')) + sse(RATE_LIMIT)), id='preceding-generation-id'),
+    pytest.param(dict(body=sse({}) + sse(RATE_LIMIT)), id='preceding-empty-event'),
+    pytest.param(dict(body=sse(RATE_LIMIT) + sse({}) + DONE), id='subsequent-event'),
+    pytest.param(dict(body=sse(RATE_LIMIT) + DONE + sse(dict(id='gen-after'))), id='event-after-done'),
+    pytest.param(dict(body=DONE + sse(RATE_LIMIT)), id='done-before-error'),
+    pytest.param(dict(body=canonical_bytes(RATE_LIMIT)), id='json-body-with-sse-type'),
+    pytest.param(dict(body=b'data: broken JSON\n\n' + sse(RATE_LIMIT)), id='malformed-event-before-error'),
+    pytest.param(dict(body=sse(RATE_LIMIT).rstrip()), id='incomplete-frame'),
+    *[pytest.param(dict(body=sse(dict(RATE_LIMIT, **{key: None})) + DONE), id=key)
+      for key in ('choices', 'delta', 'content', 'tool_calls', 'applied_service_tier', 'service_tier')],
+    pytest.param(dict(tier='default'), id='request-tier'),
+])
+def test_rate_limit_release_fails_closed_on_any_missing_precondition(tmp_path, request_body, upstream, override):
+    upstream.reply = override
+    proxy = stream_proxy(tmp_path/'ledger', upstream)
+    try:
+        row = send(proxy, proxy.start(), dict(request_body, service_tier=override.get('tier', 'flex')))
+    finally:
+        closed = proxy.close()
+    assert not row['provider_refused'] and Decimal(row['charged']) == Decimal(row['reserved']) > 0
+    assert closed['settled']
+    if row['status'] == 200 and row['usage_missing']:
+        assert closed['revoked']
+
+
+def test_billable_rate_limit_can_still_breach_its_reservation(tmp_path, request_body, upstream):
+    upstream.reply = dict(body=sse(dict(RATE_LIMIT, usage={'prompt_tokens': 4, 'completion_tokens': 2, 'cost': 0.7})))
+    proxy = stream_proxy(tmp_path/'ledger', upstream)
+    try:
+        row = send(proxy, proxy.start(), dict(request_body, service_tier='flex'))
+    finally:
+        closed = proxy.close()
+    assert not row['provider_refused'] and row['breach'] and Decimal(row['charged']) == Decimal('0.7')
+    assert closed['revoked'] and closed['breaches'] == 1
+
+
+def test_proxy_rate_limit_release_cap_per_session_and_admission(tmp_path, request_body, upstream):
+    budget = SseReleaseBudget()
+    request = dict(request_body, service_tier='flex')
+    for number in range(7):
+        proxy = stream_proxy(tmp_path/f'session-{number}', upstream, admission=budget)
+        try:
+            port = proxy.start()
+            for _ in range(2 if number < 6 else 0):
+                row = send(proxy, port, request)
+                assert row['provider_refused'] and Decimal(row['charged']) == 0 and not proxy.revoked
+            if number in (0, 6):
+                row = send(proxy, port, request)
+                assert not row['provider_refused'] and Decimal(row['charged']) == Decimal(row['reserved']) > 0
+                assert proxy.revoked
+        finally:
+            assert proxy.close()['settled']
+
+
+def test_proxy_rate_limit_release_leaves_prior_revocation_latched(tmp_path, request_body, upstream):
+    proxy = stream_proxy(tmp_path/'ledger', upstream)
+    upstream.reply = dict(before_reply=proxy.revoke)
+    try:
+        port = proxy.start()
+        row = send(proxy, port, dict(request_body, service_tier='flex'))
+    finally:
+        closed = proxy.close()
+    assert row['provider_refused'] and Decimal(row['charged']) == 0
+    assert closed['settled'] and closed['revoked'] and not closed['breaches']
+
+
+def test_sse_accounting_exception_never_draws_from_release_budget(tmp_path, request_body, upstream):
+    def broken_decoder(_body):
+        raise ValueError('cannot account for this response')
+
+    provider = replace(OPENROUTER, response_error=broken_decoder)
+    admission = SseReleaseBudget(used=11)
+    proxy = stream_proxy(tmp_path/'broken', upstream, provider=provider, admission=admission)
+    try:
+        row = send(proxy, proxy.start(), dict(request_body, service_tier='flex'))
+    finally:
+        assert proxy.close()['revoked']
+    assert row['accounting_error'] == 'ValueError' and not row['provider_refused']
+    assert row['charged'] == row['reserved'] and admission.take()

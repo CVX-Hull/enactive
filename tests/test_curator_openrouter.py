@@ -378,19 +378,24 @@ RATE_LIMIT = dict(code=429, metadata=dict(error_type='rate_limit_exceeded'), mes
 
 
 @pytest.mark.parametrize('error', [RATE_LIMIT, dict(code=429), dict(metadata=RATE_LIMIT['metadata'])])
-def test_a_complete_flex_stream_rate_limit_charges_the_reservation_without_revoking(tmp_path, error):
+def test_a_complete_flex_stream_rate_limit_releases_the_reservation_twice_then_revokes(tmp_path, error):
     with openrouter(tmp_path, rate_limit_event(error, usage=None), cap='0.002') as (proxy, port, seen):
         request = body(service_tier='flex')
+        for _ in range(2):
+            assert post(port, request, proxy.token)[0] == 200
+            row = json.loads(proxy.ledger.read_text().splitlines()[-1])
+            assert row['status'] == 200 and row['usage_missing'] and row['provider_refused']
+            assert row['requested_service_tier'] == 'flex' and row['error'] is None and not row['breach']
+            assert row['response_error'] == dict(kind='provider-error-event', error_type=error.get('metadata', {}).get('error_type'),
+                                                 error_code=error.get('code'))
+            assert row['charged'] == '0' and Decimal(row['reserved']) > 0
+            assert proxy.spent == proxy.reserved == 0 and not proxy.revoked
+
         assert post(port, request, proxy.token)[0] == 200
-        row = json.loads(proxy.ledger.read_text())
-        assert row['status'] == 200 and row['usage_missing'] and not row['provider_refused']
-        assert row['requested_service_tier'] == 'flex' and row['error'] is None and not row['breach']
-        assert row['response_error'] == dict(kind='provider-error-event', error_type=error.get('metadata', {}).get('error_type'),
-                                             error_code=error.get('code'))
+        row = json.loads(proxy.ledger.read_text().splitlines()[-1])
+        assert row['usage_missing'] and not row['provider_refused']
         assert proxy.spent == Decimal(row['reserved']) == Decimal(row['charged']) > 0 and proxy.reserved == 0
-        assert not proxy.revoked and proxy.breaches == 0
-        assert post(port, request, proxy.token)[0] == 429 and len(seen) == 1
-        assert json.loads(proxy.ledger.read_text().splitlines()[-1])['refused'] == 'spend cap reached'
+        assert proxy.revoked and proxy.breaches == 0 and len(seen) == 3
 
 
 @pytest.mark.parametrize('tier,response,accounting_error', [
@@ -432,9 +437,10 @@ REFUSAL = json.dumps(dict(error=dict(message='refused', code=429))).encode()
 
 
 @pytest.mark.parametrize('status', [400, 429, 503])
-def test_a_refusal_with_an_error_status_and_no_usage_costs_nothing_and_releases_its_reservation(tmp_path, status):
+@pytest.mark.parametrize('response', [REFUSAL, rate_limit_event(RATE_LIMIT)], ids=['json-body', 'sse-frame'])
+def test_a_refusal_with_an_error_status_and_no_usage_costs_nothing_and_releases_its_reservation(tmp_path, status, response):
     # The cap holds one request's reservation, so charging each refusal in full would stop the second.
-    with openrouter(tmp_path, REFUSAL, cap='0.002', status=status) as (proxy, port, seen):
+    with openrouter(tmp_path, response, cap='0.002', status=status) as (proxy, port, seen):
         for _ in range(3):
             assert post(port, body(), proxy.token)[0] == status
         assert len(seen) == 3  # the proxy admitted and forwarded every request

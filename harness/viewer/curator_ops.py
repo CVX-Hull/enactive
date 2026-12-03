@@ -156,7 +156,7 @@ def _ledger(run_dir, parts, *, detail=False):
             statuses[status] += 1
         total += 1
         if detail and len(items) < LIST_LIMIT:
-            item = _fields(row, ('ts', 'wall', 'status', 'reserved', 'charged', 'refused', 'usage_missing',
+            item = _fields(row, ('ts', 'wall', 'status', 'reserved', 'charged', 'refused', 'provider_refused', 'usage_missing',
                                  'service_tier', 'applied_service_tier', 'latency_ms', 'tokens'))
             item['model'] = telemetry.model_id(row.get('model'))
             if item['ts'] is None and item['wall'] is None:
@@ -232,7 +232,7 @@ def _compact(run_dir, group, label):
         coverage=_fields(summary['coverage'], ('session', 'actor', 'last_step'))
         if isinstance(summary.get('coverage'), dict) else None,
         **_fields(summary, ('started_wall', 'wall_seconds', 'run_state', 'session_state', 'stopped_by_cap',
-                            'requested_service_tier', 'requests', 'published_before', 'published_after')),
+                            'requested_service_tier', 'escalation_reason', 'requests', 'published_before', 'published_after')),
         cost_usd=None if amount is None else usd_text(amount), cap_usd=_money(summary.get('cap_usd', start.get('cap_usd'))),
         settled=settled, unsettled_requests=unsettled, applied_service_tiers=sorted(tiers), deferrals=deferrals,
         model_status=statuses or list(ledger.statuses)[:12], flex_deferred=deferred and not any(

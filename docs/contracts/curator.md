@@ -528,12 +528,43 @@ hygiene. Findings awaiting observation or evidenced boundary review and changed-
 inspection cues are visible in the brief and excluded from live scheduling. Boundary grooming
 still requires clearing stale citations.
 
+### Live runner configuration
+
+Supervision, Resume and boundary grooming validate `curator-runner-config/3`.
+Versions 1 and 2 are rejected. An omitted or `null` `flex_escalation` disables
+escalation. An object opts in and accepts only the positive integer fields
+`after_deferrals` (default 3), `cooldown_windows` (default and maximum 2), and
+`cooldown_seconds` (default and maximum 600). This policy requires
+`service_tier: "flex"`, an arm with a non-real-time route, and no explicit provider
+override.
+
+The runner waits 30, 60, 120, 240, then at most 300 seconds after consecutive
+ingestion deferrals. It keeps staging reads, writing status and checking for
+closure on the normal poll cadence. A deferred session without publication
+keeps the cursor in place. A deferral with validated publication retains the
+normal close-out record and coverage. An ingestion success clears the backoff.
+
+With escalation enabled, the first eligible ingestion session after the
+configured number of backed-off deferrals starts a cooldown on `default`.
+Session boundaries freeze the tier. Eligible interleaved text-only hygiene
+inherits `default` during the cooldown, with zero retries. Hygiene changes
+neither the expiry nor the completed ingestion window count. The runner
+re-probes `flex` at the next session boundary once either cooldown limit is
+reached. The admission and session spend caps still apply.
+
+Session summaries and examined end details record the frozen
+`requested_service_tier`, observed `applied_service_tiers` and nullable
+`escalation_reason` (`consecutive-flex-deferrals` when escalated). The examined
+start of an escalation records its expiry so a runner restart can recover the
+cooldown.
+
 ### Live runner status
 
 The runner atomically replaces `curator-runner/status.json` at polls and session
 boundaries. The `curator-runner-status/2` file records progress as of its last
 successful read. The live host's `limits` records configured `cap_usd`, nullable
-`session_cap_usd`, `service_tier`, `flex_deferral_limit` and `hygiene` settings.
+`session_cap_usd`, `service_tier`, nullable `flex_deferral_limit` and `hygiene`
+settings. `flex_deferral_limit` is `null` when Flex deferrals trigger backoff.
 The hygiene fields are `enabled`, `min_windows`, `max_unexamined_steps`,
 `pass_cap_usd`, `max_spend_share`, `max_requests`, `wall_seconds`,
 `host_wall_seconds` and `max_consecutive_failures`. Money and shares are decimal
@@ -543,9 +574,8 @@ strings. `host_wall_seconds` is the hygiene wall limit minus 30 seconds.
 `hygiene` counts consecutive failed hygiene outcomes, skipping sessions that did
 not run, were interrupted or were flex-deferred. `flex_deferrals` counts consecutive
 flex-deferred ingestion outcomes, skipping hygiene, sessions that did not run and
-interrupted sessions. An ingestion deferral without publication returns to polling
-for the same window until the third consecutive deferral, which stops the runner
-as `flex-capacity-deferred`. Proxy revocation, unsettled accounting, unconfirmed
+interrupted sessions. A new escalation cooldown starts a fresh streak for the
+next Flex probe. Proxy revocation, unsettled accounting, unconfirmed
 cleanup and insufficient spend headroom take precedence. The runner records
 `session_kind: "hygiene"` in `current`
 and `examined` for hygiene passes. See the [viewer projection](spectator-view.md#curator-runner-status)

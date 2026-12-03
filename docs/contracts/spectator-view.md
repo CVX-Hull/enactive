@@ -670,8 +670,9 @@ The viewer stat-caches compact rows for the selected run's
 `curator-runner/sessions/<group>/<label>/` files. The curator response returns up to
 500 recent rows in `sessions`, with `sessions_omitted`, `spend` and `grooming`
 (including `stale_records` when recorded). Compact rows give recorded session
-kind, coverage window, spend and settlement, service tiers, deferrals, verdict
-counts and draft counts. `flex_deferred` identifies a terminal capacity
+kind, coverage window, spend and settlement, `requested_service_tier`,
+`applied_service_tiers`, nullable `escalation_reason`, deferrals, verdict counts
+and draft counts. `flex_deferred` identifies a terminal capacity
 deferral with no published or unknown verdict. When a session summary omits its
 kind, the generated window and hygiene labels identify those session kinds.
 When HTTP statuses are absent from the summary, the compact row uses the
@@ -690,14 +691,16 @@ The full configured lineage sources are available at `/api/view/curator-sources/
 `GET /api/view/run/<run>/curator/session/<session_id>` accepts the recorded session
 ID, `<group>:<label>` or a session label within the run. It returns `session` with
 bounded tokens, tool calls, sandbox disposition, errors, refusals, verdicts, draft
-events and proxy accounting. The drawer shows recorded draft identifiers and
+events, proxy accounting and the same tier and escalation fields as the list.
+The drawer shows recorded draft identifiers and
 links published verdict versions to Memory. Proxy accounting uses the recorded
 closure fields and fills missing row count and charged subtotal from the ledger.
 `session.proxy.http_responses` counts HTTP responses by status across the ledger,
 including rows outside the detail limit. `session.response_errors` contains classified
 structured errors from the session summary. `ledger` projects allowlisted rows from complete
 lines of `proxy-ledger.jsonl` with timings, recorded model and tiers, status,
-reservation, charge, refusal and usage. Model slugs may include a provider
+reservation, charge, refusal and usage. The drawer marks a recorded HTTP 200
+`provider_refused` row as a released reservation. Model slugs may include a provider
 namespace. Per-request latency appears only if the ledger records it.
 `ledger[].response_error` contains
 the classified `code` and `type` when recorded, including stream errors within

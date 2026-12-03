@@ -332,7 +332,7 @@ def runner_config(tmp_path, monkeypatch, **values):
     """A valid curator runner configuration whose lineage lives under a synthetic checkout's `.runtime`."""
     monkeypatch.setattr(guard, 'ROOT', tmp_path/'checkout')
     config = tmp_path/'runner.json'
-    config.write_text(json.dumps(dict(dict(schema='curator-runner-config/2', arm='terra', cap_usd='1',
+    config.write_text(json.dumps(dict(dict(schema='curator-runner-config/3', arm='terra', cap_usd='1',
                                            knowledge_root=str(tmp_path/'checkout'/'.runtime'/'knowledge'/'live')),
                                       **values)))
     return config
@@ -488,7 +488,7 @@ def test_a_package_that_already_holds_runner_files_is_refused_before_the_reserva
     assert sorted(p.name for p in run.iterdir()) == [left]  # no reservation: the package is not made inert
 
 
-@pytest.mark.parametrize('change', [dict(schema='curator-runner-config/1'), dict(arm='nobody'),
+@pytest.mark.parametrize('change', [dict(schema='curator-runner-config/1'), dict(schema='curator-runner-config/2'), dict(arm='nobody'),
                                     dict(knowledge_root='/elsewhere/knowledge'), None])
 def test_an_invalid_curator_runner_configuration_is_refused_before_the_reservation(tmp_path, monkeypatch, change):
     monkeypatch.setattr(guard, 'preflight', lambda _: pytest.fail('refused before preflight'))
@@ -542,7 +542,7 @@ def test_a_real_curator_runner_process_exits_promptly_on_sigterm(tmp_path):
     run.mkdir()
     (run/'curator-read.lock').touch()  # a reader is configured; the store does not exist yet
     config = tmp_path/'runner.json'
-    config.write_text(json.dumps(dict(schema='curator-runner-config/2', knowledge_root=str(runtime/'knowledge'/'live'),
+    config.write_text(json.dumps(dict(schema='curator-runner-config/3', knowledge_root=str(runtime/'knowledge'/'live'),
                                       arm='terra', cap_usd='1', upstream='http://127.0.0.1:9', poll_seconds=.2)))
     directory = run/'curator-runner'
     child = subprocess.Popen([sys.executable, '-m', 'tools.curator_host.live_runner', '--run', str(run), '--directory',

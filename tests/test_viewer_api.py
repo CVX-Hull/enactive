@@ -2917,6 +2917,57 @@ def test_v4_run_curator_filters_lineage_and_withholds_unlisted_session_fields(mi
     assert client.get(f'{url}/curator/session/w1').json()['ledger_total'] == 0
 
 
+def test_curator_projects_the_live_runner_flex_deferral_limit_as_null(tmp_path):
+    from harness.viewer.curator_runner import projection
+    from tools.curator_host import live_runner
+
+    runtime = tmp_path / 'runtime'
+    config_path = tmp_path / 'runner.json'
+    config_path.write_text(json.dumps(dict(
+        schema='curator-runner-config/3', arm='terra', cap_usd='4.00', service_tier='flex',
+        knowledge_root=str(runtime / 'knowledge' / 'live'))))
+    config = live_runner.read_config(config_path, runtime)
+    document = dict(schema='curator-runner-status/2', limits=live_runner.limits(config))
+    assert projection(document)['limits']['flex_deferral_limit'] is None
+
+
+def test_curator_projects_escalated_tiers_and_the_sse_release_receipt(mission):
+    client, _, root, _ = mission
+    window = root/'sessions'/'admission-a'/'w1'
+    (window/'summary.json').write_text(json.dumps(dict(
+        session_id='escalated-window', session_kind='admission', requested_service_tier='default',
+        applied_service_tiers=['default'], escalation_reason='consecutive-flex-deferrals',
+        cost_usd='0', proxy=dict(settled=True))))
+    deferred = root/'sessions'/'admission-a'/'w2'
+    (deferred/'summary.json').write_text(json.dumps(dict(
+        session_id='flex-window', session_kind='admission', requested_service_tier='flex',
+        applied_service_tiers=[], escalation_reason=None, host_end=dict(reason='flex-capacity-deferred', ok=False),
+        cost_usd='0', proxy=dict(settled=True))))
+    (deferred/'proxy-ledger.jsonl').write_text(json.dumps(dict(
+        status=200, reserved='0.125', charged='0', requested_service_tier='flex', applied_service_tier=None,
+        usage_missing=True, provider_refused=True, breach=False,
+        response_error=dict(kind='provider-error-event', error_code=429, error_type='rate_limit_exceeded',
+                            message='private diagnostic'))) + '\n')
+    url = '/api/view/run/mission/curator'
+    sessions = {row['id']: row for row in client.get(url).json()['sessions']}
+    expected = dict(requested_service_tier='default', applied_service_tiers=['default'],
+                    escalation_reason='consecutive-flex-deferrals')
+    detail = client.get(f'{url}/session/escalated-window').json()['session']
+    assert {key: sessions['escalated-window'][key] for key in expected} == expected
+    assert {key: detail[key] for key in expected} == expected
+    response = client.get(f'{url}/session/flex-window')
+    data = response.json()
+    assert response.status_code == 200 and 'private diagnostic' not in response.text
+    assert data['session']['requested_service_tier'] == 'flex' and data['session']['escalation_reason'] is None
+    assert data['session']['applied_service_tiers'] == [] and data['session']['flex_deferred'] is True
+    assert data['session']['proxy']['http_responses'] == {'200': 1}
+    assert data['session']['proxy']['charged_usd'] == '0'
+    [row] = data['ledger']
+    assert row['status'] == 200 and row['charged'] == '0' and row['reserved'] == '0.125'
+    assert row['provider_refused'] and row['usage_missing'] and row['service_tier'] == 'flex'
+    assert row['response_error'] == dict(code=429, type='rate_limit_exceeded')
+
+
 def test_session_summaries_and_ledger_survive_missing_curator_status_and_operator_sources(mission):
     client, _, root, _ = mission
     group = root / 'sessions' / 'admission-a'
