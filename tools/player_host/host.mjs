@@ -32,11 +32,11 @@ const UPDATE_POLL_MS = 1000;
 const UPDATE_READ_TIMEOUT_MS = 2000;
 const UPDATE_READER = fileURLToPath(new URL('./update-reader.mjs', import.meta.url));
 const PROVIDER_ERROR_LIMIT_BYTES = 16_384;
-// Adopt the pinned SDK helper's maintained default; original request/host
-// deadlines and one retry remain the outer bounds.
+// The server delay cap matches the pinned helper's default.
 const MAX_RETRY_DELAY_MS = 60000;
+const MAX_PRE_OUTPUT_RETRIES = 3;
 const REFLECTION_MAX_OUTPUT_TOKENS = 4096;
-// Upstream gateway failures are eligible by status alone; 500 and other codes stay terminal.
+// Gateway status can authorize a retry even when the body is unreadable.
 const SERVER_RETRY_STATUSES = [502, 503, 504];
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const positive = value => typeof value === 'number' && Number.isFinite(value) && value > 0;
@@ -524,29 +524,47 @@ function refusalDiagnostic(error, secret) {
   const words = values => values.filter(value => typeof value === 'string' || Number.isSafeInteger(value))
     .join(' ').replace(/[_-]+/g, ' ');
   const reasons = Array.isArray(metadata?.reasons) ? metadata.reasons : [metadata?.reasons];
-  const kind = words([error?.code, error?.type, metadata?.provider_code, metadata?.limit_source, metadata?.error_type,
-    structuredRaw?.code, structuredRaw?.type, rawError?.code, rawError?.type]);
+  const codes = [error?.code, error?.status, error?.status_code, metadata?.provider_code,
+    structuredRaw?.code, structuredRaw?.status, structuredRaw?.status_code,
+    rawError?.code, rawError?.status, rawError?.status_code]
+    .filter(code => typeof code === 'string' || Number.isSafeInteger(code));
+  const kind = words([...codes, error?.type, metadata?.limit_source, metadata?.error_type, structuredRaw?.type, rawError?.type]);
   const details = words([kind, ...refusalText, metadata?.reason,
     ...reasons.flatMap(reason => object(reason) ? [reason.code, reason.type, reason.reason, reason.message] : [reason])]);
+  const invalidRequest = codes.some(code => String(code) === '400')
+    || /\b(?:http 400|bad request|malformed|invalid (?:request|parameters?|argument|model)|model not found|context (?:length|window)|maximum context)\b/i.test(details);
+  const creditLimit = /\b402\b/.test(kind)
+    || /\b(?:quota|billing|budget|payment|credits?|balance|insufficient funds|(?:spend(?:ing)?|usage|account|key) (?:limit(?:s|ed|ing)?|caps?))\b/i.test(details)
+    || /^(?:(?:openrouter )?(?:account|(?:api )?key)|spend(?:ing)?|usage)$/i.test(words([metadata?.limit_source]));
+  const rateLimit = /\b429\b/.test(kind)
+    || /\b(?:rate limit(?:s|ed|ing)?|too many requests|throttl(?:e|ed|ing))\b/i.test(details);
   // Free-form text is classification input only. Explicit terminal evidence wins over provider attribution.
   let refusalClass = 'unknown';
   if (metadata?.flagged_input != null || (Array.isArray(metadata?.reasons) && metadata.reasons.length > 0)
       || /\b(?:moderat(?:ion|ed)|flagged|safety|policy|guardrails?|blocklist|content filter(?:ed|ing)?|(?:blocked|prohibited) content|(?:content|prompt) blocked)\b/i.test(details)) {
     refusalClass = 'moderation';
   } else if (/\b(?:401|forbidden)\b/i.test(kind)
-      || /\b(?:auth|authentication|authorization|unauthori[sz]ed|not authori[sz]ed|permissions?|access (?:is )?denied|forbidden access|disabled|suspended|banned|not allowed)\b/i.test(details)
+      || /\b(?:auth|authentication|authorization|unauthori[sz]ed|not authori[sz]ed|permissions?|access (?:is )?denied|forbidden|disabled|suspended|banned|not allowed)\b/i.test(details)
       || /\b(?:(?:invalid|expired|revoked|missing) (?:api |access )?(?:key|token|credentials?)|(?:key|token|credentials?) (?:is |are )?(?:invalid|expired|revoked|missing))\b/i.test(details)) {
     refusalClass = 'auth';
-  } else if (text(metadata?.limit_source)
-      || /\b(?:quota|billing|budget|credits?|balance|insufficient funds|payment required|(?:spend(?:ing)?|usage|account|key|rate|request) limits?)\b/i.test(details)) {
+  } else if (invalidRequest) {
+    refusalClass = 'unknown';
+  } else if (creditLimit || rateLimit || text(metadata?.limit_source) || /\brequest limits?\b/i.test(details)) {
     refusalClass = 'credits-or-limit';
   } else if (providerName !== null) {
     refusalClass = 'upstream-provider';
   }
-  return {refusal_class:refusalClass, provider_name:providerName,
-    error_type:identifier(metadata?.error_type ?? error?.type), error_code:identifier(error?.code),
-    provider_error_code:identifier(metadata?.provider_code), limit_source:identifier(metadata?.limit_source),
-    reason:identifier(metadata?.reason)};
+  const terminalStatus = codes.some(code => /^4\d\d$/.test(code)
+    && ![402, 429].includes(Number(code)) && !(Number(code) === 403 && refusalClass === 'upstream-provider'));
+  return {
+    diagnostic:{refusal_class:refusalClass, provider_name:providerName,
+      error_type:identifier(metadata?.error_type ?? error?.type ?? rawError?.type ?? structuredRaw?.type),
+      error_code:identifier(error?.code),
+      provider_error_code:identifier(metadata?.provider_code ?? rawError?.code ?? structuredRaw?.code),
+      limit_source:identifier(metadata?.limit_source), reason:identifier(metadata?.reason)},
+    terminal:invalidRequest || terminalStatus || ['auth', 'moderation'].includes(refusalClass),
+    creditLimit, rateLimit, details,
+  };
 }
 
 // The provider's own statement of what one response cost, in US dollars (#555). The host
@@ -631,23 +649,26 @@ function amountText(cost) {
 export const reportedCostUsd = usageRecords => amountText(usageRecords.reduce(withUsageRecord, null));
 
 // Preserve the server's retry instruction without logging arbitrary headers or
-// refusal text. The maintained SDK owns delay selection and enforcement.
+// refusal text. The maintained SDK owns the abortable wait and delay cap.
 // Seconds or an HTTP date, read as the pinned retry helper reads Retry-After.
 function retryAfterMs(after) {
   const seconds = Number.parseFloat(after);
   return Number.isFinite(seconds) ? seconds * 1000 : !after ? NaN : Date.parse(after) - Date.now();
 }
+function requestedRetryDelay(headers) {
+  const milliseconds = Number.parseFloat(headers?.get('retry-after-ms'));
+  return Number.isFinite(milliseconds) ? milliseconds : retryAfterMs(headers?.get('retry-after'));
+}
 function retryDiagnostic(headers) {
-  const milliseconds = Number.parseFloat(headers.get('retry-after-ms'));
-  const delay = Number.isFinite(milliseconds) ? milliseconds : retryAfterMs(headers.get('retry-after'));
-  return {requested_retry_delay_ms:Number.isFinite(delay) && Math.abs(delay) <= Number.MAX_SAFE_INTEGER ? delay : null,
+  const requested = requestedRetryDelay(headers);
+  return {requested_retry_delay_ms:Number.isFinite(requested) && Math.abs(requested) <= Number.MAX_SAFE_INTEGER ? requested : null,
     retry_suppressed:headers.get('x-should-retry') === 'false', max_retry_delay_ms:MAX_RETRY_DELAY_MS};
 }
 
 // Read a successful event stream up to its first `data:` event (at most 64 KiB)
 // without delivering anything to the SDK. An error object as that first event, or
-// a stream that ends with no data, means no output reached the player, so the
-// request is safe to retry. Otherwise the buffered bytes are replayed unchanged.
+// a stream that ends with no data, leaves retry eligibility to the host.
+// Otherwise the buffered bytes are replayed unchanged.
 const PEEK_LIMIT = 65536;
 async function peekFirstEvent(response, signal, extractCost) {
   signal.throwIfAborted();
@@ -711,6 +732,9 @@ async function peekFirstEvent(response, signal, extractCost) {
   // A partial data event that then breaks stays terminal, as before, including a data line still arriving.
   const noData = !sawData && !/^data(?::|$)/.test(pending);
   const failed = errorEvent || first?.trim() === '[DONE]' || ((broken || done) && noData);
+  const result = {failed, error:errorEvent ? event.error : null, reported:errorEvent ? extractCost(null, event) : null,
+    cancel:() => reader.cancel().catch(() => {})};
+  if (failed) return result;
   const replay = new ReadableStream({
     start(controller) { for (const chunk of chunks) controller.enqueue(chunk); if (done) controller.close(); },
     async pull(controller) {
@@ -719,7 +743,7 @@ async function peekFirstEvent(response, signal, extractCost) {
     },
     cancel(reason) { return reader.cancel(reason); },
   });
-  return {failed, reported:errorEvent ? extractCost(null, event) : null, cancel:() => reader.cancel().catch(() => {}),
+  return {...result,
     response:new Response(replay, {status:response.status, statusText:response.statusText, headers:response.headers})};
 }
 
@@ -732,23 +756,14 @@ export function providerPayload(init, provider, affinityId) {
   try { return JSON.parse(init.body); } catch { throw new HostError('invalid-provider-payload'); }
 }
 
-function retryableRefusal(error) {
+function retryableRateLimit(error, refusal) {
   if (!object(error)) return false;
-  const kind = [error.type, error.code, error.metadata?.error_type, error.metadata?.provider_code,
-    error.metadata?.limit_source].filter(text).join(' ');
-  const details = [kind, error.message].filter(text).join(' ');
-  // Authorization, key, permission, malformed-request and context-length errors are never transient.
-  if (/(?:auth|api[_ -]?key|permission|invalid|malformed|context)/i.test(kind)
-      || /(?:authenticat|authorizat|api[_ -]?key|permission|invalid[_ -]?(?:request|parameter)|malformed|context[_ -]?(?:length|window))/i.test(details)) return false;
   // OpenRouter's admission control is a transient hold. It can arrive with no
   // message, or cite the account balance while automatic refill catches up
   // (development runs B6 and B7), so balance wording does not make it terminal.
   if (error.metadata?.limit_source === 'openrouter_admission_control') return true;
-  // Pi's positive classifier is deliberately broad. Explicit non-transient
-  // kinds must win even when their message also mentions a rate limit or 429.
-  if (/(?:quota|billing|budget|payment|credit)/i.test(kind)
-      || /(?:quota|billing|budget|payment|credit)/i.test(details)) return false;
-  return isRetryableAssistantError({stopReason:'error', errorMessage:details});
+  if (refusal.creditLimit || (refusal.diagnostic.refusal_class === 'credits-or-limit' && !refusal.rateLimit)) return false;
+  return refusal.rateLimit || isRetryableAssistantError({stopReason:'error', errorMessage:refusal.details});
 }
 
 // OpenRouter's documented transient in-flight hold, a narrow exception to the
@@ -826,12 +841,15 @@ const completionsProfile = {
     const usage = streamUsage(chunk);
     return object(usage) ? withUsageRecord(soFar, usage) : soFar;
   },
-  retryClass(status, diagnostic, error, headers) {
-    if (SERVER_RETRY_STATUSES.includes(status)) return 'server-error';
-    if (status === 403 && diagnostic.refusal_class === 'upstream-provider') return 'provider-403-failover';
-    if (status === 429 && retryableRefusal(error)) return 'rate-limit';
+  retryClass(status, refusal, error, headers) {
+    if (refusal.terminal) return null;
     if (status === 402 && Number.isFinite(retryAfterMs(headers.get('retry-after'))) && inFlightBudgetRefusal(error))
       return 'in-flight-budget';
+    if (status === 429 && retryableRateLimit(error, refusal)) return 'rate-limit';
+    if (refusal.creditLimit || (refusal.diagnostic.refusal_class === 'credits-or-limit' && !refusal.rateLimit)) return null;
+    if (status < 400) return 'stream-start-error';
+    if (SERVER_RETRY_STATUSES.includes(status)) return 'server-error';
+    if (status === 403 && refusal.diagnostic.refusal_class === 'upstream-provider') return 'provider-403-failover';
     return null;
   },
 };
@@ -2196,8 +2214,9 @@ export async function runHost(options) {
             addAcceptedControl();
             await admit();
           }
-          // End an eligible first attempt and hand its server delay to the SDK
-          // helper. Status is omitted so only the host's declared classes decide.
+          const canRetry = headers => !stalled && attempts <= MAX_PRE_OUTPUT_RETRIES
+            && !fatal && !requestSignal.aborted && headers?.get('x-should-retry') !== 'false';
+          // End the failed attempt before rechecking spend and entering backoff.
           const retry = async (attemptId, retryClass, status, headers) => {
             emit('response-complete', {request_id:attemptId, purpose:'player', model:model.id, provider:model.provider,
               reported_provider:responseProgress?.reported_provider ?? null, stop_reason:'error', http_status:status,
@@ -2212,12 +2231,12 @@ export async function runHost(options) {
             previousRequestId = attemptId;
             emit('provider-retry', {stage:'eligible', request_id:attemptId, retry_class:retryClass, max_retry_delay_ms:MAX_RETRY_DELAY_MS});
             const error = new Error(`provider-${retryClass}`);
+            // The helper defaults to a 500 ms base. Supply our delay through its
+            // delay header and omit status so only the host authorizes retries.
+            const requested = requestedRetryDelay(headers);
+            const backoff = 1000 * 2 ** (attempts - 1) * (1 - Math.random() * 0.25);
             error.status = undefined;
-            error.headers = new Headers();
-            for (const name of ['retry-after-ms', 'retry-after']) {
-              const value = headers?.get(name);
-              if (value != null) error.headers.set(name, value);
-            }
+            error.headers = new Headers({'retry-after-ms':String(Number.isFinite(requested) ? requested : backoff)});
             throw error;
           };
           // The SDK turns a thrown fetch error into its own generic failure. A host reason is latched first,
@@ -2278,7 +2297,7 @@ export async function runHost(options) {
             try { response = await actualFetch(url, init); }
             catch {
               // A rejected fetch has no response headers. Timeout and abort latch first.
-              if (!fatal && !requestSignal.aborted && attempts === 1) return retry(attemptId, 'pre-header-rejection', null, null);
+              if (canRetry()) return retry(attemptId, 'pre-header-rejection', null, null);
               if (!fatal) stop('provider-error');
               throw new HostError(fatal);
             }
@@ -2305,14 +2324,17 @@ export async function runHost(options) {
               try { peeked = await peekFirstEvent(response, requestSignal, profile.extractCost); }
               catch (error) { if (!fatal && !requestSignal.aborted) stop('provider-error'); throw new HostError(fatal ?? 'provider-error'); }
               requestReportedCost = peeked.reported;
-              if (peeked.failed && attempts === 1 && response.headers.get('x-should-retry') !== 'false' && !fatal && !requestSignal.aborted) {
+              if (peeked.failed) {
                 // Release the refused stream without waiting on an untrusted source's cancel hook.
                 void peeked.cancel();
+                const refusal = refusalDiagnostic(peeked.error, apiKey);
                 emit('provider-refusal', {request_id:attemptId, status:response.status, body_read:true, stream_start_error:true,
-                  ...refusalDiagnostic(null, apiKey)});
-                return retry(attemptId, 'stream-start-error', response.status, response.headers);
+                  ...refusal.diagnostic});
+                const retryClass = canRetry(response.headers) && profile.retryClass(response.status, refusal, peeked.error, response.headers);
+                if (retryClass) return retry(attemptId, retryClass, response.status, response.headers);
+                throw new Error('provider-stream-start-error');
               }
-              recoverableResponse = response.status === 200 && !peeked.failed && response.headers.get('x-should-retry') !== 'false';
+              recoverableResponse = response.status === 200 && response.headers.get('x-should-retry') !== 'false';
               return peeked.response;
             }
             let errorBody = null;
@@ -2320,23 +2342,20 @@ export async function runHost(options) {
             // unreadable; 402 and 429 need their bounded body classifiers.
             try { errorBody = await refusalBody(response, requestSignal); }
             catch (error) { if (!server || fatal || requestSignal.aborted) throw error; }
-            let refusal = null;
+            let parsed = null;
             if (errorBody) {
-              try { refusal = JSON.parse(errorBody); } catch { /* Unrecognized refusal body. */ }
+              try { parsed = JSON.parse(errorBody); } catch { /* Unrecognized refusal body. */ }
             }
-            if (object(refusal?.usage)) requestReportedCost = profile.extractCost(null, refusal);
-            const error = refusal?.error;
-            const diagnosticError = object(error) ? error : refusal;
-            const diagnostic = refusalDiagnostic(diagnosticError, apiKey);
-            emit('provider-refusal', {request_id:attemptId, status:response.status, body_read:errorBody !== null, ...diagnostic});
-            // One shared retry per logical request, whatever the first class was.
-            if (attempts === 1 && response.headers.get('x-should-retry') !== 'false') {
-              const retryClass = profile.retryClass(response.status, diagnostic, error, response.headers);
-              if (retryClass) return retry(attemptId, retryClass, response.status, response.headers);
-            }
+            if (object(parsed?.usage)) requestReportedCost = profile.extractCost(null, parsed);
+            const error = parsed?.error;
+            const refusal = refusalDiagnostic(object(error) ? error : parsed, apiKey);
+            emit('provider-refusal', {request_id:attemptId, status:response.status, body_read:errorBody !== null, ...refusal.diagnostic});
+            const retryClass = canRetry(response.headers) && profile.retryClass(response.status, refusal, error, response.headers);
+            if (retryClass) return retry(attemptId, retryClass, response.status, response.headers);
             if (errorBody === null) throw new HostError('provider-error');
             return new Response(errorBody, {status:response.status, headers:response.headers});
-          }), {maxRetries:stalled ? 0 : 1, maxRetryDelayMs:MAX_RETRY_DELAY_MS, signal:requestControlId ? requestSignal : AbortSignal.any([requestSignal, controlAccepted.signal])});
+          }), {maxRetries:stalled ? 0 : MAX_PRE_OUTPUT_RETRIES, maxRetryDelayMs:MAX_RETRY_DELAY_MS,
+            signal:requestControlId ? requestSignal : AbortSignal.any([requestSignal, controlAccepted.signal])});
           // Transport refusals share one deadline across classification, backoff and retry.
           // The provider stream itself must never retry.
           const providerStream = () => profile.stream(model, context, {...streamOptions, apiKey, fetch:observedFetch, env:{}, signal:requestSignal, maxRetries:0, cacheRetention:'short', maxTokens:model.maxTokens, timeoutMs:configuration.request_timeout_seconds * 1000, reasoningEffort:options.effort === 'off' ? undefined : options.effort,

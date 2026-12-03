@@ -93,9 +93,9 @@ rules set its length:
   fractional digits, never up.
 
 The driver sets `spend_limit_usd` to the dollars the run has left ([Spend](#spend)).
-A logical foreground request admits at most two host HTTP attempts. The initial
-attempt and the one shared retry use the same declared endpoint order.
-Once per actor, an HTTP 200 stream may reach its request deadline after
+A logical foreground request can make up to four pre-output HTTP attempts.
+The initial attempt and up to three shared retries use the same declared endpoint order.
+Once per actor, an initial HTTP 200 stream may reach its request deadline after
 producing content, reasoning or tool arguments and before a provider finish reason. After aborting and accounting for that attempt, the adapter may
 make one inference with a fresh request deadline from the identical serialized
 context. Only a completed reply reaches the agent or its tools. The next attempt
@@ -104,15 +104,18 @@ A prior computer stop, unconfirmed computer operation, pending handoff, accepted
 ending control, cancellation or host timeout prevents recovery. The custodian
 permanently fences native input on Pause, including during final-report grace. Actor,
 session and custody deadlines stay fixed. Missing charges remain unknown. The
-[adapter reference](../../tools/player_host/README.md) defines the eligible failures. For an eligible pre-output refusal, the original request deadline covers the
-backoff and the retry. Actor time and custodian mechanical resources are separate.
-An HTTP 403 is eligible for the shared retry only when its redacted diagnostic
+[adapter reference](../../tools/player_host/README.md) defines the eligible failures.
+The original request deadline covers pre-output classification, backoff and all
+retries. The default waits use jittered exponential backoff with base delays of
+1, 2 and 4 seconds. Accepted orderly stop supersedes an unsent ordinary retry.
+Actor time and custodian mechanical resources are separate.
+An HTTP 403 is eligible for retry only when its redacted diagnostic
 class is `upstream-provider` and the response permits retry. The
 `provider-403-failover` retry resends the same declared endpoint order so an
 aggregator can route around a failing upstream endpoint. On a single-endpoint
-route, it acts as one bounded retry. Credit or limit, moderation, authorization
+route, it repeats the inference at that endpoint. Credit or limit, moderation, authorization
 and unknown 403 refusals stop after that attempt.
-[Pre-output retry contract](https://github.com/CVX-Hull/enactive/issues/308) · [Live refusal evidence](../acceptance/2026-11-19-joanna-campground-memory-803.md) · [Backoff review and the unsaved-stop tradeoff](../acceptance/2026-11-19-request-deadline-during-provider-backoff-805.md).
+[Stream-start decision](../decisions/owner-decisions.md#player-stream-start-retry-and-diagnostics-1154) · [Pre-output retry contract](https://github.com/CVX-Hull/enactive/issues/308) · [Live refusal evidence](../acceptance/2026-11-19-joanna-campground-memory-803.md) · [Backoff review and the unsaved-stop tradeoff](../acceptance/2026-11-19-request-deadline-during-provider-backoff-805.md).
 These operator counts do not enter the assignment, repeated model messages or
 actor tool results.
 

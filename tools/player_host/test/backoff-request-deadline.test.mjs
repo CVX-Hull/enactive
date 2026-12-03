@@ -74,6 +74,62 @@ const summary = events => ({
   tools: events.filter(e => e.type === 'tool-start'),
 });
 
+// R-PROVIDER-FAILURE: prove the default stream-start backoff boundaries without
+// real retry delays, including termination while the third wait is pending.
+for (const outcome of ['recovery','request-timeout','orderly_stop','cancelled']) {
+  test(`stream-start jittered backoff and ${outcome}`,async t=>{
+    const clock = controlledClock(t), state = {};
+    t.mock.method(Math,'random',()=>0.5);
+    const controller = new AbortController();
+    const configuration = {...route(), request_timeout_seconds:outcome === 'request-timeout' ? 6 : 7};
+    const failed = () => new Response('data: {"error":{"code":503}}\n\n',
+      {headers:{'content-type':'text/event-stream'}});
+    const final = outcome === 'orderly_stop'
+      ? reply(null,[['player_finish',{disposition:'external_stop_complete',report:'finished',source_ids:[],control_id:stopCommand.id}]])
+      : reply();
+    let pipe;
+    const {result,events,bodies} = await scenario(t,[failed,failed,failed,final],{
+      configuration,signal:controller.signal,controlReady:control=>{pipe=control;},
+      advanceCleanupTimers:()=>t.mock.timers.tick(1000),onEvent:watch(clock,state),
+      expectedAbort:['request-timeout','cancelled'].includes(outcome) ? outcome : undefined,
+      synchronize:releaseOnFailure(t,async()=>{
+        for (const [index,wait] of [875,1750,3500].entries()) {
+          const current = `request-${index+1}`, next = `request-${index+2}`;
+          await until(()=>clock.at('provider-retry',current,'eligible') !== undefined, `${current} eligibility`);
+          if (index === 2 && outcome !== 'recovery') break;
+          clock.advance(wait-1); await settleMicrotasks();
+          assert.equal(clock.at('request-start',next),undefined);
+          clock.advance(1);
+          await until(()=>clock.at('request-start',next) !== undefined, `${next} dispatch`);
+        }
+        if (outcome === 'request-timeout') {
+          clock.advance(6000-clock.ms-1); await settleMicrotasks();
+          assert.equal(state.aborted,undefined);
+          clock.advance(1);
+          assert.equal(clock.at('abort'),6000);
+        } else if (outcome === 'orderly_stop') {
+          pipe.write(JSON.stringify(stopCommand)+'\n');
+          await until(()=>clock.at('request-start','request-4') !== undefined,'control request without advancing backoff');
+          assert.equal(clock.at('request-start','request-4'),2625);
+        } else if (outcome === 'cancelled') {
+          controller.abort();
+          assert.equal(clock.at('abort'),2625);
+        }
+      }),
+    });
+    const reason = {recovery:'task_complete',orderly_stop:'external_stop_complete'}[outcome] ?? outcome;
+    assert.equal(result.reason,reason);
+    assert.deepEqual(clock.stamps.filter(([type])=>type==='request-start').map(stamp=>stamp[3]),
+      [0,875,2625,...(outcome==='recovery' ? [6125] : outcome==='orderly_stop' ? [2625] : [])]);
+    assert.equal(events.filter(e=>e.type==='provider-retry'&&e.stage==='started').length,outcome==='recovery' ? 3 : 2);
+    assert.deepEqual(bodies.slice(0,3),Array(3).fill(bodies[0]));
+    if (outcome === 'orderly_stop') {
+      assert.equal(events.filter(e=>e.type==='request-start').at(-1).logical_request_id,'request-4');
+      assert.ok(bodies[3].includes(stopCommand.id));
+    }
+  });
+}
+
 test('a 60-second delay requested 34 seconds into a 60-second request is cut off by the original timer with no second fetch',async t=>{
   const clock = controlledClock(t), state = {};
   const configuration = route(); configuration.request_timeout_seconds = REQUEST_DEADLINE_SECONDS;

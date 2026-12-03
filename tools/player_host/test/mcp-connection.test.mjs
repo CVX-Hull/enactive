@@ -72,6 +72,35 @@ test('host deadline covers stalled MCP initialization and closes child',async t=
   const {result,payloads}=await scenario(t,[reply()],{timeoutSeconds:1,fixtureStartupDelay:30});
   assert.equal(result.ok,false);assert.equal(result.reason,'host-timeout');assert.equal(payloads.length,0);
 });
+test('the lifecycle MCP fixture publishes identity and consumes the startup delay before importing MCP',async t=>{
+  // R-REGRESSION: inspect the import boundary directly so CI scheduling
+  // cannot hide a late PID publication or a duplicated delay.
+  const workspace=await fixtureWorkspace(t);
+  const {execFile}=await import('node:child_process');
+  const {promisify}=await import('node:util');
+  await promisify(execFile)(python,['-c',`
+import builtins, json, os, runpy, sys, time
+from pathlib import Path
+
+sys.argv = sys.argv[1:]
+pid_file = Path(sys.argv[2])
+delays = []
+time.sleep = delays.append
+real_import = builtins.__import__
+def check_import(name, globals=None, locals=None, fromlist=(), level=0):
+    if name == "mcp.server.mcpserver" and globals["__name__"] == "__main__":
+        assert pid_file.read_text() == str(os.getpid())
+        assert json.loads(pid_file.with_suffix(".env").read_text()) == dict(os.environ)
+        assert delays == [30]
+        if Path(globals["__file__"]).name == "player_host_mcp.py":
+            raise SystemExit(0)
+    return real_import(name, globals, locals, fromlist, level)
+builtins.__import__ = check_import
+runpy.run_path(sys.argv[0], run_name="__main__")
+raise AssertionError("shared fixture did not reach its import boundary")
+`,fileURLToPath(new URL('./lifecycle-mcp.py',import.meta.url)),join(workspace,'calls.jsonl'),join(workspace,'pid'),'30'],
+  {timeout:10000});
+});
 test('missing allowlisted tool fails before provider call and closes child',async t=>{
   const {result,payloads}=await scenario(t,[reply()],{enabledTools:['missing_tool']});
   assert.equal(result.ok,false);assert.equal(result.reason,'missing-required-tools');assert.equal(payloads.length,0);

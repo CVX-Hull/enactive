@@ -189,15 +189,16 @@ omits `openRouterRouting`.
 
 ## HTTP attempts and retry
 
-One logical player request admits at most two host HTTP attempts, the initial
-attempt and one shared retry. Each sends the same declared endpoint order.
+One logical player request admits up to four pre-output HTTP attempts, including
+three retries shared across transient failures. Each sends the same declared endpoint order.
 For failures before assistant output, the host uses Pi's abortable provider-retry
 helper. The host alone decides eligibility. Its synthesized retry error carries no status, so Pi's
 broader classifier (which also admits 408, 409 and 500) never widens the set. The
 declared classes, recorded as `provider-retry.retry_class`, are:
 
-- `server-error`: HTTP 502, 503 or 504, by status alone. HTML or non-JSON bodies
-  are eligible, as is a refusal body that fails or exceeds 16 KiB while being read.
+- `server-error`: HTTP 502, 503 or 504. An explicit terminal error in a parsed
+  body takes precedence. HTML or non-JSON bodies are eligible, as is a refusal
+  body that fails or exceeds 16 KiB while being read.
 - `pre-header-rejection`: a rejected fetch with no response headers. A request
   timeout, cancellation or host deadline latches first and is never retried.
 - `provider-403-failover`: HTTP 403 classified as `upstream-provider` after a
@@ -219,6 +220,12 @@ declared classes, recorded as `provider-retry.retry_class`, are:
   event or until about 64 KiB (checked per chunk). Keep-alive comments are skipped;
   once a normal event has been read the stream is replayed unchanged, so a later
   error stays terminal. Abort and timeout cancel a stalled read, as for refusal bodies.
+  The host cancels each failed stream start and records a refusal before deciding
+  whether to retry. Upstream failures, temporary rate limits and unclassified
+  failures without a terminal signal are eligible. Moderation, authorization,
+  invalid requests (including error code 400), context-length errors and
+  non-transient billing, credits, quota, payment, spend, account or key limits
+  end the request immediately.
   A usable cost in the player's first error event or bounded JSON refusal is
   recorded on that attempt. The SDK can end a stream before exposing a later
   error event's usage. An attempt with no usable cost observed stays unpriced.
@@ -242,8 +249,7 @@ declared classes, recorded as `provider-retry.retry_class`, are:
   custodian still fences native input immediately on permanent Pause, including
   during the driver's bounded final-report grace.
 
-The retry is shared: whatever the first class, a second failure of any kind is
-terminal, so a logical request has at most two observed attempts. A provider
+The pre-output retry budget is shared across the eligible classes. A provider
 `x-should-retry:false` suppresses recovery for every class. HTTP 500, 408, 409 and
 other undeclared statuses and partial-stream failures outside the bounded timeout
 case are terminal. The provider stream's own retries remain disabled, so there
@@ -257,10 +263,12 @@ A logical request's attempts send the same serialized context. The pre-output
 classes share the original request timer across classification, backoff and
 response reading. An accepted orderly stop supersedes any unsent ordinary body
 or retry with a fresh logical request carrying the control.
-Every class stays within the original host and custody deadlines. Pi rejects a
-provider-requested retry delay over 60 seconds (the pinned helper's maintained default); its bounded default backoff applies
-when no valid delay is supplied. Cancellation interrupts backoff and bounded error
-reading. An eligible refusal without usable cost records an unpriced attempt.
+Every class stays within the original host and custody deadlines. The host honors
+valid server delays and the retry helper rejects delays over 60 seconds. Without
+a valid server delay, the host waits 75–100% of 1, 2 and 4 seconds in sequence.
+Cancellation interrupts backoff and bounded error reading. A refusal without
+usable cost records an unpriced attempt. See the
+[stream-start decision](../../docs/decisions/owner-decisions.md#player-stream-start-retry-and-diagnostics-1154).
 Before an ordinary player fetch, including a retry, reported spend, the bounds
 for unpriced and outstanding attempts, the finish reserve and the proposed
 player request bound must add up to less than the limit.
@@ -419,15 +427,16 @@ bounded response/provider IDs and `x-request-id` permit later correlation when
 reported. After bounded reading of an HTTP error response, `provider-refusal`
 records its status, `body_read`, a closed `refusal_class`, and sanitized
 `provider_name`, error type/code, provider code, `limit_source` and `reason`
-when available, including terminal refusals and second attempts. Missing,
+when available, including terminal refusals. Every failed stream start emits
+`provider-refusal` with `body_read:true` and `stream_start_error:true`, with
+identifiers derived from its parsed error object when present. Missing,
 malformed or unsafe identifiers remain null. See the
 [telemetry contract](../../docs/contracts/player-host-telemetry.md#telemetry).
 A body-read failure prevents the event except for a 502/503/504, which records
 `body_read:false` and null identifiers. `response-headers` adds the server's
 requested delay and suppression for 402, 403, 429, 502, 503 and 504. Raw error
-messages/bodies and credentials are not logged. This observation adds no fetch,
-retry, timer renewal or dispatch; only an eligible first attempt can authorize the
-one retry described above. Use the existing
+messages, bodies and credentials stay private. Eligibility and the remaining
+retry budget determine whether a failed attempt enters backoff. Use the existing
 [offline evaluator](../../docs/measurement-guide.md#retained-host-and-browser-analysis)
 to analyze traces; future telemetry versions are not silently interpreted.
 
