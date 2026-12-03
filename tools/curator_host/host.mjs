@@ -5,7 +5,7 @@ import { Agent } from '@earendil-works/pi-agent-core';
 import { Type, AssistantMessageEventStream } from '@earendil-works/pi-ai';
 import { stream } from '@earendil-works/pi-ai/api/openai-completions';
 import { retryProviderRequest } from '@earendil-works/pi-ai/utils/provider-retry';
-import { ToolError, listDir, readFile, runWorkbench, validateSubmission, viewFrame, writeFile } from './workspace-tools.mjs';
+import { ToolError, listDir, readFile, runWorkbench, submissionDigests, validateSubmission, viewFrame, writeFile } from './workspace-tools.mjs';
 
 export const SCHEMA = 'curator-host/2';
 /** run.mjs's exit code for a `provider-error` stop; harness/curator/session.py's PROVIDER_ERROR_EXIT_CODE. */
@@ -123,16 +123,18 @@ export function withPlacedNotes(messages, placed) {
  * where it was first sent (see `withPlacedNotes`), so later requests extend this one. Requests and dollars set
  * the phase (and so the refusal of reading tools); the wall-clock limit only warns, because the host
  * stops when it passes. */
-export function budgetNote({ requests, maxRequests, spent, budget, elapsedSeconds = 0, wallSeconds = Infinity }) {
+export function budgetNote({ requests, maxRequests, spent, budget, elapsedSeconds = 0, wallSeconds = Infinity, textOnly = false }) {
   const share = Math.max(requests / maxRequests, spent / budget);
+  const readingClosed = share >= FINISH_AT || (textOnly && requests > Math.max(0, maxRequests - 4));
   const time = Number.isFinite(wallSeconds) ? elapsedSeconds / wallSeconds : 0;
   const status = `Budget: ${requests} of ${maxRequests} requests used; about $${spent.toFixed(2)} of $${budget.toFixed(2)} spent`
     + (Number.isFinite(wallSeconds) ? `; ${Math.floor(elapsedSeconds)} of ${wallSeconds} s of time used.` : '.');
   const clock = time >= FINISH_AT ? ' The time is nearly up: the host stops the session when it runs out. Write your submission or draft with write_file now, check each submission with validate_submission, then call finish.'
     : time >= WRITE_AT ? ' More than half the time is used. Start writing what you have found.' : '';
-  if (share >= FINISH_AT) return { share, text: `${status} The budget is nearly spent. Reading tools are now refused: write your submission or draft with write_file now, check each submission with validate_submission, then call finish.${clock}` };
-  if (share >= WRITE_AT) return { share, text: `${status} More than half is spent. Start writing what you have found: a submission for changes you can support, a draft for the rest.${clock}` };
-  return { share, text: status + clock };
+  if (readingClosed || (textOnly && requests === maxRequests - 4)) return { share, readingClosed,
+    text: `${status} ${readingClosed ? 'The budget is nearly spent. Reading tools are now refused' : 'The investigation budget is spent. Reading tools are refused from the next request'}: write your submission or draft with write_file now, check each submission with validate_submission, then call finish. Pair a corrected write with revalidation in one reply.${clock}` };
+  if (share >= WRITE_AT) return { share, readingClosed, text: `${status} More than half is spent. Start writing what you have found: a submission for changes you can support, a draft for the rest.${clock}` };
+  return { share, readingClosed, text: status + clock };
 }
 
 function resultBytes(result) {
@@ -235,11 +237,21 @@ export async function runCurator(options) {
   let requests = 0, toolCalls = 0, requestId, requestTimer, inFlight = false;
   let appliedServiceTier, appendedImages = 0, lastRequestPayloadBytes = 0, pendingAppendedBytes = 0;
   const seenImageHashes = new Map();
+  const validatedPrefixes = [];
+  let submissionReplaced = false;
+  const requireValidatedSubmissions = async () => {
+    if (!textOnly && !submissionReplaced) return;
+    const current = await submissionDigests(root);
+    if (current.size && !validatedPrefixes.some(prefix => prefix.length === current.size
+        && prefix.every(({ path, sha256 }) => current.get(path) === sha256))) {
+      throw new ToolError('submissions are new, changed or rejected; run validate_submission on the last submission in directory order and fix every rejection before finish');
+    }
+  };
   let rawUsage, httpStatus, providerChunks = 0, sawFinish = false, lastPromptTokens = 0, contextWarning = false, spent = 0;
   // Notes sent so far, each with the number of history messages it followed (append-only).
   const placedNotes = [];
   const budget = () => budgetNote({ requests, maxRequests: configuration.max_requests, spent, budget: configuration.budget_usd,
-    elapsedSeconds: (performance.now() - started) / 1000, wallSeconds: configuration.wall_seconds });
+    elapsedSeconds: (performance.now() - started) / 1000, wallSeconds: configuration.wall_seconds, textOnly });
   const stopped = new AbortController();
   const stop = reason => {
     if (fatal) return;
@@ -321,16 +333,20 @@ export async function runCurator(options) {
           { python, env: workbenchEnv, timeoutSeconds: configuration.workbench_timeout_seconds });
         // harness/curator/session.py's _validated_prefix reads this event: after a provider error it gates only the
         // longest all-passing prefix whose exact (path, sha256) list a passing call recorded.
-        if (validation) emit('submission-validated', { submission: validation.submission, ok: validation.ok, all_passed: validation.all_passed,
-          prefix: validation.all_passed ? validation.prefix.map(row => ({ path: row.path, sha256: row.sha256 })) : [] });
+        if (validation) {
+          const prefix = validation.all_passed ? validation.prefix.map(row => ({ path: row.path, sha256: row.sha256 })) : [];
+          if (validation.all_passed) validatedPrefixes.push(prefix);
+          emit('submission-validated', { submission: validation.submission, ok: validation.ok, all_passed: validation.all_passed, prefix });
+        }
         return result;
       } },
     { name: 'run_workbench', label: 'run_workbench', description: 'Run trace analysis from workbench/ with these arguments. Use ["--help"] for trace commands, ["knowledge", "search", "<query>"] to find records, or ["knowledge", "get", "<id>"] to retrieve one.',
       parameters: Type.Object({ args: Type.Array(Type.String({ maxLength: 1000 }), { minItems: 1, maxItems: 40 }) }),
       run: args => runWorkbench(root, args, { python, env: workbenchEnv, timeoutSeconds: configuration.workbench_timeout_seconds }) },
-    { name: 'finish', label: 'finish', description: 'End the session. Everything not already written to submissions/ or drafts/ is discarded.',
+    { name: 'finish', label: 'finish', description: 'End the session. Validate any replaced submissions before calling. Everything not written to submissions/ or drafts/ is discarded.',
       parameters: Type.Object({ summary: Type.String({ maxLength: MAX_SUMMARY_CHARS }) }),
       run: async args => {
+        await requireValidatedSubmissions();
         finished = { summary: args.summary };
         return { content: [{ type: 'text', text: 'Session ending.' }], details: undefined, isError: false, terminate: true };
       } },
@@ -341,7 +357,8 @@ export async function runCurator(options) {
       const before = performance.now();
       let result;
       try {
-        if (READING_TOOLS.has(tool.name) && budget().share >= FINISH_AT) {
+        if (finished) throw new ToolError('the session has already finished');
+        if (READING_TOOLS.has(tool.name) && budget().readingClosed) {
           throw new ToolError('the budget is nearly spent; write your submission or draft with write_file, check it with validate_submission, then call finish');
         }
         result = await tool.run(args);
@@ -355,7 +372,8 @@ export async function runCurator(options) {
       toolCalls++;
       const outBytes = resultBytes(result);
       if (tool.name !== 'view_frame') pendingAppendedBytes += outBytes + 256;
-      const { appendedFrames, duplicateFrames, cappedFrames, failure, ...toolResult } = result;
+      const { appendedFrames, duplicateFrames, cappedFrames, failure, submissionReplaced: replaced, ...toolResult } = result;
+      submissionReplaced ||= replaced === true;
       const toolArguments = tool.name === 'read_file' ? { path: args.path,
         ...(args.offset !== undefined ? { offset: args.offset } : {}),
         ...(args.max_bytes !== undefined ? { max_bytes: args.max_bytes } : {}) }
@@ -531,6 +549,10 @@ export async function runCurator(options) {
         }
       });
       await agent.prompt(options.brief);
+      if (spendRefused && !fatal) {
+        try { await requireValidatedSubmissions(); }
+        catch { stop('unvalidated-submissions'); }
+      }
       if (!fatal && !finished && !spendRefused && !flexDeferred) stop('ended-without-finish');
     } finally {
       clearTimeout(requestTimer);

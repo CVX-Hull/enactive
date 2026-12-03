@@ -342,7 +342,7 @@ def test_live_hygiene_cannot_narrow_game_wide_parent_into_world_child(tmp_path, 
     assert seeded['status'] == 'published', seeded
     operation = dict(op='narrow_fact', id='parent', facts=[
         _submitted_fact('world-child', binds=['world'], **fields),
-        _submitted_fact('ruleset-child', scope={'ruleset': 'standard'}),
+        _submitted_fact('campaign-child', scope={'mode': 'campaign'}),
     ])
     rejected = _submit(repo, tmp_path, [operation], name='live-narrow', session_kind='hygiene')
     assert rejected['status'] == 'rejected' and 'narrow_fact children' in rejected['diagnostics'][0]

@@ -149,7 +149,9 @@ export async function writeFile(root, { path, content }) {
     if (error instanceof ToolError) throw error;
     throw new ToolError(`cannot write ${path}: ${error.code ?? 'error'}`);
   }
-  return textResult(`wrote ${bytes.length} bytes to ${names.join('/')}`);
+  const submissionReplaced = target.exists && names.length === 3
+    && names[0].toLowerCase() === 'submissions' && names[2].toLowerCase() === 'submission.json';
+  return { ...textResult(`wrote ${bytes.length} bytes to ${names.join('/')}`), submissionReplaced };
 }
 
 /** Every parent of `names` under `root` is a real directory, not a link, and the destination is absent or a
@@ -245,6 +247,26 @@ export async function runWorkbench(root, { args }, { python, env, timeoutSeconds
 const SHA256 = /^[0-9a-f]{64}$/;
 const list = value => Array.isArray(value);
 
+/** Exact files that a clean session would hand to the gate. */
+export async function submissionDigests(root) {
+  const folder = await locate(root, 'submissions');
+  if (!folder.exists) return new Map();
+  const digests = new Map();
+  for (const entry of await readdir(folder.path, { withFileTypes: true })) {
+    if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+    const relative = `submissions/${entry.name}/submission.json`;
+    const target = await locate(root, relative);
+    if (!target.exists) throw new ToolError(`missing ${relative}; write and validate it before finish`);
+    const file = await open(target.path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const info = await file.stat();
+      if (!info.isFile() || info.size > WRITE_MAX_BYTES) throw new ToolError(`invalid submission ${relative}`);
+      digests.set(relative, createHash('sha256').update(await file.readFile()).digest('hex'));
+    } finally { await file.close(); }
+  }
+  return digests;
+}
+
 /** The validator's result, or null when it is not the documented shape. */
 function validationShape(value) {
   const row = entry => entry !== null && typeof entry === 'object' && typeof entry.id === 'string'
@@ -259,7 +281,7 @@ function formatValidation(validation) {
   const lines = [`submission ${validation.submission}: ${validation.ok ? 'passes' : 'rejected'} (nothing was published)`,
     validation.all_passed
       ? 'Every submission up to and including it passes. The host recorded these exact files: if the provider fails before finish, close-out still gates them. Validate again after any change.'
-      : 'Not every submission up to it passes. The gate skips a rejected submission without advancing the version, and after a provider error it gates nothing past it. Fix or remove each rejected one and validate again.',
+      : 'Not every submission up to it passes. The gate skips a rejected submission without advancing the version, and after a provider error it gates nothing past it. Fix each rejected one and validate again.',
     'Submissions in gate order:'];
   for (const row of validation.prefix) {
     lines.push(`- ${row.id}: ${row.status}, ${row.base_version ?? '?'} -> ${row.candidate_version ?? '(no new version)'}`);

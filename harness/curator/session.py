@@ -32,7 +32,7 @@ from harness.trace.sidecar import validate
 from . import check, hygiene, sandbox, temporal, type_usage
 from .containers import Drafts, UnsafeTree, read_tree, write_tree
 from .gate import _history, gate, journal as gate_journal
-from .window import FULL, Window, coverage as window_coverage, restrict, positions, grooming_context
+from .window import FULL, Window, coverage as window_coverage, restrict, positions, grooming_context, opening_frames
 from .knowledge import Repository
 
 TRACE_PACKAGE = Path(__file__).resolve().parents[1]/'trace'
@@ -148,7 +148,7 @@ def _error(exc: BaseException) -> str:
 
 
 def brief(repo: Repository, version: str, trace_manifest: dict, drafts: list[dict], session_kind: str = 'admission',
-          *, history: temporal.PinnedHistory | None = None) -> str:
+          *, history: temporal.PinnedHistory | None = None, window_frames: dict | None = None) -> str:
     """Software-written brief: what is new, open and stale drafts, recent gate results, axes and tag usage.
 
     Names the curator chose (submission and draft directories) are shown `repr`-escaped, so a
@@ -164,6 +164,10 @@ def brief(repo: Repository, version: str, trace_manifest: dict, drafts: list[dic
         lines += ['', f"This trace is a window: steps {window['first']} to {window['last']} of "
                       f"{window['steps_available']} of actor `{window['actor']}`, and nothing else. Frames outside "
                       'it are not in the trace and cannot be cited. The step numbers are `seq` in `steps.jsonl`.']
+        opening = opening_frames(window_frames or {})
+        if opening:
+            lines += ['', 'Inspect these opening frames in order before spending the image budget on later steps:',
+                      *(f"- Step {position['step']}: `{frame}`" for frame, position in opening)]
     if session_kind in ('grooming', 'hygiene'):
         lines += ['', 'Read `grooming.md` for this session. The trace contains the last admission\'s cited '
                   'frames and the first and last framed operations of each actor.']
@@ -413,7 +417,8 @@ def _run(repo: Repository, trace_sessions: list[Path], config: SessionConfig, me
         drafts = Drafts(repo.state)
         before = drafts.checkout(workspace/'drafts')
         open_drafts = drafts.list()
-        (workspace/'brief.md').write_text(brief(repo, version, trace_manifest, open_drafts, session_kind, history=history))
+        (workspace/'brief.md').write_text(brief(repo, version, trace_manifest, open_drafts, session_kind,
+                                                history=history, window_frames=window_frames))
         if session_kind in ('grooming', 'hygiene'):
             if config.grooming_brief is None:
                 raise SessionError(f'{session_kind} needs a configured grooming brief')

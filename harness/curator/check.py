@@ -834,15 +834,24 @@ class _Batch:
         self.candidate.admission_citations.update(new)
         return _frame_positions(citations, self.candidate.provenance)
 
-    def make_fact(self, submitted: dict, inherited=()) -> dict:
+    def make_fact(self, submitted: dict, inherited=(), *, preserve_scope: bool = False) -> dict:
         identity = submitted['id']
         self.reserve(identity)
         if 'state_key' in submitted:
             self.reserve_state_key(submitted['state_key'])
         row = {key: value for key, value in submitted.items() if key != 'binds'}
         _validate_axes(row['scope'], self.axes)
-        row['scope'] = dict(game=self.game, **row['scope'])
         positions = self.citations(row['citations'], inherited)
+        scope = dict(game=self.game, **row['scope'])
+        rulesets = {_labels(frame, self.candidate.provenance).get('context', {}).get('ruleset')
+                    for frame in row['citations']}
+        if 'ruleset' in scope and rulesets != {scope['ruleset']}:
+            raise ValueError(f"ruleset {scope['ruleset']!r} does not match all cited sessions")
+        if not preserve_scope and rulesets != {None}:
+            if len(rulesets) != 1:
+                raise ValueError('citations span different or undeclared rulesets; submit a fact for one ruleset')
+            scope['ruleset'] = next(iter(rulesets))
+        row['scope'] = scope
         if 'depiction_source_id' in row and row['depiction_source_id'] not in row['citations']:
             raise ValueError('depiction_source_id must be a member of citations')
         if submitted.get('binds'):
@@ -904,6 +913,8 @@ class _Batch:
         axes = _axes(scope)
         if 'scope' in fact:
             _validate_axes(fact['scope'], self.axes)
+            if 'ruleset' in axes:
+                fact['scope'] = {'ruleset': axes['ruleset'], **fact['scope']}
         binds = ['world'] if 'world' in scope else []
         if fact.get('scope', axes) != axes or fact.get('binds', binds) != binds:
             raise ValueError('supersession requires the same fact scope and world binding')
@@ -953,7 +964,7 @@ class _Batch:
             was_contested = len(targets) == 1 and targets[0]['lifecycle_state'] == 'contested'
             base_stale = set(targets[0]['stale_citations']) if len(targets) == 1 else set()
             fact['citations'] = list(dict.fromkeys([*origins, *fact['citations']]))
-            new = self.make_fact(fact, origins)
+            new = self.make_fact(fact, origins, preserve_scope=True)
             if new['scope'] != scope:
                 raise ValueError('supersession requires the same fact scope')
             if len(targets) == 1:
@@ -966,7 +977,7 @@ class _Batch:
             key = fact.get('state_key')
             if key is None or any(target.get('state_key') != key for target in targets):
                 raise ValueError('changed supersession requires matching state_key on targets and replacement')
-            new = self.make_fact(fact)
+            new = self.make_fact(fact, preserve_scope=True)
             if new['scope'] != scope:
                 raise ValueError('supersession requires the same fact scope')
             provenance = self.candidate.provenance
@@ -995,7 +1006,7 @@ class _Batch:
                 raise ValueError('a correction must change what the fact says; repair links with a restated supersession')
             if not set(fact['citations']).difference(origins):
                 raise ValueError('a correction requires at least one new frame')
-            new = self.make_fact(fact)
+            new = self.make_fact(fact, preserve_scope=True)
             if new['scope'] != scope:
                 raise ValueError('supersession requires the same fact scope')
             for target in targets:
@@ -1051,7 +1062,24 @@ class _Batch:
             self.changed_or_ended_world_facts.add(fact['id'])
 
     def check_fact_post_conditions(self, support: temporal.StoreSupport) -> None:
-        """Validate 1->1 restated link repairs and contested preservation against post-batch state."""
+        """Validate new synthesis support and 1->1 restated repairs against post-batch state."""
+        for row in self.facts.values():
+            if (row['published_in'] != self.candidate.version or row['statement_kind'] != 'synthesis'
+                    or not temporal.dated(row)):
+                continue
+            for link in temporal.depends_on(row):
+                premise = self.facts.get(link['target'])
+                if premise is None:
+                    continue  # Existence pins use the existing state_key checks.
+                edge = f"dated synthesis {row['id']!r} depends_on {premise['id']!r}"
+                if 'use_citations' not in link and not set(premise['citations']) <= self.frames.keys():
+                    raise ValueError(f'{edge}: cross-window fact pin requires contemporaneous use_citations')
+                for resolver in support.for_owner(row):
+                    status = resolver.resolve(row, link).status
+                    if status != 'ok':
+                        raise ValueError(f'{edge}: support is {status} at the cited use; supply contemporaneous '
+                                         'use_citations within the premise interval, cite a freshly witnessed '
+                                         'premise, or omit the unsupported claim')
         for index, target, new, was_contested, base_stale, same_statement in self.restated_single_checks:
             stale_deps = base_stale | support.stale_links(target)
             target_deps = {lk['target'] for lk in target['links'] if lk['rel'] == 'depends_on' and lk['target'] != target['id']}

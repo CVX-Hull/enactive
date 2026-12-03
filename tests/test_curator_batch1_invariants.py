@@ -20,7 +20,8 @@ FRAMES = {
     F3: position('s1', 30),
     F4: position('s1', 40),
 }
-LABELS = {SEALED: {'name': 's1', 'world': 'camp-world', 'lineage': 'main', 'admission': 1, 'context': {'ruleset': 'standard'}}}
+LABELS = {SEALED: {'name': 's1', 'world': 'camp-world', 'lineage': 'main', 'admission': 1,
+                   'context': {'ruleset': 'standard', 'mode': 'campaign'}}}
 COV = {'schema': 'curator-coverage/2', 'session': 's1', 'actor': '001', 'last_step': 40}
 
 
@@ -268,8 +269,8 @@ def test_live_hygiene_rejects_world_bound_narrowing_available_at_boundary(tmp_pa
     ], name='seed-world-parent')
     assert seeded['status'] == 'published', seeded
     operation = dict(op='narrow_fact', id='world-parent', facts=[
-        _fact('child-a', binds=['world'], scope={'ruleset': 'standard'}),
-        _fact('child-b', binds=['world'], scope={'ruleset': 'standard'}),
+        _fact('child-a', binds=['world'], scope={'mode': 'campaign'}),
+        _fact('child-b', binds=['world'], scope={'mode': 'campaign'}),
     ])
     rejected = _submit(repo, tmp_path, [operation], name='live-narrow', session_kind='hygiene')
     assert rejected['status'] == 'rejected' and 'cannot narrow world-bound facts' in rejected['diagnostics'][0]

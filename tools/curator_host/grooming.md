@@ -77,10 +77,16 @@ Review the deterministic **Hygiene worklist** sections:
   (avoid reusing archived draft IDs, and reserve the top-level draft name `manifest.json` in every ASCII case spelling).
 - **Changed-reading cues, durable origins & view-scoped keys:** keep observed origin details in
   dated `observation` records and completed milestones in dated `observation` or `outcome` records.
+  Keep exact character or start summary labels, ratings and starting skills together with an
+  eligible summary frame citation. Use the existing verified record for closeout details when
+  it already answers the question. When amending an incomplete record, use eligible trace or
+  carried evidence and retain the summary citation.
   Give each replaceable proposition one view-scoped `state_key` anchored under its entity key for
   discovery. Record one-off partial sightings as dated observations; a page or window number alone
   does not warrant a key. To invalidate a reading from a different view, name the old reading and
-  cite explicit player-visible evidence against it. If coverage leaves the change uncertain,
+  cite the earliest explicit player-visible evidence against it. Check for intermediate returns
+  and departures before carrying a location through a gap in sampled evidence. Use dated
+  observations for isolated sightings. If coverage leaves the change uncertain,
   preserve the reading and use a draft to name the observation needed for a recheck. An
   author-supplied `complete` claim grants no supersession authority.
 

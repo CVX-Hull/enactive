@@ -168,6 +168,11 @@ class FramePositions(dict[str, dict]):
         self.sessions = sessions
 
 
+def opening_frames(frames: dict[str, dict]) -> list[tuple[str, dict]]:
+    """One chronological view_frame batch to check for early changes in a window."""
+    return sorted(frames.items(), key=lambda item: (item[1]['order'], item[0]))[:4]
+
+
 def session_labels(manifest: dict) -> dict[str, dict]:
     """Return labels for the gate and projection diagnostics keyed by sealed identifier."""
     require_current(manifest)
