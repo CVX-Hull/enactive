@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as realDelay } from 'node:timers/promises';
-import { FLEX_DEFERRED_EXIT_CODE, PROVIDER_ERROR_EXIT_CODE, REQUEST_BODY_BUDGET_BYTES, proxyFrom, runCurator, validateConfiguration } from '../host.mjs';
+import { FLEX_DEFERRED_EXIT_CODE, PROVIDER_ERROR_EXIT_CODE, REQUEST_BODY_BUDGET_BYTES, budgetNote, proxyFrom, runCurator, validateConfiguration } from '../host.mjs';
 import { listDir, readFile as readTool, validateSubmission, viewFrame, writeFile as writeTool } from '../workspace-tools.mjs';
 
 // The repository root, whose harness/curator validator and schemas the validation tests stage into workbench/.
@@ -160,14 +160,16 @@ test('only the proxy on loopback is an endpoint', () => {
 });
 
 test('a scripted session lists, writes a submission and a draft, views a frame and finishes', async t => {
+  requirePythonForValidator();
   const submission = JSON.parse(addFact('f1', 'v0'));
   const { root, events, payloads, result } = await session(t, [
     sse([['list_dir', { path: 'trace/frames' }], ['view_frame', { frames: ['s-2'] }]]),
     sse([['write_file', { path: 'submissions/s1/submission.json', content: JSON.stringify(submission) }],
       ['write_file', { path: 'drafts/idea/notes.md', content: 'unfinished' }], ['read_file', { path: '../secret' }]]),
-    sse([['finish', { summary: 'wrote one submission' }]]),
-  ]);
-  assert.deepEqual(result, { ok: true, reason: 'finished', requests: 3, tool_calls: 6 });
+    sse([['validate_submission', { submission: 's1' }], ['finish', { summary: 'wrote one submission' }],
+      ['write_file', { path: 'submissions/s1/submission.json', content: addFact('after-finish', 'v0') }]]),
+  ], { python: PYTHON }, knowledge);
+  assert.deepEqual(result, { ok: true, reason: 'finished', requests: 3, tool_calls: 8 });
   assert.equal(JSON.parse(await readFile(join(root, 'submissions/s1/submission.json'), 'utf8')).base_version, 'v0');
   assert.equal(await readFile(join(root, 'drafts/idea/notes.md'), 'utf8'), 'unfinished');
   // The request the proxy sees: allowed fields only, the token as the key, explicit default tier.
@@ -187,7 +189,7 @@ test('a scripted session lists, writes a submission and a draft, views a frame a
   assert.deepEqual([ends[0].prompt_tokens, ends[0].completion_tokens, ends[0].cached_tokens, ends[0].reasoning_tokens, ends[0].cost], [120, 15, 100, 4, 0.0002]);
   const calls = events.filter(event => event.type === 'tool-call');
   assert.deepEqual(calls.map(call => [call.name, call.ok]), [['list_dir', true], ['view_frame', true], ['write_file', true],
-    ['write_file', true], ['read_file', false], ['finish', true]]);
+    ['write_file', true], ['read_file', false], ['validate_submission', true], ['finish', true], ['write_file', false]]);
   assert.ok(calls.every(call => call.bytes > 0 && call.duration_ms >= 0));
   assert.equal(events[0].type, 'host-start');
   assert.equal(events[0].requested_service_tier, 'default');
@@ -197,16 +199,42 @@ test('a scripted session lists, writes a submission and a draft, views a frame a
 });
 
 test('a local spend refusal ends cleanly and retains submitted work without a retry', async t => {
+  requirePythonForValidator();
+  const content = addFact('f1', 'v0');
   const { root, events, result, payloads } = await session(t, [
-    sse([['write_file', { path: 'submissions/s1/submission.json', content: '{"proposed":true}' }]]),
+    sse([['write_file', { path: 'submissions/s1/submission.json', content }],
+      ['validate_submission', { submission: 's1' }]]),
     rateLimit({ 'x-curator-spend-refused': '1', 'retry-after': '1' }),
-  ]);
-  assert.deepEqual(result, { ok: true, reason: 'spend-reservation-refused', requests: 2, tool_calls: 1 });
+  ], { python: PYTHON }, knowledge);
+  assert.deepEqual(result, { ok: true, reason: 'spend-reservation-refused', requests: 2, tool_calls: 2 });
   assert.equal(payloads.length, 2);
-  assert.equal(await readFile(join(root, 'submissions/s1/submission.json'), 'utf8'), '{"proposed":true}');
+  assert.equal(await readFile(join(root, 'submissions/s1/submission.json'), 'utf8'), content);
   const refusal = events.filter(event => event.type === 'request-end').at(-1);
   assert.equal(refusal.status, 429);
   assert.equal(refusal.failure.kind, 'spend-reservation-refused');
+});
+
+test('a local spend refusal aborts when required submission validation is missing', async t => {
+  requirePythonForValidator();
+  const path = 'submissions/01/submission.json';
+  const replacement = addFact('unchecked', 'v0');
+  const refusal = () => rateLimit({ 'x-curator-spend-refused': '1', 'retry-after': '1' });
+  await t.test('text-only submission', async t => {
+    const config = { ...configuration(), text_only: true, max_context_images: 0 };
+    const { result, payloads } = await session(t, [sse([['write_file', { path, content: replacement }]]), refusal],
+      { python: PYTHON, configuration: config }, knowledge);
+    assert.deepEqual(result, { ok: false, reason: 'unvalidated-submissions', requests: 2, tool_calls: 1 });
+    assert.equal(payloads.length, 2);
+  });
+  await t.test('replacement of a validated file', async t => {
+    const { result, payloads } = await session(t, [
+      sse([['write_file', { path, content: addFact('initial', 'v0') }], ['validate_submission', { submission: '01' }]]),
+      sse([['write_file', { path, content: replacement }]]),
+      refusal,
+    ], { python: PYTHON }, knowledge);
+    assert.deepEqual(result, { ok: false, reason: 'unvalidated-submissions', requests: 3, tool_calls: 3 });
+    assert.equal(payloads.length, 3);
+  });
 });
 
 test('write_file refuses everything outside the writable directories', async t => {
@@ -367,6 +395,53 @@ test('validate_submission works past four fifths of the budget and records only 
   assert.match(shown, /submission 01: passes/);
   assert.match(shown, /submission 02: rejected/);
   assert.match(shown, /f1/);
+});
+
+test('eight-request hygiene reads four times, repairs a rejection, revalidates and finishes', async t => {
+  requirePythonForValidator();
+  const config = { ...configuration(), max_requests: 8, text_only: true, max_context_images: 0 };
+  const list = ['list_dir', {}];
+  const write = base => ['write_file', { path: 'submissions/01/submission.json', content: addFact('f1', base) }];
+  const validate = ['validate_submission', { submission: '01' }];
+  const replies = [...Array.from({ length: 4 }, () => sse([list])),
+    sse([list, write('v7')]), sse([validate]), sse([write('v0'), validate]), sse([['finish', { summary: 'repaired' }]])];
+  const { result, events, payloads, root } = await session(t, replies, { python: PYTHON, configuration: config }, knowledge);
+  assert.deepEqual(result, { ok: true, reason: 'finished', requests: 8, tool_calls: 10 });
+  assert.match(JSON.stringify(payloads[4].body.messages), /Reading tools are refused from the next request/);
+  assert.match(JSON.stringify(payloads[6].body.messages), /based on v7 but the published version is v0/);
+  assert.deepEqual(events.filter(event => event.type === 'tool-call').map(({ name, ok }) => [name, ok]), [
+    ['list_dir', true], ['list_dir', true], ['list_dir', true], ['list_dir', true], ['list_dir', false],
+    ['write_file', true], ['validate_submission', true], ['write_file', true], ['validate_submission', true], ['finish', true],
+  ]);
+  const verdicts = events.filter(event => event.type === 'submission-validated');
+  assert.deepEqual(verdicts.map(({ ok, all_passed }) => [ok, all_passed]), [[false, false], [true, true]]);
+  assert.equal(verdicts[1].prefix[0].sha256, await sha256(join(root, 'submissions/01/submission.json')));
+});
+
+test('a text-only budget below four requests closes reading after request zero', () => {
+  const limits = { maxRequests: 3, spent: 0, budget: 1, textOnly: true };
+  const before = budgetNote({ ...limits, requests: 0 });
+  assert.equal(before.readingClosed, false);
+  assert.match(before.text, /Reading tools are refused from the next request/);
+  assert.equal(budgetNote({ ...limits, requests: 1 }).readingClosed, true);
+});
+
+test('changing validated submission bytes without revalidation prevents clean finish', async t => {
+  requirePythonForValidator();
+  const config = { ...configuration(), max_requests: 8 };
+  const path = 'submissions/01/submission.json';
+  const initial = addFact('first', 'v0');
+  const replacement = addFact('replacement', 'v0');
+  const replies = [
+    sse([['write_file', { path, content: initial }], ['validate_submission', { submission: '01' }]]),
+    sse([['write_file', { path, content: replacement }], ['finish', { summary: 'unchecked replacement' }]]),
+    sse([]),
+  ];
+  const { root, result, events, payloads } = await session(t, replies, { python: PYTHON, configuration: config }, knowledge);
+  assert.deepEqual(result, { ok: false, reason: 'ended-without-finish', requests: 3, tool_calls: 4 });
+  assert.equal(events.find(event => event.type === 'tool-call' && event.name === 'finish').ok, false);
+  assert.match(JSON.stringify(payloads[2].body.messages), /new, changed or rejected; run validate_submission/);
+  assert.notEqual(events.find(event => event.type === 'submission-validated').prefix[0].sha256, await sha256(join(root, path)));
 });
 
 async function runHost(t, respond, args, config = configuration()) {

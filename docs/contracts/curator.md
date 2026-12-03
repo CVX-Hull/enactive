@@ -164,12 +164,19 @@ govern the fields.
   `scope.game` from the repository and `scope.world` from the one world of every cited
   frame's session, refusing mixed worlds or unlabelled sessions. Declared non-`game`,
   non-`world` axes must match the cited sessions' `context`.
+  For new fact scopes, software fills the common declared `ruleset` from the cited
+  sessions for both world-bound and unbound facts. It refuses conflicting or partly
+  undeclared rulesets and refuses an explicit value that differs from any cited session.
+  Scope-preserving supersessions inherit the target's scope.
 - **Keyed inertial fluents.** At most one active uncontested reading may hold per
   `(world, surviving timeline, state_key)`; simultaneous readings for one key require
   `contradicts` links (`contested`). `supersede_fact` with `reason_kind: "changed"` records
   a temporal transition on the same `state_key`, sets the prior reading to `lifecycle_state: "ended"`
   with `superseded_reason: "changed"`, and requires atomic repair of any citing current world
-  article in the same submission.
+  article in the same submission. The curator cites the earliest frame proving the change,
+  reviews intermediate moves and returns, and submits successive readings in chronological order.
+  When a sampled location cannot be traced through intermediate movement, record dated sightings
+  and draft unresolved boundaries.
 - **Current records.** A record is current while its `lifecycle_state` is `active` or
   `contested`. `superseded`, `retracted` and `ended` records stay in `facts.jsonl` as
   evidence; `superseded` records always hold a non-empty `superseded_by` and `superseded_reason`.
@@ -189,6 +196,21 @@ govern the fields.
   supports use strictly before that end. Dated premises supply their closed evidence
   interval. An end or change preserves earlier sound use. A correction or withdrawal
   defeats the original support. Unknown or incomparable evidence flags review.
+  A newly submitted dated synthesis must supply `use_citations` on each fact-ID
+  pin whose premise has evidence outside the trace window. A `restated` replacement
+  may carry a pin forward with its witnesses unchanged (including an omitted witness list).
+  The gate checks each pin over the replacement's effective use interval. A carried pin
+  may remain uncertain when it is also uncertain on a superseded fact in the same branch
+  and scope. When an older premise does not cover the use, cite a contemporaneously
+  witnessed premise or omit that claim.
+  For a synthesis with only lineageless evidence, the submission gate checks scope,
+  falsification and the closed evidence interval of each original premise, also enforcing
+  any recorded exclusive end on a keyed premise. Branch applicability remains uncertain.
+- **Creation evidence.** Keep exact displayed character or start summary labels, ratings
+  and starting skills in a searchable dated observation with the eligible summary frame
+  citation. Later admissions can use the verified text for closeout and retrieve the
+  frame when direct evidence is needed. The gameplay briefing lists at most 24 standalone
+  facts ([Six-tier briefing](player-host.md#six-tier-briefing)).
 - **Existence pins.** A `state_key` pin requires an eligible active or contested
   reading of the key and survives ordinary value change. The effective support graph
   on each surviving timeline must be acyclic.
@@ -438,7 +460,8 @@ projection in place; the full window changes nothing.
   actor's final report, because each reports beyond the range.
 - **Recorded.** `trace/manifest.json` gains `window` (session, actor, first, last as
   clamped, `steps_available`) and what was dropped, and its hashes are of the narrowed
-  trace.
+  trace. The session brief surfaces up to four opening frames in step order for
+  checking continuity before sampling the rest of the window under the host image cap.
 - **Refused.** A window that starts after the actor's last step aborts the session
   before the host runs. The gate refuses a citation of a frame outside the range.
 
@@ -577,7 +600,12 @@ not already aborted), then gates submissions in directory-name order, seals the 
 and deletes the workspace.
 
 - **Clean exit (`exit_code == 0`).** Gates all collected submissions in directory-name
-  order and seals the session `sealed`.
+  order and seals the session `sealed`. On text-only passes or after a replacement,
+  the curator host requires an all-passing validation prefix matching the submission paths
+  and SHA-256 digests before a clean exit.
+  On an eight-request text-only hygiene pass, reads are allowed through request 4
+  subject to the dollar budget. Writes, validation and finish use the remaining four
+  requests, with correction and revalidation callable in the same reply.
 - **Provider-error exit (`exit_code == 75`).** When the curator host stops on a provider
   or transport failure (`stop_reason: "provider-error"`), close-out reads the
   `submission-validated` events in `host-output.log` and gates **only** the longest

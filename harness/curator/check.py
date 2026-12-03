@@ -739,6 +739,47 @@ def _link_fields(link: dict) -> tuple:
     return link['rel'], link['target'], frozenset(link.get('use_citations', ()))
 
 
+def _fact_pin(link: dict) -> tuple[str, tuple[str, ...] | None]:
+    witnesses = link.get('use_citations')
+    return link['target'], tuple(witnesses) if witnesses is not None else None
+
+
+def _lineageless_dated_status(row: dict, link: dict, premise: dict, resolver: temporal.Resolver) -> str:
+    """Check a dated use at submission when there is no branch path to resolve."""
+    scope = premise['scope']
+    world, axes = row['scope']['world'], _axes(row['scope'])
+    if scope.get('world', world) != world or temporal._match(_axes(scope), axes) is not True:
+        return 'stale'
+    seen, pending = set(), [premise]
+    uncertain_falsified = False
+    while pending:
+        old = pending.pop()
+        if old['id'] in seen:
+            continue
+        seen.add(old['id'])
+        if old['lifecycle_state'] == 'retracted' or old.get('superseded_reason') == 'corrected':
+            return 'stale'
+        if old.get('superseded_reason') == 'changed':
+            continue
+        for identity in old.get('superseded_by', ()):
+            successor = resolver.snap.rows[identity]
+            successor_scope = successor['scope']
+            if successor_scope.get('world', world) != world:
+                continue
+            match = temporal._match(_axes(successor_scope), axes)
+            if match is True:
+                pending.append(successor)
+            elif match is None:
+                uncertain_falsified = True
+    orders = [_order(pos) for pos in _frame_positions(link.get('use_citations', row['citations']),
+                                                      resolver.snap.provenance)]
+    upper = premise.get('valid_to') if 'state_key' in premise else None
+    if (min(orders) < _order(premise['valid_from']) or max(orders) > _order(premise['seen'])
+            or (upper is not None and max(orders) >= _order(upper))):
+        return 'stale'
+    return 'uncertain' if uncertain_falsified or premise['id'] in resolver.contested else 'ok'
+
+
 def _content(fact: dict) -> tuple:
     """Every field a supersession can change apart from the ID and the citations."""
     return (*(fact.get(name) for name in CONTENT_FIELDS),
@@ -808,6 +849,7 @@ class _Batch:
         self.fact_targets = set()
         self.changed_or_ended_world_facts = set()
         self.restated_single_checks: list[tuple[int, dict, dict, bool, set[str], bool]] = []
+        self.restated_pins: dict[str, dict[tuple[str, tuple[str, ...] | None], list[dict]]] = {}
         self.base_inbound_fact_pins: dict[str, set[str]] = defaultdict(set)
         for row in base_records:
             if not current(row):
@@ -834,15 +876,24 @@ class _Batch:
         self.candidate.admission_citations.update(new)
         return _frame_positions(citations, self.candidate.provenance)
 
-    def make_fact(self, submitted: dict, inherited=()) -> dict:
+    def make_fact(self, submitted: dict, inherited=(), *, preserve_scope: bool = False) -> dict:
         identity = submitted['id']
         self.reserve(identity)
         if 'state_key' in submitted:
             self.reserve_state_key(submitted['state_key'])
         row = {key: value for key, value in submitted.items() if key != 'binds'}
         _validate_axes(row['scope'], self.axes)
-        row['scope'] = dict(game=self.game, **row['scope'])
         positions = self.citations(row['citations'], inherited)
+        scope = dict(game=self.game, **row['scope'])
+        rulesets = {_labels(frame, self.candidate.provenance).get('context', {}).get('ruleset')
+                    for frame in row['citations']}
+        if 'ruleset' in scope and rulesets != {scope['ruleset']}:
+            raise ValueError(f"ruleset {scope['ruleset']!r} does not match all cited sessions")
+        if not preserve_scope and rulesets != {None}:
+            if len(rulesets) != 1:
+                raise ValueError('citations span different or undeclared rulesets; submit a fact for one ruleset')
+            scope['ruleset'] = next(iter(rulesets))
+        row['scope'] = scope
         if 'depiction_source_id' in row and row['depiction_source_id'] not in row['citations']:
             raise ValueError('depiction_source_id must be a member of citations')
         if submitted.get('binds'):
@@ -904,6 +955,8 @@ class _Batch:
         axes = _axes(scope)
         if 'scope' in fact:
             _validate_axes(fact['scope'], self.axes)
+            if 'ruleset' in axes:
+                fact['scope'] = {'ruleset': axes['ruleset'], **fact['scope']}
         binds = ['world'] if 'world' in scope else []
         if fact.get('scope', axes) != axes or fact.get('binds', binds) != binds:
             raise ValueError('supersession requires the same fact scope and world binding')
@@ -953,9 +1006,15 @@ class _Batch:
             was_contested = len(targets) == 1 and targets[0]['lifecycle_state'] == 'contested'
             base_stale = set(targets[0]['stale_citations']) if len(targets) == 1 else set()
             fact['citations'] = list(dict.fromkeys([*origins, *fact['citations']]))
-            new = self.make_fact(fact, origins)
+            new = self.make_fact(fact, origins, preserve_scope=True)
             if new['scope'] != scope:
                 raise ValueError('supersession requires the same fact scope')
+            if new['statement_kind'] == 'synthesis' and temporal.dated(new):
+                pins = defaultdict(list)
+                for target in targets:
+                    for link in temporal.depends_on(target):
+                        pins[_fact_pin(link)].append(target)
+                self.restated_pins[new['id']] = pins
             if len(targets) == 1:
                 self.restated_single_checks.append((index, targets[0], new, was_contested, base_stale, any_same_statement))
             for target in targets:
@@ -966,7 +1025,7 @@ class _Batch:
             key = fact.get('state_key')
             if key is None or any(target.get('state_key') != key for target in targets):
                 raise ValueError('changed supersession requires matching state_key on targets and replacement')
-            new = self.make_fact(fact)
+            new = self.make_fact(fact, preserve_scope=True)
             if new['scope'] != scope:
                 raise ValueError('supersession requires the same fact scope')
             provenance = self.candidate.provenance
@@ -995,7 +1054,7 @@ class _Batch:
                 raise ValueError('a correction must change what the fact says; repair links with a restated supersession')
             if not set(fact['citations']).difference(origins):
                 raise ValueError('a correction requires at least one new frame')
-            new = self.make_fact(fact)
+            new = self.make_fact(fact, preserve_scope=True)
             if new['scope'] != scope:
                 raise ValueError('supersession requires the same fact scope')
             for target in targets:
@@ -1051,7 +1110,31 @@ class _Batch:
             self.changed_or_ended_world_facts.add(fact['id'])
 
     def check_fact_post_conditions(self, support: temporal.StoreSupport) -> None:
-        """Validate 1->1 restated link repairs and contested preservation against post-batch state."""
+        """Validate new synthesis support and 1->1 restated repairs against post-batch state."""
+        for row in self.facts.values():
+            if (row['published_in'] != self.candidate.version or row['statement_kind'] != 'synthesis'
+                    or not temporal.dated(row)):
+                continue
+            lineageless = row['lineages'] == [None]
+            carried_pins = self.restated_pins.get(row['id'], {})
+            for link in temporal.depends_on(row):
+                premise = self.facts.get(link['target'])
+                if premise is None:
+                    continue  # Non-fact targets use snapshot validation.
+                edge = f"dated synthesis {row['id']!r} depends_on {premise['id']!r}"
+                targets = carried_pins.get(_fact_pin(link), ())
+                if not targets and 'use_citations' not in link and not set(premise['citations']) <= self.frames.keys():
+                    raise ValueError(f'{edge}: cross-window fact pin requires contemporaneous use_citations')
+                for resolver in support.for_owner(row):
+                    status = resolver.resolve(row, link).status
+                    if status == 'uncertain' and lineageless:
+                        status = _lineageless_dated_status(row, link, premise, resolver)
+                    if status == 'ok' or (status == 'uncertain' and any(
+                            resolver.resolve(target, link).status == 'uncertain' for target in targets)):
+                        continue
+                    raise ValueError(f'{edge}: support is {status} at the cited use; supply contemporaneous '
+                                     'use_citations within the premise interval, cite a freshly witnessed '
+                                     'premise, or omit the unsupported claim')
         for index, target, new, was_contested, base_stale, same_statement in self.restated_single_checks:
             stale_deps = base_stale | support.stale_links(target)
             target_deps = {lk['target'] for lk in target['links'] if lk['rel'] == 'depends_on' and lk['target'] != target['id']}

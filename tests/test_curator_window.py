@@ -12,7 +12,9 @@ import sqlite3
 
 import pytest
 
-from harness.curator.window import FULL, Window, WindowError, coverage, grooming_context, positions, restrict, session_labels
+from harness.curator import session
+from harness.curator.knowledge import Repository
+from harness.curator.window import FULL, Window, WindowError, coverage, grooming_context, opening_frames, positions, restrict, session_labels
 from harness.trace.projection import ProjectionError, project
 from tests.curator_trace import SESSION_ID, frame_id, make_long_session, record_package
 
@@ -147,6 +149,21 @@ def test_coverage_names_the_session_actor_and_last_step_read(tmp_path):
         'schema': 'curator-coverage/2', 'session': 's1', 'actor': '001', 'last_step': 12}
     whole = coverage(FULL, ['sd1a1', 'sd1a2'], manifest)
     assert whole == {'schema': 'curator-coverage/2', 'session': 'sd1a1,sd1a2', 'actor': None, 'last_step': None}
+
+
+def test_opening_review_keeps_fourth_frame_before_later_samples(tmp_path):
+    out, manifest = narrowed(tmp_path, Window('s1', '001', 3, 12))
+    frames = positions(out, manifest, {})
+    reversed_frames = dict(reversed(list(frames.items())))
+    opening = opening_frames(reversed_frames)
+    assert [(frame, pos['step']) for frame, pos in opening] == [
+        (frame_id(1, seq), seq) for seq in range(3, 7)]
+    repo = Repository(tmp_path/'knowledge', 'test-game')
+    repo.ensure()
+    title = 'Inspect these opening frames in order before spending the image budget on later steps:'
+    brief_lines = session.brief(repo, 'v0', manifest, [], window_frames=reversed_frames).splitlines()
+    start = brief_lines.index(title) + 1
+    assert brief_lines[start:start + 5] == [*(f'- Step {seq}: `{frame_id(1, seq)}`' for seq in range(3, 7)), '']
 
 
 def test_gate_input_keeps_session_labels_separate_from_the_four_frame_position_keys(tmp_path):
