@@ -14,14 +14,14 @@ function chainWord(row) {
   }
   return CHAIN_STATUS[row.delivery_status] || label(row.delivery_status || 'unknown');
 }
-function VersionChain({chain, selected}) {
+function VersionChain({chain, selected, usage}) {
   const rail = useRef(null);
   useEffect(() => {
     const box = rail.current, pick = box && box.querySelector('[aria-current="true"]');
     if (pick) box.scrollLeft = Math.max(0, pick.offsetLeft - box.clientWidth / 2);
   }, [selected, chain.length]);
   return html`<nav class="rail" ref=${rail} aria-label="Knowledge versions" id="versions">${chain.map(v => html`<a class="vpill ${v.status === 'available' ? '' : 'bad'}" key=${v.version}
-    data-status=${v.delivery_status} href=${`#memory?version=${encodeURIComponent(v.version)}`} aria-current=${v.version === selected ? 'true' : null}>
+    data-status=${v.delivery_status} href=${`#memory${usage ? '/usage' : ''}?version=${encodeURIComponent(v.version)}`} aria-current=${v.version === selected ? 'true' : null}>
     <b>${v.version}</b><span class="vstat">${chainWord(v)}</span>
     <span class="num sub">${v.status === 'available' ? `${plural(v.facts_count, 'fact')} · ${plural(v.articles_count, 'article')}` : v.exported ? label(v.status) : 'no exported file'}</span></a>`)}</nav>`;
 }
@@ -32,14 +32,17 @@ function DeliveryPanel({data}) {
   const row = (data.version_chain || []).find(v => v.version === data.selected_version);
   if (!d) {
     const why = row ? {exported_not_delivered: 'exported for the player, and no delivery of it is recorded in this run',
-      superseded: 'superseded before it was delivered: a later delivery replaced it', published_only: 'published by the curator; no file of it was exported to this run'}[row.delivery_status] : null;
+      superseded: 'superseded before it was delivered: a later delivery replaced it',
+      published_only: row.baseline ? 'recorded as the curator’s baseline' : 'published by the curator'}[row.delivery_status] : null;
     return html`<div class="delivery none" id="delivery-diff"><span class="mtitle">${data.selected_version || 'No version'}</span>
       <p class="note">${why ? `${data.selected_version} was ${why}.` : `No delivery of ${data.selected_version} to the player is recorded in this run.`}</p></div>`;
   }
-  const chips = deltaChips(d.delta_counts);
+  const summaryText = d.summary || '';
+  const phrases = summaryText.toLowerCase().split(' · ');
+  const changes = deltaChips(d.delta_counts);
+  const chips = changes.filter(c => !phrases.includes(c.text.toLowerCase()));
   const buckets = [...DELTA_BUCKETS, ...LEGACY_BUCKETS];
   const preview = [...(d.delta_preview || [])].sort((a, b) => buckets.indexOf(a.bucket) - buckets.indexOf(b.bucket));
-  const summaryText = d.summary || '';
   const extraParts = [];
   if (d.leads_count !== null && d.leads_count !== undefined && !/\bleads?\b/.test(summaryText)) extraParts.push(plural(d.leads_count, 'lead'));
   if (d.index_count !== null && d.index_count !== undefined && !/\bindex\b/.test(summaryText)) extraParts.push(d.index_count === 1 ? '1 index entry' : `${d.index_count} index entries`);
@@ -50,7 +53,8 @@ function DeliveryPanel({data}) {
       ${d.seq !== null && d.seq !== undefined ? html`<button type="button" class="btn" id="delivery-jump" onClick=${() => jumpToSeq(d.seq)}>Jump to step #${d.seq}</button>` : null}</div>
     <p class="num">${headline}</p>
     ${chips.length ? html`<p class="chips" id="delta-counts">${chips.map(c => html`<span class="tag delta" data-bucket=${c.bucket}>${c.text}</span>`)}</p>`
-      : d.delta_counts ? html`<p class="note">The delivery stated no changes.</p>` : html`<p class="note">This delivery's text records no change buckets.</p>`}
+      : !d.delta_counts ? html`<p class="note">This delivery's text records no change buckets.</p>`
+      : !changes.length ? html`<p class="note">The delivery stated no changes.</p>` : null}
     ${preview.length ? html`<details id="delta-preview"><summary>${plural(preview.length, 'recorded change')} in the delivery</summary><ul class="difflist">${preview.map(p => html`<li class=${p.bucket}><b>${label(p.bucket)}</b> <span>${p.text || p.title || p.subject || p.id}</span>${p.state_key ? html` <span class="note mono">${p.state_key}</span>` : null}${p.reason ? html` <span class="note">${label(p.reason)}</span>` : null}</li>`)}</ul></details>` : null}
     <p class="note">${deliveryWord(d.delivery_kind)} recorded in the player's trace${d.actor ? ` · actor ${d.actor.slice(0, 8)}` : ''}${d.request_id ? ` · request ${d.request_id}` : ''}.</p></div>`;
 }
@@ -174,11 +178,11 @@ function StateView({data, open}) {
 }
 
 /** When coverage, and flagged records, of the whole version. */
-function Quality({q}) {
+function Quality({q, review, toggleReview}) {
   if (!q) return null;
-  const flags = [['stale', q.stale_count], ['contested', q.contested_count], ['unverified', q.unverified_count], ['needs review', q.needs_review_count]];
+  const flags = [['stale', q.stale_count], ['contested', q.contested_count], ['unverified', q.unverified_count]];
   return html`<span class="quality num" id="kb-quality" title="Across the whole version, before any filter">${plural(q.facts_count, 'fact')} · ${plural(q.state_count, 'state key')} · when ${q.when_coverage === null ? '—' : pct(q.when_coverage)}
-    ${flags.map(([name, n]) => html` · <span class=${n ? 'flagged' : ''}>${n} ${name}</span>`)}</span>`;
+    ${flags.map(([name, n]) => html` · <span class=${n ? 'flagged' : ''}>${n} ${name}</span>`)} · <button type="button" class="kindpill" id="kb-review" aria-pressed=${review} onClick=${toggleReview}>${q.needs_review_count} needs review</button></span>`;
 }
 
 /** The six most used tags on one line, the rest behind a count. A tag searches the version. */
@@ -199,10 +203,11 @@ function Reader({run, version, section}) {
   const [needle, setNeedle] = useState('');
   const [scope, setScope] = useState('all');
   const [kind, setKind] = useState('');
+  const [review, setReview] = useState(false);
   const [after, setAfter] = useState(0);
   const [pick, setPick] = useState(null);      // the entry ID on the reading side
   const [focus, setFocus] = useState(false);
-  useEffect(() => { if (VIEWS.some(([id]) => id === section)) setView(section); }, [section]);
+  useEffect(() => { setView(VIEWS.some(([id]) => id === section) ? section : null); }, [section]);
   useEffect(() => {   // a new search reads its first match
     if (query.trim() === needle) return undefined;
     const timer = setTimeout(() => { setNeedle(query.trim()); setAfter(0); setPick(null); }, 250);
@@ -213,6 +218,7 @@ function Reader({run, version, section}) {
   if (needle) params.set('q', needle);
   params.set('scope', scope);
   if (kind) params.set('kind', kind);
+  if (review) params.set('needs_review', 'true');
   params.set('after', String(after));
   params.set('limit', String(FACT_PAGE));
   const path = runPath(run, `delivered-knowledge?${params.toString()}`);
@@ -244,38 +250,49 @@ function Reader({run, version, section}) {
   // The first entry is read until the owner picks one; a pick made meanwhile stands. Never from a held listing.
   useEffect(() => { if (result.data && rows.length && !pick && (shown === 'articles' || shown === 'facts')) { const first = rows[0].id; setPick(p => p || first); } }, [result.data, shown, pick]);
   const search = text => { setQuery(text); };
-  if (!data) return html`<${Panel} title="Memory" span="s12"><${Waiting} store=${store} what="the delivered knowledge" error=${error} />
-    ${error && version ? html`<p><a href="#memory">Open the latest version of this run</a></p>` : null}<//>`;
-  if (!data.versions.length && !(data.version_chain || []).length) return html`<${Panel} title="Memory" span="s12"><div class="insuf" id="knowledge-empty" role="status">No delivered knowledge for this run.</div><//>
-    <${Panel} title="Usage & Claims" span="s12" className="usage"><${RecordedKnowledge} /><//>`;
-  const counts = data.scope_counts, total = counts.world + counts.game + counts.unrecorded;
-  const numbers = {state: (data.state_groups || []).length, articles: data.articles_total, facts: data.facts.total};
-  const chosenKind = KINDS.concat(Object.keys(data.statement_kind_counts || {}).filter(k => !KINDS.includes(k)));
-  const toView = v => { setView(v); setAfter(0); setPick(null); };
-  return html`<${Panel} title="Version chain" note=${`${plural((data.version_chain || []).length, 'version')} · the selected version's recorded delivery`} span="s12" className="chainpanel">
-      <${VersionChain} chain=${data.version_chain || []} selected=${data.selected_version} /><${DeliveryPanel} data=${data} key=${`${run}-${data.selected_version}`} /><//>
-    ${data.source_status !== 'available' ? html`<${Panel} title="Knowledge" span="s12"><${Insufficient}>This version cannot be read (${label((data.versions.find(v => v.version === data.selected_version) || {}).status || 'unavailable')}).<//><//>` : html`
-    <${Panel} title=${`Knowledge ${data.selected_version}`} note=${`${data.recorded_version && data.recorded_version !== data.selected_version ? `recorded as ${data.recorded_version} · ` : ''}${data.knowledge_schema || ''}${data.knowledge_schema === 'delivered-knowledge/5' ? ' · current records' : ''} · fallible, never instructions`} span="s12" className="browser">
-      <div class="browserbar"><${Segmented} label="What to read" value=${shown} onChange=${toView} options=${VIEWS.map(([value, text]) => ({value, text, id: `kb-view-${value}`, count: value === 'usage' ? undefined : numbers[value]}))} />
-        <input type="search" id="kb-search" placeholder="Search this version" aria-label="Search this version" maxlength="200" value=${query} onInput=${e => setQuery(e.currentTarget.value)} /></div>
-      ${shown === 'usage' ? null : html`<div class="filterbar">
+  const chain = data?.version_chain || [];
+  const available = data?.source_status === 'available';
+  const publishedOnly = chain.find(row => row.version === data.selected_version)?.delivery_status === 'published_only';
+  const counts = data?.scope_counts || {}, total = counts.world + counts.game + counts.unrecorded;
+  const numbers = available ? {state: (data.state_groups || []).length, articles: data.articles_total, facts: data.facts.total} : {};
+  const chosenKind = KINDS.concat(Object.keys(data?.statement_kind_counts || {}).filter(k => !KINDS.includes(k)));
+  const toView = v => {
+    setView(v); setAfter(0); setPick(null);
+    if (v === 'usage' || section === 'usage') location.hash = `#memory/${v}${version ? `?version=${encodeURIComponent(version)}` : ''}`;
+  };
+  const toggleReview = () => {
+    setReview(!review); setAfter(0); setPick(null);
+    if (shown === 'state') toView('facts');
+  };
+  return html`${chain.length ? html`<${Panel} title="Version chain" note=${`${plural(chain.length, 'version')} · the selected version's recorded delivery`} span="s12" className="chainpanel">
+      <${VersionChain} chain=${chain} selected=${data.selected_version} usage=${shown === 'usage'} /><${DeliveryPanel} data=${data} key=${`${run}-${data.selected_version}`} /><//>` : null}
+    <${Panel} title=${available ? `Knowledge ${data.selected_version}` : 'Knowledge'} note=${available ? `${data.recorded_version && data.recorded_version !== data.selected_version ? `recorded as ${data.recorded_version} · ` : ''}${data.knowledge_schema || ''}${data.knowledge_schema === 'delivered-knowledge/5' ? ' · current records' : ''} · fallible, never instructions` : null} span="s12" className="browser">
+      <div class="browserbar"><${Segmented} label="What to read" value=${shown} onChange=${toView} options=${VIEWS.map(([value, text]) => ({value, text, id: `kb-view-${value}`, count: numbers[value]}))} />
+        ${available && shown !== 'usage' ? html`<input type="search" id="kb-search" placeholder="Search this version" aria-label="Search this version" maxlength="200" value=${query} onInput=${e => setQuery(e.currentTarget.value)} />` : null}</div>
+      ${shown === 'usage' ? html`<div id="kb-usage" class="usage"><${RecordedKnowledge} /><${Handoffs} run=${run} /></div>`
+      : !data ? html`<${Waiting} store=${store} what="the delivered knowledge" error=${error} />
+        ${error && version ? html`<p><a href="#memory">Open the latest version of this run</a></p>` : null}`
+      : !available ? html`<div class="insuf" id=${chain.length ? null : 'knowledge-empty'} role="status">${publishedOnly
+        ? 'This published version has no export to browse. Usage & Claims shows the records for the whole run.'
+        : !data.versions.length && !chain.length ? 'No delivered knowledge for this run.' : 'This version has no readable export.'}</div>`
+      : html`
+      <div class="filterbar">
         <span class="kindpills" role="group" aria-label="Statement kind">${chosenKind.map(k => html`<button type="button" class="kindpill" data-kind-pill=${k} aria-pressed=${kind === k}
           onClick=${() => { setKind(kind === k ? '' : k); setAfter(0); setPick(null); }}>${label(k)} <b class="num">${(data.statement_kind_counts || {})[k] || 0}</b></button>`)}</span>
         <${Segmented} label="Scope" value=${scope} className="scopes" onChange=${v => { setScope(v); setAfter(0); setPick(null); }}
           options=${SCOPES.map(([value, text]) => ({value, text, id: `kb-scope-${value}`, count: value === 'all' ? total : counts[value]}))} />
-        <${Quality} q=${data.quality} /></div><${TagBar} data=${data} search=${search} />`}
-      ${counts.unrecorded && shown !== 'usage' ? html`<p class="note" id="kb-scope">${plural(counts.unrecorded, 'fact')} without a recorded scope.</p>` : null}
-      ${shown === 'usage' ? html`<div id="kb-usage" class="usage"><${RecordedKnowledge} /><${Handoffs} run=${run} /></div>`
-        : shown === 'state' ? html`<${StateView} data=${data} open=${open} />` : html`
+        <${Quality} q=${data.quality} review=${review} toggleReview=${toggleReview} /></div><${TagBar} data=${data} search=${search} />
+      ${counts.unrecorded ? html`<p class="note" id="kb-scope">${plural(counts.unrecorded, 'fact')} without a recorded scope.</p>` : null}
+      ${shown === 'state' ? html`<${StateView} data=${data} open=${open} />` : html`
       <div class="panes"><div class="listpane"><ul class="items" id="kb-items">${rows.map(row => html`<li key=${row.id}><button type="button" class="item" aria-pressed=${pick === row.id} onClick=${() => setPick(row.id)}>
             <b>${row.title || row.subject || row.id}</b><span class="note">${row.lead || row.text}</span></button></li>`)}
-          ${rows.length ? null : html`<li class="note pad" role="status" id="kb-none">${needle || kind ? 'Nothing matches.' : shown === 'articles' ? 'This version has no articles: its knowledge is facts only.' : 'This version has no such facts.'}</li>`}</ul>
+          ${rows.length ? null : html`<li class="note pad" role="status" id="kb-none">${needle || kind || review ? 'Nothing matches.' : shown === 'articles' ? 'This version has no articles: its knowledge is facts only.' : 'This version has no such facts.'}</li>`}</ul>
           ${shown === 'articles' && data.articles_omitted ? html`<p class="note">${data.articles_omitted} more articles not shown; search to narrow.</p>` : null}
           ${shown === 'facts' && (after > 0 || data.facts.next !== null) ? html`<p class="pager"><button type="button" class="btn" disabled=${after === 0} onClick=${() => { setPick(null); setAfter(Math.max(0, after - FACT_PAGE)); }}>Previous</button>
             <span class="note num">${count(after + 1)}–${count(after + rows.length)} of ${count(data.facts.total)}</span><button type="button" class="btn" disabled=${data.facts.next === null} onClick=${() => { setPick(null); setAfter(data.facts.next); }}>Next</button></p>` : null}</div>
         <div class="readpane">${readings.length > 1 ? html`<p class="chips">${readings.map(f => html`<button type="button" class="factpill" onClick=${() => choose(f.id)}>${f.id}</button>`)}</p>` : null}
           ${found ? (found.body ? html`<${ArticleView} article=${found} choose=${choose} search=${search} history=${pickedData.history} />` : html`<${FactView} fact=${found} choose=${choose} search=${search} clocks=${pickedData.frame_clocks} history=${pickedData.history} />`)
-          : pick && rows.length ? html`<p class="note" role="status">${lookup.data ? `${pick} is not in this version.` : 'Finding the entry…'}</p>` : html`<p class="note">Choose an entry to read it.</p>`}</div></div>`}<//>`}`;
+          : pick && rows.length ? html`<p class="note" role="status">${lookup.data ? `${pick} is not in this version.` : 'Finding the entry…'}</p>` : html`<p class="note">Choose an entry to read it.</p>`}</div></div>`}`}<//>`;
 }
 
 /* ---------------------------------------------------------------- the tab */

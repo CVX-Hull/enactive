@@ -88,7 +88,7 @@ function ContextCard({s}) {
   return html`<${Card} id="kpi-context" title="Context and cuts" big=${`${kilo(t.p50_prompt_tokens)} tok`} sub=${`p50 prompt · max ${kilo(t.max_prompt_tokens)} · latest ${kilo(t.latest_prompt_tokens)}`} chips=${html`<${Pv} source="recorded" detail="host trace" />`}>
     <dl class="kv">${host.reflection_requests ? html`<dt>Player cache hit share</dt><dd>${pct(t.player_cache_hit_share, 1)}</dd>
       <dt>Reflection cache hit share</dt><dd>${pct(t.reflection_cache_hit_share, 1)}</dd>` : html`<dt>Cache hit share</dt><dd>${pct(t.cache_hit_share, 1)}</dd>`}
-      <dt>Applied cuts</dt><dd id="ctx-cuts">${cuts.applied} · ${cuts.applied - (cuts.uncovered_cuts || 0)} covered · ${cuts.uncovered_cuts || 0} uncovered (#1037)${rescue ? ` · ${rescue} rescue` : ''}</dd>
+      <dt>Applied cuts</dt><dd id="ctx-cuts">${cuts.applied} · ${cuts.applied - (cuts.uncovered_cuts || 0)} covered · ${cuts.uncovered_cuts || 0} uncovered${rescue ? ` · ${rescue} rescue` : ''}</dd>
       ${cuts.held_back ? html`<dt>Held back</dt><dd>${count(cuts.held_back)}</dd>` : null}
       <dt>Coverage waits</dt><dd id="ctx-waits">${waits ? `${count(waits.count)}${waits.count ? ` · longest ${secs(waits.longest_seconds)} · peak ${kilo(waits.peak_tokens)} tok` : ''}${waits.active_count ? ` · ${waits.active_count} holding now` : ''}` : '—'}</dd>
       ${host.tail_notices?.count > 0 ? html`<dt>Tail notices</dt><dd>${count(host.tail_notices.count)}</dd>` : null}
@@ -106,10 +106,13 @@ function RoutingCard({s, tools}) {
   const input = tools && (tools.tools.find(t => t.tool === 'computer_input') || tools.tools[0]);
   const player = host && host.service_tiers ? host.service_tiers.player : {};
   const curator = s.curator_spend ? s.curator_spend.applied_tiers : null;
+  const reflection = host?.reflection_route;
   return html`<${Card} id="kpi-routing" title="Routing and latency" big=${ends.length ? ends[0][0] : facts.provider || '—'}
     sub=${ends.length ? `most responses · ${plural(total, 'response')} · ${plural(ends.length, 'endpoint')}` : 'answering endpoint not recorded'}
     chips=${ends.map(([name, n]) => html`<span class="tag endpoint">${name}: <b class="num">${count(n)}</b></span>`)}>
     <dl class="kv"><dt>Model · effort</dt><dd class="wrapany">${facts.model || '—'} · ${facts.effort || '—'}</dd>
+      ${host?.reflection_requests ? html`<dt>Reflection endpoint</dt><dd id="reflection-endpoint">${reflection?.endpoint || 'not recorded'}${!reflection?.endpoint && reflection?.provider ? ` (via ${reflection.provider})` : ''}</dd>
+        <dt>Reflection model</dt><dd id="reflection-model">${reflection?.model || 'not recorded'}</dd>` : null}
       <dt>Player tier</dt><dd id="tier-player">${tierText(player)}</dd><dt>Curator tier</dt><dd id="tier-curator">${curator ? tierText(curator) : 'no session recorded'}</dd>
       <dt>Requests</dt><dd>${host ? `${count(host.player_requests)} player${host.recall_requests ? ` · ${count(host.recall_requests)} recall` : ''}${host.reflection_requests ? ` · ${count(host.reflection_requests)} reflection` : ''}` : '—'}</dd>
       <dt>${input ? `${toolLabel(input.tool)} latency` : 'Tool latency'}</dt><dd>${input ? `p50 ${input.p50_ms === null ? '—' : Math.round(input.p50_ms)} · p95 ${input.p95_ms === null ? '—' : Math.round(input.p95_ms)} ms` : '—'}</dd></dl><//>`;
@@ -149,7 +152,7 @@ function ContextChart({data}) {
     if (row.seq !== null) jumpToSeq(row.seq);
   });
   const uncovered = cuts.filter(c => (c.uncovered_turns || 0) > 0 || c.cut_result === 'rescue').length;
-  return html`<${Panel} title="Context tokens, coverage holds & cuts" note=${`per player request · teal: covered cut · amber: uncovered cut (#1037) · shaded: coverage wait · click to open Watch`} span="s7">
+  return html`<${Panel} title="Context tokens, coverage holds & cuts" note="per player request · teal: covered cut · amber: uncovered cut · shaded: coverage wait · click to open Watch" span="s7">
     ${option ? html`<${Chart} option=${option} epoch=${`${store.themeEpoch}-${store.runId}`} onReady=${pick} label="Prompt tokens per player request, cached and uncached, with coverage waits, context cuts and handoffs" className="ctxchart" />` : html`<${Insufficient}>No request in this run carries usage.<//>`}
     <p class="note num" id="ctx-legend">${plural(cuts.length, 'applied cut')} (${uncovered} uncovered) · ${plural((data.coverage_waits || []).length, 'coverage wait')} · ${plural((data.handoffs || []).length, 'handoff')}</p>
     ${cuts.length ? html`<details><summary class="note">Context cuts as a table</summary><div class="tall"><${Table} columns=${[{title: 'Step', render: c => (c.seq === null ? '—' : html`#${c.seq}`)}, {title: 'Tokens', num: true, render: c => `${kilo(c.tokens_before)} → ${kilo(c.tokens_after)}`},

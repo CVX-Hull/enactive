@@ -76,7 +76,7 @@ use the viewer JSON error envelope and the viewer's `no-store` and
 | `/api/view/run/<run>/summary` | Facts, evaluator outcome, recorded `custodian_receipt`, Pause conditions (below), game state with provenance, findings, ladder, metrics with `source`, `count`, `denominator`, `missing`, and reader coverage with held-out validation status. [`evaluator_freshness`, `latest_step_seq`, working-state lifecycle, `host_telemetry`, `curator_spend` and `boundary_grooming`](#host-telemetry-and-curator-spend) |
 | `/api/view/run/<run>/feed?after=&limit=` | The [story feed](#story-feed): steps, context cuts, coverage waits, knowledge deliveries, working-state events and findings in one order |
 | `/api/view/run/<run>/telemetry` | The [request series](#request-telemetry), context cuts, coverage waits, costly requests, Board commits and reflection rejection codes, curator sessions, handoffs, service tiers and spend |
-| `/api/view/run/<run>/delivered-knowledge?version=&q=&scope=&kind=&after=&limit=` | The [knowledge versions exported for the player](#delivered-knowledge) and one version's articles and facts |
+| `/api/view/run/<run>/delivered-knowledge?version=&q=&scope=&kind=&needs_review=&after=&limit=` | The [knowledge versions exported for the player](#delivered-knowledge) and one version's articles and facts |
 | `/api/view/run/<run>/steps?after=&limit=` | Steps: `seq`, `decision`, `wall`, `kind`, `mode`, `game_time`, `source_id`, `frame_changed`, `dollars`, `keys` |
 | `/api/view/run/<run>/frame/<source_id>` | The [verified original PNG](#recorded-frames) (`image/png`) |
 | `/api/view/run/<run>/tools` | Per-tool aggregates (calls, p50 and p95 latency, refused, errors, result bytes) and transitions `[from, to, n]` |
@@ -166,6 +166,10 @@ the same limits and may not itself be a symlink; its directories are the operato
 - **Routing.** `response_by_endpoint` counts responses by `reported_provider`, with
   `unknown` for a response without a label. It is empty when the trace records none.
   `latest_provider` is the label of the response that completed last by its own time.
+  `reflection_route` gives the last completed reflection response's answering
+  `endpoint`, configured `provider` and recorded `model`, with null for absent
+  fields or a null object when no reflection response is recorded. Diagnostics
+  labels an absent answering endpoint as not recorded and names the route provider when available.
 - **Context.** `context_cuts` has `applied`, `held_back` and the `latest` applied cut.
   `uncovered_cuts` counts applied cuts with positive `uncovered_turns`.
   `uncovered_turns_total` sums those recorded turns across applied cuts.
@@ -184,6 +188,8 @@ the same limits and may not itself be a symlink; its directories are the operato
   delivery kinds in the [story feed](#story-feed). `coverage_waits` summarizes
   recorded spans, active waits, longest duration and peak tokens. `service_tiers`
   gives player response counts and the latest recorded player tier.
+  `published_knowledge_head` on the run summary gives the highest numbered
+  publication in the run's versions ledger, including baseline `v0`, or null.
 
 `curator_spend` sums the live curator sessions under `curator-runner/sessions/*/*` and is
 `null` without a session directory. It uses the curator proxy's accounting. A charge can be the
@@ -197,7 +203,8 @@ requests and a readable inventory.
 `ingestion_usd` covers recorded `admission` and `ingestion` sessions. `hygiene_usd`
 covers recorded `hygiene` sessions. `hygiene_share` divides the hygiene subtotal by recorded spend only when
 `spend_complete` is true and every session and hygiene pass is priced (otherwise
-`null`).
+`null`). When the spend share is unavailable, the page shows the recorded hygiene
+session count over the total recorded session count.
 `hygiene_failed` counts failed hygiene passes across all sessions before any list cap.
 A terminal Flex capacity deferral with no published or unknown verdict is exempt.
 `applied_tiers` counts sessions per applied tier, and `deferrals` totals recorded
@@ -251,8 +258,10 @@ request number; neither replaces the other.
 
 An applied cut joins a delivered post-cut briefing using the cut's request ID and
 the briefing's `receiving_player_request_id` within the same actor. It exposes
-`briefing` with a `delivery_id`. The delivery keeps its own ID and points back with
-`joined_cut_id`. The viewer parses recorded delivery text (falling back to the event
+`briefing` with a `delivery_id`, the delivery's trace line as `delivery_line`, and
+the receiving attempt as `request_id`. The delivery keeps its own ID and points back with
+`joined_cut_id`. Watch opens the lead and index rows from that actor and request's
+recorded knowledge and selects the joined delivery by line. The viewer parses recorded delivery text (falling back to the event
 delta) for the `DELTA_BUCKETS` `corrections`, `state_changes`, `flag_changes`,
 `added_facts`, `claim_updates` and `article_changes`. Older updates can carry
 `added`, `updated` and `removed`.
@@ -304,7 +313,9 @@ is listed with its status and no counts.
   `state_key` matches sorted first). `scope` is `all`, `world`, `game` or `unrecorded` and filters
   facts by delivered scope class (`world` key present vs absent, or missing scope), paging
   by `after` and `limit`. `kind` filters by exact `statement_kind` on current
-  facts and `claim_kind` on archived facts. Articles are bounded, with `articles_omitted`.
+  facts and `claim_kind` on archived facts. `needs_review=true` filters both facts
+  and articles by their recorded review flag before paging. Quality totals cover
+  the whole export. Articles are bounded, with `articles_omitted`.
 - Each record projects its delivered `scope` class (`world` or `game`), bounded non-world
   `scope_axes` (never exposing a world or lineage label), `tags`, `lifecycle_state`,
   `branch_relation`, review flags (`stale_citations`, `needs_review`,
@@ -330,6 +341,8 @@ is listed with its status and no counts.
   `undelivered`, `superseded`, `exported_not_delivered`, `published_only` and
   `trace_only`. The selected
   version's `delivery` projects recorded delta bucket counts and previews.
+  A published-only version can be selected without an export. Usage & Claims
+  continues to show the run's records at that selection.
 - `state_groups` groups the returned facts by `state_key` with replacement history
   and omission counts. `anchor_groups` summarizes matching facts by location anchor.
   `quality` summarizes record, state and review counts and the coverage of `when`.
@@ -617,22 +630,34 @@ The viewer stat-caches compact rows for the selected run's
 (including `stale_records` when recorded). Compact rows give recorded session
 kind, coverage window, spend and settlement, service tiers, deferrals, verdict
 counts and draft counts. `flex_deferred` identifies a terminal capacity
-deferral with no published or unknown verdict. The viewer withholds host paths.
+deferral with no published or unknown verdict. When a session summary omits its
+kind, the generated window and hygiene labels identify those session kinds.
+When HTTP statuses are absent from the summary, the compact row uses the
+distinct HTTP statuses in the proxy ledger. The viewer withholds host paths.
 
 `gate_verdicts` selects configured `gate.jsonl` rows whose `session` belongs to
 this run. `drafts` selects drafts associated with those same session IDs through
 recorded session provenance, creation, last touch or promotion. The viewer takes
 the IDs from the run's session summaries and examined runner entries. Each result
 has `filtered_to_run`, `total_lineage`, `items`, `total` and `omitted`.
+The run also reports `session_verdicts` and `session_drafts` (created, renewed
+and refused actions) from all session summaries, including sessions outside the
+display cap. The page uses these counts for a panel whose source is unconfigured.
 The full configured lineage sources are available at `/api/view/curator-sources/*`.
 
 `GET /api/view/run/<run>/curator/session/<session_id>` accepts the recorded session
 ID, `<group>:<label>` or a session label within the run. It returns `session` with
 bounded tokens, tool calls, sandbox disposition, errors, refusals, verdicts, draft
-events and proxy accounting. `session.response_errors` contains classified
+events and proxy accounting. The drawer shows recorded draft identifiers and
+links published verdict versions to Memory. Proxy accounting uses the recorded
+closure fields and fills missing row count and charged subtotal from the ledger.
+`session.proxy.http_responses` counts HTTP responses by status across the ledger,
+including rows outside the detail limit. `session.response_errors` contains classified
 structured errors from the session summary. `ledger` projects allowlisted rows from complete
 lines of `proxy-ledger.jsonl` with timings, recorded model and tiers, status,
-reservation, charge, refusal and usage. `ledger[].response_error` contains
+reservation, charge, refusal and usage. Model slugs may include a provider
+namespace. Per-request latency appears only if the ledger records it.
+`ledger[].response_error` contains
 the classified `code` and `type` when recorded, including stream errors within
 an HTTP 200 response. Both classifications withhold the response body and
 error message. `ledger_total` and `ledger_omitted` count the rows and those left

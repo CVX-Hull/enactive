@@ -65,6 +65,12 @@ def identifier(value: object, limit: int = ID_LIMIT) -> str | None:
     return value if isinstance(value, str) and 0 < len(value) <= limit else None
 
 
+def model_id(value: object) -> str | None:
+    """A model slug may include one provider namespace."""
+    value = identifier(value)
+    return value if value and re.fullmatch(r'[a-zA-Z0-9][\w.:@-]*(?:/[a-zA-Z0-9][\w.:@-]*)?', value, re.ASCII) else None
+
+
 def usd(value: object) -> Decimal | None:
     """A finite, non-negative decimal written as text, as the host and the proxy write it."""
     if not isinstance(value, str) or len(value) > 128:
@@ -108,6 +114,8 @@ class Response:
     spent_usd: Decimal | None
     estimated_dollars: float | None
     applied_service_tier: str | None = None
+    model: str | None = None
+    provider: str | None = None
 
 
 @dataclass(frozen=True)
@@ -168,7 +176,8 @@ def _response(actor: str, event: HostEvent, tier: str | None, purpose: str) -> R
     return Response(actor, event.line, request_id, event.wall, purpose,
         None if not usage or any(p is None for p in parts) else sum(parts), *parts, _tokens(usage, 'output'),
         identifier(f.get('reported_provider'), LABEL_LIMIT), usd(f.get('reported_cost_usd')), usd(f.get('spent_usd')),
-        float(total) if type(total) in (int, float) and math.isfinite(total) and total >= 0 else None, tier)
+        float(total) if type(total) in (int, float) and math.isfinite(total) and total >= 0 else None, tier,
+        model_id(f.get('model')), identifier(f.get('provider'), LABEL_LIMIT))
 
 
 def cut_fields(f: dict) -> dict:
@@ -810,6 +819,15 @@ def latest_provider(host: HostProjection) -> str | None:
     return last.reported_provider or UNKNOWN_ENDPOINT
 
 
+def reflection_route(host: HostProjection) -> dict | None:
+    replies = [response for response in host.responses if response.purpose == 'reflection']
+    if not replies:
+        return None
+    last = max(enumerate(replies), key=lambda item: (item[1].wall or 0, item[0]))[1]
+    return dict(endpoint=last.reported_provider if last.reported_provider != UNKNOWN_ENDPOINT else None,
+                provider=last.provider if last.provider != UNKNOWN_ENDPOINT else None, model=last.model)
+
+
 def spend(host: HostProjection) -> dict:
     """Provider-reported spend of player, reflection and archived recall requests. `spend_complete` is true only when every actor
     directory has a trace, every actor has settled, its settlement agrees with the events read here, and every request
@@ -925,6 +943,7 @@ def summary(host: HostProjection | None) -> dict | None:
     by_result = Counter(mark.fields['cut_result'] for mark in applied)
     reserve = host.spend_reserves[-1] if host.spend_reserves else None
     return dict(**spend(host), telemetry_version=next(iter(host.telemetry_versions.values()), None), response_by_endpoint=endpoints(host), latest_provider=latest_provider(host),
+        reflection_route=reflection_route(host),
         context_cuts=dict(applied=len(applied), held_back=sum(c.fields['outcome'] == 'held_back' for c in host.cuts),
             latest=latest, uncovered_cuts=sum((mark.fields['uncovered_turns'] or 0) > 0 for mark in applied),
             uncovered_turns_total=sum(mark.fields['uncovered_turns'] or 0 for mark in applied), by_result={result: by_result[result] for result in CUT_RESULTS}),

@@ -264,6 +264,10 @@ def _version_order(name):
     return -1 if name == INITIAL else int(name[1:])
 
 
+def published_head(info: RunInfo) -> str | None:
+    return max(_published(info.run_dir), key=_version_order, default=None) if info.run_dir is not None else None
+
+
 def _aliases_initial(run_dir: Path, files: dict[str, object], initial: str | None) -> bool:
     return (INITIAL in files and isinstance(initial, str) and bool(VERSION.fullmatch(initial))
             and initial not in files and rooted_status(run_dir, *EXPORTS, f'{initial}.json') is None)
@@ -382,7 +386,8 @@ def _groups(facts, window, replaced):
 
 
 def browse(catalog: Catalog, info: RunInfo, connection: sqlite3.Connection, version: str | None, query: str | None,
-           scope: str | None, after: int = 0, limit: int = DEFAULT_LIMIT, *, kind: str | None = None) -> dict:
+           scope: str | None, after: int = 0, limit: int = DEFAULT_LIMIT, *, kind: str | None = None,
+           needs_review: bool = False) -> dict:
     scope = scope or 'all'
     if scope not in SCOPES:
         raise ViewError(400, 'bad_scope', 'scope must be all, world, game or unrecorded')
@@ -436,6 +441,9 @@ def browse(catalog: Catalog, info: RunInfo, connection: sqlite3.Connection, vers
     articles = [a for a in document['articles'] if isinstance(a, dict) and contains(needle, *article_text(a))]
     facts = [f for f in document['facts'] if isinstance(f, dict) and
              (contains(needle, *fact_text(f, current)) or (current and needle == f.get('state_key')))]
+    if needs_review:
+        articles = [row for row in articles if row.get('needs_review') is True]
+        facts = [row for row in facts if row.get('needs_review') is True]
     if kind is not None:
         facts = [fact for fact in facts if fact.get(kind_field) == kind]
     classes = Counter(scope_class(f.get('scope')) for f in facts)

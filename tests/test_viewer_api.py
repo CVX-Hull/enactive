@@ -2549,6 +2549,7 @@ def test_v4_feed_joins_post_cut_briefing_by_actor_and_keeps_delivery_ids(tmp_pat
              outcome='delivered', receiving_player_request_id='request-2',
              article_ids=['world-lead', 'pinned-lead', 'lead-2'], index_ids=['world-fact', 'pinned-fact', 'fact-2'],
              fact_ids=['filed-fact'])
+    run.host[actor].append(run.event(actor, 'request-start', start, request_id='request-2'))
     delta = {key: [dict(state_key='water-state', title='water', reason='changed', text='x' * 500)] * 3 for key in DELTA_BUCKETS}
     delta['overflow'] = dict(omitted_count=2, read_ids=['water-state'])
     delivery(actor, 'update', 'v2', delta, outcome='delivered', receiving_player_request_id='request-3', previous_version='v1')
@@ -2576,6 +2577,11 @@ def test_v4_feed_joins_post_cut_briefing_by_actor_and_keeps_delivery_ids(tmp_pat
     assert (briefings['v0']['leads'], briefings['v0']['index']) == ([dict(id='lead')], [dict(id='fact')])
     assert briefings['v1']['leads'] == [world_lead, article_pin, tactical_lead]
     assert briefings['v1']['index'] == [world_fact, fact_pin, filed_fact, tactical_fact]
+    request = cut['briefing']['request_id']
+    assert request == 'request-2'
+    focused = client.get(f'/api/view/run/{SESSION}/knowledge', params=dict(actor=cut['actor'], request=request))
+    assert focused.status_code == 200
+    assert [event for event in focused.json()['events'] if event['line'] == cut['briefing']['delivery_line']] == [briefings['v1']]
     assert deliveries['v2']['delta_counts'] == dict.fromkeys(DELTA_BUCKETS, 3)
     assert len(deliveries['v2']['delta_preview']) == 12 and deliveries['v2']['overflow_omitted_count'] == 2
     assert deliveries['v2']['delta_preview'][0] == dict(bucket='corrections', state_key='water-state',
@@ -2910,6 +2916,63 @@ def test_v4_run_curator_filters_lineage_and_withholds_unlisted_session_fields(mi
     assert client.get(f'{url}/curator/session/w1').json()['ledger_total'] == 0
 
 
+def test_session_summaries_and_ledger_survive_missing_curator_status_and_operator_sources(mission):
+    client, _, root, _ = mission
+    group = root / 'sessions' / 'admission-a'
+    window = group / 'w1'
+    (window / 'summary.json').write_text(json.dumps(dict(schema='curator-shadow/2', session_kind='admission',
+        published_after='v2', verdicts=[dict(operation='submission', status='published', version='v2', submission='passage')],
+        drafts=dict(created=['draft-passage']), proxy=dict(settled=True, pending_reserved_usd='0E-8'))))
+    interrupted = group / '002-166-205-0123abcd'
+    interrupted.mkdir()
+    (interrupted / 'proxy-ledger.jsonl').write_text(''.join(json.dumps(dict(time=BASE + i, model='fixture/curator-model',
+        status=200, charged='0.005', requested_service_tier='flex', applied_service_tier='flex')) + '\n' for i in range(8)))
+    (interrupted / 'proxy-close.json').write_text(json.dumps(dict(schema='curator-proxy-close/1',
+        spent_snapshot_usd='0.040', settled=False, unsettled_requests=1, pending_reserved_usd='0E-8')))
+    url = '/api/view/run/mission/curator'
+    body = client.get(url).json()
+    assert body['session_verdicts'] == 1 and body['session_drafts'] == dict(created=1, renewed=0, refused=0)
+    assert body['gate_verdicts']['source_status'] == body['drafts']['source_status'] == 'not_configured'
+    assert body['spend']['hygiene_sessions'] == 0 and body['spend']['hygiene_share'] is None
+    detail = client.get(f'{url}/session/{interrupted.name}').json()
+    session = detail['session']
+    assert session['session_kind'] == 'admission' and session['model_status'] == [200]
+    assert session['proxy']['http_responses'] == {'200': 8} and session['proxy']['entries'] == 8
+    assert session['proxy']['charged_usd'] == '0.04' and session['proxy']['pending_reserved_usd'] == '0'
+    assert session['unsettled_requests'] == 1 and session['settled'] is False
+    assert detail['ledger_total'] == 8
+    assert all(r['model'] == 'fixture/curator-model' and r['status'] == 200 and r['latency_ms'] is None for r in detail['ledger'])
+    published = client.get(f'{url}/session/w1').json()['session']
+    assert published['verdicts'][0]['version'] == published['published_after'] == 'v2'
+    assert published['drafts']['created'] == ['draft-passage'] and published['proxy']['pending_reserved_usd'] == '0'
+    interrupted.rename(group / 'hygiene-0123abcd')
+    updated = client.get(url).json()
+    assert updated['spend']['hygiene_sessions'] == 1
+
+
+def test_published_baseline_and_review_filter_are_available_to_the_memory_reader(mission):
+    client, _, root, _ = mission
+    publication = dict(schema='curator-runner-version/1', version='v0', baseline=True, coverage=None)
+    (root / 'versions.jsonl').write_text(json.dumps(publication) + '\n')
+    base = '/api/view/run/mission'
+    assert client.get(f'{base}/summary').json()['published_knowledge_head'] == 'v0'
+    published = client.get(f'{base}/delivered-knowledge', params=dict(version='v0')).json()
+    assert published['selected_version'] == 'v0' and published['source_status'] == 'unavailable'
+    baseline = next(row for row in published['version_chain'] if row['version'] == 'v0')
+    assert baseline['delivery_status'] == 'published_only' and baseline['baseline'] is True
+    path = root / 'delivered' / 'v10.json'
+    export = json.loads(path.read_text())
+    export['facts'][1]['needs_review'] = True
+    export['articles'][0]['needs_review'] = True
+    path.write_text(json.dumps(export))
+    query = dict(version='v10', needs_review='true', limit=1)
+    filtered = client.get(f'{base}/delivered-knowledge', params=query).json()
+    assert filtered['facts']['total'] == 1 and filtered['facts']['next'] is None
+    assert [fact['id'] for fact in filtered['facts']['items']] == [export['facts'][1]['id']]
+    assert [article['id'] for article in filtered['articles']] == [export['articles'][0]['id']]
+    assert filtered['quality']['needs_review_count'] == 2
+
+
 def test_curator_deferral_is_not_a_hygiene_failure_and_stream_error_is_visible(mission):
     from harness.curator.runner import FLEX_DEFERRED
     from harness.curator.session import FLEX_DEFERRED_EXIT_CODE
@@ -3142,7 +3205,8 @@ def test_working_state_metadata_uses_bound_inputs_and_separates_reflection_and_h
         dict(type='working-state-reflection', request_id=reflection, outcome='applied', triggers=['decision_interval', private],
              base_version=0, reserved_usd='0.2'),
         dict(type='request-start', request_id=rejected, purpose='reflection'),
-        dict(type='response-complete', request_id=rejected, purpose='reflection', reported_cost_usd=None),
+        dict(type='response-complete', request_id=rejected, purpose='reflection', reported_cost_usd=None,
+             model='fixture/reflection-model', provider='fixture-router', reported_provider='reflection-endpoint'),
         dict(type='working-state-reflection', request_id=rejected, outcome='discarded', reason='invalid_batch',
              triggers=['cut_pending'], base_version=1, reserved_usd='0.2'),
         dict(type='working-state-reflection-diagnostic', request_id=rejected, code='wire_shape', raw=private),
@@ -3169,6 +3233,7 @@ def test_working_state_metadata_uses_bound_inputs_and_separates_reflection_and_h
     assert board_view['final']['working_state_sha256'] == digest
     assert board_view['reflections'] == {'applied': 1, 'discarded': 1}
     spend = about['host_telemetry']
+    assert spend['reflection_route'] == dict(endpoint='reflection-endpoint', provider='fixture-router', model='fixture/reflection-model')
     assert (spend['player_requests'], spend['reflection_requests'], spend['reported_cost_usd'], spend['spend_complete']) == (
         4, 2, '0.2082000005', False)
     money = dict(player_reported_cost_usd='0.0082000005', reflection_reported_cost_usd='0.2',

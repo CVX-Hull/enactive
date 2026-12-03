@@ -161,9 +161,12 @@ function ViewerStatus({s}) {
     : 'viewer unavailable'}</span>`;
 }
 
+const lineageInPicker = r => r.labels?.lineage && runName(r) !== r.run;
+
 function runOption(r) {
   const admission = r.labels && r.labels.admission !== null && r.labels.admission !== undefined ? ` · a${String(r.labels.admission).padStart(2, '0')}` : '';
-  return `${runName(r)} · ${r.labels.arm || 'no arm'}${admission}${r.state === 'live' ? ' · live' : r.state === 'unfinished' ? ' · not finalized' : ''}${r.outcome.lost ? ' · lost' : ''}`;
+  const name = lineageInPicker(r) ? r.labels.lineage : `${runName(r)} · ${r.labels.arm || 'no arm'}`;
+  return `${name}${admission}${r.state === 'live' ? ' · live' : r.state === 'unfinished' ? ' · not finalized' : ''}${r.outcome.lost ? ' · lost' : ''}`;
 }
 /** Runs grouped by lineage, in the order the viewer lists them; runs of no lineage stand alone. */
 function RunPicker({runs}) {
@@ -176,8 +179,9 @@ function RunPicker({runs}) {
     else if (name === null && last && last.name === null) last.runs.push(r);
     else groups.push({name, runs: [r]});
   }
+  const selected = selectedRun();
   const option = r => html`<option key=${r.session} value=${r.session} selected=${r.session === store.runId}>${runOption(r)}</option>`;
-  return html`<select class="runpick" id="runpick" aria-label="Run to show" title=${selectedRun() ? runOption(selectedRun()) : 'Run to show'} value=${store.runId || ''} disabled=${!runs.length} onChange=${e => selectRun(e.target.value)}>
+  return html`<select class=${`runpick${selected && lineageInPicker(selected) ? ' lineage-label' : ''}`} id="runpick" aria-label="Run to show" title=${selected ? runOption(selected) : 'Run to show'} value=${store.runId || ''} disabled=${!runs.length} onChange=${e => selectRun(e.target.value)}>
     ${runs.length ? groups.map(g => (g.name === null ? g.runs.map(option) : html`<optgroup label=${`Lineage ${g.name}`}>${g.runs.map(option)}</optgroup>`)) : html`<option>no runs</option>`}</select>`;
 }
 
@@ -213,17 +217,22 @@ if (recordedPage) {
 }
 // Panels that stick below the bar read its height; the bar wraps on narrow screens, so it is measured, not assumed.
 const header = document.querySelector('header.ctl');
-let lastHeaderH = 0, headerRaf = 0;
+const jobs = document.querySelector('nav.jobs');
+let headerRaf = 0;
 const measure = () => {
-  const h = Math.ceil(header.getBoundingClientRect().height);
-  if (h !== lastHeaderH) { lastHeaderH = h; document.documentElement.style.setProperty('--header-h', `${h}px`); }
+  document.documentElement.style.setProperty('--header-h', `${Math.ceil(header.getBoundingClientRect().height)}px`);
+  document.documentElement.style.setProperty('--jobs-h', `${Math.ceil(jobs.getBoundingClientRect().height)}px`);
 };
 const scheduleMeasure = () => {
   if (headerRaf) return;
   headerRaf = requestAnimationFrame(() => { headerRaf = 0; measure(); });
 };
 measure();
-if (typeof ResizeObserver === 'function') new ResizeObserver(scheduleMeasure).observe(header);
+if (typeof ResizeObserver === 'function') {
+  const shellSize = new ResizeObserver(scheduleMeasure);
+  shellSize.observe(header);
+  shellSize.observe(jobs);
+}
 document.getElementById('app').replaceChildren();
 render(html`<${App} />`, document.getElementById('app'));
 render(html`<${StripViewer} />`, document.getElementById('strip-viewer'));

@@ -104,21 +104,28 @@ compact row. Four run tabs organize one selected run:
   [story feed](../contracts/spectator-view.md#story-feed), including player intent,
   mechanical results, context cuts, coverage waits, deliveries, Board commits,
   reflection outcomes and rejection codes, and findings. The dock follows the
-  playhead and shows a run-wide count of reflection outcomes.
+  playhead and shows a run-wide count of reflection outcomes. A Context Cut
+  card opens the recorded lead and index text for its joined briefing in place.
 - **Memory** browses [exported knowledge](../contracts/spectator-view.md#delivered-knowledge),
-  world-state groups with recorded replacement premises, deliveries, explicit
-  history and source reads, handoffs and citations that can open a verified frame.
+  world-state groups with recorded replacement premises, deliveries and citations
+  that can open a verified frame. The review count filters articles and facts.
+  Usage & Claims remains available for every version and shows the run's
+  recorded reads, public reports and handoffs.
 - **Curator** shows runner progress, the stop reason, last read error, consecutive
   Flex deferrals and the unexamined tail as of the runner's last read. It also shows
   [spend, sessions, grooming and run-filtered
   gate results and drafts](../contracts/spectator-view.md#run-curator-sessions).
+  Session drawers show proxy accounting, draft actions and links to recorded
+  published versions in Memory.
 - **Diagnostics** shows Pause conditions, player and reflection spend and cache
-  shares, request purpose, Board commits and reflection diagnostics, context,
+  shares, request purpose, the recorded reflection route, Board commits and reflection diagnostics, context,
   routing, findings and
   [custodian receipt facts](../contracts/spectator-view.md#recorded-custodian-receipt)
   alongside the evaluator's outcome.
 
 **All Runs** holds Lineage, Compare, Explore, Changes, Failures and Archive.
+Lineage names the player version when recorded and otherwise identifies the latest
+recorded publication.
 The page supports deep links to tabs, runs, steps, versions and curator sessions through URL hashes.
 
 **The control path's frame is never lost to the viewer.** The bar shows its own frame in

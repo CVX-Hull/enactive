@@ -377,18 +377,26 @@ function Episode({episode}) {
 
 function Omissions({value}) {
   const found = [];
-  function visit(node, path = '') {
+  function visit(node, path = []) {
     if (!node || typeof node !== 'object') return;
     for (const [key, item] of Object.entries(node)) {
-      const name = path ? `${path}.${key}` : key;
-      if (key.endsWith('_omitted') && item) found.push(`${name}: ${item}`);
-      else if ((key === 'omitted_characters' || key === 'order_omitted_characters') && Object.keys(item || {}).length) found.push(`${name}: ${JSON.stringify(item)}`);
-      else if (Array.isArray(item)) item.forEach((child, i) => visit(child, `${name}[${i}]`));
+      const name = [...path, label(key)];
+      const subject = label(key.replace(/_omitted$/, ''));
+      if (key.endsWith('_omitted') && item) found.push(`${item} ${subject} not shown${path.length ? ` (${path.join(' · ')})` : ''}`);
+      else if ((key === 'omitted_characters' || key === 'order_omitted_characters') && item) {
+        for (const [field, n] of Object.entries(item)) found.push(`${plural(n, 'character')} omitted from ${label(field)}`);
+      }
+      else if (Array.isArray(item)) item.forEach((child, i) => visit(child, [...name, i + 1]));
       else if (item && typeof item === 'object') visit(item, name);
     }
   }
   visit(value);
-  return found.length ? html`<p class="note wrapany">Omitted: ${found.join(' · ')}</p>` : null;
+  return found.length ? html`<p class="note wrapany">${found.join(' · ')}.</p>` : null;
+}
+
+export function BriefingText({delivery}) {
+  return html`${(delivery.leads || []).map(v => html`<p class="wrapany">${delivery.outcome === 'undelivered' ? 'Attempted lead' : 'Delivered lead'}: ${v.title || v.id}${v.lead ? `: ${v.lead}` : ''}</p>`)}
+    ${(delivery.index || []).map(v => html`<p class="wrapany">${delivery.outcome === 'undelivered' ? 'Attempted index' : 'Delivered index'}: ${v.title || v.id}${v.index ? `: ${v.index}` : ''}</p>`)}`;
 }
 
 function SourceAnchors({anchors, clocks, depiction}) {
@@ -497,7 +505,7 @@ export function RecordedKnowledge() {
         <p class="wrapany">Recall request: ${e.recall_request_id || e.request_id || 'unavailable'} · receiving request: ${e.receiving_player_request_id || 'unavailable'} · version: ${e.version || 'unavailable'}</p>
         ${e.kind === 'update' ? html`<p class="wrapany">Newer version during play · previous version: ${e.previous_version || 'none'} · coverage: <${RecordedMarker} value=${e.coverage} />${e.reason ? ` · reason: ${e.reason}` : ''}</p>` : null}
         ${e.delivery_text_unavailable ? html`<p>Delivered text unavailable.</p>` : null}
-        ${(e.leads || []).map(v => html`<p class="wrapany">${e.outcome === 'undelivered' ? 'Attempted lead' : 'Delivered lead'}: ${v.title || v.id}: ${v.lead}</p>`)}${(e.index || []).map(v => html`<p class="wrapany">${e.outcome === 'undelivered' ? 'Attempted index' : 'Delivered index'}: ${v.title || v.id}: ${v.index}</p>`)}
+        <${BriefingText} delivery=${e} />
         ${(e.added || []).map(v => html`<p class="wrapany">Added: ${v.title || v.id}: ${v.lead}</p>`)}${(e.updated || []).map(v => html`<p class="wrapany">Updated: ${v.title || v.id}: ${v.lead}</p>`)}${(e.removed || []).map(v => html`<p class="wrapany">Removed: ${v.title || v.id}</p>`)}
         <p>Articles: <${EntryButtons} ids=${e.article_ids} choose=${choose} /><br />Facts: <${EntryButtons} ids=${e.fact_ids} choose=${choose} /><br />Index: <${EntryButtons} ids=${e.index_ids} choose=${choose} /></p><${Omissions} value=${e} /></details>`) : html`<p>No matching selection or delivery recorded.</p>`}<${Omissions} value=${{events_omitted:data.events_omitted}} />
       <h3 data-reader-snapshot tabIndex="-1">Frozen delivered snapshot</h3>${entry ? html`<p class="wrapany">Entry ${entry} <button type="button" onClick=${() => choose('')}>Show all entries</button></p>` : null}${data.snapshot ? html`<p class="wrapany">Digest verified · version: ${data.snapshot.version || 'unavailable'} · coverage: <${RecordedMarker} value=${data.snapshot.coverage} /> · ${data.snapshot.total} entries. Citation source and absolute age are unavailable unless recorded.</p>

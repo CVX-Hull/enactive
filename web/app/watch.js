@@ -5,6 +5,7 @@ import {store, set, framePath, selectedRun, setCursorIndex, setCursorSeq, cursor
   recordedPage, runPath, useView} from './data.js';
 import {findingText, vitalBadges} from './supervise.js';
 import {Inspector} from './inspector.js';
+import {BriefingText} from './records.js';
 import {isAlertEntry, isReadTool, isKnowledgeTool, toolLabel, cutTone, uncoveredCut, deliveryWord, deliveryTone, deltaChips,
   agendaAt, agendaDiffs, versionAt, cutsUpTo, actorNumbers, sourceReadText, hasWorkingState, workingStateAt, workingStateText,
   workingStateLabel, changedNodesText, reflectionsText} from './continuity.js';
@@ -164,9 +165,9 @@ function FeedPlayer({run, step}) {
       <canvas ref=${canvas} id="feed" role="img" hidden=${!shown}
         aria-label=${shown ? `Game screen, ${where}` : 'Game screen not yet shown'}></canvas></div>
     <div class="stagerow"><div class="stagetop">${pill}${atLatest ? null : html`<button type="button" class="stageback" id="backlive" onClick=${actions.live}>${liveRunSelected ? 'Return to live' : 'Latest step'}</button>`}</div>
-      <div class="stagemeta" id="playinfo" role="status">${step ? html`<b>Step ${step.seq}${following ? ' (live)' : ''}</b><span>Decision ${step.decision ?? '—'}</span><span>${gameClock(step.game_time)}</span><span>${label(step.mode || 'unknown')}</span>
+      <div class="stagemeta" id="playinfo" role="status">${step ? html`<b>Step ${step.seq}${following ? ' (live)' : ''}${step.source_id ? '' : ' · No frame at this step'}</b><span>Decision ${step.decision ?? '—'}</span><span>${gameClock(step.game_time)}</span><span>${label(step.mode || 'unknown')}</span>
       ${badges.map(b => html`<span class="vital ${b.critical ? 'critical' : ''}" title=${`read · ${readingNote(b.reading)}`}>${b.name}: ${b.text}</span>`)}
-      <span class="mono src" title=${step.source_id || ''}>${step.source_id ? `source ${step.source_id.split('-').pop()}` : 'no frame at this step'}</span>` : 'No steps yet.'}</div></div>
+      ${step.source_id ? html`<span class="mono src" title=${step.source_id}>source ${step.source_id.split('-').pop()}</span>` : null}` : 'No steps yet.'}</div></div>
     ${words ? html`<div class="player-caption" id="feed-caption" title=${words}>${words}</div>` : null}
     <div class="player-bar" role="toolbar" aria-label=${recordedPage ? 'Recorded frame player' : 'Feed player (view only; never pauses the run)'}>
       <button type="button" id="feed-back" aria-label="Previous recorded frame" title="Previous recorded frame (←)" disabled=${index <= 0} onClick=${actions.back}>◀</button>
@@ -380,8 +381,21 @@ function CutCard({entry}) {
       ${uncoveredCut(entry) ? html`<span class="state watch uncovered" title="Turns removed that no briefing covered (#1037)">${plural(entry.uncovered_turns, 'uncovered turn')} · #1037</span>` : null}</span>
     <span class="meta num">${entry.removed_turns ?? '—'} turns cut · ${entry.images_before ?? '—'} → ${entry.images_after ?? '—'} imgs${(entry.triggers || []).length ? ` · ${entry.triggers.map(label).join(', ')}` : ''}</span>
     ${entry.working_state_version != null ? html`<span class="meta num">Board version ${entry.working_state_version} · ${plural(entry.working_state_cut_count, 'cut')}</span>` : null}
-    ${b ? html`<span class="joined"><span class="jtitle">Post-cut briefing</span><span class="num">${b.briefing_tokens === null ? 'tokens unrecorded' : `${kilo(b.briefing_tokens)} tok`} · ${plural(b.source_ids_count ?? 0, 'source')}${b.summary ? ` · ${b.summary}` : ''}</span></span>`
+    ${b ? html`<span class="joined"><span class="jtitle">Post-cut briefing</span><span class="num">${b.briefing_tokens === null ? 'tokens unrecorded' : `${kilo(b.briefing_tokens)} tok`} · ${b.source_ids_count == null ? 'source count unrecorded' : plural(b.source_ids_count, 'source')}${b.summary ? ` · ${b.summary}` : ''}</span></span>`
       : html`<span class="meta">No briefing joined to this cut.</span>`}`;
+}
+
+function CutBriefing({entry}) {
+  const b = entry.briefing;
+  const path = `knowledge?actor=${encodeURIComponent(entry.actor)}&request=${encodeURIComponent(b.request_id)}`;
+  const {data, error} = useView(runPath(store.runId, path), 0);
+  const delivery = data?.events.find(e => e.line === b.delivery_line && e.kind === 'briefing');
+  return html`<section class="cut-briefing" id=${`briefing-${entry.id}`} aria-label="Post-cut briefing">
+    <h3>Post-cut briefing${b.knowledge_version ? ` · ${b.knowledge_version}` : ''}</h3>
+    ${!data ? html`<${Waiting} store=${store} what="the briefing" error=${error} />`
+    : delivery?.leads?.length || delivery?.index?.length ? html`<${BriefingText} delivery=${delivery} />
+      ${delivery.leads_omitted || delivery.index_omitted ? html`<p class="note">${plural((delivery.leads_omitted || 0) + (delivery.index_omitted || 0), 'briefing row')} omitted.</p>` : null}`
+    : html`<p class="note">${delivery?.leads || delivery?.index ? 'The recorded briefing contains no leads or index entries.' : 'No briefing text is recorded for this cut.'}</p>`}</section>`;
 }
 function WaitCard({entry}) {
   const ended = entry.active ? null : entry.ended_by === 'cut' ? 'closed by cut' : entry.ended_by === 'superseded' ? 'superseded' : label(entry.ended_by || 'ended');
@@ -421,7 +435,7 @@ function StoryFeed() {
   const [filter, setFilter] = useState('all');
   const [query, setQuery] = useState('');
   const [extra, setExtra] = useState({newer: 0, older: 0});
-  const [focus, setFocus] = useState(null);   // an entry another card pointed to
+  const [briefing, setBriefing] = useState(null);
   const list = useRef(null);
   const index = cursorIndex();
   const step = store.steps[index];
@@ -434,26 +448,24 @@ function StoryFeed() {
     const match = FILTERS.find(([key]) => key === filter)[2];
     return store.feed.filter(e => match(e) && (!needle || searchText(e).includes(needle))).reverse();
   }, [store.feed, filter, needle]);
-  const reset = patch => { setExtra({newer: 0, older: 0}); setFocus(null); patch(); };
+  const reset = patch => { setExtra({newer: 0, older: 0}); setBriefing(null); patch(); };
   // The active entry, or the newest one at or before the playhead when the filter hides it.
   let active = rows.findIndex(e => e.seq === seq && e.entry_kind === 'step');
   if (active < 0) active = rows.findIndex(e => e.seq !== null && seq !== null && e.seq <= seq);
-  const focused = focus === null ? -1 : rows.findIndex(e => e.id === focus);
-  const center = Math.max(0, focused >= 0 ? focused : active);
+  const center = Math.max(0, active);
   const from = Math.max(0, center - WINDOW - extra.newer), to = Math.min(rows.length, center + WINDOW + extra.older);
-  useEffect(() => { setExtra({newer: 0, older: 0}); setFocus(null); }, [store.runId]);
-  useEffect(() => {   // keep the active (or pointed-to) card in view inside the list, without moving the page
-    const box = list.current, card = box && (box.querySelector('[data-focus="yes"]') || box.querySelector('[aria-current="true"]'));
+  useEffect(() => { setExtra({newer: 0, older: 0}); setBriefing(null); }, [store.runId]);
+  useEffect(() => {   // keep the active card in view inside the list, without moving the page
+    const box = list.current, card = box && box.querySelector('[aria-current="true"]');
     if (!card) { if (box && isLive()) box.scrollTop = 0; return; }
     const top = card.offsetTop, bottom = top + card.offsetHeight;
     if (top < box.scrollTop || bottom > box.scrollTop + box.clientHeight) box.scrollTop = Math.max(0, top - box.clientHeight / 3);
-  }, [seq, filter, needle, store.runId, rows.length === 0, focus]);
+  }, [seq, filter, needle, store.runId, rows.length === 0]);
   const storyBox = useRef(null);
   const inspectorOpen = store.inspect !== null && store.feed.some(e => e.id === store.inspect);
   useLayoutEffect(() => {
     if (storyBox.current) storyBox.current.inert = inspectorOpen;
   }, [inspectorOpen]);
-  const show = id => { setFilter('all'); setQuery(''); setExtra({newer: 0, older: 0}); setFocus(id); };
   return html`<section class="story panel interp" ref=${storyBox} aria-label="Story feed" aria-hidden=${inspectorOpen ? 'true' : null}>
     <header class="storyhead"><h2>Continuity</h2><span class="note num" id="story-count">${needle ? `${count(rows.length)} found` : `${count(rows.length)} shown`}</span>
       <${Segmented} label="Story filter" className="chipset" value=${filter} onChange=${v => reset(() => setFilter(v))}
@@ -467,11 +479,15 @@ function StoryFeed() {
           const Card = CARDS[entry.entry_kind];
           const here = entry.seq === seq && entry.entry_kind === 'step';
           const version = entry.entry_kind === 'knowledge_delivery' ? entry.knowledge_version : entry.entry_kind === 'context_cut' && entry.briefing ? entry.briefing.knowledge_version : null;
-          return html`<li key=${entry.id} class="card ${KLASS(entry)} ${here ? 'here' : ''}" aria-current=${here ? 'true' : null} data-entry=${entry.id} data-kind=${entry.entry_kind} data-focus=${focus === entry.id ? 'yes' : null}>
+          const canReadBriefing = entry.entry_kind === 'context_cut' && entry.briefing?.request_id && entry.briefing?.delivery_line != null;
+          const expanded = canReadBriefing && briefing === entry.id;
+          return html`<li key=${entry.id} class="card ${KLASS(entry)} ${here ? 'here' : ''}" aria-current=${here ? 'true' : null} data-entry=${entry.id} data-kind=${entry.entry_kind}>
             <button type="button" class="cardmain" data-jump=${entry.seq} disabled=${entry.seq === null} onClick=${() => setCursorSeq(entry.seq)}><${Card} entry=${entry} diff=${diffs.get(entry.id)} numbers=${numbers} /></button>
             <div class="acts">${entry.entry_kind === 'step' ? html`<button type="button" class="inspect" aria-label=${`Inspect step ${entry.seq ?? ''}`} onClick=${() => { if (entry.seq !== null) setCursorSeq(entry.seq); set({inspect: entry.id}); }}>Inspect</button>` : null}
-              ${entry.entry_kind === 'context_cut' && entry.briefing ? html`<button type="button" class="inspect" data-briefing=${entry.briefing.delivery_id} onClick=${() => show(entry.briefing.delivery_id)}>Briefing</button>` : null}
-              ${version ? html`<a class="inspect" data-version=${version} href=${`#memory?version=${encodeURIComponent(version)}`}>${version} → Memory</a>` : null}</div></li>`;
+              ${canReadBriefing ? html`<button type="button" class="inspect" data-briefing=${entry.briefing.delivery_id} aria-expanded=${expanded}
+                aria-controls=${expanded ? `briefing-${entry.id}` : null} onClick=${() => setBriefing(expanded ? null : entry.id)}>Briefing</button>` : null}
+              ${version ? html`<a class="inspect" data-version=${version} href=${`#memory?version=${encodeURIComponent(version)}`}>${version} → Memory</a>` : null}</div>
+            ${expanded ? html`<${CutBriefing} entry=${entry} />` : null}</li>`;
         })}
         ${to < rows.length ? html`<li class="more"><button type="button" class="btn" onClick=${() => setExtra({...extra, older: extra.older + MORE})}>${count(rows.length - to)} older</button></li>` : null}
         ${rows.length ? null : html`<li class="more note" role="status">${needle ? 'No entry matches.' : 'Nothing of this kind in this run.'}</li>`}
