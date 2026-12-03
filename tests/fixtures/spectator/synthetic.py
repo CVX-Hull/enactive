@@ -101,7 +101,7 @@ def cut_fields(seq: int, version: str | None, briefing: dict | None) -> dict:
 
 
 DELTAS = {
-    'v2': (dict(corrections=1, state_changes=2, flag_changes=0, added_facts=3, claim_updates=0, article_changes=1),
+    'v2': (dict(corrections=1, state_changes=2, flag_changes=0, added_facts=3, claim_updates=0, article_changes=4),
            [dict(bucket='corrections', id='fact-water', text='The stream is east of the wall, not west.'),
             dict(bucket='state_changes', id='fact-fire', state_key='fire-ring', text='A fire ring is lit.'),
             dict(bucket='state_changes', id='fact-old', state_key='shelter-state', text='The shelter is contested.'),
@@ -185,7 +185,8 @@ def feed(steps: list[dict], findings: list[dict], recorded: bool) -> list[dict]:
             briefing = None
             if briefing_entry:
                 briefing_entry['joined_cut_id'] = cut_id
-                briefing = dict(delivery_id=briefing_entry['id'], knowledge_version=version, briefing_tokens=2400 + seq, source_ids_count=4,
+                briefing = dict(delivery_id=briefing_entry['id'], delivery_line=seq, request_id=f'request-{seq}',
+                    knowledge_version=version, briefing_tokens=2400 + seq, source_ids_count=4,
                     leads_count=2, index_count=4, delta_counts=None, summary=briefing_entry['summary'])
                 items.append(briefing_entry)
             items.append(milestone(step, 50, 'context_cut', briefing=briefing, **cut_fields(seq, version or 'v3', briefing)))
@@ -259,6 +260,7 @@ def host_telemetry(steps: list[dict]) -> dict:
         player_requests=last, recall_requests=0, unpriced_requests=1, unpriced_player_requests=0, unpriced_reflection_requests=1,
         unpriced_recall_requests=0, spend_complete=False, response_by_endpoint={'endpoint-a': last - 4, 'endpoint-b': 4},
         latest_provider='endpoint-b',     # the last to answer is not the most frequent
+        reflection_route=dict(endpoint='reflection-endpoint', provider='fixture-router', model='fixture/reflection-model'),
         context_cuts=dict(applied=len(applied), held_back=2, latest=dict(cut_fields(latest, BRIEFINGS.get(latest), None), wall_time=steps[-1]['wall']),
             uncovered_cuts=sum(1 for s in applied if UNCOVERED.get(s)), uncovered_turns_total=sum(UNCOVERED.get(s, 0) for s in applied),
             by_result={r: sum(CUTS[s] == r for s in applied) for r in ('target', 'best_effort', 'rescue')}),
@@ -434,24 +436,42 @@ DRAFTS = [dict(id='draft-water', bucket='archived', state='promoted', untouched_
                max_bytes=4096, retention_policy='retained')]
 
 
+QA_SESSION = '002-166-205-0123abcd'
+
+
+def interrupted_session() -> dict:
+    ledger = [dict(model='fixture/curator-model', status=200, charged='0.005', applied_service_tier='flex', latency_ms=None)] * 8
+    session = dict(id=f'fixture:{QA_SESSION}', label=QA_SESSION, session_id=None, session_kind='admission',
+        model_status=[200], cost_usd='0.04', settled=False, unsettled_requests=1,
+        verdicts_summary=dict(total=0, published=0, unchanged=0, rejected=0), drafts_summary=dict(created=0, renewed=0, refused=0))
+    detail = dict(session, tokens={}, tool_calls={}, sandbox={}, verdicts=[], drafts={},
+        proxy=dict(entries=8, http_responses={'200': 8}, charged_usd='0.04', pending_reserved_usd='0', unsettled_requests=1, settled=False))
+    return dict(schema=API, session=detail, ledger=ledger, ledger_total=8, ledger_omitted=0)
+
+
 def run_curator(steps: list[dict], live: bool, archived: bool) -> dict:
+    empty = dict(source_status='not_configured', filtered_to_run=True, total_lineage=0, items=[], total=0, omitted=0)
     if not live and not archived:
-        empty = dict(source_status='not_configured', filtered_to_run=True, total_lineage=0, items=[], total=0, omitted=0)
         return dict(schema=API, runner=runner_status(False), spend=None, sessions=[], sessions_omitted=0, grooming=boundary_grooming(),
-            gate_verdicts=empty, drafts=empty)
+            session_verdicts=0, session_drafts=dict(created=0, renewed=0, refused=0), gate_verdicts=empty, drafts=empty)
     sessions = [public_session(r) for r in curator_sessions(steps)]
     if archived:
         sessions = sessions[:1]
-    return dict(schema=API, runner=runner_status(True, archived), spend=curator_spend() if live else dict(curator_spend(), sessions_total=1, sessions_settled=1,
-        sessions_unsettled=0, spent_usd='0.31', ingestion_usd='0.31', hygiene_usd=None, hygiene_share=0.0, ingestion_sessions=1, hygiene_sessions=0,
-        applied_tiers={'flex': 1}, deferrals=0, spend_complete=True), sessions=sessions, sessions_omitted=0,
+        sessions.append(interrupted_session()['session'])
+    return dict(schema=API, runner=runner_status(True, archived), spend=curator_spend() if live else dict(curator_spend(), sessions_settled=1,
+        sessions_unsettled=1, sessions_total=2, spent_usd='0.35', ingestion_usd='0.35', hygiene_usd=None, hygiene_share=None, ingestion_sessions=2,
+        hygiene_sessions=0, applied_tiers={'flex': 2}, deferrals=0, spend_complete=False), sessions=sessions, sessions_omitted=0,
+        session_verdicts=sum(r['verdicts_summary']['total'] for r in sessions),
+        session_drafts={k: sum(r['drafts_summary'][k] for r in sessions) for k in ('created', 'renewed', 'refused')},
         grooming=dict(boundary_grooming(), source_status='available', status='completed', spent_usd='0.08', spend_complete=True,
             published_before='v6', published_after='v7', stale_records=3) if archived else boundary_grooming(),
-        gate_verdicts=dict(source_status='available', filtered_to_run=True, total_lineage=7, items=GATES if live else GATES[:1], total=2 if live else 1, omitted=0),
-        drafts=dict(source_status='available', filtered_to_run=True, total_lineage=5, items=DRAFTS, total=1, omitted=0))
+        gate_verdicts=dict(source_status='available', filtered_to_run=True, total_lineage=7, items=GATES, total=2, omitted=0) if live else empty,
+        drafts=dict(source_status='available', filtered_to_run=True, total_lineage=5, items=DRAFTS, total=1, omitted=0) if live else empty)
 
 
 def curator_session(steps: list[dict], wanted: str) -> dict | None:
+    if wanted == f'fixture:{QA_SESSION}':
+        return interrupted_session()
     row = next((r for r in curator_sessions(steps) if wanted in (r['id'], r['session_id'], r['label'])), None)
     if row is None:
         return None
@@ -468,7 +488,7 @@ def curator_session(steps: list[dict], wanted: str) -> dict | None:
             version='v2' if row['session_kind'] == 'admission' else None, diagnostics=[])],
         drafts=dict(created=[dict(id='draft-water', draft_id=None, reason=None)] if row['session_kind'] == 'admission' else [], renewed=[], refused=[]),
         proxy=dict(entries=len(ledger), charged_usd=row['cost_usd'], max_reserved_usd='0.05', refusals=sum(r['refused'] for r in ledger), forwarded=len(ledger),
-            cap_refused=0, usage_missing=0, settled=row['settled'], unsettled_requests=row['unsettled_requests'], pending_reserved_usd=None, revoked=False,
+            cap_refused=False, usage_missing=0, settled=row['settled'], unsettled_requests=row['unsettled_requests'], pending_reserved_usd='0', revoked=False,
             breaches=0, receipt_error=None, refusal_reasons=['flex-capacity'] if row['deferrals'] else []))
     return dict(schema=API, session=detail, ledger=ledger[:4], ledger_total=len(ledger), ledger_omitted=max(0, len(ledger) - 4))
 
@@ -546,7 +566,7 @@ REPLACED = {'v6': {'fact-water2@v5': dict(reason='changed', by=['fact-water3'], 
             'v7': {'fact-water2@v5': dict(reason='changed', by=['fact-water3'], by_omitted=0, premise='stale')}}
 EXPORTED = ['v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'v7']
 #: Each version's place in the chain and the deliveries the trace records of it: (status, [(kind, outcome, seq, summary)]).
-CHAIN = {'v1': ('delivered', [('opening_briefing', 'delivered', 2), ('post_cut_briefing', 'delivered', 40)]),
+CHAIN = {'v0': ('published_only', []), 'v1': ('delivered', [('opening_briefing', 'delivered', 2), ('post_cut_briefing', 'delivered', 40)]),
          'v2': ('delivered', [('update', 'delivered', 60), ('post_cut_briefing', 'delivered', 80), ('post_cut_briefing', 'delivered', 160)]),
          'v3': ('empty_suppressed', [('empty_suppressed', 'empty-suppressed', 110)]),
          'v4': ('refused', [('refused', 'refused', 140)]), 'v5': ('superseded', []),
@@ -568,7 +588,7 @@ def counted(records: list[dict]) -> tuple[list[dict], dict]:
 
 
 def coverage(name: str) -> dict:
-    return dict(session='s01', actor='001', last_step={'v1': 1, 'v2': 50, 'v3': 100, 'v4': 130, 'v5': 150, 'v6': 160, 'v7': 205, 'v8': 220}[name])
+    return dict(session='s01', actor='001', last_step={'v1': 1, 'v2': 50, 'v3': 100, 'v4': 130, 'v5': 150, 'v6': 160, 'v7': 205, 'v8': 220}[name]) if name != 'v0' else None
 
 
 def quality(articles: list[dict], facts: list[dict]) -> dict:
@@ -609,7 +629,7 @@ def chain_row(name: str) -> dict:
     exported = name in EXPORTED
     base = dict(version=name, status='available' if exported else 'missing', recorded_version=name, articles_count=len(ARTICLES[name]) if exported else None,
         facts_count=len(FACTS[name]) if exported else None, coverage=coverage(name))
-    return dict(base, published=True, baseline=False, exported=exported, delivery_status=status,
+    return dict(base, published=True, baseline=name == 'v0', exported=exported, delivery_status=status,
         deliveries=[dict(delivery_kind=k, outcome=o, actor=actor_at(seq), request_id=f'request-{seq}', seq=seq, summary=None) for k, o, seq in shown],
         deliveries_omitted=0)
 
@@ -630,7 +650,7 @@ def delivery_of(name: str) -> dict | None:
          'undelivered': 'Delivery did not reach the player'}.get(kind))
 
 
-def delivered(version: str | None, query: str, scope: str, kind: str, after: int, limit: int) -> dict | None:
+def delivered(version: str | None, query: str, scope: str, kind: str, after: int, limit: int, *, needs_review=False) -> dict | None:
     if version and version not in CHAIN:
         return None
     chain = [chain_row(name) for name in CHAIN]
@@ -643,6 +663,9 @@ def delivered(version: str | None, query: str, scope: str, kind: str, after: int
     articles = [a for a in ARTICLES[chosen] if needle in ' '.join((a['id'], a['title'], a['lead'], a['body'][0]['text'], *a['tags'])).lower()]
     facts = [f for f in FACTS[chosen] if needle == f.get('state_key') or needle in ' '.join(
         (f['id'], f['statement_kind'], f['subject'], f['text'], f.get('anchor_display') or '', f.get('when') or '', *f['tags'])).lower()]
+    if needs_review:
+        articles = [row for row in articles if row['needs_review']]
+        facts = [row for row in facts if row['needs_review']]
     if kind:
         facts = [f for f in facts if f['statement_kind'] == kind]
     counts = dict(world=sum(f['scope'] == 'world' for f in facts), game=sum(f['scope'] == 'game' for f in facts), unrecorded=0)
@@ -666,6 +689,16 @@ def no_knowledge(limit: int) -> dict:
         delivery=None, articles=[], articles_total=0, articles_omitted=0, state_groups=[], anchor_groups=[], quality=quality([], []),
         scope_recorded=False, scope_counts=dict(world=0, game=0, unrecorded=0), tag_counts=[], tag_counts_omitted=0, statement_kind_counts={},
         facts=dict(items=[], total=0, next=None, limit=limit))
+
+
+def cut_briefing(actor: str, request: str | None) -> dict | None:
+    seq = next((n for n in BRIEFINGS if request == f'request-{n}' and actor == actor_at(n)), None)
+    if seq is None:
+        return None
+    leads = [dict(id='article-water', title='Finding water', lead='Check the covered stream beside the east wall.')]
+    index = [dict(id='fact-water', index='A stream runs past the east wall.')]
+    return dict(type='knowledge-delivery', kind='briefing', outcome='delivered', line=seq, version=BRIEFINGS[seq],
+                leads=leads if seq != 160 else [], index=index if seq != 160 else [])
 
 
 def delivery_event(version: str) -> dict:

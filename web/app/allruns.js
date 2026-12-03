@@ -19,14 +19,15 @@ function AdmissionRow({run, previous}) {
   const {data, error} = useView(runPath(run.session, 'summary'), run.state === 'live' ? 10000 : 0);
   const p = data ? spendParts(data) : null;
   const host = data && data.host_telemetry;
-  const head = host ? (host.knowledge_deliveries && host.knowledge_deliveries.latest_version) || host.knowledge_updates.latest_version : null;
+  const delivered = host?.knowledge_deliveries?.latest_version || host?.knowledge_updates?.latest_version;
+  const head = delivered || data?.published_knowledge_head;
   const agenda = data && data.agenda ? data.agenda.final || data.agenda.latest : null;
   const board = data?.working_state?.latest || data?.working_state?.initial;
   return html`<tr data-admission=${run.session}><td><button type="button" class="link" onClick=${() => openRun(run)}>${admissionText(admissionOf(run))} · ${runName(run)}</button></td>
     <td>${run.state === 'live' ? html`<span class="state clear">live</span>` : label(run.state)}${run.outcome.lost ? html` <span class="state alert">lost</span>` : null}</td>
     <td class="num">${fmtH(run.outcome.hours)}</td><td class="num">${previous === null ? '—' : fmtH(previous)}</td>
     <td class="num">${!data ? (error ? 'unavailable' : '…') : p.sum !== null ? usd2(p.sum) : `~${usd2(data.dollars)} est`}</td>
-    <td>${head ? html`<a href=${`#memory?version=${encodeURIComponent(head)}`} onClick=${() => selectRun(run.session)}>${head}</a>` : '—'}</td>
+    <td>${head ? html`<a href=${`#memory?version=${encodeURIComponent(head)}`} title=${delivered ? 'Recorded player version' : 'Latest recorded publication'} onClick=${() => selectRun(run.session)}>${head}</a>` : '—'}</td>
     <td>${board ? workingStateText(board) : agenda ? plural(agenda.thread_count, 'thread') : '—'}</td></tr>`;
 }
 
@@ -74,6 +75,6 @@ export function AllRuns({section, sub}) {
   const current = RUNS_SECTIONS.some(([id]) => id === section) ? section : 'lineage';
   const body = {lineage: Lineage, compare: CompareAll, explore: Explore, changes: Changes, failures: Failures, archive: Archive}[current];
   return html`<section class="grid" data-view="runs" aria-label="All runs">
-    <div class="s12"><${SubNav} id="runs-nav" tabs=${RUNS_SECTIONS} base="runs" current=${current} label="All runs" /></div>
+    <div class="s12 runs-nav"><${SubNav} id="runs-nav" tabs=${RUNS_SECTIONS} base="runs" current=${current} label="All runs" /></div>
     <${body} section=${sub || ''} /></section>`;
 }

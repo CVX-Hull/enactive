@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const S = require('./fixtures/spectator/support.cjs');
 
-const ROUTES = ['#watch', '#memory', '#memory?version=v2', '#memory/articles', '#memory/facts', '#memory/usage', '#curator', '#curator?csess=session-h-002-1',
+const ROUTES = ['#watch', '#memory', '#memory?version=v2', '#memory/articles', '#memory/facts', '#memory/usage?version=v0', '#curator', '#curator?csess=session-h-002-1',
   '#diagnostics', '#diagnostics/metrics', '#diagnostics/readers', '#diagnostics/calls', '#diagnostics/requests',
   '#runs/lineage', '#runs/compare', '#runs/explore', '#runs/changes', '#runs/failures', '#runs/archive', '#runs/archive/containers', '#runs/archive/player'];
 const CONFIGS = [['light', 1440, 'light', false], ['dark', 1440, 'dark', false], ['narrow', 900, 'light', false], ['phone', 390, 'light', true]];
@@ -32,7 +32,9 @@ for (const [name, width, scheme, mobile] of CONFIGS) {
       for (const route of ROUTES) {
         await go(page, route);
         await S.settle(page, 900);
-        if (route === '#memory/usage') {
+        if (route === '#memory/usage?version=v0') {
+          assert.equal(await page.$eval('#kb-view-usage', b => b.getAttribute('aria-pressed')), 'true');
+          assert.match(await flat(page, '#versions [aria-current="true"]'), /^v0 Published only/);
           await page.select('[data-reader-actor]', 'actor-1');
           await S.until(page, () => document.querySelectorAll('[data-call="player_source"]').length === 2);
           await page.$$eval('.knowledge-reader details', rows => rows.forEach(d => { d.open = true; }));
@@ -41,6 +43,13 @@ for (const [name, width, scheme, mobile] of CONFIGS) {
           assert.deepEqual(await page.$$eval('[data-source-read] .quiet', tags => tags.map(t => t.textContent)), ['non-clickable', 'clickable']);
           await S.until(page, () => document.querySelector('[data-carried-working-state]'));
           assert.equal(await page.$('.handoff-detail pre'), null);
+          assert.match(await flat(page, '.knowledge-reader'), /135 calls not shown/);
+          assert.doesNotMatch(await flat(page, '.knowledge-reader'), /calls_omitted/);
+          assert.ok(await page.$eval('#kb-usage', el => {
+            const width = el.clientWidth;
+            return width >= el.closest('.browser').clientWidth - 30 &&
+              [...el.children].every(p => Math.abs(p.getBoundingClientRect().width - width) < 2);
+          }), 'usage panels span the reader width');
         }
         if (route === '#curator') {
           assert.equal(await page.$eval('#cur-wal', node => node.open), false);
@@ -188,10 +197,16 @@ test('Continuity feed: steps, joined cut and briefing, the #1037 badge, coverage
     const open = await flat(page, '#story [data-kind="coverage_wait"].active');
     assert.match(open, /Coverage wait · uncovered \d+ requests held · \d+ s · peak 63\.2k tok WAITING Open at the end of the trace: a restore may resume it\./);
     assert.match(await flat(page, '#story [data-kind="coverage_wait"]:not(.active)'), /3 requests held · \d+ s · peak 63\.2k tok closed by cut/);
-    // A cut's Briefing points at its delivery, in the whole story.
+    assert.equal(await page.$('[data-entry="11950"] [data-briefing]'), null);
+    // A cut's briefing expands in place, including the text of its specific delivery.
     await page.click('[data-entry="7950"] [data-briefing]');
-    await S.until(page, () => document.querySelector('#story-all').getAttribute('aria-pressed') === 'true' && document.querySelector('#story [data-focus="yes"]')?.dataset.entry === '7960');
-    assert.match(await flat(page, '[data-entry="7960"]'), /Post-cut briefing v2/i);
+    await S.until(page, () => document.querySelector('#briefing-7950')?.innerText.includes('Check the covered stream'));
+    assert.equal(await page.$eval('[data-entry="7950"] [data-briefing]', b => b.getAttribute('aria-expanded')), 'true');
+    assert.match(await flat(page, '#briefing-7950'), /Post-cut briefing · v2 Delivered lead: Finding water: Check the covered stream beside the east wall\. Delivered index/);
+    await page.click('[data-entry="7950"] [data-briefing]');
+    assert.equal(await page.$('#briefing-7950'), null);
+    await page.click('[data-entry="15950"] [data-briefing]');
+    await S.until(page, () => document.querySelector('#briefing-15950')?.innerText.includes('contains no leads or index entries'));
     // Memory: every delivery kind, each badged as itself; the version opens in Memory.
     await page.click('#story-memory');
     await S.until(page, () => document.querySelectorAll('#story .card').length === 10);
@@ -349,7 +364,7 @@ test('Memory: a facts-only head opens on World State, with the full version chai
     assert.equal(await page.$eval('#kb-view-articles', b => b.disabled), false, 'Articles (0) stays selectable');
     // The chain: every version, as the files, the publications and the trace say.
     assert.deepEqual(await page.$$eval('#versions .vpill', n => n.map(v => [v.querySelector('b').textContent, v.querySelector('.vstat').textContent])), [
-      ['v1', 'Delivered #2 · opening briefing'], ['v2', 'Delivered #60 · live delta'], ['v3', 'Adopted (empty-suppressed)'], ['v4', 'Refused'],
+      ['v0', 'Published only'], ['v1', 'Delivered #2 · opening briefing'], ['v2', 'Delivered #60 · live delta'], ['v3', 'Adopted (empty-suppressed)'], ['v4', 'Refused'],
       ['v5', 'Superseded'], ['v6', 'Delivered #170 · live delta'], ['v7', 'Exported (not delivered)'], ['v8', 'Published only']]);
     assert.equal(await page.$eval('#versions [aria-current="true"] b', n => n.textContent), 'v7', 'the latest exported version by default');
     assert.match(await flat(page, '#delivery-diff'), /^UNDELIVERED v7 undelivered after v6 Jump to step #215 Delivery did not reach the player/i);
@@ -378,7 +393,7 @@ test('Memory: a facts-only head opens on World State, with the full version chai
     // The head delivery's recorded changes, never a diff made in the page.
     await go(page, '#memory?version=v6');
     await S.until(page, () => /Live delta/i.test(document.getElementById('delivery-diff')?.innerText || '') && document.querySelector('#delta-preview'));
-    assert.deepEqual(await page.$$eval('#delta-counts .tag', n => n.map(t => t.dataset.bucket)), ['state_changes', 'flag_changes', 'added_facts', 'claim_updates']);
+    assert.match(await flat(page, '#delivery-diff'), /2 state changes · 1 flag changes · 2 added facts · 1 claim updates/);
     await page.$eval('#delta-preview', d => { d.open = true; });
     assert.match(await flat(page, '#delta-preview'), /state changes The stream is frozen over\. water-course added facts An earlier admission cached food in the cellar\./);
     await page.click('#delivery-jump');
@@ -404,7 +419,8 @@ test('Memory: articles, facts, citations and a frame that opens Watch', {timeout
     await S.ready(page);
     await S.until(page, () => document.querySelector('#versions [aria-current="true"] b')?.textContent === 'v2' && document.querySelector('[data-reading]'));
     assert.equal(await page.$eval('#kb-view-articles', b => b.getAttribute('aria-pressed')), 'true', 'a version with articles opens on them');
-    assert.match(await flat(page, '#delivery-diff'), /LIVE DELTA v2 delivered after v1 Jump to step #60 1 corrections · 2 state changes · 3 added facts · 1 article changes/i);
+    assert.match(await flat(page, '#delivery-diff'), /LIVE DELTA v2 delivered after v1 Jump to step #60 1 corrections · 2 state changes · 3 added facts · 4 article changes/i);
+    assert.equal((await flat(page, '#delivery-diff')).match(/4 article changes/g).length, 1);
     assert.match(await text(page, '[data-reading="article-water"]'), /this world scope[\s\S]*#water[\s\S]*Finding water in one sentence\.[\s\S]*Last confirmed/);
     await page.$$eval('#kb-items .item', items => items[1].click());
     await S.until(page, () => document.querySelector('[data-reading="article-fire"] [data-links] .factpill'));
@@ -424,6 +440,13 @@ test('Memory: articles, facts, citations and a frame that opens Watch', {timeout
     for (const pattern of [/contested/, /unverified branch/, /needs review/, /Contradicted by\s*fact-water/, /Stale citations: fact-gone/, /Frame unavailable/, /no cited frame of this run/,
       /When: while the passage is open/, /State key: shelter-state/, /Anchor: Stream/, /Replaces fact-shelter-before \(changed\)/, /08:45 \(2 steps earlier\)/])
       assert.match(old, pattern);
+    await page.click('#kb-review');
+    await S.until(page, () => document.querySelectorAll('#kb-items .item').length === 1);
+    assert.equal(await page.$eval('#kb-review', b => b.getAttribute('aria-pressed')), 'true');
+    assert.ok(await page.$('[data-reading="fact-old"]'));
+    assert.ok((await fx.state()).view_requests.some(r => r.includes('needs_review=true')));
+    await page.click('#kb-review');
+    await S.until(page, () => document.querySelectorAll('#kb-items .item').length === 4);
     await page.click('#kb-search');
     await page.type('#kb-search', 'lighter');
     await S.until(page, () => document.querySelectorAll('#kb-items .item').length === 1);
@@ -436,10 +459,13 @@ test('Memory: articles, facts, citations and a frame that opens Watch', {timeout
   } finally { await page.close(); }
 });
 
-test('Memory: Usage & Claims shows reads, the source alias with the real run, hints, finishes and handoffs', {timeout: 30000}, async () => {
-  const page = await openPage(`${fx.url}#memory/usage`, {width: 1440});
+test('Memory: Usage & Claims stays selectable on a published-only version and shows the run records', {timeout: 30000}, async () => {
+  const page = await openPage(`${fx.url}#memory?version=v0`, {width: 1440});
   try {
     await S.ready(page);
+    await S.until(page, () => document.querySelector('.browser [role="status"]')?.innerText.includes('no export to browse'));
+    await page.click('#kb-view-usage');
+    await S.until(page, () => location.hash === '#memory/usage?version=v0');
     await S.until(page, () => [...(document.querySelector('[data-reader-actor]')?.options || [])].some(o => o.value === 'actor-1'));
     await page.select('[data-reader-actor]', 'actor-1');
     await S.until(page, () => document.querySelector('[data-call="player_source"]'));
@@ -491,7 +517,7 @@ test('Curator: operations, sessions with a detail drawer, honest limits and run-
     await page.click('[data-session="session-h-002-1"] button.link');
     await S.until(page, () => location.hash === '#curator?csess=session-h-002-1' && document.querySelector('#cur-ledger table'));
     const drawer = await flat(page, '#cur-session-drawer');
-    for (const pattern of [/Tokens prompt 36,000/, /Tool calls Calls 14 Failed 1/, /knowledge_query 6/, /Sandbox Stopped flex-capacity-deferred/, /HTTP 429 · 200/])
+    for (const pattern of [/Tokens prompt 36,000/, /Tool calls Calls 14 Failed 1/, /knowledge query 6/, /Sandbox Stopped flex-capacity-deferred/, /HTTP 429 · 200/, /Pending reservation \$0\.00/])
       assert.match(drawer, pattern);
     assert.match(await flat(page, '#cur-ledger'), /200 429 \/ rate_limit_exceeded/);
     assert.match(await flat(page, '#cur-ledger'), /6 rows, 2 not shown\./);
@@ -499,7 +525,7 @@ test('Curator: operations, sessions with a detail drawer, honest limits and run-
     await page.keyboard.press('Escape');
     await S.until(page, () => location.hash === '#curator' && !document.getElementById('cur-session-drawer'));
     // The run's own verdicts and drafts, labelled as filtered from the lineage.
-    await page.click('#cur-gates > summary');
+    if (!(await page.$eval('#cur-gates', d => d.open))) await page.click('#cur-gates > summary');
     await S.until(page, () => document.querySelector('#cur-gates .run-filtered'));
     assert.match(await flat(page, '#cur-gates'), /Gate verdicts Filtered to this run's sessions \(2 of 7 lineage total\)/);
     assert.match(await flat(page, '#cur-gates'), /Drafts Filtered to this run's sessions \(1 of 5 lineage total\)/);
@@ -507,6 +533,8 @@ test('Curator: operations, sessions with a detail drawer, honest limits and run-
     await page.click('#cur-wal > summary');
     await S.until(page, () => document.querySelector('#cur-wal dl'));
     assert.match(await flat(page, '#cur-wal'), /Hold 12 ms Transaction 34 ms Staging 210 ms/);
+    assert.ok(await page.$eval('.snapshot-timings', dl => [...dl.querySelectorAll('dt')].every(dt =>
+      dt.nextElementSibling.getBoundingClientRect().left - dt.getBoundingClientRect().left < 150)));
     await click(page, '.runnerbox > summary');
     assert.match(await flat(page, '[data-runner-facts]'), /Stop reason flex-capacity-deferred Last read error SnapshotError: read timed out Consecutive Flex deferrals 3 Unexamined tail 20 steps as of the last read/);
     await page.click('#cur-grooming > summary');
@@ -519,6 +547,21 @@ test('Curator: operations, sessions with a detail drawer, honest limits and run-
     assert.match(await flat(page, '#cur-hygiene'), /consecutive failures not recorded/);
     await page.click('#cur-grooming > summary');
     await S.until(page, () => /Stale records 3/.test(document.getElementById('cur-grooming')?.innerText.replace(/\s+/g, ' ') || ''));
+    assert.equal(await flat(page, '#cur-hygiene-share'), '0 / 2 recorded sessions');
+    assert.match(await flat(page, '#cur-gates > summary'), /1 verdict in session summaries · 1 draft created in sessions/);
+    if (!(await page.$eval('#cur-gates', d => d.open))) await page.click('#cur-gates > summary');
+    await S.until(page, () => document.querySelector('#cur-gates .run-filtered'));
+    assert.match(await flat(page, '#cur-gates'), /Session summaries record 1 verdict.*Session summaries record 1 created/);
+    await page.click('[data-session="session-w-001-1-40"] button');
+    await S.until(page, () => document.querySelector('#cur-session-drawer a[href="#memory?version=v2"]'));
+    assert.match(await flat(page, '#cur-session-drawer'), /published submission · draft-1 · v2 → Memory Drafts created · draft-water/);
+    await page.keyboard.press('Escape');
+    await S.until(page, () => !document.querySelector('#cur-session-drawer'));
+    await page.click('[data-session="fixture:002-166-205-0123abcd"] button');
+    await S.until(page, () => document.querySelector('#cur-proxy dd')?.innerText.includes('HTTP 200'));
+    assert.match(await flat(page, '#cur-session-drawer'), /Kind Window.*Proxy HTTP responses 8 × HTTP 200.*Pending reservation \$0\.00/);
+    assert.match(await flat(page, '#cur-ledger'), /fixture\/curator-model 200 — \$0\.01 flex not recorded/);
+    assert.doesNotMatch(await flat(page, '#cur-session-drawer'), /0E-8|pending_reserved_usd|Proxy none/);
     assert.deepEqual(page.problems, []);
   } finally { await page.close(); }
 });
@@ -536,7 +579,10 @@ test('Diagnostics: four cards, honest spend parts, the context chart, costliest 
     assert.match(spend, /Curator ingestion proxy-accounted \$0\.98 Interleaved hygiene proxy-accounted \$0\.25 Curator total \$1\.23 · 4\/5 settled Boundary grooming proxy-accounted recorded outside admission Configured-rate estimate \$3\.98/);
     assert.doesNotMatch(spend, /recall|\$0\.00/i, 'no recall row on a run that made no recall request, and no silent zero');
     assert.match(await page.$eval('#kpi-spend [data-exact]', n => n.dataset.exact), /^\d\.\d{4}$/, 'the exact provider text is kept');
-    assert.match(await flat(page, '#kpi-context'), /32\.8k tok p50 prompt · max 49\.9k · latest 35\.0k .*Player cache hit share 93\.1% Reflection cache hit share 75\.0% Applied cuts 5 · 4 covered · 1 uncovered \(#1037\) · 1 rescue Held back 2 Coverage waits 2 · longest \d+ s · peak 63\.2k tok · 1 holding now Tail notices 2 Knowledge deliveries 11 · head v6/);
+    assert.match(await flat(page, '#kpi-context'), /32\.8k tok p50 prompt · max 49\.9k · latest 35\.0k .*Player cache hit share 93\.1% Reflection cache hit share 75\.0% Applied cuts 5 · 4 covered · 1 uncovered · 1 rescue Held back 2 Coverage waits 2 · longest \d+ s · peak 63\.2k tok · 1 holding now Tail notices 2 Knowledge deliveries 11 · head v6/);
+    assert.equal(await flat(page, '#reflection-endpoint'), 'reflection-endpoint');
+    assert.equal(await flat(page, '#reflection-model'), 'fixture/reflection-model');
+    assert.doesNotMatch(await flat(page, '#app'), /\(#1037\)/);
     assert.match(await flat(page, '#kpi-routing'), /endpoint-a most responses .*Player tier default \d+ · flex \d+ Curator tier flex 4 · default 1 Requests \d+ player · 2 reflection input latency p50 433 · p95 1698 ms/);
     assert.match(await flat(page, '#kpi-custody'), /2\.11 game h censored \(budget\) derived live The custodian writes its receipt when the run ends\. Evaluator core 4/);
     assert.match(await flat(page, '#ctx-legend'), /^5 applied cuts \(1 uncovered\) · 2 coverage waits · 1 handoff$/);
@@ -628,6 +674,9 @@ test('Diagnostics: each part of the spend keeps its basis, and a combined figure
     await shows(closedPlayer, {...closedCurator, spent_usd: null, spend_complete: false}, absent, '$3.64', true, 'Unavailable');
     assert.match(await page.$eval('#pill-spend', n => n.title), /Curator ingestion: \$1\.20/);
     assert.match(await flat(page, '#pill-spend'), /^Spend \$3\.64 \*/);
+    player = {...closedPlayer, reflection_requests: 1, reflection_route: {endpoint: null, provider: 'fixture-router', model: 'fixture/reflection-model'}};
+    await S.until(page, () => document.querySelector('#reflection-endpoint')?.innerText === 'not recorded (via fixture-router)');
+    assert.equal(await flat(page, '#reflection-model'), 'fixture/reflection-model');
     assert.deepEqual(page.problems, []);
   } finally { await page.close(); }
 });
@@ -731,10 +780,60 @@ test('All runs: the lineage, its admissions read on request, and the stores the 
     await S.until(page, () => document.querySelectorAll('#lineage-ceiling-line .lineage-table tbody tr').length === 3 && !/…/.test(document.querySelector('#lineage-ceiling-line').innerText));
     assert.ok((await fx.state()).view_requests.filter(r => r.endsWith('/summary')).length >= before + 3, 'each admission\'s summary is read once opened');
     const rows = await page.$$eval('#lineage-ceiling-line tbody tr', n => n.map(r => r.innerText.replace(/\s+/g, ' ').trim()));
-    assert.match(rows[0], /^a01 · ceil07 final 0\.61 0\.61 ~\$\d\.\d\d est — —$/);
+    assert.match(rows[0], /^a01 · ceil07 final 0\.61 0\.61 ~\$\d\.\d\d est v0 —$/);
+    assert.equal(await page.$eval('#lineage-ceiling-line tbody tr:first-child a', a => a.title), 'Latest recorded publication');
     assert.match(rows[2], /^a03 · ceil09 live 2\.11 2\.75 \$\d\.\d\d v6 version 4 · 2 active · 3 cuts · 0 tombstones$/);
     await page.click('#lineage-ceiling-line tbody tr:nth-child(2) button.link');
     await S.until(page, session => location.hash === '#watch' && document.getElementById('runpick').value === session, S.SESSIONS.ceil08);
+    assert.deepEqual(page.problems, []);
+  } finally { await page.close(); }
+});
+
+test('Run picker shows lineage IDs and scrolled navigation, lineage and step details stay below Mission Control', {timeout: 45000}, async () => {
+  const page = await openPage(`${fx.url}#watch`, {width: 1440, height: 600});
+  try {
+    await S.ready(page);
+    const catalog = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures/spectator/runs.json'), 'utf8'));
+    const lineages = {ceil07: 'wave2-validation-1104', ceil08: 'wave2-validation-1115', ceil09: 'wave2-validation-1128'};
+    for (const run of catalog.items) {
+      if (!lineages[run.run]) continue;
+      Object.assign(run.labels, {lineage: lineages[run.run], arm: 'wave2-validation'});
+      run.run = `${run.labels.lineage}-a0${run.labels.admission}`;
+    }
+    await page.setRequestInterception(true);
+    page.on('request', req => new URL(req.url()).pathname === '/api/view/runs'
+      ? req.respond({status: 200, contentType: 'application/json', body: JSON.stringify(catalog)}) : req.continue());
+    await page.reload({waitUntil: 'load'});
+    await S.ready(page);
+    for (const run of ['ceil07', 'ceil08', 'ceil09']) {
+      await S.pick(page, run);
+      assert.ok(await page.$eval('#runpick', (select, lineage) => {
+        const option = select.selectedOptions[0];
+        const style = getComputedStyle(select);
+        const ctx = document.createElement('canvas').getContext('2d');
+        ctx.font = style.font;
+        return option.text.startsWith(lineage + ' · a') && ctx.measureText(lineage + ' · a00').width < select.clientWidth - 25;
+      }, lineages[run]));
+    }
+    await S.until(page, () => document.querySelector('#story [data-kind="step"]'));
+    await scrub(page, 75);
+    await S.until(page, () => document.querySelector('#playinfo b')?.innerText === 'Step 75 · No frame at this step');
+    await S.until(page, () => document.querySelector('[data-kind="step"][aria-current="true"] .inspect'));
+    await click(page, '[data-kind="step"][aria-current="true"] .inspect');
+    await S.until(page, () => document.querySelector('#inspector'));
+    await page.$eval('#inspector', el => el.scrollIntoView({block: 'start'}));
+    assert.ok(await page.evaluate(() => document.querySelector('#inspector').getBoundingClientRect().top >=
+      document.querySelector('nav.jobs').getBoundingClientRect().bottom));
+    await go(page, '#runs/lineage');
+    await S.until(page, () => document.querySelector('#lineage-wave2-validation-1128'));
+    await page.$eval('#lineage-wave2-validation-1128', el => el.scrollIntoView({block: 'start'}));
+    assert.ok(await page.evaluate(() => {
+      const bottom = selector => document.querySelector(selector).getBoundingClientRect().bottom;
+      const top = selector => document.querySelector(selector).getBoundingClientRect().top;
+      return top('nav.jobs') >= bottom('header.ctl') && top('#runs-nav') >= bottom('nav.jobs')
+        && top('#lineage-wave2-validation-1128') >= bottom('#runs-nav');
+    }));
+    assert.equal(await S.overflow(page), 0);
     assert.deepEqual(page.problems, []);
   } finally { await page.close(); }
 });

@@ -1,7 +1,7 @@
 // Curator: what the live curator did for this run. Its runner's cadence and coverage, what it spent by kind of session
 // and tier, the health of its interleaved hygiene, every session it ran with a drawer for one, and the run's own gate
 // verdicts and drafts. Limits are shown only where the runner recorded them: an archived status has none.
-import {html, useEffect, useRef, Panel, Pv, Waiting, Insufficient, Disclosure, Table, count, label, plural, pct, secs, usd2, bytes, plainValue} from './ui.js';
+import {html, useEffect, useRef, Panel, Pv, Waiting, Insufficient, Disclosure, Table, count, label, plural, pct, secs, usd2, bytes} from './ui.js';
 import {store, runPath, useView} from './data.js';
 import {RunnerDetail, RUNNER_STATES, RUNNER_STATUS, known} from './records.js';
 
@@ -40,7 +40,8 @@ function SpendCard({spend, runner}) {
     ${spend ? html`<div class="chips">${spend.spend_complete ? html`<${Pv} source="recorded" detail="proxy" />` : html`<span class="state watch">incomplete</span>`}</div>
     <dl class="kv"><dt>Ingestion</dt><dd>${usd2(spend.ingestion_usd)} · ${plural(spend.ingestion_sessions, 'session')}</dd>
       <dt>Interleaved hygiene</dt><dd>${usd2(spend.hygiene_usd)} · ${plural(spend.hygiene_sessions, 'session')}</dd>
-      <dt>Hygiene share</dt><dd id="cur-hygiene-share">${spend.hygiene_share === null ? '—' : pct(spend.hygiene_share, 1)}</dd>
+      <dt>Hygiene share</dt><dd id="cur-hygiene-share">${spend.hygiene_share == null
+        ? `${count(spend.hygiene_sessions)} / ${count(spend.sessions_total)} recorded sessions` : pct(spend.hygiene_share, 1)}</dd>
       <dt>Tiers applied</dt><dd>${tiers.length ? tiers.map(([t, n]) => `${t} ${n}`).join(' · ') : 'none recorded'}</dd>
       <dt>Flex 429 deferrals</dt><dd>${spend.deferrals === null || spend.deferrals === undefined ? 'unknown' : `${count(spend.deferrals)}${spend.deferrals_complete === false ? ' (partial)' : ''}`}</dd></dl>` : null}
     ${limits && limits !== 'unknown' ? html`<dl class="kv limits" id="cur-limits"><dt>Run cap</dt><dd>${usd2(limits.cap_usd)}</dd><dt>Session cap</dt><dd>${usd2(limits.session_cap_usd)}</dd>
@@ -84,6 +85,29 @@ function SessionsTable({sessions, selected, open, omitted}) {
     ${omitted ? html`<p class="note">${count(omitted)} earlier sessions are not listed.</p>` : null}`;
 }
 
+const PROXY_COUNTS = [['entries', 'Ledger rows'], ['forwarded', 'Forwarded'], ['refusals', 'Refusals'],
+  ['usage_missing', 'Missing usage'], ['unsettled_requests', 'Unsettled requests'], ['breaches', 'Cap breaches']];
+const PROXY_AMOUNTS = [['charged_usd', 'Charged'], ['max_reserved_usd', 'Largest reservation'], ['pending_reserved_usd', 'Pending reservation']];
+const PROXY_FLAGS = [['cap_refused', 'Cap refusal'], ['settled', 'Settled'], ['revoked', 'Revoked']];
+
+function ProxyDetail({proxy}) {
+  const http = Object.entries(proxy.http_responses || {});
+  const figures = [...PROXY_COUNTS.map(([key, name]) => [key, name, count]),
+    ...PROXY_AMOUNTS.map(([key, name]) => [key, name, usd2]),
+    ...PROXY_FLAGS.map(([key, name]) => [key, name, value => value ? 'yes' : 'no'])]
+    .filter(([key]) => proxy[key] != null);
+  if (!http.length && !figures.length && !proxy.receipt_error && !proxy.refusal_reasons?.length) {
+    return html`<p class="note">No proxy accounting recorded.</p>`;
+  }
+  return html`<dl class="kv wide">
+    ${http.length ? html`<dt>HTTP responses</dt><dd>${http.map(([code, n]) => `${count(n)} × HTTP ${code}`).join(' · ')}</dd>` : null}
+    ${figures.map(([key, name, format]) => html`<dt>${name}</dt><dd>${format(proxy[key])}</dd>`)}
+    ${proxy.receipt_error ? html`<dt>Receipt error</dt><dd>${label(proxy.receipt_error)}</dd>` : null}
+    ${proxy.refusal_reasons?.length ? html`<dt>Refusal reasons</dt><dd>${proxy.refusal_reasons.map(label).join(' · ')}</dd>` : null}</dl>`;
+}
+
+const DRAFT_ACTIONS = ['created', 'renewed', 'refused'];
+
 /** One session's recorded figures and its bounded proxy ledger, fetched when it is opened. */
 function SessionDrawer({run, id, close}) {
   const box = useRef(null);
@@ -99,36 +123,46 @@ function SessionDrawer({run, id, close}) {
     <header><h2>${s ? s.label || s.id : id}</h2><span class="note">${s ? KINDS[s.session_kind] || 'session' : ''}</span><span class="gap"></span>
       <button type="button" class="btn drawerclose" aria-label="Close the session" onClick=${close}>Close</button></header>
     <div class="drawerbody">${!s ? html`<${Waiting} store=${store} what="the session" error=${error} />` : html`
-      <section><h3>Session <${Pv} source="recorded" detail="summary.json" /></h3><dl class="kv wide"><dt>Session ID</dt><dd class="mono wrapany">${s.session_id || '—'}</dd>
-        <dt>Window</dt><dd>${windowText(s)}</dd><dt>Started</dt><dd>${wall(s.started_wall)}</dd><dt>Duration</dt><dd>${secs(s.wall_seconds)}</dd>
+      <section><h3>Session <${Pv} source="recorded" /></h3><dl class="kv wide"><dt>Session ID</dt><dd class="mono wrapany">${s.session_id || '—'}</dd>
+        <dt>Kind</dt><dd>${KINDS[s.session_kind] || 'not recorded'}</dd><dt>Window</dt><dd>${windowText(s)}</dd><dt>Started</dt><dd>${wall(s.started_wall)}</dd><dt>Duration</dt><dd>${secs(s.wall_seconds)}</dd>
         <dt>Cost</dt><dd>${usd2(s.cost_usd)}${s.cap_usd ? ` of a ${usd2(s.cap_usd)} cap` : ''}</dd><dt>Settled</dt><dd>${s.settled ? 'yes' : `no · ${s.unsettled_requests} open`}</dd>
-        <dt>Published</dt><dd>${s.published_before || '—'} → ${s.published_after || '—'}</dd><dt>HTTP</dt><dd>${statusText(s)}</dd><dt>Outcome</dt><dd>${outcomeText(s)}</dd></dl></section>
+        <dt>Published</dt><dd>${s.published_before || '—'} → ${s.published_after ? versionLink(s.published_after) : '—'}</dd><dt>HTTP</dt><dd>${statusText(s)}</dd><dt>Outcome</dt><dd>${outcomeText(s)}</dd></dl></section>
       <section id="cur-session-tokens"><h3>Tokens</h3><dl class="kv">${Object.entries(s.tokens || {}).map(([k, v]) => html`<dt>${label(k)}</dt><dd>${count(v)}</dd>`)}</dl></section>
       <section><h3>Tool calls</h3><dl class="kv"><dt>Calls</dt><dd>${count(s.tool_calls.count)}</dd><dt>Failed</dt><dd>${count(s.tool_calls.failed)}</dd><dt>Result bytes</dt><dd>${bytes(s.tool_calls.bytes)}</dd>
-        ${Object.entries(s.tool_calls.by_name || {}).map(([n, c]) => html`<dt class="mono">${n}</dt><dd>${count(c)}</dd>`)}</dl></section>
+        ${Object.entries(s.tool_calls.by_name || {}).map(([n, c]) => html`<dt>${label(n)}</dt><dd>${count(c)}</dd>`)}</dl></section>
       <section><h3>Sandbox</h3><dl class="kv"><dt>Stopped</dt><dd>${label(s.sandbox.stopped || 'unrecorded')}</dd><dt>Seconds</dt><dd>${secs(s.sandbox.seconds)}</dd>
         <dt>Peak memory</dt><dd>${bytes(s.sandbox.peak_memory_bytes)}</dd><dt>Return code</dt><dd>${s.sandbox.returncode ?? '—'}</dd><dt>Survivors</dt><dd>${s.sandbox.survivors ? s.sandbox.survivors.length : '—'}</dd></dl></section>
-      <section><h3>Verdicts</h3>${s.verdicts.length ? html`<ul class="plain">${s.verdicts.map(v => html`<li><b>${label(v.status || 'unknown')}</b> ${v.operation || ''} ${v.version ? `→ ${v.version}` : ''}${v.diagnostics.length ? html` <span class="note">${v.diagnostics.join('; ')}</span>` : null}</li>`)}</ul>` : html`<p class="note">No verdicts.</p>`}</section>
-      <section><h3>Drafts</h3><p class="note">${['created', 'renewed', 'refused'].map(k => `${(s.drafts[k] || []).length} ${k}`).join(' · ')}</p></section>
-      <section><h3>Proxy</h3><p class="note wrapany">${plainValue(s.proxy)}</p></section>
+      <section><h3>Verdicts</h3>${s.verdicts.length ? html`<ul class="plain">${s.verdicts.map(v => html`<li class="wrapany"><b>${label(v.status || 'unknown')}</b> ${label(v.operation || '')}
+        ${v.submission ? ` · ${v.submission}` : ''}${v.version ? html` · ${v.status === 'published' ? versionLink(v.version) : v.version}` : null}
+        ${v.diagnostics.length ? html`<p class="note">${v.diagnostics.join(' · ')}</p>` : null}</li>`)}</ul>` : html`<p class="note">No verdicts recorded.</p>`}</section>
+      <section><h3>Drafts</h3>${DRAFT_ACTIONS.some(k => s.drafts[k]?.length)
+        ? html`<ul class="plain">${DRAFT_ACTIONS.flatMap(k => (s.drafts[k] || []).map(d => html`<li class="wrapany"><b>${label(k)}</b>
+          ${` · ${typeof d === 'string' ? d : d?.id || d?.draft_id || 'Draft ID not recorded'}`}${d?.reason ? ` · ${label(d.reason)}` : ''}</li>`))}</ul>`
+        : html`<p class="note">No draft activity recorded.</p>`}</section>
+      <section id="cur-proxy"><h3>Proxy</h3><${ProxyDetail} proxy=${s.proxy} /></section>
       ${s.response_errors?.length ? html`<section><h3>Response errors</h3><ul class="plain">${s.response_errors.map(error => html`<li class="wrapany">${responseErrorText(error)}</li>`)}</ul></section>` : null}
       <section id="cur-ledger"><h3>Proxy ledger <${Pv} source="recorded" detail="proxy-ledger.jsonl" /></h3>
-        <${Table} columns=${[{title: 'Model', render: r => r.model || '—'}, {title: 'HTTP', num: true, render: r => r.status ?? '—'},
+        <${Table} columns=${[{title: 'Model', render: r => r.model || 'not recorded'}, {title: 'HTTP', num: true, render: r => r.status ?? '—'},
           {title: 'Response error', wrap: true, render: r => r.response_error ? responseErrorText(r.response_error) : '—'}, {title: 'Charged', num: true, render: r => usd2(r.charged)},
-          {title: 'Tier', render: r => r.applied_service_tier || r.service_tier || '—'}, {title: 'ms', num: true, render: r => (isNumber(r.latency_ms) ? Math.round(r.latency_ms) : '—')}]} rows=${data.ledger} empty="No ledger rows recorded." />
+          {title: 'Tier', render: r => r.applied_service_tier || r.service_tier || '—'}, {title: 'Latency (ms)', num: true, render: r => (isNumber(r.latency_ms) ? Math.round(r.latency_ms) : 'not recorded')}]} rows=${data.ledger} empty="No ledger rows recorded." />
         <p class="note">${count(data.ledger_total)} rows${data.ledger_omitted ? `, ${count(data.ledger_omitted)} not shown` : ''}.</p></section>`}</div></aside>`;
 }
 
 const responseErrorText = error => [error.code, error.type].filter(value => value != null).join(' / ');
 
-function GateRows({gates, drafts}) {
-  return html`<${Panel} title="Gate verdicts" note=${`Filtered to this run's sessions (${count(gates.total)} of ${count(gates.total_lineage)} lineage total)`} span="s7" className="run-filtered">
+function GateRows({gates, drafts, sessionVerdicts, sessionDrafts}) {
+  const counts = sources => `Filtered to this run's sessions (${count(sources.total)} of ${count(sources.total_lineage)} lineage total)`;
+  return html`<${Panel} title="Gate verdicts" note=${gates.source_status === 'not_configured' ? null : counts(gates)} span="s7" className="run-filtered">
       ${gates.items.length ? html`<${Table} columns=${[{title: 'Operation', key: 'operation'}, {title: 'Status', key: 'status'}, {title: 'Version', render: r => r.version || '—'}, {title: 'Session', render: r => r.session || '—'}]} rows=${gates.items} />`
-        : html`<${Insufficient}>${gates.source_status === 'not_configured' ? 'No gate result source is configured.' : 'No gate verdict names a session of this run.'}<//>`}
-      <p class="note">The full lineage's operator sources are in <a href="#runs/archive">All runs → Archive</a>.</p><//>
-    <${Panel} title="Drafts" note=${`Filtered to this run's sessions (${count(drafts.total)} of ${count(drafts.total_lineage)} lineage total)`} span="s5" className="run-filtered">
+        : html`<${Insufficient}>${gates.source_status === 'not_configured'
+          ? `Session summaries record ${plural(sessionVerdicts, 'verdict')}. Open a session for its verdicts.`
+          : 'No configured gate verdict names a session of this run.'}<//>`}
+      ${gates.source_status === 'not_configured' ? null : html`<p class="note">The full lineage's operator sources are in <a href="#runs/archive">All runs → Archive</a>.</p>`}<//>
+    <${Panel} title="Drafts" note=${drafts.source_status === 'not_configured' ? null : counts(drafts)} span="s5" className="run-filtered">
       ${drafts.items.length ? html`<${Table} columns=${[{title: 'Draft', key: 'id', wrap: true}, {title: 'State', key: 'state'}, {title: 'Bucket', key: 'bucket'}]} rows=${drafts.items} />`
-        : html`<${Insufficient}>${drafts.source_status === 'not_configured' ? 'No draft source is configured.' : 'No draft names a session of this run.'}<//>`}<//>`;
+        : html`<${Insufficient}>${drafts.source_status === 'not_configured'
+          ? `Session summaries record ${DRAFT_ACTIONS.map(k => `${count(sessionDrafts[k])} ${k}`).join(', ')}. Open a session for its drafts.`
+          : 'No configured draft names a session of this run.'}<//>`}<//>`;
 }
 
 export function CuratorTab({csess}) {
@@ -143,6 +177,12 @@ export function CuratorTab({csess}) {
   const snapshot = status && status.snapshot && status.snapshot !== 'unknown' ? status.snapshot : null;
   const unexamined = status && status.unexamined && Array.isArray(status.unexamined.items) ? status.unexamined.items : null;
   const g = data.grooming;
+  const gates = data.gate_verdicts, drafts = data.drafts;
+  const sessionVerdicts = data.session_verdicts;
+  const sessionDrafts = data.session_drafts;
+  const gateNote = `${plural(gates.source_status === 'not_configured' ? sessionVerdicts : gates.total, 'verdict')}
+    ${gates.source_status === 'not_configured' ? 'in session summaries' : 'from configured sources'}`;
+  const draftNote = drafts.source_status === 'not_configured' ? `${plural(sessionDrafts.created, 'draft')} created in sessions` : `${plural(drafts.total, 'draft')} from configured sources`;
   return html`<section class="grid" data-view="curator" aria-label="Curator">
     ${empty ? html`<${Panel} title="Curator" span="s12"><div class="insuf" id="curator-empty" role="status">No curator data for this run.</div><span hidden data-runner-status>${runner.source_status}</span><//>` : html`
     <div class="kpis three s12"><${RunnerCard} runner=${runner} /><${SpendCard} spend=${data.spend} runner=${runner} /><${HygieneCard} spend=${data.spend} sessions=${data.sessions} runner=${runner} /></div>
@@ -150,7 +190,7 @@ export function CuratorTab({csess}) {
       <div class="sessionswrap"><${SessionsTable} sessions=${data.sessions} selected=${csess} open=${open} omitted=${data.sessions_omitted} />
         ${csess ? html`<${SessionDrawer} run=${run} id=${csess} close=${close} key=${csess} />` : null}</div><//>`}
     <${Disclosure} id="cur-wal" title="Snapshot timings and unexamined ranges" note="how long each WAL snapshot held the store">${() => html`<${Panel} span="s12">
-      ${snapshot ? html`<dl class="kv"><dt>Hold</dt><dd>${ms(snapshot.hold_seconds)}</dd><dt>Transaction</dt><dd>${ms(snapshot.transaction_seconds)}</dd><dt>Staging</dt><dd>${ms(snapshot.staging_seconds)}</dd>
+      ${snapshot ? html`<dl class="kv snapshot-timings"><dt>Hold</dt><dd>${ms(snapshot.hold_seconds)}</dd><dt>Transaction</dt><dd>${ms(snapshot.transaction_seconds)}</dd><dt>Staging</dt><dd>${ms(snapshot.staging_seconds)}</dd>
         <dt>Read</dt><dd>${snapshot.read_wall && snapshot.read_wall !== 'unknown' ? wall(snapshot.read_wall.ended) : 'unknown'}</dd></dl>` : html`<p class="note">No snapshot timings recorded.</p>`}
       <h3>Left unexamined</h3>${unexamined === null ? html`<p class="note">Written only once the runner stops or ends.</p>` : unexamined.length ? html`<ul class="plain">${unexamined.map(r => html`<li>actor ${known(r, 'actor')} · steps ${known(r, 'first')}–${known(r, 'last')}</li>`)}</ul>` : html`<p class="note">None.</p>`}
       <details class="runnerbox"><summary>Every runner status figure</summary><${RunnerDetail} data=${runner} /></details><//>`}<//>
@@ -158,5 +198,5 @@ export function CuratorTab({csess}) {
       ${g.source_status === 'available' ? html`<dl class="kv"><dt>Status</dt><dd>${g.status}${g.reason ? ` · ${label(g.reason)}` : ''}</dd><dt>Published</dt><dd>${g.published_before || '—'} → ${g.published_after || '—'}</dd>
         <dt>Spent</dt><dd>${usd2(g.spent_usd)}${g.spend_complete ? '' : ' · unsettled'}</dd><dt>Stale records</dt><dd>${g.stale_records === null ? 'not recorded' : count(g.stale_records)}</dd></dl>`
         : html`<p class="note" id="cur-grooming-none">${g.source_status === 'not_configured' || g.source_status === 'other_run' ? 'No receipt for this run is attached: grooming is recorded outside the admission.' : `Receipt ${label(g.source_status)}.`}</p>`}<//>`}<//>
-    <${Disclosure} id="cur-gates" title="Gate verdicts and drafts" note=${`filtered to this run's sessions · ${count(data.gate_verdicts.total)} verdicts · ${count(data.drafts.total)} drafts`}>${() => html`<${GateRows} gates=${data.gate_verdicts} drafts=${data.drafts} />`}<//></section>`;
+    <${Disclosure} id="cur-gates" title="Gate verdicts and drafts" note=${`${gateNote} · ${draftNote}`}>${() => html`<${GateRows} gates=${gates} drafts=${drafts} sessionVerdicts=${sessionVerdicts} sessionDrafts=${sessionDrafts} />`}<//></section>`;
 }

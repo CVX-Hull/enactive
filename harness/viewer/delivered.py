@@ -264,6 +264,10 @@ def _version_order(name):
     return -1 if name == INITIAL else int(name[1:])
 
 
+def published_head(info: RunInfo) -> str | None:
+    return max(_published(info.run_dir), key=_version_order, default=None) if info.run_dir is not None else None
+
+
 def _aliases_initial(run_dir: Path, files: dict[str, object], initial: str | None) -> bool:
     return (INITIAL in files and isinstance(initial, str) and bool(VERSION.fullmatch(initial))
             and initial not in files and rooted_status(run_dir, *EXPORTS, f'{initial}.json') is None)
@@ -382,7 +386,8 @@ def _groups(facts, window, replaced):
 
 
 def browse(catalog: Catalog, info: RunInfo, connection: sqlite3.Connection, version: str | None, query: str | None,
-           scope: str | None, after: int = 0, limit: int = DEFAULT_LIMIT, *, kind: str | None = None) -> dict:
+           scope: str | None, after: int = 0, limit: int = DEFAULT_LIMIT, *, kind: str | None = None,
+           needs_review: bool = False) -> dict:
     scope = scope or 'all'
     if scope not in SCOPES:
         raise ViewError(400, 'bad_scope', 'scope must be all, world, game or unrecorded')
@@ -418,8 +423,12 @@ def browse(catalog: Catalog, info: RunInfo, connection: sqlite3.Connection, vers
     resolved_version = INITIAL if alias_initial and version == initial_recorded else version
     if resolved_version is not None and resolved_version not in file_map and not any(row['version'] == resolved_version for row in chain):
         raise ViewError(404, 'unknown_version')
-    selected = resolved_version or next((r['version'] for r in reversed(rows) if r['status'] == 'available'),
-                               rows[-1]['version'] if rows else None)
+    selected = resolved_version
+    if selected is None:
+        if rows:
+            selected = next((r['version'] for r in reversed(rows) if r['status'] == 'available'), rows[-1]['version'])
+        else:
+            selected = next((r['version'] for r in reversed(chain) if r['delivery_status'] == 'published_only'), None)
     chosen = next((row for row in chain if row['version'] == selected), {})
     parts = file_map.get(selected)
     state, document = load(info.run_dir, parts, knowledge_schema, expected_digest if parts == STARTING else None) if parts is not None else ('missing', None)
@@ -436,6 +445,9 @@ def browse(catalog: Catalog, info: RunInfo, connection: sqlite3.Connection, vers
     articles = [a for a in document['articles'] if isinstance(a, dict) and contains(needle, *article_text(a))]
     facts = [f for f in document['facts'] if isinstance(f, dict) and
              (contains(needle, *fact_text(f, current)) or (current and needle == f.get('state_key')))]
+    if needs_review:
+        articles = [row for row in articles if row.get('needs_review') is True]
+        facts = [row for row in facts if row.get('needs_review') is True]
     if kind is not None:
         facts = [fact for fact in facts if fact.get(kind_field) == kind]
     classes = Counter(scope_class(f.get('scope')) for f in facts)

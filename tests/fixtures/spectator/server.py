@@ -112,6 +112,7 @@ def summary_of(state: State, run: str, session: str, shown: list[dict], traced: 
     body['evaluator_freshness']['last_seq'] = shown[-2]['seq']
     body['metrics'] = body['metrics'] + synthetic.CORE4_METRICS
     body['host_telemetry'] = synthetic.host_telemetry(shown) if traced else None
+    body['published_knowledge_head'] = 'v8' if traced else 'v0' if run == 'ceil07' else None
     body['agenda'] = synthetic.agenda_summary() if traced else dict(initial=None, latest=None, final=None, tool_calls=0, events_count=0, reconstructed=False)
     body['working_state'] = synthetic.working_state_summary() if traced else None
     body['curator_spend'] = synthetic.curator_spend() if traced else None
@@ -263,8 +264,11 @@ def make_handler(state: State):
             if sub == 'telemetry':
                 self.json(200, synthetic.telemetry(shown, body, not traced)); return
             if sub == 'delivered-knowledge':
-                found = synthetic.delivered(first('version'), first('q', '') or '', first('scope', 'all') or 'all', first('kind', '') or '', after, limit) \
+                found = synthetic.delivered(first('version'), first('q', '') or '', first('scope', 'all') or 'all', first('kind', '') or '', after, limit,
+                                            needs_review=first('needs_review') == 'true') \
                     if traced else synthetic.no_knowledge(limit)
+                if run == 'ceil07' and first('version') in (None, 'v0'):
+                    found.update(version_chain=[synthetic.chain_row('v0')], selected_version='v0', recorded_version='v0')
                 if found is None:
                     self.error(404, 'unknown_version', first('version')); return
                 self.json(200, found); return
@@ -348,6 +352,10 @@ def make_handler(state: State):
                             source_id=f'{session}-30', player_alias=None, non_clickable=False, origin='current', anchors=[]))
                         body['calls'].append(dict(read, tool_call_id='read-history', query=None, intent=None, cites=[],
                             returned_ids=[], history=dict(version='v6', by='history_id', record_count=1, more=False, outcome='ok')))
+                    if briefing := synthetic.cut_briefing(actor, first('request')):
+                        body['events'] = [briefing]
+                    if traced and not first('request'):
+                        body['calls_omitted'] = 135
                 self.json(200, body); return
             if sub == 'handoffs':
                 body = load('handoffs.json')

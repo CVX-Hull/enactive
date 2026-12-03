@@ -94,6 +94,7 @@ class Ledger:
     amount: Decimal | None
     unpriced: int
     tiers: Counter
+    statuses: Counter
 
 
 def _recorded_error(value):
@@ -133,8 +134,8 @@ def _response_error(value):
 def _ledger(run_dir, parts, *, detail=False):
     state, _, data = read_rooted(run_dir, *parts, 'proxy-ledger.jsonl')
     if state != 'available':
-        return Ledger([], 0, Decimal(0) if state == 'empty' else None, 0, Counter())
-    amounts, unpriced, total, items, tiers = [], 0, 0, [], Counter()
+        return Ledger([], 0, Decimal(0) if state == 'empty' else None, 0, Counter(), Counter())
+    amounts, unpriced, total, items, tiers, statuses = [], 0, 0, [], Counter(), Counter()
     for line in data.split(b'\n')[:-1]:
         if not line.strip():
             continue
@@ -150,10 +151,14 @@ def _ledger(run_dir, parts, *, detail=False):
         tier = row.get('applied_service_tier')
         if tier in TIERS:
             tiers[tier] += 1
+        status = row.get('status')
+        if type(status) is int and 100 <= status <= 599:
+            statuses[status] += 1
         total += 1
         if detail and len(items) < LIST_LIMIT:
-            item = _fields(row, ('ts', 'wall', 'model', 'status', 'reserved', 'charged', 'refused', 'usage_missing',
+            item = _fields(row, ('ts', 'wall', 'status', 'reserved', 'charged', 'refused', 'usage_missing',
                                  'service_tier', 'applied_service_tier', 'latency_ms', 'tokens'))
+            item['model'] = telemetry.model_id(row.get('model'))
             if item['ts'] is None and item['wall'] is None:
                 item['wall'] = _scalar(row.get('time'))
             if item['service_tier'] is None:
@@ -163,12 +168,18 @@ def _ledger(run_dir, parts, *, detail=False):
                                                         'prompt_tokens', 'completion_tokens', 'total_tokens'))
             item['response_error'] = _response_error(row.get('response_error')) or _response_error(row.get('error'))
             items.append(item)
-    return Ledger(items, total, usd_sum(amounts) if amounts or not unpriced else None, unpriced, tiers)
+    return Ledger(items, total, usd_sum(amounts) if amounts or not unpriced else None, unpriced, tiers, statuses)
 
 
-def _kind(summary):
+def _kind(summary, label):
     value = summary.get('session_kind')
-    return value if value in ('admission', 'ingestion', 'hygiene', 'grooming') else None
+    if value in ('admission', 'ingestion', 'hygiene', 'grooming'):
+        return value
+    if re.fullmatch(r'hygiene-[0-9a-f]{8}', label):
+        return 'hygiene'
+    if re.fullmatch(r'[0-9]+-[1-9][0-9]*-[1-9][0-9]*-[0-9a-f]{8}', label):
+        return 'admission'
+    return None
 
 
 def _outcomes(summary):
@@ -210,13 +221,13 @@ def _compact(run_dir, group, label):
                 or host_end is not None and host_end['reason'] == FLEX_DEFERRED)
     raw_statuses = _list(summary.get('model_status'))
     statuses = [v for x in raw_statuses[:12] if (v := _scalar(x)) is not None]
-    saw_429 = any(v == 429 and type(v) is int for v in raw_statuses)
+    saw_429 = 429 in ledger.statuses or any(v == 429 and type(v) is int for v in raw_statuses)
     if deferrals is None and deferred:
         deferrals = 1
     elif deferrals is None and host_end is not None and host_end['reason'] is not None and not saw_429:
         deferrals = 0
     row = dict(id=session_id or _safe(f'{group}:{label}') or label, group=group, label=label, session_id=session_id,
-        session_kind=_kind(summary), window=_fields(summary['window'], ('session', 'actor', 'first', 'last'))
+        session_kind=_kind(summary, label), window=_fields(summary['window'], ('session', 'actor', 'first', 'last'))
         if isinstance(summary.get('window'), dict) else None,
         coverage=_fields(summary['coverage'], ('session', 'actor', 'last_step'))
         if isinstance(summary.get('coverage'), dict) else None,
@@ -224,7 +235,7 @@ def _compact(run_dir, group, label):
                             'requested_service_tier', 'requests', 'published_before', 'published_after')),
         cost_usd=None if amount is None else usd_text(amount), cap_usd=_money(summary.get('cap_usd', start.get('cap_usd'))),
         settled=settled, unsettled_requests=unsettled, applied_service_tiers=sorted(tiers), deferrals=deferrals,
-        model_status=statuses, flex_deferred=deferred and not any(
+        model_status=statuses or list(ledger.statuses)[:12], flex_deferred=deferred and not any(
             _object(v).get('status') in ('published', 'unknown') for v in _list(summary.get('verdicts'))),
         verdicts_summary=_outcomes(summary), drafts_summary=_drafts_summary(summary), host_end=host_end)
     return row
@@ -369,11 +380,14 @@ def run_curator(info: RunInfo, sources: FrameSources, now: float, is_live: bool)
     return dict(runner=runner, spend=found.spend, sessions=found.rows[-MAX_SESSIONS:],
                 sessions_omitted=max(0, len(found.rows) - MAX_SESSIONS),
                 grooming=telemetry.boundary_grooming(info, sources.curator_grooming, groups=found.groups),
+                session_verdicts=sum(row['verdicts_summary']['total'] for row in found.rows),
+                session_drafts={key: sum(row['drafts_summary'][key] for row in found.rows)
+                                for key in ('created', 'renewed', 'refused')},
                 gate_verdicts=_filtered(sources.curator_results, ids, drafts=False),
                 drafts=_filtered(sources.curator_drafts, ids, drafts=True))
 
 
-def _detail(summary):
+def _detail(summary, closure, ledger):
     tokens = _fields(summary.get('tokens'), ('prompt', 'completion', 'cached', 'cache_write', 'reasoning'))
     tools = _fields(summary.get('tool_calls'), ('count', 'failed', 'bytes'))
     tools['by_name'] = {name: n for name, raw in list(_object(_object(summary.get('tool_calls')).get('by_name')).items())[:LIST_LIMIT]
@@ -389,8 +403,17 @@ def _detail(summary):
                      diagnostics=_strings(v.get('diagnostics'), 12))
                 for v in _list(summary.get('verdicts'))[:LIST_LIMIT] if isinstance(v, dict)]
     drafts = _object(summary.get('drafts'))
-    proxy = _fields(summary.get('proxy'), ('entries', 'charged_usd', 'max_reserved_usd', 'refusals', 'forwarded',
+    recorded_proxy = _object(summary.get('proxy'))
+    proxy = _fields({**recorded_proxy, **closure}, ('entries', 'charged_usd', 'max_reserved_usd', 'refusals', 'forwarded',
         'cap_refused', 'usage_missing', 'settled', 'unsettled_requests', 'pending_reserved_usd', 'revoked', 'breaches', 'receipt_error'))
+    for key in ('charged_usd', 'max_reserved_usd', 'pending_reserved_usd'):
+        proxy[key] = _money(proxy[key])
+    if ledger.total:
+        if proxy['entries'] is None:
+            proxy['entries'] = ledger.total
+        if proxy['charged_usd'] is None and ledger.amount is not None:
+            proxy['charged_usd'] = usd_text(ledger.amount)
+    proxy['http_responses'] = dict(ledger.statuses)
     proxy['refusal_reasons'] = _strings(_object(summary.get('proxy')).get('refusal_reasons'))
     errors = _list(summary.get('errors'))[:LIST_LIMIT]
     return dict(tokens=tokens, tool_calls=tools, sandbox=sandbox,
@@ -414,5 +437,7 @@ def run_curator_session(info: RunInfo, session_id: str) -> dict:
         raise ViewError(404, 'unknown_curator_session')
     parts = (*SESSIONS, found['group'], found['label'])
     ledger = _ledger(info.run_dir, parts, detail=True)
-    session = dict(found, **_detail(_json(info.run_dir, *parts, 'summary.json')))
+    closure = _json(info.run_dir, *parts, 'proxy-close.json')
+    session = dict(found, **_detail(_json(info.run_dir, *parts, 'summary.json'),
+                                   closure if closure.get('schema') == 'curator-proxy-close/1' else {}, ledger))
     return dict(session=session, ledger=ledger.items, ledger_total=ledger.total, ledger_omitted=ledger.total - len(ledger.items))

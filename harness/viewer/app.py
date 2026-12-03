@@ -132,6 +132,7 @@ def create_app(catalog: Catalog, evaluator: LiveEvaluator | None = None, now: Ca
         host = telemetry.read(info)
         return reply(dict(body, host_telemetry=telemetry.summary(host), agenda=telemetry.agenda_summary(info, host),
             working_state=telemetry.working_state_summary(info, host),
+            published_knowledge_head=delivered.published_head(info),
             curator_spend=telemetry.curator_spend(info),
             boundary_grooming=telemetry.boundary_grooming(info, sources.curator_grooming)))
 
@@ -146,7 +147,8 @@ def create_app(catalog: Catalog, evaluator: LiveEvaluator | None = None, now: Ca
         after, limit = paging(request)
         query = request.query_params
         return reply(delivered.browse(catalog, info, connection, query.get('version') or None, query.get('q') or None,
-            query.get('scope') or None, after, limit, kind=query.get('kind') or None))
+            query.get('scope') or None, after, limit, kind=query.get('kind') or None,
+            needs_review=query.get('needs_review') == 'true'))
 
     def steps(request: Request, info: RunInfo, connection) -> Response:
         after, limit = paging(request)
