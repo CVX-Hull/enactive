@@ -26,11 +26,14 @@ import stat
 import threading
 from typing import Any
 
+from jsonschema import Draft202012Validator
+
 from harness.evaluation.core.host import HostFacts, ToolCall, host_facts
 from harness.evaluation.core.metrics import nearest_rank
 from harness.evaluation.core.records import EvaluationError
 from harness.evaluation.core.sources import (AGENDA_MANIFEST_SCHEMA, HOST_TELEMETRY, INPUTS_BY_MANIFEST, MANIFEST_SCHEMA, HostEvent,
     archive_entry, attempt_purpose, background_requests, is_delivered_exposure, read_host, read_manifest)
+from harness.jsonio import canonical, strict_loads
 
 from .catalog import ID_LIMIT, LIST_LIMIT, RunInfo
 from .curator import read_file, read_rooted, rooted_entries, rooted_status
@@ -147,6 +150,7 @@ class HostProjection:
     coverage_waits: list[dict] = field(default_factory=list)
     agenda_events: list[Mark] = field(default_factory=list)
     working_state_events: list[Mark] = field(default_factory=list)
+    reflections: dict[tuple[str, str], dict] = field(default_factory=dict)
     telemetry_versions: dict[str, int | None] = field(default_factory=dict)
     applied_tiers: dict[tuple[str, str], str] = field(default_factory=dict)
     logical_requests: dict[tuple[str, str], str] = field(default_factory=dict)
@@ -355,7 +359,34 @@ REFLECTION_REASONS = ('budget', 'timeout', 'provider', 'invalid_batch', 'stale',
 REFLECTION_TRIGGERS = ('cut_pending', 'decision_interval', 'premise_degraded')
 REFLECTION_CODES = ('tool_output', 'oversized_output', 'incomplete_stop', 'json_syntax', 'wire_shape',
                     'base_revs_footprint', 'unearned_ref', 'board_stale', 'invalid_board', 'other_semantic', 'fenced')
+REFLECTION_EVENTS = ('working-state-reflection', 'working-state-reflection-diagnostic')
+BOARD_HISTORY_EVENTS = ('working-state-commit', *REFLECTION_EVENTS)
 BOARD_COUNTS = ('version', 'base_version', 'cut_count', 'active_count', 'tombstone_count', 'changed_nodes')
+MAX_BOARD_BYTES = 32_768
+BOARD_SCHEMA = json.loads((Path(__file__).resolve().parents[2] / 'schemas/player-working-state.schema.json').read_bytes())
+BOARD_VALIDATOR = Draft202012Validator(BOARD_SCHEMA)
+
+
+def _board_field_orders(schema):
+    if isinstance(schema, dict):
+        if schema.get('additionalProperties') is False and 'properties' in schema:
+            yield tuple(schema['properties'])
+        for value in schema.values():
+            yield from _board_field_orders(value)
+    elif isinstance(schema, list):
+        for value in schema:
+            yield from _board_field_orders(value)
+
+
+BOARD_FIELD_ORDERS = frozenset(_board_field_orders(BOARD_SCHEMA))
+
+
+def _ordered_board_fields(value):
+    if isinstance(value, dict):
+        return tuple(value) in BOARD_FIELD_ORDERS and all(map(_ordered_board_fields, value.values()))
+    if isinstance(value, list):
+        return all(map(_ordered_board_fields, value))
+    return type(value) is not float
 
 
 def digest(value):
@@ -405,24 +436,39 @@ def run_manifest(info):
     return None
 
 
+def bound_working_state(run_dir, parts, expected):
+    """A canonical Board whose original bytes match the recorded digest."""
+    if digest(expected) is None:
+        return None
+    state, snapshot, data = read_rooted(run_dir, *parts, maximum=MAX_BOARD_BYTES + 1)
+    if state != 'available' or snapshot['sha256'] != expected:
+        return None
+    try:
+        board = strict_loads(data)
+        encoded = canonical(board).encode('utf-8')
+        if (len(encoded) <= MAX_BOARD_BYTES and data in (encoded, encoded + b'\n')
+                and BOARD_VALIDATOR.is_valid(board) and _ordered_board_fields(board)
+                and board['cut_count'] <= board['version'] and len(board['situation'].encode()) <= 2048):
+            return dict(board, working_state_sha256=expected)
+    except (ValueError, RecursionError):
+        pass
+    return None
+
+
 def working_state_input(run_dir, parts, bindings):
-    """Metadata from the exact frozen Board bytes, when present and bound by the admitted inputs."""
-    state, snapshot, data = read_rooted(run_dir, *parts, 'working-state.json')
-    if state != 'available' or not isinstance(bindings, dict) or snapshot['sha256'] != bindings.get('working-state.json'):
-        return None
-    _, value = _document((state, snapshot, data))
-    if not isinstance(value, dict) or value.get('schema') != 'player-working-state/1':
-        return None
-    version, cuts = count(value.get('version')), count(value.get('cut_count'))
-    nodes, tombstones = value.get('nodes'), value.get('tombstones')
-    if (version is None or cuts is None or cuts > version or not isinstance(tombstones, list)
-            or not isinstance(nodes, list) or any(not isinstance(node, dict) or 'terminal_cut' not in node for node in nodes)):
-        return None
-    return dict(version=version, cut_count=cuts, active_count=sum(node['terminal_cut'] is None for node in nodes),
-        tombstone_count=len(tombstones), working_state_sha256=snapshot['sha256'])
+    expected = bindings.get('working-state.json') if isinstance(bindings, dict) else None
+    return bound_working_state(run_dir, (*parts, 'working-state.json'), expected)
 
 
-def actor_working_state(run_dir, directory, actor, session, manifest_schema):
+def board_metadata(board):
+    if board is None:
+        return None
+    return dict(version=board['version'], cut_count=board['cut_count'],
+        active_count=sum(node['terminal_cut'] is None for node in board['nodes']),
+        tombstone_count=len(board['tombstones']), working_state_sha256=board['working_state_sha256'])
+
+
+def actor_board_input(run_dir, directory, actor, session, manifest_schema):
     if manifest_schema != MANIFEST_SCHEMA:
         return None
     parts = ('actors', directory)
@@ -433,6 +479,10 @@ def actor_working_state(run_dir, directory, actor, session, manifest_schema):
     return None
 
 
+def actor_working_state(run_dir, directory, actor, session, manifest_schema):
+    return board_metadata(actor_board_input(run_dir, directory, actor, session, manifest_schema))
+
+
 def working_state_summary(info, host):
     manifest = run_manifest(info)
     if manifest is None or manifest['schema'] != MANIFEST_SCHEMA:
@@ -441,11 +491,21 @@ def working_state_summary(info, host):
     commits = [mark for mark in events if mark.fields['event'] == 'working-state-commit']
     terminal = next((mark for mark in reversed(events) if mark.fields['event'] == 'player-finish'), None)
     reflections = Counter(mark.fields['outcome'] for mark in events if mark.fields['event'] == 'working-state-reflection')
-    initial = working_state_input(info.run_dir, (), manifest.get('files'))
+    initial = board_metadata(working_state_input(info.run_dir, (), manifest.get('files')))
     return dict(schema='player-working-state/1', initial=initial,
         latest=None if not commits else dict(**commits[-1].fields, actor=commits[-1].actor, wall_time=commits[-1].wall),
         final=None if terminal is None else dict(**terminal.fields, actor=terminal.actor, wall_time=terminal.wall),
         commits_count=len(commits), reflections=dict(reflections))
+
+
+def reflection_context(host: HostProjection | None, actor: str, request_id: str) -> dict:
+    response = host.by_request.get((actor, request_id)) if host else None
+    fields = host.reflections.get((actor, request_id), {}) if host else {}
+    priced = response is not None and response.purpose == 'reflection'
+    return dict(**{key: fields.get(key) for key in ('outcome', 'reason', 'base_version', 'rejection_code', 'reserved_usd')},
+        **{key: getattr(response, key) if priced else None for key in
+           ('prompt_tokens', 'input_tokens', 'cache_read', 'cache_write', 'output_tokens', 'estimated_dollars')},
+        reported_cost_usd=usd_text(response.reported_usd) if priced and response.reported_usd is not None else None)
 
 
 def agenda(value):
@@ -605,6 +665,8 @@ def project(actors: list[tuple[str, str, tuple[HostEvent, ...]]], untraced: tupl
                  if (request := identifier(e.fields.get('request_id'))) is not None}
         out.applied_tiers.update({(actor, request): tier for request, tier in tiers.items()})
         actor_responses = []
+        board_events = []
+        reflections: dict[str, dict] = {}
         # By request ID (None: not an identifier): attempts started, answered, and answered with a provider's price.
         started: Counter = Counter()
         answered: Counter = Counter()
@@ -612,7 +674,14 @@ def project(actors: list[tuple[str, str, tuple[HostEvent, ...]]], untraced: tupl
         for event in events:
             f = event.fields
             if manifest_schema == MANIFEST_SCHEMA and (meta := working_state_event(event.type, f)):
-                out.working_state_events.append(Mark(actor, index, event.line, event.wall, meta))
+                board_events.append(Mark(actor, index, event.line, event.wall, meta))
+                request = meta['request_id']
+                if request is not None and event.type in REFLECTION_EVENTS:
+                    fields = reflections.setdefault(request, {})
+                    if event.type == 'working-state-reflection':
+                        fields.update((key, value) for key, value in meta.items() if key not in ('event', 'request_id'))
+                    else:
+                        fields['rejection_code'] = meta['code']
             if event.type == 'request-start':
                 started[identifier(f.get('request_id'))] += 1
             elif event.type == 'response-complete':
@@ -672,6 +741,11 @@ def project(actors: list[tuple[str, str, tuple[HostEvent, ...]]], untraced: tupl
                 if host_telemetry in (13, HOST_TELEMETRY):
                     for key in ('recall_requests', 'unpriced_recall_requests'):
                         out.settled[actor][key] = f.get(key, 0)
+        for mark in board_events:
+            if mark.fields['event'] in REFLECTION_EVENTS:
+                mark.fields.update(reflections.get(mark.fields['request_id'], {}))
+        out.working_state_events.extend(board_events)
+        out.reflections.update({(actor, request): fields for request, fields in reflections.items()})
         out.coverage_waits.extend(coverage_waits(actor, index, events, actor_responses, is_last_actor=index == len(actors) - 1))
         out.starts[actor], out.unpriced[actor] = Counter(), Counter()
         for request_id, number in started.items():
@@ -968,6 +1042,12 @@ def _kept(total: int, always: set[int]) -> list[int]:
     return sorted(chosen)
 
 
+def board_history(host: HostProjection | None, after: int, limit: int) -> dict:
+    marks = [mark for mark in host.working_state_events if mark.fields['event'] in BOARD_HISTORY_EVENTS] if host else []
+    return dict(items=[dict(actor=mark.actor, line=mark.line, wall=mark.wall, **mark.fields) for mark in marks[after:after + limit]],
+        next=after + limit if after + limit < len(marks) else None, total=len(marks))
+
+
 def telemetry(info: RunInfo, connection: sqlite3.Connection) -> dict:
     from . import curator_ops
 
@@ -1026,8 +1106,8 @@ def telemetry(info: RunInfo, connection: sqlite3.Connection) -> dict:
     curator = index.spend or {}
     sessions = [dict({key: row[key] for key in ('label', 'session_id', 'session_kind', 'started_wall',
                 'wall_seconds', 'cost_usd', 'settled')}, seq=seq(row['started_wall'])) for row in index.rows[-curator_ops.MAX_SESSIONS:]]
-    working_state = [mark for mark in host.working_state_events if mark.fields['event'] in
-        ('working-state-commit', 'working-state-reflection-diagnostic')] if host is not None else []
+    working_state_total = sum(mark.fields['event'] in BOARD_HISTORY_EVENTS for mark in host.working_state_events) if host else 0
+    working_state = board_history(host, max(0, working_state_total - LIST_LIMIT), LIST_LIMIT)
     return dict(source='host_trace' if host is not None else 'evaluation_record',
         requests=[dict(index=i, **rows[i]) for i in kept], requests_total=len(rows), requests_omitted=len(rows) - len(kept),
         top_costliest=top_costliest, coverage_waits=waits[-MAX_CUTS:], coverage_waits_omitted=max(0, len(waits) - MAX_CUTS),
@@ -1036,8 +1116,8 @@ def telemetry(info: RunInfo, connection: sqlite3.Connection) -> dict:
         spend_reserve_reached=[dict(actor=mark.actor, seq=seq(mark.wall), wall=mark.wall, **mark.fields)
             for mark in reserves[-MAX_CUTS:]],
         spend_reserve_reached_omitted=max(0, len(reserves) - MAX_CUTS), tail_notices=tail_notice_summary(host),
-        working_state_events=[dict(actor=mark.actor, wall=mark.wall, **mark.fields) for mark in working_state[-LIST_LIMIT:]],
-        working_state_events_omitted=max(0, len(working_state) - LIST_LIMIT),
+        working_state_events=working_state['items'],
+        working_state_events_omitted=max(0, working_state_total - LIST_LIMIT),
         spend=dict(player_reported_usd=money.get('reported_cost_usd'), player_estimated_usd=info.dollars,
             spend_limit_usd=info.facts.get('spend_allowance_usd'), spend_complete=money.get('spend_complete'),
             unpriced_requests=money.get('unpriced_requests'), unpriced_recall_requests=money.get('unpriced_recall_requests'),

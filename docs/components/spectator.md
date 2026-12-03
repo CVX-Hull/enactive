@@ -103,14 +103,18 @@ compact row. Four run tabs organize one selected run:
 - **Watch** aligns the screen, four-lane continuity timeline and Strategic Board dock with the
   [story feed](../contracts/spectator-view.md#story-feed), including player intent,
   mechanical results, context cuts, coverage waits, deliveries, Board commits,
-  reflection outcomes and rejection codes, and findings. The dock follows the
-  playhead and shows a run-wide count of reflection outcomes. A Context Cut
+  reflection outcomes and rejection details, and findings. The dock follows the
+  playhead and shows a run-wide count of reflection outcomes. It also opens the
+  persisted Strategic Board reader with the situation, goal tree, premise references,
+  stop and recheck rules, tombstones and changes between verified snapshots. Its
+  event history includes discarded and skipped reflections. A Context Cut
   card opens the recorded lead and index text for its joined briefing in place.
 - **Memory** browses [exported knowledge](../contracts/spectator-view.md#delivered-knowledge),
   world-state groups with recorded replacement premises, deliveries and citations
   that can open a verified frame. The review count filters articles and facts.
   Usage & Claims remains available for every version and shows the run's
-  recorded reads, public reports and handoffs.
+  recorded reads, public reports and handoffs. The Board reader opens on the
+  matching actor-final snapshot for a selected handoff when the bytes verify.
 - **Curator** shows runner progress, the stop reason, last read error, consecutive
   Flex deferrals and the unexamined tail as of the runner's last read. It also shows
   [spend, sessions, grooming and run-filtered
@@ -118,8 +122,10 @@ compact row. Four run tabs organize one selected run:
   Session drawers show proxy accounting, draft actions and links to recorded
   published versions in Memory.
 - **Diagnostics** shows Pause conditions, player and reflection spend and cache
-  shares, request purpose, the recorded reflection route, Board commits and reflection diagnostics, context,
-  routing, findings and
+  shares, request purpose, the recorded reflection route, persisted Board
+  progression, and expandable commit, reflection outcome and rejection details.
+  Top costliest requests shows recorded reflection metadata and explains the
+  closed-trace limit on reflection context. The tab also shows routing, findings and
   [custodian receipt facts](../contracts/spectator-view.md#recorded-custodian-receipt)
   alongside the evaluator's outcome.
 

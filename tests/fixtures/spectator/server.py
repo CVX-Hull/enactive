@@ -263,6 +263,13 @@ def make_handler(state: State):
                 self.json(200, synthetic.feed_page(items, after, limit, not traced)); return
             if sub == 'telemetry':
                 self.json(200, synthetic.telemetry(shown, body, not traced)); return
+            if sub == 'working-state':
+                self.json(200, dict(schema=API, available=traced, snapshots=synthetic.board_snapshots() if traced else [],
+                    intermediate_commits_without_bytes=2 if traced else None)); return
+            if sub == 'working-state/events':
+                rows = synthetic.board_history(shown) if traced else []
+                self.json(200, dict(schema=API, items=rows[after:after + limit],
+                    next=after + limit if after + limit < len(rows) else None, total=len(rows))); return
             if sub == 'delivered-knowledge':
                 found = synthetic.delivered(first('version'), first('q', '') or '', first('scope', 'all') or 'all', first('kind', '') or '', after, limit,
                                             needs_review=first('needs_review') == 'true') \
@@ -312,8 +319,11 @@ def make_handler(state: State):
                             markers=[m for m in body['markers'] if m['wall'] is not None and m['wall'] <= horizon])
                 self.json(200, body); return
             if sub.startswith('context/'):
+                request_id = sub[len('context/'):]
+                if traced and request_id in ('reflection-50', 'reflection-55'):
+                    self.json(200, synthetic.reflection_context(request_id, first('actor'))); return
                 body = load('context.json')
-                body['request_id'] = sub[len('context/'):]
+                body['request_id'] = request_id
                 self.json(200, body); return
             if sub == 'calls':
                 body = load('calls.json')
@@ -363,7 +373,7 @@ def make_handler(state: State):
                     for h in body['handoffs']:
                         h['carried_agenda'] = synthetic.CARRIED
                         h['carry_text'] = None
-                        h['working_state_sha256'] = f'{h["seq"]:064x}'
+                        h['working_state_sha256'] = synthetic.board_snapshots()[2]['working_state_sha256']
                 else:
                     body['handoffs'] = []
                 self.json(200, body); return

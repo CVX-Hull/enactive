@@ -78,7 +78,8 @@ def archive(tmp_path):
 def run_routes(session: str) -> list[str]:
     base = f'/api/view/run/{session}'
     return [f'{base}/summary', f'{base}/steps', f'{base}/tools', f'{base}/calls', f'{base}/requests', f'/api/view/archive/run/{session}/memory',
-        f'{base}/curator', f'{base}/handoffs', f'{base}/feed', f'{base}/telemetry', f'{base}/delivered-knowledge']
+        f'{base}/curator', f'{base}/handoffs', f'{base}/feed', f'{base}/telemetry', f'{base}/delivered-knowledge',
+        f'{base}/working-state', f'{base}/working-state/events']
 
 
 CROSS_ROUTES = ['/api/view/runs', '/api/view/improve/changes', '/api/view/improve/failures', '/api/view/compare?group=arm',
@@ -3229,6 +3230,7 @@ def test_working_state_metadata_uses_bound_inputs_and_separates_reflection_and_h
              triggers=['cut_pending'], base_version=1, reserved_usd='0.2'),
         dict(type='working-state-reflection-diagnostic', request_id=rejected, code='wire_shape', raw=private),
         dict(type='working-state-reflection-diagnostic', request_id=rejected, code=private),
+        dict(type='context-manifest', request_id=rejected, parts=[dict(text=private, bytes=100)]),
         dict(type='tail-notice', request_id=player, kinds=['spend-limit'], tokens=10,
              working_state_version=1, working_state_sha256=digest),
         dict(type='player-finish', request_id=player, working_state_sha256=digest, disposition='task_complete'),
@@ -3266,8 +3268,26 @@ def test_working_state_metadata_uses_bound_inputs_and_separates_reflection_and_h
     assert {row['event'] for row in events} == {'working-state-commit', 'working-state-reflection',
         'working-state-reflection-diagnostic', 'tail-notice', 'player-finish'}
     [diagnostic] = [row for row in events if row['event'] == 'working-state-reflection-diagnostic']
-    assert (diagnostic['code'], diagnostic['request_id']) == ('wire_shape', rejected)
-    assert [row.get('code', row.get('changed_nodes')) for row in detail['working_state_events']] == [1, 'wire_shape']
+    assert (diagnostic['code'], diagnostic['request_id'], diagnostic['base_version'], diagnostic['reason']) == (
+        'wire_shape', rejected, 1, 'invalid_batch')
+    assert [row.get('code', row.get('outcome', row.get('changed_nodes'))) for row in detail['working_state_events']] == [
+        1, 'applied', 'discarded', 'wire_shape']
+    first = client.get(f'{url}/working-state/events?limit=2').json()
+    last = client.get(f'{url}/working-state/events?after={first["next"]}&limit=2').json()
+    assert first['total'] == 4 and last['next'] is None
+    discarded, diagnostic = last['items']
+    assert discarded['outcome'] == 'discarded' and discarded['rejection_code'] == diagnostic['code'] == 'wire_shape'
+    result = client.get(f'{url}/context/{reflection}?actor={actor}')
+    assert result.is_success and private not in result.text
+    context = result.json()
+    assert context['context_limit'] == 'closed_reflection' and context['exact'] is False and context['parts'] == []
+    assert context['request_id'] == reflection and context['reflection']['prompt_tokens'] == 400
+    assert context['reflection']['reported_cost_usd'] == '0.2' and context['reflection']['outcome'] == 'applied'
+    result = client.get(f'{url}/context/{rejected}?actor={actor}')
+    assert result.is_success and private not in result.text
+    context = result.json()
+    assert context['parts'] == [] and context['reflection']['rejection_code'] == 'wire_shape'
+    assert context['reflection']['base_version'] == 1 and context['reflection']['reported_cost_usd'] is None
     priced = detail['top_costliest'][0]
     assert (priced['request_id'], priced['purpose'], priced['seq']) == (reflection, 'reflection', None)
     assert detail['top_costliest'][1]['purpose'] == 'player'
@@ -3275,3 +3295,91 @@ def test_working_state_metadata_uses_bound_inputs_and_separates_reflection_and_h
     assert reader['initial_working_state']['version'] == 0
     call = next(row for row in reader['calls'] if row['tool_call_id'] == 'history')
     assert call['history']['record_count'] == 1 and call['returned_ids'] == []
+
+
+def test_persisted_board_snapshots_are_bound_to_opening_handoff_and_finish(tmp_path):
+    from tools.player_working_state import serialize_working_state
+
+    directory, root = tmp_path / 'runs' / 'boards', tmp_path / 'root'
+    fixture = Path(__file__).parent / 'fixtures/spectator/working-state-boards.json'
+    opening, handoff, final = json.loads(fixture.read_text())
+    final['situation'] += ' See /Users/private/board-note.'
+    start, middle, end = map(serialize_working_state, (opening, handoff, final))
+    start_sha, middle_sha, end_sha = (hashlib.sha256(data).hexdigest() for data in (start, middle, end))
+    run = Run(directory)
+    a = run.actor()
+    run.step(a, 'input', [key('j')], F('in_play', 3600, fill=1))
+    request = 'request-1'
+    for n in range(8):
+        run.host[a].append(run.event(a, 'working-state-reflection', BASE + 11 + n / 10,
+            request_id=f'reflection-{n}', outcome='discarded', reason='invalid_batch', base_version=0))
+    run.host[a].append(run.event(a, 'working-state-commit', BASE + 12, request_id=request, cause='cut', base_version=0,
+        version=1, cut_count=1, active_count=1, tombstone_count=0, changed_nodes=1, working_state_sha256='a'*64))
+    context = run.context(a, [])
+    run.step(a, 'handoff', None, None, status='sealed', handoff=dict(schema='player-handoff/1', operation_id='x',
+        session=SESSION, actor_id=a, context_id=context, context_sha256='b' * 64, sealed_wall=BASE, grants_authority=False))
+    run.host[a].append(run.event(a, 'handoff', BASE + 20, request_id=request, context_id=context, working_state_sha256=middle_sha))
+    b = run.actor()
+    run.step(b, 'input', [key('j')], F('in_play', 3660, fill=2))
+    run.host[b].append(run.event(b, 'player-finish', BASE + 31, request_id='request-3', working_state_sha256=end_sha))
+    run.finish(files={'working-state.json': start_sha})
+    (directory / 'working-state.json').write_bytes(start)
+    (directory / 'working-state-final.json').write_bytes(end)
+    provenance = directory / 'working-state-provenance.json'
+    seal = dict(schema='player-working-state-provenance/1', session=SESSION, actor_id=b, actor_index=2,
+        kind='finish', working_state_sha256=end_sha)
+    provenance.write_text(json.dumps(seal))
+    for index, actor, initial, digest, terminal in ((1, a, start, start_sha, middle), (2, b, middle, middle_sha, end)):
+        target = directory / 'actors' / f'{index:03d}'
+        (target / 'working-state.json').write_bytes(initial)
+        (target / 'working-state-final.json').write_bytes(terminal)
+        (target / 'frozen.json').write_text(json.dumps(dict(schema='player-host-inputs/6', actor_id=actor,
+            session=SESSION, files={'working-state.json': digest})))
+    evaluate(directory, FakeBinding(), root, created_wall=1.0)
+    client = TestClient(create_app(Catalog(root, (directory.parent,), data_dir=data_directory(tmp_path))))
+    url = '/api/view/run/boards'
+
+    def snapshots():
+        response = client.get(f'{url}/working-state')
+        assert response.is_success and '/Users/private' not in response.text
+        return response.json()
+
+    body = snapshots()
+    boards = body['snapshots']
+    assert body['schema'] == API and body['intermediate_commits_without_bytes'] == 1
+    assert [(row['source'], row['version'], row['working_state_sha256']) for row in boards] == [
+        ('opening', 0, start_sha), ('actor-opening', 0, start_sha), ('actor-final', 2, middle_sha),
+        ('actor-opening', 2, middle_sha), ('actor-final', 4, end_sha), ('admission-final', 4, end_sha)]
+    assert '[path withheld]' in boards[-1]['situation'] and boards[-1]['tombstones'] == final['tombstones']
+    node, branch, child = boards[-1]['nodes']
+    assert (node['priority'], node['group'], node['status'], node['refs']) == ('critical', 'Supplies', 'blocked', handoff['nodes'][0]['refs'])
+    assert (node['stop_when'], node['recheck_when']) == ('The crossing is unsafe.', 'The water level falls.')
+    assert branch['kind'] == 'branch' and child['parent'] == branch['id'] and boards[2]['nodes'][0]['after'] == ['b2']
+    diff = boards[-1]['diff_from_previous']
+    assert diff['from_index'] == 3 and diff['situation_changed']
+    assert [[item['id'] for item in diff[key]] for key in ('added', 'removed', 'changed')] == [['b3', 'b4'], ['b2'], ['b1']]
+    [receipt] = client.get(f'{url}/handoffs').json()['handoffs']
+    assert receipt['working_state_sha256'] == boards[2]['working_state_sha256'] and receipt['actor'] == boards[2]['actor']
+    events = client.get(f'{url}/working-state/events').json()['items']
+    assert [e['outcome'] for e in events if 'outcome' in e] == ['discarded'] * 8
+    assert not any('rejection_code' in e for e in events)
+
+    # Correct bytes behind a symlink, mismatched bytes, and a mismatched admission seal each withhold their snapshot.
+    actor_final = directory / 'actors/001/working-state-final.json'
+    spare = tmp_path / 'otherwise-valid-board'
+    spare.write_bytes(middle)
+    actor_final.unlink()
+    actor_final.symlink_to(spare)
+    assert not any(row['source'] == 'actor-final' and row['actor'] == a for row in snapshots()['snapshots'])
+    actor_final.unlink()
+    actor_final.write_bytes(end)
+    assert not any(row['source'] == 'actor-final' and row['actor'] == a for row in snapshots()['snapshots'])
+    provenance.write_text(json.dumps(dict(seal, actor_id=a)))
+    assert not any(row['source'] == 'admission-final' for row in snapshots()['snapshots'])
+
+    # A matching hash alone cannot establish canonical, schema-valid Board bytes.
+    manifest = directory / 'manifest.json'
+    for malformed in (start + b' ', start.replace(b'"cut_count":0', b'"cut_count":3'), b'x' * 32_770):
+        (directory / 'working-state.json').write_bytes(malformed)
+        manifest.write_text(json.dumps(dict(run.manifest, files={'working-state.json': hashlib.sha256(malformed).hexdigest()})))
+        assert not any(row['source'] == 'opening' for row in snapshots()['snapshots'])
