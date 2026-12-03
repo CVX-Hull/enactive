@@ -2625,6 +2625,40 @@
       },
       "visibility": "private"
     },
+    "wave4-validation-1142-admission-01": {
+      "availability": "present",
+      "bytes": 18268077,
+      "cited_by": [
+        "docs/acceptance/2026-12-03-wave4-live-validation-1142.md"
+      ],
+      "files": 352,
+      "manifest_sha256": "e297a0cd94c31c68092279e5f87958e5e40987cc2d854f2fc7f7b32ed1da812c",
+      "note": "Sealed #1142 Admission 1 (wave4-validation-1142-a01, Spry, Actors 001->002, live curation v0->v4, 2 covered cuts, 8 reflections, halted under Stop Rules 2 & 4 after Actor 002 twin HTTP 200 stream-start provider-error and curator flex-capacity-deferred stop) and curator-knowledge/6 store v0..v4",
+      "sources": {
+        "config": ".runtime/computer-sessions/wave4-validation-1142-config/wave4-validation-1142.json@077979eddf49aafb5d6f7b8a6122e3160f16bd42",
+        "knowledge": ".runtime/knowledge/wave4-validation-1142/cdda@077979eddf49aafb5d6f7b8a6122e3160f16bd42",
+        "run": ".runtime/computer-sessions/wave4-validation-1142-a01@077979eddf49aafb5d6f7b8a6122e3160f16bd42"
+      },
+      "visibility": "private"
+    },
+    "wave4-validation-1142-campaign": {
+      "availability": "present",
+      "bytes": 2036717,
+      "cited_by": [
+        "docs/acceptance/2026-12-03-wave4-live-validation-1142.md"
+      ],
+      "files": 140,
+      "manifest_sha256": "25a4d82518d9fe7cce536b052137bec5e336e1e3a77a34f4105bb8223ff56583",
+      "note": "Sealed #1142 campaign build, qualifications, config, cross-family prelaunch audit, operator note & live spectator probes, and evaluator SQLite record",
+      "sources": {
+        "build": ".runtime/computer-builds/077979ed@077979eddf49aafb5d6f7b8a6122e3160f16bd42",
+        "config": ".runtime/computer-sessions/wave4-validation-1142-config/wave4-validation-1142.json@077979eddf49aafb5d6f7b8a6122e3160f16bd42",
+        "evaluations": ".runtime/computer-sessions/wave4-validation-1142-campaign/evaluations@077979eddf49aafb5d6f7b8a6122e3160f16bd42",
+        "operator-note": ".runtime/computer-sessions/wave4-validation-1142-campaign/operator-note@077979eddf49aafb5d6f7b8a6122e3160f16bd42",
+        "prelaunch-review": ".runtime/computer-sessions/wave4-validation-1142-campaign/prelaunch-review@077979eddf49aafb5d6f7b8a6122e3160f16bd42"
+      },
+      "visibility": "private"
+    },
     "wave4c-943-stand-in": {
       "availability": "present",
       "bytes": 931706,
