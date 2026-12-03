@@ -3,8 +3,12 @@ from decimal import Decimal
 from hashlib import sha256
 import json
 
+import pytest
+
+from harness.evaluation.core.sources import HostEvent
 from tools.eviction_prefix_replay import (
-    estimate_usage, first_change, image_projection, main, rates_for, read_run, transition_cost,
+    ActorTrace, BillingCalibration, calibrate_billing, common_prefix, estimate_usage, first_change,
+    image_projection, main, projection_size, rates_for, read_runs, transition_cost,
 )
 
 
@@ -56,6 +60,7 @@ def write_run(run):
     rows = []
     previous = []
     previous_id = None
+    previous_cached = None
     spent = Decimal(0)
 
     def emit(kind, **row):
@@ -108,7 +113,12 @@ def write_run(run):
         emit('context-manifest', request_id=request_id, base_request_id=previous_id, reused_prefix_parts=reuse,
              part_count=len(parts), parts=[dict(value, index=i) for i, value in enumerate(parts) if i >= reuse],
              **({'omitted_image_indexes': indexes} if indexes != old_indexes else {}))
-        response(request_id, 'player', usage(20_000 if number in (4, 6, 7) else 1000))
+        read = previous_cached if previous_id is not None and reuse == len(previous) else 512
+        write = 20_000 if number in (4, 6, 7) else 1000
+        if number == 8:
+            write = 0
+        response(request_id, 'player', usage(write, read=read))
+        previous_cached = read + write
         previous, previous_id = parts, request_id
     emit('settled', spent_usd=str(spent))
     (actor_dir / 'host.jsonl').write_text(''.join(json.dumps(row) + '\n' for row in rows))
@@ -116,7 +126,7 @@ def write_run(run):
 
 def test_exact_manifest_diff_and_eviction_coincidence(tmp_path):
     write_run(tmp_path)
-    report, _ = read_run(tmp_path, details=True)
+    report = read_runs([tmp_path], details=True)['runs'][0]
     requests = report['actor_breakdown']['001']['requests']
     assert len(requests) == 8
     opening, _, warm, eviction, append, reflection, cut, retry = requests
@@ -162,8 +172,12 @@ def test_candidate_replay_and_hard_limit(tmp_path, capsys):
     policies = output['total']['policies']
     baseline = policies['baseline']
     assert baseline['eviction_rewrites'] == 3
+    assert baseline['usage_mismatches'] == 0
     assert baseline['write_tokens_saved'] == 0
     assert Decimal(baseline['usd_saved']) == 0
+    calibration, = output['billing_calibrations']
+    assert calibration['system_prompt_cache_floor'] == 512
+    assert calibration['append_samples_matching_cache'] == calibration['append_samples'] == 4
     assert baseline['hard_limit_failures'] == 0
     assert policies['larger-stride']['min_after_omission'] == 1
     assert policies['cut-aligned']['over_recorded_peak'] > 0
@@ -176,19 +190,55 @@ def test_projection_batch_protection_and_part_truncation():
     assert image_projection(40, 4, 39, 39) == (range(36), False)
     assert image_projection(42, 40, 39, 20) == (range(0), True)
     assert image_projection(40, 1, 39, 20, pin=5) == (range(5, 25), False)
+    with pytest.raises(ValueError, match='invalid image projection bounds'):
+        image_projection(40, 1, 39, 20, pin=-1)
     before = [part('user', 'text', 'one'), image('b')]
     changed = first_change(before, before[:1])
     assert changed == dict(index=1, before=before[1], after=None, byte_delta=-100, sent_image_delta=-1)
 
 
-def test_estimate_adjusts_size_and_cached_frontier_separately():
-    opening = part('user', 'text', 'prefix')
-    sent = image('a')
-    hidden = image('a', omitted=True)
-    observed, candidate = [opening, hidden], [opening, sent]
-    # 4,800 / 3.5 rounds to 1,371. Extending the cached frontier places those
-    # estimated additional tokens on cache read. Omitting a second old sent
-    # frame leaves the total size unchanged and therefore lowers writes.
-    actual = usage(2000)
-    assert estimate_usage(actual, observed, 1, candidate, 2) == (2000, 3, 1883)
-    assert estimate_usage(actual, [*observed, image('b')], 1, [*candidate, image('b', True)], 2) == (629, 3, 1883)
+def test_multiblock_eviction_preserves_system_cache_and_candidate_append_reuse():
+    system = part('system', 'text', 'system')
+    previous = [system, image('a'), image('b'), image('c')]
+    observed = [system, image('a'), image('b', True), image('c', True), image('d')]
+    earlier_break = [system, image('a', True), image('b', True), image('c'), image('d')]
+    append = [*previous, image('d')]
+    assert common_prefix(previous, observed) == 2
+    assert common_prefix(previous, earlier_break) == 1
+    assert common_prefix(previous, append) == len(previous)
+
+    actual = usage(777, read=7223)
+    calibration = BillingCalibration(Decimal(740), Decimal(4), 7223, 1, 1, 1, 1, 2, 2)
+    observed_images, _ = projection_size(observed)
+    for candidate, expected in [(earlier_break, (777, 3, 7223)), (append, (740, 3, 8740))]:
+        candidate_images, _ = projection_size(candidate)
+        assert estimate_usage(
+            actual, candidate_images - observed_images, 0, calibration,
+            pure_append=common_prefix(previous, candidate) == len(previous),
+            previous_cached=8740,
+        ) == expected
+
+
+def test_billing_calibrates_from_text_and_image_appends():
+    system = part('system', 'text', 'system')
+    opening = [system]
+    text_append = [*opening, part('user', 'text', 'x' * 80)]
+    image_append = [*text_append, part('user', 'text', 'x' * 40), image('a')]
+    after_break = [system, part('user', 'text', 'cut')]
+    manifests, completions = {}, {}
+    observed = [usage(550, read=0), usage(20, read=550), usage(750, read=570), usage(100)]
+    for index, (parts, prefix, response_usage) in enumerate(zip(
+        (opening, text_append, image_append, after_break), (0, 1, 2, 1), observed,
+    )):
+        manifests[index] = dict(parts=parts, reused_prefix_parts=prefix, part_count=len(parts))
+        completions[index] = HostEvent('001', index, 'response-complete', None, None,
+                                       dict(usage_available=True, usage=response_usage))
+
+    calibration = calibrate_billing([ActorTrace((), fixture_route(), manifests, completions)])
+    assert (calibration.tokens_per_image, calibration.text_bytes_per_token,
+            calibration.system_prompt_cache_floor) == (740, 4, 512)
+    assert estimate_usage(observed[2], 0, 0, calibration, pure_append=True, previous_cached=570) == (750, 3, 570)
+    # Removing the billed image leaves a 583-token prompt, above the 512-token system floor.
+    assert estimate_usage(observed[2], -1, 0, calibration, pure_append=True, previous_cached=570) == (10, 3, 570)
+    # An estimated negative conversation size still retains the system prompt on a break.
+    assert estimate_usage(observed[3], -1, 0, calibration, pure_append=False, previous_cached=570) == (0, 0, 512)

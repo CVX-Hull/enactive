@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter, defaultdict
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from decimal import Decimal
 from hashlib import sha256
 from itertools import takewhile
 import json
 from pathlib import Path
+from statistics import median, median_low
 import sys
 
 if __package__ in (None, ''):
@@ -18,7 +19,7 @@ if __package__ in (None, ''):
 from harness.evaluation.core.context import replay_manifests  # noqa: E402
 from harness.evaluation.core.records import EvaluationError  # noqa: E402
 from harness.evaluation.core.sources import (  # noqa: E402
-    attempt_purpose, iter_host, read_json_file, run_archive_entry, run_name,
+    HostEvent, attempt_purpose, iter_host, read_json_file, run_archive_entry, run_name,
 )
 from tools.player_host_replay_benchmark import IMAGE_CHARS, chars, tokens  # noqa: E402
 
@@ -26,6 +27,7 @@ MILLION = Decimal(1_000_000)
 LARGE_WRITE = 30_000
 IMAGE_HEADER = 'Attached image(s) from tool result:'
 RATE_FIELDS = ('input', 'output', 'cacheRead', 'cacheWrite')
+HOST_CHARS_PER_TOKEN = Decimal('3.5')
 
 
 def text_part(role, kind, text):
@@ -167,7 +169,7 @@ def first_change(before, after):
 
 def image_projection(count, protected, peak, block, pin=0):
     """Match host imageOmission, with an optional retained oldest head before the omitted block."""
-    if not 0 <= protected <= count or not 0 < block <= peak:
+    if not 0 <= protected <= count or not 0 < block <= peak or pin < 0:
         raise ValueError('invalid image projection bounds')
     blocked = protected > peak
     omitted = 0 if blocked else min((max(0, count - peak) + block - 1) // block * block, count - protected)
@@ -198,25 +200,42 @@ def premium(write, uncached, rates):
             + charge(uncached, rates['input'] - rates['cacheRead']))
 
 
-def weight(part):
-    # Use the host's character heuristic and count only parts actually sent. The tool
-    # text already contains the omission markers. Sum before rounding to tokens.
-    if part['kind'] == 'image':
-        return IMAGE_CHARS if part['state'] == 'sent' else 0
-    return part['bytes']
+def projection_size(parts):
+    """Count sent images and UTF-8 text bytes, including omission marker text."""
+    return (sum(part.get('state') == 'sent' for part in parts),
+            sum(part['bytes'] for part in parts if part['kind'] != 'image'))
 
 
-def projection_delta(before, after):
-    # The host estimator uses 3.5 UTF-16 code units per token. Manifest text has UTF-8 sizes.
-    return round(Decimal(sum(map(weight, after)) - sum(map(weight, before))) / Decimal('3.5'))
+def prompt_size(usage):
+    return usage['input'] + usage['cacheRead'] + usage['cacheWrite']
 
 
-def estimate_usage(usage, observed, observed_prefix, candidate, candidate_prefix):
-    """Shift recorded prompt size and cache-read frontier by their projected size deltas."""
-    size = max(0, sum(usage[k] for k in ('input', 'cacheRead', 'cacheWrite'))
-               + projection_delta(observed, candidate))
-    read = min(size, max(0, usage['cacheRead']
-                         + projection_delta(observed[:observed_prefix], candidate[:candidate_prefix])))
+@dataclass(frozen=True)
+class BillingCalibration:
+    tokens_per_image: Decimal
+    text_bytes_per_token: Decimal
+    system_prompt_cache_floor: int
+    text_append_samples: int
+    single_image_append_samples: int
+    prefix_break_samples: int
+    prefix_break_samples_at_floor: int
+    append_samples: int
+    append_samples_matching_cache: int
+
+
+def estimate_usage(usage, image_delta, text_delta, calibration, *, pure_append, previous_cached):
+    """Estimate prompt size and apply the observed route cache rule to candidate history."""
+    billing_delta = image_delta * calibration.tokens_per_image + text_delta / calibration.text_bytes_per_token
+    floor = calibration.system_prompt_cache_floor
+    size = max(floor, prompt_size(usage) + round(billing_delta))
+    if pure_append is None:
+        read = usage['cacheRead']
+        size = max(size, read)
+    elif pure_append:
+        # An append after missing usage has no candidate cache state to carry forward.
+        read = min(size, usage['cacheRead'] if previous_cached is None else previous_cached)
+    else:
+        read = floor
     uncached = min(usage['input'], size - read)
     return size - read - uncached, uncached, read
 
@@ -228,23 +247,25 @@ class Projection:
     block: int
     pin: int = 0
     totals: Counter = field(default_factory=Counter)
-    previous: list[dict] = field(default_factory=list)
+    previous: list[dict] | None = None
+    previous_cached: int | None = None
     sent: set = field(default_factory=set)
     prompt_delta: int = 0
 
-    def evaluate(self, *, route, manifest, blocks, images, observed, projection, context, cut,
-                 briefing_tokens, usage, rates):
+    def evaluate(self, *, route, blocks, images, observed_size, projection, context, cut,
+                 briefing_tokens, usage, rates, calibration):
         count = len(images)
         protected = projection['protected_images']
         indices, blocked = image_projection(count, protected, self.peak, self.block, self.pin)
         omitted = {image_key(images[i]) for i in indices}
         parts = render(blocks, omitted)
-        before = self.previous
-        prefix = common_prefix(before, parts)
         image_keys = list(map(image_key, images))
         sent = set(image_keys) - omitted
         recent = route['max_context_images'] - route['context_image_block']
-        prompt_delta = projection_delta(observed, parts)
+        image_count, text_bytes = projection_size(parts)
+        image_delta, text_delta = image_count - observed_size[0], text_bytes - observed_size[1]
+        # The host heuristic uses UTF-16 code units. The available part sizes are UTF-8 bytes.
+        prompt_delta = round(Decimal(image_delta * IMAGE_CHARS + text_delta) / HOST_CHARS_PER_TOKEN)
         # Context estimates use the max of the message heuristic and the usage-based
         # estimate, which can carry the previous reply's input length into this request.
         heuristic = context['heuristic_tokens'] + prompt_delta
@@ -278,13 +299,23 @@ class Projection:
             totals['cuts_above_low_mark'] += cut_applied and estimate - briefing_tokens > cfg['low_mark']
             totals['cuts_above_image_target'] += cut_applied and count > self.peak - self.block
         totals['applied_cuts'] += cut_applied
+        previous_cached = None
         if usage is not None:
-            write, uncached, read = estimate_usage(usage, observed, manifest['reused_prefix_parts'], parts, prefix)
+            pure_append = (None if self.previous is None else
+                           common_prefix(self.previous, parts) == len(self.previous))
+            write, uncached, read = estimate_usage(
+                usage, image_delta, text_delta, calibration,
+                pure_append=pure_append, previous_cached=self.previous_cached)
+            previous_cached = read + write
+            if self.name == 'baseline':
+                totals['usage_mismatches'] += (write, uncached, read) != (
+                    usage['cacheWrite'], usage['input'], usage['cacheRead'])
             totals['write_tokens_saved'] += usage['cacheWrite'] - write
             totals['usd_saved'] += (charge(usage['cacheWrite'] - write, rates['cacheWrite'])
                                     + charge(usage['input'] - uncached, rates['input'])
                                     + charge(usage['cacheRead'] - read, rates['cacheRead']))
-        self.previous, self.sent, self.prompt_delta = parts, sent, prompt_delta
+        self.previous, self.previous_cached = parts, previous_cached
+        self.sent, self.prompt_delta = sent, prompt_delta
         return parts, indices, blocked
 
 
@@ -301,6 +332,54 @@ def new_policies(route):
 
 def indexed(events, kind):
     return {event.fields['request_id']: event for event in events if event.type == kind}
+
+
+@dataclass
+class ActorTrace:
+    events: tuple[HostEvent, ...]
+    route: dict
+    manifests: dict
+    completions: dict
+
+    @property
+    def billing_group(self):
+        opening = next(iter(self.manifests.values()))
+        system_prompt = tuple(part['sha256'] for part in opening['parts'] if part['role'] == 'system')
+        return json.dumps(self.route['model'], sort_keys=True), system_prompt
+
+
+def calibrate_billing(actors):
+    """Fit token deltas on adjacent foreground requests with an unchanged prefix."""
+    text_rates, image_appends, break_reads = [], [], []
+    append_samples = append_matches = 0
+    for actor in actors:
+        previous_count, previous_usage = None, None
+        for request_id, manifest in actor.manifests.items():
+            completion = actor.completions.get(request_id)
+            response = completion.fields if completion else {}
+            usage = response['usage'] if response.get('usage_available') else None
+            prefix = manifest['reused_prefix_parts']
+            if usage is not None and previous_count is not None:
+                if prefix < previous_count:
+                    break_reads.append(usage['cacheRead'])
+                elif previous_usage is not None:
+                    append_samples += 1
+                    append_matches += usage['cacheRead'] == previous_usage['cacheRead'] + previous_usage['cacheWrite']
+                    added_tokens = prompt_size(usage) - prompt_size(previous_usage)
+                    images, text_bytes = projection_size(manifest['parts'][prefix:])
+                    if added_tokens > 0 and images == 0 and text_bytes > 0:
+                        text_rates.append(Decimal(text_bytes) / added_tokens)
+                    elif added_tokens > 0 and images == 1:
+                        image_appends.append((added_tokens, text_bytes))
+            previous_count, previous_usage = manifest['part_count'], usage
+
+    text_rate = round(median(text_rates), 6) if text_rates else HOST_CHARS_PER_TOKEN
+    image_rates = [tokens - text_bytes / text_rate for tokens, text_bytes in image_appends
+                   if tokens > text_bytes / text_rate]
+    image_rate = round(median(image_rates), 6) if image_rates else IMAGE_CHARS / HOST_CHARS_PER_TOKEN
+    floor = median_low(break_reads) if break_reads else 0
+    return BillingCalibration(image_rate, text_rate, floor, len(text_rates), len(image_rates), len(break_reads),
+                              break_reads.count(floor), append_samples, append_matches)
 
 
 def response_accounting(events, starts, telemetry, settled):
@@ -360,21 +439,22 @@ def read_actor(path, route, archive):
     telemetry = host['telemetry_version']
     if telemetry not in (13, 14):
         raise ValueError(f'unsupported manifest replay from telemetry {telemetry}')
-    return analyze_actor(events, route)
-
-
-def analyze_actor(events, route):
     manifests = replay_manifests(events)
     starts = indexed(events, 'request-start')
-    completions = indexed(events, 'response-complete')
+    expected = {key for key, event in starts.items() if attempt_purpose(event.fields, telemetry) == 'player'}
+    if not expected or expected != manifests.keys():
+        raise ValueError('foreground request starts and exact manifests differ')
+    return ActorTrace(events, route, manifests, indexed(events, 'response-complete'))
+
+
+def analyze_actor(actor, calibration):
+    events, route, manifests, completions = actor.events, actor.route, actor.manifests, actor.completions
+    starts = indexed(events, 'request-start')
     recorded_projections = indexed(events, 'context-image-projection')
     estimates = indexed(events, 'context-estimate')
     cuts = indexed(events, 'context-cut')
     telemetry = events[0].fields['telemetry_version']
     spend, observed_totals = response_accounting(events, starts, telemetry, events[-1].fields)
-    expected = {key for key, event in starts.items() if attempt_purpose(event.fields, telemetry) == 'player'}
-    if not expected or expected != manifests.keys():
-        raise ValueError('foreground request starts and exact manifests differ')
 
     policies = new_policies(route)
     content = defaultdict(list)
@@ -400,7 +480,7 @@ def analyze_actor(events, route):
                 content[(row['tool_call_id'], refs)].append(items)
         elif event.type == 'working-state-commit' and row.get('cause') == 'reflection':
             reflection_commits.append(request_id)
-        elif event.type in ('request-start', 'response-complete') and request_id not in expected:
+        elif event.type in ('request-start', 'response-complete') and request_id not in manifests:
             if attempt_purpose(starts[request_id].fields, telemetry) == 'reflection':
                 reflections.add(request_id)
                 if event.type == 'request-start':
@@ -445,11 +525,12 @@ def analyze_actor(events, route):
             observed_totals['foreground_cache_write_tokens'] += usage['cacheWrite']
         else:
             observed_totals['missing_foreground_usage'] += 1
+        observed_size = projection_size(observed)
         for policy in policies:
             parts, indices, blocked = policy.evaluate(
-                route=route, manifest=manifest, blocks=blocks, images=images, observed=observed,
+                route=route, blocks=blocks, images=images, observed_size=observed_size,
                 projection=projection, context=context, cut=cut if not retry else None,
-                briefing_tokens=briefing_tokens, usage=usage, rates=rates)
+                briefing_tokens=briefing_tokens, usage=usage, rates=rates, calibration=calibration)
             if policy.name == 'baseline':
                 if parts != observed or blocked != projection['blocked']:
                     diff = common_prefix(parts, observed)
@@ -565,7 +646,7 @@ def totals_for(actors):
                 actors=len(actors), spend=spend, observed=observed, policies=result)
 
 
-def read_run(run, details):
+def read_run_traces(run):
     archive = run_archive_entry(run)
     directories = sorted(p for p in (run / 'actors').iterdir() if p.is_dir())
     if not directories:
@@ -574,15 +655,41 @@ def read_run(run, details):
     for directory in directories:
         try:
             route = read_json_file(directory / 'route.json') if (directory / 'route.json').exists() else read_json_file(run / 'route.json')
-            actors[directory.name] = read_actor(directory / 'host.jsonl', route, archive)
+            actors[directory] = read_actor(directory / 'host.jsonl', route, archive)
         except (EvaluationError, KeyError, OSError, TypeError, ValueError) as error:
             raise ValueError(f'{directory}: {error}') from error
-    output = dict(run=run_name(run), **totals_for(list(actors.values())))
-    output['actor_breakdown'] = {
-        key: actor if details else {k: v for k, v in actor.items() if k != 'requests'}
-        for key, actor in actors.items()
-    }
-    return output, list(actors.values())
+    return actors
+
+
+def read_runs(paths, details):
+    traces = [(path, read_run_traces(path)) for path in paths]
+    groups = defaultdict(list)
+    for _, actors in traces:
+        for actor in actors.values():
+            groups[actor.billing_group].append(actor)
+    calibrations = {group: calibrate_billing(actors) for group, actors in groups.items()}
+
+    runs, all_actors = [], []
+    for path, actors in traces:
+        breakdown = {}
+        for directory, actor in actors.items():
+            calibration = calibrations[actor.billing_group]
+            try:
+                result = analyze_actor(actor, calibration)
+            except (EvaluationError, KeyError, OSError, TypeError, ValueError) as error:
+                raise ValueError(f'{directory}: {error}') from error
+            result['billing_calibration'] = asdict(calibration)
+            breakdown[directory.name] = result
+        run_actors = list(breakdown.values())
+        all_actors.extend(run_actors)
+        output = dict(run=run_name(path), **totals_for(run_actors))
+        output['actor_breakdown'] = {
+            key: actor if details else {k: v for k, v in actor.items() if k != 'requests'}
+            for key, actor in breakdown.items()
+        }
+        runs.append(output)
+    return dict(total=totals_for(all_actors), runs=runs,
+                billing_calibrations=[asdict(calibration) for calibration in calibrations.values()])
 
 
 def main(argv=None):
@@ -590,15 +697,11 @@ def main(argv=None):
     parser.add_argument('runs', metavar='RUN_DIR', nargs='+', type=Path)
     parser.add_argument('--details', action='store_true', help='also emit every foreground attempt and its exact manifest diff')
     args = parser.parse_args(argv)
-    runs, all_actors = [], []
     try:
-        for run in args.runs:
-            output, actors = read_run(run, args.details)
-            runs.append(output)
-            all_actors.extend(actors)
+        output = read_runs(args.runs, args.details)
     except (EvaluationError, OSError, ValueError) as error:
         parser.exit(1, f'{parser.prog}: {error}\n')
-    print(json.dumps(dict(total=totals_for(all_actors), runs=runs), indent=2, sort_keys=True,
+    print(json.dumps(output, indent=2, sort_keys=True,
                      default=lambda value: format(value, 'f') if isinstance(value, Decimal) else None))
     return 0
 
