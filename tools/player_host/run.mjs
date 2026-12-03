@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { link, lstat, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
-import { constants } from 'node:fs';
+import { constants, linkSync, lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
 import { parseWorkingState, serializeWorkingState, WORKING_STATE_MAX_BYTES } from './working-state.mjs';
@@ -63,6 +63,29 @@ async function stageWorkingState(path, state) {
     await discard();
     throw error;
   }
+}
+
+function persistWorkingStateCommit(parent, version, bytes) {
+  const commitsDir = join(parent, 'working-state-commits');
+  const target = join(commitsDir, `v${version}.json`);
+  if (!lstatSync(parent).isDirectory()) throw new HostError('working-state-persist-failed');
+  try { mkdirSync(commitsDir, {mode:0o700}); }
+  catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    if (!lstatSync(commitsDir).isDirectory()) throw new HostError('working-state-persist-failed');
+  }
+  try {
+    lstatSync(target);
+    throw new HostError('working-state-persist-failed');
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  const tmp = mkdtempSync(join(parent, '.player-working-state-'));
+  try {
+    const file = join(tmp, 'pending.json');
+    writeFileSync(file, bytes, {mode:0o600, flag:'wx'});
+    linkSync(file, target);
+  } finally { rmSync(tmp, {recursive:true, force:true}); }
 }
 
 async function pinSources(path, state, session, signal) {
@@ -158,6 +181,7 @@ try {
   if (remaining <= 0) throw new HostError('host-timeout');
   let settlement;
   const result = await runHost({configuration:JSON.parse(route), mcpConfig:JSON.parse(mcp), context, prompt, workingState, workingStateSources,
+    persistWorkingStateCommit:(version, bytes) => persistWorkingStateCommit(dirname(args['--working-state-out']), version, bytes),
     stageWorkingState:state => stageWorkingState(args['--working-state-out'], state), knowledge:JSON.parse(knowledge), knowledgeUpdates:args['--knowledge-updates'] ?? null, finishReserveUsd:args['--finish-reserve-usd'], session:args['--session'], actorId:args['--actor-id'], pendingControlId:args['--pending-control-id'] === 'none' ? null : args['--pending-control-id'], control:process.stdin, model:args['--model'], effort:args['--effort'], timeoutSeconds:remaining, signal:controller.signal, onEvent:event => {
     if (event.type === 'settled') settlement = event;
     else return output(event);

@@ -35,7 +35,7 @@ ROOT =Path(__file__).resolve().parents[1]
 MANIFESTS = ROOT / 'data' / 'evidence'
 EXPECTED = ('enactive.evidenceStore', 'expected')  # local Git configuration: this clone holds the store
 SCHEMA = 'evidence-index/1'
-# Never copied into new seals: builds, credentials, environments, caches, locks and SQLite sidecars.
+# Never copied into new seals: builds, credentials, environments, caches, locks, SQLite sidecars and staging.
 EXCLUDE_NAMES = frozenset({'Cataclysm.app', 'credentials.json', '.env', '.venv', '__pycache__', 'node_modules',
                            '.DS_Store'})
 EXCLUDE_SUFFIXES = ('.lock', '-shm', '-wal')
@@ -69,7 +69,7 @@ def expect_store(root: Path = ROOT) -> None:
 
 
 def excluded(name: str) -> bool:
-    return name in EXCLUDE_NAMES or name.endswith(EXCLUDE_SUFFIXES)
+    return name in EXCLUDE_NAMES or name.endswith(EXCLUDE_SUFFIXES) or name.startswith('.player-working-state-')
 
 
 def listing(root: Path) -> list[str]:

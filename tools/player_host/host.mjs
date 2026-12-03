@@ -15,7 +15,7 @@ import { validateKnowledge, updateDelivery, updateEntry, coverageEntry,
   HISTORY_MODES, redactDeliveryForTelemetry, validKnowledgeResult, versionNumber } from './knowledge.mjs';
 import { advanceWorkingStateCut, applyReflectionBatch, boardEvidence, boardProjection, boardSeeds, BoardError,
   classifySourcePins, emptyWorkingState, evaluateBoard, prepareLifecycleBoard, validateWorkingState,
-  reconcilePendingLifecycleBoard, validateWorkingStatePayload, WORKING_STATE_MAX_BYTES,
+  reconcilePendingLifecycleBoard, serializeWorkingState, validateWorkingStatePayload, WORKING_STATE_MAX_BYTES,
   workingStateSchema, workingStateSha256 } from './working-state.mjs';
 
 export const INPUT_LIMIT_BYTES = 1_048_576;
@@ -945,13 +945,18 @@ export async function runHost(options) {
     return value;
   };
   const commitBoard = (change, cause, request, tool = null, base = workingState.version) => {
+    const bytes = serializeWorkingState(change.state);
+    const sha = sha256Hex(bytes);
+    if (cause === 'cut' || cause === 'reflection') {
+      try { options.persistWorkingStateCommit?.(change.state.version, bytes, cause); }
+      catch { throw new HostError('working-state-persist-failed'); }
+    }
     if (cause === 'reflection') {
       const prior = new Map(workingState.nodes.map(node => [node.id, node.rev]));
       const ids = change.state.nodes.filter(node => node.rev !== prior.get(node.id)).map(node => node.id);
       reflectionCommits.push({version:change.state.version, ids});
     }
     workingState = change.state;
-    const sha = workingStateSha256(workingState);
     emit('working-state-commit', {actor_id:options.actorId, cause, base_version:base, version:workingState.version,
       cut_count:workingState.cut_count, active_count:evaluateBoard(workingState).activeCount,
       tombstone_count:workingState.tombstones.length, changed_nodes:change.changedNodes,
@@ -1590,7 +1595,14 @@ export async function runHost(options) {
           if (reflectionFenced && change) {
             outcome = 'discarded';
             reason = 'fenced';
-          } else if (change) commitBoard(change, 'reflection', job.id, null, snapshot.version);
+          } else if (change) {
+            try { commitBoard(change, 'reflection', job.id, null, snapshot.version); }
+            catch (error) {
+              if (!(error instanceof HostError) || error.reason !== 'working-state-persist-failed') throw error;
+              outcome = 'failed';
+              stop(error.reason);
+            }
+          }
           emit('working-state-reflection', {...summary, request_id:job.id, outcome, reason,
             reserved_usd:job.id === null ? '0' : amountText(job.bound)});
           if (outcome === 'discarded' && job.id !== null) {
@@ -2010,7 +2022,7 @@ export async function runHost(options) {
         {...decision, outcome:'held-back', reason, available_turns:eligible, min_free:cfg.min_free}};
     };
     let canonicalLength;
-    const prepareRequest = async messages => {
+    const prepareRequest = messages => {
       foregroundBoundary ??= Promise.withResolvers();
       // Steering wakes Pi if the accepted command arrived during inference. The host places the
       // canonical control message itself, including when it supersedes a body still in backoff.
@@ -2055,13 +2067,13 @@ export async function runHost(options) {
           reflectionTriggers.add('premise_degraded');
         }
       }
-      knowledge = target;
       const applied = plan.state !== cutState;
       if (applied) {
         commitBoard(plan.state.boardCut, 'cut', null);
         prefixBoard = workingState;
         boundaryKnowledge = lastAnnouncedKnowledge = target;
       }
+      knowledge = target;
       if ((choice.demand.length || applied) && !cutDemand.length) reflectionTriggers.add('cut_pending');
       if (plan.tail?.board) fenceReflection();
       requestBoard = plan.tail?.board ?? prefixBoard;
@@ -2103,8 +2115,11 @@ export async function runHost(options) {
       transformContext:async messages => {
         if (fatal) return messages;
         // Pi requires this hook never to throw/reject. Latch a stop before any fetch.
-        try { return await prepareRequest(messages); }
-        catch { stop('context-projection-failed'); return messages; }
+        try { return prepareRequest(messages); }
+        catch (error) {
+          stop(error instanceof HostError ? error.reason : 'context-projection-failed');
+          return messages;
+        }
       },
       beforeToolCall:({toolCall, args, assistantMessage}) => {
         if (fatal) return {block:true, reason:fatal, terminate:true};

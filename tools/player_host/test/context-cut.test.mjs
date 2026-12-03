@@ -2,13 +2,16 @@
 // uncovered operations, and a cut must still produce a usable player request.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+import { appendFile, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { McpClient } from '@earendil-works/pi-mcp';
 import { board, node, versionIn } from './board-fixture.mjs';
 import { runHost, validateConfiguration } from '../host.mjs';
+import { serializeWorkingState } from '../working-state.mjs';
 import { compactSourceIds, coverageEntry, cutBriefing, cutMarker, substantiveDelta, CUT_DELTA_CHARS, CUT_BRIEFING_ARTICLES, CUT_BRIEFING_CHARS,
   CUT_BRIEFING_FACTS, CUT_BRIEFING_SNIPPET_CHARS, validateKnowledge } from '../knowledge.mjs';
 import { contest, knowledge, listUpdate } from './delivery-scenario.mjs';
@@ -78,11 +81,13 @@ const markerText = payload => payload.messages.map(messageText).find(text => tex
 const cutEvents = events => events.filter(event => event.type === 'context-cut');
 
 async function play(t, playerFetch, {contextCut = imageCut, maxImages = 2, block = 1, onEvent, workingState, routeOverrides, startingKnowledge = knowledge('v1'),
-  prompt = 'Offline mission', toolResults = {}} = {}) {
+  prompt = 'Offline mission', toolResults = {}, persistCommits = false} = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'player-context-cut-'));
   t.after(() => rm(dir, {recursive:true, force:true}));
   const actor = join(dir, 'actors', '001'), list = join(actor, 'knowledge-updates.jsonl');
   await mkdir(actor, {recursive:true});
+  const commits = join(actor, 'working-state-commits');
+  if (persistCommits) await mkdir(commits);
   const configuration = {...route(), context_cut:contextCut, max_context_images:maxImages, context_image_block:block, ...routeOverrides};
   const control = new PassThrough();
   const events = [], payloads = [];
@@ -111,6 +116,10 @@ async function play(t, playerFetch, {contextCut = imageCut, maxImages = 2, block
     await realDelay(1200);
   };
   const result = await runHost({configuration, workingState, knowledge:startingKnowledge, knowledgeUpdates:list,
+    persistWorkingStateCommit:persistCommits ? (version, bytes, cause) => {
+      assert.equal(cause, 'cut');
+      writeFileSync(join(commits, `v${version}.json`), bytes, {flag:'wx'});
+    } : undefined,
     session:sessionId, actorId, pendingControlId:null, control, finishReserveUsd:'0',
     context:'Frozen player guide', prompt, model:model.id, effort:'off', timeoutSeconds:15,
     env:{OFFLINE_TEST_KEY:'fixture-only'}, mcpConfig:{command:process.execPath, args:[], cwd:dir,
@@ -122,7 +131,16 @@ async function play(t, playerFetch, {contextCut = imageCut, maxImages = 2, block
       return playerFetch(payloads.length, {dir, publish, appendCoverage});
     }, onEvent:event => { events.push(event); onEvent?.(event, control); }});
   assert.equal(result.ok, true, JSON.stringify([result.reason,cutEvents(events)]));
-  return {result, events, payloads};
+  return {result, events, payloads, commits};
+}
+
+async function assertPersistedCut({commits, events, result}, cut) {
+  const bytes = await readFile(join(commits, `v${cut.working_state_version}.json`));
+  assert.deepEqual(bytes, Buffer.from(serializeWorkingState(result.workingState)));
+  const commit = events.find(event => event.type === 'working-state-commit' && event.cause === 'cut');
+  assert.equal(commit.version, cut.working_state_version);
+  assert.equal(commit.working_state_sha256, createHash('sha256').update(bytes).digest('hex'));
+  assert.ok(events.indexOf(commit) < events.indexOf(cut));
 }
 
 test('a high-mark cut delivers a bounded briefing, clears stale usage and warning, and keeps the new prefix stable', async t => {
@@ -360,7 +378,7 @@ test('restore permanently disables additional cuts even if later coverage arrive
 });
 
 test('a clipped update can join a cut and use the verified coverage for the adopted version', async t => {
-  const {events, payloads} = await play(t, async (n, {dir, publish}) => {
+  const run = await play(t, async (n, {dir, publish}) => {
     if (n === 3) {
       const huge = knowledge();
       huge.articles[0].lead = 'x'.repeat(600_000);
@@ -369,7 +387,8 @@ test('a clipped update can join a cut and use the verified coverage for the adop
         {...publication(2), actor_id:sessionId});
     }
     return n === 4 ? reply() : observe(n, 1, 9000);
-  });
+  }, {persistCommits:true});
+  const {events, payloads} = run;
   assert.ok(!events.some(event => event.type === 'knowledge-delivery' && event.reason === 'invalid-entry'));
   const [cut] = cutEvents(events);
   assert.deepEqual([cut.request_id, cut.outcome, cut.knowledge_version, cut.covered_through_operation_id, cut.removed_turns],
@@ -379,6 +398,7 @@ test('a clipped update can join a cut and use the verified coverage for the adop
   assert.ok(marker.changes_since.article_changes[0].lead.endsWith('…'));
   assert.equal(marker.uncovered_turns, 0);
   assert.equal(cut.uncovered_turns, 0);
+  await assertPersistedCut(run, cut);
 });
 
 test('cut markers diff from the previous briefing even after mid-segment delivery, and carry the committed Board', async t => {
@@ -471,13 +491,16 @@ test('cut leaves an earlier Board-related ending visible when the replacement om
 
 test('strict-fit rescue advances the Board cut clock at the hard context limit', async t => {
   const workingState = board([node(1,{title:'Continue the bounded plan'})], {version:9,cut_count:9});
-  const {result, events, payloads} = await play(t, async (n, {publish}) => {
+  const run = await play(t, async (n, {publish}) => {
     if (n === 2) await publish(publication(1));
     return n === 3 ? reply() : observe(n, 1, n === 2 ? 98_500 : 16);
-  }, {workingState, maxImages:12, contextCut:{low_mark:95_000, high_mark:99_900, min_free:10}});
-  assert.deepEqual(cutEvents(events).map(event => [event.outcome, event.cut_result]), [['cut', 'rescue']]);
+  }, {workingState, maxImages:12, contextCut:{low_mark:95_000, high_mark:99_900, min_free:10}, persistCommits:true});
+  const {result, events, payloads} = run;
+  const cuts = cutEvents(events);
+  assert.deepEqual(cuts.map(event => [event.outcome, event.cut_result]), [['cut', 'rescue']]);
   assert.equal(result.workingState.cut_count, 10);
   assert.ok(markerText(payloads[2]));
+  await assertPersistedCut(run, cuts[0]);
 });
 
 test('an accepted orderly stop fences new cuts and remains visible after an earlier cut', async t => {

@@ -70,6 +70,19 @@ other than the request ID, or Board or historical prose.
 | `other_semantic` | The batch was otherwise rejected during validation or application, such as for an unknown endpoint or a Board capacity limit. |
 | `fenced` | The host closed the sent fork under a lifecycle or external control fence. |
 
+### Working-state commit evidence
+
+In telemetry version 14, `working-state-commit.working_state_sha256` for a
+`cut` or `reflection` hashes the exact canonical UTF-8 bytes in
+`working-state-commits/v<version>.json`. An applied `context-cut` refers to
+the same file through `working_state_version`, even if the next request stops
+before fetch. A held cut writes no file. On a persistence failure, the host
+settles with `working-state-persist-failed` before emitting the corresponding
+commit or cut event. A failed reflection still closes its accounting and records
+`outcome: "failed"` with `reason: null`; settlement carries the stop reason.
+This private directory follows the [Strategic Board contract](player-host.md#strategic-board).
+Evidence readers report absence in older telemetry version 14 runs as `not recorded`.
+
 Terminal `working_state_sha256` is the 64-lowercase-hex SHA-256 of the exact compact
 actor-final file. The terminal events copy verbatim into the actor driver receipt,
 the run receipt and the watch-terminal custodian receipt. The
@@ -113,9 +126,10 @@ eviction and any new tail notice.
   `min_free`. Holds are edge-reported once on entering a `(reason, coverage_frontier)`
   state while cut pressure remains armed (a restore clears cut pressure and emits no
   `held-back` event). The reason is `uncovered` when no surviving turn is eligible,
-  `below-min-free` when eligible covered turns are below `min_free`, or
+  `below-min-free` when eligible covered turns are below `min_free`,
   `insufficient-cover` when no candidate prefix meets targets and even the full covered
-  prefix (`k = E`) does not fit and strictly reduce estimated tokens.
+  prefix (`k = E`) does not fit and strictly reduce estimated tokens, or
+  `working-state-cut-invalid` when advancing the Board's cut clock fails Board validation.
   `available_turns` is zero for `uncovered`, and the eligible turn count otherwise.
 
 ### Context manifest

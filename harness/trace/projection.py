@@ -85,7 +85,7 @@ TOOL_ARGUMENTS = {
 RESULT_FIELDS = ('schema', 'operation_id', 'kind', 'status', 'reason', 'id', 'error', 'submission')
 NEVER = ('actor.json', 'route.json', 'mcp.json', 'mcp-template.json', 'host-process.json', 'frozen.json',
          'agenda.json', 'agenda-final.json', 'working-state.json', 'working-state-final.json',
-         'working-state-provenance.json', 'source-index.json',
+         'working-state-provenance.json', 'working-state-commits', 'source-index.json',
          'driver-receipt.json', 'host-stderr.log', 'host.jsonl (raw)', 'custodian-*', 'native-*', 'viewer-*',
          'watch-*', 'receipt.json', 'started.json', 'ready.json', 'target.json', 'orderly-stop.json',
          'session.sqlite3 (raw)', 'manifest.json (raw run package)')

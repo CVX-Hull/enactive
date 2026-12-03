@@ -317,6 +317,22 @@ monotonically and are never reused. The host increments the document generation
 on each applied cut or modifying commit and increments revisions on affected
 nodes and structural incidences. Situation has its own revision.
 
+For `player-host/14`, the host writes intermediate `cut` and `reflection`
+commits to `working-state-commits/v<version>.json` beside `--working-state-out`.
+The directory is created with mode `0700` and each file with mode `0600`. Each
+file holds the exact compact canonical `player-working-state/1` UTF-8 bytes
+without a trailing LF. The host publishes the file atomically, once per version,
+before changing the Board or emitting commit or applied-cut telemetry. A write
+failure, including a symlink at the output parent or commit directory or an
+existing target, stops the host with `working-state-persist-failed`.
+`working-state-final.json` is the sole lifecycle Board output for handoff and
+finish, including same-version confirmations.
+
+The intermediate directory serves only as private evidence. Admission, driver,
+control and player paths do not read it, and curator snapshots and projections
+exclude it. Evidence readers report its absence in older `player-host/14` runs
+as `not recorded`. See the [telemetry binding](player-host-telemetry.md#working-state-commit-evidence).
+
 Terminal nodes carry integer `terminal_cut` (null when unfinished or reopened),
 even when their tombstones have been evicted. Applied cuts are the age clock.
 Starting at two cuts old, prune expired terminal nodes bottom-up and carry their
