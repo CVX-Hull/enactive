@@ -155,9 +155,9 @@ function narration(content) {
 
 // OpenAI's SDK throws on an SSE error before Pi can observe the event. Inspect the
 // framing before passing the original bytes through, retaining only the event position.
-function observeFlexStream(response, onRateLimit) {
+async function observeFlexStream(response, onRateLimit, inspectSignal) {
   const decoder = new TextDecoder();
-  let pending = '', precedingEvents = 0, ended = false, skipLeadingLF = false;
+  let pending = '', precedingEvents = 0, ended = false, skipLeadingLF = false, preOutputRateLimit = false;
   function observe(text) {
     if (ended || !text) return;
     const searchFrom = Math.max(0, pending.length - 1);
@@ -183,6 +183,8 @@ function observeFlexStream(response, onRateLimit) {
         const error = event?.error;
         if (object(error) && (error.code === 429 || error.metadata?.error_type === 'rate_limit_exceeded')) {
           onRateLimit(precedingEvents);
+          preOutputRateLimit = precedingEvents === 0 &&
+            !['choices', 'delta', 'content', 'tool_calls'].some(key => Object.hasOwn(event, key));
         }
         ended = true;
       } else precedingEvents++;
@@ -197,7 +199,27 @@ function observeFlexStream(response, onRateLimit) {
     },
     flush() { observe(decoder.decode() + '\n\n'); },
   }));
-  return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+  const wrapped = stream => new Response(stream, { status: response.status, statusText: response.statusText,
+    headers: response.headers });
+  if (!inspectSignal) return { response: wrapped(body), preOutputRateLimit: false };
+
+  // Only the eligible retry path peeks. Read until the first data frame is classified,
+  // keeping the untouched bytes queued for the SDK if this request should continue.
+  const [peek, pass] = body.tee();
+  const reader = peek.getReader();
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  inspectSignal.addEventListener('abort', cancel, { once: true });
+  if (inspectSignal.aborted) cancel();
+  try {
+    while (!ended && precedingEvents === 0 && !(await reader.read()).done) { /* pull more data */ }
+  } catch (error) {
+    void pass.cancel().catch(() => {});
+    throw error;
+  } finally {
+    inspectSignal.removeEventListener('abort', cancel);
+    cancel();
+  }
+  return { response: wrapped(pass), preOutputRateLimit };
 }
 
 // These are diagnostic signatures from the pinned SDK, never authority to retry or accept a result.
@@ -233,8 +255,10 @@ export async function runCurator(options) {
   const effort = configuration.effort;
   const textOnly = Boolean(configuration.text_only);
   const maxRetries = textOnly ? 0 : 1;
+  const retryFlexSse = !textOnly && configuration.service_tier === 'flex' && env.CURATOR_LIVE_INGESTION === '1';
   const maxRetryDelayMs = MAX_RETRY_DELAY_MS[configuration.service_tier];
   let agent, fatal, finished, spendRefused = false, flexDeferred = false, streamRateLimitAt;
+  let usedFlexSseRetry = false;
   let requests = 0, toolCalls = 0, requestId, requestTimer, inFlight = false;
   let appliedServiceTier, appendedImages = 0, lastRequestPayloadBytes = 0, pendingAppendedBytes = 0;
   const seenImageHashes = new Map();
@@ -394,7 +418,9 @@ export async function runCurator(options) {
       max_output_tokens: model.maxTokens, context_window: model.contextWindow, request_timeout_seconds: configuration.request_timeout_seconds,
       wall_seconds: configuration.wall_seconds, max_context_images: configuration.max_context_images,
       provider_routing: structuredClone(model.compat.openRouterRouting), tools: tools.map(tool => tool.name) });
-    const wallTimer = setTimeout(() => stop('host-timeout'), configuration.wall_seconds * 1000);
+    const wallMs = configuration.wall_seconds * 1000;
+    const wallDeadline = started + wallMs;
+    const wallTimer = setTimeout(() => stop('host-timeout'), Math.max(0, wallDeadline - performance.now()));
     options.signal?.addEventListener('abort', () => stop('cancelled'), { once: true });
     if (options.signal?.aborted) stop('cancelled');
     try {
@@ -430,17 +456,19 @@ export async function runCurator(options) {
             streamRateLimitAt = undefined;
             let generationId;
             clearTimeout(requestTimer);
-            requestTimer = setTimeout(() => stop('request-timeout'), configuration.request_timeout_seconds * 1000);
+            const requestMs = configuration.request_timeout_seconds * 1000;
+            const requestDeadline = performance.now() + requestMs;
+            requestTimer = setTimeout(() => stop('request-timeout'), requestMs);
             const signal = AbortSignal.any([streamOptions?.signal, stopped.signal].filter(Boolean));
             const actualFetch = options.fetch ?? globalThis.fetch;
             const observedFetch = (url, init) => {
               let attempt = 0;
-              const retry = (id, headers) => {
+              const retry = (id, headers, failure = requestFailure({ stopReason: 'error' }, httpStatus, providerChunks, sawFinish, false)) => {
                 if (requests >= configuration.max_requests) { stop('request-limit'); throw new HostError(fatal); }
                 inFlight = false;
                 emit('request-end', { request_id: id, status: httpStatus ?? null, stop_reason: 'error', retry: true,
                   applied_service_tier: appliedServiceTier ?? null,
-                  failure: requestFailure({ stopReason: 'error' }, httpStatus, providerChunks, sawFinish, false) });
+                  failure });
                 // Only host-selected classes reach the SDK's abortable wait.
                 const error = new Error('retryable-provider');
                 error.status = undefined;
@@ -488,7 +516,21 @@ export async function runCurator(options) {
                 if (flexCapacity) flexDeferred = true;
                 if (httpStatus === 200 && configuration.service_tier === 'flex' && !proxySpendRefusal && response.body
                     && /^text\/event-stream\s*(?:;|$)/i.test(response.headers.get('content-type') ?? '')) {
-                  return observeFlexStream(response, position => { streamRateLimitAt = position; });
+                  const canRetry = retryFlexSse && !usedFlexSseRetry && attempt <= maxRetries
+                    && requests < configuration.max_requests && response.headers.get('x-should-retry') !== 'false';
+                  const observed = await observeFlexStream(response, position => { streamRateLimitAt = position; },
+                    canRetry ? signal : undefined);
+                  if (canRetry && observed.preOutputRateLimit && !signal.aborted && !fatal) {
+                    const delayMs = 5000 + Math.floor(Math.random() * 5001);
+                    if (performance.now() + delayMs < Math.min(wallDeadline, requestDeadline)) {
+                      usedFlexSseRetry = true;
+                      streamRateLimitAt = undefined;
+                      void observed.response.body.cancel().catch(() => {});
+                      retry(id, new Headers({ 'retry-after-ms': String(delayMs) }),
+                        { kind: 'flex-capacity-deferred', phase: 'stream-error' });
+                    }
+                  }
+                  return observed.response;
                 }
                 return response;
               }, { maxRetries, maxRetryDelayMs, signal });

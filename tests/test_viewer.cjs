@@ -554,6 +554,41 @@ test('a run without a trace is an honest blank in Memory and Curator, and its ba
   } finally { await page.close(); }
 });
 
+test('Curator identifies tier escalation and released reservations in the session drawer', {timeout: 30000}, async () => {
+  const page = await openPage(`${fx.url}#watch`, {width: 1440});
+  try {
+    await S.ready(page);
+    const escalated = 'session-w-001-1-40';
+    const deferred = 'session-h-002-1';
+    await page.setRequestInterception(true);
+    page.on('request', async request => {
+      const route = new URL(request.url()).pathname;
+      if (!/\/curator(?:\/session\/[^/]+)?$/.test(route)) return request.continue();
+      const body = await (await fetch(request.url())).json();
+      const annotate = row => Object.assign(row, {requested_service_tier: 'default', applied_service_tiers: ['default'],
+        escalation_reason: 'consecutive-flex-deferrals'});
+      if (route.endsWith('/curator')) annotate(body.sessions.find(row => row.id === escalated));
+      else if (body.session.id === escalated) annotate(body.session);
+      else if (body.session.id === deferred) {
+        const row = body.ledger.find(entry => entry.response_error?.code === 429);
+        Object.assign(row, {charged: '0', provider_refused: true});
+      }
+      return request.respond({status: 200, contentType: 'application/json', body: JSON.stringify(body)});
+    });
+    await go(page, '#curator');
+    await S.until(page, id => document.querySelector(`[data-session="${id}"] [title="Consecutive Flex deferrals"]`), escalated);
+    await page.click(`[data-session="${escalated}"] button`);
+    await S.until(page, () => document.querySelector('#cur-session-drawer dl'));
+    assert.match(await flat(page, '#cur-session-drawer'), /Requested tier default Applied tiers default Escalation reason Consecutive Flex deferrals/);
+    await page.keyboard.press('Escape');
+    await S.until(page, () => !document.querySelector('#cur-session-drawer'));
+    await page.click(`[data-session="${deferred}"] button`);
+    await S.until(page, () => document.querySelector('#cur-ledger td'));
+    assert.match(await flat(page, '#cur-ledger'), /200 429 \/ rate_limit_exceeded \$0\.00 · released/);
+    assert.deepEqual(page.problems, []);
+  } finally { await page.close(); }
+});
+
 test('Curator: operations, sessions with a detail drawer, honest limits and run-filtered verdicts', {timeout: 45000}, async () => {
   const page = await openPage(`${fx.url}#curator`, {width: 1440});
   try {
@@ -562,7 +597,7 @@ test('Curator: operations, sessions with a detail drawer, honest limits and run-
     assert.equal(await page.$eval('#app section[data-view]', n => n.getAttribute('aria-label')), 'Curator');
     assert.match(await flat(page, '#cur-runner'), /Coverage & runner stopped for the rest of the admission curator-runner-status\/2 Cadence 20 \/ 60 steps Lag 20 operations Backlog 20 steps Latest version v7 → Memory Confirmed v6 → Memory/);
     assert.match(await flat(page, '#cur-spend'), /\$1\.23 proxy-accounted · 4\/5 settled incomplete Ingestion \$0\.98 · 3 sessions Interleaved hygiene \$0\.25 · 2 sessions Hygiene share 20\.6% Tiers applied flex 4 · default 1 Flex 429 deferrals 1/);
-    assert.match(await flat(page, '#cur-limits'), /^Run cap \$5\.00 Session cap \$1\.00 Service tier flex Deferral limit 3 Hygiene share cap 40%$/);
+    assert.match(await flat(page, '#cur-limits'), /^Run cap \$5\.00 Session cap \$1\.00 Service tier flex Hygiene share cap 40%$/);
     assert.match(await flat(page, '#cur-hygiene'), /2 passes 0 consecutive failures · 0 failed in all Enabled yes Host wall watch 7 m 00 s Pass cap \$0\.20/);
     // The sessions table is above the fold.
     assert.ok(await page.$eval('#cur-sessions', n => n.getBoundingClientRect().top < innerHeight));

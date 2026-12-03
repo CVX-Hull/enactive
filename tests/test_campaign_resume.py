@@ -168,7 +168,7 @@ def test_resume_builds_preflighted_package_with_exact_three_lane_accounting(tmp_
     put(out / 'grooming-summary.json', dict(schema='curator-boundary-grooming/2',
         run=args.run.name, status='failed', summary=summary.relative_to(out).as_posix()))
     config_path = tmp_path / 'config.json'
-    put(config_path, dict(schema='curator-runner-config/2', knowledge_root=str(args.knowledge_root),
+    put(config_path, dict(schema='curator-runner-config/3', knowledge_root=str(args.knowledge_root),
                           arm='terra', cap_usd='0.2'))
     args.curator_config, args.grooming = config_path, [out]
     with git():
@@ -785,12 +785,12 @@ def test_supervisor_enforces_frozen_curator_config_on_resumed_packages(tmp_path,
         resume.build_resume(args, root=tmp_path)
     # Package built with no --curator-config must refuse any --curator-runner.
     extra_cfg = tmp_path / '.runtime' / 'other-curator.json'
-    put(extra_cfg, dict(schema='curator-runner-config/2'))
+    put(extra_cfg, dict(schema='curator-runner-config/3'))
     with pytest.raises(ValueError, match='no frozen curator-runner-config.json'):
         run_supervised(args.out, curator_runner=extra_cfg)
     # If a frozen config is present, mismatched bytes must be refused before launch.
     frozen_cfg = args.out / 'curator-runner-config.json'
-    put(frozen_cfg, dict(schema='curator-runner-config/2', arm='terra'))
+    put(frozen_cfg, dict(schema='curator-runner-config/3', arm='terra'))
     with pytest.raises(ValueError, match='differs from the resumed package'):
         run_supervised(args.out, curator_runner=extra_cfg)
 

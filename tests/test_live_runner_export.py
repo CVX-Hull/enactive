@@ -21,6 +21,7 @@ def test_session_forwards_provider_error_alongside_terminal_proxy_stop(tmp_path,
     sessions.tools = object()
     sessions.config_path = sessions.config_dir = sessions.model_config = None
     sessions.prices = live_runner.shadow.load_prices(live_runner.shadow.DEFAULT_PRICES)
+    sessions.sse_release_budget = live_runner.SseReleaseBudget()
     sessions.spent = Decimal(0)
     sessions.config = dict(cap=Decimal(1), session_cap=None, arm='terra', upstream='fixture',
                            host=dict(wall_seconds=1, max_output_tokens=100))
@@ -90,15 +91,15 @@ def test_trace_keeps_the_read_identifier_mode():
 def test_runner_limits_record_configured_caps_and_hygiene_bounds_as_exact_strings(tmp_path):
     config = tmp_path/'runner.json'
     config.write_text(json.dumps(dict(
-        schema='curator-runner-config/2', knowledge_root=str(tmp_path/'runtime'/'knowledge'/'live'), arm='terra',
+        schema='curator-runner-config/3', knowledge_root=str(tmp_path/'runtime'/'knowledge'/'live'), arm='terra',
         cap_usd='4.00', session_cap_usd='0.60', service_tier='flex',
         hygiene=dict(pass_cap_usd='0.25', max_spend_share='0.05', wall_seconds=120))))
     limits = live_runner.limits(live_runner.read_config(config, tmp_path/'runtime'))
     assert limits == dict(
-        cap_usd='4.00', session_cap_usd='0.60', service_tier='flex', flex_deferral_limit=live_runner.FLEX_DEFERRALS,
+        cap_usd='4.00', session_cap_usd='0.60', service_tier='flex',
         hygiene=dict(enabled=True, min_windows=3, max_unexamined_steps=25, pass_cap_usd='0.25',
                      max_spend_share='0.05', max_requests=8, wall_seconds=120, host_wall_seconds=90,
                      max_consecutive_failures=2))
-    config.write_text(json.dumps(dict(schema='curator-runner-config/2', arm='terra', cap_usd='1',
+    config.write_text(json.dumps(dict(schema='curator-runner-config/3', arm='terra', cap_usd='1',
                                       knowledge_root=str(tmp_path/'runtime'/'knowledge'/'live'))))
     assert live_runner.limits(live_runner.read_config(config, tmp_path/'runtime'))['session_cap_usd'] is None

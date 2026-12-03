@@ -200,17 +200,66 @@ ERROR_TYPES = frozenset({'context_length_exceeded', 'max_tokens_exceeded', 'toke
                          'image_download_failed'})
 
 
+def _error_details(event: object) -> dict | None:
+    error = event.get('error') if isinstance(event, dict) else None
+    if not isinstance(error, dict):
+        return None
+    metadata = error.get('metadata')
+    kind = metadata.get('error_type') if isinstance(metadata, dict) else None
+    code = error.get('code')
+    return dict(kind='provider-error-event', error_type=kind if isinstance(kind, str) and kind in ERROR_TYPES else None,
+                error_code=code if type(code) is int and 100 <= code <= 599 else None)
+
+
 def _openrouter_error(body: bytes) -> dict | None:
-    for event in response_events(body, strict=True):
-        error = event.get('error')
-        if not isinstance(error, dict):
+    return next((details for event in response_events(body, strict=True)
+                 if (details := _error_details(event)) is not None), None)
+
+
+def _zero_output_rate_limit(body: bytes) -> dict | None:
+    """Certify a complete first SSE error event with only an optional DONE after it."""
+    def checked_object(pairs):
+        obj = dict(pairs)
+        if (len(obj) != len(pairs) or obj.get('usage') is not None
+                or obj.keys() & {'choices', 'delta', 'content', 'tool_calls', 'applied_service_tier', 'service_tier'}):
+            raise ValueError('ambiguous or billable SSE event')
+        return obj
+
+    def invalid_constant(_value):
+        raise ValueError('invalid JSON constant')
+
+    text = body.decode('utf-8-sig').replace('\r\n', '\n').replace('\r', '\n')
+    details = None
+    done = False
+    frames = text.split('\n\n')
+    for index, frame in enumerate(frames):
+        data = []
+        for line in frame.split('\n'):
+            if not line or line.startswith(':'):
+                continue
+            field, _, value = line.partition(':')
+            if field == 'data':
+                data.append(value.removeprefix(' '))
+            elif field not in ('event', 'id', 'retry'):
+                return None
+        if not data:
             continue
-        metadata = error.get('metadata')
-        kind = metadata.get('error_type') if isinstance(metadata, dict) else None
-        code = error.get('code')
-        return dict(kind='provider-error-event', error_type=kind if isinstance(kind, str) and kind in ERROR_TYPES else None,
-                    error_code=code if isinstance(code, int) and not isinstance(code, bool) and 100 <= code <= 599 else None)
-    return None
+        if done or index == len(frames) - 1:
+            return None  # no data after DONE or in a frame left unterminated at EOF
+        document = '\n'.join(data)
+        if document == '[DONE]':
+            done = True
+            continue
+        if details is not None:
+            return None
+        try:
+            event = json.loads(document, object_pairs_hook=checked_object, parse_constant=invalid_constant)
+        except json.JSONDecodeError:
+            return None
+        details = _error_details(event)
+        if details is None or (details['error_code'] != 429 and details['error_type'] != 'rate_limit_exceeded'):
+            return None
+    return details
 
 
 OPENROUTER = Provider(
@@ -220,4 +269,4 @@ OPENROUTER = Provider(
     frozenset({'text', 'image_url', 'function', 'reasoning.text', 'reasoning.summary', 'reasoning.encrypted'}),
     tool_refusal=_openrouter_tool, cost=_openrouter_cost, request_refusal=_openrouter_request,
     affinity_header='x-session-id', response_error=_openrouter_error, prompt_bound=_openrouter_prompt_bound,
-    suffix_bound=suffix_prompt_bound, **COMMON)
+    suffix_bound=suffix_prompt_bound, zero_output_rate_limit=_zero_output_rate_limit, **COMMON)

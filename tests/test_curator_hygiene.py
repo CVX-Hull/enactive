@@ -381,7 +381,7 @@ def test_live_runner_hygiene_check_pins_records_and_provenance(tmp_path, monkeyp
             return 'fixture ended'
 
     repo = Repository()
-    config = dict(knowledge_root=tmp_path, upstream='stand-in', settings={}, hygiene=None)
+    config = dict(knowledge_root=tmp_path, upstream='stand-in', settings={}, hygiene=None, flex_escalation=None)
     monkeypatch.setattr(live_runner, 'read_config', lambda *_: config)
     monkeypatch.setattr(live_runner, 'Repository', lambda *_: repo)
     monkeypatch.setattr(live_runner, 'journal', lambda *_: None)

@@ -529,6 +529,95 @@ test('Flex observes an error after a normal chunk across response boundaries', a
     { kind: 'flex-capacity-deferred', phase: 'stream-error' });
 });
 
+const liveEnv = { CURATOR_PROXY_URL: 'http://127.0.0.1:41999', CURATOR_PROXY_TOKEN: TOKEN, CURATOR_LIVE_INGESTION: '1' };
+const flexConfiguration = () => ({ ...configuration(), service_tier: 'flex', request_timeout_seconds: 20 });
+
+function streamRateLimit({ before = '', headers = {}, fields = {} } = {}) {
+  const error = { message: 'capacity briefly unavailable', code: 429, metadata: { error_type: 'rate_limit_exceeded' } };
+  return new Response(before + ': queued\n\ndata: ' + JSON.stringify({ error, ...fields }) + '\n\ndata: [DONE]\n\n',
+    { headers: { 'content-type': 'text/event-stream', ...headers } });
+}
+
+test('live Flex ingestion retries one byte-identical pre-output SSE request after 5–10 seconds of jitter', async t => {
+  for (const [draw, delay] of [[0, 5000], [0.99999, 10000]]) await t.test(`jitter selects ${delay} ms`, async sub => {
+    sub.mock.method(Math, 'random', () => draw);
+    const wait = [];
+    const schedule = globalThis.setTimeout;
+    sub.mock.method(globalThis, 'setTimeout', (callback, ms, ...args) => {
+      if (ms === delay) { wait.push(ms); return schedule(callback, 0, ...args); }
+      return schedule(callback, ms, ...args);
+    });
+    const { result, events, payloads } = await session(sub, [streamRateLimit(), sse([['finish', { summary: 'ok' }]])],
+      { configuration: flexConfiguration(), env: liveEnv });
+    assert.deepEqual(wait, [delay]);
+    assert.deepEqual([result.reason, result.requests], ['finished', 2]);
+    assert.equal(payloads[0].raw_body, payloads[1].raw_body);
+    const [retried, finished] = events.filter(e => e.type === 'request-end');
+    assert.deepEqual([retried.status, retried.retry, retried.failure], [200, true,
+      { kind: 'flex-capacity-deferred', phase: 'stream-error' }]);
+    assert.equal(finished.retry, undefined);
+  });
+});
+
+test('live Flex permits just one SSE retry across the session and still diagnoses the last 429', async t => {
+  t.mock.method(Math, 'random', () => 0);
+  const schedule = globalThis.setTimeout;
+  const waits = [];
+  t.mock.method(globalThis, 'setTimeout', (callback, ms, ...args) => {
+    if (ms === 5000) { waits.push(ms); return schedule(callback, 0, ...args); }
+    return schedule(callback, ms, ...args);
+  });
+  for (const replies of [
+    [streamRateLimit(), streamRateLimit()],
+    [streamRateLimit(), sse([['list_dir', {}]]), streamRateLimit()],
+  ]) {
+    const { result, events } = await session(t, replies, { configuration: flexConfiguration(), env: liveEnv });
+    assert.deepEqual([result.reason, result.requests], ['flex-capacity-deferred', replies.length]);
+    const ends = events.filter(e => e.type === 'request-end');
+    assert.equal(ends.filter(e => e.retry).length, 1);
+    assert.deepEqual(ends.at(-1).failure, { kind: 'flex-capacity-deferred', phase: 'stream-error' });
+  }
+  assert.deepEqual(waits, [5000, 5000]);
+});
+
+test('ineligible SSE requests finish with no retry wait', async t => {
+  const cases = [
+    ['hygiene', { text_only: true, max_context_images: 0 }, {}, liveEnv],
+    ['non-live session', {}, {}, undefined],
+    ['veto header', {}, { headers: { 'x-should-retry': 'false' } }, liveEnv],
+    ['output before the error', {}, { before: 'data: {"id":"gen-test","choices":[{"index":0,"delta":{"content":"already streamed"}}]}\n\n' }, liveEnv],
+    ['delta in the error event', {}, { fields: { delta: { content: 'already generated' } } }, liveEnv],
+    ['no request slot', { max_requests: 1 }, {}, liveEnv],
+    ['wall deadline', { wall_seconds: 4 }, {}, liveEnv],
+    ['request deadline', { request_timeout_seconds: 4 }, {}, liveEnv],
+  ];
+  for (const [name, config, response, env] of cases) await t.test(name, async sub => {
+    const { result, events } = await session(sub, [streamRateLimit(response)],
+      { configuration: { ...flexConfiguration(), ...config }, env });
+    assert.deepEqual([result.reason, result.requests], ['flex-capacity-deferred', 1]);
+    assert.ok(events.every(e => !e.retry));
+    assert.deepEqual(events.find(e => e.type === 'request-end').failure,
+      { kind: 'flex-capacity-deferred', phase: 'stream-error' });
+  });
+});
+
+test('cancelling during live Flex SSE backoff prevents the second request', async t => {
+  const controller = new AbortController();
+  const schedule = globalThis.setTimeout;
+  t.mock.method(Math, 'random', () => 0);
+  let waiting = false;
+  t.mock.method(globalThis, 'setTimeout', (callback, ms, ...args) => {
+    if (ms === 5000) { waiting = true; queueMicrotask(() => controller.abort()); }
+    return schedule(callback, ms, ...args);
+  });
+  const { result, events } = await session(t, [streamRateLimit()], {
+    configuration: flexConfiguration(), env: liveEnv, signal: controller.signal,
+  });
+  assert.ok(waiting);
+  assert.deepEqual([result.reason, result.requests], ['cancelled', 1]);
+  assert.equal(events.filter(e => e.retry).length, 1);
+});
+
 test('read tools stay inside the workspace, refuse links and binary files', async t => {
   const root = await workspace(t);
   const outside = await mkdtemp(join(tmpdir(), 'curator-outside-'));

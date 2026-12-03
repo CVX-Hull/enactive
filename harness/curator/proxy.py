@@ -23,13 +23,13 @@ The dollar cap is enforced by reservation:
   reservation would exceed the cap is refused.
 - **Settle.** Afterwards it settles at the reported usage. The response is read to the end
   even if the client has gone, so usage is not lost.
-- **Refused requests cost nothing.** A response with an HTTP error status that was read to
-  its end and carries no usage counts at zero and releases its reservation; the provider
-  is trusted not to have billed a request it refused.
+- **Release proven refusals.** An HTTP error without usage releases its reservation after
+  clean transport and accounting, regardless of content type. An identity-encoded Flex
+  HTTP 200 SSE response can also release its reservation when the adapter certifies a
+  zero-output rate limit, within the session and admission limits.
 - **Fail closed.** Every other response without usage keeps the whole reservation: a 200, a
-  stream cut after it began, a timeout and a transport failure. A 200 without usage revokes
-  the session token unless a fully read Flex stream reports a rate-limit error without
-  accounting or transport errors. A charge above its reservation is a breach and revokes.
+  stream cut after it began, a timeout and a transport failure. A 200 without usage or a proven
+  refusal revokes the token. A charge above its reservation is a breach and revokes.
 
 Every request is appended to the proxy's ledger, without the key or token. Prices are a frozen
 input supplied by the caller (with their source and date), never a default.
@@ -61,6 +61,8 @@ MAX_RESPONSE = 32 << 20
 READ_TIMEOUT = 30
 CLOSE_TIMEOUT = 5.0
 MAX_CONCURRENT = 8
+SSE_RELEASES_PER_SESSION = 2
+SSE_RELEASES_PER_ADMISSION = 12
 # Headers every provider receives from the host; `Provider.forward_headers` adds its own.
 FORWARD_HEADERS = frozenset({'content-type', 'accept', 'user-agent'})
 
@@ -126,6 +128,7 @@ class Provider:
     response_error: Callable[[bytes], dict | None] = no_response_error  # safe provider-specific classifications only
     prompt_bound: Callable[[str, bytes, object], int] | None = None
     suffix_bound: Callable[[str, list, object], int] | None = None
+    zero_output_rate_limit: Callable[[bytes], dict | None] | None = None
 
     def __post_init__(self):
         # The proxy sets these itself; a provider must not let the host's values through.
@@ -319,13 +322,28 @@ def usage_events(body: bytes):
                 break
 
 
+class SseReleaseBudget:
+    """Shared between the proxies of one admission, including hygiene."""
+
+    def __init__(self, used: int = 0):
+        self._remaining = max(0, SSE_RELEASES_PER_ADMISSION - used)
+        self._lock = threading.Lock()
+
+    def take(self) -> bool:
+        with self._lock:
+            if self._remaining <= 0:
+                return False
+            self._remaining -= 1
+            return True
+
+
 class ModelProxy:
     """One proxy per session. `upstream` is the provider base URL (https in use; http only in tests)."""
 
     def __init__(self, *, provider: Provider, upstream: str, key: str, prices: dict[str, Price],
                  cap_usd: Decimal, ledger: Path, max_output_tokens: int = 64_000,
                  betas: frozenset[str] = frozenset(), routing: dict | None = None,
-                 upstream_timeout: float = 960.0):
+                 upstream_timeout: float = 960.0, sse_release_budget: SseReleaseBudget | None = None):
         parts = urlsplit(upstream)
         if parts.scheme not in ('https', 'http') or not parts.hostname or parts.path not in ('', '/'):
             raise ValueError('Upstream must be a bare http(s) origin')
@@ -349,6 +367,8 @@ class ModelProxy:
         self.revoked = False
         self.breaches = 0
         self._lock = threading.Lock()
+        self._sse_release_budget = sse_release_budget if sse_release_budget is not None else SseReleaseBudget()
+        self._sse_releases = 0
         self._settled_prefix: tuple[int, list[bytes], bytes] | None = None
         self._ledger_lock = threading.Lock()  # blocked disk I/O must not prevent bounded accounting shutdown
         self._condition = threading.Condition(self._lock)
@@ -398,7 +418,7 @@ class ModelProxy:
     def _settle(self, reservation: Decimal, actual: Decimal | None, status: int, *,
                 request: dict, usage: dict | None, error: str | None,
                 accounting_error: str | None, response_error: dict | None = None,
-                streamed: bool = False) -> tuple[Decimal, bool, str | None]:
+                sse_refusal: bool = False, sse_rate_limit: bool = False) -> tuple[Decimal, bool, str | None, bool]:
         """Charge the actual cost (or the reservation when unknown). Fail closed on surprises.
 
         A provider refusal passes an actual cost of zero, so it releases its reservation and revokes nothing.
@@ -406,9 +426,18 @@ class ModelProxy:
         settlement_error = None
         if actual is not None and (not actual.is_finite() or actual < 0):
             actual, settlement_error = None, 'invalid-cost'
-        charge = reservation if actual is None else actual
         breach = actual is not None and actual > reservation
         with self._lock:
+            sse_released = (sse_refusal and actual is None and usage is None and error is None
+                            and accounting_error is None and settlement_error is None
+                            and self._sse_releases < SSE_RELEASES_PER_SESSION and self._sse_release_budget.take())
+            if sse_released:
+                self._sse_releases += 1
+            charge = reservation if actual is None else actual
+            if sse_released:
+                charge = Decimal(0)
+            elif sse_rate_limit:
+                charge = max(reservation, charge)
             # Validate the arithmetic before releasing any reservation. Unrepresentable provider
             # figures are uncertain charges, not permission to continue with a partially updated cap.
             try:
@@ -418,13 +447,7 @@ class ModelProxy:
                 spent = self.spent + charge
             self.reserved -= reservation
             self.spent = spent
-            flex_rate_limited = (
-                status == 200 and streamed and request.get('service_tier') == 'flex' and usage is None
-                and error is None and accounting_error is None and settlement_error is None and not breach
-                and response_error is not None and response_error.get('kind') == 'provider-error-event'
-                and (response_error.get('error_code') == 429 or response_error.get('error_type') == 'rate_limit_exceeded')
-            )
-            if breach or settlement_error or (actual is None and status == 200 and not flex_rate_limited):
+            if breach or settlement_error or (actual is None and status == 200 and not sse_released):
                 self.revoked = True
             self.breaches += breach
             messages = request.get('messages')
@@ -434,7 +457,7 @@ class ModelProxy:
                 if prompt_tokens is not None and prompt_tokens > 0:
                     self._settled_prefix = (prompt_tokens, [canonical_bytes(message) for message in messages],
                                             _prompt_header(request))
-        return charge, breach, settlement_error
+        return charge, breach, settlement_error, sse_released
 
     def _record(self, **entry):
         entry['time'] = time.time()
@@ -537,6 +560,8 @@ class ModelProxy:
                     return self.refuse(429, reservation, model=model, **receipt)
                 status, received, actual, error = 502, b'', None, None
                 self.upstream_status = None
+                self.upstream_is_sse = False
+                self.upstream_clean = False
                 try:
                     status, received = self.forward(path, body, [b for b in betas if b in proxy.betas])
                 except Exception as exc:  # noqa: BLE001 - every failure settles below and fails closed
@@ -545,17 +570,19 @@ class ModelProxy:
                 finally:
                     try:
                         accounting_error, response_error, usage = None, None, None
+                        sse_refusal = False
                         try:
                             receipt['applied_service_tier'] = _applied_service_tier(received)
+                            response_error = proxy.provider.response_error(received) if received else None
                             usage = usage_of(received) if received else None
                             actual = None if usage is None else proxy.provider.cost(proxy.prices[model], usage, received)
-                            response_error = proxy.provider.response_error(received) if received else None
-                            if (usage is None and response_error is not None and status == 200
-                                    and request.get('service_tier') == 'flex' and self.upstream_is_sse
-                                    and any(isinstance(container, dict) and container.get('usage') is not None
-                                            for event in response_events(received)
-                                            for container in (event, event.get('message'), event.get('response')))):
-                                raise ValueError('Flex stream error carried unreadable usage')
+                            if (status == 200 and self.upstream_is_sse and self.upstream_clean and error is None
+                                    and request.get('service_tier') == 'flex' and usage is None
+                                    and proxy.provider.zero_output_rate_limit is not None):
+                                refusal_details = proxy.provider.zero_output_rate_limit(received)
+                                if refusal_details is not None:
+                                    sse_refusal = True
+                                    response_error = refusal_details
                         except (ValueError, TypeError, AttributeError, RecursionError, OverflowError, DecimalException) as exc:
                             actual, accounting_error = None, type(exc).__name__
                         # The provider answered with an HTTP error status, the response was read to its end
@@ -563,15 +590,16 @@ class ModelProxy:
                         # the request before generating and is trusted not to have billed it.
                         provider_refused = (status >= 400 and error is None and usage is None
                                             and accounting_error is None)
-                        charge, breach, settlement_error = proxy._settle(
+                        sse_rate_limit = (not provider_refused and self.upstream_is_sse and response_error is not None
+                                          and (response_error.get('error_code') == 429
+                                               or response_error.get('error_type') == 'rate_limit_exceeded'))
+                        charge, breach, settlement_error, sse_released = proxy._settle(
                             reservation, Decimal(0) if provider_refused else actual, status,
                             request=request, usage=usage, error=error, accounting_error=accounting_error,
-                            response_error=response_error,
-                            streamed=(response_error is not None and self.upstream_is_sse
-                                      and not received.lstrip().startswith(b'{')))
+                            response_error=response_error, sse_refusal=sse_refusal, sse_rate_limit=sse_rate_limit)
                         proxy._record(path=path, model=model, status=status, reserved=reservation, charged=charge,
                                       usage_missing=actual is None or settlement_error is not None,
-                                      provider_refused=provider_refused,
+                                      provider_refused=provider_refused or sse_released,
                                       breach=breach, error=error, dropped_betas=dropped,
                                       **(dict(accounting_error=accounting_error or settlement_error)
                                          if accounting_error or settlement_error else {}),
@@ -598,7 +626,6 @@ class ModelProxy:
 
             started = False
             client_open = False
-            upstream_is_sse = False
 
             def forward(self, path: str, body: bytes, betas: list[str]) -> tuple[int, bytes]:
                 up = proxy.upstream
@@ -648,6 +675,7 @@ class ModelProxy:
                     # The final chunk is written by the caller after settlement, so a client
                     # never sees a complete response before its charge and any revocation.
                     self.client_open = client
+                    self.upstream_clean = encoding == 'identity'
                     # An encoded body cannot be read for usage: settle it as missing usage.
                     return response.status, bytes(received) if encoding == 'identity' else b''
                 finally:
