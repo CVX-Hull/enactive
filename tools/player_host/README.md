@@ -204,8 +204,8 @@ declared classes, recorded as `provider-retry.retry_class`, are:
 - `provider-403-failover`: HTTP 403 classified as `upstream-provider` after a
   bounded JSON read. A sanitized provider label attributes the refusal upstream.
   The retry resends the same declared endpoint order so an aggregator can route
-  around a failing upstream endpoint. On a single-endpoint route, it acts as one
-  bounded retry.
+  around a failing upstream endpoint. On a single-endpoint route, it repeats the
+  inference at that endpoint.
   Credit or limit, moderation, authorization and unknown refusals stay terminal.
 - `rate-limit`: HTTP 429 whose classifier reads at most 16 KiB of a JSON error
   object; explicit authorization/invalid-request kinds, quota/billing/budget/credit
@@ -375,7 +375,7 @@ place of bytes. `tool-refused`, `abort` and `settled` retain refusal and failure
 and aborted stop reason. Each attempt counts its own observed provider charge
 or remains explicitly unpriced. Backoff aborts and excessive-delay refusals do not duplicate that first
 receipt. `provider-retry` marks eligibility with its `retry_class` and the
-configured delay ceiling, then a second-attempt start with the preceding request ID; monotonic intervals expose actual waiting without
+configured delay ceiling, then each retry-attempt start with the preceding request ID; monotonic intervals expose actual waiting without
 inventing the SDK's planned delay. Internal blocked provider attempts create no
 fabricated response-completion receipt. Model attention, provider inference start and
 physical paint timestamps are unavailable and declared at `host-start`.

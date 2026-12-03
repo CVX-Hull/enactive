@@ -532,10 +532,10 @@ function refusalDiagnostic(error, secret) {
   const details = words([kind, ...refusalText, metadata?.reason,
     ...reasons.flatMap(reason => object(reason) ? [reason.code, reason.type, reason.reason, reason.message] : [reason])]);
   const invalidRequest = codes.some(code => String(code) === '400')
-    || /\b(?:http 400|bad request|malformed|invalid (?:request|parameters?|argument|model)|model not found|context (?:length|window)|maximum context)\b/i.test(details);
+    || /\b(?:http 400|bad request|malformed|invalid (?:request|parameters?|arguments?|model)|model not found|context (?:length|window)|maximum context)\b/i.test(details);
   const creditLimit = /\b402\b/.test(kind)
     || /\b(?:quota|billing|budget|payment|credits?|balance|insufficient funds|(?:spend(?:ing)?|usage|account|key) (?:limit(?:s|ed|ing)?|caps?))\b/i.test(details)
-    || /^(?:(?:openrouter )?(?:account|(?:api )?key)|spend(?:ing)?|usage)$/i.test(words([metadata?.limit_source]));
+    || /^(?:openrouter )?(?:account|(?:api )?key|spend(?:ing)?|usage)$/i.test(words([metadata?.limit_source]));
   const rateLimit = /\b429\b/.test(kind)
     || /\b(?:rate limit(?:s|ed|ing)?|too many requests|throttl(?:e|ed|ing))\b/i.test(details);
   // Free-form text is classification input only. Explicit terminal evidence wins over provider attribution.

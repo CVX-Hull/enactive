@@ -142,6 +142,7 @@ test('terminal stream-start evidence wins over upstream attribution and rate-lim
     ['auth',{code:401,metadata:{provider_code:'invalid_api_key'}},'auth'],
     ['forbidden',{message:'Forbidden'},'auth'],
     ['invalid-request',{type:'invalid_request_error'},'unknown'],
+    ['invalid-arguments',{code:'invalid_arguments',message:'Invalid arguments'},'unknown'],
     ['bad-request',{code:400},'unknown'],
     ['http-400',{message:'Upstream returned HTTP 400'},'unknown'],
     ['context',{metadata:{raw:'{"error":{"code":"context_length_exceeded"}}'}},'unknown'],
@@ -160,6 +161,21 @@ test('terminal stream-start evidence wins over upstream attribution and rate-lim
     assert.equal(refusal.refusal_class,refusalClass);
     assert.ok(!JSON.stringify({result,events}).includes('fixture-key'));
   });
+});
+
+// R-PROVIDER-FAILURE and R-OVERSPEND: account limits must end either response path before another attempt.
+test('OpenRouter spend and usage limits stop retries on both response paths',async t=>{
+  for (const limit_source of ['openrouter_spend','openrouter_spending','openrouter_usage']) {
+    const error = {code:429,metadata:{limit_source}};
+    for (const [name,failure] of [['stream start',streamError(error)],['HTTP 429',rateLimit(error)]]) {
+      await t.test(`${limit_source} on ${name}`,async sub=>{
+        const {result,events} = await scenario(sub,[failure,reply()]);
+        assert.equal(result.reason,'provider-error');
+        assert.equal(result.requests,1);
+        assert.equal(events.some(e=>e.type==='provider-retry'),false);
+      });
+    }
+  }
 });
 
 test('stream-start 429 deferrals retain rate-limit identifiers without echoing credentials',async t=>{
