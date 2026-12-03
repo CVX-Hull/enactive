@@ -529,6 +529,20 @@ export function clipText(text, limit) {
   return text.slice(0, /[\uD800-\uDBFF]/u.test(text[end - 1]) ? end - 1 : end) + '…';
 }
 
+/** Compact labels for Board pins. Eligibility follows boardEvidence, including
+ * uncertain readings and historical fact IDs with a delivered replacement. */
+export function reflectionKnowledgeIndex(knowledge) {
+  const facts = knowledge.facts.map(fact => marked(fact, {
+    id:fact.id, ...(fact.state_key ? {state_key:fact.state_key} : {}), text:clipText(fact.text, 120),
+  }));
+  const ids = new Set(facts.map(fact => fact.id));
+  const replacements = Object.fromEntries(Object.entries(knowledge.history.replaced).flatMap(([id, entry]) => {
+    const current = entry.by.filter(target => ids.has(target));
+    return current.length ? [[id, current]] : [];
+  }));
+  return {version:knowledge.version, facts, replacements};
+}
+
 const newestFirst = (a, b) => b.order[0] - a.order[0]
   || (b.order[1] < a.order[1] ? -1 : b.order[1] > a.order[1] ? 1 : 0)
   || b.order[2] - a.order[2] || a.at - b.at;
