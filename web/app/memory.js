@@ -28,14 +28,16 @@ function VersionChain({chain, selected, usage}) {
 
 /** What the selected version's delivery recorded: kind, outcome and the changes it stated, never a diff made here. */
 function DeliveryPanel({data}) {
-  const d = data.delivery;
-  const row = (data.version_chain || []).find(v => v.version === data.selected_version);
+  const {delivery: d, selected_version: selected} = data;
+  const row = (data.version_chain || []).find(v => v.version === selected);
   if (!d) {
     const why = row ? {exported_not_delivered: 'exported for the player, and no delivery of it is recorded in this run',
       superseded: 'superseded before it was delivered: a later delivery replaced it',
       published_only: row.baseline ? 'recorded as the curator’s baseline' : 'published by the curator'}[row.delivery_status] : null;
-    return html`<div class="delivery none" id="delivery-diff"><span class="mtitle">${data.selected_version || 'No version'}</span>
-      <p class="note">${why ? `${data.selected_version} was ${why}.` : `No delivery of ${data.selected_version} to the player is recorded in this run.`}</p></div>`;
+    const note = !selected ? 'No knowledge version is selected for this run.'
+      : why ? `${selected} was ${why}.` : `No delivery of ${selected} to the player is recorded in this run.`;
+    return html`<div class="delivery none" id="delivery-diff"><span class="mtitle">${selected || 'No version'}</span>
+      <p class="note">${note}</p></div>`;
   }
   const summaryText = d.summary || '';
   const phrases = summaryText.toLowerCase().split(' · ');
@@ -48,7 +50,7 @@ function DeliveryPanel({data}) {
   if (d.index_count !== null && d.index_count !== undefined && !/\bindex\b/.test(summaryText)) extraParts.push(d.index_count === 1 ? '1 index entry' : `${d.index_count} index entries`);
   const headline = [summaryText || (extraParts.length ? '' : 'what changed is not recorded'), ...extraParts].filter(Boolean).join(' · ');
   return html`<div class="delivery" id="delivery-diff" data-kind=${d.delivery_kind}>
-    <div class="cardrow"><span class=${`dkind ${deliveryTone(d.delivery_kind)}`}>${deliveryWord(d.delivery_kind)}</span><span class="mtitle">${d.knowledge_version || data.selected_version}</span>
+    <div class="cardrow"><span class=${`dkind ${deliveryTone(d.delivery_kind)}`}>${deliveryWord(d.delivery_kind)}</span><span class="mtitle">${d.knowledge_version || selected}</span>
       <span class="tag">${label(d.outcome || 'outcome unrecorded')}</span>${d.previous_version ? html`<span class="note">after ${d.previous_version}</span>` : null}
       ${d.seq !== null && d.seq !== undefined ? html`<button type="button" class="btn" id="delivery-jump" onClick=${() => jumpToSeq(d.seq)}>Jump to step #${d.seq}</button>` : null}</div>
     <p class="num">${headline}</p>

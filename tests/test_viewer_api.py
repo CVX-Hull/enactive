@@ -2950,6 +2950,24 @@ def test_session_summaries_and_ledger_survive_missing_curator_status_and_operato
     assert updated['spend']['hygiene_sessions'] == 1
 
 
+def test_memory_defaults_to_a_published_baseline_without_exports(tmp_path):
+    directory = ended_run(tmp_path / 'runs' / 'baseline')
+    curator = directory / 'curator-runner'
+    curator.mkdir()
+    publication = dict(schema='curator-runner-version/1', version='v0', baseline=True, coverage=None)
+    (curator / 'versions.jsonl').write_text(json.dumps(publication) + '\n')
+    root = tmp_path / 'root'
+    evaluate(directory, FakeBinding(), root, created_wall=1.0)
+    client = TestClient(create_app(Catalog(root, (directory.parent,), data_dir=data_directory(tmp_path))))
+
+    response = client.get('/api/view/run/baseline/delivered-knowledge')
+    assert response.status_code == 200
+    body = response.json()
+    assert body['selected_version'] == body['recorded_version'] == 'v0'
+    assert body['source_status'] == 'unavailable' and body['versions'] == []
+    assert [(row['version'], row['delivery_status']) for row in body['version_chain']] == [('v0', 'published_only')]
+
+
 def test_published_baseline_and_review_filter_are_available_to_the_memory_reader(mission):
     client, _, root, _ = mission
     publication = dict(schema='curator-runner-version/1', version='v0', baseline=True, coverage=None)

@@ -423,8 +423,12 @@ def browse(catalog: Catalog, info: RunInfo, connection: sqlite3.Connection, vers
     resolved_version = INITIAL if alias_initial and version == initial_recorded else version
     if resolved_version is not None and resolved_version not in file_map and not any(row['version'] == resolved_version for row in chain):
         raise ViewError(404, 'unknown_version')
-    selected = resolved_version or next((r['version'] for r in reversed(rows) if r['status'] == 'available'),
-                               rows[-1]['version'] if rows else None)
+    selected = resolved_version
+    if selected is None:
+        if rows:
+            selected = next((r['version'] for r in reversed(rows) if r['status'] == 'available'), rows[-1]['version'])
+        else:
+            selected = next((r['version'] for r in reversed(chain) if r['delivery_status'] == 'published_only'), None)
     chosen = next((row for row in chain if row['version'] == selected), {})
     parts = file_map.get(selected)
     state, document = load(info.run_dir, parts, knowledge_schema, expected_digest if parts == STARTING else None) if parts is not None else ('missing', None)
