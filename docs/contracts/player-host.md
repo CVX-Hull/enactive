@@ -380,6 +380,10 @@ delivered fact IDs, state keys, short fact labels and status markers, and older
 fact IDs with a delivered replacement. When there are no delivered facts or the
 index exceeds available context capacity, the fork uses the opening briefing.
 The fork returns one structured `player-working-state-reflection/1` batch. The
+prompt asks for a no-op unless nodes or a material strategic posture or constraint
+change. It guides the fork to decompose distinct subgoals with prerequisite edges,
+record verified blockers with stop and recheck cues, and attach earned references
+to the goals that rely on them, including goals already on the Board. The
 prompt gives the exact no-op JSON with the snapshot version substituted for
 `base_version`. For example, at version 7 it gives
 `{"schema":"player-working-state-reflection/1","base_version":7,"base_revs":[],"ops":[],"situation":null}`.
@@ -669,7 +673,8 @@ handoff successor and a new admission's first actor, with no provider call:
   projection. The time threshold is one tenth of the work allowance, at least a minute
   and at most half. `orderly_stop` and `spend-reserve-reached` carry admission-ending
   guidance, distinct from actor `host-timeout`. A lifecycle tail adds the latest
-  Board version and editable revisions, and fences reflection before exposure.
+  Board version and editable revisions with the same edit guidance as the handoff
+  and finish tool descriptions, and fences reflection before exposure.
   The accepted control carries its ID and finish obligation. Save & Quit remains
   an ordinary player-controlled action.
 

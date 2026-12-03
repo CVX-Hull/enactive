@@ -131,8 +131,22 @@ test('the serialized OpenRouter fork preserves the foreground cache prefix and a
   assert.equal(fork.service_tier,'default');
   assert.equal(sessionHeaders[forkIndex],sessionHeaders[foregroundIndex]);
   assert.equal(sessionHeaders[forkIndex],sessionAffinityId('2'.repeat(32)));
-  assert.match(forkText(fork),/Return only one raw JSON object .*no Markdown fences or commentary/);
-  assert.ok(forkText(fork).split('\n').includes(JSON.stringify(batch([]))));
+  const instruction = forkText(fork).split('\nBoard: ')[0];
+  assert.match(instruction,/Return only one raw JSON object matching player-working-state-reflection\/1, with no Markdown fences or commentary/);
+  assert.ok(instruction.split('\n').includes('{"schema":"player-working-state-reflection/1","base_version":0,"base_revs":[],"ops":[],"situation":null}'));
+  assert.match(instruction,/Return that JSON if .*node structure, status, blocker and refs.*material.*posture or constraint/);
+  assert.match(instruction,/Change situation only.*routine turns or incremental movement/);
+  assert.match(instruction,/Decompose.*subgoals.*3 levels.*24 active nodes.*after/);
+  assert.match(instruction,/verified failure.*blocked.*stop_when.*recheck_when/);
+  assert.match(instruction,/Current knowledge reference index.*state_key.*fact_id.*existing.*v0.*refs: \[\]/);
+  assert.match(instruction,/existence.*any current reading.*value.*exact current reading changes/);
+  assert.match(instruction,/Board seeds.*briefing.*ok.*uncertain.*stale.*premise_degraded.*critical or committed/);
+  // R-OVERSPEND: bound fixed fork instructions separately from the Board and knowledge payloads.
+  assert.ok(Buffer.byteLength(instruction) <= 3500);
+  // R-GAME-COUPLING: catch known game-specific terms from the motivating play evidence.
+  assert.doesNotMatch(instruction,/\b(?:CDDA|Cataclysm|fire ring|digging 1|starting location)\b/i);
+  const finish = foreground.tools.find(tool => tool.function.name === 'player_finish');
+  assert.match(finish.function.description,/after.*blocked.*stop_when.*recheck_when.*state_key.*existence\/value.*fact_id/);
   const indexLabel = 'Current knowledge reference index: ';
   const index = JSON.parse(forkText(fork).split('\n').find(line=>line.startsWith(indexLabel)).slice(indexLabel.length));
   assert.deepEqual(index,reflectionKnowledgeIndex(knowledge));
@@ -147,6 +161,19 @@ test('the serialized OpenRouter fork preserves the foreground cache prefix and a
   expectClosed(events);
 });
 
+// R-REGRESSION and R-UNREADABLE-DOCS: keep player guidance discoverable without another model request.
+test('the compact player guide covers Board steering and list-filter recovery', async () => {
+  const guide = await readFile(new URL('../../../docs/player-guide.md',import.meta.url),'utf8');
+  const play = guide.split('## Play from observed effects\n')[1].split('\n## ')[0];
+  const workingState = guide.split('## Delivered knowledge and working state\n')[1].split('\n## ')[0];
+  assert.match(play,/text or a number.*filter[\s\S]*clear or cancel the filter before re-entering/);
+  assert.match(workingState,/subgoals[\s\S]*`after`[\s\S]*`blocked`[\s\S]*`stop_when`[\s\S]*`recheck_when`/);
+  assert.match(workingState,/`fact_id`[\s\S]*`state_key`[\s\S]*`existence`[\s\S]*`value`[\s\S]*`v0`/);
+  assert.match(workingState,/prioritize.*briefing[\s\S]*`ok`.*`uncertain`.*`stale`[\s\S]*`premise_degraded`/);
+  assert.ok(Buffer.byteLength(guide) <= 13_000);
+  assert.doesNotMatch(guide,/\b(?:CDDA|Cataclysm|fire ring|digging 1|starting location)\b/i);
+});
+
 test('a reflection uses the opening briefing when the complete reference index cannot fit', async t => {
   const knowledge = {...emptyKnowledge(),version:'v1',commit:'a'.repeat(40),repository_id:'b'.repeat(40),
     facts:Array.from({length:360},(_,i)=>fact(`fact-${i}`,{text:'A long fact label. '.repeat(9)}))};
@@ -156,7 +183,7 @@ test('a reflection uses the opening briefing when the complete reference index c
   assert.equal(result.ok,true);
   const tail = forkText(payloads.find(isFork));
   assert.match(tail,/FALLIBLE KNOWLEDGE/);
-  assert.doesNotMatch(tail,/Current knowledge reference index/);
+  assert.doesNotMatch(tail,/^Current knowledge reference index: /m);
 });
 
 test('canonical no-op ignores a concurrent situation change but an echo requires its revision', () => {

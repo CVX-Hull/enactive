@@ -185,6 +185,10 @@ test('host-timeout notice offers an inside-admission handoff and preserves the p
   assert.match(notice, /This actor's allowance is ending\. A successor actor may still be available in this admission/);
   assert.match(notice, /player_handoff to continue with fresh context without saving or quitting/);
   assert.match(notice, /player_finish to end automation if the handoff reports no successor, play is complete, or you cannot continue/);
+  const handoff = payloads[2].tools.find(tool => tool.function.name === 'player_handoff');
+  const boardGuidance = /after.*blocked.*stop_when.*recheck_when.*state_key.*existence\/value.*fact_id/;
+  assert.match(handoff.function.description, boardGuidance);
+  assert.match(notice, boardGuidance);
   assert.ok(events.some(event => event.type === 'tail-notice' && event.kinds.includes('host-timeout')));
   assertStablePrefixes(payloads);
 });

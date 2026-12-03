@@ -29,6 +29,9 @@ acceptance or task completion.
 - Judge the current screen and focus from the returned view: inputs that made sense
   before a UI transition may mean something else afterward. Resolve the current choice
   and focused response before accepting a prompt.
+- If stray text or a number lands in an active list or search filter and hides
+  entries or prevents selection, clear or cancel the filter before re-entering
+  your choice. Check the list and focus before trying again.
 - Prior narration and memory stay fallible when current evidence disagrees.
 
 Verify to answer a concrete unresolved question. Returned pixels often suffice; do
@@ -73,9 +76,17 @@ changing memory, source, actor or session.
 
 Your opening briefing includes published knowledge and the Strategic Board. The host
 refreshes both at context cuts and appends substantive knowledge updates during play.
-Use the Board to carry a small goal forest, at most three levels deep and 24 active
-nodes. Premise badges `ok`, `uncertain` and `stale` flag when to recheck a goal's support.
-Keep durable Board goals separate from dated tactical observations. Prefer a tracked `state_key` or eligible fact reference for changing premises.
+Use the Board to carry durable goals, at most three levels deep and 24 active nodes.
+Split broad goals into concrete subgoals and put prerequisites in the dependent
+node's `after` list. Mark a verified dead-end leaf `blocked` with `stop_when` for
+the condition that halts attempts and `recheck_when` for what makes retrying useful.
+
+Pin earned `fact_id` or `state_key` refs to goals that depend on them. For a key,
+`existence` tracks whether any current reading exists and `value` tracks changes
+to the exact current readings. Attach newly published refs to existing goals,
+including `v0` goals with empty refs. Pins prioritize knowledge in the briefing
+and feed premise badges (`ok`, `uncertain`, `stale`). `premise_degraded` can prompt
+a recheck when a critical or committed ready goal's premise weakens.
 Across admissions, carried raw source IDs marked `premise: stale` and `clickable: false` are non-retrievable without an eligible citation.
 
 At `player_handoff` or `player_finish`, confirm the displayed Board version or send
