@@ -11,7 +11,7 @@ import { retryProviderRequest } from '@earendil-works/pi-ai/utils/provider-retry
 import { estimateContextTokens, estimateMessageTokens } from '@earendil-works/pi-ai/utils/estimate';
 import { McpClient, StdioTransport, toLlmContent } from '@earendil-works/pi-mcp';
 import { validateKnowledge, updateDelivery, updateEntry, coverageEntry,
-  openingBriefing, cutKnowledge, cutMarker, representsUpdate,
+  openingBriefing, cutKnowledge, cutMarker, reflectionKnowledgeIndex, representsUpdate,
   HISTORY_MODES, redactDeliveryForTelemetry, validKnowledgeResult, versionNumber } from './knowledge.mjs';
 import { advanceWorkingStateCut, applyReflectionBatch, boardEvidence, boardProjection, boardSeeds, BoardError,
   classifySourcePins, emptyWorkingState, evaluateBoard, prepareLifecycleBoard, validateWorkingState,
@@ -34,6 +34,7 @@ const PROVIDER_ERROR_LIMIT_BYTES = 16_384;
 // Adopt the pinned SDK helper's maintained default; original request/host
 // deadlines and one retry remain the outer bounds.
 const MAX_RETRY_DELAY_MS = 60000;
+const REFLECTION_MAX_OUTPUT_TOKENS = 4096;
 // Upstream gateway failures are eligible by status alone; 500 and other codes stay terminal.
 const SERVER_RETRY_STATUSES = [502, 503, 504];
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -571,6 +572,10 @@ function alignedUnits([a, m], [b, n]) {
   const scale = Math.max(m, n);
   return [a * 10n ** BigInt(scale - m), b * 10n ** BigInt(scale - n), scale];
 }
+function equalAmounts(x, y) {
+  const [a, b] = alignedUnits(x, y);
+  return a === b;
+}
 function largerAmount(x, y) {
   const [a, b] = alignedUnits(x, y);
   return a >= b ? x : y;
@@ -603,6 +608,15 @@ function amountFromText(value) {
 function addAmounts(x, y) {
   const [a, b, scale] = alignedUnits(x, y);
   return [a + b, scale];
+}
+function reflectionReservation(model, maxTokens) {
+  const {input, cacheRead, cacheWrite, output} = model.cost;
+  // The context window bounds billable input including images, tools and
+  // framing. Prompt estimates are for fit, not a ceiling on billing.
+  const [inputUnits, inputScale] = decimalAmount(Math.max(input, cacheRead, cacheWrite));
+  const [outputUnits, outputScale] = decimalAmount(output);
+  return addAmounts([inputUnits * BigInt(model.contextWindow), inputScale + 6],
+    [outputUnits * BigInt(maxTokens), outputScale + 6]);
 }
 // Plain decimal text: no exponent, no trailing zeros, "0" for zero.
 function amountText(cost) {
@@ -952,8 +966,8 @@ export async function runHost(options) {
   const reflectionTriggers = new Set();
   let reflection, reflectionRequests = 0, reflectionExposure = [0n, 0], reflectionFenced = false;
   const zero = [0n, 0];
-  const attemptExposure = () => [unpricedBound[0] * BigInt(unpricedRequests), unpricedBound[1]];
-  const exposure = () => addAmounts(addAmounts(spent, attemptExposure()), reflection ? unpricedBound : zero);
+  let unpricedExposure = zero;
+  const exposure = () => addAmounts(addAmounts(spent, unpricedExposure), reflection?.bound ?? zero);
   const fenceReflection = (reason = 'fenced', permanent = true) => {
     if (permanent) wrapUpBoard = true;
     reflectionFenced = true;
@@ -969,10 +983,13 @@ export async function runHost(options) {
   let unsentDeliveries = [];
   // The assistant message whose call is being dispatched, and the one whose input delivery became uncertain.
   let dispatchingTurn, uncertainTurn;
-  const countAttempt = reported => {
+  const countAttempt = (reported, bound = unpricedBound) => {
     const priced = reported !== null && reported !== MALFORMED_COST;
     if (priced) spent = addAmounts(spent, reported);
-    else unpricedRequests++;
+    else {
+      unpricedRequests++;
+      unpricedExposure = addAmounts(unpricedExposure, bound);
+    }
     return {counted_cost_usd:priced ? amountText(reported) : null,
       cost_counted_as:priced ? 'provider-reported' : 'unpriced', spent_usd:amountText(spent)};
   };
@@ -1523,6 +1540,10 @@ export async function runHost(options) {
     let reflectionContext, decisions = 0;
     const reflectionConfig = configuration.reflection;
     const reflectionCap = reflectionConfig && amountFromText(reflectionConfig.spend_cap_usd);
+    const reflectionMaxTokens = Math.min(model.maxTokens, REFLECTION_MAX_OUTPUT_TOKENS);
+    const reflectionBound = reflectionConfig
+      && (reflectionMaxTokens < model.maxTokens && equalAmounts(reflectionReservation(model, model.maxTokens), unpricedBound)
+        ? reflectionReservation(model, reflectionMaxTokens) : unpricedBound);
     const triggerOrder = ['cut_pending','decision_interval','premise_degraded'];
     const forkMessages = messages => {
       const droppedIds = new Set();
@@ -1544,15 +1565,15 @@ export async function runHost(options) {
       const triggers = triggerOrder.filter(trigger => reflectionTriggers.has(trigger));
       reflectionTriggers.clear();
       const snapshot = workingState, adopted = knowledge;
-      const reserve = addAmounts(reflectionExposure, unpricedBound);
-      const required = addAmounts(exposure(), addAmounts(unpricedBound, addAmounts(unpricedBound, finishReserve)));
+      const reserve = addAmounts(reflectionExposure, reflectionBound);
+      const required = addAmounts(exposure(), addAmounts(reflectionBound, addAmounts(unpricedBound, finishReserve)));
       const summary = {actor_id:options.actorId, triggers, base_version:snapshot.version};
       if (reflectionRequests >= reflectionConfig.max_requests || lessThan(reflectionCap, reserve) || !lessThan(required, spendLimit)) {
         emit('working-state-reflection', {...summary, request_id:null, outcome:'skipped', reason:'budget', reserved_usd:'0'});
         return;
       }
       const controller = new AbortController();
-      const job = {controller, id:null, reported:null, usage:null, usageAvailable:false, closed:false,
+      const job = {controller, bound:reflectionBound, id:null, reported:null, usage:null, usageAvailable:false, closed:false,
         close(outcome, reason, stopReason = 'aborted', change = null, diagnostic = null) {
           if (job.closed) return;
           job.closed = true;
@@ -1560,17 +1581,17 @@ export async function runHost(options) {
           reflection = undefined;
           if (job.id !== null) {
             const reported = amountText(job.reported);
-            reflectionExposure = addAmounts(reflectionExposure, reported === null ? unpricedBound : job.reported);
+            reflectionExposure = addAmounts(reflectionExposure, reported === null ? job.bound : job.reported);
             emit('response-complete', {request_id:job.id, purpose:'reflection', model:model.id, provider:model.provider,
               reported_provider:null, stop_reason:stopReason, usage_available:job.usage !== null, usage:job.usage,
-              cost_source:job.usage === null ? null : 'configured-rates', reported_cost_usd:reported, ...countAttempt(job.reported)});
+              cost_source:job.usage === null ? null : 'configured-rates', reported_cost_usd:reported, ...countAttempt(job.reported, job.bound)});
           }
           if (reflectionFenced && change) {
             outcome = 'discarded';
             reason = 'fenced';
           } else if (change) commitBoard(change, 'reflection', job.id, null, snapshot.version);
           emit('working-state-reflection', {...summary, request_id:job.id, outcome, reason,
-            reserved_usd:job.id === null ? '0' : amountText(unpricedBound)});
+            reserved_usd:job.id === null ? '0' : amountText(job.bound)});
           if (outcome === 'discarded' && job.id !== null) {
             emit('working-state-reflection-diagnostic', {request_id:job.id, code:reason === 'fenced' ? 'fenced' : diagnostic});
           }
@@ -1613,15 +1634,14 @@ export async function runHost(options) {
         + 'Refs is a list of up to 8 distinct objects. Use {kind:"fact_id", id}, {kind:"source_id", id}, '
         + 'or {kind:"state_key", id, track} with track "existence" or "value". '
         + 'Omit host-owned stamp fields and use only evidence already earned at this fork snapshot.';
-      const {archive, history, ...currentKnowledge} = adopted;
-      const sources = currentKnowledge.facts.length + currentKnowledge.articles.length;
       const prefix = forkMessages(context.messages);
       const snapshotText = JSON.stringify(snapshot);
       const withSnapshot = suffix => [...prefix, userMessage(`${instruction}\nBoard: ${snapshotText}\n${suffix}`)];
-      const full = sources && withSnapshot(`Current knowledge: ${JSON.stringify(currentKnowledge)}`);
-      const messages = full && fits(contextTokens(full).tokens) ? full
+      const indexed = adopted.facts.length && withSnapshot(
+        `Current knowledge reference index: ${JSON.stringify(reflectionKnowledgeIndex(adopted))}`);
+      const messages = indexed && fits(contextTokens(indexed).tokens, reflectionMaxTokens) ? indexed
         : withSnapshot(openingBriefing(adopted, {workingState:snapshot, evidence:forkEvidence}).text);
-      if (!fits(contextTokens(messages).tokens)) {
+      if (!fits(contextTokens(messages).tokens, reflectionMaxTokens)) {
         job.close('failed', 'provider');
         return;
       }
@@ -1633,7 +1653,7 @@ export async function runHost(options) {
           const reflectionModel = {...model, compat:{...model.compat, supportsFinishReason:false}};
           const response = profile.stream(reflectionModel, {...context, messages}, {
             apiKey, env:{}, sessionId:affinityId, signal:controller.signal, maxRetries:0, cacheRetention:'short',
-            maxTokens:model.maxTokens, timeoutMs:reflectionConfig.timeout_seconds * 1000,
+            maxTokens:reflectionMaxTokens, timeoutMs:reflectionConfig.timeout_seconds * 1000,
             reasoningEffort:options.effort === 'off' ? undefined : options.effort,
             onPayload:payload => profile.serviceTier({...payload,
               // Retain foreground tool declarations for cache reuse while disabling calls.
@@ -1659,6 +1679,10 @@ export async function runHost(options) {
               const payload = providerPayload(init, model.provider, affinityId);
               job.id = `request-${++requests}`;
               reflectionRequests++;
+              if (triggers.includes('cut_pending')) {
+                decisions = 0;
+                reflectionTriggers.delete('decision_interval');
+              }
               emit('request-start', {request_id:job.id, purpose:'reflection', logical_request_id:job.id, model:model.id,
                 provider:model.provider, ...payloadSize(payload), payload_bytes:Buffer.byteLength(init.body),
                 payload_sha256:sha256Hex(init.body)});
@@ -1731,7 +1755,7 @@ export async function runHost(options) {
     }
     const project = messages => projectImageContext(messages, configuration.max_context_images,
       configuration.context_image_block, sourceOf);
-    const fits = tokens => tokens + model.maxTokens < model.contextWindow;
+    const fits = (tokens, outputTokens = model.maxTokens) => tokens + outputTokens < model.contextWindow;
     const baseContext = (validated, state, notices) => {
       if (!state) return withPlacedNotices(validated, notices);
       const {cutMessageIndex, firstFreshMessageIndex, promptMessage, markerMessage} = state;
