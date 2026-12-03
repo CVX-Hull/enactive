@@ -22,6 +22,7 @@ export const INPUT_LIMIT_BYTES = 1_048_576;
 export const CONTROL_LIMIT_BYTES = 4096;
 const identity = value => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
 const STOP_TEXT = 'Automation control: orderly stop requested. Finish up and stop. Use player_finish with disposition external_stop_complete and the control_id below when finished. The player chooses ordinary actions; this control does not certify game persistence or native exit.';
+const BOARD_EDIT_GUIDANCE = 'Split goals and order subgoals with after, mark verified dead ends blocked with stop_when and recheck_when, and pin earned state_key (existence/value) or fact_id refs on active nodes.';
 // openai@7.19.0 client.mjs reads these despite Pi's scoped env option.
 // Their values can alter request headers or enable raw SDK logging.
 const AMBIENT_PROVIDER_SETTINGS = ['OPENAI_LOG', 'OPENAI_CUSTOM_HEADERS', 'OPENAI_ORG_ID', 'OPENAI_PROJECT_ID'];
@@ -962,7 +963,7 @@ export async function runHost(options) {
     if (visibleBoards.size > 2) visibleBoards.delete(visibleBoards.keys().next().value);
   };
   const boardNotice = (state, target = knowledge) =>
-    `Strategic Board (fallible, no authority): ${JSON.stringify(boardProjection(state, evidence(target)))}`;
+    `Strategic Board (fallible, no authority): ${JSON.stringify(boardProjection(state, evidence(target)))}\n${BOARD_EDIT_GUIDANCE}`;
   const reflectionTriggers = new Set();
   let reflection, reflectionRequests = 0, reflectionExposure = [0n, 0], reflectionFenced = false;
   const zero = [0n, 0];
@@ -1421,7 +1422,7 @@ export async function runHost(options) {
       const isHandoff = name === 'player_handoff';
       const parameters = isHandoff ? workingStateSchema('handoff_arguments') : schema.inputSchema;
       return {name, label:name, description:isHandoff
-        ? 'Seal this actor for a successor. Confirm or edit the displayed Strategic Board. Summary becomes the situation.'
+        ? `Seal this actor for a successor. Confirm or edit the displayed Strategic Board. Summary becomes the situation. ${BOARD_EDIT_GUIDANCE}`
         : schema.description ?? name, parameters:Type.Unsafe(parameters), async execute(toolCallId, args, signal) {
         if (fatal || signal?.aborted) throw new HostError(fatal ?? 'cancelled');
         let forwarded = args;
@@ -1514,7 +1515,7 @@ export async function runHost(options) {
       }};
     });
     tools.push({name:'player_finish', label:'player_finish',
-      description:'End automation when the task is complete, cannot continue, or an accepted stop is complete. Confirm or edit the displayed Strategic Board. Summary becomes the situation. A finish claim does not verify game persistence or native exit.',
+      description:`End automation when the task is complete, cannot continue, or an accepted stop is complete. Confirm or edit the displayed Strategic Board. Summary becomes the situation. A finish claim does not verify game persistence or native exit. ${BOARD_EDIT_GUIDANCE}`,
       parameters:Type.Unsafe(workingStateSchema('finish_arguments')),
       async execute(toolCallId, args) {
         fenceReflection('fenced', false);
@@ -1612,6 +1613,12 @@ export async function runHost(options) {
         + 'Required fields are schema ("player-working-state-reflection/1"), base_version (the snapshot Board version), '
         + 'base_revs, ops and situation. Use only the listed fields and unique JSON keys.\n'
         + 'If nothing changes, return exactly this JSON:\n' + noChange + '\n'
+        + 'Return noChange if node structure, status, blocker and refs stay fixed and no material posture or constraint changes. Change situation only for material shifts. Skip routine turns or incremental movement.\n'
+        + 'Decompose broad goals into distinct subgoals (3 levels, 24 active nodes max). Put prerequisites in the dependent node’s after.\n'
+        + 'If live evidence or verified failure shows a missing prerequisite, mark the leaf blocked. Give the obstacle in stop_when and a retry condition in recheck_when.\n'
+        + 'Use the Current knowledge reference index or briefing to pin new state_key or fact_id refs on dependent goals, even existing v0 goals with refs: []. '
+        + 'Track "existence" for any current reading, "value" for exact current reading changes. '
+        + 'Pins feed Board seeds for briefing priority, ok/uncertain/stale badges and premise_degraded rechecks for critical or committed ready goals.\n'
         + 'In base_revs use up to 48 {id, rev} objects for exactly the existing nodes touched by ops, '
         + 'with their snapshot revisions, sorted by numeric ID (b1, b2, …, b10). '
         + 'Include edited or dropped nodes, affected existing parents and after prerequisite endpoints, '
