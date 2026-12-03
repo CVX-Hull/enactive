@@ -572,6 +572,10 @@ function alignedUnits([a, m], [b, n]) {
   const scale = Math.max(m, n);
   return [a * 10n ** BigInt(scale - m), b * 10n ** BigInt(scale - n), scale];
 }
+function equalAmounts(x, y) {
+  const [a, b] = alignedUnits(x, y);
+  return a === b;
+}
 function largerAmount(x, y) {
   const [a, b] = alignedUnits(x, y);
   return a >= b ? x : y;
@@ -1537,7 +1541,9 @@ export async function runHost(options) {
     const reflectionConfig = configuration.reflection;
     const reflectionCap = reflectionConfig && amountFromText(reflectionConfig.spend_cap_usd);
     const reflectionMaxTokens = Math.min(model.maxTokens, REFLECTION_MAX_OUTPUT_TOKENS);
-    const reflectionBound = reflectionConfig && reflectionReservation(model, reflectionMaxTokens);
+    const reflectionBound = reflectionConfig
+      && (reflectionMaxTokens < model.maxTokens && equalAmounts(reflectionReservation(model, model.maxTokens), unpricedBound)
+        ? reflectionReservation(model, reflectionMaxTokens) : unpricedBound);
     const triggerOrder = ['cut_pending','decision_interval','premise_degraded'];
     const forkMessages = messages => {
       const droppedIds = new Set();

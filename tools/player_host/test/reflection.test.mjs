@@ -36,6 +36,23 @@ const background = (value, usage = true, {raw = false, stop = 'stop', delta = {}
 const look = (tokens = 16) => reply(null,[['mutate',{mode:'ok'}]],{prompt_tokens:tokens-4,completion_tokens:4,cost:0});
 const eventOf = (events,type) => events.filter(event=>event.type===type);
 const isFork = payload => payload.tool_choice === 'none';
+function expectReferenceEligibility(knowledge, index) {
+  const evidence = boardEvidence(knowledge);
+  const facts = new Set([...index.facts.map(row=>row.id),...Object.keys(index.replacements)]);
+  const keys = new Set(index.facts.flatMap(row=>row.state_key ? [row.state_key] : []));
+  const {history} = knowledge;
+  for (const id of new Set([...facts,...knowledge.facts.map(row=>row.id),...Object.keys(history.replaced),
+    ...history.ended,...history.retracted,...knowledge.articles.map(row=>row.id)])) {
+    const pin = () => evidence.pin({kind:'fact_id',id});
+    if (facts.has(id)) assert.doesNotThrow(pin,id);
+    else assert.throws(pin,{reason:'board-reference-unearned'},id);
+  }
+  assert.deepEqual(keys,new Set(knowledge.facts.flatMap(row=>row.state_key ? [row.state_key] : [])));
+  for (const id of keys) {
+    for (const track of ['existence','value']) assert.doesNotThrow(()=>evidence.pin({kind:'state_key',id,track}),id);
+  }
+}
+
 const waitFor = async predicate => {
   for (let index=0; index<100; index++) {
     if (predicate()) return;
@@ -121,19 +138,7 @@ test('the serialized OpenRouter fork preserves the foreground cache prefix and a
   assert.deepEqual(index,reflectionKnowledgeIndex(knowledge));
   const {history,archive,...oldTail} = knowledge;
   assert.ok(Buffer.byteLength(JSON.stringify(index)) < Buffer.byteLength(JSON.stringify(oldTail)) / 2);
-  const evidence = boardEvidence(knowledge);
-  const facts = new Set([...index.facts.map(row=>row.id),...Object.keys(index.replacements)]);
-  const keys = new Set(index.facts.flatMap(row=>row.state_key ? [row.state_key] : []));
-  for (const id of new Set([...facts,...knowledge.facts.map(row=>row.id),...Object.keys(history.replaced),
-    ...history.ended,...history.retracted,...knowledge.articles.map(row=>row.id)])) {
-    const pin = () => evidence.pin({kind:'fact_id',id});
-    if (facts.has(id)) assert.doesNotThrow(pin,id);
-    else assert.throws(pin,{reason:'board-reference-unearned'},id);
-  }
-  assert.deepEqual(keys,new Set(knowledge.facts.flatMap(row=>row.state_key ? [row.state_key] : [])));
-  for (const id of keys) {
-    for (const track of ['existence','value']) assert.doesNotThrow(()=>evidence.pin({kind:'state_key',id,track}),id);
-  }
+  expectReferenceEligibility(knowledge,index);
   const [row] = eventOf(events,'working-state-reflection');
   assert.deepEqual([row.outcome,row.reason],['unchanged',null]);
   assert.equal(eventOf(events,diagnosticType).length,0);
@@ -508,6 +513,37 @@ test('unpriced and worst-case reflections consume the reservation under both bud
   }
 });
 
+// R-OVERSPEND: one local fork per case tests that fallback exposure fits both limits.
+test('reflections on zero-rate and mismatched-rate routes reserve the configured unpriced bound', async t => {
+  const zeroRateModel = {...waveTwoRoute.model,cost:route().model.cost};
+  const mismatchedModel = {...waveTwoRoute.model,cost:{...waveTwoRates,input:10}};
+  for (const [name,model,limit,subcap,priced] of [
+    ['zero rates at the reflection sub-cap',zeroRateModel,'2','0.25',false],
+    ['zero rates at the shared limit',zeroRateModel,'1','0.75',false],
+    ['rates above the configured bound',mismatchedModel,'1','0.25',true],
+  ]) {
+    await t.test(name,async t=>{
+      let player = 0, outcomes = 0;
+      const {result,events,payloads} = await scenario(t,async (_init,payload)=>{
+        if (isFork(payload)) return background(batch([]),priced && {prompt_tokens:1,completion_tokens:2,cost:0.25});
+        if (player > 0) await waitFor(()=>outcomes === player);
+        return ++player === 3 ? reply('Done',[],{prompt_tokens:11,completion_tokens:5,cost:0}) : look();
+      },{configuration:configs({...waveTwoRoute,model,unpriced_request_usd:'0.25',spend_limit_usd:limit},
+        {spend_cap_usd:subcap,max_requests:4}),finishReserveUsd:'0.25',
+        onEvent:event=>{if(event.type==='working-state-reflection') outcomes++;}});
+      assert.equal(result.ok,true);
+      assert.equal(payloads.filter(isFork).length,1);
+      const rows = eventOf(events,'working-state-reflection');
+      assert.deepEqual(rows.map(({outcome,reason,reserved_usd})=>[outcome,reason,reserved_usd]),[
+        ['unchanged',null,'0.25'],['skipped','budget','0'],['skipped','budget','0'],
+      ]);
+      assert.ok(rows[0].request_id);
+      assert.deepEqual([events.at(-1).spent_usd,events.at(-1).unpriced_requests],priced ? ['0.25',0] : ['0',1]);
+      expectClosed(events);
+    });
+  }
+});
+
 test('a fenced HTTP attempt closes unpriced before settlement, with one foreground slot preserved for succession', async t => {
   let player=0, reflectionStarted=false, cancelled=false, released;
   const parked = new Promise(resolve=>{released=resolve;});
@@ -551,6 +587,16 @@ test('a fenced HTTP attempt closes unpriced before settlement, with one foregrou
 
 const fixtures=new URL('../../../tests/fixtures/',import.meta.url);
 const fromFixture=async path=>JSON.parse(await readFile(new URL(path,fixtures)));
+// R-REGRESSION: one fixture checks the index against Board pins across revisions and readings.
+test('the reflection index mirrors Board reference eligibility for the full graph and history', async () => {
+  const knowledge = validateKnowledge(await fromFixture('delivered-knowledge-5/valid/full-graph-and-history.json'));
+  const index = reflectionKnowledgeIndex(knowledge);
+  expectReferenceEligibility(knowledge,index);
+  assert.deepEqual(index.facts.find(row=>row.id==='tank-full').status,['contested','unverified_branch','needs_review']);
+  const pin = boardEvidence(knowledge).pin({kind:'state_key',id:'shelter-tank',track:'value'});
+  assert.deepEqual(pin.stamp.readings.map(row=>row.id),['tank-full','tank-empty']);
+});
+
 test('all explicit and ordinary Wave 2 read vectors and the public result goldens match the JS reader', async () => {
   const prefix='delivered-knowledge-5/';
   const knowledge=validateKnowledge(await fromFixture(prefix+'valid/wave2-full-delivery.json'));

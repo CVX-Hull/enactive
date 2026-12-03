@@ -142,7 +142,8 @@ response ([R-OVERSPEND](../risks.md#operating-risks)).
   request. The package check computes it from the full context window at the largest
   configured input/cache rate plus the configured output limit at its output rate.
   On a two-endpoint route those rates cover either declared endpoint. The host
-  uses the bound for the in-flight and ending allowances for each role.
+  uses `unpriced_request_usd` for player in-flight and ending allowances and
+  reserves the [reflection-sized bound](#reflection) for a reflection request.
 - **What counts.** Telemetry records every started HTTP request, including a
   retry. It adds only a usable provider-reported cost to the dollar total. A
   refusal, timeout, cutoff or abort without a usable cost keeps an unknown charge
@@ -376,11 +377,12 @@ or stale.
 The fork sees a recent same-context foreground prefix, an immutable Board
 snapshot, and a compact reference index of the adopted knowledge. The index lists
 delivered fact IDs, state keys, short fact labels and status markers, and older
-fact IDs with a delivered replacement. If the index exceeds available context
-capacity, the fork falls back to the opening briefing. The fork returns one structured
-`player-working-state-reflection/1` batch. The prompt gives the exact no-op JSON
-with the snapshot version substituted for `base_version`. For example, at version 7
-it gives `{"schema":"player-working-state-reflection/1","base_version":7,"base_revs":[],"ops":[],"situation":null}`.
+fact IDs with a delivered replacement. When there are no delivered facts or the
+index exceeds available context capacity, the fork uses the opening briefing.
+The fork returns one structured `player-working-state-reflection/1` batch. The
+prompt gives the exact no-op JSON with the snapshot version substituted for
+`base_version`. For example, at version 7 it gives
+`{"schema":"player-working-state-reflection/1","base_version":7,"base_revs":[],"ops":[],"situation":null}`.
 This returns `unchanged` even if the current situation has advanced. A situation
 object uses the snapshot `base_rev` and up to 2,048 UTF-8 bytes of `text`. Echoing
 the same text with a matching situation revision and empty `ops` also returns
@@ -402,14 +404,17 @@ including a situation revision only when a situation object is supplied. Valid
 disjoint edits can coexist. A discarded sent fork emits a bounded private code
 for offline diagnosis under the [telemetry contract](player-host-telemetry.md#telemetry).
 
-Before a fork starts, reserve a reflection-sized bound against both the
-reflection sub-cap and shared exposure. The bound prices the full model context
-window at the highest configured input, cache-read or cache-write rate, plus the
-output limit at the configured output rate. The request caps output, including
-reasoning, at the lesser of 4,096 tokens and the route's output limit. Shared
-admission also preserves room for the next foreground request at its unpriced
-bound and for the ending reserve, strictly below the limit. Foreground admission
-includes the in-flight reflection reservation. The host counts reported charges
+Before a fork starts, the host reserves a reflection-sized bound against both the
+reflection sub-cap and shared exposure. The request caps output, including
+reasoning, at the lesser of 4,096 tokens and the route's output limit. When this
+cap reduces the output limit and the rate-derived foreground bound equals
+`unpriced_request_usd`, the reflection bound prices the full model context window
+at the highest configured input, cache-read or cache-write rate, plus the capped
+output at the configured output rate. Otherwise, the host reserves
+`unpriced_request_usd`. Shared admission also preserves room for the next
+foreground request at its unpriced bound and for the ending reserve, strictly
+below the limit. Foreground admission includes the in-flight reflection
+reservation. The host counts reported charges
 in full and retains the reflection reservation in its exposure when the charge is
 unpriced. Across actors, the driver uses its admission-wide unpriced accounting.
 Foreground input and cuts proceed independently. Lifecycle calls, accepted
