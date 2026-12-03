@@ -793,7 +793,7 @@ def test_the_status_file_at_a_sessions_start_and_end(world):
 
 
 def test_the_status_file_reports_configured_limits_and_the_flex_deferral_count(world):
-    limits = dict(cap_usd='4.00', session_cap_usd=None, service_tier='flex',
+    limits = dict(cap_usd='4.00', session_cap_usd=None, service_tier='flex', flex_deferral_limit=None,
                   hygiene=dict(enabled=True, min_windows=5))
     world.reading = read({'001': 20})
     world.outcomes = [lambda _: Outcome('aborted', (), stop=live.FLEX_DEFERRED)]

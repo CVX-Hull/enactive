@@ -421,7 +421,7 @@ def test_combined_wave3_boundary_grooming_closeout_with_seatbelt_stand_in(tmp_pa
         status = runner.status()
         assert status['schema'] == 'curator-runner-status/2'
         assert status['limits'] == dict(
-            cap_usd='2.00', session_cap_usd='1.00', service_tier='flex',
+            cap_usd='2.00', session_cap_usd='1.00', service_tier='flex', flex_deferral_limit=None,
             hygiene=dict(enabled=True, min_windows=3, max_unexamined_steps=25, pass_cap_usd='0.30',
                          max_spend_share='0.10', max_requests=8, wall_seconds=150, host_wall_seconds=120,
                          max_consecutive_failures=2))

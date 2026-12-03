@@ -2917,6 +2917,20 @@ def test_v4_run_curator_filters_lineage_and_withholds_unlisted_session_fields(mi
     assert client.get(f'{url}/curator/session/w1').json()['ledger_total'] == 0
 
 
+def test_curator_projects_the_live_runner_flex_deferral_limit_as_null(tmp_path):
+    from harness.viewer.curator_runner import projection
+    from tools.curator_host import live_runner
+
+    runtime = tmp_path / 'runtime'
+    config_path = tmp_path / 'runner.json'
+    config_path.write_text(json.dumps(dict(
+        schema='curator-runner-config/3', arm='terra', cap_usd='4.00', service_tier='flex',
+        knowledge_root=str(runtime / 'knowledge' / 'live'))))
+    config = live_runner.read_config(config_path, runtime)
+    document = dict(schema='curator-runner-status/2', limits=live_runner.limits(config))
+    assert projection(document)['limits']['flex_deferral_limit'] is None
+
+
 def test_curator_projects_escalated_tiers_and_the_sse_release_receipt(mission):
     client, _, root, _ = mission
     window = root/'sessions'/'admission-a'/'w1'

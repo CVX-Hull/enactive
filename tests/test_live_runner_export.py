@@ -96,7 +96,7 @@ def test_runner_limits_record_configured_caps_and_hygiene_bounds_as_exact_string
         hygiene=dict(pass_cap_usd='0.25', max_spend_share='0.05', wall_seconds=120))))
     limits = live_runner.limits(live_runner.read_config(config, tmp_path/'runtime'))
     assert limits == dict(
-        cap_usd='4.00', session_cap_usd='0.60', service_tier='flex',
+        cap_usd='4.00', session_cap_usd='0.60', service_tier='flex', flex_deferral_limit=None,
         hygiene=dict(enabled=True, min_windows=3, max_unexamined_steps=25, pass_cap_usd='0.25',
                      max_spend_share='0.05', max_requests=8, wall_seconds=120, host_wall_seconds=90,
                      max_consecutive_failures=2))

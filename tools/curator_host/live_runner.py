@@ -213,7 +213,7 @@ def limits(config: dict) -> dict:
     hygiene = config['hygiene']
     return dict(cap_usd=str(config['cap']),
                 session_cap_usd=None if config['session_cap'] is None else str(config['session_cap']),
-                service_tier=config['service_tier'],
+                service_tier=config['service_tier'], flex_deferral_limit=None,
                 hygiene=dict(enabled=hygiene.enabled, min_windows=hygiene.min_windows,
                              max_unexamined_steps=hygiene.max_unexamined_steps,
                              pass_cap_usd=str(hygiene.pass_cap_usd), max_spend_share=str(hygiene.max_spend_share),

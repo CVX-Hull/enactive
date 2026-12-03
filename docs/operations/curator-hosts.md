@@ -161,15 +161,14 @@ Node tests: `cd tools/curator_host && npm test`.
   is false; reconcile the original ledger and explicit reserved exposure before another
   owner decision. Later settlement never renews the stopped run. Older frozen records
   have their original assurance; missing shutdown metadata is not retroactive success.
-- **Refused requests.** A response with an HTTP error status that was read to its end and
-  carries no usage (a rate limit, for example) counts at zero and releases its reservation;
-  the ledger row has `provider_refused` true and `charged` zero. An error status with
-  readable usage is charged what it reports. A 200 with no valid usage or cost, a stream
-  cut after it began, a timeout and a transport failure keep the whole reservation.
-  A 200 without usage revokes the session unless the request uses Flex and a fully read
-  SSE response reports a typed rate-limit error with absent usage and clean transport
-  and accounting. This case still charges the full reservation against the cap and leaves
-  `provider_refused` false. A refused request is trusted to be unbilled.
+- **Refused requests.** An HTTP error response read to completion without usage,
+  with clean transport and accounting, is trusted to be unbilled and releases its
+  reservation. The ledger row has `provider_refused` true and `charged` zero. An error
+  status with readable usage is charged what it reports. An HTTP 200 without usage
+  keeps its reservation and revokes the session unless the response qualifies for
+  release under the capped Flex rate-limit conditions in **SSE capacity settlement**
+  below. An HTTP 200 with invalid usage or cost, a cut stream, a timeout and a transport
+  failure keep the whole reservation.
 - **Malformed and oversized responses.** Invalid containers, numeric parsing or unrepresentable
   charges retain a conservative reservation and fail closed. Accounting arithmetic is
   validated before a reservation is released. Token fallback requires complete nonnegative

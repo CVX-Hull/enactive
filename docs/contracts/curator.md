@@ -563,7 +563,8 @@ cooldown.
 The runner atomically replaces `curator-runner/status.json` at polls and session
 boundaries. The `curator-runner-status/2` file records progress as of its last
 successful read. The live host's `limits` records configured `cap_usd`, nullable
-`session_cap_usd`, `service_tier` and `hygiene` settings.
+`session_cap_usd`, `service_tier`, nullable `flex_deferral_limit` and `hygiene`
+settings. `flex_deferral_limit` is `null` when Flex deferrals trigger backoff.
 The hygiene fields are `enabled`, `min_windows`, `max_unexamined_steps`,
 `pass_cap_usd`, `max_spend_share`, `max_requests`, `wall_seconds`,
 `host_wall_seconds` and `max_consecutive_failures`. Money and shares are decimal
