@@ -32,7 +32,7 @@ Admission 1 (`wave4-validation-1142-a01`, session `8ff70a6508e82f4a0927ca135ff29
 | --- | --- | ---: | --- | --- |
 | A01 opening, `2026-12-03T13:45:54Z` | `8ff70a6508e82f4a0927ca135ff2967f` | `140 → 16` | Spring day 61 `8:00:00 AM` → `8:11:19 AM` (`0.19 h`) | `incomplete` (Actor 002 `provider-error`), forced `SIGTERM` (`normal_native_exit_zero: false`); halted under Stop Rules 2 & 4 |
 
-Admission totals (attempts, wall seconds, and provider-reported player spend) live in the [run ledger](../../data/evaluation/runs.jsonl) and [generated evaluator headlines](../development-runs.md#consolidated-live-curated-wave-4-validation-1142).
+Admission totals (attempts, wall seconds, and provider-reported player spend) live in the [run ledger](../../data/evaluation/runs.jsonl). Evaluator decision and cost-per-decision headlines appear in [development runs](../development-runs.md#consolidated-live-curated-wave-4-validation-1142).
 
 ## Prospective acceptance scorecard
 
