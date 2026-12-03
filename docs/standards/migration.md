@@ -42,13 +42,16 @@ session is a new owner decision, a row in the
 [owner decision log](../decisions/owner-decisions.md). The index lists its sessions and
 pins the exact versions for each. Every other old version is an error naming the file and version. The evaluator never admits
 or plays from the archive and never modifies it; it only derives evaluation records.
-Second, an evidence-only event (one that no admission, control or player-visible path
-reads) may be added inside an unchanged telemetry version when it changes no existing
-field and every reader that uses it marks its absence in older traces as not recorded,
-never as a failure or as a value presented as recorded. The
-[evaluation contract](../contracts/evaluation-record.md#implementation-rules) states how the evaluator marks such an
-absence in archived traces. Anything else, including another
-archive or a changed existing field, needs a new version and a migration as above.
+Second, an evidence-only event or evidence-only derived actor artifact directory (one
+that no admission, driver, control or player-visible path reads) may be added inside an
+unchanged host and telemetry version when it changes no existing field or CLI flag and
+every reader that uses it marks its absence in older runs as not recorded, never as a
+failure or as a value presented as recorded
+([#403](../decisions/owner-decisions.md#allow-closed-archive-reads-and-one-evidence-event),
+[#1141](../decisions/owner-decisions.md#working-state-commit-evidence-1141)). For
+indexed archives, the [evaluation contract](../contracts/evaluation-record.md#implementation-rules)
+states how the evaluator marks absent fields in archived traces. Anything else, including another
+archive, a new CLI flag or a changed existing field, needs a new version and a migration as above.
 
 Every affected PR identifies the old and new contracts, the migrated callers and
 data, the removed paths and the rejection tests, or explains why no migration
