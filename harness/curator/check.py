@@ -747,18 +747,37 @@ def _fact_pin(link: dict) -> tuple[str, tuple[str, ...] | None]:
 def _lineageless_dated_status(row: dict, link: dict, premise: dict, resolver: temporal.Resolver) -> str:
     """Check a dated use at submission when there is no branch path to resolve."""
     scope = premise['scope']
-    if (scope.get('world', row['scope']['world']) != row['scope']['world']
-            or temporal._match(_axes(scope), _axes(row['scope'])) is not True
-            or premise['lifecycle_state'] == 'retracted' or premise.get('superseded_reason') == 'corrected'
-            or resolver.falsified(premise) is True):
+    world, axes = row['scope']['world'], _axes(row['scope'])
+    if scope.get('world', world) != world or temporal._match(_axes(scope), axes) is not True:
         return 'stale'
+    seen, pending = set(), [premise]
+    uncertain_falsified = False
+    while pending:
+        old = pending.pop()
+        if old['id'] in seen:
+            continue
+        seen.add(old['id'])
+        if old['lifecycle_state'] == 'retracted' or old.get('superseded_reason') == 'corrected':
+            return 'stale'
+        if old.get('superseded_reason') == 'changed':
+            continue
+        for identity in old.get('superseded_by', ()):
+            successor = resolver.snap.rows[identity]
+            successor_scope = successor['scope']
+            if successor_scope.get('world', world) != world:
+                continue
+            match = temporal._match(_axes(successor_scope), axes)
+            if match is True:
+                pending.append(successor)
+            elif match is None:
+                uncertain_falsified = True
     orders = [_order(pos) for pos in _frame_positions(link.get('use_citations', row['citations']),
                                                       resolver.snap.provenance)]
     upper = premise.get('valid_to') if 'state_key' in premise else None
     if (min(orders) < _order(premise['valid_from']) or max(orders) > _order(premise['seen'])
             or (upper is not None and max(orders) >= _order(upper))):
         return 'stale'
-    return 'uncertain' if premise['id'] in resolver.contested else 'ok'
+    return 'uncertain' if uncertain_falsified or premise['id'] in resolver.contested else 'ok'
 
 
 def _content(fact: dict) -> tuple:
@@ -1101,10 +1120,7 @@ class _Batch:
             for link in temporal.depends_on(row):
                 premise = self.facts.get(link['target'])
                 if premise is None:
-                    if lineageless and link['target'] not in support.snapshot.all_state_keys:
-                        raise ValueError(f"dated synthesis {row['id']!r} requires a fact or state_key premise, "
-                                         f"got {link['target']!r}")
-                    continue  # Existence pins use the existing state_key checks.
+                    continue  # Non-fact targets use snapshot validation.
                 edge = f"dated synthesis {row['id']!r} depends_on {premise['id']!r}"
                 targets = carried_pins.get(_fact_pin(link), ())
                 if not targets and 'use_citations' not in link and not set(premise['citations']) <= self.frames.keys():

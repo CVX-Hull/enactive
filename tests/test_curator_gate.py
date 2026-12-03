@@ -1728,6 +1728,69 @@ def test_lineageless_dated_synthesis_checks_witnesses_and_retraction(tmp_path):
     assert 'support is stale at the cited use' in refused['diagnostics'][0]
 
 
+@pytest.mark.parametrize('reason', ['wrong', 'corrected'])
+def test_lineageless_dated_synthesis_rejects_falsified_restatement(tmp_path, reason):
+    repo = make_repo(tmp_path)
+    evidence = dict(frames={FRAME1: position('s1', 1), FRAME2: position('s1', 2)},
+                    session_labels={SEALED: labels(world='w1', lineage=None, admission=None)})
+    assert publish(repo, tmp_path, [change_fact('p1', binds=['world'])], **evidence)['status'] == 'published'
+    assert publish(repo, tmp_path, [restate('p1', 'p2')], **evidence)['status'] == 'published'
+    if reason == 'wrong':
+        falsification = dict(op='retire_fact', id='p2', reason_kind=reason,
+                             reason='The evidence was misread.', citations=[FRAME2])
+    else:
+        falsification = dict(op='supersede_fact', ids=['p2'], reason_kind=reason,
+                             fact=fact('corrected-premise', citations=[FRAME2]))
+    verdict = publish(repo, tmp_path, [falsification], **evidence)
+    assert verdict['status'] == 'published', verdict
+
+    synthesis = change_fact('synthesis', binds=['world'], statement_kind='synthesis',
+                            links=[dict(rel='depends_on', target='p1', use_citations=[FRAME1])])
+    refused = publish(repo, tmp_path, [synthesis], **evidence)
+    assert refused['status'] == 'rejected', refused
+    assert 'support is stale at the cited use' in refused['diagnostics'][0]
+
+
+@pytest.mark.parametrize('binds, synthesis_scope, expected', [
+    pytest.param(['world'], {'mode': 'campaign'}, 'stale', id='matching-world-bound-child'),
+    pytest.param([], {}, 'uncertain', id='incomparable-unbound-child'),
+])
+def test_lineageless_dated_synthesis_checks_narrowed_premise(tmp_path, binds, synthesis_scope, expected):
+    repo = make_repo(tmp_path)
+    evidence = dict(frames={FRAME1: position('s1', 1), FRAME2: position('s1', 2)},
+                    session_labels={SEALED: labels(world='w1', lineage=None, admission=None,
+                                                  context={'mode': 'campaign'})})
+    assert publish(repo, tmp_path, [change_fact('p1', binds=binds)], **evidence)['status'] == 'published'
+    narrow = dict(op='narrow_fact', id='p1', facts=[
+        fact('p1a', binds=binds, scope={'mode': 'campaign'}),
+        fact('p1b', binds=binds, scope={'mode': 'practice'}),
+    ])
+    verdict = publish(repo, tmp_path, [narrow], **evidence)
+    assert verdict['status'] == 'published', verdict
+    if binds:
+        withdraw = dict(op='retire_fact', id='p1a', reason_kind='wrong', reason='The evidence was misread.',
+                        citations=[FRAME2])
+        verdict = publish(repo, tmp_path, [withdraw], **evidence)
+        assert verdict['status'] == 'published', verdict
+
+    synthesis = change_fact('synthesis', binds=['world'], statement_kind='synthesis', scope=synthesis_scope,
+                            links=[dict(rel='depends_on', target='p1', use_citations=[FRAME1])])
+    refused = publish(repo, tmp_path, [synthesis], **evidence)
+    assert refused['status'] == 'rejected', refused
+    assert f'support is {expected} at the cited use' in refused['diagnostics'][0]
+
+
+@pytest.mark.parametrize('lineage, admission', [(None, None), ('main', 1)], ids=['lineageless', 'lineage'])
+def test_dated_synthesis_accepts_article_link_in_either_lineage_context(tmp_path, lineage, admission):
+    repo = make_repo(tmp_path)
+    synthesis = change_fact('synthesis', binds=['world'], statement_kind='synthesis',
+                            links=[dict(rel='depends_on', target='guide')])
+    verdict = publish(repo, tmp_path, [change_fact(), change_article(), synthesis],
+                      frames={FRAME1: position('s1', 1)},
+                      session_labels={SEALED: labels(world='w1', lineage=lineage, admission=admission)})
+    assert verdict['status'] == 'published', verdict
+
+
 @pytest.mark.parametrize('other_context', [{'ruleset': 'alternate'}, {}], ids=['conflicting', 'partly-undeclared'])
 def test_fact_citations_reject_mixed_rulesets_across_sessions(tmp_path, other_context):
     repo = make_repo(tmp_path)
