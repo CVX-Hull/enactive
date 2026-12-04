@@ -12,7 +12,7 @@ deciding player. The host owns the model/tool loop, player context and ephemeral
 Strategic Board. The finite test driver owns original limits, process-group
 closure and verified succession.
 The player receives its user objective and actual tool interface; experiment
-countdowns and final-actor policy stay outside its context.
+countdowns and actor limits stay outside its context.
 
 The [adapter reference](../../tools/player_host/README.md) owns provider-specific
 serialization. The [conformance suite](../../tests/test_player_host_contract.py)
@@ -201,7 +201,7 @@ admits no successor. The observed subtotal still records only provider charges.
 
 ### Delivered knowledge
 
-Every `campaign-run/15` package carries `delivered-knowledge.json` (`delivered-knowledge/5`),
+Every `campaign-run/16` package carries `delivered-knowledge.json` (`delivered-knowledge/5`),
 `source-index.json` (`player-source-index/1`) and `working-state.json` (`player-working-state/1`),
 including empty files of those formats when no prior knowledge, ancestor frames or Board exist.
 `private_files` is a closed manifest map of `knowledge-full.json` and `units.json` hashes; neither private file is given to the host or application. The application requires the delivered file; every caller supplies it, including an explicit empty file when there is no knowledge. The driver copies the exact bytes of `delivered-knowledge.json` and `working-state.json` into the actor's frozen inputs (`player-host-inputs/6`). It records the finish reserve there too.
@@ -655,7 +655,7 @@ handoff successor and a new admission's first actor, with no provider call:
 - **System prompt and tool table.** The system prompt is the frozen context plus the
   MCP server instructions, and holds no per-actor identity. Every actor of a package
   gets the same system prompt and the same tool table, so they are byte-identical
-  across actors. The final actor keeps `player_handoff`. An actor's own session and
+  across actors. An actor's own session and
   actor IDs (audit data granting no authority) are in the first user message.
 - **Verified Resume closure.** After [locked launch verification](../operations/campaign-run.md#clean-stop-resume),
   the driver adds one note to the new admission's first actor prompt before
@@ -721,15 +721,12 @@ the pending 32-character hexadecimal command ID. In the latter case the host wai
 control before MCP connection or provider fetch; a wrong ID or unexpected EOF
 fails. Neither sealing nor exit erases the admission's stop request.
 
-The test freezes `ending_reserve` for seconds, dollars (`usd`),
+The lease freezes `ending_reserve` for seconds, dollars (`usd`),
 inputs, requests, frames and frame bytes. The driver sends the stop when any of them
-is at or below its reserve: for seconds, while a successor actor remains available
-(`index < max_hosts`), the driver checks the admission's remaining time
-(`min(total_host_seconds - host_seconds_used - actor_elapsed, wall_deadline - 30 - now)`)
-so an earlier actor keeps its final minutes to call `player_handoff`, and on the final
-actor (`index == max_hosts`) it checks that actor's remaining time; for dollars that is
-the run's limit minus the cost
-counted so far, with a request still in flight not yet counted. Validators enforce
+reaches its reserve. Time is the remaining lease work horizon
+(`wall_deadline - 30 - now`). Spend is the remaining limit after reported charges
+and known unpriced exposure. The native identity preflight reserves a separate
+Pause identity. Validators enforce
 bounded fields; the lead must forecast
 that the reserves cover the largest admitted burst and in-flight inference/tool
 delivery delay before admission. Validation is not proof of adequate ending

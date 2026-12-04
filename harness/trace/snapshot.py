@@ -83,7 +83,7 @@ import time
 import uuid
 
 from .projection import LIVE_PACKAGE_SCHEMA, SECRET_FILES, _private_event, _result, history_mode, history_summary
-from .stores import CURATOR_READ_LOCK, READ_HOLD_BOUND_SECONDS, STORE_CLOSING_MARKER
+from .stores import CURATOR_READ_LOCK, READ_HOLD_BOUND_SECONDS, STORE_CLOSING_MARKER, sealed
 
 TRANSACTION_BOUND_SECONDS = 1.5  # the read transaction is cancelled here, from the lock's taking
 STORE = 'session.sqlite3'
@@ -471,8 +471,13 @@ def _write_new(path: Path, data: bytes) -> None:
     path.chmod(0o600)
 
 
-def stage(run: Path, parent: Path, *, transaction_bound: float = TRANSACTION_BOUND_SECONDS,
-          hold_bound: float = READ_HOLD_BOUND_SECONDS) -> Snapshot:
+def drain_prefix(snapshot: Snapshot) -> list[dict]:
+    return [dict(directory=a.directory, actor_id=a.actor_id, steps=a.steps, last_operation=a.last_operation)
+            for a in snapshot.actors]
+
+
+def stage(run: Path, parent: Path | None, *, transaction_bound: float = TRANSACTION_BOUND_SECONDS,
+          hold_bound: float = READ_HOLD_BOUND_SECONDS, closed_store: bool = False) -> Snapshot:
     """Stage a snapshot of the live run directory `run` as `parent/<run's name>`.
 
     The target must not exist when the call starts. It is built in a hidden sibling and renamed
@@ -482,9 +487,11 @@ def stage(run: Path, parent: Path, *, transaction_bound: float = TRANSACTION_BOU
     failure; in each case nothing is staged.
     """
     started = time.monotonic()
-    run, parent = Path(run), Path(parent)
-    target = parent/run.name
-    if target.exists() or target.is_symlink():
+    run = Path(run)
+    target = Path(parent)/run.name if parent is not None else run
+    if parent is None and not closed_store:
+        raise SnapshotError('A live read requires a staging destination')
+    if parent is not None and (target.exists() or target.is_symlink()):
         raise SnapshotError(f'{target}: snapshot target must not exist')
     try:
         frozen, excluded, known = _frozen(run)
@@ -495,11 +502,26 @@ def stage(run: Path, parent: Path, *, transaction_bound: float = TRANSACTION_BOU
                 raise SnapshotError(f'{run}: unsupported live manifest; expected {LIVE_PACKAGE_SCHEMA}')
     except OSError as exc:
         raise SnapshotError(f'{run}: unreadable run directory: {exc}') from exc
-    with admitted(run) as taken:
-        if not (run/STORE).is_file():
-            raise ReadRefused('no-store', f'{run}: no {STORE} yet')
-        rows, transaction = _read(run/STORE, taken + transaction_bound)
-    hold = time.monotonic() - taken  # the lock is released by now
+    if closed_store:
+        began = time.monotonic()
+        with sealed(run/STORE) as db:
+            raised = _bounded(db, began + transaction_bound)
+            try:
+                rows = _rows(db)
+            except sqlite3.Error as exc:
+                if raised:
+                    raise raised[0] from None
+                raise SnapshotError(f'{run/STORE}: unreadable closed store') from exc
+        transaction = time.monotonic()-began
+        if transaction >= transaction_bound:
+            raise BoundExceeded(f'{run}: closed store read passed its bound')
+        hold = 0.
+    else:
+        with admitted(run) as taken:
+            if not (run/STORE).is_file():
+                raise ReadRefused('no-store', f'{run}: no {STORE} yet')
+            rows, transaction = _read(run/STORE, taken + transaction_bound)
+        hold = time.monotonic() - taken
     if hold >= hold_bound:
         raise BoundExceeded(f'{run}: the read lock was held {hold:.3f} s, past its bound')
     if rows is None:
@@ -539,7 +561,7 @@ def stage(run: Path, parent: Path, *, transaction_bound: float = TRANSACTION_BOU
             lines = _host(run/'actors'/actor.directory/'host.jsonl')  # read after the transaction: the cut only
         except OSError as exc:
             raise SnapshotError(f'actors/{actor.directory}: unreadable host log: {exc}') from exc
-        ended = actor.settled or actors[actor.actor_id]['stage'] == 'quiescent'
+        ended = closed_store or actor.settled or actors[actor.actor_id]['stage'] == 'quiescent'
         own = [o for o in operations if o['actor'] == actor.actor_id]
         included, logs[actor.directory] = _cut(own, natives, collected, lines, ended)
         kept['actors'].append(actors[actor.actor_id])
@@ -555,7 +577,10 @@ def stage(run: Path, parent: Path, *, transaction_bound: float = TRANSACTION_BOU
         raise SnapshotError(f'{run/STORE}: included operations name unindexed frames {sorted(frames - sources.keys())}')
     kept['sources'] = [sources[s] for s in sorted(frames)]
 
-    partial = parent/f'.{run.name}.snapshot-{uuid.uuid4().hex[:8]}'
+    if parent is None:
+        return Snapshot(run, session_id, tuple(coverage), tuple(excluded), hold, transaction,
+                        time.monotonic() - started)
+    partial = Path(parent)/f'.{run.name}.snapshot-{uuid.uuid4().hex[:8]}'
     try:
         partial.mkdir(mode=0o700)
         _write_store(partial/STORE, rows, kept)

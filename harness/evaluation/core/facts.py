@@ -10,7 +10,7 @@ from __future__ import annotations
 from decimal import Decimal, InvalidOperation
 from typing import Mapping, Sequence
 
-from .sources import AGENDA_MANIFEST_SCHEMA, MANIFEST_SCHEMA, HostEvent
+from .sources import AGENDA_MANIFEST_SCHEMA, BOARD_MANIFEST_SCHEMAS, HostEvent
 
 LABEL_KEYS = ('arm', 'start', 'scenario', 'lineage', 'admission', 'world')
 
@@ -27,7 +27,7 @@ def run_facts(manifest: dict, host: Mapping[str, Sequence[HostEvent]], actors: S
     manifest_labels = manifest.get('labels')
     raw_labels = manifest_labels if isinstance(manifest_labels, dict) else fallback_labels or {}
     labels = {key: raw_labels.get(key) for key in LABEL_KEYS}
-    world_manifest = manifest.get('schema') in (MANIFEST_SCHEMA, AGENDA_MANIFEST_SCHEMA, 'campaign-run/13', 'campaign-run/12')
+    world_manifest = manifest.get('schema') in (*BOARD_MANIFEST_SCHEMAS, AGENDA_MANIFEST_SCHEMA, 'campaign-run/13', 'campaign-run/12')
     labels['world'] = manifest_labels.get('world') if (
         world_manifest and isinstance(manifest_labels, dict)) else None
     files = manifest.get('files') if isinstance(manifest.get('files'), dict) else {}
@@ -46,6 +46,7 @@ def run_facts(manifest: dict, host: Mapping[str, Sequence[HostEvent]], actors: S
         limits=manifest.get('limits'), ending_reserve=manifest.get('ending_reserve'),
         wall_seconds=manifest.get('wall_seconds'), host_seconds=manifest.get('host_seconds'),
         max_hosts=manifest.get('max_hosts'),
+        **({'max_actors': manifest['max_actors']} if 'max_actors' in manifest else {}),
         **({'max_http_attempts': manifest['max_http_attempts']}
            if not world_manifest and 'max_http_attempts' in manifest else {}),
         declared_ceiling_usd=None if ceiling is None else float(ceiling),

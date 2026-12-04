@@ -144,7 +144,10 @@ in the other half, with odd counts rounded as described below.
 - A study start's package sets `live_knowledge_updates` to `false`. Preflight refuses
   [live knowledge updates](../operations/campaign-run.md#live-knowledge-updates) with
   a withholding seed or a study draw, because a newer version is exported whole and
-  would deliver withheld units.
+  would deliver withheld units. A package whose `private/units.json` holds a study draw
+  (`knowledge-units/2` or `draw_sha256`) must also bind `experiment_overlay` with
+  `withholding` set to that draw's `draw_sha256`; preflight refuses an unbound study
+  draw under a null overlay.
 
 ### The withholding study's analysis (`withholding-study/1`)
 

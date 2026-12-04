@@ -32,13 +32,15 @@ HOST_SCHEMA = 'player-host/14'
 HOST_TELEMETRY = 14
 #: Admitted historical telemetry versions where `briefing` and `reminder` `knowledge-delivery` events predated `outcome`.
 HISTORICAL_DELIVERY_TELEMETRY = frozenset((5, 8, 9, 11))
-MANIFEST_SCHEMA = 'campaign-run/15'
+MANIFEST_SCHEMA = 'campaign-run/16'
+BOARD_ARCHIVE_MANIFEST_SCHEMA = 'campaign-run/15'
+BOARD_MANIFEST_SCHEMAS = (MANIFEST_SCHEMA, BOARD_ARCHIVE_MANIFEST_SCHEMA)
 AGENDA_MANIFEST_SCHEMA = 'campaign-run/14'
 CURRENT_INPUTS = ('player-host-inputs/6', 'delivered-knowledge/5', 'player-knowledge/5')
 #: These package versions use player-journal/1 and player-handoff-context/2.
-JOURNAL_MANIFEST_SCHEMAS = (MANIFEST_SCHEMA, AGENDA_MANIFEST_SCHEMA, 'campaign-run/13', 'campaign-run/12', 'campaign-run/10')
-RECEIPT_SCHEMA = 'campaign-receipt/7'
-DRIVER_SCHEMA = 'player-driver/7'
+JOURNAL_MANIFEST_SCHEMAS = (*BOARD_MANIFEST_SCHEMAS, AGENDA_MANIFEST_SCHEMA, 'campaign-run/13', 'campaign-run/12', 'campaign-run/10')
+RECEIPT_SCHEMA = 'campaign-receipt/8'
+DRIVER_SCHEMA = 'player-driver/8'
 WATCH_TERMINAL_SCHEMA = 'campaign-watch-terminal/4'
 MEMORY_SCHEMA = 'player-memory/2'
 CONTEXT_SCHEMA = 'player-handoff-context/2'
@@ -90,6 +92,10 @@ _DRIVER_3 = ('schema', 'outcome', 'attempts_charged', 'host_seconds_used', 'conf
              'missing_usage_attempts', 'actors', 'ending_request')
 _DRIVER_4 = (*_DRIVER_3, 'reported_usd', 'unpriced_requests', 'unpriced_request_usd', 'spent_usd', 'spend_complete')
 _DRIVER_5 = (*_DRIVER_4, 'unpriced_recall_requests', 'unpriced_recall_request_usd')
+_RECEIPT_7 = (*_RECEIPT_3, 'cleanup', 'accounting', 'started_wall', 'ended_wall', 'elapsed_seconds')
+_DRIVER_7 = (*_DRIVER_5, 'observed_attempts', 'observed_recall_attempts',
+             'reflection_requests_used', 'reflection_reported_usd', 'reflection_unpriced_requests')
+_COST_ARCHIVE_FIELDS = dict(receipt=_RECEIPT_7, driver=_DRIVER_7)
 #: An old host trace is returned whole, event by event, as a current one is. These are the `host-start` fields
 #: the reader checks (`schema`, `telemetry_version`, `session`) and the ones the reader and `facts.run_facts` take.
 #: Nothing else differs for a reader: the dollar-limit fields a current trace adds are read by no evaluator code.
@@ -133,29 +139,35 @@ ARCHIVE_COMBINATIONS = (
     ArchiveCombination(
         dict(manifest='campaign-run/10', receipt='campaign-receipt/7', driver='player-driver/7', host='player-host/8',
              host_telemetry=8, run_ending='campaign-watch-terminal/4'),
-        dict(manifest=_MANIFEST_10, host=_HOST_3)),
+        dict(_COST_ARCHIVE_FIELDS, manifest=_MANIFEST_10, host=_HOST_3)),
     # Owner decision, 22 November 2026: #889's sealed live validation and initial zero-spend aborted launch.
     ArchiveCombination(
         dict(manifest='campaign-run/12', receipt='campaign-receipt/7', driver='player-driver/7', host='player-host/9',
              host_telemetry=9, run_ending='campaign-watch-terminal/4'),
-        dict(manifest=_MANIFEST_12, host=_HOST_3)),
+        dict(_COST_ARCHIVE_FIELDS, manifest=_MANIFEST_12, host=_HOST_3)),
     # Owner decision, 24 November 2026: #896's 11 sealed seven-day campaign admissions (`campaign-run/12`, `player-host/11`).
     ArchiveCombination(
         dict(manifest='campaign-run/12', receipt='campaign-receipt/7', driver='player-driver/7', host='player-host/11',
              host_telemetry=11, run_ending='campaign-watch-terminal/4'),
-        dict(manifest=_MANIFEST_12, host=_HOST_3)),
+        dict(_COST_ARCHIVE_FIELDS, manifest=_MANIFEST_12, host=_HOST_3)),
     # Owner-approved sealed #963 validation and #998 multi-day admissions.
     ArchiveCombination(
         dict(manifest='campaign-run/13', receipt='campaign-receipt/7', driver='player-driver/7', host='player-host/12',
              host_telemetry=12, run_ending='campaign-watch-terminal/4'),
-        dict(manifest=(*_MANIFEST_12, 'context'), host=_HOST_3),
+        dict(_COST_ARCHIVE_FIELDS, manifest=(*_MANIFEST_12, 'context'), host=_HOST_3),
         inputs=('player-host-inputs/4', 'delivered-knowledge/3', 'player-knowledge/3')),
     # Sealed continuous-memory and post-Wave-S2 validation admissions.
     ArchiveCombination(
-        dict(manifest=AGENDA_MANIFEST_SCHEMA, receipt=RECEIPT_SCHEMA, driver=DRIVER_SCHEMA, host='player-host/13',
-             host_telemetry=13, run_ending=WATCH_TERMINAL_SCHEMA),
-        dict(manifest=(*_MANIFEST_12, 'context'), host=_HOST_3),
+        dict(manifest=AGENDA_MANIFEST_SCHEMA, receipt='campaign-receipt/7', driver='player-driver/7',
+             host='player-host/13', host_telemetry=13, run_ending='campaign-watch-terminal/4'),
+        dict(_COST_ARCHIVE_FIELDS, manifest=(*_MANIFEST_12, 'context'), host=_HOST_3),
         inputs=('player-host-inputs/5', 'delivered-knowledge/4', 'player-knowledge/4')),
+    # Owner-approved Strategic Board sessions from #1104, #1115, #1128, #1142 and #1156.
+    ArchiveCombination(
+        dict(manifest=BOARD_ARCHIVE_MANIFEST_SCHEMA, receipt='campaign-receipt/7', driver='player-driver/7',
+             host='player-host/14', host_telemetry=14, run_ending='campaign-watch-terminal/4'),
+        dict(_COST_ARCHIVE_FIELDS, manifest=(*_MANIFEST_12, 'context', 'reflection')),
+        inputs=('player-host-inputs/6', 'delivered-knowledge/5', 'player-knowledge/5')),
 )
 INPUTS_BY_MANIFEST = {MANIFEST_SCHEMA: CURRENT_INPUTS, **{
     c.versions['manifest']: c.inputs for c in ARCHIVE_COMBINATIONS if c.inputs is not None}}
@@ -224,6 +236,7 @@ class EndFacts:
     pause_reason: str | None = None
     normal_native_exit_zero: bool = False
     host_finish_failed: bool = False
+    final_settled: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -672,12 +685,14 @@ def _optional_json(path: Path, schemas: tuple[str, ...]) -> dict | None:
 
 
 def read_end_facts(run_dir: Path, manifest: dict, *, archived_actors: list[str] | None = None) -> EndFacts:
-    """`receipt.json` (campaign-receipt/7, with its player-driver/7 record) and `watch-terminal.json`
+    """`receipt.json` (campaign-receipt/8, with its player-driver/8 record) and `watch-terminal.json`
     (campaign-watch-terminal/4), when the run has ended. An older receipt, driver record or terminal is read only
     for a session the archive index lists with this manifest's version and that record's version, and then only
     the fields its combination names: a terminal's `session`, when named, must be the manifest's. The owner Pause
     is the terminal's `reason == 'operator_pause'`."""
     entry = archive_entry(manifest)
+    if manifest.get('schema') == BOARD_ARCHIVE_MANIFEST_SCHEMA and entry is None:
+        raise EvaluationError(f'{run_dir / "manifest.json"}: Board archive session is not listed')
     receipt_path = run_dir / 'receipt.json'
     receipt = _optional_json(receipt_path, accepted_versions(entry, 'receipt', RECEIPT_SCHEMA)) or {}
     watch_path = run_dir / 'watch-terminal.json'
@@ -707,7 +722,7 @@ def read_end_facts(run_dir: Path, manifest: dict, *, archived_actors: list[str] 
             raise EvaluationError(f'{run_dir / "receipt.json"}: unsupported driver record version '
                 f'{driver.get("schema")!r}; expected {" or ".join(drivers)}')
         if driver['schema'] != DRIVER_SCHEMA:
-            driver = {key: driver.get(key) for key in entry.combination.fields['driver']}
+            driver = {key: driver[key] for key in entry.combination.fields['driver'] if key in driver}
     if archived_actors is not None:
         actor_rows = driver.get('actors')
         if (not isinstance(actor_rows, list)
@@ -728,7 +743,7 @@ def read_end_facts(run_dir: Path, manifest: dict, *, archived_actors: list[str] 
     host_cleanup = host_cleanup if isinstance(host_cleanup, dict) else {}
     host_failed = (final_actor.get('accounting_complete') is False or final_actor.get('orchestration_error') is not None
         or any(a.get('receipt_error') is not None or a.get('interruption') is not None for a in actors)
-        or ('outcome' in driver and driver.get('outcome') != receipt.get('outcome'))
+        or ('outcome' in driver and driver['outcome'] != receipt.get('outcome'))
         or host_cleanup.get('returncode', 0) != 0 or bool(host_cleanup.get('signals'))
         or host_cleanup.get('process_absent') is False or host_cleanup.get('group_absent') is False)
     return EndFacts(receipt.get('outcome') if isinstance(receipt.get('outcome'), str) else None,
@@ -737,7 +752,8 @@ def read_end_facts(run_dir: Path, manifest: dict, *, archived_actors: list[str] 
         tuple((a.get('player_finish') or {}).get('disposition') for a in actors),
         watch.get('reason') == 'operator_pause',
         reason if isinstance(reason, str) else None,
-        normal_native_exit_zero=normal_exit, host_finish_failed=host_failed)
+        normal_native_exit_zero=normal_exit, host_finish_failed=host_failed,
+        final_settled=final_actor.get('settled') if isinstance(final_actor.get('settled'), dict) else None)
 
 
 def read_run(run_dir: Path, *, after_seq: int | None = None, settled_only: bool = False,
@@ -760,15 +776,15 @@ def read_run(run_dir: Path, *, after_seq: int | None = None, settled_only: bool 
     actors: list[str] = []
     actor_root = run_dir / 'actors'
     entry = archive_entry(manifest)
-    agenda_archive = entry is not None and manifest['schema'] == AGENDA_MANIFEST_SCHEMA
+    pinned_inputs = entry is not None and manifest['schema'] in (AGENDA_MANIFEST_SCHEMA, BOARD_ARCHIVE_MANIFEST_SCHEMA)
     for directory in sorted(p for p in actor_root.iterdir() if p.is_dir()) if actor_root.is_dir() else ():
         trace = directory / 'host.jsonl'
         if not trace.is_file():
-            if agenda_archive:
+            if pinned_inputs:
                 raise EvaluationError(f'{trace}: missing archived host trace')
             continue
         actor, events = read_host(trace, directory.name, entry, session=manifest.get('session'))
-        if agenda_archive:
+        if pinned_inputs:
             for name, sha256 in _archive_actor_inputs(directory, entry, actor).items():
                 found[f'actors/{directory.name}/{name}'] = sha256 if digests else ''
         if actor in host:
@@ -776,7 +792,7 @@ def read_run(run_dir: Path, *, after_seq: int | None = None, settled_only: bool 
         host[actor] = events
         actors.append(actor)
         found[f'actors/{directory.name}/host.jsonl'] = digest(trace)
-    end = read_end_facts(run_dir, manifest, archived_actors=actors if agenda_archive else None)
+    end = read_end_facts(run_dir, manifest, archived_actors=actors if pinned_inputs else None)
     selected = memory_path
     if selected is None and isinstance(manifest.get('player_store'), str):
         candidate = Path(manifest['player_store'])

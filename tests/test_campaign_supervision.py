@@ -45,7 +45,7 @@ def markers(directory, *, deadline=200):
 
 
 def receipt(**changes):
-    value = dict(schema='campaign-receipt/7', session=SESSION, source_commit=COMMIT,
+    value = dict(schema='campaign-receipt/8', session=SESSION, source_commit=COMMIT,
         started_wall=1000, ended_wall=1010, elapsed_seconds=10,
         native_absence_verified=True, deciding_hosts_quiescent=True, input_authority_revoked=True,
         cleanup=dict(schema='computer-cleanup/1', session=SESSION, native_absence_verified=True,
@@ -745,3 +745,45 @@ def test_final_substitution_and_cleanup_failure_cannot_certify_success(tmp_path,
     if substitution == 'receipt':
         assert result['custodian_receipt']['source_commit'] == COMMIT
         assert not result['custodian_receipt_unchanged']
+
+
+@pytest.mark.parametrize('pause',[False,True])
+def test_pause_gateway_stays_live_and_preempts_planned_curator_drain(tmp_path,pause):
+    from unittest.mock import Mock
+    from harness.trace.stores import DRAIN_REQUEST,DRAIN_REQUEST_SCHEMA
+
+    markers(tmp_path)
+    root=tmp_path/'curator-runner'
+    root.mkdir()
+    (root/DRAIN_REQUEST).write_text(json.dumps(dict(schema=DRAIN_REQUEST_SCHEMA,session=SESSION,
+        actors=[],last_operation=None,drain_deadline_wall=1035)))
+    now=[101.]
+    clock=SimpleNamespace(monotonic=lambda:now[0],time=lambda:now[0]+900)
+    stops, sender=socket.socketpair(type=socket.SOCK_DGRAM)
+    polls=[0]
+    def child_poll():
+        polls[0]+=1
+        if polls[0]==1:
+            return None
+        now[0]=110
+        (tmp_path/'receipt.json').write_text(json.dumps(receipt(outcome='player_task_complete_unassessed')))
+        return 0
+    entry=[0]
+    def runner_poll():
+        entry[0]+=1
+        if entry[0]==2 and pause:
+            sender.send(b'pause:110.0:loop')
+            sender.send(b'pause-replied')
+        return 0 if entry[0]>=2 and not pause else None
+    live=SimpleNamespace(poll=lambda:None)
+    curator=SimpleNamespace(poll=runner_poll,terminate=Mock())
+    profile=dict(session=SESSION,source_commit=COMMIT,wall_seconds=100,port=12345,
+                 curator_drain=dict(max_seconds=30,closeout_reserve_seconds=10))
+    result=dict(started_wall=999,started_monotonic=99)
+    with stops,sender:
+        reason=guard.supervise(tmp_path,profile,SimpleNamespace(poll=child_poll),live,live,stops,
+                               lambda:False,result,clock=clock,curator=curator)
+    assert entry[0]>=2
+    assert reason==('operator_pause' if pause else 'custodian_terminal')
+    assert result['terminal_coverage_verified'] is not pause
+    assert curator.terminate.call_count==int(pause)

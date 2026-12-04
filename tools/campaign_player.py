@@ -19,10 +19,9 @@ import uuid
 from harness.computer.channel import NATIVE_EOF_REASON
 from harness.computer.launch import close_group
 from harness.computer.protocol import ControlError,canonical,read_json
-from harness.jsonio import strict_loads
+from harness.jsonio import file_sha256,strict_loads
 from harness.player.knowledge import Knowledge,version_number
-from harness.player_client import ADAPTER_CLOSE_REASON
-from tools.campaign_package import EXACT,HOST_SCHEMA,counted_usd,declared_floor,usd_sum,usd_text
+from tools.campaign_package import CLOSEOUT_SECONDS,DRIVER_SCHEMA,EXACT,HOST_SCHEMA,counted_usd,declared_floor,usd_sum,usd_text
 from tools.campaign_resume import WORKING_STATE_PROVENANCE,WORKING_STATE_PROVENANCE_SCHEMA,atomic_sidecar,operator_stop_requested
 from tools.configure_player_tools import ROOT,configuration
 from tools.source_index import read_board
@@ -313,6 +312,12 @@ class HostEvents:
         self.requests={};self.settled=None;self.handoff=None;self.player_finish=None;self.last_response_wall=None
         self.spend_reserve_reached=None
         self.usage={};self.error=None;self.started=False
+        self.open_tools=set()
+        self.tool_requests=set()
+        self.tool_trace_valid=True
+        self.uncertain_input=False
+        self.abort=None
+        self.commits=[]
         # A present key with value None has a finished attempt and unknown provider cost.
         self.costs={}
 
@@ -391,6 +396,22 @@ class HostEvents:
                 self.started=True
             elif kind=='player-agenda':
                 raise ControlError('Obsolete player-agenda event')
+            elif kind in ('tool-start','tool-result'):
+                key=tuple(value.get(field) for field in ('request_id','tool_call_id','tool'))
+                if (not all(isinstance(part,str) and part for part in key) or key[0] not in self.requests
+                        or (key in self.open_tools) != (kind == 'tool-result')):
+                    self.tool_trace_valid=False
+                elif kind == 'tool-start':
+                    self.open_tools.add(key)
+                    self.tool_requests.add(key[0])
+                else:
+                    self.open_tools.remove(key)
+            elif kind=='tool-refused' and value.get('reason')=='uncertain-input':
+                self.uncertain_input=True
+            elif kind=='abort':
+                self.abort=value
+            elif kind=='working-state-commit':
+                self.commits.append(value)
             elif kind=='spend-reserve-reached':
                 if self.spend_reserve_reached is None:
                     self.spend_reserve_reached=value
@@ -475,10 +496,13 @@ def _handoff_context(application,actor,event) -> dict:
 
 def ending_trigger(reserve: dict,seconds: float,dollars: Decimal,mechanical: dict) -> str | None:
     """Operator-only soft thresholds; no game interpretation or new allowance."""
-    if seconds<=reserve['seconds']:return 'host_seconds'
+    if seconds<=reserve['seconds']:return 'wall_seconds'
     if dollars<=Decimal(reserve['usd']):return 'spend'
     for name in ('inputs','requests','frames','frame_bytes'):
         if mechanical[name]<=reserve[name]:return name
+    # One tool can batch 32 inputs. Ask before that batch can exhaust the
+    # original input allowance; the preflight also reserves the Pause wire ID.
+    if mechanical['inputs']<=32:return 'inputs'
     return None
 
 
@@ -506,7 +530,6 @@ def finish_interruption(channel, *, accepted_finish: bool=True, native_exit_zero
     if not channel.stopped.is_set():return None
     origin=channel.stop_origin()
     if accepted_finish:
-        if origin['reason']==ADAPTER_CLOSE_REASON:return None
         if origin['reason']==NATIVE_EOF_REASON and native_exit_zero is not None and native_exit_zero():return None
     return dict(reason='Input permanently fenced outside accepted host cleanup',stop=origin)
 
@@ -516,6 +539,65 @@ def _final_board(target: Path, event: dict) -> tuple[bytes, dict]:
     if hashlib.sha256(data).hexdigest() != event.get('working_state_sha256'):
         raise ControlError('Final working state differs from the host terminal digest')
     return data, board
+
+
+RECOVERABLE_REASONS = {'provider-error','request-timeout','incomplete-provider-stream'}
+
+
+def _recovery_board(target: Path, actor_id: str, commits: list[dict]) -> tuple[bytes, dict]:
+    opening, board = read_board(target/'working-state.json')
+    frozen = read_json(target/'frozen.json')
+    if hashlib.sha256(opening).hexdigest() != frozen['files']['working-state.json']:
+        raise ControlError('Opening working state differs from its frozen digest')
+    parent = target/'working-state-commits'
+    if parent.is_symlink() or (parent.exists() and not parent.is_dir()):
+        raise ControlError('Malformed working-state commit directory')
+    expected = set()
+    data = opening
+    for commit in commits:
+        version = board['version'] + 1
+        if (commit.get('actor_id') != actor_id or type(commit.get('version')) is not int
+                or commit['version'] != version or commit.get('base_version') != version - 1):
+            raise ControlError('Working-state commits do not form the actor\'s original sequence')
+        name = f'v{version}.json'
+        expected.add(name)
+        data, board = read_board(parent/name)
+        if board['version'] != version or hashlib.sha256(data).hexdigest() != commit.get('working_state_sha256'):
+            raise ControlError('Working-state commit differs from the host digest')
+    if parent.exists() and {p.name for p in parent.iterdir()} != expected:
+        raise ControlError('Unexpected working-state commit file')
+    return data, dict(working_state_version=board['version'], working_state_sha256=hashlib.sha256(data).hexdigest())
+
+
+def _pre_dispatch(events: HostEvents, record: dict) -> bool:
+    settled = record['settled']
+    abort = events.abort
+    progress = abort.get('response_progress') if abort is not None else None
+    terminal_request = next((key for key in reversed(events.requests) if events.requests[key]=='player'), None)
+    return (settled.get('ok') is False and settled.get('reason') in RECOVERABLE_REASONS
+            and record['accounting_complete'] and events.started and events.tool_trace_valid
+            and not events.open_tools and not events.uncertain_input
+            and terminal_request not in events.tool_requests
+            and record['player_finish'] is None and record['handoff'] is None
+            and (abort is None or (abort.get('reason') == settled['reason'] and isinstance(progress,dict)
+                 and type(progress.get('tool_argument_bytes')) is int and progress['tool_argument_bytes'] == 0)))
+
+
+def _compact_actor(record: dict) -> dict:
+    """Bind a bounded campaign summary to the separate full actor evidence."""
+    result = {k: record[k] for k in ('index','actor_id','accounting_complete','receipt_error','receipt_sha256',
+              'orchestration_error','recovery','recovered_from_index') if k in record}
+    if 'interruption' in record:
+        result['interruption'] = {'reason': record['interruption']['reason']}
+    cleanup = record['cleanup']
+    result['cleanup'] = {k: cleanup[k] for k in ('process_absent','group_absent','returncode','signals') if k in cleanup}
+    for name, fields in (('settled', ('ok','reason','control_id')), ('player_finish', ('disposition','control_id','working_state_sha256'))):
+        value = record.get(name)
+        result[name] = ({k: value[k] for k in fields if k in value
+                         and (value[k] is None or type(value[k]) is bool
+                              or isinstance(value[k],str) and len(value[k]) <= 128)}
+                        if isinstance(value,dict) else None)
+    return result
 
 
 def _effective_reflection(config, *, dollars, bound, reserve, requests, spent, unpriced):
@@ -562,25 +644,38 @@ def run_hosts(directory: Path,profile: dict,route: dict,application,secret: str,
     actors=directory/'actors';actors.mkdir(mode=0o700)
     live=None
     total_attempts=0;host_seconds_used=0.;records=[];ending_request=None
+    spend_complete=True
+    estimates=[]
+    missing_usage=0
     finish_bytes=None
     limit=Decimal(profile['spend_limit_usd']);bound=Decimal(route['unpriced_request_usd'])
     reserve_usd=Decimal(profile['ending_reserve']['usd'])
     spent=Decimal(0);unpriced_total=0
     reflection_requests_used=0;reflection_reported_usd=Decimal(0);reflection_unpriced_requests=0
     outcome='incomplete';reason='Original actor allowance exhausted'
-    for index in range(1,profile['max_hosts']+1):
-        seconds=min(profile['host_seconds'],profile['total_host_seconds']-host_seconds_used,deadline-time.monotonic()-30)
+    runtime=application.runtime
+    recovery_limits=profile['recovery']
+    consecutive_recoveries=lease_recoveries=0
+    recovered_from=None
+    player_deadline=deadline-CLOSEOUT_SECONDS
+    for index in range(1,profile['max_actors']+1):
+        seconds=player_deadline-time.monotonic()
         # A route's limit is a declared amount, so what remains is cut to the digits one may carry.
         exposure=EXACT.add(spent,EXACT.multiply(unpriced_total,bound))
         dollars=declared_floor(max(Decimal(0),EXACT.subtract(limit,exposure)))
-        if stopped.is_set() or seconds<=30:
+        if stopped.is_set() or not runtime.lease_healthy() or seconds<=0:
+            if stopped.is_set() or runtime.channel.stopped.is_set():
+                outcome='interrupted'
             reason='Original host/campaign resources or cancellation prevent another actor';break
-        if dollars<=0:
-            reason='The dollar limit leaves nothing for another actor';break
+        if dollars<bound or any(runtime.remaining()[name]<=0 for name in ('inputs','requests','frames','frame_bytes')):
+            reason='Original spend or mechanical resources prevent another actor';break
         target=actors/f'{index:03d}'
         child=None;events=None
-        handoff_verified=False
+        succession_verified=False
         record=dict(index=index,actor_id=None,allocated_seconds=seconds,allocated_usd=usd_text(dollars))
+        if recovered_from is not None:
+            record['recovered_from_index']=recovered_from
+            recovered_from=None
         # Why the driver itself ended this actor, which a later cleanup failure must not replace.
         started=time.monotonic();ending_at=None;stop_reason=None
         try:
@@ -594,13 +689,8 @@ def run_hosts(directory: Path,profile: dict,route: dict,application,secret: str,
                 requests=reflection_requests_used,spent=reflection_reported_usd,unpriced=reflection_unpriced_requests)
             selected_route=dict(route,spend_limit_usd=usd_text(dollars),reflection=reflection)
             write_new(target/'route.json',selected_route)
-            # Every actor gets the same tool table and system prompt, so their request prefixes are
-            # byte-identical. The final actor learns it has no successor only when it calls the
-            # handoff tool, which the application refuses without changing state.
-            application.final_actor=actor['actor_id'] if index==profile['max_hosts'] else None
             write_new(target/'mcp.json',configuration(str(actor_file)))
-            # The objective survives actor/context turnover. Test counts and the
-            # admission's final-actor/ending policy never enter player context.
+            # The objective survives actor and context turnover.
             write_new(target/'context.txt',(directory/'context.txt').read_text(),text=True)
             # Audit IDs and any verified Resume framing belong in the first user message.
             prompt=((directory/'prompt.txt').read_text()
@@ -626,15 +716,11 @@ def run_hosts(directory: Path,profile: dict,route: dict,application,secret: str,
                 files={name:hashlib.sha256((target/name).read_bytes()).hexdigest() for name in ('actor.json','route.json','mcp.json','context.txt','prompt.txt','delivered-knowledge.json','working-state.json')}))
             # A predecessor may have crossed a reserve after the driver's final live poll.
             # Bind the ending before a host can fetch or take input in that case.
-            # While another actor may still succeed this one (`index < max_hosts`), `ending_reserve.seconds`
-            # tracks the admission's remaining time (`total_host_seconds` and wall deadline) rather than this
-            # actor's single-host slice so the actor can use its final minutes to call `player_handoff`.
             if ending_request is None:
-                now=time.monotonic()
-                admission_seconds_left=min(profile['total_host_seconds']-host_seconds_used-(now-started),deadline-30-now)
-                ending_seconds_left=started+seconds-now if index==profile['max_hosts'] else admission_seconds_left
                 ending_request=_record_ending(directory,profile['session'],profile['ending_reserve'],
-                    ending_seconds_left,dollars,application.runtime.remaining())
+                    player_deadline-time.monotonic(),dollars,runtime.remaining())
+            if 'recovered_from_index' in record and ending_request is not None:
+                raise ControlError('Ending is pending before actor recovery')
             arguments=[*profile['host']['argv'],'run','--config',str(target/'route.json'),
                 '--mcp-config',str(target/'mcp.json'),'--context',str(target/'context.txt'),'--prompt',str(target/'prompt.txt'),
                 '--delivered-knowledge',str(target/'delivered-knowledge.json'),'--working-state',str(target/'working-state.json'),
@@ -645,6 +731,12 @@ def run_hosts(directory: Path,profile: dict,route: dict,application,secret: str,
                 *(['--knowledge-updates',str(target/UPDATES_FILE)] if live_updates is not None else [])]
             environment=dict(PATH=os.environ.get('PATH','/usr/bin:/bin'),LANG='en_US.UTF-8',**{route['api_key_env']:secret})
             with (target/'host.jsonl').open('x') as output,(target/'host-stderr.log').open('x') as errors:
+                if stopped.is_set() or not runtime.lease_healthy() or time.monotonic() >= player_deadline:
+                    raise ControlError('Lease stopped before host launch')
+                if 'recovered_from_index' in record and operator_stop_requested(directory,profile['session']):
+                    ending_request=_record_ending(directory,profile['session'],profile['ending_reserve'],
+                        player_deadline-time.monotonic(),dollars,runtime.remaining())
+                    raise ControlError('Operator requested finish-up before actor recovery')
                 child=subprocess.Popen(arguments,cwd=ROOT,env=environment,stdin=subprocess.PIPE,stdout=output,stderr=errors,start_new_session=True)
                 write_new(target/'host-process.json',dict(pid=child.pid,pgid=child.pid,argv=arguments))
                 events=HostEvents(target/'host.jsonl')
@@ -656,8 +748,8 @@ def run_hosts(directory: Path,profile: dict,route: dict,application,secret: str,
                     now=time.monotonic()
                     application.host=dict(index=index,model=route['model']['id'],provider=route['model']['name'],
                         observed_attempts=total_attempts+len(events.requests),
-                        host_seconds_remaining=max(0.,started+seconds-now),latest_response_wall=events.last_response_wall)
-                    if stopped.is_set() or now>=min(deadline-30,started+seconds):
+                        host_seconds_remaining=max(0.,player_deadline-now),latest_response_wall=events.last_response_wall)
+                    if stopped.is_set() or now>=player_deadline:
                         application.runtime.stop('Original host deadline/operator cancellation')
                         reason=stop_reason='Original host deadline/cancellation';break
                     code=application.runtime.process.poll()
@@ -670,10 +762,8 @@ def run_hosts(directory: Path,profile: dict,route: dict,application,secret: str,
                         dollars_left=max(Decimal(0),EXACT.subtract(dollars,exposure))
                         reserve_reached=(events.spend_reserve_reached is not None
                             and events.spend_reserve_reached.get('actor_id')==actor['actor_id'])
-                        admission_seconds_left=min(profile['total_host_seconds']-host_seconds_used-(now-started),deadline-30-now)
-                        ending_seconds_left=started+seconds-now if index==profile['max_hosts'] else admission_seconds_left
                         ending_request=_record_ending(directory,profile['session'],profile['ending_reserve'],
-                            ending_seconds_left,dollars_left,application.runtime.remaining(),force_spend=reserve_reached)
+                            player_deadline-now,dollars_left,runtime.remaining(),force_spend=reserve_reached)
                         if ending_request is not None:
                             _send_control(child,target,profile['session'],actor['actor_id'],ending_request)
                             record['ending_control_id']=ending_request['id']
@@ -686,10 +776,52 @@ def run_hosts(directory: Path,profile: dict,route: dict,application,secret: str,
             settled=record['settled']
             if stop_reason is not None:
                 reason=stop_reason;break
-            if child.returncode!=0 or cleanup['signals'] or settled.get('ok') is not True:
-                reason='Deciding host ended unsuccessfully';break
+            if stopped.is_set():
+                reason='Operator cancelled before accepting host settlement';break
+            if any(amount is not None for amount in events.costs.values()):
+                consecutive_recoveries=0
             disposition=settled.get('reason')
-            if disposition=='handoff':
+            if child.returncode!=0 or cleanup['signals'] or settled.get('ok') is not True:
+                reason='Deciding host ended unsuccessfully'
+                exposure=EXACT.add(Decimal(record['reported_usd']),EXACT.multiply(record['unpriced_requests'],bound))
+                left=EXACT.subtract(dollars,exposure)
+                if (cleanup['signals'] or not _pre_dispatch(events,record)
+                        or left<EXACT.add(reserve_usd,bound) or player_deadline-time.monotonic()<=30
+                        or index==profile['max_actors']
+                        or consecutive_recoveries>=recovery_limits['max_consecutive_recoveries']
+                        or lease_recoveries>=recovery_limits['max_lease_recoveries']):
+                    break
+                if ending_request is None:
+                    ending_request=_record_ending(directory,profile['session'],profile['ending_reserve'],
+                        player_deadline-time.monotonic(),left,runtime.remaining())
+                if ending_request is not None:
+                    break
+                with runtime.serial:
+                    if (stopped.is_set() or not runtime.lease_healthy()
+                            or runtime.actor_stage(actor['actor_id'])!='quiescent'
+                            or not runtime.store.deliveries_settled()):
+                        runtime.stop('Recovery could not establish settled lease custody')
+                        break
+                    board_bytes, provenance=_recovery_board(target,actor['actor_id'],events.commits)
+                backoff_end=time.monotonic()+recovery_limits['backoff_seconds']
+                while runtime.lease_healthy() and not stopped.is_set():
+                    remaining=min(backoff_end-time.monotonic(),player_deadline-time.monotonic()-30)
+                    if remaining<=0 or operator_stop_requested(directory,profile['session']):
+                        break
+                    stopped.wait(min(.1,remaining))
+                if stopped.is_set() or not runtime.lease_healthy() or player_deadline-time.monotonic()<=30:
+                    break
+                ending_request=_record_ending(directory,profile['session'],profile['ending_reserve'],
+                    player_deadline-time.monotonic(),left,runtime.remaining())
+                if ending_request is not None:
+                    break
+                consecutive_recoveries+=1
+                lease_recoveries+=1
+                recovered_from=index
+                record['recovery']=dict(reason=disposition,successor_index=index+1,
+                    conservative_spend_remaining_usd=usd_text(declared_floor(left)),**provenance)
+                succession_verified=True
+            elif disposition=='handoff':
                 handoff=record['handoff']
                 if handoff is None:raise ControlError('Host settled without its originating handoff')
                 context=_handoff_context(application,actor,handoff)
@@ -697,10 +829,8 @@ def run_hosts(directory: Path,profile: dict,route: dict,application,secret: str,
                 if final_board['situation']!=context['summary']:
                     raise ControlError('Final working state situation differs from the sealed handoff summary')
                 application.runtime.confirm_quiescent(actor['actor_id'],handoff['handoff_id'],host_quiescent=True)
-                if index==profile['max_hosts']:
-                    # The application normally refuses the final actor's handoff.
-                    reason='Final actor handed off beyond original actor allowance';break
-                handoff_verified=True
+                succession_verified=True
+                reason='Original actor allowance exhausted'
             elif disposition in ('task_complete','cannot_continue','external_stop_complete'):
                 claim=record['player_finish']
                 if not isinstance(claim,dict) or claim.get('disposition')!=disposition:
@@ -714,9 +844,10 @@ def run_hosts(directory: Path,profile: dict,route: dict,application,secret: str,
                 final_bytes,_=_final_board(target,claim)
                 verify_exit=native_exit_zero if not stopped.is_set() else None
                 interruption=finish_interruption(application.runtime.channel,native_exit_zero=verify_exit)
-                if interruption is not None:
-                    record['interruption']=interruption
-                    outcome='interrupted';reason=interruption['reason'];break
+                if interruption is not None or stopped.is_set():
+                    if interruption is not None:
+                        record['interruption']=interruption
+                    outcome='interrupted';reason='Input fenced before accepting player finish';break
                 finish_bytes=final_bytes
                 outcome='player_'+disposition+'_unassessed'
                 reason='Direct player report; game progress/persistence assessed separately'
@@ -764,14 +895,23 @@ def run_hosts(directory: Path,profile: dict,route: dict,application,secret: str,
             reflection_requests_used+=record['reflection_requests_used']
             reflection_reported_usd=EXACT.add(reflection_reported_usd,Decimal(record['reflection_reported_usd']))
             reflection_unpriced_requests+=record['reflection_unpriced_requests']
-            records.append(record)
-            try:write_new(target/'driver-receipt.json',record)
+            spend_complete=spend_complete and record['spend_complete']
+            estimates.append(record.get('configured_estimate_usd',0))
+            missing_usage+=record.get('missing_usage_attempts',0)
+            try:
+                evidence=target/'driver-receipt.json'
+                write_new(evidence,record)
+                record['receipt_sha256']=file_sha256(evidence)
             except (OSError,ValueError) as exc:
                 record['receipt_error']=type(exc).__name__
                 outcome='incomplete';reason='Could not persist actor driver receipt'
                 finish_bytes=None
-        if record.get('receipt_error') or outcome=='interrupted' or not handoff_verified:break
+            records.append(_compact_actor(record))
+        if record.get('receipt_error') or outcome=='interrupted' or not succession_verified:break
     if live is not None:live.close()
+    if stopped.is_set():
+        outcome='interrupted'
+        finish_bytes=None
     if finish_bytes is not None:
         final_path = directory/'working-state-final.json'
         try:
@@ -787,12 +927,13 @@ def run_hosts(directory: Path,profile: dict,route: dict,application,secret: str,
             outcome='incomplete';reason='Could not persist admission final working state'
             print(f'campaign_player: {reason}: {exc}',file=sys.stderr)
     # The subtotal covers all costs observed, even if a trace could not be reconciled.
-    return dict(schema='player-driver/7',outcome=outcome,reason=reason,actors=records,ending_request=ending_request,
+    return dict(schema=DRIVER_SCHEMA,outcome=outcome,reason=reason,
+                actors=records,ending_request=ending_request,
+                lineage_head=None,spend_authorization=None,
                 observed_attempts=total_attempts,observed_recall_attempts=0,host_seconds_used=host_seconds_used,
                 reported_usd=usd_text(spent),unpriced_requests=unpriced_total,unpriced_request_usd=usd_text(bound),
                 unpriced_recall_requests=0,unpriced_recall_request_usd='0',
                 reflection_requests_used=reflection_requests_used,reflection_reported_usd=usd_text(reflection_reported_usd),
                 reflection_unpriced_requests=reflection_unpriced_requests,spent_usd=usd_text(spent),
-                spend_complete=all(r['spend_complete'] for r in records),
-                configured_estimate_usd=configured_estimate(r.get('configured_estimate_usd',0) for r in records),
-                missing_usage_attempts=sum(r.get('missing_usage_attempts',0) for r in records))
+                spend_complete=spend_complete,configured_estimate_usd=configured_estimate(estimates),
+                missing_usage_attempts=missing_usage)

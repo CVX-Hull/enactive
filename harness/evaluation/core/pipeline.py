@@ -30,7 +30,7 @@ from .metrics import compute_metrics
 from .lineage import DAY_METRIC, ELAPSED_METRIC, KNOWLEDGE_METRIC, METRIC as LINEAGE_METRIC
 LINEAGE_METRICS = (LINEAGE_METRIC, ELAPSED_METRIC, DAY_METRIC, KNOWLEDGE_METRIC)
 from .records import EvaluationError, MetricRow, ReadingRow, RecordWriter, StepRow, record_path
-from .sources import (AGENDA_MANIFEST_SCHEMA, INPUTS_BY_MANIFEST, MANIFEST_SCHEMA, RunInputs, archive_entry,
+from .sources import (AGENDA_MANIFEST_SCHEMA, BOARD_MANIFEST_SCHEMAS, INPUTS_BY_MANIFEST, MANIFEST_SCHEMA, RunInputs, archive_entry,
                       read_bound_knowledge, read_run, run_name)
 
 
@@ -104,7 +104,7 @@ def _read_opening_knowledge(run_dir: Path, manifest: dict) -> tuple[str | None, 
     schema = inputs[1] if inputs else archived.get(manifest['schema'])
     if schema is None or not isinstance(expected, str):
         return None, None
-    strict = manifest['schema'] in (MANIFEST_SCHEMA, AGENDA_MANIFEST_SCHEMA)
+    strict = manifest['schema'] in (*BOARD_MANIFEST_SCHEMAS, AGENDA_MANIFEST_SCHEMA)
     snapshot = read_bound_knowledge(run_dir, expected, schema, strict=strict)
     if snapshot is None:
         return None, None

@@ -46,7 +46,7 @@ def test_judged_facts_builder_resolves_shared_facts_from_the_recorded_citing_art
     )
     seed=next(s for s in range(100) if len(draw(full,s)[0]['articles'])==articles_delivered)
     package=tmp_path/'package';hashes=export(package,full,seed)
-    (package/'manifest.json').write_text(json.dumps(dict(schema='campaign-run/15', context={},session='a'*32, labels=dict(world=None, lineage=None),
+    (package/'manifest.json').write_text(json.dumps(dict(schema='campaign-run/16', context={},session='a'*32, labels=dict(world=None, lineage=None),
         live_knowledge_updates=False,files={'delivered-knowledge.json':hashes['delivered-knowledge.json']},
         private_files={n:hashes['private/'+n] for n in ('knowledge-full.json','units.json')})))
     actor=package/'actors/001';actor.mkdir(parents=True)
@@ -66,7 +66,7 @@ ARCHIVED_EMPTY = dict(schema='delivered-knowledge/1', version=None, coverage=Non
 
 
 def frozen_package(tmp_path, schema, knowledge, *, selection=True, **manifest):
-    """A package with its frozen knowledge and no actor: `campaign-run/15`, or a sealed `/10` one of the archive."""
+    """A package with its frozen knowledge and no actor: `campaign-run/16`, or a sealed `/10` one of the archive."""
     package = tmp_path/'package'
     from harness.player.knowledge import empty
     hashes = export(package, empty())
@@ -76,7 +76,7 @@ def frozen_package(tmp_path, schema, knowledge, *, selection=True, **manifest):
         delivered.write_text(json.dumps(knowledge))
     private = json.loads(full.read_text())
     full.write_text(json.dumps(dict(knowledge, selection=private['selection']) if selection else knowledge))
-    current = schema == 'campaign-run/15'
+    current = schema == 'campaign-run/16'
     (package/'manifest.json').write_text(json.dumps(dict(dict(schema=schema, session='a' * 32 if current else ARCHIVED_SESSION,
         labels=dict(world=None, lineage=None), files={'delivered-knowledge.json': file_sha256(delivered)},
         private_files={'knowledge-full.json': file_sha256(full), 'units.json': hashes['private/units.json']},
@@ -85,10 +85,10 @@ def frozen_package(tmp_path, schema, knowledge, *, selection=True, **manifest):
     return package
 
 
-@pytest.mark.parametrize('schema', ['campaign-run/15', 'campaign-run/10'])
+@pytest.mark.parametrize('schema', ['campaign-run/16', 'campaign-run/10'])
 def test_facts_builder_requires_private_selection_only_on_current_packages(tmp_path, schema):
     from harness.player.knowledge import empty
-    current = schema == 'campaign-run/15'
+    current = schema == 'campaign-run/16'
     package = frozen_package(tmp_path, schema, empty() if current else ARCHIVED_EMPTY, selection=False)
     run = tmp_path/'memory-measure/result'
     if current:
@@ -98,11 +98,11 @@ def test_facts_builder_requires_private_selection_only_on_current_packages(tmp_p
         assert build_facts(run, [package])['admissions'] == {'package': {}}
 
 
-@pytest.mark.parametrize('schema', ['campaign-run/15', 'campaign-run/10'])
+@pytest.mark.parametrize('schema', ['campaign-run/16', 'campaign-run/10'])
 def test_facts_builder_reads_each_package_version_with_the_knowledge_version_it_was_frozen_with(tmp_path, schema):
     """Sealed campaign-run/10 packages keep delivered-knowledge/1. Current packages hold delivered-knowledge/5."""
     from harness.player.knowledge import empty
-    current = schema == 'campaign-run/15'
+    current = schema == 'campaign-run/16'
     other = frozen_package(tmp_path/'other', schema, ARCHIVED_EMPTY if current else empty())
     with pytest.raises(MeasureError, match='unsupported frozen knowledge'):
         build_facts(tmp_path/'memory-measure/other', [other])
@@ -112,7 +112,7 @@ def test_facts_builder_reads_each_package_version_with_the_knowledge_version_it_
 
 def test_facts_builder_refuses_a_run_that_delivered_versions_outside_its_frozen_file(tmp_path):
     from harness.player.knowledge import empty
-    package = frozen_package(tmp_path, 'campaign-run/15', empty(), live_knowledge_updates=True)
+    package = frozen_package(tmp_path, 'campaign-run/16', empty(), live_knowledge_updates=True)
     with pytest.raises(MeasureError, match='live_knowledge_updates delivers versions outside it'):
         build_facts(tmp_path/'memory-measure/result', [package])
 
@@ -137,7 +137,7 @@ def test_builder_uses_first_text_exposure_and_last_completed_player_decision(tmp
                              {'article-' + x: [x] for x in ('brief', 'read-first', 'lead-first', 'withheld')})
     seed=next(n for n in range(1000) if {f['id'] for f in draw(full,n)[0]['facts']}=={'brief','read-first','lead-first','index'})
     hashes=export(package,full,seed)
-    (package/'manifest.json').write_text(json.dumps(dict(schema='campaign-run/15', context={},session='a'*32, labels=dict(world=None, lineage=None),
+    (package/'manifest.json').write_text(json.dumps(dict(schema='campaign-run/16', context={},session='a'*32, labels=dict(world=None, lineage=None),
         live_knowledge_updates=False,files={'delivered-knowledge.json':hashes['delivered-knowledge.json']},
         private_files={name:hashes['private/'+name] for name in ('knowledge-full.json','units.json')})))
     events=[dict(type='host-start',schema='player-host/14',telemetry_version=14,session='a'*32,actor_id='b'*32),
@@ -204,7 +204,7 @@ def test_player_host_12_undelivered_exposures_compact_query_hits_and_filtered_re
                              {'article-kept': ['kept'], 'article-stripped': ['stripped']})
     hashes = export(package, full)
     read = Knowledge.from_dict(full).read('hit-then-read')
-    (package / 'manifest.json').write_text(json.dumps(dict(schema='campaign-run/15', context={}, session='a' * 32,
+    (package / 'manifest.json').write_text(json.dumps(dict(schema='campaign-run/16', context={}, session='a' * 32,
         labels=dict(world=None, lineage=None), live_knowledge_updates=False,
         files={'delivered-knowledge.json': hashes['delivered-knowledge.json']},
         private_files={name: hashes['private/' + name] for name in ('knowledge-full.json', 'units.json')})))

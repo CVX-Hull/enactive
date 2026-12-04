@@ -563,6 +563,23 @@ Session summaries and examined end details record the frozen
 start of an escalation records its expiry so a runner restart can recover the
 cooldown.
 
+### Planned-stop tail drain
+
+After a direct planned finish and closed native and SQLite custody, the custodian
+can publish `curator-runner/drain-request.json` (`curator-drain-request/1`). It binds
+the mechanical session, ordered eligible actors and last original operation to the
+earlier of the configured drain allowance and the original wall deadline less the
+closeout reserve. The runner verifies that sealed prefix against the closed store.
+An in-flight session can settle within the same deadline. The runner then considers
+each actor ended so short tails can produce covering windows. It applies the original
+curator cap and Flex policy and starts no hygiene pass in drain.
+
+`curator-runner-status/2` records a drain disposition of `drained`,
+`deadline-reached`, `budget-reached`, `provider-limited` or `interrupted`, with
+separate `examined_through` and `confirmed_covered_through` positions. The latter
+requires confirmed contiguous publications. A drained cursor can extend beyond
+confirmed coverage when a window publishes nothing.
+
 ### Live runner status
 
 The runner atomically replaces `curator-runner/status.json` at polls and session
@@ -736,7 +753,7 @@ A change to a format here migrates its readers and writers in the same change
 | `tools/curator_host/host.mjs`, `run.mjs`, `workspace-tools.mjs` | Curator host tool set (`validate_submission`), atomic writes and `provider-error` exit `75` |
 | `tools/curator_host/shadow.py`, `groom.py` | Gate results, `curator-boundary-grooming/2` summaries and `last_admission` |
 | `tools/curator_host/prompt.md`, `grooming.md` | Restate the `curator-submission/4` and `curator-fact/7` shapes to the curator |
-| `tools/knowledge_export.py`, `tools/campaign_package.py` | Scoped selection, public history, archive, blinding aliases, `delivered-knowledge/5` and `campaign-run/15` |
+| `tools/knowledge_export.py`, `tools/campaign_package.py` | Scoped selection, public history, archive, blinding aliases, `delivered-knowledge/5` and `campaign-run/16` |
 | `harness/player/`, `tools/player_host/` | Delivered `delivered-knowledge/5` validation, `player-knowledge/5` reads and compact query hits, ranking and projections |
 | `tools/memory_screen_checks.py` | Fact and article records of every version |
 | `harness/viewer/`, `tools/campaign_watch.py` | Gate results, close-out receipts, coverage stamps, `curator-boundary-grooming/2` and delivered snapshots |

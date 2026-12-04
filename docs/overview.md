@@ -64,8 +64,9 @@ exact route, metadata, context and limits are frozen per run, and the selection 
 claim of model quality or provider performance.
 
 The player keeps an ongoing user objective. Finite tests retain their quotas,
-ending reserves and final-actor policy outside its supplied context. A separate
-control channel can offer bounded finish-up; direct `player_finish` reports the
+ending reserves and lease limits outside its supplied context. The original game process and
+lease span verified handoffs and bounded recovery from pre-dispatch transport
+abort. A separate control channel can offer bounded finish-up; direct `player_finish` reports the
 player's disposition. User Pause, hard limits and owned cleanup stop automation
 independently of a model reply, saving or Quit. Saving remains an ordinary game
 action, and stopping automation certifies neither persistence nor a paused game.
@@ -95,7 +96,7 @@ Knowledge moves beside play in four steps, each optional for a run:
    rescue, the host applies a bounded deterministic uncovered-cut fallback without advancing
    `covered_through_operation_id` and while keeping disk WAL ingestion unchanged
    ([#1037](https://github.com/CVX-Hull/enactive/issues/1037)).
-4. **Groom.** After a run is sealed, the operator can run
+4. **Groom.** After a planned stop, the live runner can drain the sealed eligible tail. The operator can then run
    [boundary grooming](operations/curator-hosts.md#post-admission-boundary-grooming) to
    merge, retire and reorganize the whole store for a later package.
 

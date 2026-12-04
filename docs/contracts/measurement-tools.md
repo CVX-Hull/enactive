@@ -162,7 +162,7 @@ and `admission` labels.
 
 The projector reads the run's `manifest.json` and `watch-start.json` directly.
 It checks both session IDs against the store and the manifest bytes against the
-SHA-256 in the `campaign-watch-start/4` record. A verified current `campaign-run/15`
+SHA-256 in the `campaign-watch-start/4` record. A verified current `campaign-run/16`
 manifest supplies `world`, `lineage`, `admission` and `context`. A verified indexed
 `campaign-run/12` manifest supplies `world`, `lineage` and `admission` (empty `context`);
 a verified `campaign-run/10` manifest supplies `lineage` and `admission` and leaves
@@ -288,7 +288,7 @@ fact. The player never sees the private inputs.
 The facts builder verifies the [private selection](player-host.md#delivered-knowledge)
 against the package world, lineage, context and delivered file digest. It binds
 the delivered version to the admitted manifest, including `delivered-knowledge/5`
-on `campaign-run/15` and the original schemas for the
+on `campaign-run/16` and the original schemas for the
 [closed offline archive](evaluation-record.md#implementation-rules). The frozen-arm
 builder refuses packages with live updates because an adopted version can deliver
 facts outside the frozen file. Public withholding arms emit empty `history`

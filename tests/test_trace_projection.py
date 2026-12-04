@@ -376,8 +376,8 @@ def refresh_launch_digest(session: Path) -> None:
     launch.write_text(json.dumps(opening))
 
 
-def record_package(session: Path, *, labels, schema='campaign-run/15', session_id=SESSION_ID, context=None):
-    if schema != 'campaign-run/15':
+def record_package(session: Path, *, labels, schema='campaign-run/16', session_id=SESSION_ID, context=None):
+    if schema != 'campaign-run/16':
         shared_record_package(session, labels=labels, schema=schema, session_id=session_id, context=context)
         return
     shared_record_package(session, labels=labels, schema=schema, session_id=session_id)

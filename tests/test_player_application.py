@@ -53,16 +53,11 @@ def test_calls_do_not_imply_submission_and_native_retries_do_not_dispatch(tmp_pa
         runtime.close(); journal.close()
 
 
-def test_handoff_packet_is_summary_hint_and_final_actor_is_refused(tmp_path):
+def test_handoff_packet_is_summary_hint(tmp_path):
     runtime, _, actor = make_runtime(tmp_path)
     journal = Journal(tmp_path/'player.sqlite3')
     app = Application(runtime, journal, tmp_path/'contexts', knowledge=Path(__file__).with_name('fixtures')/'empty-delivered-knowledge.json')
     try:
-        app.final_actor = actor['actor_id']
-        with pytest.raises(PlayerError, match='final actor'):
-            app.call(actor['token'], 'player_handoff', dict(summary='unfinished', intent='handoff'), uuid.uuid4().hex)
-        assert list((tmp_path/'contexts').iterdir()) == []
-        app.final_actor = None
         result, _ = app.call(actor['token'], 'player_handoff', dict(summary='unfinished', intent='handoff'), uuid.uuid4().hex)
         packet = json.loads((tmp_path/'contexts'/f"{result['handoff']['context_id']}.json").read_text())
         assert packet['schema'] == 'player-handoff-context/2' and packet['summary_is_hint'] is True

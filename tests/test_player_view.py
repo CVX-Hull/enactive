@@ -352,7 +352,7 @@ def test_a_cancelled_call_fences_at_once_without_blocking_the_event_loop():
         (False, 'MCP operation cancelled; original collection only')]
 
 
-def test_a_signal_fences_without_blocking_its_handler_and_the_adapter_still_closes(tmp_path):
+def test_a_signal_fences_without_blocking_its_handler_or_retiring(tmp_path):
     """R-REGRESSION (#946): the SIGINT/SIGTERM handler sent the stop's HTTP request itself."""
     release, events, handlers = threading.Event(), [], {}
 
@@ -381,4 +381,4 @@ def test_a_signal_fences_without_blocking_its_handler_and_the_adapter_still_clos
           patch('harness.player_mcp.stdio_server', stdio)):
         with pytest.raises(KeyboardInterrupt):
             anyio.run(run, tmp_path / 'actor.json')
-    assert events == [('stop', False, 'MCP signal cancellation'), ('handled', True, None), ('close', False, None)]
+    assert events == [('stop', False, 'MCP signal cancellation'), ('handled', True, None)]

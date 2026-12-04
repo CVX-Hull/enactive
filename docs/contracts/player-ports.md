@@ -67,7 +67,7 @@ is their authority. It maps the internal error and transport envelopes to
 `player-error/2` and `player-transport/2` for the model.
 
 **Source retrieval (`player_source`, `player-source-index/1`, `player-source-read/2`).**
-Each `campaign-run/15` package freezes a read-only `player-source-index/1` (`source-index.json`)
+Each `campaign-run/16` package freezes a read-only `player-source-index/1` (`source-index.json`)
 listing verified same-`(world, lineage)` ancestor session roots (`sealed-evidence` or
 verified `closed-session` checkpoints, never copying PNGs or opening live WAL stores).
 `player_source` resolves current-session frames directly and resolves ancestor frames only
@@ -136,8 +136,8 @@ keep their original collection and no-replay rules.
 `created_wall`, `grants_authority:false` and `summary_is_hint:true`; it has no
 record roots or player knowledge graph. ADR006 keeps `harness/application.py`
 and this custody/audit record free of Strategic Board semantics. The
-[host wrapper](player-host.md#settlement-and-handoff) owns lifecycle working state. The final actor gets a refusal before sealing and can
-continue or finish. The original actor fence, quiescence and finite limits remain.
+[host wrapper](player-host.md#settlement-and-handoff) owns lifecycle working state. Sealing revokes the actor's writer. The driver checks original
+lease capacity and actual quiescence before admitting a successor.
 
 ## Composed operations and telemetry
 
@@ -145,6 +145,6 @@ Native intent/send/receipt timestamps retain their original wall/monotonic value
 Late collection never renews a source's `received_wall`. The host records public
 calls and evidence references in [host telemetry](player-host-telemetry.md#telemetry).
 Stable frozen system context and the ongoing user objective are reused across actors.
-Experiment quotas, final-actor policy and ending reserves remain in operator
+Experiment quotas, actor limits and ending reserves remain in operator
 accounting, outside the player prompt and tool views. Host decision-time and
 custodian horizons stay distinct.

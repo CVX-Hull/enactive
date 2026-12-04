@@ -95,8 +95,8 @@ import time
 from typing import Callable
 import uuid
 
-from harness.trace.snapshot import ReadRefused, Snapshot, SnapshotError, BoundExceeded, stage
-from harness.trace.stores import SealedStoreError, sealed
+from harness.trace.snapshot import ReadRefused, Snapshot, SnapshotError, BoundExceeded, drain_prefix, stage
+from harness.trace.stores import DRAIN_REQUEST, STORE_CLOSING_MARKER, SealedStoreError, read_drain_request, sealed
 
 from .gate import COVERAGE, journal
 from .knowledge import KnowledgeError, Repository
@@ -410,7 +410,8 @@ class Runner:
                  settings: Settings = Settings(), clock=time, sleep: Callable[[float], None] = time.sleep,
                  run: Path | None = None, hygiene_call: HygieneSession | None = None,
                  hygiene_check: HygieneCheck | None = None, hygiene_settings: HygieneSettings = HygieneSettings(),
-                 limits: dict | None = None, flex_escalation: FlexEscalation | None = None):
+                 limits: dict | None = None, flex_escalation: FlexEscalation | None = None,
+                 drain_session: str | None = None):
         """`run` is the live run directory, checked at each poll for the custodian's receipt. `limits` is the
         bounded, JSON-serializable record of the configured spend and hygiene limits the status file reports."""
         self.directory, self.session, self.run_directory = Path(directory), session, run
@@ -419,6 +420,9 @@ class Runner:
         self.settings, self.clock, self.sleep = settings, clock, sleep
         self.limits = limits
         self.flex_escalation = flex_escalation
+        self.drain_session = drain_session
+        self.drain = None
+        self.drain_end = None
         self.directory.mkdir(parents=True, exist_ok=True)
         shutil.rmtree(self.directory/SNAPSHOTS, ignore_errors=True)  # a killed runner's staged snapshot
         _cut(self.directory/POLLS)
@@ -801,17 +805,53 @@ class Runner:
                                                          flex_deferrals=self.flex_deferrals()),
                         versions=sorted(self.versions.values(), key=lambda v: _number(v['version'])),
                         look_error=self.look_error, stop_reason=self.reason, as_of=self.position(),
-                        after_last_read=UNKNOWN, unexamined=self.unexamined() if done else None)
+                        after_last_read=UNKNOWN, unexamined=self.unexamined() if done else None,
+                        drain=self.drain)
 
     def _write_status(self) -> None:
         with self.lock:
             _replace(self.directory/STATUS, self.status(), indent=1)
 
     def _finish(self, state: str, reason: str) -> None:
+        try:
+            self._read_drain()
+        except (OSError, ValueError):
+            # A malformed sidecar has already refused drain admission.
+            pass
+        if self.drain is not None:
+            if reason == 'drained':
+                disposition = reason
+            elif reason in (SPEND_EXHAUSTED, SPEND_REFUSED):
+                disposition = 'budget-reached'
+            elif self.clock.monotonic() >= self.drain_end or reason == 'deadline-reached':
+                disposition = 'deadline-reached'
+            elif reason == 'interrupted' or reason.startswith(('read refused:', 'error:')) or self.snapshot_failures:
+                disposition = 'interrupted'
+            else:
+                disposition = 'provider-limited'
+            cursor = self.cursor
+            examined = [self._place(a['directory'], a['steps']) for a in self.drain['target']['actors']
+                        if a['steps'] and cursor.get(a['directory'], 0) >= a['steps']]
+            if self.last is not None:
+                examined = [self._place(a.directory, min(len(a.operations), cursor[a.directory]))
+                            for a in self.last.actors if cursor.get(a.directory, 0) and a.operations]
+            self.drain.update(disposition=disposition, examined_through=examined[-1] if examined else None,
+                              confirmed_covered_through=self.coverage()['covered_prefix']['end'])
         self.state, self.reason = state, reason
         if state == 'stopped' and not (self.directory/STOPPED).exists():
             _replace(self.directory/STOPPED, dict(schema=STOPPED_SCHEMA, reason=reason, wall=self.clock.time()))
         self._write_status()
+
+    def _read_drain(self) -> None:
+        if self.drain_session is None or self.drain is not None:
+            return
+        request = read_drain_request(self.directory/DRAIN_REQUEST, self.drain_session)
+        if request is not None:
+            self.drain_end = self.clock.monotonic() + max(0., request['drain_deadline_wall']-self.clock.time())
+            self.drain = dict(target=request, disposition=None, examined_through=None, confirmed_covered_through=None)
+
+    def _closing(self) -> bool:
+        return self.run_directory is not None and (self.run_directory/STORE_CLOSING_MARKER).exists()
 
     # Polling --------------------------------------------------------------------------------------
 
@@ -838,18 +878,38 @@ class Runner:
     def _poll(self, parent: Path) -> bool:
         began = self.clock.time()
         row = dict(schema=POLL_SCHEMA, began_wall=began)
-        if self.run_directory is not None and os.path.lexists(self.run_directory/RECEIPT):
+        self._read_drain()
+        if self.drain is not None and self.clock.monotonic() >= self.drain_end:
+            self._finish('ended', 'deadline-reached')
+            return False
+        if self.drain is None and self.run_directory is not None and os.path.lexists(self.run_directory/RECEIPT):
+            # Re-read the drain sidecar once more before treating the receipt as a non-drain closeout.
+            self._read_drain()
+        if self.drain is not None and self.clock.monotonic() >= self.drain_end:
+            self._finish('ended', 'deadline-reached')
+            return False
+        if self.drain is None and self.run_directory is not None and os.path.lexists(self.run_directory/RECEIPT):
             # The custodian has ended, with or without a closing marker (one that died writes none).
             self._append(POLLS, dict(row, ended_wall=self.clock.time(), outcome='custodian-ended',
                                      coverage=self.progress()))
             self._finish('ended', 'store-closed')
             return False
         try:
-            read = self.snapshot(parent)
+            if self.drain is None:
+                read = self.snapshot(parent)
+            else:
+                snapshot = stage(self.run_directory, parent, closed_store=True,
+                                 transaction_bound=min(1., self.drain_end-self.clock.monotonic()))
+                if (snapshot.session_id != self.drain_session
+                        or drain_prefix(snapshot) != self.drain['target']['actors']):
+                    raise SnapshotError('Closed snapshot differs from the frozen curator drain prefix')
+                read = reading(snapshot)
         except ReadRefused as refused:
             self._append(POLLS, dict(row, ended_wall=self.clock.time(), outcome=f'refused:{refused.reason}',
                                      coverage=self.progress()))
             if refused.reason == 'closing':
+                if self.drain_session is not None:
+                    return True  # wait for the explicit drain request or the custodian receipt
                 self._finish('ended', 'store-closing')  # the custodian is closing: no further read
                 return False
             if refused.reason == 'no-store':
@@ -857,7 +917,7 @@ class Runner:
                 return True
             self._finish('stopped', f'read refused: {refused.reason}')
             return False
-        except SnapshotError as error:
+        except (SnapshotError, SealedStoreError) as error:
             self.snapshot_failures += 1
             kind = 'over-bound' if isinstance(error, BoundExceeded) else 'failed'
             self._append(POLLS, dict(row, ended_wall=self.clock.time(), outcome=kind, error=str(error)[:400],
@@ -874,8 +934,10 @@ class Runner:
         window = None
         trigger = None
         try:
+            if self.drain is None and self.drain_session is not None and self._closing():
+                return True
             window = choose(read, self.cursor, self.settings)
-            if window is None:
+            if window is None and self.drain is None:
                 trigger = self._due_hygiene(read)
                 hygiene_eval = self.last_hygiene
             else:
@@ -887,6 +949,9 @@ class Runner:
                                      staging_seconds=read.staging_seconds, position=self.position(),
                                      coverage=self.progress(), hygiene=hygiene_eval))
         if window is None:
+            if self.drain is not None:
+                self._finish('ended', 'drained')
+                return False
             if trigger is not None:
                 return self._hygiene_session(read, trigger)
             self._write_status()
@@ -895,6 +960,9 @@ class Runner:
         if last_deferral is not None:
             delay = FLEX_BACKOFF_SECONDS[min(deferrals, len(FLEX_BACKOFF_SECONDS)) - 1]
             if self.clock.time() < last_deferral + delay:
+                if self.drain is not None and last_deferral + delay >= self.drain['target']['drain_deadline_wall']:
+                    self._finish('stopped', 'provider-backoff')
+                    return False
                 self._write_status()
                 return True
         return self._session(read, window)
@@ -970,6 +1038,8 @@ class Runner:
     def _hygiene_session(self, read: Reading, trigger: dict) -> bool:
         label = f'hygiene-{uuid.uuid4().hex[:8]}'
         self._look()
+        if self.drain_session is not None and self._closing():
+            return True
         start = dict(schema=EXAMINED_SCHEMA, event='start', session_kind='hygiene', label=label, window=None,
                      hygiene_trigger=dict(digest=trigger.get('digest'), reasons=trigger.get('reasons', []),
                                           counts=trigger.get('counts', {})),
@@ -1013,6 +1083,11 @@ class Runner:
         operations = next(a.operations for a in read.actors if a.directory == window.actor)
         record = window.record()
         self._look()  # once before the session starts
+        if self.drain is None and self.drain_session is not None and self._closing():
+            return True
+        if self.drain is not None and self.clock.monotonic() >= self.drain_end:
+            self._finish('ended', 'deadline-reached')
+            return False
         start = dict(schema=EXAMINED_SCHEMA, event='start', label=label, window=record,
                      first_operation=operations[window.first - 1], last_operation=operations[window.last - 1],
                      started_wall=self.clock.time(), coverage=self.progress())
@@ -1030,6 +1105,8 @@ class Runner:
         stop, watcher = self._watching()
         try:
             route = {'escalation_reason': escalation_reason} if escalation_reason else {}
+            if self.drain is not None:
+                route['drain_deadline'] = self.drain_end
             outcome = self.session_call(read, window, label, **route)
         except Exception as exc:  # noqa: BLE001 - a session that raised is a failed session, not a crashed runner
             outcome = Outcome(state=None, error=f'{type(exc).__name__}: {str(exc)[:400]}')
@@ -1081,7 +1158,18 @@ class Runner:
             self._look()
             self._write_status()
             while self.poll():
-                self.sleep(self.settings.poll_seconds)
+                seconds = self.settings.poll_seconds
+                if self.drain_end is not None:
+                    seconds = min(seconds, max(0., self.drain_end-self.clock.monotonic()))
+                if self.drain_session is None or self.drain_end is not None:
+                    self.sleep(seconds)
+                else:
+                    next_poll = self.clock.monotonic() + seconds
+                    while seconds > 0:
+                        self.sleep(min(.1, seconds))
+                        if self._closing() or (self.directory/DRAIN_REQUEST).exists():
+                            break
+                        seconds = next_poll - self.clock.monotonic()
         except KeyboardInterrupt:
             if not self.done:
                 self._finish('ended', 'interrupted')

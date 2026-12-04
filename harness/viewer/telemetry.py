@@ -31,7 +31,7 @@ from jsonschema import Draft202012Validator
 from harness.evaluation.core.host import HostFacts, ToolCall, host_facts
 from harness.evaluation.core.metrics import nearest_rank
 from harness.evaluation.core.records import EvaluationError
-from harness.evaluation.core.sources import (AGENDA_MANIFEST_SCHEMA, HOST_TELEMETRY, INPUTS_BY_MANIFEST, MANIFEST_SCHEMA, HostEvent,
+from harness.evaluation.core.sources import (AGENDA_MANIFEST_SCHEMA, BOARD_MANIFEST_SCHEMAS, HOST_TELEMETRY, INPUTS_BY_MANIFEST, HostEvent,
     archive_entry, attempt_purpose, background_requests, is_delivered_exposure, read_host, read_manifest)
 from harness.jsonio import canonical, strict_loads
 
@@ -469,7 +469,7 @@ def board_metadata(board):
 
 
 def actor_board_input(run_dir, directory, actor, session, manifest_schema):
-    if manifest_schema != MANIFEST_SCHEMA:
+    if manifest_schema not in BOARD_MANIFEST_SCHEMAS:
         return None
     parts = ('actors', directory)
     _, frozen = _document(read_rooted(run_dir, *parts, 'frozen.json'))
@@ -485,7 +485,7 @@ def actor_working_state(run_dir, directory, actor, session, manifest_schema):
 
 def working_state_summary(info, host):
     manifest = run_manifest(info)
-    if manifest is None or manifest['schema'] != MANIFEST_SCHEMA:
+    if manifest is None or manifest['schema'] not in BOARD_MANIFEST_SCHEMAS:
         return None
     events = host.working_state_events if host else []
     commits = [mark for mark in events if mark.fields['event'] == 'working-state-commit']
@@ -673,7 +673,7 @@ def project(actors: list[tuple[str, str, tuple[HostEvent, ...]]], untraced: tupl
         priced: Counter = Counter()
         for event in events:
             f = event.fields
-            if manifest_schema == MANIFEST_SCHEMA and (meta := working_state_event(event.type, f)):
+            if manifest_schema in BOARD_MANIFEST_SCHEMAS and (meta := working_state_event(event.type, f)):
                 board_events.append(Mark(actor, index, event.line, event.wall, meta))
                 request = meta['request_id']
                 if request is not None and event.type in REFLECTION_EVENTS:
@@ -696,7 +696,7 @@ def project(actors: list[tuple[str, str, tuple[HostEvent, ...]]], untraced: tupl
                     out.by_request[(actor, response.request_id)] = response
             elif event.type == 'context-cut' and identifier(f.get('request_id')) not in background:
                 fields = cut_fields(f)
-                if manifest_schema == MANIFEST_SCHEMA:
+                if manifest_schema in BOARD_MANIFEST_SCHEMAS:
                     fields.update({k: count(f.get(k)) if fields['outcome'] == 'applied' else None
                                    for k in ('working_state_version', 'working_state_cut_count')})
                 out.cuts.append(Mark(actor, index, event.line, event.wall, fields))
@@ -1084,7 +1084,7 @@ def telemetry(info: RunInfo, connection: sqlite3.Connection) -> dict:
             rows.append(dict(request_id=request_id, actor=actor, seq=seq(wall), wall=wall,
                 prompt_tokens=None if any(v is None for v in known) else sum(known), cache_read=cache_read, cache_write=cache_write,
                 output_tokens=output, reported_provider=None, reported_cost_usd=None, estimated_dollars=dollars,
-                purpose=None if info.facts.get('manifest_schema') == MANIFEST_SCHEMA else
+                purpose=None if info.facts.get('manifest_schema') in BOARD_MANIFEST_SCHEMAS else
                     'recall' if request_id.startswith('recall-') else 'player',
                 is_recall=request_id.startswith('recall-'), applied_service_tier=None))
         money, by_endpoint = {}, {}

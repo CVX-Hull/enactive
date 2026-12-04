@@ -49,6 +49,7 @@ import re
 import signal
 import subprocess
 import sys
+import time
 
 ROOT = Path(__file__).resolve().parents[2]
 if __package__ in (None, ''):
@@ -326,7 +327,8 @@ class Sessions:
     def min_headroom(self) -> Decimal:
         return _min_session_headroom(self.prices, self.config['arm'], self.config['host']['max_output_tokens'])
 
-    def __call__(self, read: Reading, window: Window, label: str, *, escalation_reason: str | None = None) -> Outcome:
+    def __call__(self, read: Reading, window: Window, label: str, *, escalation_reason: str | None = None,
+                 drain_deadline: float | None = None) -> Outcome:
         self.spent = counted_spend(self.out)
         remaining = self.config['cap'] - self.spent
         cap = min(remaining, self.config['session_cap'] or remaining)
@@ -341,6 +343,11 @@ class Sessions:
         try:
             model_config = (session_host_configuration(self.config, self.prices, cap, escalation_reason=escalation_reason)
                             if escalation_reason else self.model_config)
+            wall_seconds = self.config['host']['wall_seconds']
+            if drain_deadline is not None:
+                wall_seconds = min(wall_seconds, drain_deadline-time.monotonic())
+                if wall_seconds <= 0:
+                    return Outcome(state=None, stop='deadline-reached')
             summary = shadow.run_one(
                 arm_name=self.config['arm'], lineage=read.directory.name, name=label, trace=read.directory,
                 repo=self.repo, memory=None, memory_note='a window never reads the sealed memory store',
@@ -348,7 +355,7 @@ class Sessions:
                 model_config=model_config, prices=self.prices, key=self.key, upstream=self.config['upstream'],
                 cap=cap, out=self.out, live_ingestion=True, escalation_reason=escalation_reason,
                 sse_release_budget=self.sse_release_budget,
-                wall_seconds=self.config['host']['wall_seconds'],
+                wall_seconds=wall_seconds,
                 max_output_tokens=self.config['host']['max_output_tokens'], window=window)
         finally:
             # Counted from what the proxy left, also for a session cut short or whose proxy close failed.
@@ -653,8 +660,11 @@ def main(argv: list[str] | None = None) -> int:
                 raise ConfigError(f'{shadow.KEY_VARIABLE} is not set and not mapped to a keychain item (docs/setup.md)')
             directory = args.directory.resolve()
             deliver = None
+            drain_session = None
             try:
                 enabled, world, lineage, context, session = delivery_target(run, session_id=args.session)
+                if args.session is not None and json.loads((run/'manifest.json').read_bytes()).get('curator_drain') is not None:
+                    drain_session = session
                 if enabled:
                     deliver = Delivery(directory, repo.path, world, session=session, lineage=lineage, context=context)
             except (OSError, ValueError, KeyError, TypeError) as error:
@@ -673,7 +683,7 @@ def main(argv: list[str] | None = None) -> int:
                 hygiene_call=hygiene_sessions,
                 hygiene_check=hygiene_check,
                 hygiene_settings=config['hygiene'], flex_escalation=config['flex_escalation'], limits=limits(config),
-                look=TagLook(repo), settings=config['settings'], run=run, deliver=deliver)
+                look=TagLook(repo), settings=config['settings'], run=run, deliver=deliver, drain_session=drain_session)
         except (ConfigError, RunnerError, KnowledgeError, shadow.ShadowError, OSError, ValueError) as error:
             print(f'curator_runner: {error}', file=sys.stderr)
             return FAILED

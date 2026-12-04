@@ -25,7 +25,8 @@ import traceback
 from harness.computer.launch import close_group
 from harness.computer.protocol import read_json
 from harness.curator.knowledge import Repository
-from harness.trace.stores import CURATOR_READ_LOCK
+from harness.evaluation.core.sources import RECEIPT_SCHEMA
+from harness.trace.stores import CURATOR_READ_LOCK, DRAIN_REQUEST, PLANNED_OUTCOMES, read_drain_request
 from tools.campaign_resume import RESUME_SUMMARY
 from tools.campaign_package import RUNNER_DIRECTORY, preflight  # the curator runner's own files, in the run directory
 from tools.campaign_player import write_new
@@ -91,7 +92,7 @@ def terminal_coverage(receipt: dict, *, session: str, source_commit: str, ready_
     try:
         cleanup = receipt['cleanup']
         native = cleanup['native']
-        if (receipt['schema'] != 'campaign-receipt/7' or receipt['session'] != session
+        if (receipt['schema'] != RECEIPT_SCHEMA or receipt['session'] != session
                 or receipt['source_commit'] != source_commit
                 or ready_wall is None
                 or not finite(custody_end)
@@ -116,13 +117,16 @@ def terminal_coverage(receipt: dict, *, session: str, source_commit: str, ready_
 
 def supervise(package: Path, profile: dict, child: subprocess.Popen, gateway: subprocess.Popen,
               wake: subprocess.Popen, stops: socket.socket,
-              interrupted: Callable[[], bool], result: dict, *, clock=time) -> str:
+              interrupted: Callable[[], bool], result: dict, *, clock=time,
+              curator: subprocess.Popen | None = None) -> str:
     """Guard the original custody clock and Pause datagrams, independently of the gateway worker."""
     ready, started, receipt = (package/name for name in ('ready.json', 'started.json', 'receipt.json'))
     custody_end = result['started_monotonic'] + profile['wall_seconds']
     stops.setblocking(False)
     ready_at = ready_wall = None
     have_started = False
+    draining = False
+    drain_end = None
 
     def receive_stop():
         try:
@@ -146,6 +150,13 @@ def supervise(package: Path, profile: dict, child: subprocess.Popen, gateway: su
             return 'invalid_pause_reason'
         result['pause_requested'] = pause_at
         result['pause_reason'] = reason
+        if draining and curator.poll() is None:
+            try:
+                curator.terminate()  # runner unwinds the owned sandbox's separate process group
+            except ProcessLookupError:
+                pass
+        if draining:
+            result['terminal_coverage_verified'] = False
         now = clock.monotonic()
         if now >= custody_end:
             return 'custody_deadline'
@@ -166,6 +177,15 @@ def supervise(package: Path, profile: dict, child: subprocess.Popen, gateway: su
                 or (wake_code is not None and (not child_exited or wake_code != 0))):
             return 'supervision_lost'
         if child_exited:
+            if draining:
+                if curator.poll() is not None or clock.monotonic() >= drain_end:
+                    if select.select([stops], [], [], 0)[0]:
+                        return receive_stop()
+                    return 'custodian_terminal'
+                if select.select([stops], [], [], min(.1, max(0., drain_end-clock.monotonic())))[0]:
+                    result['terminal_coverage_verified'] = False
+                    return receive_stop()
+                continue
             if not receipt.is_file():
                 return 'custodian_receipt_missing'
             report = read_json(receipt, 1048576)
@@ -175,6 +195,18 @@ def supervise(package: Path, profile: dict, child: subprocess.Popen, gateway: su
                 ready_at=ready_at, started_wall=result['started_wall'], native_pid=result.get('native_pid'),
                 custody_end=custody_end)
             result['terminal_coverage_verified'] = bool(covered)
+            if select.select([stops], [], [], 0)[0]:
+                result['terminal_coverage_verified'] = False
+                return receive_stop()
+            drain = profile.get('curator_drain')
+            if (covered and drain is not None and report.get('outcome') in PLANNED_OUTCOMES
+                    and curator is not None and curator.poll() is None):
+                request = read_drain_request(package/RUNNER_DIRECTORY/DRAIN_REQUEST, profile['session'])
+                if request is not None:
+                    drain_end = min(custody_end-drain['closeout_reserve_seconds'],
+                        clock.monotonic()+min(drain['max_seconds'], request['drain_deadline_wall']-clock.time()))
+                    draining = True
+                    continue
             return 'custodian_terminal' if covered else 'terminal_watch_unverified'
         if not have_started and started.is_file():
             try:
@@ -368,7 +400,7 @@ def run_supervised(directory: Path, *, runs: Path | None = None, popen=subproces
                     raise ValueError('Invalid gateway startup')
                 result['gateway_url'] = f"http://127.0.0.1:{opening['port']}/"
                 result['reason'] = supervise(directory, profile, child, gateway, wake, stops,
-                                             lambda: interrupted, result, clock=clock)
+                                             lambda: interrupted, result, clock=clock, curator=runner.get('handle'))
     except (Exception, KeyboardInterrupt) as exc:
         result['error'] = f'{type(exc).__name__}: {str(exc)[:400]}'
         result['reason'] = 'launch_or_supervision_error'

@@ -53,20 +53,18 @@ run ([host contract](../contracts/player-host.md#a-newer-version-during-play)).
 The same list carries verified `coverage-update-entry/1` records after the named
 version is adopted. Once the driver sees a restore, it seeds each successor's
 list with the invalidation before the host starts.
-Experiment quotas, host counts and other final-actor policy remain outside player
-context, with one deliberate exception below. Pi loads no coding-agent
+Experiment quotas, actor limits and ending reserves remain outside player context. Pi loads no coding-agent
 shell/file tools, personal settings, resource discovery or resumed history.
-Both original and successor start fresh; at most two hosts fit `campaign-run/15`.
+Every actor starts fresh under the same `campaign-run/16` custody lease.
 Each actor's route carries in `spend_limit_usd` the dollars available after prior actors' reported spend and unpriced bounds.
-The effective reflection value carries its own remaining attempt limit. The driver starts an actor only while dollars and more than 30 s of host time
-remain and nothing has stopped the run. The
+The effective reflection value carries its own remaining attempt limit. The driver checks remaining wall time,
+dollars and mechanical capacity before every actor launch. The
 [request-stability contract](../contracts/player-host.md#request-stability-and-tail-notices)
 defines which request fields stay fixed across actors and how images are omitted.
-The final actor's `player_handoff` call is refused by the application with no
-state change ("no successor is available"), and the driver marks that actor before it
-starts. Earlier actors can request a handoff by position alone, and a successor can
-still be refused when original resources run out. No model, transport, host or
-coding-agent fallback is supported ([adapter selection](../contracts/player-host.md#adapter-selection),
+Handoff can seal any active actor. The driver
+admits a successor only while original capacity and actor slots remain. A verified
+pre-dispatch abort can also start a fresh actor on the frozen route. The driver
+retains the failed settlement and recovery provenance ([adapter selection](../contracts/player-host.md#adapter-selection),
 [isolation](../contracts/player-host.md#isolation)).
 
 Inject only the selected credential environment variable into the provider child. Keep
@@ -178,3 +176,22 @@ In a run with [live knowledge updates](campaign-run.md#live-knowledge-updates), 
 driver also passes `--knowledge-updates LIST`.
 
 [Operations index](../runbook.md).
+
+### Recovering a pre-dispatch abort
+
+The driver can carry the Board into a new actor on the original lease after an
+accounted `provider-error`, `request-timeout` or `incomplete-provider-stream`. It
+checks paired tool starts/results, rejects uncertainty or executable arguments in
+the terminal abort, verifies old host and MCP group absence, and requires the
+retired writer, fully receipted lease and live native process. Every committed Board
+file must match its telemetry version and digest. With zero commit events, the
+driver carries the verified opening Board. The failed actor's exact settlement stays
+in its own receipt, and the campaign records recovery and successor provenance.
+
+Recovery requires enough dollars for the ending reserve and one in-flight bound
+after deducting both reported costs and every unpriced attempt, including reflection.
+It also requires more than 30 s of lease work time. The frozen limits cap consecutive
+and lifetime recoveries, and a priced response resets the consecutive count. The
+driver checks Pause and finish-up during backoff and again before launch. An already
+sealed handoff can carry a pending stop ID. Transport recovery ends if finish-up is
+pending.

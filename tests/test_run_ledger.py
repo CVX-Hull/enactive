@@ -20,11 +20,11 @@ def package(root: Path, name: str = 'lh9a1', *, receipt: bool = True, **accounti
     """A finished package with $1.0 reported and one unknown-cost attempt."""
     directory = root / name
     directory.mkdir(parents=True)
-    (directory / 'manifest.json').write_text(json.dumps(dict(schema='campaign-run/15', context={}, session=SESSION, live_knowledge_updates=False,
+    (directory / 'manifest.json').write_text(json.dumps(dict(schema='campaign-run/16', context={}, session=SESSION, live_knowledge_updates=False,
         source_commit=COMMIT, labels=dict(arm='long-horizon', start='S1', scenario='Evacuee', lineage='L9', admission=1))))
     (directory/'delivered-knowledge.json').write_text(json.dumps(empty()))
     if receipt:
-        (directory / 'receipt.json').write_text(json.dumps(dict(schema='campaign-receipt/7', session=SESSION,
+        (directory / 'receipt.json').write_text(json.dumps(dict(schema='campaign-receipt/8', session=SESSION,
             source_commit=COMMIT, outcome='player_cannot_continue_unassessed', ended_wall=1794038818.1,
             elapsed_seconds=99.6, accounting=dict(unpriced_recall_requests=0,unpriced_recall_request_usd='0',spend_limit_usd='5', reported_usd='1.0', unpriced_requests=1,
                 unpriced_request_usd='0.4096', spent_usd='1.0', observed_attempts=10,

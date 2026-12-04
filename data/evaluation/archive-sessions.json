@@ -2263,6 +2263,114 @@
         "host_telemetry": 13,
         "run_ending": "campaign-watch-terminal/4"
       }
+    },
+    "2ae3c5a27fef4d3b82eb3e6e90b57905": {
+      "run": "wave2-validation-1128-a02",
+      "study": "wave2-validation-1128-admission-02",
+      "versions": {
+        "driver": "player-driver/7",
+        "host": "player-host/14",
+        "host_telemetry": 14,
+        "manifest": "campaign-run/15",
+        "receipt": "campaign-receipt/7",
+        "run_ending": "campaign-watch-terminal/4"
+      }
+    },
+    "302f07e3e84b502cfe9822e8ab997ffe": {
+      "run": "wave6-validation-1156-admission-01",
+      "study": "wave6-validation-1156-admission-01",
+      "versions": {
+        "driver": "player-driver/7",
+        "host": "player-host/14",
+        "host_telemetry": 14,
+        "manifest": "campaign-run/15",
+        "receipt": "campaign-receipt/7",
+        "run_ending": "campaign-watch-terminal/4"
+      }
+    },
+    "59b4865151b542148084123314ac6b27": {
+      "run": "wave2-validation-1104-admission-02",
+      "study": "wave2-validation-1104-admission-02",
+      "versions": {
+        "driver": "player-driver/7",
+        "host": "player-host/14",
+        "host_telemetry": 14,
+        "manifest": "campaign-run/15",
+        "receipt": "campaign-receipt/7",
+        "run_ending": "campaign-watch-terminal/4"
+      }
+    },
+    "8ff70a6508e82f4a0927ca135ff2967f": {
+      "run": "wave4-validation-1142-admission-01",
+      "study": "wave4-validation-1142-admission-01",
+      "versions": {
+        "driver": "player-driver/7",
+        "host": "player-host/14",
+        "host_telemetry": 14,
+        "manifest": "campaign-run/15",
+        "receipt": "campaign-receipt/7",
+        "run_ending": "campaign-watch-terminal/4"
+      }
+    },
+    "a5b01254e7c75d56ad98af4c6f592d44": {
+      "run": "wave2-validation-1115-a01",
+      "study": "wave2-validation-1115-admission-01",
+      "versions": {
+        "driver": "player-driver/7",
+        "host": "player-host/14",
+        "host_telemetry": 14,
+        "manifest": "campaign-run/15",
+        "receipt": "campaign-receipt/7",
+        "run_ending": "campaign-watch-terminal/4"
+      }
+    },
+    "b1ba96914aa54dc49a9fb08579ab94a4": {
+      "run": "wave2-validation-1128-a03",
+      "study": "wave2-validation-1128-admission-03",
+      "versions": {
+        "driver": "player-driver/7",
+        "host": "player-host/14",
+        "host_telemetry": 14,
+        "manifest": "campaign-run/15",
+        "receipt": "campaign-receipt/7",
+        "run_ending": "campaign-watch-terminal/4"
+      }
+    },
+    "cc7c7b20b1877d7e109cc82a4d12faf4": {
+      "run": "wave2-validation-1128-a01",
+      "study": "wave2-validation-1128-admission-01",
+      "versions": {
+        "driver": "player-driver/7",
+        "host": "player-host/14",
+        "host_telemetry": 14,
+        "manifest": "campaign-run/15",
+        "receipt": "campaign-receipt/7",
+        "run_ending": "campaign-watch-terminal/4"
+      }
+    },
+    "d5247fc1c8ce40fab7f294f38ef68940": {
+      "run": "wave2-validation-1115-a02",
+      "study": "wave2-validation-1115-admission-02",
+      "versions": {
+        "driver": "player-driver/7",
+        "host": "player-host/14",
+        "host_telemetry": 14,
+        "manifest": "campaign-run/15",
+        "receipt": "campaign-receipt/7",
+        "run_ending": "campaign-watch-terminal/4"
+      }
+    },
+    "f6a80b3d215fc5021688b56605cdf5aa": {
+      "run": "wave2-validation-1104-admission-01",
+      "study": "wave2-validation-1104-admission-01",
+      "versions": {
+        "driver": "player-driver/7",
+        "host": "player-host/14",
+        "host_telemetry": 14,
+        "manifest": "campaign-run/15",
+        "receipt": "campaign-receipt/7",
+        "run_ending": "campaign-watch-terminal/4"
+      }
     }
   }
 }

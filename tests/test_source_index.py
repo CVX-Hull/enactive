@@ -51,7 +51,7 @@ def _make_closed_run(
     sources: dict[str, bytes],
     with_receipt: bool = True,
     with_wal: bool = False,
-    schema: str = 'campaign-run/15',
+    schema: str = 'campaign-run/16',
 ) -> Path:
     run_dir = root / rel
     (run_dir / 'sources').mkdir(parents=True, exist_ok=True)
@@ -70,7 +70,7 @@ def _make_closed_run(
     }
     (run_dir / 'watch-start.json').write_text(canonical(watch) + '\n', encoding='utf-8')
     if with_receipt:
-        (run_dir / 'receipt.json').write_text(canonical({'schema': 'campaign-receipt/7', 'session': session, 'ended_wall': 100.0}) + '\n', encoding='utf-8')
+        (run_dir / 'receipt.json').write_text(canonical({'schema': 'campaign-receipt/8', 'session': session, 'ended_wall': 100.0}) + '\n', encoding='utf-8')
     db = sqlite3.connect(run_dir / 'session.sqlite3')
     try:
         db.execute('CREATE TABLE actors (id TEXT PRIMARY KEY)')
@@ -109,6 +109,7 @@ def _make_closed_run(
 
 
 class _FakeChannel:
+    fault = None
     def __init__(self) -> None:
         self.stopped_reasons: list[str] = []
         import threading

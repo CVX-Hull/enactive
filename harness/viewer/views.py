@@ -18,7 +18,8 @@ import threading
 from harness.evaluation.core import context as ctx
 from harness.evaluation.core.metrics import nearest_rank
 from harness.evaluation.core.records import EvaluationError, loads
-from harness.evaluation.core.sources import (JOURNAL_MANIFEST_SCHEMAS, MANIFEST_SCHEMA, RECEIPT_SCHEMA, read_carry, read_host,
+from harness.evaluation.core.sources import (BOARD_MANIFEST_SCHEMAS, JOURNAL_MANIFEST_SCHEMAS, RECEIPT_SCHEMA,
+    accepted_versions, archive_entry, read_carry, read_host,
     read_manifest, read_historical_memory, read_player_store, run_archive_entry)
 
 from .catalog import MAX_RESPONSE_BYTES, Catalog, RunInfo, ViewError
@@ -129,10 +130,11 @@ def custodian_receipt(info: RunInfo) -> dict | None:
             return None
         state, _, data = read_rooted(info.run_dir, 'receipt.json')
         receipt = loads(data) if state == 'available' else None
+        schema, = accepted_versions(archive_entry(manifest), 'receipt', RECEIPT_SCHEMA)
     except (OSError, EvaluationError):
         return None
     if not isinstance(receipt, dict) or (receipt.get('schema'), receipt.get('session'), receipt.get('source_commit')) != (
-            RECEIPT_SCHEMA, info.session, commit):
+            schema, info.session, commit):
         return None
     disposition = receipt.get('outcome')
     return dict(outcome=disposition if disposition in RECEIPT_OUTCOMES else None,
@@ -484,7 +486,7 @@ def handoffs(catalog: Catalog, info: RunInfo, connection: sqlite3.Connection) ->
     run_dir = info.run_dir
     host = read_telemetry(info)
     manifest = run_manifest(info)
-    current = manifest is not None and manifest['schema'] == MANIFEST_SCHEMA
+    current = manifest is not None and manifest['schema'] in BOARD_MANIFEST_SCHEMAS
     board_digests = {(mark.actor, mark.fields.get('context_id')): mark.fields['working_state_sha256']
                      for mark in host.working_state_events if mark.fields['event'] == 'handoff'} if host else {}
     for index, (seq, payload, decision, wall) in enumerate(rows):

@@ -75,7 +75,7 @@ import numpy as np
 from harness.evaluation.core import judge
 from harness.evaluation.core.host import frame_source
 from harness.evaluation.core.records import EvaluationError, dumps, loads
-from harness.evaluation.core.sources import MANIFEST_SCHEMA
+from harness.evaluation.core.sources import BOARD_ARCHIVE_MANIFEST_SCHEMA, MANIFEST_SCHEMA
 from harness.jsonio import file_sha256
 from harness.trace import images
 from harness.trace.projection import ACTION_FIELDS
@@ -620,13 +620,14 @@ def build_items(run: Path, annotators: Sequence[str], matches: Path) -> dict:
 # --- the facts to judge -------------------------------------------------------------------------------------------------
 
 ARCHIVED_DELIVERY_SCHEMAS = {
+    BOARD_ARCHIVE_MANIFEST_SCHEMA: 'delivered-knowledge/5',
     'campaign-run/14': 'delivered-knowledge/4',
     'campaign-run/13': 'delivered-knowledge/3',
     'campaign-run/10': 'delivered-knowledge/1',
     'campaign-run/7': 'delivered-knowledge/1',
 }
 DELIVERY_MANIFESTS = (MANIFEST_SCHEMA, *ARCHIVED_DELIVERY_SCHEMAS)
-DELIVERY_VERSIONS = f'{MANIFEST_SCHEMA} or indexed historical /14, /13, /10 or /7'
+DELIVERY_VERSIONS = f'{MANIFEST_SCHEMA} or indexed historical /15, /14, /13, /10 or /7'
 
 
 def build_facts(run: Path, runs: Sequence[Path]) -> dict:
@@ -642,7 +643,7 @@ def build_facts(run: Path, runs: Sequence[Path]) -> dict:
         knowledge_schema = SCHEMA if schema == MANIFEST_SCHEMA else ARCHIVED_DELIVERY_SCHEMAS.get(schema)
         if knowledge_schema is None:
             raise MeasureError(f'{directory}: delivery requires {DELIVERY_VERSIONS}')
-        scoped = schema in (MANIFEST_SCHEMA, 'campaign-run/14', 'campaign-run/13')
+        scoped = schema in (MANIFEST_SCHEMA, BOARD_ARCHIVE_MANIFEST_SCHEMA, 'campaign-run/14', 'campaign-run/13')
         if scoped and manifest.get('live_knowledge_updates') is True:
             # The judged facts are the frozen file's; a version adopted during play delivers facts outside it.
             raise MeasureError(f'{directory}: the facts to judge are those of the frozen delivered file; '

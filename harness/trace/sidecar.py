@@ -72,7 +72,7 @@ def actor_sessions(study_dir: Path, study: str) -> list[dict]:
         manifest_path = session/'manifest.json'
         package = json.loads(manifest_path.read_text()) if manifest_path.is_file() else {}
         limits = {k: package[k] for k in ('limits', 'wall_seconds', 'host_seconds', 'total_host_seconds',
-                                          'max_http_attempts', 'max_hosts') if k in package}
+                                          'max_http_attempts', 'max_hosts', 'max_actors') if k in package}
         manifests.append(validate(dict(
             schema=SCHEMA, id=f'{study}/{session.name}', kind='actor-session', owner_role='actor',
             inputs=dict(session_id=_session_id(session/'session.sqlite3'), actors=actors),

@@ -37,7 +37,7 @@ def read(path: Path) -> dict:
 def test_request_stop_is_canonical_one_shot_and_closed(tmp_path):
     run = tmp_path / resume.SESSIONS / 'running'
     session = 'a' * 32
-    put(run / 'manifest.json', dict(schema='campaign-run/15', session=session))
+    put(run / 'manifest.json', dict(schema='campaign-run/16', session=session))
     put(run / 'started.json', dict(schema='computer-start/1', session=session))
     request = resume.request_stop(run, 'End this admission', root=tmp_path)
     path = run / resume.STOP_REQUEST
@@ -86,10 +86,10 @@ def close_record(run, session, *, reason='task_complete'):
     digest = file_sha256(final)
     put(run / resume.WORKING_STATE_PROVENANCE, dict(schema=resume.WORKING_STATE_PROVENANCE_SCHEMA, session=session,
         actor_id=actor, actor_index=index, kind='finish', working_state_sha256=digest))
-    receipt = dict(schema='campaign-receipt/7', session=session, ended_wall=500.0, input_authority_revoked=True,
+    receipt = dict(schema='campaign-receipt/8', session=session, ended_wall=500.0, input_authority_revoked=True,
         deciding_hosts_quiescent=True, native_absence_verified=True, normal_native_exit_zero=True,
         cleanup=dict(native=dict(returncode=0, signals=[])), outcome=outcome, accounting=spend,
-        driver=dict(schema='player-driver/7', outcome=outcome, ending_request=ending, **spend,
+        driver=dict(schema='player-driver/8', outcome=outcome, ending_request=ending, **spend,
             actors=[dict(accounting_complete=True, actor_id=actor, index=index,
                 settled=dict(ok=True, reason=reason, control_id=control_id),
                 player_finish=dict(disposition=reason, control_id=control_id, working_state_sha256=digest),
@@ -139,7 +139,7 @@ def clean_admission(tmp_path, monkeypatch, request):
     args = Namespace(run=run, out=run.with_name('next'), persistence_mode='native-exit-zero',
                      knowledge_root=knowledge_root, curator_config=None, curator_cap_usd=None,
                      prior_runs=[], grooming=[], envelope_cap_usd='1', spend_limit_usd='0.5',
-                     max_admissions=2, deadline_utc=None, host_seconds=None, total_host_seconds=None, wall_seconds=None)
+                     max_admissions=2, deadline_utc=None, max_actors=None, wall_seconds=None)
     monkeypatch.setattr(campaign_package, 'ROOT', tmp_path)
     actual_run = subprocess.run
 
@@ -176,7 +176,7 @@ def test_resume_builds_preflighted_package_with_exact_three_lane_accounting(tmp_
         successor, route, _ = campaign_package.preflight(args.out)
     assert result == read(args.out / resume.RESUME_SUMMARY)
     assert result['session'] != profile['session'] and result['predecessor_session'] == profile['session']
-    assert successor['schema'] == 'campaign-run/15' and successor['labels']['admission'] == 2
+    assert successor['schema'] == 'campaign-run/16' and successor['labels']['admission'] == 2
     assert route['spend_limit_usd'] == successor['spend_limit_usd'] == '0.5'
     assert result['knowledge']['version'] == repo.published() == 'v0'
     assert result['knowledge']['uncovered_operations'] == 2
@@ -491,7 +491,7 @@ def test_verified_resume_frames_only_actor_one_and_preserves_exact_board(tmp_pat
     second = successor / 'actors/002'
     if active_unknown:
         assert report['outcome'] == 'interrupted', report
-        assert report['driver']['actors'][0]['interruption']['stop']['reason'] == 'Active input delivery unknown'
+        assert read(first / 'driver-receipt.json')['interruption']['stop']['reason'] == 'Active input delivery unknown'
         app.runtime.store.operation.assert_not_called()
         assert not second.exists()
         assert not (successor / final.name).exists()
@@ -514,8 +514,8 @@ def test_verified_resume_frames_only_actor_one_and_preserves_exact_board(tmp_pat
         reason='custodian_terminal', terminal_coverage_verified=True, cleanup_verified=True,
         custodian_receipt_unchanged=True, manifest_unchanged=True, manifest_sha256=manifest_digest,
         custodian_receipt=report))
-    channel = Mock(stopped=threading.Event())
-    runtime = ComputerRuntime(successor, session, channel, Mock(), time.monotonic() + 100, profile['limits'])
+    channel = Mock(stopped=threading.Event(), fault=None)
+    runtime = ComputerRuntime(successor, session, channel, Mock(poll=Mock(return_value=None)), time.monotonic() + 100, profile['limits'])
     try:
         actor = runtime.add_actor()
         with pytest.raises(ControlError, match='Unknown original operation for this actor'):
@@ -642,7 +642,7 @@ def test_sealed_1104_resume_replays_verified_closure_and_board_projection(tmp_pa
     staged = tmp_path / 'stand-in'
     staged.mkdir()
     driver, route, app = driver_case(staged, session=session)
-    profile.update(host=driver['host'], max_hosts=1)
+    profile.update(host=driver['host'], max_actors=1)
     app.runtime.store.close = Mock()
     owner = offline_resume_launch(monkeypatch, tmp_path, runtime=app.runtime, application=app)
     monkeypatch.setattr(campaign_run, 'preflight', Mock(return_value=(profile, route, {})))
@@ -784,7 +784,7 @@ def test_resume_refuses_an_explicit_prior_run_with_incomplete_spend(tmp_path, cl
     ('partial', 'Expecting'),
     ('unclosed-receipt', 'terminal coverage'),
     ('terminal-digest', 'bound working state'),
-    ('obsolete', 'expected campaign-run/15'),
+    ('obsolete', 'expected campaign-run/16'),
 ])
 def test_resume_requires_current_board_bytes_and_closed_finish_digest(tmp_path, clean_admission, fault, error):
     args, profile, receipt, userdir, _ = clean_admission
@@ -949,7 +949,7 @@ def test_resume_carries_the_driver_bound_successor_finish_after_handoff(tmp_path
     route['reflection'] = dict(every_decisions=1, max_requests=2, spend_cap_usd='0.5', timeout_seconds=5)
     driver = run_hosts(staged, drivers, route, app, 'fixture-secret', threading.Event(), time.monotonic()+300)
     assert driver['outcome'] == 'player_task_complete_unassessed'
-    first, final = driver['actors']
+    first, final = (read(staged / 'actors' / directory / 'driver-receipt.json') for directory in ('001','002'))
     assert first['handoff']['working_state_sha256'] == file_sha256(staged / 'actors/002/working-state.json')
     assert driver['reflection_unpriced_requests'] == 1
     assert final['allocated_usd'] == '0.746'

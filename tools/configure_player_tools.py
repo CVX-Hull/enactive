@@ -18,11 +18,7 @@ FORMATS=('mcp-servers-json','mcp-servers-toml')
 
 
 def configuration(actor_config: str, root: Path = ROOT) -> dict:
-    """Actor MCP profile: one constant tool table for every actor, so the request prefix is byte-stable.
-
-    The final actor of an admission keeps `player_handoff`; the service refuses its call with a
-    clear message and no state change.
-    """
+    """Actor MCP profile with one constant tool table across lease succession."""
     tools=list(tool_specs())
     return dict(command=str(root/'.venv/bin/python'),args=['-m','harness.player_mcp','--actor-config',actor_config],
         cwd=str(root),enabled=True,required=True,enabled_tools=tools,

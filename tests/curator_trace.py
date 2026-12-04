@@ -45,13 +45,13 @@ def frame_id(actor: int, step: int, session_id: str = SESSION_ID) -> str:
     return f'{session_id}-{actor * 1000 + step}'
 
 
-def record_package(session: Path, *, labels: dict, schema: str = 'campaign-run/15',
+def record_package(session: Path, *, labels: dict, schema: str = 'campaign-run/16',
                    session_id: str = SESSION_ID, live: bool = False, context: dict | None = None) -> None:
     source_commit = 'c' * 40
-    current = dict(live_knowledge_updates=live) if schema in ('campaign-run/12', 'campaign-run/13', 'campaign-run/14', 'campaign-run/15') else {}
-    if schema == 'campaign-run/15':
+    current = dict(live_knowledge_updates=live) if schema in ('campaign-run/12', 'campaign-run/13', 'campaign-run/14', 'campaign-run/16') else {}
+    if schema == 'campaign-run/16':
         current['reflection'] = None
-    if schema in ('campaign-run/13', 'campaign-run/14', 'campaign-run/15'):
+    if schema in ('campaign-run/13', 'campaign-run/14', 'campaign-run/16'):
         current['context'] = {} if context is None else context
     package = json.dumps(dict(schema=schema, session=session_id, source_commit=source_commit, **current,
                               labels=labels, private_files={'private-note': 'raw package sentinel'})).encode()

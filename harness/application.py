@@ -45,7 +45,6 @@ class Application:
         context_directory.mkdir(mode=0o700)
         self.serial = threading.RLock()
         self.host: dict[str, Any] | None = None
-        self.final_actor: str | None = None
 
     def _sync_disclosed(self, knowledge: Knowledge) -> None:
         for fact in knowledge.value.get('facts', ()):
@@ -247,9 +246,6 @@ class Application:
                 return self.journal.service_result(semantic['operation_id'], actor), None
             if name == 'player_handoff':
                 closed(semantic, {'summary'})
-                if actor == self.final_actor:
-                    raise PlayerError('Handoff not sealed: no successor is available, because this is the final actor. '
-                                      'Write your report and call player_finish.')
                 context_id, sha = self.snapshot(actor, semantic['summary'])
                 return self.runtime.seal_actor(actor, identity, context_id, sha), None
             raise ControlError('Unknown current tool')

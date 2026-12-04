@@ -12,7 +12,7 @@ import tempfile
 import time
 
 from harness.computer.protocol import ControlError
-from harness.evaluation.core.sources import MANIFEST_SCHEMA
+from harness.evaluation.core.sources import DRIVER_SCHEMA, MANIFEST_SCHEMA, RECEIPT_SCHEMA
 from harness.jsonio import canonical, file_sha256, strict_loads
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -215,7 +215,7 @@ def verify_userdir_fingerprint(path: Path, userdir: Path, *, root: Path = ROOT,
 
 
 def _closed_receipt(run: Path, session: str) -> dict:
-    receipt = _object(run / 'receipt.json', 'campaign-receipt/7')
+    receipt = _object(run / 'receipt.json', RECEIPT_SCHEMA)
     if receipt.get('session') != session or not _positive_wall(receipt.get('ended_wall')):
         raise ValueError(f'{run}: receipt does not establish closure for {session}')
     return receipt
@@ -301,7 +301,7 @@ def _clean_stop(run: Path, manifest: dict, receipt: dict) -> tuple[bool, list]:
 
     driver = receipt.get('driver') or {}
     actors = driver.get('actors')
-    if (driver.get('schema') != 'player-driver/7' or driver.get('spend_complete') is not True
+    if (driver.get('schema') != DRIVER_SCHEMA or driver.get('spend_complete') is not True
             or (receipt.get('accounting') or {}).get('spend_complete') is not True
             or not isinstance(actors, list) or not actors or any(not isinstance(actor, dict) for actor in actors)):
         raise ValueError(f'{run}: clean driver settlement and complete spend are required')
@@ -356,7 +356,7 @@ def _player_spend(run: Path, receipt: dict):
     from tools.campaign_package import EXACT, counted_usd, usd
 
     accounting, driver = receipt.get('accounting') or {}, receipt.get('driver') or {}
-    if (accounting.get('spend_complete') is not True or driver.get('schema') != 'player-driver/7'
+    if (accounting.get('spend_complete') is not True or driver.get('schema') != DRIVER_SCHEMA
             or driver.get('spend_complete') is not True):
         raise ValueError(f'{run}: prior player spend is incomplete')
     reported = counted_usd(accounting.get('reported_usd'), f'{run}: reported_usd')
@@ -663,9 +663,9 @@ def _write_package(out: Path, args, *, root: Path, predecessor: Path, profile: d
     successor = dict(profile, session=summary['session'], source_commit=head, labels=labels, files=hashes,
                      private_files={name: exports[f'private/{name}'] for name in ('knowledge-full.json', 'units.json')},
                      initial_files=initial_files, player_store=str(out / 'player.sqlite3'),
-                     spend_limit_usd=args.spend_limit_usd, reflection=reflection, live_knowledge_updates=(
+                     experiment_overlay=None, spend_limit_usd=args.spend_limit_usd, reflection=reflection, live_knowledge_updates=(
                          config_bytes is not None and profile['live_knowledge_updates']))
-    for field in ('wall_seconds', 'host_seconds', 'total_host_seconds'):
+    for field in ('wall_seconds', 'max_actors'):
         override = getattr(args, field)
         if override is not None:
             successor[field] = override
@@ -828,7 +828,7 @@ def main(argv=None) -> int:
     resume.add_argument('--spend-limit-usd', '--new-player-spend-limit-usd', required=True, dest='spend_limit_usd')
     resume.add_argument('--max-admissions', type=int)
     resume.add_argument('--deadline-utc')
-    for field in ('wall-seconds', 'host-seconds', 'total-host-seconds'):
+    for field in ('wall-seconds', 'max-actors'):
         resume.add_argument(f'--{field}', type=int)
     args = parser.parse_args(argv)
     try:

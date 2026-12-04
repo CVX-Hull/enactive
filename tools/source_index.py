@@ -10,7 +10,7 @@ import sqlite3
 import stat
 from typing import Sequence
 
-from harness.evaluation.core.sources import MANIFEST_SCHEMA
+from harness.evaluation.core.sources import MANIFEST_SCHEMA, RECEIPT_SCHEMA
 from harness.jsonio import canonical, file_sha256, strict_loads
 from harness.player.source_index import (
     IMAGE_LIMIT,
@@ -78,7 +78,7 @@ def _verified_run_root(
     if provenance == 'closed-session':
         # Never rely on `store-closing.json` alone; require sealed receipt.json + closed non-WAL DB.
         _, receipt = _read_json(run_dir / 'receipt.json')
-        if (receipt.get('schema') != 'campaign-receipt/7' or receipt.get('session') != session_id
+        if (receipt.get('schema') != RECEIPT_SCHEMA or receipt.get('session') != session_id
                 or type(receipt.get('ended_wall')) not in (int, float) or not 0 < receipt['ended_wall'] < float('inf')):
             raise SourceIndexError('receipt does not establish a closed session')
 
