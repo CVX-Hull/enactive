@@ -14,7 +14,7 @@ import pytest
 
 from harness.curator import session
 from harness.curator.knowledge import Repository
-from harness.curator.window import FULL, Window, WindowError, bracket_frames, coverage, grooming_context, opening_frames, positions, restrict, session_labels
+from harness.curator.window import FULL, Window, WindowError, coverage, grooming_context, opening_frames, positions, restrict, session_labels
 from harness.trace.projection import ProjectionError, project
 from tests.curator_trace import SESSION_ID, frame_id, make_long_session, record_package
 
@@ -283,26 +283,3 @@ def test_window_removes_entire_journal_and_keeps_only_in_range_hints(tmp_path):
     assert not (out/'journal.json').exists() and 'journal.json' not in manifest['files']
     assert [c['arguments']['text'] for c in tools(out) if c['tool'] == 'player_hint'] == ['hint at step 6']
     assert 'out-of-window journal sentinel' not in ''.join(p.read_text() for p in out.rglob('*.json*'))
-
-
-def _timeline() -> dict[str, dict]:
-    frames = {f'f{n}': dict(session='s1', actor='001', step=n, order=[1, '001', n]) for n in range(120, 170)}
-    frames['other-actor'] = dict(session='s1', actor='002', step=153, order=[1, '002', 153])
-    return frames
-
-
-def test_bracket_frames_surface_the_steps_between_an_old_and_a_new_value_frame():
-    frames = _timeline()
-    assert [name for name, _ in bracket_frames(frames, 'f152', 'f154')] == ['f153']
-    assert [name for name, _ in bracket_frames(frames, 'f127', 'f131')] == ['f128', 'f129', 'f130']
-
-
-def test_bracket_frames_of_adjacent_frames_are_empty():
-    assert bracket_frames(_timeline(), 'f152', 'f153') == []
-
-
-@pytest.mark.parametrize('start, end', [('f154', 'f152'), ('f152', 'f152'), ('f152', 'missing'),
-                                         ('missing', 'f152'), ('f152', 'other-actor')])
-def test_bracket_frames_refuse_reversed_unknown_or_cross_actor_bounds(start, end):
-    with pytest.raises(WindowError):
-        bracket_frames(_timeline(), start, end)

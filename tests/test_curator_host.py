@@ -915,10 +915,11 @@ def test_grooming_runs_end_to_end_with_the_stand_in_and_advises_about_unfiled_fa
 
 
 @native
-def test_a_text_only_hygiene_pass_completes_within_eight_requests_and_publishes_a_valid_snapshot(tmp_path, world, monkeypatch):
+def test_a_text_only_hygiene_pass_completes_within_eight_requests_and_publishes_a_valid_snapshot(tmp_path, monkeypatch):
     from dataclasses import replace
 
     from tests import curator_stand_in
+    from tests.curator_trace import record_package
 
     original = curator_stand_in.script
 
@@ -938,13 +939,18 @@ def test_a_text_only_hygiene_pass_completes_within_eight_requests_and_publishes_
         return [('finish', {'summary': 'stand-in hygiene done'})] if turns == 2 else None
 
     monkeypatch.setattr(curator_stand_in, 'script', script)
-    repo, trace = world
+    repo = Repository(tmp_path/'knowledge', 'testgame')
+    trace_dir = make_long_session(tmp_path/'evidence', 's1', steps=2, actors=('001',))
+    record_package(trace_dir, labels=dict(arm='test', start='S1', scenario='s', world='camp', lineage='main', admission=1),
+                   context={'ruleset': 'standard'})
+    trace = [trace_dir]
     with StandIn() as stand_in:
         proxy, config = session_config(tmp_path, stand_in.url)
         try:
             assert run_session(repo, trace, config, session_id='admission')['published_after'] == 'v1'
         finally:
             proxy.close()
+        assert repo.facts('v1')[0]['scope']['ruleset'] == 'standard'
         proxy, config = session_config(tmp_path, stand_in.url, max_requests=8, max_context_images=0, text_only=True)
         try:
             config = replace(config, grooming_brief=shadow.HOST_DIR/'grooming.md')
@@ -957,3 +963,86 @@ def test_a_text_only_hygiene_pass_completes_within_eight_requests_and_publishes_
     requests = [r for r in events(log) if r['type'] == 'request-end']
     assert 0 < len(requests) <= 8
     assert repo.facts('v2')[0]['tags'] == ['unfiled']
+    assert repo.facts('v2')[0]['scope']['ruleset'] == 'standard'
+
+
+@native
+def test_host_prompt_guides_transition_bracket_closure_and_count_reconciliation(tmp_path, monkeypatch):
+    from tests import curator_stand_in
+    from tests.curator_trace import frame_id, record_package
+
+    repo = Repository(tmp_path/'knowledge', 'testgame')
+    trace_dir = make_long_session(tmp_path/'evidence', 's1', steps=5, actors=('001',))
+    record_package(trace_dir, labels=dict(arm='test', start='S1', scenario='s', world='camp', lineage='main', admission=1),
+                   context={'ruleset': 'standard'})
+    f_old, f_pickup, f_activate, f_menu, f_end = (frame_id(1, step) for step in range(1, 6))
+    seen_prompts = []
+    viewed_batches = []
+
+    def script(messages, attack=None, *, unfiled=False):
+        if not seen_prompts:
+            seen_prompts.extend(curator_stand_in._text(m) for m in messages if m.get('role') == 'system')
+        turns = sum(1 for message in messages if message.get('role') == 'assistant')
+        is_second = any('Published knowledge: `v1`' in curator_stand_in._text(m)
+                        for m in messages if m.get('role') in ('user', 'tool'))
+        if not is_second:
+            if turns == 0:
+                return [('read_file', {'path': 'brief.md'})]
+            if turns == 1:
+                sub = dict(schema='curator-submission/4', base_version='v0', summary='initial state',
+                           changes=[dict(op='add_fact', fact=dict(
+                               schema='curator-fact/7', record='fact', id='lamp-off', statement_kind='state',
+                               state_key='lamp-power', binds=['world'], tags=['power'],
+                               text='The lamp is off at the bench.', scope={}, links=[], citations=[f_old]))])
+                return [('write_file', {'path': 'submissions/01/submission.json', 'content': json.dumps(sub)}),
+                        ('validate_submission', {'submission': '01'})]
+            return [('finish', {'summary': 'seeded v1'})] if turns == 2 else None
+        if turns == 0:
+            return [('read_file', {'path': 'brief.md'}), ('read_file', {'path': 'knowledge/index.md'})]
+        if turns == 1:
+            batch = [f_pickup, f_activate, f_menu]
+            viewed_batches.append(batch)
+            return [('view_frame', {'frames': batch})]
+        if turns == 2:
+            sub = dict(schema='curator-submission/4', base_version='v1',
+                       summary='align transition bracket and reconcile container counts',
+                       changes=[
+                           dict(op='supersede_fact', ids=['lamp-off'], reason_kind='changed', fact=dict(
+                               schema='curator-fact/7', record='fact', id='lamp-on', statement_kind='state',
+                               state_key='lamp-power', tags=['power'],
+                               text='The lamp is active at the bench.', links=[], citations=[f_activate, f_menu])),
+                           dict(op='add_fact', fact=dict(
+                               schema='curator-fact/7', record='fact', id='storage-rations-count',
+                               statement_kind='observation', binds=['world'], tags=['storage'],
+                               text='Collected 3, 3, and 2 rations across three lockers, matching the 8 total shown.',
+                               scope={}, links=[], citations=[f_pickup, f_menu])),
+                       ])
+            return [('write_file', {'path': 'submissions/02/submission.json', 'content': json.dumps(sub)}),
+                    ('validate_submission', {'submission': '02'})]
+        return [('finish', {'summary': 'published aligned transition and reconciled count'})] if turns == 3 else None
+
+    monkeypatch.setattr(curator_stand_in, 'script', script)
+    with StandIn() as stand_in:
+        proxy, config = session_config(tmp_path, stand_in.url)
+        try:
+            assert run_session(repo, [trace_dir], config, session_id='w1',
+                               window=Window('s1', '001', 1, 1))['published_after'] == 'v1'
+        finally:
+            proxy.close()
+        proxy, config = session_config(tmp_path, stand_in.url)
+        try:
+            second = run_session(repo, [trace_dir], config, session_id='w2', window=Window('s1', '001', 2, 5))
+        finally:
+            proxy.close()
+    assert second['manifest']['lifecycle']['state'] == 'sealed'
+    assert [v['status'] for v in second['verdicts']] == ['published'] and second['published_after'] == 'v2'
+    system_prompt = '\n'.join(seen_prompts)
+    assert 'inspect every intervening in-window framed step' in system_prompt
+    assert 'reconcile itemized' in system_prompt and 'aggregate total' in system_prompt
+    assert viewed_batches == [[f_pickup, f_activate, f_menu]]
+    rows = {row['id']: row for row in repo.facts('v2')}
+    assert rows['lamp-off']['valid_to']['step'] == 3
+    assert rows['lamp-on']['valid_from']['step'] == 3 and rows['lamp-on']['scope']['ruleset'] == 'standard'
+    assert rows['storage-rations-count']['citations'] == [f_pickup, f_menu]
+    assert rows['storage-rations-count']['scope']['ruleset'] == 'standard'
+    assert json.loads(repo._show('v2', 'knowledge.json'))['schema'] == 'curator-knowledge/6'

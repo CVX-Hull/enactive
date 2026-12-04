@@ -1582,8 +1582,8 @@ def test_location_transition_uses_the_opening_witness_and_preserves_intermediate
 def test_a_changed_transition_aligns_on_the_earliest_proving_frame_and_refuses_misordered_citations(tmp_path):
     repo = make_repo(tmp_path)
     incoming = {SEALED: labels(context={'ruleset': 'standard'})}
-    frames = {f'{SEALED}-{n}': position('s1', n) for n in range(152, 156)}
-    old, setup, proof, menu, later = (f'{SEALED}-{n}' for n in (152, 152, 153, 154, 155))
+    frames = {f'{SEALED}-{n}': position('s1', n) for n in (125, 152, 153, 154, 155)}
+    old, proof, menu, later = (f'{SEALED}-{n}' for n in (125, 153, 154, 155))
     key = 'phone-power'
     assert publish(repo, tmp_path, [change_fact('phone-off', binds=['world'], statement_kind='state',
                                               state_key=key, citations=[old])],
@@ -1593,8 +1593,8 @@ def test_a_changed_transition_aligns_on_the_earliest_proving_frame_and_refuses_m
         return dict(op='supersede_fact', ids=[old_id], reason_kind='changed',
                     fact=world_fact(new_id, statement_kind='state', state_key=key, citations=citations))
 
-    # An earlier prior-value frame beside the new-value frame would pull valid_from back to the old reading.
-    early = publish(repo, tmp_path, [changed('phone-off', 'phone-on', [setup, proof])], name='early',
+    # Including a frame at or before the prior reading's `seen` would pull valid_from backward.
+    early = publish(repo, tmp_path, [changed('phone-off', 'phone-on', [old, proof])], name='early',
                     frames=frames, session_labels=incoming)
     assert early['status'] == 'rejected' and 'at or before the prior reading' in early['diagnostics'][0], early
     # A later menu frame listed before the earliest proving frame misplaces the primary citation.

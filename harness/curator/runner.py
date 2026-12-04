@@ -438,11 +438,28 @@ class Runner:
         self.read_wall: dict | None = None
         self.current: dict | None = None
         self.snapshot_failures = 0
-        self.last_hygiene: dict | None = None
+        self.last_hygiene: dict | None = self._reload_last_hygiene()
         self.state, self.reason = 'polling', None
         if (self.directory/STOPPED).is_file():
             stopped = json.loads((self.directory/STOPPED).read_text())
             self.state, self.reason = 'stopped', stopped.get('reason', UNKNOWN)
+
+    def _reload_last_hygiene(self) -> dict | None:
+        path = self.directory/POLLS
+        if not path.is_file():
+            return None
+        last = None
+        for line in path.read_text().splitlines():
+            if not line.strip():
+                continue
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if (isinstance(entry, dict) and entry.get('schema') == POLL_SCHEMA
+                    and entry.get('outcome') == 'read' and isinstance(entry.get('hygiene'), dict)):
+                last = entry['hygiene']
+        return last
 
     # The record -----------------------------------------------------------------------------------
 
@@ -853,16 +870,22 @@ class Runner:
         self.snapshot_failures = 0
         with self.lock:
             self.last, self.read_wall = read, dict(began=began, ended=self.clock.time())
-        window = choose(read, self.cursor, self.settings)
+        hygiene_eval = None
+        window = None
         trigger = None
-        if window is None:
-            trigger = self._due_hygiene(read)
-        else:
-            self.last_hygiene = dict(self._evaluate_hygiene_context(read), disposition='ingestion-due')
-        self._append(POLLS, dict(row, ended_wall=self.read_wall['ended'], outcome='read',
-                                 hold_seconds=read.hold_seconds, transaction_seconds=read.transaction_seconds,
-                                 staging_seconds=read.staging_seconds, position=self.position(),
-                                 coverage=self.progress(), hygiene=self.last_hygiene))
+        try:
+            window = choose(read, self.cursor, self.settings)
+            if window is None:
+                trigger = self._due_hygiene(read)
+                hygiene_eval = self.last_hygiene
+            else:
+                hygiene_eval = dict(self._evaluate_hygiene_context(read), disposition='ingestion-due')
+                self.last_hygiene = hygiene_eval
+        finally:
+            self._append(POLLS, dict(row, ended_wall=self.read_wall['ended'], outcome='read',
+                                     hold_seconds=read.hold_seconds, transaction_seconds=read.transaction_seconds,
+                                     staging_seconds=read.staging_seconds, position=self.position(),
+                                     coverage=self.progress(), hygiene=hygiene_eval))
         if window is None:
             if trigger is not None:
                 return self._hygiene_session(read, trigger)
@@ -917,9 +940,14 @@ class Runner:
             return dict(record, disposition='check-error'), None
         if not isinstance(trigger, dict):
             return dict(record, disposition='check-error'), None
+        raw_reasons = trigger.get('reasons', [])
+        raw_counts = trigger.get('counts', {})
+        if (raw_reasons is not None and not isinstance(raw_reasons, (list, tuple))) or (
+                raw_counts is not None and not isinstance(raw_counts, dict)):
+            return dict(record, disposition='check-error'), None
         digest = trigger.get('digest')
-        record.update(triggered=bool(trigger.get('triggered')), reasons=list(trigger.get('reasons') or []),
-                      counts=dict(trigger.get('counts') or {}), digest=digest if isinstance(digest, str) else None)
+        record.update(triggered=bool(trigger.get('triggered')), reasons=list(raw_reasons or []),
+                      counts=dict(raw_counts or {}), digest=digest if isinstance(digest, str) else None)
         if not trigger.get('triggered'):
             return dict(record, disposition='no-work'), None
         if isinstance(digest, str) and digest == self._last_clean_hygiene_digest():
