@@ -88,7 +88,8 @@ def make_server(client: PlayerClient, stops: StopRequests | None = None) -> Serv
 
 def _close(client: PlayerClient, stops: StopRequests) -> None:
     stops.join()
-    client.close()
+    if not stops.threads:
+        client.close()
 
 
 async def run(config: Path) -> None:

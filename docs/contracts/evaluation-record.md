@@ -29,8 +29,8 @@ The evaluator reads one run directory read-only:
 - the handoff contexts under `contexts/*.json` (`player-handoff-context/2`),
   the unchanged custody and audit record. ADR006 leaves `harness/application.py`
   and this record free of Board semantics;
-- `manifest.json` (`campaign-run/15` or an indexed sealed archive tuple), including its operator labels and `context`;
-- `receipt.json` (`campaign-receipt/7`, with `player-driver/7`) and
+- `manifest.json` (`campaign-run/16` or an indexed sealed archive tuple), including its operator labels and `context`;
+- `receipt.json` (`campaign-receipt/8`, with `player-driver/8`) and
   `watch-terminal.json` (`campaign-watch-terminal/4`), when recorded;
 - the run's `player-journal/1` public call and hint store.
 
@@ -258,7 +258,7 @@ size or layout changes (this follows the custom-code table in
 ## Metrics, version 1
 
 Core 4 uses the journal branch for a `player-journal/1` store or a
-`campaign-run/10` or later manifest, including current `campaign-run/15`. It emits
+`campaign-run/10` or later manifest, including current `campaign-run/16`. It emits
 `knowledge.reads` in place of `memory.reads` on that branch and omits
 `memory.writes`, `memory.records`, `memory.retrieved_beyond_carry`,
 `memory.late_write_share` and `programs.*`. Archived pre-journal inputs, a legacy
@@ -407,27 +407,33 @@ percentile, per status or per handoff. The primary key is (`name`, `key`).
   still contribute to `custody.uncertain_receipts`. A clean `cannot_continue`
   retains that reason in `run_end` and uses the `player_stop` censor reason.
 
+The final actor determines terminal settlement and finish classification. Recovered
+failures remain visible in the actor traces and receipts and do not turn a verified
+final native EOF into an earlier provider failure.
+
 ### Implementation rules
 
 - **Archived runs.** The evaluator reads older records only for a session and exact
   manifest and record versions listed in the [closed archive index](../../data/evaluation/archive-sessions.json)
   (`archive-sessions/1`), under [S-MIGRATION's closed-archive rule](../standards/migration.md#s-migration-one-current-contract-coordinated-migration).
   The 12 [approved `campaign-run/10` sessions](../decisions/owner-decisions-archive.md#the-paid-runs-session-joins-the-archive-index)
-  use the same receipt, driver, terminal, handoff and player journal formats
-  as current runs. Their host traces are `player-host/8` telemetry 8 and their actor
+  use `campaign-receipt/7`, `player-driver/7` and `campaign-watch-terminal/4`. Their host traces are `player-host/8` telemetry 8 and their actor
   inputs `player-host-inputs/3` with `delivered-knowledge/1`, the versions before a
   newer knowledge version could reach a running actor. The evaluator sets `labels.world` to null for manifests
   that predate the world label. The [two approved #889 sessions](../decisions/owner-decisions-archive.md#context-cut-go-and-archive-889)
   use `campaign-run/12` with `player-host/9` telemetry 9, the 11 [approved #896 seven-day sessions](../decisions/owner-decisions.md#archive-index-adds-seven-day-896-sessions)
   use `campaign-run/12` with `player-host/11` telemetry 11, and the 5 [approved #963 and #998 sessions](../decisions/owner-decisions.md#archive-index-adds-963-and-998-sessions)
-  use `campaign-run/13` with `player-host/12` telemetry 12 (all using the current receipt, driver and terminal versions).
+  use `campaign-run/13` with `player-host/12` telemetry 12 (all using that same receipt, driver and terminal tuple).
   The six [approved #1060 and #1084 sessions](../decisions/owner-decisions.md#archive-index-adds-1060-and-1084-sessions)
   use the exact `campaign-run/14`, `campaign-receipt/7`, `player-driver/7`,
   `player-host/13` (telemetry 13), `campaign-watch-terminal/4` tuple. Their
   frozen inputs are `player-host-inputs/5`, delivery is `delivered-knowledge/4`
   and read results are `player-knowledge/4`, with their original public graph and
   frame-clock semantics. Match the manifest session and verified digests before
-  selecting an archive parser. Mixed tuples are refused and absent fields remain
+  selecting an archive parser. The nine indexed `campaign-run/15` sessions keep
+  `campaign-receipt/7`, `player-driver/7`, `player-host/14` (telemetry 14) and
+  `campaign-watch-terminal/4`, with `player-host-inputs/6`, `delivered-knowledge/5`
+  and `player-knowledge/5`. Mixed tuples are refused and absent fields remain
   unavailable. The index grants offline evaluator and spectator access only.
   The index also includes `spend-limit-run-555` under the
   [“Add it to the index” decision](../decisions/owner-decisions-archive.md#index-the-spend-limit-check). The

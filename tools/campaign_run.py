@@ -19,12 +19,15 @@ if __package__ in (None,''):sys.path.insert(0,str(ROOT))
 from harness.application import Application
 from harness.computer.launch import OwnedTarget
 from harness.computer.runtime import ComputerRuntime
+from harness.evaluation.core.sources import RECEIPT_SCHEMA
 from harness.jsonio import file_sha256,strict_loads
 from harness.player.journal import Journal
 from harness.player.knowledge import Knowledge
 from harness.player.source_index import SourceIndex
 from harness.server import serve
-from harness.trace.stores import CURATOR_READ_LOCK,READ_HOLD_BOUND_SECONDS,STORE_CLOSING_MARKER
+from harness.trace.snapshot import drain_prefix,stage
+from harness.trace.stores import (CURATOR_READ_LOCK,DRAIN_REQUEST,DRAIN_REQUEST_SCHEMA,PLANNED_OUTCOMES,
+                                  READ_HOLD_BOUND_SECONDS,STORE_CLOSING_MARKER)
 from tools.campaign_package import DELIVERED_DIRECTORY,RUNNER_DIRECTORY,preflight,usd_text
 from tools.campaign_player import run_hosts,write_new
 from tools.source_index import board_source_pins, read_board
@@ -124,8 +127,8 @@ def run_campaign(directory: Path, *, require_userdir_fingerprint: bool=False) ->
     runtime=memory=server=server_thread=None
     stopped=threading.Event();driver=None
     fingerprint=None
-    report=dict(schema='campaign-receipt/7',session=profile['session'],source_commit=profile['source_commit'],
-                started_wall=time.time(),outcome='incomplete',normal_save_claimed_by_harness=False,
+    report=dict(schema=RECEIPT_SCHEMA,session=profile['session'],source_commit=profile['source_commit'],
+                started_wall=time.time(),outcome='incomplete',lineage_head=None,spend_authorization=None,normal_save_claimed_by_harness=False,
                 deciding_hosts_quiescent=False,native_absence_verified=False,input_authority_revoked=False)
     def cancel(signum,frame):
         stopped.set()
@@ -169,7 +172,7 @@ def run_campaign(directory: Path, *, require_userdir_fingerprint: bool=False) ->
         if stopped.is_set():
             channel.stop('Cancelled during native launch')
             raise ValueError('Cancelled during native launch')
-        runtime=ComputerRuntime(directory,profile['session'],channel,owner.process,deadline,profile['limits'],max_actors=profile['max_hosts'])
+        runtime=ComputerRuntime(directory,profile['session'],channel,owner.process,deadline,profile['limits'],max_actors=profile['max_actors'])
         owner.wait_target()
         if stopped.is_set():raise ValueError('Cancelled before actor admission')
         source_index=SourceIndex.from_file(
@@ -187,7 +190,7 @@ def run_campaign(directory: Path, *, require_userdir_fingerprint: bool=False) ->
             source_index=source_index,
             initial_agenda_refs=pins['retrievable'],
         )
-        server,server_thread=serve(application,profile['port'])
+        server,server_thread=serve(application,profile['port'],operator_stopped=stopped)
         write_new(directory/'ready.json',dict(schema='computer-ready/1',session=profile['session'],pid=owner.process.pid,
             viewer_url=f"http://127.0.0.1:{profile['port']}/",ready_wall=time.time()))
         # A package that delivers newer knowledge versions reads them where the curator runner leaves them.
@@ -210,6 +213,26 @@ def run_campaign(directory: Path, *, require_userdir_fingerprint: bool=False) ->
         # Input is revoked above; only the store's closing may wait for an admitted curator read.
         if runtime is not None:close_store(directory,profile['session'],runtime.store.close,attempt)
         if memory is not None:attempt('player_store_close',memory.close)
+        if stopped.is_set():
+            report['outcome']='interrupted'
+        drain=profile['curator_drain']
+        if (drain is not None and (directory/CURATOR_READ_LOCK).is_file()
+                and report['outcome'] in PLANNED_OUTCOMES and 'store_close_error' not in report
+                and all(report[field] is True for field in ('input_authority_revoked','native_absence_verified',
+                                                           'deciding_hosts_quiescent'))):
+            def request_drain():
+                prefix=stage(directory,None,closed_store=True)
+                actors=drain_prefix(prefix)
+                if prefix.session_id!=profile['session'] or stopped.is_set():
+                    return
+                now=time.time()
+                drain_deadline=min(now+drain['max_seconds'],
+                    now+deadline-time.monotonic()-drain['closeout_reserve_seconds'])
+                atomic_sidecar(directory/RUNNER_DIRECTORY/DRAIN_REQUEST,
+                    dict(schema=DRAIN_REQUEST_SCHEMA,session=profile['session'],actors=actors,
+                         last_operation=next((actor['last_operation'] for actor in reversed(actors) if actor['steps']),None),
+                         drain_deadline_wall=drain_deadline))
+            attempt('curator_drain',request_drain)
         if driver is None:
             # Without a completed driver report, do not call an actor absent.
             # Before any actor directory exists, zero hosts were launched.
@@ -218,6 +241,8 @@ def run_campaign(directory: Path, *, require_userdir_fingerprint: bool=False) ->
         report['accounting']=accounting(profile,route,driver,(directory/'actors').exists())
         def write_receipt():
             receipt=directory/'receipt.json'
+            if stopped.is_set():
+                report['outcome']='interrupted'
             write_new(receipt,report)
             if fingerprint is not None:
                 try:
@@ -239,8 +264,7 @@ def main(argv=None) -> int:
     print(json.dumps(result))
     # This exit code certifies bounded orchestration/owned cleanup, not game save,
     # native normal exit, a win or a qualified gameplay outcome.
-    return 0 if (result['outcome'] in {'player_task_complete_unassessed','player_cannot_continue_unassessed',
-                                    'player_external_stop_complete_unassessed'} and result['deciding_hosts_quiescent']
+    return 0 if (result['outcome'] in PLANNED_OUTCOMES and result['deciding_hosts_quiescent']
                  and result['native_absence_verified'] and result['input_authority_revoked']) else 1
 
 

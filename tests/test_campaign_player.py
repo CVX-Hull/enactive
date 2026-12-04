@@ -19,6 +19,10 @@ from tools.configure_player_tools import configuration
 from tools.player_working_state import empty_working_state, serialize_working_state
 
 
+def actor_evidence(directory, index):
+    return json.loads((directory/'actors'/f'{index:03d}'/'driver-receipt.json').read_bytes())
+
+
 START=dict(type='host-start',telemetry_version=14,schema='player-host/14',reflection=None)
 
 
@@ -171,9 +175,10 @@ def test_trace_from_another_host_contract_is_refused(tmp_path,schema,telemetry):
 
 
 def test_known_prelaunch_failure_has_zero_attempts_and_no_successor(tmp_path):
-    application=SimpleNamespace(runtime=SimpleNamespace(add_actor=Mock(side_effect=OSError('fixture store refusal')),stop=Mock()))
+    application=SimpleNamespace(runtime=SimpleNamespace(add_actor=Mock(side_effect=OSError('fixture store refusal')),
+        stop=Mock(),lease_healthy=lambda:True,remaining=lambda:dict(inputs=100,requests=100,frames=100,frame_bytes=100)))
     board_bytes = serialize_working_state(empty_working_state())
-    profile=dict(max_hosts=2,host_seconds=100,total_host_seconds=200,spend_limit_usd='1',session='e'*32,
+    profile=dict(max_actors=2,recovery=dict(max_consecutive_recoveries=0,max_lease_recoveries=0,backoff_seconds=0),spend_limit_usd='1',session='e'*32,
                  ending_reserve={'usd':'0.1'},files={'working-state.json':hashlib.sha256(board_bytes).hexdigest()})
     (tmp_path/'working-state.json').write_bytes(board_bytes)
     with patch('tools.campaign_player.subprocess.Popen') as launch:
@@ -321,8 +326,10 @@ def driver_case(tmp_path,prompt='Frozen mission',*,two_actors=False,low_frames=F
             process=SimpleNamespace(poll=lambda:None),channel=SimpleNamespace(stopped=threading.Event(),
                 stop_origin=lambda:dict(requested_wall=None,reason='fixture fence'),fault=None),session=session),
         host=None)
+    application.runtime.lease_healthy=lambda: not application.runtime.channel.stopped.is_set() and application.runtime.process.poll() is None
     reserve=dict(seconds=10,inputs=10,requests=10,frames=5,frame_bytes=1000,usd='0.997' if 'READ_CONTROL' in prompt else '0.01')
-    profile=dict(max_hosts=2 if two_actors else 1,host_seconds=100,total_host_seconds=200,effort='off',port=8766,
+    profile=dict(max_actors=2 if two_actors else 1,effort='off',port=8766,
+                 recovery=dict(max_consecutive_recoveries=0,max_lease_recoveries=0,backoff_seconds=0),
                  ending_reserve=reserve,session=session,host=dict(argv=[sys.executable,str(adapter)]),spend_limit_usd='1',
                  files={'working-state.json':hashlib.sha256(board_bytes).hexdigest()})
     # Each fake host makes one request that reports $0.004.
@@ -343,7 +350,7 @@ def test_direct_driver_rejects_a_valid_board_with_a_different_digest(tmp_path):
 def test_driver_launches_selected_host_without_experimental_prompt_additions(tmp_path):
     profile,route,application=driver_case(tmp_path)
     result=run_hosts(tmp_path,profile,route,application,'fixture-secret',threading.Event(),time.monotonic()+300)
-    actor=result['actors'][0]
+    actor=actor_evidence(tmp_path,1)
     assert result['outcome']=='player_task_complete_unassessed' and result['observed_attempts']==1, result
     assert actor['accounting_complete'] and actor['settled']['reason']=='task_complete'
     launched=json.loads((tmp_path/'actors/001/host-process.json').read_text())['argv']
@@ -364,7 +371,7 @@ def test_driver_cleanup_retains_observations_after_invalid_consumed_trace(tmp_pa
             f"emit(type='response-complete', request_id=request_id, usage_available=True, usage={invalid_usage},")
     adapter.write_text(script)
     result=run_hosts(tmp_path,profile,route,application,'fixture-secret',threading.Event(),time.monotonic()+300)
-    actor=result['actors'][0]
+    actor=actor_evidence(tmp_path,1)
     assert result['outcome']=='incomplete' and result['observed_attempts']==1,result
     assert not actor['accounting_complete'] and actor['observed_attempts']==1
     # The trace could not be read to its end: what it showed is recorded, the spend is incomplete and no successor starts.
@@ -382,7 +389,7 @@ def test_invalid_terminal_diagnostic_keeps_incomplete_receipt_writable(tmp_path,
     (tmp_path/'adapter.py').write_text(FAKE_HOST.replace(
         "emit(type='settled',", f"emit(type='settled',event_output={{'max_callback_ms': {invalid_value}}},"))
     result=run_hosts(tmp_path,profile,route,application,'fixture-secret',threading.Event(),time.monotonic()+300)
-    actor=result['actors'][0]
+    actor=actor_evidence(tmp_path,1)
     assert (actor['observed_attempts'],actor['spent_usd'],actor['spend_complete'])==(1,'0.004',False)
     assert result['outcome']=='incomplete'
     assert (tmp_path/'actors/001/driver-receipt.json').is_file()
@@ -395,7 +402,7 @@ def test_overflowing_configured_estimate_leaves_actual_spend_intact(tmp_path):
         "emit(type='response-complete', request_id=request_id,",
         "emit(type='response-complete', request_id=request_id, usage_available=True, usage={'cost': {'total': 1e308}},"))
     result=run_hosts(tmp_path,profile,route,application,'fixture-secret',threading.Event(),time.monotonic()+300)
-    assert [actor['configured_estimate_usd'] for actor in result['actors']]==[1e308,1e308]
+    assert [actor['configured_estimate_usd'] for actor in (actor_evidence(tmp_path,i) for i in (1,2))]==[1e308,1e308]
     assert result['configured_estimate_usd'] is None
     assert (result['spent_usd'],result['spend_complete'])==('0.008',True)
     json.dumps(result,allow_nan=False)
@@ -405,7 +412,7 @@ def test_driver_total_keeps_unknown_attempts_separate_from_spend(tmp_path):
     profile,route,application=driver_case(tmp_path,'Frozen mission WITH_UNPRICED')
     result=run_hosts(tmp_path,profile,route,application,'fixture-secret',threading.Event(),time.monotonic()+300)
     assert result['observed_attempts']==2 and result['observed_recall_attempts']==0
-    for receipt in (result,result['actors'][0]):
+    for receipt in (result,actor_evidence(tmp_path,1)):
         assert receipt['spend_complete']
         assert receipt['unpriced_requests']==1 and receipt['unpriced_recall_requests']==0
         assert receipt['spent_usd']==receipt['reported_usd']=='0.004'
@@ -420,7 +427,7 @@ def test_each_external_resource_can_trigger_ending(trigger):
     if trigger=='seconds':seconds=10
     elif trigger=='usd':dollars=Decimal('0.05')
     else:mechanical[trigger]=reserve[trigger]
-    assert ending_trigger(reserve,seconds,dollars,mechanical)==dict(seconds='host_seconds',usd='spend').get(trigger,trigger)
+    assert ending_trigger(reserve,seconds,dollars,mechanical)==dict(seconds='wall_seconds',usd='spend').get(trigger,trigger)
 
 
 def test_the_dollar_reserve_requests_the_orderly_finish(tmp_path):
@@ -428,13 +435,14 @@ def test_the_dollar_reserve_requests_the_orderly_finish(tmp_path):
     the player to finish with mechanical capacity still available."""
     profile,route,application=driver_case(tmp_path,'Frozen mission READ_CONTROL')
     profile['spend_limit_usd']='0.01';profile['ending_reserve'].update(usd='0.007')
+    route['unpriced_request_usd']='0.001'
     result=run_hosts(tmp_path,profile,route,application,'fixture-secret',threading.Event(),time.monotonic()+300)
     assert result['outcome']=='player_external_stop_complete_unassessed',result
     intent=json.loads((tmp_path/'orderly-stop.json').read_text())
     assert (intent['trigger'],intent['spend_remaining_usd'])==('spend','0.006')
     assert intent['id']==json.loads((tmp_path/'actors/001/control.json').read_text())['id']==result['actors'][0]['settled']['control_id']
     assert (result['reported_usd'],result['unpriced_requests'],result['unpriced_request_usd'],result['spent_usd'],
-            result['spend_complete'])==('0.004',0,'0.25','0.004',True)
+            result['spend_complete'])==('0.004',0,'0.001','0.004',True)
 
 
 def test_a_successors_limit_is_cut_to_the_digits_a_route_may_carry(tmp_path):
@@ -450,8 +458,9 @@ def test_a_successors_limit_is_cut_to_the_digits_a_route_may_carry(tmp_path):
 def test_no_successor_is_started_when_no_dollars_remain(tmp_path):
     profile,route,application=driver_case(tmp_path,'Frozen mission READ_CONTROL HANDOFF_RACE',two_actors=True)
     profile['spend_limit_usd']='0.004';profile['ending_reserve'].update(usd='0.001')
+    route['unpriced_request_usd']='0.001'
     result=run_hosts(tmp_path,profile,route,application,'fixture-secret',threading.Event(),time.monotonic()+300)
-    assert result['outcome']=='incomplete' and result['reason']=='The dollar limit leaves nothing for another actor',result
+    assert result['outcome']=='incomplete' and result['reason']=='Original spend or mechanical resources prevent another actor',result
     assert application.runtime.add_actor.call_count==1 and len(result['actors'])==1
     assert not (tmp_path/'actors/002').exists()
     assert (result['spent_usd'],result['spend_complete'])==('0.004',True)
@@ -461,7 +470,7 @@ def test_board_and_budget_continue_after_verified_handoff(tmp_path):
     profile,route,application=driver_case(tmp_path,'Frozen mission HANDOFF_RACE',two_actors=True)
     result=run_hosts(tmp_path,profile,route,application,'fixture-secret',threading.Event(),time.monotonic()+300)
     assert result['outcome']=='player_task_complete_unassessed',result
-    assert [a['observed_recall_attempts'] for a in result['actors']]==[0,0]
+    assert [actor_evidence(tmp_path,i)['observed_recall_attempts'] for i in (1,2)]==[0,0]
     assert result['observed_attempts']==2 and result['observed_recall_attempts']==0
     assert application.runtime.confirm_quiescent.call_count==1
     for name,spend_limit in (('001','1'),('002','0.996')):
@@ -475,7 +484,7 @@ def test_board_and_budget_continue_after_verified_handoff(tmp_path):
     assert json.loads((tmp_path/'actors/001/working-state.json').read_text())==empty_working_state()
     carried=json.loads((tmp_path/'actors/002/working-state.json').read_text())
     assert carried['situation']=='unfinished work' and carried['situation_rev']==1
-    first, second = result['actors']
+    first, second = (actor_evidence(tmp_path,i) for i in (1,2))
     assert first['handoff']['working_state_sha256'] == hashlib.sha256(
         (tmp_path/'actors/002/working-state.json').read_bytes()).hexdigest()
     assert json.loads((tmp_path/'actors/001/driver-receipt.json').read_text())['handoff'] == first['handoff']
@@ -880,7 +889,7 @@ def test_pending_stop_survives_verified_handoff_before_successor_action(tmp_path
     assert result['observed_attempts']==2 and application.runtime.confirm_quiescent.call_count==1
     # The successor's route carries the dollars the first actor left, and the totals add both actors' counted cost.
     limits=[json.loads((tmp_path/f'actors/{n}/route.json').read_text())['spend_limit_usd'] for n in ('001','002')]
-    assert limits==['1','0.996'] and [actor['allocated_usd'] for actor in result['actors']]==limits
+    assert limits==['1','0.996'] and [actor_evidence(tmp_path,i)['allocated_usd'] for i in (1,2)]==limits
     assert (result['reported_usd'],result['spent_usd'],result['spend_complete'])==('0.008','0.008',True)
     launched=json.loads((tmp_path/'actors/002/host-process.json').read_text())['argv']
     assert launched[launched.index('--pending-control-id')+1]==first['id']
@@ -890,7 +899,6 @@ def test_pending_stop_survives_verified_handoff_before_successor_action(tmp_path
     tools=[json.loads(entry['mcp.json'])['enabled_tools'] for entry in files]
     assert 'player_handoff' in tools[0] and tools[0]==tools[1]
     assert files[0]['context.txt']==files[1]['context.txt']
-    assert application.final_actor==second['actor_id']
     # The per-actor audit IDs sit in the first user message, never in the system prompt.
     prompts=[(tmp_path/f'actors/{n}/prompt.txt').read_text() for n in ('001','002')]
     for prompt,record in zip(prompts,(first,second)):
@@ -933,23 +941,19 @@ def test_single_host_admission_keeps_the_constant_tool_table_and_marks_its_actor
     run_hosts(tmp_path,profile,route,application,'fixture-secret',threading.Event(),time.monotonic()+300)
     assert json.loads((tmp_path/'actors/001/mcp.json').read_text())['enabled_tools']==configuration('x')['enabled_tools']
     assert 'player_handoff' in json.loads((tmp_path/'actors/001/mcp.json').read_text())['enabled_tools']
-    assert application.final_actor=='a'*32
 
 
-def test_permanent_fence_cannot_be_overwritten_by_later_finish_report(tmp_path):
+def test_permanent_fence_prevents_actor_admission(tmp_path):
     profile,route,application=driver_case(tmp_path)
     application.runtime.channel.stopped.set()
     result=run_hosts(tmp_path,profile,route,application,'fixture-secret',threading.Event(),time.monotonic()+300)
-    assert result['outcome']=='interrupted',result
-    assert result['actors'][0]['player_finish']['disposition']=='task_complete'
-    assert result['actors'][0]['interruption']['stop']['reason']=='fixture fence'
+    assert result['outcome']=='interrupted' and not result['actors']
+    application.runtime.add_actor.assert_not_called()
 
 
-def test_post_finish_cleanup_and_unknown_stop_origin_have_separate_outcomes():
+def test_actor_stop_is_a_permanent_fence_without_normal_native_exit():
     channel=SimpleNamespace(stopped=threading.Event(),stop_origin=lambda:dict(requested_wall=100.002,reason='Actor adapter closed'))
     channel.stopped.set()
-    assert finish_interruption(channel) is None
-    channel.stop_origin=lambda:dict(requested_wall=100.0005,reason='Unresolved first stop')
     assert finish_interruption(channel)['reason']=='Input permanently fenced outside accepted host cleanup'
 
 
@@ -985,7 +989,7 @@ def test_terminal_fence_requires_native_exit_and_an_accepted_finish(tmp_path,mon
         native_exit_zero=verify_exit)
     assert result['outcome']==expected,result
     if stop_reason is not None:assert application.runtime.channel.stopped.is_set()
-    actor,=result['actors']
+    actor=actor_evidence(tmp_path,1)
     final=tmp_path/'working-state-final.json'
     provenance=tmp_path/'working-state-provenance.json'
     if 'CANNOT_CONTINUE' in suffix:assert actor['player_finish']['disposition']=='cannot_continue'
@@ -1047,7 +1051,7 @@ def test_a_driver_stop_stays_the_reason_when_the_stopped_hosts_accounting_is_unr
     profile,route,application=driver_case(tmp_path,'Frozen mission HANG')
     stopped=threading.Event();threading.Timer(1,stopped.set).start()
     result=run_hosts(tmp_path,profile,route,application,'fixture-secret',stopped,time.monotonic()+300)
-    actor=result['actors'][0]
+    actor=actor_evidence(tmp_path,1)
     assert result['reason']=='Original host deadline/cancellation',result
     assert actor['orchestration_error'].startswith('ControlError: Host accounting'),actor
     assert not actor['accounting_complete']
@@ -1055,11 +1059,15 @@ def test_a_driver_stop_stays_the_reason_when_the_stopped_hosts_accounting_is_unr
 
 def test_exhausted_final_report_grace_stays_the_reason_when_the_stopped_hosts_accounting_is_unresolved(tmp_path):
     profile,route,application=driver_case(tmp_path,'Frozen mission HANG')
-    application.runtime.channel.stopped.set()
+    popen=subprocess.Popen
+    def launch(*args,**kwargs):
+        child=popen(*args,**kwargs)
+        application.runtime.channel.stopped.set()
+        return child
     # Only the driver's clock runs fast, so the 30-second grace passes in about a second and a half.
     start=time.monotonic()
     fast=SimpleNamespace(monotonic=lambda:start+(time.monotonic()-start)*20,sleep=time.sleep,time=time.time)
-    with patch('tools.campaign_player.time',fast):
+    with patch('tools.campaign_player.time',fast), patch('tools.campaign_player.subprocess.Popen',launch):
         result=run_hosts(tmp_path,profile,route,application,'fixture-secret',threading.Event(),fast.monotonic()+300)
     assert result['reason']=='Original final-report grace exhausted',result
     assert result['actors'][0]['orchestration_error'].startswith('ControlError: Host accounting')
@@ -1089,7 +1097,7 @@ def test_pause_grace_cannot_claim_admission_final_board(tmp_path,after_handoff):
     assert result['reason']=='Original final-report grace exhausted',result
     assert len(result['actors'])==(2 if after_handoff else 1)
     assert application.runtime.add_actor.call_count==len(result['actors'])
-    actor=result['actors'][-1]
+    actor=actor_evidence(tmp_path,len(result['actors']))
     assert actor['settled'] is None and not actor['accounting_complete'] and not actor['spend_complete']
     assert not result['spend_complete']
     assert not (tmp_path/'working-state-final.json').exists()
@@ -1124,7 +1132,7 @@ def test_spend_reserve_reached_triggers_orderly_stop_even_above_raw_ending_reser
     result = run_hosts(tmp_path, profile, route, application, 'fixture-secret', threading.Event(), time.monotonic() + 300)
     assert result['outcome'] == 'player_external_stop_complete_unassessed', result
     assert result['ending_request'] is not None and result['ending_request']['trigger'] == 'spend'
-    assert result['actors'][0]['ending_control_id'] == result['ending_request']['id']
+    assert actor_evidence(tmp_path,1)['ending_control_id'] == result['ending_request']['id']
     assert result['actors'][0]['accounting_complete'] is True
     # Pre-host-start spend-reserve-reached is rejected cleanly.
     bad = tmp_path / 'bad-host.jsonl'
@@ -1137,23 +1145,14 @@ def test_spend_reserve_reached_triggers_orderly_stop_even_above_raw_ending_reser
         events.close()
 
 
-def test_non_final_actor_time_reserve_checks_admission_remaining_seconds_not_single_host_slice(tmp_path):
-    """B1 (#1071): when another actor slot remains (`index < max_hosts`) and `total_host_seconds` still exceeds
-    `ending_reserve.seconds`, approaching `host_seconds` must not fire an admission-ending `orderly_stop`;
-    the final actor (`index == max_hosts`) still fires `host_seconds` orderly stop against its own slice."""
-    profile, route, application = driver_case(tmp_path, 'Frozen mission HANDOFF_RACE', two_actors=True)
-    # Actor 1 has host_seconds=100 (<= reserve 120) while admission total_host_seconds=300 (> reserve 120).
-    profile['host_seconds'] = 100
-    profile['total_host_seconds'] = 300
+def test_wall_reserve_gives_even_the_first_actor_the_pending_ending_control(tmp_path):
+    profile, route, application = driver_case(tmp_path, two_actors=True)
     profile['ending_reserve']['seconds'] = 120
-    result = run_hosts(tmp_path, profile, route, application, 'fixture-secret', threading.Event(), time.monotonic() + 400)
-    # Actor 1 handed off without an orderly stop; Actor 2 (final actor, allocated 100 <= reserve 120) received `host_seconds`.
+    result = run_hosts(tmp_path, profile, route, application, 'fixture-secret', threading.Event(), time.monotonic() + 125)
     assert result['outcome'] == 'player_external_stop_complete_unassessed', result
-    assert len(result['actors']) == 2
-    assert 'ending_control_id' not in result['actors'][0]
-    assert result['actors'][0]['settled']['reason'] == 'handoff'
-    assert result['ending_request']['trigger'] == 'host_seconds'
-    assert result['actors'][1]['ending_control_id'] == result['ending_request']['id']
+    assert result['ending_request']['trigger'] == 'wall_seconds'
+    assert len(result['actors']) == 1
+    assert result['actors'][0]['settled']['control_id'] == result['ending_request']['id']
 
 
 @pytest.mark.parametrize('when', ['pre-launch', 'live'])
@@ -1254,7 +1253,7 @@ def test_unpriced_fenced_reflection_closes_before_successor_at_reserve_boundary(
     result = run_hosts(tmp_path, profile, route, app, 'fixture-secret', threading.Event(), time.monotonic()+300)
 
     assert result['outcome'] == 'player_task_complete_unassessed', result
-    first, second = result['actors']
+    first, second = (actor_evidence(tmp_path,i) for i in (1,2))
     assert first['settled']['requests'] == 2 and first['settled']['player_requests'] == 1
     assert (result['reflection_requests_used'], result['reflection_reported_usd'],
             result['reflection_unpriced_requests']) == (1, '0', 1)
@@ -1262,3 +1261,225 @@ def test_unpriced_fenced_reflection_closes_before_successor_at_reserve_boundary(
     assert second['allocated_usd'] == '0.746'
     assert json.loads((tmp_path/'actors/001/route.json').read_text())['reflection']['spend_cap_usd'] == '0.254'
     assert json.loads((tmp_path/'actors/002/route.json').read_text())['reflection'] is None
+
+
+LEASE_HOST = r"""
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+
+sys.path.insert(0, os.getcwd())
+from harness.player_client import PlayerClient
+from tools.player_working_state import serialize_working_state
+
+flags = dict(zip(sys.argv[2::2], sys.argv[3::2]))
+opening = Path(flags['--working-state'])
+index = int(opening.parent.name)
+prompt = Path(flags['--prompt']).read_text()
+config = json.loads(Path(flags['--mcp-config']).read_text())
+client = PlayerClient(Path(config['args'][-1]))
+actor = flags['--actor-id']
+session = flags['--session']
+board = json.loads(opening.read_bytes())
+route = json.loads(Path(flags['--config']).read_text())
+
+def emit(kind, **row):
+    print(json.dumps(dict(type=kind, **row)), flush=True)
+
+def cost(purpose, request, amount):
+    emit('request-start', request_id=request, purpose=purpose)
+    emit('response-complete', request_id=request, purpose=purpose,
+         reported_cost_usd=amount, counted_cost_usd=amount,
+         cost_counted_as='unpriced' if amount is None else 'provider-reported')
+
+emit('host-start', schema='player-host/14', telemetry_version=14, session=session, actor_id=actor, reflection=route['reflection'])
+rotations, failures = map(int, prompt.splitlines()[0].split())
+if index <= failures:
+    if 'no-board' not in prompt:
+        board.update(situation=f'verified progress from {index}', version=board['version']+1, situation_rev=board['situation_rev']+1)
+        data = serialize_working_state(board)
+        commits = opening.parent/'working-state-commits'
+        commits.mkdir()
+        if 'missing' not in prompt:
+            (commits/f'v{board["version"]}.json').write_bytes(data)
+        if 'orphan' not in prompt:
+            emit('working-state-commit', actor_id=actor, version=board['version'], base_version=board['version']-1,
+                 working_state_sha256='a'*64 if 'bad-digest' in prompt else hashlib.sha256(data).hexdigest())
+    priced = 'priced-reflection' in prompt
+    cost('reflection', 'request-1', '0.01' if priced else None)
+    cost('player', 'request-2', None)
+    if 'open-tool' in prompt:
+        emit('tool-start', request_id='request-2', tool_call_id='lost', tool='computer_input')
+    if 'uncertain' in prompt:
+        emit('tool-refused', reason='uncertain-input')
+    emit('abort', reason='provider-error', response_progress=dict(tool_argument_bytes=1 if 'arg-bytes' in prompt else 0))
+    if 'no-retire' not in prompt:
+        client.close()
+    emit('settled', ok=False, reason='provider-error', requests=2, player_requests=1,
+         spent_usd='0.01' if priced else '0', unpriced_requests=1 if priced else 2, diagnostics={'original': True})
+    sys.exit(1)
+
+cost('player', 'request-1', '0.01')
+if index <= rotations:
+    summary = f'Rotation {index}'
+    handoff, _, error = client.call('player_handoff', dict(intent='Continue the fixture', summary=summary))
+    assert not error and client.sealed, handoff
+    board.update(situation=summary, version=board['version']+1, situation_rev=board['situation_rev']+1)
+    data = serialize_working_state(board)
+    Path(flags['--working-state-out']).write_bytes(data)
+    issued = handoff['handoff']
+    emit('handoff', session=session, actor_id=actor, handoff_id=issued['operation_id'], context_id=issued['context_id'],
+         context_sha256=issued['context_sha256'], grants_authority=False, working_state_sha256=hashlib.sha256(data).hexdigest())
+    reason = 'handoff'
+else:
+    data = serialize_working_state(board)
+    Path(flags['--working-state-out']).write_bytes(data)
+    reason = 'task_complete'
+    emit('player-finish', disposition=reason, control_id=None, working_state_sha256=hashlib.sha256(data).hexdigest(),
+         report='x'*8192)
+client.close()
+emit('settled', ok=True, reason=reason, requests=1, player_requests=1, spent_usd='0.01', unpriced_requests=0)
+"""
+
+
+@pytest.fixture
+def lease_case(tmp_path):
+    from harness.application import Application
+    from harness.computer.runtime import ComputerRuntime
+    from harness.player.journal import Journal
+    from harness.server import serve
+    from test_computer_runtime import Channel, Process
+
+    profile, route, _ = driver_case(tmp_path, session='a'*32)
+    profile.update(max_actors=25, recovery=dict(max_consecutive_recoveries=3,max_lease_recoveries=5,backoff_seconds=0))
+    route['unpriced_request_usd']='0.04'
+    (tmp_path/'adapter.py').write_text(LEASE_HOST)
+    native = Process()
+    deadline=time.monotonic()+300
+    runtime=ComputerRuntime(tmp_path,profile['session'],Channel(),native,deadline,
+        dict(max_inputs=100,max_requests=100,max_frames=100,max_bytes=10**8),max_actors=25)
+    memory=Journal(tmp_path/'journal.sqlite3')
+    app=Application(runtime,memory,tmp_path/'contexts',knowledge=tmp_path/'delivered-knowledge.json')
+    server, thread=serve(app,0)
+    profile['port']=server.server_port
+    stopped=threading.Event()
+    def run_case(rotations, failures, options=''):
+        (tmp_path/'prompt.txt').write_text(f'{rotations} {failures}\n{options}')
+        return run_hosts(tmp_path,profile,route,app,'fixture-secret',stopped,deadline)
+    try:
+        yield run_case, profile, runtime, native, stopped
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(2)
+        runtime.close()
+        memory.close()
+
+
+def test_thirteen_actors_rotate_under_one_native_lease_with_bounded_receipt(tmp_path, lease_case):
+    from tools.campaign_player import _compact_actor
+
+    run_case, _, runtime, native, _ = lease_case
+    result=run_case(12,0)
+    assert result['outcome']=='player_task_complete_unassessed', result
+    assert runtime.process is native and not runtime.channel.stopped.is_set()
+    assert [r['index'] for r in result['actors']]==list(range(1,14))
+    assert [r['stage'] for r in runtime.status()['actors']]==['quiescent']*13
+    assert runtime.store.counts()['requests']==12 and runtime.channel.calls==[]
+    last = actor_evidence(tmp_path,13)
+    assert len(last['player_finish']['report'])==8192
+    assert result['actors'][-1]['receipt_sha256']==hashlib.sha256(
+        (tmp_path/'actors/013/driver-receipt.json').read_bytes()).hexdigest()
+    largest_actor=_compact_actor(dict(last,receipt_sha256='f'*64))
+    assert len(json.dumps(dict(schema='campaign-receipt/8',driver=dict(result,actors=[largest_actor]*999))).encode()) < 1048576
+
+
+@pytest.mark.parametrize('board', ['committed','no-board'])
+def test_predispatch_recovery_carries_exact_board_and_conservative_exposure(tmp_path, lease_case, board):
+    run_case, _, runtime, native, _=lease_case
+    result=run_case(0,1,board)
+    assert result['outcome']=='player_task_complete_unassessed', result
+    first,second=result['actors']
+    assert first['settled']==dict(ok=False,reason='provider-error')
+    assert actor_evidence(tmp_path,1)['settled']['diagnostics']=={'original': True}
+    assert first['recovery']['successor_index']==2 and second['recovered_from_index']==1
+    assert first['recovery']['conservative_spend_remaining_usd']=='0.92'
+    assert actor_evidence(tmp_path,2)['allocated_usd']=='0.92'
+    assert result['unpriced_requests']==2 and result['reflection_unpriced_requests']==1
+    old=tmp_path/'actors/001'/('working-state.json' if board=='no-board' else 'working-state-commits/v1.json')
+    assert (tmp_path/'actors/002/working-state.json').read_bytes() == old.read_bytes()
+    assert runtime.process is native and not runtime.channel.stopped.is_set()
+    assert runtime.store.counts()['requests']==0
+
+
+@pytest.mark.parametrize('fault',['missing','bad-digest','orphan','open-tool','uncertain','arg-bytes','no-retire'])
+def test_failed_recovery_proof_never_admits_a_successor(tmp_path, lease_case, fault):
+    run_case, _, _, _, _=lease_case
+    result=run_case(0,1,fault)
+    assert result['actors'][0]['settled']['ok'] is False
+    assert result['outcome']!='player_task_complete_unassessed'
+    assert len(result['actors'])==1 and 'recovery' not in result['actors'][0]
+    assert not (tmp_path/'actors/002').exists()
+
+
+@pytest.mark.parametrize('selected', ['max_consecutive_recoveries','max_lease_recoveries'])
+def test_predispatch_recovery_caps_each_successor(tmp_path, lease_case, selected):
+    run_case, profile, _, _, _=lease_case
+    profile['recovery'][selected]=1
+    result=run_case(0,3)
+    assert len(result['actors'])==2 and result['actors'][1]['recovered_from_index']==1
+    assert 'recovery' not in result['actors'][1]
+
+
+@pytest.mark.parametrize('pause', [False, True])
+def test_pause_or_pending_orderly_stop_preempts_recovery_backoff(tmp_path, lease_case, monkeypatch, pause):
+    from tools.campaign_resume import STOP_REQUEST
+
+    run_case, profile, runtime, _, stopped=lease_case
+    profile['recovery']['backoff_seconds']=5
+    delays=[]
+    def interrupt(delay):
+        delays.append(delay)
+        if pause:
+            runtime.stop('Operator Pause')
+        else:
+            (tmp_path/STOP_REQUEST).write_text(json.dumps(dict(schema='operator-stop-request/1',
+                session=profile['session'],requested_wall=time.time(),reason='finish the fixture')))
+        return False
+    monkeypatch.setattr(stopped,'wait',interrupt)
+    result=run_case(0,1)
+    assert len(result['actors'])==1 and len(delays)==1 and 0 < delays[0] <= .1
+    assert (result['ending_request'] is None) if pause else (result['ending_request']['trigger']=='operator')
+
+
+def test_priced_response_resets_consecutive_but_not_lease_recovery_count(lease_case):
+    run_case, profile, _, _, _=lease_case
+    profile['recovery'].update(max_consecutive_recoveries=1,max_lease_recoveries=2)
+    result=run_case(0,4,'priced-reflection')
+    assert len(result['actors'])==3
+    assert [a.get('recovered_from_index') for a in result['actors']]==[None,1,2]
+    assert result['reported_usd']=='0.03'
+
+
+def test_prior_unresolved_delivery_prevents_recovery_after_current_writer_retires(lease_case):
+    run_case, _, runtime, _, _=lease_case
+    old=runtime.add_actor()
+    assert runtime.retire_actor(old['actor_id'])==dict(retired=True)
+    operation=dict(operation_id='f'*32,actor_id=old['actor_id'],kind='input',created_wall=time.time(),
+                   deadline_monotonic=runtime.deadline)
+    runtime.store.begin(operation,[],0)
+    runtime.store.finish(dict(operation,status='unknown'))
+    result=run_case(0,1)
+    assert len(result['actors'])==1 and result['actors'][0]['accounting_complete']
+    assert runtime.channel.stopped.is_set() and 'recovery' not in result['actors'][0]
+    assert runtime.actor_stage(result['actors'][0]['actor_id'])=='quiescent'
+
+
+def test_recovery_preserves_finishing_reserve_after_unpriced_exposure(lease_case):
+    run_case, profile, _, _, _=lease_case
+    profile['spend_limit_usd']='0.10'
+    result=run_case(0,1)
+    assert len(result['actors'])==1 and result['unpriced_requests']==2
+    assert result['ending_request'] is None and 'recovery' not in result['actors'][0]

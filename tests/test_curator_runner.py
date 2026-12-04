@@ -1025,7 +1025,7 @@ def test_delivery_is_read_from_the_current_package_manifest(tmp_path):
     record_package(run, labels=dict(world='the farm', lineage='L1', admission=1))
     assert live_runner.delivery_target(run) == (False, 'the farm', 'L1', {}, SESSION_ID)
     record_package(run, labels=dict(lineage='L1', admission=1), schema='campaign-run/10')
-    with pytest.raises(ValueError, match='not a campaign-run/15 manifest'):
+    with pytest.raises(ValueError, match='not a campaign-run/16 manifest'):
         live_runner.delivery_target(run)
     (run/'manifest.json').unlink()
     with pytest.raises(OSError):
@@ -2164,3 +2164,78 @@ def test_runner_dispatches_eligible_standard_hygiene_through_hygiene_sessions_wi
         before = len(stand_in.requests)
         assert runner.poll() and len(stand_in.requests) == before
         assert json.loads((runner_dir/'status.json').read_text())['hygiene']['disposition'] == 'min-windows'
+
+
+@pytest.mark.parametrize('limit', ['none','budget','deadline','pause'])
+def test_planned_drain_follows_inflight_window_and_reports_short_tail(tmp_path, limit):
+    from harness.trace.snapshot import drain_prefix,stage
+    from harness.trace.stores import DRAIN_REQUEST, DRAIN_REQUEST_SCHEMA
+    from tools.campaign_resume import atomic_sidecar
+
+    run=tmp_path/RUN
+    runner_dir=tmp_path/'runner'
+    run.mkdir()
+    (run/CURATOR_READ_LOCK).touch()
+    record_package(run,labels=dict(world=None,lineage=None,admission=None))
+    writer=_Writer(run,SESSION_ID)
+    writer.new_actor()
+    for _ in range(6):
+        writer.step()
+    calls=[]
+    tags={'v0':dict(coverage=None,restored_from=None)}
+
+    def session(reading,window,label,**bounds):
+        calls.append(window)
+        if len(calls)==1:
+            assert bounds=={}
+            assert not writer.close()['errors']
+            actors=drain_prefix(stage(run,None,closed_store=True))
+            assert [a['steps'] for a in actors]==[6]
+            deadline=time.time()+(-1 if limit=='deadline' else 120)
+            atomic_sidecar(runner_dir/DRAIN_REQUEST,dict(schema=DRAIN_REQUEST_SCHEMA,session=SESSION_ID,
+                actors=actors,last_operation=actors[0]['last_operation'],drain_deadline_wall=deadline))
+            tags['v1']=dict(coverage=dict(schema=COVERAGE,session=RUN,actor='001',last_step=4),restored_from=None)
+            return Outcome('sealed', ({'operation':'submission','status':'published','version':'v1'},), session_id=label)
+        assert bounds['drain_deadline'] > time.monotonic()
+        if limit=='budget':
+            return Outcome(None,stop=live.SPEND_EXHAUSTED)
+        if limit=='pause':
+            raise KeyboardInterrupt
+        return Outcome('sealed',(),session_id=label)
+
+    def hygiene(*args):
+        raise AssertionError('The drain must never dispatch hygiene')
+
+    runner=Runner(runner_dir,RUN,run=run,drain_session=SESSION_ID,snapshot=live.staged(run),session_call=session,
+                  look=lambda:tags,hygiene_call=hygiene,settings=Settings(trigger_steps=4,ceiling_steps=4))
+    assert runner.poll()
+    if limit=='pause':
+        with pytest.raises(KeyboardInterrupt):
+            runner.poll()
+    elif limit=='none':
+        assert runner.poll()
+        assert not runner.poll()
+    else:
+        assert not runner.poll()
+    assert calls==[Window(RUN,'001',1,4)]+([] if limit=='deadline' else [Window(RUN,'001',5,6)])
+    status=runner.status()['drain']
+    assert status['disposition']==dict(none='drained',budget='budget-reached',deadline='deadline-reached',pause='interrupted')[limit]
+    assert status['examined_through']['step']==(6 if limit=='none' else 4)
+    assert status['confirmed_covered_through']['step']==4
+
+
+def test_planned_closeout_suppresses_hygiene_if_store_closes_after_eligibility(tmp_path,monkeypatch):
+    from harness.trace.stores import STORE_CLOSING_MARKER
+
+    run=tmp_path/RUN
+    run.mkdir()
+    world=World(tmp_path/'runner')
+    calls=[]
+    def look():
+        (run/STORE_CLOSING_MARKER).touch()
+        return world.look()
+    runner=Runner(world.directory,RUN,run=run,drain_session=SESSION_ID,snapshot=world.snapshot,
+                  session_call=world.session,look=look,hygiene_call=lambda *args:calls.append(args))
+    monkeypatch.setattr(runner,'_due_hygiene',lambda snapshot:dict(digest='eligible'))
+    assert runner.poll()
+    assert calls==[] and runner.current is None

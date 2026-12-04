@@ -198,10 +198,10 @@ def test_wave2_gate_host_evaluator_and_spectator_rehearsal(tmp_path, monkeypatch
     assert [u.get('outcome') for u in rehearsal['actor1_updates']] == ['delivered'], rehearsal['actor1_updates']
     assert [u.get('outcome') for u in rehearsal['actor2_updates']] == ['undelivered'], rehearsal['actor2_updates']
 
-    # 4. Complete `campaign-run/15` run directory with real `player-host-inputs/6` frozen manifests
+    # 4. Complete `campaign-run/16` run directory with real `player-host-inputs/6` frozen manifests
     #    so evaluator, `spectator-view/4`, and `host_analysis` verify snapshots and inspect both actors.
     manifest = dict(
-        schema='campaign-run/15', session=SESSION_ID, source_commit='c' * 40,
+        schema='campaign-run/16', session=SESSION_ID, source_commit='c' * 40,
         labels=dict(arm='rehearsal', start='S1', scenario='Wilderness / Campground / Survivor',
                     world='rehearsal-world', lineage='rehearsal-main', admission=1),
         context=dict(ruleset='standard'), live_knowledge_updates=True,
@@ -220,7 +220,7 @@ def test_wave2_gate_host_evaluator_and_spectator_rehearsal(tmp_path, monkeypatch
                    'working-state.json': hashlib.sha256((actor_dir / 'working-state.json').read_bytes()).hexdigest()},
         )))
     (run_dir / 'receipt.json').write_text(json.dumps(dict(
-        schema='campaign-receipt/7', session=SESSION_ID, source_commit='c' * 40,
+        schema='campaign-receipt/8', session=SESSION_ID, source_commit='c' * 40,
         started_wall=1.0, ended_wall=5.0, elapsed_seconds=4.0, outcome='player_external_stop_complete_unassessed',
         native_absence_verified=True, deciding_hosts_quiescent=True, input_authority_revoked=True,
         normal_native_exit_zero=True,
@@ -348,7 +348,7 @@ def test_wave2_gate_host_evaluator_and_spectator_rehearsal(tmp_path, monkeypatch
 @pytest.mark.skipif(not CURATOR_HOST_READY, reason='requires macOS Seatbelt and tools/curator_host/node_modules')
 def test_combined_wave3_boundary_grooming_closeout_with_seatbelt_stand_in(tmp_path, monkeypatch):
     """Run real `tools.curator_host.groom` (`curator-boundary-grooming/2`) under macOS Seatbelt against
-    loopback `StandIn` on a `campaign-run/15` run, verifying `validate_submission`, `remap_citations`,
+    loopback `StandIn` on a `campaign-run/16` run, verifying `validate_submission`, `remap_citations`,
     `edit_article`, stale-citation close-out (`stale_records == 0`), and settled proxy bounds."""
     original_script = curator_stand_in.script
 
@@ -522,7 +522,7 @@ def test_six_sealed_wave1_admissions_read_at_their_original_versions(tmp_path):
             _, events = sources.read_host(trace, trace.parent.name, entry, session=session)
             assert events[0].fields['schema'] == 'player-host/13' and events[0].fields['telemetry_version'] == 13
         with pytest.raises(sources.EvaluationError):
-            sources.archive_entry(dict(manifest, schema='campaign-run/15'))
+            sources.archive_entry(dict(manifest, schema='campaign-run/16'))
 
     # Same bytes are refused by the live package reader at its entry point.
     from unittest.mock import patch

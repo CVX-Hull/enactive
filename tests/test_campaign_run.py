@@ -47,7 +47,7 @@ def package(root, *, world=None, lineage=None, context=None, knowledge=None, liv
     for name,value in values.items():(directory/name).write_text(value if isinstance(value,str) else json.dumps(value))
     atomic_sidecar(directory/'working-state.json', serialize_working_state(empty_working_state()))
     artifact=lambda p:dict(path=str(p),sha256=hashlib.sha256(p.read_bytes()).hexdigest())
-    profile=dict(schema='campaign-run/15',context={} if context is None else context,session='a'*32,
+    profile=dict(schema='campaign-run/16',context={} if context is None else context,session='a'*32,
         source_commit='f'*40,live_knowledge_updates=live,reflection=None,
         labels=dict(arm='ceiling',start='S1',scenario='Evacuee',lineage=lineage,
                     admission=None if lineage is None else 1,world=world),
@@ -56,7 +56,8 @@ def package(root, *, world=None, lineage=None, context=None, knowledge=None, liv
         initial_files={str(root/'options'):artifact(root/'options')['sha256']},
         native=artifact(root/'native'),library=artifact(root/'library'),shared_lock=str(root/'.runtime/bridge/game.lock'),
         player_store=str(root/'player.sqlite3'),host=dict(argv=[str(root/'interpreter'),str(root/'adapter')]),effort='off',port=8766,
-        wall_seconds=300,host_seconds=100,total_host_seconds=200,max_hosts=2,
+        wall_seconds=300,max_actors=2,recovery=dict(max_consecutive_recoveries=0,max_lease_recoveries=0,backoff_seconds=0),
+        curator_drain=None,experiment_overlay=None,lineage_head=None,spend_authorization=None,
         limits=dict(max_inputs=100,max_requests=100,max_frames=100,max_bytes=1000000),
         ending_reserve=dict(seconds=10,inputs=10,requests=10,frames=10,frame_bytes=1000,usd='0.1'),
         spend_limit_usd='1')
@@ -368,7 +369,6 @@ def test_labels_are_required_and_current_schema_only(tmp_path):
     dict(arm='a',start='S1',scenario='',lineage=None,admission=None,world='w'),
     dict(arm='a',start='S1',scenario='x',lineage='',admission=1,world='w'),
     dict(arm='a',start='S1',scenario='x',lineage='l'*41,admission=1,world='w'),
-    dict(arm=None,start='S1',scenario='x',lineage=None,admission=None,world='w'),
     dict(arm=1,start='S1',scenario='x',lineage=None,admission=None,world='w'),
     dict(arm='café',start='S1',scenario='x',lineage=None,admission=None,world='w'),
     dict(arm='a\nb',start='S1',scenario='x',lineage=None,admission=None,world='w'),
@@ -391,6 +391,7 @@ def test_invalid_operator_labels_refuse_before_effects(tmp_path,labels):
 
 
 @pytest.mark.parametrize('labels',[
+    dict(arm=None,start=None,scenario=None,lineage=None,admission=None,world=None),
     dict(arm='a'*40,start='S99',scenario='x'*80,lineage='l'*40,admission=10000,world='w'*40),
     dict(arm='long-horizon',start='S2',scenario='Mixed printable ~!@# punctuation',lineage='survivor-1',admission=1,world='A'),
     dict(arm='ceiling',start='S1',scenario='Evacuee',lineage=None,admission=None,world=None),
@@ -481,7 +482,7 @@ def test_prelaunch_cancellation_does_not_wait_for_target_or_admit_actor(tmp_path
         result=campaign_run.run_campaign(directory)
     assert calls==([] if when=='before' else ['start']) and not host.called
     assert logs.exists() == (when == 'during')
-    assert result['schema']=='campaign-receipt/7'
+    assert result['schema']=='campaign-receipt/8'
     # No host was started, so nothing was spent and the record is complete.
     assert result['accounting']==dict(spend_limit_usd='1',reported_usd='0',unpriced_requests=0,unpriced_recall_requests=0,unpriced_request_usd='0.00063',unpriced_recall_request_usd='0',
         spent_usd='0',observed_attempts=0,observed_recall_attempts=0,spend_complete=True)
@@ -776,7 +777,7 @@ def test_cli_uses_host_finish_and_owned_native_exit_evidence(tmp_path,monkeypatc
     monkeypatch.setattr(campaign_run,'ComputerRuntime',Mock(return_value=runtime))
     monkeypatch.setattr(campaign_run,'Journal',Mock())
     monkeypatch.setattr(campaign_run,'Application',Mock(return_value=application))
-    monkeypatch.setattr(campaign_run,'serve',lambda *args:(Mock(),Mock()))
+    monkeypatch.setattr(campaign_run,'serve',lambda app,port,*,operator_stopped:(Mock(),Mock()))
     monkeypatch.setenv('FIXTURE_KEY','fixture-secret')
 
     code=campaign_run.main(['--run',str(directory)])
@@ -832,7 +833,7 @@ def test_cli_keeps_operator_signal_during_clean_eof_as_interrupted(tmp_path,monk
     monkeypatch.setattr(campaign_run,'ComputerRuntime',Mock(return_value=runtime))
     monkeypatch.setattr(campaign_run,'Journal',Mock())
     monkeypatch.setattr(campaign_run,'Application',Mock(return_value=application))
-    monkeypatch.setattr(campaign_run,'serve',lambda *args:(Mock(),Mock()))
+    monkeypatch.setattr(campaign_run,'serve',lambda app,port,*,operator_stopped:(Mock(),Mock()))
     monkeypatch.setattr(campaign_run.signal,'signal',capture_signal)
     monkeypatch.setenv('FIXTURE_KEY','fixture-secret')
 
@@ -954,3 +955,18 @@ def test_fresh_preflight_refuses_invalid_working_state_before_adapter_validation
         with pytest.raises(ControlError):
             packages.preflight(directory)
     adapter.assert_not_called()
+
+
+def test_native_identity_bound_reserves_one_pause_and_requests_soft_ending_early(tmp_path):
+    from decimal import Decimal
+    from tools.campaign_player import ending_trigger
+
+    _,profile=package(tmp_path)
+    profile['limits'].update(max_inputs=40000,max_requests=25535)
+    packages.lease_bounds(profile)
+    profile['limits']['max_requests']+=1
+    with pytest.raises(ControlError,match='native Pause identity'):
+        packages.lease_bounds(profile)
+    remaining=dict(inputs=32,requests=1000,frames=1000,frame_bytes=10**8)
+    assert ending_trigger(profile['ending_reserve'],100,Decimal('1'),remaining)=='inputs'
+    assert ending_trigger(profile['ending_reserve'],100,Decimal('1'),dict(remaining,inputs=33)) is None

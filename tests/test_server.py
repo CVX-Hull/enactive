@@ -145,17 +145,16 @@ def test_retired_handoff_roots_are_refused_before_sealing(service,extra):
     assert not error and value['status']=='completed'
 
 
-def test_the_final_actor_is_refused_a_handoff_without_any_state_change(service):
+def test_idle_adapter_retirement_retires_only_its_writer(service):
     app,channel,actor,port,client=service
-    app.final_actor=actor['actor_id']
-    refused,_,error=actor_call(client,'player_handoff',dict(summary='Fixture unfinished task'))
-    assert error and refused['schema']=='player-error/1' and refused['submission']=='none'
-    assert 'no successor is available' in refused['reason'] and 'final actor' in refused['reason'] and 'player_finish' in refused['reason']
-    assert not client.sealed and list(app.context_directory.glob('*.json'))==[]
-    assert app.runtime.actor_stage(actor['actor_id'])=='active'
-    observed,_,error=actor_call(client,'computer_observe',{})
-    assert not error and observed['status']=='completed'
-
+    assert actor_call(client,'computer_observe',{})[0]['status']=='completed'
+    client.close()
+    assert app.runtime.actor_stage(actor['actor_id'])=='quiescent'
+    assert not channel.stopped.is_set()
+    successor=app.runtime.add_actor()
+    assert app.runtime.authorize(successor['token'],write=True)==successor['actor_id']
+    with pytest.raises(ValueError, match='original collection'):
+        app.runtime.authorize(actor['token'],write=True)
 
 
 def test_lost_handoff_response_stops_current_sealed_actor_and_cannot_resume(service):
@@ -182,3 +181,20 @@ def test_explicit_mcp_cancellation_can_stop_the_current_sealed_actor(service):
     assert client.sealed and not channel.stopped.is_set()
     result=client.stop('MCP operation cancelled')
     assert result['stop_requested'] and channel.stopped.is_set()
+
+
+@pytest.mark.parametrize('state', ['pending','unreceipted','unknown','partial'])
+def test_idle_adapter_cannot_retire_an_uncertain_writer(service, state):
+    app,channel,actor,_,client=service
+    runtime=app.runtime
+    operation=dict(operation_id='c'*32,actor_id=actor['actor_id'],kind='input',
+        created_wall=time.time(),deadline_monotonic=runtime.deadline)
+    runtime.store.begin(operation, [key()], 1)
+    if state != 'pending':
+        runtime.store.finish(dict(operation,status=state if state != 'unreceipted' else 'completed'))
+    if state == 'unreceipted':
+        runtime.store.native_intent(operation['operation_id'],'d'*32)
+    client.close()
+    assert channel.stopped.is_set() and runtime.actor_stage(actor['actor_id'])=='active'
+    with pytest.raises(ValueError, match='Stopped run'):
+        runtime.add_actor()

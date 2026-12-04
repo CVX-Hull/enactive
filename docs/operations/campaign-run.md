@@ -4,13 +4,13 @@ review_trigger: Responsibility, supported behavior, interfaces or qualification 
 status: active
 ---
 
-# One finite campaign run
+# Continuous custody lease
 
 One [campaign custodian](../../tools/campaign_run.py) owns fresh mechanical target,
 store/server lifetime and final cleanup. The [driver](../../tools/campaign_player.py)
-owns the frozen [player host](../contracts/player-host.md)/MCP groups and at most one
-successor. The [package validator](../../tools/campaign_package.py) is authoritative
-for the closed `campaign-run/15` admission. Admission is that package check alone: it reads
+rotates the frozen [player host](../contracts/player-host.md)/MCP groups under one
+original lease. The [package validator](../../tools/campaign_package.py) is authoritative
+for the closed `campaign-run/16` admission. Admission is that package check alone: it reads
 no game phase or identity, and no semantic mission service exists.
 
 A run is launched through [the maintained supervisor](campaign-supervision.md),
@@ -30,9 +30,9 @@ frozen same-lineage `player-source-index/1` (`source-index.json`) and starting
 `player-working-state/1` (`working-state.json`, empty when starting fresh).
 It also freezes native executable/adapter bytes, bounded initial target files,
 shared-lock path, explicit `player-journal/1` store (`player_store`), player host argv, effort,
-loopback port, original wall/host/aggregate-host seconds, one/two-host limit,
+loopback port, original wall seconds and `max_actors`,
 computer input/request/frame/byte capacities,
-`ending_reserve`, the dollar limit `spend_limit_usd`, whether
+`ending_reserve`, bounded `recovery`, optional `curator_drain`, the dollar limit `spend_limit_usd`, whether
 [newer knowledge versions reach a running actor](#live-knowledge-updates)
 (`live_knowledge_updates`), the configured `reflection` value and the operator-only [`labels`](#operator-labels). Source/directory mismatch refuses before launch.
 The [player ports contract](../contracts/player-ports.md#player-journal)
@@ -56,12 +56,9 @@ The route repeats the package's `spend_limit_usd` and carries
 packages may freeze another conforming route and name it in their record.
 `mcp-template.json` must equal the current generated profile with `@ACTOR_CONFIG@`.
 Freeze the player guide/current schema and ongoing user objective in context/prompt.
-Keep experiment quotas, ending reserves and host counts in operator files,
-outside the player's supplied prompt and tool views. The one deliberate
-final-actor signal is the refusal of a handoff call: every actor has the same tool
-table, and an actor with no successor is told so only when it calls
-`player_handoff` ([host procedure](player-host.md)). Do not put mutable
-engineering source or hidden game facts into player context.
+Keep experiment quotas, ending reserves and actor limits in operator files.
+Every actor receives the same tool table. See the [host procedure](player-host.md)
+for handoff and succession. Keep engineering source and hidden game facts out of player context.
 
 A prior player's terminal report may be included as clearly bounded **fallible
 historical data**, preserving its mistakes and uncertainty. It is not operator
@@ -110,10 +107,10 @@ the actual bytes, for example `shasum -a 256 SELECTED_FILE`; preserve those byte
 
 ```json
 {
-  "schema": "campaign-run/15",
+  "schema": "campaign-run/16",
   "session": "NEW_32_LOWERCASE_HEX_ID",
   "source_commit": "EXACT_40_HEX_CLEAN_HEAD",
-  "labels": {"arm": "ARM", "start": "S1", "scenario": "SCENARIO", "lineage": null, "admission": null, "world": null},
+  "labels": {"arm": null, "start": null, "scenario": null, "lineage": null, "admission": null, "world": null},
   "context": {},
   "files": {
     "route.json": "SHA256", "mcp-template.json": "SHA256",
@@ -129,8 +126,12 @@ the actual bytes, for example `shasum -a 256 SELECTED_FILE`; preserve those byte
   "player_store": "ABSOLUTE_SELECTED_CURRENT_PLAYER_SQLITE",
   "host": {"argv": ["ABSOLUTE_EXISTING_NODE_EXECUTABLE", "ABSOLUTE_PROJECT_ROOT/tools/player_host/run.mjs"]},
   "effort": "medium", "port": 8766,
-  "wall_seconds": 9000, "host_seconds": 3600, "total_host_seconds": 7200,
-  "max_hosts": 2,
+  "wall_seconds": 9000, "max_actors": 16,
+  "recovery": {"max_consecutive_recoveries": 2, "max_lease_recoveries": 3, "backoff_seconds": 10},
+  "curator_drain": null,
+  "experiment_overlay": null,
+  "lineage_head": null,
+  "spend_authorization": null,
   "limits": {"max_inputs": 6000, "max_requests": 10000, "max_frames": 1500, "max_bytes": 2147483648},
   "ending_reserve": {"seconds": 120, "usd": "0.50", "inputs": 128, "requests": 128, "frames": 128, "frame_bytes": 134217728},
   "spend_limit_usd": "5",
@@ -265,9 +266,14 @@ Limits: seven input files other than `delivered-knowledge.json` each ≤1 MiB; 1
 the first an absolute regular file and the rest canonical project-local files tracked
 by the clean source commit (ignored `.runtime`, `.worktrees` or dependency files refuse), with
 the frozen adapter's `validate` mode accepting the route and MCP template; port 1024–65535;
-wall 60–86400 s, host/aggregate-host 30–86400 s, one or two hosts.
-Host seconds ≤ aggregate-host seconds < wall seconds minus 30 s cleanup. Each positive
-computer capacity is ≤2^40. `spend_limit_usd` is above zero. `ending_reserve.usd`
+wall 60–86400 s and 1–999 actors. Player work ends 30 s before the lease deadline.
+Each positive computer capacity is ≤2^40. The sum of `max_inputs` and
+`max_requests`, plus one reserved Pause identity, must fit the bridge's 65,536 identities.
+The closed `recovery` record bounds consecutive recoveries to 0–5, recoveries per lease
+to 0–10 and backoff to 0–300 s. The nullable closed `curator_drain` record allows
+`max_seconds` from 1–1800 and `closeout_reserve_seconds` from 10–300, with the
+reserve strictly below `wall_seconds - 30`. `lineage_head` and `spend_authorization`
+are reserved null fields. `spend_limit_usd` is above zero. `ending_reserve.usd`
 covers the player's pending-request bound, and `ending_reserve.usd` plus that bound
 stays strictly below the declared limit. The selected directory must have no prior started marker,
 session DB, native-process receipt, actors or contexts. An existing selected player
@@ -282,17 +288,17 @@ spectator use these values to describe the admission.
 
 | Field | Value |
 |---|---|
-| `arm` | string, 1-40 characters (for example `ceiling`, `long-horizon`) |
-| `start` | development run ledger start code from `S1` through `S99` |
-| `scenario` | string, 1-80 characters (for example `Evacuee`) |
+| `arm` | Printable string, 1–40 characters, or `null` |
+| `start` | Development run ledger start code from `S1` through `S99`, or `null` |
+| `scenario` | Printable string, 1–80 characters, or `null` |
 | `lineage` | string, 1-40 characters, or `null`; chained admissions of one survivor share it |
 | `admission` | integer 1-10000, or `null`; position within the lineage; `null` exactly when `lineage` is `null` |
 | `world` | string, 1-40 characters, or `null`; required when a lineage is set; may be set for an admission without a lineage |
 
 Strings are printable ASCII only (space through `~`), with no control or non-ASCII
-characters. Preflight checks the start code against the current ledger schema
+characters. Preflight checks a non-null start code against the current ledger schema
 before dispatch. A missing field, extra field or out-of-bound value refuses the
-package before effects, like the rest of the manifest. Preflight accepts only `campaign-run/15`.
+package before effects, like the rest of the manifest. Preflight accepts only `campaign-run/16`.
 
 The required top-level `context` object (`{}` by default) declares 0 to 8 **run-wide
 invariant** axes (`[a-z][a-z0-9_]{0,31}`, never `game`, `world` or `lineage`; printable
@@ -305,17 +311,29 @@ MCP configuration and environment. The sole effect of the labels and `context` o
 player-visible input is determining the
 [frozen knowledge selection](#freeze-delivered-knowledge).
 
+### Experiment overlay
+
+Freeze `experiment_overlay` as null for ordinary play. A study can bind
+`experiment-overlay/1` with `plan_id`, `arm`, `start`, `scenario`, `admission`,
+`withholding` and `stop`. Study labels match the manifest. An optional withholding
+value pins the SHA-256 of the draw in the private units record and rules out live
+knowledge updates. The optional stop policy names a read-only evidence source and
+either all required scorecard checks or a bounded-observation e-value rule with a
+frozen null mean, bet and boundary. [The overlay module](../../tools/experiment_overlay.py)
+advances a session-bound evidence cursor and records the first triggered rule.
+Its only control output is the existing one-shot operator request for orderly stop.
+
 ### Ending reserve and external stop
 
 `ending_reserve` is closed: `seconds,usd,inputs,requests,frames,frame_bytes`.
 Every value but `usd` is a positive integer strictly below its corresponding original
-host or mechanical limit. Use the [spend limit rules](#spend-limit) for the dollar
+lease work horizon (`wall_seconds - 30`) or mechanical limit. Use the [spend limit rules](#spend-limit) for the dollar
 reserve. Before admission the lead forecasts reserve adequacy for the largest
 already-admitted input burst, pending player requests, control delivery,
 any permitted successor and the expected finish-up under the original limits.
 Set these values for the planned run in place of the example numbers.
 
-The driver applies the time reserve to host seconds, uses `spend` as the trigger
+The driver applies the time reserve to remaining lease work time, uses `spend` as the trigger
 for the dollar reserve and records command intent in `control.json`. For a
 planned stop, the [Request finish-up command](pause-timeout.md#request-finish-up)
 uses the same control with the `operator` trigger. The
@@ -339,8 +357,8 @@ size the other one past it:
    latest comparable run to get the decisions the dollars fund.
 2. Multiply by that run's host seconds per decision, not its response latency.
 3. For a run meant to end on the spend reserve, or to reach a multi-day horizon, set
-   `host_seconds` above that figure plus `ending_reserve.seconds`, and
-   `total_host_seconds` and `wall_seconds` to keep the [limits](#spend-limit) above.
+   `wall_seconds` above that figure plus `ending_reserve.seconds` and the 30 s
+   closeout margin.
    For a run meant to end on time, keep the dollars funding more decisions than the
    host time allows, as in `#963`.
 4. Write the expected trigger into the forecast, so an earlier stop is read as a
@@ -411,7 +429,7 @@ for or adopts unrelated processes. Normal native exit zero is sampled before
 forced cleanup. Save-to-menu, player save/success claims, native exit and absence
 are separate evidence.
 
-`receipt.json` (`campaign-receipt/7`) reports driver disposition, host quiescence,
+`receipt.json` (`campaign-receipt/8`) reports driver disposition, host quiescence,
 native absence, input revocation, cleanup and the run's spend. Its `accounting`
 block is closed:
 
@@ -421,11 +439,11 @@ block is closed:
 | `reported_usd` | The sum of the cost the provider reported, over the responses that reported one |
 | `unpriced_requests` | Observed attempts of either purpose without a usable provider charge |
 | `unpriced_request_usd` | Player in-flight and ending planning bound from the route |
-| `unpriced_recall_requests` | Constant `0` on `player-host/14` (retained for `campaign-receipt/7` / `player-driver/7` compatibility) |
-| `unpriced_recall_request_usd` | Constant `"0"` on `player-host/14` (retained for `campaign-receipt/7` / `player-driver/7` compatibility) |
+| `unpriced_recall_requests` | Constant `0` on `player-host/14` |
+| `unpriced_recall_request_usd` | Constant `"0"` on `player-host/14` |
 | `spent_usd` | Provider subtotal counted toward the dollar limit, equal to `reported_usd` |
 | `observed_attempts` | HTTP starts of both purposes read from the traces |
-| `observed_recall_attempts` | Constant `0` on `player-host/14` (retained for `campaign-receipt/7` / `player-driver/7` compatibility) |
+| `observed_recall_attempts` | Constant `0` on `player-host/14` |
 | `spend_complete` | Whether [trace reconciliation](../contracts/player-host.md#spend) is complete. When false, the spend is unknown. |
 
 The dollar amounts are decimal text. The invoice is separate from the reported cost.
@@ -435,14 +453,15 @@ A direct finish yields `player_task_complete_unassessed`,
 `player_external_stop_complete_unassessed`. After a native-channel EOF fence,
 the driver requires a verified signal-free native exit with code 0 to record
 any of these outcomes and seal the admission's final Board. An earlier non-cleanup permanent
-fence remains `interrupted`; later expected adapter closure cannot erase it.
+fence remains `interrupted` through adapter closure.
 Generic stop control can succeed without a normal native exit. Apply any separately
 frozen game-persistence or exit criterion to its own evidence lane, using
 [the settlement contract](../contracts/player-host.md#settlement-and-handoff).
-The embedded driver result is `player-driver/7`, with the retained ending request
-(its `trigger`, and the dollars and mechanical capacity left when it was sent), per-actor
-direct player-finish/settlement, observed attempts and each actor's `allocated_usd`,
-`reported_usd`, `unpriced_requests`, `spent_usd` and `spend_complete`. Its totals
+The embedded driver result is `player-driver/8`, with the retained ending request
+and compact per-actor settlement, recovery and cleanup summaries. Full actor records
+live at `actors/NNN/driver-receipt.json` and are bound by the actor summary's
+`receipt_sha256`. This keeps the campaign receipt within the supervisor's 1 MiB
+read bound across up to 999 actors. The driver totals
 carry `reported_usd`, `unpriced_requests`, `unpriced_request_usd`, `spent_usd` and
 `spend_complete`. The totals list `configured_estimate_usd` separately as an estimate
 from the route's configured rates. No receipt alone accepts gameplay.
@@ -525,8 +544,9 @@ closing spend plus pending reservations or the full started proxy cap. Missing
 or incomplete prior accounting blocks admission. Supply `--max-admissions` and
 `--deadline-utc` when the owner’s envelope sets them; `--deadline-utc` must fit
 the planned `wall_seconds` at both build time and launch. The new limits are
-fresh allocations. To change the frozen time allowances, pass `--host-seconds`,
-`--total-host-seconds` or `--wall-seconds`.
+fresh allocations. Use `--wall-seconds` and `--max-actors` to override those
+limits for the fresh lease. A fresh experiment overlay must bind its own draw
+and prospective stopping policy.
 
 Resume pins the latest verified publication and records the uncovered operation
 count and `working_state_sha256` in `resume-summary.json`

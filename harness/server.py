@@ -15,7 +15,7 @@ class LocalServer(ThreadingHTTPServer):
     allow_reuse_address = False
 
 
-def serve(application, port: int) -> tuple[LocalServer, threading.Thread]:
+def serve(application, port: int, *, operator_stopped: threading.Event | None = None) -> tuple[LocalServer, threading.Thread]:
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
             super().setup()
@@ -78,6 +78,8 @@ def serve(application, port: int) -> tuple[LocalServer, threading.Thread]:
                 value = decode_json(self.rfile.read(length),1048576)
                 if self.path == '/api/pause':
                     closed(value,set())
+                    if operator_stopped is not None:
+                        operator_stopped.set()
                     stopped = application.runtime.stop('Operator Pause')
                     self.json_reply(200, dict(schema='computer-pause/1',
                         session=application.runtime.session, stop=stopped))
@@ -87,6 +89,12 @@ def serve(application, port: int) -> tuple[LocalServer, threading.Thread]:
                     raise ControlError('Actor capability required')
                 token = authorization.removeprefix('Bearer ')
                 actor = application.runtime.authorize(token)
+                if self.path == '/api/actor-retire':
+                    closed(value,{'session'})
+                    if value['session'] != application.runtime.session:
+                        raise ControlError('Actor retirement belongs to another session')
+                    self.json_reply(200,application.runtime.retire_actor(actor))
+                    return
                 if self.path == '/api/actor-stop':
                     closed(value,{'session','reason'})
                     if value['session'] != application.runtime.session or not isinstance(value['reason'],str):

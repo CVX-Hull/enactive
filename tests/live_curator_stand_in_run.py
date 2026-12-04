@@ -15,7 +15,7 @@ Substituted, and named as such in the report:
 
 - **the custodian's process.** The guardian's `popen` is wrapped so that the custodian's argv starts
   this module's `writer` instead (`python -m tests.live_curator_stand_in_run writer ...`). It writes
-  `started.json`, `ready.json` and a `campaign-receipt/7` receipt as the custodian does, appends finished
+  `started.json`, `ready.json` and a `campaign-receipt/8` receipt as the custodian does, appends finished
   operations to a real `SessionStore` at a set pace through `tests.curator_trace._Writer`, with a
   handoff between two actors, starts and reaps a stand-in native process (`/bin/sleep`) so that the
   receipt's native fields are true of a real process, and closes its store through the custodian's
@@ -152,7 +152,7 @@ def writer_main(args: argparse.Namespace) -> int:
     ended_wall = time.time()
     native_record = {k: cleanup[k] for k in ('pid', 'pgid', 'returncode', 'process_absent', 'group_absent')}
     absent = cleanup['process_absent'] and cleanup['group_absent']
-    receipt = dict(schema='campaign-receipt/7', session=args.session, source_commit=args.commit,
+    receipt = dict(schema='campaign-receipt/8', session=args.session, source_commit=args.commit,
                    started_wall=started_wall, ended_wall=ended_wall, elapsed_seconds=time.monotonic() - started_monotonic,
                    outcome='synthetic-writer', substitute='tests.live_curator_stand_in_run writer: no game and no player host',
                    native_absence_verified=absent, deciding_hosts_quiescent=True, input_authority_revoked=True,
@@ -201,7 +201,7 @@ def write_manifest(run: Path, session: str, commit: str) -> None:
     from harness.player.knowledge import empty
 
     run.mkdir(parents=True)
-    (run/'manifest.json').write_text(json.dumps(dict(schema='campaign-run/15', session=session, source_commit=commit,
+    (run/'manifest.json').write_text(json.dumps(dict(schema='campaign-run/16', session=session, source_commit=commit,
                                                      labels=dict(world='stand-in-world', lineage=None, admission=None),
                                                      context=dict(ruleset='standard'),
                                                      live_knowledge_updates=True, reflection=None,

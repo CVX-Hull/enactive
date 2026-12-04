@@ -44,7 +44,7 @@ def test_live_delivery_uses_verified_context_and_blinds_positions(tmp_path):
     run.mkdir()
     labels = dict(world=world, lineage=lineage, admission=1)
     record_package(run, labels=labels, context=context, live=True)
-    assert json.loads((run/'manifest.json').read_bytes())['schema'] == 'campaign-run/15'
+    assert json.loads((run/'manifest.json').read_bytes())['schema'] == 'campaign-run/16'
     assert _session_labels(run, SESSION_ID) == dict(labels, context=context, label_check=None, label_error=None)
     enabled, selected_world, selected_lineage, selected_context, session = live_runner.delivery_target(run)
     assert (enabled, selected_world, selected_lineage, selected_context, session) == (

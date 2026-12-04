@@ -57,14 +57,20 @@ def censor_reason(died: bool, events: Sequence[EventRow], facts: HostFacts, end:
         return 'owner_pause'
     if any(e.kind == 'custody_stop' for e in events):
         return 'custody'
-    last = end.settled[-1] if end.settled else (facts.settles[facts.actors[-1]].fields
-        if facts.actors and facts.actors[-1] in facts.settles else None)
+    last = end.final_settled
+    if last is None:
+        if facts.actors and facts.actors[-1] in facts.settles:
+            last = facts.settles[facts.actors[-1]].fields
+        elif end.settled and (not end.finishes or len(end.settled) == len(end.finishes)):
+            last = end.settled[-1]
     if last is not None and last.get('ok') is False:
         if last.get('reason') in BUDGET_FAILURE_REASONS:
             return 'budget'
         return 'infrastructure'
-    finishes = [e.fields.get('disposition') for e in facts.finishes] or [d for d in end.finishes if d]
-    if finishes and finishes[-1] in ('cannot_continue', 'task_complete'):
+    finish = end.finishes[-1] if end.finishes else next(
+        (e.fields.get('disposition') for e in reversed(facts.finishes)
+         if facts.actors and e.actor == facts.actors[-1]), None)
+    if finish in ('cannot_continue', 'task_complete'):
         return 'player_stop'
     if end.ending_trigger == 'operator':
         return 'operator_stop'
@@ -72,7 +78,7 @@ def censor_reason(died: bool, events: Sequence[EventRow], facts: HostFacts, end:
         return 'budget'
     if last is not None and last.get('reason') == 'handoff':
         return 'budget'
-    if finishes:
+    if finish:
         return 'player_stop'
     return None
 

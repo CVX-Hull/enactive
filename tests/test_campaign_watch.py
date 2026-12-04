@@ -136,7 +136,7 @@ def fixture(tmp_path, *, receiver_pid=None, viewer='thread'):
     stops, stop_tx = socket.socketpair(type=socket.SOCK_DGRAM)
     wall, mono = time.time(), time.monotonic()
     manifest = tmp_path/'manifest.json'
-    put(manifest, dict(schema='campaign-run/15', session=SESSION, source_commit=COMMIT))
+    put(manifest, dict(schema='campaign-run/16', session=SESSION, source_commit=COMMIT))
     put(tmp_path/'watch-start.json', dict(schema='campaign-watch-start/4', session=SESSION,
         source_commit=COMMIT, manifest_sha256=sha256(manifest.read_bytes()).hexdigest(), viewer_port=port_of_viewer,
         started_wall=wall-.1, started_monotonic=mono-.1))
@@ -257,7 +257,7 @@ def test_guard_accepts_generic_terminal_without_claiming_normal_native_exit(tmp_
         wait_ready(f)
         # Nobody acted on the page; the run ends on the guard's own wall/monotonic mapping.
         ending_wall = f.result['ready_wall'] + .05
-        report = dict(schema='campaign-receipt/7', session=SESSION, source_commit=COMMIT,
+        report = dict(schema='campaign-receipt/8', session=SESSION, source_commit=COMMIT,
             started_wall=f.result['started_wall'], ended_wall=ending_wall,
             elapsed_seconds=ending_wall-f.result['started_wall'],
             outcome='player_external_stop_complete_unassessed', normal_save_claimed_by_harness=False,
@@ -329,7 +329,7 @@ def test_receiver_check_binds_exact_connected_socket_and_handle_pid(monkeypatch)
     dict(source_commit='d'*40), dict(manifest_sha256=sha256(b'{"other":1}').hexdigest())])
 def test_gateway_refuses_old_or_mismatched_watch_start(tmp_path, change):
     manifest = tmp_path/'manifest.json'
-    put(manifest, dict(schema='campaign-run/15', session=SESSION, source_commit=COMMIT))
+    put(manifest, dict(schema='campaign-run/16', session=SESSION, source_commit=COMMIT))
     opening = dict(schema='campaign-watch-start/4', session=SESSION, source_commit=COMMIT,
                    manifest_sha256=sha256(manifest.read_bytes()).hexdigest(), viewer_port=5000)
     put(tmp_path/'watch-start.json', {**opening, **change})

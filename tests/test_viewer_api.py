@@ -773,8 +773,8 @@ def test_the_viewer_reads_only_manifests_of_a_supported_version(tmp_path):
     (tmp_path / 'runs').mkdir()
     current, unversioned, future, replaced = (tmp_path / 'runs' / name for name in ('current', 'unversioned', 'future', 'replaced'))
     # The immediately prior manifest is refused for a session the closed archive does not list.
-    for directory, manifest in ((current, dict(schema='campaign-run/15', session='1' * 32, context={})), (unversioned, dict(session='2' * 32)),
-            (future, dict(schema='campaign-run/16', session='3' * 32, context={})), (replaced, dict(schema='campaign-run/14', session='4' * 32, context={}))):
+    for directory, manifest in ((current, dict(schema='campaign-run/16', session='1' * 32, context={})), (unversioned, dict(session='2' * 32)),
+                (future, dict(schema='campaign-run/17', session='3' * 32, context={})), (replaced, dict(schema='campaign-run/15', session='4' * 32, context={}))):
         directory.mkdir()
         (directory / 'manifest.json').write_text(json.dumps(manifest))
     catalog = Catalog(tmp_path / 'root', (tmp_path / 'runs',), data_dir=data_directory(tmp_path))
@@ -811,7 +811,7 @@ def test_the_live_session_comes_from_a_supported_manifest(tmp_path):
     (run_dir / 'manifest.json').write_text(json.dumps(dict(session=SESSION)))
     evaluator = LiveEvaluator(run_dir, tmp_path / 'root', FakeBinding())
     assert evaluator.session() is None
-    (run_dir / 'manifest.json').write_text(json.dumps(dict(schema='campaign-run/15', session=SESSION, context={})))
+    (run_dir / 'manifest.json').write_text(json.dumps(dict(schema='campaign-run/16', session=SESSION, context={})))
     assert evaluator.session() == SESSION
 
 

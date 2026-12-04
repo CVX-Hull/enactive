@@ -167,8 +167,20 @@ the **original** limits. Game phase and identity do not enter this decision.
 
 The current sealed actor retains independent cancellation. Retired actors cannot
 stop successors. Store I/O never holds the cancellation lock. The custodian
-checks its stop and lifecycle state before confirming quiescence. Unexpected
-closure or cancellation after sealing permanently pauses input and bars succession.
+checks its stop and lifecycle state before confirming quiescence.
+
+On ordinary idle adapter EOF, authenticated `POST /api/actor-retire` with the session
+ID attempts to retire the active actor under the serialized writer lock. The lease
+must be healthy, all operations of that actor must be complete or refused, and every
+native intent must have a receipt. Retirement revokes the actor's writes and preserves
+original collection. If custody cannot be established, the custodian fences the lease.
+Mid-flight MCP cancellation, signals and `computer_stop` keep the permanent stop path.
+
+A pre-dispatch transport abort permits a fresh actor only after verified old-group
+absence, idle retirement, whole-lease delivery settlement, reconciled host telemetry
+and verified Strategic Board bytes. The driver checks the original resources, recovery
+caps, pending finish-up and Pause before starting the successor. See the
+[host procedure](../operations/player-host.md#recovering-a-pre-dispatch-abort).
 
 ## Passive spectator reads and operator Pause
 

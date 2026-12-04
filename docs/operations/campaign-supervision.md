@@ -73,7 +73,7 @@ below own [launch](#freeze-launch-and-inspect) and [cleanup](#failure-and-owned-
 
 ## Freeze, launch and inspect
 
-1. Prepare the exact clean source and fresh `campaign-run/15` package through the
+1. Prepare the exact clean source and fresh `campaign-run/16` package through the
    [campaign procedure](campaign-run.md). Resolve scope, spending, original
    resources, ending reserves and stop rules before admission. Preserve original
    saves and failed chains; old experiment launchers stay historical evidence.
@@ -155,7 +155,13 @@ connected loopback socket against that receiver before posting Pause. An
 uncertain receiver gets no POST; the guardian still stops and owned cleanup proceeds.
 This does not qualify another OS or hostile-process isolation.
 
-On stop, signal, startup or supervision failure, custodian/gateway termination
+After verified planned custody closeout, the guardian can wait for the active
+curator runner through the session's drain deadline. The gateway continues to accept
+the original Pause signal during this wait. Pause immediately signals the runner,
+whose interruption unwinds its owned sandbox process group. The original monotonic
+deadline and closeout reserve bound the wait.
+
+On unplanned stop, signal, startup or supervision failure, custodian/gateway termination
 is requested before bounded waits. Every launched child, including the viewer and Mac
 `caffeinate`, receives an explicit cleanup result. A viewer that exits early or cannot
 start is recorded but is not supervision loss, and never fails startup; the curator
@@ -189,7 +195,7 @@ game's clock. Apply save/reload/exit criteria in their separately frozen lane.
 
 Supervision and the gateway refuse watch records of any other version.
 
-Current `computer-start/1`, `computer-ready/1` and `campaign-receipt/7` must match
+Current `computer-start/1`, `computer-ready/1` and `campaign-receipt/8` must match
 the fresh owned custodian/session/source and chronology. A terminal receipt at or
 after the custody deadline, a substituted receipt/manifest or unresolved cleanup
 cannot certify supervision success. No wrapper receipt accepts gameplay or restores

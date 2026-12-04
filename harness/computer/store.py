@@ -74,6 +74,18 @@ class SessionStore:
         with self.lock, self.connection:
             self.connection.execute('UPDATE actors SET stage=? WHERE id=?', (stage, identity))
 
+    def deliveries_settled(self, actor_id: str | None = None) -> bool:
+        """Check original operations and native receipts within the serialized writer."""
+        scope, parameters = (' AND o.actor=?', (actor_id,)) if actor_id is not None else ('', ())
+        terminal = "('completed','refused')" if actor_id is not None else "('completed','refused','sealed')"
+        with self.lock:
+            unsettled = self.connection.execute(
+                "SELECT 1 FROM operations o WHERE coalesce(json_extract(o.final_json,'$.status'),'pending') "
+                f"NOT IN {terminal}" + scope + " LIMIT 1", parameters).fetchone()
+            unreceipted = self.connection.execute(
+                "SELECT 1 FROM native_intents WHERE receipt IS NULL LIMIT 1").fetchone()
+        return unsettled is None and unreceipted is None
+
     def begin(self, operation: dict[str, Any], actions: object, input_count: int) -> bool:
         """False means this exact ID already exists: collect it, never dispatch."""
         with self.lock, self.connection:

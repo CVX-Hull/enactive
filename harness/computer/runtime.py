@@ -36,7 +36,7 @@ class ComputerRuntime:
     """No game interpretation, recovery phases, restored custody or semantic veto."""
 
     def __init__(self, directory: Path, session: str, channel: NativeChannel,
-                 process: Any, deadline: float, limits: dict[str, int], *, max_actors: int = 2) -> None:
+                 process: Any, deadline: float, limits: dict[str, int], *, max_actors: int = 999) -> None:
         self.directory, self.session = directory, session
         self.channel, self.process, self.deadline = channel, process, deadline
         self.limits, self.max_actors = limits.copy(), max_actors
@@ -52,7 +52,7 @@ class ComputerRuntime:
 
     def add_actor(self) -> dict[str, str]:
         with self.serial:
-            if self.channel.stopped.is_set() or time.monotonic() >= self.deadline:
+            if not self.lease_healthy() or time.monotonic() >= self.deadline:
                 raise ControlError('Stopped run cannot mint actor custody')
             if len(self._actors) >= self.max_actors or any(v['stage'] != 'quiescent' for v in self._actors.values()):
                 raise ControlError('Prior actor is not quiescent or original actor capacity exhausted')
@@ -60,8 +60,31 @@ class ComputerRuntime:
             digest = hashlib.sha256(token.encode()).hexdigest()
             self.store.add_actor(identity, digest)
             with self._custody:
+                if not self.lease_healthy():
+                    raise ControlError('Lease stopped during actor admission')
                 self._actors[identity] = dict(token_hash=digest, stage='active')
             return dict(actor_id=identity, token=token)
+
+    def lease_healthy(self) -> bool:
+        return (not self.channel.stopped.is_set() and self.channel.fault is None
+                and self.process.poll() is None)
+
+    def retire_actor(self, actor_id: str) -> dict:
+        """Revoke an idle writer under the same lock as original dispatch."""
+        with self.serial:
+            if self.actor_stage(actor_id) == 'quiescent':
+                return dict(retired=True)
+            try:
+                if (self.actor_stage(actor_id) == 'active' and self.lease_healthy()
+                        and self.store.deliveries_settled(actor_id)):
+                    self.store.set_actor_stage(actor_id, 'quiescent')
+                    with self._custody:
+                        if self.lease_healthy():
+                            self._actors[actor_id]['stage'] = 'quiescent'
+                            return dict(retired=True)
+            except (sqlite3.Error, ValueError):
+                pass
+            return self.stop('Actor retirement could not establish idle custody')
 
     def authorize(self, token: str, *, write: bool = False) -> str:
         if not isinstance(token, str) or len(token) > 256:
@@ -341,13 +364,13 @@ class ComputerRuntime:
     def confirm_quiescent(self, actor_id: str, identity: str, *, host_quiescent: bool) -> None:
         """Driver-only: actual owned-host/group checks precede this call."""
         with self.serial:
-            if (not host_quiescent or self.channel.stopped.is_set()
+            if (not host_quiescent or not self.lease_healthy()
                     or self.actor_stage(actor_id) != 'sealed'
                     or self._handoffs.get(actor_id, {}).get('operation_id') != identity):
                 raise ControlError('Original handoff/host quiescence does not permit succession')
             self.store.set_actor_stage(actor_id, 'quiescent')
             with self._custody:
-                if self.channel.stopped.is_set() or self._actors[actor_id]['stage'] != 'sealed':
+                if not self.lease_healthy() or self._actors[actor_id]['stage'] != 'sealed':
                     raise ControlError('Cancellation during quiescence prevents succession')
                 self._actors[actor_id]['stage'] = 'quiescent'
 

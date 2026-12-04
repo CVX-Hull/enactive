@@ -422,7 +422,7 @@ native captures and Pause. See the [recorded viewer procedure](../operations/sta
 
 ### Recorded custodian receipt
 
-`custodian_receipt` projects the current package's `campaign-receipt/7` when the
+`custodian_receipt` projects the current `campaign-receipt/8` or exact indexed receipt when the
 catalogued directory's current manifest and receipt agree with the summary's session
 and source commit. A missing, unreadable, unsupported or mismatched source yields
 `null`. The projection contains `outcome` (the custodian's disposition) and the
@@ -460,7 +460,7 @@ request ID; hints and finish claims remain actor-wide. An unknown actor/request 
 - `snapshot_status` is `verified`, `unavailable`, `hash_unavailable` or
   `hash_mismatch`. Entries are served only after the actor's version-matched
   `frozen.json` names this actor/session and its `delivered-knowledge.json` digest
-  matches. Current `campaign-run/15` uses `player-host-inputs/6` with
+  matches. Current `campaign-run/16` uses `player-host-inputs/6` with
   `delivered-knowledge/5`. The six indexed `campaign-run/14` sessions use
   `player-host-inputs/5` with `delivered-knowledge/4`. Archived
   `campaign-run/13` sessions listed in `data/evaluation/archive-sessions.json`
@@ -712,8 +712,8 @@ out. Host paths are withheld in both projections.
 
 ### Archive
 
-Current `campaign-run/15` and the six indexed `campaign-run/14` admissions use
-separate typed readers. The viewer uses the evaluator's [exact tuple and session checks](evaluation-record.md#implementation-rules)
+The viewer reads current `campaign-run/16` and the indexed `campaign-run/15` and
+`campaign-run/14` sessions with their recorded input formats. The viewer uses the evaluator's [exact tuple and session checks](evaluation-record.md#implementation-rules)
 before accepting an archived trace or export. It preserves the archived agenda,
 knowledge graph and frame clocks at their recorded versions.
 

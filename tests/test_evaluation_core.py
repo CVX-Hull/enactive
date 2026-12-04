@@ -258,7 +258,7 @@ class Run:
             (directory / 'actor.json').write_text(json.dumps(dict(schema='player-adapter/1' if self.historical else 'player-adapter/2', actor_id=actor)))
             (directory / 'context.txt').write_text('GUIDE')
             (directory / 'prompt.txt').write_text(f'ASSIGNMENT {index}')
-        self.manifest = dict(schema='campaign-run/7' if self.historical else 'campaign-run/15', session=self.session,
+        self.manifest = dict(schema='campaign-run/7' if self.historical else 'campaign-run/16', session=self.session,
                              source_commit='fixture', **({} if self.historical else {'context': {}}), **manifest)
         if memory is not None:
             self.manifest['player_store'] = str(memory)
@@ -1405,7 +1405,7 @@ def test_unsupported_input_versions_are_errors(tmp_path):
     (directory / 'manifest.json').write_text(json.dumps(dict(schema='campaign-run/11', session=SESSION)))
     with pytest.raises(EvaluationError, match=r"manifest\.json.*unsupported manifest version 'campaign-run/11'"):
         evaluate(directory, FakeBinding(), tmp_path / 'e1')
-    (directory / 'manifest.json').write_text(json.dumps(dict(schema='campaign-run/15', context={}, session=SESSION)))
+    (directory / 'manifest.json').write_text(json.dumps(dict(schema='campaign-run/16', context={}, session=SESSION)))
     host = directory / 'actors' / '001' / 'host.jsonl'
     original = host.read_text()
     # An older trace, the immediately previous version included, is not read for a session the index does not list.
@@ -1633,7 +1633,7 @@ def ended_run(directory: Path, *, finish: list[dict] = (), controls: list[dict] 
     files = dict(files or {})
     watch = files.get('watch-terminal.json')
     if watch and watch['schema'] == 'campaign-watch-terminal/4':
-        receipt_record = dict(files.get('receipt.json', {'schema': 'campaign-receipt/7'}), session=session)
+        receipt_record = dict(files.get('receipt.json', {'schema': 'campaign-receipt/8'}), session=session)
         files['receipt.json'] = receipt_record
         files['watch-terminal.json'] = dict(watch, session=session, custodian_receipt=receipt_record)
     elif 'receipt.json' in files:
@@ -1665,19 +1665,19 @@ def ended_run(directory: Path, *, finish: list[dict] = (), controls: list[dict] 
         pause_reason='spend')}), 'owner_pause'),
     ('not-paused', dict(files={'watch-terminal.json': dict(schema='campaign-watch-terminal/4', reason='custodian_terminal',
         pause_reason=None)}), None),
-    ('receipt', dict(files={'receipt.json': dict(schema='campaign-receipt/7', outcome='incomplete',
-        driver=dict(schema='player-driver/7', ending_request=dict(trigger='spend')))}), 'budget'),
-    ('operator-finish', dict(files={'receipt.json': dict(schema='campaign-receipt/7',
-        driver=dict(schema='player-driver/7', ending_request=dict(trigger='operator')))}), 'operator_stop'),
+    ('receipt', dict(files={'receipt.json': dict(schema='campaign-receipt/8', outcome='incomplete',
+        driver=dict(schema='player-driver/8', ending_request=dict(trigger='spend')))}), 'budget'),
+    ('operator-finish', dict(files={'receipt.json': dict(schema='campaign-receipt/8',
+        driver=dict(schema='player-driver/8', ending_request=dict(trigger='operator')))}), 'operator_stop'),
     ('operator-finish-custody', dict(status='unknown', receipt='unknown',
-        files={'receipt.json': dict(schema='campaign-receipt/7',
-        driver=dict(schema='player-driver/7', ending_request=dict(trigger='operator')))}), 'custody'),
+        files={'receipt.json': dict(schema='campaign-receipt/8',
+        driver=dict(schema='player-driver/8', ending_request=dict(trigger='operator')))}), 'custody'),
     ('operator-finish-player-stop', dict(finish=[dict(disposition='task_complete', control_id=None)],
-        files={'receipt.json': dict(schema='campaign-receipt/7',
-        driver=dict(schema='player-driver/7', ending_request=dict(trigger='operator')))}), 'player_stop'),
+        files={'receipt.json': dict(schema='campaign-receipt/8',
+        driver=dict(schema='player-driver/8', ending_request=dict(trigger='operator')))}), 'player_stop'),
     ('operator-finish-provider-error', dict(settled=dict(ok=False, reason='provider-error'),
-        files={'receipt.json': dict(schema='campaign-receipt/7',
-        driver=dict(schema='player-driver/7', ending_request=dict(trigger='operator')))}), 'infrastructure'),
+        files={'receipt.json': dict(schema='campaign-receipt/8',
+        driver=dict(schema='player-driver/8', ending_request=dict(trigger='operator')))}), 'infrastructure'),
     ('live', dict(hosts=False), None)])
 def test_censor_reasons(tmp_path, name, options, reason):
     path = evaluate(ended_run(tmp_path / name, **options), FakeBinding(), tmp_path / 'evals', created_wall=1.0)
@@ -1757,7 +1757,7 @@ def test_terminal_native_eof_classifies_custody_without_rewriting_delivery(tmp_p
         host['receipt_error'] = 'OSError'
     if scenario == 'interruption':
         host['interruption'] = dict(reason='Input permanently fenced outside accepted host cleanup')
-    driver = dict(schema='player-driver/7', actors=[host], ending_request=dict(trigger='spend') if control_id else None)
+    driver = dict(schema='player-driver/8', actors=[host], ending_request=dict(trigger='spend') if control_id else None)
     native_signals = ['SIGTERM'] if scenario == 'signalled' else []
     returncode = {'nonzero': 1, 'crash': -11}.get(scenario, 0)
     native_cleanup = dict(signals=native_signals) if scenario == 'missing_returncode' else dict(returncode=returncode, signals=native_signals)
@@ -1765,7 +1765,7 @@ def test_terminal_native_eof_classifies_custody_without_rewriting_delivery(tmp_p
         scenario, f'player_{disposition}_unassessed')
     if scenario != 'task_complete':  # Keep one minimal driver fixture without an outcome.
         driver['outcome'] = 'interrupted' if scenario == 'mismatched_driver_outcome' else outcome
-    receipt = dict(schema='campaign-receipt/7', session=SESSION, outcome=outcome, driver=driver,
+    receipt = dict(schema='campaign-receipt/8', session=SESSION, outcome=outcome, driver=driver,
         cleanup=dict(native=native_cleanup))
     if scenario != 'missing_flag':
         receipt['normal_native_exit_zero'] = 1 if scenario == 'invalid_flag' else returncode == 0 and not native_signals
@@ -1795,13 +1795,13 @@ def test_terminal_native_eof_classifies_custody_without_rewriting_delivery(tmp_p
 def test_end_facts_read_only_the_supported_receipt_and_terminal_versions(tmp_path, monkeypatch):
     from harness.evaluation.core.sources import read_end_facts
     archive_of(tmp_path, monkeypatch, {SESSION: dict(run='old01')})
-    current = dict(schema='campaign-run/15', context={}, session='f' * 32)
+    current = dict(schema='campaign-run/16', context={}, session='f' * 32)
     archived = dict(schema='campaign-run/4', session=SESSION)
     directory = tmp_path / 'end'
     directory.mkdir()
     terminal = directory / 'watch-terminal.json'
     receipt = directory / 'receipt.json'
-    bound_receipt = dict(schema='campaign-receipt/7', session=current['session'])
+    bound_receipt = dict(schema='campaign-receipt/8', session=current['session'])
     receipt.write_text(json.dumps(bound_receipt))
     bound_terminal = dict(schema='campaign-watch-terminal/4', session=current['session'], custodian_receipt=bound_receipt)
     terminal.write_text(json.dumps(dict(bound_terminal, reason='operator_pause', pause_reason='loop')))
@@ -1828,7 +1828,7 @@ def test_end_facts_read_only_the_supported_receipt_and_terminal_versions(tmp_pat
                 read_end_facts(directory, manifest)
     terminal.unlink()
     actor = dict(settled=dict(ok=True, reason='task_complete'), player_finish=dict(disposition='task_complete'))
-    driver = dict(schema='player-driver/7', actors=[actor], ending_request=dict(trigger='spend'), spent_usd='0.012')
+    driver = dict(schema='player-driver/8', actors=[actor], ending_request=dict(trigger='spend'), spent_usd='0.012')
     receipt.write_text(json.dumps(dict(bound_receipt, outcome='complete', driver=driver)))
     facts = read_end_facts(directory, current)
     assert (facts.outcome, facts.ending_trigger, facts.settled, facts.finishes) == (
@@ -2011,40 +2011,39 @@ def test_the_shipped_archive_index_preserves_exact_approved_sessions():
     from collections import Counter
     import harness.evaluation.core.sources as sources
     sessions = sources.archive_sessions()
-    assert len(sessions) == 171 and all(len(key) == 32 and set(key) <= set('0123456789abcdef') for key in sessions)
+    assert len(sessions) == 180 and all(len(key) == 32 and set(key) <= set('0123456789abcdef') for key in sessions)
     assert all(key == item.session for key, item in sessions.items())
-    assert len({(item.study, item.run) for item in sessions.values()}) == 171
+    assert len({(item.study, item.run) for item in sessions.values()}) == 180
     spend_limit = ('campaign-run/6','campaign-receipt/4','player-driver/4','player-host/4',4,'campaign-watch-terminal/4')
     memory_adoption = ('campaign-run/7','campaign-receipt/5','player-driver/5','player-host/5',5,'campaign-watch-terminal/4')
     pre_world = ('campaign-run/10', 'campaign-receipt/7', 'player-driver/7', 'player-host/8', 8, 'campaign-watch-terminal/4')
     agenda_archive = ('campaign-run/14', 'campaign-receipt/7', 'player-driver/7', 'player-host/13', 13, 'campaign-watch-terminal/4')
+    board_archive = ('campaign-run/15', 'campaign-receipt/7', 'player-driver/7', 'player-host/14', 14, 'campaign-watch-terminal/4')
     assert [tuple(c.versions.items()) for c in sources.ARCHIVE_COMBINATIONS] == [
         tuple(zip(sources.ARCHIVE_VERSION_KEYS, versions)) for versions in (
-            OLD_MANIFEST, OLD_TERMINAL, CURRENT_TERMINAL, spend_limit, memory_adoption, pre_world, PRE_CONTEXT_CUT, SEVEN_DAY_896, MULTI_DAY_ARCHIVE, agenda_archive)]
+            OLD_MANIFEST, OLD_TERMINAL, CURRENT_TERMINAL, spend_limit, memory_adoption, pre_world, PRE_CONTEXT_CUT, SEVEN_DAY_896, MULTI_DAY_ARCHIVE, agenda_archive, board_archive)]
     assert Counter(tuple(item.combination.versions.values()) for item in sessions.values()) == {
         OLD_MANIFEST: 30, OLD_TERMINAL: 22, CURRENT_TERMINAL: 2, spend_limit: 1, memory_adoption: 80, pre_world: 12,
-        PRE_CONTEXT_CUT: 2, SEVEN_DAY_896: 11, MULTI_DAY_ARCHIVE: 5, agenda_archive: 6}
+        PRE_CONTEXT_CUT: 2, SEVEN_DAY_896: 11, MULTI_DAY_ARCHIVE: 5, agenda_archive: 6, board_archive: 9}
     # A combination names the fields read from exactly the records the reader takes in an old version.
     current = dict(manifest=sources.MANIFEST_SCHEMA, receipt=sources.RECEIPT_SCHEMA, driver=sources.DRIVER_SCHEMA,
                    host=sources.HOST_SCHEMA, run_ending=sources.WATCH_TERMINAL_SCHEMA)
     for combination in sources.ARCHIVE_COMBINATIONS:
         assert set(combination.fields) == {key for key, value in current.items() if combination.versions[key] != value}
         assert (combination.versions['host_telemetry'] != sources.HOST_TELEMETRY) == ('host' in combination.fields)
-    assert sources.ARCHIVE_COMBINATIONS[-4].fields == dict(
-        host=sources.ARCHIVE_COMBINATIONS[0].fields['host'],
-        manifest=(*sources.ARCHIVE_COMBINATIONS[-5].fields['manifest'], 'live_knowledge_updates'))
-    assert sources.ARCHIVE_COMBINATIONS[-3].fields == sources.ARCHIVE_COMBINATIONS[-4].fields
-    assert sources.ARCHIVE_COMBINATIONS[-2].fields == dict(
-        host=sources.ARCHIVE_COMBINATIONS[-3].fields['host'],
-        manifest=(*sources.ARCHIVE_COMBINATIONS[-3].fields['manifest'], 'context'))
+    combinations = sources.ARCHIVE_COMBINATIONS
+    assert combinations[6].fields['manifest'] == (*combinations[5].fields['manifest'], 'live_knowledge_updates')
+    assert combinations[7].fields == combinations[6].fields
+    assert combinations[8].fields['manifest'] == (*combinations[7].fields['manifest'], 'context')
+    assert combinations[10].inputs == ('player-host-inputs/6', 'delivered-knowledge/5', 'player-knowledge/5')
     assert {key: (item.study, item.run) for key, item in sessions.items()
             if item.combination.versions['manifest'] == 'campaign-run/13'} == {
                 key: (name, name) for key, name in MULTI_DAY_SESSIONS.items()}
     assert sources.MANIFEST_SCHEMAS == ('campaign-run/4', 'campaign-run/5', 'campaign-run/6', 'campaign-run/7',
-                                       'campaign-run/10', 'campaign-run/12', 'campaign-run/13', 'campaign-run/14', 'campaign-run/15')
+                                       'campaign-run/10', 'campaign-run/12', 'campaign-run/13', 'campaign-run/14', 'campaign-run/15', 'campaign-run/16')
     assert [c.fields.get('run_ending') for c in sources.ARCHIVE_COMBINATIONS] == [
-        ('reason',), ('session', 'reason', 'pause_reason'), None, None, None, None, None, None, None, None]
-    assert ['labels' in c.fields.get('manifest', ()) for c in sources.ARCHIVE_COMBINATIONS] == [False, True, True, True, True, True, True, True, True, True]
+        ('reason',), ('session', 'reason', 'pause_reason'), None, None, None, None, None, None, None, None, None]
+    assert ['labels' in c.fields.get('manifest', ()) for c in sources.ARCHIVE_COMBINATIONS] == [False] + [True] * 10
     assert all('accounting' in c.fields['manifest'] for c in sources.ARCHIVE_COMBINATIONS[:3])
     assert 'spend_limit_usd' in sources.ARCHIVE_COMBINATIONS[3].fields['manifest']
     # The operator labels are on the 30 older sessions and nowhere else.
@@ -2180,6 +2179,15 @@ def test_the_archive_index_matches_the_sealed_store():
             assert delivery['schema'] == 'delivered-knowledge/4'
             if delivery['version'] is not None:
                 assert _read_opening_knowledge(directory, manifest)[0] == delivery['version']
+        elif manifest['schema'] == 'campaign-run/15':
+            assert directory.relative_to(store) == Path(item.study, 'run')
+            assert item.run == ledger[session]['run']
+            assert versions == item.combination.versions
+            inputs = sources.read_run(directory, digests=False)
+            assert inputs.actors and inputs.session == session
+            raw = json.loads((directory/'receipt.json').read_text())
+            assert inputs.end.outcome == raw['outcome']
+            assert inputs.end.settled == tuple(a['settled'] for a in raw['driver']['actors'])
         elif session in MULTI_DAY_SESSIONS:
             assert directory.relative_to(store) == Path(item.study, 'run')
             assert versions == item.combination.versions
@@ -2321,7 +2329,7 @@ def test_a_current_run_with_a_v2_terminal_is_an_error(tmp_path, monkeypatch):
     archive_of(tmp_path, monkeypatch, {SESSION: dict(run='old01')})
     directory = ended_run(tmp_path / 'current', files={'watch-terminal.json': dict(
         schema='campaign-watch-terminal/2', reason='operator_pause')})
-    assert json.loads((directory / 'manifest.json').read_text())['schema'] == 'campaign-run/15'
+    assert json.loads((directory / 'manifest.json').read_text())['schema'] == 'campaign-run/16'
     with pytest.raises(EvaluationError, match='requires manifest'):
         evaluate(directory, FakeBinding(), tmp_path / 'evals')
 
@@ -2413,7 +2421,7 @@ def test_run_facts_labels_and_host_rows(tmp_path):
     assert (facts['model'], facts['provider'], facts['route'], facts['effort']) == ('m/x', 'p', dict(only=['p']), 'medium')
     assert (facts['guide_sha256'], facts['assignment_sha256']) == ('g' * 64, 'p' * 64)
     # A current run's allowance is its declared dollar limit; it has no ceiling and no earlier reservation.
-    assert (facts['manifest_schema'], facts['spend_allowance_usd'], facts['limits']) == ('campaign-run/15', 15.5, LIMITS)
+    assert (facts['manifest_schema'], facts['spend_allowance_usd'], facts['limits']) == ('campaign-run/16', 15.5, LIMITS)
     assert (facts['declared_ceiling_usd'], facts['prior_reserved_usd']) == (None, None)
     assert read_metadata(connection)['labels'] == facts['labels'] and read_metadata(connection)['arm'] == 'X'
     calls = read_tool_calls(connection)
@@ -2923,14 +2931,14 @@ def test_agenda_archive_rejects_a_missing_actor_directory(tmp_path, two_actor_ag
         read_run(directory)
 
 
-@pytest.mark.parametrize('schema', ['campaign-run/14', 'campaign-run/15'])
+@pytest.mark.parametrize('schema', ['campaign-run/14', 'campaign-run/16'])
 def test_terminal_and_receipt_must_belong_to_the_manifest_session(tmp_path, schema):
     from harness.evaluation.core.sources import read_end_facts
 
     first, second = list(AGENDA_SESSIONS)[:2]
     session = first if schema == 'campaign-run/14' else SESSION
     manifest = dict(schema=schema, session=session)
-    receipt = dict(schema='campaign-receipt/7', session=session)
+    receipt = dict(schema='campaign-receipt/7' if schema == 'campaign-run/14' else 'campaign-receipt/8', session=session)
     terminal = dict(schema='campaign-watch-terminal/4', session=session, custodian_receipt=receipt)
     receipt_path = tmp_path / 'receipt.json'
     terminal_path = tmp_path / 'watch-terminal.json'
@@ -2981,7 +2989,7 @@ def test_receipt_requires_a_manifest_session_even_without_a_terminal(tmp_path):
     directory = run.finish()
     run.manifest.pop('session')
     (directory / 'manifest.json').write_text(json.dumps(run.manifest))
-    (directory / 'receipt.json').write_text(json.dumps(dict(schema='campaign-receipt/7', outcome='complete')))
+    (directory / 'receipt.json').write_text(json.dumps(dict(schema='campaign-receipt/8', outcome='complete')))
 
     with pytest.raises(EvaluationError, match=r'manifest\.json: expected a non-empty session for receipt\.json'):
         read_run(directory)
@@ -3023,4 +3031,29 @@ def test_agenda_archive_requires_the_exact_tuple(tmp_path, session, run_name):
         sources.read_manifest(tmp_path)
     path.write_text(json.dumps(dict(manifest, session='f' * 32)))
     with pytest.raises(EvaluationError, match='campaign-run/14.*not listed'):
+        sources.read_manifest(tmp_path)
+
+
+def test_indexed_board_archive_rejects_a_mixed_receipt_or_driver_and_unlisted_session(tmp_path):
+    from harness.evaluation.core import sources
+
+    session='8ff70a6508e82f4a0927ca135ff2967f'
+    manifest=dict(schema='campaign-run/15',session=session,context={})
+    path=tmp_path/'manifest.json'
+    path.write_text(json.dumps(manifest))
+    assert sources.read_manifest(tmp_path)==manifest
+    settled=dict(ok=False,reason='provider-error')
+    driver=dict(schema='player-driver/7',outcome='incomplete',actors=[dict(settled=settled)])
+    receipt=dict(schema='campaign-receipt/7',session=session,outcome='incomplete',driver=driver)
+    evidence=tmp_path/'receipt.json'
+    evidence.write_text(json.dumps(receipt))
+    assert sources.read_end_facts(tmp_path,manifest).final_settled==settled
+    evidence.write_text(json.dumps(dict(receipt,schema='campaign-receipt/8')))
+    with pytest.raises(EvaluationError,match='expected campaign-receipt/7'):
+        sources.read_end_facts(tmp_path,manifest)
+    evidence.write_text(json.dumps(dict(receipt,driver=dict(driver,schema='player-driver/8'))))
+    with pytest.raises(EvaluationError,match='expected player-driver/7'):
+        sources.read_end_facts(tmp_path,manifest)
+    path.write_text(json.dumps(dict(manifest,session='f'*32)))
+    with pytest.raises(EvaluationError,match='not listed'):
         sources.read_manifest(tmp_path)

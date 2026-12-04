@@ -431,11 +431,13 @@ def receipt_uncertain(receipt: dict) -> bool:
 
 def operation_events(operations: Sequence[Operation], end: EndFacts | None = None) -> list[EventRow]:
     """Handoffs and custody stops, which are recorded mechanical facts."""
+    final_settled = (end.final_settled or (end.settled[-1] if end.settled and len(end.settled) == len(end.finishes)
+                                           else {})) if end is not None else {}
     clean_finish = (end is not None and end.normal_native_exit_zero is True and not end.paused
-        and not end.host_finish_failed and bool(end.finishes) and len(end.settled) == len(end.finishes)
+        and not end.host_finish_failed and bool(end.finishes)
         and end.finishes[-1] in ('task_complete', 'external_stop_complete', 'cannot_continue')
         and end.outcome == f'player_{end.finishes[-1]}_unassessed'
-        and end.settled[-1].get('ok') is True and end.settled[-1].get('reason') == end.finishes[-1])
+        and final_settled.get('ok') is True and final_settled.get('reason') == end.finishes[-1])
     # Match the recorded reason without importing the live channel.
     native_eof = 'Native receive failed: Native channel EOF'
     events = []

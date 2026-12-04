@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import stat
 
-from harness.evaluation.core.sources import MANIFEST_SCHEMA
+from harness.evaluation.core.sources import BOARD_MANIFEST_SCHEMAS, MANIFEST_SCHEMA, archive_sessions
 from harness.trace.projection import valid_context
 
 from .curator import read_rooted, rooted_entries
@@ -49,7 +49,11 @@ def snapshots(info):
         return result
     run_dir = info.run_dir
     _, manifest = _document(read_rooted(run_dir, 'manifest.json'))
-    if (not isinstance(manifest, dict) or (manifest.get('schema'), manifest.get('session')) != (MANIFEST_SCHEMA, info.session)
+    if (not isinstance(manifest, dict) or manifest.get('session') != info.session
+            or manifest.get('schema') not in BOARD_MANIFEST_SCHEMAS
+            or (manifest['schema'] != MANIFEST_SCHEMA
+                and ((entry := archive_sessions().get(info.session)) is None
+                     or entry.combination.versions['manifest'] != manifest['schema']))
             or not valid_context(manifest.get('context'))):
         return result
 

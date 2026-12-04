@@ -14,7 +14,7 @@ from tools.player_working_state import empty_working_state
 from tools.source_index import read_board
 
 from harness.computer.protocol import MAX_FRAME_BYTES, ControlError, closed, decode_json, integer, read_json
-from harness.evaluation.core.sources import HOST_SCHEMA, MANIFEST_SCHEMA
+from harness.evaluation.core.sources import DRIVER_SCHEMA, HOST_SCHEMA, MANIFEST_SCHEMA
 from harness.jsonio import file_sha256, strict_loads
 from harness.prepared_app import game_lock_path
 from harness.trace.projection import valid_context
@@ -23,8 +23,11 @@ from tools.run_ledger import validator as ledger_validator
 
 FILES={'route.json','mcp-template.json','context.txt','prompt.txt','target.json','delivered-knowledge.json','source-index.json','working-state.json'}
 FIELDS={'schema','session','source_commit','files','initial_files','native','library','shared_lock','player_store',
-        'host','effort','port','wall_seconds','host_seconds','total_host_seconds','max_hosts','limits','ending_reserve',
+        'host','effort','port','wall_seconds','max_actors','limits','ending_reserve','recovery','curator_drain',
+        'experiment_overlay','lineage_head','spend_authorization',
         'spend_limit_usd','labels','context','private_files','live_knowledge_updates','reflection'}
+BRIDGE_REQUEST_CAPACITY = 65_536
+CLOSEOUT_SECONDS = 30
 #: The curator runner's own directory inside a run directory, and inside that the versions it leaves for
 #: delivery to a running actor when the package sets `live_knowledge_updates`.
 RUNNER_DIRECTORY='curator-runner'
@@ -95,12 +98,12 @@ def labels(value) -> None:
     closed(value,LABEL_FIELDS)
     for name,high in (('arm',40),('start',40),('scenario',80),('lineage',40),('world',40)):
         text=value[name]
-        if text is None and name in ('lineage','world'):continue
+        if text is None:continue
         if type(text) is not str or not 1<=len(text)<=high or PRINTABLE_ASCII.fullmatch(text) is None:
             raise ControlError('Operator label must be 1 to its bound of printable ASCII characters')
     ledger = ledger_validator()
     start_schema = ledger.schema['properties']['start']
-    if not ledger.evolve(schema=start_schema).is_valid(value['start']):
+    if value['start'] is not None and not ledger.evolve(schema=start_schema).is_valid(value['start']):
         raise ControlError('Operator start label must be a valid development run ledger start code')
     if value['admission'] is not None:integer(value['admission'],1,10000)
     if (value['lineage'] is None)!=(value['admission'] is None):
@@ -135,6 +138,29 @@ def preflight(directory: Path) -> tuple[dict,dict,dict]:
     return profile, route, target
 
 
+def lease_bounds(profile: dict) -> None:
+    closed(profile['limits'], {'max_inputs','max_requests','max_frames','max_bytes'})
+    for value in profile['limits'].values():
+        integer(value, 1, 2**40)
+    limits = profile['limits']
+    if limits['max_inputs'] + limits['max_requests'] + 1 > BRIDGE_REQUEST_CAPACITY:
+        raise ControlError('Original input and request limits must leave a native Pause identity')
+    for name, low, high in (('port', 1024, 65535), ('wall_seconds', 60, 86400), ('max_actors', 1, 999)):
+        integer(profile[name], low, high)
+    recovery = profile['recovery']
+    closed(recovery, {'max_consecutive_recoveries','max_lease_recoveries','backoff_seconds'})
+    for name, high in (('max_consecutive_recoveries', 5), ('max_lease_recoveries', 10), ('backoff_seconds', 300)):
+        integer(recovery[name], 0, high)
+    drain = profile['curator_drain']
+    if drain is not None:
+        closed(drain, {'max_seconds','closeout_reserve_seconds'})
+        integer(drain['max_seconds'], 1, 1800)
+        integer(drain['closeout_reserve_seconds'], 10, min(300, profile['wall_seconds'] - CLOSEOUT_SECONDS - 1))
+    for field in ('lineage_head', 'spend_authorization'):
+        if profile[field] is not None:
+            raise ControlError(f'{field} is reserved and must be null')
+
+
 def _preflight(directory: Path) -> tuple[dict, dict, dict, str]:
     directory=directory.resolve(strict=True)
     if not directory.is_relative_to(ROOT/'.runtime/computer-sessions') or directory.is_symlink():
@@ -150,6 +176,7 @@ def _preflight(directory: Path) -> tuple[dict, dict, dict, str]:
     if type(profile['live_knowledge_updates']) is not bool:
         raise ControlError('live_knowledge_updates must be true or false')
     labels(profile['labels'])
+    lease_bounds(profile)
     if not valid_context(profile['context']):
         raise ControlError('Invalid package context axes')
     host_argv(profile['host'])
@@ -203,6 +230,9 @@ def _preflight(directory: Path) -> tuple[dict, dict, dict, str]:
         raise ControlError(f'Unsupported private full knowledge; expected {SCHEMA}')
     if not selection_matches(full.get('selection'), profile):
         raise ControlError('Private knowledge selection differs from the package world, lineage, context or delivered SHA-256')
+    if profile['experiment_overlay'] is not None:
+        from tools.experiment_overlay import validate_binding
+        validate_binding(profile['experiment_overlay'], profile['labels'], units_path, profile['live_knowledge_updates'])
     if profile['live_knowledge_updates']:
         # A newer version is exported whole, so it would deliver what a draw withheld.
         try:
@@ -229,13 +259,6 @@ def _preflight(directory: Path) -> tuple[dict, dict, dict, str]:
     for path in (lock,player):
         if not path.is_absolute() or path!=path.resolve() or not path.is_relative_to(ROOT) or path.is_symlink():
             raise ControlError('Selected mutable store/lock must be canonical and project-local')
-    closed(profile['limits'],{'max_inputs','max_requests','max_frames','max_bytes'})
-    for value in profile['limits'].values():integer(value,1,2**40)
-    for name,low,high in (('port',1024,65535),('wall_seconds',60,86400),('host_seconds',30,86400),
-                         ('total_host_seconds',30,86400),('max_hosts',1,2)):
-        integer(profile[name],low,high)
-    if not profile['host_seconds']<=profile['total_host_seconds']<profile['wall_seconds']-30:
-        raise ControlError('Original host and cleanup horizons do not fit')
     route=read_json(directory/'route.json',1048576)
     if type(route) is not dict or route.get('schema')!=HOST_SCHEMA:
         raise ControlError('Unsupported player host route; old routes are inert history')
@@ -255,7 +278,7 @@ def _preflight(directory: Path) -> tuple[dict, dict, dict, str]:
     reflection_config(profile['reflection'], limit=limit, bound=declared_bound)
     reserve=profile['ending_reserve']
     closed(reserve,{'seconds','inputs','requests','frames','frame_bytes','usd'})
-    bounds=dict(seconds=profile['host_seconds'],
+    bounds=dict(seconds=profile['wall_seconds']-CLOSEOUT_SECONDS,
                 inputs=profile['limits']['max_inputs'],requests=profile['limits']['max_requests'],
                 frames=profile['limits']['max_frames'],frame_bytes=profile['limits']['max_bytes'])
     for name,maximum in bounds.items():integer(reserve[name],1,maximum-1)

@@ -34,6 +34,7 @@ class PlayerClient:
             raise ControlError('Invalid actor capability')
         self.config=value
         self.sealed=False
+        self.stop_requested=False
         self.pending_handoff=None
 
     def _post(self, path: str, value: dict, *, timeout: float = 30., maximum: int = 8*1024*1024,
@@ -51,14 +52,21 @@ class PlayerClient:
         return data if image else decode_json(data,maximum)
 
     def stop(self, reason: str=ADAPTER_CLOSE_REASON) -> dict:
+        self.stop_requested=True
         try:
             return self._post('/api/actor-stop',{'session':self.config['session'],'reason':reason[:600]},timeout=2.)
         except (OSError,ValueError):
             return dict(stop_requested=True,native_pause_confirmed=False,reason='Actor stop sent or unavailable; confirmation unknown')
 
+    def retire(self) -> dict:
+        try:
+            return self._post('/api/actor-retire',{'session':self.config['session']},timeout=2.)
+        except (OSError, ValueError):
+            return self.stop('Idle retirement confirmation unavailable')
+
     def close(self) -> None:
-        if not self.sealed:
-            self.stop()
+        if not self.sealed and not self.stop_requested:
+            self.retire()
 
     def _handoff(self, name, args, value) -> None:
         if name == 'player_handoff':
