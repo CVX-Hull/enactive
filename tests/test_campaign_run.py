@@ -732,6 +732,10 @@ def test_the_store_closes_only_after_input_authority_is_revoked(tmp_path,live):
 @pytest.mark.parametrize('suffix,returncode,native_signals,expected',[
     ('',0,[],'player_task_complete_unassessed'),
     (' READ_CONTROL',0,[],'player_external_stop_complete_unassessed'),
+    (' CANNOT_CONTINUE',0,[],'player_cannot_continue_unassessed'),
+    (' CANNOT_CONTINUE',1,[],'interrupted'),
+    (' CANNOT_CONTINUE',0,['SIGTERM'],'interrupted'),
+    (' CANNOT_CONTINUE',0,['SIGKILL'],'interrupted'),
     ('',1,[],'interrupted'),
     ('',-11,[],'interrupted'),
     ('',0,['SIGTERM'],'interrupted'),
@@ -785,6 +789,9 @@ def test_cli_uses_host_finish_and_owned_native_exit_evidence(tmp_path,monkeypatc
     assert report['input_authority_revoked'] and native_calls==['close']
     actor,=report['driver']['actors']
     assert actor['accounting_complete'] and actor['settled']['ok']==('HOST_FAILURE' not in suffix)
+    if 'CANNOT_CONTINUE' in suffix:
+        assert actor['player_finish']['disposition']=='cannot_continue'
+        assert (directory/'working-state-final.json').is_file()==(code==0)
     if 'READ_CONTROL' in suffix:assert report['driver']['ending_request']['trigger']=='spend'
 
 
@@ -792,7 +799,7 @@ def test_cli_keeps_operator_signal_during_clean_eof_as_interrupted(tmp_path,monk
     from tests.test_campaign_player import driver_case,fence_on_host_settlement
 
     directory,profile=package(tmp_path)
-    host_profile,route,application=driver_case(directory,'Frozen mission')
+    host_profile,route,application=driver_case(directory,'Frozen mission CANNOT_CONTINUE')
     profile.update(host_profile)
     runtime=application.runtime
     runtime.store=Mock()
@@ -834,6 +841,9 @@ def test_cli_keeps_operator_signal_during_clean_eof_as_interrupted(tmp_path,monk
     assert code==1
     assert report['outcome']==report['driver']['outcome']=='interrupted'
     assert report['normal_native_exit_zero'] is True
+    assert report['driver']['actors'][0]['player_finish']['disposition']=='cannot_continue'
+    assert not (directory/'working-state-final.json').exists()
+    assert not (directory/'working-state-provenance.json').exists()
 
 
 @pytest.mark.parametrize('case', ['match', 'changed', 'missing'])

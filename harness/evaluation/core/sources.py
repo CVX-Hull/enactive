@@ -727,6 +727,8 @@ def read_end_facts(run_dir: Path, manifest: dict, *, archived_actors: list[str] 
     host_cleanup = final_actor.get('cleanup')
     host_cleanup = host_cleanup if isinstance(host_cleanup, dict) else {}
     host_failed = (final_actor.get('accounting_complete') is False or final_actor.get('orchestration_error') is not None
+        or any(a.get('receipt_error') is not None or a.get('interruption') is not None for a in actors)
+        or ('outcome' in driver and driver.get('outcome') != receipt.get('outcome'))
         or host_cleanup.get('returncode', 0) != 0 or bool(host_cleanup.get('signals'))
         or host_cleanup.get('process_absent') is False or host_cleanup.get('group_absent') is False)
     return EndFacts(receipt.get('outcome') if isinstance(receipt.get('outcome'), str) else None,

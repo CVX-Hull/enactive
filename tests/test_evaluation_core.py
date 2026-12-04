@@ -204,7 +204,8 @@ class Run:
 
     def step(self, actor: str, kind: str = 'input', actions: list | None = None, frame: F | None = None,
              status: str = 'completed', receipt: str = 'delivered', usage: dict | None = None,
-             request: bool = True, handoff: dict | None = None, pending: bool = False, reason: str = 'fixture') -> str:
+             request: bool = True, handoff: dict | None = None, pending: bool = False, reason: str = 'fixture',
+             receipt_reason: str = 'fixture') -> str:
         self.count += 1
         wall = self.wall()
         operation = f'{0x1000 + self.count:032x}'
@@ -230,7 +231,7 @@ class Run:
                 self.store.put_source(metadata, png, actor)
                 record['source'] = metadata
             self.store.native_result(native, dict(schema='computer-receipt/2', id=native, session=self.session,
-                disposition=receipt, emitted_events=0 if receipt == 'rejected' else 1, reason='fixture', frame=None),
+                disposition=receipt, emitted_events=0 if receipt == 'rejected' else 1, reason=receipt_reason, frame=None),
                 metadata['source_id'] if metadata else None)
         self.records[operation] = record
         if not pending:
@@ -1690,6 +1691,7 @@ def test_censor_reasons(tmp_path, name, options, reason):
 @pytest.mark.parametrize('scenario,expected_stop,expected_censor', [
     ('task_complete', False, 'player_stop'),
     ('external_stop_complete', False, 'budget'),
+    ('cannot_continue', False, 'player_stop'),
     ('interrupted_outcome', True, 'custody'),
     ('missing_returncode', True, 'custody'),
     ('nonzero', True, 'custody'),
@@ -1700,8 +1702,16 @@ def test_censor_reasons(tmp_path, name, options, reason):
     ('provider_error', True, 'custody'),
     ('missing_finish', True, 'custody'),
     ('host_nonzero', True, 'custody'),
+    ('receipt_error', True, 'custody'),
+    ('interruption', True, 'custody'),
+    ('mismatched_driver_outcome', True, 'custody'),
+    ('mismatched_finish_outcome', True, 'custody'),
+    ('mismatched_settlement', True, 'custody'),
     ('wrong_reason', True, 'custody'),
+    ('wrong_receipt_reason', True, 'custody'),
+    ('final_partial', True, 'custody'),
     ('mid_run', True, 'custody'),
+    ('mid_run_partial', True, 'custody'),
     ('operator_pause', True, 'owner_pause'),
 ])
 def test_terminal_native_eof_classifies_custody_without_rewriting_delivery(tmp_path, scenario, expected_stop, expected_censor):
@@ -1713,31 +1723,48 @@ def test_terminal_native_eof_classifies_custody_without_rewriting_delivery(tmp_p
     actor = run.actor()
     run.step(actor, 'input', [key('j')], F('in_play', 3600))
     run.step(actor, 'input', [key('s')], F('menu'))
-    reason = 'Native receive failed: Native channel EOF' if scenario != 'wrong_reason' else 'Native receive failed: Bad header'
-    quit_op = run.step(actor, 'input', [key('y'), dict(type='wait', seconds=2)], status='unknown', receipt='unknown', reason=reason)
-    if scenario == 'mid_run':
+    eof = 'Native receive failed: Native channel EOF'
+    bad_header = 'Native receive failed: Bad header'
+    reason = bad_header if scenario == 'wrong_reason' else eof
+    receipt_reason = bad_header if scenario == 'wrong_receipt_reason' else reason
+    delivery = 'partial' if scenario == 'mid_run_partial' else 'unknown'
+    quit_op = run.step(actor, 'input', [key('y'), dict(type='wait', seconds=2)], status=delivery, receipt=delivery,
+                       reason=reason, receipt_reason=receipt_reason)
+    if scenario == 'final_partial':
+        native = 'quit-partial'
+        run.store.native_intent(quit_op, native)
+        run.store.native_result(native, dict(schema='computer-receipt/2', id=native, session=SESSION,
+            disposition='partial', emitted_events=1, reason='fixture', frame=None), None)
+    if scenario in ('mid_run', 'mid_run_partial'):
         run.step(actor, 'observe', frame=F('menu'))
 
-    disposition = 'external_stop_complete' if scenario == 'external_stop_complete' else 'task_complete'
+    disposition = scenario if scenario in ('external_stop_complete', 'task_complete') else 'cannot_continue'
     control_id = 'c' * 32 if disposition == 'external_stop_complete' else None
     finish = dict(disposition=disposition, control_id=control_id)
     if scenario in ('provider_error', 'missing_finish'):
         finish = None
     if finish:
         run.host[actor].append(run.event(actor, 'player-finish', iso(BASE + 50), report='fixture', **finish))
-    settled = dict(ok=scenario != 'provider_error', reason='provider-error' if scenario == 'provider_error' else disposition,
+    settled_reason = {'provider_error': 'provider-error', 'mismatched_settlement': 'task_complete'}.get(scenario, disposition)
+    settled = dict(ok=scenario != 'provider_error', reason=settled_reason,
         control_id=control_id)
     run.finish(settled=settled)
 
     host = dict(settled=settled, player_finish=finish)
     if scenario == 'host_nonzero':
         host['cleanup'] = dict(returncode=1, signals=[])
+    if scenario == 'receipt_error':
+        host['receipt_error'] = 'OSError'
+    if scenario == 'interruption':
+        host['interruption'] = dict(reason='Input permanently fenced outside accepted host cleanup')
     driver = dict(schema='player-driver/7', actors=[host], ending_request=dict(trigger='spend') if control_id else None)
     native_signals = ['SIGTERM'] if scenario == 'signalled' else []
     returncode = {'nonzero': 1, 'crash': -11}.get(scenario, 0)
     native_cleanup = dict(signals=native_signals) if scenario == 'missing_returncode' else dict(returncode=returncode, signals=native_signals)
-    outcome = ('interrupted' if scenario == 'interrupted_outcome'
-        else f'player_{disposition}_unassessed')
+    outcome = {'interrupted_outcome': 'interrupted', 'mismatched_finish_outcome': 'player_task_complete_unassessed'}.get(
+        scenario, f'player_{disposition}_unassessed')
+    if scenario != 'task_complete':  # Keep one minimal driver fixture without an outcome.
+        driver['outcome'] = 'interrupted' if scenario == 'mismatched_driver_outcome' else outcome
     receipt = dict(schema='campaign-receipt/7', session=SESSION, outcome=outcome, driver=driver,
         cleanup=dict(native=native_cleanup))
     if scenario != 'missing_flag':
@@ -1758,8 +1785,9 @@ def test_terminal_native_eof_classifies_custody_without_rewriting_delivery(tmp_p
     assert metrics['run.infrastructure_loss'].value == int(expected_censor == 'custody')
     assert metrics['custody.stopped'].value is expected_stop
     uncertain = metrics['custody.uncertain_receipts']
-    assert (uncertain.count, uncertain.denominator) == (1, len(inputs.operations))
-    assert uncertain.value == pytest.approx(1 / len(inputs.operations))
+    extra_receipt = int(scenario == 'final_partial')
+    assert (uncertain.count, uncertain.denominator) == (1 + extra_receipt, len(inputs.operations) + extra_receipt)
+    assert uncertain.value == pytest.approx((1 + extra_receipt) / (len(inputs.operations) + extra_receipt))
     if finish:
         assert [event['payload']['reason'] for event in events_of(path, 'run_end')] == [disposition]
 

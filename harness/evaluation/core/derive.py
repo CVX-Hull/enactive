@@ -432,10 +432,12 @@ def receipt_uncertain(receipt: dict) -> bool:
 def operation_events(operations: Sequence[Operation], end: EndFacts | None = None) -> list[EventRow]:
     """Handoffs and custody stops, which are recorded mechanical facts."""
     clean_finish = (end is not None and end.normal_native_exit_zero is True and not end.paused
-        and end.outcome in ('player_task_complete_unassessed', 'player_external_stop_complete_unassessed')
         and not end.host_finish_failed and bool(end.finishes) and len(end.settled) == len(end.finishes)
-        and end.finishes[-1] in ('task_complete', 'external_stop_complete')
+        and end.finishes[-1] in ('task_complete', 'external_stop_complete', 'cannot_continue')
+        and end.outcome == f'player_{end.finishes[-1]}_unassessed'
         and end.settled[-1].get('ok') is True and end.settled[-1].get('reason') == end.finishes[-1])
+    # Match the recorded reason without importing the live channel.
+    native_eof = 'Native receive failed: Native channel EOF'
     events = []
     for index, op in enumerate(operations):
         if op.kind == 'handoff' and op.status == 'sealed' and op.handoff:
@@ -444,9 +446,9 @@ def operation_events(operations: Sequence[Operation], end: EndFacts | None = Non
                 context_sha256=op.handoff.get('context_sha256'))))
         uncertain = [r for r in op.receipts if receipt_uncertain(r)]
         if op.status in ('partial', 'unknown') or uncertain:
-            # Match the recorded reason without importing the live channel.
             if (clean_finish and index == len(operations) - 1 and op.status == 'unknown'
-                    and op.reason == 'Native receive failed: Native channel EOF'):
+                    and op.reason == native_eof
+                    and all(r.get('disposition') == 'unknown' and r.get('reason') == native_eof for r in uncertain)):
                 continue
             events.append(EventRow(op.seq, op.seq, 'custody_stop', 'harness', None, dict(actor=op.actor,
                 cause=op.status if op.status in ('partial', 'unknown') else uncertain[0]['disposition'],

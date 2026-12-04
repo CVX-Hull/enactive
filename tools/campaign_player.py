@@ -712,8 +712,7 @@ def run_hosts(directory: Path,profile: dict,route: dict,application,secret: str,
                 elif settled.get('control_id') is not None or claim.get('control_id') is not None:
                     raise ControlError('Player finish has unrelated external control identity')
                 final_bytes,_=_final_board(target,claim)
-                verify_exit=(native_exit_zero if disposition in ('task_complete','external_stop_complete')
-                    and not stopped.is_set() else None)
+                verify_exit=native_exit_zero if not stopped.is_set() else None
                 interruption=finish_interruption(application.runtime.channel,native_exit_zero=verify_exit)
                 if interruption is not None:
                     record['interruption']=interruption

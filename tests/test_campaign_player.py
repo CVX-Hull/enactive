@@ -287,6 +287,7 @@ if handoff:
     emit(type='settled',ok=True,reason='handoff',requests=1+unpriced,player_requests=1+unpriced-int(reflection),spent_usd=spent,unpriced_requests=unpriced)
 else:
     reason = 'external_stop_complete' if ending else 'task_complete'
+    if 'CANNOT_CONTINUE' in prompt: reason = 'cannot_continue'
     control_id = control['id'] if control else None
     if 'WRONG_CONTROL' in prompt: control_id='f'*32
     failed = 'HOST_FAILURE' in prompt
@@ -966,6 +967,10 @@ def fence_on_host_settlement(monkeypatch,runtime,reason=NATIVE_EOF_REASON):
 @pytest.mark.parametrize('suffix,stop_reason,verified,expected',[
     ('',NATIVE_EOF_REASON,True,'player_task_complete_unassessed'),
     (' READ_CONTROL',NATIVE_EOF_REASON,True,'player_external_stop_complete_unassessed'),
+    (' CANNOT_CONTINUE',NATIVE_EOF_REASON,True,'player_cannot_continue_unassessed'),
+    (' CANNOT_CONTINUE',None,True,'player_cannot_continue_unassessed'),
+    (' CANNOT_CONTINUE',NATIVE_EOF_REASON,False,'interrupted'),
+    (' CANNOT_CONTINUE','Native receive failed: Bad header',True,'interrupted'),
     ('',NATIVE_EOF_REASON,False,'interrupted'),
     (' NO_FINISH',NATIVE_EOF_REASON,True,'interrupted'),
     (' HOST_FAILURE',NATIVE_EOF_REASON,True,'interrupted'),
@@ -974,15 +979,24 @@ def fence_on_host_settlement(monkeypatch,runtime,reason=NATIVE_EOF_REASON):
 ])
 def test_terminal_fence_requires_native_exit_and_an_accepted_finish(tmp_path,monkeypatch,suffix,stop_reason,verified,expected):
     profile,route,application=driver_case(tmp_path,'Frozen mission'+suffix)
-    fence_on_host_settlement(monkeypatch,application.runtime,stop_reason)
+    if stop_reason is not None:fence_on_host_settlement(monkeypatch,application.runtime,stop_reason)
     verify_exit=Mock(return_value=verified)
     result=run_hosts(tmp_path,profile,route,application,'fixture-secret',threading.Event(),time.monotonic()+300,
         native_exit_zero=verify_exit)
     assert result['outcome']==expected,result
-    assert application.runtime.channel.stopped.is_set()
-    if expected=='interrupted':assert result['actors'][0]['interruption']['stop']['reason']==stop_reason
-    else:assert 'interruption' not in result['actors'][0]
-    assert verify_exit.call_count==int(suffix in ('',' READ_CONTROL') and stop_reason==NATIVE_EOF_REASON)
+    if stop_reason is not None:assert application.runtime.channel.stopped.is_set()
+    actor,=result['actors']
+    final=tmp_path/'working-state-final.json'
+    provenance=tmp_path/'working-state-provenance.json'
+    if 'CANNOT_CONTINUE' in suffix:assert actor['player_finish']['disposition']=='cannot_continue'
+    if expected=='interrupted':
+        assert actor['interruption']['stop']['reason']==stop_reason
+        assert not final.exists() and not provenance.exists()
+    else:
+        assert 'interruption' not in actor
+        assert final.read_bytes()==(tmp_path/'actors/001/working-state-final.json').read_bytes()
+        assert json.loads(provenance.read_text())['working_state_sha256']==actor['player_finish']['working_state_sha256']
+    assert verify_exit.call_count==int(suffix in ('',' READ_CONTROL',' CANNOT_CONTINUE') and stop_reason==NATIVE_EOF_REASON)
     if 'READ_CONTROL' in suffix:assert result['ending_request']['trigger']=='spend'
 
 

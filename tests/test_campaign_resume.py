@@ -111,7 +111,7 @@ def rebind(run, receipt, userdir, *, root):
 
 
 @pytest.fixture
-def clean_admission(tmp_path, monkeypatch):
+def clean_admission(tmp_path, monkeypatch, request):
     run, profile = package(tmp_path, world='Wilderness', lineage='Survivor', context={})
     session = profile['session']
     put(run / 'watch-start.json', dict(schema='campaign-watch-start/4', session=session,
@@ -131,7 +131,7 @@ def clean_admission(tmp_path, monkeypatch):
         store.begin(operation, [], 1)
         store.finish(dict(operation, status='completed'))
     store.close()
-    receipt = close_record(run, session, reason='external_stop_complete')
+    receipt = close_record(run, session, reason=getattr(request, 'param', 'external_stop_complete'))
     rebind(run, receipt, userdir, root=tmp_path)
     knowledge_root = tmp_path / '.runtime/knowledge/test'
     repo = Repository(knowledge_root, shadow.GAME)
@@ -195,13 +195,20 @@ def test_resume_builds_preflighted_package_with_exact_three_lane_accounting(tmp_
     assert not (args.out / 'started.json').exists()
 
 
+@pytest.mark.parametrize('clean_admission', ['external_stop_complete', 'cannot_continue'], indirect=True)
 @pytest.mark.parametrize('fault, match', [
     ('newer', 'superseded'), ('duplicate', 'ambiguous'), ('pause', 'terminal coverage'),
     ('unverified', 'terminal coverage'), ('receipt', 'receipt does not establish closure'),
     ('spend', 'complete spend'), ('host', 'did not finish'), ('control', 'control ID'),
+    ('finish', 'did not finish'), ('outcome', 'did not finish'), ('driver-outcome', 'did not finish'),
+    ('earlier-interruption', 'did not finish'), ('earlier-receipt-error', 'did not finish'),
     ('wal', 'nonempty WAL'), ('unknown', 'unknown delivery'), ('partial', 'partial or unknown'),
+    ('earlier-eof', 'partial or unknown.*0001'), ('earlier-partial', 'partial or unknown.*0001'),
+    ('final-eof-partial', 'partial or unknown'),
+    ('save-to-title-eof', 'partial or unknown'),
     ('userdir', 'prepared userdir differs'), ('symlink', 'symlink|symbolic link'),
     ('fingerprint', 'fingerprint digest'), ('provenance', 'working state provenance'),
+    ('board', 'working state differs from the closed finish digest'),
     ('runner', 'runner is not terminal'), ('proxy', 'proxy-start.json'), ('envelope', 'Envelope would reserve'),
     ('admissions', 'admission count'), ('deadline', 'deadline has expired'), ('native', 'normal native exit zero'),
 ])
@@ -215,22 +222,43 @@ def test_resume_refuses_incomplete_evidence(tmp_path, clean_admission, fault, ma
         put(path, dict(read(path), reason='operator_pause' if fault == 'pause' else 'terminal_watch_unverified'))
     elif fault == 'receipt':
         put(args.run / 'receipt.json', dict(receipt, ended_wall=None))
-    elif fault in ('spend', 'host', 'control', 'native'):
+    elif fault in ('spend', 'host', 'control', 'finish', 'outcome', 'driver-outcome',
+                   'earlier-interruption', 'earlier-receipt-error', 'native', 'save-to-title-eof'):
         if fault == 'spend':
             receipt['accounting']['spend_complete'] = False
         elif fault == 'host':
-            receipt['driver']['actors'][-1]['settled']['reason'] = 'cannot_continue'
+            receipt['driver']['actors'][-1]['settled']['reason'] = 'task_complete'
         elif fault == 'control':
             receipt['driver']['actors'][-1]['settled']['control_id'] = 'd' * 32
-        else:
+        elif fault == 'finish':
+            receipt['driver']['actors'][-1]['player_finish']['disposition'] = 'task_complete'
+        elif fault == 'outcome':
+            receipt['outcome'] = 'player_task_complete_unassessed'
+        elif fault == 'driver-outcome':
+            receipt['driver']['outcome'] = receipt['outcome'] = 'player_task_complete_unassessed'
+        elif fault == 'earlier-interruption':
+            receipt['driver']['actors'].insert(0, dict(interruption=dict(reason='custody fence')))
+        elif fault == 'earlier-receipt-error':
+            receipt['driver']['actors'].insert(0, dict(receipt_error='OSError'))
+        elif fault == 'native':
             receipt['normal_native_exit_zero'] = False
+        else:
+            args.persistence_mode = 'save-to-title'
+            receipt['normal_native_exit_zero'] = False
+            receipt['cleanup']['native'] = dict(returncode=-15, signals=['SIGTERM'])
+            make_delivery_fault(args.run, 'unknown', NATIVE_EOF_REASON)
         rebind(args.run, receipt, userdir, root=tmp_path)
     elif fault == 'wal':
         (args.run / 'session.sqlite3-wal').write_bytes(b'not checkpointed')
     elif fault in ('unknown', 'partial'):
-        make_last_delivery(args.run, fault, 'fixture delivery fault')
+        make_delivery_fault(args.run, fault, 'fixture delivery fault')
+    elif fault in ('earlier-eof', 'earlier-partial'):
+        make_delivery_fault(args.run, 'unknown' if fault == 'earlier-eof' else 'partial', NATIVE_EOF_REASON, index=1)
+        make_delivery_fault(args.run, 'unknown', NATIVE_EOF_REASON)
+    elif fault == 'final-eof-partial':
+        make_delivery_fault(args.run, 'unknown', NATIVE_EOF_REASON, extra_disposition='partial')
     elif fault == 'userdir':
-        (userdir / 'new').write_bytes(b'out-of-band file')
+        (userdir / 'checkpoint').write_bytes(b'out-of-band checkpoint bytes')
     elif fault == 'symlink':
         (userdir / 'alias').symlink_to(userdir / 'checkpoint')
     elif fault == 'fingerprint':
@@ -239,6 +267,8 @@ def test_resume_refuses_incomplete_evidence(tmp_path, clean_admission, fault, ma
     elif fault == 'provenance':
         path = args.run / resume.WORKING_STATE_PROVENANCE
         put(path, dict(read(path), kind='telemetry'))
+    elif fault == 'board':
+        (args.run / 'working-state-final.json').write_bytes(serialize_working_state(empty_working_state()))
     elif fault in ('runner', 'proxy'):
         runner = args.run / 'curator-runner'
         put(runner / 'status.json', dict(schema='curator-runner-status/2', session=args.run.name,
@@ -256,14 +286,62 @@ def test_resume_refuses_incomplete_evidence(tmp_path, clean_admission, fault, ma
     assert not args.out.exists()
 
 
-def make_last_delivery(run, status, reason):
+def make_delivery_fault(run, status, reason, *, index=2, extra_disposition=None):
     import sqlite3
     from contextlib import closing
 
     with closing(sqlite3.connect(run / 'session.sqlite3')) as db, db:
-        value, = db.execute('SELECT final_json FROM operations ORDER BY rowid DESC LIMIT 1').fetchone()
-        db.execute('UPDATE operations SET final_json=? WHERE rowid=2', (json.dumps(dict(json.loads(value),
-                                                                                      status=status, reason=reason)),))
+        operation, value = db.execute('SELECT id,final_json FROM operations WHERE rowid=?', (index,)).fetchone()
+        db.execute('UPDATE operations SET final_json=? WHERE id=?',
+                   (json.dumps(dict(json.loads(value), status=status, reason=reason)), operation))
+        session = read(run / 'manifest.json')['session']
+        dispositions = [status, *([extra_disposition] if extra_disposition is not None else [])]
+        for offset, disposition in enumerate(dispositions):
+            native = f'{index + 10 + offset * 100:032x}'
+            delivery = dict(schema='computer-receipt/2', id=native, session=session,
+                            disposition=disposition, emitted_events=0, reason=reason, frame=None)
+            db.execute('INSERT INTO native_intents(id,operation,receipt,timing) VALUES(?,?,?,?)',
+                       (native, operation, json.dumps(delivery), '{}'))
+
+
+def test_resume_refuses_missing_external_stop_control_id(tmp_path, clean_admission):
+    args, _, receipt, userdir, _ = clean_admission
+    receipt['driver']['ending_request'] = None
+    receipt['driver']['actors'][-1]['settled']['control_id'] = None
+    receipt['driver']['actors'][-1]['player_finish']['control_id'] = None
+    rebind(args.run, receipt, userdir, root=tmp_path)
+    with git(), pytest.raises(ValueError, match='control ID'):
+        resume.build_resume(args, root=tmp_path)
+    assert not args.out.exists()
+
+
+@pytest.mark.parametrize('clean_admission', ['cannot_continue'], indirect=True)
+@pytest.mark.parametrize('mode, eof', [('native-exit-zero', True), ('native-exit-zero', False), ('save-to-title', False)])
+def test_resume_accepts_preserved_cannot_continue_finish(tmp_path, clean_admission, mode, eof):
+    from harness.evaluation.core.sources import read_operations
+
+    args, _, receipt, userdir, _ = clean_admission
+    args.persistence_mode = mode
+    if eof:
+        make_delivery_fault(args.run, 'unknown', NATIVE_EOF_REASON)
+    if mode == 'save-to-title':
+        receipt['normal_native_exit_zero'] = False
+        receipt['cleanup']['native'] = dict(returncode=-15, signals=['SIGTERM'])
+        rebind(args.run, receipt, userdir, root=tmp_path)
+    db = args.run / 'session.sqlite3'
+    predecessor_receipt = args.run / 'receipt.json'
+    before = file_sha256(db), predecessor_receipt.read_bytes()
+
+    with git():
+        summary = resume.build_resume(args, root=tmp_path)
+
+    assert summary['persistence_mode'] == mode
+    assert summary['working_state_sha256'] == file_sha256(args.out / 'working-state.json')
+    assert (file_sha256(db), predecessor_receipt.read_bytes()) == before
+    assert read(predecessor_receipt)['driver']['actors'][-1]['player_finish']['disposition'] == 'cannot_continue'
+    if eof:
+        delivery, = read_operations(args.run)[1][-1].receipts
+        assert (delivery['disposition'], delivery['reason']) == ('unknown', NATIVE_EOF_REASON)
 
 
 @pytest.fixture
@@ -365,7 +443,7 @@ def test_verified_resume_frames_only_actor_one_and_preserves_exact_board(tmp_pat
     active_unknown = mode == 'active-unknown'
     args.persistence_mode = 'native-exit-zero' if active_unknown else mode
     if args.persistence_mode == 'native-exit-zero':
-        make_last_delivery(args.run, 'unknown', NATIVE_EOF_REASON)
+        make_delivery_fault(args.run, 'unknown', NATIVE_EOF_REASON)
     else:
         receipt['normal_native_exit_zero'] = False
         receipt['cleanup']['native'] = dict(returncode=-15, signals=['SIGTERM'])
@@ -589,6 +667,7 @@ def test_sealed_1104_resume_replays_verified_closure_and_board_projection(tmp_pa
     assert read(actor / 'frozen.json')['files']['working-state.json'] == digest
 
 
+@pytest.mark.parametrize('clean_admission', ['cannot_continue'], indirect=True)
 @pytest.mark.parametrize('fault, match', [
     ('foreign-predecessor', 'predecessor session differs'),
     ('foreign-successor', 'mismatched resume-summary.json'),
