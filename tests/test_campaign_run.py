@@ -292,6 +292,11 @@ def test_live_knowledge_updates_is_a_required_boolean_that_excludes_withholding(
     (directory/'manifest.json').write_text(json.dumps(profile))
     with patch.object(packages,'ROOT',tmp_path/'study'),git(),patch.object(packages.subprocess,'run'),\
             pytest.raises(ControlError,match='cannot be combined with withholding'):packages.preflight(directory)
+    # A study draw with live_knowledge_updates=False and experiment_overlay=None must also be refused.
+    profile['live_knowledge_updates']=False
+    (directory/'manifest.json').write_text(json.dumps(profile))
+    with patch.object(packages,'ROOT',tmp_path/'study'),git(),patch.object(packages.subprocess,'run'),\
+            pytest.raises(ControlError,match='Study draw requires an experiment_overlay binding'):packages.preflight(directory)
 
 
 @pytest.mark.parametrize('name',['knowledge-full.json','units.json'])

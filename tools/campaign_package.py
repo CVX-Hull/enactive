@@ -230,9 +230,6 @@ def _preflight(directory: Path) -> tuple[dict, dict, dict, str]:
         raise ControlError(f'Unsupported private full knowledge; expected {SCHEMA}')
     if not selection_matches(full.get('selection'), profile):
         raise ControlError('Private knowledge selection differs from the package world, lineage, context or delivered SHA-256')
-    if profile['experiment_overlay'] is not None:
-        from tools.experiment_overlay import validate_binding
-        validate_binding(profile['experiment_overlay'], profile['labels'], units_path, profile['live_knowledge_updates'])
     if profile['live_knowledge_updates']:
         # A newer version is exported whole, so it would deliver what a draw withheld.
         try:
@@ -243,6 +240,18 @@ def _preflight(directory: Path) -> tuple[dict, dict, dict, str]:
                 or 'draw_sha256' in drawn or drawn.get('seed') is not None):
             raise ControlError('live_knowledge_updates cannot be combined with withholding: private/units.json '
                                'records a withholding seed or a study draw')
+    if profile['experiment_overlay'] is not None:
+        from tools.experiment_overlay import validate_binding
+        validate_binding(profile['experiment_overlay'], profile['labels'], units_path, profile['live_knowledge_updates'])
+    else:
+        try:
+            drawn = strict_loads(units_path.read_bytes(), ControlError)
+        except (ValueError, RecursionError) as exc:
+            raise ControlError('Invalid private unit record') from exc
+        if not isinstance(drawn, dict):
+            raise ControlError('Invalid private unit record')
+        if drawn.get('schema') == 'knowledge-units/2' or 'draw_sha256' in drawn:
+            raise ControlError('Study draw requires an experiment_overlay binding')
     for name in ('native','library'):
         closed(profile[name],{'path','sha256'})
         if file_sha256(local_file(profile[name]['path']))!=profile[name]['sha256']:

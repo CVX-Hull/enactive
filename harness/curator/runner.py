@@ -883,6 +883,12 @@ class Runner:
             self._finish('ended', 'deadline-reached')
             return False
         if self.drain is None and self.run_directory is not None and os.path.lexists(self.run_directory/RECEIPT):
+            # Re-read the drain sidecar once more before treating the receipt as a non-drain closeout.
+            self._read_drain()
+        if self.drain is not None and self.clock.monotonic() >= self.drain_end:
+            self._finish('ended', 'deadline-reached')
+            return False
+        if self.drain is None and self.run_directory is not None and os.path.lexists(self.run_directory/RECEIPT):
             # The custodian has ended, with or without a closing marker (one that died writes none).
             self._append(POLLS, dict(row, ended_wall=self.clock.time(), outcome='custodian-ended',
                                      coverage=self.progress()))
