@@ -38,6 +38,7 @@ function forPlayer(event) {
   if (target.closest('input, select, textarea, [contenteditable], #tl, #pause, form, [role="dialog"]')) return false;
   return !(event.key === ' ' && target.closest('button, a, summary, [tabindex]'));
 }
+let boardFocusCount = 0;
 /** The story entry of the step on screen. */
 export const entryOfSeq = seq => store.feed.find(e => e.entry_kind === 'step' && e.seq === seq && e.exact_step) || store.feed.find(e => e.entry_kind === 'step' && e.seq === seq) || null;
 
@@ -48,7 +49,9 @@ function FeedPlayer({run, step}) {
   const following = store.cursor === null && liveRunSelected;
   // A step without a frame shows the newest earlier one, which the line under the stage names as that step's.
   const framed = following || !step ? null : step.source_id ? step : store.steps.slice(0, cursorIndex()).findLast(s => s.source_id) || null;
-  const src = following ? store.control.frameUrl : framed ? framePath(run, framed.source_id) : null;
+  // The live capture belongs to the control session; it paints only while that is the run on screen.
+  const controlMatches = !!store.runId && store.control.status?.session === store.runId;
+  const src = following ? (controlMatches ? store.control.frameUrl : null) : framed ? framePath(run, framed.source_id) : null;
   const canvas = useRef(null), shell = useRef(null);
   const held = store.held, setHeld = value => { if (store.held !== value) set({held: value}); };
   const [scale, setScale] = useState(savedScale);
@@ -60,7 +63,7 @@ function FeedPlayer({run, step}) {
     const source = store.control.frameSource || null;
     const what = following
       ? {following: true, source, session: source && source.session, sourceId: source && source.source_id, latest: store.steps[store.steps.length - 1] || null}
-      : {following: false, seq: framed.seq, wall: framed.wall, sourceId: framed.source_id, session: store.control.status?.session ?? null};
+      : {following: false, seq: framed.seq, wall: framed.wall, sourceId: framed.source_id, session: store.summary?.session ?? run};
     let cancelled = false;
     setFailed(null);
     const image = new Image();
@@ -333,16 +336,19 @@ function AgendaDock({handoffs}) {
 
 function WorkingStateDock() {
   const stepAt = store.steps[cursorIndex()];
-  const seq = stepAt?.seq ?? null;
-  const {state, change} = workingStateAt(seq, store.feed, store.summary);
+  // Following the live capture names the latest verified Board; a scrubbed or recorded frame names its own moment.
+  const live = store.cursor === null && selectedRun()?.state === 'live';
+  const seq = live ? null : stepAt?.seq ?? null;
+  const frame = !live && stepAt ? {seq: stepAt.seq, wall: stepAt.wall} : null;
+  const {state, change} = workingStateAt(seq, store.feed, store.summary, null, frame?.wall);
   const version = versionAt(seq, store.feed);
   const changed = change && changedNodesText(change);
   return html`<section class="dock panel interp" id="working-state-dock" aria-label="Working state">
-    <header><h2>Working state</h2><span class="note num">${seq === null ? '' : `as of step ${seq}`}</span><span class="gap"></span>
+    <header><h2>Working state</h2><span class="note num">${seq === null ? (live ? 'latest' : '') : `as of step ${seq}`}</span><span class="gap"></span>
       ${version ? html`<a class="spill head" id="dock-version" href=${memoryHref(version)}>${version} → Memory</a>` : null}</header>
     <p class="num">${workingStateText(state)}${change ? ` · ${label(change.cause)}` : ''}${changed ? ` · ${changed}` : ''}</p>
     <p class="note" id="watch-reflections">Reflections in this run · ${reflectionsText(store.summary?.working_state)}</p>
-    <${BoardReader} run=${store.runId} key=${store.runId} focus=${store.boardFocus} asOf=${stepAt ? {seq: stepAt.seq, wall: stepAt.wall} : null} />
+    <${BoardReader} run=${store.runId} key=${store.runId} focus=${store.boardFocus} asOf=${frame} />
     <${Disclosure} title="Board commits and reflections" id="watch-board-events" key=${store.runId}>
       ${() => html`<${BoardHistory} run=${store.runId} />`}<//>
   </section>`;
@@ -500,7 +506,7 @@ function StoryFeed() {
               ${canReadBriefing ? html`<button type="button" class="inspect" data-briefing=${entry.briefing.delivery_id} aria-expanded=${expanded}
                 aria-controls=${expanded ? `briefing-${entry.id}` : null} onClick=${() => setBriefing(expanded ? null : entry.id)}>Briefing</button>` : null}
               ${entry.entry_kind === 'working_state' && entry.event === 'working-state-commit' && ['cut', 'reflection'].includes(entry.cause) ? html`<button type="button" class="inspect" data-board-commit=${entry.id}
-                aria-label=${`Open the Board of commit v${entry.version}`} onClick=${() => { set({boardFocus: {actor: entry.actor, version: entry.version, wall: entry.wall}}); setTimeout(() => document.getElementById('working-state-dock')?.scrollIntoView({block: 'nearest'}), 0); }}>Open Board</button>` : null}
+                aria-label=${`Open the Board of commit v${entry.version}`} onClick=${() => { set({boardFocus: {actor: entry.actor, version: entry.version, wall: entry.wall, nonce: ++boardFocusCount}}); setTimeout(() => document.getElementById('working-state-dock')?.scrollIntoView({block: 'nearest'}), 0); }}>Open Board</button>` : null}
               ${version ? html`<a class="inspect" data-version=${version} href=${memoryHref(version)}>${version} → Memory</a>` : null}</div>
             ${expanded ? html`<${CutBriefing} entry=${entry} />` : null}
             ${entry.event === 'working-state-reflection-diagnostic' ? html`<details class="story-reflection">

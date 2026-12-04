@@ -3429,6 +3429,8 @@ def test_persisted_board_snapshots_are_bound_to_opening_handoff_and_finish(tmp_p
     assert [(row['source'], row['version'], row['working_state_sha256']) for row in boards] == [
         ('opening', 0, start_sha), ('actor-opening', 0, start_sha), ('actor-final', 2, middle_sha),
         ('actor-opening', 2, middle_sha), ('actor-final', 4, end_sha), ('admission-final', 4, end_sha)]
+    # The successor's opening is stamped with the predecessor's handoff time, so it never reads as earlier than that.
+    assert boards[3]['wall_time'] == BASE + 20 and boards[1]['wall_time'] is None
     assert '[path withheld]' in boards[-1]['situation'] and boards[-1]['tombstones'] == final['tombstones']
     node, branch, child = boards[-1]['nodes']
     assert (node['priority'], node['group'], node['status'], node['refs']) == ('critical', 'Supplies', 'blocked', handoff['nodes'][0]['refs'])
@@ -3584,3 +3586,91 @@ def test_live_board_commit_response_stays_far_below_the_gateway_cap(tmp_path):
     assert body['commits']['total'] == total and body['commits']['omitted'] == total - len(shown)
     assert [row['commit']['version'] for row in shown] == list(range(total - len(shown) + 1, total + 1))
     assert body['intermediate_commits_without_bytes'] == 0
+
+
+def _board_run(tmp_path, name, commits, *, files=None, extra=None):
+    """One actor with recorded commit events `commits` = [(version, board bytes, digest-or-None)]; returns (client, commit dir)."""
+    from tools.player_working_state import empty_working_state, serialize_working_state
+
+    directory, root = tmp_path / name / 'runs' / name, tmp_path / name / 'root'
+    opening = serialize_working_state(empty_working_state())
+    start_sha = hashlib.sha256(opening).hexdigest()
+    run = Run(directory)
+    a = run.actor()
+    run.step(a, 'input', [key('j')], F('in_play', 3600, fill=1))
+    for version, raw, digest in commits:
+        run.host[a].append(run.event(a, 'working-state-commit', BASE + 10 + version / 100, request_id=f'request-{version}', cause='cut',
+            base_version=version - 1, version=version, cut_count=0, active_count=0, tombstone_count=0, changed_nodes=1,
+            working_state_sha256=digest or hashlib.sha256(raw).hexdigest()))
+    if extra:
+        extra(run, a)
+    run.finish(files={'working-state.json': start_sha})
+    target = directory / 'actors' / '001'
+    (directory / 'working-state.json').write_bytes(opening)
+    (target / 'working-state.json').write_bytes(opening)
+    (target / 'frozen.json').write_text(json.dumps(dict(schema='player-host-inputs/6', actor_id=a, session=SESSION,
+        files={'working-state.json': start_sha})))
+    evaluate(directory, FakeBinding(), root, created_wall=1.0)
+    return TestClient(create_app(Catalog(root, (directory.parent,), data_dir=data_directory(tmp_path / name)))), target / 'working-state-commits'
+
+
+def _live_board(version, situation=None):
+    from tools.player_working_state import empty_working_state, serialize_working_state
+    return serialize_working_state(dict(empty_working_state(), version=version, situation=situation or f'Board {version}.'))
+
+
+def test_working_state_response_is_trimmed_by_serialized_bytes(tmp_path, monkeypatch):
+    from harness.viewer import working_state
+
+    total = 26
+    raws = {version: _live_board(version, '界' * 600 + str(version)) for version in range(1, total + 1)}
+    client, commits = _board_run(tmp_path, 'wide', [(version, raw, None) for version, raw in raws.items()])
+    commits.mkdir()
+    for version, raw in raws.items():
+        (commits / f'v{version}.json').write_bytes(raw)
+    full = client.get('/api/view/run/wide/working-state')
+    assert full.status_code == 200 and len(full.content) < 4 * 1024 * 1024
+    assert full.json()['commits']['shown'] == working_state.COMMIT_SNAPSHOT_LIMIT
+    monkeypatch.setattr(working_state, 'RESPONSE_BYTE_BUDGET', 40_000)
+    response = client.get('/api/view/run/wide/working-state')
+    body = response.json()
+    assert response.status_code == 200 and len(response.content) <= 40_000
+    shown = [row for row in body['snapshots'] if row['source'] == 'commit']
+    assert 0 < len(shown) < working_state.COMMIT_SNAPSHOT_LIMIT == 24
+    assert body['commits']['shown'] == len(shown) and body['commits']['omitted'] == total - len(shown)
+    assert [row['commit']['version'] for row in shown] == list(range(total - len(shown) + 1, total + 1))  # the newest survive
+    assert shown[0]['diff_from_previous']['from_index'] < body['snapshots'].index(shown[0])
+    assert [row['included'] for row in body['commits']['statuses']].count(True) == len(shown)
+
+
+def test_unverified_commits_never_displace_verified_bodies(tmp_path):
+    commits = [(version, _live_board(version), None) for version in range(1, 27)]
+    client, directory = _board_run(tmp_path, 'gaps', commits)
+    directory.mkdir()
+    for version, raw, _ in commits[:2]:
+        (directory / f'v{version}.json').write_bytes(raw)   # v3..v26 are absent
+    body = client.get('/api/view/run/gaps/working-state').json()
+    assert body['commits']['shown'] == 2 and body['commits']['omitted'] == 0 and body['commits']['total'] == 26
+    assert [row['version'] for row in body['snapshots'] if row['source'] == 'commit'] == [1, 2]
+
+
+def test_commit_directory_symlink_mismatched_version_and_repeats(tmp_path):
+    commits = [(1, _live_board(1), None), (2, _live_board(1), hashlib.sha256(_live_board(1)).hexdigest())]  # v1 bytes under a v2 event
+    commits.append((1, _live_board(1), None))                                                                  # the same commit recorded twice
+    client, directory = _board_run(tmp_path, 'odd', commits)
+    directory.mkdir()
+    (directory / 'v1.json').write_bytes(_live_board(1))
+    (directory / 'v2.json').write_bytes(_live_board(1))
+    body = client.get('/api/view/run/odd/working-state').json()
+    assert [(row['version'], row['status']) for row in body['commits']['statuses']] == [(1, 'verified'), (2, 'rejected')]
+    assert [row['commit']['version'] for row in body['snapshots'] if row['source'] == 'commit'] == [1]
+
+    linked, directory = _board_run(tmp_path, 'linked', [(1, _live_board(1), None)])
+    elsewhere = tmp_path / 'elsewhere'
+    elsewhere.mkdir()
+    (elsewhere / 'v1.json').write_bytes(_live_board(1))
+    directory.symlink_to(elsewhere, target_is_directory=True)
+    body = linked.get('/api/view/run/linked/working-state').json()
+    assert [row['status'] for row in body['commits']['statuses']] == ['rejected']
+    assert [row['status'] for row in body['commits']['statuses']] == ['rejected']
+    assert not any(row['source'] == 'commit' for row in body['snapshots'])

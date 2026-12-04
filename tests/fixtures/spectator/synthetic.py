@@ -164,29 +164,63 @@ def board_history(steps):
     return rows
 
 
-def board_snapshots():
-    opening, handoff, final = json.loads((HERE / 'working-state-boards.json').read_text())
+def board_snapshots(steps=None):
+    """The contracted `spectator-view/5` working-state body's snapshots: the opening, each actor's opening, verified
+    intermediate commits (v1 at step 20, v3 at step 90), the handoff board and the final board, stamped with wall times."""
+    return working_state_body(steps)['snapshots']
 
-    def snapshot(board, source, actor=None, actor_index=None, sealed_at=None, diff=None):
+
+def working_state_body(steps=None):
+    opening, handoff, final = json.loads((HERE / 'working-state-boards.json').read_text())
+    steps = steps or []
+
+    def wall(seq):
+        return steps[seq - 1]['wall'] if len(steps) >= seq else None
+
+    def snapshot(board, source, actor=None, actor_index=None, sealed_at=None, wall_time=None, commit=None):
         canonical = json.dumps(board, ensure_ascii=False, separators=(',', ':')).encode()
         nodes = [dict(id=n['id'], title=n['title'], status=n['status'] or 'open', kind='branch' if n['join'] else 'leaf',
             join=n['join'], parent=n['parent'], after=n['after'], retained_after=n['retained_after'],
             retained_children=n['retained_children'], priority=n['band'], group=n['group'], refs=n['refs'],
             stop_when=(n['blocker'] or {}).get('stop_when'), recheck_when=(n['blocker'] or {}).get('recheck_when')) for n in board['nodes']]
-        return dict(source=source, actor=actor, actor_index=actor_index, sealed_at=sealed_at,
+        return dict(source=source, actor=actor, actor_index=actor_index, sealed_at=sealed_at, commit=commit, wall_time=wall_time,
             **{k: board[k] for k in ('schema', 'version', 'cut_count', 'situation', 'tombstones')},
-            nodes=nodes, working_state_sha256=hashlib.sha256(canonical).hexdigest(), diff_from_previous=diff)
+            nodes=nodes, working_state_sha256=hashlib.sha256(canonical).hexdigest(), diff_from_previous=None)
 
-    added = dict(from_index=1, situation_changed=True, added=[dict(id=n['id'], title=n['title']) for n in handoff['nodes']],
-                 removed=[], changed=[])
-    changes = dict(from_index=3, situation_changed=True, added=[dict(id=n['id'], title=n['title']) for n in final['nodes'][1:]],
-        removed=[dict(id='b2', title='Scout the trail')],
-        changed=[dict(id='b1', title='Find drinking water', fields=['after', 'retained_after'])])
-    return [snapshot(opening, 'opening'), snapshot(opening, 'actor-opening', ACTOR, 1),
-        snapshot(handoff, 'actor-final', ACTOR, 1, 'handoff', added),
-        snapshot(handoff, 'actor-opening', ACTOR2, 2, diff=added),
-        snapshot(final, 'actor-final', ACTOR2, 2, 'player-finish', changes),
-        snapshot(final, 'admission-final', ACTOR2, 2, 'player-finish', changes)]
+    def committed(board, actor, index, seq, cause):
+        sha = hashlib.sha256(json.dumps(board, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+        return snapshot(board, 'commit', actor, index, cause, wall(seq), dict(version=board['version'], cause=cause, digest=sha,
+            verification='verified', wall_time=wall(seq)))
+
+    first = dict(opening, version=1, situation='Looking for water.')
+    third = dict(handoff, version=3, cut_count=2, situation='Water is west of the trail; heading back.')
+    items = [snapshot(opening, 'opening'), snapshot(opening, 'actor-opening', ACTOR, 1),
+        committed(first, ACTOR, 1, 20, 'reflection'),
+        snapshot(handoff, 'actor-final', ACTOR, 1, 'handoff', wall(75)),
+        snapshot(handoff, 'actor-opening', ACTOR2, 2, wall_time=wall(75)),
+        committed(third, ACTOR2, 2, 90, 'cut'),
+        snapshot(final, 'actor-final', ACTOR2, 2, 'player-finish', wall(225)),
+        snapshot(final, 'admission-final', ACTOR2, 2, 'player-finish', wall(225))]
+    for number, item in enumerate(items):
+        prior = next((i for i in reversed(range(number)) if items[i]['working_state_sha256'] != item['working_state_sha256']), None)
+        if prior is None:
+            continue
+        old = {n['id']: n for n in items[prior]['nodes']}
+        new = {n['id']: n for n in item['nodes']}
+        named = lambda n: dict(id=n['id'], title=n['title'])
+        item['diff_from_previous'] = dict(from_index=prior, situation_changed=items[prior]['situation'] != item['situation'],
+            added=[named(n) for k, n in new.items() if k not in old], removed=[named(n) for k, n in old.items() if k not in new],
+            changed=[dict(named(n), fields=[f for f, v in n.items() if v != old[k][f]]) for k, n in new.items() if k in old and old[k] != n])
+    rows = [dict(actor=ACTOR, actor_index=1, version=1, cause='reflection', working_state_sha256=items[2]['working_state_sha256'],
+             wall_time=wall(20), status='verified', included=True),
+        dict(actor=ACTOR, actor_index=1, version=2, cause='reflection', working_state_sha256=f'{50:064x}', wall_time=wall(50),
+             status='absent', included=False),
+        dict(actor=ACTOR2, actor_index=2, version=3, cause='cut', working_state_sha256=items[5]['working_state_sha256'],
+             wall_time=wall(90), status='verified', included=True),
+        dict(actor=ACTOR2, actor_index=2, version=4, cause='cut', working_state_sha256=f'{130:064x}', wall_time=wall(130),
+             status='rejected', included=False)]
+    return dict(schema=API, available=True, snapshots=items, intermediate_commits_without_bytes=2,
+        commits=dict(total=4, shown=2, omitted=0, statuses=rows, statuses_omitted=0))
 
 
 def reflection_context(request_id, actor):

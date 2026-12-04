@@ -307,6 +307,23 @@ test('Working state follows the playhead and keeps the knowledge link', {timeout
   } finally { await page.close(); }
 });
 
+test('a scrubbed frame shows the Board recorded at or before it, and a frame before any snapshot shows none', {timeout: 45000}, async () => {
+  const page = await openPage(`${fx.url}#watch`);
+  try {
+    await S.ready(page);
+    await scrub(page, 25);
+    await click(page, '#working-state-dock > .disclosure > summary');
+    await S.until(page, () => document.querySelector('[data-board-asof]'));
+    assert.match(await flat(page, '#working-state-dock'), /version 1 /);
+    assert.equal(await page.$eval('[data-board-source]', node => node.getAttribute('data-board-source')), 'commit');
+    assert.match(await flat(page, '[data-board-asof]'), /Board as of the frame at step 25/);
+    assert.match(await flat(page, '.board-situation'), /Looking for water\./);
+    await scrub(page, 95);
+    await S.until(page, () => /Water is west of the trail; heading back\./.test(document.querySelector('.board-situation')?.innerText || ''));
+    assert.deepEqual(page.problems, []);
+  } finally { await page.close(); }
+});
+
 test('Strategic Board snapshots, reflection details and closed request context work on a phone', {timeout: 45000}, async () => {
   const page = await openPage(`${fx.url}#watch`, {width: 390, height: 800, mobile: true});
   const checkOverflow = async () => assert.equal(await S.overflow(page), 0);
@@ -316,7 +333,7 @@ test('Strategic Board snapshots, reflection details and closed request context w
     await S.ready(page);
     await click(page, `${dock} > .disclosure > summary`);
     await S.until(page, () => document.querySelector('[data-board-sha]'));
-    assert.match(await flat(page, '[data-board-progression]'), /v0 → v2 → v4$/);
+    assert.match(await flat(page, '[data-board-progression]'), /v0 → v1 → v2 → v3 → v4$/);
     assert.match(await flat(page, '[data-board-gap]'), /Mid-actor Board bytes are absent or failed verification for 2 commits/);
     assert.match(await flat(page, '.board-situation'), /The west trail is clear\. <img src=x onerror=window.boardExecuted=true>/);
     assert.equal(await page.evaluate(() => window.boardExecuted), undefined, 'Board text stays inert');
@@ -326,7 +343,7 @@ test('Strategic Board snapshots, reflection details and closed request context w
     assert.match(await flat(page, '[data-board-node="b3"]'), /Plan a route back.*Mark the trailhead/);
     assert.match(await flat(page, '.board-tombstones'), /b2 · Scout the trail · done · cut 2/);
     await click(page, '.board-diff summary');
-    assert.match(await flat(page, '.board-diff'), /since Actor 2 opening · v2.*Added · 2.*Removed · 1.*Changed · 1.*Situation changed.*Water is west/);
+    assert.match(await flat(page, '.board-diff'), /since Actor 2 cut commit · v3.*Added · 2.*Removed · 1.*Changed · 1.*Situation changed.*heading back/);
     await page.select('[aria-label="Board snapshot"]', '0');
     await S.until(page, () => document.querySelector('[data-board-source="opening"]'));
     assert.equal(await flat(page, '.board-situation'), 'At the trailhead.');

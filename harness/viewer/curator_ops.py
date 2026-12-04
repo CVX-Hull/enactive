@@ -227,6 +227,7 @@ def _compact(run_dir, group, label):
     elif deferrals is None and host_end is not None and host_end['reason'] is not None and not saw_429:
         deferrals = 0
     row = dict(id=session_id or _safe(f'{group}:{label}') or label, group=group, label=label, session_id=session_id,
+        key=f'{group}:{label}', summary_present=bool(summary),
         session_kind=_kind(summary, label), window=_fields(summary['window'], ('session', 'actor', 'first', 'last'))
         if isinstance(summary.get('window'), dict) else None,
         coverage=_fields(summary['coverage'], ('session', 'actor', 'last_step'))

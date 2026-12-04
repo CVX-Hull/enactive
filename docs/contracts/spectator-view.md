@@ -57,7 +57,7 @@ connection, timeout, unlisted viewer status or unavailable forwarding slot retur
     `<bundle>/run/manifest.json`.
 
 <a id="spectator-view-api-spectator-view3"></a>
-<a id="spectator-view-api-spectator-view4"></a>
+<a id="spectator-view-api-spectator-view5"></a>
 
 ## Spectator view API (`spectator-view/5`)
 

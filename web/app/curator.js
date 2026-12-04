@@ -72,7 +72,7 @@ function HygieneCard({spend, sessions, runner}) {
 }
 
 // A session still running has no window to record yet; only a settled one without a window is text only.
-const windowText = r => (r.window && r.window !== 'unknown' ? `actor ${String(r.window.actor || '—').slice(0, 8)} · steps ${r.window.first ?? '—'}–${r.window.last ?? '—'}` : r.settled === false ? 'window pending' : 'text only');
+const windowText = r => (r.window && r.window !== 'unknown' ? `actor ${String(r.window.actor || '—').slice(0, 8)} · steps ${r.window.first ?? '—'}–${r.window.last ?? '—'}` : r.summary_present === false || r.settled === false ? 'window pending' : 'text only');
 const verdictText = v => (v && v.total ? [v.published && `${v.published} published`, v.rejected && `${v.rejected} rejected`, v.unchanged && `${v.unchanged} unchanged`].filter(Boolean).join(' · ') : 'none');
 const draftText = d => (d ? [d.created && `${d.created} new`, d.renewed && `${d.renewed} renewed`, d.refused && `${d.refused} refused`].filter(Boolean).join(' · ') || 'none' : '—');
 const outcomeText = r => (r.host_end ? `${label(r.host_end.reason || 'ended')}${r.host_end.ok === false ? ' (failed)' : ''}` : r.session_state ? label(r.session_state) : '—');
@@ -80,10 +80,12 @@ const statusText = r => (r.model_status || []).length ? [...new Set(r.model_stat
 const escalationText = reason => reason === 'consecutive-flex-deferrals' ? 'Consecutive Flex deferrals' : label(reason);
 
 function SessionsTable({sessions, selected, open, omitted}) {
+  // A session keeps its place when its summary arrives and its row ID changes from `group:label` to the sealed session ID.
+  const isSelected = r => selected !== null && selected !== undefined && (selected === r.id || selected === r.key);
   if (!sessions.length) return html`<${Insufficient}>No curator session was recorded for this run.<//>`;
   return html`<div class="scroll"><table class="data" id="cur-sessions"><thead><tr><th>Session</th><th>Kind</th><th>Window</th><th class="num">Duration</th><th class="num">Cost</th><th>Tier</th><th>HTTP</th><th>Verdicts</th><th>Drafts</th><th>Outcome</th></tr></thead>
-    <tbody>${sessions.map(r => html`<tr class=${selected === r.id ? 'sel' : ''} data-session=${r.id}>
-      <td><button type="button" class="link" aria-pressed=${selected === r.id} onClick=${() => open(r.id)}>${r.label || r.id}</button></td>
+    <tbody>${sessions.map(r => html`<tr class=${isSelected(r) ? 'sel' : ''} data-session=${r.id}>
+      <td><button type="button" class="link" aria-pressed=${isSelected(r)} onClick=${() => open(r.id)}>${r.label || r.id}</button></td>
       <td><span class=${`kindbadge ${r.session_kind || 'unknown'}`}>${KINDS[r.session_kind] || 'unknown'}</span></td><td>${windowText(r)}</td>
       <td class="num">${secs(r.wall_seconds)}</td><td class="num">${usd2(r.cost_usd)}${r.settled ? '' : html` <span class="state watch">open</span>`}</td>
       <td>${(r.applied_service_tiers || []).join(', ') || r.requested_service_tier || '—'}
@@ -122,7 +124,7 @@ function SessionDrawer({run, id, close}) {
   // Polled at the tab's own cadence while the run is live or the session is not yet settled; a sealed session is read once.
   const [pending, setPending] = useState(false);
   const {data, error} = useView(runPath(run, `curator/session/${encodeURIComponent(id)}`), store.summary?.live || pending ? 5000 : 0);
-  useEffect(() => { setPending(!!(data && data.session && data.session.settled === false)); }, [data]);
+  useEffect(() => { setPending(!!(data && data.session && (data.session.summary_present === false || data.session.settled === false))); }, [data]);
   useEffect(() => { if (box.current) box.current.querySelector('.drawerclose').focus(); }, [id]);
   useEffect(() => {
     const onKey = event => { const sheet = document.getElementById('sheet'); if (event.key === 'Escape' && !event.defaultPrevented && !(sheet && !sheet.hidden)) { event.preventDefault(); close(); } };

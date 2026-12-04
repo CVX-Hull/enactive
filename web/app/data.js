@@ -294,10 +294,23 @@ export function announce() {
 /* ---------------------------------------------------------------- control events (from control.js) */
 document.addEventListener('enactive:control', event => {
   const before = store.control;
-  store.control = {...before, ok: event.detail.ok, status: event.detail.status};
+  const changed = before.status?.session !== event.detail.status?.session;
+  // A frame captured for another control session is never kept as this one's; each session's own newest frame is remembered
+  // so that returning to it shows it again.
+  const own = frameBySession.get(event.detail.status?.session) || null;
+  store.control = {...before, ok: event.detail.ok, status: event.detail.status,
+    ...(changed ? {frameUrl: own && own.url, frameSource: own && own.source} : {})};
   if (before.ok !== event.detail.ok || before.status?.session !== event.detail.status?.session) { set({}); announce(); }
 });
-document.addEventListener('enactive:frame', event => set({control: {...store.control, frameUrl: event.detail.url, frameSource: event.detail.source}}));
+const frameBySession = new Map();
+document.addEventListener('enactive:frame', event => {
+  const session = event.detail.source?.session;
+  if (session) frameBySession.set(session, event.detail);
+  // A frame of another session than the control status names is remembered, not shown.
+  const current = store.control.status?.session;
+  if (session && current && session !== current) return;
+  set({control: {...store.control, frameUrl: event.detail.url, frameSource: event.detail.source}});
+});
 document.addEventListener('enactive:theme', () => set({themeEpoch: store.themeEpoch + 1}));
 document.dispatchEvent(new CustomEvent('enactive:hello'));
 

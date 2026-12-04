@@ -267,8 +267,8 @@ def make_handler(state: State):
             if sub == 'telemetry':
                 self.json(200, synthetic.telemetry(shown, body, not traced)); return
             if sub == 'working-state':
-                self.json(200, dict(schema=API, available=traced, snapshots=synthetic.board_snapshots() if traced else [],
-                    intermediate_commits_without_bytes=2 if traced else None)); return
+                self.json(200, synthetic.working_state_body(state.steps) if traced else dict(schema=API, available=False, snapshots=[],
+                    intermediate_commits_without_bytes=None, commits=dict(total=0, shown=0, omitted=0, statuses=[], statuses_omitted=0))); return
             if sub == 'working-state/events':
                 rows = synthetic.board_history(shown) if traced else []
                 self.json(200, dict(schema=API, items=rows[after:after + limit],
@@ -376,7 +376,7 @@ def make_handler(state: State):
                     for h in body['handoffs']:
                         h['carried_agenda'] = synthetic.CARRIED
                         h['carry_text'] = None
-                        h['working_state_sha256'] = synthetic.board_snapshots()[2]['working_state_sha256']
+                        h['working_state_sha256'] = next(b for b in synthetic.board_snapshots() if b['source'] == 'actor-final' and b['sealed_at'] == 'handoff')['working_state_sha256']
                 else:
                     body['handoffs'] = []
                 self.json(200, body); return
