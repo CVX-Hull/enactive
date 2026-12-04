@@ -128,11 +128,12 @@ compact row. Four run tabs organize one selected run:
   Session drawers show proxy accounting, draft actions and links to recorded
   published versions in Memory. While the run is live and the curator runner is
   not `stopped`, `ended`, `failed` or `error`, an open drawer polls when the
-  session is unsettled or lacks a summary. Without a recorded window, an
-  unsettled session shows "window pending" only while the run is live and the
-  runner is active; otherwise a missing summary reads "summary missing" (as does
-  a settled session with no summary) and a closed-out unsettled session reads
-  "window unrecorded".
+  session is unsettled or lacks a summary. Without a recorded window, a missing
+  summary reads "window pending" while the run is live, the runner is active and
+  the session is unsettled, and "summary missing" otherwise; an unsettled
+  session with a summary reads "window pending" while live and active and
+  "window unrecorded" once the run or runner has stopped (a settled session with
+  a summary and no window reads "text only").
   Runner Flex fields shown are the recorded ones; an escalation or cooldown policy
   the status does not record is labelled "not recorded". Links name their run.
 - **Diagnostics** shows Pause conditions, player and reflection spend and cache

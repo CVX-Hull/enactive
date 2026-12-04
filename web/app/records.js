@@ -154,7 +154,7 @@ function BoardSnapshots({run, handoff, asOf = null, focus = null, view = null}) 
   if (!data) return html`<${Waiting} store=${store} what="Board snapshots" error=${error} />`;
   const snapshots = data.snapshots || [];
   const progression = snapshots.filter((board, i) => board.working_state_sha256 !== snapshots[i - 1]?.working_state_sha256);
-  if (!snapshots.length) return html`<${Insufficient}>No verified Board snapshot is available.<//>`;
+  if (!snapshots.length && !focus) return html`<${Insufficient}>No verified Board snapshot is available.<//>`;
   const carried = handoff ? snapshots.findIndex(board => board.source === 'actor-final' && board.sealed_at === 'handoff'
     && board.actor === handoff.actor && board.working_state_sha256 === handoff.working_state_sha256) : -1;
   // A commit opened from Continuity names its own Board, whatever frame the story placed it on; when its body is absent or
@@ -189,7 +189,7 @@ function BoardSnapshots({run, handoff, asOf = null, focus = null, view = null}) 
         ? `The Board commit v${focus.version} is outside the status window, so its verification status is unknown${board ? '; showing the nearest verified Board' : ''}.`
         : `The Board commit v${focus.version} has no verified bytes${board ? '; showing the nearest verified Board' : ''}.`}
       <button type="button" class="btn" onClick=${() => { setChoice(null); set({boardFocus: null}); }}>Follow the playhead</button></p>` : null}
-    <p class="note" data-board-progression>Persisted progression · ${progression.map(item => `v${item.version}`).join(' → ')}</p>
+    ${progression.length ? html`<p class="note" data-board-progression>Persisted progression · ${progression.map(item => `v${item.version}`).join(' → ')}</p>` : null}
     ${data.snapshots_omitted > 0 ? html`<p class="note" data-board-snapshots-omitted>${plural(data.snapshots_omitted, 'older lifecycle Board snapshot')} omitted for response size.</p>` : null}
     ${data.intermediate_commits_without_bytes > 0 ? html`<p class="note" data-board-gap>Mid-actor Board bytes are absent or failed verification for ${plural(data.intermediate_commits_without_bytes, 'commit')} (${withoutBytes.map(row => `v${row.version} ${row.status}`).join(', ') || 'see the commit list'}). Those commits are not shown as snapshots.</p>` : null}
     ${data.commits?.omitted > 0 ? html`<p class="note" data-board-omitted>${plural(data.commits.omitted, 'older verified commit')} had the body omitted for response size (the digests stay in the commit list); the newest ${data.commits.shown} are shown.</p>` : null}
@@ -199,10 +199,10 @@ function BoardSnapshots({run, handoff, asOf = null, focus = null, view = null}) 
       : `Board as of ${frameLabel} (${clockTime(asOf.wall * 1000)})${typeof board.wall_time === 'number' ? ` · recorded ${clockTime(board.wall_time * 1000)}` : ''}.`}
       ${newer ? ` A later ${boardSource(newer).toLowerCase()} is not shown for this frame.` : ''}</p>` : null}
     ${board ? null : html`<p class="note" data-board-none>${focus
-      ? 'No other verified Board snapshot is available for this Continuity focus.'
+      ? (snapshots.length ? 'No other verified Board snapshot is available for this Continuity focus.' : 'No verified Board snapshot is available for this Continuity focus.')
       : `No verified Board snapshot at or before ${asOf ? frameLabel : 'this frame'}.`}${newer ? ` A later ${boardSource(newer).toLowerCase()} is not shown for this frame.` : ''}</p>`}
     <label class="board-select">Snapshot <select aria-label="Board snapshot" value=${String(index)} onChange=${e => setChoice({key: snapshotKey(snapshots[Number(e.currentTarget.value)]), nonce: focus?.nonce ?? null})}>
-      ${board ? null : html`<option value="-1" disabled>No snapshot at this frame</option>`}
+      ${board ? null : html`<option value="-1" disabled>${focus ? 'No snapshot for this focus' : 'No snapshot at this frame'}</option>`}
       ${snapshots.map((item, i) => html`<option key=${`${item.source}-${item.actor_index}-${item.version}-${i}`} value=${String(i)}>${boardLabel(item)}</option>`)}
     </select></label>
     ${board ? html`<div class="board-snapshot" data-board-source=${board.source}>
