@@ -198,7 +198,9 @@ function BoardSnapshots({run, handoff, asOf = null, focus = null, view = null}) 
       ? `This Board was recorded at ${clockTime(board.wall_time * 1000)}, after ${frameLabel} (${clockTime(asOf.wall * 1000)}).`
       : `Board as of ${frameLabel} (${clockTime(asOf.wall * 1000)})${typeof board.wall_time === 'number' ? ` · recorded ${clockTime(board.wall_time * 1000)}` : ''}.`}
       ${newer ? ` A later ${boardSource(newer).toLowerCase()} is not shown for this frame.` : ''}</p>` : null}
-    ${board ? null : html`<p class="note" data-board-none>No verified Board snapshot at or before ${asOf ? frameLabel : 'this frame'}.${newer ? ` A later ${boardSource(newer).toLowerCase()} is not shown for this frame.` : ''}</p>`}
+    ${board ? null : html`<p class="note" data-board-none>${focus
+      ? 'No other verified Board snapshot is available for this Continuity focus.'
+      : `No verified Board snapshot at or before ${asOf ? frameLabel : 'this frame'}.`}${newer ? ` A later ${boardSource(newer).toLowerCase()} is not shown for this frame.` : ''}</p>`}
     <label class="board-select">Snapshot <select aria-label="Board snapshot" value=${String(index)} onChange=${e => setChoice({key: snapshotKey(snapshots[Number(e.currentTarget.value)]), nonce: focus?.nonce ?? null})}>
       ${board ? null : html`<option value="-1" disabled>No snapshot at this frame</option>`}
       ${snapshots.map((item, i) => html`<option key=${`${item.source}-${item.actor_index}-${item.version}-${i}`} value=${String(i)}>${boardLabel(item)}</option>`)}
