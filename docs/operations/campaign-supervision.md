@@ -158,11 +158,14 @@ This does not qualify another OS or hostile-process isolation.
 When `curator_drain` is configured, the custodian publishes a drain request only
 after a planned stop with no stop signal, a present `curator-read.lock`,
 successful store closure, revoked input, verified native absence, quiescent
-deciding hosts and a matching session. The guardian waits only while an active
-curator runner exists and the drain request is valid, bounded by the session's
-drain deadline and closeout reserve. The gateway continues to accept the
-original Pause signal during this wait. Pause immediately signals the runner,
-whose interruption unwinds its owned sandbox process group.
+deciding hosts and a matching session. The guardian enters the drain wait only
+after the custodian exits with verified terminal coverage and a planned outcome,
+an active curator runner is still running, and the drain request is valid; it
+stops waiting at the earliest of the request's drain deadline, `max_seconds`
+from the start of the wait, and the original custody deadline minus
+`closeout_reserve_seconds`. The gateway continues to accept the original Pause
+signal during this wait. Pause immediately signals the runner, whose
+interruption unwinds its owned sandbox process group.
 
 On unplanned stop, signal, startup or supervision failure, custodian/gateway termination
 is requested before bounded waits. Every launched child, including the viewer and Mac

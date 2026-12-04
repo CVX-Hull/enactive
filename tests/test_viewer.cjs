@@ -449,7 +449,10 @@ test('a scrubbed frame shows the Board recorded at or before it, and a frame bef
               nodes: [], tombstones: [], working_state_sha256: conflictSha, diff_from_previous: null,
               commit: {version: 4, cause: 'cut', digest: conflictSha, verification: 'verified', wall_time: 1793941480}},
           ],
-          commits: {total: 1, shown: 1, omitted: 0, statuses: [], statuses_omitted: 0},
+          commits: {total: 2, shown: 1, omitted: 0, statuses: [
+            {actor: actor2, actor_index: 2, version: 4, cause: 'cut', working_state_sha256: conflictSha, wall_time: 1793941480, status: 'verified', included: true},
+            {actor: actor2, actor_index: 2, version: 4, cause: 'cut', working_state_sha256: 'c'.repeat(64), wall_time: null, status: 'absent', included: false},
+          ], statuses_omitted: 0},
         })});
       }
       req.continue();
@@ -480,7 +483,9 @@ test('a scrubbed frame shows the Board recorded at or before it, and a frame bef
         return req.respond({status: 200, contentType: 'application/json', body: JSON.stringify({
           schema: 'spectator-view/5', available: true, snapshots_omitted: 0,
           intermediate_commits_without_bytes: 1, snapshots: [],
-          commits: {total: 1, shown: 0, omitted: 0, statuses: [], statuses_omitted: 0},
+          commits: {total: 1, shown: 0, omitted: 0, statuses: [
+            {actor: actor2, actor_index: 2, version: 4, cause: 'cut', working_state_sha256: 'c'.repeat(64), wall_time: null, status: 'absent', included: false},
+          ], statuses_omitted: 0},
         })});
       }
       req.continue();
@@ -494,6 +499,7 @@ test('a scrubbed frame shows the Board recorded at or before it, and a frame bef
     }, actor2);
     await S.until(zeroSnapshotsPage, () => document.querySelector('[data-board-focus]') && document.querySelector('[data-board-none]'));
     assert.equal(await zeroSnapshotsPage.$('[data-board-source]'), null);
+    assert.equal(await zeroSnapshotsPage.$('[data-board-progression]'), null);
     const zeroFocus = await flat(zeroSnapshotsPage, '[data-board-focus]');
     assert.match(zeroFocus, /has no verified bytes\./);
     assert.doesNotMatch(zeroFocus, /showing the nearest verified Board/);
