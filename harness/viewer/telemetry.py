@@ -136,6 +136,7 @@ class HostProjection:
     actors: tuple[str, ...] = ()
     directories: dict[str, str] = field(default_factory=dict)  # `actors/NNN` directory name -> actor ID
     lines: dict[str, int] = field(default_factory=dict)        # actor ID -> its index in directory order
+    actor_started: dict[str, float] = field(default_factory=dict)  # actor ID -> earliest recorded event wall time
     responses: list[Response] = field(default_factory=list)
     by_request: dict[tuple[str, str], Response] = field(default_factory=dict)
     calls: list[ToolCall] = field(default_factory=list)
@@ -676,6 +677,9 @@ def project(actors: list[tuple[str, str, tuple[HostEvent, ...]]], untraced: tupl
         host_telemetry = (events[0].fields.get('telemetry_version')
             if events and events[0].type == 'host-start' and type(events[0].fields.get('telemetry_version')) is int else None)
         out.telemetry_versions[actor] = host_telemetry
+        walls = [e.wall for e in events if e.wall is not None]
+        if walls:
+            out.actor_started[actor] = min(walls)
         background = background_requests(events)
         logical = {request: (identifier(e.fields.get('logical_request_id')) or request) for e in events
                    if e.type == 'request-start' if (request := identifier(e.fields.get('request_id'))) is not None

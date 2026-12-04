@@ -3672,5 +3672,92 @@ def test_commit_directory_symlink_mismatched_version_and_repeats(tmp_path):
     directory.symlink_to(elsewhere, target_is_directory=True)
     body = linked.get('/api/view/run/linked/working-state').json()
     assert [row['status'] for row in body['commits']['statuses']] == ['rejected']
-    assert [row['status'] for row in body['commits']['statuses']] == ['rejected']
     assert not any(row['source'] == 'commit' for row in body['snapshots'])
+
+
+def test_working_state_conflicting_duplicate_marks_do_not_hide_verified_bytes(tmp_path):
+    raw = _live_board(1, 'Verified after bad duplicate.')
+    good_sha = hashlib.sha256(raw).hexdigest()
+    bad_sha = 'f' * 64
+    client, directory = _board_run(tmp_path, 'conflict', [(1, raw, bad_sha), (1, raw, good_sha), (1, raw, good_sha)])
+    directory.mkdir()
+    (directory / 'v1.json').write_bytes(raw)
+    body = client.get('/api/view/run/conflict/working-state').json()
+    assert [(row['version'], row['working_state_sha256'], row['status'], row['included']) for row in body['commits']['statuses']] == [
+        (1, bad_sha, 'rejected', False), (1, good_sha, 'verified', True)]
+    commits = [row for row in body['snapshots'] if row['source'] == 'commit']
+    assert len(commits) == 1 and commits[0]['working_state_sha256'] == good_sha
+    assert body['intermediate_commits_without_bytes'] == 1
+
+
+def test_working_state_lifecycle_snapshots_respect_response_byte_budget(tmp_path):
+    from harness.viewer import working_state
+    from tools.player_working_state import empty_working_state, serialize_working_state
+
+    directory, root = tmp_path / 'many' / 'runs' / 'many', tmp_path / 'many' / 'root'
+    # Build schema-valid Unicode Boards (~25 KiB UTF-8, ~50 KiB JSON-escaped) across 48 actors.
+    def big_board(version):
+        blocker = dict(stop_when='界' * 60, recheck_when='界' * 60)
+        nodes = [dict(id=f'b{i}', rev=1, title='界' * 60 + f'-{version}-{i}', parent=None, join=None, status='blocked',
+            band='committed', group=None, after=[], blocker=blocker, refs=[], retained_after=[], retained_children=[],
+            terminal_cut=None) for i in range(1, 25)]
+        return serialize_working_state(dict(empty_working_state(), version=version, next_id=25,
+            situation='界' * 400 + str(version), nodes=nodes))
+
+    opening = big_board(0)
+    start_sha = hashlib.sha256(opening).hexdigest()
+    run = Run(directory)
+    actors_data = []
+    for idx in range(1, 49):
+        actor = run.actor()
+        run.step(actor, 'input', [key('j')], F('in_play', 3600 + idx, fill=1))
+        a_open = big_board(idx)
+        a_final = big_board(idx + 100)
+        final_sha = hashlib.sha256(a_final).hexdigest()
+        event_kind = 'player-finish' if idx == 48 else 'handoff'
+        run.host[actor].append(run.event(actor, event_kind, BASE + 100 + idx, request_id=f'r-{idx}', working_state_sha256=final_sha))
+        actors_data.append((f'{idx:03d}', actor, a_open, a_final))
+    run.finish(files={'working-state.json': start_sha})
+    (directory / 'working-state.json').write_bytes(opening)
+    for dirname, actor, a_open, a_final in actors_data:
+        target = directory / 'actors' / dirname
+        (target / 'working-state.json').write_bytes(a_open)
+        (target / 'working-state-final.json').write_bytes(a_final)
+        (target / 'frozen.json').write_text(json.dumps(dict(schema='player-host-inputs/6', actor_id=actor, session=SESSION,
+            files={'working-state.json': hashlib.sha256(a_open).hexdigest()})))
+    evaluate(directory, FakeBinding(), root, created_wall=1.0)
+    client = TestClient(create_app(Catalog(root, (directory.parent,), data_dir=data_directory(tmp_path / 'many'))))
+    response = client.get('/api/view/run/many/working-state')
+    assert response.status_code == 200
+    assert len(response.content) <= working_state.RESPONSE_BYTE_BUDGET < 4 * 1024 * 1024
+    body = response.json()
+    assert body['snapshots_omitted'] > 0 and len(body['snapshots']) >= 1
+    assert body['snapshots'][-1]['source'] == 'actor-final' and body['snapshots'][-1]['actor_index'] == 48
+    for pos, item in enumerate(body['snapshots']):
+        if item['diff_from_previous'] is not None:
+            assert 0 <= item['diff_from_previous']['from_index'] < pos
+
+
+def test_working_state_successor_opening_uses_recorded_actor_start_after_recovery(tmp_path):
+    directory, root = tmp_path / 'rec' / 'runs' / 'rec', tmp_path / 'rec' / 'root'
+    opening = _live_board(0, 'Opening.')
+    recovered = _live_board(1, 'Recovered successor opening.')
+    start_sha, rec_sha = hashlib.sha256(opening).hexdigest(), hashlib.sha256(recovered).hexdigest()
+    run = Run(directory)
+    a1 = run.actor()
+    run.step(a1, 'input', [key('j')], F('in_play', 3600, fill=1))
+    # Pre-dispatch failure: actor 1 has no terminal handoff/finish mark; actor 2 starts later with no Board commits yet.
+    a2 = run.actor()
+    run.host[a2].append(run.event(a2, 'request-start', BASE + 50.0, request_id='req-a2'))
+    run.finish(files={'working-state.json': start_sha})
+    (directory / 'working-state.json').write_bytes(opening)
+    for dirname, actor, raw, sha in (('001', a1, opening, start_sha), ('002', a2, recovered, rec_sha)):
+        target = directory / 'actors' / dirname
+        (target / 'working-state.json').write_bytes(raw)
+        (target / 'frozen.json').write_text(json.dumps(dict(schema='player-host-inputs/6', actor_id=actor, session=SESSION,
+            files={'working-state.json': sha})))
+    evaluate(directory, FakeBinding(), root, created_wall=1.0)
+    client = TestClient(create_app(Catalog(root, (directory.parent,), data_dir=data_directory(tmp_path / 'rec'))))
+    body = client.get('/api/view/run/rec/working-state').json()
+    openings = [row for row in body['snapshots'] if row['source'] == 'actor-opening']
+    assert [(row['actor_index'], row['wall_time']) for row in openings] == [(1, None), (2, BASE + 50.0)]

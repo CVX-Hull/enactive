@@ -5,7 +5,7 @@ import {store, set, framePath, selectedRun, setCursorIndex, setCursorSeq, cursor
   recordedPage, runPath, useView, memoryHref} from './data.js';
 import {findingText, vitalBadges} from './supervise.js';
 import {Inspector} from './inspector.js';
-import {BoardHistory, BoardReader, BriefingText, ReflectionDetails} from './records.js';
+import {BoardHistory, BoardReader, BriefingText, ReflectionDetails, snapshotAt} from './records.js';
 import {isAlertEntry, isReadTool, isKnowledgeTool, toolLabel, cutTone, uncoveredCut, deliveryWord, deliveryTone, deltaChips,
   agendaAt, agendaDiffs, versionAt, cutsUpTo, actorNumbers, sourceReadText, hasWorkingState, workingStateAt, workingStateText,
   workingStateLabel, changedNodesText, reflectionsText} from './continuity.js';
@@ -44,7 +44,7 @@ export const entryOfSeq = seq => store.feed.find(e => e.entry_kind === 'step' &&
 
 /** The game feed (#435). Each frame is decoded before it replaces the last one, so the picture never blanks as frames
  *  arrive. Hold freezes this view only: it sends nothing to the run and is unrelated to the custody Pause. */
-function FeedPlayer({run, step}) {
+function FeedPlayer({run, step, onShown}) {
   const liveRunSelected = selectedRun()?.state === 'live';
   const following = store.cursor === null && liveRunSelected;
   // A step without a frame shows the newest earlier one, which the line under the stage names as that step's.
@@ -57,6 +57,8 @@ function FeedPlayer({run, step}) {
   const [scale, setScale] = useState(savedScale);
   const [shown, setShown] = useState(null);
   const [failed, setFailed] = useState(null);
+  useEffect(() => { onShown?.(shown); }, [shown, onShown]);
+  useEffect(() => () => { onShown?.(null); }, [onShown]);
   useEffect(() => {
     if (!src || held) return undefined;
     // What this frame is, fixed now: a newer frame arriving during the decode must not relabel it.
@@ -334,21 +336,43 @@ function AgendaDock({handoffs}) {
       : html`<p class="note" id="agenda-empty">Agenda empty (0 threads · ${plural(cuts, 'cut')})${unused ? ' — player_agenda unused' : ''}</p>`}</section>`;
 }
 
-function WorkingStateDock() {
+function WorkingStateDock({displayed}) {
   const stepAt = store.steps[cursorIndex()];
-  // Following the live capture names the latest verified Board; a scrubbed or recorded frame names its own moment.
-  const live = store.cursor === null && selectedRun()?.state === 'live';
-  const seq = live ? null : stepAt?.seq ?? null;
-  const frame = !live && stepAt ? {seq: stepAt.seq, wall: stepAt.wall} : null;
+  const liveRun = selectedRun()?.state === 'live';
+  const following = store.cursor === null && liveRun && !store.held;
+  // Both the dock header and the Board reader align to the frame actually painted on the canvas: when a step has no
+  // frame, fails to decode, or Hold freezes the picture, the Board stays with the pixels on screen.
+  const currentSession = store.summary?.session ?? store.runId;
+  const paintedHistory = displayed && !displayed.following && displayed.session === currentSession;
+  const paintedHeldLive = store.held && displayed?.following && displayed.latest;
+  const framed = following || !stepAt ? null : stepAt.source_id ? stepAt : store.steps.slice(0, cursorIndex()).findLast(s => s.source_id) || stepAt;
+  const live = following && (!displayed || displayed.following);
+  const frame = live ? null
+    : paintedHistory ? {seq: displayed.seq, wall: displayed.wall}
+    : paintedHeldLive ? {seq: displayed.latest.seq, wall: displayed.latest.wall}
+    : framed ? {seq: framed.seq, wall: framed.wall} : null;
+  const seq = live ? null : frame?.seq ?? null;
+  const boardView = useView(runPath(store.runId, 'working-state'), store.summary?.live ? 5000 : 0);
   const {state, change} = workingStateAt(seq, store.feed, store.summary, null, frame?.wall);
   const version = versionAt(seq, store.feed);
   const changed = change && changedNodesText(change);
+  const snapshots = boardView.data?.snapshots || [];
+  const covered = new Set(snapshots.map(item => item.working_state_sha256));
+  const commitRow = change && (boardView.data?.commits?.statuses || []).find(r => r.actor === change.actor
+    && r.version === change.version && r.working_state_sha256 === change.working_state_sha256);
+  const unverifiedTrace = !!(boardView.data?.available && change && !covered.has(change.working_state_sha256)
+    && (!commitRow || commitRow.status !== 'verified'));
+  const alignedIdx = frame && typeof frame.wall === 'number' ? snapshotAt(snapshots, frame.wall) : snapshots.length - 1;
+  const verifiedBoard = snapshots[alignedIdx] || null;
+  const traceNote = unverifiedTrace
+    ? ` · recorded trace metadata (bytes ${commitRow?.status || 'unverified'}${verifiedBoard ? `; verified Board v${verifiedBoard.version}` : ''})`
+    : '';
   return html`<section class="dock panel interp" id="working-state-dock" aria-label="Working state">
     <header><h2>Working state</h2><span class="note num">${seq === null ? (live ? 'latest' : '') : `as of step ${seq}`}</span><span class="gap"></span>
       ${version ? html`<a class="spill head" id="dock-version" href=${memoryHref(version)}>${version} → Memory</a>` : null}</header>
-    <p class="num">${workingStateText(state)}${change ? ` · ${label(change.cause)}` : ''}${changed ? ` · ${changed}` : ''}</p>
+    <p class="num">${workingStateText(state)}${change ? ` · ${label(change.cause)}` : ''}${changed ? ` · ${changed}` : ''}${traceNote}</p>
     <p class="note" id="watch-reflections">Reflections in this run · ${reflectionsText(store.summary?.working_state)}</p>
-    <${BoardReader} run=${store.runId} key=${store.runId} focus=${store.boardFocus} asOf=${frame} />
+    <${BoardReader} run=${store.runId} key=${store.runId} focus=${store.boardFocus} asOf=${frame} view=${boardView} />
     <${Disclosure} title="Board commits and reflections" id="watch-board-events" key=${store.runId}>
       ${() => html`<${BoardHistory} run=${store.runId} />`}<//>
   </section>`;
@@ -506,7 +530,7 @@ function StoryFeed() {
               ${canReadBriefing ? html`<button type="button" class="inspect" data-briefing=${entry.briefing.delivery_id} aria-expanded=${expanded}
                 aria-controls=${expanded ? `briefing-${entry.id}` : null} onClick=${() => setBriefing(expanded ? null : entry.id)}>Briefing</button>` : null}
               ${entry.entry_kind === 'working_state' && entry.event === 'working-state-commit' && ['cut', 'reflection'].includes(entry.cause) ? html`<button type="button" class="inspect" data-board-commit=${entry.id}
-                aria-label=${`Open the Board of commit v${entry.version}`} onClick=${() => { set({boardFocus: {actor: entry.actor, version: entry.version, wall: entry.wall, nonce: ++boardFocusCount}}); setTimeout(() => document.getElementById('working-state-dock')?.scrollIntoView({block: 'nearest'}), 0); }}>Open Board</button>` : null}
+                aria-label=${`Open the Board of commit v${entry.version}`} onClick=${() => { set({boardFocus: {actor: entry.actor, version: entry.version, wall: entry.wall, sha: entry.working_state_sha256, nonce: ++boardFocusCount}}); setTimeout(() => document.getElementById('working-state-dock')?.scrollIntoView({block: 'nearest'}), 0); }}>Open Board</button>` : null}
               ${version ? html`<a class="inspect" data-version=${version} href=${memoryHref(version)}>${version} → Memory</a>` : null}</div>
             ${expanded ? html`<${CutBriefing} entry=${entry} />` : null}
             ${entry.event === 'working-state-reflection-diagnostic' ? html`<details class="story-reflection">
@@ -520,11 +544,13 @@ function StoryFeed() {
 /* ---------------------------------------------------------------- the tab */
 export function Watch() {
   const s = store.summary, run = store.runId;
+  const [shown, setShown] = useState(null);
+  useEffect(() => { setShown(null); }, [run]);
   const handoffs = useView(run ? runPath(run, 'handoffs') : null, s && s.live ? 10000 : 0);
   if (!s) return html`<section class="watchgrid" data-view="watch" aria-label="Watch"><${Panel} title="Watch" span="s12"><${Waiting} store=${store} what="the run" /><//></section>`;
   const step = store.steps[cursorIndex()];
   const list = handoffs.data ? handoffs.data.handoffs : [];
   return html`<section class="watchgrid" data-view="watch" data-wide=${store.feedWide ? 'yes' : 'no'} aria-label="Watch">
-    <div class="watchleft"><${FeedPlayer} key=${run} run=${run} step=${step} /><${Timeline} />${hasWorkingState(store.summary) ? html`<${WorkingStateDock} />` : store.summary?.agenda ? html`<${AgendaDock} handoffs=${list} />` : null}</div>
+    <div class="watchleft"><${FeedPlayer} key=${run} run=${run} step=${step} onShown=${setShown} /><${Timeline} />${hasWorkingState(store.summary) ? html`<${WorkingStateDock} displayed=${shown} />` : store.summary?.agenda ? html`<${AgendaDock} handoffs=${list} />` : null}</div>
     <div class="watchright"><${StoryFeed} /><${Inspector} handoffs=${list} /></div></section>`;
 }

@@ -318,10 +318,61 @@ test('a scrubbed frame shows the Board recorded at or before it, and a frame bef
     assert.equal(await page.$eval('[data-board-source]', node => node.getAttribute('data-board-source')), 'commit');
     assert.match(await flat(page, '[data-board-asof]'), /Board as of the frame at step 25/);
     assert.match(await flat(page, '.board-situation'), /Looking for water\./);
+    // Step 75 has no frame of its own, so the canvas shows step 74: dock and Board both stay on step 74, not the step 75 handoff.
+    await scrub(page, 75);
+    await S.until(page, () => /as of step 74/.test(document.getElementById('working-state-dock')?.innerText || ''));
+    assert.match(await flat(page, '[data-board-asof]'), /Board as of the frame at step 74/);
+    assert.match(await flat(page, '#working-state-dock'), /recorded trace metadata \(bytes absent; verified Board v1\)/);
     await scrub(page, 95);
     await S.until(page, () => /Water is west of the trail; heading back\./.test(document.querySelector('.board-situation')?.innerText || ''));
+    // Verify snapshotAt excludes untimed successor openings and returns -1 before any timed snapshot.
+    const checked = await page.evaluate(async () => {
+      const {snapshotAt} = await import('/app/records.js');
+      const onlyLater = [{source: 'commit', version: 1, wall_time: 100}];
+      const withUntimedSuccessor = [
+        {source: 'opening', version: 0, wall_time: null},
+        {source: 'actor-opening', actor_index: 1, version: 0, wall_time: null},
+        {source: 'actor-opening', actor_index: 2, version: 1, wall_time: null},
+      ];
+      return {beforeAll: snapshotAt(onlyLater, 50), untimedSuccessor: snapshotAt(withUntimedSuccessor, 50)};
+    });
+    assert.deepEqual(checked, {beforeAll: -1, untimedSuccessor: 1});
     assert.deepEqual(page.problems, []);
   } finally { await page.close(); }
+
+  // A frame earlier than every verified snapshot renders the empty state cleanly with zero crash, and an omitted
+  // Continuity status row reports unknown verification and falls back to the clicked commit's own time.
+  const emptyPage = await openPage(`${fx.url}#watch`);
+  try {
+    await emptyPage.setRequestInterception(true);
+    emptyPage.on('request', req => {
+      if (new URL(req.url()).pathname.endsWith('/working-state')) {
+        return req.respond({status: 200, contentType: 'application/json', body: JSON.stringify({
+          schema: 'spectator-view/5', available: true, snapshots_omitted: 1, intermediate_commits_without_bytes: 0,
+          snapshots: [{source: 'commit', actor: '001', actor_index: 1, sealed_at: 'cut', wall_time: 1793941100,
+            schema: 'player-working-state/1', version: 1, cut_count: 1, situation: 'Later verified Board.',
+            nodes: [], tombstones: [], working_state_sha256: 'a'.repeat(64), diff_from_previous: null,
+            commit: {version: 1, cause: 'cut', digest: 'a'.repeat(64), verification: 'verified', wall_time: 1793941100}}],
+          commits: {total: 405, shown: 1, omitted: 0, statuses: [], statuses_omitted: 5},
+        })});
+      }
+      req.continue();
+    });
+    await emptyPage.reload();
+    await S.ready(emptyPage);
+    await scrub(emptyPage, 10);
+    await click(emptyPage, '#working-state-dock > .disclosure > summary');
+    await S.until(emptyPage, () => document.querySelector('[data-board-none]'));
+    assert.match(await flat(emptyPage, '[data-board-none]'), /No verified Board snapshot at or before this frame \(step 10\)/);
+    assert.match(await flat(emptyPage, '[data-board-snapshots-omitted]'), /1 older lifecycle Board snapshot omitted for response size/);
+    assert.equal(await emptyPage.$('[data-board-source]'), null);
+    // Open Board on an older commit whose status row was omitted: reports unknown verification and uses its wall time.
+    await emptyPage.click('#story-agenda');
+    await S.until(emptyPage, () => document.querySelector('[data-board-commit]'));
+    await emptyPage.click('[data-board-commit]');
+    await S.until(emptyPage, () => document.querySelector('[data-board-focus]')?.innerText.includes('verification status is unknown'));
+    assert.deepEqual(emptyPage.problems, []);
+  } finally { await emptyPage.close(); }
 });
 
 test('Strategic Board snapshots, reflection details and closed request context work on a phone', {timeout: 45000}, async () => {
@@ -665,7 +716,9 @@ test('Curator: operations, sessions with a detail drawer, honest limits and run-
     await S.until(page, () => !document.querySelector('#cur-session-drawer'));
     await page.click('[data-session="fixture:002-166-205-0123abcd"] button');
     await S.until(page, () => document.querySelector('#cur-proxy dd')?.innerText.includes('HTTP 200'));
-    assert.match(await flat(page, '#cur-session-drawer'), /Kind Window.*Proxy HTTP responses 8 × HTTP 200.*Pending reservation \$0\.00/);
+    assert.match(await flat(page, '[data-session="fixture:002-166-205-0123abcd"]'), /summary missing/, 'a stopped run without summary.json is not labelled window pending');
+    assert.doesNotMatch(await flat(page, '[data-session="fixture:002-166-205-0123abcd"]'), /window pending/);
+    assert.match(await flat(page, '#cur-session-drawer'), /Kind Window Window summary missing.*Proxy HTTP responses 8 × HTTP 200.*Pending reservation \$0\.00/);
     assert.match(await flat(page, '#cur-ledger'), /fixture\/curator-model 200 — \$0\.01 flex not recorded/);
     assert.doesNotMatch(await flat(page, '#cur-session-drawer'), /0E-8|pending_reserved_usd|Proxy none/);
     assert.deepEqual(page.problems, []);

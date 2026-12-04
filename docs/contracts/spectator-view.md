@@ -164,14 +164,19 @@ by version, its `actor-final`, and a final `admission-final`. Commit snapshots
 appear before any terminal event exists, so a live run shows its Board as it changes.
 
 `commits` reports every recorded cut and reflection commit: `total`, `shown`,
-`omitted` (verified commits whose body is withheld to bound the response; only the
-newest 24 carry a body, keeping the reply far below the gateway's 4 MiB cap),
-and `statuses`, each row `{actor, actor_index, version, cause, working_state_sha256, wall_time,
-status, included}` with `status` `verified`, `absent` (no file) or `rejected`
-(a symlink, a digest mismatch or non-canonical or invalid bytes), capped at 400 rows with
-`statuses_omitted`. `intermediate_commits_without_bytes` counts commits that are
-`absent` or `rejected` and whose digest no verified snapshot carries, or is null
-without a trace.
+`omitted` (verified commits whose body is withheld to bound the response; at most the
+newest 24 carry a body, and the serialized response stays within its byte budget below
+the gateway's 4 MiB cap), and `statuses`, each row `{actor, actor_index, version, cause,
+working_state_sha256, wall_time, status, included}` with `status` `verified`, `absent`
+(no file) or `rejected` (a symlink, a digest mismatch or non-canonical or invalid bytes),
+capped at 400 rows with `statuses_omitted`. Identical `(version, working_state_sha256)`
+repeats collapse to one row; conflicting digests for the same actor and version are each
+checked against the file so a bad mark cannot hide verified bytes and the conflict stays
+visible. When lifecycle snapshots alone still exceed the response byte budget, the oldest
+lifecycle snapshots are omitted first, `snapshots_omitted` counts them, and diffs are
+computed on the surviving list. Successor `actor-opening` snapshots carry the predecessor's terminal handoff wall time when present, or else the successor's earliest recorded trace wall time. `intermediate_commits_without_bytes`
+counts commits that are `absent` or `rejected` and whose digest no verified snapshot
+carries, or is null without a trace.
 
 The full event history uses offset paging and exposes `items`, `next` and
 `total`. A reflection outcome or diagnostic keeps its own event row. When

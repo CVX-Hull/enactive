@@ -59,7 +59,7 @@ def _serialized_size(payload):
 
 
 def snapshots(info):
-    result = dict(available=False, snapshots=[], intermediate_commits_without_bytes=None,
+    result = dict(available=False, snapshots=[], snapshots_omitted=0, intermediate_commits_without_bytes=None,
         commits=dict(total=0, shown=0, omitted=0, statuses=[], statuses_omitted=0))
     if info.run_dir is None:
         return result
@@ -89,23 +89,32 @@ def snapshots(info):
         (mark for marks in commit_marks.values() for mark in marks), key=lambda m: (m.wall is None, m.wall or 0, m.actor_index, m.line)))}
 
     # Pass one: read and verify every byte source once; nothing here depends on which bodies the response keeps.
-    actors, statuses, bodies, verified = [], [], {}, set()
+    actors, statuses, bodies, verified, lifecycle_digests = [], [], {}, set(), set()
+    if opening is not None:
+        lifecycle_digests.add(opening['working_state_sha256'])
     previous_wall = None
     for directory, actor in host.directories.items():
         if not directory.isascii() or not directory.isdecimal() or len(directory) != 3:
             continue
         index = int(directory)
         own_walls = [mark.wall for mark in host.working_state_events if mark.actor == actor and mark.wall is not None]
-        begun = previous_wall if previous_wall is not None else (min(own_walls) if own_walls and actors else None)
-        entry = dict(actor=actor, index=index, begun=begun, opening=actor_board_input(run_dir, directory, actor, info.session, MANIFEST_SCHEMA),
-                     commits=[], final=None)
+        started = host.actor_started.get(actor)
+        begun = (previous_wall if previous_wall is not None else started if started is not None
+                 else min(own_walls) if own_walls else None) if actors else None
+        actor_open = actor_board_input(run_dir, directory, actor, info.session, manifest['schema'])
+        if actor_open is not None:
+            lifecycle_digests.add(actor_open['working_state_sha256'])
+        entry = dict(actor=actor, index=index, begun=begun, opening=actor_open, commits=[], final=None)
         present = _intermediate_files(run_dir, directory)
+        # Collapse identical (version, digest) repeats; conflicting digests for the same version are each checked against the
+        # file so a bad mark cannot hide a matching verified commit and the conflict stays visible in `commits.statuses`.
         seen = set()
         for mark in sorted(commit_marks.get(actor, ()), key=lambda m: (m.fields['version'], m.line)):
             fields = mark.fields
-            if fields['version'] in seen:
-                continue  # a repeated record of the same commit is one commit
-            seen.add(fields['version'])
+            pair = (fields['version'], fields['working_state_sha256'])
+            if pair in seen:
+                continue
+            seen.add(pair)
             name = f"v{fields['version']}.json"
             board = None
             if present is None:
@@ -127,12 +136,17 @@ def snapshots(info):
         terminal = terminals.get(actor)
         if terminal is not None:
             expected, event = terminal.fields['working_state_sha256'], terminal.fields['event']
-            entry['final'] = (bound_working_state(run_dir, ('actors', directory, 'working-state-final.json'), expected), event, terminal.wall)
+            final_board = bound_working_state(run_dir, ('actors', directory, 'working-state-final.json'), expected)
+            if final_board is not None:
+                lifecycle_digests.add(final_board['working_state_sha256'])
+            entry['final'] = (final_board, event, terminal.wall)
             admission = None
             if event == 'player-finish' and actor == host.actors[-1] and provenance == dict(
                     schema='player-working-state-provenance/1', session=info.session, actor_id=actor, actor_index=index,
                     kind='finish', working_state_sha256=expected) and type(provenance['actor_index']) is int:
                 admission = bound_working_state(run_dir, ('working-state-final.json',), expected)
+                if admission is not None:
+                    lifecycle_digests.add(admission['working_state_sha256'])
             entry['admission'] = admission
             previous_wall = terminal.wall
         actors.append(entry)
@@ -140,27 +154,52 @@ def snapshots(info):
     # The newest verified commits keep their bodies; only verified candidates count toward the limit.
     candidates = sorted(bodies.values(), key=lambda item: order[id(item[2])])
     keep = [item[0] for item in candidates[-COMMIT_SNAPSHOT_LIMIT:]]
+    covered = verified | lifecycle_digests
 
-    def build(kept):
-        items = []
-        _append(items, opening, 'opening')
+    def lifecycle_records():
+        records = []
+        if opening is not None:
+            records.append((opening, 'opening', {}))
         for entry in actors:
-            _append(items, entry['opening'], 'actor-opening', actor=entry['actor'], actor_index=entry['index'], wall_time=entry['begun'])
-            for row in entry['commits']:
-                if any(row is other for other in kept):
-                    _append(items, bodies[id(row)][1], 'commit', actor=entry['actor'], actor_index=entry['index'], sealed_at=row['cause'],
-                        wall_time=row['wall_time'], commit=dict(version=row['version'], cause=row['cause'], digest=row['working_state_sha256'],
-                                                              verification='verified', wall_time=row['wall_time']))
+            if entry['opening'] is not None:
+                records.append((entry['opening'], 'actor-opening',
+                                dict(actor=entry['actor'], actor_index=entry['index'], wall_time=entry['begun'])))
             if entry['final'] is not None:
                 board, event, wall = entry['final']
-                _append(items, board, 'actor-final', actor=entry['actor'], actor_index=entry['index'], sealed_at=event, wall_time=wall)
+                if board is not None:
+                    records.append((board, 'actor-final',
+                                    dict(actor=entry['actor'], actor_index=entry['index'], sealed_at=event, wall_time=wall)))
                 if entry.get('admission') is not None:
-                    _append(items, entry['admission'], 'admission-final', actor=entry['actor'], actor_index=entry['index'],
-                        sealed_at='player-finish', wall_time=wall)
+                    records.append((entry['admission'], 'admission-final',
+                                    dict(actor=entry['actor'], actor_index=entry['index'], sealed_at='player-finish', wall_time=wall)))
+        return records
+
+    lifecycle = lifecycle_records()
+
+    def build(kept, drop_lifecycle=0):
+        kept_ids = {id(row) for row in kept}
+        items = []
+        if drop_lifecycle == 0:
+            _append(items, opening, 'opening')
+            for entry in actors:
+                _append(items, entry['opening'], 'actor-opening', actor=entry['actor'], actor_index=entry['index'], wall_time=entry['begun'])
+                for row in entry['commits']:
+                    if id(row) in kept_ids:
+                        _append(items, bodies[id(row)][1], 'commit', actor=entry['actor'], actor_index=entry['index'], sealed_at=row['cause'],
+                            wall_time=row['wall_time'], commit=dict(version=row['version'], cause=row['cause'], digest=row['working_state_sha256'],
+                                                                  verification='verified', wall_time=row['wall_time']))
+                if entry['final'] is not None:
+                    board, event, wall = entry['final']
+                    _append(items, board, 'actor-final', actor=entry['actor'], actor_index=entry['index'], sealed_at=event, wall_time=wall)
+                    if entry.get('admission') is not None:
+                        _append(items, entry['admission'], 'admission-final', actor=entry['actor'], actor_index=entry['index'],
+                            sealed_at='player-finish', wall_time=wall)
+        else:
+            for board, source, kwargs in lifecycle[drop_lifecycle:]:
+                _append(items, board, source, **kwargs)
         for row in statuses:
-            row['included'] = any(row is other for other in kept)
-        covered = verified | {item['working_state_sha256'] for item in items}
-        return dict(result, snapshots=items, available=True,
+            row['included'] = id(row) in kept_ids
+        return dict(result, snapshots=items, snapshots_omitted=drop_lifecycle, available=True,
             intermediate_commits_without_bytes=sum(row['status'] != 'verified' and row['working_state_sha256'] not in covered for row in statuses),
             commits=dict(total=len(statuses), shown=sum(row['included'] for row in statuses),
                 omitted=sum(row['status'] == 'verified' and not row['included'] for row in statuses),
@@ -168,8 +207,17 @@ def snapshots(info):
 
     payload = build(keep)
     while keep and _serialized_size(payload) > RESPONSE_BYTE_BUDGET:
-        keep = keep[1:]  # the oldest kept body goes first; diffs and counts are recomputed from what remains
+        keep = keep[1:]  # the oldest kept commit body goes first; diffs and counts are recomputed from what remains
         payload = build(keep)
+    if _serialized_size(payload) > RESPONSE_BYTE_BUDGET and len(lifecycle) > 1:
+        lo, hi = 1, len(lifecycle) - 1
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if _serialized_size(build([], mid)) <= RESPONSE_BYTE_BUDGET:
+                hi = mid
+            else:
+                lo = mid + 1
+        payload = build([], lo)
     return payload
 
 

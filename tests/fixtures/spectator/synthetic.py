@@ -219,7 +219,7 @@ def working_state_body(steps=None):
              wall_time=wall(90), status='verified', included=True),
         dict(actor=ACTOR2, actor_index=2, version=4, cause='cut', working_state_sha256=f'{130:064x}', wall_time=wall(130),
              status='rejected', included=False)]
-    return dict(schema=API, available=True, snapshots=items, intermediate_commits_without_bytes=2,
+    return dict(schema=API, available=True, snapshots=items, snapshots_omitted=0, intermediate_commits_without_bytes=2,
         commits=dict(total=4, shown=2, omitted=0, statuses=rows, statuses_omitted=0))
 
 
@@ -472,7 +472,8 @@ def curator_sessions(steps: list[dict]) -> list[dict]:
             ('w-002-76-160', 'admission', 165, (76, 160), '0.32', False, [200], 0, None)]
     for label, kind, seq, window, usd, settled, statuses, deferrals, end in plan:
         step = by.get(seq, steps[-1])
-        rows.append(dict(id=f'session-{label}', group='001' if seq <= HANDOFF else '002', label=label, session_id=f'session-{label}', session_kind=kind,
+        group = '001' if seq <= HANDOFF else '002'
+        rows.append(dict(id=f'session-{label}', key=f'{group}:{label}', summary_present=True, group=group, label=label, session_id=f'session-{label}', session_kind=kind,
             window=dict(session='fixture-run', actor='001' if window and window[1] <= HANDOFF else '002', first=window[0], last=window[1]) if window else None,
             coverage=dict(session='s01', actor='001', last_step=window[1]) if window else None, started_wall=step['wall'], wall_seconds=42.5 + seq / 10,
             run_state='live', session_state='failed' if end else 'ended', stopped_by_cap=False, requested_service_tier='flex', requests=len(statuses) * 3,
@@ -532,7 +533,7 @@ QA_SESSION = '002-166-205-0123abcd'
 
 def interrupted_session() -> dict:
     ledger = [dict(model='fixture/curator-model', status=200, charged='0.005', applied_service_tier='flex', latency_ms=None)] * 8
-    session = dict(id=f'fixture:{QA_SESSION}', label=QA_SESSION, session_id=None, session_kind='admission',
+    session = dict(id=f'fixture:{QA_SESSION}', key=f'fixture:{QA_SESSION}', summary_present=False, label=QA_SESSION, session_id=None, session_kind='admission',
         model_status=[200], cost_usd='0.04', settled=False, unsettled_requests=1,
         verdicts_summary=dict(total=0, published=0, unchanged=0, rejected=0), drafts_summary=dict(created=0, renewed=0, refused=0))
     detail = dict(session, tokens={}, tool_calls={}, sandbox={}, verdicts=[], drafts={},
