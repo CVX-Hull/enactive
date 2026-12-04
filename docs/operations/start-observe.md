@@ -106,13 +106,14 @@ stores. For a sealed admission,
 point `--runs` to the parent of its package and use a session-named copy of its
 Core 4 final evaluation files under a separate evaluation root. In the redesigned
 browser, **Watch** opens the selected run's screen, timeline and Story Feed.
-Use **Memory** for knowledge, **Curator** for runner progress and grooming, and
+Use **Memory** for knowledge, **Curator** for runner progress and Sleep consolidation, and
 **Diagnostics** for spend and request telemetry.
 
-To include what an admission's boundary grooming spent, add `--curator-grooming FILE` with
-its `grooming-summary.json`. It is shown only for the run that receipt names; without it
-**Diagnostics** says that grooming is recorded outside the admission and marks the combined
-figure partial. Name the package directory itself, not a symlink to it: the viewer
+To include a closed Wake range's Sleep consolidation summary, add `--sleep-consolidation FILE`
+with its `sleep-summary.json` (`sleep-consolidation/1`). It is shown only for runs listed in
+that receipt's closed `wake_range.sessions`; without it **Diagnostics** says Sleep consolidation
+is recorded outside the admission and marks the combined figure partial. Retired
+`curator-boundary-grooming/2` receipts are rejected as `unsupported`. Name the package directory itself, not a symlink to it: the viewer
 [opens a package's files](../contracts/spectator-view.md#host-telemetry-and-curator-spend)
 without following one.
 

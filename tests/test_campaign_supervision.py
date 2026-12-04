@@ -34,7 +34,7 @@ def test_gateway_passes_viewer_routing_errors_as_json(tmp_path):
             assert response.status == code and gateway.state['view']['paths'][-1] == path
             assert response.getheader('Content-Type') == 'application/json'
             body = json.loads(data)
-            assert data == upstream.content and body['error'] == error and body['schema'] == 'spectator-view/5'
+            assert data == upstream.content and body['error'] == error and body['schema'] == 'spectator-view/6'
 
 
 def markers(directory, *, deadline=200):

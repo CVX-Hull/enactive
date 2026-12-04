@@ -4,8 +4,8 @@
 
 With `--run`, a background thread evaluates the live run incrementally into its `live` store under `--root`
 about once a second. Without it, the viewer only reads the stores already under `--root`. With `--curator-runner-status FILE`, the
-spectator's Curator view reads the curator runner's `status.json` read-only at each request. With `--curator-grooming
-FILE`, the run that receipt names shows what its boundary grooming spent.
+spectator's Curator view reads the curator runner's `status.json` read-only at each request. With `--sleep-consolidation
+FILE`, any run in that receipt's closed Wake range shows its Sleep consolidation summary.
 """
 from __future__ import annotations
 

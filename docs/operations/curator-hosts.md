@@ -89,14 +89,16 @@ Node tests: `cd tools/curator_host && npm test`.
 **What a session is.**
 - `run.mjs --config FILE` runs in the workspace. The system prompt is
   [`prompt.md`](../../tools/curator_host/prompt.md); the first user message is `brief.md`.
-  Both admission and grooming use game-neutral instructions and treat facts as hypotheses.
-  The host selects the grooming instructions with `SessionConfig.grooming_brief`, pointing
-  to [`grooming.md`](../../tools/curator_host/grooming.md). The
+  Both admission and interleaved hygiene use game-neutral instructions and treat facts as
+  hypotheses. The host selects the hygiene instructions with
+  `SessionConfig.grooming_brief`, pointing to
+  [`grooming.md`](../../tools/curator_host/grooming.md) (keeping historical
+  `session_kind: "grooming"` readability for hygiene passes). The
   [curator contract](../contracts/curator.md#admission-and-grooming) owns session
-  inputs, responsibilities and publication rules. The shadow CLI runs admission sessions,
-  and with `--groom` a grooming session after each whole admission that publishes, on the
-  same repository and under the same caps (not with windows); it has no live trigger
-  (live runs use the [live curator runner](campaign-run.md#live-knowledge-updates)).
+  inputs, responsibilities and publication rules. The shadow CLI runs admission sessions
+  and refuses retired `--groom`/`--groom-only` flags; live runs use the
+  [live curator runner](campaign-run.md#live-knowledge-updates), and inter-session
+  consolidation uses the Sleep runner below.
 - The frozen configuration is `curator-host/2`: model, effort, `service_tier` (`default` or `flex`),
   optional `text_only` mode (for interleaved hygiene passes, omitting `view_frame` and using zero
   retries), request and wall limits, and image cap (`max_context_images`, up to `16`, with zero
@@ -238,8 +240,8 @@ Flex tier and its automatic provider pin, set `"flex_escalation": {}` to opt in.
 The three closed keys let the operator set the deferral threshold (`after_deferrals`,
 default 3) and shorten the cooldown (`cooldown_windows` and `cooldown_seconds`,
 default and maximum 2 and 600). Each escalated session freezes the arm's
-`default` route. This includes eligible interleaved hygiene. Boundary grooming
-starts from the frozen configuration's base tier. [Live runner configuration](../contracts/curator.md#live-runner-configuration)
+`default` route. This includes eligible interleaved hygiene.
+[Live runner configuration](../contracts/curator.md#live-runner-configuration)
 
 **SSE capacity settlement.** The proxy releases a reservation only for an
 identity-encoded HTTP 200 SSE response that reaches EOF with clean accounting
@@ -366,51 +368,51 @@ The kernel also limits each process to 1,800 CPU seconds, 64 MiB per file and 25
   the per-file limit alone. Between two checks a session can pass the bound by what it
   writes in a tenth of a second.
 
-## Post-admission boundary grooming
+<a id="post-admission-boundary-grooming"></a>
 
-After a live admission closes and its trace store is sealed, run one grooming
-session with the same configuration file that started its curator runner.
+## Inter-session Sleep consolidation
 
-The command requires a `spend-authorization/1` envelope, either supplied explicitly
-or pinned by the run. It refuses to start a proxy until the grooming cap is reserved
-for that lineage. A sealed proxy close-out settles that slice. Missing or unsettled
-close-out keeps the cap pending. The boundary command and summary remain in use
-until Sleep consolidation replaces them.
+After a closed non-overlapping Wake range ends, run Sleep consolidation to produce or
+prune lineage-pinned `operational-notes/1` artifacts and measure offline Wake Error Token
+Density. Boundary grooming (`tools/curator_host/groom.py`, `curator-boundary-grooming/2`)
+and `shadow.py --groom`/`--groom-only` are retired; `session_kind: "grooming"` readability
+and live interleaved `hygiene` stay intact.
+
+Model-backed Sleep consolidation requires both `--config CONFIG` and a `spend-authorization/1`
+envelope (`--spend-authorization AUTHORIZATION`), reserving and settling under `lane: "sleep"`.
+Deterministic offline verification uses `--candidate-notes FILE` with `$0` spend.
 
 ```sh
-.venv/bin/python -m tools.curator_host.groom --run RUN --config CONFIG --out OUT \
-  --spend-authorization AUTHORIZATION [--cap-usd USD]
+.venv/bin/python -m tools.curator_host.sleep --runs RUN [RUN ...] --out OUT \
+  --config CONFIG --spend-authorization AUTHORIZATION [--cap-usd USD] [--runtime-root PATH]
 ```
 
-`RUN` is the directory containing `session.sqlite3`. It must match the configured
-repository's last published admission (`CONFIG` supplies `knowledge_root`). Choose a
-fresh `OUT` inside `.runtime`, outside both the knowledge worktree and `RUN`. Use
-`--runtime-root PATH` if the runner used a different runtime root. The grooming cap
-defaults to `session_cap_usd` if set, or `cap_usd` from `CONFIG`. `--cap-usd USD`
-overrides that cap for this session.
+`RUN` paths must be closed, canonical Wake sessions from one `(world, lineage)` in strictly
+increasing admission order that do not overlap any already-consolidated range in
+`.runtime/lineages/<lineage_key>/sleep-ranges.json`. `OUT` must be a fresh directory inside
+`.runtime` outside protected runtime data.
 
-Read `OUT/grooming-summary.json` (`curator-boundary-grooming/2`) for the status,
-published versions, `stale_records`, cost and relative path to the session summary
-when available. Exit `0` means the session sealed with settled accounting, a resolved
-publication status (including a clean rejection that leaves the published version
-unchanged), no cap stop and clean process cleanup, or the repository had no published
-admission and grooming was skipped. Exit `1` records a failed run (including unresolved
-publication, a cap stop, `provider-error`, `stale-citations-remain` or
-`stale-citations-unreadable`).
-Exit `2` reports a refusal to start, including when the supplied run differs from the
-last published admission.
+Read `OUT/sleep-summary.json` (`sleep-consolidation/1`) for `disposition` (`published`,
+`abstained`, `rejected`, `failed`), `reason`, closed `wake_range`, `provenance` digests
+(including frozen custody/safety/protocol manifest hash equality), `tokens` (`RSI Tax < 5%`
+over foreground Wake tokens with reflection and curator tokens reported separately),
+offline `wake_error_density` (marked incomplete and suppressing the `>= 5%` compaction
+trigger on any missing manifest, unmatched/ambiguous result join, or unusable/zero
+denominator), deterministic/paired `gate` outcomes (including the Wave 6 step-153
+counterexample probe and bounded rejection ledger), and `spend` settlement state. Exit `0`
+reports `published` or `abstained`, exit `1` reports `rejected` or `failed`, and exit `2`
+reports a preflight refusal.
 
-## Zero-spend grooming verification
+## Zero-spend Sleep and hygiene verification
 
-`tests/test_curator_host.py::test_grooming_runs_end_to_end_with_the_stand_in_and_files_every_current_fact`
-runs the real Node host, proxy, gate and (on macOS) Seatbelt session runner against
-`tests/curator_stand_in.py`. Its positive and negative cases cover the
-[session publication contract](../contracts/curator.md#admission-and-grooming).
-`tests/test_curator_runner.py::test_boundary_grooming_files_game_facts_and_keeps_world_facts_after_live_windows`
-publishes two live windows from a growing synthetic trace, seals the trace and
-invokes the boundary-grooming CLI. It checks that grooming publishes articles over
-the game-scoped facts, preserves the standalone world-scoped facts and settles the
-proxy at zero dollars.
-The provider, token counts and charges are synthetic; it uses only
-loopback and no real credentials. Native host unit tests run with `npm test` in
-`tools/curator_host`. No paid run or store-size measurement is implied.
+`tests/test_operational_notes.py` and `tests/test_sleep_consolidation.py` verify
+`operational-notes/1` validation, `<= 2,048`-token bounds, non-operator `authority_tier`
+enforcement, Wake-boundary fenced prompt rendering, frozen-manifest hash checks, `RSI Tax`
+budget boundaries, offline Wake Error Token Density unique joins and incomplete-coverage
+suppression, deterministic paired probes (including Wave 6 step-153), bounded rejection
+ledgers, and loopback `lane: "sleep"` spend settlement at `$0`.
+`tests/test_curator_host.py`, `tests/test_curator_runner.py`, and
+`tests/test_wave4c_combined_rehearsal.py` cover the real Node host, proxy, gate, live
+interleaved `hygiene`, Seatbelt sandbox, and `sleep-consolidation/1` → `spectator-view/6`
+projection using loopback fixtures and no real credentials. Native host unit tests run
+with `npm test` in `tools/curator_host`. No paid run or store-size measurement is implied.

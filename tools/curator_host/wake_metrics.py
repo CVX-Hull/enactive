@@ -207,8 +207,8 @@ def _trace(events, tokens, density, incomplete):
 
     try:
         manifest_events, manifests = _player_manifests(events, requests)
-    except (EvaluationError, KeyError, TypeError, ValueError) as exc:
-        incomplete(f'invalid_manifest_replay: {exc}')
+    except (EvaluationError, KeyError, TypeError, ValueError):
+        incomplete('invalid_manifest_replay')
         return usage_ok
     if responses.keys() - manifests.keys():
         incomplete('missing_foreground_manifest')
@@ -285,7 +285,7 @@ def measure_wake(runs):
             tokens['wake_usage_complete'] = False
         for name in sorted(directories | expected.keys()):
             def incomplete(reason):
-                message = f'{session}/{name}: {reason}'
+                message = f'{session}:{name}: {reason}'
                 if message not in density['incomplete_reasons']:
                     density['incomplete_reasons'].append(message)
 
@@ -299,8 +299,8 @@ def measure_wake(runs):
                 density['actors_measured'] += 1
                 if not _trace(events, tokens, density, incomplete):
                     tokens['wake_usage_complete'] = False
-            except (OSError, EvaluationError, ValueError, TypeError, KeyError) as exc:
-                incomplete(f'unreadable_actor_trace: {exc}')
+            except (OSError, EvaluationError, ValueError, TypeError, KeyError):
+                incomplete('unreadable_actor_trace')
                 tokens['wake_usage_complete'] = False
 
     tokens['wake_usage_complete'] &= tokens['wake_foreground_tokens'] > 0

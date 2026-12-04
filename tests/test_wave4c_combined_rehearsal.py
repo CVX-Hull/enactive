@@ -35,9 +35,14 @@ from harness.viewer.frame import FrameSources
 from tests import curator_stand_in
 from tests.curator_stand_in import StandIn
 from tests.curator_trace import SESSION_ID, LiveWriter, record_package
+from tests.test_campaign_resume import clean_admission  # noqa: F401 - pytest fixture
 from tests.test_viewer_api import FakeBinding, data_directory
 from tools import host_analysis, knowledge_export
-from tools.curator_host import groom, live_runner, shadow
+from tools.curator_host import live_runner, shadow, sleep
+
+
+def _stale_records(repo: Repository, version: str) -> int:
+    return sum(1 for record in repo.records(version) if current(record) and record['stale_citations'])
 
 ROOT = Path(__file__).resolve().parents[1]
 REPLAY_SCRIPT = ROOT / 'tests' / 'fixtures' / 'combined_rehearsal_replay.mjs'
@@ -124,7 +129,7 @@ def test_wave2_gate_host_evaluator_and_spectator_rehearsal(tmp_path, monkeypatch
             scope=dict(ruleset='standard'), links=[], citations=[frames[2]])),
     ])
     assert repo.published() == 'v3'
-    assert groom.stale_records(repo, 'v3') == 1
+    assert _stale_records(repo, 'v3') == 1
 
     # Grooming submission clears stale citations via `remap_citations` + `edit_article`.
     _submit(repo, sub_work, 'sub-v4-groom', frames, [
@@ -134,7 +139,7 @@ def test_wave2_gate_host_evaluator_and_spectator_rehearsal(tmp_path, monkeypatch
              add_claims=[dict(text='Keep purified water inside sealed jugs.', facts=['fact-clean-water'])]),
     ], session_kind='grooming')
     assert repo.published() == 'v4'
-    assert groom.stale_records(repo, 'v4') == 0
+    assert _stale_records(repo, 'v4') == 0
 
     # Verify `#918` proxy reservation bounds against frozen terra prices.
     prices = shadow.load_prices(shadow.DEFAULT_PRICES)
@@ -199,7 +204,7 @@ def test_wave2_gate_host_evaluator_and_spectator_rehearsal(tmp_path, monkeypatch
     assert [u.get('outcome') for u in rehearsal['actor2_updates']] == ['undelivered'], rehearsal['actor2_updates']
 
     # 4. Complete `campaign-run/16` run directory with real `player-host-inputs/6` frozen manifests
-    #    so evaluator, `spectator-view/5`, and `host_analysis` verify snapshots and inspect both actors.
+    #    so evaluator, `spectator-view/6`, and `host_analysis` verify snapshots and inspect both actors.
     manifest = dict(
         schema='campaign-run/16', session=SESSION_ID, source_commit='c' * 40,
         labels=dict(arm='rehearsal', start='S1', scenario='Wilderness / Campground / Survivor',
@@ -233,7 +238,7 @@ def test_wave2_gate_host_evaluator_and_spectator_rehearsal(tmp_path, monkeypatch
                          time.monotonic() + 3600)
     store.close()
 
-    # 5. Prepare `#464` read-only curator drafts dir + gate journal + `curator-boundary-grooming/2` receipt.
+    # 5. Prepare `#464` read-only curator drafts dir + gate journal + `sleep-consolidation/1` receipt.
     drafts_root = tmp_path / 'curator-drafts-source'
     draft_dir = drafts_root / 'drafts' / 'draft-water-01'
     draft_dir.mkdir(parents=True)
@@ -246,22 +251,41 @@ def test_wave2_gate_host_evaluator_and_spectator_rehearsal(tmp_path, monkeypatch
     )
     validate_container(draft_manifest)
     (draft_dir / 'manifest.json').write_text(json.dumps(draft_manifest))
-    grooming_receipt = tmp_path / 'grooming-summary.json'
-    grooming_receipt.write_text(json.dumps(dict(
-        schema='curator-boundary-grooming/2', run=SESSION_ID, knowledge_root=str(repo.path.parent),
-        status='completed', reason=None, published_before='v3', published_after='v4',
-        stale_records=0, cap_usd='2.50', cost_usd='0', session_state='sealed',
-        verdicts=[dict(status='published', version='v4')],
-        proxy=dict(settled=True, revoked=False, breaches=0), sandbox=dict(survivors=[]), summary=None,
+    sleep_receipt = tmp_path / 'sleep-summary.json'
+    digest = 'a' * 64
+    sleep_receipt.write_text(json.dumps(dict(
+        schema='sleep-consolidation/1', sleep_id='sleep-rehearsal-1', world='rehearsal-world',
+        lineage='rehearsal-lineage', lineage_key='1' * 32,
+        wake_range=dict(sessions=[SESSION_ID], admissions=[1], first_session=SESSION_ID,
+                        last_session=SESSION_ID, non_overlapping=True),
+        disposition='published', reason=None,
+        provenance=dict(lineage_head_before_sha256=digest, lineage_head_after_sha256='b' * 64,
+                        operational_notes_before_sha256=None, operational_notes_after_sha256='c' * 64,
+                        frozen_manifest_before_sha256=digest, frozen_manifest_after_sha256=digest,
+                        frozen_manifest_unchanged=True),
+        tokens=dict(wake_foreground_tokens=10000, wake_reflection_tokens=200, wake_curator_tokens=400,
+                    wake_usage_complete=True, sleep_tokens=200, sleep_attempts=1, sleep_retries=0,
+                    sleep_rejections=0, sleep_usage_complete=True, rsi_tax_budget_tokens=499,
+                    rsi_tax_ratio=0.02, rsi_tax_limit_ratio=0.05, rsi_tax_within_budget=True),
+        wake_error_density=dict(complete=True, incomplete_reasons=[], error_tokens=40,
+                                foreground_prompt_tokens=9000, density_ratio=0.004444,
+                                trigger_threshold=0.05, compaction_trigger_fired=False,
+                                actors_measured=1, error_result_occurrences=1,
+                                refused_result_occurrences=0, excluded_provider_refusals=0),
+        gate=dict(passed=True, probes_run=3, probes_passed=3, reason_codes=[],
+                  rejection_ledger_size=0, candidate_fingerprint='d' * 64),
+        spend=dict(authorization_id='rehearsal-auth', reservation_key='sleep-rehearsal-1', lane='sleep',
+                   settlement_state='settled', cap_usd='0.50', spent_usd='0', spend_complete=True),
+        started_wall=1.0, ended_wall=2.0,
     )))
 
-    # 6. Evaluate and verify `spectator-view/5` (`#464` + `#957` + `"undelivered"`) and `tools.host_analysis`.
+    # 6. Evaluate and verify `spectator-view/6` (`#464` + `#957` + `"undelivered"` + `#1178`) and `tools.host_analysis`.
     eval_root = tmp_path / 'evaluations'
     evaluate(run_dir, FakeBinding(), eval_root, created_wall=1.0)
     frames_cfg = FrameSources(
         curator_results=(('rehearsal-gate', repo.state / 'gate.jsonl'),),
         curator_drafts=(('rehearsal-drafts', drafts_root),),
-        curator_grooming=grooming_receipt,
+        sleep_consolidation=sleep_receipt,
     )
     client = TestClient(create_app(
         Catalog(eval_root, (run_dir.parent,), data_dir=data_directory(tmp_path)),
@@ -272,15 +296,16 @@ def test_wave2_gate_host_evaluator_and_spectator_rehearsal(tmp_path, monkeypatch
     summary_resp = client.get(f'/api/view/run/{SESSION_ID}/summary')
     assert summary_resp.status_code == 200
     summary_body = summary_resp.json()
-    assert summary_body['schema'] == 'spectator-view/5'
+    assert summary_body['schema'] == 'spectator-view/6'
     host = summary_body['host_telemetry']
     assert host['context_cuts']['applied'] >= 1
     assert host['context_cuts']['by_result']['best_effort'] >= 1
     assert host['context_cuts']['latest']['cut_result'] == 'best_effort'
     assert host['spend_reserve_reached']['count'] >= 1
     assert host['tail_notices']['count'] >= 1
-    assert summary_body['boundary_grooming']['source_status'] == 'available'
-    assert summary_body['boundary_grooming']['status'] == 'completed'
+    assert summary_body['sleep_consolidation']['source_status'] == 'available'
+    assert summary_body['sleep_consolidation']['disposition'] == 'published'
+    assert summary_body['sleep_consolidation']['spend']['authorization_id'] == 'rehearsal-auth'
 
     feed_items = client.get(f'/api/view/run/{SESSION_ID}/feed').json()['items']
     assert any(i['entry_kind'] == 'context_cut' and i.get('cut_result') == 'best_effort' for i in feed_items)
@@ -305,19 +330,19 @@ def test_wave2_gate_host_evaluator_and_spectator_rehearsal(tmp_path, monkeypatch
 
     # `#464` curator draft & gate views + API-scoped JSON 404/405 envelopes.
     draft_sources = client.get('/api/view/curator-sources/draft-sources').json()
-    assert draft_sources['schema'] == 'spectator-view/5'
+    assert draft_sources['schema'] == 'spectator-view/6'
     assert [i['label'] for i in draft_sources['items']] == ['rehearsal-drafts']
     drafts_body = client.get('/api/view/curator-sources/drafts', params=dict(source='rehearsal-drafts')).json()
-    assert drafts_body['schema'] == 'spectator-view/5' and drafts_body['source_status'] == 'available'
+    assert drafts_body['schema'] == 'spectator-view/6' and drafts_body['source_status'] == 'available'
     assert [d['id'] for d in drafts_body['items']] == ['draft-water-01']
     gate_results = client.get('/api/view/curator-sources/results', params=dict(source='rehearsal-gate')).json()
-    assert gate_results['schema'] == 'spectator-view/5' and gate_results['source_status'] == 'available'
+    assert gate_results['schema'] == 'spectator-view/6' and gate_results['source_status'] == 'available'
     assert any('draft-water-01' in (r.get('from_drafts') or ()) for r in gate_results['items'])
 
     r404 = client.get('/api/view/does-not-exist')
-    assert r404.status_code == 404 and r404.json()['schema'] == 'spectator-view/5' and r404.json()['error'] == 'not_found'
+    assert r404.status_code == 404 and r404.json()['schema'] == 'spectator-view/6' and r404.json()['error'] == 'not_found'
     r405 = client.post('/api/view/runs')
-    assert r405.status_code == 405 and r405.json()['schema'] == 'spectator-view/5' and r405.json()['error'] == 'method_not_allowed'
+    assert r405.status_code == 405 and r405.json()['schema'] == 'spectator-view/6' and r405.json()['error'] == 'method_not_allowed'
 
     # `#957` `tools.host_analysis` roll-up on the real `player-host/14` trace, plus `#1026` zero curator leakage.
     from harness.trace import projection
@@ -346,10 +371,14 @@ def test_wave2_gate_host_evaluator_and_spectator_rehearsal(tmp_path, monkeypatch
 
 
 @pytest.mark.skipif(not CURATOR_HOST_READY, reason='requires macOS Seatbelt and tools/curator_host/node_modules')
-def test_combined_wave3_boundary_grooming_closeout_with_seatbelt_stand_in(tmp_path, monkeypatch):
-    """Run real `tools.curator_host.groom` (`curator-boundary-grooming/2`) under macOS Seatbelt against
-    loopback `StandIn` on a `campaign-run/16` run, verifying `validate_submission`, `remap_citations`,
-    `edit_article`, stale-citation close-out (`stale_records == 0`), and settled proxy bounds."""
+def test_combined_live_curator_and_sleep_consolidation_with_seatbelt_stand_in(tmp_path, monkeypatch, clean_admission):
+    """Run real Seatbelt live curator windows (Flex + prefix-suffix) and `tools.curator_host.sleep`
+    (`sleep-consolidation/1`) end-to-end, feeding the real `sleep-summary.json` directly into `spectator-view/6`."""
+    from tests.test_campaign_resume import convert, put
+    from tests.test_operational_notes import record
+    from tests.test_sleep_consolidation import manifest, response, start, trace, usage
+    from tools import lineage_head
+
     original_script = curator_stand_in.script
 
     def rehearsal_script(messages, *args, **kwargs):
@@ -358,36 +387,27 @@ def test_combined_wave3_boundary_grooming_closeout_with_seatbelt_stand_in(tmp_pa
             if tool != 'write_file' or not params['path'].endswith('/submission.json'):
                 continue
             submission = json.loads(params['content'])
-            if params['path'].startswith('submissions/grooming/'):
-                submission['changes'] = [
-                    dict(op='remap_citations', **{'from': ['f1'], 'to': 'f2', 'in': ['guide']}),
-                    dict(op='edit_article', slug='guide', set_lead='Updated stand-in lead after grooming.'),
-                ]
-                calls[index] = (tool, dict(params, content=json.dumps(submission)))
-                calls.insert(index + 1, ('validate_submission', {'path': params['path']}))
+            number = int(submission['base_version'][1:]) + 1
+            fact = submission['changes'][-1]['fact']
+            if number == 1:
+                fact.update(id='f1', text='initial observed control')
+                submission['changes'].append(dict(op='add_article', article=dict(
+                    schema='curator-fact/7', record='article', slug='guide', tags=['control'],
+                    title='Stand-in guide', lead='Initial stand-in lead.',
+                    body=[dict(text='Initial control claim.', facts=['f1'])], links=[],
+                )))
             else:
-                number = int(submission['base_version'][1:]) + 1
-                fact = submission['changes'][-1]['fact']
-                if number == 1:
-                    fact.update(id='f1', text='initial observed control')
-                    submission['changes'].append(dict(op='add_article', article=dict(
-                        schema='curator-fact/7', record='article', slug='guide', tags=['control'],
-                        title='Stand-in guide', lead='Initial stand-in lead.',
-                        body=[dict(text='Initial control claim.', facts=['f1'])], links=[],
-                    )))
-                else:
-                    fact.update(id='f2', text='refined observed control')
-                    submission['changes'] = [dict(
-                        op='supersede_fact', ids=['f1'], reason_kind='restated', fact=fact,
-                    )]
-                calls[index] = (tool, dict(params, content=json.dumps(submission)))
-                calls.insert(index + 1, ('validate_submission', {'path': params['path']}))
+                fact.update(id='f2', text='refined observed control')
+                submission['changes'] = [dict(
+                    op='supersede_fact', ids=['f1'], reason_kind='restated', fact=fact,
+                )]
+            calls[index] = (tool, dict(params, content=json.dumps(submission)))
+            calls.insert(index + 1, ('validate_submission', {'path': params['path']}))
             break
         return calls
 
     monkeypatch.setattr(curator_stand_in, 'script', rehearsal_script)
     runtime, run = tmp_path / 'runtime', tmp_path / 'rehearsal-admission'
-    out = runtime / 'grooming'
     knowledge_root = runtime / 'knowledge' / 'cdda'
     with StandIn(cost=0) as stand_in:
         config_path = tmp_path / 'runner-config.json'
@@ -427,8 +447,7 @@ def test_combined_wave3_boundary_grooming_closeout_with_seatbelt_stand_in(tmp_pa
                          max_consecutive_failures=2))
         assert status['failures'] == dict(sessions=0, snapshots=0, hygiene=0, flex_deferrals=0)
         json.dumps(status)  # the status file's content stays JSON-serializable
-        # Before grooming, `v2` retired `f1` so `guide` carries 1 stale citation.
-        assert groom.stale_records(repo, 'v2') == 1
+        assert _stale_records(repo, 'v2') == 1
         # Verify flex tier & prefix-suffix reservation mode reached the proxy ledger.
         ledgers = list((tmp_path / 'runner' / 'sessions').rglob('proxy-ledger.jsonl'))
         assert ledgers and any(
@@ -436,40 +455,58 @@ def test_combined_wave3_boundary_grooming_closeout_with_seatbelt_stand_in(tmp_pa
             and json.loads(line).get('requested_service_tier') == 'flex'
             for path in ledgers for line in path.read_text().splitlines() if line.strip()
         )
-        from tests.test_spend_authorization import envelope
-        ledger = envelope(runtime, limit='2')
-        assert groom.main(['--run', str(run), '--config', str(config_path), '--runtime-root', str(runtime),
-                           '--out', str(out), '--cap-usd', '1.00', '--spend-authorization', 'test']) == 0
-        spend = ledger.status()
-        reservation, = spend['reservations']
-        assert (reservation['lane'], reservation['status'], reservation['charge']) == ('grooming', 'settled', '0')
-        assert spend['pending_conservative_usd'] == '0' and not spend['breached']
 
-    summary = json.loads((out / 'grooming-summary.json').read_text())
-    assert summary['schema'] == 'curator-boundary-grooming/2'
-    assert (summary['status'], summary['reason']) == ('completed', None)
-    assert (summary['published_before'], summary['published_after']) == ('v2', 'v3')
-    assert summary['stale_records'] == 0
-    assert summary['proxy']['settled'] is True and summary['proxy']['breaches'] == 0
-    assert Decimal(summary['cost_usd']) == 0
-    assert Decimal(summary['proxy']['max_reserved_usd']) > 0
-    articles = [a for a in repo.articles('v3') if current(a)]
-    assert len(articles) == 1 and articles[0]['lead'] == 'Updated stand-in lead after grooming.'
-    assert articles[0]['body'][0]['facts'] == ['f2']
+    # Run real `tools.curator_host.sleep` (`sleep-consolidation/1`) over a closed lineage Wake run and feed
+    # its real `sleep-summary.json` directly into `spectator-view/6`.
+    from harness.curator import operational_notes as notes
+    from tests.test_sleep_consolidation import ACTOR
+    from tools.curator_host import sleep_gate
+    args, profile, _, _, _ = clean_admission
+    wake_root = args.run.parents[2]
+    wake_runtime = wake_root / '.runtime'
+    head = convert(args, wake_root)
+    wake_session = profile['session']
+    trace(args.run / 'actors/001/host.jsonl', wake_session, [
+        start('request-1'), manifest('request-1'), response('request-1', usage(1000, 200)),
+    ])
+    seed = sleep._seed(head, None)
+    note_row = record(session=wake_session, revision=seed['revision'],
+                      precondition='rehearsal shelter visible',
+                      guidance='Check lighting before descending stairs.')
+    seed['records'] = [note_row]
+    seed['token_count'] = notes.estimate_tokens(seed)
+    candidate = wake_runtime / 'sleep-candidate.json'
+    put(candidate, seed)
+    sleep_out = wake_runtime / 'sleep-rehearsal'
+    sleep_args = sleep.parser().parse_args([
+        '--runs', str(args.run), '--runtime-root', str(wake_runtime),
+        '--out', str(sleep_out), '--candidate-notes', str(candidate),
+    ])
+    summary = sleep.consolidate(
+        sleep_args,
+        probe_observations={note_row['source_id']: sleep_gate.Observation(wake_session, ('001', ACTOR), 1, 50.0)},
+    )
+    assert summary['schema'] == 'sleep-consolidation/1'
+    assert summary['disposition'] == 'published'
+    assert summary['provenance']['frozen_manifest_unchanged'] is True
+    assert summary['tokens']['rsi_tax_within_budget'] is True
+    assert lineage_head.Lineage(wake_runtime, head['lineage_key']).read()[0]['operational_notes'] == summary['provenance']['operational_notes_after_sha256']
 
-    # Pass the real `tools.curator_host.groom` receipt directly into `spectator-view/5`.
     eval_root = tmp_path / 'seatbelt-evaluations'
-    evaluate(run, CddaBinding(), eval_root, created_wall=1.0)
+    evaluate(args.run, FakeBinding(), eval_root, created_wall=1.0)
     client = TestClient(create_app(
-        Catalog(eval_root, (run.parent,), data_dir=data_directory(tmp_path)),
-        frame_sources=FrameSources(curator_grooming=out / 'grooming-summary.json'),
+        Catalog(eval_root, (args.run.parent,), data_dir=data_directory(tmp_path)),
+        frame_sources=FrameSources(sleep_consolidation=sleep_out / 'sleep-summary.json'),
     ))
-    viewer_summary = client.get(f'/api/view/run/{SESSION_ID}/summary').json()
-    assert viewer_summary['schema'] == 'spectator-view/5'
-    assert viewer_summary['boundary_grooming']['source_status'] == 'available'
-    assert viewer_summary['boundary_grooming']['status'] == 'completed'
-    assert viewer_summary['boundary_grooming']['published_after'] == 'v3'
-    assert viewer_summary['boundary_grooming']['stale_records'] == 0
+    viewer_summary = client.get(f'/api/view/run/{wake_session}/summary').json()
+    assert viewer_summary['schema'] == 'spectator-view/6'
+    assert viewer_summary['sleep_consolidation']['source_status'] == 'available'
+    assert viewer_summary['sleep_consolidation']['disposition'] == 'published'
+    assert viewer_summary['sleep_consolidation']['provenance']['operational_notes_after_sha256'] == summary['provenance']['operational_notes_after_sha256']
+    viewer_curator = client.get(f'/api/view/run/{wake_session}/curator').json()
+    assert viewer_curator['schema'] == 'spectator-view/6'
+    assert viewer_curator['sleep_consolidation']['source_status'] == 'available'
+    assert viewer_curator['sleep_consolidation']['disposition'] == 'published'
 
 
 

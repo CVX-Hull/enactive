@@ -83,18 +83,6 @@ once more:
 The run summary records `published_before_run`, `session_cap_doubled` and
 `knowledge_root`.
 
-## Grooming
-
-`--groom` runs a grooming session after each whole admission that publishes, on the same
-repository and under the same caps. It does not combine with windows or with
-`--double-session-cap`.
-
-A re-run is of one session only, so an admission is not paid for twice:
-
-- Re-run an admission without `--groom`.
-- Re-run a grooming session with `--groom-only`. It needs `--knowledge-root` and exactly
-  one named admission, which is already the repository's last admission.
-
 ## Output
 
 Summaries are `curator-shadow/2`. A run writes `<out>/summary.json`. Each session writes
@@ -102,8 +90,9 @@ Summaries are `curator-shadow/2`. A run writes `<out>/summary.json`. Each sessio
 
 **A session summary** holds:
 
-- `session_kind` (`admission` or `grooming`), the trace session read and the `coverage`
-  stamp;
+- `session_kind` (`admission`; retired `--groom`/`--groom-only` flags are refused while
+  historical `grooming` sessions remain readable), the trace session read and the
+  `coverage` stamp;
 - wall seconds, host start to first model request, first-request prompt tokens and tokens
   by kind;
 - requests, tool calls, submissions, verdicts with diagnostics, drafts and the record
@@ -115,11 +104,10 @@ Counts cover published and rejected submissions only. Restore and unchanged even
 distinct.
 
 **A run summary** lists each session with its kind, published versions before and after,
-`ledger_charged_usd`, `wall_seconds`, `stopped_by_cap` and `cap_usd`. It also records
-`groom`, `groom_only` and `grooming_skipped` (an admission that published nothing is not
-groomed), and counts every session in `sessions_run`. It is `complete` when every planned
-admission ran, or with `--groom-only` the grooming session, and nothing stopped the run.
+`ledger_charged_usd`, `wall_seconds`, `stopped_by_cap` and `cap_usd`, and counts every
+session in `sessions_run`. It is `complete` when every planned admission ran and nothing
+stopped the run.
 
 **The prompt is recorded.** `prompt_sha256` (of `prompt.md`) is in the run summary's
-`host` and in each session manifest's `pinned.host`. A grooming session also pins
-`grooming_sha256`.
+`host` and in each session manifest's `pinned.host`. Historical grooming and interleaved
+hygiene sessions also pin `grooming_sha256`.

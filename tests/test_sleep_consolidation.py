@@ -274,6 +274,7 @@ def test_incomplete_coverage_cannot_trigger_density(wake, fault, reason):
     _, density = wake_metrics.measure_wake(sleep.read_wake_range([run], runtime))
     assert density['density_ratio'] is None and not density['complete'] and not density['compaction_trigger_fired']
     assert any(reason in reported for reported in density['incomplete_reasons'])
+    assert all('/' not in reported and '\\' not in reported for reported in density['incomplete_reasons'])
 
 
 @pytest.mark.parametrize('field', ['skill_files', 'code_patches', 'weight_updates'])
