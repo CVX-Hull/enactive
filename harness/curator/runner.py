@@ -438,10 +438,28 @@ class Runner:
         self.read_wall: dict | None = None
         self.current: dict | None = None
         self.snapshot_failures = 0
+        self.last_hygiene: dict | None = self._reload_last_hygiene()
         self.state, self.reason = 'polling', None
         if (self.directory/STOPPED).is_file():
             stopped = json.loads((self.directory/STOPPED).read_text())
             self.state, self.reason = 'stopped', stopped.get('reason', UNKNOWN)
+
+    def _reload_last_hygiene(self) -> dict | None:
+        path = self.directory/POLLS
+        if not path.is_file():
+            return None
+        last = None
+        for line in path.read_text().splitlines():
+            if not line.strip():
+                continue
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if (isinstance(entry, dict) and entry.get('schema') == POLL_SCHEMA
+                    and entry.get('outcome') == 'read' and isinstance(entry.get('hygiene'), dict)):
+                last = entry['hygiene']
+        return last
 
     # The record -----------------------------------------------------------------------------------
 
@@ -776,7 +794,7 @@ class Runner:
             return dict(schema=STATUS_SCHEMA, session=self.session, state=self.state, updated_wall=self.clock.time(),
                         settings=asdict(self.settings), position=self.position(), snapshot=snapshot,
                         examined=self.examined(), cursor=self.cursor, current=self.current,
-                        limits=self.limits,
+                        limits=self.limits, hygiene=self.last_hygiene,
                         **self.coverage(), failures=dict(sessions=self.session_failures(),
                                                          snapshots=self.snapshot_failures,
                                                          hygiene=self.hygiene_failures(),
@@ -852,13 +870,23 @@ class Runner:
         self.snapshot_failures = 0
         with self.lock:
             self.last, self.read_wall = read, dict(began=began, ended=self.clock.time())
-        self._append(POLLS, dict(row, ended_wall=self.read_wall['ended'], outcome='read',
-                                 hold_seconds=read.hold_seconds, transaction_seconds=read.transaction_seconds,
-                                 staging_seconds=read.staging_seconds, position=self.position(),
-                                 coverage=self.progress()))
-        window = choose(read, self.cursor, self.settings)
+        hygiene_eval = None
+        window = None
+        trigger = None
+        try:
+            window = choose(read, self.cursor, self.settings)
+            if window is None:
+                trigger = self._due_hygiene(read)
+                hygiene_eval = self.last_hygiene
+            else:
+                hygiene_eval = dict(self._evaluate_hygiene_context(read), disposition='ingestion-due')
+                self.last_hygiene = hygiene_eval
+        finally:
+            self._append(POLLS, dict(row, ended_wall=self.read_wall['ended'], outcome='read',
+                                     hold_seconds=read.hold_seconds, transaction_seconds=read.transaction_seconds,
+                                     staging_seconds=read.staging_seconds, position=self.position(),
+                                     coverage=self.progress(), hygiene=hygiene_eval))
         if window is None:
-            trigger = self._due_hygiene(read)
             if trigger is not None:
                 return self._hygiene_session(read, trigger)
             self._write_status()
@@ -871,35 +899,72 @@ class Runner:
                 return True
         return self._session(read, window)
 
-    def _due_hygiene(self, read: Reading) -> dict | None:
-        """Return the deterministic hygiene trigger payload when an interleaved hygiene pass is eligible."""
+    def _evaluate_hygiene_context(self, read: Reading) -> dict:
         hs = self.hygiene_settings
-        if not hs.enabled or self.hygiene_call is None or self.hygiene_check is None:
-            return None
-        if self.hygiene_failures() >= hs.max_consecutive_failures:
-            return None
+        cursor = self.cursor
+        return dict(backlog=sum(max(0, len(a.operations) - cursor.get(a.directory, 0)) for a in read.actors),
+                    max_unexamined_steps=hs.max_unexamined_steps,
+                    confirmed_windows=self._confirmed_windows_since_hygiene(), min_windows=hs.min_windows,
+                    triggered=None, reasons=[], counts={}, digest=None)
+
+    def _evaluate_hygiene(self, read: Reading) -> tuple[dict, dict | None]:
+        """Evaluate hygiene eligibility; return the disposition record and the trigger payload when eligible.
+
+        The record names why a pass is or is not dispatched, with the numeric context that decided it
+        (`None` or `[]` where the check was not evaluated)."""
+        hs = self.hygiene_settings
         cursor = self.cursor
         backlog = sum(max(0, len(a.operations) - cursor.get(a.directory, 0)) for a in read.actors)
+        confirmed = self._confirmed_windows_since_hygiene()
+        record = dict(disposition='disabled', backlog=backlog, max_unexamined_steps=hs.max_unexamined_steps,
+                      confirmed_windows=confirmed, min_windows=hs.min_windows, triggered=None, reasons=[],
+                      counts={}, digest=None)
+        if not hs.enabled or self.hygiene_call is None or self.hygiene_check is None:
+            return record, None
+        if self.hygiene_failures() >= hs.max_consecutive_failures:
+            return dict(record, disposition='max-failures'), None
         if backlog > hs.max_unexamined_steps:
-            return None
-        if self._confirmed_windows_since_hygiene() < hs.min_windows:
-            return None
+            return dict(record, disposition='backlog'), None
+        if confirmed < hs.min_windows:
+            return dict(record, disposition='min-windows'), None
         available = getattr(self.hygiene_call, 'available', None)
         if callable(available):
             try:
                 if not available():
-                    return None
+                    return dict(record, disposition='unavailable'), None
             except Exception:  # noqa: BLE001 - a hygiene preflight error never halts ingestion
-                return None
+                return dict(record, disposition='unavailable'), None
         try:
             trigger = self.hygiene_check()
         except Exception:  # noqa: BLE001 - a hygiene check error never halts ingestion
-            return None
-        if not isinstance(trigger, dict) or not trigger.get('triggered'):
-            return None
-        digest = trigger.get('digest')
-        if isinstance(digest, str) and digest == self._last_clean_hygiene_digest():
-            return None
+            return dict(record, disposition='check-error'), None
+        if not isinstance(trigger, dict):
+            return dict(record, disposition='check-error'), None
+        raw_triggered = trigger.get('triggered')
+        if type(raw_triggered) is not bool:
+            return dict(record, disposition='check-error'), None
+        raw_reasons = trigger.get('reasons', [])
+        if not isinstance(raw_reasons, (list, tuple)) or not all(isinstance(item, str) for item in raw_reasons):
+            return dict(record, disposition='check-error'), None
+        raw_counts = trigger.get('counts', {})
+        if not isinstance(raw_counts, dict) or not all(
+                isinstance(k, str) and type(v) is int and v >= 0 for k, v in raw_counts.items()):
+            return dict(record, disposition='check-error'), None
+        raw_digest = trigger.get('digest')
+        if raw_digest is not None and not isinstance(raw_digest, str):
+            return dict(record, disposition='check-error'), None
+        validated = dict(triggered=raw_triggered, reasons=list(raw_reasons),
+                         counts=dict(raw_counts), digest=raw_digest)
+        record.update(validated)
+        if not raw_triggered:
+            return dict(record, disposition='no-work'), None
+        if raw_digest is not None and raw_digest == self._last_clean_hygiene_digest():
+            return dict(record, disposition='digest-seen'), None
+        return dict(record, disposition='eligible'), validated
+
+    def _due_hygiene(self, read: Reading) -> dict | None:
+        """Return the deterministic hygiene trigger payload when an interleaved hygiene pass is eligible."""
+        self.last_hygiene, trigger = self._evaluate_hygiene(read)
         return trigger
 
     def _hygiene_session(self, read: Reading, trigger: dict) -> bool:

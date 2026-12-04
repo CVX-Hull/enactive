@@ -182,3 +182,28 @@ if __name__ == '__main__':
     if missing:
         raise SystemExit('unavailable sealed replay inputs: ' + ', '.join(missing))
     main()
+
+
+STANDARD = {'game': 'testgame', 'ruleset': 'standard'}
+
+
+def _standard_fact(identity, text='store equipment in cupboards', **extra):
+    return dict(id=identity, record='fact', scope=STANDARD, tags=[], links=[], text=text,
+                statement_kind='observation', lifecycle_state='active', citations=[], stale_citations=[]) | extra
+
+
+def test_a_clean_standard_ruleset_store_has_zero_trigger_counts():
+    rows = [_standard_fact('f1'), _standard_fact('f2', text='Boil water before drinking')]
+    trigger = hygiene.hygiene_trigger(rows)
+    assert not trigger['triggered'] and trigger['reasons'] == []
+    assert trigger['counts'] == dict(stale_citations=0, duplicate_pairs=0, oversized_overlapping_articles=0,
+                                     total_advisory=0)
+
+
+def test_an_eligible_standard_ruleset_store_triggers_under_the_unchanged_thresholds():
+    duplicates = [_standard_fact(f'f{i}') for i in range(3)]
+    assert not hygiene.hygiene_trigger(duplicates[:2])['triggered']
+    trigger = hygiene.hygiene_trigger(duplicates)
+    assert trigger['triggered'] and trigger['reasons'] == ['duplicate_pairs'] and trigger['counts']['duplicate_pairs'] == 3
+    stale = hygiene.hygiene_trigger([_standard_fact('f1', stale_citations=['older']), _standard_fact('f2', 'Boil water')])
+    assert stale['triggered'] and stale['reasons'] == ['stale_citations'] and stale['counts']['stale_citations'] == 1
