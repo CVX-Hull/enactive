@@ -1263,6 +1263,38 @@ def test_unpriced_fenced_reflection_closes_before_successor_at_reserve_boundary(
     assert json.loads((tmp_path/'actors/002/route.json').read_text())['reflection'] is None
 
 
+def test_reflection_carryover_and_settlement_preserve_the_frozen_lane_split(tmp_path):
+    from tools import campaign_run, spend_authorization as spend
+    from tests.test_spend_authorization import envelope, LINEAGE
+
+    profile, route, app = driver_case(tmp_path, 'Frozen mission HANDOFF_RACE FENCED_REFLECTION', two_actors=True)
+    config = dict(every_decisions=1, max_requests=2, spend_cap_usd='0.45', timeout_seconds=5)
+    profile['reflection'] = route['reflection'] = config
+    profile['spend_limit_usd'] = route['spend_limit_usd']
+    profile['ending_reserve']['usd'] = '0.10'
+    ledger = envelope(tmp_path, limit='1.2', reserve='0.2')
+    ref = dict(schema=spend.REF_SCHEMA, authorization_id='test', deadline_utc=ledger.status()['deadline_utc'],
+               player_reservation_key='player', reflection_reservation_key='reflection', curator_reservation_key=None)
+    profile['spend_authorization'] = ref
+    rows = spend.player_requests(tmp_path, profile, route, LINEAGE)
+    ledger.reserve_many(rows)
+    ledger.verify(rows, deadline=ref['deadline_utc'], start=True)
+    driver = run_hosts(tmp_path, profile, route, app, 'fixture-secret', threading.Event(), time.monotonic()+300)
+    assert driver['outcome'] == 'player_task_complete_unassessed', driver
+    assert driver['spend_authorization'] == ref
+    assert json.loads((tmp_path/'actors/001/route.json').read_text())['reflection']['spend_cap_usd'] == '0.45'
+    assert json.loads((tmp_path/'actors/002/route.json').read_text())['reflection'] is None
+    receipt = dict(schema='campaign-receipt/8', session=profile['session'], ended_wall=time.time(),
+                   deciding_hosts_quiescent=True, spend_authorization=ref, driver=driver,
+                   accounting=campaign_run.accounting(profile, route, driver, True))
+    for name, value in (('driver.json', driver), ('receipt.json', receipt)):
+        (tmp_path / name).write_text(json.dumps(value))
+    ledger.settle_player(tmp_path)
+    status = ledger.status()
+    assert status['settled_usd'] == '0.258' and status['pending_conservative_usd'] == '0'
+    assert {row['lane']: row['charge'] for row in status['reservations']} == {'player': '0.008', 'reflection': '0.25'}
+
+
 LEASE_HOST = r"""
 import hashlib
 import json

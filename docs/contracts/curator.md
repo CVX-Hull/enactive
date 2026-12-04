@@ -536,6 +536,11 @@ still requires clearing stale citations.
 ### Live runner configuration
 
 Supervision, Resume and boundary grooming validate `curator-runner-config/3`.
+An attached live runner uses the frozen curator reservation for its admission cap.
+The Python runner registers each window or hygiene proxy before dispatch and
+settles the admission from verified proxy close-outs when the runner ends.
+[Boundary grooming](../operations/curator-hosts.md#post-admission-boundary-grooming)
+requires its own authorized slice.
 Versions 1 and 2 are rejected. An omitted or `null` `flex_escalation` disables
 escalation. An object opts in and accepts only the positive integer fields
 `after_deferrals` (default 3), `cooldown_windows` (default and maximum 2), and
@@ -656,6 +661,19 @@ A draft ID matches `[a-z0-9][a-z0-9-]{0,63}`, and an archived ID is not reused. 
 already aborted before draft collection keeps its drafts and ages none.
 
 ## Session close-out
+
+For a reserved live curator slice, the runner seals `spend-close.json` as
+`curator-spend-close/1`, binding the session and reservation key. If the runner
+exits or crashes before writing it, the supervisor seals it after verifying
+absence of the runner and its owned process group. The supervisor also seals it
+if the runner never launched. An unstarted slice with zero registered proxy
+sessions releases at $0 with an `abandoned-unstarted` ledger record. A started
+slice settles only when every registered proxy has a verified, settled close-out;
+a missing or incomplete proxy close-out leaves the full slice pending.
+After the runner ends, `python -m tools.spend_authorization reconcile AUTHORIZATION
+--reservation-key KEY` can retry settlement from the sealed records.
+Reserve the live lane for the [first admission](../operations/campaign-run.md#spend-authorization)
+or during [Resume preparation](../operations/campaign-run.md#clean-stop-resume).
 
 When a sandbox result is available and reports no surviving process, the session runner
 collects `submissions/`, then collects `drafts/` and ages untouched active drafts (when

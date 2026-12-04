@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -14,6 +15,7 @@ from harness.curator.runner import FLEX_DEFERRED
 from harness.jsonio import strict_loads
 from harness.curator.window import Window
 from harness.trace.stores import sealed
+from tools import lineage_head, spend_authorization
 from tools.curator_host import live_runner, shadow
 
 SCHEMA = 'curator-boundary-grooming/2'
@@ -76,11 +78,25 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--config', required=True, type=Path, help='the admission’s curator-runner-config/3 file')
     parser.add_argument('--out', required=True, type=Path, help='a fresh directory inside the runtime root')
     parser.add_argument('--cap-usd', help='a positive decimal dollar cap for this grooming session')
+    parser.add_argument('--spend-authorization', help='required unless the run pins its spend authorization')
     parser.add_argument('--runtime-root', type=Path, default=live_runner.ROOT/'.runtime')
     args = parser.parse_args(argv)
 
     try:
         run = args.run.resolve(strict=True)
+        manifest, _ = spend_authorization.read_proof(run / 'manifest.json')
+        ref = manifest.get('spend_authorization')
+        if ref is not None:
+            spend_authorization.validate_ref(ref)
+            if args.spend_authorization not in (None, ref['authorization_id']):
+                raise ValueError('Supplied spend authorization differs from the run')
+        authorization = args.spend_authorization or (ref or {}).get('authorization_id')
+        if authorization is None:
+            raise ValueError('Grooming requires --spend-authorization or a frozen spend authorization')
+        scope = lineage_head.lineage_key(manifest['labels']['world'], manifest['labels']['lineage'])
+        ledger = spend_authorization.Ledger(args.runtime_root.resolve(), authorization)
+        deadline = ledger.status()['deadline_utc']
+        spend_authorization.check_deadline(deadline)
         with sealed(run/'session.sqlite3') as db:
             # SQLite opens lazily. Read the schema to detect an unreadable database before resolving the host.
             db.execute('PRAGMA schema_version').fetchone()
@@ -128,6 +144,11 @@ def main(argv: list[str] | None = None) -> int:
         out.mkdir(parents=True)
         config_dir = out/'host-config'
         config_path = shadow._write(config_dir/f'{arm}.json', model_config)
+        reservation_key = 'groom-' + hashlib.sha256(str(out).encode()).hexdigest()
+        row = (reservation_key, 'grooming', scope, cap, dict(proxy_root=str(out), directory=str(run)))
+        wall = config['host']['wall_seconds']
+        ledger.reserve(*row, wall_seconds=wall)
+        ledger.verify([row], deadline=deadline, wall_seconds=wall, start=True)
     except (OSError, ValueError, sqlite3.Error, KeyError, TypeError, subprocess.SubprocessError) as exc:
         print(f'curator_groom: {exc}', file=sys.stderr)
         return 2
@@ -135,7 +156,7 @@ def main(argv: list[str] | None = None) -> int:
     lineage, name = 'boundary', f'groom-{run.name}'
     summary_path = Path(lineage)/name/'summary.json'
     try:
-        summary = shadow.run_one(
+        summary = live_runner.budgeted_proxy((ledger, reservation_key),
             arm_name=arm, lineage=lineage, name=name, trace=run, repo=repo, memory=None, memory_note='',
             host=host, config_path=config_path, config_dir=config_dir, model_config=model_config, prices=prices,
             key=key, upstream=config['upstream'], cap=cap, out=out, wall_seconds=config['host']['wall_seconds'],
@@ -144,6 +165,13 @@ def main(argv: list[str] | None = None) -> int:
         # The session summary may be unavailable after a proxy startup or close failure.
         summary = dict(run_state=f'error: {type(exc).__name__}: {exc}')
         summary_path = None
+
+    settlement_error = None
+    try:
+        ledger.settle(reservation_key)
+    except (OSError, ValueError, sqlite3.Error, ArithmeticError) as exc:
+        settlement_error = 'proxy-unsettled'
+        print(f'curator_groom: spend reservation remains pending: {exc}', file=sys.stderr)
 
     if 'published_after' in summary:
         after = summary['published_after']
@@ -154,7 +182,7 @@ def main(argv: list[str] | None = None) -> int:
             after = None
     # A grooming close-out succeeds only when no current record at published_after cites a non-current one.
     stale = stale_records(repo, after)
-    reason = failure_reason(dict(summary, stale_records=stale))
+    reason = failure_reason(dict(summary, stale_records=stale)) or settlement_error
     status = 'completed' if reason is None else 'failed'
     try:
         shadow._write(out/SUMMARY, dict(

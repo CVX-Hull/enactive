@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import stat
 from typing import Sequence
@@ -21,7 +22,7 @@ from harness.player.source_index import (
     empty_source_index,
     validate_source_index,
 )
-from tools.evidence import read_manifest
+from tools.evidence import read_index, read_manifest
 from tools.player_working_state import MAX_BYTES, classify_source_pins, empty_working_state, parse_working_state, serialize_working_state
 
 
@@ -82,6 +83,28 @@ def _verified_run_root(
                 or type(receipt.get('ended_wall')) not in (int, float) or not 0 < receipt['ended_wall'] < float('inf')):
             raise SourceIndexError('receipt does not establish a closed session')
 
+    if seal is not None:
+        bundle, hashes = seal
+        for name in ('manifest.json', 'watch-start.json'):
+            path = run_dir / name
+            if hashes.get(path.relative_to(bundle).as_posix()) != file_sha256(path):
+                raise SourceIndexError(f'{name} differs from sealed evidence')
+    sources_rows = closed_source_rows(run_dir, session_id, seal=seal)
+
+    rel_root = run_dir.relative_to(root).as_posix()
+    root_entry = dict(
+        path=rel_root,
+        provenance=provenance,
+        session_id=session_id,
+        admission=admission,
+        evidence_manifest_sha256=evidence_manifest_sha256,
+    )
+    return admission, session_id, root_entry, sources_rows
+
+
+
+def closed_source_rows(run_dir: Path, session_id: str, *, seal=None, strict=False) -> list[tuple[str, dict]]:
+    """Read the closed store and verify original image hashes without opening a run manifest."""
     db_path = run_dir / 'session.sqlite3'
     if db_path.is_symlink() or not db_path.is_file():
         raise SourceIndexError('missing or symlink session database')
@@ -93,7 +116,7 @@ def _verified_run_root(
         raise SourceIndexError('source directory is a symlink')
     if seal is not None:
         bundle, hashes = seal
-        for name in ('manifest.json', 'watch-start.json', 'session.sqlite3'):
+        for name in ('session.sqlite3',):
             path = run_dir / name
             if hashes.get(path.relative_to(bundle).as_posix()) != file_sha256(path):
                 raise SourceIndexError(f'{name} differs from sealed evidence')
@@ -135,20 +158,30 @@ def _verified_run_root(
 
         for src_id, meta_json in conn.execute('SELECT id, metadata FROM sources ORDER BY rowid').fetchall():
             if not isinstance(src_id, str) or not src_id.startswith(session_id + '-'):
+                if strict:
+                    raise SourceIndexError('Foreign source in closed session store')
                 continue
             try:
                 meta = json.loads(meta_json)
             except ValueError:
+                if strict:
+                    raise
                 continue
             rel = f'sources/{src_id}.png'
             png_path = run_dir / rel
             if png_path.is_symlink() or not png_path.is_file():
+                if strict:
+                    raise SourceIndexError(f'Invalid or changed retained source {png_path}')
                 continue
             st = png_path.stat()
             if st.st_size > IMAGE_LIMIT or not isinstance(meta, dict):
+                if strict:
+                    raise SourceIndexError(f'Invalid or changed retained source {png_path}')
                 continue
             digest = file_sha256(png_path)
             if digest != meta.get('sha256'):
+                if strict:
+                    raise SourceIndexError(f'Invalid or changed retained source {png_path}')
                 continue
             if seal is not None and hashes.get(png_path.relative_to(bundle).as_posix()) != digest:
                 raise SourceIndexError(f'{rel} differs from sealed evidence')
@@ -163,15 +196,143 @@ def _verified_run_root(
                 ),
             ))
 
-    rel_root = run_dir.relative_to(root).as_posix()
-    root_entry = dict(
-        path=rel_root,
-        provenance=provenance,
-        session_id=session_id,
-        admission=admission,
-        evidence_manifest_sha256=evidence_manifest_sha256,
-    )
-    return admission, session_id, root_entry, sources_rows
+    return sources_rows
+
+
+def index_from_roots(world: str, lineage: str, entries: list, *, root: Path | None = None,
+                     verify_images: bool = False) -> dict:
+    """Materialize a source index solely from a normalized lineage head."""
+    if not isinstance(entries, list):
+        raise SourceIndexError('Lineage source roots must be a list')
+    document = empty_source_index(world, lineage)
+    previous = (0, '')
+    for number, entry in enumerate(entries, 1):
+        if not isinstance(entry, dict) or not isinstance(entry.get('sources'), dict):
+            raise SourceIndexError('Malformed lineage source root')
+        metadata = {key: value for key, value in entry.items() if key != 'sources'}
+        position = metadata.get('admission'), metadata.get('session_id')
+        if type(position[0]) is not int or not isinstance(position[1], str) or position <= previous:
+            raise SourceIndexError('Lineage source roots are not in normalized order')
+        previous = position
+        alias = f's{number:02d}'
+        document['roots'][alias] = metadata
+        for identity, source in entry['sources'].items():
+            if not isinstance(source, dict) or 'root' in source or identity in document['sources']:
+                raise SourceIndexError('Invalid or duplicate lineage source entry')
+            document['sources'][identity] = dict(root=alias, **source)
+    validate_source_index(document, root_dir=root)
+    if verify_images:
+        if root is None:
+            raise ValueError('A project root is required to verify original images')
+        index = SourceIndex(document, root_dir=root)
+        for entry in index.roots.values():
+            directory = root / entry['path']
+            if directory != directory.resolve() or not directory.is_dir():
+                raise SourceIndexError(f'Required ancestor root unavailable: {directory}')
+        for identity in index.sources:
+            try:
+                index.read_verified(identity)
+            except (OSError, SourceUnavailable) as exc:
+                raise SourceIndexError(f'{identity}: {exc}') from exc
+    return document
+
+
+def roots_from_index(index: dict) -> list[dict]:
+    entries = {alias: dict(metadata, sources={}) for alias, metadata in index['roots'].items()}
+    for identity, source in index['sources'].items():
+        entries[source['root']]['sources'][identity] = {key: value for key, value in source.items() if key != 'root'}
+    return sorted(entries.values(), key=lambda entry: (entry['admission'], entry['session_id']))
+
+
+def evidence_seal(run: Path, root: Path, *, studies=None):
+    """Read the indexed seal for a selected run within a canonical evidence bundle."""
+    evidence = root / '.runtime' / 'evidence'
+    if not run.is_relative_to(evidence) or run == evidence:
+        return None, None
+    name = run.relative_to(evidence).parts[0]
+    bundle = evidence / name
+    manifests = root / 'data' / 'evidence'
+    if studies is None:
+        studies = read_index(manifests)['studies']
+    entry = studies.get(name, {})
+    digest = entry.get('manifest_sha256')
+    manifest = manifests / f'{name}.sha256'
+    if (entry.get('availability') != 'present' or not isinstance(digest, str)
+            or re.fullmatch(r'[0-9a-f]{64}', digest) is None or run != run.resolve()
+            or manifest != manifest.resolve() or file_sha256(manifest) != digest):
+        raise SourceIndexError(f'{run}: the retained evidence seal is missing or changed')
+    return (bundle, read_manifest(manifest)), digest
+
+
+def _sealed_file(path: Path, seal) -> str:
+    bundle, hashes = seal
+    if path != path.resolve() or not path.is_file():
+        raise SourceIndexError(f'{path}: missing or noncanonical sealed artifact')
+    digest = file_sha256(path)
+    if hashes.get(path.relative_to(bundle).as_posix()) != digest:
+        raise SourceIndexError(f'{path}: artifact differs from sealed evidence')
+    return digest
+
+
+def resolve_sealed_run(root: Path, live: Path, session: str):
+    """Find the verified sealed copy by session identity after its live directory was removed."""
+    if (not live.is_relative_to(root / '.runtime/computer-sessions') or live != live.resolve()
+            or os.path.lexists(live)):
+        raise SourceIndexError(f'{live}: only a deleted live session can be re-pointed')
+    studies = read_index(root / 'data' / 'evidence')['studies']
+    matches = []
+    for name, entry in sorted(studies.items()):
+        if not re.fullmatch(r'[a-z0-9][a-z0-9-]*', name) or entry.get('availability') != 'present':
+            continue
+        run = root / '.runtime' / 'evidence' / name / 'run'
+        if not (run / 'manifest.json').is_file():
+            continue
+        try:
+            raw, manifest = _read_json(run / 'manifest.json')
+        except (OSError, ValueError, RecursionError):
+            continue
+        if manifest.get('session') != session:
+            continue
+        seal, digest = evidence_seal(run, root, studies=studies)
+        if _sealed_file(run / 'manifest.json', seal) != hashlib.sha256(raw).hexdigest():
+            raise SourceIndexError(f'{run}: retained manifest changed during verification')
+        matches.append((run, seal, digest))
+    if len(matches) != 1:
+        raise SourceIndexError(f'{live}: expected one verified sealed evidence bundle for session {session}')
+    return matches[0]
+
+
+def resolve_source_roots(world: str, lineage: str, entries: list, *, root: Path) -> list:
+    """Verify existing roots and replace deleted live roots without changing their frozen source rows."""
+    resolved = []
+    for entry in entries:
+        run = root / entry['path']
+        if not os.path.lexists(run) and entry['provenance'] == 'closed-session':
+            run, seal, digest = resolve_sealed_run(root, run, entry['session_id'])
+            entry = dict(entry, path=run.relative_to(root).as_posix(), provenance='sealed-evidence',
+                         evidence_manifest_sha256=digest)
+        elif entry['provenance'] == 'sealed-evidence':
+            seal, digest = evidence_seal(run, root)
+            if seal is None or digest != entry['evidence_manifest_sha256']:
+                raise SourceIndexError(f'{run}: evidence seal differs from the frozen source root')
+        else:
+            seal = None
+        if seal is not None:
+            manifest_digest = _sealed_file(run / 'manifest.json', seal)
+            raw, manifest = _read_json(run / 'manifest.json')
+            labels = manifest.get('labels', {})
+            if (manifest_digest != hashlib.sha256(raw).hexdigest() or manifest.get('session') != entry['session_id']
+                    or (labels.get('world'), labels.get('lineage'), labels.get('admission'))
+                    != (world, lineage, entry['admission'])):
+                raise SourceIndexError(f'{run}: sealed source root differs from the frozen session or labels')
+            bundle, hashes = seal
+            for source in entry['sources'].values():
+                image_path = run / source['relpath']
+                if hashes.get(image_path.relative_to(bundle).as_posix()) != source['source']['sha256']:
+                    raise SourceIndexError(f'{image_path}: sealed image differs from the frozen source')
+        resolved.append(entry)
+    index_from_roots(world, lineage, resolved, root=root, verify_images=True)
+    return resolved
 
 
 def build_source_index(

@@ -32,6 +32,15 @@ permalink of the old file ([ADR 010](../decisions/010-streamlined-delivery.md)).
 upstream internals remain CDDA's responsibility: pin the chosen engine and follow
 its supported save procedures; do not edit saves or remove authentic engine behavior.
 
+**Lineage checkpoint conversion.** The explicit
+[offline converter](../operations/migration.md#convert-a-lineage-checkpoint)
+re-verifies the receipt-bound native userdir inventory under the game lock.
+It carries forward compatible Board, provenance, knowledge and original source
+pins into the current lineage contract only after clean custody and settled
+attached spend are established. Record a refusal as an archival disposition when
+retained evidence cannot be converted faithfully. Resume consumes the new head
+and current spend ledger after conversion.
+
 **Closed archive reads and additive evidence events (owner decision on #403).** The
 owner scoped this requirement to allow two narrow cases. Because the owner
 set them, the closing rule below still holds: no repository exception can add to them.

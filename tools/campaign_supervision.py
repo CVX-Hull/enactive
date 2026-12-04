@@ -26,8 +26,9 @@ from harness.computer.launch import close_group
 from harness.computer.protocol import read_json
 from harness.curator.knowledge import Repository
 from harness.evaluation.core.sources import RECEIPT_SCHEMA
+from harness.prepared_app import game_lock_path
 from harness.trace.stores import CURATOR_READ_LOCK, DRAIN_REQUEST, PLANNED_OUTCOMES, read_drain_request
-from tools.campaign_resume import RESUME_SUMMARY
+from tools import lineage_head, spend_authorization
 from tools.campaign_package import RUNNER_DIRECTORY, preflight  # the curator runner's own files, in the run directory
 from tools.campaign_player import write_new
 from tools.campaign_watch import PAUSE_RECORDED, UNSPECIFIED
@@ -266,41 +267,47 @@ def run_supervised(directory: Path, *, runs: Path | None = None, popen=subproces
     if any((directory/name).exists() or (directory/name).is_symlink() for name in MARKERS):
         raise ValueError('Selected package has prior/partial supervision; never rearm it')
     runner_config = None
-    resume_summary = directory / RESUME_SUMMARY
-    is_resumed = os.path.lexists(resume_summary)
-    if is_resumed and (resume_summary.is_symlink() or not resume_summary.is_file()):
-        raise ValueError('Selected resumed package has an invalid resume-summary.json')
     if curator_runner is not None:
-        # Refused before the reservation, so a refused start never leaves the package inert.
         if any(os.path.lexists(directory/name) for name in (CURATOR_READ_LOCK, RUNNER_DIRECTORY)):
             raise ValueError('Selected package already holds a curator read lock or runner directory; never rearm it')
         runner_config = Path(curator_runner).resolve(strict=True)
         if not runner_config.is_file():
             raise ValueError('The curator runner configuration must be a regular file')
-        if is_resumed:
-            frozen_config = directory / 'curator-runner-config.json'
-            if frozen_config.is_symlink() or not frozen_config.is_file():
-                raise ValueError('Resumed package has no frozen curator-runner-config.json; refusing unbudgeted --curator-runner')
-            if runner_config.read_bytes() != frozen_config.read_bytes():
-                raise ValueError('Supplied --curator-runner differs from the resumed package frozen curator-runner-config.json')
         from tools.curator_host import live_runner
 
         try:
             config = live_runner.read_config(runner_config, ROOT/'.runtime')
         except (live_runner.ConfigError, OSError, ValueError) as exc:
             raise ValueError(f'The curator runner configuration is invalid: {exc}') from exc
+    profile, route, _ = preflight(directory)
+    is_resumed = profile.get('lineage_head') is not None
+    spend = profile.get('spend_authorization')
+    if spend is not None and (spend['curator_reservation_key'] is not None) != (runner_config is not None):
+        raise ValueError('Supply the curator runner exactly when the package reserves its slice')
+    if runner_config is not None:
+        if is_resumed or spend is not None:
+            frozen_config = directory / 'curator-runner-config.json'
+            if frozen_config.is_symlink() or not frozen_config.is_file():
+                raise ValueError('Resumed package has no frozen curator-runner-config.json; refusing unbudgeted --curator-runner')
+            if runner_config.read_bytes() != frozen_config.read_bytes():
+                raise ValueError('Supplied --curator-runner differs from the resumed package frozen curator-runner-config.json')
+        if spend is not None:
+            lineage = lineage_head.lineage_key(profile['labels']['world'], profile['labels']['lineage'])
+            ledger = spend_authorization.Ledger(ROOT / '.runtime', spend['authorization_id'])
+            row = spend_authorization.curator_request(directory, directory / RUNNER_DIRECTORY, profile, config, lineage)
+            ledger.verify([row], deadline=spend['deadline_utc'], wall_seconds=profile['wall_seconds'])
         # The lineage's gate state directory; the gate creates it lazily after launch, so it need not exist yet.
         state = Repository(config['knowledge_root'], live_runner.shadow.GAME).state
         if not any(value.startswith('live=') for value in curator_drafts):
             curator_drafts = (*curator_drafts, f'live={state}')
         if not any(value.startswith('live=') for value in curator_results):
             curator_results = (*curator_results, f'live={state/"gate.jsonl"}')
-    profile, route, _ = preflight(directory)
     secret = credential(route['api_key_env'])
     if not secret:
         raise ValueError('Selected provider credential is unavailable; supply its environment variable '
                          'or map it to a keychain item in .runtime/credentials.json')
-    with (directory/'manifest.json').open('rb') as stream:
+    manifest_path = directory / 'manifest.json'
+    with manifest_path.open('rb') as stream:
         manifest_sha = hashlib.file_digest(stream, 'sha256').hexdigest()
     port = viewer_port()
     result = dict(schema='campaign-watch-terminal/4', session=profile['session'],
@@ -309,9 +316,19 @@ def run_supervised(directory: Path, *, runs: Path | None = None, popen=subproces
         viewer_port=port, children={}, cleanup={}, gateway_url=None, pause_reason=None,
         pause_reply_forwarded=False, terminal_coverage_verified=False, reason='startup_failed')
     # Exclusive reservation before any child. Even a partial reservation is inert forever.
-    write_new(directory/'watch-start.json', {**{k: result[k] for k in ('session', 'source_commit',
+    opening = {**{k: result[k] for k in ('session', 'source_commit',
         'manifest_sha256', 'started_wall', 'started_monotonic', 'viewer_port')},
-        'schema': 'campaign-watch-start/4'})
+        'schema': 'campaign-watch-start/4'}
+    if profile.get('labels', {}).get('admission') == 1:
+        # Share the launch-publication boundary with admission-1 reserve-package.
+        game = game_lock_path(ROOT / '.runtime')
+        game.parent.mkdir(parents=True, exist_ok=True)
+        with lineage_head.exclusive_lock(game, create=True):
+            if spend_authorization.read_proof(manifest_path) != (profile, manifest_sha):
+                raise ValueError('Manifest changed before supervised launch')
+            write_new(directory / 'watch-start.json', opening)
+    else:
+        write_new(directory / 'watch-start.json', opening)
     interrupted = False
     previous = {}
     handles = {}
@@ -373,6 +390,8 @@ def run_supervised(directory: Path, *, runs: Path | None = None, popen=subproces
                             argv = [sys.executable, '-m', 'tools.curator_host.live_runner', '--run', str(directory),
                                     '--directory', str(directory/RUNNER_DIRECTORY), '--config', str(runner_config),
                                     '--session', profile['session']]
+                            if spend is not None:
+                                argv.extend(('--spend-authorization', spend['authorization_id']))
                             # No route credential: the runner resolves its own provider key (HOME for the keychain).
                             handle = popen(argv, start_new_session=True, cwd=ROOT,
                                            env={**env, **{k: os.environ[k] for k in ('HOME',) if k in os.environ}},
@@ -500,6 +519,16 @@ def run_supervised(directory: Path, *, runs: Path | None = None, popen=subproces
             result['terminal_coverage_verified'] = False
         result['cleanup_verified'] = all(v.get('process_absent') is True and v.get('group_absent') is True
             for v in result['cleanup'].values() if v['launched'])
+        if runner_config is not None and spend is not None:
+            cleanup = result['cleanup']['curator_runner']
+            if not cleanup['launched'] or all(cleanup.get(field) is True for field in ('process_absent', 'group_absent')):
+                runner_dir = directory / RUNNER_DIRECTORY
+                try:
+                    runner_dir.mkdir(mode=0o700, exist_ok=True)
+                    result['curator_spend_settled'] = live_runner.finish_runner_spend(
+                        runner_dir, (ledger, spend['curator_reservation_key'], profile['session']))
+                except OSError as exc:
+                    result['curator_spend_close_error'] = type(exc).__name__
         result['ended_wall'] = clock.time(); result['ended_monotonic'] = clock.monotonic()
         try:
             with (directory/'manifest.json').open('rb') as stream:

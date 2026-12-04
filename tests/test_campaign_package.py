@@ -39,3 +39,48 @@ def test_preflight_refuses_a_missing_frozen_resume_fingerprint(tmp_path):
     with patch.object(campaign_package, 'ROOT', tmp_path), git():
         with pytest.raises(ControlError, match='canonical project-local regular file'):
             campaign_package.preflight(directory)
+
+
+@pytest.mark.parametrize('with_curator', [False, True])
+def test_reserve_package_cli_funds_admission_one_and_pins_every_selected_lane(
+        tmp_path, monkeypatch, capsys, with_curator):
+    from harness.jsonio import file_sha256
+    from tests.test_campaign_run import git, package, rewrite_route
+    from tests.test_spend_authorization import envelope
+    from tools import campaign_package, lineage_head, spend_authorization as spend
+
+    root = tmp_path
+    runtime = root / '.runtime'
+    directory, profile = package(root, world='Forest', lineage='Survivor')
+    reflection = dict(every_decisions=3, max_requests=1, spend_cap_usd='0.25', timeout_seconds=12)
+    rewrite_route(directory, profile, reflection=reflection)
+    manifest = directory / 'manifest.json'
+    manifest.write_text(json.dumps(dict(profile, reflection=reflection)))
+    key = lineage_head.lineage_key('Forest', 'Survivor')
+    ledger = envelope(runtime, limit='2', scope=[key])
+    monkeypatch.setattr(campaign_package, 'ROOT', root)
+    monkeypatch.setattr(campaign_package.subprocess, 'run', lambda *a, **kw: None)
+    config_args = []
+    if with_curator:
+        config = root / 'runner.json'
+        config.write_text(json.dumps(dict(schema='curator-runner-config/3', arm='terra', cap_usd='0.5',
+                                          knowledge_root=str(runtime / 'knowledge' / 'survivor'))))
+        config_args = ['--curator-config', str(config)]
+    argv = ['--runtime-root', str(runtime), 'reserve-package', '--package', str(directory), '--authorization-id', 'test']
+    with git():
+        assert spend.main([*argv, *config_args]) == 0
+        prepared, _, _ = campaign_package.preflight(directory)
+        if with_curator:
+            frozen = directory / 'curator-runner-config.json'
+            assert prepared['initial_files'][str(frozen)] == file_sha256(frozen)
+            assert frozen.read_bytes() == config.read_bytes()
+        assert spend.main([*argv, *config_args]) == 0
+        (directory / 'watch-start.json').touch()
+        with pytest.raises(ValueError, match='unstarted'):
+            spend.reserve_package(directory, 'test', root=root)
+    assert len(capsys.readouterr().out.splitlines()) == 2
+    rows = ledger.status()['reservations']
+    expected = {'player': '0.75', 'reflection': '0.25'}
+    if with_curator:
+        expected['curator'] = '0.5'
+    assert {row['lane']: row['amount'] for row in rows if row['lineage'] == key and row['started'] == 0} == expected

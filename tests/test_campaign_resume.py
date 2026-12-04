@@ -20,7 +20,7 @@ from harness.computer.store import SessionStore
 from harness.curator.knowledge import Repository
 from harness.jsonio import file_sha256
 from tests.test_campaign_run import git, package
-from tools import campaign_package, campaign_resume as resume, campaign_run
+from tools import campaign_package, campaign_resume as resume, campaign_run, lineage_head, spend_authorization
 from tools.curator_host import shadow
 from tools.player_working_state import empty_working_state, serialize_working_state
 
@@ -138,8 +138,11 @@ def clean_admission(tmp_path, monkeypatch, request):
     repo.ensure()
     args = Namespace(run=run, out=run.with_name('next'), persistence_mode='native-exit-zero',
                      knowledge_root=knowledge_root, curator_config=None, curator_cap_usd=None,
-                     prior_runs=[], grooming=[], envelope_cap_usd='1', spend_limit_usd='0.5',
-                     max_admissions=2, deadline_utc=None, max_actors=None, wall_seconds=None)
+                     world='Wilderness', lineage='Survivor', template=None, spend_authorization='study',
+                     spend_limit_usd='0.5', max_actors=None, wall_seconds=None)
+    from tests.test_spend_authorization import deadline
+    spend_authorization.Ledger.create(tmp_path / '.runtime', args.spend_authorization, '3', '0.1',
+                                      deadline(), [lineage_head.lineage_key(args.world, args.lineage)])
     monkeypatch.setattr(campaign_package, 'ROOT', tmp_path)
     actual_run = subprocess.run
 
@@ -153,51 +156,198 @@ def clean_admission(tmp_path, monkeypatch, request):
     return args, profile, receipt, userdir, repo
 
 
-def test_resume_builds_preflighted_package_with_exact_three_lane_accounting(tmp_path, clean_admission):
-    args, profile, _, _, repo = clean_admission
-    runner = args.run / 'curator-runner'
-    put(runner / 'status.json', dict(schema='curator-runner-status/2', session=args.run.name, state='ended'))
-    live = runner / 'sessions/window/first'
-    put(live / 'proxy-start.json', dict(cap_usd='0.25'))
-    put(live / 'proxy-close.json', dict(schema='curator-proxy-close/1', receipt_error=None,
-                                       spent_snapshot_usd='0.01', pending_reserved_usd='0.02'))
-    out = tmp_path / '.runtime/groom-result'
-    summary = out / 'boundary/cleanup/summary.json'
-    put(summary, dict(schema='curator-shadow/2'))
-    put(summary.with_name('proxy-start.json'), dict(cap_usd='0.07'))
-    put(out / 'grooming-summary.json', dict(schema='curator-boundary-grooming/2',
-        run=args.run.name, status='failed', summary=summary.relative_to(out).as_posix()))
-    config_path = tmp_path / 'config.json'
-    put(config_path, dict(schema='curator-runner-config/3', knowledge_root=str(args.knowledge_root),
-                          arm='terra', cap_usd='0.2'))
-    args.curator_config, args.grooming = config_path, [out]
+def convert(args, root, **kwargs):
+    return lineage_head.convert(args.run, root=root, persistence_mode=args.persistence_mode,
+                                knowledge_root=args.knowledge_root, **kwargs)
+
+
+def prepare(args, root):
+    convert(args, root)
+    return resume.prepare_resume(args, root=root)
+
+
+def test_abandon_archives_unstarted_claim_and_unblocks_parent(tmp_path, clean_admission):
+    args, _, _, _, _ = clean_admission
     with git():
-        result = resume.build_resume(args, root=tmp_path)
-        successor, route, _ = campaign_package.preflight(args.out)
-    assert result == read(args.out / resume.RESUME_SUMMARY)
-    assert result['session'] != profile['session'] and result['predecessor_session'] == profile['session']
-    assert successor['schema'] == 'campaign-run/16' and successor['labels']['admission'] == 2
-    assert route['spend_limit_usd'] == successor['spend_limit_usd'] == '0.5'
-    assert result['knowledge']['version'] == repo.published() == 'v0'
-    assert result['knowledge']['uncovered_operations'] == 2
-    assert result['schema'] == 'campaign-resume-summary/2'
-    assert result['working_state_sha256'] == successor['files']['working-state.json'] == file_sha256(
-        args.run / 'working-state-final.json')
-    assert (args.out / 'working-state.json').read_bytes() == (args.run / 'working-state-final.json').read_bytes()
-    assert (args.out / 'working-state.json').stat().st_mode & 0o777 == 0o600
-    assert result['spend']['prior_player_usd'] == '0.2'
-    assert result['spend']['prior_live_curator_usd'] == '0.03'
-    assert result['spend']['prior_grooming_usd'] == '0.07'
-    assert result['spend']['total_exposure_usd'] == '1'
-    assert (args.out / 'curator-runner-config.json').read_bytes() == config_path.read_bytes()
-    assert read(args.out / resume.EXPECTED_FINGERPRINT) == read(args.run / resume.FINGERPRINT)
-    assert str(args.out / resume.EXPECTED_FINGERPRINT) in successor['initial_files']
+        successor = prepare(args, tmp_path)
+    ref = successor['lineage_head']
+    runtime = tmp_path / '.runtime'
+    lineage = lineage_head.Lineage(runtime, ref['lineage_key'])
+    ledger = spend_authorization.Ledger(runtime, args.spend_authorization)
+    active = lineage.read()
+    claim = lineage._claim_path(ref['head_sha256'])
+    claim_bytes = claim.read_bytes()
+    report = resume.abandon(args.out, root=tmp_path)
+    assert report['reason'] == 'abandoned-unstarted' and report['archived_wall'] > 0
+    archived, = (lineage.path / 'archived').glob(f'*-{claim.name}')
+    assert archived.read_bytes() == claim_bytes
+    [row] = ledger.status()['reservations']
+    assert (row['charge'], row['started'], row['status']) == ('0', 0, 'settled')
+    assert json.loads(row['proof'])['kind'] == 'abandoned-unstarted'
+    assert not claim.exists() and lineage.read() == active
+    args.out = args.out.with_name('replacement')
+    with git():
+        replacement = resume.prepare_resume(args, root=tmp_path)
+    assert replacement['lineage_head']['head_sha256'] == ref['head_sha256']
+    assert replacement['session'] != successor['session']
+
+
+@pytest.mark.parametrize('artifact', [*resume.LAUNCH_ARTIFACTS, 'launch-marker'])
+def test_abandon_without_receipt_cannot_release_a_partial_launch(tmp_path, clean_admission, artifact):
+    args, _, _, _, _ = clean_admission
+    with git():
+        successor = prepare(args, tmp_path)
+    ref = successor['lineage_head']
+    lineage = lineage_head.Lineage(tmp_path / '.runtime', ref['lineage_key'])
+    path = (lineage._claim_path(ref['head_sha256']).with_suffix('.launched.json')
+            if artifact == 'launch-marker' else args.out / artifact)
+    path.touch()
+    with pytest.raises(ValueError, match='close-out proof'):
+        resume.abandon(args.out, root=tmp_path)
+    assert lineage._claim_path(ref['head_sha256']).exists()
+    assert spend_authorization.Ledger(tmp_path / '.runtime', args.spend_authorization).status()[
+        'pending_conservative_usd'] == '0.5'
+
+
+@pytest.mark.parametrize('changed', [False, True])
+def test_failed_launch_settles_player_and_abandons_only_an_unchanged_userdir(
+        tmp_path, clean_admission, monkeypatch, changed):
+    args, _, _, userdir, _ = clean_admission
+    with git():
+        successor = prepare(args, tmp_path)
+    route = dict(read(args.out / 'route.json'), api_key_env='OFFLINE_KEY')
+    monkeypatch.setattr(campaign_run, 'ROOT', tmp_path)
+    monkeypatch.setattr(campaign_run, 'preflight', lambda _: (successor, route, {}))
+    monkeypatch.setenv('OFFLINE_KEY', 'synthetic-key')
+
+    def fail_before_native(_):
+        if changed:
+            (userdir / 'checkpoint').write_bytes(b'different checkpoint bytes')
+        raise ValueError('Offline native launch failure after reservation')
+
+    monkeypatch.setattr(campaign_run.OwnedTarget, 'start', fail_before_native)
+    report = campaign_run.run_campaign(args.out)
+    assert report.get('driver') is None and 'spend_settlement_error' not in report
+    assert report['native_absence_verified'] and report['deciding_hosts_quiescent'] and report['input_authority_revoked']
+    ref = successor['lineage_head']
+    lineage = lineage_head.Lineage(tmp_path / '.runtime', ref['lineage_key'])
+    claim = lineage._claim_path(ref['head_sha256'])
+    assert claim.with_suffix('.launched.json').exists()
+    ledger = spend_authorization.Ledger(tmp_path / '.runtime', args.spend_authorization)
+    [row] = ledger.status()['reservations']
+    assert (row['charge'], row['started'], row['status']) == ('0', 1, 'settled')
+    if changed:
+        with pytest.raises(ValueError, match='prepared userdir differs'):
+            resume.abandon(args.out, root=tmp_path)
+        assert claim.exists()
+    else:
+        assert resume.abandon(args.out, root=tmp_path)['reason'] == 'abandoned-zero-actor'
+        assert not claim.exists() and not claim.with_suffix('.launched.json').exists()
+        args.out = args.out.with_name('replacement')
+        with git():
+            replacement = resume.prepare_resume(args, root=tmp_path)
+        assert replacement['lineage_head']['head_sha256'] == ref['head_sha256']
+
+
+@pytest.mark.parametrize('launch_marker', [False, True])
+def test_abandon_releases_resumed_launch_refused_before_spend_check(
+        tmp_path, clean_admission, monkeypatch, launch_marker):
+    args, _, _, userdir, _ = clean_admission
+    args.curator_config = tmp_path / 'curator.json'
+    put(args.curator_config, dict(schema='curator-runner-config/3', arm='terra', cap_usd='0.3',
+                                 knowledge_root=str(args.knowledge_root), upstream='http://127.0.0.1:1'))
+    with git():
+        successor = prepare(args, tmp_path)
+    ref = successor['lineage_head']
+    runtime = tmp_path / '.runtime'
+    lineage = lineage_head.Lineage(runtime, ref['lineage_key'])
+    claim = lineage._claim_path(ref['head_sha256'])
+    marker = claim.with_suffix('.launched.json')
+    checkpoint = userdir / 'checkpoint'
+    original = checkpoint.read_bytes()
+    reserve = campaign_run.OwnedTarget.reserve
+
+    def change_checkpoint_after_reserve(owner):
+        reserve(owner)
+        checkpoint.write_bytes(b'changed after preflight')
+
+    def preflight(path):
+        profile, route, target = campaign_package.preflight(path)
+        return profile, dict(route, api_key_env='OFFLINE_KEY'), target
+
+    monkeypatch.setattr(campaign_run, 'ROOT', tmp_path)
+    monkeypatch.setattr(campaign_run, 'preflight', preflight)
+    monkeypatch.setattr(campaign_run.OwnedTarget, 'reserve', change_checkpoint_after_reserve)
+    start = Mock(side_effect=AssertionError('Native launch must be refused'))
+    monkeypatch.setattr(campaign_run.OwnedTarget, 'start', start)
+    monkeypatch.setenv('OFFLINE_KEY', 'fixture-secret')
+    with git():
+        report = campaign_run.run_campaign(args.out)
+    start.assert_not_called()
+    assert 'prepared userdir differs' in report['reason']
+    assert (args.out / 'started.json').is_file() and not marker.exists()
+    assert report['native_absence_verified'] and report['deciding_hosts_quiescent'] and report['input_authority_revoked']
+    assert 'spend_settlement_error' not in report
+    if launch_marker:
+        put(marker, dict(claim_sha256=file_sha256(claim)))
+    ledger = spend_authorization.Ledger(runtime, args.spend_authorization)
+    rows = {row['lane']: row for row in ledger.status()['reservations']}
+    player = rows['player']
+    assert (player['started'], player['status'], player['charge']) == (0, 'settled', '0')
+    proof = json.loads(player['proof'])
+    assert (proof['kind'], proof['evidence']) == ('zero-actor-unstarted', file_sha256(args.out / 'receipt.json'))
+    assert rows['curator']['status'] == 'reserved'
+    with pytest.raises(ValueError, match='prepared userdir differs'):
+        resume.abandon(args.out, root=tmp_path)
+    assert claim.exists()
+    checkpoint.write_bytes(original)
+    archive = lineage_head.Lineage.archive_claim
+
+    def archive_under_paired_locks(self, *args, **kwargs):
+        for lock in (lineage_head.game_lock_path(runtime), self.path / 'lineage.lock'):
+            with lock.open('a') as fd, pytest.raises(BlockingIOError):
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return archive(self, *args, **kwargs)
+
+    monkeypatch.setattr(lineage_head.Lineage, 'archive_claim', archive_under_paired_locks)
+    assert resume.abandon(args.out, root=tmp_path)['reason'] == 'abandoned-zero-actor'
+    assert not claim.exists() and not marker.exists()
+    assert list((lineage.path / 'archived').glob(f'*-{claim.name}'))
+    assert all((row['started'], row['status'], row['charge']) == (0, 'settled', '0')
+               for row in ledger.status()['reservations'])
+    args.out = args.out.with_name('replacement')
+    with git():
+        replacement = resume.prepare_resume(args, root=tmp_path)
+    assert replacement['lineage_head']['head_sha256'] == ref['head_sha256']
+    assert replacement['session'] != successor['session']
+
+
+def test_resume_builds_preflighted_package_without_reading_old_manifest(tmp_path, clean_admission):
+    args, profile, _, _, _ = clean_admission
+    head = convert(args, tmp_path)
+    (args.run / 'manifest.json').unlink()
+    put(tmp_path / '.runtime/unrelated/grooming-summary.json', dict(cost_usd='invalid'))
+    with git():
+        result = resume.prepare_resume(args, root=tmp_path)
+        assert campaign_package.preflight(args.out)[0] == result
+    parent = result['lineage_head']
+    assert parent['predecessor_session'] == profile['session']
+    assert parent['working_state_sha256'] == file_sha256(args.out / 'working-state.json')
+    assert head['last_clean_session']['persistence_mode'] == parent['persistence_mode']
+    assert read(args.out / 'source-index.json')['roots']['s01']['session_id'] == profile['session']
+    ledger = spend_authorization.Ledger(tmp_path / '.runtime', args.spend_authorization)
+    assert ledger.status()['pending_conservative_usd'] == '0.5'
+    assert {item['lane'] for item in ledger.status()['reservations']} == {'player'}
     assert not (args.out / 'started.json').exists()
+    args.out = args.out.with_name('fork')
+    with pytest.raises(ValueError, match='durable successor claim'):
+        resume.prepare_resume(args, root=tmp_path)
+    assert not args.out.exists()
 
 
 @pytest.mark.parametrize('clean_admission', ['external_stop_complete', 'cannot_continue'], indirect=True)
 @pytest.mark.parametrize('fault, match', [
-    ('newer', 'superseded'), ('duplicate', 'ambiguous'), ('pause', 'terminal coverage'),
+    ('pause', 'terminal coverage'),
     ('unverified', 'terminal coverage'), ('receipt', 'receipt does not establish closure'),
     ('spend', 'complete spend'), ('host', 'did not finish'), ('control', 'control ID'),
     ('finish', 'did not finish'), ('outcome', 'did not finish'), ('driver-outcome', 'did not finish'),
@@ -209,15 +359,11 @@ def test_resume_builds_preflighted_package_with_exact_three_lane_accounting(tmp_
     ('userdir', 'prepared userdir differs'), ('symlink', 'symlink|symbolic link'),
     ('fingerprint', 'fingerprint digest'), ('provenance', 'working state provenance'),
     ('board', 'working state differs from the closed finish digest'),
-    ('runner', 'runner is not terminal'), ('proxy', 'proxy-start.json'), ('envelope', 'Envelope would reserve'),
-    ('admissions', 'admission count'), ('deadline', 'deadline has expired'), ('native', 'normal native exit zero'),
+    ('native', 'normal native exit zero'),
 ])
 def test_resume_refuses_incomplete_evidence(tmp_path, clean_admission, fault, match):
     args, profile, receipt, userdir, _ = clean_admission
-    if fault in ('newer', 'duplicate'):
-        put(args.run.with_name('sibling') / 'manifest.json',
-            dict(profile, session='d' * 32, labels=dict(profile['labels'], admission=2 if fault == 'newer' else 1)))
-    elif fault in ('pause', 'unverified'):
+    if fault in ('pause', 'unverified'):
         path = args.run / 'watch-terminal.json'
         put(path, dict(read(path), reason='operator_pause' if fault == 'pause' else 'terminal_watch_unverified'))
     elif fault == 'receipt':
@@ -269,20 +415,8 @@ def test_resume_refuses_incomplete_evidence(tmp_path, clean_admission, fault, ma
         put(path, dict(read(path), kind='telemetry'))
     elif fault == 'board':
         (args.run / 'working-state-final.json').write_bytes(serialize_working_state(empty_working_state()))
-    elif fault in ('runner', 'proxy'):
-        runner = args.run / 'curator-runner'
-        put(runner / 'status.json', dict(schema='curator-runner-status/2', session=args.run.name,
-                                         state='polling' if fault == 'runner' else 'ended'))
-        if fault == 'proxy':
-            (runner / 'sessions/window/started').mkdir(parents=True)
-    elif fault == 'envelope':
-        args.envelope_cap_usd = '0.69'
-    elif fault == 'admissions':
-        args.max_admissions = 1
-    else:
-        args.deadline_utc = '2000-01-01T00:00:00Z'
     with git(), pytest.raises((OSError, ValueError), match=match):
-        resume.build_resume(args, root=tmp_path)
+        prepare(args, tmp_path)
     assert not args.out.exists()
 
 
@@ -311,7 +445,7 @@ def test_resume_refuses_missing_external_stop_control_id(tmp_path, clean_admissi
     receipt['driver']['actors'][-1]['player_finish']['control_id'] = None
     rebind(args.run, receipt, userdir, root=tmp_path)
     with git(), pytest.raises(ValueError, match='control ID'):
-        resume.build_resume(args, root=tmp_path)
+        prepare(args, tmp_path)
     assert not args.out.exists()
 
 
@@ -333,10 +467,10 @@ def test_resume_accepts_preserved_cannot_continue_finish(tmp_path, clean_admissi
     before = file_sha256(db), predecessor_receipt.read_bytes()
 
     with git():
-        summary = resume.build_resume(args, root=tmp_path)
+        summary = prepare(args, tmp_path)
 
-    assert summary['persistence_mode'] == mode
-    assert summary['working_state_sha256'] == file_sha256(args.out / 'working-state.json')
+    assert summary['lineage_head']['persistence_mode'] == mode
+    assert summary['lineage_head']['working_state_sha256'] == file_sha256(args.out / 'working-state.json')
     assert (file_sha256(db), predecessor_receipt.read_bytes()) == before
     assert read(predecessor_receipt)['driver']['actors'][-1]['player_finish']['disposition'] == 'cannot_continue'
     if eof:
@@ -380,8 +514,6 @@ def offline_resume_launch(monkeypatch, root, *, host=None, runtime=None, applica
 
     def preflight(directory):
         profile, route, target = campaign_package.preflight(directory)
-        if host is not None:
-            profile['host'] = host
         return profile, dict(route, api_key_env='FIXTURE_KEY', model=dict(route['model'], name='fixture')), target
 
     def close(before_unlock):
@@ -399,6 +531,10 @@ def offline_resume_launch(monkeypatch, root, *, host=None, runtime=None, applica
         owner.start.side_effect = start
     monkeypatch.setattr(campaign_run, 'ROOT', root)
     monkeypatch.setattr(campaign_run, 'preflight', preflight)
+    if host is not None:
+        from tools.campaign_player import run_hosts
+        monkeypatch.setattr(campaign_run, 'run_hosts', lambda directory, profile, *args, **kwargs:
+                            run_hosts(directory, dict(profile, host=host), *args, **kwargs))
     monkeypatch.setattr(campaign_run, 'OwnedTarget', Mock(return_value=owner))
     monkeypatch.setattr(campaign_run, 'ComputerRuntime', Mock(return_value=runtime))
     monkeypatch.setattr(campaign_run, 'Application', Mock(return_value=application))
@@ -463,10 +599,15 @@ def test_verified_resume_frames_only_actor_one_and_preserves_exact_board(tmp_pat
     put(provenance, dict(read(provenance), working_state_sha256=digest))
     rebind(args.run, receipt, userdir, root=tmp_path)
 
+    if mode == 'native-exit-zero':
+        args.curator_config = tmp_path / 'curator-config.json'
+        put(args.curator_config, dict(schema='curator-runner-config/3', arm='terra', cap_usd='0.2',
+                                      knowledge_root=str(args.knowledge_root)))
+
     operations_before = file_sha256(args.run / 'session.sqlite3')
     with git():
-        summary = resume.build_resume(args, root=tmp_path)
-    assert summary['persistence_mode'] == args.persistence_mode
+        summary = prepare(args, tmp_path)
+    assert summary['lineage_head']['persistence_mode'] == args.persistence_mode
     successor = args.out
     report, app = run_offline_actors(successor, tmp_path, monkeypatch, active_unknown=active_unknown)
     assert (successor / 'working-state.json').read_bytes() == wave2_board
@@ -524,9 +665,24 @@ def test_verified_resume_frames_only_actor_one_and_preserves_exact_board(tmp_pat
     finally:
         runtime.store.close()
     args.run, args.out = successor, successor.with_name('third')
-    args.persistence_mode, args.max_admissions = 'native-exit-zero', 3
+    args.persistence_mode = 'native-exit-zero'
+    if args.curator_config is not None:
+        from tools.curator_host import live_runner
+
+        with pytest.raises(ValueError, match='open or unsettled'):
+            convert(args, tmp_path, advance=True)
+        runner = successor / campaign_package.RUNNER_DIRECTORY
+        runner.mkdir()
+        ledger = spend_authorization.Ledger(tmp_path / '.runtime', args.spend_authorization)
+        key = summary['spend_authorization']['curator_reservation_key']
+        assert live_runner.finish_runner_spend(runner, (ledger, key, session))
+        row = next(row for row in ledger.status()['reservations'] if row['reservation_key'] == key)
+        assert (row['charge'], row['started']) == ('0', 0)
+    convert(args, tmp_path, advance=True)
     with git():
-        assert resume.build_resume(args, root=tmp_path)['predecessor_session'] == session
+        result = resume.prepare_resume(args, root=tmp_path)
+    assert result['lineage_head']['predecessor_session'] == session
+    assert result['lineage_head']['sequence'] == 2
     assert (args.out / 'prompt.txt').read_bytes() == prompt.read_bytes()
     next_report, _ = run_offline_actors(args.out, tmp_path, monkeypatch)
     assert next_report['outcome'] == 'player_task_complete_unassessed', next_report
@@ -575,8 +731,7 @@ def test_sealed_v7_pins_keep_live_premises_and_ancestor_disclosure_rules(wave2_b
     assert_wave2_projection(project_board(wave2_board, knowledge, ids, 'b' * 32))
 
 
-def test_sealed_1104_resume_replays_verified_closure_and_board_projection(tmp_path, monkeypatch):
-    from tests.test_campaign_player import driver_case
+def test_sealed_1104_resume_retains_verified_closure_and_board_projection():
     from tools.evidence import MANIFESTS, default_store, read_manifest
 
     store = default_store()
@@ -612,9 +767,7 @@ def test_sealed_1104_resume_replays_verified_closure_and_board_projection(tmp_pa
     assert a02(resume.EXPECTED_FINGERPRINT) == fingerprint_bytes
     assert a02('working-state.json') == board_bytes
 
-    summary_bytes = a02(resume.RESUME_SUMMARY)
-    summary = json.loads(summary_bytes)
-    session = summary['session']
+    session = json.loads(a02('manifest.json'))['session']
     knowledge_bytes = a02('delivered-knowledge.json')
     knowledge = json.loads(knowledge_bytes)
     assert knowledge['version'] == 'v17'
@@ -625,111 +778,43 @@ def test_sealed_1104_resume_replays_verified_closure_and_board_projection(tmp_pa
     assert len(load_frame) > 24 and load_frame.startswith(b'\x89PNG\r\n\x1a\n')
     assert_wave2_projection(project_board(board_bytes, knowledge, index['sources'], session))
 
-    directory, profile = package(tmp_path, world=index['world'], lineage=index['lineage'])
-    profile['session'] = session
-    profile['labels']['admission'] = 2
-    for name, data in (('working-state.json', board_bytes), ('delivered-knowledge.json', knowledge_bytes),
-                       ('source-index.json', index_bytes)):
-        (directory / name).write_bytes(data)
-        profile['files'][name] = hashlib.sha256(data).hexdigest()
-    for name, data in ((resume.EXPECTED_FINGERPRINT, fingerprint_bytes), (resume.RESUME_SUMMARY, summary_bytes)):
-        path = directory / name
-        resume.atomic_sidecar(path, data)
-        profile['initial_files'][str(path)] = hashlib.sha256(data).hexdigest()
-
-    # Replay the historical package with a stand-in host and the sealed checkpoint inventory.
-    # The synthetic admission tests exercise the live filesystem and deadline checks.
-    staged = tmp_path / 'stand-in'
-    staged.mkdir()
-    driver, route, app = driver_case(staged, session=session)
-    profile.update(host=driver['host'], max_actors=1)
-    app.runtime.store.close = Mock()
-    owner = offline_resume_launch(monkeypatch, tmp_path, runtime=app.runtime, application=app)
-    monkeypatch.setattr(campaign_run, 'preflight', Mock(return_value=(profile, route, {})))
-    monkeypatch.setattr(resume, '_userdir_entries', Mock(return_value=fingerprint['entries']))
-    deadline_check = Mock()
-    monkeypatch.setattr(campaign_run, 'check_envelope_deadline', deadline_check)
-    classify = Mock(wraps=campaign_run.board_source_pins)
-    monkeypatch.setattr(campaign_run, 'board_source_pins', classify)
-    # Replace the package Board after locked verification and before classification or Actor 1.
-    owner.wait_target.side_effect = lambda: (directory / 'working-state.json').write_bytes(
-        serialize_working_state(empty_working_state()))
-    report = campaign_run.run_campaign(directory)
-    assert report['outcome'] == 'player_task_complete_unassessed', report
-    deadline_check.assert_called_once_with(summary['spend']['deadline_utc'], wall_seconds=profile['wall_seconds'])
-    assert classify.call_args.args[0] == json.loads(board_bytes)
-    assert campaign_run.Application.call_args.kwargs['initial_agenda_refs'] == set()
-    actor = directory / 'actors/001'
-    note = (actor / 'prompt.txt').read_text()
-    assert 'Verified Resume closure.' in note and 'Never replay prior input.' in note
-    assert 'normal native exit zero' in note and 'fingerprint matches the predecessor checkpoint' in note
-    assert (actor / 'working-state.json').read_bytes() == board_bytes
-    assert read(actor / 'frozen.json')['files']['working-state.json'] == digest
-
-
-@pytest.mark.parametrize('clean_admission', ['cannot_continue'], indirect=True)
 @pytest.mark.parametrize('fault, match', [
-    ('foreign-predecessor', 'predecessor session differs'),
-    ('foreign-successor', 'mismatched resume-summary.json'),
-    ('foreign-board', 'mismatched resume-summary.json'),
-    ('invalid-mode', 'mismatched resume-summary.json'),
-    ('expired-deadline', 'Envelope deadline has expired'),
-    ('missing-summary-and-pin', 'Missing required resume-summary.json'),
-    ('unpinned-summary', 'resume-summary.json: missing manifest pin'),
-    ('unpinned-fingerprint', 'expected-userdir-fingerprint.json: missing manifest pin'),
-    ('tampered-summary', 'resume-summary.json: missing manifest pin or frozen bytes differ'),
+    ('tampered-claim', 'durable parent launch claim'),
+    ('tampered-snapshot', 'immutable snapshot'),
     ('tampered-fingerprint', 'frozen fingerprint bytes differ'),
     ('tampered-board', 'Frozen working state digest differs'),
-    ('invalid-fingerprint', 'invalid fingerprint identity, lock attestation or receipt binding'),
     ('changed-userdir', 'prepared userdir differs'),
+    ('closed-spend', 'closed or breached'),
 ])
 def test_locked_resume_verification_refuses_before_native_or_actor(tmp_path, clean_admission, monkeypatch, fault, match):
+    import sqlite3
+    from contextlib import closing
+
     args, _, _, userdir, _ = clean_admission
     with git():
-        resume.build_resume(args, root=tmp_path)
-    manifest_path = args.out / 'manifest.json'
-    manifest = read(manifest_path)
-    summary_path = args.out / resume.RESUME_SUMMARY
-    fingerprint_path = args.out / resume.EXPECTED_FINGERPRINT
-    summary = read(summary_path)
-
-    def freeze(path, value):
-        put(path, value)
-        manifest['initial_files'][str(path)] = file_sha256(path)
-
-    if fault == 'foreign-predecessor':
-        freeze(summary_path, dict(summary, predecessor_session='d' * 32))
-    elif fault == 'foreign-successor':
-        freeze(summary_path, dict(summary, session='d' * 32))
-    elif fault == 'foreign-board':
-        freeze(summary_path, dict(summary, working_state_sha256='d' * 64))
-    elif fault == 'invalid-mode':
-        freeze(summary_path, dict(summary, persistence_mode='unsupported'))
-    elif fault == 'expired-deadline':
-        freeze(summary_path, dict(summary, spend=dict(summary['spend'], deadline_utc='2000-01-01T00:00:00Z')))
-    elif fault == 'missing-summary-and-pin':
-        summary_path.unlink()
-        del manifest['initial_files'][str(summary_path)]
-        assert manifest['labels']['admission'] == 2
-        assert manifest['initial_files'][str(fingerprint_path)] == file_sha256(fingerprint_path)
-    elif fault == 'unpinned-summary':
-        del manifest['initial_files'][str(summary_path)]
-    elif fault == 'unpinned-fingerprint':
-        del manifest['initial_files'][str(fingerprint_path)]
-    elif fault == 'invalid-fingerprint':
-        freeze(fingerprint_path, dict(read(fingerprint_path), receipt_sha256=None))
-    put(manifest_path, manifest)
+        manifest = prepare(args, tmp_path)
+    ref = manifest['lineage_head']
+    lineage = lineage_head.Lineage(tmp_path / '.runtime', ref['lineage_key'])
 
     def under_lock():
-        if fault == 'tampered-summary':
-            put(summary_path, summary)
+        if fault == 'tampered-claim':
+            path = lineage.path / 'claims' / (ref['head_sha256'] + '.json')
+            put(path, dict(read(path), successor_session='d' * 32))
+        elif fault == 'tampered-snapshot':
+            path = lineage.path / 'heads' / '1.json'
+            put(path, dict(read(path), generation=2))
         elif fault == 'tampered-fingerprint':
-            put(fingerprint_path, read(fingerprint_path))
+            path = args.out / resume.EXPECTED_FINGERPRINT
+            put(path, read(path))
         elif fault == 'tampered-board':
             changed = dict(empty_working_state(), situation='Changed after preflight', situation_rev=1, version=1)
             resume.atomic_sidecar(args.out / 'working-state.json', serialize_working_state(changed), replace=True)
         elif fault == 'changed-userdir':
             (userdir / 'checkpoint').write_bytes(b'changed after preflight')
+        else:
+            ledger = spend_authorization.Ledger(tmp_path / '.runtime', args.spend_authorization)
+            with closing(sqlite3.connect(ledger.path)) as db, db:
+                db.execute('UPDATE envelope SET breached = 1')
 
     owner = offline_resume_launch(monkeypatch, tmp_path, on_reserve=under_lock)
     with git():
@@ -746,7 +831,7 @@ def test_resume_refuses_active_knowledge_writer_and_preserves_no_partial_package
     with (repo.state / 'lock').open('wb') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         with pytest.raises(ValueError, match='active process holds the lock'):
-            resume.build_resume(args, root=tmp_path)
+            prepare(args, tmp_path)
     assert not args.out.exists()
 
 
@@ -757,22 +842,9 @@ def test_resume_uses_pinned_knowledge_coverage_to_count_the_exact_tail(tmp_path,
     frame = profile['session'] + '-1'
     changes = [dict(op='add_fact', fact=FACT | dict(citations=[frame]))]
     assert publish(tmp_path, repo, 'v0', changes, run=args.run.name, frame=frame)['status'] == 'published'
-    with git():
-        summary = resume.build_resume(args, root=tmp_path)
-    assert summary['knowledge']['version'] == 'v1'
-    assert summary['knowledge']['covered_operations'] == summary['knowledge']['uncovered_operations'] == 1
-
-
-def test_resume_refuses_an_explicit_prior_run_with_incomplete_spend(tmp_path, clean_admission):
-    args, profile, receipt, _, _ = clean_admission
-    other = args.run.with_name('other-lineage')
-    session = 'd' * 32
-    put(other / 'manifest.json', dict(profile, session=session, labels=dict(profile['labels'], lineage='another')))
-    put(other / 'receipt.json', dict(receipt, session=session, accounting=dict(spend_complete=False)))
-    args.prior_runs.append(other)
-    with pytest.raises(ValueError, match='prior player spend is incomplete'):
-        resume.build_resume(args, root=tmp_path)
-    assert not args.out.exists()
+    head = convert(args, tmp_path)
+    assert head['knowledge']['version'] == 'v1'
+    assert head['knowledge']['uncovered_operations'] == 1
 
 
 @pytest.mark.parametrize('fault, error', [
@@ -784,7 +856,7 @@ def test_resume_refuses_an_explicit_prior_run_with_incomplete_spend(tmp_path, cl
     ('partial', 'Expecting'),
     ('unclosed-receipt', 'terminal coverage'),
     ('terminal-digest', 'bound working state'),
-    ('obsolete', 'expected campaign-run/16'),
+    ('obsolete', 'Unsupported predecessor campaign schema'),
 ])
 def test_resume_requires_current_board_bytes_and_closed_finish_digest(tmp_path, clean_admission, fault, error):
     args, profile, receipt, userdir, _ = clean_admission
@@ -808,82 +880,66 @@ def test_resume_requires_current_board_bytes_and_closed_finish_digest(tmp_path, 
         else:
             put(args.run / 'receipt.json', receipt)
     else:
-        put(args.run / 'manifest.json', dict(profile, schema='campaign-run/14'))
+        put(args.run / 'manifest.json', dict(profile, schema='campaign-run/13'))
     with git(), pytest.raises((ValueError, OSError), match=error):
-        resume.build_resume(args, root=tmp_path)
+        prepare(args, tmp_path)
     assert not args.out.exists()
 
 
-def test_resume_refuses_uncharged_grooming_discovered_in_runtime(tmp_path, clean_admission):
-    args, _, _, _, _ = clean_admission
-    from tools.curator_host.groom import SCHEMA, SUMMARY
-
-    forgotten = tmp_path / '.runtime' / 'groom-forgotten'
-    put(forgotten / SUMMARY, dict(schema=SCHEMA, run=args.run.name, status='skipped',
-                                  reason='no-published-admission', cost_usd='0', summary=None))
-    with git(), pytest.raises(ValueError, match='uncharged grooming summary'):
-        resume.build_resume(args, root=tmp_path)
-    assert not args.out.exists()
-    args.grooming.append(forgotten)
-    with git():
-        assert resume.build_resume(args, root=tmp_path)['spend']['prior_grooming_usd'] == '0'
-
-
-def test_resume_refuses_wall_seconds_exceeding_deadline_at_build_and_launch(tmp_path, clean_admission):
-    from datetime import datetime, timedelta, timezone
+def test_resume_refuses_wall_seconds_exceeding_deadline(tmp_path, clean_admission):
+    from tests.test_spend_authorization import deadline
 
     args, _, _, _, _ = clean_admission
-    soon = (datetime.now(timezone.utc) + timedelta(seconds=30)).isoformat().replace('+00:00', 'Z')
-    args.deadline_utc = soon
+    args.spend_authorization = 'short'
+    spend_authorization.Ledger.create(tmp_path / '.runtime', 'short', '10', '0', deadline(seconds=30), None)
+    convert(args, tmp_path)
     with git(), pytest.raises(ValueError, match='Planned wall_seconds exceeds'):
-        resume.build_resume(args, root=tmp_path)
+        resume.prepare_resume(args, root=tmp_path)
     assert not args.out.exists()
-    # Direct launch-time check fails closed when deadline is exceeded.
-    with pytest.raises(ValueError, match='Planned wall_seconds exceeds'):
-        resume.check_envelope_deadline(soon, wall_seconds=120)
 
 
 def test_resume_refuses_save_to_title_when_fingerprint_unchanged_from_launch(tmp_path, clean_admission):
-    args, _, receipt, userdir, _ = clean_admission
+    args, profile, receipt, userdir, _ = clean_admission
     args.persistence_mode = 'save-to-title'
     receipt['normal_native_exit_zero'] = False
     receipt['cleanup']['native'] = dict(returncode=-15, signals=['SIGTERM'])
     rebind(args.run, receipt, userdir, root=tmp_path)
     # Copy the captured fingerprint as if predecessor launched with identical bytes.
-    put(args.run / resume.EXPECTED_FINGERPRINT, read(args.run / resume.FINGERPRINT))
+    fingerprint = args.run / resume.EXPECTED_FINGERPRINT
+    put(fingerprint, read(args.run / resume.FINGERPRINT))
+    profile['initial_files'][str(fingerprint)] = file_sha256(fingerprint)
+    put(args.run / 'manifest.json', profile)
+    update_manifest_pin(args.run)
     with git(), pytest.raises(ValueError, match='fingerprint is unchanged from predecessor launch'):
-        resume.build_resume(args, root=tmp_path)
+        prepare(args, tmp_path)
     assert not args.out.exists()
 
 
-def test_supervisor_enforces_frozen_curator_config_on_resumed_packages(tmp_path, clean_admission):
-    from tools.campaign_supervision import run_supervised
+def test_supervisor_enforces_frozen_curator_config_on_resumed_packages(tmp_path, clean_admission, monkeypatch):
+    from tools import campaign_supervision
+
+    run_supervised = campaign_supervision.run_supervised
+    monkeypatch.setattr(campaign_supervision, 'ROOT', tmp_path)
 
     args, _, _, _, _ = clean_admission
+    args.curator_config = tmp_path / 'curator.json'
+    put(args.curator_config, dict(schema='curator-runner-config/3', arm='terra', cap_usd='0.3',
+                                 knowledge_root=str(args.knowledge_root), upstream='http://127.0.0.1:1'))
+    extra = tmp_path / 'different.json'
+    put(extra, dict(read(args.curator_config), cap_usd='0.4'))
     with git():
-        resume.build_resume(args, root=tmp_path)
-    # Package built with no --curator-config must refuse any --curator-runner.
-    extra_cfg = tmp_path / '.runtime' / 'other-curator.json'
-    put(extra_cfg, dict(schema='curator-runner-config/3'))
-    with pytest.raises(ValueError, match='no frozen curator-runner-config.json'):
-        run_supervised(args.out, curator_runner=extra_cfg)
-    # If a frozen config is present, mismatched bytes must be refused before launch.
-    frozen_cfg = args.out / 'curator-runner-config.json'
-    put(frozen_cfg, dict(schema='curator-runner-config/3', arm='terra'))
-    with pytest.raises(ValueError, match='differs from the resumed package'):
-        run_supervised(args.out, curator_runner=extra_cfg)
+        prepare(args, tmp_path)
+        with pytest.raises(ValueError, match='differs from the resumed package'):
+            run_supervised(args.out, curator_runner=extra)
+        with pytest.raises(ValueError, match='Supply the curator runner'):
+            run_supervised(args.out)
+    assert not (args.out / 'watch-start.json').exists()
 
 
-def test_resume_cli_handles_evaluation_error_cleanly(tmp_path, clean_admission, monkeypatch):
-    args, _, _, _, _ = clean_admission
-    # Corrupt session.sqlite3 so read_operations raises EvaluationError.
-    (args.run / 'session.sqlite3').write_bytes(b'not-a-sqlite-db')
-    monkeypatch.setattr(resume, 'ROOT', tmp_path)
-    with pytest.raises(SystemExit) as exited:
-        resume.main(['resume', '--run', str(args.run), '--out', str(args.out),
-                     '--knowledge-root', str(args.knowledge_root),
-                     '--envelope-cap-usd', '5', '--spend-limit-usd', '1'])
-    assert exited.value.code == 1
+def update_manifest_pin(run):
+    for name in ('watch-start.json', 'watch-terminal.json'):
+        path = run / name
+        put(path, dict(read(path), manifest_sha256=file_sha256(run / 'manifest.json')))
 
 
 def test_source_index_rejects_unindexed_evidence_extra_run_when_retained_roots_required(tmp_path, clean_admission):
@@ -928,8 +984,8 @@ def test_resume_clean_stop_matches_real_supervisor_terminal_coverage(tmp_path, c
     terminal['terminal_coverage_verified'] = bool(covered)
     put(args.run / 'watch-terminal.json', terminal)
     with git():
-        summary = resume.build_resume(args, root=tmp_path)
-    assert summary['admission'] == 2
+        summary = prepare(args, tmp_path)
+    assert summary['labels']['admission'] == 2
 
 
 
@@ -966,8 +1022,7 @@ def test_resume_carries_the_driver_bound_successor_finish_after_handoff(tmp_path
                        'spend_complete', 'reported_usd', 'unpriced_requests', 'unpriced_request_usd')})
     rebind(args.run, receipt, userdir, root=tmp_path)
     with git():
-        summary = resume.build_resume(args, root=tmp_path)
+        summary = prepare(args, tmp_path)
     digest = final['player_finish']['working_state_sha256']
-    assert summary['working_state_sha256'] == file_sha256(args.out / 'working-state.json') == digest
+    assert summary['lineage_head']['working_state_sha256'] == file_sha256(args.out / 'working-state.json') == digest
     assert (args.out / 'working-state.json').read_bytes() == (staged / 'actors/002/working-state-final.json').read_bytes()
-    assert summary['spend']['prior_player_usd'] == '0.258'

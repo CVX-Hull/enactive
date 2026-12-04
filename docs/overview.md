@@ -14,9 +14,11 @@ visible computer observations while a user watches and can stop automation. The
 operator-initiated pause and resume carrying over game knowledge and prior goals)
 and the non-blocking latency constraints. Emergency Pause permanently fences automation
 and terminates the supervised admission. CLI Request finish-up asks the deciding player
-to wrap up within the original limits. Clean-stop CLI Resume packages a fresh admission
-with verified checkpoint bytes, published knowledge and a receipt-bound Strategic
-Board.
+to wrap up within the original limits. Clean-stop CLI Resume reads the lineage's atomic-CAS head under
+`.runtime/lineages/<key>/` (`lineage-head/1`), reserves bounded spend slices in
+`.runtime/spend-authorizations/<id>/ledger.sqlite3` (`spend-authorization/1`),
+and packages a fresh admission with verified checkpoint bytes, published
+knowledge and a receipt-bound Strategic Board.
 [Pause and timeout](operations/pause-timeout.md) ·
 [Campaign procedure](operations/campaign-run.md#clean-stop-resume). CDDA is the first actual
 target; no second game or unattended survival service is qualified.

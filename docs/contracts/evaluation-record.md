@@ -24,8 +24,10 @@ The evaluator reads one run directory read-only:
 - `actors/NNN/frozen.json` (`player-host-inputs/6`) and matching frozen
   `delivered-knowledge/5`;
 - available `player-working-state/1` input and lifecycle output,
-  `player-working-state-provenance/1` and `campaign-resume-summary/2` for
-  verified continuation evidence;
+  `player-working-state-provenance/1` for verified continuity evidence;
+- frozen references to `lineage-head/1` and `spend-authorization/1` in current
+  packages, drivers and receipts when attached. These are recorded references in
+  the run directory. Evaluation has no access to the mutable head or spend ledger;
 - the handoff contexts under `contexts/*.json` (`player-handoff-context/2`),
   the unchanged custody and audit record. ADR006 leaves `harness/application.py`
   and this record free of Board semantics;

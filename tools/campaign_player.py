@@ -929,7 +929,7 @@ def run_hosts(directory: Path,profile: dict,route: dict,application,secret: str,
     # The subtotal covers all costs observed, even if a trace could not be reconciled.
     return dict(schema=DRIVER_SCHEMA,outcome=outcome,reason=reason,
                 actors=records,ending_request=ending_request,
-                lineage_head=None,spend_authorization=None,
+                lineage_head=profile.get('lineage_head'),spend_authorization=profile.get('spend_authorization'),
                 observed_attempts=total_attempts,observed_recall_attempts=0,host_seconds_used=host_seconds_used,
                 reported_usd=usd_text(spent),unpriced_requests=unpriced_total,unpriced_request_usd=usd_text(bound),
                 unpriced_recall_requests=0,unpriced_recall_request_usd='0',

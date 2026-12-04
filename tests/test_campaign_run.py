@@ -25,8 +25,8 @@ KNOWLEDGE = delivered_fixture(['fact'])
 KNOWLEDGE['facts'][0]['text'] = 'Fallible data'
 
 
-def package(root, *, world=None, lineage=None, context=None, knowledge=None, live=False, seed=None):
-    directory=root/'.runtime/computer-sessions/selected';directory.mkdir(parents=True)
+def package(root, *, world=None, lineage=None, context=None, knowledge=None, live=False, seed=None, name='selected'):
+    directory=root/'.runtime/computer-sessions'/name;directory.mkdir(parents=True)
     for name in ('native','library','options','interpreter','adapter'):(root/name).write_bytes(name.encode())
     from harness.player.knowledge import empty
     from harness.player.source_index import empty_source_index
@@ -397,7 +397,7 @@ def test_invalid_operator_labels_refuse_before_effects(tmp_path,labels):
 
 @pytest.mark.parametrize('labels',[
     dict(arm=None,start=None,scenario=None,lineage=None,admission=None,world=None),
-    dict(arm='a'*40,start='S99',scenario='x'*80,lineage='l'*40,admission=10000,world='w'*40),
+    dict(arm='a'*40,start='S99',scenario='x'*80,lineage='l'*40,admission=1,world='w'*40),
     dict(arm='long-horizon',start='S2',scenario='Mixed printable ~!@# punctuation',lineage='survivor-1',admission=1,world='A'),
     dict(arm='ceiling',start='S1',scenario='Evacuee',lineage=None,admission=None,world=None),
     dict(arm='ceiling',start='S1',scenario='Evacuee',lineage=None,admission=None,world='World !@#'),
@@ -755,6 +755,7 @@ def test_cli_uses_host_finish_and_owned_native_exit_evidence(tmp_path,monkeypatc
     directory,profile=package(tmp_path)
     host_profile,route,application=driver_case(directory,'Frozen mission'+suffix)
     profile.update(host_profile)
+    (directory/'manifest.json').write_text(json.dumps(profile))
     runtime=application.runtime
     runtime.store=Mock()
     runtime.channel.stop=Mock()
@@ -807,6 +808,7 @@ def test_cli_keeps_operator_signal_during_clean_eof_as_interrupted(tmp_path,monk
     directory,profile=package(tmp_path)
     host_profile,route,application=driver_case(directory,'Frozen mission CANNOT_CONTINUE')
     profile.update(host_profile)
+    (directory/'manifest.json').write_text(json.dumps(profile))
     runtime=application.runtime
     runtime.store=Mock()
     runtime.channel.stop=Mock()
@@ -866,6 +868,8 @@ def test_expected_userdir_is_verified_after_reserving_and_before_start(tmp_path,
     expected = dict(capture_userdir_fingerprint(userdir, 'f' * 32, root=tmp_path), receipt_sha256='b' * 64)
     if case != 'missing':
         atomic_sidecar(directory / EXPECTED_FINGERPRINT, expected)
+        profile['initial_files'][str(directory / EXPECTED_FINGERPRINT)] = file_sha256(directory / EXPECTED_FINGERPRINT)
+        (directory/'manifest.json').write_text(json.dumps(profile))
     events = []
 
     class Owner:
@@ -900,6 +904,39 @@ def test_expected_userdir_is_verified_after_reserving_and_before_start(tmp_path,
     assert actual['receipt_sha256'] == file_sha256(directory / 'receipt.json')
     assert actual['session'] == profile['session'] and actual['captured_under_lock'] is True
     assert actual['entries'][0]['sha256'] == file_sha256(checkpoint)
+
+
+def test_run_refuses_admission_one_bound_between_preflight_and_reserve(tmp_path, monkeypatch):
+    from tools import spend_authorization
+    from tests.test_spend_authorization import envelope
+
+    directory, profile = package(tmp_path, world='Wilderness', lineage='Survivor')
+    ledger = envelope(tmp_path / '.runtime', limit='2')
+    reserve = campaign_run.OwnedTarget.reserve
+
+    def bind_then_reserve(owner):
+        spend_authorization.reserve_package(directory, ledger.authorization_id, root=tmp_path)
+        reserve(owner)
+
+    def preflight(path):
+        observed, route, target = packages.preflight(path)
+        assert observed['spend_authorization'] is None
+        return observed, dict(route, api_key_env='OFFLINE_KEY'), target
+
+    monkeypatch.setattr(packages, 'ROOT', tmp_path)
+    monkeypatch.setattr(packages.subprocess, 'run', Mock())
+    monkeypatch.setattr(campaign_run, 'preflight', preflight)
+    monkeypatch.setattr(campaign_run.OwnedTarget, 'reserve', bind_then_reserve)
+    start = Mock(side_effect=AssertionError('Native launch must be refused'))
+    monkeypatch.setattr(campaign_run.OwnedTarget, 'start', start)
+    monkeypatch.setenv('OFFLINE_KEY', 'fixture-secret')
+    with git():
+        report = campaign_run.run_campaign(directory)
+    assert report['session'] == profile['session']
+    assert 'Manifest changed since package preflight' in report['reason']
+    start.assert_not_called()
+    [row] = ledger.status()['reservations']
+    assert row['started'] == 0
 
 
 @pytest.mark.parametrize('fault', ['manifest-missing', 'route-missing', 'different', 'small', 'large', 'invalid', 'route-bool', None])

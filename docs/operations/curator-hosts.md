@@ -371,8 +371,15 @@ The kernel also limits each process to 1,800 CPU seconds, 64 MiB per file and 25
 After a live admission closes and its trace store is sealed, run one grooming
 session with the same configuration file that started its curator runner.
 
+The command requires a `spend-authorization/1` envelope, either supplied explicitly
+or pinned by the run. It refuses to start a proxy until the grooming cap is reserved
+for that lineage. A sealed proxy close-out settles that slice. Missing or unsettled
+close-out keeps the cap pending. The boundary command and summary remain in use
+until Sleep consolidation replaces them.
+
 ```sh
-.venv/bin/python -m tools.curator_host.groom --run RUN --config CONFIG --out OUT [--cap-usd USD]
+.venv/bin/python -m tools.curator_host.groom --run RUN --config CONFIG --out OUT \
+  --spend-authorization AUTHORIZATION [--cap-usd USD]
 ```
 
 `RUN` is the directory containing `session.sqlite3`. It must match the configured

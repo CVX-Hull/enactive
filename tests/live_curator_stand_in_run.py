@@ -152,7 +152,9 @@ def writer_main(args: argparse.Namespace) -> int:
     ended_wall = time.time()
     native_record = {k: cleanup[k] for k in ('pid', 'pgid', 'returncode', 'process_absent', 'group_absent')}
     absent = cleanup['process_absent'] and cleanup['group_absent']
+    manifest = json.loads((run / 'manifest.json').read_bytes())
     receipt = dict(schema='campaign-receipt/8', session=args.session, source_commit=args.commit,
+                   lineage_head=manifest.get('lineage_head'), spend_authorization=manifest.get('spend_authorization'),
                    started_wall=started_wall, ended_wall=ended_wall, elapsed_seconds=time.monotonic() - started_monotonic,
                    outcome='synthetic-writer', substitute='tests.live_curator_stand_in_run writer: no game and no player host',
                    native_absence_verified=absent, deciding_hosts_quiescent=True, input_authority_revoked=True,
