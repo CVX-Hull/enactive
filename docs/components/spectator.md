@@ -84,9 +84,11 @@ mutation except Pause.
 image or retained launch receipt is historical evidence, not current liveness. Player
 claims are fallible, separately labelled data. Delivered events, process absence and
 host completion do not certify a save or objective. Unknown input remains stopped.
-The finite custodian retains exact owned process/group handles and distinguishes
-normal native exit before forced cleanup from exceptional termination. Failure to
-verify absence stays unknown. No unrelated process scan/adoption is supported.
+The custodian holds one continuous lease across actors and retains exact owned
+process/group handles. It distinguishes normal native exit before forced cleanup from
+exceptional termination, and fences the lease when custody cannot be established
+([custody](../contracts/computer-control.md#computer-operations-and-custody)).
+Failure to verify absence stays unknown. No unrelated process scan/adoption is supported.
 
 ## Viewer
 
@@ -124,8 +126,14 @@ compact row. Four run tabs organize one selected run:
   [spend, sessions, grooming and run-filtered
   gate results and drafts](../contracts/spectator-view.md#run-curator-sessions).
   Session drawers show proxy accounting, draft actions and links to recorded
-  published versions in Memory; an open drawer refreshes while its session is
-  unsettled and a session still running with no window is labelled "window pending".
+  published versions in Memory. While the run is live and the curator runner is
+  not `stopped`, `ended`, `failed` or `error`, an open drawer polls when the
+  session is unsettled or lacks a summary. Without a recorded window, a missing
+  summary reads "window pending" while the run is live, the runner is active and
+  the session is unsettled, and "summary missing" otherwise; an unsettled
+  session with a summary reads "window pending" while live and active and
+  "window unrecorded" once the run or runner has stopped (a settled session with
+  a summary and no window reads "text only").
   Runner Flex fields shown are the recorded ones; an escalation or cooldown policy
   the status does not record is labelled "not recorded". Links name their run.
 - **Diagnostics** shows Pause conditions, player and reflection spend and cache

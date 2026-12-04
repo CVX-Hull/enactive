@@ -418,8 +418,96 @@ test('a scrubbed frame shows the Board recorded at or before it, and a frame bef
     }, actor2);
     await S.until(emptyPage, sha => document.querySelector('[data-board-sha]')?.innerText === sha && !document.querySelector('[data-board-asof]'), priorSha);
     assert.equal(await flat(emptyPage, '[data-board-sha]'), priorSha);
+    // Focus earlier than every verified snapshot leaves no Board: the focus note must not claim a nearest Board.
+    await emptyPage.evaluate(async a2 => {
+      const {set} = await import('/app/data.js');
+      set({boardFocus: {actor: a2, version: 4, wall: 1, sha: 'c'.repeat(64), nonce: 1000}});
+    }, actor2);
+    await S.until(emptyPage, () => document.querySelector('[data-board-none]')?.innerText.includes('Continuity focus'));
+    assert.equal(await emptyPage.$('[data-board-source]'), null);
+    const noneFocus = await flat(emptyPage, '[data-board-focus]');
+    assert.match(noneFocus, /verification status is unknown\./);
+    assert.doesNotMatch(noneFocus, /showing the nearest verified Board/);
+    assert.match(await flat(emptyPage, '[data-board-none]'), /No other verified Board snapshot is available for this Continuity focus\./);
     assert.deepEqual(emptyPage.problems, []);
   } finally { await emptyPage.close(); }
+  // Conflict-only empty focus while following live: when every snapshot is excluded by conflict, no Board renders
+  // and the Continuity focus note must not claim a nearest verified Board.
+  const conflictOnlyPage = await openPage(`${fx.url}#watch`, {width: 1440, height: 900});
+  try {
+    const actor2 = '4a3a47da83ed45d08f527576f8cc40f4';
+    const conflictSha = 'a'.repeat(64);
+    await conflictOnlyPage.setRequestInterception(true);
+    conflictOnlyPage.on('request', req => {
+      if (new URL(req.url()).pathname.endsWith('/working-state')) {
+        return req.respond({status: 200, contentType: 'application/json', body: JSON.stringify({
+          schema: 'spectator-view/5', available: true, snapshots_omitted: 0,
+          intermediate_commits_without_bytes: 1,
+          snapshots: [
+            {source: 'commit', actor: actor2, actor_index: 2, sealed_at: 'cut', wall_time: 1793941480,
+              schema: 'player-working-state/1', version: 4, cut_count: 3, situation: 'Conflicting v4 digest.',
+              nodes: [], tombstones: [], working_state_sha256: conflictSha, diff_from_previous: null,
+              commit: {version: 4, cause: 'cut', digest: conflictSha, verification: 'verified', wall_time: 1793941480}},
+          ],
+          commits: {total: 2, shown: 1, omitted: 0, statuses: [
+            {actor: actor2, actor_index: 2, version: 4, cause: 'cut', working_state_sha256: conflictSha, wall_time: 1793941480, status: 'verified', included: true},
+            {actor: actor2, actor_index: 2, version: 4, cause: 'cut', working_state_sha256: 'c'.repeat(64), wall_time: null, status: 'rejected', included: false},
+          ], statuses_omitted: 0},
+        })});
+      }
+      req.continue();
+    });
+    await conflictOnlyPage.reload();
+    await S.ready(conflictOnlyPage);
+    await conflictOnlyPage.evaluate(async a2 => {
+      const {set, goLive} = await import('/app/data.js');
+      goLive();
+      set({boardFocus: {actor: a2, version: 4, wall: null, sha: 'c'.repeat(64), nonce: 1001}});
+    }, actor2);
+    await S.until(conflictOnlyPage, () => document.querySelector('[data-board-none]'));
+    assert.equal(await conflictOnlyPage.$('[data-board-source]'), null);
+    const conflictFocus = await flat(conflictOnlyPage, '[data-board-focus]');
+    assert.match(conflictFocus, /has no verified bytes\./);
+    assert.doesNotMatch(conflictFocus, /showing the nearest verified Board/);
+    assert.match(await flat(conflictOnlyPage, '[data-board-none]'), /No other verified Board snapshot is available for this Continuity focus\./);
+    assert.equal(await flat(conflictOnlyPage, '.board-select option[value="-1"]'), 'No snapshot for this focus');
+    assert.deepEqual(conflictOnlyPage.problems, []);
+  } finally { await conflictOnlyPage.close(); }
+  // Empty snapshot list with active Continuity focus keeps the focus note, Follow the playhead button, and selector placeholder.
+  const zeroSnapshotsPage = await openPage(`${fx.url}#watch`, {width: 1440, height: 900});
+  try {
+    const actor2 = '4a3a47da83ed45d08f527576f8cc40f4';
+    await zeroSnapshotsPage.setRequestInterception(true);
+    zeroSnapshotsPage.on('request', req => {
+      if (new URL(req.url()).pathname.endsWith('/working-state')) {
+        return req.respond({status: 200, contentType: 'application/json', body: JSON.stringify({
+          schema: 'spectator-view/5', available: true, snapshots_omitted: 0,
+          intermediate_commits_without_bytes: 1, snapshots: [],
+          commits: {total: 1, shown: 0, omitted: 0, statuses: [
+            {actor: actor2, actor_index: 2, version: 4, cause: 'cut', working_state_sha256: 'c'.repeat(64), wall_time: null, status: 'absent', included: false},
+          ], statuses_omitted: 0},
+        })});
+      }
+      req.continue();
+    });
+    await zeroSnapshotsPage.reload();
+    await S.ready(zeroSnapshotsPage);
+    await zeroSnapshotsPage.evaluate(async a2 => {
+      const {set, goLive} = await import('/app/data.js');
+      goLive();
+      set({boardFocus: {actor: a2, version: 4, wall: null, sha: 'c'.repeat(64), nonce: 1002}});
+    }, actor2);
+    await S.until(zeroSnapshotsPage, () => document.querySelector('[data-board-focus]') && document.querySelector('[data-board-none]'));
+    assert.equal(await zeroSnapshotsPage.$('[data-board-source]'), null);
+    assert.equal(await zeroSnapshotsPage.$('[data-board-progression]'), null);
+    const zeroFocus = await flat(zeroSnapshotsPage, '[data-board-focus]');
+    assert.match(zeroFocus, /has no verified bytes\./);
+    assert.doesNotMatch(zeroFocus, /showing the nearest verified Board/);
+    assert.match(zeroFocus, /Follow the playhead/);
+    assert.match(await flat(zeroSnapshotsPage, '[data-board-none]'), /No verified Board snapshot is available for this Continuity focus\./);
+    assert.equal(await flat(zeroSnapshotsPage, '.board-select option[value="-1"]'), 'No snapshot for this focus');
+    assert.deepEqual(zeroSnapshotsPage.problems, []);
+  } finally { await zeroSnapshotsPage.close(); }
 });
 
 test('Strategic Board snapshots, reflection details and closed request context work on a phone', {timeout: 45000}, async () => {

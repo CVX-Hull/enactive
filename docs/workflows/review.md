@@ -133,7 +133,7 @@ deterministic browser or API regression test. If you made fixes, recheck only th
 fixed views once (leaving unresolved findings visible after that second pass), and
 record the candidate revision and inspected admissions in the pull request. This
 is optional guidance under [C-REVIEW](../controls.md), not a mandatory CI gate
-(`R-CONTROL-BLOAT`; [owner activation](../decisions/owner-decisions.md#activate-post-1060-zero-dollar-workstreams)).
+(`R-CONTROL-BLOAT`; [owner activation](../decisions/owner-decisions-archive.md#activate-post-1060-zero-dollar-workstreams)).
 
 ## Milestone review and controls
 

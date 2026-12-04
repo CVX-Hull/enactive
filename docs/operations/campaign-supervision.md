@@ -155,11 +155,17 @@ connected loopback socket against that receiver before posting Pause. An
 uncertain receiver gets no POST; the guardian still stops and owned cleanup proceeds.
 This does not qualify another OS or hostile-process isolation.
 
-After verified planned custody closeout, the guardian can wait for the active
-curator runner through the session's drain deadline. The gateway continues to accept
-the original Pause signal during this wait. Pause immediately signals the runner,
-whose interruption unwinds its owned sandbox process group. The original monotonic
-deadline and closeout reserve bound the wait.
+When `curator_drain` is configured, the custodian publishes a drain request only
+after a planned stop with no stop signal, a present `curator-read.lock`,
+successful store closure, revoked input, verified native absence, quiescent
+deciding hosts and a matching session. The guardian enters the drain wait only
+after the custodian exits with verified terminal coverage and a planned outcome,
+an active curator runner is still running, and the drain request is valid; it
+stops waiting when the curator runner exits or at the earliest of the request's
+drain deadline, `max_seconds` from the start of the wait, and the original
+custody deadline minus `closeout_reserve_seconds`. The gateway continues to accept the original Pause
+signal during this wait. Pause immediately signals the runner, whose
+interruption unwinds its owned sandbox process group.
 
 On unplanned stop, signal, startup or supervision failure, custodian/gateway termination
 is requested before bounded waits. Every launched child, including the viewer and Mac
