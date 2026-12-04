@@ -84,9 +84,11 @@ mutation except Pause.
 image or retained launch receipt is historical evidence, not current liveness. Player
 claims are fallible, separately labelled data. Delivered events, process absence and
 host completion do not certify a save or objective. Unknown input remains stopped.
-The finite custodian retains exact owned process/group handles and distinguishes
-normal native exit before forced cleanup from exceptional termination. Failure to
-verify absence stays unknown. No unrelated process scan/adoption is supported.
+The custodian holds one continuous lease across actors and retains exact owned
+process/group handles. It distinguishes normal native exit before forced cleanup from
+exceptional termination, and fences the lease when custody cannot be established
+([custody](../contracts/computer-control.md#computer-operations-and-custody)).
+Failure to verify absence stays unknown. No unrelated process scan/adoption is supported.
 
 ## Viewer
 
@@ -124,8 +126,10 @@ compact row. Four run tabs organize one selected run:
   [spend, sessions, grooming and run-filtered
   gate results and drafts](../contracts/spectator-view.md#run-curator-sessions).
   Session drawers show proxy accounting, draft actions and links to recorded
-  published versions in Memory; an open drawer refreshes while its session is
-  unsettled and a session still running with no window is labelled "window pending".
+  published versions in Memory; an open drawer refreshes only while the run is
+  live, the curator runner has not stopped or ended, and the session is unsettled or has
+  no summary. "Window pending" is shown only under those conditions; once the run or
+  runner has stopped the same gap reads "summary missing" or "window unrecorded".
   Runner Flex fields shown are the recorded ones; an escalation or cooldown policy
   the status does not record is labelled "not recorded". Links name their run.
 - **Diagnostics** shows Pause conditions, player and reflection spend and cache

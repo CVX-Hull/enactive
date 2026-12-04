@@ -184,10 +184,10 @@ function BoardSnapshots({run, handoff, asOf = null, focus = null, view = null}) 
   const withoutBytes = (data.commits?.statuses || []).filter(row => row.status !== 'verified' && !covered.has(row.working_state_sha256));
   return html`<section class="board-reader s12" aria-label="Persisted Board snapshots">
     ${focus ? html`<p class="note" data-board-focus>${focused >= 0 ? `Opened from the Board commit v${focus.version} in Continuity.` : focusRow?.status === 'verified'
-        ? `The verified Board commit v${focus.version} body was omitted for response size; showing the nearest verified Board.`
+        ? `The verified Board commit v${focus.version} body was omitted for response size${board ? '; showing the nearest verified Board' : ''}.`
         : focusUnknown
-        ? `The Board commit v${focus.version} is outside the status window, so its verification status is unknown; showing the nearest verified Board.`
-        : `The Board commit v${focus.version} has no verified bytes; showing the nearest verified Board.`}
+        ? `The Board commit v${focus.version} is outside the status window, so its verification status is unknown${board ? '; showing the nearest verified Board' : ''}.`
+        : `The Board commit v${focus.version} has no verified bytes${board ? '; showing the nearest verified Board' : ''}.`}
       <button type="button" class="btn" onClick=${() => { setChoice(null); set({boardFocus: null}); }}>Follow the playhead</button></p>` : null}
     <p class="note" data-board-progression>Persisted progression · ${progression.map(item => `v${item.version}`).join(' → ')}</p>
     ${data.snapshots_omitted > 0 ? html`<p class="note" data-board-snapshots-omitted>${plural(data.snapshots_omitted, 'older lifecycle Board snapshot')} omitted for response size.</p>` : null}

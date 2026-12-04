@@ -418,6 +418,16 @@ test('a scrubbed frame shows the Board recorded at or before it, and a frame bef
     }, actor2);
     await S.until(emptyPage, sha => document.querySelector('[data-board-sha]')?.innerText === sha && !document.querySelector('[data-board-asof]'), priorSha);
     assert.equal(await flat(emptyPage, '[data-board-sha]'), priorSha);
+    // Focus earlier than every verified snapshot leaves no Board: the focus note must not claim a nearest Board.
+    await emptyPage.evaluate(async a2 => {
+      const {set} = await import('/app/data.js');
+      set({boardFocus: {actor: a2, version: 4, wall: 1, sha: 'c'.repeat(64), nonce: 1000}});
+    }, actor2);
+    await S.until(emptyPage, () => document.querySelector('[data-board-none]'));
+    assert.equal(await emptyPage.$('[data-board-source]'), null);
+    const noneFocus = await flat(emptyPage, '[data-board-focus]');
+    assert.match(noneFocus, /verification status is unknown\./);
+    assert.doesNotMatch(noneFocus, /showing the nearest verified Board/);
     assert.deepEqual(emptyPage.problems, []);
   } finally { await emptyPage.close(); }
 });
