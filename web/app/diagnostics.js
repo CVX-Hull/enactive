@@ -2,7 +2,7 @@
 // sections that drill into them.
 import {html, useState, useEffect, useMemo, useRef, Panel, Pv, Unvalidated, Waiting, Table, Insufficient, Disclosure, fmtH, fmtMoney, pct, trim, bytes,
   kilo, count, plural, mmss, shortId, scalar, label, plainValue, secs, usd2} from './ui.js';
-import {store, useView, runPath, framePath, runStart, jumpToSeq} from './data.js';
+import {store, useView, runPath, framePath, runStart, jumpToSeq, memoryHref} from './data.js';
 import {Chart, contextOption, spendOption, transitionsOption} from './charts.js';
 import {PauseConditions, GameState, findingText} from './supervise.js';
 import {RequestContext} from './inspector.js';
@@ -93,7 +93,7 @@ function ContextCard({s}) {
       ${cuts.held_back ? html`<dt>Held back</dt><dd>${count(cuts.held_back)}</dd>` : null}
       <dt>Coverage waits</dt><dd id="ctx-waits">${waits ? `${count(waits.count)}${waits.count ? ` · longest ${secs(waits.longest_seconds)} · peak ${kilo(waits.peak_tokens)} tok` : ''}${waits.active_count ? ` · ${waits.active_count} holding now` : ''}` : '—'}</dd>
       ${host.tail_notices?.count > 0 ? html`<dt>Tail notices</dt><dd>${count(host.tail_notices.count)}</dd>` : null}
-      <dt>Knowledge deliveries</dt><dd id="ctx-deliveries">${d ? count(d.total) : count(host.knowledge_updates.count)}${head ? html` · <a href=${`#memory?version=${encodeURIComponent(head)}`}>head ${head}</a>` : null}</dd></dl><//>`;
+      <dt>Knowledge deliveries</dt><dd id="ctx-deliveries">${d ? count(d.total) : count(host.knowledge_updates.count)}${head ? html` · <a href=${memoryHref(head)}>head ${head}</a>` : null}</dd></dl><//>`;
 }
 
 function tierText(counts) {
@@ -173,6 +173,21 @@ function SpendChart({data}) {
     ${(data.curator_sessions || []).length ? html`<p class="note">${plural(data.curator_sessions.length, 'curator session')} marked where it started; its cost is in the Loop spend card.</p>` : html`<p class="note">No curator session was recorded for this run.</p>`}<//>`;
 }
 
+/** Provider refusals and context-cut overflows the host recorded: classes, codes and counts only, never a message body. */
+function HostDiagnostics({data}) {
+  const rows = data.host_diagnostics || [];
+  if (!rows.length) return null;
+  return html`<${Panel} title="Provider refusals & cut overflows" note="recorded by the host; bodies and messages are withheld" span="s12" className="host-diagnostics">
+    <${Table} columns=${[{title: 'Step', render: r => (r.seq === null ? '—' : html`#${r.seq}`)},
+      {title: 'Event', render: r => (r.event === 'provider-refusal' ? 'Provider refusal' : 'Context cut overflow')}, {title: 'Request', render: r => html`<span class="mono">${r.request_id}</span>`},
+      {title: 'Detail', wrap: true, render: r => (r.event === 'provider-refusal'
+        ? [r.status === null ? null : `HTTP ${r.status}`, r.refusal_class && label(r.refusal_class), r.provider_name, r.error_code || r.provider_error_code, r.limit_source && `limit ${r.limit_source}`, r.reason && label(r.reason),
+          r.stream_start_error ? 'stream start' : null].filter(Boolean).join(' · ') || 'no detail recorded'
+        : `${r.from_version ?? '?'} → ${r.to_version ?? '?'} · ${r.omitted_count === null ? 'omitted count unrecorded' : `${count(r.omitted_count)} omitted`}${r.read_id_count === null ? '' : ` · ${plural(r.read_id_count, 'read ID')}`}`)}]}
+      rows=${rows} onPick=${(i, r) => { if (r.seq !== null) jumpToSeq(r.seq); }} />
+    ${data.host_diagnostics_omitted ? html`<p class="note">${count(data.host_diagnostics_omitted)} earlier events are not listed.</p>` : null}<//>`;
+}
+
 function WorkingStateDiagnostics({board, run}) {
   return html`<${Panel} className="working-state-diagnostics" title="Working state" span="s12">
     <dl class="kv"><dt>Reflections in this run</dt><dd>${reflectionsText(board)}</dd></dl>
@@ -193,7 +208,8 @@ function Findings({s}) {
   const findings = (s.findings || []).filter(f => f.kind !== 'context_eviction' && f.wall !== null);
   return html`<${Panel} title="Findings" note="newest first, up to 100 · open one in Watch" span="s7">
     ${findings.length ? html`<ul class="feed tall" id="findings">${findings.map(f => html`<li><button type="button" data-jump=${f.seq_start} onClick=${() => jumpToSeq(f.seq_start)}>
-      <span class="t">${mmss(Math.max(0, f.wall - t0))}</span><span>${findingText(f)}</span><${Pv} source=${f.source} detail=${f.confidence ? pct(f.confidence) : ''} /></button></li>`)}</ul>` : html`<div class="insuf" id="findings">No findings recorded for this run.</div>`}<//>`;
+      <span class="t">${mmss(Math.max(0, f.wall - t0))}</span><span>${findingText(f)}</span><${Pv} source=${f.source} detail=${f.confidence ? pct(f.confidence) : ''} /></button>
+      ${f.seq_start === null || f.seq_start === undefined ? null : html`<a class="note" data-finding-route=${f.seq_start} href=${`#watch?run=${encodeURIComponent(store.runId)}&step=${f.seq_start}`}>Open step ${f.seq_start} in Watch</a>`}</li>`)}</ul>` : html`<div class="insuf" id="findings">No findings recorded for this run.</div>`}<//>`;
 }
 
 function ReaderCoverage({s}) {
@@ -299,7 +315,7 @@ export function Diagnostics({section}) {
   return html`<section class="grid" data-view="diagnostics" aria-label="Diagnostics">
     <${PauseConditions} summary=${s} />
     <div class="kpis s12"><${SpendCard} s=${s} /><${ContextCard} s=${s} /><${RoutingCard} s=${s} tools=${tools.data} /><${CustodyCard} s=${s} /></div>
-    ${telemetry.data ? html`<${ContextChart} data=${telemetry.data} /><${SpendChart} data=${telemetry.data} />` : html`<${Panel} title="Telemetry" span="s12"><${Waiting} store=${store} what="request telemetry" error=${telemetry.error} /><//>`}
+    ${telemetry.data ? html`<${ContextChart} data=${telemetry.data} /><${SpendChart} data=${telemetry.data} /><${HostDiagnostics} data=${telemetry.data} />` : html`<${Panel} title="Telemetry" span="s12"><${Waiting} store=${store} what="request telemetry" error=${telemetry.error} /><//>`}
     ${tools.data ? html`<${ToolTable} tools=${tools.data} />` : html`<${Panel} title="Tool usage" span="s12"><${Waiting} store=${store} what="tool statistics" error=${tools.error} /><//>`}
     <${GameState} summary=${s} span="s5" /><${Findings} s=${s} />
     ${s.working_state ? html`<${WorkingStateDiagnostics} board=${s.working_state} run=${run} key=${run} />` : null}

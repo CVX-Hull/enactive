@@ -1,7 +1,7 @@
 // Curator: what the live curator did for this run. Its runner's cadence and coverage, what it spent by kind of session
 // and tier, the health of its interleaved hygiene, every session it ran with a drawer for one, and the run's own gate
 // verdicts and drafts. Limits are shown only where the runner recorded them: an archived status has none.
-import {html, useEffect, useRef, Panel, Pv, Waiting, Insufficient, Disclosure, Table, count, label, plural, pct, secs, usd2, bytes} from './ui.js';
+import {html, useEffect, useRef, useState, Panel, Pv, Waiting, Insufficient, Disclosure, Table, count, label, plural, pct, secs, usd2, bytes} from './ui.js';
 import {store, runPath, useView} from './data.js';
 import {RunnerDetail, RUNNER_STATES, RUNNER_STATUS, known} from './records.js';
 
@@ -9,7 +9,9 @@ const KINDS = {admission: 'Window', ingestion: 'Window', hygiene: 'Hygiene', gro
 const isNumber = v => typeof v === 'number' && Number.isFinite(v);
 const ms = v => (isNumber(v) ? `${Math.round(v * 1000)} ms` : known({v}, 'v'));
 const wall = v => (isNumber(v) ? new Date(v * 1000).toISOString().replace('.000Z', 'Z') : 'unknown');
-const versionLink = v => (v && v !== 'unknown' ? html`<a href=${`#memory?version=${encodeURIComponent(v)}`}>${v} → Memory</a>` : html`<span>${v === null ? 'none' : 'unknown'}</span>`);
+/** Links name their run, so one opened from another run's page or a pasted URL shows the run it describes. */
+const runQuery = () => (store.runId ? `run=${encodeURIComponent(store.runId)}&` : '');
+const versionLink = v => (v && v !== 'unknown' ? html`<a href=${`#memory?${runQuery()}version=${encodeURIComponent(v)}`}>${v} → Memory</a>` : html`<span>${v === null ? 'none' : 'unknown'}</span>`);
 
 function Stat({name, children, id}) {
   return html`<div class="stat" id=${id}><span class="name">${name}</span><span class="val num">${children}</span></div>`;
@@ -24,7 +26,7 @@ function RunnerCard({runner}) {
   const latest = s.latest_version && s.latest_version !== 'unknown' ? s.latest_version.version : s.latest_version;
   const confirmed = s.last_confirmed === null ? null : s.last_confirmed && s.last_confirmed !== 'unknown' ? s.last_confirmed.version : 'unknown';
   return html`<section class="kpi panel interp" id="cur-runner" aria-label="Coverage and runner"><h3>Coverage & runner</h3>
-    <div class="big">${RUNNER_STATES[s.state] || 'state unknown'}</div><div class="sub">${s.current && s.current !== 'unknown' ? `in a ${(KINDS[s.current.session_kind] || 'session').toLowerCase()} session` : s.status_schema}</div>
+    <div class="big">${RUNNER_STATES[s.state] || 'state unknown'}</div><div class="sub">${s.current && s.current !== 'unknown' ? (KINDS[s.current.session_kind] ? `in a ${KINDS[s.current.session_kind].toLowerCase()} session` : 'in a session') : s.status_schema}</div>
     <dl class="kv"><dt>Cadence</dt><dd>${known(set, 'trigger_steps')} / ${known(set, 'ceiling_steps')} steps</dd>
       <dt>Lag</dt><dd>${known(s, 'lag')} operations</dd><dt>Backlog</dt><dd>${known(s, 'backlog')} steps</dd>
       <dt>Latest version</dt><dd>${versionLink(latest)}</dd><dt>Confirmed</dt><dd>${versionLink(confirmed)}</dd>
@@ -44,6 +46,8 @@ function SpendCard({spend, runner}) {
         ? `${count(spend.hygiene_sessions)} / ${count(spend.sessions_total)} recorded sessions` : pct(spend.hygiene_share, 1)}</dd>
       <dt>Tiers applied</dt><dd>${tiers.length ? tiers.map(([t, n]) => `${t} ${n}`).join(' · ') : 'none recorded'}</dd>
       <dt>Flex 429 deferrals</dt><dd>${spend.deferrals === null || spend.deferrals === undefined ? 'unknown' : `${count(spend.deferrals)}${spend.deferrals_complete === false ? ' (partial)' : ''}`}</dd></dl>` : null}
+    ${runner.status ? html`<dl class="kv" id="cur-flex"><dt>Runner Flex deferrals</dt><dd>${runner.status.failures && runner.status.failures !== 'unknown' ? known(runner.status.failures, 'flex_deferrals') : 'unknown'}</dd>
+      <dt>Escalation and cooldown policy</dt><dd>not recorded</dd></dl>` : null}
     ${limits && limits !== 'unknown' ? html`<dl class="kv limits" id="cur-limits"><dt>Run cap</dt><dd>${usd2(limits.cap_usd)}</dd><dt>Session cap</dt><dd>${usd2(limits.session_cap_usd)}</dd>
       <dt>Service tier</dt><dd>${known(limits, 'service_tier')}</dd>
       ${limits.hygiene && limits.hygiene !== 'unknown' ? html`<dt>Hygiene share cap</dt><dd>${isNumber(Number(limits.hygiene.max_spend_share)) ? pct(Number(limits.hygiene.max_spend_share)) : 'unknown'}</dd>` : null}</dl>`
@@ -67,7 +71,8 @@ function HygieneCard({spend, sessions, runner}) {
       <dt>Session failures</dt><dd>${failures ? known(failures, 'sessions') : 'unknown'}</dd><dt>Snapshot failures</dt><dd>${failures ? known(failures, 'snapshots') : 'unknown'}</dd></dl></section>`;
 }
 
-const windowText = r => (r.window && r.window !== 'unknown' ? `actor ${String(r.window.actor || '—').slice(0, 8)} · steps ${r.window.first ?? '—'}–${r.window.last ?? '—'}` : 'text only');
+// A session still running has no window to record yet; only a settled one without a window is text only.
+const windowText = r => (r.window && r.window !== 'unknown' ? `actor ${String(r.window.actor || '—').slice(0, 8)} · steps ${r.window.first ?? '—'}–${r.window.last ?? '—'}` : r.settled === false ? 'window pending' : 'text only');
 const verdictText = v => (v && v.total ? [v.published && `${v.published} published`, v.rejected && `${v.rejected} rejected`, v.unchanged && `${v.unchanged} unchanged`].filter(Boolean).join(' · ') : 'none');
 const draftText = d => (d ? [d.created && `${d.created} new`, d.renewed && `${d.renewed} renewed`, d.refused && `${d.refused} refused`].filter(Boolean).join(' · ') || 'none' : '—');
 const outcomeText = r => (r.host_end ? `${label(r.host_end.reason || 'ended')}${r.host_end.ok === false ? ' (failed)' : ''}` : r.session_state ? label(r.session_state) : '—');
@@ -114,7 +119,10 @@ const DRAFT_ACTIONS = ['created', 'renewed', 'refused'];
 /** One session's recorded figures and its bounded proxy ledger, fetched when it is opened. */
 function SessionDrawer({run, id, close}) {
   const box = useRef(null);
-  const {data, error} = useView(runPath(run, `curator/session/${encodeURIComponent(id)}`), 0);
+  // Polled at the tab's own cadence while the run is live or the session is not yet settled; a sealed session is read once.
+  const [pending, setPending] = useState(false);
+  const {data, error} = useView(runPath(run, `curator/session/${encodeURIComponent(id)}`), store.summary?.live || pending ? 5000 : 0);
+  useEffect(() => { setPending(!!(data && data.session && data.session.settled === false)); }, [data]);
   useEffect(() => { if (box.current) box.current.querySelector('.drawerclose').focus(); }, [id]);
   useEffect(() => {
     const onKey = event => { const sheet = document.getElementById('sheet'); if (event.key === 'Escape' && !event.defaultPrevented && !(sheet && !sheet.hidden)) { event.preventDefault(); close(); } };
@@ -176,8 +184,8 @@ export function CuratorTab({csess}) {
   const run = store.runId, s = store.summary;
   const live = !!(s && s.live);
   const {data, error} = useView(run ? runPath(run, 'curator') : null, live ? 5000 : 0);
-  const open = id => { location.hash = `#curator?csess=${encodeURIComponent(id)}`; };
-  const close = () => { location.hash = '#curator'; };
+  const open = id => { location.hash = `#curator?${runQuery()}csess=${encodeURIComponent(id)}`; };
+  const close = () => { location.hash = `#curator${run ? `?run=${encodeURIComponent(run)}` : ''}`; };
   if (!run || !data) return html`<section class="grid" data-view="curator" aria-label="Curator"><${Panel} title="Curator" span="s12"><${Waiting} store=${store} what="the curator" error=${error} /><//></section>`;
   const runner = data.runner, status = runner.status;
   const empty = !data.sessions.length && !status;

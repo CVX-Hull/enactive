@@ -1,7 +1,7 @@
 // Step Inspector: everything mechanical about one step, in a drawer over the story, below the Mission Control bar.
 import {html, useEffect, useRef, useState, Pv, Insufficient, ShareBar, Swatch, bytes, count, keyText, label} from './ui.js';
 import {store, set, runPath, viewerGet} from './data.js';
-import {agendaAt, toolLabel, sourceReadText, hasWorkingState, workingStateAt, workingStateText} from './continuity.js';
+import {agendaAt, isKnowledgeTool, toolLabel, sourceReadText, hasWorkingState, workingStateAt, workingStateText} from './continuity.js';
 
 const PART_COLOURS = ['--series-1', '--p-claim', '--teal', '--watch', '--violet', '--series-2', '--quiet'];
 
@@ -10,7 +10,8 @@ function ReflectionContext({context}) {
   const tokenFields = [['Prompt tokens', 'prompt_tokens'], ['Uncached input tokens', 'input_tokens'],
     ['Cache read tokens', 'cache_read'], ['Cache write tokens', 'cache_write'], ['Output tokens', 'output_tokens']];
   const fields = [['Base version', reflection.base_version], ['Outcome', reflection.outcome],
-    ['Reason', reflection.reason], ['Rejection code', reflection.rejection_code]];
+    ['Reason', reflection.reason], ['Rejection code', reflection.rejection_code],
+    ['Reserved spend', reflection.reserved_usd == null ? null : `$${reflection.reserved_usd}`]];
   return html`<section class="reflection-context" aria-label="Recorded reflection request">
     <p class="note">Reflection forks have no foreground <code>context-manifest</code>. Closed-trace redaction withholds reflection prompt and output bodies from <code>host.jsonl</code>. The trace retains the request metadata below.</p>
     <dl class="board-fields">
@@ -70,6 +71,8 @@ function AgendaSnapshot({entry, handoffs}) {
 function Body({entry, handoffs}) {
   const result = entry.result;
   const read = entry.source_read;
+  // A knowledge query reads the memory store and issues no computer operation, so it has no operation or reason to record.
+  const unrecorded = isKnowledgeTool(entry.tool) && !result ? 'not recorded for knowledge queries' : null;
   return html`<div class="drawerbody">
     <section><h3>Intent</h3>${entry.intent ? html`<p class="intent">${entry.intent}</p><div><${Pv} source="player_claim" detail="unverified" /></div>` : html`<p class="note">No intent recorded.</p>`}
       ${entry.intent_omitted_characters ? html`<p class="note">${count(entry.intent_omitted_characters)} more characters not shown.</p>` : null}</section>
@@ -82,7 +85,7 @@ function Body({entry, handoffs}) {
       ${read.non_clickable === false ? html`<p class="note">This frame came from the current session with player click access.</p>`
         : read.non_clickable === true ? html`<p class="note">This frame was read without player click access (non-clickable).</p>` : null}</section>` : null}
     <section><h3>Mechanical result <${Pv} source="recorded" /></h3><dl class="kv"><dt>Call</dt><dd>${shown(entry.status)}</dd>
-      <dt>Operation</dt><dd>${shown(result && result.status)}</dd><dt>Reason</dt><dd class="wrapany">${shown(result && result.reason)}</dd>
+      <dt>Operation</dt><dd>${unrecorded ?? shown(result && result.status)}</dd><dt>Reason</dt><dd class="wrapany">${unrecorded ?? shown(result && result.reason)}</dd>
       <dt>Latency</dt><dd>${entry.latency_ms === null ? 'unavailable' : `${Math.round(entry.latency_ms)} ms`}</dd><dt>Result text</dt><dd>${result ? bytes(result.result_bytes) : 'unavailable'}</dd></dl>
       ${result && result.receipts.length ? html`<h4>Receipts</h4>${result.receipts.map(r => html`<p class="note wrapany"><b>${shown(r.disposition)}</b> · ${r.emitted_events === null ? 'events unrecorded' : `${r.emitted_events} events`} · ${shown(r.reason)}</p>`)}` : null}
       ${result && result.receipts_omitted ? html`<p class="note">${result.receipts_omitted} more receipts not shown.</p>` : null}</section>

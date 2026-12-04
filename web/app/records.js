@@ -2,8 +2,8 @@
 // handoffs, and the archive behind All runs: forgetting episodes, the container inventory, an archived run's pre-journal
 // memory and the operator's configured curator sources for the whole lineage.
 // Read-only: every value comes from the viewer's routes; anchors open Watch or the original frame.
-import {html, useState, useEffect, Panel, Pv, Waiting, Table, Insufficient, Callout, Disclosure, SubNav, bytes, fmtMoney, pct, shortId, trim, label, plural} from './ui.js';
-import {store, framePath, runPath, selectRun, sessionOf, setCursorSeq, useStore, useView, API} from './data.js';
+import {html, useState, useEffect, Panel, Pv, Waiting, Table, Insufficient, Callout, Disclosure, SubNav, bytes, fmtMoney, pct, shortId, trim, label, plural, clockTime} from './ui.js';
+import {store, set, framePath, runPath, selectRun, sessionOf, setCursorSeq, useStore, useView, API} from './data.js';
 import {sourceReadText, toolLabel, workingStateLabel, changedNodesText, hasWorkingState} from './continuity.js';
 
 const CURATOR_SOURCES = [['curator-drafts', 'Curator drafts'], ['results', 'Gate results'], ['sessions', 'Curator sessions']];
@@ -77,6 +77,7 @@ const boardSource = board => ({
   opening: 'Admission opening', 'actor-opening': `Actor ${board.actor_index} opening`,
   'actor-final': `Actor ${board.actor_index} final (${board.sealed_at === 'handoff' ? 'handoff' : 'finish'})`,
   'admission-final': 'Admission final',
+  commit: `Actor ${board.actor_index} ${board.commit?.cause === 'reflection' ? 'reflection' : 'cut'} commit`,
 })[board.source];
 const boardLabel = board => `${boardSource(board)} · v${board.version}`;
 
@@ -119,7 +120,15 @@ function BoardDiff({before, board}) {
   </details>`;
 }
 
-function BoardSnapshots({run, handoff}) {
+/** The newest snapshot recorded no later than the frame on screen: the list is in story order, so the first one past the
+ *  frame's time ends the search and a later commit is never paired with an earlier scrubbed frame. */
+export function snapshotAt(snapshots, wall) {
+  if (typeof wall !== 'number') return snapshots.length - 1;
+  const later = snapshots.findIndex(board => typeof board.wall_time === 'number' && board.wall_time > wall);
+  return (later < 0 ? snapshots.length : later) - 1;
+}
+
+function BoardSnapshots({run, handoff, asOf = null, focus = null}) {
   const {data, error} = useView(runPath(run, 'working-state'), store.summary?.live ? 5000 : 0);
   const [picked, setPicked] = useState(null);
   if (!data) return html`<${Waiting} store=${store} what="Board snapshots" error=${error} />`;
@@ -128,14 +137,26 @@ function BoardSnapshots({run, handoff}) {
   if (!snapshots.length) return html`<${Insufficient}>No verified Board snapshot is available.<//>`;
   const carried = handoff ? snapshots.findIndex(board => board.source === 'actor-final' && board.sealed_at === 'handoff'
     && board.actor === handoff.actor && board.working_state_sha256 === handoff.working_state_sha256) : -1;
-  const index = picked ?? (carried >= 0 ? carried : snapshots.length - 1);
+  // A commit opened from Continuity names its own Board, whatever frame the story placed it on.
+  const focused = focus ? snapshots.findIndex(item => item.source === 'commit' && item.actor === focus.actor && item.commit?.version === focus.version) : -1;
+  const aligned = asOf && typeof asOf.wall === 'number' ? Math.max(0, snapshotAt(snapshots, asOf.wall)) : null;
+  const index = picked ?? (focused >= 0 ? focused : carried >= 0 && !asOf ? carried : aligned ?? snapshots.length - 1);
   const board = snapshots[index] || snapshots.at(-1);
+  const later = asOf && typeof asOf.wall === 'number' && typeof board.wall_time === 'number' && board.wall_time > asOf.wall;
+  const newer = aligned !== null && picked === null && aligned < snapshots.length - 1 ? snapshots[aligned + 1] : null;
   return html`<section class="board-reader s12" aria-label="Persisted Board snapshots">
+    ${focus ? html`<p class="note" data-board-focus>${focused >= 0 ? `Opened from the Board commit v${focus.version} in Continuity.` : `The Board commit v${focus.version} has no verified bytes; showing the nearest verified Board.`}
+      <button type="button" class="btn" onClick=${() => { setPicked(null); set({boardFocus: null}); }}>Follow the playhead</button></p>` : null}
     <p class="note" data-board-progression>Persisted progression · ${progression.map(item => `v${item.version}`).join(' → ')}</p>
-    ${data.intermediate_commits_without_bytes > 0 ? html`<p class="note" data-board-gap>Intermediate mid-actor Board bytes are not recorded for ${plural(data.intermediate_commits_without_bytes, 'commit')}. The comparison uses verified lifecycle snapshots.</p>` : null}
+    ${data.intermediate_commits_without_bytes > 0 ? html`<p class="note" data-board-gap>Mid-actor Board bytes are absent or failed verification for ${plural(data.intermediate_commits_without_bytes, 'commit')} (${(data.commits?.statuses || []).filter(row => row.status !== 'verified').map(row => `v${row.version} ${row.status}`).join(', ') || 'see the commit list'}). Those commits are not shown as snapshots.</p>` : null}
+    ${data.commits?.omitted > 0 ? html`<p class="note" data-board-omitted>${plural(data.commits.omitted, 'older verified commit')} omitted to keep the response bounded; the newest ${data.commits.shown} are listed.</p>` : null}
     ${handoff?.working_state_sha256 && carried < 0 ? html`<p class="note">No verified snapshot matches this handoff digest.</p>` : null}
+    ${asOf && typeof asOf.wall === 'number' ? html`<p class="note num" data-board-asof>${later
+      ? `This Board was recorded at ${clockTime(board.wall_time * 1000)}, after the frame at step ${asOf.seq} (${clockTime(asOf.wall * 1000)}).`
+      : `Board as of the frame at step ${asOf.seq} (${clockTime(asOf.wall * 1000)})${typeof board.wall_time === 'number' ? ` · recorded ${clockTime(board.wall_time * 1000)}` : ''}.`}
+      ${newer ? ` A later ${boardSource(newer).toLowerCase()} is not shown for this frame.` : ''}</p>` : null}
     <label class="board-select">Snapshot <select aria-label="Board snapshot" value=${String(snapshots.indexOf(board))} onChange=${e => setPicked(Number(e.currentTarget.value))}>
-      ${snapshots.map((item, i) => html`<option key=${`${item.source}-${item.actor_index}`} value=${String(i)}>${boardLabel(item)}</option>`)}
+      ${snapshots.map((item, i) => html`<option key=${`${item.source}-${item.actor_index}-${item.version}-${i}`} value=${String(i)}>${boardLabel(item)}</option>`)}
     </select></label>
     <div class="board-snapshot" data-board-source=${board.source}>
       <p class="note">${plural(board.cut_count, 'cut')} · ${plural(board.nodes.length, 'active node')}</p>
@@ -152,9 +173,9 @@ function BoardSnapshots({run, handoff}) {
   </section>`;
 }
 
-export function BoardReader({run, handoff}) {
-  return html`<${Disclosure} title="Inspect Strategic Board snapshots">${() => html`
-    <${BoardSnapshots} run=${run} handoff=${handoff} />`}<//>`;
+export function BoardReader({run, handoff, asOf = null, focus = null}) {
+  return html`<${Disclosure} title="Inspect Strategic Board snapshots" open=${!!focus}>${() => html`
+    <${BoardSnapshots} run=${run} handoff=${handoff} asOf=${asOf} focus=${focus} />`}<//>`;
 }
 
 export function ReflectionDetails({event}) {

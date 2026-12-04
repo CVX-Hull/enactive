@@ -49,18 +49,20 @@ connection, timeout, unlisted viewer status or unavailable forwarding slot retur
 - **View request rules:**
   - A `limit` outside 1–500 returns `400`.
   - The context route accepts `?actor=` and returns `409` when a request ID is ambiguous across actors.
-  - The compare route accepts `horizon` in game hours, default 0.5.
+  - The compare route accepts `horizon` in game hours, default 0.5. A horizon that is not a finite number above zero
+    (`inf`, `-inf`, `nan`, zero or negative) returns `400 bad_horizon`.
   - Runs resolve by session ID or catalog run name. For an unavailable recorded
     package path, discovery checks each child of the configured run directories
     for a supported manifest at `<bundle>/manifest.json` or
     `<bundle>/run/manifest.json`.
 
 <a id="spectator-view-api-spectator-view3"></a>
+<a id="spectator-view-api-spectator-view4"></a>
 
-## Spectator view API (`spectator-view/4`)
+## Spectator view API (`spectator-view/5`)
 
 All viewer routes are read-only and use `GET`. Every JSON response from the viewer
-under `/api/view/*`, including errors, carries `"schema": "spectator-view/4"`. The frame
+under `/api/view/*`, including errors, carries `"schema": "spectator-view/5"`. The frame
 route returns PNG on success. The 4 MiB cap applies to both formats. Use the session ID
 for `<run>`. Paginated lists accept `after` and `limit` (1–500).
 
@@ -140,9 +142,10 @@ handoff or finish event. An admission-final snapshot matches the final actor's
 finish and the admission's working-state provenance. The reads are rooted,
 bounded to 32 KiB plus an optional newline and reject symlinks.
 
-Each snapshot has `source` (`opening`, `actor-opening`, `actor-final` or
-`admission-final`), the actor and its ordinal when applicable, `sealed_at`,
-`version`, `cut_count`, `situation`, active `nodes`, `tombstones` and the
+Each snapshot has `source` (`opening`, `actor-opening`, `commit`, `actor-final` or
+`admission-final`), the actor and its ordinal when applicable, `sealed_at`, a
+`wall_time` when the trace recorded one, `commit` (null except for a `commit`
+snapshot) and `version`, `cut_count`, `situation`, active `nodes`, `tombstones` and the
 `working_state_sha256` of the original bytes. Nodes include title, status, kind,
 priority, parent, dependencies, group, blocker stop and recheck conditions and
 the typed references that record premises. Free text passes through the
@@ -150,9 +153,25 @@ viewer's host-path withholding. `diff_from_previous` identifies the earlier
 snapshot with different bytes by `from_index` and lists added, removed and
 changed active nodes with the changed fields. `situation_changed` indicates a
 situation text change. Copies with the same digest keep their individual source
-labels. The comparison uses lifecycle snapshots, with no reconstruction of
-intermediate content. `intermediate_commits_without_bytes` counts recorded cuts
-and reflections whose Board files are absent, or is null without a trace.
+labels. The comparison never reconstructs content: it compares persisted bytes only.
+
+A `commit` snapshot is one persisted `actors/<NNN>/working-state-commits/v<N>.json`
+for a recorded `working-state-commit` event with cause `cut` or `reflection`. It
+is read with the same rooted, bounded, digest-bound verification and carries
+`commit` = `{version, cause, digest, verification: "verified", wall_time}`. The list is in
+story order: `opening`, then for each actor its `actor-opening`, its verified commits
+by version, its `actor-final`, and a final `admission-final`. Commit snapshots
+appear before any terminal event exists, so a live run shows its Board as it changes.
+
+`commits` reports every recorded cut and reflection commit: `total`, `shown`,
+`omitted` (verified commits whose body is withheld to bound the response; only the
+newest 24 carry a body, keeping the reply far below the gateway's 4 MiB cap),
+and `statuses`, each row `{actor, actor_index, version, cause, working_state_sha256, wall_time,
+status, included}` with `status` `verified`, `absent` (no file) or `rejected`
+(a symlink, a digest mismatch or non-canonical or invalid bytes), capped at 400 rows with
+`statuses_omitted`. `intermediate_commits_without_bytes` counts commits that are
+`absent` or `rejected` and whose digest no verified snapshot carries, or is null
+without a trace.
 
 The full event history uses offset paging and exposes `items`, `next` and
 `total`. A reflection outcome or diagnostic keeps its own event row. When

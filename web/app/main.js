@@ -3,7 +3,7 @@
 // this module.
 import {html, render, useState, useEffect, useLayoutEffect, useRef, kilo, plural, runName, usd2} from './ui.js';
 import {store, set, useStore, useView, startPolling, selectRun, sessionOf, setCursorSeq, liveRun, selectedRun, followingLive,
-  recordedPage, runPath} from './data.js';
+  recordedPage, runPath, memoryHref} from './data.js';
 import {pauseMet} from './supervise.js';
 import {Watch} from './watch.js';
 import {MemoryTab} from './memory.js';
@@ -36,6 +36,7 @@ function useRoute() {
   useEffect(() => {
     const f = () => setRoute(parseRoute());
     addEventListener('hashchange', f);
+    f();   // a hash change between the first render and this listener is not lost
     return () => removeEventListener('hashchange', f);
   }, []);
   return route;
@@ -78,7 +79,7 @@ function App() {
   const route = useRoute();
   const {view} = route;
   useDeepLink(route);
-  useEffect(() => {
+  useLayoutEffect(() => {   // with the strip's All runs button, in the frame the route changes
     for (const link of document.querySelectorAll('nav.jobs [data-nav]')) {
       if (link.dataset.nav === view) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current');
     }
@@ -145,7 +146,7 @@ function HeadPill({s, run, live}) {
   if (!version) return null;
   const status = curator.data && curator.data.runner && curator.data.runner.status;
   const lag = status && typeof status.lag === 'number' ? status.lag : null;
-  return html`<a class="spill" id="pill-curator" href=${`#memory?version=${encodeURIComponent(version)}`} title=${`Head knowledge version the player holds: ${version}${lag === null ? '' : `; curator coverage lags play by ${plural(lag, 'operation')}`}`}>
+  return html`<a class="spill" id="pill-curator" href=${memoryHref(version, run)} title=${`Head knowledge version the player holds: ${version}${lag === null ? '' : `; curator coverage lags play by ${plural(lag, 'operation')}`}`}>
     <span class="sub">Head</span><b class="num">${version}</b>${lag ? html`<span class="sub num">lag ${lag}</span>` : null}</a>`;
 }
 

@@ -35,16 +35,22 @@ def _diff(before, after):
         removed=[named(node) for key, node in old.items() if key not in new], changed=changed)
 
 
+COMMIT_SNAPSHOT_LIMIT = 24  # 24 * ~40 KiB projected Board stays far below the gateway's 4 MiB body cap
+COMMIT_STATUS_LIMIT = 400
+
+
 def _intermediate_files(run_dir, directory):
+    """Names present in an actor's commit directory, symlinks included so they read as rejected, not absent."""
     try:
         return {name for name, status in rooted_entries(run_dir, 'actors', directory, 'working-state-commits')
-                if stat.S_ISREG(status.st_mode)}
+                if stat.S_ISREG(status.st_mode) or stat.S_ISLNK(status.st_mode)}
     except OSError:
         return set()
 
 
 def snapshots(info):
-    result = dict(available=False, snapshots=[], intermediate_commits_without_bytes=None)
+    result = dict(available=False, snapshots=[], intermediate_commits_without_bytes=None,
+        commits=dict(total=0, shown=0, omitted=0, statuses=[], statuses_omitted=0))
     if info.run_dir is None:
         return result
     run_dir = info.run_dir
@@ -59,10 +65,10 @@ def snapshots(info):
 
     items = result['snapshots']
 
-    def append(board, source, *, actor=None, actor_index=None, sealed_at=None):
+    def append(board, source, *, actor=None, actor_index=None, sealed_at=None, commit=None, wall_time=None):
         if board is None:
             return
-        item = dict(source=source, actor=actor, actor_index=actor_index, sealed_at=sealed_at,
+        item = dict(source=source, actor=actor, actor_index=actor_index, sealed_at=sealed_at, commit=commit, wall_time=wall_time,
             **{key: board[key] for key in ('schema', 'version', 'cut_count', 'situation', 'tombstones', 'working_state_sha256')},
             nodes=[_node(node) for node in board['nodes'] if node['terminal_cut'] is None])
         prior = next((index for index in reversed(range(len(items)))
@@ -73,31 +79,60 @@ def snapshots(info):
     append(working_state_input(run_dir, (), manifest.get('files')), 'opening')
     host = read(info)
     if host is not None:
-        terminals = {mark.actor: mark.fields for mark in host.working_state_events
+        terminals = {mark.actor: mark for mark in host.working_state_events
                      if mark.fields['event'] in ('handoff', 'player-finish')}
         _, provenance = _document(read_rooted(run_dir, 'working-state-provenance.json', maximum=4096))
+        commit_marks = {}
+        for mark in host.working_state_events:
+            if mark.fields['event'] == 'working-state-commit' and mark.fields['cause'] in ('cut', 'reflection'):
+                commit_marks.setdefault(mark.actor, []).append(mark)
+        total = sum(map(len, commit_marks.values()))
+        shown_from = max(0, total - COMMIT_SNAPSHOT_LIMIT)  # the newest commits keep their bodies
+        order = {id(mark): n for n, mark in enumerate(sorted(
+            (mark for marks in commit_marks.values() for mark in marks), key=lambda m: (m.wall is None, m.wall or 0, m.actor_index, m.line)))}
+        statuses, verified = [], set()
         for directory, actor in host.directories.items():
             if not directory.isascii() or not directory.isdecimal() or len(directory) != 3:
                 continue
             index = int(directory)
             append(actor_board_input(run_dir, directory, actor, info.session, MANIFEST_SCHEMA),
                    'actor-opening', actor=actor, actor_index=index)
+            present = _intermediate_files(run_dir, directory)
+            for mark in sorted(commit_marks.get(actor, ()), key=lambda m: (m.fields['version'], m.line)):
+                fields = mark.fields
+                name = f"v{fields['version']}.json"
+                board = None
+                if name not in present:
+                    status = 'absent'
+                else:
+                    board = bound_working_state(run_dir, ('actors', directory, 'working-state-commits', name),
+                                                fields['working_state_sha256'])
+                    status = 'rejected' if board is None else 'verified'
+                body = status == 'verified' and order[id(mark)] >= shown_from
+                if status == 'verified':
+                    verified.add(fields['working_state_sha256'])
+                statuses.append(dict(actor=actor, actor_index=index, version=fields['version'], cause=fields['cause'],
+                    working_state_sha256=fields['working_state_sha256'], wall_time=mark.wall, status=status, included=body))
+                if body:
+                    append(board, 'commit', actor=actor, actor_index=index, sealed_at=fields['cause'], wall_time=mark.wall,
+                           commit=dict(version=fields['version'], cause=fields['cause'], digest=fields['working_state_sha256'],
+                                       verification='verified', wall_time=mark.wall))
             terminal = terminals.get(actor)
             if terminal is None:
                 continue
-            expected = terminal['working_state_sha256']
+            expected, event, wall = terminal.fields['working_state_sha256'], terminal.fields['event'], terminal.wall
             append(bound_working_state(run_dir, ('actors', directory, 'working-state-final.json'), expected),
-                   'actor-final', actor=actor, actor_index=index, sealed_at=terminal['event'])
-            if terminal['event'] == 'player-finish' and actor == host.actors[-1] and provenance == dict(
+                   'actor-final', actor=actor, actor_index=index, sealed_at=event, wall_time=wall)
+            if event == 'player-finish' and actor == host.actors[-1] and provenance == dict(
                     schema='player-working-state-provenance/1', session=info.session, actor_id=actor, actor_index=index,
                     kind='finish', working_state_sha256=expected) and type(provenance['actor_index']) is int:
                 append(bound_working_state(run_dir, ('working-state-final.json',), expected),
-                       'admission-final', actor=actor, actor_index=index, sealed_at='player-finish')
+                       'admission-final', actor=actor, actor_index=index, sealed_at='player-finish', wall_time=wall)
 
-        files = {actor: _intermediate_files(run_dir, directory) for directory, actor in host.directories.items()}
-        persisted = {item['working_state_sha256'] for item in items}
+        covered = verified | {item['working_state_sha256'] for item in items}
         result['intermediate_commits_without_bytes'] = sum(
-            mark.fields['event'] == 'working-state-commit' and mark.fields['cause'] in ('cut', 'reflection')
-            and mark.fields['working_state_sha256'] not in persisted
-            and f"v{mark.fields['version']}.json" not in files[mark.actor] for mark in host.working_state_events)
+            row['status'] != 'verified' and row['working_state_sha256'] not in covered for row in statuses)
+        result['commits'] = dict(total=len(statuses), shown=sum(row['included'] for row in statuses),
+            omitted=sum(row['status'] == 'verified' and not row['included'] for row in statuses),
+            statuses=statuses[-COMMIT_STATUS_LIMIT:], statuses_omitted=max(0, len(statuses) - COMMIT_STATUS_LIMIT))
     return dict(result, available=True)

@@ -150,6 +150,7 @@ class HostProjection:
     coverage_waits: list[dict] = field(default_factory=list)
     agenda_events: list[Mark] = field(default_factory=list)
     working_state_events: list[Mark] = field(default_factory=list)
+    host_diagnostics: list[Mark] = field(default_factory=list)  # provider refusals and cut overflows, as recorded
     reflections: dict[tuple[str, str], dict] = field(default_factory=dict)
     telemetry_versions: dict[str, int | None] = field(default_factory=dict)
     applied_tiers: dict[tuple[str, str], str] = field(default_factory=dict)
@@ -423,6 +424,28 @@ def working_state_event(kind, f):
                 common.update(context_id=identifier(f.get('context_id')), tool_call_id=identifier(f.get('tool_call_id')))
             return dict(common, working_state_sha256=sha)
     return None
+
+
+HOST_DIAGNOSTIC_EVENTS = ('provider-refusal', 'context-cut-overflow')
+REFUSAL_CLASSES = ('credits-or-limit', 'moderation', 'auth', 'upstream-provider', 'unknown')
+
+
+def host_diagnostic(kind, f):
+    """A recorded `provider-refusal` or `context-cut-overflow`, bounded to identifiers and counts; no body, message or id list."""
+    request = identifier(f.get('request_id'))
+    if request is None:
+        return None
+    if kind == 'provider-refusal':
+        refusal = f.get('refusal_class')
+        return dict(event=kind, request_id=request, status=count(f.get('status')), body_read=f.get('body_read') is True,
+            stream_start_error=f.get('stream_start_error') is True, refusal_class=refusal if refusal in REFUSAL_CLASSES else None,
+            **{key: identifier(f.get(key), LABEL_LIMIT) for key in ('provider_name', 'error_type', 'error_code', 'provider_error_code', 'limit_source', 'reason')})
+    overflow = f.get('overflow')
+    if not isinstance(overflow, dict):
+        return None
+    read_ids = overflow.get('read_ids')
+    return dict(event=kind, request_id=request, from_version=identifier(f.get('from_version'), 64), to_version=identifier(f.get('to_version'), 64),
+        omitted_count=count(overflow.get('omitted_count')), read_id_count=len(read_ids) if isinstance(read_ids, list) else None)
 
 
 def run_manifest(info):
@@ -700,6 +723,8 @@ def project(actors: list[tuple[str, str, tuple[HostEvent, ...]]], untraced: tupl
                     fields.update({k: count(f.get(k)) if fields['outcome'] == 'applied' else None
                                    for k in ('working_state_version', 'working_state_cut_count')})
                 out.cuts.append(Mark(actor, index, event.line, event.wall, fields))
+            elif event.type in HOST_DIAGNOSTIC_EVENTS and (diagnostic := host_diagnostic(event.type, f)) is not None:
+                out.host_diagnostics.append(Mark(actor, index, event.line, event.wall, diagnostic))
             elif event.type == 'spend-reserve-reached':
                 amounts = {key: usd(f.get(key)) for key in RESERVE_AMOUNTS}
                 out.spend_reserves.append(Mark(actor, index, event.line, event.wall, dict(
@@ -1117,6 +1142,8 @@ def telemetry(info: RunInfo, connection: sqlite3.Connection) -> dict:
             for mark in reserves[-MAX_CUTS:]],
         spend_reserve_reached_omitted=max(0, len(reserves) - MAX_CUTS), tail_notices=tail_notice_summary(host),
         working_state_events=working_state['items'],
+        host_diagnostics=[dict(actor=mark.actor, seq=seq(mark.wall), wall=mark.wall, **mark.fields) for mark in (host.host_diagnostics if host else [])[-MAX_CUTS:]],
+        host_diagnostics_omitted=max(0, len(host.host_diagnostics) - MAX_CUTS) if host else 0,
         working_state_events_omitted=max(0, working_state_total - LIST_LIMIT),
         spend=dict(player_reported_usd=money.get('reported_cost_usd'), player_estimated_usd=info.dollars,
             spend_limit_usd=info.facts.get('spend_allowance_usd'), spend_complete=money.get('spend_complete'),

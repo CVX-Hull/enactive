@@ -1,4 +1,4 @@
-"""Synthetic `spectator-view/4` projections for the page tests, built around the captured steps and requests.
+"""Synthetic `spectator-view/5` projections for the page tests, built around the captured steps and requests.
 
 The captured fixture run predates the trace fields these routes show, so nothing here is a real response: intents, costs,
 endpoints, cuts, coverage waits, knowledge deliveries, the player's working state, its source reads, the handoff and every
@@ -19,7 +19,7 @@ import hashlib
 import json
 from pathlib import Path
 
-API = 'spectator-view/4'
+API = 'spectator-view/5'
 HERE = Path(__file__).parent
 ACTOR = '79e9a7e05352477e8820bc94874b23de'       # actor 001
 ACTOR2 = '4a3a47da83ed45d08f527576f8cc40f4'      # actor 002, after the handoff

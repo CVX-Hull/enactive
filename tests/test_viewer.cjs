@@ -101,7 +101,7 @@ for (const width of [1440, 1160]) {
       assert.match(await flat(page, '#pill-context'), /^35\.0k tok 5 cuts WAIT \d+s$/);
       assert.equal(await page.$eval('#wait-badge', n => getComputedStyle(n).animationName), 'pulse', 'a held wait pulses');
       assert.equal(await flat(page, '#pill-curator').then(t => t.replace(/^Head /, '')), 'v6 lag 20');
-      assert.equal(await page.$eval('#pill-curator', a => a.getAttribute('href')), '#memory?version=v6');
+      assert.match(await page.$eval('#pill-curator', a => a.getAttribute('href')), /^#memory\?run=[0-9a-f]+&version=v6$/);
       assert.match(await flat(page, '#viewer'), /^ok · eval #\d+\/\d+$/);
       // The bar follows the playhead: the latest prompt while live, the run's median in history and while the view is held.
       const prompt = words => S.until(page, w => document.getElementById('pill-context').innerText.replace(/\s+/g, ' ').startsWith(w), words);
@@ -115,8 +115,8 @@ for (const width of [1440, 1160]) {
         await S.until(page, n => document.querySelector('#app section[data-view]')?.getAttribute('aria-label') === n, name);
       }
       // All runs is the workspace above any run: its button is the current page there, and no tab is.
-      await page.click('#all-runs-btn');
-      await S.until(page, () => location.hash === '#runs/lineage' && document.getElementById('all-runs-btn').getAttribute('aria-current') === 'page');
+      await click(page, '#all-runs-btn');   // the DOM click cannot land on an element a re-render or the sticky bar is moving
+      await S.until(page, () => location.hash === '#runs/lineage' && document.getElementById('all-runs-btn').getAttribute('aria-current') === 'page' && !document.querySelector('nav.jobs a[aria-current="page"]'), null, 15000);   // two roots update the same hash change
       assert.equal(await page.$('nav.jobs a[aria-current="page"]'), null);
       assert.deepEqual(page.problems, []);
     } finally { await page.close(); }
@@ -215,7 +215,7 @@ test('Continuity feed: steps, joined cut and briefing, the #1037 badge, coverage
       ['Adopted (empty-suppressed)', 'Live delta', 'Opening briefing', 'Post-cut briefing', 'Refused', 'Undelivered']);
     assert.match(await flat(page, '[data-entry="16960"]'), /Live delta v6 after v5 2 state changes · 1 flag changes · 2 added facts · 1 claim updates 2 state changes 1 flag changes 2 added facts 1 claim updates/i);
     await page.$eval('[data-entry="5960"] a[data-version="v2"]', a => a.click());
-    await S.until(page, () => location.hash === '#memory?version=v2' && document.querySelector('#versions [aria-current="true"] b')?.textContent === 'v2');
+    await S.until(page, () => /^#memory\?run=[0-9a-f]+&version=v2$/.test(location.hash) && document.querySelector('#versions [aria-current="true"] b')?.textContent === 'v2');
     await page.click('[data-nav="watch"]');
     await S.until(page, () => document.querySelector('#story .card'));
     // Working State & Reads includes lifecycle metadata, knowledge and source reads, and the handoff.
@@ -302,7 +302,7 @@ test('Working state follows the playhead and keeps the knowledge link', {timeout
     assert.match(await dock(), /v2 → Memory version 2 · 1 active · 1 cut · 1 tombstone · reflection · 1 node changed/);
     assert.equal(await page.$('#agenda-dock'), null);
     await page.click('#dock-version');
-    await S.until(page, () => location.hash === '#memory?version=v2');
+    await S.until(page, () => /^#memory\?run=[0-9a-f]+&version=v2$/.test(location.hash));
     assert.deepEqual(page.problems, []);
   } finally { await page.close(); }
 });
@@ -317,7 +317,7 @@ test('Strategic Board snapshots, reflection details and closed request context w
     await click(page, `${dock} > .disclosure > summary`);
     await S.until(page, () => document.querySelector('[data-board-sha]'));
     assert.match(await flat(page, '[data-board-progression]'), /v0 → v2 → v4$/);
-    assert.match(await flat(page, '[data-board-gap]'), /Intermediate mid-actor Board bytes are not recorded for 2 commits/);
+    assert.match(await flat(page, '[data-board-gap]'), /Mid-actor Board bytes are absent or failed verification for 2 commits/);
     assert.match(await flat(page, '.board-situation'), /The west trail is clear\. <img src=x onerror=window.boardExecuted=true>/);
     assert.equal(await page.evaluate(() => window.boardExecuted), undefined, 'Board text stays inert');
     assert.match(await flat(page, '[data-board-sha]'), /^[a-f0-9]{64}$/);
@@ -519,7 +519,7 @@ test('Memory: Usage & Claims stays selectable on a published-only version and sh
     await S.ready(page);
     await S.until(page, () => document.querySelector('.browser [role="status"]')?.innerText.includes('no export to browse'));
     await page.click('#kb-view-usage');
-    await S.until(page, () => location.hash === '#memory/usage?version=v0');
+    await S.until(page, () => /^#memory\/usage\?run=[0-9a-f]+&version=v0$/.test(location.hash));
     await S.until(page, () => [...(document.querySelector('[data-reader-actor]')?.options || [])].some(o => o.value === 'actor-1'));
     await page.select('[data-reader-actor]', 'actor-1');
     await S.until(page, () => document.querySelector('[data-call="player_source"]'));
@@ -604,7 +604,7 @@ test('Curator: operations, sessions with a detail drawer, honest limits and run-
     const deferred = await flat(page, '[data-session="session-h-002-1"]');
     assert.match(deferred, /h-002-1 Hygiene text only 56 s \$0\.13 default 1 deferral 429 · 200 1 unchanged none flex-capacity-deferred \(failed\)/);
     await page.click('[data-session="session-h-002-1"] button.link');
-    await S.until(page, () => location.hash === '#curator?csess=session-h-002-1' && document.querySelector('#cur-ledger table'));
+    await S.until(page, () => /^#curator\?run=[0-9a-f]+&csess=session-h-002-1$/.test(location.hash) && document.querySelector('#cur-ledger table'));
     const drawer = await flat(page, '#cur-session-drawer');
     for (const pattern of [/Tokens prompt 36,000/, /Tool calls Calls 14 Failed 1/, /knowledge query 6/, /Sandbox Stopped flex-capacity-deferred/, /HTTP 429 · 200/, /Pending reservation \$0\.00/])
       assert.match(drawer, pattern);
@@ -612,7 +612,7 @@ test('Curator: operations, sessions with a detail drawer, honest limits and run-
     assert.match(await flat(page, '#cur-ledger'), /6 rows, 2 not shown\./);
     assert.ok(await page.evaluate(() => document.getElementById('cur-session-drawer').getBoundingClientRect().top >= document.querySelector('header.ctl').getBoundingClientRect().bottom), 'below the bar');
     await page.keyboard.press('Escape');
-    await S.until(page, () => location.hash === '#curator' && !document.getElementById('cur-session-drawer'));
+    await S.until(page, () => /^#curator(\?run=[0-9a-f]+)?$/.test(location.hash) && !document.getElementById('cur-session-drawer'));
     // The run's own verdicts and drafts, labelled as filtered from the lineage.
     if (!(await page.$eval('#cur-gates', d => d.open))) await page.click('#cur-gates > summary');
     await S.until(page, () => document.querySelector('#cur-gates .run-filtered'));
@@ -642,7 +642,7 @@ test('Curator: operations, sessions with a detail drawer, honest limits and run-
     await S.until(page, () => document.querySelector('#cur-gates .run-filtered'));
     assert.match(await flat(page, '#cur-gates'), /Session summaries record 1 verdict.*Session summaries record 1 created/);
     await page.click('[data-session="session-w-001-1-40"] button');
-    await S.until(page, () => document.querySelector('#cur-session-drawer a[href="#memory?version=v2"]'));
+    await S.until(page, () => document.querySelector('#cur-session-drawer a[href$="&version=v2"]'));
     assert.match(await flat(page, '#cur-session-drawer'), /published submission · draft-1 · v2 → Memory Drafts created · draft-water/);
     await page.keyboard.press('Escape');
     await S.until(page, () => !document.querySelector('#cur-session-drawer'));
@@ -1010,7 +1010,7 @@ test('current hints stay unverified text', {timeout: 30000}, async () => {
   try {
     await S.ready(page);
     page.on('request', request => {
-      const value = new URL(request.url()).pathname.endsWith('/memory') ? {schema: 'spectator-view/4', available: true, store_schema: 'player-journal/1', records: [], hints: [hint], hints_omitted: 0} : null;
+      const value = new URL(request.url()).pathname.endsWith('/memory') ? {schema: 'spectator-view/5', available: true, store_schema: 'player-journal/1', records: [], hints: [hint], hints_omitted: 0} : null;
       if (value) request.respond({status: 200, contentType: 'application/json', body: JSON.stringify(value)});
       else request.continue();
     });
@@ -1083,7 +1083,7 @@ test('recorded reader refreshes actors and public reports while staying on the p
       let body;
       if (!url.searchParams.get('actor')) {
         emptySeen ||= phase === 0;
-        body = {schema: 'spectator-view/4', actors: phase ? fixture.actors : [], actors_omitted: 0, actor: null, request_id: null};
+        body = {schema: 'spectator-view/5', actors: phase ? fixture.actors : [], actors_omitted: 0, actor: null, request_id: null};
       } else {
         body = structuredClone(fixture);
         if (phase === 2) { body.hints[0].text = 'A later public hint'; body.requests.push('request-2'); }
@@ -1117,7 +1117,7 @@ test('All runs Archive opens configured draft manifests and gate results with th
   const gate = {index: 0, operation_id: 'b'.repeat(32), operation: 'submission', status: 'published', base_version: 'v1',
     restored_from: null, version: 'v2', submission: markup, session: 'session-3', from_drafts: [archived.id],
     from_drafts_omitted: 1, diagnostics: []};
-  const schema = 'spectator-view/4';
+  const schema = 'spectator-view/5';
   const sources = {schema, items: [{label: 'fixture'}], total: 1, next: null, limit: 500};
   let digest = 'a'.repeat(64);
   const pages = [];
@@ -1218,8 +1218,8 @@ test('curator results select and show escaped recorded detail on a phone', {time
     await page.setRequestInterception(true);
     page.on('request', request => {
       const url = new URL(request.url());
-      const body = url.pathname.endsWith('/curator-sources/result-sources') ? {schema: 'spectator-view/4', items: [{label: 'fixture'}], total: 1, next: null, limit: 500}
-        : url.pathname.endsWith('/curator-sources/results') ? {schema: 'spectator-view/4', source: 'fixture', source_status: 'available', snapshot: {sha256: digest, bytes: 123}, items: [row], total: 1, next: null, limit: 25} : null;
+      const body = url.pathname.endsWith('/curator-sources/result-sources') ? {schema: 'spectator-view/5', items: [{label: 'fixture'}], total: 1, next: null, limit: 500}
+        : url.pathname.endsWith('/curator-sources/results') ? {schema: 'spectator-view/5', source: 'fixture', source_status: 'available', snapshot: {sha256: digest, bytes: 123}, items: [row], total: 1, next: null, limit: 25} : null;
       if (body) request.respond({status: 200, contentType: 'application/json', body: JSON.stringify(body)});
       else request.continue();
     });
@@ -1323,14 +1323,14 @@ test('curator paging and refresh keep empty, changed and failed sources distinct
       let body, status = 200;
       if (url.pathname.endsWith('/curator-sources/result-sources')) {
         const later = url.searchParams.get('after') === '500';
-        body = {schema: 'spectator-view/4', items: (later ? ['last'] : labels).map(label => ({label})), total: 501, next: later ? null : 500, limit: 500};
+        body = {schema: 'spectator-view/5', items: (later ? ['last'] : labels).map(label => ({label})), total: 501, next: later ? null : 500, limit: 500};
       } else if (url.pathname.endsWith('/curator-sources/results')) {
         const source = url.searchParams.get('source'), old = url.searchParams.get('snapshot');
         if (source === 'failed' && fail) { failedRequests++; status = 503; body = {viewer: 'unavailable'}; }
-        else if (old && old !== digest) { status = 409; body = {schema: 'spectator-view/4', error: 'source_changed'}; }
+        else if (old && old !== digest) { status = 409; body = {schema: 'spectator-view/5', error: 'source_changed'}; }
         else {
           const state = ['empty', 'missing', 'malformed'].includes(source) ? source : 'available';
-          body = {schema: 'spectator-view/4', source, source_status: state, snapshot: ['missing'].includes(source) ? null : {sha256: digest, bytes: 123},
+          body = {schema: 'spectator-view/5', source, source_status: state, snapshot: ['missing'].includes(source) ? null : {sha256: digest, bytes: 123},
             items: state === 'available' ? [row] : [], total: state === 'available' ? 1 : 0, next: null, limit: 25};
         }
       }
@@ -1393,10 +1393,10 @@ test('curator session selects a receipt and resets detail when its snapshot chan
     await page.setRequestInterception(true);
     page.on('request', request => {
       const url = new URL(request.url());
-      if (url.pathname.endsWith('/curator-sources/session-sources')) return request.respond({status: 200, contentType: 'application/json', body: JSON.stringify({schema: 'spectator-view/4', items: [{label: 'receipt'}], total: 1, next: null, limit: 500})});
+      if (url.pathname.endsWith('/curator-sources/session-sources')) return request.respond({status: 200, contentType: 'application/json', body: JSON.stringify({schema: 'spectator-view/5', items: [{label: 'receipt'}], total: 1, next: null, limit: 500})});
       if (url.pathname.endsWith('/curator-sources/session')) {
-        if (changed && url.searchParams.has('snapshot')) return request.respond({status: 409, contentType: 'application/json', body: JSON.stringify({schema: 'spectator-view/4', error: 'source_changed'})});
-        return request.respond({status: 200, contentType: 'application/json', body: JSON.stringify({schema: 'spectator-view/4', source: 'receipt', source_status: 'available', snapshot: {sha256: digest, bytes: 20}, header: {id: 's1', inputs: {session_kind: 'admission'}, pinned: {}, budgets: {cap_usd: '2'}, lifecycle: {state: 'sealed'}, resources: {}, published_after: 'v1'}, drafts: null, items: [row], total: 1, next: null, limit: 25})});
+        if (changed && url.searchParams.has('snapshot')) return request.respond({status: 409, contentType: 'application/json', body: JSON.stringify({schema: 'spectator-view/5', error: 'source_changed'})});
+        return request.respond({status: 200, contentType: 'application/json', body: JSON.stringify({schema: 'spectator-view/5', source: 'receipt', source_status: 'available', snapshot: {sha256: digest, bytes: 20}, header: {id: 's1', inputs: {session_kind: 'admission'}, pinned: {}, budgets: {cap_usd: '2'}, lifecycle: {state: 'sealed'}, resources: {}, published_after: 'v1'}, drafts: null, items: [row], total: 1, next: null, limit: 25})});
       }
       request.continue();
     });
@@ -1448,7 +1448,8 @@ test('Watch Fit mode never crops a 960x640 canvas, keeps stage badge off canvas,
     await page.keyboard.press('Escape');
     await S.until(page, () => !document.getElementById('inspector'));
     await S.until(page, () => document.querySelector('section.story')?.inert === false);
-    // Opening Source wraps the bar cleanly instead of clipping live pills inside .vfacts.
+    // Opening Source is a popover: the bar keeps its height, so .ctl never wraps onto a second line; Escape dismisses it.
+    const barHeight = await page.evaluate(() => document.querySelector('header.ctl').getBoundingClientRect().height);
     await page.click('details.src-details > summary');
     await S.until(page, () => document.querySelector('details.src-details')?.open === true);
     const pillsOk = await page.evaluate(() => {
@@ -1461,7 +1462,9 @@ test('Watch Fit mode never crops a 960x640 canvas, keeps stage badge off canvas,
       });
     });
     assert.equal(pillsOk, true, 'live header pills must not clip when Source is open');
-    await page.click('details.src-details > summary');
+    assert.equal(await page.evaluate(() => document.querySelector('header.ctl').getBoundingClientRect().height), barHeight, 'Source must not wrap the bar');
+    await page.keyboard.press('Escape');
+    await S.until(page, () => document.querySelector('details.src-details')?.open === false);
     assert.equal(await S.overflow(page), 0);
     assert.deepEqual(page.problems, []);
   } finally { await page.close(); }

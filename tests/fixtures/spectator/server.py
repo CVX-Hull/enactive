@@ -5,7 +5,7 @@ It imitates only the parts of the supervised gateway that the page depends on:
 - sends the gateway's Content-Security-Policy on every response;
 - answers the control path: GET /api/status (computer-status/2), GET /api/source/<id>
   (PNG), POST /api/pause with a reason;
-- answers `/api/view/*` (`spectator-view/4`) from the JSON files beside this script (real viewer responses for one run
+- answers `/api/view/*` (`spectator-view/5`) from the JSON files beside this script (real viewer responses for one run
   and the cross-run routes, trimmed; `refresh.py` regenerates them), or `503 {"viewer": "unavailable"}` while the viewer
   is switched off. The `archive-*.json` files and everything in `synthetic.py` (the story feed, request telemetry,
   delivered knowledge, the agenda, host telemetry and every curator figure of the live run) are invented, not captured,
@@ -97,7 +97,7 @@ class State:
 
 
 def summary_of(state: State, run: str, session: str, shown: list[dict], traced: bool) -> dict:
-    """One run's summary: the captured live summary, with the `spectator-view/4` fields and this run's own facts."""
+    """One run's summary: the captured live summary, with the `spectator-view/5` fields and this run's own facts."""
     body = load('summary.json')
     row = state.runs[run]
     body.update(run=run, session=session, labels=row['labels'])
@@ -141,8 +141,11 @@ def make_handler(state: State):
             headers.update(extra or {})
             for key, value in headers.items():
                 self.send_header(key, value)
-            self.end_headers()
-            self.wfile.write(data)
+            try:
+                self.end_headers()
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError):
+                pass   # the browser went away mid-reply, as navigation does; nothing is owed to it
 
         def json(self, status, value):
             self.reply(status, json.dumps(value).encode(), 'application/json')

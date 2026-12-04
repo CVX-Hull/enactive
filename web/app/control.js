@@ -66,6 +66,15 @@ function renderSub() {
   sub.replaceChildren(...parts);
 }
 
+/** What the control path reports as left of each allowance; one it does not report is said so, never guessed. */
+function renderAllowances() {
+  const rem = latest && latest.remaining;
+  const rows = rem ? [['Spend', rem.spend_usd === undefined ? 'not reported by the control path (see the viewer’s Spend pill)' : `$${Number(rem.spend_usd).toFixed(2)} left`],
+    ['Wall', Number.isFinite(rem.custodian_seconds) ? `${minutes(rem.custodian_seconds)} left` : 'unreported'], ['Inputs', `${val(rem.inputs)} left`],
+    ['Requests', `${val(rem.requests)} left`], ['Frames', `${val(rem.frames)} left`]] : [['Status', 'No allowances reported.']];
+  $('allowance-list').replaceChildren(...rows.flatMap(([name, text]) => [el('dt', '', name), el('dd', '', text)]));
+}
+
 function renderStatus(status) {
   latest = status;
   const nowIso = new Date(receivedAt).toISOString();
@@ -82,6 +91,7 @@ function renderStatus(status) {
   button.firstChild.textContent = stopped ? 'Pause requested' : 'Pause run…';
   $('pause-hint').hidden = stopped;
   renderSub();
+  renderAllowances();
   emit('enactive:control', {ok: true, status, receivedAt});
 }
 
@@ -91,7 +101,7 @@ function renderStatusError(error) {
   $('control-freshness').textContent = receivedAt === null
     ? 'No current-session status received; liveness unknown.'
     : `Last status received ${new Date(receivedAt).toISOString()}; current state unknown.`;
-  $('status-error').textContent = `Status unavailable: ${error.message}. What is shown is the last snapshot; Pause still works.`;
+  $('status-error').textContent = `Status unavailable: ${error.message}. What is shown is the last snapshot. Pause is not confirmed available while this path fails; a Pause attempt may be refused, so use the native window if it is urgent.`;
   $('status-error').hidden = false;
   emit('enactive:control', {ok: false, status: latest, receivedAt});
 }
@@ -185,6 +195,15 @@ setInterval(() => { if (latest) renderSub(); }, 1000);
 document.addEventListener('enactive:hello', () => {
   if (latest) emit('enactive:control', {ok: $('connection').dataset.state === 'ok', status: latest, receivedAt});
   if (shown) emit('enactive:frame', {url: shown.url, source: shown.source});
+});
+
+/* The Source popover closes on Escape, returning focus to its summary. */
+document.addEventListener('keydown', event => {
+  const details = document.querySelector('details.src-details[open]');
+  if (event.key !== 'Escape' || event.defaultPrevented || !details || !$('sheet').hidden) return;
+  event.preventDefault();
+  details.open = false;
+  details.querySelector('summary').focus();
 });
 
 /* ------------------------------------------------------------------ Pause: hold to confirm, then a sheet */

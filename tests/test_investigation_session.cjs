@@ -649,5 +649,5 @@ test('keyboard operation: Pause, the story cards and the findings are focusable 
   await page.click('[data-nav="diagnostics"]');
   await until(() => document.querySelector('#findings li'));
   const tags = await page.$$eval('#findings li > *', n => n.map(x => x.tagName));
-  assert.ok(tags.length >= 3 && tags.every(t => t === 'BUTTON'), 'finding rows are buttons');
+  assert.ok(tags.filter(t => t === 'BUTTON').length >= 3 && tags.every(t => t === 'BUTTON' || t === 'A'), 'finding rows are focusable buttons and links');
 });

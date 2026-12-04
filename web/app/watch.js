@@ -2,7 +2,7 @@
 import {html, useEffect, useLayoutEffect, useMemo, useRef, useState, Panel, Pv, Segmented, Waiting, Disclosure, clockTime, gameClock, keyText, kilo,
   label, mmss, count, plural, readingNote, secs, actorNumber} from './ui.js';
 import {store, set, framePath, selectedRun, setCursorIndex, setCursorSeq, cursorIndex, goLive, isLive, runStart, setFeedWide,
-  recordedPage, runPath, useView} from './data.js';
+  recordedPage, runPath, useView, memoryHref} from './data.js';
 import {findingText, vitalBadges} from './supervise.js';
 import {Inspector} from './inspector.js';
 import {BoardHistory, BoardReader, BriefingText, ReflectionDetails} from './records.js';
@@ -53,14 +53,16 @@ function FeedPlayer({run, step}) {
   const held = store.held, setHeld = value => { if (store.held !== value) set({held: value}); };
   const [scale, setScale] = useState(savedScale);
   const [shown, setShown] = useState(null);
+  const [failed, setFailed] = useState(null);
   useEffect(() => {
     if (!src || held) return undefined;
     // What this frame is, fixed now: a newer frame arriving during the decode must not relabel it.
     const source = store.control.frameSource || null;
     const what = following
       ? {following: true, source, session: source && source.session, sourceId: source && source.source_id, latest: store.steps[store.steps.length - 1] || null}
-      : {following: false, seq: framed.seq, wall: framed.wall};
+      : {following: false, seq: framed.seq, wall: framed.wall, sourceId: framed.source_id, session: store.control.status?.session ?? null};
     let cancelled = false;
+    setFailed(null);
     const image = new Image();
     image.src = src;
     image.decode().then(() => {
@@ -71,13 +73,14 @@ function FeedPlayer({run, step}) {
       }
       target.getContext('2d').drawImage(image, 0, 0);
       setShown({...what, width: image.naturalWidth, height: image.naturalHeight});
-    }).catch(() => { /* a frame that fails to decode leaves the last good one in place */ });
+    }).catch(() => { if (!cancelled) setFailed(src); });   // a frame that fails to decode leaves the last good one in place, labelled as retained
     return () => { cancelled = true; };
   }, [src, held]);
   // While this stage has painted the very capture the control strip shows, the strip's copy is a duplicate and steps aside
-  // (main.js). While a newer capture is being decoded here, or fails to, the strip's is the only one and stays in view.
+  // (main.js). While a newer capture is being decoded here, or fails to, or the status path itself is failing, the strip's is
+  // the only one and stays in view.
   const ctrlSource = store.control.frameSource, ctrlStatus = store.control.status;
-  const stageLive = following && !held && !!(shown && shown.following && ctrlSource && ctrlStatus
+  const stageLive = following && !held && store.control.ok !== false && !!(shown && shown.following && ctrlSource && ctrlStatus
     && shown.session === ctrlStatus.session && shown.sourceId === ctrlSource.source_id);
   useLayoutEffect(() => {   // before the browser paints: the strip is never a frame late in returning
     if (store.stageLive !== stageLive) set({stageLive});
@@ -142,6 +145,10 @@ function FeedPlayer({run, step}) {
     : shown.following ? `live · control path${shown.source ? ` · capture ${shown.source.capture_id} at ${clockTime(shown.source.presented_ms)}` : ''}`
     : `${recordedPage ? 'recorded step' : 'step'} ${shown.seq}${typeof shown.wall === 'number' ? ` at ${clockTime(shown.wall * 1000)}` : ''} · viewer · original frame · sha-256 checked`;
   const missing = !following && step && !step.source_id ? ` · no frame at step ${step.seq}` : '';
+  // The pixels on the canvas are the last frame that decoded. When they belong to another step than the one selected (still
+  // decoding, failed to decode, or the step has no frame) the stage says so instead of presenting them as this step's.
+  const retained = !following && step && shown && (shown.following || shown.seq !== step.seq)
+    ? `Retained frame: the screen shows ${shown.following ? 'the live capture' : `step ${shown.seq}`}, not step ${step.seq}${failed === src && src ? ' (its frame could not be decoded)' : step.source_id ? ' (decoding)' : ' (no frame recorded at this step)'}.` : null;
   // The caption names the decision on screen: the step for a recorded frame, the newest step while following live.
   const shownStep = shown && !shown.following ? steps.find(s => s.seq === shown.seq) : null;
   const words = shown ? (shown.following ? caption(held ? shown.latest : steps[steps.length - 1], 'latest ') : caption(shownStep)) : '';
@@ -168,6 +175,7 @@ function FeedPlayer({run, step}) {
       <div class="stagemeta" id="playinfo" role="status">${step ? html`<b>Step ${step.seq}${following ? ' (live)' : ''}${step.source_id ? '' : ' · No frame at this step'}</b><span>Decision ${step.decision ?? '—'}</span><span>${gameClock(step.game_time)}</span><span>${label(step.mode || 'unknown')}</span>
       ${badges.map(b => html`<span class="vital ${b.critical ? 'critical' : ''}" title=${`read · ${readingNote(b.reading)}`}>${b.name}: ${b.text}</span>`)}
       ${step.source_id ? html`<span class="mono src" title=${step.source_id}>source ${step.source_id.split('-').pop()}</span>` : null}` : 'No steps yet.'}</div></div>
+    ${retained ? html`<div class="player-retained badge stale" id="feed-retained" role="status">${retained}</div>` : null}
     ${words ? html`<div class="player-caption" id="feed-caption" title=${words}>${words}</div>` : null}
     <div class="player-bar" role="toolbar" aria-label=${recordedPage ? 'Recorded frame player' : 'Feed player (view only; never pauses the run)'}>
       <button type="button" id="feed-back" aria-label="Previous recorded frame" title="Previous recorded frame (←)" disabled=${index <= 0} onClick=${actions.back}>◀</button>
@@ -317,23 +325,24 @@ function AgendaDock({handoffs}) {
     <header><h2>Working state</h2><span class="note num">player_agenda${seq === null ? '' : ` as of step ${seq}`}${change && change.seq !== null ? ` · last change #${change.seq}` : ''}</span>
       <span class="gap"></span>
       ${carried ? html`<span class="tag carry" id="dock-carried" title="The next actor started from what this handoff carried">carried at handoff #${carried.seq} · ${from}</span>` : null}
-      ${version ? html`<a class="spill head" id="dock-version" href=${`#memory?version=${encodeURIComponent(version)}`}>${version} → Memory</a>` : null}</header>
+      ${version ? html`<a class="spill head" id="dock-version" href=${memoryHref(version)}>${version} → Memory</a>` : null}</header>
     ${threads.length ? html`<ul class="threads" id="agenda-threads">${threads.map(t => html`<li data-status=${t.status}><span class="tstat">${t.status}</span><b>${t.title}</b>
         ${carried ? html`<span class="tag carry">carried</span>` : null}${t.notes || t.summary ? html`<span class="note">${t.notes || t.summary}</span>` : null}</li>`)}</ul>`
       : html`<p class="note" id="agenda-empty">Agenda empty (0 threads · ${plural(cuts, 'cut')})${unused ? ' — player_agenda unused' : ''}</p>`}</section>`;
 }
 
 function WorkingStateDock() {
-  const seq = store.steps[cursorIndex()]?.seq ?? null;
+  const stepAt = store.steps[cursorIndex()];
+  const seq = stepAt?.seq ?? null;
   const {state, change} = workingStateAt(seq, store.feed, store.summary);
   const version = versionAt(seq, store.feed);
   const changed = change && changedNodesText(change);
   return html`<section class="dock panel interp" id="working-state-dock" aria-label="Working state">
     <header><h2>Working state</h2><span class="note num">${seq === null ? '' : `as of step ${seq}`}</span><span class="gap"></span>
-      ${version ? html`<a class="spill head" id="dock-version" href=${`#memory?version=${encodeURIComponent(version)}`}>${version} → Memory</a>` : null}</header>
+      ${version ? html`<a class="spill head" id="dock-version" href=${memoryHref(version)}>${version} → Memory</a>` : null}</header>
     <p class="num">${workingStateText(state)}${change ? ` · ${label(change.cause)}` : ''}${changed ? ` · ${changed}` : ''}</p>
     <p class="note" id="watch-reflections">Reflections in this run · ${reflectionsText(store.summary?.working_state)}</p>
-    <${BoardReader} run=${store.runId} key=${store.runId} />
+    <${BoardReader} run=${store.runId} key=${store.runId} focus=${store.boardFocus} asOf=${stepAt ? {seq: stepAt.seq, wall: stepAt.wall} : null} />
     <${Disclosure} title="Board commits and reflections" id="watch-board-events" key=${store.runId}>
       ${() => html`<${BoardHistory} run=${store.runId} />`}<//>
   </section>`;
@@ -490,7 +499,9 @@ function StoryFeed() {
             <div class="acts">${entry.entry_kind === 'step' ? html`<button type="button" class="inspect" aria-label=${`Inspect step ${entry.seq ?? ''}`} onClick=${() => { if (entry.seq !== null) setCursorSeq(entry.seq); set({inspect: entry.id}); }}>Inspect</button>` : null}
               ${canReadBriefing ? html`<button type="button" class="inspect" data-briefing=${entry.briefing.delivery_id} aria-expanded=${expanded}
                 aria-controls=${expanded ? `briefing-${entry.id}` : null} onClick=${() => setBriefing(expanded ? null : entry.id)}>Briefing</button>` : null}
-              ${version ? html`<a class="inspect" data-version=${version} href=${`#memory?version=${encodeURIComponent(version)}`}>${version} → Memory</a>` : null}</div>
+              ${entry.entry_kind === 'working_state' && entry.event === 'working-state-commit' && ['cut', 'reflection'].includes(entry.cause) ? html`<button type="button" class="inspect" data-board-commit=${entry.id}
+                aria-label=${`Open the Board of commit v${entry.version}`} onClick=${() => { set({boardFocus: {actor: entry.actor, version: entry.version, wall: entry.wall}}); setTimeout(() => document.getElementById('working-state-dock')?.scrollIntoView({block: 'nearest'}), 0); }}>Open Board</button>` : null}
+              ${version ? html`<a class="inspect" data-version=${version} href=${memoryHref(version)}>${version} → Memory</a>` : null}</div>
             ${expanded ? html`<${CutBriefing} entry=${entry} />` : null}
             ${entry.event === 'working-state-reflection-diagnostic' ? html`<details class="story-reflection">
               <summary>Reflection details</summary><${ReflectionDetails} event=${entry} /></details>` : null}</li>`;
@@ -508,6 +519,6 @@ export function Watch() {
   const step = store.steps[cursorIndex()];
   const list = handoffs.data ? handoffs.data.handoffs : [];
   return html`<section class="watchgrid" data-view="watch" data-wide=${store.feedWide ? 'yes' : 'no'} aria-label="Watch">
-    <div class="watchleft"><${FeedPlayer} run=${run} step=${step} /><${Timeline} />${hasWorkingState(store.summary) ? html`<${WorkingStateDock} />` : store.summary?.agenda ? html`<${AgendaDock} handoffs=${list} />` : null}</div>
+    <div class="watchleft"><${FeedPlayer} key=${run} run=${run} step=${step} /><${Timeline} />${hasWorkingState(store.summary) ? html`<${WorkingStateDock} />` : store.summary?.agenda ? html`<${AgendaDock} handoffs=${list} />` : null}</div>
     <div class="watchright"><${StoryFeed} /><${Inspector} handoffs=${list} /></div></section>`;
 }
