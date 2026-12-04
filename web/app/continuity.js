@@ -121,11 +121,14 @@ export function agendaDiffs(feed, summary) {
   return out;
 }
 
-/** The newest delivered knowledge version at a step, or null. */
-export function versionAt(seq, feed) {
+/** The newest delivered knowledge version at a step (and no later than `wall` when given), or null. */
+export function versionAt(seq, feed, wall = null) {
   let version = null;
   for (const e of feed) {
-    if (e.entry_kind === 'knowledge_delivery' && e.outcome === 'delivered' && e.knowledge_version && before(e, seq)) version = e.knowledge_version;
+    if (e.entry_kind === 'knowledge_delivery' && e.outcome === 'delivered' && e.knowledge_version && before(e, seq)
+        && (typeof wall !== 'number' || typeof e.wall !== 'number' || e.wall <= wall)) {
+      version = e.knowledge_version;
+    }
   }
   return version;
 }

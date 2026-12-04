@@ -356,7 +356,7 @@ function WorkingStateDock({displayed}) {
   const seq = live ? null : frame?.seq ?? null;
   const boardView = useView(runPath(store.runId, 'working-state'), store.summary?.live ? 5000 : 0);
   const {state, change} = workingStateAt(seq, store.feed, store.summary, null, frame?.wall);
-  const version = versionAt(seq, store.feed);
+  const version = versionAt(seq, store.feed, frame?.wall);
   const changed = change && changedNodesText(change);
   const snapshots = boardView.data?.snapshots || [];
   const covered = new Set(snapshots.map(item => item.working_state_sha256));

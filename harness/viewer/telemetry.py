@@ -1146,7 +1146,7 @@ def telemetry(info: RunInfo, connection: sqlite3.Connection) -> dict:
             for mark in reserves[-MAX_CUTS:]],
         spend_reserve_reached_omitted=max(0, len(reserves) - MAX_CUTS), tail_notices=tail_notice_summary(host),
         working_state_events=working_state['items'],
-        host_diagnostics=[dict(actor=mark.actor, seq=seq(mark.wall), wall=mark.wall, **mark.fields) for mark in (host.host_diagnostics if host else [])[-MAX_CUTS:]],
+        host_diagnostics=[dict(actor=mark.actor, line=mark.line, seq=seq(mark.wall), wall=mark.wall, **mark.fields) for mark in (host.host_diagnostics if host else [])[-MAX_CUTS:]],
         host_diagnostics_omitted=max(0, len(host.host_diagnostics) - MAX_CUTS) if host else 0,
         working_state_events_omitted=max(0, working_state_total - LIST_LIMIT),
         spend=dict(player_reported_usd=money.get('reported_cost_usd'), player_estimated_usd=info.dollars,

@@ -123,11 +123,12 @@ function BoardDiff({before, board}) {
 /** The newest snapshot recorded no later than the frame on screen: the list is in story order, so the first timed
  *  snapshot past the frame's time ends the search, while untimed successor openings are skipped rather than blocking
  *  later timed snapshots that predate the frame. */
-export function snapshotAt(snapshots, wall) {
+export function snapshotAt(snapshots, wall, exclude = null) {
   if (typeof wall !== 'number') return snapshots.length - 1;
   let best = -1;
   for (let i = 0; i < snapshots.length; i += 1) {
     const board = snapshots[i];
+    if (exclude?.(board)) continue;
     if (typeof board.wall_time === 'number') {
       if (board.wall_time > wall) break;
       best = i;
@@ -157,7 +158,9 @@ function BoardSnapshots({run, handoff, asOf = null, focus = null, view = null}) 
   // omitted, fall back to the nearest verified Board at the clicked commit's own time rather than an unrelated playhead.
   const focused = focus ? snapshots.findIndex(item => item.source === 'commit' && item.actor === focus.actor
     && item.commit?.version === focus.version && (!focus.sha || item.working_state_sha256 === focus.sha)) : -1;
-  const focusFallback = focus && focused < 0 && typeof focus.wall === 'number' ? snapshotAt(snapshots, focus.wall) : null;
+  const isConflict = item => Boolean(focus?.sha && item.source === 'commit' && item.actor === focus.actor
+    && item.commit?.version === focus.version && item.working_state_sha256 !== focus.sha);
+  const focusFallback = focus && focused < 0 && typeof focus.wall === 'number' ? snapshotAt(snapshots, focus.wall, isConflict) : null;
   // A frame earlier than every verified snapshot has no Board: -1 is kept, never clamped to the first snapshot.
   const aligned = asOf && typeof asOf.wall === 'number' ? snapshotAt(snapshots, asOf.wall) : null;
   const pickedIndex = pickedKey === null ? -1 : snapshots.findIndex(item => snapshotKey(item) === pickedKey);

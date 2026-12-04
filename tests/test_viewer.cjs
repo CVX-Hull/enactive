@@ -313,7 +313,7 @@ test('a scrubbed frame shows the Board recorded at or before it, and a frame bef
     await S.ready(page);
     await scrub(page, 25);
     await click(page, '#working-state-dock > .disclosure > summary');
-    await S.until(page, () => document.querySelector('[data-board-asof]'));
+    await S.until(page, () => /step 25/.test(document.querySelector('[data-board-asof]')?.innerText || ''));
     assert.match(await flat(page, '#working-state-dock'), /version 1 /);
     assert.equal(await page.$eval('[data-board-source]', node => node.getAttribute('data-board-source')), 'commit');
     assert.match(await flat(page, '[data-board-asof]'), /Board as of the frame at step 25/);
@@ -339,22 +339,31 @@ test('a scrubbed frame shows the Board recorded at or before it, and a frame bef
         {source: 'commit', actor_index: 2, version: 2, wall_time: 40},
         {source: 'commit', actor_index: 2, version: 3, wall_time: 80},
       ];
+      const {versionAt} = await import('/app/continuity.js');
+      const deliveries = [
+        {entry_kind: 'knowledge_delivery', outcome: 'delivered', knowledge_version: 'v1', seq: 2, wall: 40},
+        {entry_kind: 'knowledge_delivery', outcome: 'delivered', knowledge_version: 'v2', seq: 60, wall: 60},
+      ];
       return {
         beforeAll: snapshotAt(onlyLater, 50),
         untimedSuccessor: snapshotAt(withUntimedSuccessor, 50),
         timedAfterUntimed: snapshotAt(withLaterTimed, 50),
+        versionAtWall: versionAt(null, deliveries, 50),
       };
     });
-    assert.deepEqual(checked, {beforeAll: -1, untimedSuccessor: 1, timedAfterUntimed: 3});
+    assert.deepEqual(checked, {beforeAll: -1, untimedSuccessor: 1, timedAfterUntimed: 3, versionAtWall: 'v1'});
     assert.deepEqual(page.problems, []);
   } finally { await page.close(); }
 
   // A frame earlier than every verified snapshot renders the empty state cleanly with zero crash, an omitted
-  // Continuity status row reports unknown verification, a conflicting digest is never misattributed to a verified
-  // snapshot of the same version, and a failed scrub decode keeps the retained live capture aligned in the dock.
+  // Continuity status row reports unknown verification, a conflicting digest for the same actor and version is
+  // excluded even from automatic fallback, and a failed scrub decode keeps the retained live capture aligned.
   const emptyPage = await openPage(`${fx.url}#watch`);
   try {
     let failStep25 = true;
+    const actor2 = '4a3a47da83ed45d08f527576f8cc40f4';
+    const priorSha = 'b'.repeat(64);
+    const conflictSha = 'a'.repeat(64);
     await emptyPage.setRequestInterception(true);
     emptyPage.on('request', req => {
       const pathname = new URL(req.url()).pathname;
@@ -364,11 +373,17 @@ test('a scrubbed frame shows the Board recorded at or before it, and a frame bef
       if (pathname.endsWith('/working-state')) {
         return req.respond({status: 200, contentType: 'application/json', body: JSON.stringify({
           schema: 'spectator-view/5', available: true, snapshots_omitted: 1, intermediate_commits_without_bytes: 0,
-          snapshots: [{source: 'commit', actor: '001', actor_index: 1, sealed_at: 'cut', wall_time: 1793941100,
-            schema: 'player-working-state/1', version: 1, cut_count: 1, situation: 'Later verified Board.',
-            nodes: [], tombstones: [], working_state_sha256: 'a'.repeat(64), diff_from_previous: null,
-            commit: {version: 1, cause: 'cut', digest: 'a'.repeat(64), verification: 'verified', wall_time: 1793941100}}],
-          commits: {total: 405, shown: 1, omitted: 0, statuses: [], statuses_omitted: 5},
+          snapshots: [
+            {source: 'commit', actor: actor2, actor_index: 2, sealed_at: 'cut', wall_time: 1793941100,
+              schema: 'player-working-state/1', version: 3, cut_count: 2, situation: 'Earlier non-conflicting Board.',
+              nodes: [], tombstones: [], working_state_sha256: priorSha, diff_from_previous: null,
+              commit: {version: 3, cause: 'cut', digest: priorSha, verification: 'verified', wall_time: 1793941100}},
+            {source: 'commit', actor: actor2, actor_index: 2, sealed_at: 'cut', wall_time: 1793941480,
+              schema: 'player-working-state/1', version: 4, cut_count: 3, situation: 'Conflicting v4 digest.',
+              nodes: [], tombstones: [], working_state_sha256: conflictSha, diff_from_previous: null,
+              commit: {version: 4, cause: 'cut', digest: conflictSha, verification: 'verified', wall_time: 1793941480}},
+          ],
+          commits: {total: 405, shown: 2, omitted: 0, statuses: [], statuses_omitted: 5},
         })});
       }
       req.continue();
@@ -386,13 +401,14 @@ test('a scrubbed frame shows the Board recorded at or before it, and a frame bef
     assert.match(await flat(emptyPage, '[data-board-none]'), /No verified Board snapshot at or before the frame at step 10/);
     assert.match(await flat(emptyPage, '[data-board-snapshots-omitted]'), /1 older lifecycle Board snapshot omitted for response size/);
     assert.equal(await emptyPage.$('[data-board-source]'), null);
-    // Open Board on an older commit whose digest is not in snapshots and status row was omitted: reports unknown
-    // verification and never claims a mismatched verified digest of the same version.
+    // Open Board on the newest Continuity commit (actor2 v4, different digest from conflictSha): reports unknown
+    // verification and falls back past the conflicting v4 digest to priorSha.
     await emptyPage.click('#story-agenda');
     await S.until(emptyPage, () => document.querySelector('[data-board-commit]'));
     await emptyPage.click('[data-board-commit]');
     await S.until(emptyPage, () => document.querySelector('[data-board-focus]')?.innerText.includes('verification status is unknown'));
     assert.doesNotMatch(await flat(emptyPage, '[data-board-focus]'), /Opened from the Board commit/);
+    assert.equal(await flat(emptyPage, '[data-board-sha]'), priorSha);
     assert.deepEqual(emptyPage.problems, []);
   } finally { await emptyPage.close(); }
 });

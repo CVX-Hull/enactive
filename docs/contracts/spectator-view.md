@@ -698,7 +698,7 @@ The viewer stat-caches compact rows for the selected run's
 `curator-runner/sessions/<group>/<label>/` files. The curator response returns up to
 500 recent rows in `sessions`, with `sessions_omitted`, `spend` and `grooming`
 (including `stale_records` when recorded). Compact rows give the stable `<group>:<label>` `key`, `summary_present`
-(whether `summary.json` has been written, independent of proxy settlement),
+(whether a readable, nonempty `summary.json` object is present, independent of proxy settlement),
 recorded session kind, coverage window, spend and settlement, `requested_service_tier`,
 `applied_service_tiers`, nullable `escalation_reason`, deferrals, verdict counts
 and draft counts. `flex_deferred` identifies a terminal capacity

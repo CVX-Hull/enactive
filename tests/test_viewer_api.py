@@ -1369,6 +1369,7 @@ def test_provider_refusals_and_context_cut_overflows_reach_diagnostics_without_b
     response = client.get('/api/view/run/refusals/telemetry')
     assert response.is_success and 'SECRET' not in response.text and '/Users/private' not in response.text
     refusal, overflow = response.json()['host_diagnostics']
+    assert isinstance(refusal['line'], int) and isinstance(overflow['line'], int) and refusal['line'] < overflow['line']
     assert (refusal['event'], refusal['status'], refusal['refusal_class'], refusal['provider_name'], refusal['stream_start_error']) == (
         'provider-refusal', 429, 'credits-or-limit', 'Endpoint A', True)
     assert (overflow['event'], overflow['from_version'], overflow['to_version'], overflow['omitted_count'], overflow['read_id_count']) == (
