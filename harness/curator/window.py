@@ -173,6 +173,25 @@ def opening_frames(frames: dict[str, dict]) -> list[tuple[str, dict]]:
     return sorted(frames.items(), key=lambda item: (item[1]['order'], item[0]))[:4]
 
 
+def bracket_frames(frames: dict[str, dict], start_frame: str, end_frame: str) -> list[tuple[str, dict]]:
+    """The in-window frames strictly between two frames of one actor, in chronological order.
+
+    Both bounds must be known frames of the same session and actor with `start_frame` before
+    `end_frame`; otherwise `WindowError`. Adjacent bounds give an empty list."""
+    for name in (start_frame, end_frame):
+        if name not in frames:
+            raise WindowError(f'unknown bracket frame {name!r}')
+    start, end = frames[start_frame], frames[end_frame]
+    if (start['session'], start['actor']) != (end['session'], end['actor']):
+        raise WindowError('bracket frames belong to different actors')
+    if not start['order'] < end['order']:
+        raise WindowError('bracket start frame must precede its end frame')
+    between = [(name, row) for name, row in frames.items()
+               if (row['session'], row['actor']) == (start['session'], start['actor'])
+               and start['order'] < row['order'] < end['order']]
+    return sorted(between, key=lambda item: (item[1]['order'], item[0]))
+
+
 def session_labels(manifest: dict) -> dict[str, dict]:
     """Return labels for the gate and projection diagnostics keyed by sealed identifier."""
     require_current(manifest)

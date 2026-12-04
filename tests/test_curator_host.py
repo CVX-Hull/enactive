@@ -912,3 +912,48 @@ def test_grooming_runs_end_to_end_with_the_stand_in_and_advises_about_unfiled_fa
     messages = [m for request in stand_in.requests for m in request['body']['messages']]
     assert any('Grooming instructions' in str(m) for m in messages if m['role'] == 'tool')
     assert any('grooming_boundary_frames' in str(m) for m in messages if m['role'] == 'tool')
+
+
+@native
+def test_a_text_only_hygiene_pass_completes_within_eight_requests_and_publishes_a_valid_snapshot(tmp_path, world, monkeypatch):
+    from dataclasses import replace
+
+    from tests import curator_stand_in
+
+    original = curator_stand_in.script
+
+    def script(messages, attack=None, *, unfiled=False):
+        if not any('Session kind: hygiene.' in curator_stand_in._text(m) for m in messages if m.get('role') == 'user'):
+            return original(messages, attack, unfiled=unfiled)
+        turns = sum(1 for message in messages if message.get('role') == 'assistant')
+        if turns == 0:
+            return [('read_file', {'path': 'brief.md'}), ('read_file', {'path': 'knowledge/index.md'})]
+        if turns == 1:
+            tools = '\n'.join(curator_stand_in._text(m) for m in messages if m.get('role') == 'tool')
+            version = re.search(r'Published knowledge: `(v[0-9]+)`', tools).group(1)
+            submission = dict(schema='curator-submission/4', base_version=version, summary='stand-in hygiene',
+                              changes=[dict(op='retag', assignments={'f1': ['unfiled']})])
+            return [('write_file', {'path': 'submissions/hygiene/submission.json', 'content': json.dumps(submission)}),
+                    ('validate_submission', {'submission': 'hygiene'})]
+        return [('finish', {'summary': 'stand-in hygiene done'})] if turns == 2 else None
+
+    monkeypatch.setattr(curator_stand_in, 'script', script)
+    repo, trace = world
+    with StandIn() as stand_in:
+        proxy, config = session_config(tmp_path, stand_in.url)
+        try:
+            assert run_session(repo, trace, config, session_id='admission')['published_after'] == 'v1'
+        finally:
+            proxy.close()
+        proxy, config = session_config(tmp_path, stand_in.url, max_requests=8, max_context_images=0, text_only=True)
+        try:
+            config = replace(config, grooming_brief=shadow.HOST_DIR/'grooming.md')
+            hygiene = run_session(repo, trace, config, session_id='hygiene', session_kind='hygiene')
+        finally:
+            proxy.close()
+    log = repo.state/'sessions'/'hygiene'
+    assert hygiene['manifest']['lifecycle']['state'] == 'sealed', (hygiene, (log/'host-output.log').read_text())
+    assert [v['status'] for v in hygiene['verdicts']] == ['published'] and hygiene['published_after'] == 'v2'
+    requests = [r for r in events(log) if r['type'] == 'request-end']
+    assert 0 < len(requests) <= 8
+    assert repo.facts('v2')[0]['tags'] == ['unfiled']

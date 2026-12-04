@@ -1030,6 +1030,16 @@ class _Batch:
                 raise ValueError('supersession requires the same fact scope')
             provenance = self.candidate.provenance
             new_lineages = new.get('lineages', [])
+            if _frame_positions(new['citations'][:1], provenance)[0] != new['valid_from']:
+                raise ValueError('changed supersession must list its earliest proving frame first in citations')
+            if len(new_lineages) == 1 and new_lineages[0] is not None:
+                for target in targets:
+                    t_lineages = target.get('lineages', [])
+                    if (len(t_lineages) == 1 and t_lineages[0] == new_lineages[0]
+                            and not _end_on_timeline(target['seen'], new['valid_from'], t_lineages[0], provenance)):
+                        raise ValueError(
+                            f'changed supersession of {target["id"]!r} cites a frame at or before the prior reading '
+                            f'seen; cite only frames showing the new value, earliest first')
             for target in targets:
                 if target['lifecycle_state'] == 'ended':
                     if len(new_lineages) != 1 or new_lineages[0] is None:

@@ -1883,3 +1883,113 @@ def test_two_provider_errors_for_the_same_window_stop_the_runner(world):
     assert world.calls == [Window(RUN, '001', 1, 40)] * 2
     assert runner.cursor == {} and runner.session_failures() == 2
     assert status(world)['stop_reason'] == '2 consecutive failed sessions'
+
+
+def _standard_rows(kind: str) -> list[dict]:
+    scope = {'game': 'testgame', 'ruleset': 'standard'}
+    base = dict(record='fact', scope=scope, tags=[], links=[], statement_kind='observation',
+                lifecycle_state='active', citations=[], stale_citations=[])
+    if kind == 'clean':
+        return [dict(base, id='f1', text='store equipment in cupboards'), dict(base, id='f2', text='Boil water')]
+    return [dict(base, id=f'f{i}', text='store equipment in cupboards') for i in range(3)]
+
+
+def _poll_hygiene(world: World) -> list[dict]:
+    rows = [json.loads(line) for line in (world.directory/'polls.jsonl').read_text().splitlines()]
+    return [row['hygiene'] for row in rows if row['outcome'] == 'read']
+
+
+def test_an_eligible_standard_hygiene_pass_runs_under_default_settings_without_advancing_the_cursor(tmp_path):
+    from harness.curator import hygiene as curator_hygiene
+
+    world = World(tmp_path/'runner', Settings(trigger_steps=20, ceiling_steps=20, poll_seconds=15, watch_seconds=60))
+    defaults = live.HygieneSettings()
+    assert (defaults.min_windows, defaults.max_unexamined_steps, defaults.max_requests) == (3, 25, 8)
+    rows = _standard_rows('duplicates')
+    calls = []
+
+    def hygiene_call(_reading, label):
+        calls.append(label)
+        version = f'v{len(world.tags)}'
+        world.tags[version] = dict(coverage=world.tags['v3']['coverage'], restored_from=None)
+        return Outcome('sealed', ({'operation': 'submission', 'status': 'published', 'version': version},),
+                       session_id=label)
+
+    runner = Runner(world.directory, RUN, snapshot=world.snapshot, session_call=world.session, look=world.look,
+                    settings=world.settings, clock=world.clock, sleep=lambda _: None, hygiene_call=hygiene_call,
+                    hygiene_check=lambda: curator_hygiene.hygiene_trigger(rows), hygiene_settings=defaults)
+    world.outcomes = ['accepted'] * 3
+    for n in (1, 2, 3):
+        world.reading = read({'001': 20 * n})
+        assert runner.poll()
+    assert calls == [] and runner.cursor == {'001': 60}
+    assert runner.poll() and len(calls) == 1 and runner.cursor == {'001': 60}
+    eligible = _poll_hygiene(world)[-1]
+    assert eligible['disposition'] == 'eligible' and eligible['reasons'] == ['duplicate_pairs']
+    assert eligible['counts']['duplicate_pairs'] == 3 and eligible['triggered'] is True
+    assert runner.poll() and len(calls) == 1  # the clean pass's digest is seen
+    assert _poll_hygiene(world)[-1]['disposition'] == 'min-windows'  # a pass resets the window count
+    assert status(world)['hygiene']['disposition'] == 'min-windows'
+    world.outcomes = ['accepted'] * 3
+    for n in (4, 5, 6):
+        world.reading = read({'001': 20 * n})
+        assert runner.poll()
+    assert runner.poll() and len(calls) == 1
+    assert status(world)['hygiene']['disposition'] == 'digest-seen'
+    assert status(world)['hygiene']['digest'] == eligible['digest']
+
+
+def test_hygiene_dispositions_are_recorded_on_every_read_poll_without_stalling_the_cursor(tmp_path):
+    from harness.curator import hygiene as curator_hygiene
+
+    world = World(tmp_path/'runner', Settings(trigger_steps=40, ceiling_steps=40, poll_seconds=15, watch_seconds=60))
+    rows = _standard_rows('clean')
+
+    def hygiene_call(_reading, label):
+        pytest.fail('a clean store or a blocked pass must not dispatch hygiene')
+
+    runner = Runner(world.directory, RUN, snapshot=world.snapshot, session_call=world.session, look=world.look,
+                    settings=world.settings, clock=world.clock, sleep=lambda _: None, hygiene_call=hygiene_call,
+                    hygiene_check=lambda: curator_hygiene.hygiene_trigger(rows),
+                    hygiene_settings=live.HygieneSettings())
+    world.outcomes = ['accepted'] * 3
+    for n in (1, 2, 3):
+        world.reading = read({'001': 40 * n})
+        assert runner.poll()
+        assert status(world)['hygiene']['disposition'] == 'ingestion-due'
+    assert runner.cursor == {'001': 120}
+    world.reading = read({'001': 147})  # backlog 27 > 25
+    assert runner.poll() and runner.cursor == {'001': 120}
+    blocked = status(world)['hygiene']
+    assert blocked['disposition'] == 'backlog' and blocked['backlog'] == 27 and blocked['max_unexamined_steps'] == 25
+    world.reading = read({'001': 120})
+    assert runner.poll()
+    idle = status(world)['hygiene']
+    assert idle['disposition'] == 'no-work' and idle['triggered'] is False and idle['reasons'] == []
+    assert idle['counts'] == dict(stale_citations=0, duplicate_pairs=0, oversized_overlapping_articles=0, total_advisory=0)
+    assert [h['disposition'] for h in _poll_hygiene(world)] == ['ingestion-due'] * 3 + ['backlog', 'no-work']
+    assert runner.cursor == {'001': 120}
+
+
+def test_min_windows_blocks_a_fresh_runner_and_a_failing_check_or_preflight_is_named(tmp_path):
+    world = World(tmp_path/'runner', Settings(trigger_steps=20, ceiling_steps=20, poll_seconds=15, watch_seconds=60))
+
+    class Unavailable:
+        def __call__(self, *_):
+            pytest.fail('unavailable hygiene must not run')
+
+        def available(self):
+            return False
+
+    def check():
+        raise RuntimeError('boom')
+
+    world.reading = read({'001': 5})
+    runner = Runner(world.directory, RUN, snapshot=world.snapshot, session_call=world.session, look=world.look,
+                    settings=world.settings, clock=world.clock, sleep=lambda _: None, hygiene_call=Unavailable(),
+                    hygiene_check=check, hygiene_settings=live.HygieneSettings(min_windows=1))
+    assert runner.poll()
+    assert runner.last_hygiene['disposition'] == 'min-windows' and runner.last_hygiene['confirmed_windows'] == 0
+    world.reading = read({'001': 0})
+    runner.hygiene_settings = live.HygieneSettings(min_windows=1, enabled=False)
+    assert runner.poll() and runner.last_hygiene['disposition'] == 'disabled'

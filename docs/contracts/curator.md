@@ -175,6 +175,11 @@ govern the fields.
   with `superseded_reason: "changed"`, and requires atomic repair of any citing current world
   article in the same submission. The curator cites the earliest frame proving the change,
   reviews intermediate moves and returns, and submits successive readings in chronological order.
+  Software refuses a `changed` supersession whose `citations[0]` is not the frame at the new
+  reading's `valid_from`, and one on a single surviving timeline whose `valid_from` is not strictly
+  after the prior reading's `seen`. The curator closes a bracket between an old-value and a
+  new-value frame by inspecting each intervening in-window framed step; `window.bracket_frames`
+  lists those steps for one actor in order.
   When a sampled location cannot be traced through intermediate movement, record dated sightings
   and draft unresolved boundaries.
 - **Current records.** A record is current while its `lifecycle_state` is `active` or
@@ -578,7 +583,15 @@ interrupted sessions. A new escalation cooldown starts a fresh streak for the
 next Flex probe. Proxy revocation, unsettled accounting, unconfirmed
 cleanup and insufficient spend headroom take precedence. The runner records
 `session_kind: "hygiene"` in `current`
-and `examined` for hygiene passes. See the [viewer projection](spectator-view.md#curator-runner-status)
+and `examined` for hygiene passes.
+
+`status.json` and every `read` row of `polls.jsonl` carry `hygiene`, the last hygiene
+eligibility evaluation: `disposition`, `backlog`, `max_unexamined_steps`, `confirmed_windows`,
+`min_windows`, `triggered`, `reasons`, `counts` and `digest` (`null` or empty where the check was
+not evaluated). `disposition` is `ingestion-due` (a window is chosen), `disabled`,
+`max-failures`, `backlog` (above `max_unexamined_steps`), `min-windows`, `unavailable`,
+`check-error`, `no-work` (the check did not trigger), `digest-seen` (triggered on the digest of
+the last clean pass) or `eligible` (a hygiene pass is dispatched). See the [viewer projection](spectator-view.md#curator-runner-status)
 for reading archived status files.
 
 ### Boundary grooming summary (`curator-boundary-grooming/2`)

@@ -1579,6 +1579,40 @@ def test_location_transition_uses_the_opening_witness_and_preserves_intermediate
     assert [rows[name]['valid_to']['step'] for name in ('lower-level', 'upper-level', 'back-lower')] == [85, 106, 121]
 
 
+def test_a_changed_transition_aligns_on_the_earliest_proving_frame_and_refuses_misordered_citations(tmp_path):
+    repo = make_repo(tmp_path)
+    incoming = {SEALED: labels(context={'ruleset': 'standard'})}
+    frames = {f'{SEALED}-{n}': position('s1', n) for n in range(152, 156)}
+    old, setup, proof, menu, later = (f'{SEALED}-{n}' for n in (152, 152, 153, 154, 155))
+    key = 'phone-power'
+    assert publish(repo, tmp_path, [change_fact('phone-off', binds=['world'], statement_kind='state',
+                                              state_key=key, citations=[old])],
+                   frames=frames, session_labels=incoming)['status'] == 'published'
+
+    def changed(old_id, new_id, citations):
+        return dict(op='supersede_fact', ids=[old_id], reason_kind='changed',
+                    fact=world_fact(new_id, statement_kind='state', state_key=key, citations=citations))
+
+    # An earlier prior-value frame beside the new-value frame would pull valid_from back to the old reading.
+    early = publish(repo, tmp_path, [changed('phone-off', 'phone-on', [setup, proof])], name='early',
+                    frames=frames, session_labels=incoming)
+    assert early['status'] == 'rejected' and 'at or before the prior reading' in early['diagnostics'][0], early
+    # A later menu frame listed before the earliest proving frame misplaces the primary citation.
+    unordered = publish(repo, tmp_path, [changed('phone-off', 'phone-on', [menu, proof])], name='unordered',
+                        frames=frames, session_labels=incoming)
+    assert unordered['status'] == 'rejected' and 'earliest proving frame first' in unordered['diagnostics'][0], unordered
+
+    assert publish(repo, tmp_path, [changed('phone-off', 'phone-on', [proof, menu])], name='aligned',
+                   frames=frames, session_labels=incoming)['status'] == 'published'
+    assert publish(repo, tmp_path, [changed('phone-on', 'phone-off-again', [later])], name='closed',
+                   frames=frames, session_labels=incoming)['status'] == 'published'
+    rows = {row['id']: row for row in repo.facts()}
+    assert rows['phone-off']['valid_to']['step'] == 153
+    assert rows['phone-on']['valid_from']['step'] == 153 and rows['phone-on']['valid_to']['step'] == 155
+    assert rows['phone-on']['scope']['ruleset'] == 'standard'
+    assert json.loads(repo._show('v3', 'knowledge.json'))['schema'] == 'curator-knowledge/6'
+
+
 @pytest.mark.parametrize(('identity', 'premise', 'original', 'use'), [
     ('carried-rocks-versus-dirt-fire-ring', 'dirt-fire-ring-construction', 197, 286),
     ('shelter-string-pipe-hammer-and-pot-gap', 'makeshift-pot-sheet-metal-recipe', 204, 164),
