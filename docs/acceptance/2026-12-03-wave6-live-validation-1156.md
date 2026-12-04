@@ -1,9 +1,9 @@
 ---
 owner: lead
 status: historical
-kind: measurement
+kind: run
 date: '2026-12-03'
-scope: 'Consolidated live curated Wave 6 re-validation (#1156) at dbb5f096 (Waucousta / Morgan Hale): halted cleanly after Admission 1 under Stop Rule 2 (2 Pass, 2 Fail, 2 Unexercised on required rows; optional /curator/session/<id> Pass, #1154 & #1155/#1125 Unexercised) — #387, #445, and #136 core stay open, at $1.499169450 provider-reported / $1.646549450 conservative exposure'
+scope: 'Consolidated live curated Wave 6 re-validation (#1156) at dbb5f096 (Waucousta / Morgan Hale): halted cleanly after Admission 1 under Stop Rule 2 (2 Pass, 2 Fail, 2 Unexercised on required rows; optional `/curator/session/<id>` Pass, #1154 & #1155/#1125 Unexercised) — #387, #445, and #136 core stay open, at $1.499169450 provider-reported / $1.646549450 conservative exposure'
 ---
 
 # Consolidated live curated Wave 6 re-validation (#1156)
@@ -29,9 +29,9 @@ Admission 1 (`wave6-validation-1156-a01`, session `302f07e3e84b502cfe9822e8ab997
 | [Admission 1](../../data/evidence/wave6-validation-1156-admission-01.sha256) | 402 | 23,828,661 | `8cc1ec962a47347f7e1541878b77dca1facac081e7443e027f06876865c8a797` |
 | [Campaign](../../data/evidence/wave6-validation-1156-campaign.sha256) | 141 | 2,508,034 | `14250736881a65a64489a5a8f0f1bddad1c28571be969105d15c568a11b60d0e` |
 
-| Admission | Session | Actor split | In-game clock window | Outcome |
-| --- | --- | ---: | --- | --- |
-| A01 opening, `2026-12-03T23:14:31Z` | `302f07e3e84b502cfe9822e8ab997ffe` | `229` (Actor 001) | Spring day 61 `8:00:00 AM` → Spring day 62 `8:02:22 AM` (`24.04 h`) | `normal_native_exit_zero: true` (`returncode: 0`), `player_finish: cannot_continue`, `driver.outcome: interrupted`; clean CLI Resume refused, halted under Stop Rule 2 |
+| Admission | Session | Actor scope | In-game clock window | Outcome |
+| --- | --- | --- | --- | --- |
+| A01 opening, `2026-12-03T23:14:31Z` | `302f07e3e84b502cfe9822e8ab997ffe` | Single actor (`Actor 001`; attempt count in run ledger) | Spring day 61 `8:00:00 AM` → Spring day 62 `8:02:22 AM` (`24.04 h`) | `normal_native_exit_zero: true` (`returncode: 0`), `player_finish: cannot_continue`, `driver.outcome: interrupted`; clean CLI Resume refused, halted under Stop Rule 2 |
 
 Admission totals (attempts, wall seconds, and provider-reported player spend) live in the [run ledger](../../data/evaluation/runs.jsonl). Evaluator decision and cost-per-decision headlines appear in [development runs](../development-runs.md#consolidated-live-curated-wave-6-re-validation-1156).
 
@@ -95,7 +95,7 @@ All **12/12** sent reflection forks reserved exact **`$0.34816`**, completed wit
 | `request-207` | 13 | `premise_degraded` | Discarded | `stale` / `base_revs_footprint` | `0.34816` | 40,088 | 36,772 | 3,241 | 609 | `$0.00900985` | 91.73% |
 | **Total / Mean** | | | **9 applied / 3 diagnosed** | | **`$0.34816`** | **510,079** | **481,194** | **27,985** | **4,463** | **`$0.08225595` (`$0.0068546625`/call)** | **94.34%** |
 
-Compared against `#1128` (`72.30%` reflection cache-hit rate, `$0.0359`/call A02 mean), `#1138` improved aggregate reflection cache reuse by **+22.04 percentage points** (`481,194 / 510,079 = 94.3372%`) and reduced mean per-reflection cost by **$0.0290453375 (`-80.91%`)**. Compact reflection index sizes on the sealed `v1..v6` deliveries measured `1,706`, `3,001`, `4,910`, and `6,084` bytes. Every request joined 1:1 (`229/229`, `217` player + `12` reflection) by `(request_id, purpose)` with `spend_complete: true`, peak admission exposure `$1.92800035` (`$3.17800035` with `$1.25` reserve, `< $5.50`), peak reflection exposure `$0.42140610` (`< $0.75`), and `0` post-settled events.
+Compared against `#1128` (`72.30%` reflection cache-hit rate, `$0.0359`/call A02 mean), `#1138` improved aggregate reflection cache reuse by **+22.04 percentage points** (`481,194 / 510,079 = 94.3372%`) and reduced mean per-reflection cost by **$0.0290453375 (`-80.91%`)**. Offline helper measurements (`tools/player_host/knowledge.mjs`) on the four sealed delivered snapshots `v1`, `v2`, `v3`, and `v6` yielded compact reflection knowledge index sizes of `1,706`, `3,001`, `4,910`, and `6,084` bytes, each under half of the corresponding full knowledge tail. Every request joined 1:1 (`229/229`, `217` player + `12` reflection) by `(request_id, purpose)` with `spend_complete: true` and `0` post-settled events. Replaying `request-start` and `response-complete` events in `actors/001/host.jsonl` with exact `Decimal` running spend plus the frozen in-flight reservation bounds (`$0.4096` foreground / `$0.34816` reflection) gives peak admission exposure `$1.92800035` (`$3.17800035` including the `$1.25` ending reserve, `< $5.50`) and peak reflection exposure `$0.42140610` (`< $0.75`), with `0` cap or reserve breaches.
 
 ## Live curation, `#1120`/`#1136` quality, and Flex execution
 
@@ -105,9 +105,11 @@ However, native-resolution pixel auditing across all `45` distinct cited PNGs fo
 
 ## Three-lane accounting and envelope closure
 
+Single-admission player-lane attempts and provider-reported player+reflection subtotal live in the [run ledger](../../data/evaluation/runs.jsonl) (`0` unpriced attempts, so conservative player exposure equals the ledger figure). Campaign-wide three-lane totals combine that lane with the sealed live-curator proxy lane and optional boundary grooming:
+
 | Lane | Provider-reported subtotal | Conservative exposure | Notes |
 | --- | ---: | ---: | --- |
-| Player and reflection (A01: Actor 001) | `$1.29023700` | `$1.29023700` | `$1.20798105` foreground (`217` attempts) + `$0.08225595` reflection (`12` attempts); `0` unpriced attempts |
+| Player and reflection (A01: Actor 001) | [Run ledger](../../data/evaluation/runs.jsonl) | [Run ledger](../../data/evaluation/runs.jsonl) | Foreground `$1.20798105` (`217` attempts) + reflection `$0.08225595` (`12` attempts); `0` unpriced attempts (`0 × $0.4096`) |
 | Live curator (`5` Flex sessions) | `$0.208932450` | `$0.356312450` | `tools.campaign_resume._proxy_spend` & `live_runner.counted_spend` exact match; includes `$0.14738000` pending reservation on interrupted session `001-166-205-064ced29` (`4` settled sessions = `$0.178762825`) |
 | Optional boundary grooming | `$0` | `$0` | Not run |
 | **Campaign total** | **`$1.499169450`** | **`$1.646549450`** | **`$34.353450550`** conservative (**`$34.500830550`** provider-reported) unused expired with **zero rollover** |
