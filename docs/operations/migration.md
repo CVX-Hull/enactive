@@ -30,7 +30,7 @@ new exports and `withholding-study-draw/2` draws through the
 | Surface | Live versions |
 | --- | --- |
 | Admission and host | `campaign-run/16`, `player-host/14` with telemetry 14, `player-host-inputs/6` |
-| Strategic Board and Resume | `player-working-state/1`, `player-working-state-provenance/1`, `campaign-resume-summary/2` |
+| Strategic Board and Resume | `player-working-state/1`, `player-working-state-provenance/1`, `lineage-head/1`, `spend-authorization/1` |
 | Curator store and submissions | `curator-knowledge/6`, `curator-fact/7`, `curator-submission/4`, `curator-gate/2`, `curator-boundary-grooming/2` |
 | Delivery and reads | `delivered-knowledge/5`, `player-knowledge/5`, `player-source-index/1`, `player-source-read/2`, `knowledge-update-entry/1`, `coverage-update-entry/1` |
 | Closure and spectator | `campaign-receipt/8`, `player-driver/8`, `campaign-watch-terminal/4`, `spectator-view/5`, `computer-status/2` |
@@ -56,5 +56,24 @@ fresh stores as above. Never mix old and new readers, replay uncertain input or
 renew the original run. Setup build manifests have their own version; unsupported
 manifests are refused rather than converted
 ([Setup](../setup.md#build-metadata-migration)).
+
+## Convert a lineage checkpoint
+
+With all affected writers closed, run `python -m tools.lineage_head convert --run
+RUN` against the selected retained predecessor. Add `--knowledge-root ROOT` to
+pin the verified publication, and `--archive-refusal` to record a failed conversion
+in the lineage's archive directory. An existing head with older supporting contracts
+advances to a new generation when the same checkpoint converts. The immutable
+snapshots and their digest links remain available for inspection.
+
+The converter verifies the sealed terminal and receipt, final Board and
+provenance, retained source index and closed source store, and the current userdir
+inventory under the shared preparation lock. It can read a retained
+`campaign-run/14` or `campaign-run/15` predecessor offline when the checkpoint,
+Board, provenance, source and knowledge formats preserve their meaning. After
+conversion, use a current launch template when the old package cannot supply
+current launch inputs. Unsettled attached spend, unresolved delivery, missing
+checkpoint evidence or a hash mismatch blocks conversion. Native saves and sealed
+evidence retain their original bytes.
 
 [Operations index](../runbook.md).

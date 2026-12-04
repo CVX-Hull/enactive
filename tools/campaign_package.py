@@ -156,9 +156,26 @@ def lease_bounds(profile: dict) -> None:
         closed(drain, {'max_seconds','closeout_reserve_seconds'})
         integer(drain['max_seconds'], 1, 1800)
         integer(drain['closeout_reserve_seconds'], 10, min(300, profile['wall_seconds'] - CLOSEOUT_SECONDS - 1))
-    for field in ('lineage_head', 'spend_authorization'):
-        if profile[field] is not None:
-            raise ControlError(f'{field} is reserved and must be null')
+    from tools import lineage_head, spend_authorization
+
+    parent, spend = profile['lineage_head'], profile['spend_authorization']
+    labels = profile['labels']
+    try:
+        if parent is not None:
+            lineage_head.validate_ref(parent, world=labels['world'], lineage=labels['lineage'])
+            if (labels['admission'] is None or labels['admission'] < 2 or spend is None
+                    or parent['predecessor_session'] == profile['session']
+                    or parent['working_state_sha256'] != profile['files']['working-state.json']):
+                raise ValueError('Resumed package must bind its parent Board and spend authorization')
+        elif (labels['admission'] or 0) > 1:
+            raise ValueError('A successor requires a lineage head and spend authorization')
+        if spend is not None:
+            spend_authorization.validate_ref(spend)
+            lineage_head.lineage_key(labels['world'], labels['lineage'])
+            if bool(profile['reflection']) != (spend['reflection_reservation_key'] is not None):
+                raise ValueError('Reflection reservation differs from the package configuration')
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ControlError(f'Invalid lineage or spend reference: {exc}') from exc
 
 
 def _preflight(directory: Path) -> tuple[dict, dict, dict, str]:
@@ -258,6 +275,12 @@ def _preflight(directory: Path) -> tuple[dict, dict, dict, str]:
             raise ControlError('Frozen target/adapter bytes differ')
     initial=profile['initial_files']
     if type(initial) is not dict or not 1<=len(initial)<=16:raise ControlError('Freeze bounded initial target files')
+    if profile['lineage_head'] is not None and str(directory / 'expected-userdir-fingerprint.json') not in initial:
+        raise ControlError('Resumed package must freeze its expected userdir fingerprint')
+    if profile['spend_authorization'] is not None:
+        curator_reserved = profile['spend_authorization']['curator_reservation_key'] is not None
+        if curator_reserved != (str(directory / 'curator-runner-config.json') in initial):
+            raise ControlError('Curator reservation must match the frozen runner configuration')
     for name,sha in initial.items():
         if file_sha256(local_file(name))!=sha:raise ControlError('Initial target configuration differs')
     if any((directory/name).exists() for name in ('started.json','session.sqlite3','native-process.json','actors','contexts')):

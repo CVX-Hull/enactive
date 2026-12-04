@@ -31,8 +31,9 @@ from harness.trace.stores import (CURATOR_READ_LOCK,DRAIN_REQUEST,DRAIN_REQUEST_
 from tools.campaign_package import DELIVERED_DIRECTORY,RUNNER_DIRECTORY,preflight,usd_text
 from tools.campaign_player import run_hosts,write_new
 from tools.source_index import board_source_pins, read_board
-from tools.campaign_resume import (EXPECTED_FINGERPRINT,FINGERPRINT,RESUME_SCHEMA,RESUME_SUMMARY,atomic_sidecar,
-    capture_userdir_fingerprint,check_envelope_deadline,prepared_userdir,verify_userdir_fingerprint)
+from tools import lineage_head, spend_authorization
+from tools.campaign_resume import (EXPECTED_FINGERPRINT,FINGERPRINT,atomic_sidecar,
+    capture_userdir_fingerprint,prepared_userdir,verify_userdir_fingerprint)
 
 
 def accounting(profile: dict,route: dict,driver: dict | None,hosts_started: bool) -> dict:
@@ -76,45 +77,58 @@ def close_store(directory: Path,session: str,close,attempt) -> None:
     if descriptor is not None:attempt('curator_read_release',lambda:os.close(descriptor))
 
 
-def _verify_resume_launch(directory: Path, profile: dict, *, board_sha256: str,
+def _verify_resume_launch(directory: Path, profile: dict, route: dict, *, board_sha256: str,
                           require_userdir_fingerprint: bool) -> str | None:
-    """Return the verified persistence mode while the owner holds the launch lock."""
+    """The custodian holds the game/shared lock throughout checkpoint and spend admission."""
     expected = directory / EXPECTED_FINGERPRINT
-    summary = directory / RESUME_SUMMARY
-    initial_files = profile['initial_files']
-    has_fingerprint = expected.exists() or expected.is_symlink() or str(expected) in initial_files
-    has_summary = summary.exists() or summary.is_symlink() or str(summary) in initial_files
-    if not has_summary:
-        if has_fingerprint and (profile['labels']['admission'] or 0) > 1:
-            raise ValueError(f'Missing required {RESUME_SUMMARY}')
-        if has_fingerprint:
-            verify_userdir_fingerprint(expected, prepared_userdir(profile), root=ROOT,
-                                       frozen_sha256=initial_files.get(str(expected)))
+    frozen = profile['initial_files'].get(str(expected))
+    parent, spend = profile.get('lineage_head'), profile.get('spend_authorization')
+    userdir = prepared_userdir(profile)
+    runtime = userdir.parent
+    manifest_raw = None
+    if parent is not None or spend is not None:
+        manifest_raw = (directory / 'manifest.json').read_bytes()
+        if strict_loads(manifest_raw) != profile:
+            raise ValueError('Manifest changed since package preflight')
+
+    def spend_check():
+        if spend is None:
+            return
+        key = lineage_head.lineage_key(profile['labels']['world'], profile['labels']['lineage'])
+        ledger = spend_authorization.Ledger(runtime, spend['authorization_id'])
+        if spend['curator_reservation_key'] is not None:
+            from tools.curator_host import live_runner
+            config_path = directory / 'curator-runner-config.json'
+            if file_sha256(config_path) != profile['initial_files'].get(str(config_path)):
+                raise ValueError('Frozen curator configuration changed before launch')
+            config = live_runner.read_config(config_path, runtime)
+            curator = spend_authorization.curator_request(directory, directory / RUNNER_DIRECTORY, profile, config, key)
+            ledger.verify([curator], deadline=spend['deadline_utc'], wall_seconds=profile['wall_seconds'])
+        ledger.verify(spend_authorization.player_requests(directory, profile, route, key), deadline=spend['deadline_utc'],
+                      wall_seconds=profile['wall_seconds'], start=True)
+
+    if parent is None:
+        if frozen is not None or expected.exists() or expected.is_symlink():
+            if not frozen:
+                raise ValueError(f'{EXPECTED_FINGERPRINT}: missing manifest pin')
+            verify_userdir_fingerprint(expected, userdir, root=ROOT, frozen_sha256=frozen)
         elif require_userdir_fingerprint:
             raise ValueError(f'Missing required {EXPECTED_FINGERPRINT}')
+        spend_check()
         return None
 
-    if summary.is_symlink() or not summary.is_file():
-        raise ValueError(f'Invalid {RESUME_SUMMARY}')
-    raw = summary.read_bytes()
-    if hashlib.sha256(raw).hexdigest() != initial_files.get(str(summary)):
-        raise ValueError(f'{RESUME_SUMMARY}: missing manifest pin or frozen bytes differ')
-    resume = strict_loads(raw)
-    if (not isinstance(resume, dict) or resume.get('schema') != RESUME_SCHEMA
-            or resume.get('session') != profile['session']
-            or resume.get('predecessor_session') == profile['session']
-            or resume.get('working_state_sha256') != board_sha256
-            or resume.get('persistence_mode') not in ('native-exit-zero', 'save-to-title')):
-        raise ValueError(f'Invalid or mismatched {RESUME_SUMMARY}')
-    check_envelope_deadline(resume['spend']['deadline_utc'], wall_seconds=profile['wall_seconds'])
-
-    if str(expected) not in initial_files:
-        raise ValueError(f'{EXPECTED_FINGERPRINT}: missing manifest pin')
-    fingerprint = verify_userdir_fingerprint(expected, prepared_userdir(profile), root=ROOT,
-        frozen_sha256=initial_files[str(expected)])
-    if resume.get('predecessor_session') != fingerprint['session']:
-        raise ValueError(f'{RESUME_SUMMARY}: predecessor session differs from {EXPECTED_FINGERPRINT}')
-    return resume['persistence_mode']
+    if not frozen or spend is None:
+        raise ValueError('Resumed package requires its frozen checkpoint and spend authorization')
+    lineage = lineage_head.Lineage(runtime, parent['lineage_key'])
+    with lineage.locked():
+        manifest_digest = hashlib.sha256(manifest_raw).hexdigest()
+        head = lineage.require_claim(parent, profile['session'], directory, manifest_sha256=manifest_digest)
+        if profile['labels']['admission'] != head['admission'] + 1 or board_sha256 != head['board']['working_state_sha256']:
+            raise ValueError('Resumed admission or Board differs from the lineage head')
+        lineage_head.verify_checkpoint(head, expected, userdir, root=ROOT, frozen_sha256=frozen)
+        spend_check()
+        lineage.require_claim(parent, profile['session'], directory, manifest_sha256=manifest_digest, launch=True)
+    return parent['persistence_mode']
 
 
 def run_campaign(directory: Path, *, require_userdir_fingerprint: bool=False) -> dict:
@@ -128,7 +142,8 @@ def run_campaign(directory: Path, *, require_userdir_fingerprint: bool=False) ->
     stopped=threading.Event();driver=None
     fingerprint=None
     report=dict(schema=RECEIPT_SCHEMA,session=profile['session'],source_commit=profile['source_commit'],
-                started_wall=time.time(),outcome='incomplete',lineage_head=None,spend_authorization=None,normal_save_claimed_by_harness=False,
+                started_wall=time.time(),outcome='incomplete',lineage_head=profile.get('lineage_head'),
+                spend_authorization=profile.get('spend_authorization'),normal_save_claimed_by_harness=False,
                 deciding_hosts_quiescent=False,native_absence_verified=False,input_authority_revoked=False)
     def cancel(signum,frame):
         stopped.set()
@@ -161,7 +176,7 @@ def run_campaign(directory: Path, *, require_userdir_fingerprint: bool=False) ->
         board_sha256 = hashlib.sha256(board_bytes).hexdigest()
         if board_sha256 != profile['files']['working-state.json']:
             raise ValueError('Frozen working state digest differs')
-        verified_resume_mode = _verify_resume_launch(directory, profile, board_sha256=board_sha256,
+        verified_resume_mode = _verify_resume_launch(directory, profile, route, board_sha256=board_sha256,
             require_userdir_fingerprint=require_userdir_fingerprint)
         # Unsupported selected player stores reject before a native child exists.
         player_path=Path(profile['player_store']);player_path.parent.mkdir(parents=True,exist_ok=True)
@@ -243,7 +258,9 @@ def run_campaign(directory: Path, *, require_userdir_fingerprint: bool=False) ->
             receipt=directory/'receipt.json'
             if stopped.is_set():
                 report['outcome']='interrupted'
-            write_new(receipt,report)
+            if driver is not None:
+                atomic_sidecar(directory / 'driver.json', driver, durable=True)
+            atomic_sidecar(receipt,report,durable=True)
             if fingerprint is not None:
                 try:
                     atomic_sidecar(directory/FINGERPRINT,
@@ -251,6 +268,14 @@ def run_campaign(directory: Path, *, require_userdir_fingerprint: bool=False) ->
                 except OSError as exc:
                     print(f'campaign_run: could not bind {FINGERPRINT} to receipt: {exc}',file=sys.stderr)
         attempt('receipt',write_receipt)
+        spend = profile.get('spend_authorization')
+        if spend is not None and driver is not None and 'receipt_error' not in report:
+            def settle_player():
+                ledger = spend_authorization.Ledger(Path(profile['shared_lock']).parent.parent, spend['authorization_id'])
+                ledger.settle_player(directory)
+            attempt('spend_settlement',settle_player)
+            if 'spend_settlement_error' in report:
+                print('campaign_run: spend proof did not settle; the reservations remain pending', file=sys.stderr)
         for sig,handler in previous.items():attempt('signal_restore',lambda sig=sig,handler=handler:signal.signal(sig,handler))
     return report
 

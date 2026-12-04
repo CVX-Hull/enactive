@@ -12,7 +12,8 @@ import pytest
 from harness.curator.gate import COVERAGE, gate
 from harness.curator.knowledge import Repository
 from harness.curator.runner import FLEX_DEFERRED
-from tests.curator_trace import SESSION_ID, make_long_session
+from tests.curator_trace import SESSION_ID, make_long_session, record_package
+from tests.test_spend_authorization import envelope, proxy_records
 from tools.curator_host import groom, shadow
 
 FRAME = SESSION_ID + '-1'
@@ -45,6 +46,8 @@ def boundary(tmp_path, monkeypatch):
     """A sealed admission run, its runner configuration and an empty knowledge repository at v0."""
     runtime = tmp_path/'runtime'
     run = make_long_session(tmp_path/'runs', RUN, steps=1, actors=('001',))
+    record_package(run, labels=dict(world='pond', lineage='pond-lineage', admission=1))
+    envelope(runtime, limit='4')
     config = tmp_path/'runner.json'
     config.write_text(json.dumps(dict(schema='curator-runner-config/3', knowledge_root=str(runtime/'knowledge'/'live'),
                                       arm='terra', cap_usd='1', upstream='http://127.0.0.1:1')))
@@ -53,7 +56,7 @@ def boundary(tmp_path, monkeypatch):
     out = runtime/'grooming'
     monkeypatch.setattr(shadow, 'host_tools', lambda: dict(test_host=True))
     monkeypatch.setattr(shadow, 'route_key', lambda upstream, root: shadow.LOOPBACK_KEY)
-    args = ['--run', str(run), '--config', str(config), '--runtime-root', str(runtime), '--out', str(out), '--cap-usd', '0.25']
+    args = ['--run', str(run), '--config', str(config), '--runtime-root', str(runtime), '--out', str(out), '--cap-usd', '0.25', '--spend-authorization', 'test']
     return repo, out, args
 
 
@@ -67,7 +70,12 @@ def stand_in(monkeypatch, behave):
     """Replace the grooming session with `behave(repo)`, which may publish and returns the session summary."""
     def run_one(**kwargs):
         assert kwargs['session_kind'] == 'grooming'
-        return behave(kwargs['repo'])
+        summary = behave(kwargs['repo'])
+        path = kwargs['out'] / kwargs['lineage'] / kwargs['name']
+        proxy = summary.get('proxy', {})
+        proxy_records(path, kwargs['cap'], summary.get('cost_usd', '0'), settled=proxy.get('settled', False),
+                      breaches=proxy.get('breaches', 0))
+        return summary
     monkeypatch.setattr(shadow, 'run_one', run_one)
 
 
@@ -229,3 +237,12 @@ def test_grooming_mismatch_checks_verified_publication_history(boundary, tmp_pat
         assert 'published earlier' in capsys.readouterr().err
     else:
         assert result(out)['reason'] == 'no-published-admission'
+
+
+def test_unreserved_boundary_grooming_refuses_before_dispatch(tmp_path, boundary, monkeypatch, capsys):
+    repo, out, args = boundary
+    publish(tmp_path, repo, 'v0', ADMISSION)
+    monkeypatch.setattr(shadow, 'run_one', lambda **kwargs: pytest.fail('unreserved grooming started'))
+    assert groom.main(args[:-2]) == 2
+    assert 'requires --spend-authorization' in capsys.readouterr().err
+    assert not out.exists()

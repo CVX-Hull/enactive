@@ -22,8 +22,6 @@ FINGERPRINT = 'userdir-fingerprint.json'
 EXPECTED_FINGERPRINT = 'expected-userdir-fingerprint.json'
 WORKING_STATE_PROVENANCE = 'working-state-provenance.json'
 WORKING_STATE_PROVENANCE_SCHEMA = 'player-working-state-provenance/1'
-RESUME_SCHEMA = 'campaign-resume-summary/2'
-RESUME_SUMMARY = 'resume-summary.json'
 
 _STOP_SCHEMA = 'operator-stop-request/1'
 _FINGERPRINT_SCHEMA = 'userdir-fingerprint/1'
@@ -71,7 +69,7 @@ def _object(path: Path, schema: str | None = None, *, limit: int = 1024 * 1024) 
     return value
 
 
-def atomic_sidecar(path: Path, payload: dict | bytes, *, replace: bool = False) -> None:
+def atomic_sidecar(path: Path, payload: dict | bytes, *, replace: bool = False, durable: bool = False) -> None:
     """Publish complete 0600 bytes. With no replacement, the link reserves the name exclusively."""
     data = payload if isinstance(payload, bytes) else (canonical(payload, sort_keys=True) + '\n').encode()
     fd, name = tempfile.mkstemp(dir=path.parent, prefix=f'.{path.name}.')
@@ -79,13 +77,26 @@ def atomic_sidecar(path: Path, payload: dict | bytes, *, replace: bool = False) 
     try:
         with os.fdopen(fd, 'wb') as stream:
             stream.write(data)
+            if durable:
+                stream.flush()
+                os.fsync(stream.fileno())
         if replace:
             temporary.replace(path)
         else:
             os.link(temporary, path)
+        if durable:
+            sync_directory(path.parent)
     finally:
         temporary.unlink(missing_ok=True)
 
+
+
+def sync_directory(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 def _check_stop_request(value: dict, session: str) -> None:
     if (set(value) != {'schema', 'session', 'requested_wall', 'reason'}
@@ -214,54 +225,6 @@ def verify_userdir_fingerprint(path: Path, userdir: Path, *, root: Path = ROOT,
     return fingerprint
 
 
-def _closed_receipt(run: Path, session: str) -> dict:
-    receipt = _object(run / 'receipt.json', RECEIPT_SCHEMA)
-    if receipt.get('session') != session or not _positive_wall(receipt.get('ended_wall')):
-        raise ValueError(f'{run}: receipt does not establish closure for {session}')
-    return receipt
-
-
-def _lineage_runs(predecessor: Path, manifest: dict, roots: tuple[Path, ...]) -> list[tuple[Path, dict]]:
-    selected = manifest['labels']
-    position = selected['admission']
-    by_position = {position: (predecessor, manifest)}
-    for root in roots:
-        for path in sorted(root.rglob('manifest.json')):
-            if path.parent == predecessor:
-                continue
-            try:
-                candidate = _object(path)
-            except (OSError, ValueError, RecursionError):
-                # Evidence also contains curator and study manifests. Only abort when a
-                # broken manifest is in a session root or has run-specific markers.
-                if (path.parent.parent == root and root.name == 'computer-sessions'
-                        or any(_present(path.parent / name) for name in ('watch-start.json', 'receipt.json', 'started.json'))):
-                    raise
-                continue
-            if not str(candidate.get('schema', '')).startswith('campaign-run/'):
-                continue
-            labels = candidate.get('labels')
-            if not isinstance(labels, dict) or (labels.get('world'), labels.get('lineage')) != (
-                    selected['world'], selected['lineage']):
-                continue
-            if candidate.get('schema') != MANIFEST_SCHEMA:
-                raise ValueError(f'{path}: obsolete campaign version cannot continue a live lineage')
-            admission, session = labels.get('admission'), candidate.get('session')
-            if type(admission) is not int or admission < 1 or not _hex(session, 32):
-                raise ValueError(f'{path}: invalid lineage position or session')
-            other = by_position.get(admission)
-            if (other is not None and candidate == other[1]
-                    and (root.name == 'evidence' or predecessor.is_relative_to(root.parent / 'evidence'))):
-                continue  # The same frozen admission may also have a retained copy.
-            if admission >= position or other is not None:
-                raise ValueError(f'{predecessor}: latest lineage is ambiguous or superseded by {path.parent}')
-            by_position[admission] = (path.parent, candidate)
-    runs = [by_position[admission] for admission in sorted(by_position)]
-    if len(runs) != position or len({item['session'] for _, item in runs}) != len(runs):
-        raise ValueError(f'{predecessor}: prior lineage admissions are missing or reuse a session')
-    return runs
-
-
 def _known_pid_absent(value, path: Path) -> None:
     if value is None:
         return
@@ -276,7 +239,7 @@ def _known_pid_absent(value, path: Path) -> None:
     raise ValueError(f'{path}: recorded process {value} is still present')
 
 
-def _clean_stop(run: Path, manifest: dict, receipt: dict) -> tuple[bool, list]:
+def _clean_stop(run: Path, manifest: dict, receipt: dict, *, driver_schema=DRIVER_SCHEMA) -> tuple[bool, list]:
     from harness.computer.channel import NATIVE_EOF_REASON
     from harness.evaluation.core.sources import read_operations
     from harness.trace.stores import sealed
@@ -289,7 +252,7 @@ def _clean_stop(run: Path, manifest: dict, receipt: dict) -> tuple[bool, list]:
             or terminal.get('manifest_sha256') != file_sha256(run / 'manifest.json')
             or terminal.get('custodian_receipt') != receipt):
         raise ValueError(f'{run}: positive custodian terminal coverage is required')
-    if not all(receipt.get(field) is True for field in (
+    if any(key.endswith('_error') for key in receipt) or not all(receipt.get(field) is True for field in (
             'input_authority_revoked', 'deciding_hosts_quiescent', 'native_absence_verified')):
         raise ValueError(f'{run}: custodian authority or process absence is unresolved')
     runner = terminal.get('children', {}).get('curator_runner', {})
@@ -301,7 +264,7 @@ def _clean_stop(run: Path, manifest: dict, receipt: dict) -> tuple[bool, list]:
 
     driver = receipt.get('driver') or {}
     actors = driver.get('actors')
-    if (driver.get('schema') != DRIVER_SCHEMA or driver.get('spend_complete') is not True
+    if (driver.get('schema') != driver_schema or driver.get('spend_complete') is not True
             or (receipt.get('accounting') or {}).get('spend_complete') is not True
             or not isinstance(actors, list) or not actors or any(not isinstance(actor, dict) for actor in actors)):
         raise ValueError(f'{run}: clean driver settlement and complete spend are required')
@@ -350,93 +313,6 @@ def _clean_stop(run: Path, manifest: dict, receipt: dict) -> tuple[bool, list]:
                 or (operation.status == 'unknown' or 'unknown' in deliveries) and not eof):
             raise ValueError(f'{run}: unresolved, partial or unknown delivery at operation {operation.operation_id}')
     return normal_exit, operations
-
-
-def _player_spend(run: Path, receipt: dict):
-    from tools.campaign_package import EXACT, counted_usd, usd
-
-    accounting, driver = receipt.get('accounting') or {}, receipt.get('driver') or {}
-    if (accounting.get('spend_complete') is not True or driver.get('schema') != DRIVER_SCHEMA
-            or driver.get('spend_complete') is not True):
-        raise ValueError(f'{run}: prior player spend is incomplete')
-    reported = counted_usd(accounting.get('reported_usd'), f'{run}: reported_usd')
-    bound = usd(accounting.get('unpriced_request_usd'), f'{run}: unpriced_request_usd')
-    unpriced = accounting.get('unpriced_requests')
-    if (type(unpriced) is not int or unpriced < 0 or (unpriced and not bound)
-            or any(accounting.get(key) != driver.get(key)
-                   for key in ('reported_usd', 'unpriced_requests', 'unpriced_request_usd'))):
-        raise ValueError(f'{run}: incomplete or conflicting player spend counts')
-    return EXACT.add(reported, EXACT.multiply(unpriced, bound))
-
-
-def _proxy_spend(out: Path):
-    from decimal import localcontext
-    from tools.campaign_package import EXACT
-    from tools.curator_host import live_runner
-
-    if out.is_symlink() or not out.is_dir():
-        raise ValueError(f'{out}: expected a retained curator sessions directory')
-    for directory in sorted(out.iterdir()):
-        if directory.is_symlink():
-            raise ValueError(f'{directory}: symlink in curator sessions')
-        if not directory.is_dir():
-            continue
-        for session in sorted(directory.iterdir()):
-            if session.is_symlink():
-                raise ValueError(f'{session}: symlink in curator sessions')
-            if not session.is_dir():
-                continue
-            start = _object(session / 'proxy-start.json')
-            live_runner._usd(start.get('cap_usd'), f'{session}: recorded session cap')
-            close = session / 'proxy-close.json'
-            if _present(close):
-                closure = _object(close, 'curator-proxy-close/1')
-                if 'receipt_error' not in closure:
-                    raise ValueError(f'{close}: missing receipt_error')
-                if closure['receipt_error'] is None:
-                    for field in ('spent_snapshot_usd', 'pending_reserved_usd'):
-                        live_runner._usd(closure.get(field), f'{close}: {field}', allow_zero=True)
-    with localcontext(EXACT):
-        return live_runner.counted_spend(out)
-
-
-def _live_curator_spend(run: Path, session: str):
-    from decimal import Decimal
-    from tools.campaign_package import RUNNER_DIRECTORY
-
-    runner = run / RUNNER_DIRECTORY
-    if not _present(runner):
-        return Decimal(0)
-    if runner.is_symlink() or not runner.is_dir():
-        raise ValueError(f'{runner}: invalid curator runner directory')
-    status = _object(runner / 'status.json', 'curator-runner-status/2')
-    if status.get('session') not in (run.name, session) or status.get('state') not in ('ended', 'stopped'):
-        raise ValueError(f'{runner}: curator runner is not terminal for this admission')
-    sessions = runner / 'sessions'
-    return _proxy_spend(sessions) if _present(sessions) else Decimal(0)
-
-
-def _grooming_spend(path: Path, admitted_runs: set[str]):
-    from decimal import Decimal
-    from tools.curator_host.groom import SCHEMA, SUMMARY
-
-    summary_path = path / SUMMARY if path.is_dir() else path
-    out = summary_path.parent
-    summary = _object(summary_path, SCHEMA)
-    if summary.get('run') not in admitted_runs:
-        raise ValueError(f'{summary_path}: grooming run is outside the spend envelope')
-    if (summary.get('status') == 'skipped' and summary.get('reason') == 'no-published-admission'
-            and summary.get('cost_usd') == '0' and summary.get('summary') is None and not _present(out / 'boundary')):
-        return Decimal(0)
-    name = summary.get('summary')
-    if summary.get('status') not in ('completed', 'failed') or not isinstance(name, str):
-        raise ValueError(f'{summary_path}: grooming accounting is incomplete')
-    session_summary = _project_path(out / name, out)
-    if session_summary.name != 'summary.json' or len(session_summary.relative_to(out).parts) != 3:
-        raise ValueError(f'{summary_path}: invalid grooming session summary path')
-    _object(session_summary, 'curator-shadow/2')
-    _object(session_summary.with_name('proxy-start.json'))
-    return _proxy_spend(out)
 
 
 def _carried_working_state(run: Path, session: str, receipt: dict) -> str:
@@ -493,314 +369,158 @@ def _tail_gap(predecessor: Path, session: str, operations: list, coverage: dict,
     return dict(total_operations=len(operations), covered_operations=covered, uncovered_operations=len(operations) - covered)
 
 
-def _discover_uncharged_grooming(runtime: Path, admission_names: set[str], seen: set[Path],
-                                 runs: list[tuple[Path, dict]]) -> None:
-    from tools.curator_host.groom import SCHEMA, SUMMARY
-
-    if not runtime.is_dir():
-        return
-    evidence_root = runtime / 'evidence'
-    skip = {'worktrees', 'Cataclysm.app', 'user', 'computer-builds', 'logs', 'knowledge', 'archive'}
-    for dirpath, dirnames, filenames in os.walk(runtime, followlinks=False):
-        current = Path(dirpath)
-        if current == runtime:
-            dirnames[:] = [name for name in dirnames if name not in skip and not (current / name).is_symlink()]
-        else:
-            dirnames[:] = [name for name in dirnames if not (current / name).is_symlink()]
-        if SUMMARY not in filenames:
-            continue
-        if any(current.is_relative_to(run / 'curator-runner') for run, _ in runs):
-            continue
-        if current in seen or current.is_relative_to(evidence_root):
-            continue
-        summary_path = current / SUMMARY
-        if summary_path.is_symlink():
-            continue
-        try:
-            summary = _object(summary_path, SCHEMA)
-        except (OSError, ValueError):
-            continue
-        if summary.get('run') in admission_names:
-            raise ValueError(f'{summary_path}: uncharged grooming summary for an admission in this envelope; pass --grooming')
-
-
-def _resume_budgets(args, runs: list[tuple[Path, dict]], prior_receipt: dict, predecessor: Path,
-                    prior_runs: tuple[Path, ...], grooming: tuple[Path, ...], curator_cap,
-                    *, runtime: Path | None = None) -> dict:
-    from decimal import Decimal
-    from tools.campaign_package import usd, usd_sum, usd_text
-
-    totals = {key: [] for key in ('player', 'live_curator', 'grooming')}
-    admission_detail = []
-    for run, manifest in runs:
-        session = manifest['session']
-        receipt = prior_receipt if run == predecessor else _closed_receipt(run, session)
-        player = _player_spend(run, receipt)
-        curator = _live_curator_spend(run, session)
-        totals['player'].append(player)
-        totals['live_curator'].append(curator)
-        admission_detail.append(dict(session=session, path=str(run), player_usd=usd_text(player),
-                                     live_curator_usd=usd_text(curator)))
-    grooming_detail = []
-    admission_names = {run.name for run, _ in runs} | {run.name for run in prior_runs}
-    seen = set()
-    for path in grooming:
-        directory = path if path.is_dir() else path.parent
-        if directory in seen or any(directory.is_relative_to(run / 'curator-runner') for run, _ in runs):
-            raise ValueError(f'{path}: overlapping or duplicate curator spend evidence')
-        seen.add(directory)
-        cost = _grooming_spend(path, admission_names)
-        totals['grooming'].append(cost)
-        grooming_detail.append(dict(path=str(path), exposure_usd=usd_text(cost)))
-    if runtime is not None:
-        _discover_uncharged_grooming(runtime, admission_names, seen, runs)
-
-    spent = {lane: usd_sum(values) for lane, values in totals.items()}
-    prior = usd_sum(spent.values())
-    new_player = usd(args.spend_limit_usd, '--spend-limit-usd')
-    cap = usd(args.envelope_cap_usd, '--envelope-cap-usd')
-    exposure = usd_sum((prior, new_player, curator_cap))
-    if new_player <= Decimal(0) or exposure > cap:
-        raise ValueError(f'Envelope would reserve ${usd_text(exposure)} against cap ${usd_text(cap)}')
-    if args.max_admissions is not None and len(runs) + 1 > args.max_admissions:
-        raise ValueError('Envelope admission count would exceed --max-admissions')
-    return dict(**{f'prior_{key}_usd': usd_text(value) for key, value in spent.items()},
-                prior_total_usd=usd_text(prior), new_player_spend_limit_usd=usd_text(new_player),
-                new_curator_cap_usd=usd_text(curator_cap), total_exposure_usd=usd_text(exposure),
-                envelope_cap_usd=usd_text(cap), admission_count=len(runs) + 1, max_admissions=args.max_admissions,
-                deadline_utc=args.deadline_utc, admissions=admission_detail, grooming=grooming_detail)
-
-
-def check_envelope_deadline(value: str | None, *, wall_seconds: int = 0) -> None:
-    """Verify an optional UTC deadline has not expired and fits the planned wall horizon."""
-    from datetime import datetime, timedelta, timezone
-
-    if value is not None:
-        deadline = datetime.fromisoformat(value)
-        if deadline.utcoffset() != timedelta(0):
-            raise ValueError('--deadline-utc must be a timezone-aware UTC timestamp')
-        now = datetime.now(timezone.utc)
-        if now >= deadline:
-            raise ValueError('Envelope deadline has expired')
-        if wall_seconds > 0 and now + timedelta(seconds=wall_seconds) > deadline:
-            raise ValueError('Planned wall_seconds exceeds the envelope deadline')
-
-
-def _lock(path: Path, stack, *, create: bool = False) -> None:
-    import fcntl
-
-    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-    if create:
-        flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CREAT
-    fd = os.open(path, flags, 0o600)
-    stack.callback(os.close, fd)
-    if not stat.S_ISREG(os.fstat(fd).st_mode):
-        raise ValueError(f'{path}: expected a regular lock file')
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError as exc:
-        raise ValueError(f'{path}: an active process holds the lock') from exc
-
-
-def _write_package(out: Path, args, *, root: Path, predecessor: Path, profile: dict, fingerprint: dict,
-                   repo, version: str, commit: str, summary: dict, ancestor_runs: list[Path],
-                   config_bytes: bytes | None, receipt: dict) -> None:
-    import subprocess
-    from tools import campaign_package, knowledge_export, source_index
-
-    labels = dict(profile['labels'], admission=profile['labels']['admission'] + 1)
-    hashes = {}
-    reflection = profile['reflection']
-    for name in ('route.json', 'mcp-template.json', 'context.txt', 'prompt.txt', 'target.json'):
-        data = _bytes(predecessor / name)
-        if hashlib.sha256(data).hexdigest() != profile['files'][name]:
-            raise ValueError(f'{predecessor / name}: frozen input differs from predecessor manifest')
-        if name == 'route.json':
-            route = strict_loads(data)
-            if (route.get('schema') != campaign_package.HOST_SCHEMA or 'reflection' not in route
-                    or route['reflection'] != reflection):
-                raise ValueError('Predecessor route version or reflection differs from the package')
-            bound = campaign_package.usd(route.get('unpriced_request_usd'), 'unpriced_request_usd')
-            old_limit = campaign_package.usd(profile['spend_limit_usd'], 'predecessor spend_limit_usd')
-            new_limit = campaign_package.usd(args.spend_limit_usd, '--spend-limit-usd')
-            campaign_package.reflection_config(route['reflection'], limit=old_limit, bound=bound)
-            campaign_package.reflection_config(reflection, limit=old_limit, bound=bound)
-            if reflection is not None:
-                cap = campaign_package.usd(reflection['spend_cap_usd'], 'reflection.spend_cap_usd')
-                reserve = campaign_package.usd(profile['ending_reserve']['usd'], 'ending_reserve.usd')
-                if campaign_package.usd_sum((cap, bound, reserve)) > new_limit:
-                    reflection = None
-            if route['spend_limit_usd'] != args.spend_limit_usd or route['reflection'] != reflection:
-                route.update(spend_limit_usd=args.spend_limit_usd, reflection=reflection)
-                data = (canonical(route) + '\n').encode()
-        atomic_sidecar(out / name, data)
-        hashes[name] = hashlib.sha256(data).hexdigest()
-    exports = knowledge_export.export(out, repo, version=version, world=labels['world'], lineage=labels['lineage'],
-                                      context=profile['context'])
-    if knowledge_export.tag_commit(repo.path, version) != commit or repo.published() != version:
-        raise ValueError('Published knowledge changed during the pinned export')
-    hashes['delivered-knowledge.json'] = exports['delivered-knowledge.json']
-    hashes.update(source_index.write_package_continuity(
-        out, root=root, world=labels['world'], lineage=labels['lineage'], before_admission=labels['admission'],
-        extra_runs=ancestor_runs, prior_working_state=predecessor / 'working-state-final.json', require_retained_roots=True))
-    if (hashes['working-state.json'] != summary['working_state_sha256']
-            or _carried_working_state(predecessor, profile['session'], receipt) != summary['working_state_sha256']):
-        raise ValueError('Carried working state changed during packaging')
-    expected = out / EXPECTED_FINGERPRINT
-    atomic_sidecar(expected, fingerprint)
-    initial_files = dict(profile['initial_files'])
-    for name in (EXPECTED_FINGERPRINT, 'curator-runner-config.json', RESUME_SUMMARY):
-        initial_files.pop(str(predecessor / name), None)
-    initial_files[str(expected)] = file_sha256(expected)
-    if config_bytes is not None:
-        config_path = out / 'curator-runner-config.json'
-        atomic_sidecar(config_path, config_bytes)
-        initial_files[str(config_path)] = file_sha256(config_path)
-    summary_path = out / RESUME_SUMMARY
-    atomic_sidecar(summary_path, summary)
-    initial_files[str(summary_path)] = file_sha256(summary_path)
-    head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
-    successor = dict(profile, session=summary['session'], source_commit=head, labels=labels, files=hashes,
-                     private_files={name: exports[f'private/{name}'] for name in ('knowledge-full.json', 'units.json')},
-                     initial_files=initial_files, player_store=str(out / 'player.sqlite3'),
-                     experiment_overlay=None, spend_limit_usd=args.spend_limit_usd, reflection=reflection, live_knowledge_updates=(
-                         config_bytes is not None and profile['live_knowledge_updates']))
-    for field in ('wall_seconds', 'max_actors'):
-        override = getattr(args, field)
-        if override is not None:
-            successor[field] = override
-    atomic_sidecar(out / 'manifest.json', successor)
-    campaign_package.preflight(out)
-
-
-def build_resume(args, *, root: Path = ROOT, search_roots: tuple[Path, ...] | None = None) -> dict:
-    """Verify one clean predecessor and its full spend envelope before creating a package."""
+def prepare_resume(args, *, root: Path = ROOT) -> dict:
+    """Freeze one successor from the active lineage head and reserve its complete spend slice."""
     from contextlib import ExitStack
-    from decimal import Decimal
     import shutil
-    import uuid
-    from harness.curator.gate import published_history
+    import subprocess
+    from uuid import uuid4
+
     from harness.curator.knowledge import Repository
-    from harness.player.source_index import SourceIndex
-    from harness.prepared_app import game_lock_path
-    from harness.trace.stores import CURATOR_READ_LOCK
-    from tools import knowledge_export
+    from tools import campaign_package, knowledge_export, lineage_head, source_index, spend_authorization
     from tools.curator_host import live_runner
 
+    root = root.resolve()
     runtime = root / '.runtime'
-    if args.persistence_mode not in ('native-exit-zero', 'save-to-title'):
-        raise ValueError('Select an approved persistence mode')
-    predecessor = _project_path(args.run, runtime)
+    key = lineage_head.lineage_key(args.world, args.lineage)
+    lineage = lineage_head.Lineage(runtime, key)
     out = _project_path(args.out, root / SESSIONS)
-    if not predecessor.is_relative_to(root / SESSIONS) and not predecessor.is_relative_to(runtime / 'evidence'):
-        raise ValueError('Select a predecessor under computer-sessions or retained evidence')
-    if _present(out) or out.is_relative_to(predecessor):
-        raise ValueError(f'{out}: Resume needs a fresh directory outside the predecessor')
-    profile = _object(predecessor / 'manifest.json', MANIFEST_SCHEMA)
-    session = profile.get('session')
-    labels = profile['labels']
-    if (not _hex(session, 32) or not labels.get('world') or not labels.get('lineage')
-            or type(labels.get('admission')) is not int or labels['admission'] < 1):
-        raise ValueError(f'{predecessor}: Resume requires a labelled lineage admission')
-    lock_path = game_lock_path(runtime)
-    if Path(profile['shared_lock']) != lock_path or lock_path != lock_path.resolve():
-        raise ValueError('Predecessor does not use the canonical preparation lock')
-    knowledge_root = _project_path(args.knowledge_root, runtime / 'knowledge')
-    repo = Repository(knowledge_root, live_runner.shadow.GAME)
-    if repo.path != repo.path.resolve() or repo.state != repo.state.resolve() or not (repo.path / '.git').is_dir():
-        raise ValueError('Resume requires an existing published knowledge repository')
-    curator_cap = Decimal(0)
-    config_bytes = None
-    if args.curator_config is not None:
-        config_bytes = _bytes(args.curator_config)
-        config = live_runner.read_config(args.curator_config, runtime)
-        if config['knowledge_root'] != knowledge_root or config_bytes != _bytes(args.curator_config):
-            raise ValueError('Curator configuration changed or targets a different knowledge repository')
-        curator_cap = config['cap']
-    if args.curator_cap_usd is not None:
-        from tools.campaign_package import usd
-        if usd(args.curator_cap_usd, '--curator-cap-usd') != curator_cap:
-            raise ValueError('--curator-cap-usd must match the supplied configuration or be zero without one')
+    if _present(out):
+        raise ValueError(f'{out}: Resume needs a fresh directory')
+    with lineage.paired(), ExitStack() as locks:
+        head, digest = lineage.read()
+        lineage.assert_unclaimed(digest)
+        predecessor = _project_path(root / head['last_clean_session']['run_path'], runtime)
+        if out.is_relative_to(predecessor):
+            raise ValueError('Resume output must be outside its predecessor')
+        fingerprint_path = _project_path(root / head['checkpoint']['userdir_fingerprint_path'], runtime)
+        fingerprint = lineage_head.verify_checkpoint(head, fingerprint_path, runtime / 'user', root=root)
+        board_bytes, _ = source_index.read_board(predecessor / 'working-state-final.json')
+        board_digest = hashlib.sha256(board_bytes).hexdigest()
+        if (board_digest != head['board']['working_state_sha256']
+                or hashlib.sha256(_bytes(predecessor / WORKING_STATE_PROVENANCE)).hexdigest() != head['board']['provenance_sha256']):
+            raise ValueError('Predecessor Board or provenance differs from the lineage head')
 
-    planned_wall = args.wall_seconds if args.wall_seconds is not None else profile['wall_seconds']
-    with ExitStack() as locks:
-        check_envelope_deadline(args.deadline_utc, wall_seconds=planned_wall)
-        _lock(lock_path, locks)
-        roots = search_roots if search_roots is not None else (root / SESSIONS, runtime / 'evidence')
-        lineage = _lineage_runs(predecessor, profile, roots)
-        runs = {item['session']: (run, item) for run, item in lineage}
-        prior_runs = tuple(_project_path(path, runtime) for path in args.prior_runs)
-        for path in prior_runs:
-            prior = _object(path / 'manifest.json')
-            identity = prior.get('session')
-            if not _hex(identity, 32) or not str(prior.get('schema', '')).startswith('campaign-run/'):
-                raise ValueError(f'{path}: invalid explicit prior run')
-            if identity in runs and runs[identity][1] != prior:
-                raise ValueError(f'{path}: conflicting manifest for prior session {identity}')
-            if identity not in runs:
-                runs[identity] = (path, prior)
+        # The conversion/close-out retained the exact profile bytes in head storage.
+        # An explicit current template supplies launch settings after a schema or installation change.
+        template = predecessor
+        if args.template is None:
+            profile = lineage.profile(head)
+        else:
+            template = _project_path(args.template, runtime)
+            profile = _object(template / 'manifest.json', MANIFEST_SCHEMA)
+        if profile.get('schema') != MANIFEST_SCHEMA or set(profile) != campaign_package.FIELDS:
+            raise ValueError('Select a current launch template for this migrated lineage')
+        if (profile['labels']['world'], profile['labels']['lineage']) != (args.world, args.lineage):
+            raise ValueError('Launch template labels differ from the lineage head')
+        if prepared_userdir(profile) != runtime / 'user':
+            raise ValueError('Launch template must use the canonical preparation lock and userdir')
+        session, claim_id = uuid4().hex, uuid4().hex
+        config_bytes, config = None, None
+        pin = head['knowledge']
+        if pin is not None:
+            knowledge_root = _project_path(root / pin['root'], runtime / 'knowledge')
+            repo = Repository(knowledge_root, live_runner.shadow.GAME)
+            locks.enter_context(lineage_head.exclusive_lock(repo.state / 'lock', create=True))
+            if knowledge_export.tag_commit(repo.path, pin['version']) != pin['commit']:
+                raise ValueError('Pinned knowledge tag differs from the lineage head')
+        if args.curator_config is not None:
+            config_bytes = _bytes(args.curator_config)
+            config = live_runner.read_config(args.curator_config, runtime)
+            if pin is None or config['knowledge_root'] != knowledge_root or config_bytes != _bytes(args.curator_config):
+                raise ValueError('Curator configuration changed or differs from the pinned knowledge repository')
 
-        # The supervisor's cleanup and terminal runner state cover its process.
-        # Existing read locks and the knowledge writer lock also close concurrent
-        # reads and grooming while the package and pin are verified.
-        for run, _ in runs.values():
-            read_lock = run / CURATOR_READ_LOCK
-            if _present(read_lock):
-                _lock(read_lock, locks)
-        repo.state.mkdir(exist_ok=True)
-        _lock(repo.state / 'lock', locks, create=True)
-        receipt = _closed_receipt(predecessor, session)
-        normal_exit, operations = _clean_stop(predecessor, profile, receipt)
-        if args.persistence_mode == 'native-exit-zero' and not normal_exit:
-            raise ValueError('Resume requires normal native exit zero or an explicit save-to-title declaration')
-        userdir = prepared_userdir(profile)
-        fingerprint = verify_userdir_fingerprint(predecessor / FINGERPRINT, userdir, root=root,
-                                                 session=session, receipt_sha256=file_sha256(predecessor / 'receipt.json'))
-        if fingerprint['file_count'] == 0 or fingerprint['total_bytes'] == 0:
-            raise ValueError('Resume requires nonempty checkpoint bytes')
-        if args.persistence_mode == 'save-to-title':
-            prior_expected = predecessor / EXPECTED_FINGERPRINT
-            if prior_expected.is_file() and not prior_expected.is_symlink():
-                prior_fp = _object(prior_expected, _FINGERPRINT_SCHEMA)
-                if prior_fp.get('entries_sha256') == fingerprint['entries_sha256']:
-                    raise ValueError('save-to-title refused: userdir fingerprint is unchanged from predecessor launch')
-        working_state_sha256 = _carried_working_state(predecessor, session, receipt)
-        source_path = predecessor / 'source-index.json'
-        if source_path.is_symlink() or file_sha256(source_path) != profile['files']['source-index.json']:
-            raise ValueError('Predecessor source index differs from its frozen package')
-        inherited = SourceIndex.from_file(source_path, root_dir=root, expected_world=labels['world'],
-                                          expected_lineage=labels['lineage'], check_labels=True)
-        lineage_positions = {item['session']: item['labels']['admission'] for _, item in lineage}
-        for entry in inherited.roots.values():
-            if (entry['provenance'] not in ('closed-session', 'sealed-evidence')
-                    or lineage_positions.get(entry['session_id']) != entry['admission']):
-                raise ValueError(f"Required ancestor root unavailable: {entry['path']}")
+        authorization_id = args.spend_authorization
+        if head['spend_authorization'] not in (None, authorization_id):
+            spend_authorization.Ledger(runtime, head['spend_authorization']).assert_settled()
+        ledger = spend_authorization.Ledger(runtime, authorization_id)
+        deadline = ledger.status()['deadline_utc']
+        ref = dict(schema=spend_authorization.REF_SCHEMA, authorization_id=authorization_id,
+                   deadline_utc=deadline, player_reservation_key=f'{session}-player',
+                   reflection_reservation_key=f'{session}-reflection' if profile['reflection'] else None,
+                   curator_reservation_key=f'{session}-curator' if config is not None else None)
+        successor = dict(profile, session=session, labels=dict(profile['labels'], admission=head['admission'] + 1),
+                         source_commit=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip(),
+                         player_store=str(out / 'player.sqlite3'), experiment_overlay=None,
+                         lineage_head=lineage_head.reference(head, digest, claim_id), spend_authorization=ref,
+                         spend_limit_usd=args.spend_limit_usd,
+                         live_knowledge_updates=config is not None and profile['live_knowledge_updates'])
+        for field in ('wall_seconds', 'max_actors'):
+            override = getattr(args, field)
+            if override is not None:
+                successor[field] = override
+        spend_authorization.check_deadline(deadline, successor['wall_seconds'])
+        index = source_index.index_from_roots(args.world, args.lineage, head['source_roots'],
+                                             root=root, verify_images=True)
+        initial_files = {name: digest for name, digest in profile['initial_files'].items()
+                         if Path(name).parent != template}
+        for name, sha in profile['initial_files'].items():
+            if Path(name).parent == template and Path(name).name not in (
+                    EXPECTED_FINGERPRINT, 'curator-runner-config.json'):
+                # Older profiles may pin retired per-admission artifacts. Current launch
+                # inputs must be external or explicitly frozen below.
+                if profile.get('lineage_head') is not None:
+                    raise ValueError(f'Launch template contains an unsupported session-local pin: {name}')
 
-        spending = _resume_budgets(args, list(runs.values()), receipt, predecessor, prior_runs,
-                                   tuple(_project_path(path, runtime) for path in args.grooming), curator_cap,
-                                   runtime=runtime)
-        version = repo.published()
-        snapshots, _, _, _ = published_history(repo)
-        snapshot = snapshots[version]
-        commit = knowledge_export.tag_commit(repo.path, version)
-        gap = _tail_gap(predecessor, session, operations, strict_loads(snapshot.get('coverage.json', b'null')),
-                        strict_loads(snapshot['provenance.json']))
-        summary = dict(schema=RESUME_SCHEMA, session=uuid.uuid4().hex, predecessor_session=session,
-                       world=labels['world'], lineage=labels['lineage'], predecessor_admission=labels['admission'],
-                       admission=labels['admission'] + 1, persistence_mode=args.persistence_mode,
-                       knowledge=dict(version=version, commit=commit, **gap), working_state_sha256=working_state_sha256, spend=spending)
-        # Reserve the public name. Publish the manifest only after assembling the
-        # frozen inputs and remove this builder's directory on preflight refusal.
         out.mkdir(mode=0o700, parents=True)
         try:
-            _write_package(out, args, root=root, predecessor=predecessor, profile=profile, fingerprint=fingerprint,
-                           repo=repo, version=version, commit=commit, summary=summary,
-                           ancestor_runs=[run for run, _ in lineage], config_bytes=config_bytes, receipt=receipt)
-            check_envelope_deadline(args.deadline_utc, wall_seconds=planned_wall)
+            hashes = {}
+            for name in ('route.json', 'mcp-template.json', 'context.txt', 'prompt.txt', 'target.json'):
+                data = _bytes(template / name)
+                if hashlib.sha256(data).hexdigest() != profile['files'][name]:
+                    raise ValueError(f'{template / name}: frozen launch input differs from the pinned profile')
+                if name == 'route.json':
+                    route = strict_loads(data)
+                    if route.get('schema') != campaign_package.HOST_SCHEMA or route.get('reflection') != profile['reflection']:
+                        raise ValueError('Launch route schema or reflection differs from the profile')
+                    route['spend_limit_usd'] = args.spend_limit_usd
+                    data = (canonical(route) + '\n').encode()
+                atomic_sidecar(out / name, data, durable=True)
+                hashes[name] = hashlib.sha256(data).hexdigest()
+            if pin is not None:
+                exports = knowledge_export.export(out, repo, version=pin['version'], world=args.world, lineage=args.lineage,
+                                                  context=profile['context'])
+                successor['private_files'] = {name: exports[f'private/{name}'] for name in ('knowledge-full.json', 'units.json')}
+                hashes['delivered-knowledge.json'] = exports['delivered-knowledge.json']
+            else:
+                # A standalone closed package may carry only its already frozen delivery.
+                (out / 'private').mkdir()
+                for name, sha in dict(profile['private_files'], **{'delivered-knowledge.json':
+                                      profile['files']['delivered-knowledge.json']}).items():
+                    relative = name if name == 'delivered-knowledge.json' else f'private/{name}'
+                    data = _bytes(template / relative, 64 * 1024 * 1024)
+                    if hashlib.sha256(data).hexdigest() != sha:
+                        raise ValueError(f'{relative}: frozen knowledge bytes differ')
+                    atomic_sidecar(out / relative, data, durable=True)
+                hashes['delivered-knowledge.json'] = profile['files']['delivered-knowledge.json']
+            atomic_sidecar(out / 'source-index.json', index, durable=True)
+            atomic_sidecar(out / 'working-state.json', board_bytes, durable=True)
+            hashes.update({'source-index.json': file_sha256(out / 'source-index.json'), 'working-state.json': board_digest})
+            expected = out / EXPECTED_FINGERPRINT
+            atomic_sidecar(expected, fingerprint, durable=True)
+            initial_files[str(expected)] = file_sha256(expected)
+            if config_bytes is not None:
+                path = out / 'curator-runner-config.json'
+                atomic_sidecar(path, config_bytes, durable=True)
+                initial_files[str(path)] = file_sha256(path)
+            successor.update(files=hashes, initial_files=initial_files)
+            manifest = out / 'manifest.json'
+            atomic_sidecar(manifest, successor, durable=True)
+            campaign_package.preflight(out)
+            rows = spend_authorization.player_requests(out, successor, route, key)
+            if config is not None:
+                rows.append(spend_authorization.curator_request(out, out / campaign_package.RUNNER_DIRECTORY,
+                                                               successor, config, key))
+            ledger.reserve_many(rows, wall_seconds=successor['wall_seconds'])
+            sync_directory(out.parent)
+            lineage.claim(digest, session, claim_id, out, manifest_sha256=file_sha256(manifest))
         except BaseException:
-            shutil.rmtree(out)
+            # A durable claim is the publication point. Before it, a package
+            # cannot launch. Reserved dollars survive an ambiguous interruption.
+            if not _present(lineage._claim_path(digest)):
+                shutil.rmtree(out)
             raise
-    return summary
+    return successor
 
 
 def main(argv=None) -> int:
@@ -814,27 +534,21 @@ def main(argv=None) -> int:
     stop = commands.add_parser('request-stop', help='request one bounded finish-up in an active admission')
     stop.add_argument('--run', type=Path, required=True)
     stop.add_argument('--reason', default='Operator requested finish-up')
-    resume = commands.add_parser('resume', help='build and preflight a fresh admission offline')
-    resume.add_argument('--run', type=Path, required=True, help='latest clean predecessor')
-    resume.add_argument('--out', type=Path, required=True, help='fresh runtime computer-sessions directory')
-    resume.add_argument('--persistence-mode', choices=('native-exit-zero', 'save-to-title'), default='native-exit-zero')
-    resume.add_argument('--knowledge-root', type=Path, required=True)
+    resume = commands.add_parser('resume', help='freeze one successor from the current lineage head')
+    resume.add_argument('--world', required=True)
+    resume.add_argument('--lineage', required=True)
+    resume.add_argument('--out', type=Path, required=True)
+    resume.add_argument('--template', type=Path, help='current launch package supplying updated launch inputs')
     resume.add_argument('--curator-config', type=Path)
-    resume.add_argument('--curator-cap-usd', help='optional check against the supplied config cap')
-    resume.add_argument('--prior-runs', type=Path, nargs='+', action='extend', default=[],
-                        help='additional admissions charged to the same envelope')
-    resume.add_argument('--grooming', type=Path, action='append', default=[], help='grooming output or summary to charge')
-    resume.add_argument('--envelope-cap-usd', required=True)
-    resume.add_argument('--spend-limit-usd', '--new-player-spend-limit-usd', required=True, dest='spend_limit_usd')
-    resume.add_argument('--max-admissions', type=int)
-    resume.add_argument('--deadline-utc')
+    resume.add_argument('--spend-authorization', required=True)
+    resume.add_argument('--spend-limit-usd', required=True)
     for field in ('wall-seconds', 'max-actors'):
         resume.add_argument(f'--{field}', type=int)
     args = parser.parse_args(argv)
     try:
-        result = request_stop(args.run, args.reason) if args.command == 'request-stop' else build_resume(args)
+        result = request_stop(args.run, args.reason) if args.command == 'request-stop' else prepare_resume(args)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, ArithmeticError,
-            RecursionError, sqlite3.Error, subprocess.SubprocessError, EvaluationError) as exc:
+            RecursionError, sqlite3.Error, subprocess.SubprocessError, EvaluationError, ControlError) as exc:
         parser.exit(1, f'campaign_resume: {exc}\n')
     print(json.dumps(result, sort_keys=True))
     return 0

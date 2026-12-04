@@ -723,6 +723,10 @@ def read_end_facts(run_dir: Path, manifest: dict, *, archived_actors: list[str] 
                 f'{driver.get("schema")!r}; expected {" or ".join(drivers)}')
         if driver['schema'] != DRIVER_SCHEMA:
             driver = {key: driver[key] for key in entry.combination.fields['driver'] if key in driver}
+    if manifest.get('schema') == MANIFEST_SCHEMA and receipt:
+        for field in ('lineage_head', 'spend_authorization'):
+            if receipt.get(field) != manifest.get(field) or (driver and driver.get(field) != manifest.get(field)):
+                raise EvaluationError(f'{receipt_path}: {field} differs from the frozen campaign package')
     if archived_actors is not None:
         actor_rows = driver.get('actors')
         if (not isinstance(actor_rows, list)

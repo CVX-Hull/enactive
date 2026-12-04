@@ -82,6 +82,28 @@ def _verified_run_root(
                 or type(receipt.get('ended_wall')) not in (int, float) or not 0 < receipt['ended_wall'] < float('inf')):
             raise SourceIndexError('receipt does not establish a closed session')
 
+    if seal is not None:
+        bundle, hashes = seal
+        for name in ('manifest.json', 'watch-start.json'):
+            path = run_dir / name
+            if hashes.get(path.relative_to(bundle).as_posix()) != file_sha256(path):
+                raise SourceIndexError(f'{name} differs from sealed evidence')
+    sources_rows = closed_source_rows(run_dir, session_id, seal=seal)
+
+    rel_root = run_dir.relative_to(root).as_posix()
+    root_entry = dict(
+        path=rel_root,
+        provenance=provenance,
+        session_id=session_id,
+        admission=admission,
+        evidence_manifest_sha256=evidence_manifest_sha256,
+    )
+    return admission, session_id, root_entry, sources_rows
+
+
+
+def closed_source_rows(run_dir: Path, session_id: str, *, seal=None, strict=False) -> list[tuple[str, dict]]:
+    """Read the closed store and verify original image hashes without opening a run manifest."""
     db_path = run_dir / 'session.sqlite3'
     if db_path.is_symlink() or not db_path.is_file():
         raise SourceIndexError('missing or symlink session database')
@@ -93,7 +115,7 @@ def _verified_run_root(
         raise SourceIndexError('source directory is a symlink')
     if seal is not None:
         bundle, hashes = seal
-        for name in ('manifest.json', 'watch-start.json', 'session.sqlite3'):
+        for name in ('session.sqlite3',):
             path = run_dir / name
             if hashes.get(path.relative_to(bundle).as_posix()) != file_sha256(path):
                 raise SourceIndexError(f'{name} differs from sealed evidence')
@@ -135,20 +157,30 @@ def _verified_run_root(
 
         for src_id, meta_json in conn.execute('SELECT id, metadata FROM sources ORDER BY rowid').fetchall():
             if not isinstance(src_id, str) or not src_id.startswith(session_id + '-'):
+                if strict:
+                    raise SourceIndexError('Foreign source in closed session store')
                 continue
             try:
                 meta = json.loads(meta_json)
             except ValueError:
+                if strict:
+                    raise
                 continue
             rel = f'sources/{src_id}.png'
             png_path = run_dir / rel
             if png_path.is_symlink() or not png_path.is_file():
+                if strict:
+                    raise SourceIndexError(f'Invalid or changed retained source {png_path}')
                 continue
             st = png_path.stat()
             if st.st_size > IMAGE_LIMIT or not isinstance(meta, dict):
+                if strict:
+                    raise SourceIndexError(f'Invalid or changed retained source {png_path}')
                 continue
             digest = file_sha256(png_path)
             if digest != meta.get('sha256'):
+                if strict:
+                    raise SourceIndexError(f'Invalid or changed retained source {png_path}')
                 continue
             if seal is not None and hashes.get(png_path.relative_to(bundle).as_posix()) != digest:
                 raise SourceIndexError(f'{rel} differs from sealed evidence')
@@ -163,15 +195,52 @@ def _verified_run_root(
                 ),
             ))
 
-    rel_root = run_dir.relative_to(root).as_posix()
-    root_entry = dict(
-        path=rel_root,
-        provenance=provenance,
-        session_id=session_id,
-        admission=admission,
-        evidence_manifest_sha256=evidence_manifest_sha256,
-    )
-    return admission, session_id, root_entry, sources_rows
+    return sources_rows
+
+
+def index_from_roots(world: str, lineage: str, entries: list, *, root: Path | None = None,
+                     verify_images: bool = False) -> dict:
+    """Materialize a source index solely from a normalized lineage head."""
+    if not isinstance(entries, list):
+        raise SourceIndexError('Lineage source roots must be a list')
+    document = empty_source_index(world, lineage)
+    previous = (0, '')
+    for number, entry in enumerate(entries, 1):
+        if not isinstance(entry, dict) or not isinstance(entry.get('sources'), dict):
+            raise SourceIndexError('Malformed lineage source root')
+        metadata = {key: value for key, value in entry.items() if key != 'sources'}
+        position = metadata.get('admission'), metadata.get('session_id')
+        if type(position[0]) is not int or not isinstance(position[1], str) or position <= previous:
+            raise SourceIndexError('Lineage source roots are not in normalized order')
+        previous = position
+        alias = f's{number:02d}'
+        document['roots'][alias] = metadata
+        for identity, source in entry['sources'].items():
+            if not isinstance(source, dict) or 'root' in source or identity in document['sources']:
+                raise SourceIndexError('Invalid or duplicate lineage source entry')
+            document['sources'][identity] = dict(root=alias, **source)
+    validate_source_index(document, root_dir=root)
+    if verify_images:
+        if root is None:
+            raise ValueError('A project root is required to verify original images')
+        index = SourceIndex(document, root_dir=root)
+        for entry in index.roots.values():
+            directory = root / entry['path']
+            if directory != directory.resolve() or not directory.is_dir():
+                raise SourceIndexError(f'Required ancestor root unavailable: {directory}')
+        for identity in index.sources:
+            try:
+                index.read_verified(identity)
+            except (OSError, SourceUnavailable) as exc:
+                raise SourceIndexError(f'{identity}: {exc}') from exc
+    return document
+
+
+def roots_from_index(index: dict) -> list[dict]:
+    entries = {alias: dict(metadata, sources={}) for alias, metadata in index['roots'].items()}
+    for identity, source in index['sources'].items():
+        entries[source['root']]['sources'][identity] = {key: value for key, value in source.items() if key != 'root'}
+    return sorted(entries.values(), key=lambda entry: (entry['admission'], entry['session_id']))
 
 
 def build_source_index(

@@ -47,6 +47,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import sqlite3
 import subprocess
 import sys
 import time
@@ -78,8 +79,8 @@ from harness.curator.session import FLEX_DEFERRED_EXIT_CODE  # noqa: E402
 from harness.curator.window import Window  # noqa: E402
 from harness.evaluation.core.sources import MANIFEST_SCHEMA  # noqa: E402
 from harness.trace.projection import valid_context  # noqa: E402
-from tools import knowledge_export  # noqa: E402
-from tools.campaign_package import DELIVERED_DIRECTORY  # noqa: E402
+from tools import knowledge_export, lineage_head, spend_authorization  # noqa: E402
+from tools.campaign_package import DELIVERED_DIRECTORY, RUNNER_DIRECTORY  # noqa: E402
 from tools.curator_host import shadow  # noqa: E402
 
 CONFIG_SCHEMA = 'curator-runner-config/3'
@@ -304,11 +305,67 @@ def _session_details(summary: dict, path: Path) -> dict:
                 escalation_reason=summary.get('escalation_reason'))
 
 
+def budgeted_proxy(spend, **kwargs):
+    """Register a bounded proxy before dispatch and retain verified close-out for its admission."""
+    if spend is None:
+        return shadow.run_one(**kwargs)
+    ledger, key = spend
+    path = kwargs['out'] / kwargs['lineage'] / kwargs['name']
+    ledger.start_proxy(key, path, kwargs['cap'], wall_seconds=kwargs['wall_seconds'])
+    try:
+        return shadow.run_one(**kwargs)
+    finally:
+        try:
+            ledger.record_proxy_close(key, path)
+        except (OSError, ValueError, sqlite3.Error, ArithmeticError) as exc:
+            print(f'curator_runner: proxy close-out remains pending: {exc}', file=sys.stderr)
+
+
+def runner_spend(run, directory, config_path, config, runtime, authorization_id, expected_session):
+    manifest_path = run / 'manifest.json'
+    if authorization_id is None and not manifest_path.exists():
+        return None
+    profile, _ = spend_authorization.read_proof(manifest_path)
+    ref = profile.get('spend_authorization')
+    if ref is None and authorization_id is None:
+        return None
+    # Use the same launch identity and byte pin as live delivery.
+    _, _, _, _, session = delivery_target(run, session_id=expected_session)
+    labels = profile['labels']
+    key = lineage_head.lineage_key(labels['world'], labels['lineage'])
+    if ref is not None:
+        spend_authorization.validate_ref(ref)
+        if authorization_id not in (None, ref['authorization_id']):
+            raise ValueError('Supplied authorization differs from the package')
+        frozen = run / 'curator-runner-config.json'
+        frozen_bytes = frozen.read_bytes()
+        if (frozen.is_symlink() or config_path.read_bytes() != frozen_bytes or
+                profile['initial_files'].get(str(frozen)) != hashlib.sha256(frozen_bytes).hexdigest() or
+                directory != run / RUNNER_DIRECTORY):
+            raise ValueError('Runner differs from the frozen curator configuration or directory')
+        ledger = spend_authorization.Ledger(runtime, ref['authorization_id'])
+        row = spend_authorization.curator_request(run, directory, profile, config, key)
+        deadline = ref['deadline_utc']
+        wall = profile['wall_seconds']
+    else:
+        if profile.get('lineage_head') is not None:
+            raise ValueError('Resumed curator requires its frozen spend reservation')
+        ledger = spend_authorization.Ledger(runtime, authorization_id)
+        deadline = ledger.status()['deadline_utc']
+        row = (f'{session}-curator', 'curator', key, config['cap'],
+               dict(directory=str(run), session=session, proxy_root=str(directory / 'sessions')))
+        wall = profile['wall_seconds']
+        ledger.reserve(*row, wall_seconds=wall)
+    ledger.verify([row], deadline=deadline, wall_seconds=wall, start=True)
+    return ledger, row[0], session
+
+
 class Sessions:
     """The session call: one `shadow.run_one` per window, each through its own proxy under what remains of the cap."""
 
-    def __init__(self, directory: Path, config: dict, repo: Repository, key: str):
+    def __init__(self, directory: Path, config: dict, repo: Repository, key: str, *, spend=None):
         self.out, self.config, self.repo, self.key = directory/'sessions', config, repo, key
+        self.spend = spend
         self.config_dir = directory/'host-config'
         self.prices = shadow.load_prices(config['prices'])
         if shadow.ARMS[config['arm']].model not in self.prices:
@@ -348,7 +405,7 @@ class Sessions:
                 wall_seconds = min(wall_seconds, drain_deadline-time.monotonic())
                 if wall_seconds <= 0:
                     return Outcome(state=None, stop='deadline-reached')
-            summary = shadow.run_one(
+            summary = budgeted_proxy(self.spend,
                 arm_name=self.config['arm'], lineage=read.directory.name, name=label, trace=read.directory,
                 repo=self.repo, memory=None, memory_note='a window never reads the sealed memory store',
                 host=self.tools, config_path=self.config_path, config_dir=self.config_dir,
@@ -453,7 +510,7 @@ class HygieneSessions:
         try:
             model_config = (self._configuration(pass_cap, escalation_reason=escalation_reason)
                             if escalation_reason else self.model_config)
-            summary = shadow.run_one(
+            summary = budgeted_proxy(self.sessions.spend if self.sessions is not None else None,
                 arm_name=self.config['arm'], lineage=self.LINEAGE, name=label, trace=read.directory,
                 repo=self.repo, memory=None, memory_note='hygiene is text-only over published records',
                 host=self.tools, config_path=self.config_path, config_dir=self.config_dir,
@@ -632,8 +689,23 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument('--directory', required=True, type=Path, help="the runner's own directory")
     p.add_argument('--config', required=True, type=Path, help='a curator-runner-config/3 file')
     p.add_argument('--session', default=None, help='expected 32-hex live session id verified by supervision')
+    p.add_argument('--spend-authorization', help='explicit spend authorization for the curator lane')
     p.add_argument('--runtime-root', type=Path, default=ROOT/'.runtime')
     return p
+
+
+def finish_runner_spend(directory, spend):
+    from tools.campaign_resume import atomic_sidecar
+
+    ledger, key, session = spend
+    try:
+        atomic_sidecar(directory / 'spend-close.json',
+                       dict(schema='curator-spend-close/1', reservation_key=key, session=session), durable=True)
+        ledger.settle(key)
+        return True
+    except (OSError, ValueError, sqlite3.Error, ArithmeticError) as exc:
+        print(f'curator_runner: spend reservation remains pending: {exc}', file=sys.stderr)
+        return False
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -671,7 +743,9 @@ def main(argv: list[str] | None = None) -> int:
                 # Curation does not depend on delivery: the runner starts and leaves no version for the driver.
                 print(f'curator_runner: delivery to the running actor is off: {type(error).__name__}: {error}',
                       file=sys.stderr, flush=True)
-            sessions = Sessions(directory, config, repo, key)
+            spend = runner_spend(run, directory, args.config, config, args.runtime_root.resolve(),
+                                 args.spend_authorization, args.session)
+            sessions = Sessions(directory, config, repo, key, spend=spend[:2]) if spend is not None else Sessions(directory, config, repo, key)
             hygiene_sessions = HygieneSessions(directory, config, repo, key, sessions=sessions)
 
             def hygiene_check():
@@ -684,10 +758,18 @@ def main(argv: list[str] | None = None) -> int:
                 hygiene_check=hygiene_check,
                 hygiene_settings=config['hygiene'], flex_escalation=config['flex_escalation'], limits=limits(config),
                 look=TagLook(repo), settings=config['settings'], run=run, deliver=deliver, drain_session=drain_session)
-        except (ConfigError, RunnerError, KnowledgeError, shadow.ShadowError, OSError, ValueError) as error:
+        except (ConfigError, RunnerError, KnowledgeError, shadow.ShadowError, OSError, ValueError, sqlite3.Error, KeyError, TypeError) as error:
             print(f'curator_runner: {error}', file=sys.stderr)
             return FAILED
-        reason = runner.run()
+        try:
+            reason = runner.run()
+        except KeyboardInterrupt:
+            # Runner.run records a bounded interruption after unwinding the owned session.
+            if spend is not None and runner.state == 'ended':
+                finish_runner_spend(directory, spend)
+            raise
+        if spend is not None and not finish_runner_spend(directory, spend):
+            return STOPPED
     except KeyboardInterrupt:
         print(f'curator_runner: interrupted ({", ".join(interrupted) or "KeyboardInterrupt"})', file=sys.stderr)
         return INTERRUPTED

@@ -397,7 +397,7 @@ def test_invalid_operator_labels_refuse_before_effects(tmp_path,labels):
 
 @pytest.mark.parametrize('labels',[
     dict(arm=None,start=None,scenario=None,lineage=None,admission=None,world=None),
-    dict(arm='a'*40,start='S99',scenario='x'*80,lineage='l'*40,admission=10000,world='w'*40),
+    dict(arm='a'*40,start='S99',scenario='x'*80,lineage='l'*40,admission=1,world='w'*40),
     dict(arm='long-horizon',start='S2',scenario='Mixed printable ~!@# punctuation',lineage='survivor-1',admission=1,world='A'),
     dict(arm='ceiling',start='S1',scenario='Evacuee',lineage=None,admission=None,world=None),
     dict(arm='ceiling',start='S1',scenario='Evacuee',lineage=None,admission=None,world='World !@#'),
@@ -866,6 +866,7 @@ def test_expected_userdir_is_verified_after_reserving_and_before_start(tmp_path,
     expected = dict(capture_userdir_fingerprint(userdir, 'f' * 32, root=tmp_path), receipt_sha256='b' * 64)
     if case != 'missing':
         atomic_sidecar(directory / EXPECTED_FINGERPRINT, expected)
+        profile['initial_files'][str(directory / EXPECTED_FINGERPRINT)] = file_sha256(directory / EXPECTED_FINGERPRINT)
     events = []
 
     class Owner:

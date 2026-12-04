@@ -536,6 +536,11 @@ still requires clearing stale citations.
 ### Live runner configuration
 
 Supervision, Resume and boundary grooming validate `curator-runner-config/3`.
+An attached live runner uses the frozen curator reservation for its admission cap.
+The Python runner registers each window or hygiene proxy before dispatch and
+settles the admission from verified proxy close-outs when the runner ends.
+[Boundary grooming](../operations/curator-hosts.md#post-admission-boundary-grooming)
+requires its own authorized slice.
 Versions 1 and 2 are rejected. An omitted or `null` `flex_escalation` disables
 escalation. An object opts in and accepts only the positive integer fields
 `after_deferrals` (default 3), `cooldown_windows` (default and maximum 2), and

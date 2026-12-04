@@ -1541,7 +1541,13 @@ def test_a_host_that_cannot_be_resolved_is_reported_by_the_process(tmp_path, mon
 
 
 def grooming_args(run: Path, config: Path, runtime: Path, out: Path) -> list[str]:
-    return ['--run', str(run), '--config', str(config), '--runtime-root', str(runtime), '--out', str(out)]
+    from tests.test_spend_authorization import envelope
+
+    if not (run / 'manifest.json').exists():
+        record_package(run, labels=dict(world='pond', lineage='pond-lineage', admission=1))
+    envelope(runtime, limit='10')
+    return ['--run', str(run), '--config', str(config), '--runtime-root', str(runtime),
+            '--spend-authorization', 'test', '--out', str(out)]
 
 
 @pytest.fixture
@@ -1616,6 +1622,7 @@ def test_boundary_grooming_refuses_invalid_inputs_before_resolving_the_host(groo
         args[-1] = str(out)
     elif case == 'out-in-run':
         runtime_run = make_long_session(out.parent/'runs', 'live-admission', steps=1, actors=('001',))
+        record_package(runtime_run, labels=dict(world='pond', lineage='pond-lineage', admission=1))
         args[1] = str(runtime_run)
         out = runtime_run/'grooming'
         args[-1] = str(out)
@@ -1676,6 +1683,10 @@ def test_boundary_grooming_freezes_the_session_and_reports_its_outcome(grooming_
         assert kwargs['model_config']['wall_seconds'] == kwargs['wall_seconds'] - 30
         assert kwargs['model_config']['model']['maxTokens'] == kwargs['max_output_tokens']
         assert kwargs['out']/kwargs['lineage']/kwargs['name']/'summary.json' == out/relative
+        from tests.test_spend_authorization import proxy_records
+        proxy = session['proxy']
+        proxy_records((out / relative).parent, kwargs['cap'], session['cost_usd'],
+                      settled=proxy['settled'], breaches=proxy['breaches'])
         shadow._write(out/relative, session)
         return session
 
@@ -2239,3 +2250,50 @@ def test_planned_closeout_suppresses_hygiene_if_store_closes_after_eligibility(t
     monkeypatch.setattr(runner,'_due_hygiene',lambda snapshot:dict(digest='eligible'))
     assert runner.poll()
     assert calls==[] and runner.current is None
+
+
+def test_attached_live_runner_charges_registered_proxy_and_settles_admission(tmp_path, monkeypatch):
+    from tests.test_spend_authorization import envelope, proxy_records
+    from tools import lineage_head, spend_authorization
+
+    runtime = tmp_path / 'runtime'
+    ledger = envelope(runtime, limit='3')
+    run = tmp_path / 'admission'
+    run.mkdir()
+    directory = run / live_runner.RUNNER_DIRECTORY
+    directory.mkdir()
+    config_path = runner_config(tmp_path, upstream='http://127.0.0.1:1')
+    frozen = run / 'curator-runner-config.json'
+    frozen.write_bytes(config_path.read_bytes())
+    labels = dict(world='pond', lineage='pond-lineage', admission=1)
+    record_package(run, labels=labels)
+    manifest_path = run / 'manifest.json'
+    manifest = json.loads(manifest_path.read_bytes())
+    ref = dict(schema=spend_authorization.REF_SCHEMA, authorization_id='test',
+               deadline_utc=ledger.status()['deadline_utc'], player_reservation_key='player',
+               reflection_reservation_key=None, curator_reservation_key='curator')
+    from harness.jsonio import file_sha256
+    manifest.update(wall_seconds=300, spend_authorization=ref, initial_files={str(frozen): file_sha256(frozen)})
+    manifest_path.write_text(json.dumps(manifest))
+    opening = run / 'watch-start.json'
+    opening.write_text(json.dumps(dict(json.loads(opening.read_bytes()), manifest_sha256=file_sha256(manifest_path))))
+    config = live_runner.read_config(config_path, runtime)
+    scope = lineage_head.lineage_key(labels['world'], labels['lineage'])
+    row = spend_authorization.curator_request(run, directory, manifest, config, scope)
+    ledger.reserve(*row)
+    spend = live_runner.runner_spend(run, directory, config_path, config, runtime, 'test', SESSION_ID)
+    with pytest.raises(ValueError, match='already started'):
+        live_runner.runner_spend(run, directory, config_path, config, runtime, 'test', SESSION_ID)
+
+    def stand_in(**kwargs):
+        assert Decimal(ledger.status()['pending_conservative_usd']) == config['cap']
+        path = kwargs['out'] / kwargs['lineage'] / kwargs['name']
+        proxy_records(path, kwargs['cap'], '0.07')
+        return {'settled': True}
+
+    monkeypatch.setattr(shadow, 'run_one', stand_in)
+    assert live_runner.budgeted_proxy(spend[:2], out=directory / 'sessions', lineage='window',
+                                      name='first', cap=Decimal('0.2'), wall_seconds=60)['settled']
+    assert live_runner.finish_runner_spend(directory, spend)
+    assert ledger.status()['settled_usd'] == '0.07'
+    assert ledger.status()['pending_conservative_usd'] == '0'

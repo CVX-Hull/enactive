@@ -404,7 +404,7 @@ def test_combined_wave3_boundary_grooming_closeout_with_seatbelt_stand_in(tmp_pa
         sessions = live_runner.Sessions(tmp_path / 'runner', config, repo, shadow.LOOPBACK_KEY)
         hygiene_sessions = live_runner.HygieneSessions(tmp_path / 'runner', config, repo, shadow.LOOPBACK_KEY, sessions=sessions)
         with LiveWriter(run) as writer:
-            record_package(run, labels=dict(world='rehearsal-world', lineage=None, admission=None),
+            record_package(run, labels=dict(world='rehearsal-world', lineage='rehearsal-lineage', admission=1),
                            context=dict(ruleset='standard'), live=True)
             runner = Runner(tmp_path / 'runner', run.name, snapshot=staged(run), session_call=sessions,
                             hygiene_call=hygiene_sessions,
@@ -436,8 +436,14 @@ def test_combined_wave3_boundary_grooming_closeout_with_seatbelt_stand_in(tmp_pa
             and json.loads(line).get('requested_service_tier') == 'flex'
             for path in ledgers for line in path.read_text().splitlines() if line.strip()
         )
+        from tests.test_spend_authorization import envelope
+        ledger = envelope(runtime, limit='2')
         assert groom.main(['--run', str(run), '--config', str(config_path), '--runtime-root', str(runtime),
-                           '--out', str(out), '--cap-usd', '1.00']) == 0
+                           '--out', str(out), '--cap-usd', '1.00', '--spend-authorization', 'test']) == 0
+        spend = ledger.status()
+        reservation, = spend['reservations']
+        assert (reservation['lane'], reservation['status'], reservation['charge']) == ('grooming', 'settled', '0')
+        assert spend['pending_conservative_usd'] == '0' and not spend['breached']
 
     summary = json.loads((out / 'grooming-summary.json').read_text())
     assert summary['schema'] == 'curator-boundary-grooming/2'

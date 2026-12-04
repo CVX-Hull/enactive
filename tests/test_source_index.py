@@ -464,3 +464,20 @@ def test_sealed_998_v94_sources_still_verify_at_their_original_versions():
         bundle, hashes = roots[pin.partition('-')[0]]
         relative = f'run/sources/{pin}.png'
         assert file_sha256(bundle / relative) == hashes[relative]
+
+
+def test_materializes_head_roots_after_ancestor_manifest_is_unavailable(tmp_path):
+    from tools.source_index import index_from_roots, roots_from_index
+
+    session = 'a' * 32
+    source_id = session + '-1'
+    path = _make_closed_run(tmp_path, '.runtime/computer-sessions/ancestor', session=session,
+                            world='world', lineage='lineage', admission=1, sources={source_id: PNG_1X1})
+    index = build_source_index(root=tmp_path, world='world', lineage='lineage', extra_runs=[path])
+    roots = roots_from_index(index)
+    (path / 'manifest.json').unlink()
+    result = index_from_roots('world', 'lineage', roots, root=tmp_path, verify_images=True)
+    assert result == index
+    (path / 'sources' / f'{source_id}.png').write_bytes(PNG_ALT)
+    with pytest.raises(SourceIndexError, match='differs from frozen index'):
+        index_from_roots('world', 'lineage', roots, root=tmp_path, verify_images=True)
