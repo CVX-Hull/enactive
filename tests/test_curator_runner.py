@@ -2253,11 +2253,11 @@ def test_planned_closeout_suppresses_hygiene_if_store_closes_after_eligibility(t
 
 
 def test_attached_live_runner_charges_registered_proxy_and_settles_admission(tmp_path, monkeypatch):
-    from tests.test_spend_authorization import envelope, proxy_records
+    from tests.test_spend_authorization import deadline, proxy_records
     from tools import lineage_head, spend_authorization
 
     runtime = tmp_path / 'runtime'
-    ledger = envelope(runtime, limit='3')
+    ledger = spend_authorization.Ledger.create(runtime, 'test', '3', '0.1', deadline(seconds=120), None)
     run = tmp_path / 'admission'
     run.mkdir()
     directory = run / live_runner.RUNNER_DIRECTORY

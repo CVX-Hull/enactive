@@ -166,6 +166,89 @@ def prepare(args, root):
     return resume.prepare_resume(args, root=root)
 
 
+def test_abandon_archives_unstarted_claim_and_unblocks_parent(tmp_path, clean_admission):
+    args, _, _, _, _ = clean_admission
+    with git():
+        successor = prepare(args, tmp_path)
+    ref = successor['lineage_head']
+    runtime = tmp_path / '.runtime'
+    lineage = lineage_head.Lineage(runtime, ref['lineage_key'])
+    ledger = spend_authorization.Ledger(runtime, args.spend_authorization)
+    active = lineage.read()
+    claim = lineage._claim_path(ref['head_sha256'])
+    claim_bytes = claim.read_bytes()
+    report = resume.abandon(args.out, root=tmp_path)
+    assert report['reason'] == 'abandoned-unstarted' and report['archived_wall'] > 0
+    archived, = (lineage.path / 'archived').glob(f'*-{claim.name}')
+    assert archived.read_bytes() == claim_bytes
+    [row] = ledger.status()['reservations']
+    assert (row['charge'], row['started'], row['status']) == ('0', 0, 'settled')
+    assert json.loads(row['proof'])['kind'] == 'abandoned-unstarted'
+    assert not claim.exists() and lineage.read() == active
+    args.out = args.out.with_name('replacement')
+    with git():
+        replacement = resume.prepare_resume(args, root=tmp_path)
+    assert replacement['lineage_head']['head_sha256'] == ref['head_sha256']
+    assert replacement['session'] != successor['session']
+
+
+@pytest.mark.parametrize('artifact', [*resume.LAUNCH_ARTIFACTS, 'launch-marker'])
+def test_abandon_without_receipt_cannot_release_a_partial_launch(tmp_path, clean_admission, artifact):
+    args, _, _, _, _ = clean_admission
+    with git():
+        successor = prepare(args, tmp_path)
+    ref = successor['lineage_head']
+    lineage = lineage_head.Lineage(tmp_path / '.runtime', ref['lineage_key'])
+    path = (lineage._claim_path(ref['head_sha256']).with_suffix('.launched.json')
+            if artifact == 'launch-marker' else args.out / artifact)
+    path.touch()
+    with pytest.raises(ValueError, match='close-out proof'):
+        resume.abandon(args.out, root=tmp_path)
+    assert lineage._claim_path(ref['head_sha256']).exists()
+    assert spend_authorization.Ledger(tmp_path / '.runtime', args.spend_authorization).status()[
+        'pending_conservative_usd'] == '0.5'
+
+
+@pytest.mark.parametrize('changed', [False, True])
+def test_failed_launch_settles_player_and_abandons_only_an_unchanged_userdir(
+        tmp_path, clean_admission, monkeypatch, changed):
+    args, _, _, userdir, _ = clean_admission
+    with git():
+        successor = prepare(args, tmp_path)
+    route = dict(read(args.out / 'route.json'), api_key_env='OFFLINE_KEY')
+    monkeypatch.setattr(campaign_run, 'ROOT', tmp_path)
+    monkeypatch.setattr(campaign_run, 'preflight', lambda _: (successor, route, {}))
+    monkeypatch.setenv('OFFLINE_KEY', 'synthetic-key')
+
+    def fail_before_native(_):
+        if changed:
+            (userdir / 'checkpoint').write_bytes(b'different checkpoint bytes')
+        raise ValueError('Offline native launch failure after reservation')
+
+    monkeypatch.setattr(campaign_run.OwnedTarget, 'start', fail_before_native)
+    report = campaign_run.run_campaign(args.out)
+    assert report.get('driver') is None and 'spend_settlement_error' not in report
+    assert report['native_absence_verified'] and report['deciding_hosts_quiescent'] and report['input_authority_revoked']
+    ref = successor['lineage_head']
+    lineage = lineage_head.Lineage(tmp_path / '.runtime', ref['lineage_key'])
+    claim = lineage._claim_path(ref['head_sha256'])
+    assert claim.with_suffix('.launched.json').exists()
+    ledger = spend_authorization.Ledger(tmp_path / '.runtime', args.spend_authorization)
+    [row] = ledger.status()['reservations']
+    assert (row['charge'], row['started'], row['status']) == ('0', 1, 'settled')
+    if changed:
+        with pytest.raises(ValueError, match='prepared userdir differs'):
+            resume.abandon(args.out, root=tmp_path)
+        assert claim.exists()
+    else:
+        assert resume.abandon(args.out, root=tmp_path)['reason'] == 'abandoned-zero-actor'
+        assert not claim.exists() and not claim.with_suffix('.launched.json').exists()
+        args.out = args.out.with_name('replacement')
+        with git():
+            replacement = resume.prepare_resume(args, root=tmp_path)
+        assert replacement['lineage_head']['head_sha256'] == ref['head_sha256']
+
+
 def test_resume_builds_preflighted_package_without_reading_old_manifest(tmp_path, clean_admission):
     args, profile, _, _, _ = clean_admission
     head = convert(args, tmp_path)
@@ -443,6 +526,11 @@ def test_verified_resume_frames_only_actor_one_and_preserves_exact_board(tmp_pat
     put(provenance, dict(read(provenance), working_state_sha256=digest))
     rebind(args.run, receipt, userdir, root=tmp_path)
 
+    if mode == 'native-exit-zero':
+        args.curator_config = tmp_path / 'curator-config.json'
+        put(args.curator_config, dict(schema='curator-runner-config/3', arm='terra', cap_usd='0.2',
+                                      knowledge_root=str(args.knowledge_root)))
+
     operations_before = file_sha256(args.run / 'session.sqlite3')
     with git():
         summary = prepare(args, tmp_path)
@@ -505,6 +593,18 @@ def test_verified_resume_frames_only_actor_one_and_preserves_exact_board(tmp_pat
         runtime.store.close()
     args.run, args.out = successor, successor.with_name('third')
     args.persistence_mode = 'native-exit-zero'
+    if args.curator_config is not None:
+        from tools.curator_host import live_runner
+
+        with pytest.raises(ValueError, match='open or unsettled'):
+            convert(args, tmp_path, advance=True)
+        runner = successor / campaign_package.RUNNER_DIRECTORY
+        runner.mkdir()
+        ledger = spend_authorization.Ledger(tmp_path / '.runtime', args.spend_authorization)
+        key = summary['spend_authorization']['curator_reservation_key']
+        assert live_runner.finish_runner_spend(runner, (ledger, key, session))
+        row = next(row for row in ledger.status()['reservations'] if row['reservation_key'] == key)
+        assert (row['charge'], row['started']) == ('0', 0)
     convert(args, tmp_path, advance=True)
     with git():
         result = resume.prepare_resume(args, root=tmp_path)

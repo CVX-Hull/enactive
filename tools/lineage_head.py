@@ -213,7 +213,7 @@ class Lineage:
             return self._advance_locked(value, previous_sha256=previous_sha256, sequence=sequence)
 
     def _advance_locked(self, value, *, previous_sha256, sequence):
-        """An identical orphan snapshot can complete after a crash."""
+        """Recover an uncommitted next snapshot while the current sequence still owns the CAS."""
         validate_head(value)
         try:
             current, digest = self.read(current=False)
@@ -239,7 +239,9 @@ class Lineage:
             boundary.atomic_sidecar(snapshot, raw, durable=True)
         except FileExistsError:
             if boundary._bytes(snapshot, 64 * 1024 * 1024) != raw:
-                raise ValueError('Immutable next lineage snapshot already exists with different bytes') from None
+                record = self.archive(snapshot, 'uncommitted-next-snapshot')
+                self._archive_member(snapshot, record)
+                boundary.atomic_sidecar(snapshot, raw, durable=True)
         boundary.atomic_sidecar(self.path / 'head.json', raw, replace=True, durable=True)
         return hashlib.sha256(raw).hexdigest()
 
@@ -284,11 +286,30 @@ class Lineage:
                 raise ValueError('The parent lineage launch claim has already been consumed') from None
         return head
 
-    def archive(self, selected: Path, reason: str):
+    def archive(self, selected: Path, reason: str, *, evidence=None):
         archive = self.path / 'archived'
         _mkdir(archive)
         record = archive / f'{time.time_ns()}-{uuid4().hex}.json'
-        boundary.atomic_sidecar(record, dict(path=str(selected), reason=reason, archived_wall=time.time()), durable=True)
+        details = dict(path=str(selected), reason=reason, archived_wall=time.time())
+        if evidence is not None:
+            details['evidence_sha256'] = evidence
+        boundary.atomic_sidecar(record, details, durable=True)
+        return record
+
+    @staticmethod
+    def _archive_member(path, record):
+        path.replace(record.with_name(f'{record.stem}-{path.name}'))
+        boundary.sync_directory(record.parent)
+        boundary.sync_directory(path.parent)
+
+    def archive_claim(self, digest, reason, *, evidence):
+        """Archive the validated successor claim under the paired locks."""
+        claim = self._claim_path(digest)
+        record = self.archive(claim, reason, evidence=evidence)
+        marker = claim.with_suffix('.launched.json')
+        if boundary._present(marker):
+            self._archive_member(marker, record)
+        self._archive_member(claim, record)
         return record
 
     def profile(self, head):
@@ -339,22 +360,6 @@ def _knowledge_pin(knowledge_root, root, run, session, operations):
                     uncovered_operations=gap['uncovered_operations'])
 
 
-def _seal_for(run: Path, root: Path):
-    evidence = root / '.runtime' / 'evidence'
-    if not run.is_relative_to(evidence):
-        return None, None
-    relative = run.relative_to(evidence)
-    bundle_id = relative.parts[0]
-    bundle = evidence / bundle_id
-    index = boundary._object(root / 'data/evidence/index.json', limit=16 * 1024 * 1024)
-    entry = index['studies'][bundle_id]
-    digest = entry.get('manifest_sha256')
-    manifest = root / 'data/evidence' / f'{bundle_id}.sha256'
-    if entry.get('availability') == 'removed' or manifest.is_symlink() or _digest(digest) != file_sha256(manifest):
-        raise ValueError('The retained lineage evidence seal is missing or changed')
-    return (bundle, source_index.read_manifest(manifest)), digest
-
-
 def _retained_profile(lineage, raw, digest):
     path = lineage.path / 'profiles' / f'{digest}.json'
     _mkdir(path.parent)
@@ -366,7 +371,7 @@ def _retained_profile(lineage, raw, digest):
 
 
 def convert(run: Path, *, root: Path = boundary.ROOT, persistence_mode='native-exit-zero',
-            knowledge_root: Path | None = None, archive_refusal=False, advance=False) -> dict:
+            knowledge_root: Path | None = None, archive_refusal=False, advance=False, relocate=False) -> dict:
     """Offline conversion or post-supervision advancement from verified closed evidence."""
     root = root.resolve()
     runtime = root / '.runtime'
@@ -379,7 +384,7 @@ def convert(run: Path, *, root: Path = boundary.ROOT, persistence_mode='native-e
     lineage = Lineage(runtime, lineage_key(labels['world'], labels['lineage']))
     try:
         with lineage.paired():
-            return _convert_locked(lineage, run, root, raw, profile, persistence_mode, knowledge_root, advance)
+            return _convert_locked(lineage, run, root, raw, profile, persistence_mode, knowledge_root, advance, relocate)
     except (OSError, ValueError, KeyError, TypeError, ArithmeticError, sqlite3.Error,
             subprocess.SubprocessError, EvaluationError) as exc:
         if archive_refusal:
@@ -388,18 +393,22 @@ def convert(run: Path, *, root: Path = boundary.ROOT, persistence_mode='native-e
         raise
 
 
-def _convert_locked(lineage, run, root, raw, profile, mode, knowledge_root, advancing):
+def _convert_locked(lineage, run, root, raw, profile, mode, knowledge_root, advancing, relocate):
     session, labels = _digest(profile['session'], 32), profile['labels']
     admission = _integer(labels['admission'])
     manifest_digest = hashlib.sha256(raw).hexdigest()
     if raw != boundary._bytes(run / 'manifest.json') or mode not in MODES:
         raise ValueError('Predecessor manifest changed or selected persistence mode is invalid')
     versions = {MANIFEST_SCHEMA: (RECEIPT_SCHEMA, DRIVER_SCHEMA),
-                'campaign-run/14': ('campaign-receipt/7', 'player-driver/7'),
                 'campaign-run/15': ('campaign-receipt/7', 'player-driver/7')}
     if profile['schema'] not in versions:
         raise ValueError('Unsupported predecessor campaign schema for offline conversion')
     receipt_schema, driver_schema = versions[profile['schema']]
+    seal, seal_digest = source_index.evidence_seal(run, root)
+    if seal is not None:
+        for name in ('manifest.json', 'receipt.json', 'watch-terminal.json', 'source-index.json', 'session.sqlite3',
+                     'working-state-final.json', boundary.WORKING_STATE_PROVENANCE, boundary.FINGERPRINT):
+            source_index._sealed_file(run / name, seal)
     receipt = boundary._object(run / 'receipt.json', receipt_schema)
     if receipt.get('session') != session or not boundary._positive_wall(receipt.get('ended_wall')):
         raise ValueError('Predecessor receipt does not establish closure for the session')
@@ -411,7 +420,7 @@ def _convert_locked(lineage, run, root, raw, profile, mode, knowledge_root, adva
         spend_authorization.validate_ref(attached)
         ledger = spend_authorization.Ledger(lineage.runtime, attached['authorization_id'])
         keys = [attached[field] for field in spend_authorization.KEY_FIELDS if attached[field] is not None]
-        ledger.assert_settled(keys if advancing else None)
+        ledger.assert_settled(keys if advancing else None, lineage=lineage.key)
     normal_exit, operations = boundary._clean_stop(run, profile, receipt, driver_schema=driver_schema)
     if mode == 'native-exit-zero' and not normal_exit:
         raise ValueError('Lineage checkpoint requires normal native exit zero or explicit save-to-title')
@@ -421,10 +430,12 @@ def _convert_locked(lineage, run, root, raw, profile, mode, knowledge_root, adva
         if boundary._present(lineage.path / 'head.json'):
             raise
         current, previous = None, None
+    if relocate and (advancing or current is None or current['contracts'] != CONTRACTS):
+        raise ValueError('Relocation requires an existing current head for the same checkpoint')
     if current is not None:
         attached_id = current['spend_authorization']
         if attached_id is not None and attached_id != (attached or {}).get('authorization_id'):
-            spend_authorization.Ledger(lineage.runtime, attached_id).assert_settled()
+            spend_authorization.Ledger(lineage.runtime, attached_id).assert_settled(lineage=lineage.key)
         if advancing:
             ref = profile.get('lineage_head')
             if ref is None:
@@ -437,7 +448,7 @@ def _convert_locked(lineage, run, root, raw, profile, mode, knowledge_root, adva
             lineage.assert_unclaimed(previous)
             if current['last_clean_session']['session'] != session or current['admission'] != admission:
                 raise ValueError('Offline conversion cannot replace another clean lineage checkpoint')
-            if current['contracts'] == CONTRACTS:
+            if current['contracts'] == CONTRACTS and not relocate:
                 raise ValueError('Lineage already has a current checkpoint')
             if current['operational_notes'] is not None:
                 raise ValueError('This converter cannot preserve Operational Notes')
@@ -450,7 +461,12 @@ def _convert_locked(lineage, run, root, raw, profile, mode, knowledge_root, adva
     if mode == 'save-to-title':
         expected = run / boundary.EXPECTED_FINGERPRINT
         if boundary._present(expected):
-            if file_sha256(expected) != profile['initial_files'].get(str(expected)):
+            if seal is not None:
+                pins = [digest for path, digest in profile['initial_files'].items() if Path(path).name == expected.name]
+                valid = pins == [source_index._sealed_file(expected, seal)]
+            else:
+                valid = file_sha256(expected) == profile['initial_files'].get(str(expected))
+            if not valid:
                 raise ValueError('Save-to-title requires the frozen launch fingerprint')
             if boundary._object(expected, limit=64 * 1024 * 1024)['entries_sha256'] == fingerprint['entries_sha256']:
                 raise ValueError('Save-to-title refused: userdir fingerprint is unchanged from predecessor launch')
@@ -464,14 +480,6 @@ def _convert_locked(lineage, run, root, raw, profile, mode, knowledge_root, adva
     roots = source_index.roots_from_index(inherited)
     if any(entry['admission'] >= admission for entry in roots):
         raise ValueError('Predecessor source index contains non-ancestor admission')
-    seal, seal_digest = _seal_for(run, root)
-    if seal is not None:
-        bundle, hashes = seal
-        for name in ('manifest.json', 'receipt.json', 'watch-terminal.json', 'source-index.json',
-                     'working-state-final.json', boundary.WORKING_STATE_PROVENANCE, boundary.FINGERPRINT):
-            path = run / name
-            if hashes.get(path.relative_to(bundle).as_posix()) != file_sha256(path):
-                raise ValueError(f'{path}: artifact differs from sealed evidence')
     if current is not None and not advancing:
         clean = current['last_clean_session']
         if ((clean['manifest_sha256'], clean['receipt_sha256'], clean['watch_terminal_sha256'])
@@ -481,13 +489,14 @@ def _convert_locked(lineage, run, root, raw, profile, mode, knowledge_root, adva
             raise ValueError('Offline conversion evidence differs from the previous lineage head')
     if current is not None and advancing and roots != current['source_roots']:
         raise ValueError('Successor source index differs from the claimed lineage source roots')
+    roots = source_index.resolve_source_roots(labels['world'], labels['lineage'], roots, root=root)
     roots.append(dict(path=run.relative_to(root).as_posix(), provenance='sealed-evidence' if seal else 'closed-session',
                       session_id=session, admission=admission, evidence_manifest_sha256=seal_digest,
                       sources=dict(source_index.closed_source_rows(run, session, seal=seal, strict=True))))
-    source_index.index_from_roots(labels['world'], labels['lineage'], roots, root=root, verify_images=True)
+    source_index.index_from_roots(labels['world'], labels['lineage'], roots, root=root)
     if knowledge_root is None and current is not None and current['knowledge'] is not None:
         knowledge_root = root / current['knowledge']['root']
-    pin = _knowledge_pin(knowledge_root, root, run, session, operations)
+    pin = current['knowledge'] if relocate else _knowledge_pin(knowledge_root, root, run, session, operations)
     sequence = current['sequence'] if current else 0
     generation = current['generation'] + int(not advancing) if current else 1
     head = dict(schema=SCHEMA, world=labels['world'], lineage=labels['lineage'], lineage_key=lineage.key,
@@ -501,6 +510,20 @@ def _convert_locked(lineage, run, root, raw, profile, mode, knowledge_root, adva
                            provenance_sha256=file_sha256(run / boundary.WORKING_STATE_PROVENANCE)),
                 source_roots=roots, knowledge=pin, operational_notes=None, contracts=CONTRACTS,
                 spend_authorization=(attached or {}).get('authorization_id'))
+    if relocate:
+        clean, checkpoint = current['last_clean_session'], current['checkpoint']
+        old_run = root / clean['run_path']
+        if old_run != run:
+            relocated, _, _ = source_index.resolve_sealed_run(root, old_run, session)
+            if run != relocated:
+                raise ValueError('Relocation must select the indexed sealed copy of the deleted checkpoint')
+        expected_roots = source_index.resolve_source_roots(labels['world'], labels['lineage'],
+                                                           current['source_roots'], root=root)
+        if (head['last_clean_session'] != dict(clean, run_path=head['last_clean_session']['run_path'])
+                or head['checkpoint'] != dict(checkpoint, userdir_fingerprint_path=head['checkpoint']['userdir_fingerprint_path'])
+                or head['board'] != current['board'] or head['spend_authorization'] != current['spend_authorization']
+                or roots != expected_roots or (old_run == run and roots == current['source_roots'])):
+            raise ValueError('Relocation requires the exact same checkpoint and verified replacement source roots')
     _retained_profile(lineage, raw, manifest_digest)
     lineage._advance_locked(head, previous_sha256=previous, sequence=sequence)
     return head
@@ -515,10 +538,19 @@ def main(argv=None):
         command.add_argument('--knowledge-root', type=Path)
         command.add_argument('--persistence-mode', choices=sorted(MODES), default='native-exit-zero')
         command.add_argument('--archive-refusal', action='store_true')
+        if name == 'convert':
+            command.add_argument('--relocate', action='store_true')
+    key = commands.add_parser('key')
+    key.add_argument('--world', required=True)
+    key.add_argument('--lineage', required=True)
     args = parser.parse_args(argv)
     try:
-        print(json.dumps(convert(args.run, knowledge_root=args.knowledge_root, persistence_mode=args.persistence_mode,
-                                 archive_refusal=args.archive_refusal, advance=args.command == 'advance'), sort_keys=True))
+        if args.command == 'key':
+            print(lineage_key(args.world, args.lineage))
+        else:
+            print(json.dumps(convert(args.run, knowledge_root=args.knowledge_root, persistence_mode=args.persistence_mode,
+                                     archive_refusal=args.archive_refusal, advance=args.command == 'advance',
+                                     relocate=getattr(args, 'relocate', False)), sort_keys=True))
     except (OSError, ValueError, KeyError, TypeError, ArithmeticError, sqlite3.Error,
             subprocess.SubprocessError, EvaluationError) as exc:
         parser.exit(1, f'lineage_head: {exc}\n')

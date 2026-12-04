@@ -140,6 +140,7 @@ def run_campaign(directory: Path, *, require_userdir_fingerprint: bool=False) ->
     owner=OwnedTarget(directory,profile['session'],target,Path(profile['library']['path']),Path(profile['shared_lock']),deadline)
     runtime=memory=server=server_thread=None
     stopped=threading.Event();driver=None
+    custody_reserved=False
     fingerprint=None
     report=dict(schema=RECEIPT_SCHEMA,session=profile['session'],source_commit=profile['source_commit'],
                 started_wall=time.time(),outcome='incomplete',lineage_head=profile.get('lineage_head'),
@@ -172,6 +173,7 @@ def run_campaign(directory: Path, *, require_userdir_fingerprint: bool=False) ->
     previous={sig:signal.signal(sig,cancel) for sig in (signal.SIGINT,signal.SIGTERM)}
     try:
         owner.reserve()
+        custody_reserved=True
         board_bytes, board = read_board(directory / 'working-state.json')
         board_sha256 = hashlib.sha256(board_bytes).hexdigest()
         if board_sha256 != profile['files']['working-state.json']:
@@ -251,11 +253,13 @@ def run_campaign(directory: Path, *, require_userdir_fingerprint: bool=False) ->
         if driver is None:
             # Without a completed driver report, do not call an actor absent.
             # Before any actor directory exists, zero hosts were launched.
-            report['deciding_hosts_quiescent']=not (directory/'actors').exists()
+            report['deciding_hosts_quiescent']=not os.path.lexists(directory/'actors')
         report['ended_wall']=time.time();report['elapsed_seconds']=time.monotonic()-started
-        report['accounting']=accounting(profile,route,driver,(directory/'actors').exists())
+        report['accounting']=accounting(profile,route,driver,os.path.lexists(directory/'actors'))
         def write_receipt():
             receipt=directory/'receipt.json'
+            if profile.get('spend_authorization') is not None and not custody_reserved:
+                raise ValueError('An invocation without the package start cannot seal its spend receipt')
             if stopped.is_set():
                 report['outcome']='interrupted'
             if driver is not None:
@@ -269,7 +273,7 @@ def run_campaign(directory: Path, *, require_userdir_fingerprint: bool=False) ->
                     print(f'campaign_run: could not bind {FINGERPRINT} to receipt: {exc}',file=sys.stderr)
         attempt('receipt',write_receipt)
         spend = profile.get('spend_authorization')
-        if spend is not None and driver is not None and 'receipt_error' not in report:
+        if spend is not None and 'receipt_error' not in report:
             def settle_player():
                 ledger = spend_authorization.Ledger(Path(profile['shared_lock']).parent.parent, spend['authorization_id'])
                 ledger.settle_player(directory)

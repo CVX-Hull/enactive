@@ -156,6 +156,37 @@ def test_disabled_reflection_and_full_envelope_breach(tmp_path):
     assert ledger.status()['closed']
 
 
+@pytest.mark.parametrize('invalid', [None, 'driver', 'ended_wall', 'deciding_hosts_quiescent',
+                                    'spend_complete', 'reported_usd', 'observed_attempts', 'unpriced_requests'])
+def test_zero_actor_receipt_requires_exact_proof_and_settles_both_started_slices(tmp_path, invalid):
+    ledger, directory, route, profile = player_case(tmp_path)
+    ref = profile['spend_authorization']
+    rows = spend.player_requests(directory, profile, route, LINEAGE)
+    ledger.reserve_many(rows)
+    ledger.verify(rows, deadline=ref['deadline_utc'], start=True)
+    accounting = dict(spend_complete=True, reported_usd='0', observed_attempts=0, unpriced_requests=0,
+                      unpriced_request_usd='0.05', spend_limit_usd=profile['spend_limit_usd'])
+    receipt = dict(schema='campaign-receipt/8', session=profile['session'], ended_wall=91, driver=None,
+                   deciding_hosts_quiescent=True, spend_authorization=ref, accounting=accounting)
+    if invalid == 'driver':
+        (directory / 'driver.json').write_text('{}')
+    elif invalid in receipt:
+        receipt[invalid] = 0
+    elif invalid:
+        accounting[invalid] = {'spend_complete': False, 'reported_usd': '0.01',
+                               'observed_attempts': 1, 'unpriced_requests': 1}[invalid]
+    (directory / 'receipt.json').write_text(json.dumps(receipt))
+    if invalid:
+        with pytest.raises(ValueError, match='close-out proof|spend proof'):
+            ledger.settle_player(directory)
+        assert ledger.status()['pending_conservative_usd'] == '1'
+    else:
+        ledger.settle_player(directory)
+        ledger.settle_player(directory)
+        assert all((row['status'], row['charge'], row['started']) == ('settled', '0', 1)
+                   for row in ledger.status()['reservations'])
+
+
 def test_reflection_subcap_cannot_cut_into_player_finish_reserve(tmp_path):
     _, directory, route, profile = player_case(tmp_path)
     profile['reflection']['spend_cap_usd'] = '0.76'

@@ -123,6 +123,16 @@ same repository.
 Fresh session stores live under `.runtime/computer-sessions/`. A selected player
 journal may span fresh native-child sessions.
 
+The campaign tools keep the active clean checkpoint and its immutable
+`lineage-head/1` history under `.runtime/lineages/<key>/`. Preparing or releasing
+a successor claim uses the shared game lock before the lineage lock. A separate
+SQLite WAL ledger at `.runtime/spend-authorizations/<id>/ledger.sqlite3` holds the
+`spend-authorization/1` envelope and per-lane reservations. A frozen package
+binds its reservation keys and, for a successor, the claimed parent head.
+Player receipts and curator proxy close-outs settle the corresponding slices.
+See [clean-stop Resume](operations/campaign-run.md#clean-stop-resume) and
+[spend authorization](operations/campaign-run.md#spend-authorization).
+
 ## Action and recovery views
 
 ### What happens when the agent acts?

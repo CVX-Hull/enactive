@@ -346,7 +346,6 @@ def runner_spend(run, directory, config_path, config, runtime, authorization_id,
         ledger = spend_authorization.Ledger(runtime, ref['authorization_id'])
         row = spend_authorization.curator_request(run, directory, profile, config, key)
         deadline = ref['deadline_utc']
-        wall = profile['wall_seconds']
     else:
         if profile.get('lineage_head') is not None:
             raise ValueError('Resumed curator requires its frozen spend reservation')
@@ -354,9 +353,8 @@ def runner_spend(run, directory, config_path, config, runtime, authorization_id,
         deadline = ledger.status()['deadline_utc']
         row = (f'{session}-curator', 'curator', key, config['cap'],
                dict(directory=str(run), session=session, proxy_root=str(directory / 'sessions')))
-        wall = profile['wall_seconds']
-        ledger.reserve(*row, wall_seconds=wall)
-    ledger.verify([row], deadline=deadline, wall_seconds=wall, start=True)
+        ledger.reserve(*row)
+    ledger.verify([row], deadline=deadline, wall_seconds=0, start=True)
     return ledger, row[0], session
 
 
@@ -699,8 +697,13 @@ def finish_runner_spend(directory, spend):
 
     ledger, key, session = spend
     try:
-        atomic_sidecar(directory / 'spend-close.json',
-                       dict(schema='curator-spend-close/1', reservation_key=key, session=session), durable=True)
+        if directory != directory.resolve():
+            raise ValueError('Curator close-out directory must be canonical and symlink-free')
+        try:
+            atomic_sidecar(directory / 'spend-close.json',
+                           dict(schema='curator-spend-close/1', reservation_key=key, session=session), durable=True)
+        except FileExistsError:
+            pass  # settle checks the existing close-out against the bound admission
         ledger.settle(key)
         return True
     except (OSError, ValueError, sqlite3.Error, ArithmeticError) as exc:

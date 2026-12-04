@@ -69,11 +69,21 @@ snapshots and their digest links remain available for inspection.
 The converter verifies the sealed terminal and receipt, final Board and
 provenance, retained source index and closed source store, and the current userdir
 inventory under the shared preparation lock. It can read a retained
-`campaign-run/14` or `campaign-run/15` predecessor offline when the checkpoint,
+`campaign-run/15` or `campaign-run/16` predecessor offline when the checkpoint,
 Board, provenance, source and knowledge formats preserve their meaning. After
 conversion, use a current launch template when the old package cannot supply
 current launch inputs. Unsettled attached spend, unresolved delivery, missing
 checkpoint evidence or a hash mismatch blocks conversion. Native saves and sealed
 evidence retain their original bytes.
+
+When a live source root has been removed after sealing, conversion uses its
+session ID to find the indexed copy at `.runtime/evidence/BUNDLE/run`. The
+converter verifies the indexed SHA-256 manifest and the retained image hashes.
+For a current head, use `python -m tools.lineage_head convert --relocate --run RUN`
+with the sealed copy of the last clean run, or the same run if only ancestor
+roots moved. Use the head's existing persistence mode. Relocation requires
+the same session, manifest, receipt, watch
+terminal, Board, and checkpoint inventory. The head advances one generation
+and one sequence in a single compare-and-swap.
 
 [Operations index](../runbook.md).

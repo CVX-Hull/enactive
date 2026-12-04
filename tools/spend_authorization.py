@@ -7,10 +7,12 @@ from datetime import datetime, timedelta, timezone
 from decimal import Context, Decimal, Inexact
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
 import sqlite3
+import subprocess
 import time
 
 from harness.jsonio import canonical, strict_loads
@@ -284,41 +286,97 @@ class Ledger:
                 raise ValueError('Spend authorization has unsettled reservations')
             db.execute('UPDATE envelope SET closed = 1')
 
-    def assert_settled(self, keys=None):
-        status = self.status()
-        rows = {row['reservation_key']: row for row in status['reservations']}
-        if keys is not None and any(key not in rows for key in keys):
-            raise ValueError('Attached spend authorization is missing a required reservation')
-        if any(rows[key]['status'] == 'reserved' for key in (rows if keys is None else keys)):
-            raise ValueError('Attached spend authorization has open or unsettled reservations')
+    def assert_settled(self, keys=None, *, lineage=None):
+        if lineage is not None:
+            lineage_scope(lineage)
+        with self._transaction() as db:
+            self._envelope(db)
+            if keys is None:
+                rows = db.execute('SELECT status FROM reservation' if lineage is None else
+                                  'SELECT status FROM reservation WHERE lineage = ?',
+                                  () if lineage is None else (lineage,))
+            else:
+                rows = [self._row(db, key) for key in keys]
+                if any(row is None for row in rows):
+                    raise ValueError('Attached spend authorization is missing a required reservation')
+            if any(row['status'] == 'reserved' for row in rows):
+                raise ValueError('Attached spend authorization has open or unsettled reservations')
+
+    @staticmethod
+    def _release_unstarted(db, row, *, kind, evidence):
+        key = row['reservation_key']
+        if row['started'] != 0 or db.execute(
+                'SELECT 1 FROM proxy_session WHERE reservation_key = ? LIMIT 1', (key,)).fetchone():
+            raise ValueError(f'Spend reservation {key} already started')
+        if row['status'] == 'settled':
+            recorded = strict_loads(row['proof'])
+            if row['charge'] != '0' or (recorded.get('kind'), recorded.get('evidence')) != (kind, evidence):
+                raise ValueError(f'Conflicting release for spend reservation {key}')
+            return
+        proof = canonical(dict(kind=kind, evidence=evidence, released_wall=time.time()), sort_keys=True)
+        db.execute("UPDATE reservation SET status = 'settled', charge = '0', proof = ? WHERE reservation_key = ?",
+                   (proof, key))
+
+    def _release_package_unstarted(self, directory, profile, lineage, *, manifest_sha256, lanes=KEY_FIELDS,
+                                   allow_missing=False):
+        """Called after the lineage disposition has checked package custody under paired locks."""
+        ref = profile['spend_authorization']
+        validate_ref(ref)
+        with self._transaction() as db:
+            envelope = self._envelope(db)
+            if (ref['authorization_id'] != self.authorization_id or ref['deadline_utc'] != envelope['deadline_utc']):
+                raise ValueError('Release differs from the frozen authorization')
+            rows = [(field, self._row(db, ref[field])) for field in lanes if ref[field] is not None]
+            if allow_missing and all(row is None for _, row in rows):
+                return  # A prepared claim can survive a crash before the batch commits.
+            for field, row in rows:
+                if row is None or row['lineage'] != lineage or row['lane'] != field.split('_', 1)[0]:
+                    raise ValueError('Release names a missing or foreign reservation')
+                metadata = strict_loads(row['metadata'])
+                if (metadata.get('directory'), metadata.get('session')) != (str(directory), profile['session']):
+                    raise ValueError('Release differs from the bound package')
+                self._release_unstarted(db, row, kind='abandoned-unstarted', evidence=manifest_sha256)
 
     def settle_player(self, directory: Path):
         receipt, receipt_hash = read_proof(directory / 'receipt.json')
-        driver, driver_hash = read_proof(directory / 'driver.json')
         ref = receipt.get('spend_authorization')
         validate_ref(ref)
-        if (receipt.get('schema') != 'campaign-receipt/8' or driver.get('schema') != 'player-driver/8'
-                or receipt.get('driver') != driver or driver.get('spend_authorization') != ref
-                or driver.get('lineage_head') != receipt.get('lineage_head')
-                or ref['authorization_id'] != self.authorization_id or type(receipt.get('ended_wall')) not in (int, float)
-                or receipt['ended_wall'] <= 0 or receipt.get('deciding_hosts_quiescent') is not True):
+        ended = receipt.get('ended_wall')
+        if (receipt.get('schema') != 'campaign-receipt/8' or ref['authorization_id'] != self.authorization_id
+                or type(ended) not in (int, float) or not 0 < ended < math.inf
+                or receipt.get('deciding_hosts_quiescent') is not True):
             raise ValueError('Mismatched player close-out proof')
         accounting = receipt['accounting']
-        if not all(record.get('spend_complete') is True for record in (accounting, driver)):
+        if accounting.get('spend_complete') is not True:
             raise ValueError('Incomplete player spend proof; reservations remain pending')
         bound = money(accounting['unpriced_request_usd'])
-        reported, reflected = money(accounting['reported_usd']), money(driver['reflection_reported_usd'])
-        attempts, reflection_attempts = accounting['unpriced_requests'], driver['reflection_unpriced_requests']
-        if (reported != money(driver['reported_usd']) or attempts != driver['unpriced_requests']
-                or type(attempts) is not int or type(reflection_attempts) is not int
-                or not 0 <= reflection_attempts <= attempts or reflected > reported):
-            raise ValueError('Inconsistent player and reflection spend proof')
-        reflection = EXACT.add(reflected, EXACT.multiply(bound, Decimal(reflection_attempts)))
-        charge = EXACT.add(reported, EXACT.multiply(bound, Decimal(attempts)))
+        driver_path = directory / 'driver.json'
+        if receipt.get('driver') is None:
+            if (os.path.lexists(driver_path) or accounting.get('reported_usd') != '0'
+                    or any(type(accounting.get(field)) is not int or accounting[field] != 0
+                           for field in ('observed_attempts', 'unpriced_requests'))):
+                raise ValueError('Incomplete zero-actor spend proof; reservations remain pending')
+            charge = reflection = Decimal(0)
+            proof = receipt_hash
+        else:
+            driver, driver_hash = read_proof(driver_path)
+            if (driver.get('schema') != 'player-driver/8' or receipt['driver'] != driver
+                    or driver.get('spend_authorization') != ref or driver.get('lineage_head') != receipt.get('lineage_head')):
+                raise ValueError('Mismatched player close-out proof')
+            if driver.get('spend_complete') is not True:
+                raise ValueError('Incomplete player spend proof; reservations remain pending')
+            reported, reflected = money(accounting['reported_usd']), money(driver['reflection_reported_usd'])
+            attempts, reflection_attempts = accounting['unpriced_requests'], driver['reflection_unpriced_requests']
+            if (reported != money(driver['reported_usd']) or attempts != driver['unpriced_requests']
+                    or type(attempts) is not int or type(reflection_attempts) is not int
+                    or not 0 <= reflection_attempts <= attempts or reflected > reported):
+                raise ValueError('Inconsistent player and reflection spend proof')
+            reflection = EXACT.add(reflected, EXACT.multiply(bound, Decimal(reflection_attempts)))
+            charge = EXACT.add(reported, EXACT.multiply(bound, Decimal(attempts)))
+            proof = receipt_hash + ':' + driver_hash
         keys = [ref[key] for key in KEY_FIELDS[:2]]
         if keys[1] is None and reflection:
             raise ValueError('A disabled reflection lane reported spend')
-        proof = receipt_hash + ':' + driver_hash
         with self._transaction() as db:
             self._envelope(db)
             for key, lane in zip(keys, ('player', 'reflection')):
@@ -352,7 +410,7 @@ class Ledger:
             metadata = strict_loads(row['metadata'])
             if not path.is_relative_to(Path(metadata['proxy_root'])):
                 raise ValueError('Proxy close-out path is outside its bound reservation')
-            if row['lane'] == 'curator' and (Path(metadata['proxy_root']).parent / 'spend-close.json').exists():
+            if row['lane'] == 'curator' and os.path.lexists(Path(metadata['proxy_root']).parent / 'spend-close.json'):
                 raise ValueError('The curator spend slice has already closed')
             prior = db.execute('SELECT cap, charge FROM proxy_session WHERE reservation_key = ?', (key,)).fetchall()
             if total([amount, *(item['charge'] if item['charge'] is not None else item['cap'] for item in prior)]) > money(row['amount']):
@@ -405,6 +463,10 @@ class Ledger:
                 finish, runner_digest = read_proof(Path(metadata['proxy_root']).parent / 'spend-close.json')
                 if finish != dict(schema='curator-spend-close/1', reservation_key=key, session=metadata['session']):
                     raise ValueError('Mismatched curator admission close-out')
+                if not row['started']:
+                    self._envelope(db)
+                    self._release_unstarted(db, row, kind='abandoned-unstarted', evidence=runner_digest)
+                    return
             elif not sessions:
                 raise ValueError('No proxy close-out proof; reservation remains pending')
             proofs = [self._proxy_proof(session) for session in sessions]
@@ -446,10 +508,85 @@ def curator_request(directory, runner_dir, profile, config, lineage):
             dict(directory=str(directory), session=profile['session'], proxy_root=str(runner_dir / 'sessions')))
 
 
+def package_ref(ledger, session, *, reflection, curator):
+    return dict(schema=REF_SCHEMA, authorization_id=ledger.authorization_id,
+                deadline_utc=ledger.status()['deadline_utc'], player_reservation_key=f'{session}-player',
+                reflection_reservation_key=f'{session}-reflection' if reflection else None,
+                curator_reservation_key=f'{session}-curator' if curator else None)
+
+
+def reserve_package(directory: Path, authorization_id: str, *, curator_config: Path | None = None,
+                    root: Path | None = None) -> dict:
+    """Bind and reserve the exact slices for a fresh first admission."""
+    from tools import campaign_package, campaign_resume, lineage_head
+    from tools.curator_host import live_runner
+
+    root = campaign_package.ROOT if root is None else root.resolve()
+    runtime = root / '.runtime'
+    directory = campaign_resume._project_path(directory, root / campaign_resume.SESSIONS)
+    manifest = directory / 'manifest.json'
+    observed, digest = read_proof(manifest)
+    labels = observed['labels']
+    key = lineage_head.lineage_key(labels['world'], labels['lineage'])
+    with lineage_head.Lineage(runtime, key).paired():
+        if any(os.path.lexists(directory / name) for name in (
+                'started.json', 'session.sqlite3', 'native-process.json', 'watch-start.json',
+                'watch-terminal.json', 'receipt.json', 'driver.json', campaign_package.RUNNER_DIRECTORY)):
+            raise ValueError('Spend reservations require an unstarted package')
+        profile, route, _ = campaign_package.preflight(directory)
+        if read_proof(manifest)[1] != digest or profile != observed:
+            raise ValueError('Package changed before reservation')
+        if labels['admission'] != 1 or profile['lineage_head'] is not None:
+            raise ValueError('reserve-package requires an admission-1 package')
+        ledger = Ledger(runtime, authorization_id)
+        ref = profile['spend_authorization']
+        if ref is None:
+            ref = package_ref(ledger, profile['session'], reflection=profile['reflection'], curator=curator_config is not None)
+        if (ref['authorization_id'] != authorization_id
+                or (ref['curator_reservation_key'] is not None) != (curator_config is not None)):
+            raise ValueError('Requested authorization or curator lane differs from the frozen reference')
+        deadline = ledger.status()['deadline_utc']
+        if ref['deadline_utc'] != deadline:
+            raise ValueError('Spend authorization deadline differs from its frozen reference')
+        check_deadline(deadline, profile['wall_seconds'])
+        profile = dict(profile, spend_authorization=ref)
+        rows = player_requests(directory, profile, route, key)
+        if curator_config is not None:
+            frozen = directory / 'curator-runner-config.json'
+            data = campaign_resume._bytes(curator_config)
+            config = live_runner.read_config(curator_config, runtime)
+            if data != campaign_resume._bytes(curator_config):
+                raise ValueError('Curator configuration changed before reservation')
+            pin = hashlib.sha256(data).hexdigest()
+            initial = profile['initial_files']
+            if initial.get(str(frozen), pin) != pin or len(initial.keys() | {str(frozen)}) > 16:
+                raise ValueError('Curator configuration differs from the package or exceeds its initial-file limit')
+            if os.path.lexists(frozen):
+                if campaign_resume._bytes(frozen) != data:
+                    raise ValueError('Curator configuration differs from the existing frozen file')
+            else:
+                campaign_resume.atomic_sidecar(frozen, data, durable=True)
+            profile['initial_files'] = {**initial, str(frozen): pin}
+            rows.append(curator_request(directory, directory / campaign_package.RUNNER_DIRECTORY, profile, config, key))
+        if profile != observed:
+            # Publish the binding first. A crash leaves a package that requires the
+            # same reservation on retry and fails launch while any slice is missing.
+            campaign_resume.atomic_sidecar(manifest, profile, replace=True, durable=True)
+        reserved = ledger.reserve_many(rows, wall_seconds=profile['wall_seconds'])
+        if any(row['started'] or row['status'] != 'reserved' for row in reserved):
+            raise ValueError('Spend reservations require an unstarted package')
+        ledger.verify(rows, deadline=deadline, wall_seconds=profile['wall_seconds'])
+        return ref
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--runtime-root', type=Path, default=Path(__file__).resolve().parents[1] / '.runtime')
     commands = parser.add_subparsers(dest='command', required=True)
+    package = commands.add_parser('reserve-package')
+    package.add_argument('--package', required=True, type=Path)
+    package.add_argument('--authorization-id', required=True)
+    package.add_argument('--curator-config', type=Path)
     for command in ('create', 'status', 'reconcile', 'close'):
         sub = commands.add_parser(command)
         sub.add_argument('authorization_id')
@@ -469,7 +606,12 @@ def main(argv=None):
                                    args.envelope_finish_up_reserve_usd, args.deadline_utc, args.lineage)
         else:
             ledger = Ledger(args.runtime_root, args.authorization_id)
-            if args.command == 'close':
+            if args.command == 'reserve-package':
+                if args.runtime_root.resolve().name != '.runtime':
+                    raise ValueError('reserve-package uses the package checkout’s .runtime directory')
+                reserve_package(args.package, args.authorization_id, curator_config=args.curator_config,
+                                root=args.runtime_root.resolve().parent)
+            elif args.command == 'close':
                 ledger.close()
             elif args.command == 'reconcile':
                 if args.run is not None:
@@ -477,7 +619,7 @@ def main(argv=None):
                 else:
                     ledger.settle(args.reservation_key)
         print(json.dumps(ledger.status(), sort_keys=True))
-    except (OSError, ValueError, sqlite3.Error, KeyError, TypeError, ArithmeticError) as exc:
+    except (OSError, ValueError, sqlite3.Error, KeyError, TypeError, ArithmeticError, subprocess.SubprocessError) as exc:
         parser.exit(1, f'spend_authorization: {exc}\n')
     return 0
 

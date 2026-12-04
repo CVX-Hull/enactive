@@ -343,7 +343,7 @@ def lineage_state(tmp_path):
 
 
 def supervised_with_runner(tmp_path, monkeypatch, runner_code, *, configured=True, curator_drafts=(),
-                           curator_results=()):
+                           curator_results=(), proxy_state=None):
     """A supervised run whose curator runner child runs `runner_code` (None: its launch fails)."""
     profile = dict(session=SESSION, source_commit=COMMIT, wall_seconds=60, port=12345)
     monkeypatch.setattr(guard, 'preflight', lambda _: (profile, {'api_key_env': 'WATCH_TEST_KEY'}, {}))
@@ -352,6 +352,20 @@ def supervised_with_runner(tmp_path, monkeypatch, runner_code, *, configured=Tru
     run.mkdir()
     (run/'manifest.json').write_text('{}')
     config = runner_config(tmp_path, monkeypatch)
+    if proxy_state is not None:
+        from tests.test_spend_authorization import envelope, proxy_records
+        from tools import lineage_head, spend_authorization as spend
+
+        runtime = guard.ROOT / '.runtime'
+        ledger = envelope(runtime, limit='2')
+        profile['labels'] = dict(world='Forest', lineage='Survivor', admission=1)
+        profile['spend_authorization'] = spend.package_ref(ledger, SESSION, reflection=False, curator=True)
+        (run / 'curator-runner-config.json').write_bytes(config.read_bytes())
+        (run / 'manifest.json').write_text(json.dumps(profile))
+        runner_dir = run / 'curator-runner'
+        row = spend.curator_request(run, runner_dir, profile, {'cap': '1'},
+                                    lineage_head.lineage_key('Forest', 'Survivor'))
+        ledger.reserve(*row)
     launched, calls, closed = {}, [], []
     def launch(argv, **kwargs):
         if 'tools.campaign_run' in argv:
@@ -361,6 +375,16 @@ def supervised_with_runner(tmp_path, monkeypatch, runner_code, *, configured=Tru
             name = 'curator_runner'
             if runner_code is None:
                 raise OSError('synthetic runner spawn failure')
+            if proxy_state in ('closed', 'pending', 'runner-close'):
+                ledger.verify([row], deadline=profile['spend_authorization']['deadline_utc'], start=True)
+                path = runner_dir / 'sessions' / 'window'
+                ledger.start_proxy(row[0], path, '0.25')
+                proxy_records(path, '0.25', '0.14', settled=proxy_state != 'pending')
+                if proxy_state == 'runner-close':
+                    from tools.curator_host import live_runner
+
+                    assert live_runner.finish_runner_spend(runner_dir, (ledger, row[0], SESSION))
+                    os.utime(runner_dir / 'spend-close.json', (1000, 1000))
         else:
             name = 'viewer' if 'harness.viewer' in argv else 'gateway' if '--viewer-port' in argv else 'wake'
         calls.append((name, argv, kwargs))
@@ -525,6 +549,37 @@ def test_a_curator_runner_that_exits_early_or_cannot_start_never_ends_or_fails_t
         assert result['cleanup']['curator_runner']['exited_before_teardown'] is True
         assert result['cleanup']['curator_runner']['returncode'] == 3
     assert [name for name, _, _ in calls if name != 'curator_runner'] == ['custodian', 'viewer', 'gateway', 'wake']
+
+
+@pytest.mark.parametrize('proxy_state', ['unstarted', 'closed', 'pending', 'runner-close'])
+def test_supervisor_writes_reconcilable_spend_close_after_curator_crashes(tmp_path, monkeypatch, proxy_state):
+    from tools import spend_authorization as spend
+
+    run, result, _, _, _ = supervised_with_runner(tmp_path, monkeypatch, 'raise RuntimeError("crash")',
+                                                   proxy_state=proxy_state)
+    gate = result['cleanup']['curator_runner']
+    assert gate['process_absent'] and gate['group_absent']
+    assert result['reason'] == 'custodian_terminal'
+    ledger = spend.Ledger(guard.ROOT / '.runtime', 'test')
+    key = f'{SESSION}-curator'
+    close = run / 'curator-runner/spend-close.json'
+    assert json.loads(close.read_bytes()) == dict(schema='curator-spend-close/1', reservation_key=key, session=SESSION)
+    if proxy_state == 'pending':
+        assert not result['curator_spend_settled']
+        with pytest.raises(ValueError, match='incomplete'):
+            ledger.settle(key)
+        assert ledger.status()['pending_conservative_usd'] == '1'
+    else:
+        assert result['curator_spend_settled']
+        ledger.settle(key)
+        status = ledger.status()
+        assert status['pending_conservative_usd'] == '0'
+        assert status['settled_usd'] == ('0' if proxy_state == 'unstarted' else '0.14')
+        if proxy_state == 'unstarted':
+            [row] = status['reservations']
+            assert row['started'] == 0 and json.loads(row['proof'])['kind'] == 'abandoned-unstarted'
+        elif proxy_state == 'runner-close':
+            assert close.stat().st_mtime == 1000
 
 
 def test_without_a_curator_runner_nothing_is_created_and_the_launches_are_unchanged(tmp_path, monkeypatch):

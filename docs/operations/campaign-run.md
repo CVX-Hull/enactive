@@ -534,7 +534,9 @@ from its launch inventory. Both commands preserve native saves and refuse
 a Board, receipt, original source or live userdir that differs from recorded evidence.
 
 The lineage key is the first 32 hex characters of SHA-256 over canonical JSON
-`[world, lineage]`. Under `.runtime/lineages/KEY/`, `head.json` is the active
+`[world, lineage]`. Print it with
+`python -m tools.lineage_head key --world WORLD --lineage LINEAGE`.
+Under `.runtime/lineages/KEY/`, `head.json` is the active
 `lineage-head/1` and `heads/SEQUENCE.json` holds each immutable snapshot.
 Each head pins the prior digest, clean session, checkpoint inventory, final Board
 and provenance, normalized source roots, knowledge tag and uncovered operation count
@@ -564,6 +566,18 @@ the [first actor's closure note](../contracts/player-host.md#request-stability-a
 This addresses [R-REPEATED-INPUT and R-SAVE-LOSS](../risks.md#operating-risks) at the
 cost of an inventory recheck and one package-bound launch claim per checkpoint.
 
+Use `python -m tools.campaign_resume abandon --package SUCCESSOR` to release a
+claim after a failed preparation or a zero-actor launch. The command holds both
+locks and archives the original claim, any launch marker, and a disposition with
+its time, reason and evidence digest. An unstarted package must have no launch
+marker, `started.json`, `session.sqlite3` or `native-process.json`. The ledger
+releases its unstarted slices at $0 with an `abandoned-unstarted` audit.
+A zero-actor launch requires a sealed receipt that proves native absence,
+quiescent deciding hosts and revoked input authority, and a live userdir that
+matches the parent inventory byte for byte. Settle any attached curator slice
+using its [close-out proof](../contracts/curator.md#session-close-out).
+After abandonment, prepare a fresh successor from the same parent head.
+
 For supervised play, supply `--curator-runner` exactly when the package reserves a
 curator slice. The supplied configuration must match the frozen
 `curator-runner-config.json` byte for byte.
@@ -592,14 +606,40 @@ The player slice already includes `ending_reserve.usd`. Reflection reserves only
 its own sub-cap, which must fit alongside an unpriced request and the player ending
 reserve. The distinct envelope reserve remains outside all lane slices.
 
+For admission 1, construct the unstarted `campaign-run/16` package with explicit
+world and lineage labels, then bind the envelope and reserve the selected lanes
+before launching:
+
+```sh
+python -m tools.spend_authorization reserve-package \
+  --package .runtime/computer-sessions/FIRST --authorization-id AUTHORIZATION
+```
+
+The command reserves the player slice and the reflection sub-cap when enabled.
+Add `--curator-config CONFIG` to freeze the configuration as
+`FIRST/curator-runner-config.json` and reserve its cap in the same transaction.
+For supervision, pass that frozen file as `--curator-runner`. If the binding was
+published before an interruption or a reservation refusal, repeat the command
+with the same authorization and configuration after resolving the cause.
+Launch verifies every frozen slice against the ledger. Resume reserves its
+slices during preparation.
+
 Inspect exposure with `python -m tools.spend_authorization status AUTHORIZATION`.
 A crash or incomplete receipt leaves the full reserved amount pending across
 restarts. Use `reconcile AUTHORIZATION --run RUN` for sealed player and reflection
 close-out, or `reconcile AUTHORIZATION --reservation-key KEY` for a curator or
 grooming close-out after work ends. Settlement books all returned charges,
-including the conservative bound for recorded unpriced requests. If settled
-charges exceed the envelope, the ledger records the breach and blocks further
-admission. `close AUTHORIZATION` requires every reservation to be settled.
+including the conservative bound for recorded unpriced requests. A sealed
+zero-actor receipt settles started player and reflection slices at $0 when
+the deciding hosts are quiescent, accounting is complete with zero observed
+attempts, reported dollars and unpriced requests, and there is no driver file.
+After curator teardown, the supervisor supplies a missing `spend-close.json`
+once it has verified runner and process group absence. A curator slice that
+never started releases at $0 when it has no registered proxy sessions.
+If settled charges exceed the envelope, the ledger records the breach and blocks further
+admission. Switching envelopes and offline conversion check unresolved spend
+for the selected lineage. `close AUTHORIZATION` requires every reservation to
+be settled.
 This addresses [R-OVERSPEND](../risks.md#operating-risks) with one durable spend
 transaction per reservation or close-out, plus conservative pending exposure
 when the close-out cannot be verified.

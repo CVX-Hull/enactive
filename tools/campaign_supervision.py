@@ -26,6 +26,7 @@ from harness.computer.launch import close_group
 from harness.computer.protocol import read_json
 from harness.curator.knowledge import Repository
 from harness.evaluation.core.sources import RECEIPT_SCHEMA
+from harness.prepared_app import game_lock_path
 from harness.trace.stores import CURATOR_READ_LOCK, DRAIN_REQUEST, PLANNED_OUTCOMES, read_drain_request
 from tools import lineage_head, spend_authorization
 from tools.campaign_package import RUNNER_DIRECTORY, preflight  # the curator runner's own files, in the run directory
@@ -305,7 +306,8 @@ def run_supervised(directory: Path, *, runs: Path | None = None, popen=subproces
     if not secret:
         raise ValueError('Selected provider credential is unavailable; supply its environment variable '
                          'or map it to a keychain item in .runtime/credentials.json')
-    with (directory/'manifest.json').open('rb') as stream:
+    manifest_path = directory / 'manifest.json'
+    with manifest_path.open('rb') as stream:
         manifest_sha = hashlib.file_digest(stream, 'sha256').hexdigest()
     port = viewer_port()
     result = dict(schema='campaign-watch-terminal/4', session=profile['session'],
@@ -314,9 +316,19 @@ def run_supervised(directory: Path, *, runs: Path | None = None, popen=subproces
         viewer_port=port, children={}, cleanup={}, gateway_url=None, pause_reason=None,
         pause_reply_forwarded=False, terminal_coverage_verified=False, reason='startup_failed')
     # Exclusive reservation before any child. Even a partial reservation is inert forever.
-    write_new(directory/'watch-start.json', {**{k: result[k] for k in ('session', 'source_commit',
+    opening = {**{k: result[k] for k in ('session', 'source_commit',
         'manifest_sha256', 'started_wall', 'started_monotonic', 'viewer_port')},
-        'schema': 'campaign-watch-start/4'})
+        'schema': 'campaign-watch-start/4'}
+    if profile.get('labels', {}).get('admission') == 1:
+        # Share the launch-publication boundary with admission-1 reserve-package.
+        game = game_lock_path(ROOT / '.runtime')
+        game.parent.mkdir(parents=True, exist_ok=True)
+        with lineage_head.exclusive_lock(game, create=True):
+            if spend_authorization.read_proof(manifest_path) != (profile, manifest_sha):
+                raise ValueError('Manifest changed before supervised launch')
+            write_new(directory / 'watch-start.json', opening)
+    else:
+        write_new(directory / 'watch-start.json', opening)
     interrupted = False
     previous = {}
     handles = {}
@@ -507,6 +519,16 @@ def run_supervised(directory: Path, *, runs: Path | None = None, popen=subproces
             result['terminal_coverage_verified'] = False
         result['cleanup_verified'] = all(v.get('process_absent') is True and v.get('group_absent') is True
             for v in result['cleanup'].values() if v['launched'])
+        if runner_config is not None and spend is not None:
+            cleanup = result['cleanup']['curator_runner']
+            if not cleanup['launched'] or all(cleanup.get(field) is True for field in ('process_absent', 'group_absent')):
+                runner_dir = directory / RUNNER_DIRECTORY
+                try:
+                    runner_dir.mkdir(mode=0o700, exist_ok=True)
+                    result['curator_spend_settled'] = live_runner.finish_runner_spend(
+                        runner_dir, (ledger, spend['curator_reservation_key'], profile['session']))
+                except OSError as exc:
+                    result['curator_spend_close_error'] = type(exc).__name__
         result['ended_wall'] = clock.time(); result['ended_monotonic'] = clock.monotonic()
         try:
             with (directory/'manifest.json').open('rb') as stream:

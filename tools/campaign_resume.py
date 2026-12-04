@@ -22,6 +22,7 @@ FINGERPRINT = 'userdir-fingerprint.json'
 EXPECTED_FINGERPRINT = 'expected-userdir-fingerprint.json'
 WORKING_STATE_PROVENANCE = 'working-state-provenance.json'
 WORKING_STATE_PROVENANCE_SCHEMA = 'player-working-state-provenance/1'
+LAUNCH_ARTIFACTS = ('started.json', 'session.sqlite3', 'native-process.json')
 
 _STOP_SCHEMA = 'operator-stop-request/1'
 _FINGERPRINT_SCHEMA = 'userdir-fingerprint/1'
@@ -369,6 +370,60 @@ def _tail_gap(predecessor: Path, session: str, operations: list, coverage: dict,
     return dict(total_operations=len(operations), covered_operations=covered, uncovered_operations=len(operations) - covered)
 
 
+def abandon(package: Path, *, root: Path = ROOT) -> dict:
+    """Release a prepared successor or a proven zero-actor launch from its parent claim."""
+    from tools import campaign_package, lineage_head, spend_authorization
+
+    root = root.resolve()
+    runtime = root / '.runtime'
+    package = _project_path(package, root / SESSIONS)
+    manifest = package / 'manifest.json'
+    profile, manifest_digest = spend_authorization.read_proof(manifest)
+    labels = profile['labels']
+    ref = profile.get('lineage_head')
+    if profile.get('schema') != MANIFEST_SCHEMA or ref is None:
+        raise ValueError('Abandon requires a current successor package with a parent claim')
+    lineage_head.validate_ref(ref, world=labels['world'], lineage=labels['lineage'])
+    lineage = lineage_head.Lineage(runtime, ref['lineage_key'])
+    with lineage.paired():
+        if spend_authorization.read_proof(manifest)[1] != manifest_digest:
+            raise ValueError('Successor manifest changed before disposition')
+        head = lineage.require_claim(ref, profile['session'], package, manifest_sha256=manifest_digest)
+        claim = lineage._claim_path(ref['head_sha256'])
+        marker = claim.with_suffix('.launched.json')
+        receipt_path = package / 'receipt.json'
+        spend = profile['spend_authorization']
+        spend_authorization.validate_ref(spend)
+        ledger = spend_authorization.Ledger(runtime, spend['authorization_id'])
+        if not any(_present(path) for path in (marker, receipt_path, *(package / name for name in LAUNCH_ARTIFACTS))):
+            ledger._release_package_unstarted(package, profile, lineage.key, manifest_sha256=manifest_digest,
+                                              allow_missing=True)
+            reason, evidence = 'abandoned-unstarted', manifest_digest
+        else:
+            receipt, evidence = spend_authorization.read_proof(receipt_path)
+            if (receipt.get('driver') is not None or receipt.get('lineage_head') != ref
+                    or receipt.get('session') != profile['session'] or receipt.get('spend_authorization') != spend
+                    or not all(receipt.get(field) is True for field in (
+                        'native_absence_verified', 'deciding_hosts_quiescent', 'input_authority_revoked'))):
+                raise ValueError('Abandon requires a sealed zero-actor receipt and verified custody close-out')
+            if _present(marker) and _object(marker, limit=4096) != dict(claim_sha256=file_sha256(claim)):
+                raise ValueError('Launch marker differs from the durable claim')
+            fingerprint = _project_path(root / head['checkpoint']['userdir_fingerprint_path'], runtime)
+            lineage_head.verify_checkpoint(head, fingerprint, runtime / 'user', root=root)
+            ledger.settle_player(package)
+            curator_key = spend['curator_reservation_key']
+            if curator_key is not None:
+                runner_dir = package / campaign_package.RUNNER_DIRECTORY
+                if not _present(package / 'watch-start.json') and not _present(runner_dir):
+                    ledger._release_package_unstarted(package, profile, lineage.key, manifest_sha256=manifest_digest,
+                                                      lanes=('curator_reservation_key',))
+                else:
+                    ledger.settle(curator_key)
+            reason = 'abandoned-zero-actor'
+        record = lineage.archive_claim(ref['head_sha256'], reason, evidence=evidence)
+        return _object(record)
+
+
 def prepare_resume(args, *, root: Path = ROOT) -> dict:
     """Freeze one successor from the active lineage head and reserve its complete spend slice."""
     from contextlib import ExitStack
@@ -432,13 +487,9 @@ def prepare_resume(args, *, root: Path = ROOT) -> dict:
 
         authorization_id = args.spend_authorization
         if head['spend_authorization'] not in (None, authorization_id):
-            spend_authorization.Ledger(runtime, head['spend_authorization']).assert_settled()
+            spend_authorization.Ledger(runtime, head['spend_authorization']).assert_settled(lineage=key)
         ledger = spend_authorization.Ledger(runtime, authorization_id)
-        deadline = ledger.status()['deadline_utc']
-        ref = dict(schema=spend_authorization.REF_SCHEMA, authorization_id=authorization_id,
-                   deadline_utc=deadline, player_reservation_key=f'{session}-player',
-                   reflection_reservation_key=f'{session}-reflection' if profile['reflection'] else None,
-                   curator_reservation_key=f'{session}-curator' if config is not None else None)
+        ref = spend_authorization.package_ref(ledger, session, reflection=profile['reflection'], curator=config is not None)
         successor = dict(profile, session=session, labels=dict(profile['labels'], admission=head['admission'] + 1),
                          source_commit=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip(),
                          player_store=str(out / 'player.sqlite3'), experiment_overlay=None,
@@ -449,18 +500,24 @@ def prepare_resume(args, *, root: Path = ROOT) -> dict:
             override = getattr(args, field)
             if override is not None:
                 successor[field] = override
-        spend_authorization.check_deadline(deadline, successor['wall_seconds'])
+        spend_authorization.check_deadline(ref['deadline_utc'], successor['wall_seconds'])
         index = source_index.index_from_roots(args.world, args.lineage, head['source_roots'],
                                              root=root, verify_images=True)
-        initial_files = {name: digest for name, digest in profile['initial_files'].items()
-                         if Path(name).parent != template}
+        initial_files = {}
+        local_pins = (EXPECTED_FINGERPRINT, 'curator-runner-config.json')
         for name, sha in profile['initial_files'].items():
-            if Path(name).parent == template and Path(name).name not in (
-                    EXPECTED_FINGERPRINT, 'curator-runner-config.json'):
-                # Older profiles may pin retired per-admission artifacts. Current launch
-                # inputs must be external or explicitly frozen below.
-                if profile.get('lineage_head') is not None:
+            path = Path(name)
+            if path.parent == template:
+                if path.name not in local_pins and profile.get('lineage_head') is not None:
                     raise ValueError(f'Launch template contains an unsupported session-local pin: {name}')
+                continue
+            copied = template / path.name
+            if (template.is_relative_to(runtime / 'evidence') and path.name in local_pins
+                    and not copied.is_symlink() and copied.is_file() and file_sha256(copied) == sha):
+                # The sealed copy preserves the launch inputs, but its manifest
+                # still names the old live package's absolute pins.
+                continue
+            initial_files[name] = sha
 
         out.mkdir(mode=0o700, parents=True)
         try:
@@ -511,12 +568,19 @@ def prepare_resume(args, *, root: Path = ROOT) -> dict:
             if config is not None:
                 rows.append(spend_authorization.curator_request(out, out / campaign_package.RUNNER_DIRECTORY,
                                                                successor, config, key))
-            ledger.reserve_many(rows, wall_seconds=successor['wall_seconds'])
             sync_directory(out.parent)
-            lineage.claim(digest, session, claim_id, out, manifest_sha256=file_sha256(manifest))
+            manifest_digest = file_sha256(manifest)
+            lineage.claim(digest, session, claim_id, out, manifest_sha256=manifest_digest)
+            try:
+                ledger.reserve_many(rows, wall_seconds=successor['wall_seconds'])
+            except ValueError:
+                # Admission failed before committing any additions. Keep the claim
+                # as evidence and leave the parent available for a corrected package.
+                lineage.archive_claim(digest, 'reservation-refused', evidence=manifest_digest)
+                raise
         except BaseException:
-            # A durable claim is the publication point. Before it, a package
-            # cannot launch. Reserved dollars survive an ambiguous interruption.
+            # Preserve a published package after an ambiguous reservation outcome
+            # so abandon can reconcile it under the same locks.
             if not _present(lineage._claim_path(digest)):
                 shutil.rmtree(out)
             raise
@@ -534,6 +598,8 @@ def main(argv=None) -> int:
     stop = commands.add_parser('request-stop', help='request one bounded finish-up in an active admission')
     stop.add_argument('--run', type=Path, required=True)
     stop.add_argument('--reason', default='Operator requested finish-up')
+    release = commands.add_parser('abandon', help='archive a successor claim with zero-actor or unstarted proof')
+    release.add_argument('--package', type=Path, required=True)
     resume = commands.add_parser('resume', help='freeze one successor from the current lineage head')
     resume.add_argument('--world', required=True)
     resume.add_argument('--lineage', required=True)
@@ -546,7 +612,12 @@ def main(argv=None) -> int:
         resume.add_argument(f'--{field}', type=int)
     args = parser.parse_args(argv)
     try:
-        result = request_stop(args.run, args.reason) if args.command == 'request-stop' else prepare_resume(args)
+        if args.command == 'request-stop':
+            result = request_stop(args.run, args.reason)
+        elif args.command == 'abandon':
+            result = abandon(args.package)
+        else:
+            result = prepare_resume(args)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, ArithmeticError,
             RecursionError, sqlite3.Error, subprocess.SubprocessError, EvaluationError, ControlError) as exc:
         parser.exit(1, f'campaign_resume: {exc}\n')

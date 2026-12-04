@@ -662,6 +662,19 @@ already aborted before draft collection keeps its drafts and ages none.
 
 ## Session close-out
 
+For a reserved live curator slice, the runner seals `spend-close.json` as
+`curator-spend-close/1`, binding the session and reservation key. If the runner
+exits or crashes before writing it, the supervisor seals it after verifying
+absence of the runner and its owned process group. The supervisor also seals it
+if the runner never launched. An unstarted slice with zero registered proxy
+sessions releases at $0 with an `abandoned-unstarted` ledger record. A started
+slice settles only when every registered proxy has a verified, settled close-out;
+a missing or incomplete proxy close-out leaves the full slice pending.
+After the runner ends, `python -m tools.spend_authorization reconcile AUTHORIZATION
+--reservation-key KEY` can retry settlement from the sealed records.
+Reserve the live lane for the [first admission](../operations/campaign-run.md#spend-authorization)
+or during [Resume preparation](../operations/campaign-run.md#clean-stop-resume).
+
 When a sandbox result is available and reports no surviving process, the session runner
 collects `submissions/`, then collects `drafts/` and ages untouched active drafts (when
 not already aborted), then gates submissions in directory-name order, seals the record
