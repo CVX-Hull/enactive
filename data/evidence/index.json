@@ -2673,6 +2673,40 @@
       },
       "visibility": "private"
     },
+    "wave6-validation-1156-admission-01": {
+      "availability": "present",
+      "bytes": 23828661,
+      "cited_by": [
+        "docs/acceptance/2026-12-03-wave6-live-validation-1156.md"
+      ],
+      "files": 402,
+      "manifest_sha256": "8cc1ec962a47347f7e1541878b77dca1facac081e7443e027f06876865c8a797",
+      "note": "Sealed #1156 Admission 1 (wave6-validation-1156-a01, Waucousta, Morgan Hale, Actor 001, >24h survival, live curation v0->v6 across 4 advancing Flex windows with 0 deferrals, 13 intermediate #1141 commits, 12 reflections, normal_native_exit_zero: true, halted under Stop Rule 2 after player_finish cannot_continue caused clean Resume refusal) and curator-knowledge/6 store v0..v6",
+      "sources": {
+        "config": ".runtime/curator-configs/wave6-validation-1156-config.json@dbb5f096c72d388039ec6e080ca90f91817570ed",
+        "knowledge": ".runtime/knowledge/wave6-validation-1156/cdda@dbb5f096c72d388039ec6e080ca90f91817570ed",
+        "run": ".runtime/computer-sessions/wave6-validation-1156-a01@dbb5f096c72d388039ec6e080ca90f91817570ed"
+      },
+      "visibility": "private"
+    },
+    "wave6-validation-1156-campaign": {
+      "availability": "present",
+      "bytes": 2508034,
+      "cited_by": [
+        "docs/acceptance/2026-12-03-wave6-live-validation-1156.md"
+      ],
+      "files": 141,
+      "manifest_sha256": "14250736881a65a64489a5a8f0f1bddad1c28571be969105d15c568a11b60d0e",
+      "note": "Sealed #1156 campaign build, qualifications, curator-runner-config/3, cross-family prelaunch audit, operator note & live spectator probes 1-4, and evaluator SQLite record",
+      "sources": {
+        "build": ".runtime/computer-builds/dbb5f096c72d388039ec6e080ca90f91817570ed@dbb5f096c72d388039ec6e080ca90f91817570ed",
+        "config": ".runtime/curator-configs/wave6-validation-1156-config.json@dbb5f096c72d388039ec6e080ca90f91817570ed",
+        "evaluations": ".runtime/campaigns/wave6-validation-1156/evaluations@dbb5f096c72d388039ec6e080ca90f91817570ed",
+        "operator-note": ".runtime/campaigns/wave6-validation-1156/operator-note@dbb5f096c72d388039ec6e080ca90f91817570ed",
+        "prelaunch-review": ".runtime/campaigns/wave6-validation-1156/prelaunch-review@dbb5f096c72d388039ec6e080ca90f91817570ed"
+      },
+      "visibility": "private"
+    },
     "wilderness-delayed-memory-762": {
       "availability": "present",
       "bytes": 105395011,
