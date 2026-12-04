@@ -58,12 +58,19 @@ flowchart TB
   H -->|"Starts, sends sequential tool calls"| M
   M -.->|"HTTP with the actor's capability"| C
   L -->|"One session at a time"| X
+  D["Spend ledger, spend-authorization/1<br/>.runtime/spend-authorizations/ID/ledger.sqlite3"]
+  C -->|"Starts and settles player<br/>and reflection slices"| D
+  L -->|"Starts curator slice<br/>and registers proxies"| D
+  G -->|"Writes spend-close.json<br/>and settles curator slice"| D
 ```
 
 This diagram answers “Which process owns what in one supervised run, and which can
-spend or send input?” Boxes are processes and solid arrows are launches, calls or
+spend or send input?” Boxes are processes (and the SQLite WAL spend ledger) and solid arrows are launches, calls or
 signals as labelled; the dashed arrow is the MCP adapter's call back into the
-custodian. “Own group” is a process group of its own. The frames separate processes
+custodian. When a package attaches `spend-authorization/1`, the custodian starts
+and settles the player and reflection slices, the curator runner starts its slice
+and registers each proxy session, and the guardian writes `spend-close.json` and
+settles the curator slice after confirming runner teardown. “Own group” is a process group of its own. The frames separate processes
 whose unexpected loss ends the run from those whose exit does not. Only the custodian
 sends automated game input. Two processes call a
 paid model: the player host with the route key, and the curator runner's proxy with its
