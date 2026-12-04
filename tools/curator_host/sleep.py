@@ -223,10 +223,10 @@ def _ranges(lineage, head, selected):
     if not boundary._present(path):
         return path, [], []
     data = boundary._object(path, RANGES_SCHEMA, limit=64 * 1024 * 1024)
-    attempts = data.get('attempts', [])
-    if (set(data) - {'schema', 'ranges', 'attempts'} or not isinstance(data.get('ranges'), list)
-            or not isinstance(attempts, list)):
+    if (set(data) != {'schema', 'ranges', 'attempts'} or not isinstance(data['ranges'], list)
+            or not isinstance(data['attempts'], list)):
         raise ValueError('Invalid Sleep range index')
+    attempts = data['attempts']
     sleep_ids = set()
     for row in attempts:
         if (not isinstance(row, dict) or set(row) != {'sleep_id', 'sessions', 'admissions', 'disposition', 'reason',
@@ -307,15 +307,18 @@ def _sleep_totals(tokens, prior, delta):
                   rsi_tax_within_budget=complete and tokens['wake_usage_complete'] and budget > 0 and used <= budget)
 
 
-def _write_ranges(path, ranges, history, summary, delta, disposition, reason):
-    if delta['sleep_attempts'] or disposition == 'rejected':
+def _write_ranges(path, ranges, history, summary, delta, disposition, reason, *, record=None):
+    history = [row for row in history if row['sleep_id'] != summary['sleep_id']]
+    if record is None:
+        record = bool(delta['sleep_attempts'] or disposition == 'rejected')
+    if record:
         sessions, admissions = _range_identity(summary['wake_range'])
         history = [*history, dict(sleep_id=summary['sleep_id'], sessions=sessions, admissions=admissions,
                                   disposition=disposition, reason=reason, **delta)]
     boundary.atomic_sidecar(path, dict(schema=RANGES_SCHEMA, ranges=ranges, attempts=history), replace=True, durable=True)
 
 
-def _execute(args, lineage, out, runs, head, previous, summary, roots, range_path, ranges, history, delta,
+def _execute(args, lineage, out, runs, head, previous, summary, roots, range_path, ranges, history, delta, provisional,
              supplied_observations, supplied_transitions):
     tokens, gate, spend = (summary[key] for key in ('tokens', 'gate', 'spend'))
     sessions = set(summary['wake_range']['sessions'])
@@ -346,11 +349,18 @@ def _execute(args, lineage, out, runs, head, previous, summary, roots, range_pat
             return 'abstained', 'no_op_unchanged'
         if not transitions and not any(item.evidence for item in observations.values()):
             return 'abstained', 'noisy_or_unresolved_evidence'
+        # Durably stage an incomplete attempt before dispatch so Ctrl-C/SIGKILL cannot grant a fresh RSI budget.
+        pending = dict(sleep_tokens=0, sleep_attempts=1, sleep_retries=1 if retrying else 0,
+                       sleep_rejections=0, sleep_usage_complete=False)
+        _write_ranges(range_path, ranges, history, summary, pending, 'failed', 'sleep_attempt_interrupted', record=True)
+        provisional[0] = True
         candidate, reported, failure = sleep_model.propose(args.config, runtime=lineage.runtime, out=out,
             sleep_id=summary['sleep_id'], lineage_key=lineage.key, cap_usd=args.cap_usd,
             authorization_id=args.spend_authorization, token_budget=remaining_budget,
             seed=seed, observations=observations, transitions=transitions, spend=spend)
         attempts = [(count, rejected, bool(index)) for index, (count, rejected) in enumerate(reported)]
+        if failure == 'sleep_spend_unsettled' and not attempts:
+            attempts = [(None, True, False)]
         delta.update(_sleep_delta(attempts, retrying=retrying))
         _sleep_totals(tokens, prior, delta)
     if failure in ('sleep_spend_unsettled', 'sleep_spend_breached', 'sleep_model_failed'):
@@ -455,10 +465,11 @@ def consolidate(args, *, probe_observations=None, probe_transitions=()):
                        spend=dict(authorization_id=args.spend_authorization, reservation_key=None, lane='sleep',
                                   settlement_state='not_charged', cap_usd=None, spent_usd='0', spend_complete=True),
                        started_wall=started, ended_wall=None)
-        delta = _sleep_delta([])
+        delta, provisional = _sleep_delta([]), [False]
         try:
             disposition, reason = _execute(args, lineage, out, runs, head, previous, summary, roots,
-                                           range_path, ranges, history, delta, probe_observations, probe_transitions)
+                                           range_path, ranges, history, delta, provisional,
+                                           probe_observations, probe_transitions)
         except ERRORS as exc:
             print(f'sleep: {exc}', file=sys.stderr)
             disposition, reason = 'failed', 'sleep_consolidation_failed'
@@ -468,7 +479,7 @@ def consolidate(args, *, probe_observations=None, probe_transitions=()):
             if reason != 'frozen_manifest_mismatch' and not _recheck(runs, provenance):
                 disposition, reason = 'failed', 'frozen_manifest_mismatch'
         summary.update(disposition=disposition, reason=reason, ended_wall=time.time())
-        if disposition != 'published' and (delta['sleep_attempts'] or disposition == 'rejected'):
+        if disposition != 'published' and (delta['sleep_attempts'] or disposition == 'rejected' or provisional[0]):
             _write_ranges(range_path, ranges, history, summary, delta, disposition, reason)
         boundary.atomic_sidecar(out / 'sleep-summary.json', summary, durable=True)
         return summary

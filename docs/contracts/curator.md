@@ -531,17 +531,17 @@ cues show missing predecessor terms, carry-forward containment and key churn for
 Structural signals retain the `8,192` UTF-8 byte article-size cutoff and bibliographic coupling.
 Live trigger thresholds and the runner's clean-pass digest use work available to text-only
 hygiene. Findings awaiting observation or evidenced boundary review and changed-reading
-inspection cues are visible in the brief and excluded from live scheduling. Boundary grooming
-still requires clearing stale citations.
+inspection cues are visible in the brief and excluded from live scheduling.
 
 ### Live runner configuration
 
-Supervision, Resume and boundary grooming validate `curator-runner-config/3`.
+Supervision, Resume and [Sleep consolidation](../operations/curator-hosts.md#inter-session-sleep-consolidation)
+validate `curator-runner-config/3`.
 An attached live runner uses the frozen curator reservation for its admission cap.
 The Python runner registers each window or hygiene proxy before dispatch and
 settles the admission from verified proxy close-outs when the runner ends.
-[Boundary grooming](../operations/curator-hosts.md#post-admission-boundary-grooming)
-requires its own authorized slice.
+[Sleep consolidation](../operations/curator-hosts.md#inter-session-sleep-consolidation)
+requires its own authorized `lane: "sleep"` slice.
 Versions 1 and 2 are rejected. An omitted or `null` `flex_escalation` disables
 escalation. An object opts in and accepts only the positive integer fields
 `after_deferrals` (default 3), `cooldown_windows` (default and maximum 2), and

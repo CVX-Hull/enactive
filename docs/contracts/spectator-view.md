@@ -282,8 +282,10 @@ is `not_configured`, `available`, `other_run`, or why the file cannot be used
 `available` carries bounded `sleep_id`, `disposition` (`published`, `abstained`,
 `rejected`, `failed`), `reason`, closed `wake_range` identity, `provenance` digests
 (including `frozen_manifest_unchanged`), `tokens` (separate Wake foreground, reflection
-and curator totals, Sleep attempt/retry/rejection totals, completeness flags and
-`RSI Tax`), offline `wake_error_density` (with `compaction_trigger_fired` suppressed
+and curator totals with independent completeness flags `wake_usage_complete`,
+`wake_reflection_usage_complete` and `wake_curator_usage_complete`, Sleep
+attempt/retry/rejection totals, `sleep_usage_complete` and `RSI Tax`), offline
+`wake_error_density` (with `compaction_trigger_fired` suppressed
 whenever `complete` is false), and `spend` settlement state (`authorization_id`,
 `reservation_key`, `lane: "sleep"`, `settlement_state`, `spent_usd`, `spend_complete`).
 No filesystem path from the receipt is served, and ADR 008 read-only isolation and the

@@ -18,7 +18,10 @@ REJECTION_REASONS = frozenset((
     'temporal_anchor_conflict', 'step_153_counterexample_failed', 'neighboring_context_regression',
     'duplicate_rejected_fingerprint',
 ))
-_RESERVED = ('<<<', '>>>', 'non authoritative', 'operator contract')
+_BRACKET_MAP = str.maketrans({
+    '\u2039': '<', '\u3008': '<', '\u27e8': '<', '\u2329': '<', '\u00ab': '<',
+    '\u203a': '>', '\u3009': '>', '\u27e9': '>', '\u232a': '>', '\u00bb': '>',
+})
 _LINE_BREAKS = frozenset('\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029')
 
 
@@ -38,8 +41,12 @@ def _text(value, limit=None, *, rendered=False, reserved=False):
     if rendered and (_LINE_BREAKS.intersection(value) or any(c in value for c in '[]')):
         raise ValueError('Operational Notes render on one scoped line per record')
     if rendered or reserved:
-        normalized = re.sub(r'[\s_-]+', ' ', unicodedata.normalize('NFKC', value).casefold())
-        if any(marker in normalized for marker in _RESERVED):
+        folded = unicodedata.normalize('NFKC', value).casefold()
+        compact = ''.join(
+            ch for ch in folded if not ch.isspace() and unicodedata.category(ch) != 'Cf'
+        ).translate(_BRACKET_MAP)
+        alnum = ''.join(ch for ch in folded if ch.isalnum())
+        if '<<<' in compact or '>>>' in compact or 'nonauthoritative' in alnum or 'operatorcontract' in alnum:
             raise ValueError('Operational Notes contain a reserved fence or authority marker')
 
 

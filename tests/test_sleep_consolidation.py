@@ -217,7 +217,10 @@ def test_overlapping_sleep_retries_share_the_rsi_budget(wake, monkeypatch):
     candidate, context = proposal(wake, guidance='Patch the code.')
     _, runtime, lineage, _ = wake
     path = lineage.path / 'sleep-ranges.json'
-    put(path, {'schema': 'sleep-ranges/1', 'ranges': []})  # Old index without attempt rows.
+    put(path, {'schema': 'sleep-ranges/1', 'ranges': []})
+    with pytest.raises(ValueError, match='Invalid Sleep range index'):
+        sleep.consolidate(options(wake, 'missing-attempts', candidate=candidate), probe_observations=context)
+    put(path, {'schema': 'sleep-ranges/1', 'ranges': [], 'attempts': []})
     first = sleep.consolidate(options(wake, candidate=candidate, counts=[attempt(2)]), probe_observations=context)
     assert (first['disposition'], first['reason']) == ('rejected', 'deferred_rsi_mode_refused')
     assert first['tokens']['sleep_rejections'] == 1
@@ -266,6 +269,35 @@ def test_incomplete_overlapping_sleep_usage_blocks_unbudgeted_retries(wake, monk
     assert (result['disposition'], result['reason']) == ('abstained', 'prior_sleep_usage_incomplete')
     assert result['tokens'] == first['tokens']
     assert result['spend']['settlement_state'] == 'not_charged'
+
+
+def test_interrupted_sleep_model_attempt_blocks_unbudgeted_retries(wake, monkeypatch):
+    _, _, lineage, session = wake
+    _, context = proposal(wake)
+    path = lineage.path / 'sleep-ranges.json'
+
+    def interrupted(*_, **__):
+        raise KeyboardInterrupt('simulated interrupt')
+
+    monkeypatch.setattr(sleep_model, 'propose', interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        sleep.consolidate(options(wake, 'interrupted', auth='unused', config=Path('unused')),
+                          probe_observations=model_context(context))
+    index = read(path)
+    assert index['ranges'] == [] and len(index['attempts']) == 1
+    assert index['attempts'][0]['sessions'] == [session]
+    assert index['attempts'][0]['sleep_usage_complete'] is False
+    assert index['attempts'][0]['reason'] == 'sleep_attempt_interrupted'
+
+    def unexpected(*_, **__):
+        pytest.fail('Interrupted prior model attempt must abstain before dispatch or reservation')
+
+    monkeypatch.setattr(sleep_model, 'propose', unexpected)
+    retry = sleep.consolidate(options(wake, 'after-interrupt', auth='unused', config=Path('unused')),
+                              probe_observations=model_context(context))
+    assert (retry['disposition'], retry['reason']) == ('abstained', 'prior_sleep_usage_incomplete')
+    assert retry['tokens']['sleep_usage_complete'] is False
+    assert retry['spend']['settlement_state'] == 'not_charged'
 
 
 def test_failed_notes_cas_retains_usage_without_consolidating_the_range(wake, monkeypatch):
@@ -500,6 +532,11 @@ def test_deferred_modes_refuse_reworded_guidance(guidance):
     ('The flashlight was not yet lit.', 154, '6109', '001'),
     ('The cell phone was never once fully active.', 154, '6109', '001'),
     ('The phone is in the main pocket, so for quiet travel keep it off.', 154, '6109', '001'),
+    ("The flashlight wasn't on until step 160.", 150, '4431', '001'),
+    ("The phone didn't turn on until step 170.", 150, '4431', '001'),
+    ("The phone isn't lit.", 154, '6109', '001'),
+    ('The smartphone stayed off through step 170.', 154, '6109', '001'),
+    ('The flashlight was out through step 170.', 154, '6109', '001'),
 ])
 def test_wave_six_step_153_counterexample(guide, step, source, actor):
     session = sleep_gate.WAVE_SIX_SESSION

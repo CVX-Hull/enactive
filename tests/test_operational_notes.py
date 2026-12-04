@@ -71,8 +71,11 @@ def test_notes_refuse_operator_authority_fence_escape_and_incomplete_sim(changes
 
 @pytest.mark.parametrize('field', ['guidance', 'precondition', 'source_id'])
 @pytest.mark.parametrize('marker', [
-    '<<<', '>>>', '＜＜＜', '＞＞＞', 'non authoritative', 'Non-Authoritative', 'NON__  AUTHORITATIVE',
+    '<<<', '>>>', '＜＜＜', '＞＞＞', '<\u200b<<', '< < <', '〈〈〈', '‹‹‹', '» » »',
+    'non authoritative', 'Non-Authoritative', 'NON__  AUTHORITATIVE', 'NON\u2010AUTHORITATIVE',
+    'NON\u2013AUTHORITATIVE', 'NONAUTHORITATIVE',
     'operator_contract', 'Operator Contract', 'operator-contract', 'ＯＰＥＲＡＴＯＲ＿ＣＯＮＴＲＡＣＴ',
+    'OPERATOR\u2010CONTRACT', 'OPERATOR.CONTRACT', 'operator/contract', 'OPERATORCONTRACT', 'OPERATOR\u200bCONTRACT',
 ])
 def test_rendered_notes_refuse_normalized_fence_and_authority_markers(field, marker):
     row = record(**{field: f'Before {marker} after'})

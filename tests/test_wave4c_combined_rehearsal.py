@@ -264,7 +264,8 @@ def test_wave2_gate_host_evaluator_and_spectator_rehearsal(tmp_path, monkeypatch
                         frozen_manifest_before_sha256=digest, frozen_manifest_after_sha256=digest,
                         frozen_manifest_unchanged=True),
         tokens=dict(wake_foreground_tokens=10000, wake_reflection_tokens=200, wake_curator_tokens=400,
-                    wake_usage_complete=True, sleep_tokens=200, sleep_attempts=1, sleep_retries=0,
+                    wake_usage_complete=True, wake_reflection_usage_complete=True, wake_curator_usage_complete=True,
+                    sleep_tokens=200, sleep_attempts=1, sleep_retries=0,
                     sleep_rejections=0, sleep_usage_complete=True, rsi_tax_budget_tokens=499,
                     rsi_tax_ratio=0.02, rsi_tax_limit_ratio=0.05, rsi_tax_within_budget=True),
         wake_error_density=dict(complete=True, incomplete_reasons=[], error_tokens=40,
@@ -499,10 +500,7 @@ def test_combined_live_curator_and_sleep_consolidation_with_seatbelt_stand_in(tm
     assert viewer_summary['sleep_consolidation']['source_status'] == 'available'
     assert viewer_summary['sleep_consolidation']['disposition'] == 'published'
     assert summary['tokens']['wake_curator_usage_complete'] and summary['tokens']['wake_reflection_usage_complete']
-    assert viewer_summary['sleep_consolidation']['tokens'] == {
-        key: value for key, value in summary['tokens'].items()
-        if key not in ('wake_curator_usage_complete', 'wake_reflection_usage_complete')
-    }
+    assert viewer_summary['sleep_consolidation']['tokens'] == summary['tokens']
     assert viewer_summary['sleep_consolidation']['provenance']['operational_notes_after_sha256'] == summary['provenance']['operational_notes_after_sha256']
     viewer_curator = client.get(f'/api/view/run/{wake_session}/curator').json()
     assert viewer_curator['schema'] == 'spectator-view/6'

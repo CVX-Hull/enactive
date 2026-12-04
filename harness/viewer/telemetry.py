@@ -1201,7 +1201,8 @@ PROVENANCE_DIGESTS = ('lineage_head_before_sha256', 'lineage_head_after_sha256',
                       'operational_notes_after_sha256', 'frozen_manifest_after_sha256')
 TOKEN_COUNTS = ('wake_foreground_tokens', 'wake_reflection_tokens', 'wake_curator_tokens', 'sleep_tokens', 'sleep_attempts',
                 'sleep_retries', 'sleep_rejections', 'rsi_tax_budget_tokens')
-TOKEN_FLAGS = ('wake_usage_complete', 'sleep_usage_complete', 'rsi_tax_within_budget')
+TOKEN_FLAGS = ('wake_usage_complete', 'wake_reflection_usage_complete', 'wake_curator_usage_complete',
+               'sleep_usage_complete', 'rsi_tax_within_budget')
 
 
 def _sleep_projection(value) -> dict | None:

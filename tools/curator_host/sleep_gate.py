@@ -23,10 +23,12 @@ TRANSITION_STEP = re.compile(
     r'\b(?:first|earliest|began|transitioned|activated|turned on)\b[^.!?]{0,60}?'
     r'\b(?:step\s+|at\s+)(\d+)\b', re.IGNORECASE,
 )
-LIGHT_SUBJECT = re.compile(r'\b(?:phone|flashlight|cell\s*phone)\b')
+LIGHT_SUBJECT = re.compile(r'\b(?:\w*phone|flashlight|cell\s*phone)\b')
 LIGHT_WORD = re.compile(rf'{LIGHT_SUBJECT.pattern}|\b\w+\b')
-LIGHT_OFF = frozenset(('off', 'unlit', 'unpowered', 'inactive', 'dark', 'disabled'))
+LIGHT_OFF = frozenset(('off', 'out', 'unlit', 'unpowered', 'inactive', 'dark', 'disabled'))
 LIGHT_ON = frozenset(('on', 'lit', 'activated', 'active', 'enabled'))
+LIGHT_NEGATION = frozenset(('not', 'never', 'no', 'without'))
+LIGHT_CONTRACTION = re.compile(r"n['’]t\b")
 REPEATED_OFF = re.compile(r'\b(?:keep\s+it|stays|still|remains)\s+off\b')
 
 
@@ -78,6 +80,7 @@ def _matches(record, observations):
 
 
 def _light_claims(text):
+    text = LIGHT_CONTRACTION.sub(' not', text)
     prior = later = False
     for clause in re.split(r'[.!?;]', text):
         words = [match.group() for match in LIGHT_WORD.finditer(clause)]
@@ -89,7 +92,7 @@ def _light_claims(text):
                 if state in LIGHT_OFF:
                     prior = True
                 elif state in LIGHT_ON or (word == 'flashlight' and words[position:index] == ['activate', 'the']):
-                    if {'not', 'never'}.intersection(words[max(0, position - 4):position]):
+                    if LIGHT_NEGATION.intersection(words[max(0, position - 4):position]):
                         prior = True
                     else:
                         later = True
