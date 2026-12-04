@@ -348,10 +348,11 @@ test('a scrubbed frame shows the Board recorded at or before it, and a frame bef
         beforeAll: snapshotAt(onlyLater, 50),
         untimedSuccessor: snapshotAt(withUntimedSuccessor, 50),
         timedAfterUntimed: snapshotAt(withLaterTimed, 50),
+        untimedExcludeLatest: snapshotAt(withLaterTimed, null, b => b.version === 3),
         versionAtWall: versionAt(null, deliveries, 50),
       };
     });
-    assert.deepEqual(checked, {beforeAll: -1, untimedSuccessor: 1, timedAfterUntimed: 3, versionAtWall: 'v1'});
+    assert.deepEqual(checked, {beforeAll: -1, untimedSuccessor: 1, timedAfterUntimed: 3, untimedExcludeLatest: 3, versionAtWall: 'v1'});
     assert.deepEqual(page.problems, []);
   } finally { await page.close(); }
 
@@ -402,12 +403,20 @@ test('a scrubbed frame shows the Board recorded at or before it, and a frame bef
     assert.match(await flat(emptyPage, '[data-board-snapshots-omitted]'), /1 older lifecycle Board snapshot omitted for response size/);
     assert.equal(await emptyPage.$('[data-board-source]'), null);
     // Open Board on the newest Continuity commit (actor2 v4, different digest from conflictSha): reports unknown
-    // verification and falls back past the conflicting v4 digest to priorSha.
+    // verification and falls back past the conflicting v4 digest to priorSha — both timed and when wall is null.
     await emptyPage.click('#story-agenda');
     await S.until(emptyPage, () => document.querySelector('[data-board-commit]'));
     await emptyPage.click('[data-board-commit]');
     await S.until(emptyPage, () => document.querySelector('[data-board-focus]')?.innerText.includes('verification status is unknown'));
     assert.doesNotMatch(await flat(emptyPage, '[data-board-focus]'), /Opened from the Board commit/);
+    assert.equal(await flat(emptyPage, '[data-board-sha]'), priorSha);
+    // Untimed Continuity focus (wall: null) while live (asOf: null) also excludes the conflicting v4 digest.
+    await emptyPage.evaluate(async a2 => {
+      const {set, goLive} = await import('/app/data.js');
+      goLive();
+      set({boardFocus: {actor: a2, version: 4, wall: null, sha: 'c'.repeat(64), nonce: 999}});
+    }, actor2);
+    await S.until(emptyPage, sha => document.querySelector('[data-board-sha]')?.innerText === sha && !document.querySelector('[data-board-asof]'), priorSha);
     assert.equal(await flat(emptyPage, '[data-board-sha]'), priorSha);
     assert.deepEqual(emptyPage.problems, []);
   } finally { await emptyPage.close(); }

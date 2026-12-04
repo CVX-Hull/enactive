@@ -124,7 +124,10 @@ function BoardDiff({before, board}) {
  *  snapshot past the frame's time ends the search, while untimed successor openings are skipped rather than blocking
  *  later timed snapshots that predate the frame. */
 export function snapshotAt(snapshots, wall, exclude = null) {
-  if (typeof wall !== 'number') return snapshots.length - 1;
+  if (typeof wall !== 'number') {
+    for (let i = snapshots.length - 1; i >= 0; i -= 1) if (!exclude?.(snapshots[i])) return i;
+    return -1;
+  }
   let best = -1;
   for (let i = 0; i < snapshots.length; i += 1) {
     const board = snapshots[i];
@@ -158,9 +161,13 @@ function BoardSnapshots({run, handoff, asOf = null, focus = null, view = null}) 
   // omitted, fall back to the nearest verified Board at the clicked commit's own time rather than an unrelated playhead.
   const focused = focus ? snapshots.findIndex(item => item.source === 'commit' && item.actor === focus.actor
     && item.commit?.version === focus.version && (!focus.sha || item.working_state_sha256 === focus.sha)) : -1;
-  const isConflict = item => Boolean(focus?.sha && item.source === 'commit' && item.actor === focus.actor
-    && item.commit?.version === focus.version && item.working_state_sha256 !== focus.sha);
-  const focusFallback = focus && focused < 0 && typeof focus.wall === 'number' ? snapshotAt(snapshots, focus.wall, isConflict) : null;
+  const isConflict = focus && focused < 0 && focus.sha
+    ? item => item.source === 'commit' && item.actor === focus.actor
+      && item.commit?.version === focus.version && item.working_state_sha256 !== focus.sha
+    : null;
+  const focusFallback = focus && focused < 0
+    ? snapshotAt(snapshots, typeof focus.wall === 'number' ? focus.wall : asOf?.wall ?? null, isConflict)
+    : null;
   // A frame earlier than every verified snapshot has no Board: -1 is kept, never clamped to the first snapshot.
   const aligned = asOf && typeof asOf.wall === 'number' ? snapshotAt(snapshots, asOf.wall) : null;
   const pickedIndex = pickedKey === null ? -1 : snapshots.findIndex(item => snapshotKey(item) === pickedKey);
