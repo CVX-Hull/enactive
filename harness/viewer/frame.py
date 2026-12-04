@@ -23,7 +23,7 @@ class FrameSources:
     curator_results: tuple[tuple[str, Path], ...] = ()
     curator_sessions: tuple[tuple[str, Path], ...] = ()
     curator_runner_status: Path | None = None  # the curator runner's status.json, read at each request
-    curator_grooming: Path | None = None  # one boundary grooming receipt, shown only for the run it names
+    sleep_consolidation: Path | None = None  # one Sleep consolidation receipt, shown only for a run in its closed Wake range
     curator_drafts: tuple[tuple[str, Path], ...] = ()
 
 

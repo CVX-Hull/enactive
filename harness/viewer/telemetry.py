@@ -45,8 +45,9 @@ ENDPOINT_LIMIT = 50
 TRIGGER_LIMIT = 10
 MAX_POINTS = 2000
 MAX_CUTS = 1000
-GROOMING_SCHEMA = 'curator-boundary-grooming/2'
-GROOMING_STATUSES = ('completed', 'failed', 'skipped')
+SLEEP_SCHEMA = 'sleep-consolidation/1'
+SLEEP_DISPOSITIONS = frozenset(('published', 'abstained', 'rejected', 'failed'))
+SLEEP_SETTLEMENT_STATES = frozenset(('settled', 'pending', 'not_charged', 'unsettled'))
 UNKNOWN_ENDPOINT = 'unknown'
 #: `context-cut` outcomes as the host writes them, and as the view names them.
 CUT_OUTCOMES = {'cut': 'applied', 'held-back': 'held_back', 'applied': 'applied'}
@@ -1179,35 +1180,105 @@ def curator_spend(info: RunInfo) -> dict | None:
     return spend(info)
 
 
-def _grooming_text(value, limit=ID_LIMIT):
+def _sleep_text(value, limit=ID_LIMIT):
     text = identifier(value, limit)
     return text if text is not None and '/' not in text and chr(92) not in text else None
 
 
-def boundary_grooming(info: RunInfo, path: Path | None, *, groups: list[str] | None = None) -> dict:
-    """The configured boundary grooming receipt, for the run it names. Grooming runs after an admission ends and writes
-    outside its package, so without a receipt the run's own files say nothing of what it spent."""
-    from .curator_ops import index
+def _sleep_digest(value) -> bool:
+    return isinstance(value, str) and re.fullmatch(r'[0-9a-f]{64}', value, re.ASCII) is not None
 
-    blank = dict(source_status='not_configured', status=None, reason=None, spent_usd=None, spend_complete=None,
-        published_before=None, published_after=None, stale_records=None)
+
+def _sleep_ratio(value, positive=False) -> bool:
+    return type(value) in (int, float) and math.isfinite(value) and (value > 0 if positive else value >= 0)
+
+
+def _sleep_counts(value, keys) -> bool:
+    return isinstance(value, dict) and all(type(value.get(key)) is int and value[key] >= 0 for key in keys)
+
+
+PROVENANCE_DIGESTS = ('lineage_head_before_sha256', 'lineage_head_after_sha256', 'operational_notes_before_sha256',
+                      'operational_notes_after_sha256', 'frozen_manifest_after_sha256')
+TOKEN_COUNTS = ('wake_foreground_tokens', 'wake_reflection_tokens', 'wake_curator_tokens', 'sleep_tokens', 'sleep_attempts',
+                'sleep_retries', 'sleep_rejections', 'rsi_tax_budget_tokens')
+TOKEN_FLAGS = ('wake_usage_complete', 'sleep_usage_complete', 'rsi_tax_within_budget')
+
+
+def _sleep_projection(value) -> dict | None:
+    """The bounded projection of a `sleep-consolidation/1` receipt, or None where any field breaks the contract."""
+    if not isinstance(value, dict) or value.get('schema') != SLEEP_SCHEMA or value.get('disposition') not in SLEEP_DISPOSITIONS:
+        return None
+    sleep_id, reason = _sleep_text(value.get('sleep_id')), value.get('reason')
+    if sleep_id is None or (reason is not None and _sleep_text(reason) is None):
+        return None
+    wake = value.get('wake_range')
+    if not isinstance(wake, dict):
+        return None
+    sessions, admissions = wake.get('sessions'), wake.get('admissions')
+    if (not isinstance(sessions, list) or not 0 < len(sessions) <= LIST_LIMIT
+            or not all(isinstance(item, str) and re.fullmatch(r'[0-9a-f]{32}', item, re.ASCII) for item in sessions)
+            or not isinstance(admissions, list) or len(admissions) != len(sessions)
+            or not all(type(item) is int and item > 0 for item in admissions)
+            or any(a >= b for a, b in zip(admissions, admissions[1:]))
+            or wake.get('first_session') != sessions[0] or wake.get('last_session') != sessions[-1]
+            or wake.get('non_overlapping') is not True):
+        return None
+    provenance = value.get('provenance')
+    if (not isinstance(provenance, dict) or not _sleep_digest(provenance.get('frozen_manifest_before_sha256'))
+            or not all(provenance.get(key) is None or _sleep_digest(provenance[key]) for key in PROVENANCE_DIGESTS)
+            or type(provenance.get('frozen_manifest_unchanged')) is not bool):
+        return None
+    tokens = value.get('tokens')
+    if (not _sleep_counts(tokens, TOKEN_COUNTS) or not all(type(tokens.get(key)) is bool for key in TOKEN_FLAGS)
+            or not (tokens.get('rsi_tax_ratio') is None or _sleep_ratio(tokens['rsi_tax_ratio']))
+            or not _sleep_ratio(tokens.get('rsi_tax_limit_ratio'), True)):
+        return None
+    density = value.get('wake_error_density')
+    reasons = density.get('incomplete_reasons') if isinstance(density, dict) else None
+    if (not _sleep_counts(density, ('error_tokens', 'foreground_prompt_tokens'))
+            or type(density.get('complete')) is not bool or type(density.get('compaction_trigger_fired')) is not bool
+            or not isinstance(reasons, list) or len(reasons) > LIST_LIMIT or any(_sleep_text(item, 512) is None for item in reasons)
+            or not (density.get('density_ratio') is None or _sleep_ratio(density['density_ratio']))
+            or not _sleep_ratio(density.get('trigger_threshold'), True)):
+        return None
+    if not density['complete'] and (density['compaction_trigger_fired'] or density['density_ratio'] is not None):
+        return None
+    spend = value.get('spend')
+    if (not isinstance(spend, dict) or spend.get('lane') != 'sleep' or spend.get('settlement_state') not in SLEEP_SETTLEMENT_STATES
+            or type(spend.get('spend_complete')) is not bool
+            or not all(spend.get(key) is None or _sleep_text(spend[key]) is not None for key in ('authorization_id', 'reservation_key'))
+            or not (spend.get('spent_usd') is None or usd(spend['spent_usd']) is not None)):
+        return None
+    return dict(sleep_id=sleep_id, disposition=value['disposition'], reason=reason,
+        wake_range=dict(sessions=list(sessions), admissions=list(admissions), first_session=sessions[0], last_session=sessions[-1],
+                        non_overlapping=True),
+        provenance={key: provenance.get(key) for key in ('frozen_manifest_before_sha256', *PROVENANCE_DIGESTS)}
+                   | dict(frozen_manifest_unchanged=provenance['frozen_manifest_unchanged']),
+        tokens={key: tokens[key] for key in (*TOKEN_COUNTS, *TOKEN_FLAGS)}
+               | dict(rsi_tax_ratio=tokens.get('rsi_tax_ratio'), rsi_tax_limit_ratio=tokens['rsi_tax_limit_ratio']),
+        wake_error_density=dict(complete=density['complete'], incomplete_reasons=list(reasons),
+            error_tokens=density['error_tokens'], foreground_prompt_tokens=density['foreground_prompt_tokens'],
+            density_ratio=density.get('density_ratio'), trigger_threshold=density['trigger_threshold'],
+            compaction_trigger_fired=density['compaction_trigger_fired']),
+        spend=dict(authorization_id=spend.get('authorization_id'), reservation_key=spend.get('reservation_key'), lane='sleep',
+                   settlement_state=spend['settlement_state'],
+                   spent_usd=None if spend.get('spent_usd') is None else usd_text(usd(spend['spent_usd'])),
+                   spend_complete=spend['spend_complete']))
+
+
+def sleep_consolidation(info: RunInfo, path: Path | None) -> dict:
+    """The configured Sleep consolidation receipt, for a run in its closed Wake range. Sleep runs after the Wake range
+    closes and writes outside every run package; no filesystem path is projected."""
+    blank = dict(source_status='not_configured', sleep_id=None, disposition=None, reason=None, wake_range=None,
+        provenance=None, tokens=None, wake_error_density=None, spend=None)
     if path is None:
         return blank
     state, value = _document(read_file(path))
     if state != 'available':
         return dict(blank, source_status=state)
-    if (not isinstance(value, dict) or value.get('schema') != GROOMING_SCHEMA or value.get('status') not in GROOMING_STATUSES
-            or identifier(value.get('run')) is None or 'cost_usd' not in value
-            or (value['cost_usd'] is not None and usd(value['cost_usd']) is None)):
+    projected = _sleep_projection(value)
+    if projected is None:
         return dict(blank, source_status='unsupported')
-    # The receipt names the admission as the curator did; a run without curator sessions has only its own names.
-    groups = index(info).groups if groups is None else groups
-    if value['run'] not in {info.session, *(groups or [info.run])}:
+    if info.session not in projected['wake_range']['sessions']:
         return dict(blank, source_status='other_run')
-    amount = None if value['cost_usd'] is None else usd(value['cost_usd'])
-    proxy = value.get('proxy') if isinstance(value.get('proxy'), dict) else {}
-    closed = value['status'] == 'skipped' or (proxy.get('settled') is True and count(proxy.get('unsettled_requests')) == 0)
-    return dict(source_status='available', status=value['status'], reason=_grooming_text(value.get('reason')),
-        spent_usd=None if amount is None else usd_text(amount), spend_complete=amount is not None and closed,
-        published_before=_grooming_text(value.get('published_before'), 64), published_after=_grooming_text(value.get('published_after'), 64),
-        stale_records=value['stale_records'] if type(value.get('stale_records')) is int and value['stale_records'] >= 0 else None)
+    return dict(source_status='available', **projected)

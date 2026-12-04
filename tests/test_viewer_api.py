@@ -1,4 +1,4 @@
-"""The read-only spectator viewer (ADR008, spectator-view/5) over synthetic runs and a pure fake binding.
+"""The read-only spectator viewer (ADR008, spectator-view/6) over synthetic runs and a pure fake binding.
 
 Every route is exercised through Starlette's TestClient: schema, bounds, pagination, frame digest refusal, no
 write methods, Pause conditions (met and clear) and incremental live evaluation. These tests establish the API
@@ -153,7 +153,7 @@ def test_curator_draft_sources_page_by_manifest_snapshot(tmp_path):
     client = TestClient(create_app(Catalog(tmp_path / 'evaluation'), frame_sources=sources))
     route = '/api/view/curator-sources/drafts'
     labels = client.get('/api/view/curator-sources/draft-sources?limit=1').json()
-    assert labels == dict(schema='spectator-view/5', items=[dict(label='drafts')], total=2, next=1, limit=1)
+    assert labels == dict(schema='spectator-view/6', items=[dict(label='drafts')], total=2, next=1, limit=1)
     assert client.get('/api/view/curator-sources/draft-sources?after=1&limit=1').json()['items'] == [dict(label='other')]
     assert client.get(route, params=dict(source='unknown')).json()['error'] == 'unknown_source'
 
@@ -171,7 +171,7 @@ def test_curator_draft_sources_page_by_manifest_snapshot(tmp_path):
     params = dict(source='drafts', limit=2)
     response = client.get(route, params=params)
     first = response.json()
-    assert first['schema'] == 'spectator-view/5' and first['source_status'] == 'available'
+    assert first['schema'] == 'spectator-view/6' and first['source_status'] == 'available'
     assert first['total'] == 4 and first['next'] == 2 and first['limit'] == 2
     assert [(r['id'], r['bucket'], r['state']) for r in first['items']] == [('a-open', 'active', 'open'), ('z-stale', 'active', 'stale')]
     assert first['items'][0] == dict(id='a-open', bucket='active', state='open', untouched_sessions=2,
@@ -290,7 +290,7 @@ def test_every_json_route_has_the_schema_and_stays_bounded(archive):
         response = client.get(route)
         assert response.status_code == 200, (route, response.text[:200])
         assert response.headers['content-type'] == 'application/json'
-        assert response.json()['schema'] == API == 'spectator-view/5'
+        assert response.json()['schema'] == API == 'spectator-view/6'
         assert len(response.content) < MAX_BYTES
     assert client.get(f'/api/view/run/base1/summary').json()['session'] == session  # the directory name works too
     assert client.get('/api/view/run/nope/summary').status_code == 404
@@ -1523,57 +1523,98 @@ def test_curator_spend_is_unknown_and_never_zero_where_nothing_can_be_read(missi
     assert get() is None
 
 
-def grooming_receipt(run: str, **changes) -> dict:
-    value = dict(schema='curator-boundary-grooming/2', run=run, knowledge_root='/private/store', status='completed', reason=None, published_before='v31',
-        published_after='v33', stale_records=0, cap_usd='2.50', cost_usd='0.36140535', session_state='sealed', verdicts=[], sandbox={}, summary='boundary/x/summary.json',
-        proxy=dict(settled=True, unsettled_requests=0, charged_usd='0.36140535'))
+def sleep_receipt(sessions=(SESSION,), **changes) -> dict:
+    value = dict(schema='sleep-consolidation/1', sleep_id='c' * 32, world='w', lineage='l', lineage_key='k',
+        wake_range=dict(sessions=list(sessions), admissions=list(range(1, len(sessions) + 1)), first_session=sessions[0],
+                        last_session=sessions[-1], non_overlapping=True),
+        disposition='published', reason=None,
+        provenance=dict(lineage_head_before_sha256='1' * 64, lineage_head_after_sha256='2' * 64, operational_notes_before_sha256='3' * 64,
+            operational_notes_after_sha256=None, frozen_manifest_before_sha256='5' * 64, frozen_manifest_after_sha256='5' * 64,
+            frozen_manifest_unchanged=True),
+        tokens=dict(wake_foreground_tokens=1000, wake_reflection_tokens=200, wake_curator_tokens=300, wake_usage_complete=True,
+            sleep_tokens=40, sleep_attempts=2, sleep_retries=1, sleep_rejections=0, sleep_usage_complete=True,
+            rsi_tax_budget_tokens=75, rsi_tax_ratio=0.03, rsi_tax_limit_ratio=0.05, rsi_tax_within_budget=True),
+        wake_error_density=dict(complete=True, incomplete_reasons=[], error_tokens=10, foreground_prompt_tokens=400, density_ratio=0.025,
+            trigger_threshold=0.05, compaction_trigger_fired=False, actors_measured=1),
+        spend=dict(authorization_id='auth-1', reservation_key='res-1', lane='sleep', settlement_state='settled', cap_usd='1',
+            spent_usd='0.36140535', spend_complete=True),
+        gate=dict(passed=True), started_wall=1.0, ended_wall=2.0)
     return dict(value, **changes)
 
 
-def test_boundary_grooming_is_shown_only_from_a_configured_receipt_of_this_run(mission, tmp_path):
-    from harness.viewer.frame import FrameSources
+def test_sleep_consolidation_is_shown_only_from_a_configured_receipt_in_this_runs_wake_range(mission, tmp_path):
     client, directory, _, _ = mission
-    absent = client.get('/api/view/run/mission/summary').json()['boundary_grooming']
-    assert absent == dict(source_status='not_configured', status=None, reason=None, spent_usd=None, spend_complete=None, published_before=None,
-        published_after=None, stale_records=None)
-    receipt = tmp_path / 'grooming-summary.json'
-    attached = TestClient(create_app(client.app.state.catalog, frame_sources=FrameSources(curator_grooming=receipt)))
-    get = lambda: attached.get('/api/view/run/mission/summary').json()['boundary_grooming']
+    absent = client.get('/api/view/run/mission/summary').json()['sleep_consolidation']
+    assert absent == dict(source_status='not_configured', sleep_id=None, disposition=None, reason=None, wake_range=None, provenance=None,
+        tokens=None, wake_error_density=None, spend=None)
+    assert 'boundary_grooming' not in client.get('/api/view/run/mission/summary').json()
+    receipt = tmp_path / 'sleep-summary.json'
+    attached = TestClient(create_app(client.app.state.catalog, frame_sources=FrameSources(sleep_consolidation=receipt)))
+    get = lambda: attached.get('/api/view/run/mission/summary').json()['sleep_consolidation']
     assert get() == dict(absent, source_status='missing')
-    (directory.parent / 'grooming-summary.json').write_text(json.dumps(grooming_receipt('admission-a')))     # a neighbour is never looked for
-    (directory.parent / 'grooming').mkdir()
-    (directory.parent / 'grooming' / 'grooming-summary.json').write_text(json.dumps(grooming_receipt('admission-a')))
+    (directory.parent / 'sleep-summary.json').write_text(json.dumps(sleep_receipt()))     # a neighbour is never looked for
     assert get() == dict(absent, source_status='missing')
-    receipt.write_text(json.dumps(grooming_receipt('admission-a')))       # the admission's name under curator-runner/sessions
-    assert get() == dict(source_status='available', status='completed', reason=None, spent_usd='0.36140535', spend_complete=True,
-        published_before='v31', published_after='v33', stale_records=0)
-    assert '/private/store' not in attached.get('/api/view/run/mission/summary').text
-    receipt.write_text(json.dumps(grooming_receipt(SESSION)))
-    assert get()['source_status'] == 'available'
-    for other in ('admission-z', 'mission'):     # a directory name that the curator did not use is not this admission's
-        receipt.write_text(json.dumps(grooming_receipt(other)))
-        assert get() == dict(absent, source_status='other_run'), other
-    for changes, complete, spent in ((dict(status='failed', reason='proxy-unsettled', proxy=dict(settled=False, unsettled_requests=1)), False, '0.36140535'),
-                                     (dict(status='failed', reason='error', cost_usd=None, proxy=None), False, None),
-                                     (dict(status='skipped', reason='no-published-admission', cost_usd='0', proxy=None), True, '0')):
-        receipt.write_text(json.dumps(grooming_receipt('admission-a', **changes)))
-        assert (get()['spend_complete'], get()['spent_usd'], get()['status']) == (complete, spent, changes['status'])
+    receipt.write_text(json.dumps(sleep_receipt(sessions=('b' * 32, SESSION))))
+    shown = get()
+    assert shown == dict(source_status='available', sleep_id='c' * 32, disposition='published', reason=None,
+        wake_range=dict(sessions=['b' * 32, SESSION], admissions=[1, 2], first_session='b' * 32, last_session=SESSION, non_overlapping=True),
+        provenance=dict(lineage_head_before_sha256='1' * 64, lineage_head_after_sha256='2' * 64, operational_notes_before_sha256='3' * 64,
+            operational_notes_after_sha256=None, frozen_manifest_before_sha256='5' * 64, frozen_manifest_after_sha256='5' * 64,
+            frozen_manifest_unchanged=True),
+        tokens=dict(wake_foreground_tokens=1000, wake_reflection_tokens=200, wake_curator_tokens=300, wake_usage_complete=True,
+            sleep_tokens=40, sleep_attempts=2, sleep_retries=1, sleep_rejections=0, sleep_usage_complete=True,
+            rsi_tax_budget_tokens=75, rsi_tax_ratio=0.03, rsi_tax_limit_ratio=0.05, rsi_tax_within_budget=True),
+        wake_error_density=dict(complete=True, incomplete_reasons=[], error_tokens=10, foreground_prompt_tokens=400, density_ratio=0.025,
+            trigger_threshold=0.05, compaction_trigger_fired=False),
+        spend=dict(authorization_id='auth-1', reservation_key='res-1', lane='sleep', settlement_state='settled',
+            spent_usd='0.36140535', spend_complete=True))
+    assert str(tmp_path) not in attached.get('/api/view/run/mission/summary').text
+    curator = attached.get('/api/view/run/mission/curator').json()
+    assert curator['sleep_consolidation'] == shown and 'grooming' not in curator
+    receipt.write_text(json.dumps(sleep_receipt(sessions=('d' * 32,))))        # a closed Wake range that excludes this run
+    assert get() == dict(absent, source_status='other_run')
+    # An incomplete Wake error density shows as incomplete and never fires the trigger.
+    incomplete = dict(sleep_receipt()['wake_error_density'], complete=False, incomplete_reasons=['x: missing_actor_trace'], density_ratio=None)
+    receipt.write_text(json.dumps(sleep_receipt(wake_error_density=incomplete)))
+    assert get()['wake_error_density'] == dict(complete=False, incomplete_reasons=['x: missing_actor_trace'], error_tokens=10,
+        foreground_prompt_tokens=400, density_ratio=None, trigger_threshold=0.05, compaction_trigger_fired=False)
+    base = sleep_receipt()
+    def changed(**fields):
+        return dict(base, **{key: dict(base[key], **value) if isinstance(value, dict) else value for key, value in fields.items()})
     for text, status in (('{"schema":', 'malformed'), ('', 'empty'), ('[]', 'unsupported'),
-                         (json.dumps(grooming_receipt('admission-a', schema='curator-boundary-grooming/1')), 'unsupported'),
-                         (json.dumps(grooming_receipt('admission-a', cost_usd=-1)), 'unsupported'), (json.dumps(grooming_receipt('admission-a', status='x')), 'unsupported')):
+                         (json.dumps(dict(base, schema='curator-boundary-grooming/2')), 'unsupported'),
+                         (json.dumps(changed(disposition='x')), 'unsupported'),
+                         (json.dumps(changed(sleep_id='a/b')), 'unsupported'),
+                         (json.dumps(changed(reason='a\\b')), 'unsupported'),
+                         (json.dumps(changed(wake_range=dict(admissions=[2, 1]))), 'unsupported'),
+                         (json.dumps(changed(wake_range=dict(sessions=['short']))), 'unsupported'),
+                         (json.dumps(changed(wake_range=dict(non_overlapping=False))), 'unsupported'),
+                         (json.dumps(changed(provenance=dict(frozen_manifest_before_sha256='zz'))), 'unsupported'),
+                         (json.dumps(changed(tokens=dict(sleep_tokens=-1))), 'unsupported'),
+                         (json.dumps(changed(tokens=dict(rsi_tax_limit_ratio=0))), 'unsupported'),
+                         (json.dumps(changed(wake_error_density=dict(complete=False, compaction_trigger_fired=True, density_ratio=None))), 'unsupported'),
+                         (json.dumps(changed(wake_error_density=dict(complete=False, density_ratio=0.1))), 'unsupported'),
+                         (json.dumps(changed(wake_error_density=dict(incomplete_reasons=['/private/x']))), 'unsupported'),
+                         (json.dumps(changed(spend=dict(lane='curator'))), 'unsupported'),
+                         (json.dumps(changed(spend=dict(settlement_state='x'))), 'unsupported'),
+                         (json.dumps(changed(spend=dict(reservation_key='/private/key'))), 'unsupported'),
+                         (json.dumps(changed(spend=dict(spent_usd='-1'))), 'unsupported')):
         receipt.write_text(text)
-        assert get() == dict(absent, source_status=status), text[:40]
+        assert get() == dict(absent, source_status=status), text[:60]
 
 
-def test_the_viewer_command_passes_the_grooming_receipt(monkeypatch, tmp_path):
+def test_the_viewer_command_passes_the_sleep_consolidation_receipt_and_rejects_the_retired_flag(monkeypatch, tmp_path):
     from harness.viewer import __main__ as command
     seen = {}
     monkeypatch.setattr(command, 'create_app', lambda catalog, evaluator, **options: seen.update(options))
     monkeypatch.setattr(command.uvicorn, 'run', lambda *a, **k: None)
-    command.main(['--root', str(tmp_path), '--curator-grooming', str(tmp_path / 'receipt.json')])
-    assert seen['frame_sources'].curator_grooming == tmp_path / 'receipt.json'
+    command.main(['--root', str(tmp_path), '--sleep-consolidation', str(tmp_path / 'receipt.json')])
+    assert seen['frame_sources'].sleep_consolidation == tmp_path / 'receipt.json'
     command.main(['--root', str(tmp_path)])
-    assert seen['frame_sources'].curator_grooming is None
+    assert seen['frame_sources'].sleep_consolidation is None
+    with pytest.raises(SystemExit):
+        command.main(['--root', str(tmp_path), '--curator-grooming', str(tmp_path / 'receipt.json')])
+    assert not hasattr(FrameSources(), 'curator_grooming')
 
 
 def test_the_viewer_command_parses_repeatable_draft_source_labels(monkeypatch, tmp_path):
@@ -2028,7 +2069,7 @@ def test_delivered_knowledge_shows_graph_flags_and_kinds_and_never_reads_private
     assert response.status_code == 200 and 'delivered' in opened and not any(private(p) for p in opened)
     assert 'farm-north' not in response.text and 'session_aliases' not in response.text
     body = response.json()
-    assert body['schema'] == 'spectator-view/5' and body['scope_counts'] == dict(world=3, game=3, unrecorded=0)
+    assert body['schema'] == 'spectator-view/6' and body['scope_counts'] == dict(world=3, game=3, unrecorded=0)
     assert body['statement_kind_counts'] == dict(state=2, observation=3, inference=1)
     assert body['history']['replaced']['tank-reading'] == dict(reason='changed', by=['tank-full'], by_omitted=0, premise='stale')
     assert body['tag_counts'] == [dict(tag='camp', count=4), dict(tag='fire', count=4), dict(tag='water', count=4)]
@@ -2165,7 +2206,7 @@ def test_sealed_campaign_run_12_snapshot_hash_is_unavailable(tmp_path, session, 
     client = TestClient(create_app(Catalog(tmp_path/'root', (tmp_path/'runs',), data_dir=data_directory(tmp_path))))
     url = f'/api/view/run/{session}'
     value = client.get(f'{url}/knowledge', params=dict(actor=actor)).json()
-    assert value['schema'] == 'spectator-view/5' and value['snapshot_status'] == 'hash_unavailable' and value['snapshot'] is None
+    assert value['schema'] == 'spectator-view/6' and value['snapshot_status'] == 'hash_unavailable' and value['snapshot'] is None
     call = value['calls'][0]
     assert call['returned_ids'] == ['fact-a'] and call['returned_hits'] == [] and call['returned_hits_omitted'] == 0
     host = client.get(f'{url}/summary').json()['host_telemetry']
@@ -2893,10 +2934,10 @@ def test_v4_run_curator_filters_lineage_and_withholds_unlisted_session_fields(mi
         draft = draft_manifest(name)
         draft['provenance']['sessions'] = [session]
         write_draft(drafts, 'drafts', draft)
-    grooming = tmp_path / 'grooming.json'
-    grooming.write_text(json.dumps(grooming_receipt('admission-a', stale_records=4)))
+    sleep = tmp_path / 'sleep-summary.json'
+    sleep.write_text(json.dumps(sleep_receipt(sleep_id='d' * 32)))
     client = TestClient(create_app(client.app.state.catalog, frame_sources=FrameSources(
-        curator_results=(('gate', gate),), curator_drafts=(('drafts', drafts),), curator_grooming=grooming)))
+        curator_results=(('gate', gate),), curator_drafts=(('drafts', drafts),), sleep_consolidation=sleep)))
     url = '/api/view/run/mission'
     calls = []
     compact = curator_ops._compact
@@ -2909,7 +2950,7 @@ def test_v4_run_curator_filters_lineage_and_withholds_unlisted_session_fields(mi
     payload = client.get(f'{url}/curator')
     data = payload.json()
     assert payload.status_code == 200 and hidden not in payload.text and '"record"' not in payload.text
-    assert data['schema'] == API and data['grooming']['stale_records'] == 4
+    assert data['schema'] == API and data['sleep_consolidation']['sleep_id'] == 'd' * 32
     assert data['runner']['status']['status_schema'] == 'curator-runner-status/2'
     assert data['runner']['status']['limits'] == limits and data['runner']['status']['current']['session_kind'] == 'hygiene'
     assert data['runner']['status']['failures'] == dict(sessions=2, snapshots=1, hygiene=1, flex_deferrals=2)

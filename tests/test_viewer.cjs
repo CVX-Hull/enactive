@@ -97,7 +97,7 @@ for (const width of [1440, 1160]) {
       assert.equal(bar.clipped, false, 'no pill is cut off');
       assert.equal(await page.$eval('#runpick', s => getComputedStyle(s).whiteSpace), 'nowrap');
       assert.deepEqual(await page.$$eval('#runpick optgroup', g => g.map(x => x.label)), ['Lineage reflection-aid', 'Lineage ceiling-line']);
-      assert.match(await page.$eval('#pill-spend', n => n.title), /^Loop spend \$\d\.\d\d \(partial\)\. Player \+ reflection \$\d\.\d\d of a \$5\.00 limit\. Player \+ reflection: \$\d\.\d\d · Curator ingestion: \$0\.98 · Interleaved hygiene: \$0\.25 · Boundary grooming: unavailable$/);
+      assert.match(await page.$eval('#pill-spend', n => n.title), /^Loop spend \$\d\.\d\d \(partial\)\. Player \+ reflection \$\d\.\d\d of a \$5\.00 limit\. Player \+ reflection: \$\d\.\d\d · Curator ingestion: \$0\.98 · Interleaved hygiene: \$0\.25 · Sleep consolidation: unavailable$/);
       assert.match(await flat(page, '#pill-context'), /^35\.0k tok 5 cuts WAIT \d+s$/);
       assert.equal(await page.$eval('#wait-badge', n => getComputedStyle(n).animationName), 'pulse', 'a held wait pulses');
       assert.equal(await flat(page, '#pill-curator').then(t => t.replace(/^Head /, '')), 'v6 lag 20');
@@ -373,7 +373,7 @@ test('a scrubbed frame shows the Board recorded at or before it, and a frame bef
       }
       if (pathname.endsWith('/working-state')) {
         return req.respond({status: 200, contentType: 'application/json', body: JSON.stringify({
-          schema: 'spectator-view/5', available: true, snapshots_omitted: 1, intermediate_commits_without_bytes: 0,
+          schema: 'spectator-view/6', available: true, snapshots_omitted: 1, intermediate_commits_without_bytes: 0,
           snapshots: [
             {source: 'commit', actor: actor2, actor_index: 2, sealed_at: 'cut', wall_time: 1793941100,
               schema: 'player-working-state/1', version: 3, cut_count: 2, situation: 'Earlier non-conflicting Board.',
@@ -441,7 +441,7 @@ test('a scrubbed frame shows the Board recorded at or before it, and a frame bef
     conflictOnlyPage.on('request', req => {
       if (new URL(req.url()).pathname.endsWith('/working-state')) {
         return req.respond({status: 200, contentType: 'application/json', body: JSON.stringify({
-          schema: 'spectator-view/5', available: true, snapshots_omitted: 0,
+          schema: 'spectator-view/6', available: true, snapshots_omitted: 0,
           intermediate_commits_without_bytes: 1,
           snapshots: [
             {source: 'commit', actor: actor2, actor_index: 2, sealed_at: 'cut', wall_time: 1793941480,
@@ -481,7 +481,7 @@ test('a scrubbed frame shows the Board recorded at or before it, and a frame bef
     zeroSnapshotsPage.on('request', req => {
       if (new URL(req.url()).pathname.endsWith('/working-state')) {
         return req.respond({status: 200, contentType: 'application/json', body: JSON.stringify({
-          schema: 'spectator-view/5', available: true, snapshots_omitted: 0,
+          schema: 'spectator-view/6', available: true, snapshots_omitted: 0,
           intermediate_commits_without_bytes: 1, snapshots: [],
           commits: {total: 1, shown: 0, omitted: 0, statuses: [
             {actor: actor2, actor_index: 2, version: 4, cause: 'cut', working_state_sha256: 'c'.repeat(64), wall_time: null, status: 'absent', included: false},
@@ -749,7 +749,7 @@ test('a run without a trace is an honest blank in Memory and Curator, and its ba
     // The bar shows a run's figures once its own summary has arrived, which Memory does not wait for.
     await S.until(page, () => /\$1\.64/.test(document.getElementById('pill-spend')?.innerText || ''));
     assert.equal(await page.$('#pill-curator, #pill-context'), null);
-    assert.match(await flat(page, '#pill-spend'), /^(Spend )?\$1\.64 \*$/, 'the receipt\'s player figure, partial without curator and grooming');
+    assert.match(await flat(page, '#pill-spend'), /^(Spend )?\$1\.64 \*$/, 'the receipt\'s player figure, partial without curator and Sleep consolidation');
     await page.click('[data-nav="curator"]');
     await S.until(page, () => document.getElementById('curator-empty'));
     assert.match(await text(page, '#curator-empty'), /^No curator data for this run\.$/);
@@ -829,16 +829,16 @@ test('Curator: operations, sessions with a detail drawer, honest limits and run-
       dt.nextElementSibling.getBoundingClientRect().left - dt.getBoundingClientRect().left < 150)));
     await click(page, '.runnerbox > summary');
     assert.match(await flat(page, '[data-runner-facts]'), /Stop reason flex-capacity-deferred Last read error SnapshotError: read timed out Consecutive Flex deferrals 3 Unexamined tail 20 steps as of the last read/);
-    await page.click('#cur-grooming > summary');
-    await S.until(page, () => document.getElementById('cur-grooming-none'));
-    // An archived runner status records no limits: none are shown, and the grooming receipt of that admission is.
+    await page.click('#cur-sleep > summary');
+    await S.until(page, () => document.getElementById('cur-sleep-none'));
+    // An archived runner status records no limits: none are shown, and the Sleep consolidation receipt of that run is.
     await S.pick(page, 'ceil08');
     await S.until(page, () => document.getElementById('cur-limits-none'));
     assert.match(await text(page, '#cur-limits-none'), /^No configured limits recorded \(curator-runner-status\/1\)\.$/);
     assert.equal(await page.$('#cur-limits'), null);
     assert.match(await flat(page, '#cur-hygiene'), /consecutive failures not recorded/);
-    await page.click('#cur-grooming > summary');
-    await S.until(page, () => /Stale records 3/.test(document.getElementById('cur-grooming')?.innerText.replace(/\s+/g, ' ') || ''));
+    await page.click('#cur-sleep > summary');
+    await S.until(page, () => /Disposition published .*Wake error-token density incomplete · a: missing_actor_trace · trigger 5\.00% not fired/.test(document.getElementById('cur-sleep')?.innerText.replace(/\s+/g, ' ') || ''));
     assert.equal(await flat(page, '#cur-hygiene-share'), '0 / 2 recorded sessions');
     assert.match(await flat(page, '#cur-gates > summary'), /1 verdict in session summaries · 1 draft created in sessions/);
     if (!(await page.$eval('#cur-gates', d => d.open))) await page.click('#cur-gates > summary');
@@ -870,7 +870,7 @@ test('Diagnostics: four cards, honest spend parts, the context chart, costliest 
     const spend = await flat(page, '#kpi-spend');
     assert.match(spend, /^Loop spend \$\d\.\d\d player \+ reflection \+ curator partial recorded host trace host open curator incomplete unpriced Player \+ reflection subtotal provider-reported \$\d\.\d\d of \$5\.00/);
     assert.match(spend, /Player priced subtotal \$\d\.\d\d Reflection priced subtotal \$0\.02 Unpriced or in flight 0 player · 1 reflection/);
-    assert.match(spend, /Curator ingestion proxy-accounted \$0\.98 Interleaved hygiene proxy-accounted \$0\.25 Curator total \$1\.23 · 4\/5 settled Boundary grooming proxy-accounted recorded outside admission Configured-rate estimate \$3\.98/);
+    assert.match(spend, /Curator ingestion proxy-accounted \$0\.98 Interleaved hygiene proxy-accounted \$0\.25 Curator total \$1\.23 · 4\/5 settled Sleep consolidation proxy-accounted recorded outside admission Configured-rate estimate \$3\.98/);
     assert.doesNotMatch(spend, /recall|\$0\.00/i, 'no recall row on a run that made no recall request, and no silent zero');
     assert.match(await page.$eval('#kpi-spend [data-exact]', n => n.dataset.exact), /^\d\.\d{4}$/, 'the exact provider text is kept');
     assert.match(await flat(page, '#kpi-context'), /32\.8k tok p50 prompt · max 49\.9k · latest 35\.0k .*Player cache hit share 93\.1% Reflection cache hit share 75\.0% Applied cuts 5 · 4 covered · 1 uncovered · 1 rescue Held back 2 Coverage waits 2 · longest \d+ s · peak 63\.2k tok · 1 holding now Tail notices 2 Knowledge deliveries 11 · head v6/);
@@ -933,30 +933,32 @@ test('Diagnostics: each part of the spend keeps its basis, and a combined figure
     unpriced_requests: 0, unpriced_player_requests: 0, unpriced_recall_requests: 0, unpriced_reflection_requests: 0};
   const closedCurator = {sessions_total: 2, sessions_settled: 2, sessions_unsettled: 0, spent_usd: '1.5', unsettled_requests: 0, spend_complete: true,
     ingestion_usd: '1.2', hygiene_usd: '0.3', hygiene_share: 0.2, ingestion_sessions: 1, hygiene_sessions: 1, applied_tiers: {flex: 2}, deferrals: 0};
-  const groomed = {source_status: 'available', status: 'completed', reason: null, spent_usd: '0.36140535', spend_complete: true, published_before: 'v31', published_after: 'v33', stale_records: 0};
-  const absent = {source_status: 'not_configured', status: null, reason: null, spent_usd: null, spend_complete: null, published_before: null, published_after: null, stale_records: null};
-  let player, curator, grooming;
+  const groomed = {source_status: 'available', sleep_id: 'sleep-a', disposition: 'published', reason: null,
+    spend: {authorization_id: 'auth-1', reservation_key: 'res-1', lane: 'sleep', settlement_state: 'settled', spent_usd: '0.36140535', spend_complete: true}};
+  const absent = {source_status: 'not_configured', sleep_id: null, disposition: null, reason: null, wake_range: null, provenance: null, tokens: null,
+    wake_error_density: null, spend: null};
+  let player, curator, sleep;
   try {
     await S.ready(page);
     await page.setRequestInterception(true);
     page.on('request', async request => {
       if (!/\/summary$/.test(new URL(request.url()).pathname)) return request.continue();
       const body = await (await fetch(request.url())).json();
-      if (player !== undefined) Object.assign(body, {host_telemetry: player && {...body.host_telemetry, ...player}, curator_spend: curator, boundary_grooming: grooming});
+      if (player !== undefined) Object.assign(body, {host_telemetry: player && {...body.host_telemetry, ...player}, curator_spend: curator, sleep_consolidation: sleep});
       request.respond({status: 200, contentType: 'application/json', body: JSON.stringify(body)});
     });
     const shows = async (p, c, g, big, partial, pattern) => {
-      [player, curator, grooming] = [p, c, g];
+      [player, curator, sleep] = [p, c, g];
       const want = {big, partial, pattern};
       await S.until(page, ({big, partial, pattern}) => document.querySelector('#kpi-spend .big').textContent === big && !!document.getElementById('spend-partial') === partial
         && new RegExp(pattern, 'i').test(document.getElementById('kpi-spend').innerText.replace(/\s+/g, ' ')), want);
     };
-    await shows(closedPlayer, closedCurator, groomed, '$5.50', false, 'player \\+ curator \\+ boundary grooming .*Curator ingestion proxy-accounted \\$1\\.20 Interleaved hygiene proxy-accounted \\$0\\.30 .*Boundary grooming proxy-accounted \\$0\\.36 · completed');
-    await shows(closedPlayer, closedCurator, absent, '$5.14', true, 'Boundary grooming proxy-accounted recorded outside admission');
+    await shows(closedPlayer, closedCurator, groomed, '$5.50', false, 'player \\+ curator \\+ sleep consolidation .*Curator ingestion proxy-accounted \\$1\\.20 Interleaved hygiene proxy-accounted \\$0\\.30 .*Sleep consolidation proxy-accounted \\$0\\.36 · published · settled');
+    await shows(closedPlayer, closedCurator, absent, '$5.14', true, 'Sleep consolidation proxy-accounted recorded outside admission');
     await shows(closedPlayer, closedCurator, {...absent, source_status: 'other_run'}, '$5.14', true, 'recorded outside admission');
     await shows(closedPlayer, closedCurator, {...absent, source_status: 'malformed'}, '$5.14', true, 'receipt unreadable');
-    await shows(closedPlayer, closedCurator, {...groomed, spent_usd: null, spend_complete: false, status: 'failed'}, '$5.14', true, 'unavailable · failed');
-    await shows(closedPlayer, closedCurator, {...groomed, spend_complete: false}, '$5.50', true, '\\$0\\.36 · completed · unsettled');
+    await shows(closedPlayer, closedCurator, {...groomed, spend: {...groomed.spend, spent_usd: null, spend_complete: false, settlement_state: 'unsettled'}, disposition: 'failed'}, '$5.14', true, 'unavailable · failed · unsettled');
+    await shows(closedPlayer, closedCurator, {...groomed, spend: {...groomed.spend, spend_complete: false, settlement_state: 'pending'}}, '$5.50', true, '\\$0\\.36 · published · pending · unsettled · authorization auth-1 · envelope res-1');
     await shows(closedPlayer, {...closedCurator, spent_usd: null, ingestion_usd: null, hygiene_usd: null, spend_complete: false, sessions_settled: 0}, groomed, '$4.00', true, 'Curator ingestion proxy-accounted Unavailable .*Curator total Unavailable · 0/2 settled');
     await shows(closedPlayer, {...closedCurator, hygiene_usd: null, hygiene_sessions: 0}, groomed, '$5.50', false, 'Interleaved hygiene proxy-accounted none · no hygiene pass');
     await shows(closedPlayer, null, groomed, '$4.00', true, 'Curator ingestion proxy-accounted no session recorded');
@@ -1215,7 +1217,7 @@ test('current hints stay unverified text', {timeout: 30000}, async () => {
   try {
     await S.ready(page);
     page.on('request', request => {
-      const value = new URL(request.url()).pathname.endsWith('/memory') ? {schema: 'spectator-view/5', available: true, store_schema: 'player-journal/1', records: [], hints: [hint], hints_omitted: 0} : null;
+      const value = new URL(request.url()).pathname.endsWith('/memory') ? {schema: 'spectator-view/6', available: true, store_schema: 'player-journal/1', records: [], hints: [hint], hints_omitted: 0} : null;
       if (value) request.respond({status: 200, contentType: 'application/json', body: JSON.stringify(value)});
       else request.continue();
     });
@@ -1288,7 +1290,7 @@ test('recorded reader refreshes actors and public reports while staying on the p
       let body;
       if (!url.searchParams.get('actor')) {
         emptySeen ||= phase === 0;
-        body = {schema: 'spectator-view/5', actors: phase ? fixture.actors : [], actors_omitted: 0, actor: null, request_id: null};
+        body = {schema: 'spectator-view/6', actors: phase ? fixture.actors : [], actors_omitted: 0, actor: null, request_id: null};
       } else {
         body = structuredClone(fixture);
         if (phase === 2) { body.hints[0].text = 'A later public hint'; body.requests.push('request-2'); }
@@ -1322,7 +1324,7 @@ test('All runs Archive opens configured draft manifests and gate results with th
   const gate = {index: 0, operation_id: 'b'.repeat(32), operation: 'submission', status: 'published', base_version: 'v1',
     restored_from: null, version: 'v2', submission: markup, session: 'session-3', from_drafts: [archived.id],
     from_drafts_omitted: 1, diagnostics: []};
-  const schema = 'spectator-view/5';
+  const schema = 'spectator-view/6';
   const sources = {schema, items: [{label: 'fixture'}], total: 1, next: null, limit: 500};
   let digest = 'a'.repeat(64);
   const pages = [];
@@ -1423,8 +1425,8 @@ test('curator results select and show escaped recorded detail on a phone', {time
     await page.setRequestInterception(true);
     page.on('request', request => {
       const url = new URL(request.url());
-      const body = url.pathname.endsWith('/curator-sources/result-sources') ? {schema: 'spectator-view/5', items: [{label: 'fixture'}], total: 1, next: null, limit: 500}
-        : url.pathname.endsWith('/curator-sources/results') ? {schema: 'spectator-view/5', source: 'fixture', source_status: 'available', snapshot: {sha256: digest, bytes: 123}, items: [row], total: 1, next: null, limit: 25} : null;
+      const body = url.pathname.endsWith('/curator-sources/result-sources') ? {schema: 'spectator-view/6', items: [{label: 'fixture'}], total: 1, next: null, limit: 500}
+        : url.pathname.endsWith('/curator-sources/results') ? {schema: 'spectator-view/6', source: 'fixture', source_status: 'available', snapshot: {sha256: digest, bytes: 123}, items: [row], total: 1, next: null, limit: 25} : null;
       if (body) request.respond({status: 200, contentType: 'application/json', body: JSON.stringify(body)});
       else request.continue();
     });
@@ -1528,14 +1530,14 @@ test('curator paging and refresh keep empty, changed and failed sources distinct
       let body, status = 200;
       if (url.pathname.endsWith('/curator-sources/result-sources')) {
         const later = url.searchParams.get('after') === '500';
-        body = {schema: 'spectator-view/5', items: (later ? ['last'] : labels).map(label => ({label})), total: 501, next: later ? null : 500, limit: 500};
+        body = {schema: 'spectator-view/6', items: (later ? ['last'] : labels).map(label => ({label})), total: 501, next: later ? null : 500, limit: 500};
       } else if (url.pathname.endsWith('/curator-sources/results')) {
         const source = url.searchParams.get('source'), old = url.searchParams.get('snapshot');
         if (source === 'failed' && fail) { failedRequests++; status = 503; body = {viewer: 'unavailable'}; }
-        else if (old && old !== digest) { status = 409; body = {schema: 'spectator-view/5', error: 'source_changed'}; }
+        else if (old && old !== digest) { status = 409; body = {schema: 'spectator-view/6', error: 'source_changed'}; }
         else {
           const state = ['empty', 'missing', 'malformed'].includes(source) ? source : 'available';
-          body = {schema: 'spectator-view/5', source, source_status: state, snapshot: ['missing'].includes(source) ? null : {sha256: digest, bytes: 123},
+          body = {schema: 'spectator-view/6', source, source_status: state, snapshot: ['missing'].includes(source) ? null : {sha256: digest, bytes: 123},
             items: state === 'available' ? [row] : [], total: state === 'available' ? 1 : 0, next: null, limit: 25};
         }
       }
@@ -1598,10 +1600,10 @@ test('curator session selects a receipt and resets detail when its snapshot chan
     await page.setRequestInterception(true);
     page.on('request', request => {
       const url = new URL(request.url());
-      if (url.pathname.endsWith('/curator-sources/session-sources')) return request.respond({status: 200, contentType: 'application/json', body: JSON.stringify({schema: 'spectator-view/5', items: [{label: 'receipt'}], total: 1, next: null, limit: 500})});
+      if (url.pathname.endsWith('/curator-sources/session-sources')) return request.respond({status: 200, contentType: 'application/json', body: JSON.stringify({schema: 'spectator-view/6', items: [{label: 'receipt'}], total: 1, next: null, limit: 500})});
       if (url.pathname.endsWith('/curator-sources/session')) {
-        if (changed && url.searchParams.has('snapshot')) return request.respond({status: 409, contentType: 'application/json', body: JSON.stringify({schema: 'spectator-view/5', error: 'source_changed'})});
-        return request.respond({status: 200, contentType: 'application/json', body: JSON.stringify({schema: 'spectator-view/5', source: 'receipt', source_status: 'available', snapshot: {sha256: digest, bytes: 20}, header: {id: 's1', inputs: {session_kind: 'admission'}, pinned: {}, budgets: {cap_usd: '2'}, lifecycle: {state: 'sealed'}, resources: {}, published_after: 'v1'}, drafts: null, items: [row], total: 1, next: null, limit: 25})});
+        if (changed && url.searchParams.has('snapshot')) return request.respond({status: 409, contentType: 'application/json', body: JSON.stringify({schema: 'spectator-view/6', error: 'source_changed'})});
+        return request.respond({status: 200, contentType: 'application/json', body: JSON.stringify({schema: 'spectator-view/6', source: 'receipt', source_status: 'available', snapshot: {sha256: digest, bytes: 20}, header: {id: 's1', inputs: {session_kind: 'admission'}, pinned: {}, budgets: {cap_usd: '2'}, lifecycle: {state: 'sealed'}, resources: {}, published_after: 'v1'}, drafts: null, items: [row], total: 1, next: null, limit: 25})});
       }
       request.continue();
     });

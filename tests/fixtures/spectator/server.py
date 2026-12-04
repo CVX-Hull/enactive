@@ -5,7 +5,7 @@ It imitates only the parts of the supervised gateway that the page depends on:
 - sends the gateway's Content-Security-Policy on every response;
 - answers the control path: GET /api/status (computer-status/2), GET /api/source/<id>
   (PNG), POST /api/pause with a reason;
-- answers `/api/view/*` (`spectator-view/5`) from the JSON files beside this script (real viewer responses for one run
+- answers `/api/view/*` (`spectator-view/6`) from the JSON files beside this script (real viewer responses for one run
   and the cross-run routes, trimmed; `refresh.py` regenerates them), or `503 {"viewer": "unavailable"}` while the viewer
   is switched off. The `archive-*.json` files and everything in `synthetic.py` (the story feed, request telemetry,
   delivered knowledge, the agenda, host telemetry and every curator figure of the live run) are invented, not captured,
@@ -97,7 +97,7 @@ class State:
 
 
 def summary_of(state: State, run: str, session: str, shown: list[dict], traced: bool) -> dict:
-    """One run's summary: the captured live summary, with the `spectator-view/5` fields and this run's own facts."""
+    """One run's summary: the captured live summary, with the `spectator-view/6` fields and this run's own facts."""
     body = load('summary.json')
     row = state.runs[run]
     body.update(run=run, session=session, labels=row['labels'])
@@ -116,7 +116,7 @@ def summary_of(state: State, run: str, session: str, shown: list[dict], traced: 
     body['agenda'] = synthetic.agenda_summary() if traced else dict(initial=None, latest=None, final=None, tool_calls=0, events_count=0, reconstructed=False)
     body['working_state'] = synthetic.working_state_summary() if traced else None
     body['curator_spend'] = synthetic.curator_spend() if traced else None
-    body['boundary_grooming'] = synthetic.boundary_grooming()
+    body['sleep_consolidation'] = synthetic.sleep_consolidation()
     if traced:
         body['findings'] = sorted(body['findings'] + [synthetic.handoff_finding(shown)], key=lambda f: -f['seq_start'])
     if traced and state.ended:

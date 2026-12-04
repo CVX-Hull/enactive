@@ -1,4 +1,4 @@
-"""Synthetic `spectator-view/5` projections for the page tests, built around the captured steps and requests.
+"""Synthetic `spectator-view/6` projections for the page tests, built around the captured steps and requests.
 
 The captured fixture run predates the trace fields these routes show, so nothing here is a real response: intents, costs,
 endpoints, cuts, coverage waits, knowledge deliveries, the player's working state, its source reads, the handoff and every
@@ -19,7 +19,7 @@ import hashlib
 import json
 from pathlib import Path
 
-API = 'spectator-view/5'
+API = 'spectator-view/6'
 HERE = Path(__file__).parent
 ACTOR = '79e9a7e05352477e8820bc94874b23de'       # actor 001
 ACTOR2 = '4a3a47da83ed45d08f527576f8cc40f4'      # actor 002, after the handoff
@@ -165,7 +165,7 @@ def board_history(steps):
 
 
 def board_snapshots(steps=None):
-    """The contracted `spectator-view/5` working-state body's snapshots: the opening, each actor's opening, verified
+    """The contracted `spectator-view/6` working-state body's snapshots: the opening, each actor's opening, verified
     intermediate commits (v1 at step 20, v3 at step 90), the handoff board and the final board, stamped with wall times."""
     return working_state_body(steps)['snapshots']
 
@@ -398,10 +398,27 @@ def curator_spend() -> dict:
         hygiene_failed=0, applied_tiers={'flex': 4, 'default': 1}, deferrals=1)
 
 
-def boundary_grooming() -> dict:
+def sleep_consolidation() -> dict:
     """No receipt is configured, which is the default."""
-    return dict(source_status='not_configured', status=None, reason=None, spent_usd=None, spend_complete=None, published_before=None,
-        published_after=None, stale_records=None)
+    return dict(source_status='not_configured', sleep_id=None, disposition=None, reason=None, wake_range=None, provenance=None,
+        tokens=None, wake_error_density=None, spend=None)
+
+
+def sleep_receipt() -> dict:
+    """One attached, available Sleep consolidation receipt of the archived run."""
+    digest = lambda c: c * 64
+    return dict(sleep_consolidation(), source_status='available', sleep_id='sleep-a', disposition='published', reason=None,
+        wake_range=dict(sessions=['a' * 32, 'b' * 32], admissions=[3, 4], first_session='a' * 32, last_session='b' * 32, non_overlapping=True),
+        provenance=dict(lineage_head_before_sha256=digest('1'), lineage_head_after_sha256=digest('2'), operational_notes_before_sha256=digest('3'),
+            operational_notes_after_sha256=digest('4'), frozen_manifest_before_sha256=digest('5'), frozen_manifest_after_sha256=digest('5'),
+            frozen_manifest_unchanged=True),
+        tokens=dict(wake_foreground_tokens=1000, wake_reflection_tokens=200, wake_curator_tokens=300, wake_usage_complete=True, sleep_tokens=40,
+            sleep_attempts=2, sleep_retries=1, sleep_rejections=0, sleep_usage_complete=True, rsi_tax_budget_tokens=75, rsi_tax_ratio=0.03,
+            rsi_tax_limit_ratio=0.05, rsi_tax_within_budget=True),
+        wake_error_density=dict(complete=False, incomplete_reasons=['a: missing_actor_trace'], error_tokens=0, foreground_prompt_tokens=0,
+            density_ratio=None, trigger_threshold=0.05, compaction_trigger_fired=False),
+        spend=dict(authorization_id='auth-1', reservation_key='res-1', lane='sleep', settlement_state='settled', spent_usd='0.08',
+            spend_complete=True))
 
 
 # Telemetry --------------------------------------------------------------------------------------------------------
@@ -544,7 +561,7 @@ def interrupted_session() -> dict:
 def run_curator(steps: list[dict], live: bool, archived: bool) -> dict:
     empty = dict(source_status='not_configured', filtered_to_run=True, total_lineage=0, items=[], total=0, omitted=0)
     if not live and not archived:
-        return dict(schema=API, runner=runner_status(False), spend=None, sessions=[], sessions_omitted=0, grooming=boundary_grooming(),
+        return dict(schema=API, runner=runner_status(False), spend=None, sessions=[], sessions_omitted=0, sleep_consolidation=sleep_consolidation(),
             session_verdicts=0, session_drafts=dict(created=0, renewed=0, refused=0), gate_verdicts=empty, drafts=empty)
     sessions = [public_session(r) for r in curator_sessions(steps)]
     if archived:
@@ -555,8 +572,7 @@ def run_curator(steps: list[dict], live: bool, archived: bool) -> dict:
         hygiene_sessions=0, applied_tiers={'flex': 2}, deferrals=0, spend_complete=False), sessions=sessions, sessions_omitted=0,
         session_verdicts=sum(r['verdicts_summary']['total'] for r in sessions),
         session_drafts={k: sum(r['drafts_summary'][k] for r in sessions) for k in ('created', 'renewed', 'refused')},
-        grooming=dict(boundary_grooming(), source_status='available', status='completed', spent_usd='0.08', spend_complete=True,
-            published_before='v6', published_after='v7', stale_records=3) if archived else boundary_grooming(),
+        sleep_consolidation=sleep_receipt() if archived else sleep_consolidation(),
         gate_verdicts=dict(source_status='available', filtered_to_run=True, total_lineage=7, items=GATES, total=2, omitted=0) if live else empty,
         drafts=dict(source_status='available', filtered_to_run=True, total_lineage=5, items=DRAFTS, total=1, omitted=0) if live else empty)
 
