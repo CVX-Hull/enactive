@@ -22,13 +22,15 @@ from tools.curator_host import shadow, sleep_gate, sleep_model, wake_metrics
 SCHEMA = 'sleep-consolidation/1'
 RANGES_SCHEMA = 'sleep-ranges/1'
 FROZEN_FILES = (
-    'harness/application.py', 'harness/server.py', 'tools/campaign_run.py', 'tools/campaign_player.py',
+    'harness/application.py', 'harness/curator/operational_notes.py', 'harness/server.py', 'tools/campaign_package.py',
+    'tools/campaign_run.py', 'tools/campaign_player.py', 'tools/curator_host/sleep_gate.py',
     'tools/campaign_resume.py', 'tools/spend_authorization.py', 'tools/lineage_head.py', 'docs/player-guide.md',
 )
 RUN_FILES = ('manifest.json', 'receipt.json', 'watch-terminal.json', 'context.txt', 'prompt.txt')
 RUN_VERSIONS = {MANIFEST_SCHEMA: RECEIPT_SCHEMA, 'campaign-run/15': 'campaign-receipt/7'}
 ERRORS = (OSError, ValueError, TypeError, KeyError, sqlite3.Error, EvaluationError, ArithmeticError,
           subprocess.SubprocessError, RecursionError)
+USAGE_COUNTS = ('sleep_tokens', 'sleep_attempts', 'sleep_retries', 'sleep_rejections')
 
 
 @dataclass(frozen=True)
@@ -206,13 +208,37 @@ def reword(value):
     return ' '.join(value.lower().replace('-', ' ').replace('_', ' ').split())
 
 
+def _range_identity(row):
+    sessions, admissions = row['sessions'], row['admissions']
+    if (not isinstance(sessions, list) or not isinstance(admissions, list) or not admissions
+            or len(sessions) != len(admissions) or not all(notes.is_hex(item, 32) for item in sessions)
+            or len(set(sessions)) != len(sessions) or not all(type(item) is int and item > 0 for item in admissions)
+            or not all(a < b for a, b in zip(admissions, admissions[1:]))):
+        raise ValueError('Invalid Sleep range identity')
+    return sessions, admissions
+
+
 def _ranges(lineage, head, selected):
     path = lineage.path / 'sleep-ranges.json'
     if not boundary._present(path):
-        return path, []
+        return path, [], []
     data = boundary._object(path, RANGES_SCHEMA, limit=64 * 1024 * 1024)
-    if set(data) != {'schema', 'ranges'} or not isinstance(data['ranges'], list):
+    attempts = data.get('attempts', [])
+    if (set(data) - {'schema', 'ranges', 'attempts'} or not isinstance(data.get('ranges'), list)
+            or not isinstance(attempts, list)):
         raise ValueError('Invalid Sleep range index')
+    sleep_ids = set()
+    for row in attempts:
+        if (not isinstance(row, dict) or set(row) != {'sleep_id', 'sessions', 'admissions', 'disposition', 'reason',
+                                                    'sleep_usage_complete', *USAGE_COUNTS}
+                or not notes.is_hex(row['sleep_id'], 32) or row['sleep_id'] in sleep_ids
+                or row['disposition'] not in ('published', 'abstained', 'rejected', 'failed')
+                or (row['reason'] is not None and not isinstance(row['reason'], str))
+                or not all(type(row[field]) is int and row[field] >= 0 for field in USAGE_COUNTS)
+                or type(row['sleep_usage_complete']) is not bool):
+            raise ValueError('Invalid Sleep attempt index row')
+        _range_identity(row)
+        sleep_ids.add(row['sleep_id'])
     committed = []
     sessions = {run.session for run in selected}
     for row in data['ranges']:
@@ -226,18 +252,12 @@ def _ranges(lineage, head, selected):
         # An interrupted CAS may be superseded by a different snapshot at the same sequence.
         if _file_digest(lineage._snapshot(sequence)) != row['head_sha256']:
             continue
-        prior_sessions, admissions = row['sessions'], row['admissions']
-        if (not isinstance(prior_sessions, list) or not isinstance(admissions, list) or not admissions
-                or len(prior_sessions) != len(admissions) or not all(notes.is_hex(item, 32) for item in prior_sessions)
-                or len(set(prior_sessions)) != len(prior_sessions)
-                or not all(type(item) is int and item > 0 for item in admissions)
-                or not all(a < b for a, b in zip(admissions, admissions[1:]))):
-            raise ValueError('Invalid committed Sleep range')
+        prior_sessions, admissions = _range_identity(row)
         if (sessions.intersection(prior_sessions)
                 or max(admissions[0], selected[0].admission) <= min(admissions[-1], selected[-1].admission)):
             raise ValueError('Wake range overlaps an already consolidated range')
         committed.append(row)
-    return path, committed
+    return path, committed, attempts
 
 
 def _seed(head, previous):
@@ -268,50 +288,72 @@ def _offline_usage(path):
     return attempts
 
 
-def _sleep_totals(tokens, attempts):
-    used = sum(count or 0 for count, _, _ in attempts)
-    complete = all(count is not None for count, _, _ in attempts)
+def _sleep_delta(attempts, *, retrying=False):
+    return dict(sleep_tokens=sum(count or 0 for count, _, _ in attempts), sleep_attempts=len(attempts),
+                sleep_retries=len(attempts) if retrying else sum(retry for _, _, retry in attempts),
+                sleep_rejections=sum(rejected for _, rejected, _ in attempts),
+                sleep_usage_complete=all(count is not None for count, _, _ in attempts))
+
+
+def _sleep_totals(tokens, prior, delta):
+    tokens.update({field: sum(row[field] for row in prior) + delta[field] for field in USAGE_COUNTS})
+    used = tokens['sleep_tokens']
+    complete = delta['sleep_usage_complete'] and all(row['sleep_usage_complete'] for row in prior)
     wake = tokens['wake_foreground_tokens']
     budget = max(0, (wake - 1) // 20)
-    tokens.update(sleep_tokens=used, sleep_attempts=len(attempts), sleep_retries=sum(retry for _, _, retry in attempts),
-                  sleep_rejections=sum(rejected for _, rejected, _ in attempts), sleep_usage_complete=complete,
+    tokens.update(sleep_usage_complete=complete,
                   rsi_tax_budget_tokens=budget, rsi_tax_ratio=used / wake if complete and tokens['wake_usage_complete'] else None,
                   rsi_tax_limit_ratio=wake_metrics.THRESHOLD,
                   rsi_tax_within_budget=complete and tokens['wake_usage_complete'] and budget > 0 and used <= budget)
 
 
-def _execute(args, lineage, out, runs, head, previous, summary, roots, range_path, ranges,
+def _write_ranges(path, ranges, history, summary, delta, disposition, reason):
+    if delta['sleep_attempts'] or disposition == 'rejected':
+        sessions, admissions = _range_identity(summary['wake_range'])
+        history = [*history, dict(sleep_id=summary['sleep_id'], sessions=sessions, admissions=admissions,
+                                  disposition=disposition, reason=reason, **delta)]
+    boundary.atomic_sidecar(path, dict(schema=RANGES_SCHEMA, ranges=ranges, attempts=history), replace=True, durable=True)
+
+
+def _execute(args, lineage, out, runs, head, previous, summary, roots, range_path, ranges, history, delta,
              supplied_observations, supplied_transitions):
-    tokens, density, gate, spend = (summary[key] for key in ('tokens', 'wake_error_density', 'gate', 'spend'))
-    _sleep_totals(tokens, [])
+    tokens, gate, spend = (summary[key] for key in ('tokens', 'gate', 'spend'))
+    sessions = set(summary['wake_range']['sessions'])
+    prior = [row for row in history if sessions.intersection(row['sessions'])]
+    _sleep_totals(tokens, prior, delta)
+    prior_complete = tokens['sleep_usage_complete']
+    retrying = bool(tokens['sleep_attempts'])
+    remaining_budget = max(0, tokens['rsi_tax_budget_tokens'] - tokens['sleep_tokens'])
+    attempts = _offline_usage(args.sleep_usage)
+    if attempts:
+        delta.update(_sleep_delta(attempts, retrying=retrying))
+        _sleep_totals(tokens, prior, delta)
+    if not prior_complete:
+        return 'abstained', 'prior_sleep_usage_incomplete'
     if not tokens['wake_usage_complete']:
         return 'abstained', 'wake_usage_unusable_or_zero'
-    if not tokens['rsi_tax_budget_tokens']:
-        return 'abstained', 'rsi_tax_budget_zero'
-    if not density['complete']:
-        return 'abstained', 'noisy_or_unresolved_evidence'
+    if remaining_budget == 0:
+        return 'abstained', 'rsi_tax_budget_exhausted'
     observations = _observations(runs, roots)
     transitions = _knowledge_evidence(lineage, head, observations)
     if supplied_observations is not None:
         observations = dict(supplied_observations) | observations
     transitions += tuple(supplied_transitions)
     seed = _seed(head, previous)
-    if args.candidate_notes is not None:
-        candidate = strict_loads(boundary._bytes(args.candidate_notes, 16 * 1024 * 1024))
-        attempts = _offline_usage(args.sleep_usage)
-        failure = None
-    elif args.config is not None:
+    candidate, failure = None, None
+    if args.candidate_notes is None:
+        if args.config is None:
+            return 'abstained', 'no_op_unchanged'
         if not transitions and not any(item.evidence for item in observations.values()):
             return 'abstained', 'noisy_or_unresolved_evidence'
         candidate, reported, failure = sleep_model.propose(args.config, runtime=lineage.runtime, out=out,
             sleep_id=summary['sleep_id'], lineage_key=lineage.key, cap_usd=args.cap_usd,
-            authorization_id=args.spend_authorization, token_budget=tokens['rsi_tax_budget_tokens'],
+            authorization_id=args.spend_authorization, token_budget=remaining_budget,
             seed=seed, observations=observations, transitions=transitions, spend=spend)
         attempts = [(count, rejected, bool(index)) for index, (count, rejected) in enumerate(reported)]
-    else:
-        return 'abstained', 'no_op_unchanged'
-    _sleep_totals(tokens, attempts)
-    if failure in ('sleep_spend_unsettled', 'sleep_spend_breached'):
+        delta.update(_sleep_delta(attempts, retrying=retrying))
+        _sleep_totals(tokens, prior, delta)
+    if failure in ('sleep_spend_unsettled', 'sleep_spend_breached', 'sleep_model_failed'):
         return 'failed', failure
     if failure == 'sleep_prompt_exceeds_rsi_budget':
         return 'abstained', failure
@@ -321,7 +363,9 @@ def _execute(args, lineage, out, runs, head, previous, summary, roots, range_pat
         return 'rejected', 'rsi_tax_exceeded'
     if failure is not None:
         return 'failed', failure
-    if candidate is None and args.config is not None:
+    if args.candidate_notes is not None:
+        candidate = strict_loads(boundary._bytes(args.candidate_notes, 16 * 1024 * 1024))
+    elif candidate is None:
         return 'abstained', 'no_op_unchanged'
 
     provenance = summary['provenance']
@@ -332,6 +376,7 @@ def _execute(args, lineage, out, runs, head, previous, summary, roots, range_pat
     gate.update(result)
     if disposition == 'rejected':
         if attempts and not attempts[-1][1]:
+            delta['sleep_rejections'] += 1
             tokens['sleep_rejections'] += 1
         if reason != 'duplicate_rejected_fingerprint':
             entry = dict(fingerprint=gate['candidate_fingerprint'], reason_code=reason, detail=detail[:240],
@@ -349,7 +394,7 @@ def _execute(args, lineage, out, runs, head, previous, summary, roots, range_pat
         entry = dict(sessions=wake_range['sessions'], admissions=wake_range['admissions'],
                      head_sequence=next_head['sequence'], head_sha256=_digest(next_head),
                      prunes=candidate.get('prunes', []) if 'notes' in candidate else [])
-        boundary.atomic_sidecar(range_path, dict(schema=RANGES_SCHEMA, ranges=[*ranges, entry]), replace=True, durable=True)
+        _write_ranges(range_path, [*ranges, entry], history, summary, delta, disposition, reason)
     _, head_digest, notes_digest = lineage._pin_operational_notes_locked(
         document, previous_sha256=parent_digest, sequence=head['sequence'])
     provenance.update(lineage_head_after_sha256=head_digest, operational_notes_after_sha256=notes_digest)
@@ -386,7 +431,7 @@ def consolidate(args, *, probe_observations=None, probe_transitions=()):
         head, digest = lineage.read()
         lineage.assert_unclaimed(digest)
         roots = _known_roots(lineage, head, runs)
-        range_path, ranges = _ranges(lineage, head, runs)
+        range_path, ranges, history = _ranges(lineage, head, runs)
         notes_digest = head['operational_notes']
         previous = (lineage.read_operational_notes(notes_digest, world=head['world'], lineage=head['lineage'])
                     if notes_digest is not None else None)
@@ -410,9 +455,10 @@ def consolidate(args, *, probe_observations=None, probe_transitions=()):
                        spend=dict(authorization_id=args.spend_authorization, reservation_key=None, lane='sleep',
                                   settlement_state='not_charged', cap_usd=None, spent_usd='0', spend_complete=True),
                        started_wall=started, ended_wall=None)
+        delta = _sleep_delta([])
         try:
             disposition, reason = _execute(args, lineage, out, runs, head, previous, summary, roots,
-                                           range_path, ranges, probe_observations, probe_transitions)
+                                           range_path, ranges, history, delta, probe_observations, probe_transitions)
         except ERRORS as exc:
             print(f'sleep: {exc}', file=sys.stderr)
             disposition, reason = 'failed', 'sleep_consolidation_failed'
@@ -422,6 +468,8 @@ def consolidate(args, *, probe_observations=None, probe_transitions=()):
             if reason != 'frozen_manifest_mismatch' and not _recheck(runs, provenance):
                 disposition, reason = 'failed', 'frozen_manifest_mismatch'
         summary.update(disposition=disposition, reason=reason, ended_wall=time.time())
+        if disposition != 'published' and (delta['sleep_attempts'] or disposition == 'rejected'):
+            _write_ranges(range_path, ranges, history, summary, delta, disposition, reason)
         boundary.atomic_sidecar(out / 'sleep-summary.json', summary, durable=True)
         return summary
 

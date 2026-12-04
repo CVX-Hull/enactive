@@ -326,3 +326,43 @@ def test_proxy_close_reconciles_registered_slice_and_keeps_orphan_pending(tmp_pa
     ledger.settle('proxy')
     assert ledger.status()['settled_usd'] == '0.31'
     ledger.close()
+
+
+@pytest.mark.parametrize('artifact', [None, 'proxy-start.json', 'proxy-ledger.jsonl', 'proxy-close.json'])
+def test_unstarted_sleep_reservation_releases_only_without_proxy_artifacts(tmp_path, artifact):
+    ledger = envelope(tmp_path)
+    root = tmp_path / 'proxy'
+    directory = root / 'lineage' / 'session'
+    directory.mkdir(parents=True)
+    ledger.reserve('sleep', 'sleep', OTHER, '0.5', dict(proxy_root=str(root)))
+    if artifact is not None:
+        (directory / artifact).touch()
+        with pytest.raises(ValueError, match='No proxy close-out proof; reservation remains pending'):
+            ledger.settle('sleep')
+        with pytest.raises(ValueError, match='unsettled'):
+            ledger.close()
+    else:
+        ledger.settle('sleep')
+        ledger.settle('sleep')
+        row, = ledger.status()['reservations']
+        assert not row['started'] and row['charge'] == '0' and row['status'] == 'settled'
+        ledger.close()
+
+
+@pytest.mark.parametrize('registered', [False, True])
+def test_started_sleep_reservation_requires_proxy_close_out(tmp_path, registered):
+    ledger = envelope(tmp_path)
+    root = tmp_path / 'proxy'
+    request = ('sleep', 'sleep', OTHER, '0.5', dict(proxy_root=str(root)))
+    ledger.reserve(*request)
+    ledger.verify([request], deadline=ledger.status()['deadline_utc'], start=True)
+    if registered:
+        directory = root / 'lineage' / 'session'
+        directory.mkdir(parents=True)
+        ledger.start_proxy('sleep', directory, '0.5')
+        put(directory / 'proxy-start.json', {'cap_usd': '0.5'})
+    with pytest.raises(ValueError, match='No proxy close-out proof; reservation remains pending'):
+        ledger.settle('sleep')
+    assert ledger.status()['pending_conservative_usd'] == '0.5'
+    with pytest.raises(ValueError, match='unsettled'):
+        ledger.close()

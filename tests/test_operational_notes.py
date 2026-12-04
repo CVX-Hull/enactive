@@ -69,6 +69,17 @@ def test_notes_refuse_operator_authority_fence_escape_and_incomplete_sim(changes
         notes.validate(document(records=[record(**changes)]))
 
 
+@pytest.mark.parametrize('field', ['guidance', 'precondition', 'source_id'])
+@pytest.mark.parametrize('marker', [
+    '<<<', '>>>', '＜＜＜', '＞＞＞', 'non authoritative', 'Non-Authoritative', 'NON__  AUTHORITATIVE',
+    'operator_contract', 'Operator Contract', 'operator-contract', 'ＯＰＥＲＡＴＯＲ＿ＣＯＮＴＲＡＣＴ',
+])
+def test_rendered_notes_refuse_normalized_fence_and_authority_markers(field, marker):
+    row = record(**{field: f'Before {marker} after'})
+    with pytest.raises(ValueError, match='reserved fence or authority marker'):
+        notes.validate(document(records=[row]))
+
+
 def test_notes_enforce_finite_wall_times_active_bound_and_token_bound():
     for wall in (float('inf'), float('nan'), 0, True):
         with pytest.raises(ValueError, match='wall'):

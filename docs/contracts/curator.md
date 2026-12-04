@@ -655,24 +655,33 @@ Sleep runs over a pinned closed non-overlapping Wake range, charges `spend-autho
 (`lane: "sleep"`), writes `sleep-summary.json` (`sleep-consolidation/1`), and enforces:
 
 - **Frozen manifest hash equality:** computes SHA-256 over frozen custody, safety,
-  protocol and Wake instruction files before consolidation and again before CAS
-  publication; any mismatch fails with `frozen_manifest_mismatch` and publishes nothing.
-- **`RSI Tax < 5%` token budget:** bounds all Sleep attempts, retries and rejections to
-  `floor((W - 1) / 20)` over foreground Wake tokens `W` (reporting Wake reflection and
-  curator tokens separately); zero or incomplete Wake usage abstains with zero spend.
+  protocol, notes-fencing, gate and Wake instruction files before consolidation and again
+  before CAS publication; any mismatch fails with `frozen_manifest_mismatch` and publishes
+  nothing.
+- **`RSI Tax < 5%` token budget:** cumulatively bounds all Sleep attempts, retries and
+  rejections across overlapping Wake sessions (persisted in `sleep-ranges.json`) to
+  `floor((W - 1) / 20)` over foreground Wake tokens `W`; zero, exhausted or incomplete
+  Wake or prior Sleep usage abstains with zero spend. Wake reflection and curator tokens
+  are reported separately with independent `wake_reflection_usage_complete` and
+  `wake_curator_usage_complete` flags (historical curator proxy ledgers written without
+  `usage` mark curator usage incomplete and contribute `0`).
 - **Deterministic/paired regression gate (zero LLM self-grading):** validates schema,
-  token and record caps, non-operator `authority_tier`, `[iff]` scoping, verified source
-  and temporal anchors, SIM provenance, rejection-ledger non-replay, refusal of deferred
-  RSI modes (multi-file skill libraries, code rewriting, weight updates), abstention on
-  noisy/unresolved/no-op evidence, and paired positive, Wave 6 step-153 counterexample,
-  and neighboring-context non-regression probes before atomic CAS publication.
+  token and record caps, non-operator `authority_tier`, normalized fence/authority-word
+  safety, `[iff]` scoping, immutable `created_revision` and verified `last_verified_revision`,
+  verified source and temporal anchors, SIM provenance, rejection-ledger non-replay,
+  structural and lexical refusal of deferred RSI modes (multi-file skill libraries, code
+  rewriting, weight updates — Sleep has no write surface beyond `operational-notes/1`),
+  abstention on noisy/unresolved/no-op evidence, and paired positive, Wave 6 step-153
+  counterexample, and neighboring-context non-regression probes before atomic CAS
+  publication.
 - **Offline Wake Error Token Density:** replays foreground `context-manifest`
   `tool_result_text` `bytes` uniquely matched within each actor trace (by `tool_call_id`
   plus originating request/result occurrence) to error `tool-result` (`isError: true`)
   and `tool-refused` events (`sum(ceil(bytes / 4)) / sum(usage.input + usage.cacheRead + usage.cacheWrite)`),
   excluding non-history `provider-refusal` records; any missing manifest, unmatched or
-  ambiguous join, or missing/unusable/zero denominator marks density incomplete and
-  suppresses the `>= 5%` compaction trigger.
+  ambiguous join, or missing/unusable/zero denominator marks density incomplete (capped at
+  `100` sanitized reasons) and suppresses the `>= 5%` compaction trigger without blocking
+  Sleep when foreground Wake usage is complete and note evidence is resolved.
 
 ## Drafts
 

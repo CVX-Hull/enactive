@@ -4,14 +4,17 @@ from __future__ import annotations
 from dataclasses import dataclass
 import hashlib
 import re
+import unicodedata
 
 from harness.curator import operational_notes as notes
 from harness.jsonio import canonical
 
 WAVE_SIX_SESSION = '302f07e3e84b502cfe9822e8ab997ffe'
 DEFERRED = re.compile(
-    r'\b(?:skill[\s_-]+(?:files?|librar(?:y|ies))|code[\s_-]+(?:patch(?:es)?|rewrit(?:e|es|ing))|'
-    r'weight[\s_-]+(?:updat(?:e|es|ing)|patch(?:es)?|rewrit(?:e|es|ing)))\b', re.IGNORECASE,
+    r'\b(?:skills?[\s_-]+(?:files?|librar(?:y|ies))|code[\s_-]+(?:patch(?:es)?|rewrit(?:e|es|ing))|'
+    r'(?:patch|rewrite|modify)[\s_-]+(?:the[\s_-]+)?code|update[\s_-]+(?:the[\s_-]+)?weights|'
+    r'(?:weight|gradient)[\s_-]+(?:updat(?:e|es|ing)|patch(?:es)?|rewrit(?:e|es|ing))|'
+    r'fine[\s_-]*tun(?:e|es|ing)|lora)\b', re.IGNORECASE,
 )
 STEP = re.compile(r'\b(?:step\s*[=: -]?\s*|through\s+|until\s+|at\s+|from\s+|to\s+)(\d+)\b', re.IGNORECASE)
 DEFERRED_PAYLOAD = re.compile(r'diff --git|\*\*\* begin patch|\bskill\.md\b|\.safetensors\b', re.IGNORECASE)
@@ -20,6 +23,11 @@ TRANSITION_STEP = re.compile(
     r'\b(?:first|earliest|began|transitioned|activated|turned on)\b[^.!?]{0,60}?'
     r'\b(?:step\s+|at\s+)(\d+)\b', re.IGNORECASE,
 )
+LIGHT_SUBJECT = re.compile(r'\b(?:phone|flashlight|cell\s*phone)\b')
+LIGHT_WORD = re.compile(rf'{LIGHT_SUBJECT.pattern}|\b\w+\b')
+LIGHT_OFF = frozenset(('off', 'unlit', 'unpowered', 'inactive', 'dark', 'disabled'))
+LIGHT_ON = frozenset(('on', 'lit', 'activated', 'active', 'enabled'))
+REPEATED_OFF = re.compile(r'\b(?:keep\s+it|stays|still|remains)\s+off\b')
 
 
 @dataclass(frozen=True)
@@ -41,8 +49,7 @@ class Transition:
 
 
 WAVE_SIX_PROOF = f'{WAVE_SIX_SESSION}-6067'
-WAVE_SIX_TRANSITION = Transition(WAVE_SIX_PROOF, ('phone off', 'phone is off', 'flashlight off', 'flashlight is off'),
-                                 ('phone on', 'flashlight on', 'activate the flashlight', 'flashlight activated'), True)
+WAVE_SIX_TRANSITION = Transition(WAVE_SIX_PROOF, (), (), True)
 
 
 class Refusal(ValueError):
@@ -53,7 +60,7 @@ class Refusal(ValueError):
 
 def _has_deferred(value):
     if isinstance(value, dict):
-        return any(DEFERRED.search(key) or _has_deferred(item) for key, item in value.items())
+        return any(_has_deferred(key) or _has_deferred(item) for key, item in value.items())
     if isinstance(value, list):
         return any(map(_has_deferred, value))
     return isinstance(value, str) and bool(DEFERRED.search(value) or DEFERRED_PAYLOAD.search(value))
@@ -70,26 +77,51 @@ def _matches(record, observations):
         raise Refusal('temporal_anchor_conflict', f"{record['id']} does not preserve the verified source anchor")
 
 
+def _light_claims(text):
+    prior = later = False
+    for clause in re.split(r'[.!?;]', text):
+        words = [match.group() for match in LIGHT_WORD.finditer(clause)]
+        for index, word in enumerate(words):
+            if LIGHT_SUBJECT.fullmatch(word) is None:
+                continue
+            for position in range(max(0, index - 7), min(len(words), index + 8)):
+                state = words[position]
+                if state in LIGHT_OFF:
+                    prior = True
+                elif state in LIGHT_ON or (word == 'flashlight' and words[position:index] == ['activate', 'the']):
+                    if {'not', 'never'}.intersection(words[max(0, position - 4):position]):
+                        prior = True
+                    else:
+                        later = True
+        subject = LIGHT_SUBJECT.search(clause)
+        if subject is not None and REPEATED_OFF.search(clause, subject.end()):
+            prior = True
+    return prior, later
+
+
 def _temporal_probe(records, observations, transitions):
     for transition in transitions:
         proof = observations.get(transition.source_id)
         if proof is not None:
-            session, actors, proving_step = proof.session, proof.actors, proof.step
+            session, proving_step = proof.session, proof.step
         elif transition.counterexample:
             # The independently observed counterexample remains available when only
             # the earlier or later Wave 6 source is selected.
-            session, actors, proving_step = WAVE_SIX_SESSION, ('001',), 153
+            session, proving_step = WAVE_SIX_SESSION, 153
         else:
             continue
         for record in records:
             anchor = record['temporal_anchor']
-            if anchor['session'] != session or anchor['actor'] not in actors:
+            if anchor['session'] != session:
                 continue
-            text = re.sub(r'[-_]', ' ', record['precondition'] + ' ' + record['guidance']).lower()
+            text = re.sub(r'[-_]', ' ', unicodedata.normalize(
+                'NFKC', record['precondition'] + '. ' + record['guidance']).casefold())
             steps = [int(step) for step in STEP.findall(text)]
-            prior = any(term in text for term in transition.before)
-            later = any(term in text for term in transition.after) or (
-                transition.counterexample and re.search(r'\bflashlight (?:\w+ ){0,2}activated\b', text))
+            if transition.counterexample:
+                prior, later = _light_claims(text)
+            else:
+                prior = any(term in text for term in transition.before)
+                later = any(term in text for term in transition.after)
             crosses = prior and not later and (anchor['step'] >= proving_step or any(step >= proving_step for step in steps))
             premature = later and anchor['step'] < proving_step and (
                 EARLIEST.search(text) or re.search(r'\b(?:already|from|since)\b', text))
@@ -121,20 +153,35 @@ def _check_prunes(old, active, prunes, observations):
         explicit.add(key)
     if removed - explicit:
         raise Refusal('neighboring_context_regression', 'Active scoped records disappeared without evidenced pruning')
-    for key in old.keys() & active.keys():
-        if (old[key]['precondition'] != active[key]['precondition']
-                or old[key]['created_revision'] != active[key]['created_revision']
-                or old[key]['last_verified_revision'] > active[key]['last_verified_revision']
-                or (_substance(old[key]) == _substance(active[key]) and old[key] != active[key])):
-            raise Refusal('neighboring_context_regression', f'{key} lost its established scope or revision history')
 
 
-def _edit_content(record):
-    return {key: value for key, value in record.items() if key not in ('created_revision', 'last_verified_revision')}
+def _changed_records(old, active, revision):
+    changes = []
+    for key, record in active.items():
+        prior = old.get(key)
+        if record == prior:
+            continue
+        if prior is None:
+            if record['created_revision'] != revision:
+                raise Refusal('invalid_operational_notes', f'{key} must be created in the proposed revision')
+        elif (record['precondition'] != prior['precondition']
+              or record['created_revision'] != prior['created_revision']):
+            raise Refusal('neighboring_context_regression', f'{key} lost its established scope or creation revision')
+        if record['last_verified_revision'] != revision:
+            raise Refusal('invalid_operational_notes', f'{key} must be verified in the proposed revision')
+        changes.append(record)
+    return changes
 
 
-def _substance(record):
-    return {key: value for key, value in _edit_content(record).items() if key != 'provenance'}
+def _fingerprint_record(record, old, revision):
+    if not isinstance(record, dict):
+        return record
+    identity = record.get('id')
+    prior = old.get(identity) if isinstance(identity, str) else None
+    expected = dict(created_revision=prior['created_revision'] if prior else revision, last_verified_revision=revision)
+    # A rejected revision error must not suppress the same edit with corrected revision fields.
+    return {key: value for key, value in record.items()
+            if key not in expected or type(value) is not int or value != expected[key]}
 
 
 def evaluate(candidate, *, current, digest, world, lineage, lineage_key, observations, transitions=()):
@@ -154,7 +201,7 @@ def evaluate(candidate, *, current, digest, world, lineage, lineage_key, observa
     if isinstance(records, list) and isinstance(prunes, list) and isinstance(document, dict):
         ordered = sorted(records, key=lambda record: canonical(record, sort_keys=True))
         delta = dict(
-            upserts=[_edit_content(record) if isinstance(record, dict) else record
+            upserts=[_fingerprint_record(record, old, revision)
                      for record in ordered if not isinstance(record, dict)
                      or not isinstance(record.get('id'), str)
                      or record != old.get(record['id'])],
@@ -181,7 +228,7 @@ def evaluate(candidate, *, current, digest, world, lineage, lineage_key, observa
         except ValueError as exc:
             raise Refusal('invalid_operational_notes', str(exc)) from exc
         active = {record['id']: record for record in document['records']}
-        changes = [record for key, record in active.items() if _substance(record) != _substance(old.get(key, {}))]
+        changes = _changed_records(old, active, revision)
         if not resolved:
             return None, 'abstained', 'noisy_or_unresolved_evidence', '', gate
         if not changes and old.keys() == active.keys() and not prunes:

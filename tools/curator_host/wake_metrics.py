@@ -13,6 +13,8 @@ from tools import campaign_resume as boundary, source_index
 PROMPT = ('input', 'cacheRead', 'cacheWrite')
 FOREGROUND = (*PROMPT, 'output')
 THRESHOLD = 0.05
+INCOMPLETE_REASON_LIMIT = 100  # spectator-view/6 list limit
+TRUNCATED_REASONS = 'additional_incomplete_reasons_truncated'
 
 
 def count_fields(value, fields):
@@ -186,6 +188,7 @@ def _trace(events, tokens, density, incomplete):
             total = count_fields(usage, FOREGROUND)
             if fields['purpose'] == 'reflection':
                 tokens['wake_reflection_tokens'] += total or 0
+                tokens['wake_reflection_usage_complete'] &= total is not None
                 continue
             start = requests.get(request)
             if start is None or start.fields['purpose'] != 'player' or request in responses:
@@ -249,9 +252,9 @@ def _regular(path):
 
 
 def _curator_tokens(run, seal):
-    count = 0
+    count, complete = 0, True
     for directory in sorted((run / 'curator-runner' / 'sessions').glob('*/*')):
-        if not directory.is_dir():
+        if not directory.is_dir() and not directory.is_symlink():
             continue
         try:
             close = _regular(directory / 'proxy-close.json')
@@ -259,35 +262,48 @@ def _curator_tokens(run, seal):
             if seal is not None:
                 for path in (close, ledger):
                     source_index._sealed_file(path, seal)
-            if boundary._object(close, 'curator-proxy-close/1').get('settled') is True:
-                count += sum(proxy_tokens(row) or 0 for row in proxy_rows(ledger))
+            if boundary._object(close, 'curator-proxy-close/1').get('settled') is not True:
+                complete = False
+                continue
+            for row in proxy_rows(ledger):
+                amount = proxy_tokens(row)
+                complete &= amount is not None
+                count += amount or 0
         except (OSError, ValueError):
-            continue
-    return count
+            complete = False
+    return count, complete
 
 
 def measure_wake(runs):
     """Read every sealed actor once. A failed density join is independent of usable Wake usage."""
-    tokens = dict(wake_foreground_tokens=0, wake_reflection_tokens=0, wake_curator_tokens=0, wake_usage_complete=True)
+    tokens = dict(wake_foreground_tokens=0, wake_reflection_tokens=0, wake_curator_tokens=0, wake_usage_complete=True,
+                  wake_reflection_usage_complete=True, wake_curator_usage_complete=True)
     density = dict(complete=False, incomplete_reasons=[], error_tokens=0, foreground_prompt_tokens=0,
                    density_ratio=None, trigger_threshold=THRESHOLD, compaction_trigger_fired=False,
                    actors_measured=0, error_result_occurrences=0, refused_result_occurrences=0,
                    excluded_provider_refusals=0)
+
+    def add_reason(message):
+        reasons = density['incomplete_reasons']
+        if len(reasons) < INCOMPLETE_REASON_LIMIT and message not in reasons:
+            reasons.append(message if len(reasons) < INCOMPLETE_REASON_LIMIT - 1 else TRUNCATED_REASONS)
+
     for wake in runs:
         run, session = wake.path, wake.session
-        tokens['wake_curator_tokens'] += _curator_tokens(run, wake.seal)
+        curator_tokens, curator_complete = _curator_tokens(run, wake.seal)
+        tokens['wake_curator_tokens'] += curator_tokens
+        tokens['wake_curator_usage_complete'] &= curator_complete
         driver = wake.receipt.get('driver')
         actors = driver.get('actors') if isinstance(driver, dict) else []
         expected = {f"{actor['index']:03d}": actor.get('actor_id') for actor in actors}
         directories = {path.name for path in (run / 'actors').glob('*') if path.is_dir() or path.is_symlink()}
         if not directories:
-            density['incomplete_reasons'].append(f'{session}: missing_actor_trace')
+            add_reason(f'{session}: missing_actor_trace')
             tokens['wake_usage_complete'] = False
+            tokens['wake_reflection_usage_complete'] = False
         for name in sorted(directories | expected.keys()):
             def incomplete(reason):
-                message = f'{session}:{name}: {reason}'
-                if message not in density['incomplete_reasons']:
-                    density['incomplete_reasons'].append(message)
+                add_reason(f'{session}:{name}: {reason}'.replace(chr(92), '_'))
 
             try:
                 trace = _regular(run / 'actors' / name / 'host.jsonl')
@@ -302,11 +318,12 @@ def measure_wake(runs):
             except (OSError, EvaluationError, ValueError, TypeError, KeyError):
                 incomplete('unreadable_actor_trace')
                 tokens['wake_usage_complete'] = False
+                tokens['wake_reflection_usage_complete'] = False
 
     tokens['wake_usage_complete'] &= tokens['wake_foreground_tokens'] > 0
     denominator = density['foreground_prompt_tokens']
     if denominator == 0:
-        density['incomplete_reasons'].append('zero_foreground_prompt_tokens')
+        add_reason('zero_foreground_prompt_tokens')
     if not density['incomplete_reasons']:
         numerator = density['error_tokens']
         density.update(complete=True, density_ratio=round(numerator / denominator, 6),

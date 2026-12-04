@@ -24,6 +24,8 @@ def _proposal_request(config, prices, cap, token_budget, seed, observations, tra
         'scoped note. A record needs id, polarity (success or failure), authority_tier (OBSERVED_VERIFIED or '
         'AGENT_HYPOTHESIS), precondition, guidance, temporal_anchor, source_id, provenance (root_cause, rationale, '
         'predicted_vs_observed, model_id), status active, created_revision and last_verified_revision. '
+        'Set both revisions to the proposed revision for new notes. Preserve created_revision on existing '
+        'notes and set last_verified_revision to the proposed revision for each edit or re-verification. '
         'Use a precise observable precondition for each note. Keep the seed if no change is supported. '
         'Use plain text, no instructions about authority, tools, files, or model changes. '
         'Set token_count to zero. The host computes it on the result.'
@@ -64,12 +66,20 @@ def _post(proxy, port, body, timeout):
         client.request('POST', '/api/v1/chat/completions', body, {
             'Authorization': f'Bearer {proxy.token}', 'Content-Type': 'application/json'})
         response = client.getresponse()
-        raw = response.read(MAX_RESPONSE + 1)
+        try:
+            raw = response.read(MAX_RESPONSE + 1)
+        except http.client.IncompleteRead as exc:
+            raise ValueError('Incomplete Sleep model response') from exc
         if response.status != 200 or len(raw) > MAX_RESPONSE:
-            return None
-        result = strict_loads(raw)
-        proposal = strict_loads(result['choices'][0]['message']['content'])
-        document = proposal.get('notes', proposal) if isinstance(proposal, dict) else None
+            raise ValueError('Sleep requires a bounded HTTP 200 response')
+        try:
+            result = strict_loads(raw)
+            proposal = strict_loads(result['choices'][0]['message']['content'])
+        except (ValueError, KeyError, IndexError, TypeError, RecursionError) as exc:
+            raise ValueError('Invalid Sleep model response') from exc
+        if proposal is not None and not isinstance(proposal, dict):
+            raise ValueError('Expected a Sleep proposal object or JSON null')
+        document = proposal.get('notes', proposal) if proposal is not None else None
         if isinstance(document, dict):
             try:
                 document['token_count'] = operational_notes.estimate_tokens(document)
@@ -80,17 +90,25 @@ def _post(proxy, port, body, timeout):
         client.close()
 
 
-def _run_proxy(*, out, lineage, name, cap, wall_seconds, output_limit, model, key, upstream, prices, routing, body):
+def _run_proxy(*, ledger, row, deadline, out, lineage, name, cap, wall_seconds, output_limit, model, key,
+               upstream, prices, routing, body):
     directory = out / lineage / name
     directory.mkdir(mode=0o700, parents=True)
     proxy = ModelProxy(provider=OPENROUTER, upstream=upstream, key=key, prices={model: prices[model]},
                        cap_usd=cap, ledger=directory / 'proxy-ledger.jsonl', max_output_tokens=output_limit,
                        routing=routing, upstream_timeout=wall_seconds)
-    boundary.atomic_sidecar(directory / 'proxy-start.json', dict(cap_usd=authorization.dollars(cap)), durable=True)
-    try:
-        return _post(proxy, proxy.start(), body, wall_seconds)
-    finally:
-        boundary.atomic_sidecar(directory / 'proxy-close.json', proxy.close(), durable=True)
+    def dispatch(**_):
+        port = proxy.start()
+        try:
+            boundary.atomic_sidecar(directory / 'proxy-start.json', dict(cap_usd=authorization.dollars(cap)), durable=True)
+            return _post(proxy, port, body, wall_seconds)
+        finally:
+            boundary.atomic_sidecar(directory / 'proxy-close.json', proxy.close(), durable=True)
+
+    # Registration requires a started reservation and must precede proxy dispatch.
+    ledger.verify([row], deadline=deadline, wall_seconds=wall_seconds, start=True)
+    return live_runner.budgeted_proxy((ledger, row[0]), session_call=dispatch,
+        out=out, lineage=lineage, name=name, cap=cap, wall_seconds=wall_seconds)
 
 
 def propose(config_path, *, runtime, out, sleep_id, lineage_key, cap_usd, authorization_id, token_budget,
@@ -120,8 +138,8 @@ def propose(config_path, *, runtime, out, sleep_id, lineage_key, cap_usd, author
     candidate, failure = None, None
     directory = proxy_root / lineage_key / sleep_id
     try:
-        ledger.verify([row], deadline=deadline, wall_seconds=wall, start=True)
-        candidate = live_runner.budgeted_proxy((ledger, reservation), session_call=_run_proxy,
+        ledger.verify([row], deadline=deadline, wall_seconds=wall, start=False)
+        candidate = _run_proxy(ledger=ledger, row=row, deadline=deadline,
             out=proxy_root, lineage=lineage_key, name=sleep_id, cap=cap, wall_seconds=wall,
             output_limit=output_limit, model=model, key=key, upstream=config['upstream'], prices=prices,
             routing=routing, body=body)
@@ -139,11 +157,13 @@ def propose(config_path, *, runtime, out, sleep_id, lineage_key, cap_usd, author
                 spend['settlement_state'] = 'unsettled'
     if not spend['spend_complete']:
         return None, _usage(directory), 'sleep_spend_unsettled'
+    if not settled['started']:
+        return None, [], failure
     closure = boundary._object(directory / 'proxy-close.json', 'curator-proxy-close/1')
     usage = _usage(directory)
     if status['breached'] or closure['breaches']:
         failure = 'sleep_spend_breached'
-    elif closure['revoked'] and all(count is not None for count, _ in usage):
+    elif failure is None and closure['revoked'] and all(count is not None for count, _ in usage):
         failure = 'sleep_proxy_revoked'
     return candidate, usage, failure
 
@@ -151,7 +171,7 @@ def propose(config_path, *, runtime, out, sleep_id, lineage_key, cap_usd, author
 def _usage(directory):
     try:
         return [(proxy_tokens(row), row.get('refused') is not None or row.get('provider_refused') is True
-                 or row.get('status') != 200)
+                 or row.get('status') != 200 or row.get('error') is not None)
                 for row in proxy_rows(directory / 'proxy-ledger.jsonl')]
     except (OSError, ValueError):
         return [(None, True)]

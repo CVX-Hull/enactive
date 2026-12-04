@@ -116,9 +116,10 @@ Between requests, the host delivers the newest verified update that fits within 
 capacity and applies coverage lines internally to govern cuts. On a route with
 `context_cut` enabled, the host can then replace covered turns with a fresh briefing.
 Neither the runner's exit nor a missing update stops
-play. After the admission is sealed, the operator can run
-[boundary grooming](operations/curator-hosts.md#post-admission-boundary-grooming) on the
-same repository.
+play. After a closed non-overlapping Wake range ends, the operator can run
+[inter-session Sleep consolidation](operations/curator-hosts.md#inter-session-sleep-consolidation)
+to pin lineage `operational-notes/1` through `lineage-head/1` for later Wake-boundary
+fenced prompt adoption without submitting to the curator gate.
 
 Fresh session stores live under `.runtime/computer-sessions/`. A selected player
 journal may span fresh native-child sessions.

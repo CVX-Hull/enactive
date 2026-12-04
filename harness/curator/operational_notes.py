@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+import unicodedata
 
 from harness.jsonio import canonical
 
@@ -17,7 +18,7 @@ REJECTION_REASONS = frozenset((
     'temporal_anchor_conflict', 'step_153_counterexample_failed', 'neighboring_context_regression',
     'duplicate_rejected_fingerprint',
 ))
-_RESERVED = ('<<<BEGIN NON-AUTHORITATIVE', '<<<END NON-AUTHORITATIVE', 'OPERATOR_CONTRACT')
+_RESERVED = ('<<<', '>>>', 'non authoritative', 'operator contract')
 _LINE_BREAKS = frozenset('\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029')
 
 
@@ -36,8 +37,10 @@ def _text(value, limit=None, *, rendered=False, reserved=False):
     value.encode('utf-8')
     if rendered and (_LINE_BREAKS.intersection(value) or any(c in value for c in '[]')):
         raise ValueError('Operational Notes render on one scoped line per record')
-    if (rendered or reserved) and any(marker in value for marker in _RESERVED):
-        raise ValueError('Operational Notes contain a reserved fence or authority marker')
+    if rendered or reserved:
+        normalized = re.sub(r'[\s_-]+', ' ', unicodedata.normalize('NFKC', value).casefold())
+        if any(marker in normalized for marker in _RESERVED):
+            raise ValueError('Operational Notes contain a reserved fence or authority marker')
 
 
 def _integer(value, low, high=None):

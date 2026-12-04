@@ -380,7 +380,9 @@ and live interleaved `hygiene` stay intact.
 
 Model-backed Sleep consolidation requires both `--config CONFIG` and a `spend-authorization/1`
 envelope (`--spend-authorization AUTHORIZATION`), reserving and settling under `lane: "sleep"`.
-Deterministic offline verification uses `--candidate-notes FILE` with `$0` spend.
+Deterministic offline verification uses `--candidate-notes FILE` (optionally paired with
+`--sleep-usage FILE` to replay per-attempt Sleep token usage; omitting `--sleep-usage`
+records `0` Sleep tokens for offline fixture replay) with `$0` spend.
 
 ```sh
 .venv/bin/python -m tools.curator_host.sleep --runs RUN [RUN ...] --out OUT \
@@ -389,14 +391,16 @@ Deterministic offline verification uses `--candidate-notes FILE` with `$0` spend
 
 `RUN` paths must be closed, canonical Wake sessions from one `(world, lineage)` in strictly
 increasing admission order that do not overlap any already-consolidated range in
-`.runtime/lineages/<lineage_key>/sleep-ranges.json`. `OUT` must be a fresh directory inside
-`.runtime` outside protected runtime data.
+`.runtime/lineages/<lineage_key>/sleep-ranges.json` (which also persists cumulative Sleep
+attempt token totals across retries and rejections on overlapping sessions). `OUT` must be a
+fresh directory inside `.runtime` outside protected runtime data.
 
 Read `OUT/sleep-summary.json` (`sleep-consolidation/1`) for `disposition` (`published`,
 `abstained`, `rejected`, `failed`), `reason`, closed `wake_range`, `provenance` digests
-(including frozen custody/safety/protocol manifest hash equality), `tokens` (`RSI Tax < 5%`
-over foreground Wake tokens with reflection and curator tokens reported separately),
-offline `wake_error_density` (marked incomplete and suppressing the `>= 5%` compaction
+(including frozen custody/safety/protocol manifest hash equality), `tokens` (cumulative
+`RSI Tax < 5%` over foreground Wake tokens with reflection and curator tokens plus their
+independent completeness flags reported separately), offline `wake_error_density` (marked
+incomplete with at most `100` sanitized reasons and suppressing the `>= 5%` compaction
 trigger on any missing manifest, unmatched/ambiguous result join, or unusable/zero
 denominator), deterministic/paired `gate` outcomes (including the Wave 6 step-153
 counterexample probe and bounded rejection ledger), and `spend` settlement state. Exit `0`

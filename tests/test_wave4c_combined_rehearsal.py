@@ -376,7 +376,7 @@ def test_combined_live_curator_and_sleep_consolidation_with_seatbelt_stand_in(tm
     (`sleep-consolidation/1`) end-to-end, feeding the real `sleep-summary.json` directly into `spectator-view/6`."""
     from tests.test_campaign_resume import convert, put
     from tests.test_operational_notes import record
-    from tests.test_sleep_consolidation import manifest, response, start, trace, usage
+    from tests.test_sleep_consolidation import manifest, response, retain_wake_source, start, trace, usage
     from tools import lineage_head
 
     original_script = curator_stand_in.script
@@ -459,13 +459,12 @@ def test_combined_live_curator_and_sleep_consolidation_with_seatbelt_stand_in(tm
     # Run real `tools.curator_host.sleep` (`sleep-consolidation/1`) over a closed lineage Wake run and feed
     # its real `sleep-summary.json` directly into `spectator-view/6`.
     from harness.curator import operational_notes as notes
-    from tests.test_sleep_consolidation import ACTOR
-    from tools.curator_host import sleep_gate
     args, profile, _, _, _ = clean_admission
     wake_root = args.run.parents[2]
     wake_runtime = wake_root / '.runtime'
-    head = convert(args, wake_root)
     wake_session = profile['session']
+    retain_wake_source(args.run, wake_session)
+    head = convert(args, wake_root)
     trace(args.run / 'actors/001/host.jsonl', wake_session, [
         start('request-1'), manifest('request-1'), response('request-1', usage(1000, 200)),
     ])
@@ -482,10 +481,7 @@ def test_combined_live_curator_and_sleep_consolidation_with_seatbelt_stand_in(tm
         '--runs', str(args.run), '--runtime-root', str(wake_runtime),
         '--out', str(sleep_out), '--candidate-notes', str(candidate),
     ])
-    summary = sleep.consolidate(
-        sleep_args,
-        probe_observations={note_row['source_id']: sleep_gate.Observation(wake_session, ('001', ACTOR), 1, 50.0)},
-    )
+    summary = sleep.consolidate(sleep_args)
     assert summary['schema'] == 'sleep-consolidation/1'
     assert summary['disposition'] == 'published'
     assert summary['provenance']['frozen_manifest_unchanged'] is True
@@ -502,6 +498,11 @@ def test_combined_live_curator_and_sleep_consolidation_with_seatbelt_stand_in(tm
     assert viewer_summary['schema'] == 'spectator-view/6'
     assert viewer_summary['sleep_consolidation']['source_status'] == 'available'
     assert viewer_summary['sleep_consolidation']['disposition'] == 'published'
+    assert summary['tokens']['wake_curator_usage_complete'] and summary['tokens']['wake_reflection_usage_complete']
+    assert viewer_summary['sleep_consolidation']['tokens'] == {
+        key: value for key, value in summary['tokens'].items()
+        if key not in ('wake_curator_usage_complete', 'wake_reflection_usage_complete')
+    }
     assert viewer_summary['sleep_consolidation']['provenance']['operational_notes_after_sha256'] == summary['provenance']['operational_notes_after_sha256']
     viewer_curator = client.get(f'/api/view/run/{wake_session}/curator').json()
     assert viewer_curator['schema'] == 'spectator-view/6'
