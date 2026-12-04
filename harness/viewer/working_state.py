@@ -7,7 +7,7 @@ import stat
 from harness.evaluation.core.sources import BOARD_MANIFEST_SCHEMAS, MANIFEST_SCHEMA, archive_sessions
 from harness.trace.projection import valid_context
 
-from .catalog import API
+from .catalog import API, public
 from .curator import read_rooted, rooted_entries
 from .telemetry import _document, actor_board_input, bound_working_state, read, working_state_input
 
@@ -55,7 +55,7 @@ def _intermediate_files(run_dir, directory):
 
 
 def _serialized_size(payload):
-    return len(json.dumps(dict(payload, schema=API), separators=(',', ':'), allow_nan=False, default=str).encode())
+    return len(json.dumps(public(dict(payload, schema=API)), separators=(',', ':'), allow_nan=False, default=str).encode())
 
 
 def snapshots(info):
@@ -149,6 +149,8 @@ def snapshots(info):
                     lifecycle_digests.add(admission['working_state_sha256'])
             entry['admission'] = admission
             previous_wall = terminal.wall
+        else:
+            previous_wall = None
         actors.append(entry)
 
     # The newest verified commits keep their bodies; only verified candidates count toward the limit.

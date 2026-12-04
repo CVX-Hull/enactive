@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+import re
 import sqlite3
 import threading
 from typing import Any
@@ -23,6 +24,21 @@ TEXT_LIMIT = 1024
 ID_LIMIT = 512
 LIST_LIMIT = 100
 DATA_DIR = Path(__file__).resolve().parents[2] / 'data' / 'evaluation'
+
+# Withhold absolute filesystem paths in producer diagnostics and free-text fields.
+HOST_PATH = re.compile(r"""(?<![\w:/])(?:/(?![/\s])|[A-Za-z]:[\\/])[^\s'"\x60,;)}\]<>]+""")
+
+
+def public(value):
+    if isinstance(value, dict):
+        return {HOST_PATH.sub('[path withheld]', key) if isinstance(key, str) else key: public(item)
+                for key, item in value.items()
+                if key != 'record' or not isinstance(item, str) or not any(c in item for c in ('/', chr(92)))}
+    if isinstance(value, (list, tuple)):
+        return [public(item) for item in value]
+    if isinstance(value, str):
+        return HOST_PATH.sub('[path withheld]', value)
+    return value
 
 
 class ViewError(Exception):

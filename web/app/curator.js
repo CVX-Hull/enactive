@@ -130,11 +130,11 @@ function SessionDrawer({run, id, close, awaitSummary}) {
   // Polled only while the run and curator runner can still write updates for this session; a stopped run or settled
   // session with a stopped runner is read once.
   const [pending, setPending] = useState(false);
-  const pollMs = store.summary?.live && pending ? 5000 : 0;
+  const pollMs = awaitSummary && pending ? 5000 : 0;
   const {data, error} = useView(runPath(run, `curator/session/${encodeURIComponent(id)}`), pollMs);
   useEffect(() => {
     const s = data && data.session;
-    setPending(!!(s && (s.settled === false || (awaitSummary && s.summary_present === false))));
+    setPending(!!(s && awaitSummary && (s.settled === false || s.summary_present === false)));
   }, [data, awaitSummary]);
   useEffect(() => { if (box.current) box.current.querySelector('.drawerclose').focus(); }, [id]);
   useEffect(() => {

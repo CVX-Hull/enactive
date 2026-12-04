@@ -3695,14 +3695,15 @@ def test_working_state_lifecycle_snapshots_respect_response_byte_budget(tmp_path
     from tools.player_working_state import empty_working_state, serialize_working_state
 
     directory, root = tmp_path / 'many' / 'runs' / 'many', tmp_path / 'many' / 'root'
-    # Build schema-valid Unicode Boards (~25 KiB UTF-8, ~50 KiB JSON-escaped) across 48 actors.
+    # Build schema-valid path-rich Unicode Boards whose redacted wire size expands significantly across 48 actors.
     def big_board(version):
-        blocker = dict(stop_when='界' * 60, recheck_when='界' * 60)
-        nodes = [dict(id=f'b{i}', rev=1, title='界' * 60 + f'-{version}-{i}', parent=None, join=None, status='blocked',
+        paths = ' '.join(f'/{chr(97 + (j % 26))}' for j in range(30))
+        blocker = dict(stop_when=paths, recheck_when=paths)
+        nodes = [dict(id=f'b{i}', rev=1, title=f'界 {paths} {version}-{i}', parent=None, join=None, status='blocked',
             band='committed', group=None, after=[], blocker=blocker, refs=[], retained_after=[], retained_children=[],
             terminal_cut=None) for i in range(1, 25)]
         return serialize_working_state(dict(empty_working_state(), version=version, next_id=25,
-            situation='界' * 400 + str(version), nodes=nodes))
+            situation=' '.join('/a' for _ in range(500)) + f' {version}', nodes=nodes))
 
     opening = big_board(0)
     start_sha = hashlib.sha256(opening).hexdigest()
@@ -3744,14 +3745,18 @@ def test_working_state_successor_opening_uses_recorded_actor_start_after_recover
     recovered = _live_board(1, 'Recovered successor opening.')
     start_sha, rec_sha = hashlib.sha256(opening).hexdigest(), hashlib.sha256(recovered).hexdigest()
     run = Run(directory)
+    # Pre-dispatch failure after an earlier handoff: actor 1 hands off at BASE+20, actor 2 aborts with no terminal mark,
+    # and actor 3 starts at BASE+80 with no Board commits yet — actor 3 must use BASE+80, never actor 1's stale handoff.
     a1 = run.actor()
     run.step(a1, 'input', [key('j')], F('in_play', 3600, fill=1))
-    # Pre-dispatch failure: actor 1 has no terminal handoff/finish mark; actor 2 starts later with no Board commits yet.
+    run.host[a1].append(run.event(a1, 'handoff', BASE + 20.0, request_id='req-h1', working_state_sha256=start_sha))
     a2 = run.actor()
     run.host[a2].append(run.event(a2, 'request-start', BASE + 50.0, request_id='req-a2'))
+    a3 = run.actor()
+    run.host[a3].append(run.event(a3, 'request-start', BASE + 80.0, request_id='req-a3'))
     run.finish(files={'working-state.json': start_sha})
     (directory / 'working-state.json').write_bytes(opening)
-    for dirname, actor, raw, sha in (('001', a1, opening, start_sha), ('002', a2, recovered, rec_sha)):
+    for dirname, actor, raw, sha in (('001', a1, opening, start_sha), ('002', a2, recovered, rec_sha), ('003', a3, recovered, rec_sha)):
         target = directory / 'actors' / dirname
         (target / 'working-state.json').write_bytes(raw)
         (target / 'frozen.json').write_text(json.dumps(dict(schema='player-host-inputs/6', actor_id=actor, session=SESSION,
@@ -3760,4 +3765,4 @@ def test_working_state_successor_opening_uses_recorded_actor_start_after_recover
     client = TestClient(create_app(Catalog(root, (directory.parent,), data_dir=data_directory(tmp_path / 'rec'))))
     body = client.get('/api/view/run/rec/working-state').json()
     openings = [row for row in body['snapshots'] if row['source'] == 'actor-opening']
-    assert [(row['actor_index'], row['wall_time']) for row in openings] == [(1, None), (2, BASE + 50.0)]
+    assert [(row['actor_index'], row['wall_time']) for row in openings] == [(1, None), (2, BASE + 20.0), (3, BASE + 80.0)]

@@ -344,12 +344,14 @@ function WorkingStateDock({displayed}) {
   // frame, fails to decode, or Hold freezes the picture, the Board stays with the pixels on screen.
   const currentSession = store.summary?.session ?? store.runId;
   const paintedHistory = displayed && !displayed.following && displayed.session === currentSession;
-  const paintedHeldLive = store.held && displayed?.following && displayed.latest;
+  const paintedLive = !following && displayed?.following && (!displayed.session || displayed.session === currentSession);
+  const liveStep = paintedLive && displayed.latest && displayed.latest.source_id === displayed.sourceId ? displayed.latest : null;
+  const liveWall = paintedLive ? (liveStep ? liveStep.wall : displayed.source?.received_wall ?? displayed.latest?.wall ?? null) : null;
   const framed = following || !stepAt ? null : stepAt.source_id ? stepAt : store.steps.slice(0, cursorIndex()).findLast(s => s.source_id) || stepAt;
   const live = following && (!displayed || displayed.following);
   const frame = live ? null
     : paintedHistory ? {seq: displayed.seq, wall: displayed.wall}
-    : paintedHeldLive ? {seq: displayed.latest.seq, wall: displayed.latest.wall}
+    : paintedLive ? (liveStep ? {seq: liveStep.seq, wall: liveStep.wall} : liveWall !== null ? {seq: null, wall: liveWall} : null)
     : framed ? {seq: framed.seq, wall: framed.wall} : null;
   const seq = live ? null : frame?.seq ?? null;
   const boardView = useView(runPath(store.runId, 'working-state'), store.summary?.live ? 5000 : 0);
@@ -368,7 +370,7 @@ function WorkingStateDock({displayed}) {
     ? ` · recorded trace metadata (bytes ${commitRow?.status || 'unverified'}${verifiedBoard ? `; verified Board v${verifiedBoard.version}` : ''})`
     : '';
   return html`<section class="dock panel interp" id="working-state-dock" aria-label="Working state">
-    <header><h2>Working state</h2><span class="note num">${seq === null ? (live ? 'latest' : '') : `as of step ${seq}`}</span><span class="gap"></span>
+    <header><h2>Working state</h2><span class="note num">${seq !== null ? `as of step ${seq}` : live ? 'latest' : paintedLive ? 'as of live capture' : ''}</span><span class="gap"></span>
       ${version ? html`<a class="spill head" id="dock-version" href=${memoryHref(version)}>${version} → Memory</a>` : null}</header>
     <p class="num">${workingStateText(state)}${change ? ` · ${label(change.cause)}` : ''}${changed ? ` · ${changed}` : ''}${traceNote}</p>
     <p class="note" id="watch-reflections">Reflections in this run · ${reflectionsText(store.summary?.working_state)}</p>

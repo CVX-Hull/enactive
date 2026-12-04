@@ -325,7 +325,7 @@ test('a scrubbed frame shows the Board recorded at or before it, and a frame bef
     assert.match(await flat(page, '#working-state-dock'), /recorded trace metadata \(bytes absent; verified Board v1\)/);
     await scrub(page, 95);
     await S.until(page, () => /Water is west of the trail; heading back\./.test(document.querySelector('.board-situation')?.innerText || ''));
-    // Verify snapshotAt excludes untimed successor openings and returns -1 before any timed snapshot.
+    // Verify snapshotAt excludes untimed successor openings without hiding later timed commits, and returns -1 before any timed snapshot.
     const checked = await page.evaluate(async () => {
       const {snapshotAt} = await import('/app/records.js');
       const onlyLater = [{source: 'commit', version: 1, wall_time: 100}];
@@ -334,19 +334,34 @@ test('a scrubbed frame shows the Board recorded at or before it, and a frame bef
         {source: 'actor-opening', actor_index: 1, version: 0, wall_time: null},
         {source: 'actor-opening', actor_index: 2, version: 1, wall_time: null},
       ];
-      return {beforeAll: snapshotAt(onlyLater, 50), untimedSuccessor: snapshotAt(withUntimedSuccessor, 50)};
+      const withLaterTimed = [
+        ...withUntimedSuccessor,
+        {source: 'commit', actor_index: 2, version: 2, wall_time: 40},
+        {source: 'commit', actor_index: 2, version: 3, wall_time: 80},
+      ];
+      return {
+        beforeAll: snapshotAt(onlyLater, 50),
+        untimedSuccessor: snapshotAt(withUntimedSuccessor, 50),
+        timedAfterUntimed: snapshotAt(withLaterTimed, 50),
+      };
     });
-    assert.deepEqual(checked, {beforeAll: -1, untimedSuccessor: 1});
+    assert.deepEqual(checked, {beforeAll: -1, untimedSuccessor: 1, timedAfterUntimed: 3});
     assert.deepEqual(page.problems, []);
   } finally { await page.close(); }
 
-  // A frame earlier than every verified snapshot renders the empty state cleanly with zero crash, and an omitted
-  // Continuity status row reports unknown verification and falls back to the clicked commit's own time.
+  // A frame earlier than every verified snapshot renders the empty state cleanly with zero crash, an omitted
+  // Continuity status row reports unknown verification, a conflicting digest is never misattributed to a verified
+  // snapshot of the same version, and a failed scrub decode keeps the retained live capture aligned in the dock.
   const emptyPage = await openPage(`${fx.url}#watch`);
   try {
+    let failStep25 = true;
     await emptyPage.setRequestInterception(true);
     emptyPage.on('request', req => {
-      if (new URL(req.url()).pathname.endsWith('/working-state')) {
+      const pathname = new URL(req.url()).pathname;
+      if (failStep25 && pathname.endsWith('/frame/c6c09be0b7d43fba2839147651a4f6a5-558')) {
+        return req.respond({status: 200, contentType: 'image/png', body: Buffer.from('not-a-png')});
+      }
+      if (pathname.endsWith('/working-state')) {
         return req.respond({status: 200, contentType: 'application/json', body: JSON.stringify({
           schema: 'spectator-view/5', available: true, snapshots_omitted: 1, intermediate_commits_without_bytes: 0,
           snapshots: [{source: 'commit', actor: '001', actor_index: 1, sealed_at: 'cut', wall_time: 1793941100,
@@ -360,17 +375,24 @@ test('a scrubbed frame shows the Board recorded at or before it, and a frame bef
     });
     await emptyPage.reload();
     await S.ready(emptyPage);
+    // Corrupting step 25's PNG retains the live capture on canvas: dock stays aligned to live capture, never step 25.
+    await scrub(emptyPage, 25);
+    await S.until(emptyPage, () => /as of live capture/.test(document.getElementById('working-state-dock')?.innerText || ''));
+    assert.doesNotMatch(await flat(emptyPage, '#working-state-dock'), /as of step 25/);
+    failStep25 = false;
     await scrub(emptyPage, 10);
     await click(emptyPage, '#working-state-dock > .disclosure > summary');
     await S.until(emptyPage, () => document.querySelector('[data-board-none]'));
-    assert.match(await flat(emptyPage, '[data-board-none]'), /No verified Board snapshot at or before this frame \(step 10\)/);
+    assert.match(await flat(emptyPage, '[data-board-none]'), /No verified Board snapshot at or before the frame at step 10/);
     assert.match(await flat(emptyPage, '[data-board-snapshots-omitted]'), /1 older lifecycle Board snapshot omitted for response size/);
     assert.equal(await emptyPage.$('[data-board-source]'), null);
-    // Open Board on an older commit whose status row was omitted: reports unknown verification and uses its wall time.
+    // Open Board on an older commit whose digest is not in snapshots and status row was omitted: reports unknown
+    // verification and never claims a mismatched verified digest of the same version.
     await emptyPage.click('#story-agenda');
     await S.until(emptyPage, () => document.querySelector('[data-board-commit]'));
     await emptyPage.click('[data-board-commit]');
     await S.until(emptyPage, () => document.querySelector('[data-board-focus]')?.innerText.includes('verification status is unknown'));
+    assert.doesNotMatch(await flat(emptyPage, '[data-board-focus]'), /Opened from the Board commit/);
     assert.deepEqual(emptyPage.problems, []);
   } finally { await emptyPage.close(); }
 });

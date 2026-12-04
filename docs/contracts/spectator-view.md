@@ -345,6 +345,10 @@ keep up to the last 1,000 entries in actor and trace order. The reserve list rep
 when no trace is available. `working_state_events` lists the last 100 Board
 commits and reflection outcomes and diagnostics in actor and trace order, with
 `actor`, `line`, `wall` and `working_state_events_omitted` for the count left out.
+`host_diagnostics` lists up to the last 1,000 recorded `provider-refusal` and
+`context-cut-overflow` events in actor and trace order (bounded to identifiers,
+allowlisted classes and counts, with `actor`, `line`, `wall`, `seq` and no body,
+message or id list), with `host_diagnostics_omitted` for the count left out.
 `spend` carries the purpose-specific reported amounts and unpriced counts,
 the combined host reported subtotal (`player_reported_usd`), the limit and
 the curator figures.
@@ -693,8 +697,9 @@ The projection withholds path-like or overlong identifiers and gives
 The viewer stat-caches compact rows for the selected run's
 `curator-runner/sessions/<group>/<label>/` files. The curator response returns up to
 500 recent rows in `sessions`, with `sessions_omitted`, `spend` and `grooming`
-(including `stale_records` when recorded). Compact rows give recorded session
-kind, coverage window, spend and settlement, `requested_service_tier`,
+(including `stale_records` when recorded). Compact rows give the stable `<group>:<label>` `key`, `summary_present`
+(whether `summary.json` has been written, independent of proxy settlement),
+recorded session kind, coverage window, spend and settlement, `requested_service_tier`,
 `applied_service_tiers`, nullable `escalation_reason`, deferrals, verdict counts
 and draft counts. `flex_deferred` identifies a terminal capacity
 deferral with no published or unknown verdict. When a session summary omits its
