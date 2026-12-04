@@ -1991,15 +1991,19 @@ def test_hygiene_dispositions_track_growing_clean_store_restart_and_cursor_advan
 
 def test_hygiene_dispositions_name_preflight_and_check_errors_and_preserve_interrupted_reads(tmp_path):
     world = World(tmp_path/'runner', Settings(trigger_steps=20, ceiling_steps=20, poll_seconds=15, watch_seconds=60))
-    available_behavior = [False, RuntimeError('preflight'), True, True, True, True, True, True, True]
+    available_behavior = [False, RuntimeError('preflight')] + [True] * 11
     check_behavior = [
         RuntimeError('boom'),
         'not-a-dict',
+        dict(triggered='false', reasons=[], counts={}, digest='d'),
+        dict(triggered=True, reasons=None, counts={}, digest='d'),
         dict(triggered=True, reasons=123, counts={}, digest='d'),
         dict(triggered=True, reasons=[None], counts={}, digest='d'),
+        dict(triggered=True, reasons=[], counts=None, digest='d'),
         dict(triggered=True, reasons=[], counts='bad', digest='d'),
         dict(triggered=True, reasons=[], counts={'duplicate_pairs': 'bad'}, digest='d'),
         dict(triggered=True, reasons=[], counts={1: 1, 'duplicate_pairs': 1}, digest='d'),
+        dict(triggered=True, reasons=[], counts={}, digest={'good': 0, 1: 2}),
     ]
 
     class StubHygiene:
@@ -2035,13 +2039,13 @@ def test_hygiene_dispositions_name_preflight_and_check_errors_and_preserve_inter
     assert runner.poll() and runner.last_hygiene['disposition'] == 'unavailable'
     assert runner.poll() and runner.last_hygiene['disposition'] == 'unavailable'
 
-    # Callback raises, returns non-dict, or returns malformed reasons/counts (including mixed-type keys) -> check-error,
-    # and every read poll row is preserved in polls.jsonl.
+    # Callback raises, returns non-dict, or returns malformed triggered/reasons/counts/digest -> check-error,
+    # never dispatches hygiene, and preserves every read poll row in polls.jsonl.
     before_errors = len(_poll_hygiene(world))
-    for _ in range(7):
+    for _ in range(11):
         assert runner.poll() and runner.last_hygiene['disposition'] == 'check-error'
     error_reads = _poll_hygiene(world)[before_errors:]
-    assert len(error_reads) == 7 and all(item['disposition'] == 'check-error' for item in error_reads)
+    assert len(error_reads) == 11 and all(item['disposition'] == 'check-error' for item in error_reads)
 
     # Disabled setting -> disabled.
     runner.hygiene_settings = live.HygieneSettings(min_windows=1, enabled=False)

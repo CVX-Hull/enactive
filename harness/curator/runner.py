@@ -940,21 +940,27 @@ class Runner:
             return dict(record, disposition='check-error'), None
         if not isinstance(trigger, dict):
             return dict(record, disposition='check-error'), None
-        raw_reasons = trigger.get('reasons', [])
-        raw_counts = trigger.get('counts', {})
-        if (raw_reasons is not None and (not isinstance(raw_reasons, (list, tuple))
-                or not all(isinstance(item, str) for item in raw_reasons))) or (
-            raw_counts is not None and (not isinstance(raw_counts, dict)
-                or not all(isinstance(k, str) and type(v) is int and v >= 0 for k, v in raw_counts.items()))):
+        raw_triggered = trigger.get('triggered')
+        if type(raw_triggered) is not bool:
             return dict(record, disposition='check-error'), None
-        digest = trigger.get('digest')
-        record.update(triggered=bool(trigger.get('triggered')), reasons=list(raw_reasons or []),
-                      counts=dict(raw_counts or {}), digest=digest if isinstance(digest, str) else None)
-        if not trigger.get('triggered'):
+        raw_reasons = trigger.get('reasons', [])
+        if not isinstance(raw_reasons, (list, tuple)) or not all(isinstance(item, str) for item in raw_reasons):
+            return dict(record, disposition='check-error'), None
+        raw_counts = trigger.get('counts', {})
+        if not isinstance(raw_counts, dict) or not all(
+                isinstance(k, str) and type(v) is int and v >= 0 for k, v in raw_counts.items()):
+            return dict(record, disposition='check-error'), None
+        raw_digest = trigger.get('digest')
+        if raw_digest is not None and not isinstance(raw_digest, str):
+            return dict(record, disposition='check-error'), None
+        validated = dict(triggered=raw_triggered, reasons=list(raw_reasons),
+                         counts=dict(raw_counts), digest=raw_digest)
+        record.update(validated)
+        if not raw_triggered:
             return dict(record, disposition='no-work'), None
-        if isinstance(digest, str) and digest == self._last_clean_hygiene_digest():
+        if raw_digest is not None and raw_digest == self._last_clean_hygiene_digest():
             return dict(record, disposition='digest-seen'), None
-        return dict(record, disposition='eligible'), trigger
+        return dict(record, disposition='eligible'), validated
 
     def _due_hygiene(self, read: Reading) -> dict | None:
         """Return the deterministic hygiene trigger payload when an interleaved hygiene pass is eligible."""

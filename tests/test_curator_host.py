@@ -1102,6 +1102,8 @@ def test_host_prompt_guides_transition_bracket_closure_and_count_reconciliation(
     rows = {row['id']: row for row in repo.facts('v2')}
     assert rows['lamp-off']['valid_to']['step'] == 3
     assert rows['lamp-on']['valid_from']['step'] == 3 and rows['lamp-on']['scope']['ruleset'] == 'standard'
+    assert rows['lamp-on']['citations'] == [f_activate, f_menu]
+    assert rows['lamp-on']['text'] == 'The lamp is active at the bench.'
     assert rows['storage-rations-count']['citations'] == [f_pickup, f_menu]
     assert '3, 3, and 2' in rows['storage-rations-count']['text'] and '8 total' in rows['storage-rations-count']['text']
     assert rows['storage-rations-count']['scope']['ruleset'] == 'standard'
