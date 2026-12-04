@@ -195,7 +195,7 @@ def test_resume_builds_preflighted_package_with_exact_three_lane_accounting(tmp_
     assert not (args.out / 'started.json').exists()
 
 
-@pytest.mark.parametrize('clean_admission', ['cannot_continue'], indirect=True)
+@pytest.mark.parametrize('clean_admission', ['external_stop_complete', 'cannot_continue'], indirect=True)
 @pytest.mark.parametrize('fault, match', [
     ('newer', 'superseded'), ('duplicate', 'ambiguous'), ('pause', 'terminal coverage'),
     ('unverified', 'terminal coverage'), ('receipt', 'receipt does not establish closure'),
@@ -204,6 +204,7 @@ def test_resume_builds_preflighted_package_with_exact_three_lane_accounting(tmp_
     ('earlier-interruption', 'did not finish'), ('earlier-receipt-error', 'did not finish'),
     ('wal', 'nonempty WAL'), ('unknown', 'unknown delivery'), ('partial', 'partial or unknown'),
     ('earlier-eof', 'partial or unknown.*0001'), ('earlier-partial', 'partial or unknown.*0001'),
+    ('final-eof-partial', 'partial or unknown'),
     ('save-to-title-eof', 'partial or unknown'),
     ('userdir', 'prepared userdir differs'), ('symlink', 'symlink|symbolic link'),
     ('fingerprint', 'fingerprint digest'), ('provenance', 'working state provenance'),
@@ -254,6 +255,8 @@ def test_resume_refuses_incomplete_evidence(tmp_path, clean_admission, fault, ma
     elif fault in ('earlier-eof', 'earlier-partial'):
         make_delivery_fault(args.run, 'unknown' if fault == 'earlier-eof' else 'partial', NATIVE_EOF_REASON, index=1)
         make_delivery_fault(args.run, 'unknown', NATIVE_EOF_REASON)
+    elif fault == 'final-eof-partial':
+        make_delivery_fault(args.run, 'unknown', NATIVE_EOF_REASON, extra_disposition='partial')
     elif fault == 'userdir':
         (userdir / 'checkpoint').write_bytes(b'out-of-band checkpoint bytes')
     elif fault == 'symlink':
@@ -283,7 +286,7 @@ def test_resume_refuses_incomplete_evidence(tmp_path, clean_admission, fault, ma
     assert not args.out.exists()
 
 
-def make_delivery_fault(run, status, reason, *, index=2):
+def make_delivery_fault(run, status, reason, *, index=2, extra_disposition=None):
     import sqlite3
     from contextlib import closing
 
@@ -291,11 +294,25 @@ def make_delivery_fault(run, status, reason, *, index=2):
         operation, value = db.execute('SELECT id,final_json FROM operations WHERE rowid=?', (index,)).fetchone()
         db.execute('UPDATE operations SET final_json=? WHERE id=?',
                    (json.dumps(dict(json.loads(value), status=status, reason=reason)), operation))
-        native = f'{index + 10:032x}'
-        delivery = dict(schema='computer-receipt/2', id=native, session=read(run / 'manifest.json')['session'],
-                        disposition=status, emitted_events=0, reason=reason, frame=None)
-        db.execute('INSERT INTO native_intents(id,operation,receipt,timing) VALUES(?,?,?,?)',
-                   (native, operation, json.dumps(delivery), '{}'))
+        session = read(run / 'manifest.json')['session']
+        dispositions = [status, *([extra_disposition] if extra_disposition is not None else [])]
+        for offset, disposition in enumerate(dispositions):
+            native = f'{index + 10 + offset * 100:032x}'
+            delivery = dict(schema='computer-receipt/2', id=native, session=session,
+                            disposition=disposition, emitted_events=0, reason=reason, frame=None)
+            db.execute('INSERT INTO native_intents(id,operation,receipt,timing) VALUES(?,?,?,?)',
+                       (native, operation, json.dumps(delivery), '{}'))
+
+
+def test_resume_refuses_missing_external_stop_control_id(tmp_path, clean_admission):
+    args, _, receipt, userdir, _ = clean_admission
+    receipt['driver']['ending_request'] = None
+    receipt['driver']['actors'][-1]['settled']['control_id'] = None
+    receipt['driver']['actors'][-1]['player_finish']['control_id'] = None
+    rebind(args.run, receipt, userdir, root=tmp_path)
+    with git(), pytest.raises(ValueError, match='control ID'):
+        resume.build_resume(args, root=tmp_path)
+    assert not args.out.exists()
 
 
 @pytest.mark.parametrize('clean_admission', ['cannot_continue'], indirect=True)
