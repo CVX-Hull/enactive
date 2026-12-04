@@ -30,7 +30,7 @@ spending or new admission. General unattended operation remains unqualified.
 ```mermaid
 flowchart TB
   accTitle: Supervised processes, input custody and credentials of one campaign run
-  accDescr: The guardian launches each child in its own process group. The custodian, gateway and keep-awake process are supervised. The viewer and the optional curator runner are not, and their exit never stops play. The custodian runs the driver and owns the game and the single input writer. It starts the player host, which owns its MCP child. The route key passes from the guardian through the custodian environment to the player host. The curator runner resolves its own key for its model proxy, and the sandboxed curator host gets only a revocable proxy token. No key reaches the game, MCP, gateway, keep-awake or viewer.
+  accDescr: The guardian launches each child in its own process group. The custodian, gateway and keep-awake process are supervised. The viewer and the optional curator runner are not, and their exit never stops play. The custodian runs the driver and owns the game and the single input writer. It starts the player host, which owns its MCP child. The route key passes from the guardian through the custodian environment to the player host. The curator runner resolves its own key for its model proxy, and the sandboxed curator host gets only a revocable proxy token. No key reaches the game, MCP, gateway, keep-awake or viewer. When spend-authorization/1 is attached, the custodian starts and settles player and reflection slices, the curator runner starts its slice, registers proxies, writes spend-close.json and settles, and the guardian supplies a missing spend-close.json and settles after runner teardown.
   U["Operator"] -->|"Pause with a reason"| W
   U -->|"Signal"| G["Guardian, campaign_supervision.py<br/>Custody deadline, Pause receipt, owned cleanup"]
   subgraph S["Supervised run: loss of any part ends it"]
@@ -60,17 +60,18 @@ flowchart TB
   L -->|"One session at a time"| X
   D["Spend ledger, spend-authorization/1<br/>.runtime/spend-authorizations/ID/ledger.sqlite3"]
   C -->|"Starts and settles player<br/>and reflection slices"| D
-  L -->|"Starts curator slice<br/>and registers proxies"| D
-  G -->|"Writes spend-close.json<br/>and settles curator slice"| D
+  L -->|"Starts curator slice, registers proxies,<br/>writes spend-close.json and settles"| D
+  G -->|"Supplies a missing spend-close.json<br/>and settles after runner teardown"| D
 ```
 
 This diagram answers “Which process owns what in one supervised run, and which can
 spend or send input?” Boxes are processes (and the SQLite WAL spend ledger) and solid arrows are launches, calls or
 signals as labelled; the dashed arrow is the MCP adapter's call back into the
 custodian. When a package attaches `spend-authorization/1`, the custodian starts
-and settles the player and reflection slices, the curator runner starts its slice
-and registers each proxy session, and the guardian writes `spend-close.json` and
-settles the curator slice after confirming runner teardown. “Own group” is a process group of its own. The frames separate processes
+and settles the player and reflection slices, the curator runner starts its slice,
+registers each proxy session, seals `spend-close.json` and settles its slice, and
+the guardian supplies a missing `spend-close.json` and settles after confirming
+runner teardown or when the runner never launched. “Own group” is a process group of its own. The frames separate processes
 whose unexpected loss ends the run from those whose exit does not. Only the custodian
 sends automated game input. Two processes call a
 paid model: the player host with the route key, and the curator runner's proxy with its
