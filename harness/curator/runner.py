@@ -942,8 +942,10 @@ class Runner:
             return dict(record, disposition='check-error'), None
         raw_reasons = trigger.get('reasons', [])
         raw_counts = trigger.get('counts', {})
-        if (raw_reasons is not None and not isinstance(raw_reasons, (list, tuple))) or (
-                raw_counts is not None and not isinstance(raw_counts, dict)):
+        if (raw_reasons is not None and (not isinstance(raw_reasons, (list, tuple))
+                or not all(isinstance(item, str) for item in raw_reasons))) or (
+            raw_counts is not None and (not isinstance(raw_counts, dict)
+                or not all(isinstance(k, str) and type(v) is int and v >= 0 for k, v in raw_counts.items()))):
             return dict(record, disposition='check-error'), None
         digest = trigger.get('digest')
         record.update(triggered=bool(trigger.get('triggered')), reasons=list(raw_reasons or []),

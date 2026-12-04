@@ -592,8 +592,9 @@ restart): `disposition`, `backlog`, `max_unexamined_steps`, `confirmed_windows`,
 `triggered`, `reasons`, `counts` and `digest` (`null` or empty where the check was not evaluated).
 `disposition` is `ingestion-due` (a window is chosen), `disabled`, `max-failures`, `backlog` (above
 `max_unexamined_steps`), `min-windows`, `unavailable`, `check-error`, `no-work` (the check did not
-trigger), `digest-seen` (triggered on the digest of the last clean pass) or `eligible` (a hygiene
-pass is dispatched). See the [viewer projection](spectator-view.md#curator-runner-status)
+trigger), `digest-seen` (triggered on the digest of the last clean pass) or `eligible` (the poll
+met all hygiene eligibility gates; dispatch itself is recorded by the subsequent
+`session_kind: "hygiene"` `start` row in `examined.jsonl`). See the [viewer projection](spectator-view.md#curator-runner-status)
 for reading archived status files.
 
 ### Boundary grooming summary (`curator-boundary-grooming/2`)

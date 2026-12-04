@@ -968,16 +968,62 @@ def test_a_text_only_hygiene_pass_completes_within_eight_requests_and_publishes_
 
 @native
 def test_host_prompt_guides_transition_bracket_closure_and_count_reconciliation(tmp_path, monkeypatch):
+    import base64
+    import io
+    import sqlite3
+    from PIL import Image
+
     from tests import curator_stand_in
-    from tests.curator_trace import frame_id, record_package
+    from tests.curator_trace import frame_id, png, record_package
 
     repo = Repository(tmp_path/'knowledge', 'testgame')
     trace_dir = make_long_session(tmp_path/'evidence', 's1', steps=5, actors=('001',))
     record_package(trace_dir, labels=dict(arm='test', start='S1', scenario='s', world='camp', lineage='main', admission=1),
                    context={'ruleset': 'standard'})
     f_old, f_pickup, f_activate, f_menu, f_end = (frame_id(1, step) for step in range(1, 6))
+    # Give each step distinct visual pixels: old=off (10,10,10), pickup=(3,3,2), activate=on (255,220,0),
+    # later menu=on+aggregate (255,220,8), end=off (10,10,10).
+    encoded_pixels = {
+        f_old: (10, 10, 10),
+        f_pickup: (3, 3, 2),
+        f_activate: (255, 220, 0),
+        f_menu: (255, 220, 8),
+        f_end: (10, 10, 10),
+    }
+    db = sqlite3.connect(trace_dir/'session.sqlite3')
+    for fid, color in encoded_pixels.items():
+        data = png(color)
+        (trace_dir/'sources'/f'{fid}.png').write_bytes(data)
+        db.execute('UPDATE sources SET metadata=?, bytes=? WHERE id=?',
+                   (json.dumps(dict(source_id=fid, sha256=hashlib.sha256(data).hexdigest())), len(data), fid))
+    db.commit()
+    db.close()
+
     seen_prompts = []
-    viewed_batches = []
+    decoded_delivered: dict[str, tuple[int, int, int]] = {}
+
+    def _decode_delivered_frames(messages: list[dict]) -> dict[str, tuple[int, int, int]]:
+        found: dict[str, tuple[int, int, int]] = {}
+        pending_ids: list[str] = []
+        for msg in messages:
+            if msg.get('role') == 'tool':
+                pending_ids.extend(re.findall(r'^frame ([A-Za-z0-9._-]+) \(\d+ bytes\)$',
+                                              curator_stand_in._text(msg), flags=re.MULTILINE))
+                continue
+            content = msg.get('content')
+            if not isinstance(content, list):
+                continue
+            urls = [(part.get('image_url') or {}).get('url', '') for part in content
+                    if isinstance(part, dict) and part.get('type') == 'image_url']
+            if urls:
+                assert len(urls) == len(pending_ids), (pending_ids, len(urls))
+                for fid, url in zip(pending_ids, urls, strict=True):
+                    raw = base64.b64decode(url.split(',', 1)[1])
+                    with Image.open(io.BytesIO(raw)) as img:
+                        found[fid] = img.convert('RGB').getpixel((0, 0))
+                pending_ids.clear()
+        assert not pending_ids, pending_ids
+        return found
 
     def script(messages, attack=None, *, unfiled=False):
         if not seen_prompts:
@@ -1000,21 +1046,29 @@ def test_host_prompt_guides_transition_bracket_closure_and_count_reconciliation(
         if turns == 0:
             return [('read_file', {'path': 'brief.md'}), ('read_file', {'path': 'knowledge/index.md'})]
         if turns == 1:
-            batch = [f_pickup, f_activate, f_menu]
-            viewed_batches.append(batch)
-            return [('view_frame', {'frames': batch})]
+            return [('view_frame', {'frames': [f_pickup, f_activate, f_menu]})]
         if turns == 2:
+            delivered = _decode_delivered_frames(messages)
+            decoded_delivered.update(delivered)
+            # Derive the earliest active transition frame and reconciled counts from the actual delivered PNG bytes.
+            on_frames = [fid for fid in (f_pickup, f_activate, f_menu)
+                         if fid in delivered and delivered[fid][:2] == (255, 220)]
+            assert len(on_frames) == 2, delivered
+            pickup_counts = delivered[f_pickup]
+            aggregate = delivered[f_menu][2]
+            assert sum(pickup_counts) == aggregate, (pickup_counts, aggregate)
             sub = dict(schema='curator-submission/4', base_version='v1',
                        summary='align transition bracket and reconcile container counts',
                        changes=[
                            dict(op='supersede_fact', ids=['lamp-off'], reason_kind='changed', fact=dict(
                                schema='curator-fact/7', record='fact', id='lamp-on', statement_kind='state',
                                state_key='lamp-power', tags=['power'],
-                               text='The lamp is active at the bench.', links=[], citations=[f_activate, f_menu])),
+                               text='The lamp is active at the bench.', links=[], citations=on_frames)),
                            dict(op='add_fact', fact=dict(
                                schema='curator-fact/7', record='fact', id='storage-rations-count',
                                statement_kind='observation', binds=['world'], tags=['storage'],
-                               text='Collected 3, 3, and 2 rations across three lockers, matching the 8 total shown.',
+                               text=(f'Collected {pickup_counts[0]}, {pickup_counts[1]}, and {pickup_counts[2]} '
+                                     f'rations across three lockers, matching the {aggregate} total shown.'),
                                scope={}, links=[], citations=[f_pickup, f_menu])),
                        ])
             return [('write_file', {'path': 'submissions/02/submission.json', 'content': json.dumps(sub)}),
@@ -1039,10 +1093,16 @@ def test_host_prompt_guides_transition_bracket_closure_and_count_reconciliation(
     system_prompt = '\n'.join(seen_prompts)
     assert 'inspect every intervening in-window framed step' in system_prompt
     assert 'reconcile itemized' in system_prompt and 'aggregate total' in system_prompt
-    assert viewed_batches == [[f_pickup, f_activate, f_menu]]
+    # Verify the real curator host actually delivered all three requested frames in its tool result.
+    log_events = events(repo.state/'sessions'/'w2')
+    view_events = [e for e in log_events if e.get('type') == 'tool-call' and e.get('name') == 'view_frame']
+    assert view_events and view_events[0].get('ok') is True
+    assert view_events[0].get('appended_frames') == [f_pickup, f_activate, f_menu]
+    assert decoded_delivered == {f_pickup: (3, 3, 2), f_activate: (255, 220, 0), f_menu: (255, 220, 8)}
     rows = {row['id']: row for row in repo.facts('v2')}
     assert rows['lamp-off']['valid_to']['step'] == 3
     assert rows['lamp-on']['valid_from']['step'] == 3 and rows['lamp-on']['scope']['ruleset'] == 'standard'
     assert rows['storage-rations-count']['citations'] == [f_pickup, f_menu]
+    assert '3, 3, and 2' in rows['storage-rations-count']['text'] and '8 total' in rows['storage-rations-count']['text']
     assert rows['storage-rations-count']['scope']['ruleset'] == 'standard'
     assert json.loads(repo._show('v2', 'knowledge.json'))['schema'] == 'curator-knowledge/6'
