@@ -605,8 +605,15 @@ def test_verified_resume_frames_only_actor_one_and_preserves_exact_board(tmp_pat
                                       knowledge_root=str(args.knowledge_root)))
 
     operations_before = file_sha256(args.run / 'session.sqlite3')
+    from tests.test_operational_notes import document, record
+
+    head = convert(args, tmp_path)
+    lineage = lineage_head.Lineage(tmp_path / '.runtime', head['lineage_key'])
+    _, _, notes_digest = lineage.pin_operational_notes(
+        document(args.world, args.lineage, records=[record(session=profile['session'])]),
+        previous_sha256=lineage.read()[1], sequence=head['sequence'])
     with git():
-        summary = prepare(args, tmp_path)
+        summary = resume.prepare_resume(args, root=tmp_path)
     assert summary['lineage_head']['persistence_mode'] == args.persistence_mode
     successor = args.out
     report, app = run_offline_actors(successor, tmp_path, monkeypatch, active_unknown=active_unknown)
@@ -619,6 +626,9 @@ def test_verified_resume_frames_only_actor_one_and_preserves_exact_board(tmp_pat
     assert frozen['working-state.json'] == digest
     note = (first / 'prompt.txt').read_text()
     assert note.count('Verified Resume closure.') == 1
+    assert note.index('Verified Resume closure.') < note.index('<<<BEGIN NON-AUTHORITATIVE OPERATIONAL NOTES')
+    assert f'sha256={notes_digest}' in note
+    assert (first / 'context.txt').read_bytes() == (successor / 'context.txt').read_bytes()
     for text in ('predecessor custody closed cleanly', 'prior-session unknown quit-delivery blockers',
                  'historical to the closed admission', 'Never replay prior input',
                  'observe the current screen', 'reassess actionable survival goals',
@@ -678,11 +688,11 @@ def test_verified_resume_frames_only_actor_one_and_preserves_exact_board(tmp_pat
         assert live_runner.finish_runner_spend(runner, (ledger, key, session))
         row = next(row for row in ledger.status()['reservations'] if row['reservation_key'] == key)
         assert (row['charge'], row['started']) == ('0', 0)
-    convert(args, tmp_path, advance=True)
+    assert convert(args, tmp_path, advance=True)['operational_notes'] == notes_digest
     with git():
         result = resume.prepare_resume(args, root=tmp_path)
     assert result['lineage_head']['predecessor_session'] == session
-    assert result['lineage_head']['sequence'] == 2
+    assert result['lineage_head']['sequence'] == 3
     assert (args.out / 'prompt.txt').read_bytes() == prompt.read_bytes()
     next_report, _ = run_offline_actors(args.out, tmp_path, monkeypatch)
     assert next_report['outcome'] == 'player_task_complete_unassessed', next_report
@@ -836,12 +846,20 @@ def test_resume_refuses_active_knowledge_writer_and_preserves_no_partial_package
 
 
 def test_resume_uses_pinned_knowledge_coverage_to_count_the_exact_tail(tmp_path, clean_admission):
-    from tests.test_curator_groom import FACT, publish
+    from harness.curator.gate import COVERAGE, gate
 
     args, profile, _, _, repo = clean_admission
     frame = profile['session'] + '-1'
-    changes = [dict(op='add_fact', fact=FACT | dict(citations=[frame]))]
-    assert publish(tmp_path, repo, 'v0', changes, run=args.run.name, frame=frame)['status'] == 'published'
+    fact = dict(schema='curator-fact/7', record='fact', id='control', statement_kind='observation',
+                tags=['control'], text='An observed control.', scope={}, links=[], citations=[frame])
+    submission = tmp_path / 'coverage' / 'submission.json'
+    put(submission, dict(schema='curator-submission/4', base_version='v0', summary='One covered operation',
+                         changes=[dict(op='add_fact', fact=fact)]))
+    run = args.run.name
+    positions = {frame: dict(session=run, actor='001', step=1, order=[1, '001', 1])}
+    verdict = gate(repo, submission.parent, session_id='admission', window_frames=positions, session_kind='admission',
+                   coverage=dict(schema=COVERAGE, session=run, actor='001', last_step=1))
+    assert verdict['status'] == 'published'
     head = convert(args, tmp_path)
     assert head['knowledge']['version'] == 'v1'
     assert head['knowledge']['uncovered_operations'] == 1

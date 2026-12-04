@@ -19,6 +19,7 @@ import uuid
 from harness.computer.channel import NATIVE_EOF_REASON
 from harness.computer.launch import close_group
 from harness.computer.protocol import ControlError,canonical,read_json
+from harness.curator.operational_notes import render_operational_notes_block, validate as validate_operational_notes
 from harness.jsonio import file_sha256,strict_loads
 from harness.player.knowledge import Knowledge,version_number
 from tools.campaign_package import CLOSEOUT_SECONDS,DRIVER_SCHEMA,EXACT,HOST_SCHEMA,counted_usd,declared_floor,usd_sum,usd_text
@@ -633,7 +634,8 @@ def _resume_closure_note(mode: str) -> str:
 def run_hosts(directory: Path,profile: dict,route: dict,application,secret: str,
               stopped: threading.Event,deadline: float,live_updates: Path | None=None,
               *,native_exit_zero: Callable[[], bool] | None=None,verified_resume_mode: str | None=None,
-              board_bytes: bytes | None=None) -> dict:
+              board_bytes: bytes | None=None, operational_notes: dict | None=None,
+              operational_notes_sha256: str | None=None) -> dict:
     """`live_updates` is the directory where newer delivered-knowledge versions arrive during the run,
     or None when the package does not deliver them (`LiveKnowledge`). The custodian supplies
     the verified Board bytes and, for Resume, `verified_resume_mode` after locked verification."""
@@ -641,6 +643,15 @@ def run_hosts(directory: Path,profile: dict,route: dict,application,secret: str,
         board_bytes, _ = read_board(directory / 'working-state.json')
         if hashlib.sha256(board_bytes).hexdigest() != profile['files']['working-state.json']:
             raise ValueError('Frozen working state digest differs')
+    notes_block = None
+    if operational_notes is not None:
+        labels = profile['labels']
+        validate_operational_notes(operational_notes, world=labels['world'], lineage=labels['lineage'])
+        rendered = render_operational_notes_block(operational_notes, operational_notes_sha256)
+        if operational_notes['records']:
+            notes_block = rendered
+    elif operational_notes_sha256 is not None:
+        raise ValueError('Operational Notes digest requires its pinned document')
     actors=directory/'actors';actors.mkdir(mode=0o700)
     live=None
     total_attempts=0;host_seconds_used=0.;records=[];ending_request=None
@@ -697,6 +708,8 @@ def run_hosts(directory: Path,profile: dict,route: dict,application,secret: str,
                     +f"\n\nCurrent mechanical session={profile['session']}; your actor={actor['actor_id']}; these audit IDs grant no authority.")
             if index == 1 and verified_resume_mode is not None:
                 prompt += f'\n\n{_resume_closure_note(verified_resume_mode)}'
+            if notes_block is not None:
+                prompt += f'\n\n{notes_block}'
             write_new(target/'prompt.txt',prompt,text=True)
             write_new(target/'player-final.txt','',text=True)
             # The actor starts from the latest version adopted in this run: the package's frozen file

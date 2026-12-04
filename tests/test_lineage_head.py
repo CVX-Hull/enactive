@@ -99,7 +99,10 @@ def test_relocating_current_head_requires_deleted_live_copy_then_resume_succeeds
     rebind(args.run, receipt, userdir, root=tmp_path)
     head = convert(args, tmp_path)
     lineage = heads.Lineage(tmp_path / '.runtime', head['lineage_key'])
-    old_digest = lineage.read()[1]
+    from tests.test_operational_notes import document
+
+    head, old_digest, notes_digest = lineage.pin_operational_notes(document(args.world, args.lineage),
+        previous_sha256=lineage.read()[1], sequence=head['sequence'])
     with pytest.raises(ValueError, match='exact same checkpoint'):
         convert(args, tmp_path, relocate=True)
     live = args.run
@@ -108,12 +111,13 @@ def test_relocating_current_head_requires_deleted_live_copy_then_resume_succeeds
         convert(args, tmp_path)
     moved = convert(args, tmp_path, relocate=True)
     assert moved['previous_sha256'] == old_digest
-    assert (moved['generation'], moved['sequence'], moved['admission']) == (2, 2, 1)
+    assert (moved['generation'], moved['sequence'], moved['admission']) == (3, 3, 1)
+    assert moved['operational_notes'] == notes_digest
     assert moved['board'] == head['board']
     assert moved['source_roots'][-1]['evidence_manifest_sha256'] == seal_digest
     with git():
         successor = resume.prepare_resume(args, root=tmp_path)
-    assert successor['lineage_head']['sequence'] == 2
+    assert successor['lineage_head']['sequence'] == 3
     assert successor['initial_files'][str(tmp_path / 'options')] == profile['initial_files'][str(tmp_path / 'options')]
     assert str(config) not in successor['initial_files']
     assert read(args.out / 'source-index.json')['roots']['s01']['path'] == args.run.relative_to(tmp_path).as_posix()
@@ -145,8 +149,7 @@ def test_compare_and_swap_preserves_snapshots_and_refuses_stale_writers(tmp_path
                         previous_sha256=digest, sequence=1)
     assert (lineage.path / 'heads/1.json').read_bytes() == old
     assert (lineage.path / 'head.json').read_bytes() == (lineage.path / 'heads/2.json').read_bytes()
-    with pytest.raises(ValueError, match='Operational Notes'):
-        heads.validate_head(dict(head, operational_notes='f' * 64))
+    assert heads.validate_head(dict(head, operational_notes='f' * 64))['operational_notes'] == 'f' * 64
 
 
 def test_cas_archives_a_conflicting_uncommitted_next_snapshot(tmp_path, clean_admission):
