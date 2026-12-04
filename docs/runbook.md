@@ -29,7 +29,7 @@ lead owns admission, source and review.
 | Accept native behavior | [Native acceptance](operations/native-acceptance.md) | Compiled mechanics and game outcomes are recorded separately. The [production report](acceptance/2026-10-29-computer-control.md) owns scoped outcomes and remaining gaps |
 | <a id="evidence-retention-and-cleanup"></a>Keep evidence and clean up | [Evidence retention](operations/evidence-cleanup.md#evidence-retention-and-cleanup) | Use current custodian and driver receipts for exact owned process cleanup. Preserve failed chains and original binaries and configuration |
 | Migrate a format | [Migration](operations/migration.md) | Refuse old formats before effects, keep inert history, select fresh stores and roll back only as a coherent deployment |
-| Set up a coding agent | [Coding-agent hosts](operations/coding-agents.md) | Maps instructions, roles, gameplay command allowances and the optional player MCP entry |
+| Set up a coding agent | [Coding-agent hosts](operations/coding-agents.md) | Maps instructions, roles and the optional player MCP entry |
 | Choose a delegate | [Choosing a model](operations/model-routing.md), [delegate profiles](operations/delegate-profiles.md) | The lead chooses for each task from both |
 
 Commands in historical artifacts are not executable instructions.

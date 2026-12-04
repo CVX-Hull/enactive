@@ -175,9 +175,10 @@ and blinds all raw world and lineage labels before drawing units. Omit `--world`
 unbound records alone. `--empty --package DIR` creates the required files with no units or
 coverage and takes the same selection options. Then run
 `python -m tools.source_index --package DIR [--world WORLD --lineage LINEAGE --before-admission N] [--extra-run PRIOR_RUN ...]`
-to freeze `source-index.json` (`player-source-index/1`, empty when unbound). Freeze
-`working-state.json` as an empty `player-working-state/1` for a fresh lineage or
-use the exact verified bytes from [Resume](#clean-stop-resume). Current live ancestor
+to freeze `source-index.json` (`player-source-index/1`, empty when unbound). The command also writes
+`working-state.json`: an empty `player-working-state/1` when `--prior-working-state` is
+omitted (a fresh lineage), or the exact verified bytes from [Resume](#clean-stop-resume)
+passed through `--prior-working-state`. Current live ancestor
 discovery accepts current packages only. Freeze all hashes in `files` and
 `private_files`. Preflight verifies private selection against `labels.world`,
 `labels.lineage`, `context` and the delivery digest. The
@@ -625,7 +626,8 @@ with the same authorization and configuration after resolving the cause.
 Launch verifies every frozen slice against the ledger. Resume reserves its
 slices during preparation.
 
-Inspect exposure with `python -m tools.spend_authorization status AUTHORIZATION`.
+Inspect exposure with `python -m tools.spend_authorization [--runtime-root DIR] status AUTHORIZATION`;
+`--runtime-root` goes before the subcommand.
 A crash or incomplete receipt leaves the full reserved amount pending across
 restarts. Use `reconcile AUTHORIZATION --run RUN` for sealed player and reflection
 close-out, or `reconcile AUTHORIZATION --reservation-key KEY` for a curator or

@@ -128,7 +128,7 @@ evidence.
 Speed is the public output speed in tokens a second across efforts, measured on the
 maker's own service except where noted; time to a first answer grows steeply with
 effort. Local hand-backs are counts from the
-[attempts ledger](../../data/evaluation/coding-agent-attempts.jsonl) through the
+[attempts ledger](../../data/evaluation/coding-agent-attempts.jsonl) (1,778 rows through `9063fe4f`) through the
 delegate call, all roles and kinds of work together. List price is a signal of relative
 cost only; no page gives the share of a subscription window a model uses, and the
 limits named are those of the plans the pages describe.
@@ -136,17 +136,17 @@ limits named are those of the plans the pages describe.
 | Configuration | Limit it draws on | Relative cost | Speed | Local hand-backs | Notes |
 | --- | --- | --- | --- | --- | --- |
 | Claude Fable 5.2, Claude Code | a separate weekly Fable limit on larger plans, and the limits Claude models share | list price twice Opus | 109 to 113 | 55 of 57 | See [quota and spending](#quota-and-spending) for how a Fable request can bill usage credits. |
-| Claude Opus 5.5, Claude Code | the weekly limit Claude models share, and a five-hour limit on some plans | the maker: several times Sonnet for each turn | 105 to 116 | 209 of 218 | Eight of the nine misses are time limits of 480 to 1,200 seconds; one is quota. |
-| Claude Sonnet 5.5, Claude Code | the same shared limits | half Opus by list price | 134 to 153 | 142 of 142 | |
-| Claude Haiku 5.5, Claude Code | the same shared limits | the cheapest Claude model | 221 to 256 | 60 of 60 | Plus 1 of 1 on the `haiku` alias (served by Sonnet). One reply reports writing scratch files against a read-only brief. |
-| GPT-6.2 Sol, Codex | the plan's Codex allowance | an estimated 17 to 180 messages in five hours on the smallest paid plan | 59 to 64 | 167 of 167 | |
-| GPT-6.2 Astra, Codex | the plan's Codex allowance | an estimated 6 to 50 messages, at four times Sol's list price | 40 to 45 | 189 of 190 | One false report as a worker. |
-| GPT-6.1 Terra, Codex | the plan's Codex allowance | an estimated 35 to 285 messages | 61 to 66 | 99 of 99 | |
+| Claude Opus 5.5, Claude Code | the weekly limit Claude models share, and a five-hour limit on some plans | the maker: several times Sonnet for each turn | 105 to 116 | 258 of 270 | Nine of the twelve misses are time limits of 480 to 1,200 seconds; three are weekly quota limits (one `unavailable`, two `failed`). |
+| Claude Sonnet 5.5, Claude Code | the same shared limits | half Opus by list price | 134 to 153 | 160 of 163 | Two misses are time limits of 1,200 and 1,500 seconds on worker briefs; one explorer exited 0 and was marked `failed` by a concurrent lead fast-forward (`#1089`). |
+| Claude Haiku 5.5, Claude Code | the same shared limits | the cheapest Claude model | 221 to 256 | 61 of 61 | Plus 1 of 1 on the `haiku` alias (served by Sonnet). One reply reports writing scratch files against a read-only brief. |
+| GPT-6.2 Sol, Codex | the plan's Codex allowance | an estimated 17 to 180 messages in five hours on the smallest paid plan | 59 to 64 | 388 of 396 | Six misses are time limits of 600 to 2,400 seconds; two explorers exited 0 and were marked `failed` by a concurrent lead fast-forward (`#1089`). |
+| GPT-6.2 Astra, Codex | the plan's Codex allowance | an estimated 6 to 50 messages, at four times Sol's list price | 40 to 45 | 222 of 224 | Both misses are time limits. One false report as a worker. |
+| GPT-6.1 Terra, Codex | the plan's Codex allowance | an estimated 35 to 285 messages | 61 to 66 | 105 of 105 | |
 | GPT-6 Luna, Codex | the plan's Codex allowance | an estimated 350 to 3,000 messages | 100 to 123 | 84 of 84 | |
-| Gemini 4 Neon, Antigravity | the Gemini group's limits | list price between Sonnet and Opus | 84 to 102 | 51 of 79 | Up to 512,000 tokens of context in Antigravity. Most misses are refusals on quota and empty replies after a denied command, from earlier print-mode starts, before the call told a read-only delegate to run no command; with that note, 3 of 3 reviews handed back. The automatic start is not re-measured. |
+| Gemini 4 Neon, Antigravity | the Gemini group's limits | list price between Sonnet and Opus | 84 to 102 | 87 of 117 | Up to 512,000 tokens of context in Antigravity. Earlier print-mode starts accounted for 28 misses (quota refusals and empty replies after denied commands); with a no-command note, 3 of 3 reviews handed back. Under `delegates/4` (1 to 3 December 2026, CLI `1.5.21` to `1.5.23`), 36 of 38 starts handed back; the 2 misses are 600 s and 900 s explorer time limits. |
 | Gemini 4 Carbon, Antigravity | the Gemini group | Opus's list price ($4 / $20 per M tokens from 1 December 2026) | 48 to 61 | 55 of 76 | The slowest: 197 to 474 seconds for an exploration, and reviews past 900 seconds. |
-| Gemini 4 Hydrogen, Antigravity | the Gemini group | below Sonnet by list price ($1.50 / $7.50 per M tokens) | 149 to 176 | 45 of 47 | Includes 1 of 1 `--mode auto` shell locator smoke check (`#1034`, 6 s). |
-| Claude Opus 5.5 and Sonnet 5.5, Antigravity | the Claude and GPT group, apart from the Claude subscription and from the Gemini group | not published | not measured there | 2 of 9 and 3 of 9 | A separate quota pool for a Claude model. They ask for a shell command on most briefs that do not forbid one. |
+| Gemini 4 Hydrogen, Antigravity | the Gemini group | below Sonnet by list price ($1.50 / $7.50 per M tokens) | 149 to 176 | 47 of 50 | Includes 1 of 1 `--mode auto` shell locator smoke check (`#1034`, 6 s); the 3 misses are 2 pre-auto empty replies and 1 600 s reviewer time limit (CLI `1.5.21`). |
+| Claude Opus 5.5 and Sonnet 5.5, Antigravity | the Claude and GPT group, apart from the Claude subscription and from the Gemini group | not published | not measured there | 15 of 26 and 3 of 9 | A separate quota pool for a Claude model. Pre-auto starts asked for a shell command on most briefs that did not forbid one (7 empty replies on Opus, 6 on Sonnet); under `delegates/4` (CLI `1.5.18` and `1.5.20`), Opus handed back 13 of 17 with 3 quota refusals and 1 explorer time limit. |
 
 **Retired consumer Antigravity routes (historical coverage preserved).** On Antigravity CLI `1.5.20` at `2026-12-01T00:43Z`, `gemini-4-argon`, `gemini-3.8-flash`, and `gpt-oss-120b-medium` dropped out of `agy models` (`27` → `20` selectors; `Orchestrator (Argon)` remained listed with availability recheck open; Google's models page marks Argon and Gemini 3.8 Flash Enterprise-only and omits GPT-OSS 120B; [availability check](../acceptance/2026-11-30-antigravity-availability-and-pricing-1011.md)). Historical local hand-backs stay in the attempts ledger (`37/37` Argon with one false explorer report, `42/48` Gemini 3.8 Flash, `20/50` GPT-OSS 120B). Independent of Antigravity availability, Gemini API standard list prices set Gemini 4 Argon to `$4 / $20` per M tokens starting 1 December 2026 (matching Opus 5.5 and Carbon) and Gemini 3.8 Flash to `$0.75 / $3.75` through 31 December 2026 (`$1.50 / $7.50` input/output, matching Hydrogen's input/output, and `$0.15` cached input starting 1 January 2027).
 
@@ -156,8 +156,11 @@ configured starts request automatic mode on all three coding agents (Antigravity
 `1.5.20` warns that `--mode auto` is unavailable for this account and falls back to
 default mode), so no reviewer runs under an enforced read-only sandbox and an Antigravity
 delegate can run commands. The call's post-run accidental-edit check reports unexpected
-changes. Counts and notes in the rows above come from earlier starts that used sandboxes,
-permission limits or a no-command note, and are not re-measured on the automatic starts.
+changes. Counts and notes in the rows above combine earlier sandboxed or no-command starts
+with later `delegates/4` automatic starts (observed in the attempts ledger through
+Codex CLI `0.172.0`, Claude Code `2.1.332` and Antigravity CLI `1.5.21`–`1.5.23`;
+local selectors re-verified unchanged on `1.5.24` in the
+[4 December selector check](../acceptance/2026-12-04-cli-version-selector-check-1182.md)).
 The frame row above lists the starts shown to read an image.
 
 ## Roles and their default models

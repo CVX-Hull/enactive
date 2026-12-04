@@ -348,6 +348,13 @@ def _preflight(directory: Path) -> tuple[dict, dict, dict, str]:
         raise ControlError(f"ending_reserve.usd {reserve['usd']} plus unpriced_request_usd {usd_text(bound)} "
             f"must be below spend_limit_usd {profile['spend_limit_usd']}, "
             'so ordinary work can start before the ending reserve is reached')
+    # Same slice rule as spend authorization: ending reserve, request bound and reflection cap fit in the limit.
+    if profile['reflection'] is not None:
+        cap=usd(profile['reflection']['spend_cap_usd'],'reflection.spend_cap_usd')
+        if usd_sum([Decimal(reserve['usd']),bound,cap])>limit:
+            raise ControlError(f"ending_reserve.usd {reserve['usd']} plus unpriced_request_usd {usd_text(bound)} plus "
+                f"reflection.spend_cap_usd {profile['reflection']['spend_cap_usd']} must not exceed spend_limit_usd "
+                f"{profile['spend_limit_usd']}, so the player and reflection slices preserve the ending reserve")
     return profile, route, target, sha256(manifest_bytes).hexdigest()
 
 

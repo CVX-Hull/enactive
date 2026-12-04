@@ -380,8 +380,10 @@ three tiers:
 The closed route and package both require identical configured `reflection`
 values at preflight: null or `{every_decisions,max_requests,spend_cap_usd,timeout_seconds}`.
 The integer bounds are 1–1,000 decisions, 1–100 attempts and 1–120 seconds.
-The positive decimal sub-cap fits at least one unpriced bound and is below
-the package spend limit. The driver freezes each actor's effective configuration
+The positive decimal sub-cap fits at least one unpriced bound, stays below
+the package spend limit, and satisfies
+`ending_reserve.usd + unpriced_request_usd + reflection.spend_cap_usd <= spend_limit_usd`
+(equality is allowed). The driver freezes each actor's effective configuration
 after applying the [admission-wide accounting](../operations/campaign-run.md#spend-limit).
 
 At most one asynchronous fork uses the same authorized model, route and effort,

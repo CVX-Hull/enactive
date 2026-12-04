@@ -84,3 +84,36 @@ def test_reserve_package_cli_funds_admission_one_and_pins_every_selected_lane(
     if with_curator:
         expected['curator'] = '0.5'
     assert {row['lane']: row['amount'] for row in rows if row['lineage'] == key and row['started'] == 0} == expected
+
+
+@pytest.mark.parametrize('cap, passes', [('0.89937', True), ('0.89938', False)], ids=['boundary', 'over'])
+def test_preflight_bounds_reserve_request_and_reflection_by_the_spend_limit(tmp_path, cap, passes):
+    from unittest.mock import patch
+
+    from harness.computer.protocol import ControlError
+    from tests.test_campaign_run import git, package, rewrite_route
+    from tools import campaign_package
+
+    # reserve 0.1 + request bound 0.00063 + cap == limit 1 at the boundary.
+    directory, profile = package(tmp_path)
+    reflection = dict(every_decisions=5, max_requests=3, spend_cap_usd=cap, timeout_seconds=30)
+    profile['reflection'] = reflection
+    rewrite_route(directory, profile, reflection=reflection)
+    (directory / 'manifest.json').write_text(json.dumps(profile))
+    with patch.object(campaign_package, 'ROOT', tmp_path), git(), patch.object(campaign_package.subprocess, 'run'):
+        if passes:
+            campaign_package.preflight(directory)
+        else:
+            with pytest.raises(ControlError, match='must not exceed spend_limit_usd'):
+                campaign_package.preflight(directory)
+
+
+def test_preflight_without_reflection_ignores_the_reflection_slice(tmp_path):
+    from unittest.mock import patch
+
+    from tests.test_campaign_run import git, package
+    from tools import campaign_package
+
+    directory, _ = package(tmp_path)
+    with patch.object(campaign_package, 'ROOT', tmp_path), git(), patch.object(campaign_package.subprocess, 'run'):
+        campaign_package.preflight(directory)
