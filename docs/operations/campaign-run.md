@@ -317,7 +317,9 @@ Freeze `experiment_overlay` as null for ordinary play. A study can bind
 `experiment-overlay/1` with `plan_id`, `arm`, `start`, `scenario`, `admission`,
 `withholding` and `stop`. Study labels match the manifest. An optional withholding
 value pins the SHA-256 of the draw in the private units record and rules out live
-knowledge updates. The optional stop policy names a read-only evidence source and
+knowledge updates; any package whose `private/units.json` holds a study draw
+(`knowledge-units/2` or `draw_sha256`) must bind `experiment_overlay` with `withholding`
+set to that draw's `draw_sha256`, and preflight refuses a study draw under a null overlay. The optional stop policy names a read-only evidence source and
 either all required scorecard checks or a bounded-observation e-value rule with a
 frozen null mean, bet and boundary. [The overlay module](../../tools/experiment_overlay.py)
 advances a session-bound evidence cursor and records the first triggered rule.
