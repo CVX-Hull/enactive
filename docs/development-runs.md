@@ -205,7 +205,7 @@ edge resolving `stale` with `needs_review: true`).
 
 Admission 1 at `077979ed` (Spry / Morgan Hale) halted cleanly under Stop Rules 2
 and 4 (`2` Pass, `1` Fail, `3` Unexercised on the six required rows; optional
-deferral row Pass; `#387` and `#136` required core stay open): it verified
+deferral row Pass): it verified
 `#1138` reflection efficiency (`94.69%` cache reuse, `$0.0061`/call mean),
 `#1139` Board steering and setup filter recovery, `7/7` `#1141` intermediate
 Board commit byte verification plus byte-identical inside-admission handoff,
@@ -230,8 +230,8 @@ Waucousta, survivor Morgan Hale) at `dbb5f096` (`campaign-run/15`,
 `player-host/14`, `curator-knowledge/6`, `delivered-knowledge/5`,
 `curator-runner-config/3`, `spectator-view/4`), halted cleanly after Admission 1
 under Stop Rule 2 (`2` Pass, `2` Fail, `2` Unexercised on required rows;
-optional `/curator/session/<id>` Pass, `#1154` and `#1155`/`#1125` Unexercised
-— `#387`, `#445`, and `#136` core stay open). Admission 1 survived `24.04`
+optional `/curator/session/<id>` Pass, `#1154` and `#1155`/`#1125` Unexercised).
+Admission 1 survived `24.04`
 in-game hours (`Spring day 61 8:00:00 AM` → `Spring day 62 8:02:22 AM`) with
 `normal_native_exit_zero: true`, `0` unpriced attempts, `0` capacity deferrals
 across `4/4` advancing curator windows (`v0`→`v6`), `4/4` covered `#1118` cuts

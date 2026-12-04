@@ -41,7 +41,7 @@ The [Resume procedure](campaign-run.md#clean-stop-resume) requires exact
 receipt-bound Board bytes. It removes `--allow-telemetry-agenda-fallback`.
 [Offline archive readers](../contracts/evaluation-record.md#implementation-rules)
 accept only individually indexed sessions with their exact version tuples, including
-the six Wave 2 `campaign-run/14` admissions. Live Resume, ancestor discovery and
+the six pre-Wave 2 `campaign-run/14` sessions and the nine Wave 2 `campaign-run/15` sessions. Live Resume, ancestor discovery and
 curator ingestion require the current formats. Use the original source and
 readers for preserved evidence outside the index. Native wire, canonical
 `computer-operation/1`, `computer-source/1` and computer-session storage keep

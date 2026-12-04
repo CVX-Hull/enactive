@@ -157,7 +157,7 @@ checkout or a worktree, with the main checkout's Python
 
 [Delegate definitions](../../.agents/delegates.json) supply the starts below and say
 how each coding agent's reply and usage are read. The starts are for
-Codex CLI 0.172.0, Claude Code 2.1.329 and Antigravity CLI 1.5.18. The
+Codex CLI 0.172.0, Claude Code 2.1.332 and Antigravity CLI 1.5.23. The
 [attempts ledger](../../data/evaluation/coding-agent-attempts.jsonl) holds outcomes
 on repository tasks. Evidence recorded before this change came from earlier starts with
 sandboxes, permission limits or file-only wrappers; it describes those starts, not these.
