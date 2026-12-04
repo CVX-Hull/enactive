@@ -432,7 +432,9 @@ The dollar amounts are decimal text. The invoice is separate from the reported c
 For an incomplete trace, treat the observed subtotal and counts as lower bounds.
 A direct finish yields `player_task_complete_unassessed`,
 `player_cannot_continue_unassessed` or
-`player_external_stop_complete_unassessed`. An earlier non-cleanup permanent
+`player_external_stop_complete_unassessed`. After a native-channel EOF fence,
+the driver requires a verified signal-free native exit with code 0 to record
+any of these outcomes and seal the admission's final Board. An earlier non-cleanup permanent
 fence remains `interrupted`; later expected adapter closure cannot erase it.
 Generic stop control can succeed without a normal native exit. Apply any separately
 frozen game-persistence or exit criterion to its own evidence lane, using
@@ -488,13 +490,20 @@ actual outcomes; each new admission still needs its own evidence and closeout.
 
 Use Resume after a positively verified supervised close of the latest admission
 in the lineage. The complete receipt must show quiescent actors, revoked input
-authority, native absence, and a successful `task_complete` or
-`external_stop_complete` settlement. Resume checks the sealed operation store
-for delivery faults. It requires normal native exit zero and nonempty
-lock-captured checkpoint bytes by default. Pass `--persistence-mode save-to-title`
+authority, native absence, and a successful settlement that matches the
+player's original `task_complete`, `external_stop_complete` or
+`cannot_continue` finish and the recorded outcome. Resume checks the sealed
+operation store for delivery faults. It excuses unknown delivery only on the
+final operation when the operation and every unknown receipt record native-channel
+EOF, no receipt is partial, and the native exit is verified at code 0 with no
+signals. The original finish and delivery records stay intact. Resume requires
+normal native exit zero and nonempty lock-captured checkpoint bytes by default.
+Pass `--persistence-mode save-to-title`
 only as an explicit operator attestation after a confirmed Save & Quit to the
 title screen, with the same successful player finish and verified checkpoint
 bytes (and on resumed admissions, a userdir fingerprint changed since launch).
+Without verified normal native exit zero, this mode requires a store free of
+unknown delivery, including on the final operation.
 
 ```sh
 python -m tools.campaign_resume resume \

@@ -396,14 +396,16 @@ percentile, per status or per handoff. The primary key is (`name`, `key`).
   reading changes, the evaluator starts a new **episode**. It emits an `episode` event,
   and survival is measured within the last episode.
 - **Run end.** An orderly stop or a player finish is a `run_end` event with its reason.
-  Partial or unknown delivery and custody fences can produce `custody_stop`. When
-  the final operation is unknown due to native EOF, the receipt records a clean
-  player-finish outcome (`player_task_complete_unassessed` or
-  `player_external_stop_complete_unassessed`) and a normal native exit with exit
-  code 0 and no forced signals, and the last host settles successfully with an
-  accepted `task_complete` or `external_stop_complete` and no operator Pause,
-  the final operation contributes no `custody_stop`. Its unknown receipt still
-  contributes to `custody.uncertain_receipts`.
+  Partial or unknown delivery and custody fences can produce `custody_stop`.
+  The final operation contributes no `custody_stop` if its status is unknown
+  due to native-channel EOF, every unknown receipt on it records the same
+  reason, and it has no partial receipt. This exception requires verified normal
+  native exit with code 0 and no signals, no operator Pause, and successful
+  final host settlement without a cleanup failure, actor receipt error or
+  interruption. The finish, settlement and recorded outcome agree for
+  `task_complete`, `external_stop_complete` or `cannot_continue`. Unknown receipts
+  still contribute to `custody.uncertain_receipts`. A clean `cannot_continue`
+  retains that reason in `run_end` and uses the `player_stop` censor reason.
 
 ### Implementation rules
 

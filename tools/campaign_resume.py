@@ -311,9 +311,9 @@ def _clean_stop(run: Path, manifest: dict, receipt: dict) -> tuple[bool, list]:
         raise ValueError(f'{run}: final actor did not finish and settle cleanly')
     reason = settled.get('reason')
     actor_cleanup = final.get('cleanup') or {}
-    if (settled.get('ok') is not True or reason not in ('external_stop_complete', 'task_complete')
+    if (settled.get('ok') is not True or reason not in ('external_stop_complete', 'task_complete', 'cannot_continue')
             or finish.get('disposition') != reason or final.get('orchestration_error') is not None
-            or any(actor.get('receipt_error') is not None for actor in actors)
+            or any(actor.get('receipt_error') is not None or actor.get('interruption') is not None for actor in actors)
             or final.get('accounting_complete') is not True or actor_cleanup.get('returncode') != 0
             or actor_cleanup.get('signals') != [] or actor_cleanup.get('process_absent') is not True
             or actor_cleanup.get('group_absent') is not True
