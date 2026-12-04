@@ -305,15 +305,16 @@ def _session_details(summary: dict, path: Path) -> dict:
                 escalation_reason=summary.get('escalation_reason'))
 
 
-def budgeted_proxy(spend, **kwargs):
+def budgeted_proxy(spend, *, session_call=None, **kwargs):
     """Register a bounded proxy before dispatch and retain verified close-out for its admission."""
+    call = shadow.run_one if session_call is None else session_call
     if spend is None:
-        return shadow.run_one(**kwargs)
+        return call(**kwargs)
     ledger, key = spend
     path = kwargs['out'] / kwargs['lineage'] / kwargs['name']
     ledger.start_proxy(key, path, kwargs['cap'], wall_seconds=kwargs['wall_seconds'])
     try:
-        return shadow.run_one(**kwargs)
+        return call(**kwargs)
     finally:
         try:
             ledger.record_proxy_close(key, path)

@@ -1,5 +1,5 @@
 {
- "schema": "spectator-view/5",
+ "schema": "spectator-view/6",
  "lineages": [
   {"lineage": "fixture", "study": "fixture-study", "source": "synthetic fixture", "note": "Synthetic evaluation data for the fixture server.",
    "episodes": [

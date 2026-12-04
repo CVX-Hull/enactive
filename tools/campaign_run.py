@@ -78,7 +78,7 @@ def close_store(directory: Path,session: str,close,attempt) -> None:
 
 
 def _verify_resume_launch(directory: Path, profile: dict, route: dict, *, board_sha256: str,
-                          require_userdir_fingerprint: bool) -> str | None:
+                          require_userdir_fingerprint: bool) -> tuple[str | None, dict | None, str | None]:
     """The custodian holds the game/shared lock throughout checkpoint and spend admission."""
     expected = directory / EXPECTED_FINGERPRINT
     frozen = profile['initial_files'].get(str(expected))
@@ -113,7 +113,7 @@ def _verify_resume_launch(directory: Path, profile: dict, route: dict, *, board_
         elif require_userdir_fingerprint:
             raise ValueError(f'Missing required {EXPECTED_FINGERPRINT}')
         spend_check()
-        return None
+        return None, None, None
 
     if not frozen or spend is None:
         raise ValueError('Resumed package requires its frozen checkpoint and spend authorization')
@@ -124,9 +124,12 @@ def _verify_resume_launch(directory: Path, profile: dict, route: dict, *, board_
         if profile['labels']['admission'] != head['admission'] + 1 or board_sha256 != head['board']['working_state_sha256']:
             raise ValueError('Resumed admission or Board differs from the lineage head')
         lineage_head.verify_checkpoint(head, expected, userdir, root=ROOT, frozen_sha256=frozen)
+        notes_digest = head['operational_notes']
+        notes = (lineage.read_operational_notes(notes_digest, world=head['world'], lineage=head['lineage'])
+                 if notes_digest is not None else None)
         spend_check()
         lineage.require_claim(parent, profile['session'], directory, manifest_sha256=manifest_digest, launch=True)
-    return parent['persistence_mode']
+    return parent['persistence_mode'], notes, notes_digest
 
 
 def run_campaign(directory: Path, *, require_userdir_fingerprint: bool=False) -> dict:
@@ -176,7 +179,7 @@ def run_campaign(directory: Path, *, require_userdir_fingerprint: bool=False) ->
         board_sha256 = hashlib.sha256(board_bytes).hexdigest()
         if board_sha256 != profile['files']['working-state.json']:
             raise ValueError('Frozen working state digest differs')
-        verified_resume_mode = _verify_resume_launch(directory, profile, route, board_sha256=board_sha256,
+        verified_resume_mode, notes, notes_digest = _verify_resume_launch(directory, profile, route, board_sha256=board_sha256,
             require_userdir_fingerprint=require_userdir_fingerprint)
         # Unsupported selected player stores reject before a native child exists.
         player_path=Path(profile['player_store']);player_path.parent.mkdir(parents=True,exist_ok=True)
@@ -211,7 +214,8 @@ def run_campaign(directory: Path, *, require_userdir_fingerprint: bool=False) ->
         # A package that delivers newer knowledge versions reads them where the curator runner leaves them.
         live_updates=directory/RUNNER_DIRECTORY/DELIVERED_DIRECTORY if profile['live_knowledge_updates'] else None
         driver=run_hosts(directory,profile,route,application,secret,stopped,deadline,live_updates,
-            native_exit_zero=close_native,verified_resume_mode=verified_resume_mode,board_bytes=board_bytes)
+            native_exit_zero=close_native,verified_resume_mode=verified_resume_mode,board_bytes=board_bytes,
+            operational_notes=notes,operational_notes_sha256=notes_digest)
         report['driver']=driver
         report['deciding_hosts_quiescent']=all(r['cleanup']['process_absent'] and r['cleanup']['group_absent'] for r in driver['actors'])
         report['outcome']=driver['outcome']

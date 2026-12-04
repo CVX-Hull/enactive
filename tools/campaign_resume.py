@@ -440,6 +440,8 @@ def prepare_resume(args, *, root: Path = ROOT) -> dict:
     with lineage.paired(), ExitStack() as locks:
         head, digest = lineage.read()
         lineage.assert_unclaimed(digest)
+        if head['operational_notes'] is not None:
+            lineage.read_operational_notes(head['operational_notes'], world=head['world'], lineage=head['lineage'])
         predecessor = _project_path(root / head['last_clean_session']['run_path'], runtime)
         if out.is_relative_to(predecessor):
             raise ValueError('Resume output must be outside its predecessor')

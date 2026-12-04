@@ -15,6 +15,7 @@ import subprocess
 import time
 from uuid import uuid4
 
+from harness.curator import operational_notes
 from harness.curator.knowledge import SCHEMA as KNOWLEDGE_SCHEMA, Repository
 from harness.evaluation.core.sources import DRIVER_SCHEMA, HOST_SCHEMA, MANIFEST_SCHEMA, RECEIPT_SCHEMA, EvaluationError
 from harness.jsonio import canonical, file_sha256, strict_loads
@@ -136,8 +137,6 @@ def validate_head(value, *, current=True):
         _integer(pin['uncovered_operations'], 0)
     if value['operational_notes'] is not None:
         _digest(value['operational_notes'])
-        if current:
-            raise ValueError('Operational Notes are reserved and must be null in this deployment')
     _closed(value['contracts'], set(CONTRACTS))
     if any(not isinstance(version, str) or re.fullmatch(r'[a-z0-9-]+/[1-9][0-9]*', version) is None
            for version in value['contracts'].values()):
@@ -232,6 +231,9 @@ class Lineage:
                 raise ValueError('Lineage head did not advance by one admission or offline generation')
         elif value['generation'] != 1:
             raise ValueError('First lineage head must start at generation one')
+        pin = value['operational_notes']
+        if pin is not None:
+            self.read_operational_notes(pin, world=value['world'], lineage=value['lineage'])
         raw = (canonical(value, sort_keys=True) + '\n').encode()
         snapshot = self._snapshot(value['sequence'])
         _mkdir(snapshot.parent)
@@ -244,6 +246,64 @@ class Lineage:
                 boundary.atomic_sidecar(snapshot, raw, durable=True)
         boundary.atomic_sidecar(self.path / 'head.json', raw, replace=True, durable=True)
         return hashlib.sha256(raw).hexdigest()
+
+    def _operational_notes_path(self, digest):
+        path = self.path / 'operational-notes' / f'{_digest(digest)}.json'
+        if path != path.resolve():
+            raise ValueError(f'{path}: expected a canonical, symlink-free Operational Notes path')
+        return path
+
+    def write_operational_notes(self, document) -> str:
+        operational_notes.validate(document, lineage_key=self.key)
+        raw = operational_notes.encoded(document)
+        digest = hashlib.sha256(raw).hexdigest()
+        path = self._operational_notes_path(digest)
+        _mkdir(path.parent)
+        try:
+            boundary.atomic_sidecar(path, raw, durable=True)
+        except FileExistsError:
+            self.read_operational_notes(digest, world=document['world'], lineage=document['lineage'])
+        return digest
+
+    def read_operational_notes(self, digest, *, world=None, lineage=None) -> dict:
+        path = self._operational_notes_path(digest)
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+        with os.fdopen(os.open(path, flags), 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600:
+                raise ValueError(f'{path}: expected a regular 0600 Operational Notes file')
+            raw = stream.read()
+        if hashlib.sha256(raw).hexdigest() != digest:
+            raise ValueError('Operational Notes file differs from its pinned digest')
+        document = operational_notes.validate(strict_loads(raw), lineage_key=self.key, world=world, lineage=lineage)
+        if raw != operational_notes.encoded(document):
+            raise ValueError('Operational Notes file is not canonical JSON')
+        return document
+
+    def pin_operational_notes(self, document, *, previous_sha256, sequence) -> tuple[dict, str, str]:
+        with self.locked():
+            return self._pin_operational_notes_locked(document, previous_sha256=previous_sha256, sequence=sequence)
+
+    def _notes_update(self, document, *, previous_sha256, sequence):
+        current, digest = self.read()
+        if (sequence, previous_sha256) != (current['sequence'], digest):
+            raise ValueError('Stale lineage head CAS sequence or previous digest')
+        self.assert_unclaimed(digest)
+        operational_notes.validate(document, lineage_key=self.key, world=current['world'], lineage=current['lineage'])
+        old_digest = current['operational_notes']
+        revision = self.read_operational_notes(old_digest, world=current['world'],
+                                               lineage=current['lineage'])['revision'] if old_digest else 0
+        if (document['parent_sha256'], document['revision']) != (old_digest, revision + 1):
+            raise ValueError('Operational Notes revision does not extend the current pin')
+        notes_digest = hashlib.sha256(operational_notes.encoded(document)).hexdigest()
+        return dict(current, operational_notes=notes_digest, sequence=sequence + 1,
+                    previous_sha256=digest, generation=current['generation'] + 1)
+
+    def _pin_operational_notes_locked(self, document, *, previous_sha256, sequence):
+        head = self._notes_update(document, previous_sha256=previous_sha256, sequence=sequence)
+        notes_digest = self.write_operational_notes(document)
+        digest = self._advance_locked(head, previous_sha256=previous_sha256, sequence=sequence)
+        return head, digest, notes_digest
 
     def _claim_path(self, digest):
         return self.path / 'claims' / f'{_digest(digest)}.json'
@@ -432,6 +492,9 @@ def _convert_locked(lineage, run, root, raw, profile, mode, knowledge_root, adva
         current, previous = None, None
     if relocate and (advancing or current is None or current['contracts'] != CONTRACTS):
         raise ValueError('Relocation requires an existing current head for the same checkpoint')
+    notes = current['operational_notes'] if current else None
+    if notes is not None:
+        lineage.read_operational_notes(notes, world=labels['world'], lineage=labels['lineage'])
     if current is not None:
         attached_id = current['spend_authorization']
         if attached_id is not None and attached_id != (attached or {}).get('authorization_id'):
@@ -450,8 +513,6 @@ def _convert_locked(lineage, run, root, raw, profile, mode, knowledge_root, adva
                 raise ValueError('Offline conversion cannot replace another clean lineage checkpoint')
             if current['contracts'] == CONTRACTS and not relocate:
                 raise ValueError('Lineage already has a current checkpoint')
-            if current['operational_notes'] is not None:
-                raise ValueError('This converter cannot preserve Operational Notes')
     elif profile.get('lineage_head') is not None:
         raise ValueError('A claimed successor needs its existing lineage head')
     fingerprint_path = run / boundary.FINGERPRINT
@@ -508,7 +569,7 @@ def _convert_locked(lineage, run, root, raw, profile, mode, knowledge_root, adva
                             'userdir_fingerprint_path': fingerprint_path.relative_to(root).as_posix()},
                 board=dict(working_state_sha256=board_digest,
                            provenance_sha256=file_sha256(run / boundary.WORKING_STATE_PROVENANCE)),
-                source_roots=roots, knowledge=pin, operational_notes=None, contracts=CONTRACTS,
+                source_roots=roots, knowledge=pin, operational_notes=notes, contracts=CONTRACTS,
                 spend_authorization=(attached or {}).get('authorization_id'))
     if relocate:
         clean, checkpoint = current['last_clean_session'], current['checkpoint']

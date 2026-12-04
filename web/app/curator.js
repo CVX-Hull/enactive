@@ -13,6 +13,28 @@ const wall = v => (isNumber(v) ? new Date(v * 1000).toISOString().replace('.000Z
 const runQuery = () => (store.runId ? `run=${encodeURIComponent(store.runId)}&` : '');
 const versionLink = v => (v && v !== 'unknown' ? html`<a href=${`#memory?${runQuery()}version=${encodeURIComponent(v)}`}>${v} → Memory</a>` : html`<span>${v === null ? 'none' : 'unknown'}</span>`);
 
+const digest = v => (v ? html`<span title=${v}>${v.slice(0, 12)}…</span>` : 'none');
+const ratio = v => (isNumber(v) ? `${(v * 100).toFixed(2)}%` : 'none');
+
+/** One Sleep consolidation receipt, read-only: the closed Wake range, its disposition, provenance, token totals, Wake error density and spend settlement. */
+function SleepReceipt({sleep}) {
+  if (sleep.source_status !== 'available') {
+    return html`<p class="note" id="cur-sleep-none">${sleep.source_status === 'not_configured' || sleep.source_status === 'other_run' ? 'No receipt for this run is attached: Sleep consolidation is recorded outside the run.' : `Receipt ${label(sleep.source_status)}.`}</p>`;
+  }
+  const {wake_range: range, provenance: prov, tokens, wake_error_density: density, spend} = sleep;
+  return html`<dl class="kv" id="cur-sleep-receipt">
+    <dt>Disposition</dt><dd>${sleep.disposition}${sleep.reason ? ` · ${label(sleep.reason)}` : ''}</dd>
+    <dt>Wake range</dt><dd>${plural(range.sessions.length, 'session')} · admissions ${range.admissions.join(', ')} · ${range.first_session}..${range.last_session} · ${range.non_overlapping ? 'non-overlapping' : 'overlapping'}</dd>
+    <dt>Lineage head</dt><dd>${digest(prov.lineage_head_before_sha256)} → ${digest(prov.lineage_head_after_sha256)}</dd>
+    <dt>Operational notes</dt><dd>${digest(prov.operational_notes_before_sha256)} → ${digest(prov.operational_notes_after_sha256)}</dd>
+    <dt>Frozen manifest</dt><dd>${prov.frozen_manifest_unchanged ? 'unchanged' : 'changed or unchecked'} · ${digest(prov.frozen_manifest_before_sha256)}</dd>
+    <dt>Wake tokens</dt><dd>foreground ${count(tokens.wake_foreground_tokens)}${tokens.wake_usage_complete ? '' : ' (incomplete)'} · reflection ${count(tokens.wake_reflection_tokens)}${tokens.wake_reflection_usage_complete ? '' : ' (incomplete)'} · curator ${count(tokens.wake_curator_tokens)}${tokens.wake_curator_usage_complete ? '' : ' (incomplete)'}</dd>
+    <dt>Sleep tokens</dt><dd>${count(tokens.sleep_tokens)} · ${plural(tokens.sleep_attempts, 'attempt')} · ${plural(tokens.sleep_retries, 'retry')} · ${plural(tokens.sleep_rejections, 'rejection')}${tokens.sleep_usage_complete ? '' : ' · incomplete'}</dd>
+    <dt>RSI Tax</dt><dd>${ratio(tokens.rsi_tax_ratio)} of a ${ratio(tokens.rsi_tax_limit_ratio)} limit · budget ${count(tokens.rsi_tax_budget_tokens)} tokens · ${tokens.rsi_tax_within_budget ? 'within budget' : 'not within budget'}</dd>
+    <dt>Wake error-token density</dt><dd id="cur-sleep-density">${density.complete ? `${ratio(density.density_ratio)} · ${count(density.error_tokens)} / ${count(density.foreground_prompt_tokens)} tokens` : `incomplete · ${density.incomplete_reasons.join('; ') || 'no reason recorded'}`} · trigger ${ratio(density.trigger_threshold)} ${density.compaction_trigger_fired ? 'fired' : 'not fired'}</dd>
+    <dt>Spend</dt><dd>${spend.spent_usd === null ? 'unrecorded' : usd2(spend.spent_usd)} · ${spend.settlement_state}${spend.spend_complete ? '' : ' · unsettled'}${spend.authorization_id ? ` · authorization ${spend.authorization_id}` : ''}${spend.reservation_key ? ` · envelope ${spend.reservation_key}` : ''}</dd></dl>`;
+}
+
 function Stat({name, children, id}) {
   return html`<div class="stat" id=${id}><span class="name">${name}</span><span class="val num">${children}</span></div>`;
 }
@@ -205,7 +227,6 @@ export function CuratorTab({csess}) {
   const empty = !data.sessions.length && !status;
   const snapshot = status && status.snapshot && status.snapshot !== 'unknown' ? status.snapshot : null;
   const unexamined = status && status.unexamined && Array.isArray(status.unexamined.items) ? status.unexamined.items : null;
-  const g = data.grooming;
   const gates = data.gate_verdicts, drafts = data.drafts;
   const sessionVerdicts = data.session_verdicts;
   const sessionDrafts = data.session_drafts;
@@ -223,9 +244,6 @@ export function CuratorTab({csess}) {
         <dt>Read</dt><dd>${snapshot.read_wall && snapshot.read_wall !== 'unknown' ? wall(snapshot.read_wall.ended) : 'unknown'}</dd></dl>` : html`<p class="note">No snapshot timings recorded.</p>`}
       <h3>Left unexamined</h3>${unexamined === null ? html`<p class="note">Written only once the runner stops or ends.</p>` : unexamined.length ? html`<ul class="plain">${unexamined.map(r => html`<li>actor ${known(r, 'actor')} · steps ${known(r, 'first')}–${known(r, 'last')}</li>`)}</ul>` : html`<p class="note">None.</p>`}
       <details class="runnerbox"><summary>Every runner status figure</summary><${RunnerDetail} data=${runner} /></details><//>`}<//>
-    <${Disclosure} id="cur-grooming" title="Boundary grooming receipt" note="after the admission ends, outside its package">${() => html`<${Panel} span="s12">
-      ${g.source_status === 'available' ? html`<dl class="kv"><dt>Status</dt><dd>${g.status}${g.reason ? ` · ${label(g.reason)}` : ''}</dd><dt>Published</dt><dd>${g.published_before || '—'} → ${g.published_after || '—'}</dd>
-        <dt>Spent</dt><dd>${usd2(g.spent_usd)}${g.spend_complete ? '' : ' · unsettled'}</dd><dt>Stale records</dt><dd>${g.stale_records === null ? 'not recorded' : count(g.stale_records)}</dd></dl>`
-        : html`<p class="note" id="cur-grooming-none">${g.source_status === 'not_configured' || g.source_status === 'other_run' ? 'No receipt for this run is attached: grooming is recorded outside the admission.' : `Receipt ${label(g.source_status)}.`}</p>`}<//>`}<//>
+    <${Disclosure} id="cur-sleep" title="Sleep consolidation" note="after the Wake range closes, outside its packages">${() => html`<${Panel} span="s12"><${SleepReceipt} sleep=${data.sleep_consolidation} /><//>`}<//>
     <${Disclosure} id="cur-gates" title="Gate verdicts and drafts" note=${`${gateNote} · ${draftNote}`}>${() => html`<${GateRows} gates=${gates} drafts=${drafts} sessionVerdicts=${sessionVerdicts} sessionDrafts=${sessionDrafts} />`}<//></section>`;
 }

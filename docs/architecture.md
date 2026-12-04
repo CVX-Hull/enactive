@@ -116,9 +116,10 @@ Between requests, the host delivers the newest verified update that fits within 
 capacity and applies coverage lines internally to govern cuts. On a route with
 `context_cut` enabled, the host can then replace covered turns with a fresh briefing.
 Neither the runner's exit nor a missing update stops
-play. After the admission is sealed, the operator can run
-[boundary grooming](operations/curator-hosts.md#post-admission-boundary-grooming) on the
-same repository.
+play. After a closed non-overlapping Wake range ends, the operator can run
+[inter-session Sleep consolidation](operations/curator-hosts.md#inter-session-sleep-consolidation)
+to pin lineage `operational-notes/1` through `lineage-head/1` for later Wake-boundary
+fenced prompt adoption without submitting to the curator gate.
 
 Fresh session stores live under `.runtime/computer-sessions/`. A selected player
 journal may span fresh native-child sessions.
@@ -218,7 +219,7 @@ Current coupling. None of it is in the shared player code. The entries inside
 | macOS SDL adapter loaded into the game process | [`harness/computer/native/`](../harness/computer/native) | [Native control](components/native-control.md) |
 | Adapter injection through `DYLD_INSERT_LIBRARIES` | [`harness/computer/launch.py`](../harness/computer/launch.py) | [Native control](components/native-control.md) |
 | CDDA-specific play guidance | [Player guide](player-guide.md) | Player guide |
-| Curator: one knowledge repository per game, and the shadow runner over sealed lineages, the live runner and boundary grooming use the game name `cdda`; the fact format, articles and briefs name no kind of thing in a game | [`harness/curator/knowledge.py`](../harness/curator/knowledge.py), [`tools/curator_host/shadow.py`](../tools/curator_host/shadow.py), [`tools/curator_host/live_runner.py`](../tools/curator_host/live_runner.py), [`tools/curator_host/groom.py`](../tools/curator_host/groom.py) | [Curator](components/curator.md) |
+| Curator: one knowledge repository per game, and the shadow runner over sealed lineages, the live runner and Sleep consolidation use the game name `cdda`; the fact format, articles and briefs name no kind of thing in a game | [`harness/curator/knowledge.py`](../harness/curator/knowledge.py), [`tools/curator_host/shadow.py`](../tools/curator_host/shadow.py), [`tools/curator_host/live_runner.py`](../tools/curator_host/live_runner.py), [`tools/curator_host/sleep.py`](../tools/curator_host/sleep.py) | [Curator](components/curator.md) |
 | Memory measure: the anchor check's frozen prompt and `anchor_verdict` labels are worded for going to a known place with goods, kept only to re-judge the measure gate's 30 owner-labelled pairs; the standing packets, labels and measures name no kind of thing in a game | [`tools/memory_measure.py`](../tools/memory_measure.py), [`harness/evaluation/core/judge.py`](../harness/evaluation/core/judge.py) | [Evaluation contract](contracts/measurement-tools.md#checks-of-a-changed-judge) |
 
 ## Separate recovery and memory boundaries

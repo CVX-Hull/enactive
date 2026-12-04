@@ -380,7 +380,7 @@ def run_curator(info: RunInfo, sources: FrameSources, now: float, is_live: bool)
         runner = curator_runner.status(sources.curator_runner_status, now, examined_ids=ids, expected_sessions=expected)
     return dict(runner=runner, spend=found.spend, sessions=found.rows[-MAX_SESSIONS:],
                 sessions_omitted=max(0, len(found.rows) - MAX_SESSIONS),
-                grooming=telemetry.boundary_grooming(info, sources.curator_grooming, groups=found.groups),
+                sleep_consolidation=telemetry.sleep_consolidation(info, sources.sleep_consolidation),
                 session_verdicts=sum(row['verdicts_summary']['total'] for row in found.rows),
                 session_drafts={key: sum(row['drafts_summary'][key] for row in found.rows)
                                 for key in ('created', 'renewed', 'refused')},

@@ -110,6 +110,18 @@ def read_proof(path: Path) -> tuple[dict, str]:
     return value, hashlib.sha256(payload).hexdigest()
 
 
+def _has_proxy_artifacts(root):
+    def unreadable(error):
+        if not isinstance(error, FileNotFoundError) or error.filename != str(root):
+            raise error
+
+    artifacts = {'proxy-start.json', 'proxy-close.json', 'proxy-ledger.jsonl'}
+    if root != root.resolve():
+        return True
+    return any(artifacts.intersection((*directories, *files)) or any(Path(path, name).is_symlink() for name in directories)
+               for path, directories, files in os.walk(root, onerror=unreadable))
+
+
 class Ledger:
     def __init__(self, runtime: Path, authorization_id: str):
         self.authorization_id = identifier(authorization_id)
@@ -490,7 +502,7 @@ class Ledger:
         self._release_unstarted(db, row, kind='abandoned-unstarted', evidence=manifest_hash)
 
     def settle(self, key):
-        """Reconcile a curator/grooming reservation from its close-out evidence."""
+        """Reconcile a curator, grooming or Sleep reservation from its close-out evidence."""
         with self._transaction() as db:
             row = self._row(db, key)
             if row is None or row['lane'] not in ('curator', 'grooming', 'sleep'):
@@ -511,6 +523,17 @@ class Ledger:
                     self._release_unstarted(db, row, kind='abandoned-unstarted', evidence=runner_digest)
                     return
             elif not sessions:
+                if row['lane'] == 'sleep' and not row['started']:
+                    proxy_root = Path(strict_loads(row['metadata'])['proxy_root'])
+                    if not _has_proxy_artifacts(proxy_root):
+                        evidence = hashlib.sha256(canonical({field: row[field] for field in (
+                            'reservation_key', 'lane', 'lineage')}, sort_keys=True).encode()).hexdigest()
+                        self._envelope(db)
+                        self._release_unstarted(db, row, kind='abandoned-unstarted', evidence=evidence)
+                        return
+                raise ValueError('No proxy close-out proof; reservation remains pending')
+            if row['lane'] == 'sleep' and any(not os.path.lexists(Path(session['path']) / 'proxy-close.json')
+                                              for session in sessions):
                 raise ValueError('No proxy close-out proof; reservation remains pending')
             proofs = [self._proxy_proof(session) for session in sessions]
             for session, (charge, proof) in zip(sessions, proofs):

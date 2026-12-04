@@ -21,7 +21,8 @@ Terms are in the [glossary](../glossary.md).
 | [`curator-gate/2`](#gate-result-curator-gate2) | `gate.jsonl` | Gate |
 | [`curator-runner-status/2`](#live-runner-status) | Live runner `status.json` | Live runner |
 | `container-manifest/1` | [Session](#session-close-out) and [draft](#drafts) manifests | Session runner |
-| [`curator-boundary-grooming/2`](#boundary-grooming-summary-curator-boundary-grooming2) | `grooming-summary.json` | Boundary grooming command |
+| [`operational-notes/1`](#operational-notes-operational-notes1) | `.runtime/lineages/<key>/operational-notes/<sha256>.json` | Sleep consolidation (`tools/curator_host/sleep.py`) |
+| [`sleep-consolidation/1`](#sleep-consolidation-sleep-consolidation1) | `sleep-summary.json` | Sleep consolidation (`tools/curator_host/sleep.py`) |
 
 ## Who decides what
 
@@ -530,17 +531,17 @@ cues show missing predecessor terms, carry-forward containment and key churn for
 Structural signals retain the `8,192` UTF-8 byte article-size cutoff and bibliographic coupling.
 Live trigger thresholds and the runner's clean-pass digest use work available to text-only
 hygiene. Findings awaiting observation or evidenced boundary review and changed-reading
-inspection cues are visible in the brief and excluded from live scheduling. Boundary grooming
-still requires clearing stale citations.
+inspection cues are visible in the brief and excluded from live scheduling.
 
 ### Live runner configuration
 
-Supervision, Resume and boundary grooming validate `curator-runner-config/3`.
+Supervision, Resume and [Sleep consolidation](../operations/curator-hosts.md#inter-session-sleep-consolidation)
+validate `curator-runner-config/3`.
 An attached live runner uses the frozen curator reservation for its admission cap.
 The Python runner registers each window or hygiene proxy before dispatch and
 settles the admission from verified proxy close-outs when the runner ends.
-[Boundary grooming](../operations/curator-hosts.md#post-admission-boundary-grooming)
-requires its own authorized slice.
+[Sleep consolidation](../operations/curator-hosts.md#inter-session-sleep-consolidation)
+requires its own authorized `lane: "sleep"` slice.
 Versions 1 and 2 are rejected. An omitted or `null` `flex_escalation` disables
 escalation. An object opts in and accepts only the positive integer fields
 `after_deferrals` (default 3), `cooldown_windows` (default and maximum 2), and
@@ -619,31 +620,68 @@ met all hygiene eligibility gates; dispatch itself is recorded by the subsequent
 `session_kind: "hygiene"` `start` row in `examined.jsonl`). See the [viewer projection](spectator-view.md#curator-runner-status)
 for reading archived status files.
 
-### Boundary grooming summary (`curator-boundary-grooming/2`)
+<a id="boundary-grooming-summary-curator-boundary-grooming2"></a>
+<a id="operational-notes-operational-notes1"></a>
 
-[Boundary grooming](../operations/curator-hosts.md#post-admission-boundary-grooming)
-runs one grooming session on a live runner's repository against the sealed run of its
-last published admission, and writes `grooming-summary.json`.
+### Operational Notes (`operational-notes/1`)
 
-| Field | Value |
-| --- | --- |
-| `schema`, `run`, `knowledge_root` | `curator-boundary-grooming/2`, run directory name and repository root |
-| `status` | `completed`, `failed` or `skipped` |
-| `reason` | Null when completed; otherwise first failure found, or `no-published-admission` when skipped |
-| `published_before`, `published_after` | Versions; `published_after` is null when unreadable |
-| `stale_records` | Count of current records with non-empty `stale_citations` at `published_after`; null when unreadable |
-| `cap_usd`, `cost_usd` | Session cap and cost. A skip reports cost `0` and no cap |
-| `session_state`, `verdicts`, `proxy`, `sandbox` | From the session summary; absent from a skip |
-| `summary` | Relative path of the session summary, or null |
+Bounded Dual-Polarity Operational Notes are stored outside `curator-knowledge/6` as
+immutable content-addressed canonical JSON files under
+`.runtime/lineages/<lineage_key>/operational-notes/<sha256>.json`, cryptographically
+pinned by digest in `lineage-head/1`'s `operational_notes` field (`tools/lineage_head.py`).
+Each document carries `schema: "operational-notes/1"`, `lineage_key`, `world`, `lineage`,
+`revision`, `parent_sha256`, `max_tokens: 2048`, deterministic `token_count <= 2048`,
+at most `32` individually pruned active `records` (never rolling-summarized prose blobs),
+and a bounded `rejection_ledger` (at most `64` entries). Every record carries `id`,
+`polarity` (`success` or `failure`), host-validated `authority_tier` (`OBSERVED_VERIFIED`
+or `AGENT_HYPOTHESIS`; `OPERATOR_CONTRACT` is strictly rejected and reserved for frozen
+operator text), `[iff <precondition>]` observable-context scoping, concise `guidance`,
+explicit `temporal_anchor` (`session`, `actor`, `step`, `clock_label`, `observed_wall`),
+verified `source_id`, and lightweight provenance (`root_cause`, `rationale`,
+`predicted_vs_observed`, `model_id`). At Wake boundaries (`tools/campaign_run.py` and
+`tools/campaign_player.py`), non-empty active records are rendered into a clearly fenced
+non-authoritative block in actor `prompt.txt` (surviving every `context_cut` while keeping
+`context.txt` and package `prompt.txt` pure `OPERATOR_CONTRACT`).
 
-A failure reason is the session error, `unresolved-result`, `proxy-unsettled`,
-`proxy-revoked-or-breached`, `cap-reached`, `session-not-sealed`, `provider-error`,
-`flex-capacity-deferred`, `cleanup-unconfirmed`, `stale-citations-unreadable` or
-`stale-citations-remain`.
-When a session stops on a local spend refusal, a provider error or a flex
-capacity deferral after earlier validated submissions already published,
-`status` is `failed` while `published_after` reflects the published version. A clean rejection that leaves no stale citations
-completes.
+<a id="sleep-consolidation-sleep-consolidation1"></a>
+
+### Sleep consolidation (`sleep-consolidation/1`)
+
+[Sleep consolidation](../operations/curator-hosts.md#inter-session-sleep-consolidation)
+replaces retired `curator-boundary-grooming/2` (`tools/curator_host/groom.py`) and
+`shadow.py --groom`/`--groom-only`, while `session_kind: "grooming"` readability and
+interleaved `hygiene` remain intact for `curator-knowledge/6` history and live play.
+Sleep runs over a pinned closed non-overlapping Wake range, charges `spend-authorization/1`
+(`lane: "sleep"`), writes `sleep-summary.json` (`sleep-consolidation/1`), and enforces:
+
+- **Frozen manifest hash equality:** computes SHA-256 over frozen custody, safety,
+  protocol, notes-fencing, gate and Wake instruction files before consolidation and again
+  before CAS publication; any mismatch fails with `frozen_manifest_mismatch` and publishes
+  nothing.
+- **`RSI Tax < 5%` token budget:** cumulatively bounds all Sleep attempts, retries and
+  rejections across overlapping Wake sessions (persisted in `sleep-ranges.json`) to
+  `floor((W - 1) / 20)` over foreground Wake tokens `W`; zero, exhausted or incomplete
+  Wake or prior Sleep usage abstains with zero spend. Wake reflection and curator tokens
+  are reported separately with independent `wake_reflection_usage_complete` and
+  `wake_curator_usage_complete` flags (historical curator proxy ledgers written without
+  `usage` mark curator usage incomplete and contribute `0`).
+- **Deterministic/paired regression gate (zero LLM self-grading):** validates schema,
+  token and record caps, non-operator `authority_tier`, normalized fence/authority-word
+  safety, `[iff]` scoping, immutable `created_revision` and verified `last_verified_revision`,
+  verified source and temporal anchors, SIM provenance, rejection-ledger non-replay,
+  structural and lexical refusal of deferred RSI modes (multi-file skill libraries, code
+  rewriting, weight updates — Sleep has no write surface beyond `operational-notes/1`),
+  abstention on noisy/unresolved/no-op evidence, and paired positive, Wave 6 step-153
+  counterexample, and neighboring-context non-regression probes before atomic CAS
+  publication.
+- **Offline Wake Error Token Density:** replays foreground `context-manifest`
+  `tool_result_text` `bytes` uniquely matched within each actor trace (by `tool_call_id`
+  plus originating request/result occurrence) to error `tool-result` (`isError: true`)
+  and `tool-refused` events (`sum(ceil(bytes / 4)) / sum(usage.input + usage.cacheRead + usage.cacheWrite)`),
+  excluding non-history `provider-refusal` records; any missing manifest, unmatched or
+  ambiguous join, or missing/unusable/zero denominator marks density incomplete (capped at
+  `100` sanitized reasons) and suppresses the `>= 5%` compaction trigger without blocking
+  Sleep when foreground Wake usage is complete and note evidence is resolved.
 
 ## Drafts
 
@@ -769,9 +807,9 @@ A change to a format here migrates its readers and writers in the same change
 | `harness/curator/window.py`, `harness/trace/projection.py` | Session labels, `context`, frame positions and coverage stamps, from `trace-projection/3` |
 | `harness/curator/runner.py`, `tools/curator_host/live_runner.py` | Version tags, `last_admission` stamp, `provider-error` outcomes and gate results |
 | `tools/curator_host/host.mjs`, `run.mjs`, `workspace-tools.mjs` | Curator host tool set (`validate_submission`), atomic writes and `provider-error` exit `75` |
-| `tools/curator_host/shadow.py`, `groom.py` | Gate results, `curator-boundary-grooming/2` summaries and `last_admission` |
-| `tools/curator_host/prompt.md`, `grooming.md` | Restate the `curator-submission/4` and `curator-fact/7` shapes to the curator |
-| `tools/knowledge_export.py`, `tools/campaign_package.py` | Scoped selection, public history, archive, blinding aliases, `delivered-knowledge/5` and `campaign-run/16` |
+| `tools/curator_host/shadow.py`, `sleep.py`, `sleep_gate.py`, `sleep_model.py`, `wake_metrics.py`, `harness/curator/operational_notes.py` | Gate results, `operational-notes/1`, `sleep-consolidation/1` summaries and offline Wake error-token density |
+| `tools/curator_host/prompt.md`, `grooming.md` | Restate the `curator-submission/4` and `curator-fact/7` shapes to the curator (including interleaved `hygiene`) |
+| `tools/knowledge_export.py`, `tools/campaign_package.py`, `tools/lineage_head.py`, `tools/campaign_player.py` | Scoped selection, public history, archive, blinding aliases, `delivered-knowledge/5`, `campaign-run/16`, `lineage-head/1` `operational_notes` pins and Wake-boundary fenced prompt rendering |
 | `harness/player/`, `tools/player_host/` | Delivered `delivered-knowledge/5` validation, `player-knowledge/5` reads and compact query hits, ranking and projections |
 | `tools/memory_screen_checks.py` | Fact and article records of every version |
-| `harness/viewer/`, `tools/campaign_watch.py` | Gate results, close-out receipts, coverage stamps, `curator-boundary-grooming/2` and delivered snapshots |
+| `harness/viewer/`, `tools/campaign_watch.py` | Gate results, close-out receipts, coverage stamps, `sleep-consolidation/1` (`spectator-view/6`) and delivered snapshots |

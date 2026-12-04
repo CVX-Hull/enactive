@@ -44,16 +44,15 @@ with `live_knowledge_updates`. Otherwise the actor uses its frozen knowledge exp
 ```mermaid
 flowchart LR
   accTitle: Curator pipeline from live trace to delivered knowledge
-  accDescr: During play a bounded snapshot under a shared read lock is projected and a runner session examines one window. After the admission is sealed, a grooming session can reorganise the store from the sealed trace. Both submit to the gate, which alone publishes a repository version tag. Facts and articles carry declared scopes and typed links. A confirmed live version is exported for the running actor with the unbroken covered prefix. A restore invalidates that prefix. A groomed version reaches play only when a later package freezes it.
+  accDescr: During play a bounded snapshot under a shared read lock is projected and a runner session examines one window, submitting to the gate which alone publishes a repository version tag. Facts and articles carry declared scopes and typed links. A confirmed live version is exported for the running actor with the unbroken covered prefix, and a restore invalidates that prefix. After a closed non-overlapping Wake range ends, Sleep consolidation evaluates sealed Wake evidence and atomically pins operational-notes/1 via lineage-head/1 without submitting to the curator gate; those non-authoritative notes are adopted at the next Wake boundary.
   subgraph L["During an admission: curator runner"]
     S["Live write-ahead-log store<br/>Bounded snapshot under curator-read.lock"] --> P["trace-projection/3<br/>Allowlisted, secret-guarded"]
     P --> W["Window session in the sandbox<br/>v1 to vN"]
   end
-  subgraph B["After the admission is sealed: operator"]
-    Z["Sealed trace of the<br/>last published admission"] --> Q["tools.curator_host.groom<br/>One boundary-grooming session"]
+  subgraph B["After a closed Wake range: operator"]
+    Z["Closed non-overlapping<br/>Wake range"] --> Q["tools.curator_host.sleep<br/>Sleep consolidation"]
   end
   W -->|"Submission"| G["Gate, curator-gate/2<br/>Pure checks, scopes, fixed point"]
-  Q -->|"Submission"| G
   G -->|"Publishes"| K["Knowledge repository<br/>curator-knowledge/6, curator-fact/7<br/>Version tag vN"]
   O["Operator restore<br/>of a compatible snapshot"] --> G
   K -->|"Runner exports confirmed live version,<br/>for package world, lineage and context"| D["delivered/vN.json"]
@@ -62,6 +61,8 @@ flowchart LR
   D --> A["Driver to running actor"]
   C --> A
   K -->|"Exported into a later package"| F["Frozen delivered-knowledge.json"]
+  Q -->|"Deterministic gate and CAS"| N["Lineage operational-notes/1<br/>pinned in lineage-head/1"]
+  N -.->|"Wake-boundary fenced block"| A
 ```
 
 This diagram answers “How does what happened in play become knowledge an actor can
@@ -91,7 +92,7 @@ actor uses the covered prefix.
 | [Shadow runner](../../tools/curator_host/shadow.py) | Replays the seven-day development lineage (#397) and the development-loop sample (#372) under a dollar cap. The runner refuses the held-out lineages (#382, #522) by name. The lead knows #382's from operating them and reviewing admission summaries. The [curator memory study](../design/curator-memory-study-protocol-revised.md#limitations) records that exposure. |
 | [Curator runner](../../harness/curator/runner.py) | Window triggers, the durable record of examined ranges, publication watching, covered prefix and lag, stops, and status. [Runner windows](#runner-windows) |
 | [Runner process](../../tools/curator_host/live_runner.py) (an adapter) | The process the guardian starts with `--curator-runner`: its `curator-runner-config/3` file (defaulting `flex`-capable arms to `service_tier: "flex"` on their pinned non-real-time endpoint), sessions through the shadow runner's proxy under the runner's cap (including tier-configurable routing and bounded interleaved hygiene passes), its own knowledge repository, signal handling and [delivery to a running actor](#delivery-to-a-running-actor) |
-| [Boundary grooming](../../tools/curator_host/groom.py) (an adapter) | Runs one grooming session against an existing live runner repository and the sealed trace of its last published admission. Writes a [`curator-boundary-grooming/2` summary](../contracts/curator.md#boundary-grooming-summary-curator-boundary-grooming2). |
+| [Sleep consolidation](../../tools/curator_host/sleep.py) (an adapter) | Consolidates a closed non-overlapping Wake range into lineage-pinned `operational-notes/1` under frozen-manifest, `<5%` RSI Tax, and deterministic/paired regression gates, charging `spend-authorization/1` (`lane='sleep'`). Writes a `sleep-consolidation/1` receipt (`sleep-summary.json`). |
 
 ## Projection and evidence readers
 
@@ -196,14 +197,13 @@ gives the read position, backlog, unexamined ranges and status fields. Later ste
 must be counted from the sealed trace. The [schedule replay](../contracts/measurement-tools.md#runner-records-and-schedule-replay)
 maps this prefix to player requests for the [context cut](../contracts/player-host.md#coverage-gated-context-cut).
 
-The live runner runs admission sessions against its configured knowledge repository.
-After the admission's trace is sealed, the operator can start
-[boundary grooming](../operations/curator-hosts.md#post-admission-boundary-grooming)
-on that repository using the trace of its last published admission. A repository
-with no published admission yields a skipped summary. Grooming uses the
-[last admission's citations and actor boundary observations](../contracts/curator.md#admission-and-grooming).
-The citations accumulate across published windows of that admission.
-The [first-run rationale](../design/live-curator-integration.md#what-a-first-live-run-measures)
+The live runner runs admission and interleaved `hygiene` sessions against its configured
+knowledge repository. After a closed non-overlapping Wake range ends, the operator can run
+[inter-session Sleep consolidation](../operations/curator-hosts.md#inter-session-sleep-consolidation)
+(`tools.curator_host.sleep`) over sealed Wake sessions; Sleep pins lineage
+[`operational-notes/1`](../contracts/curator.md#operational-notes-operational-notes1)
+through `lineage-head/1` after deterministic gating and does not submit to
+`curator-gate/2`. The [first-run rationale](../design/live-curator-integration.md#what-a-first-live-run-measures)
 explains which lag, cost, staging and player-pace questions require real play.
 
 ### Delivery to a running actor

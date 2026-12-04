@@ -17,16 +17,16 @@ function Card({id, title, big, sub, chips, children}) {
     ${chips ? html`<div class="chips">${chips}</div>` : null}${children}</section>`;
 }
 
-/* Boundary grooming runs after an admission ends and writes outside its package, so only a receipt the operator attached states its spend. */
-const GROOMING = {not_configured: 'recorded outside admission', other_run: 'recorded outside admission', missing: 'receipt missing', unreadable: 'receipt unreadable',
+/* Sleep consolidation runs after a Wake range closes and writes outside every run package, so only a receipt the operator attached states its spend. */
+const SLEEP = {not_configured: 'recorded outside admission', other_run: 'recorded outside admission', missing: 'receipt missing', unreadable: 'receipt unreadable',
   too_large: 'receipt unreadable', empty: 'receipt unreadable', malformed: 'receipt unreadable', unsupported: 'receipt unsupported'};
 
 /** The parts of the loop's spend, each on the basis it was counted: what the provider reported for the player,
  *  reflection and archived recall, and what the curator's proxy charged for ingestion windows, interleaved hygiene
- *  and boundary grooming. A part that states no amount is never zero, and their sum is a partial one unless every part is
+ *  and Sleep consolidation. A part that states no amount is never zero, and their sum is a partial one unless every part is
  *  there and closed. */
 export function spendParts(s) {
-  const host = s.host_telemetry, curator = s.curator_spend, grooming = s.boundary_grooming, receipt = s.custodian_receipt && s.custodian_receipt.accounting;
+  const host = s.host_telemetry, curator = s.curator_spend, sleep = s.sleep_consolidation, receipt = s.custodian_receipt && s.custodian_receipt.accounting;
   const traced = !!host && host.reported_cost_usd !== null;
   const counted = host && host.unpriced_requests !== null ? host : receipt;
   const unpriced = {player: counted?.unpriced_player_requests ?? counted?.unpriced_requests ?? 0,
@@ -39,10 +39,12 @@ export function spendParts(s) {
   const live = {usd: curator ? curator.spent_usd : null, closed: !!curator && curator.spend_complete};
   const ingestion = {usd: curator ? curator.ingestion_usd ?? null : null};
   const hygiene = {usd: curator ? curator.hygiene_usd ?? null : null};
-  const boundary = {usd: grooming ? grooming.spent_usd : null, closed: !!grooming && grooming.spend_complete === true};
-  const parts = [player, live, boundary];
+  const sleepSpend = sleep?.spend ?? null;
+  const sleepClosed = sleepSpend?.spend_complete === true && (sleepSpend.settlement_state === 'settled' || sleepSpend.settlement_state === 'not_charged');
+  const sleepPart = {usd: sleepSpend?.spent_usd ?? null, closed: sleepClosed};
+  const parts = [player, live, sleepPart];
   const present = parts.filter(p => p.usd !== null);
-  return {player, live, ingestion, hygiene, boundary, unpriced, open, settled, reflectionRequests,
+  return {player, live, ingestion, hygiene, sleep: sleepPart, unpriced, open, settled, reflectionRequests,
     playerName: ['Player', reflectionRequests > 0 && 'reflection', recallRequests > 0 && 'recall'].filter(Boolean).join(' + '),
     source: traced ? 'host trace' : 'custodian receipt',
     // Without the player's part the rest is not a spend of the loop; each part then stands alone.
@@ -51,13 +53,14 @@ export function spendParts(s) {
 }
 
 function SpendCard({s}) {
-  const p = spendParts(s), curator = s.curator_spend, grooming = s.boundary_grooming;
+  const p = spendParts(s), curator = s.curator_spend, sleep = s.sleep_consolidation;
   const host = s.host_telemetry, reserve = host?.spend_reserve_reached;
   const limit = s.facts && typeof s.facts.spend_allowance_usd === 'number' ? s.facts.spend_allowance_usd : null;
   const reported = p.player.usd, curated = p.live.usd;
-  const included = [reported !== null && p.playerName.toLowerCase(), curated !== null && 'curator', p.boundary.usd !== null && 'boundary grooming'].filter(Boolean).join(' + ');
-  const groomed = p.boundary.usd !== null ? `${usd2(p.boundary.usd)} · ${grooming.status}${p.boundary.closed ? '' : ' · unsettled'}`
-    : grooming && grooming.source_status === 'available' ? `unavailable · ${grooming.status}` : GROOMING[grooming ? grooming.source_status : 'not_configured'] || 'unavailable';
+  const included = [reported !== null && p.playerName.toLowerCase(), curated !== null && 'curator', p.sleep.usd !== null && 'sleep consolidation'].filter(Boolean).join(' + ');
+  const identity = [sleep?.spend?.authorization_id && `authorization ${sleep.spend.authorization_id}`, sleep?.spend?.reservation_key && `envelope ${sleep.spend.reservation_key}`].filter(Boolean).join(' · ');
+  const slept = p.sleep.usd !== null ? `${usd2(p.sleep.usd)} · ${sleep.disposition} · ${sleep.spend.settlement_state}${p.sleep.closed ? '' : ' · unsettled'}${identity ? ` · ${identity}` : ''}`
+    : sleep && sleep.source_status === 'available' ? `unavailable · ${sleep.disposition} · ${sleep.spend.settlement_state}${identity ? ` · ${identity}` : ''}` : SLEEP[sleep ? sleep.source_status : 'not_configured'] || 'unavailable';
   const curatorPart = (part, name) => (!curator ? 'no session recorded' : part.usd === null ? (curated === null ? 'Unavailable' : `none · ${name}`) : usd2(part.usd));
   return html`<${Card} id="kpi-spend" title="Loop spend" big=${p.sum === null ? '—' : `$${p.sum.toFixed(2)}`} sub=${p.sum === null ? 'no provider-reported cost, so no combined figure' : included}
     chips=${html`${p.any && p.partial ? html`<span class="state watch" id="spend-partial" title="Not the whole loop: a part below is unavailable, not attached or not closed">partial</span>` : null}
@@ -76,7 +79,7 @@ function SpendCard({s}) {
       <dt>Curator ingestion <small>proxy-accounted</small></dt><dd id="spend-ingestion">${curatorPart(p.ingestion, 'no window session')}</dd>
       <dt>Interleaved hygiene <small>proxy-accounted</small></dt><dd id="spend-hygiene">${curatorPart(p.hygiene, 'no hygiene pass')}</dd>
       <dt>Curator total</dt><dd title=${curated === null ? '' : `$${curated}; a charge is the reservation where the actual cost is unknown`} data-exact=${curated}>${!curator ? 'no session recorded' : `${curated === null ? 'Unavailable' : usd2(curated)} · ${curator.sessions_settled}/${curator.sessions_total} settled`}</dd>
-      <dt>Boundary grooming <small>proxy-accounted</small></dt><dd id="spend-grooming" title=${p.boundary.usd === null ? '' : `$${p.boundary.usd}`} data-exact=${p.boundary.usd}>${groomed}</dd>
+      <dt>Sleep consolidation <small>proxy-accounted</small></dt><dd id="spend-sleep" title=${p.sleep.usd === null ? '' : `$${p.sleep.usd}`} data-exact=${p.sleep.usd}>${slept}</dd>
       <dt>Configured-rate estimate</dt><dd>${fmtMoney(s.dollars)}</dd></dl><//>`;
 }
 

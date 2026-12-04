@@ -600,6 +600,7 @@ class ModelProxy:
                         proxy._record(path=path, model=model, status=status, reserved=reservation, charged=charge,
                                       usage_missing=actual is None or settlement_error is not None,
                                       provider_refused=provider_refused or sse_released,
+                                      usage=usage if accounting_error is None else None,
                                       breach=breach, error=error, dropped_betas=dropped,
                                       **(dict(accounting_error=accounting_error or settlement_error)
                                          if accounting_error or settlement_error else {}),

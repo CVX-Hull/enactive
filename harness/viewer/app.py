@@ -117,7 +117,7 @@ def create_app(catalog: Catalog, evaluator: LiveEvaluator | None = None, now: Ca
             working_state=telemetry.working_state_summary(info, host),
             published_knowledge_head=delivered.published_head(info),
             curator_spend=telemetry.curator_spend(info),
-            boundary_grooming=telemetry.boundary_grooming(info, sources.curator_grooming)))
+            sleep_consolidation=telemetry.sleep_consolidation(info, sources.sleep_consolidation)))
 
     def feed(request: Request, info: RunInfo, connection) -> Response:
         after, limit = paging(request)

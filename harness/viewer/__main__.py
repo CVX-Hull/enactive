@@ -4,8 +4,8 @@
 
 With `--run`, a background thread evaluates the live run incrementally into its `live` store under `--root`
 about once a second. Without it, the viewer only reads the stores already under `--root`. With `--curator-runner-status FILE`, the
-spectator's Curator view reads the curator runner's `status.json` read-only at each request. With `--curator-grooming
-FILE`, the run that receipt names shows what its boundary grooming spent.
+spectator's Curator view reads the curator runner's `status.json` read-only at each request. With `--sleep-consolidation
+FILE`, any run in that receipt's closed Wake range shows its Sleep consolidation summary.
 """
 from __future__ import annotations
 
@@ -40,8 +40,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument('--curator-drafts', action='append', default=[], metavar='LABEL=DIR')
     parser.add_argument('--curator-runner-status', type=Path, default=None, metavar='FILE',
                         help="the curator runner's status.json, read without a lock at each request")
-    parser.add_argument('--curator-grooming', type=Path, default=None, metavar='FILE',
-                        help="one boundary grooming receipt (grooming-summary.json), shown only for the run it names")
+    parser.add_argument('--sleep-consolidation', type=Path, default=None, metavar='FILE',
+                        help="one Sleep consolidation receipt (sleep-summary.json), shown only for a run in its closed Wake range")
     arguments = parser.parse_args(argv)
     try:
         curator_results = parse_sources(arguments.curator_results)
@@ -62,7 +62,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         app = create_app(catalog, evaluator, frame_sources=FrameSources(curator_results=curator_results,
             curator_sessions=curator_sessions, curator_runner_status=arguments.curator_runner_status,
-            curator_grooming=arguments.curator_grooming, curator_drafts=curator_drafts), recorded_page=arguments.recorded_page)
+            sleep_consolidation=arguments.sleep_consolidation, curator_drafts=curator_drafts), recorded_page=arguments.recorded_page)
         uvicorn.run(app, host=arguments.host, port=arguments.port, log_level='warning')
     finally:
         if evaluator is not None:

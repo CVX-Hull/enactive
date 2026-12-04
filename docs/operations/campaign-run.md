@@ -541,8 +541,13 @@ Under `.runtime/lineages/KEY/`, `head.json` is the active
 `lineage-head/1` and `heads/SEQUENCE.json` holds each immutable snapshot.
 Each head pins the prior digest, clean session, checkpoint inventory, final Board
 and provenance, normalized source roots, knowledge tag and uncovered operation count
-when known, contract versions and the associated spend authorization. The
-`operational_notes` field is null.
+when known, contract versions and the associated spend authorization. When
+`operational_notes` is non-null, it holds the 64-hex SHA-256 digest of a verified
+content-addressed `operational-notes/1` artifact under
+`.runtime/lineages/KEY/operational-notes/<sha256>.json`, which Resume validates and
+`tools/campaign_run.py` + `tools/campaign_player.py` render at Wake boundaries into a
+fenced non-authoritative block in actor `prompt.txt` (leaving package `context.txt` and
+`prompt.txt` pure `OPERATOR_CONTRACT`).
 
 ```sh
 python -m tools.campaign_resume resume --world WORLD --lineage LINEAGE \

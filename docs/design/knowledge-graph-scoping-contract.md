@@ -1389,7 +1389,7 @@ The check runs on the post-batch candidate, never between operations
   rule counts stale citations only. The advisory part may persist: a `needs_review` that
   comes only from a `contested` dependency, a mixed-lineage record and an unfiled fact.
   Resolving a real conflict can need new evidence that grooming cannot get.
-- **Reader.** [`tools/curator_host/groom.py`](../../tools/curator_host/groom.py) opens
+- **Reader.** [`tools/curator_host/groom.py`](../decisions/owner-decisions.md#lineage-spend-sleep-contracts-1166-1178) opens
   the repository at `published_after` and counts those records. The count goes into the
   summary as `stale_records`, which makes the format `curator-boundary-grooming/2`.
   `failure_reason` checks it after its existing checks, so a cap, proxy, sealing or

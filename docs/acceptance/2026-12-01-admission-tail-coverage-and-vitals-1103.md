@@ -147,7 +147,7 @@ extra drawn screen would invent evidence.
   preserved the live stamps at 161, 405 and 371. The fatal-admission groomer's
   host log also shows zero appended tail images. The creation stop had no
   grooming summary and `v0` supplies no last-admission stamp, so grooming
-  preflight would skip it. [Groom command](../../tools/curator_host/groom.py) · [Grooming trace selection](../../harness/curator/window.py) · [Grooming contract](../contracts/curator.md#admission-and-grooming)
+  preflight would skip it. [Groom command](../decisions/owner-decisions.md#lineage-spend-sleep-contracts-1166-1178) · [Grooming trace selection](../../harness/curator/window.py) · [Grooming contract](../contracts/curator.md#admission-and-grooming)
 - **Resume reads a pinned publication.** It checks terminal custody, accepted
   finish and spend, and uses the userdir fingerprint and reader/writer locks
   before pinning the export and reporting the gap. The evidence records no
