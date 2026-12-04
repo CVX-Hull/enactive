@@ -1,7 +1,7 @@
 // All runs: the workspace above any one run. Lineages and their admissions, the cross-run comparisons, change records,
 // failure modes, and the archive with the lineage's operator sources.
 import {html, Panel, Pv, Waiting, Disclosure, SubNav, Insufficient, fmtH, count, plural, label, runName, usd2} from './ui.js';
-import {store, useStore, useView, runPath, selectRun} from './data.js';
+import {store, useStore, useView, runPath, selectRun, memoryHref} from './data.js';
 import {workingStateText} from './continuity.js';
 import {spendParts} from './diagnostics.js';
 import {Explore, Compare} from './crossrun.js';
@@ -27,7 +27,7 @@ function AdmissionRow({run, previous}) {
     <td>${run.state === 'live' ? html`<span class="state clear">live</span>` : label(run.state)}${run.outcome.lost ? html` <span class="state alert">lost</span>` : null}</td>
     <td class="num">${fmtH(run.outcome.hours)}</td><td class="num">${previous === null ? '—' : fmtH(previous)}</td>
     <td class="num">${!data ? (error ? 'unavailable' : '…') : p.sum !== null ? usd2(p.sum) : `~${usd2(data.dollars)} est`}</td>
-    <td>${head ? html`<a href=${`#memory?version=${encodeURIComponent(head)}`} title=${delivered ? 'Recorded player version' : 'Latest recorded publication'} onClick=${() => selectRun(run.session)}>${head}</a>` : '—'}</td>
+    <td>${head ? html`<a href=${memoryHref(head, run.session)} title=${delivered ? 'Recorded player version' : 'Latest recorded publication'} onClick=${() => selectRun(run.session)}>${head}</a>` : '—'}</td>
     <td>${board ? workingStateText(board) : agenda ? plural(agenda.thread_count, 'thread') : '—'}</td></tr>`;
 }
 

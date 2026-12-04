@@ -21,7 +21,7 @@ function VersionChain({chain, selected, usage}) {
     if (pick) box.scrollLeft = Math.max(0, pick.offsetLeft - box.clientWidth / 2);
   }, [selected, chain.length]);
   return html`<nav class="rail" ref=${rail} aria-label="Knowledge versions" id="versions">${chain.map(v => html`<a class="vpill ${v.status === 'available' ? '' : 'bad'}" key=${v.version}
-    data-status=${v.delivery_status} href=${`#memory${usage ? '/usage' : ''}?version=${encodeURIComponent(v.version)}`} aria-current=${v.version === selected ? 'true' : null}>
+    data-status=${v.delivery_status} href=${`#memory${usage ? '/usage' : ''}?${store.runId ? `run=${encodeURIComponent(store.runId)}&` : ''}version=${encodeURIComponent(v.version)}`} aria-current=${v.version === selected ? 'true' : null}>
     <b>${v.version}</b><span class="vstat">${chainWord(v)}</span>
     <span class="num sub">${v.status === 'available' ? `${plural(v.facts_count, 'fact')} · ${plural(v.articles_count, 'article')}` : v.exported ? label(v.status) : 'no exported file'}</span></a>`)}</nav>`;
 }
@@ -241,7 +241,17 @@ function Reader({run, version, section}) {
   const readings = !onPage && lookup.data ? lookup.data.facts.items.filter(f => f.state_key === pick) : [];
   const found = onPage || (lookup.data && (lookup.data.articles.find(a => a.id === pick) || lookup.data.facts.items.find(f => f.id === pick))) || readings[0] || null;
   const choose = id => { setPick(id); setFocus(true); };
-  const open = id => { setView('facts'); choose(id); };
+  // A World State card opens its fact in the reader whatever filter or page the list was on, so the fact is on screen.
+  const open = id => {
+    setView('facts'); setAfter(0); setKind(''); setReview(false); setScope('all'); setQuery(''); setNeedle('');
+    choose(id);
+  };
+  // Paging and the entry read belong to one version: switching version starts from its first page with no stale pick.
+  const selectedVersion = data && data.selected_version;
+  const lastVersion = useRef(selectedVersion);
+  useEffect(() => {
+    if (lastVersion.current !== selectedVersion) { lastVersion.current = selectedVersion; setAfter(0); setPick(null); }
+  }, [selectedVersion]);
   useEffect(() => {
     if (!focus || !found) return;
     const target = document.querySelector('[data-reading]');
@@ -260,7 +270,7 @@ function Reader({run, version, section}) {
   const chosenKind = KINDS.concat(Object.keys(data?.statement_kind_counts || {}).filter(k => !KINDS.includes(k)));
   const toView = v => {
     setView(v); setAfter(0); setPick(null);
-    if (v === 'usage' || section === 'usage') location.hash = `#memory/${v}${version ? `?version=${encodeURIComponent(version)}` : ''}`;
+    if (v === 'usage' || section === 'usage') location.hash = `#memory/${v}${version ? `?${run ? `run=${encodeURIComponent(run)}&` : ''}version=${encodeURIComponent(version)}` : ''}`;
   };
   const toggleReview = () => {
     setReview(!review); setAfter(0); setPick(null);

@@ -50,14 +50,14 @@ export function Compare() {
   const option = useMemo(() => (groups.length ? survivalOption(groups) : null), [data, store.themeEpoch]);
   const excluded = data ? data.excluded : [];
   return html`<section class="grid s12" data-section="compare" aria-label="Compare">
-    <${Panel} title=${`Survival by ${byStart ? 'start' : 'arm'}`} note=${data ? `lost runs excluded: ${excluded.map(e => e.run).join(', ') || 'none'}` : ''} span="s12">
+    <${Panel} title=${`Survival by ${byStart ? 'start' : 'arm'}`} note=${data ? `excluded runs: ${excluded.map(e => `${e.run} (${label(e.reason)})`).join(', ') || 'none'}` : ''} span="s12">
       <div class="filters"><label><input type="checkbox" id="strat" checked=${byStart} onChange=${e => setByStart(e.target.checked)} /> Split by start type instead of arm</label></div>
       ${data ? html`<${Table} columns=${[{title: byStart ? 'Start' : 'Arm', key: 'name'}, {title: 'n', num: true, key: 'n'}, {title: 'Deaths', num: true, key: 'deaths'}, {title: 'Censored', num: true, key: 'censored'},
           {title: 'Median', num: true, render: g => (g.median === 'not_reached' || g.median === null ? 'not reached' : fmtH(g.median))},
           {title: `Mean survival to ${trim(data.horizon_hours)} h [95%]`, num: true, render: g => (g.rmst.value === null || g.rmst.value === undefined ? `n/a (${label(g.rmst.reason || 'no estimate')})` : `${fmtH(g.rmst.value)} h [${fmtH(g.rmst.low)}–${fmtH(g.rmst.high)}]`)},
           {title: 'Source', render: () => html`<${Pv} source="derived" detail="Kaplan–Meier, Greenwood" />`}]} rows=${groups} />
-        <${Chart} option=${option} epoch=${store.themeEpoch} label="Kaplan–Meier survival curves with confidence bands" className="km" />
-        <p class="note">Solid: Kaplan–Meier estimate. Dotted: lower 95% Greenwood bound.</p>
+        <${Chart} option=${option} epoch=${store.themeEpoch} label="Kaplan–Meier survival curves with the lower 95% Greenwood bound" className="km" />
+        <p class="note">Solid: Kaplan–Meier estimate. Dotted: lower 95% Greenwood bound (the upper bound is not drawn).</p>
         ${excluded.length ? html`<p class="note">Excluded from this comparison: ${excluded.map(e => `${e.run} (${label(e.reason)})`).join(', ')}.</p>` : null}`
         : html`<${Waiting} store=${store} what="survival curves" error=${error} />`}<//>
     <${Panel} title="Are these runs comparable?" note="computed from each run's frozen manifest" span="s12">

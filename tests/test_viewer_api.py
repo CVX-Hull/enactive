@@ -1,4 +1,4 @@
-"""The read-only spectator viewer (ADR008, spectator-view/4) over synthetic runs and a pure fake binding.
+"""The read-only spectator viewer (ADR008, spectator-view/5) over synthetic runs and a pure fake binding.
 
 Every route is exercised through Starlette's TestClient: schema, bounds, pagination, frame digest refusal, no
 write methods, Pause conditions (met and clear) and incremental live evaluation. These tests establish the API
@@ -153,7 +153,7 @@ def test_curator_draft_sources_page_by_manifest_snapshot(tmp_path):
     client = TestClient(create_app(Catalog(tmp_path / 'evaluation'), frame_sources=sources))
     route = '/api/view/curator-sources/drafts'
     labels = client.get('/api/view/curator-sources/draft-sources?limit=1').json()
-    assert labels == dict(schema='spectator-view/4', items=[dict(label='drafts')], total=2, next=1, limit=1)
+    assert labels == dict(schema='spectator-view/5', items=[dict(label='drafts')], total=2, next=1, limit=1)
     assert client.get('/api/view/curator-sources/draft-sources?after=1&limit=1').json()['items'] == [dict(label='other')]
     assert client.get(route, params=dict(source='unknown')).json()['error'] == 'unknown_source'
 
@@ -171,7 +171,7 @@ def test_curator_draft_sources_page_by_manifest_snapshot(tmp_path):
     params = dict(source='drafts', limit=2)
     response = client.get(route, params=params)
     first = response.json()
-    assert first['schema'] == 'spectator-view/4' and first['source_status'] == 'available'
+    assert first['schema'] == 'spectator-view/5' and first['source_status'] == 'available'
     assert first['total'] == 4 and first['next'] == 2 and first['limit'] == 2
     assert [(r['id'], r['bucket'], r['state']) for r in first['items']] == [('a-open', 'active', 'open'), ('z-stale', 'active', 'stale')]
     assert first['items'][0] == dict(id='a-open', bucket='active', state='open', untouched_sessions=2,
@@ -290,7 +290,7 @@ def test_every_json_route_has_the_schema_and_stays_bounded(archive):
         response = client.get(route)
         assert response.status_code == 200, (route, response.text[:200])
         assert response.headers['content-type'] == 'application/json'
-        assert response.json()['schema'] == API == 'spectator-view/4'
+        assert response.json()['schema'] == API == 'spectator-view/5'
         assert len(response.content) < MAX_BYTES
     assert client.get(f'/api/view/run/base1/summary').json()['session'] == session  # the directory name works too
     assert client.get('/api/view/run/nope/summary').status_code == 404
@@ -560,6 +560,9 @@ def test_improve_compare_and_explore_over_the_archive(archive):
     beyond = client.get('/api/view/compare?group=start&horizon=99').json()
     assert beyond['groups']['S1']['rmst']['reason'] == 'horizon_beyond_observed_range'
     assert client.get('/api/view/compare?group=nope').status_code == 400
+    for horizon in ('inf', '-inf', 'nan', '0', '-1'):   # a horizon that is not a finite positive number is a bad request, not an unavailable viewer
+        refused = client.get(f'/api/view/compare?group=arm&horizon={horizon}')
+        assert refused.status_code == 400 and refused.json()['error'] == 'bad_horizon', horizon
     assert client.get('/api/view/compare?runs=zzz').status_code == 404
     explore = client.get('/api/view/explore?outcome=died').json()
     assert [r['run'] for r in explore['cohort']] == ['base1'] and explore['stats']['bootstrap'] is None
@@ -1348,6 +1351,32 @@ def test_the_latest_provider_is_the_last_to_answer_by_time_across_actors(tmp_pat
     assert spend_of(directory, tmp_path / 'root')['latest_provider'] == 'Endpoint Late'
 
 
+def test_provider_refusals_and_context_cut_overflows_reach_diagnostics_without_bodies(tmp_path):
+    directory = tmp_path / 'runs' / 'refusals'
+    run = spend_run(directory, ['request-1'], [('request-1', '0.1')], player=1, spent='0.1')
+    actor = next(iter(run.host))
+    trace = directory / 'actors' / '001' / 'host.jsonl'
+    events = [json.loads(line) for line in trace.read_text().splitlines()]
+    extra = [run.event(actor, 'provider-refusal', run.wall() + 1, request_id='request-1', status=429, body_read=True, stream_start_error=True,
+                  refusal_class='credits-or-limit', provider_name='Endpoint A', error_code='rate', message='SECRET body text /Users/private/x'),
+             run.event(actor, 'context-cut-overflow', run.wall() + 2, request_id='request-1', from_version='v1', to_version='v3',
+                  overflow=dict(omitted_count=4, read_ids=['a', 'b'])),
+             run.event(actor, 'provider-refusal', run.wall() + 3, request_id=None, status=500)]
+    trace.write_text(''.join(json.dumps(e) + '\n' for e in [*events[:-1], *extra, events[-1]]))
+    root = tmp_path / 'root'
+    evaluate(directory, FakeBinding(), root, created_wall=1.0)
+    client = TestClient(create_app(Catalog(root, (directory.parent,), data_dir=data_directory(tmp_path))))
+    response = client.get('/api/view/run/refusals/telemetry')
+    assert response.is_success and 'SECRET' not in response.text and '/Users/private' not in response.text
+    refusal, overflow = response.json()['host_diagnostics']
+    assert isinstance(refusal['line'], int) and isinstance(overflow['line'], int) and refusal['line'] < overflow['line']
+    assert (refusal['event'], refusal['status'], refusal['refusal_class'], refusal['provider_name'], refusal['stream_start_error']) == (
+        'provider-refusal', 429, 'credits-or-limit', 'Endpoint A', True)
+    assert (overflow['event'], overflow['from_version'], overflow['to_version'], overflow['omitted_count'], overflow['read_id_count']) == (
+        'context-cut-overflow', 'v1', 'v3', 4, 2)
+    assert response.json()['host_diagnostics_omitted'] == 0
+
+
 def relinked(path: Path, aside: Path) -> None:
     """Replace a file or directory with a symlink to its own bytes, moved out of the run package."""
     path.rename(aside)
@@ -1999,7 +2028,7 @@ def test_delivered_knowledge_shows_graph_flags_and_kinds_and_never_reads_private
     assert response.status_code == 200 and 'delivered' in opened and not any(private(p) for p in opened)
     assert 'farm-north' not in response.text and 'session_aliases' not in response.text
     body = response.json()
-    assert body['schema'] == 'spectator-view/4' and body['scope_counts'] == dict(world=3, game=3, unrecorded=0)
+    assert body['schema'] == 'spectator-view/5' and body['scope_counts'] == dict(world=3, game=3, unrecorded=0)
     assert body['statement_kind_counts'] == dict(state=2, observation=3, inference=1)
     assert body['history']['replaced']['tank-reading'] == dict(reason='changed', by=['tank-full'], by_omitted=0, premise='stale')
     assert body['tag_counts'] == [dict(tag='camp', count=4), dict(tag='fire', count=4), dict(tag='water', count=4)]
@@ -2136,7 +2165,7 @@ def test_sealed_campaign_run_12_snapshot_hash_is_unavailable(tmp_path, session, 
     client = TestClient(create_app(Catalog(tmp_path/'root', (tmp_path/'runs',), data_dir=data_directory(tmp_path))))
     url = f'/api/view/run/{session}'
     value = client.get(f'{url}/knowledge', params=dict(actor=actor)).json()
-    assert value['schema'] == 'spectator-view/4' and value['snapshot_status'] == 'hash_unavailable' and value['snapshot'] is None
+    assert value['schema'] == 'spectator-view/5' and value['snapshot_status'] == 'hash_unavailable' and value['snapshot'] is None
     call = value['calls'][0]
     assert call['returned_ids'] == ['fact-a'] and call['returned_hits'] == [] and call['returned_hits_omitted'] == 0
     host = client.get(f'{url}/summary').json()['host_telemetry']
@@ -3401,6 +3430,8 @@ def test_persisted_board_snapshots_are_bound_to_opening_handoff_and_finish(tmp_p
     assert [(row['source'], row['version'], row['working_state_sha256']) for row in boards] == [
         ('opening', 0, start_sha), ('actor-opening', 0, start_sha), ('actor-final', 2, middle_sha),
         ('actor-opening', 2, middle_sha), ('actor-final', 4, end_sha), ('admission-final', 4, end_sha)]
+    # The successor's opening is stamped with the predecessor's handoff time, so it never reads as earlier than that.
+    assert boards[3]['wall_time'] == BASE + 20 and boards[1]['wall_time'] is None
     assert '[path withheld]' in boards[-1]['situation'] and boards[-1]['tombstones'] == final['tombstones']
     node, branch, child = boards[-1]['nodes']
     assert (node['priority'], node['group'], node['status'], node['refs']) == ('critical', 'Supplies', 'blocked', handoff['nodes'][0]['refs'])
@@ -3434,3 +3465,305 @@ def test_persisted_board_snapshots_are_bound_to_opening_handoff_and_finish(tmp_p
         (directory / 'working-state.json').write_bytes(malformed)
         manifest.write_text(json.dumps(dict(run.manifest, files={'working-state.json': hashlib.sha256(malformed).hexdigest()})))
         assert not any(row['source'] == 'opening' for row in snapshots()['snapshots'])
+
+
+def test_live_board_commits_are_verified_individually_and_bounded(tmp_path):
+    from tools.player_working_state import empty_working_state, serialize_working_state
+
+    directory, root = tmp_path / 'runs' / 'live', tmp_path / 'root'
+    opening = serialize_working_state(empty_working_state())
+    start_sha = hashlib.sha256(opening).hexdigest()
+
+    def board(version, cut_count=0):
+        return serialize_working_state(dict(empty_working_state(), version=version, cut_count=cut_count, situation=f'Live board {version}.'))
+
+    run = Run(directory)
+    a = run.actor()
+    run.step(a, 'input', [key('j')], F('in_play', 3600, fill=1))
+    causes = {1: 'cut', 2: 'reflection', 3: 'cut', 4: 'cut', 5: 'reflection'}
+    data = {version: board(version, 1 if version != 2 else 0) for version in causes}
+    shas = {version: hashlib.sha256(raw).hexdigest() for version, raw in data.items()}
+    for version, cause in causes.items():
+        run.host[a].append(run.event(a, 'working-state-commit', BASE + 10 + version, request_id=f'request-{version}', cause=cause,
+            base_version=version - 1, version=version, cut_count=0, active_count=0, tombstone_count=0, changed_nodes=1,
+            working_state_sha256=shas[version]))
+    run.finish(files={'working-state.json': start_sha})
+    (directory / 'working-state.json').write_bytes(opening)
+    target = directory / 'actors' / '001'
+    (target / 'working-state.json').write_bytes(opening)
+    (target / 'frozen.json').write_text(json.dumps(dict(schema='player-host-inputs/6', actor_id=a, session=SESSION,
+        files={'working-state.json': start_sha})))
+    commits = target / 'working-state-commits'
+    commits.mkdir()
+    (commits / 'v1.json').write_bytes(data[1])
+    (commits / 'v2.json').write_bytes(data[2])
+    (commits / 'v3.json').write_bytes(data[1])          # mismatched digest: rejected
+    spare = tmp_path / 'valid-board'
+    spare.write_bytes(data[4])
+    (commits / 'v4.json').symlink_to(spare)             # symlink: rejected
+    # v5.json is never written: absent
+    evaluate(directory, FakeBinding(), root, created_wall=1.0)
+    client = TestClient(create_app(Catalog(root, (directory.parent,), data_dir=data_directory(tmp_path))))
+    response = client.get('/api/view/run/live/working-state')
+    body = response.json()
+    assert response.is_success and body['schema'] == API
+    # Before any terminal event the live commits already appear after the opening, in version order.
+    assert [(row['source'], row['version'], (row['commit'] or {}).get('cause')) for row in body['snapshots']] == [
+        ('opening', 0, None), ('actor-opening', 0, None), ('commit', 1, 'cut'), ('commit', 2, 'reflection')]
+    assert [(row['version'], row['status']) for row in body['commits']['statuses']] == [
+        (1, 'verified'), (2, 'verified'), (3, 'rejected'), (4, 'rejected'), (5, 'absent')]
+    assert body['intermediate_commits_without_bytes'] == 3
+    assert body['commits']['total'] == 5 and body['commits']['omitted'] == 0
+    assert body['snapshots'][2]['commit']['digest'] == shas[1] and body['snapshots'][3]['diff_from_previous']['situation_changed']
+
+
+def test_live_board_commits_precede_the_handoff_terminal_board(tmp_path):
+    from tools.player_working_state import empty_working_state, serialize_working_state
+
+    directory, root = tmp_path / 'runs' / 'handed', tmp_path / 'root'
+    opening = serialize_working_state(empty_working_state())
+    start_sha = hashlib.sha256(opening).hexdigest()
+    middle = serialize_working_state(dict(empty_working_state(), version=1, cut_count=1, situation='Cut.'))
+    handoff = serialize_working_state(dict(empty_working_state(), version=2, cut_count=1, situation='Handed off.'))
+    middle_sha, handoff_sha = (hashlib.sha256(raw).hexdigest() for raw in (middle, handoff))
+    run = Run(directory)
+    a = run.actor()
+    run.step(a, 'input', [key('j')], F('in_play', 3600, fill=1))
+    run.host[a].append(run.event(a, 'working-state-commit', BASE + 11, request_id='request-1', cause='cut', base_version=0,
+        version=1, cut_count=1, active_count=0, tombstone_count=0, changed_nodes=1, working_state_sha256=middle_sha))
+    context = run.context(a, [])
+    run.step(a, 'handoff', None, None, status='sealed', handoff=dict(schema='player-handoff/1', operation_id='x', session=SESSION,
+        actor_id=a, context_id=context, context_sha256='b' * 64, sealed_wall=BASE, grants_authority=False))
+    run.host[a].append(run.event(a, 'handoff', BASE + 20, request_id='request-2', context_id=context, working_state_sha256=handoff_sha))
+    run.finish(files={'working-state.json': start_sha})
+    (directory / 'working-state.json').write_bytes(opening)
+    target = directory / 'actors' / '001'
+    (target / 'working-state.json').write_bytes(opening)
+    (target / 'working-state-final.json').write_bytes(handoff)
+    (target / 'frozen.json').write_text(json.dumps(dict(schema='player-host-inputs/6', actor_id=a, session=SESSION,
+        files={'working-state.json': start_sha})))
+    (target / 'working-state-commits').mkdir()
+    (target / 'working-state-commits' / 'v1.json').write_bytes(middle)
+    evaluate(directory, FakeBinding(), root, created_wall=1.0)
+    client = TestClient(create_app(Catalog(root, (directory.parent,), data_dir=data_directory(tmp_path))))
+    rows = client.get('/api/view/run/handed/working-state').json()['snapshots']
+    assert [(row['source'], row['version']) for row in rows] == [
+        ('opening', 0), ('actor-opening', 0), ('commit', 1), ('actor-final', 2)]
+    assert rows[-1]['diff_from_previous']['from_index'] == 2
+
+
+def test_live_board_commit_response_stays_far_below_the_gateway_cap(tmp_path):
+    from harness.viewer import working_state
+    from tools.player_working_state import empty_working_state, serialize_working_state
+
+    directory, root = tmp_path / 'runs' / 'long', tmp_path / 'root'
+    opening = serialize_working_state(empty_working_state())
+    start_sha = hashlib.sha256(opening).hexdigest()
+    run = Run(directory)
+    a = run.actor()
+    run.step(a, 'input', [key('j')], F('in_play', 3600, fill=1))
+    target = directory / 'actors' / '001'
+    total, raws = 230, {}
+    for version in range(1, total + 1):
+        raw = raws[version] = serialize_working_state(dict(empty_working_state(), version=version, situation='x' * 2000 + str(version)))
+        run.host[a].append(run.event(a, 'working-state-commit', BASE + 10 + version / 100, request_id=f'request-{version}', cause='cut',
+            base_version=version - 1, version=version, cut_count=0, active_count=0, tombstone_count=0, changed_nodes=1,
+            working_state_sha256=hashlib.sha256(raw).hexdigest()))
+    run.finish(files={'working-state.json': start_sha})
+    (target / 'working-state-commits').mkdir()
+    for version, raw in raws.items():
+        (target / 'working-state-commits' / f'v{version}.json').write_bytes(raw)
+    (directory / 'working-state.json').write_bytes(opening)
+    (target / 'working-state.json').write_bytes(opening)
+    (target / 'frozen.json').write_text(json.dumps(dict(schema='player-host-inputs/6', actor_id=a, session=SESSION,
+        files={'working-state.json': start_sha})))
+    evaluate(directory, FakeBinding(), root, created_wall=1.0)
+    client = TestClient(create_app(Catalog(root, (directory.parent,), data_dir=data_directory(tmp_path))))
+    response = client.get('/api/view/run/long/working-state')
+    body = response.json()
+    assert response.is_success and len(response.content) < 1_000_000
+    shown = [row for row in body['snapshots'] if row['source'] == 'commit']
+    assert len(shown) == working_state.COMMIT_SNAPSHOT_LIMIT == body['commits']['shown']
+    assert body['commits']['total'] == total and body['commits']['omitted'] == total - len(shown)
+    assert [row['commit']['version'] for row in shown] == list(range(total - len(shown) + 1, total + 1))
+    assert body['intermediate_commits_without_bytes'] == 0
+
+
+def _board_run(tmp_path, name, commits, *, files=None, extra=None):
+    """One actor with recorded commit events `commits` = [(version, board bytes, digest-or-None)]; returns (client, commit dir)."""
+    from tools.player_working_state import empty_working_state, serialize_working_state
+
+    directory, root = tmp_path / name / 'runs' / name, tmp_path / name / 'root'
+    opening = serialize_working_state(empty_working_state())
+    start_sha = hashlib.sha256(opening).hexdigest()
+    run = Run(directory)
+    a = run.actor()
+    run.step(a, 'input', [key('j')], F('in_play', 3600, fill=1))
+    for version, raw, digest in commits:
+        run.host[a].append(run.event(a, 'working-state-commit', BASE + 10 + version / 100, request_id=f'request-{version}', cause='cut',
+            base_version=version - 1, version=version, cut_count=0, active_count=0, tombstone_count=0, changed_nodes=1,
+            working_state_sha256=digest or hashlib.sha256(raw).hexdigest()))
+    if extra:
+        extra(run, a)
+    run.finish(files={'working-state.json': start_sha})
+    target = directory / 'actors' / '001'
+    (directory / 'working-state.json').write_bytes(opening)
+    (target / 'working-state.json').write_bytes(opening)
+    (target / 'frozen.json').write_text(json.dumps(dict(schema='player-host-inputs/6', actor_id=a, session=SESSION,
+        files={'working-state.json': start_sha})))
+    evaluate(directory, FakeBinding(), root, created_wall=1.0)
+    return TestClient(create_app(Catalog(root, (directory.parent,), data_dir=data_directory(tmp_path / name)))), target / 'working-state-commits'
+
+
+def _live_board(version, situation=None):
+    from tools.player_working_state import empty_working_state, serialize_working_state
+    return serialize_working_state(dict(empty_working_state(), version=version, situation=situation or f'Board {version}.'))
+
+
+def test_working_state_response_is_trimmed_by_serialized_bytes(tmp_path, monkeypatch):
+    from harness.viewer import working_state
+
+    total = 26
+    raws = {version: _live_board(version, '界' * 600 + str(version)) for version in range(1, total + 1)}
+    client, commits = _board_run(tmp_path, 'wide', [(version, raw, None) for version, raw in raws.items()])
+    commits.mkdir()
+    for version, raw in raws.items():
+        (commits / f'v{version}.json').write_bytes(raw)
+    full = client.get('/api/view/run/wide/working-state')
+    assert full.status_code == 200 and len(full.content) < 4 * 1024 * 1024
+    assert full.json()['commits']['shown'] == working_state.COMMIT_SNAPSHOT_LIMIT
+    monkeypatch.setattr(working_state, 'RESPONSE_BYTE_BUDGET', 40_000)
+    response = client.get('/api/view/run/wide/working-state')
+    body = response.json()
+    assert response.status_code == 200 and len(response.content) <= 40_000
+    shown = [row for row in body['snapshots'] if row['source'] == 'commit']
+    assert 0 < len(shown) < working_state.COMMIT_SNAPSHOT_LIMIT == 24
+    assert body['commits']['shown'] == len(shown) and body['commits']['omitted'] == total - len(shown)
+    assert [row['commit']['version'] for row in shown] == list(range(total - len(shown) + 1, total + 1))  # the newest survive
+    assert shown[0]['diff_from_previous']['from_index'] < body['snapshots'].index(shown[0])
+    assert [row['included'] for row in body['commits']['statuses']].count(True) == len(shown)
+
+
+def test_unverified_commits_never_displace_verified_bodies(tmp_path):
+    commits = [(version, _live_board(version), None) for version in range(1, 27)]
+    client, directory = _board_run(tmp_path, 'gaps', commits)
+    directory.mkdir()
+    for version, raw, _ in commits[:2]:
+        (directory / f'v{version}.json').write_bytes(raw)   # v3..v26 are absent
+    body = client.get('/api/view/run/gaps/working-state').json()
+    assert body['commits']['shown'] == 2 and body['commits']['omitted'] == 0 and body['commits']['total'] == 26
+    assert [row['version'] for row in body['snapshots'] if row['source'] == 'commit'] == [1, 2]
+
+
+def test_commit_directory_symlink_mismatched_version_and_repeats(tmp_path):
+    commits = [(1, _live_board(1), None), (2, _live_board(1), hashlib.sha256(_live_board(1)).hexdigest())]  # v1 bytes under a v2 event
+    commits.append((1, _live_board(1), None))                                                                  # the same commit recorded twice
+    client, directory = _board_run(tmp_path, 'odd', commits)
+    directory.mkdir()
+    (directory / 'v1.json').write_bytes(_live_board(1))
+    (directory / 'v2.json').write_bytes(_live_board(1))
+    body = client.get('/api/view/run/odd/working-state').json()
+    assert [(row['version'], row['status']) for row in body['commits']['statuses']] == [(1, 'verified'), (2, 'rejected')]
+    assert [row['commit']['version'] for row in body['snapshots'] if row['source'] == 'commit'] == [1]
+
+    linked, directory = _board_run(tmp_path, 'linked', [(1, _live_board(1), None)])
+    elsewhere = tmp_path / 'elsewhere'
+    elsewhere.mkdir()
+    (elsewhere / 'v1.json').write_bytes(_live_board(1))
+    directory.symlink_to(elsewhere, target_is_directory=True)
+    body = linked.get('/api/view/run/linked/working-state').json()
+    assert [row['status'] for row in body['commits']['statuses']] == ['rejected']
+    assert not any(row['source'] == 'commit' for row in body['snapshots'])
+
+
+def test_working_state_conflicting_duplicate_marks_do_not_hide_verified_bytes(tmp_path):
+    raw = _live_board(1, 'Verified after bad duplicate.')
+    good_sha = hashlib.sha256(raw).hexdigest()
+    bad_sha = 'f' * 64
+    client, directory = _board_run(tmp_path, 'conflict', [(1, raw, bad_sha), (1, raw, good_sha), (1, raw, good_sha)])
+    directory.mkdir()
+    (directory / 'v1.json').write_bytes(raw)
+    body = client.get('/api/view/run/conflict/working-state').json()
+    assert [(row['version'], row['working_state_sha256'], row['status'], row['included']) for row in body['commits']['statuses']] == [
+        (1, bad_sha, 'rejected', False), (1, good_sha, 'verified', True)]
+    commits = [row for row in body['snapshots'] if row['source'] == 'commit']
+    assert len(commits) == 1 and commits[0]['working_state_sha256'] == good_sha
+    assert body['intermediate_commits_without_bytes'] == 1
+
+
+def test_working_state_lifecycle_snapshots_respect_response_byte_budget(tmp_path):
+    from harness.viewer import working_state
+    from tools.player_working_state import empty_working_state, serialize_working_state
+
+    directory, root = tmp_path / 'many' / 'runs' / 'many', tmp_path / 'many' / 'root'
+    # Build schema-valid path-rich Unicode Boards whose redacted wire size expands significantly across 48 actors.
+    def big_board(version):
+        paths = ' '.join(f'/{chr(97 + (j % 26))}' for j in range(30))
+        blocker = dict(stop_when=paths, recheck_when=paths)
+        nodes = [dict(id=f'b{i}', rev=1, title=f'界 {paths} {version}-{i}', parent=None, join=None, status='blocked',
+            band='committed', group=None, after=[], blocker=blocker, refs=[], retained_after=[], retained_children=[],
+            terminal_cut=None) for i in range(1, 25)]
+        return serialize_working_state(dict(empty_working_state(), version=version, next_id=25,
+            situation=' '.join('/a' for _ in range(500)) + f' {version}', nodes=nodes))
+
+    opening = big_board(0)
+    start_sha = hashlib.sha256(opening).hexdigest()
+    run = Run(directory)
+    actors_data = []
+    for idx in range(1, 49):
+        actor = run.actor()
+        run.step(actor, 'input', [key('j')], F('in_play', 3600 + idx, fill=1))
+        a_open = big_board(idx)
+        a_final = big_board(idx + 100)
+        final_sha = hashlib.sha256(a_final).hexdigest()
+        event_kind = 'player-finish' if idx == 48 else 'handoff'
+        run.host[actor].append(run.event(actor, event_kind, BASE + 100 + idx, request_id=f'r-{idx}', working_state_sha256=final_sha))
+        actors_data.append((f'{idx:03d}', actor, a_open, a_final))
+    run.finish(files={'working-state.json': start_sha})
+    (directory / 'working-state.json').write_bytes(opening)
+    for dirname, actor, a_open, a_final in actors_data:
+        target = directory / 'actors' / dirname
+        (target / 'working-state.json').write_bytes(a_open)
+        (target / 'working-state-final.json').write_bytes(a_final)
+        (target / 'frozen.json').write_text(json.dumps(dict(schema='player-host-inputs/6', actor_id=actor, session=SESSION,
+            files={'working-state.json': hashlib.sha256(a_open).hexdigest()})))
+    evaluate(directory, FakeBinding(), root, created_wall=1.0)
+    client = TestClient(create_app(Catalog(root, (directory.parent,), data_dir=data_directory(tmp_path / 'many'))))
+    response = client.get('/api/view/run/many/working-state')
+    assert response.status_code == 200
+    assert len(response.content) <= working_state.RESPONSE_BYTE_BUDGET < 4 * 1024 * 1024
+    body = response.json()
+    assert body['snapshots_omitted'] > 0 and len(body['snapshots']) >= 1
+    assert body['snapshots'][-1]['source'] == 'actor-final' and body['snapshots'][-1]['actor_index'] == 48
+    for pos, item in enumerate(body['snapshots']):
+        if item['diff_from_previous'] is not None:
+            assert 0 <= item['diff_from_previous']['from_index'] < pos
+
+
+def test_working_state_successor_opening_uses_recorded_actor_start_after_recovery(tmp_path):
+    directory, root = tmp_path / 'rec' / 'runs' / 'rec', tmp_path / 'rec' / 'root'
+    opening = _live_board(0, 'Opening.')
+    recovered = _live_board(1, 'Recovered successor opening.')
+    start_sha, rec_sha = hashlib.sha256(opening).hexdigest(), hashlib.sha256(recovered).hexdigest()
+    run = Run(directory)
+    # Pre-dispatch failure after an earlier handoff: actor 1 hands off at BASE+20, actor 2 aborts with no terminal mark,
+    # and actor 3 starts at BASE+80 with no Board commits yet — actor 3 must use BASE+80, never actor 1's stale handoff.
+    a1 = run.actor()
+    run.step(a1, 'input', [key('j')], F('in_play', 3600, fill=1))
+    run.host[a1].append(run.event(a1, 'handoff', BASE + 20.0, request_id='req-h1', working_state_sha256=start_sha))
+    a2 = run.actor()
+    run.host[a2].append(run.event(a2, 'request-start', BASE + 50.0, request_id='req-a2'))
+    a3 = run.actor()
+    run.host[a3].append(run.event(a3, 'request-start', BASE + 80.0, request_id='req-a3'))
+    run.finish(files={'working-state.json': start_sha})
+    (directory / 'working-state.json').write_bytes(opening)
+    for dirname, actor, raw, sha in (('001', a1, opening, start_sha), ('002', a2, recovered, rec_sha), ('003', a3, recovered, rec_sha)):
+        target = directory / 'actors' / dirname
+        (target / 'working-state.json').write_bytes(raw)
+        (target / 'frozen.json').write_text(json.dumps(dict(schema='player-host-inputs/6', actor_id=actor, session=SESSION,
+            files={'working-state.json': sha})))
+    evaluate(directory, FakeBinding(), root, created_wall=1.0)
+    client = TestClient(create_app(Catalog(root, (directory.parent,), data_dir=data_directory(tmp_path / 'rec'))))
+    body = client.get('/api/view/run/rec/working-state').json()
+    openings = [row for row in body['snapshots'] if row['source'] == 'actor-opening']
+    assert [(row['actor_index'], row['wall_time']) for row in openings] == [(1, None), (2, BASE + 20.0), (3, BASE + 80.0)]

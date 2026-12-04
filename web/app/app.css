@@ -97,19 +97,15 @@ input::placeholder { color: var(--quiet); opacity: 1; }
 .status .sub { font-size: .72rem; line-height: 1.3; color: var(--muted); display: block; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .status .sub > span + span { margin-left: 8px; }
 .status .sub .pv { display: none; }
-.ctl:has(.src-details[open]) .wrap { flex-wrap: wrap; }
-.ctl:has(.src-details[open]) .ctl-center { order: 5; flex-basis: 100%; overflow: visible; }
-.ctl:has(.src-details[open]) .ctl-right { margin-left: auto; }
-.ctl:has(.src-details[open]) .strip-viewer, .ctl:has(.src-details[open]) .vfacts { flex-wrap: wrap; overflow: visible; }
-.ctl:has(.src-details[open]) .status .sub, :root:not([data-viewer="ok"]) .status .sub { display: flex; gap: 0 8px; align-items: center; max-width: 480px; flex-wrap: wrap; white-space: normal; }
-.ctl:has(.src-details[open]) .status .sub > span + span, :root:not([data-viewer="ok"]) .status .sub > span + span { margin-left: 0; }
+:root:not([data-viewer="ok"]) .status .sub { display: flex; gap: 0 8px; align-items: center; max-width: 480px; flex-wrap: wrap; white-space: normal; }
+:root:not([data-viewer="ok"]) .status .sub > span + span { margin-left: 0; }
 .conn { flex: none; display: inline-flex; align-items: center; gap: 6px; font-size: .74rem; color: var(--muted); white-space: nowrap; }
 .conn::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--quiet); }
 .conn[data-state="ok"] { font-size: 0; gap: 0; } .conn[data-state="ok"]::before { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
 .conn[data-state="error"] { color: var(--alert); font-weight: 650; } .conn[data-state="error"]::before { background: var(--alert); border-radius: 1px; }
 .fresh, .sess { font-size: .76rem; color: var(--muted); overflow-wrap: anywhere; }
 /* When the control path answers, its time is in the opened details; otherwise it is always in view. */
-.fresh { max-width: 480px; } .ctl:has(.conn[data-state="ok"]):not(:has(.src-details[open])) .fresh { display: none; }
+.fresh { max-width: 480px; } .ctl:has(.conn[data-state="ok"]) .fresh { display: none; }
 .alert-line { max-width: 480px; color: var(--alert); font-size: .8rem; font-weight: 600; }
 .src-details { position: relative; flex: none; font-size: .74rem; }
 .src-details > summary { list-style: none; border: 1px solid var(--line); border-radius: 999px; padding: 2px 9px; color: var(--muted); }
@@ -348,8 +344,8 @@ details.disclosure > summary::before { content: "▸"; color: var(--muted); } de
 
 /* The drawer slides over the story only (a bottom sheet when the story is not beside the stage): it sits below the
    Mission Control bar and never covers it or Pause. */
-.drawer { position: absolute; inset: 0; z-index: 4; display: grid; grid-template-rows: auto minmax(0, 1fr); background: var(--raised); border: 1px solid var(--line); border-radius: var(--r); box-shadow: -8px 0 30px rgba(0, 0, 0, .16); overflow: hidden; animation: slide .16s ease-out; }
-@keyframes slide { from { transform: translateX(24px); opacity: 0; } }
+.drawer { position: absolute; inset: 0; z-index: 7; isolation: isolate; background-clip: padding-box; display: grid; grid-template-rows: auto minmax(0, 1fr); background: var(--raised); border: 1px solid var(--line); border-radius: var(--r); box-shadow: -8px 0 30px rgba(0, 0, 0, .16); overflow: hidden; animation: slide .16s ease-out; }
+@keyframes slide { from { transform: translateX(24px); } }   /* the surface stays opaque while it slides in */
 .watchgrid[data-wide="yes"] .drawer { position: fixed; inset: auto 0 0 auto; width: min(480px, 100vw); height: min(70vh, calc(100vh - var(--sticky-height) - 8px)); z-index: 7; }
 .drawer > header { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--line); } .drawer .gap { flex: 1; }
 .drawerbody { overflow-y: auto; padding: 4px 14px 24px; display: grid; align-content: start; overscroll-behavior: contain; }
@@ -461,7 +457,7 @@ ul.plain { margin: 0; padding-left: 1.1em; display: grid; gap: 4px; font-size: .
 
 /* ------------------------------------------------------------ widths */
 @media (min-width: 1600px) { .status .line, .status .sub { max-width: 260px; } select.runpick { width: 200px; } .themetext { display: inline; } }
-@media (max-width: 1439px) { .status .sub { display: none; } .ctl:has(.src-details[open]) .status .sub, :root:not([data-viewer="ok"]) .status .sub { display: flex; } }
+@media (max-width: 1439px) { .status .sub { display: none; } :root:not([data-viewer="ok"]) .status .sub { display: flex; } }
 @media (max-width: 1319px) { .ctl .wrap { column-gap: 6px; } .ctl-left { gap: 6px; } .status .line { max-width: 148px; } select.runpick { width: 120px; min-width: 80px; } select.runpick.lineage-label { width: 198px; } .src-details > summary { padding-inline: 6px; } .spill { padding: 2px 6px; font-size: .73rem; } .spill.spend > .sub:first-child, #pill-curator > .sub:first-child { display: none; } .spill progress { width: 20px; } .pause { padding: 8px 11px; font-size: .78rem; }
   .ctl:has(.lineage-label) .wrap { flex-wrap: wrap; } .ctl:has(.lineage-label) .ctl-center { order: 5; flex-basis: 100%; overflow: visible; }
   .ctl:has(.lineage-label) .ctl-right { margin-left: auto; } .ctl:has(.lineage-label) .strip-viewer, .ctl:has(.lineage-label) .vfacts { flex-wrap: wrap; overflow: visible; }
@@ -497,3 +493,6 @@ ul.plain { margin: 0; padding-left: 1.1em; display: grid; gap: 4px; font-size: .
   .curdrawer { top: auto; left: 0; right: 0; bottom: 0; width: auto; height: 75vh; border-radius: var(--r) var(--r) 0 0; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
+
+/* Sticky bars never cover the card an anchor or focus scrolls to (the first Lineage card among them). */
+#app section, #app .panel, #app .card { scroll-margin-top: calc(var(--sticky-height) + 52px); }

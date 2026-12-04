@@ -65,12 +65,14 @@ export function hasWorkingState(summary) {
   return !!(summary?.working_state || summary?.host_telemetry?.telemetry_version === 14);
 }
 
-/** Latest recorded commit up to the selected step or story entry. */
-export function workingStateAt(seq, feed, summary, order = null) {
+/** Latest recorded commit up to the selected step or story entry; a frame's `wall` also excludes a commit recorded after
+ *  that frame, the same rule the Board reader applies to its snapshots, so the dock and the reader never disagree. */
+export function workingStateAt(seq, feed, summary, order = null, wall = null) {
   let state = summary?.working_state?.initial ?? null;
   let change = null;
   for (const entry of feed) {
-    if (entry.event === 'working-state-commit' && before(entry, seq) && (order === null || entry.order <= order)) {
+    if (entry.event === 'working-state-commit' && before(entry, seq) && (order === null || entry.order <= order)
+        && (typeof wall !== 'number' || typeof entry.wall !== 'number' || entry.wall <= wall)) {
       state = entry;
       change = entry;
     }
@@ -119,11 +121,14 @@ export function agendaDiffs(feed, summary) {
   return out;
 }
 
-/** The newest delivered knowledge version at a step, or null. */
-export function versionAt(seq, feed) {
+/** The newest delivered knowledge version at a step (and no later than `wall` when given), or null. */
+export function versionAt(seq, feed, wall = null) {
   let version = null;
   for (const e of feed) {
-    if (e.entry_kind === 'knowledge_delivery' && e.outcome === 'delivered' && e.knowledge_version && before(e, seq)) version = e.knowledge_version;
+    if (e.entry_kind === 'knowledge_delivery' && e.outcome === 'delivered' && e.knowledge_version && before(e, seq)
+        && (typeof wall !== 'number' || typeof e.wall !== 'number' || e.wall <= wall)) {
+      version = e.knowledge_version;
+    }
   }
   return version;
 }

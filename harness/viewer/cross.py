@@ -8,6 +8,7 @@ comparisons and listed. Nothing here writes or gates anything.
 from __future__ import annotations
 
 from fnmatch import fnmatch
+import math
 import statistics
 from typing import Callable, Sequence
 
@@ -166,7 +167,7 @@ def parse_runs(catalog: Catalog, selector: str | None) -> list[RunInfo]:
 def compare(catalog: Catalog, group: str, selector: str | None, horizon: float) -> dict:
     if group not in ('arm', 'start'):
         raise ViewError(400, 'bad_group', 'group must be arm or start')
-    if not horizon > 0:
+    if not (math.isfinite(horizon) and horizon > 0):
         raise ViewError(400, 'bad_horizon')
     groups: dict[str, list[RunInfo]] = {}
     excluded = []

@@ -1,4 +1,4 @@
-"""Synthetic `spectator-view/4` projections for the page tests, built around the captured steps and requests.
+"""Synthetic `spectator-view/5` projections for the page tests, built around the captured steps and requests.
 
 The captured fixture run predates the trace fields these routes show, so nothing here is a real response: intents, costs,
 endpoints, cuts, coverage waits, knowledge deliveries, the player's working state, its source reads, the handoff and every
@@ -19,7 +19,7 @@ import hashlib
 import json
 from pathlib import Path
 
-API = 'spectator-view/4'
+API = 'spectator-view/5'
 HERE = Path(__file__).parent
 ACTOR = '79e9a7e05352477e8820bc94874b23de'       # actor 001
 ACTOR2 = '4a3a47da83ed45d08f527576f8cc40f4'      # actor 002, after the handoff
@@ -164,29 +164,63 @@ def board_history(steps):
     return rows
 
 
-def board_snapshots():
-    opening, handoff, final = json.loads((HERE / 'working-state-boards.json').read_text())
+def board_snapshots(steps=None):
+    """The contracted `spectator-view/5` working-state body's snapshots: the opening, each actor's opening, verified
+    intermediate commits (v1 at step 20, v3 at step 90), the handoff board and the final board, stamped with wall times."""
+    return working_state_body(steps)['snapshots']
 
-    def snapshot(board, source, actor=None, actor_index=None, sealed_at=None, diff=None):
+
+def working_state_body(steps=None):
+    opening, handoff, final = json.loads((HERE / 'working-state-boards.json').read_text())
+    steps = steps or []
+
+    def wall(seq):
+        return steps[seq - 1]['wall'] if len(steps) >= seq else None
+
+    def snapshot(board, source, actor=None, actor_index=None, sealed_at=None, wall_time=None, commit=None):
         canonical = json.dumps(board, ensure_ascii=False, separators=(',', ':')).encode()
         nodes = [dict(id=n['id'], title=n['title'], status=n['status'] or 'open', kind='branch' if n['join'] else 'leaf',
             join=n['join'], parent=n['parent'], after=n['after'], retained_after=n['retained_after'],
             retained_children=n['retained_children'], priority=n['band'], group=n['group'], refs=n['refs'],
             stop_when=(n['blocker'] or {}).get('stop_when'), recheck_when=(n['blocker'] or {}).get('recheck_when')) for n in board['nodes']]
-        return dict(source=source, actor=actor, actor_index=actor_index, sealed_at=sealed_at,
+        return dict(source=source, actor=actor, actor_index=actor_index, sealed_at=sealed_at, commit=commit, wall_time=wall_time,
             **{k: board[k] for k in ('schema', 'version', 'cut_count', 'situation', 'tombstones')},
-            nodes=nodes, working_state_sha256=hashlib.sha256(canonical).hexdigest(), diff_from_previous=diff)
+            nodes=nodes, working_state_sha256=hashlib.sha256(canonical).hexdigest(), diff_from_previous=None)
 
-    added = dict(from_index=1, situation_changed=True, added=[dict(id=n['id'], title=n['title']) for n in handoff['nodes']],
-                 removed=[], changed=[])
-    changes = dict(from_index=3, situation_changed=True, added=[dict(id=n['id'], title=n['title']) for n in final['nodes'][1:]],
-        removed=[dict(id='b2', title='Scout the trail')],
-        changed=[dict(id='b1', title='Find drinking water', fields=['after', 'retained_after'])])
-    return [snapshot(opening, 'opening'), snapshot(opening, 'actor-opening', ACTOR, 1),
-        snapshot(handoff, 'actor-final', ACTOR, 1, 'handoff', added),
-        snapshot(handoff, 'actor-opening', ACTOR2, 2, diff=added),
-        snapshot(final, 'actor-final', ACTOR2, 2, 'player-finish', changes),
-        snapshot(final, 'admission-final', ACTOR2, 2, 'player-finish', changes)]
+    def committed(board, actor, index, seq, cause):
+        sha = hashlib.sha256(json.dumps(board, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+        return snapshot(board, 'commit', actor, index, cause, wall(seq), dict(version=board['version'], cause=cause, digest=sha,
+            verification='verified', wall_time=wall(seq)))
+
+    first = dict(opening, version=1, situation='Looking for water.')
+    third = dict(handoff, version=3, cut_count=2, situation='Water is west of the trail; heading back.')
+    items = [snapshot(opening, 'opening'), snapshot(opening, 'actor-opening', ACTOR, 1),
+        committed(first, ACTOR, 1, 20, 'reflection'),
+        snapshot(handoff, 'actor-final', ACTOR, 1, 'handoff', wall(75)),
+        snapshot(handoff, 'actor-opening', ACTOR2, 2, wall_time=wall(75)),
+        committed(third, ACTOR2, 2, 90, 'cut'),
+        snapshot(final, 'actor-final', ACTOR2, 2, 'player-finish', wall(225)),
+        snapshot(final, 'admission-final', ACTOR2, 2, 'player-finish', wall(225))]
+    for number, item in enumerate(items):
+        prior = next((i for i in reversed(range(number)) if items[i]['working_state_sha256'] != item['working_state_sha256']), None)
+        if prior is None:
+            continue
+        old = {n['id']: n for n in items[prior]['nodes']}
+        new = {n['id']: n for n in item['nodes']}
+        named = lambda n: dict(id=n['id'], title=n['title'])
+        item['diff_from_previous'] = dict(from_index=prior, situation_changed=items[prior]['situation'] != item['situation'],
+            added=[named(n) for k, n in new.items() if k not in old], removed=[named(n) for k, n in old.items() if k not in new],
+            changed=[dict(named(n), fields=[f for f, v in n.items() if v != old[k][f]]) for k, n in new.items() if k in old and old[k] != n])
+    rows = [dict(actor=ACTOR, actor_index=1, version=1, cause='reflection', working_state_sha256=items[2]['working_state_sha256'],
+             wall_time=wall(20), status='verified', included=True),
+        dict(actor=ACTOR, actor_index=1, version=2, cause='reflection', working_state_sha256=f'{50:064x}', wall_time=wall(50),
+             status='absent', included=False),
+        dict(actor=ACTOR2, actor_index=2, version=3, cause='cut', working_state_sha256=items[5]['working_state_sha256'],
+             wall_time=wall(90), status='verified', included=True),
+        dict(actor=ACTOR2, actor_index=2, version=4, cause='cut', working_state_sha256=f'{130:064x}', wall_time=wall(130),
+             status='rejected', included=False)]
+    return dict(schema=API, available=True, snapshots=items, snapshots_omitted=0, intermediate_commits_without_bytes=2,
+        commits=dict(total=4, shown=2, omitted=0, statuses=rows, statuses_omitted=0))
 
 
 def reflection_context(request_id, actor):
@@ -438,7 +472,8 @@ def curator_sessions(steps: list[dict]) -> list[dict]:
             ('w-002-76-160', 'admission', 165, (76, 160), '0.32', False, [200], 0, None)]
     for label, kind, seq, window, usd, settled, statuses, deferrals, end in plan:
         step = by.get(seq, steps[-1])
-        rows.append(dict(id=f'session-{label}', group='001' if seq <= HANDOFF else '002', label=label, session_id=f'session-{label}', session_kind=kind,
+        group = '001' if seq <= HANDOFF else '002'
+        rows.append(dict(id=f'session-{label}', key=f'{group}:{label}', summary_present=True, group=group, label=label, session_id=f'session-{label}', session_kind=kind,
             window=dict(session='fixture-run', actor='001' if window and window[1] <= HANDOFF else '002', first=window[0], last=window[1]) if window else None,
             coverage=dict(session='s01', actor='001', last_step=window[1]) if window else None, started_wall=step['wall'], wall_seconds=42.5 + seq / 10,
             run_state='live', session_state='failed' if end else 'ended', stopped_by_cap=False, requested_service_tier='flex', requests=len(statuses) * 3,
@@ -498,7 +533,7 @@ QA_SESSION = '002-166-205-0123abcd'
 
 def interrupted_session() -> dict:
     ledger = [dict(model='fixture/curator-model', status=200, charged='0.005', applied_service_tier='flex', latency_ms=None)] * 8
-    session = dict(id=f'fixture:{QA_SESSION}', label=QA_SESSION, session_id=None, session_kind='admission',
+    session = dict(id=f'fixture:{QA_SESSION}', key=f'fixture:{QA_SESSION}', summary_present=False, label=QA_SESSION, session_id=None, session_kind='admission',
         model_status=[200], cost_usd='0.04', settled=False, unsettled_requests=1,
         verdicts_summary=dict(total=0, published=0, unchanged=0, rejected=0), drafts_summary=dict(created=0, renewed=0, refused=0))
     detail = dict(session, tokens={}, tool_calls={}, sandbox={}, verdicts=[], drafts={},

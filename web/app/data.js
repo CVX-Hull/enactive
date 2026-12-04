@@ -4,7 +4,7 @@
 // strip or Pause (those live in control.js).
 import {useState, useEffect} from './ui.js';
 
-export const API = 'spectator-view/4';
+export const API = 'spectator-view/5';
 export const recordedPage = location.pathname === '/recorded/';
 const VIEW_TIMEOUT_MS = 4000;
 export const SUMMARY_MS = 2000;
@@ -19,7 +19,7 @@ const FEED_WHOLE = 30;
 const subscribers = new Set();
 /** `feedFinalized` is the recorded state ('final', or 'live' for a run never finalized) in which a run that is no longer
  *  live had its whole feed read; null while it is live, so the last passes' findings are read once more when it ends. */
-const EMPTY_RUN = {summary: null, steps: [], feed: [], feedMeta: null, feedFinalized: null, feedFinalCursor: null, cursor: null, inspect: null, held: false};
+const EMPTY_RUN = {summary: null, steps: [], feed: [], feedMeta: null, feedFinalized: null, feedFinalCursor: null, cursor: null, inspect: null, held: false, boardFocus: null};
 export const store = {
   viewerOk: true, viewerSeen: false, lastOk: null,
   runs: null, runId: null, // runId: the selected run's session, the only name two runs never share
@@ -294,9 +294,25 @@ export function announce() {
 /* ---------------------------------------------------------------- control events (from control.js) */
 document.addEventListener('enactive:control', event => {
   const before = store.control;
-  store.control = {...before, ok: event.detail.ok, status: event.detail.status};
+  const changed = before.status?.session !== event.detail.status?.session;
+  // A frame captured for another control session is never kept as this one's; each session's own newest frame is remembered
+  // so that returning to it shows it again.
+  const own = frameBySession.get(event.detail.status?.session) || null;
+  store.control = {...before, ok: event.detail.ok, status: event.detail.status,
+    ...(changed ? {frameUrl: own && own.url, frameSource: own && own.source} : {})};
   if (before.ok !== event.detail.ok || before.status?.session !== event.detail.status?.session) { set({}); announce(); }
 });
-document.addEventListener('enactive:frame', event => set({control: {...store.control, frameUrl: event.detail.url, frameSource: event.detail.source}}));
+const frameBySession = new Map();
+document.addEventListener('enactive:frame', event => {
+  const session = event.detail.source?.session;
+  if (session) frameBySession.set(session, event.detail);
+  // A frame of another session than the control status names is remembered, not shown.
+  const current = store.control.status?.session;
+  if (session && current && session !== current) return;
+  set({control: {...store.control, frameUrl: event.detail.url, frameSource: event.detail.source}});
+});
 document.addEventListener('enactive:theme', () => set({themeEpoch: store.themeEpoch + 1}));
 document.dispatchEvent(new CustomEvent('enactive:hello'));
+
+/** A link to a knowledge version that names its run, so it opens the run it describes from any page or pasted URL. */
+export const memoryHref = (version, run = store.runId) => `#memory?${run ? `run=${encodeURIComponent(run)}&` : ''}version=${encodeURIComponent(version)}`;

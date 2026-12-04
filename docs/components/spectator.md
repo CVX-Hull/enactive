@@ -49,7 +49,7 @@ its exit leaves status, frames and Pause unchanged. The
 | [Server](../../harness/server.py) | Selected `127.0.0.1` host/origin checks, bounded JSON, passive `/api/status` and `/api/source/ID` routes, independent Pause and the actor tool routes. It serves no page and no derived view. |
 | [Gateway](../../tools/campaign_watch.py) | The page origin and static files, relayed status and source reads, Pause with a reason, and bounded forwarding of view reads. Its exit ends supervision, so it stays minimal. |
 | [Page](../../web/) | Source presentation, labels, resource status, Pause feedback and the viewer's views. Served by the gateway. |
-| Viewer (`harness/viewer`) | Read-only evaluator views, projections of the run package's host traces, delivered knowledge and curator runner files, and operator-selected curator records ([contract](../contracts/spectator-view.md#spectator-view-api-spectator-view4)). |
+| Viewer (`harness/viewer`) | Read-only evaluator views, projections of the run package's host traces, delivered knowledge and curator runner files, and operator-selected curator records ([contract](../contracts/spectator-view.md#spectator-view-api-spectator-view5)). |
 | [Supervisor](../../tools/campaign_supervision.py) | Starts and stops the custodian, gateway, keep-awake and viewer children; the guardian owns the custody deadline and the Pause receipt ([procedure](../operations/campaign-supervision.md)). |
 | [Custodian](../../tools/campaign_run.py) | Frozen admission validation, exact native target, store/server lifetime and final cleanup/accounting receipt. |
 | [Preparation](../../tools/prepare_game.py) | Project-local windowed options, normal mouse input, wrapper/userdir and shared exclusion before changes. |
@@ -105,7 +105,11 @@ compact row. Four run tabs organize one selected run:
   mechanical results, context cuts, coverage waits, deliveries, Board commits,
   reflection outcomes and rejection details, and findings. The dock follows the
   playhead and shows a run-wide count of reflection outcomes. It also opens the
-  persisted Strategic Board reader with the situation, goal tree, premise references,
+  persisted Strategic Board reader on the newest verified Board recorded no later than the
+  frame on screen, so a later commit is never paired with an earlier frame; a Board
+  commit in Continuity opens its own Board. Mid-actor commits appear as verified
+  snapshots as they are written, and absent or rejected commit files are named. The stage
+  labels a retained frame whose step differs from the selected one. The reader shows the situation, goal tree, premise references,
   stop and recheck rules, tombstones and changes between verified snapshots. Its
   event history includes discarded and skipped reflections. A Context Cut
   card opens the recorded lead and index text for its joined briefing in place.
@@ -120,12 +124,17 @@ compact row. Four run tabs organize one selected run:
   [spend, sessions, grooming and run-filtered
   gate results and drafts](../contracts/spectator-view.md#run-curator-sessions).
   Session drawers show proxy accounting, draft actions and links to recorded
-  published versions in Memory.
+  published versions in Memory; an open drawer refreshes while its session is
+  unsettled and a session still running with no window is labelled "window pending".
+  Runner Flex fields shown are the recorded ones; an escalation or cooldown policy
+  the status does not record is labelled "not recorded". Links name their run.
 - **Diagnostics** shows Pause conditions, player and reflection spend and cache
   shares, request purpose, the recorded reflection route, persisted Board
   progression, and expandable commit, reflection outcome and rejection details.
   Top costliest requests shows recorded reflection metadata and explains the
-  closed-trace limit on reflection context. The tab also shows routing, findings and
+  closed-trace limit on reflection context. Provider refusals and context-cut
+  overflows recorded in the host trace are listed by class, code and count only, and each
+  finding links to its step. The tab also shows routing, findings and
   [custodian receipt facts](../contracts/spectator-view.md#recorded-custodian-receipt)
   alongside the evaluator's outcome.
 

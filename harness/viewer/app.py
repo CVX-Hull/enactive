@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import re
 import sqlite3
 from typing import Any, Callable
 
@@ -18,7 +17,7 @@ from harness.spectator_assets import PAGE_POLICY, WEB, static_file
 
 from . import cross, views, knowledge, curator, curator_ops, delivered, feed as story, telemetry, working_state
 from . import frame as frame_view
-from .catalog import API, MAX_RESPONSE_BYTES, Catalog, RunInfo, ViewError
+from .catalog import API, HOST_PATH as HOST_PATH, MAX_RESPONSE_BYTES, Catalog, RunInfo, ViewError, public as public
 from .live import LiveEvaluator
 
 MAX_BYTES = MAX_RESPONSE_BYTES
@@ -26,22 +25,6 @@ MAX_LIMIT = 500
 DEFAULT_LIMIT = 100
 HEADERS = {'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'}
 LOOPBACK_HOSTS = ('127.0.0.1', 'localhost', '::1')
-
-
-# Withhold absolute filesystem paths in producer diagnostics and free-text fields.
-HOST_PATH = re.compile(r"""(?<![\w:/])(?:/(?![/\s])|[A-Za-z]:[\\/])[^\s'"\x60,;)}\]<>]+""")
-
-
-def public(value):
-    if isinstance(value, dict):
-        return {HOST_PATH.sub('[path withheld]', key) if isinstance(key, str) else key: public(item)
-                for key, item in value.items()
-                if key != 'record' or not isinstance(item, str) or not any(c in item for c in ('/', chr(92)))}
-    if isinstance(value, (list, tuple)):
-        return [public(item) for item in value]
-    if isinstance(value, str):
-        return HOST_PATH.sub('[path withheld]', value)
-    return value
 
 
 def reply(payload: dict, status: int = 200) -> Response:

@@ -46,7 +46,12 @@ export function Failures() {
   if (!data) return html`<${Panel} title="Failure modes" span="s12"><${Waiting} store=${store} what="failure modes" error=${error} /><//>`;
   const modes = data.failures || [];
   const m = modes.find(x => x.code === sel) || modes[0];
-  const open = item => { selectRun(item.session); location.hash = '#diagnostics'; };
+  const open = item => {
+    selectRun(item.session);
+    const run = encodeURIComponent(item.session);
+    // An occurrence that names a step opens that step in Watch; a run-wide one opens the run's Diagnostics.
+    location.hash = item.seq_start === null || item.seq_start === undefined ? `#diagnostics?run=${run}` : `#watch?run=${run}&step=${item.seq_start}`;
+  };
   return html`<${Panel} title="Failure modes ranked by impact" note=${`deaths first, then money spent inside the failure · taxonomy version ${data.taxonomy_version ?? '?'}`} span="s12">
       <${Table} columns=${[{title: 'Failure mode', render: x => x.name}, {title: 'Occurrences', num: true, key: 'occurrences'}, {title: 'Runs', num: true, key: 'runs'},
         {title: 'Decisions inside', num: true, render: x => x.decisions || '—'}, {title: '$ inside', num: true, render: x => (x.dollars ? fmtMoney(x.dollars) : '—')},
