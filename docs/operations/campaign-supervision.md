@@ -161,9 +161,9 @@ successful store closure, revoked input, verified native absence, quiescent
 deciding hosts and a matching session. The guardian enters the drain wait only
 after the custodian exits with verified terminal coverage and a planned outcome,
 an active curator runner is still running, and the drain request is valid; it
-stops waiting at the earliest of the request's drain deadline, `max_seconds`
-from the start of the wait, and the original custody deadline minus
-`closeout_reserve_seconds`. The gateway continues to accept the original Pause
+stops waiting when the curator runner exits or at the earliest of the request's
+drain deadline, `max_seconds` from the start of the wait, and the original
+custody deadline minus `closeout_reserve_seconds`. The gateway continues to accept the original Pause
 signal during this wait. Pause immediately signals the runner, whose
 interruption unwinds its owned sandbox process group.
 

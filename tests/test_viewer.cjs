@@ -451,7 +451,7 @@ test('a scrubbed frame shows the Board recorded at or before it, and a frame bef
           ],
           commits: {total: 2, shown: 1, omitted: 0, statuses: [
             {actor: actor2, actor_index: 2, version: 4, cause: 'cut', working_state_sha256: conflictSha, wall_time: 1793941480, status: 'verified', included: true},
-            {actor: actor2, actor_index: 2, version: 4, cause: 'cut', working_state_sha256: 'c'.repeat(64), wall_time: null, status: 'absent', included: false},
+            {actor: actor2, actor_index: 2, version: 4, cause: 'cut', working_state_sha256: 'c'.repeat(64), wall_time: null, status: 'rejected', included: false},
           ], statuses_omitted: 0},
         })});
       }
