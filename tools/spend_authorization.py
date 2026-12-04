@@ -379,6 +379,7 @@ class Ledger:
             raise ValueError('A disabled reflection lane reported spend')
         with self._transaction() as db:
             self._envelope(db)
+            rows = []
             for key, lane in zip(keys, ('player', 'reflection')):
                 if key is None:
                     continue
@@ -391,6 +392,15 @@ class Ledger:
                         or money(metadata.get('spend_limit_usd')) != money(accounting['spend_limit_usd'])
                         or metadata.get('spend_authorization') != ref):
                     raise ValueError('Player close-out differs from the bound reservation')
+                rows.append(row)
+            if receipt.get('driver') is None:
+                starts = {row['started'] for row in rows}
+                if starts == {0}:
+                    for row in rows:
+                        self._release_unstarted(db, row, kind='zero-actor-unstarted', evidence=receipt_hash)
+                    return
+                if starts != {1}:
+                    raise ValueError('Zero-actor close-out requires matching reservation starts')
             charges = [(keys[0], EXACT.subtract(charge, reflection), proof)]
             if keys[1] is not None:
                 charges.append((keys[1], reflection, proof))
@@ -450,8 +460,37 @@ class Ledger:
             db.execute('UPDATE proxy_session SET charge = ?, proof = ? WHERE reservation_key = ? AND path = ?',
                        (charge, proof, key, str(path)))
 
+    def _release_curator_without_runner(self, db, row, metadata):
+        directory = Path(metadata['directory'])
+        runner = Path(metadata['proxy_root']).parent
+        if any(os.path.lexists(path) for path in (directory / 'watch-start.json', runner)):
+            raise ValueError('Curator reservation requires runner close-out proof')
+        receipt, digest = read_proof(directory / 'receipt.json')
+        ref = receipt.get('spend_authorization')
+        validate_ref(ref)
+        if (receipt.get('driver') is not None or os.path.lexists(directory / 'driver.json')
+                or receipt.get('session') != metadata['session'] or ref['authorization_id'] != self.authorization_id
+                or ref['curator_reservation_key'] != row['reservation_key']):
+            raise ValueError('Mismatched zero-actor curator close-out')
+        player = self._row(db, ref['player_reservation_key'])
+        if (player is None or player['lane'] != 'player' or player['lineage'] != row['lineage']
+                or player['status'] != 'settled' or player['charge'] != '0'):
+            raise ValueError('Reconcile the zero-actor player receipt before releasing the curator reservation')
+        # The player settlement already verified the receipt and its package binding.
+        proof = player['proof']
+        if not player['started']:
+            recorded = strict_loads(proof)
+            proof = recorded.get('evidence') if recorded.get('kind') == 'zero-actor-unstarted' else None
+        if proof != digest:
+            raise ValueError('Curator close-out differs from the settled zero-actor player receipt')
+        manifest, manifest_hash = read_proof(directory / 'manifest.json')
+        if manifest.get('session') != metadata['session'] or manifest.get('spend_authorization') != ref:
+            raise ValueError('Curator close-out differs from the frozen package')
+        self._envelope(db)
+        self._release_unstarted(db, row, kind='abandoned-unstarted', evidence=manifest_hash)
+
     def settle(self, key):
-        """Reconcile a finished curator/grooming admission from every registered proxy proof."""
+        """Reconcile a curator/grooming reservation from its close-out evidence."""
         with self._transaction() as db:
             row = self._row(db, key)
             if row is None or row['lane'] not in ('curator', 'grooming', 'sleep'):
@@ -460,7 +499,11 @@ class Ledger:
             runner_digest = None
             if row['lane'] == 'curator':
                 metadata = strict_loads(row['metadata'])
-                finish, runner_digest = read_proof(Path(metadata['proxy_root']).parent / 'spend-close.json')
+                close_path = Path(metadata['proxy_root']).parent / 'spend-close.json'
+                if not row['started'] and not os.path.lexists(close_path):
+                    self._release_curator_without_runner(db, row, metadata)
+                    return
+                finish, runner_digest = read_proof(close_path)
                 if finish != dict(schema='curator-spend-close/1', reservation_key=key, session=metadata['session']):
                     raise ValueError('Mismatched curator admission close-out')
                 if not row['started']:
@@ -550,9 +593,10 @@ def reserve_package(directory: Path, authorization_id: str, *, curator_config: P
             raise ValueError('Spend authorization deadline differs from its frozen reference')
         check_deadline(deadline, profile['wall_seconds'])
         profile = dict(profile, spend_authorization=ref)
+        frozen = directory / 'curator-runner-config.json'
+        frozen_data = None
         rows = player_requests(directory, profile, route, key)
         if curator_config is not None:
-            frozen = directory / 'curator-runner-config.json'
             data = campaign_resume._bytes(curator_config)
             config = live_runner.read_config(curator_config, runtime)
             if data != campaign_resume._bytes(curator_config):
@@ -565,9 +609,14 @@ def reserve_package(directory: Path, authorization_id: str, *, curator_config: P
                 if campaign_resume._bytes(frozen) != data:
                     raise ValueError('Curator configuration differs from the existing frozen file')
             else:
-                campaign_resume.atomic_sidecar(frozen, data, durable=True)
+                frozen_data = data
             profile['initial_files'] = {**initial, str(frozen): pin}
             rows.append(curator_request(directory, directory / campaign_package.RUNNER_DIRECTORY, profile, config, key))
+        campaign_package.lease_bounds(profile)
+        if (str(frozen) in profile['initial_files']) != (ref['curator_reservation_key'] is not None):
+            raise ValueError('Curator reservation must match the frozen runner configuration')
+        if frozen_data is not None:
+            campaign_resume.atomic_sidecar(frozen, frozen_data, durable=True)
         if profile != observed:
             # Publish the binding first. A crash leaves a package that requires the
             # same reservation on retry and fails launch while any slice is missing.

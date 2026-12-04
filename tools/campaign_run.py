@@ -85,11 +85,9 @@ def _verify_resume_launch(directory: Path, profile: dict, route: dict, *, board_
     parent, spend = profile.get('lineage_head'), profile.get('spend_authorization')
     userdir = prepared_userdir(profile)
     runtime = userdir.parent
-    manifest_raw = None
-    if parent is not None or spend is not None:
-        manifest_raw = (directory / 'manifest.json').read_bytes()
-        if strict_loads(manifest_raw) != profile:
-            raise ValueError('Manifest changed since package preflight')
+    manifest_raw = (directory / 'manifest.json').read_bytes()
+    if strict_loads(manifest_raw) != profile:
+        raise ValueError('Manifest changed since package preflight')
 
     def spend_check():
         if spend is None:

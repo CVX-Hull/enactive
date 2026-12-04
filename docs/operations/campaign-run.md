@@ -574,8 +574,9 @@ marker, `started.json`, `session.sqlite3` or `native-process.json`. The ledger
 releases its unstarted slices at $0 with an `abandoned-unstarted` audit.
 A zero-actor launch requires a sealed receipt that proves native absence,
 quiescent deciding hosts and revoked input authority, and a live userdir that
-matches the parent inventory byte for byte. Settle any attached curator slice
-using its [close-out proof](../contracts/curator.md#session-close-out).
+matches the parent inventory byte for byte, even if launch failed before its
+marker was written. Abandon settles the attached slices, using the curator's
+[close-out proof](../contracts/curator.md#session-close-out) for a supervised run.
 After abandonment, prepare a fresh successor from the same parent head.
 
 For supervised play, supply `--curator-runner` exactly when the package reserves a
@@ -630,12 +631,18 @@ restarts. Use `reconcile AUTHORIZATION --run RUN` for sealed player and reflecti
 close-out, or `reconcile AUTHORIZATION --reservation-key KEY` for a curator or
 grooming close-out after work ends. Settlement books all returned charges,
 including the conservative bound for recorded unpriced requests. A sealed
-zero-actor receipt settles started player and reflection slices at $0 when
+zero-actor receipt settles player and reflection slices at $0 when
 the deciding hosts are quiescent, accounting is complete with zero observed
 attempts, reported dollars and unpriced requests, and there is no driver file.
+If launch was refused after `started.json` and before spend start, all attached
+player and reflection slices must still be unstarted with no proxy sessions. The
+ledger releases them with a `zero-actor-unstarted` receipt audit.
 After curator teardown, the supervisor supplies a missing `spend-close.json`
 once it has verified runner and process group absence. A curator slice that
 never started releases at $0 when it has no registered proxy sessions.
+For a standalone zero-actor run with no supervisor start marker or curator
+runner directory, reconcile the run first, then reconcile the attached
+unstarted curator slice by reservation key.
 If settled charges exceed the envelope, the ledger records the breach and blocks further
 admission. Switching envelopes and offline conversion check unresolved spend
 for the selected lineage. `close AUTHORIZATION` requires every reservation to

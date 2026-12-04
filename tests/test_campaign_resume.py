@@ -249,6 +249,79 @@ def test_failed_launch_settles_player_and_abandons_only_an_unchanged_userdir(
         assert replacement['lineage_head']['head_sha256'] == ref['head_sha256']
 
 
+@pytest.mark.parametrize('launch_marker', [False, True])
+def test_abandon_releases_resumed_launch_refused_before_spend_check(
+        tmp_path, clean_admission, monkeypatch, launch_marker):
+    args, _, _, userdir, _ = clean_admission
+    args.curator_config = tmp_path / 'curator.json'
+    put(args.curator_config, dict(schema='curator-runner-config/3', arm='terra', cap_usd='0.3',
+                                 knowledge_root=str(args.knowledge_root), upstream='http://127.0.0.1:1'))
+    with git():
+        successor = prepare(args, tmp_path)
+    ref = successor['lineage_head']
+    runtime = tmp_path / '.runtime'
+    lineage = lineage_head.Lineage(runtime, ref['lineage_key'])
+    claim = lineage._claim_path(ref['head_sha256'])
+    marker = claim.with_suffix('.launched.json')
+    checkpoint = userdir / 'checkpoint'
+    original = checkpoint.read_bytes()
+    reserve = campaign_run.OwnedTarget.reserve
+
+    def change_checkpoint_after_reserve(owner):
+        reserve(owner)
+        checkpoint.write_bytes(b'changed after preflight')
+
+    def preflight(path):
+        profile, route, target = campaign_package.preflight(path)
+        return profile, dict(route, api_key_env='OFFLINE_KEY'), target
+
+    monkeypatch.setattr(campaign_run, 'ROOT', tmp_path)
+    monkeypatch.setattr(campaign_run, 'preflight', preflight)
+    monkeypatch.setattr(campaign_run.OwnedTarget, 'reserve', change_checkpoint_after_reserve)
+    start = Mock(side_effect=AssertionError('Native launch must be refused'))
+    monkeypatch.setattr(campaign_run.OwnedTarget, 'start', start)
+    monkeypatch.setenv('OFFLINE_KEY', 'fixture-secret')
+    with git():
+        report = campaign_run.run_campaign(args.out)
+    start.assert_not_called()
+    assert 'prepared userdir differs' in report['reason']
+    assert (args.out / 'started.json').is_file() and not marker.exists()
+    assert report['native_absence_verified'] and report['deciding_hosts_quiescent'] and report['input_authority_revoked']
+    assert 'spend_settlement_error' not in report
+    if launch_marker:
+        put(marker, dict(claim_sha256=file_sha256(claim)))
+    ledger = spend_authorization.Ledger(runtime, args.spend_authorization)
+    rows = {row['lane']: row for row in ledger.status()['reservations']}
+    player = rows['player']
+    assert (player['started'], player['status'], player['charge']) == (0, 'settled', '0')
+    proof = json.loads(player['proof'])
+    assert (proof['kind'], proof['evidence']) == ('zero-actor-unstarted', file_sha256(args.out / 'receipt.json'))
+    assert rows['curator']['status'] == 'reserved'
+    with pytest.raises(ValueError, match='prepared userdir differs'):
+        resume.abandon(args.out, root=tmp_path)
+    assert claim.exists()
+    checkpoint.write_bytes(original)
+    archive = lineage_head.Lineage.archive_claim
+
+    def archive_under_paired_locks(self, *args, **kwargs):
+        for lock in (lineage_head.game_lock_path(runtime), self.path / 'lineage.lock'):
+            with lock.open('a') as fd, pytest.raises(BlockingIOError):
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return archive(self, *args, **kwargs)
+
+    monkeypatch.setattr(lineage_head.Lineage, 'archive_claim', archive_under_paired_locks)
+    assert resume.abandon(args.out, root=tmp_path)['reason'] == 'abandoned-zero-actor'
+    assert not claim.exists() and not marker.exists()
+    assert list((lineage.path / 'archived').glob(f'*-{claim.name}'))
+    assert all((row['started'], row['status'], row['charge']) == (0, 'settled', '0')
+               for row in ledger.status()['reservations'])
+    args.out = args.out.with_name('replacement')
+    with git():
+        replacement = resume.prepare_resume(args, root=tmp_path)
+    assert replacement['lineage_head']['head_sha256'] == ref['head_sha256']
+    assert replacement['session'] != successor['session']
+
+
 def test_resume_builds_preflighted_package_without_reading_old_manifest(tmp_path, clean_admission):
     args, profile, _, _, _ = clean_admission
     head = convert(args, tmp_path)

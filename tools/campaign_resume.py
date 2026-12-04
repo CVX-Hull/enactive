@@ -372,7 +372,7 @@ def _tail_gap(predecessor: Path, session: str, operations: list, coverage: dict,
 
 def abandon(package: Path, *, root: Path = ROOT) -> dict:
     """Release a prepared successor or a proven zero-actor launch from its parent claim."""
-    from tools import campaign_package, lineage_head, spend_authorization
+    from tools import lineage_head, spend_authorization
 
     root = root.resolve()
     runtime = root / '.runtime'
@@ -413,12 +413,7 @@ def abandon(package: Path, *, root: Path = ROOT) -> dict:
             ledger.settle_player(package)
             curator_key = spend['curator_reservation_key']
             if curator_key is not None:
-                runner_dir = package / campaign_package.RUNNER_DIRECTORY
-                if not _present(package / 'watch-start.json') and not _present(runner_dir):
-                    ledger._release_package_unstarted(package, profile, lineage.key, manifest_sha256=manifest_digest,
-                                                      lanes=('curator_reservation_key',))
-                else:
-                    ledger.settle(curator_key)
+                ledger.settle(curator_key)
             reason = 'abandoned-zero-actor'
         record = lineage.archive_claim(ref['head_sha256'], reason, evidence=evidence)
         return _object(record)

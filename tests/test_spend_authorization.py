@@ -5,9 +5,14 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
 import sqlite3
+from unittest.mock import Mock, patch
 
 import pytest
 
+from harness.jsonio import file_sha256
+from tests.test_campaign_resume import clean_admission, convert, put, rebind, update_manifest_pin
+from tests.test_campaign_run import git, package, rewrite_route
+from tools import campaign_package, campaign_run, lineage_head
 from tools import spend_authorization as spend
 
 LINEAGE = 'a' * 32
@@ -156,14 +161,25 @@ def test_disabled_reflection_and_full_envelope_breach(tmp_path):
     assert ledger.status()['closed']
 
 
-@pytest.mark.parametrize('invalid', [None, 'driver', 'ended_wall', 'deciding_hosts_quiescent',
-                                    'spend_complete', 'reported_usd', 'observed_attempts', 'unpriced_requests'])
-def test_zero_actor_receipt_requires_exact_proof_and_settles_both_started_slices(tmp_path, invalid):
+@pytest.mark.parametrize('invalid,started', [
+    (invalid, started)
+    for invalid in (None, 'driver', 'ended_wall', 'deciding_hosts_quiescent', 'spend_complete',
+                    'reported_usd', 'observed_attempts', 'unpriced_requests', 'mixed-starts')
+    for started in (False, True)
+] + [('proxy', False)])
+def test_zero_actor_receipt_requires_exact_proof_and_matching_starts(tmp_path, invalid, started):
     ledger, directory, route, profile = player_case(tmp_path)
     ref = profile['spend_authorization']
     rows = spend.player_requests(directory, profile, route, LINEAGE)
     ledger.reserve_many(rows)
-    ledger.verify(rows, deadline=ref['deadline_utc'], start=True)
+    if invalid == 'mixed-starts':
+        ledger.verify(rows[:1] if started else rows[1:], deadline=ref['deadline_utc'], start=True)
+    elif started:
+        ledger.verify(rows, deadline=ref['deadline_utc'], start=True)
+    elif invalid == 'proxy':
+        with closing(sqlite3.connect(ledger.path)) as db, db:
+            db.execute('INSERT INTO proxy_session (reservation_key, path, cap) VALUES (?, ?, ?)',
+                       ('reflection', str(tmp_path / 'unexpected-proxy'), '0.1'))
     accounting = dict(spend_complete=True, reported_usd='0', observed_attempts=0, unpriced_requests=0,
                       unpriced_request_usd='0.05', spend_limit_usd=profile['spend_limit_usd'])
     receipt = dict(schema='campaign-receipt/8', session=profile['session'], ended_wall=91, driver=None,
@@ -172,19 +188,110 @@ def test_zero_actor_receipt_requires_exact_proof_and_settles_both_started_slices
         (directory / 'driver.json').write_text('{}')
     elif invalid in receipt:
         receipt[invalid] = 0
-    elif invalid:
+    elif invalid in accounting:
         accounting[invalid] = {'spend_complete': False, 'reported_usd': '0.01',
                                'observed_attempts': 1, 'unpriced_requests': 1}[invalid]
     (directory / 'receipt.json').write_text(json.dumps(receipt))
     if invalid:
-        with pytest.raises(ValueError, match='close-out proof|spend proof'):
+        with pytest.raises(ValueError, match='close-out proof|spend proof|matching reservation starts|already started'):
             ledger.settle_player(directory)
         assert ledger.status()['pending_conservative_usd'] == '1'
     else:
         ledger.settle_player(directory)
         ledger.settle_player(directory)
-        assert all((row['status'], row['charge'], row['started']) == ('settled', '0', 1)
+        assert all((row['status'], row['charge'], row['started']) == ('settled', '0', int(started))
                    for row in ledger.status()['reservations'])
+
+
+def test_reconcile_admission_one_refused_before_spend_check(tmp_path, clean_admission, monkeypatch, capsys):
+    args, clean_profile, clean_receipt, userdir, _ = clean_admission
+    runtime = tmp_path / '.runtime'
+    ledger = spend.Ledger(runtime, args.spend_authorization)
+    lineage = lineage_head.lineage_key(args.world, args.lineage)
+    clean_ref = spend.package_ref(ledger, clean_profile['session'], reflection=False, curator=False)
+    clean_profile['spend_authorization'] = clean_receipt['spend_authorization'] = clean_ref
+    clean_rows = spend.player_requests(args.run, clean_profile, dict(unpriced_request_usd='0.05'), lineage)
+    ledger.reserve_many(clean_rows)
+    ledger.verify(clean_rows, deadline=clean_ref['deadline_utc'], start=True)
+    clean_receipt['accounting']['spend_limit_usd'] = clean_profile['spend_limit_usd']
+    clean_receipt['driver'].update(spend_authorization=clean_ref, reflection_reported_usd='0',
+                                   reflection_unpriced_requests=0)
+    put(args.run / 'driver.json', clean_receipt['driver'])
+    put(args.run / 'manifest.json', clean_profile)
+    update_manifest_pin(args.run)
+    rebind(args.run, clean_receipt, userdir, root=tmp_path)
+    ledger.settle_player(args.run)
+
+    directory, profile = package(tmp_path, world=args.world, lineage=args.lineage, name='failed')
+    profile['session'] = 'd' * 32
+    profile['reflection'] = dict(every_decisions=4, max_requests=2, spend_cap_usd='0.01', timeout_seconds=5)
+    rewrite_route(directory, profile, reflection=profile['reflection'])
+    put(directory / 'manifest.json', profile)
+    config = tmp_path / 'curator.json'
+    put(config, dict(schema='curator-runner-config/3', arm='terra', cap_usd='0.3',
+                     knowledge_root=str(args.knowledge_root), upstream='http://127.0.0.1:1'))
+    with git():
+        ref = spend.reserve_package(directory, ledger.authorization_id, curator_config=config, root=tmp_path)
+
+    class LaunchClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return spend.utc_deadline(ref['deadline_utc']) - timedelta(seconds=1)
+
+    reserve = campaign_run.OwnedTarget.reserve
+
+    def advance_clock_after_reserve(owner):
+        reserve(owner)
+        monkeypatch.setattr(spend, 'datetime', LaunchClock)
+
+    def preflight(path):
+        profile, route, target = campaign_package.preflight(path)
+        return profile, dict(route, api_key_env='OFFLINE_KEY'), target
+
+    monkeypatch.setattr(campaign_run, 'ROOT', tmp_path)
+    monkeypatch.setattr(campaign_run, 'preflight', preflight)
+    monkeypatch.setattr(campaign_run.OwnedTarget, 'reserve', advance_clock_after_reserve)
+    start = Mock(side_effect=AssertionError('Native launch must be refused'))
+    monkeypatch.setattr(campaign_run.OwnedTarget, 'start', start)
+    monkeypatch.setenv('OFFLINE_KEY', 'fixture-secret')
+    # Interrupt automatic close-out to exercise the manual reconciliation entry points.
+    with git(), patch.object(spend.Ledger, 'settle_player', side_effect=OSError('interrupted settlement')):
+        report = campaign_run.run_campaign(directory)
+    start.assert_not_called()
+    assert 'Planned wall_seconds exceeds the authorization deadline' in report['reason']
+    assert (directory / 'started.json').is_file() and (directory / 'receipt.json').is_file()
+    with pytest.raises(ValueError, match='open or unsettled'):
+        convert(args, tmp_path)
+    cli = ['--runtime-root', str(runtime)]
+    assert spend.main([*cli, 'reconcile', ledger.authorization_id, '--run', str(directory)]) == 0
+    assert spend.main([*cli, 'reconcile', ledger.authorization_id, '--reservation-key',
+                       ref['curator_reservation_key']]) == 0
+    assert spend.main([*cli, 'close', ledger.authorization_id]) == 0
+    status = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert status['closed'] and status['pending_conservative_usd'] == '0'
+    failed_rows = [row for row in status['reservations'] if row['metadata']['session'] == profile['session']]
+    assert {row['lane'] for row in failed_rows} == {'player', 'reflection', 'curator'}
+    assert all((row['started'], row['status'], row['charge']) == (0, 'settled', '0') for row in failed_rows)
+    assert convert(args, tmp_path)['spend_authorization'] == ledger.authorization_id
+
+
+def test_reserve_package_requires_config_when_admission_one_pins_curator(tmp_path, monkeypatch):
+    directory, profile = package(tmp_path, world='Wilderness', lineage='Survivor')
+    frozen = directory / 'curator-runner-config.json'
+    put(frozen, dict(schema='curator-runner-config/3', arm='terra', cap_usd='0.3',
+                     knowledge_root=str(tmp_path / '.runtime/knowledge/test')))
+    profile['initial_files'][str(frozen)] = file_sha256(frozen)
+    manifest = directory / 'manifest.json'
+    put(manifest, profile)
+    original = manifest.read_bytes()
+    runtime = tmp_path / '.runtime'
+    ledger = envelope(runtime, limit='2')
+    monkeypatch.setattr(campaign_package, 'ROOT', tmp_path)
+    monkeypatch.setattr(campaign_package.subprocess, 'run', Mock())
+    with git(), pytest.raises(ValueError, match='Curator reservation must match the frozen runner configuration'):
+        spend.reserve_package(directory, ledger.authorization_id, root=tmp_path)
+    assert manifest.read_bytes() == original
+    assert ledger.status()['reservations'] == []
 
 
 def test_reflection_subcap_cannot_cut_into_player_finish_reserve(tmp_path):
