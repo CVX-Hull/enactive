@@ -193,7 +193,7 @@ def test_idle_adapter_cannot_retire_an_uncertain_writer(service, state):
     runtime=app.runtime
     operation=dict(operation_id='c'*32,actor_id=actor['actor_id'],kind='input',
         created_wall=time.time())
-    operation['seq'] = runtime.store.begin(operation, [key()], 1, deadline=time.monotonic() + 5)
+    operation['seq'] = runtime.store.begin(operation, [key()], deadline=time.monotonic() + 5)
     if state == 'unreceipted':
         runtime.store.native_intent(operation['operation_id'],'d'*32)
     if state != 'pending':

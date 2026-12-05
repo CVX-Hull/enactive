@@ -20,8 +20,7 @@ metadata and PNGs, not player-authored durable knowledge or programs.
 
 At MCP serialization, [the actor projection](../../harness/player_view.py) returns
 the operation record `player-computer-operation/2`: the operation identity, status,
-original receipts, source and handoff stay intact, but `deadline_monotonic` and
-global `remaining` are absent. This covers immediate results, exact collection and
+original receipts, source and handoff stay intact. This covers immediate results, exact collection and
 declared nested computer results in `player_result`. Native `computer-receipt/2`
 contents remain original evidence.
 

@@ -13,7 +13,7 @@ import argparse
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from decimal import Decimal
+from decimal import Context, Decimal, localcontext
 import json
 import math
 from pathlib import Path
@@ -40,6 +40,7 @@ BREAKER_MAX_COOLDOWN_SECONDS = 300.0
 
 _IDENTIFIER = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,159}')
 _RFC3339_UTC = re.compile(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|\+00:00)')
+_USD_CONTEXT = Context(prec=200)
 
 _DDL = """
 CREATE TABLE envelopes (
@@ -191,14 +192,14 @@ class Ledger:
                               (envelope['id'],)):
             if row['state'] in SETTLED_STATES:
                 amount = parse_usd(row['settled_usd'])
-                tracked += amount
+                tracked = _USD_CONTEXT.add(tracked, amount)
             elif row['state'] in LIVE_STATES:
                 amount = parse_usd(row['hold_usd'])
-                active += amount
+                active = _USD_CONTEXT.add(active, amount)
             else:
                 continue
             if row['finish_up']:
-                finish += amount
+                finish = _USD_CONTEXT.add(finish, amount)
         return dict(tracked_spend=tracked, active_holds=active, finish_spent_or_held=finish)
 
     def status(self, *, now: float | None = None) -> dict:
@@ -251,17 +252,18 @@ class Ledger:
                 return 'concurrency-limit', 'Too many concurrent player-side holds'
         totals = self._totals(db, envelope)
         limit, reserve = parse_usd(envelope['limit_usd']), parse_usd(envelope['finish_reserve_usd'])
-        committed = totals['tracked_spend'] + totals['active_holds'] + amount
-        finishing = totals['finish_spent_or_held']
-        if finish_up:
-            if finishing + amount > reserve or committed > limit:
-                return 'finish-reserve-exhausted', 'The finish-up reserve cannot cover this request'
-            return None
-        if committed + max(Decimal(0), reserve - finishing) > limit:
-            if finishing < reserve:
-                code = 'spend-reserve-reached' if lane == 'player' else 'reserve-protected'
-                return code, 'Ordinary spend reached the protected finish-up reserve'
-            return 'envelope-exhausted', 'The spend envelope is exhausted'
+        with localcontext(_USD_CONTEXT):
+            committed = totals['tracked_spend'] + totals['active_holds'] + amount
+            finishing = totals['finish_spent_or_held']
+            if finish_up:
+                if finishing + amount > reserve or committed > limit:
+                    return 'finish-reserve-exhausted', 'The finish-up reserve cannot cover this request'
+                return None
+            if committed + max(Decimal(0), reserve - finishing) > limit:
+                if finishing < reserve:
+                    code = 'spend-reserve-reached' if lane == 'player' else 'reserve-protected'
+                    return code, 'Ordinary spend reached the protected finish-up reserve'
+                return 'envelope-exhausted', 'The spend envelope is exhausted'
         return None
 
     @staticmethod

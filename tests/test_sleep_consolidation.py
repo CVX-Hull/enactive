@@ -481,6 +481,55 @@ def test_a_broker_refusal_is_reported_distinctly_and_never_retried(tmp_path):
     fixture.close()
 
 
+@pytest.mark.parametrize('broker_revokes', [True, False], ids=['broker-revocation', 'lineage-pause'])
+def test_sleep_does_not_release_a_segment_after_pause_cuts_the_response(tmp_path, monkeypatch, broker_revokes):
+    fixture, worker, broker, upstream = model_fixture(tmp_path)
+    segment = worker.claim_segment()
+    partial = b'{"choices":['
+
+    def cut_response(handler, _number):
+        handler.send_response(200)
+        handler.send_header('content-type', 'application/json')
+        handler.send_header('content-length', '4096')
+        handler.end_headers()
+        handler.wfile.write(partial)
+        handler.connection.settimeout(5)
+        if broker_revokes:
+            if handler.connection.recv(1) == b'':
+                upstream.disconnected.set()
+        else:
+            handler.close_connection = True
+
+    upstream.script = cut_response
+    write = broker._write_chunk
+
+    def revoke_after_write(handler, job, pending):
+        wrote_partial = bytes(pending) == partial
+        write(handler, job, pending)
+        if wrote_partial:
+            if broker_revokes:
+                broker.revoke_all()
+            else:
+                fixture.lineage.record_paused_terminal(fixture.run.directory, reason='operator pause')
+
+    monkeypatch.setattr(broker, '_write_chunk', revoke_after_write)
+    try:
+        summary = worker.consolidate(segment)
+        reason = 'sleep_broker_refused:broker-revoked' if broker_revokes else 'claim_paused_terminal'
+        assert summary['disposition'] == 'failed' and summary['reason'] == reason
+        if broker_revokes:
+            assert upstream.disconnected.wait(1)
+            assert worker.claim_segment() is None
+        assert summary['tokens']['sleep_usage_complete'] is False
+        assert summary['tokens']['sleep_attempts'] == len(upstream.seen) == 1
+        with worker.state.locked(CLAIM) as db:
+            assert db.execute('SELECT status FROM segments WHERE id=?', (segment.segment_id,)).fetchone()[0] == 'done'
+    finally:
+        broker.shutdown()
+        upstream.close()
+        fixture.close()
+
+
 # ---------------------------------------------------------------------------------- the gate
 
 
@@ -635,6 +684,45 @@ def write_production_trace(fixture):
         ])
     # The last attempt has no subsequent foreground request and is still open.
     write_trace(directory/'host.jsonl', rows)
+
+
+@pytest.mark.parametrize('recollected', ['op-1', 'op-3', 'unknown'])
+def test_wake_advances_past_recollection_only_for_an_already_claimed_operation(tmp_path, recollected):
+    fixture = Fixture(tmp_path, count=2)
+    worker = sleep.Sleep(fixture.lineage, fixture.run.directory, session=fixture.session, world=WORLD, label=LABEL)
+    trace = fixture.run.directory/'actors'/'actor-1'/'host.jsonl'
+
+    def start(n):
+        return dict(type='request-start', request_id=f'r{n}', purpose='player')
+
+    def result(n, identity, tool):
+        return dict(type='tool-result', tool=tool, request_id=f'r{n}', result=dict(
+            isError=False, structuredContent=dict(schema='player-computer-operation/2', operation_id=identity)))
+
+    try:
+        write_trace(trace, [
+            dict(type='host-start', schema='player-host/15', telemetry_version=15, actor_id='actor-1',
+                 session=fixture.session),
+            start(1), response('r1', usage()), result(1, 'op-1', 'computer_observe'), start(2),
+        ])
+        assert worker.claim_segment().op_seq_range == (1, 1)
+        with worker.state.locked(CLAIM) as db:
+            previous = db.execute('SELECT offset FROM wake_offsets').fetchone()[0]
+        fixture.settle()
+        write_trace(trace, [
+            response('r2', usage()), result(2, recollected, 'computer_result'),
+            start(3), response('r3', usage()), result(3, 'op-2', 'computer_observe'), start(4),
+        ])
+        second = worker.claim_segment()
+        with worker.state.locked(CLAIM) as db:
+            current = db.execute('SELECT offset FROM wake_offsets').fetchone()[0]
+        if recollected == 'op-1':
+            assert second.op_seq_range == (2, 2) and second.attempt_range == (2, 3)
+            assert current > previous
+        else:
+            assert second is None and current == previous
+    finally:
+        fixture.close()
 
 
 @pytest.mark.parametrize('revoked', [False, True], ids=['reaches-model', 'broker-402'])

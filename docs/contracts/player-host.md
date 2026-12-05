@@ -39,7 +39,8 @@ hosts one actor. Required flags occur exactly once. `--knowledge-updates` is opt
 and applies only to [live delivery](#a-newer-version-during-play). Unknown, missing
 or repeated flags refuse. Frozen regular files other than knowledge are at most 1 MiB
 each, subject to the tighter Board limit below. Delivered text has no hard cap.
-Session and actor IDs are 32 lowercase hexadecimal characters. Successful direct
+Session IDs are 32 lowercase hexadecimal characters. Actor IDs are
+`actor-<positive decimal ordinal>`, with no leading zero. Successful direct
 reports write the reserved `FINAL` path. `--working-state` supplies the frozen Board
 and `--working-state-out` names its verified lifecycle output.
 
@@ -152,20 +153,20 @@ part of the ending reserve. Dispatch rechecks expiry and revocation.
   broker's hold and settlement records.
 
 The broker settles any usable authoritative provider cost, including cost-only
-usage and a cost received before a cutoff. On providers that report itemized
-usage costs, each usage record contributes the larger of `cost` and
-`cost_details.upstream_inference_cost`.
-An own-key record (`is_byok: true`) requires both amounts and contributes their sum.
-The largest usable charge across the response counts. Missing authoritative cost
-produces a diagnosed `missing_usage` settlement, with a token estimate when
-available. The host's reported-cost telemetry records provider charges and
-explicit unknowns. The broker ledger supplies spend admission.
+usage and a cost received before a cutoff. The selected adapter interprets the
+provider's usage records. The largest usable charge across the response counts.
+Without an authoritative charge, the broker settles a usable token-based estimate
+or records a diagnosed `missing_usage` settlement. The host's reported-cost
+telemetry records provider charges and explicit unknowns. The broker ledger
+supplies spend admission.
 ([R-OVERSPEND](../risks.md#operating-risks),
-[player route cost pilot (#555)](../acceptance/2026-11-12-provider-cost-pilot-555.md)).
+[adapter billing rules](../operations/campaign-run.md#provider-reported-cost)).
 
 The broker bounds upstream work with header, semantic-idle and absolute
-deadlines. One pre-output stall retry shares the original absolute deadline and
-takes a new hold after the first connection closes and its hold settles. The
+deadlines. Player, reflection and curator requests may retry one pre-output stall
+under the original absolute deadline, with a new hold after the first connection
+closes and its hold settles. A Sleep call makes at most one upstream attempt so
+Sleep can account for every attempt in its token budget. The
 persisted route/lane breaker opens after three failures in five minutes and admits
 one probe when its cooldown ends.
 
@@ -687,15 +688,14 @@ the pending 32-character hexadecimal command ID. In the latter case the host wai
 control before MCP connection or provider fetch; a wrong ID or unexpected EOF
 fails. Neither sealing nor exit erases the admission's stop request.
 
-The lease freezes `ending_reserve` for seconds, dollars (`usd`),
-inputs, requests, frames and frame bytes. The driver sends the stop when any of them
-reaches its reserve. Time is the remaining lease work horizon
-(`wall_deadline - 30 - now`). The broker owns the dollar reserve and publishes its foreground finish-up request. The native identity preflight reserves a separate
-Pause identity. Validators enforce
-bounded fields; the lead must forecast
-that the reserves cover the largest admitted burst and in-flight inference/tool
-delivery delay before admission. Validation is not proof of adequate ending
-capacity. Hard limits, Pause and uncertainty remain independent.
+The first cause publishes a durable `finish-up-request/1` sidecar. The driver
+delivers its ID as the orderly-stop control and bounds the work by the request's
+observation time plus the frozen `finish_up.grace_seconds`, reduced to any earlier
+hard deadline in the request. The broker publishes the request when foreground
+spend reaches the protected envelope reserve, which only the finishing foreground
+lane can draw. The native identity preflight reserves a separate Pause identity.
+Hard limits, Pause and delivery uncertainty remain independent.
+[Finish-up triggers](../operations/campaign-run.md#ending-reserve-and-external-stop)
 
 Orderly finish-up is optional game work under finite authority. Immediate Pause
 fences automation without awaiting a reply or saving. Stopping input does not

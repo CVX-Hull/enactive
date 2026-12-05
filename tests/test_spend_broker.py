@@ -545,9 +545,19 @@ def test_pause_during_the_tls_handshake_cancels_it_and_releases_the_hold(stack, 
     assert upstream.seen == []
 
 
-def test_pause_cannot_miss_the_socket_while_tls_takes_ownership(stack, tls_material):
-    upstream = Upstream(tls=tls_material)
-    context = ssl.create_default_context(cafile=str(tls_material[0]))
+def test_pause_cannot_miss_the_socket_while_tls_takes_ownership(stack):
+    upstream = Upstream()
+    # Inspect the TCP connection directly. It must see EOF before any TLS handshake.
+    upstream.tls = True
+
+    class ObserveEOF(upstream.server.RequestHandlerClass):
+        def handle(self):
+            self.connection.settimeout(2)
+            if self.connection.recv(1) == b'':
+                upstream.disconnected.set()
+
+    upstream.server.RequestHandlerClass = ObserveEOF
+    context = ssl.create_default_context()
     wrapped, release, pausing, paused = (threading.Event() for _ in range(4))
     sockets = []
 
@@ -572,12 +582,14 @@ def test_pause_cannot_miss_the_socket_while_tls_takes_ownership(stack, tls_mater
             assert wrapped.wait(5)
             pause_task = pool.submit(pause)
             assert pausing.wait(5)
-            assert not paused.wait(0.15)
+            assert paused.wait(0.15)
+            # EOF ends the upstream handler, even while the wrapper still owns the descriptor.
+            assert upstream.disconnected.wait(0.5)
         finally:
             release.set()
         pause_task.result(timeout=5)
-        assert sockets[0].fileno() == -1
         status, headers, data = request.result(timeout=5)
+        assert sockets[0].fileno() == -1
     assert status == 402 and refusal_code(headers, data) == 'broker-revoked'
     assert upstream.seen == []
     assert [(row['state'], row['settled_usd']) for row in holds(ledger)] == [('released', '0')]
@@ -639,7 +651,10 @@ def keepalive_only(upstream, event=b': ping\n\n'):
     return script
 
 
-@pytest.mark.parametrize('event', [b': ping\n\n', b'id: keep-alive\n\n'])
+@pytest.mark.parametrize('event', [
+    b': ping\n\n', b'id: keep-alive\n\n', b'data: {"choices":[]}\n\n',
+    b'data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n',
+])
 def test_keepalives_and_metadata_do_not_reset_idle_budget(stack, event):
     upstream = Upstream()
     upstream.script = keepalive_only(upstream, event)
@@ -650,6 +665,18 @@ def test_keepalives_and_metadata_do_not_reset_idle_budget(stack, event):
     assert time.monotonic() - started < 4 and len(upstream.seen) == 2  # one retry, no more
     assert {row['state'] for row in holds(ledger)} == {'missing_usage'} and ledger.status()['active_holds'] == '0'
     assert ledger.rate_breaker_status('router:curator')['failures'] == 2
+
+
+def test_a_stalled_sleep_call_takes_exactly_one_hold_and_upstream_attempt(stack):
+    upstream = Upstream()
+    upstream.script = keepalive_only(upstream)
+    ledger, broker, _ = stack(upstream, route_kwargs=dict(semantic_idle_timeout=0.2))
+    status, headers, data = post(broker, broker.issue_token('sleep', 's'))
+    assert status == 504 and refusal_code(headers, data) == 'upstream-stall'
+    assert len(upstream.seen) == 1
+    row, = holds(ledger)
+    assert row['state'] == 'missing_usage'
+    assert ledger.rate_breaker_status('router:sleep')['failures'] == 1
 
 
 def test_a_pre_output_stall_settles_before_retry_with_room_for_one_hold(stack, tmp_path):
@@ -813,6 +840,53 @@ def test_breaker_counts_http_and_sse_errors_once_even_when_the_client_leaves(sta
     denied, headers, body = post(broker, capability)
     assert denied == 402 and refusal_code(headers, body) == 'rate-breaker-open'
     assert len(upstream.seen) == 4
+
+
+@pytest.mark.parametrize('client_leaves', [True, False], ids=['client-eof', 'completed-body'])
+def test_http_failure_closes_upstream_during_sqlite_breaker_write(stack, monkeypatch, client_leaves):
+    send_failure, request_received, writing = (threading.Event() for _ in range(3))
+
+    def script(handler, _number):
+        request_received.set()
+        assert send_failure.wait(5)
+        handler.send_response(429)
+        handler.send_header('transfer-encoding', 'chunked')
+        handler.end_headers()
+        if not client_leaves:
+            handler.wfile.write(b'2\r\n{}\r\n0\r\n\r\n')
+        handler.connection.settimeout(5)
+        if handler.connection.recv(1) == b'':
+            upstream.disconnected.set()
+
+    upstream = Upstream(script)
+    ledger, broker, _ = stack(upstream)
+    original = ledger.rate_breaker_record
+
+    def record(*args, **kwargs):
+        writing.set()
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(ledger, 'rate_breaker_record', record)
+    capability = broker.issue_token('curator', 'c')
+    with raw_client(broker, capability) as sock, sqlite3.connect(ledger.path) as lock:
+        assert request_received.wait(2)
+        lock.execute('BEGIN IMMEDIATE')
+        send_failure.set()
+        assert writing.wait(2)
+        sock.settimeout(0.15)
+        with pytest.raises(TimeoutError):
+            sock.recv(1)
+        if client_leaves:
+            sock.shutdown(socket.SHUT_WR)
+        assert upstream.disconnected.wait(0.5), 'upstream EOF waited for the breaker write lock'
+        lock.commit()
+        if not client_leaves:
+            sock.settimeout(2)
+            with http.client.HTTPResponse(sock) as response:
+                response.begin()
+                assert response.status == 429 and response.read() == b'{}'
+    wait_for(lambda: ledger.status()['active_holds'] == '0')
+    assert ledger.rate_breaker_status('router:curator')['failures'] == 1
 
 
 def test_a_slow_half_open_probe_excludes_concurrent_probes_for_its_own_deadline(stack, monkeypatch):

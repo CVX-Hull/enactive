@@ -237,8 +237,8 @@ Resume. The harness application and `player-handoff-context/2` retain their
 mechanical custody and audit responsibilities under ADR006. The host wraps
 handoff and verifies the Board locally. The driver verifies actor-final bytes
 against the terminal digest and persists the receipt before succession.
-Background reflection reserves shared spend under an admission sub-cap and fences
-at lifecycle transitions. [Host contract](contracts/player-host.md#settlement-and-handoff)
+Background reflection takes holds from the shared spend envelope and fences at
+lifecycle transitions. [Host contract](contracts/player-host.md#settlement-and-handoff)
 
 Handoff persists a canonical bounded context, then seals the actor. A sealed token
 can collect originals and read retained knowledge, but cannot capture anew or
@@ -249,29 +249,31 @@ requires no save, menu or identity check. [Run procedure](operations/campaign-ru
 ```mermaid
 flowchart TB
   accTitle: Current actor custody and permanent stop
-  accDescr: One custodian keeps the same native process and original resources across actors. A handoff seals the writer. An idle adapter retires its writer. Verified handoff and pre-dispatch recovery require an absent old host and MCP group, verified Board bytes and remaining lease resources. Stop identity carries through a sealed handoff. Pause and uncertain input permanently stop succession.
-  C["One custodian<br/>Exact target and original limits"] --> A["One active actor capability"]
+  accDescr: One custodian keeps the same native process and serialized writer across actors. A handoff seals the writer. An idle adapter can retire its writer. Verified succession requires an absent old host and MCP group and verified Board bytes. The broker admits model calls against one shared envelope. A durable finish-up request carries one control ID through a sealed handoff. Pause revokes broker capabilities and permanently fences input.
+  C["One custodian<br/>Exact target and session"] --> A["One active actor capability"]
   A -->|"Basic input"| W["One serialized mechanical writer"]
   A -->|"Handoff"| H["Persist canonical context<br/>Seal actor"]
   A -->|"Idle adapter EOF"| R["Retire writer if deliveries are settled"]
   H --> Q{"Verified handoff or pre-dispatch abort<br/>Verified Board and absent old group?"}
   R -->|"Pre-dispatch abort"| Q
-  Q -->|"Lease resources and actor slots remain"| N["Fresh successor capability<br/>Verified Board and latest adopted knowledge"]
-  A -->|"Host stops: spend-limit<br/>or cost-unreported"| S
-  T["Admission-wide orderly stop<br/>One retained command ID"] -->|"If handoff already sealed"| B["Successor gate before MCP or fetch<br/>Receive matching inherited control"]
+  Q -->|"Custody remains healthy"| N["Fresh successor capability<br/>Verified Board and latest adopted knowledge"]
+  A -->|"Model call via scoped capability"| M["Loopback spend broker<br/>Shared envelope and protected finish-up reserve"]
+  M -->|"Foreground reaches reserve"| T["Durable finish-up request<br/>One retained control ID and bounded grace"]
+  T -->|"If handoff already sealed"| B["Successor gate before MCP or fetch<br/>Receive matching inherited control"]
   N --> B
   B -->|"No pending stop, or matching control delivered"| A
   T -->|"Bounded finish-up request"| A
   A -->|"Direct player_finish"| F["Player report and host settlement<br/>No save or game-success certificate"]
   Q -->|"No"| S["Stop without succession"]
   U["User Pause, uncertainty or failed closure"] -->|"Permanent fence"| S
+  P["Emergency Pause"] -->|"Revoke capabilities and close upstreams"| M
   W -->|"Exact receipts and actual pixels"| A
 ```
 
 The driver retains one stop ID and gates a handoff successor before MCP/fetch.
 A verified pre-dispatch abort may also admit a successor when the idle writer retired,
-the native process and lease remain healthy, and the original time, mechanical and
-spend limits can fund another actor. Any pending finish-up ends transport recovery.
+the native process and custody remain healthy, and the shared envelope can admit
+another model call. Any pending finish-up ends transport recovery.
 The same Board and knowledge rules apply to both succession paths.
 [Exact host control](contracts/player-host.md#external-control) and the
 [recovery procedure](operations/player-host.md#recovering-a-pre-dispatch-abort)

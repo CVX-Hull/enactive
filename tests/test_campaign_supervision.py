@@ -1,5 +1,6 @@
 """Crash and concurrency checkpoints at the supervisor's actual publication boundary."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from http.client import HTTPConnection
 import json
 import os
@@ -227,7 +228,10 @@ def test_supervised_direct_pause_uses_shared_arbiter_and_private_fence_applies_o
         watch.join(2)
 
 
-@pytest.mark.parametrize('phase', ['sealing', 'planned-drain', 'relay-and-marker-failure', 'receiptless', 'clean', 'clean-fsync-failure'])
+@pytest.mark.parametrize('phase', [
+    'sealing', 'planned-drain', 'relay-and-marker-failure', 'receiptless', 'clean', 'clean-fsync-failure',
+    'clean-game-lock-contention',
+])
 def test_supervision_reaps_before_paused_terminal_and_binds_the_final_receipt(tmp_path, monkeypatch, phase):
     curator = dict(arm='terra', schema='curator-runner-config/4',
                    knowledge_root=str(tmp_path / '.runtime/knowledge/fixture'))
@@ -238,8 +242,8 @@ def test_supervision_reaps_before_paused_terminal_and_binds_the_final_receipt(tm
     broker = SimpleNamespace(revoke_all=Mock(), shutdown=Mock(), _thread=SimpleNamespace(is_alive=lambda: True))
     addr_ready, child_sealed, relay_failed = [threading.Event() for _ in range(3)]
     children = {}
-    clean = phase in ('planned-drain', 'clean', 'clean-fsync-failure')
-    finishing = phase in ('clean', 'clean-fsync-failure')
+    finishing = phase in ('clean', 'clean-fsync-failure', 'clean-game-lock-contention')
+    clean = finishing or phase == 'planned-drain'
     expected = 'orderly_stop' if clean else 'interrupted'
     receipt = dict(schema='campaign-receipt/9', session=SESSION, manifest_sha256=digest, outcome=expected,
         custody=dict(native_absence_verified=True, normal_native_exit_zero=True, deciding_hosts_quiescent=True,
@@ -376,15 +380,53 @@ time.sleep(float(sys.argv[2]))
             action='already_advanced', checkpoint_sha256=head['checkpoint_sha256'])
         return
     with ThreadPoolExecutor() as pool:
+        holder = None
+        release = threading.Event()
+        spawn = popen
+        if phase == 'clean-game-lock-contention':
+            game_locked = Lineage.game_locked
+            holding = threading.Event()
+
+            def hold_during_closeout():
+                with game_locked(lineage):
+                    holding.set()
+                    assert release.wait(5)
+
+            def spawn(argv, **kwargs):
+                nonlocal holder
+                child = popen(argv, **kwargs)
+                if 'tools.campaign_run' in argv:
+                    holder = pool.submit(hold_during_closeout)
+                    assert holding.wait(2)
+                return child
+
+            @contextmanager
+            def contend_at_closeout(self, timeout=0.0):
+                if (run / WATCH_TERMINAL_FILE).exists():
+                    assert timeout == guard.GAME_LOCK_WAIT_SECONDS
+                    assert holding.is_set() and not release.is_set()
+                    with pytest.raises(ValueError, match='holds the lock'):
+                        with game_locked(self):
+                            pytest.fail('Game lock was not held during close-out')
+                    threading.Timer(.12, release.set).start()
+                with game_locked(self, timeout=timeout):
+                    yield self
+
+            monkeypatch.setattr(Lineage, 'game_locked', contend_at_closeout)
         pause = None if finishing else pool.submit(request_pause)
-        terminal = guard.run_supervised(run, popen=popen, viewer_port=lambda: 12345)
+        try:
+            terminal = guard.run_supervised(run, popen=spawn, viewer_port=lambda: 12345)
+        finally:
+            release.set()
+        if holder is not None:
+            holder.result(timeout=2)
         if pause is not None:
             assert pause.result(5)[0] == 200
     bound_terminal, bound_receipt = verify_watch_terminal_on_disk(run)
     assert bound_terminal == terminal and bound_receipt == (None if phase == 'receiptless' else receipt)
     broker.shutdown.assert_called_once()
     assert not supervisor_live(run)
-    if phase == 'clean':
+    if finishing:
         assert terminal['outcome'] == 'orderly_stop'
         assert lineage.read()[0]['claim'] is None
     else:
@@ -412,27 +454,3 @@ def test_unexpected_exception_still_cleans_up_and_releases_the_supervisor_lock(t
     broker.shutdown.assert_called_once()
     assert not supervisor_live(run)
     assert not (run / 'private' / 'sleep-broker-url').exists()
-
-
-def test_close_out_waits_briefly_for_the_game_lock(tmp_path):
-    lineage = Lineage(tmp_path / '.runtime', 'survivor')
-    holding, release = threading.Event(), threading.Event()
-
-    def hold():
-        with lineage.game_locked():
-            holding.set()
-            release.wait(3)
-
-    holder = threading.Thread(target=hold)
-    holder.start()
-    try:
-        assert holding.wait(1)
-        with pytest.raises(ValueError, match='holds the lock'):
-            with lineage.game_locked():
-                pass
-        threading.Timer(.3, release.set).start()
-        with lineage.game_locked(timeout=3):
-            assert release.is_set()
-    finally:
-        release.set()
-        holder.join(2)

@@ -57,10 +57,6 @@ class SessionStore:
             CREATE TABLE session_state(singleton INTEGER PRIMARY KEY CHECK(singleton=1),
                 session TEXT NOT NULL, settled_through INTEGER NOT NULL DEFAULT 0,
                 sealed INTEGER NOT NULL DEFAULT 0);
-            CREATE TABLE resources(id INTEGER PRIMARY KEY CHECK(id=1),
-                inputs INTEGER NOT NULL DEFAULT 0, requests INTEGER NOT NULL DEFAULT 0,
-                frames INTEGER NOT NULL DEFAULT 0, bytes INTEGER NOT NULL DEFAULT 0);
-            INSERT INTO resources(id) VALUES(1);
             CREATE TABLE actors(id TEXT PRIMARY KEY,ordinal INTEGER NOT NULL UNIQUE,
                 token_hash TEXT NOT NULL UNIQUE,
                 stage TEXT NOT NULL CHECK(stage IN ('active','sealed','quiescent')));
@@ -75,7 +71,6 @@ class SessionStore:
                 created_wall REAL NOT NULL, metadata TEXT NOT NULL,bytes INTEGER NOT NULL,
                 state TEXT NOT NULL DEFAULT 'retained' CHECK(state IN ('retained','evicted')));
             CREATE INDEX idx_sources_op_seq ON sources(op_seq);
-            CREATE INDEX idx_sources_eviction ON sources(state,created_wall,op_seq);
             CREATE INDEX idx_sources_state_op_seq ON sources(state,op_seq);
             CREATE TABLE native_intents(id TEXT PRIMARY KEY,operation TEXT NOT NULL REFERENCES operations(id),
                 op_seq INTEGER NOT NULL REFERENCES operations(seq),
@@ -165,11 +160,6 @@ class SessionStore:
     def close(self) -> dict[str, Any]:
         return self.seal_and_close()
 
-    def counts(self) -> dict[str, int]:
-        with self.lock:
-            row = self.connection.execute('SELECT inputs,requests,frames,bytes FROM resources WHERE id=1').fetchone()
-            return dict(zip(('inputs', 'requests', 'frames', 'frame_bytes'), row, strict=True))
-
     def add_actor(self, identity: str, token_hash: str) -> None:
         with self.lock, self.connection:
             self.connection.execute('INSERT INTO actors VALUES(?,?,?,?)',
@@ -194,7 +184,7 @@ class SessionStore:
             return self.connection.execute(
                 'SELECT 1 FROM operations WHERE settled=0 AND actor=? LIMIT 1', (actor_id,)).fetchone() is None
 
-    def begin(self, operation: dict[str, Any], actions: object, input_count: int, *, deadline: float,
+    def begin(self, operation: dict[str, Any], actions: object, *, deadline: float,
               source_id: str | None = None) -> int | None:
         """Return the insertion sequence, or None for a duplicate (collect only)."""
         with self._immediate():
@@ -204,7 +194,6 @@ class SessionStore:
                 'INSERT INTO operations(id,actor,kind,created_wall,deadline,input_json) VALUES(?,?,?,?,?,?)',
                 (operation['operation_id'], operation['actor_id'], operation['kind'],
                  operation['created_wall'], deadline, canonical(actions)))
-            self.connection.execute('UPDATE resources SET inputs=inputs+?,requests=requests+1 WHERE id=1', (input_count,))
             if source_id is not None:
                 row = self.connection.execute('SELECT state FROM sources WHERE id=?', (source_id,)).fetchone()
                 if row != ('retained',):
@@ -438,7 +427,6 @@ class SessionStore:
                     self.connection.execute(
                         'INSERT INTO sources(id,op_seq,created_wall,metadata,bytes) VALUES(?,?,?,?,?)',
                         (identity, op_seq, metadata['received_wall'], canonical(metadata), len(png)))
-                    self.connection.execute('UPDATE resources SET frames=frames+1,bytes=bytes+? WHERE id=1', (len(png),))
                     if self.storage['pin_all_frames']:
                         self._pin('study_pin_all', 'session', identity)
                 elif self.connection.execute('SELECT state FROM sources WHERE id=?', (identity,)).fetchone() == ('evicted',):

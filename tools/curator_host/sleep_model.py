@@ -16,7 +16,7 @@ from harness.curator.proxy import MAX_RESPONSE, body_token_bound
 from harness.jsonio import canonical, strict_loads
 from tools.curator_host.providers import OPENROUTER, reported_cost_usd
 from tools.curator_host.wake_metrics import response_tokens
-from tools.spend_broker import ACTOR_HEADER, REFUSAL_HEADER, REQUEST_HEADER, validate_broker_url
+from tools.spend_broker import ACTOR_HEADER, REFUSAL_HEADER, REQUEST_HEADER, STATUS_PATH, validate_broker_url
 
 PATH = '/api/v1/chat/completions'
 SYSTEM = (
@@ -56,7 +56,8 @@ class Reply:
 
 def terminal_refusal(reason: str | None) -> bool:
     return isinstance(reason, str) and (reason.startswith('sleep_broker_refused:')
-                                        or reason in ('402', 'broker-refusal', 'broker-revoked', 'revoked', 'reserve-protected'))
+                                        or reason in ('402', 'broker-refusal', 'broker-revoked', 'revoked',
+                                                      'reserve-protected', 'claim_paused_terminal'))
 
 
 def _prompt_bound(model, wire, body):
@@ -100,6 +101,23 @@ def _proposal(result):
     return proposal
 
 
+def _status_after_cut(host, port, base, timeout):
+    """A cut can be retried only while the same capability is still live."""
+    client = http.client.HTTPConnection(host, port, timeout=min(timeout, 2.0))
+    try:
+        client.request('GET', base + STATUS_PATH)
+        response = client.getresponse()
+        if response.getheader(REFUSAL_HEADER) == 'broker-revoked':
+            return 'sleep_broker_refused:broker-revoked'
+        if response.status == 204:
+            return 'sleep_model_failed'
+    except (OSError, http.client.HTTPException):
+        pass
+    finally:
+        client.close()
+    return 'sleep_broker_refused:status-unavailable'
+
+
 def call(broker_url: str, body: bytes, *, request_id: str, actor_id: str | None = None,
          timeout: float = 120.0) -> Reply:
     host, port, base = validate_broker_url(broker_url)
@@ -107,14 +125,17 @@ def call(broker_url: str, body: bytes, *, request_id: str, actor_id: str | None 
     if actor_id is not None:
         headers[ACTOR_HEADER] = actor_id
     client = http.client.HTTPConnection(host, port, timeout=timeout)
+    status = None
     try:
         client.request('POST', base + PATH, body, headers)
         response = client.getresponse()
-        raw = response.read(MAX_RESPONSE + 1)
         status = response.status
         refusal = response.getheader(REFUSAL_HEADER)
+        raw = response.read(MAX_RESPONSE + 1)
     except (OSError, http.client.HTTPException):
-        return Reply(None, None, 'sleep_model_failed')
+        client.close()
+        reason = 'sleep_model_failed' if status is None else _status_after_cut(host, port, base, timeout)
+        return Reply(None, None, reason, status)
     finally:
         client.close()
     if refusal is None and raw:

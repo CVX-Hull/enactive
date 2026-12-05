@@ -482,7 +482,7 @@ def build_store(run: Path, traces: list[Trace]) -> None:
             record = dict(schema='computer-operation/2', operation_id=opid(name), session=SESSION, actor_id=trace.actor,
                 kind='input', status='completed', created_wall=BASE, deadline_monotonic=1e9, receipts=[], source=None,
                 remaining={}, reason='fixture', handoff=None)
-            SEQ[name] = store.begin(record, [dict(type='key', key='e', modifiers=[])], 1, deadline=1e9)
+            SEQ[name] = store.begin(record, [dict(type='key', key='e', modifiers=[])], deadline=1e9)
             native = hashlib.sha256(name.encode()).hexdigest()[32:]
             store.native_intent(opid(name), native)
             store.native_result(native, dict(schema='computer-receipt/2', id=native, session=SESSION, disposition='delivered',

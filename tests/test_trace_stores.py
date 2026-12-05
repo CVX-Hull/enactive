@@ -54,7 +54,7 @@ class Run:
         identity = f'op-{self.count}'
         self.wall += 1
         seq = self.store.begin(dict(operation_id=identity, actor_id=actor_id, kind='observe',
-                                    created_wall=self.wall if wall is None else wall), [], 0, deadline=1e12)
+                                    created_wall=self.wall if wall is None else wall), [], deadline=1e12)
         source_id = None
         if frame:
             source_id = f'{self.session}-{self.count}'

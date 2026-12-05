@@ -8,6 +8,7 @@ import time
 
 import pytest
 
+from harness.computer import store as store_module
 from harness.computer.protocol import OPERATION_SCHEMA, ControlError, read_json
 from harness.computer.store import (
     STORE_CLOSING_MARKER, STORE_READ_LOCK, STORE_SCHEMA, STORE_USER_VERSION, WAL_JOURNAL_SIZE_LIMIT,
@@ -40,7 +41,7 @@ def begin(store, n, *, created=100):
     operation = dict(schema=OPERATION_SCHEMA, operation_id=f'{n:032x}', session=SESSION,
                      actor_id=ACTOR, kind='observe', created_wall=created, receipts=[], source=None,
                      storage=store.storage, reason='', handoff=None)
-    operation['seq'] = store.begin(operation, [], 0, deadline=500.)
+    operation['seq'] = store.begin(operation, [], deadline=500.)
     return operation
 
 
@@ -66,6 +67,8 @@ def test_v2_schema_ordinals_and_sqlite_configuration(make_store):
         'storage': '{"floor_bytes":0,"finish_bytes":0,"recent_frame_seconds":10,"pin_all_frames":false}',
     }
     assert STORE_USER_VERSION == db.execute('PRAGMA user_version').fetchone()[0] == 2
+    assert db.execute("SELECT name FROM sqlite_master WHERE name IN ('resources', 'idx_sources_eviction')").fetchall() == []
+    assert db.execute("SELECT name FROM sqlite_master WHERE name='idx_sources_state_op_seq'").fetchone() is not None
     for pragma, value in [('foreign_keys', 1), ('journal_mode', 'wal'), ('synchronous', 2),
                           ('journal_size_limit', WAL_JOURNAL_SIZE_LIMIT),
                           ('wal_autocheckpoint', 1000), ('busy_timeout', 250)]:
@@ -260,10 +263,11 @@ def test_pressure_between_floor_and_finish_evicts_before_requesting_finish_up(ma
     assert read_finish_up_request(store.directory, SESSION) is None
 
 
-def test_exhausted_eviction_requests_finish_up_once_and_reuses_it(make_store):
+def test_exhausted_eviction_requests_finish_up_once_and_reuses_it(make_store, monkeypatch):
     store = make_store(floor_bytes=1, finish_bytes=100)
     first = store.evict_oldest_unpinned(200, free_bytes_fn=lambda _: 50)['finish_up_id']
     assert first == read_finish_up_request(store.directory, SESSION)['finish_up_id']
+    monkeypatch.setattr(store_module, 'request_finish_up', lambda *_args, **_kwargs: pytest.fail('Finish-up requested twice'))
     assert store.evict_oldest_unpinned(201, free_bytes_fn=lambda _: 50)['finish_up_id'] == first
 
 

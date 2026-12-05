@@ -25,7 +25,7 @@ from harness.watch_terminal import list_actor_dirs
 ROOT = Path(__file__).resolve().parents[1]
 STATIC = ('manifest.json', 'prompt.txt', 'context.txt', 'route.json', 'target.json', 'mcp-template.json',
           'working-state.json', 'started.json', 'ready.json', 'watch-start.json')
-COPIED_TABLES = ('metadata', 'resources', 'actors', 'sources', 'issued_sources')
+COPIED_TABLES = ('metadata', 'actors', 'sources', 'issued_sources')
 
 def trace_lines(source: Path) -> list[tuple[float, Path, str]]:
     """Every host trace line with its wall time and the actor file it belongs to."""

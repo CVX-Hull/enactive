@@ -3,21 +3,32 @@ from decimal import Decimal
 
 import pytest
 
-from harness.curator.proxy import Price, canonical_bytes, is_sse_semantic_event, usage_of
+from harness.curator.proxy import Price, canonical_bytes, sse_event_kind, usage_of
 
 
-@pytest.mark.parametrize(('line', 'semantic'), [
-    (b'data: {"content":"ok"}\r', True),
-    (b'data: [DONE]', True),
-    (b': PROCESSING', False),
-    (b'\r\n', False),
-    (b'data: \t', False),
-    (b'id: 23', False),
-    (b'event: message', False),
-    (b'retry: 100', False),
+@pytest.mark.parametrize(('frame', 'kind'), [
+    (b'data: {"content":"ok"}\r\n\r\n', 'progress'),
+    (b'data: {"choices": [\ndata: {"delta":{"content":"ok"}}]}\n\n', 'progress'),
+    (b'data: {"choices":[{"delta":{"reasoning_content":"think"}}]}\n\n', 'progress'),
+    (b'data: {"choices":[{"delta":{"tool_calls":[{"function":{"arguments":"x"}}]}}]}\n\n', 'progress'),
+    (b'data: {"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"{"}}\n\n', 'progress'),
+    (b'data: {"choices":[{"finish_reason":"stop","delta":{}}]}\n\n', 'complete'),
+    (b'data: [DONE]\n\n', 'complete'),
+    (b'data: {"type":"message_stop"}\n\n', 'complete'),
+    (b'data: {"error":{"code":429}}\n\n', 'error'),
+    (b'event: error\ndata: failure\n\n', 'error'),
+    (b'data: {"choices":[]}\n\n', None),
+    (b'data: {"choices":[{"delta":{"role":"assistant","content":""}}]}\n\n', None),
+    (b'data: {"usage":{"output_tokens":12}}\n\n', None),
+    (b': PROCESSING\n\n', None),
+    (b'\r\n', None),
+    (b'data: \t\n\n', None),
+    (b'id: 23\n\n', None),
+    (b'event: message\n\n', None),
+    (b'retry: 100\n\n', None),
 ])
-def test_only_nonempty_sse_data_is_semantic_progress(line, semantic):
-    assert is_sse_semantic_event(line) is semantic
+def test_only_model_output_completion_and_errors_advance_semantic_progress(frame, kind):
+    assert sse_event_kind(frame) == kind
 
 
 def test_json_bytes_are_canonical():

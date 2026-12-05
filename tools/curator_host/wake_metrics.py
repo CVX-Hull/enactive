@@ -5,10 +5,13 @@ newline-terminated line. A segment therefore costs what it appended, never a re-
 """
 from __future__ import annotations
 
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
+import sqlite3
 
 from harness.jsonio import strict_loads
+from harness.trace import snapshot
 from harness.trace.projection import _result
 from harness.watch_terminal import actor_id_ordinal
 
@@ -87,14 +90,27 @@ def advance(state: dict, traces: dict[str, Path], *, below_attempt: int | None =
     return delta
 
 
-def closed_attempts(path, offset, operations, state, *, actor_ended, expected_host, session):
+def _already_settled(run, actor, ids, page_start):
+    """Check only IDs absent from the new page against the indexed original operations."""
+    with snapshot.admitted(run):
+        uri = (run / snapshot.STORE).resolve().as_uri() + '?mode=ro'
+        with closing(sqlite3.connect(uri, uri=True, timeout=snapshot.TRANSACTION_BOUND_SECONDS)) as db:
+            for identity in ids:
+                if db.execute('SELECT 1 FROM operations WHERE id=? AND actor=? AND seq<? AND settled=1',
+                              (identity, actor, page_start)).fetchone() is None:
+                    return False
+    return True
+
+
+def closed_attempts(run, path, offset, operations, state, *, actor_ended, expected_host, session):
     """Fold complete foreground request batches whose computer results have all settled.
 
     A subsequent foreground start or the host's settlement closes the batch. Response completion
     alone cannot close it because the host dispatches the response's tools afterward.
     """
     seq_by_id = {row['id']: row['seq'] for row in operations}
-    end = operations[0]['seq'] - 1
+    page_start = operations[0]['seq']
+    end = page_start - 1
     if not path.is_file() or path.is_symlink():
         return end, offset
     actor = operations[0]['actor']
@@ -108,13 +124,17 @@ def closed_attempts(path, offset, operations, state, *, actor_ended, expected_ho
         if request is None:
             safe_offset = position
             return True
-        if response is None or answered - seq_by_id.keys():
+        if response is None:
+            return False
+        previously_claimed = answered - seq_by_id.keys()
+        if previously_claimed and not _already_settled(run, actor, previously_claimed, page_start):
             return False
         counted = count_fields(response.get('usage') if response.get('usage_available') is True else None, FOREGROUND)
         state['tokens'] += counted or 0
         state['attempts'] += 1
         state['complete'] &= counted is not None
-        end = max(end, *(seq_by_id[identity] for identity in answered)) if answered else end
+        for identity in answered & seq_by_id.keys():
+            end = max(end, seq_by_id[identity])
         safe_offset = position
         return True
 

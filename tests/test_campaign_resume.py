@@ -226,6 +226,14 @@ def test_advance_cli_refuses_ineligible_terminal_and_exposes_command(tmp_path, l
     assert json.loads(capsys.readouterr().out)['action'] == 'advanced'
 
 
+def test_advance_cli_refuses_a_live_supervisor_before_reading_the_terminal(tmp_path, launched):
+    lineage, run = launched
+    with lineage_head.hold_supervisor_live(run):
+        with pytest.raises(ValueError, match='supervisor-live.lock'):
+            resume.advance_deferred_cli(run, root=tmp_path)
+    assert lineage.read()[0]['claim']['state'] == 'active'
+
+
 def test_recover_cli_clears_pre_spawn_active_claim_but_not_a_live_supervisor(tmp_path, launched):
     lineage, run = launched
     with lineage_head.hold_supervisor_live(run):

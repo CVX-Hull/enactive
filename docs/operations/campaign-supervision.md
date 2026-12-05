@@ -210,6 +210,10 @@ only on groups created by those exact launches. Keep-awake is process-scoped.
 Cleanup errors stay visible; arbitrary OS hangs, abrupt supervisor death and
 native application responsiveness remain limits.
 
+| Close-out state | Recovery |
+| --- | --- |
+| Verified clean terminal with deferred lineage advancement | The supervisor waits briefly for the game lock after publishing the terminal. If advancement still fails, the terminal and receipt remain available and the claim stays active. Once the supervisor exits and the game lock is free, use [campaign resume advance](campaign-run.md#clean-stop-resume) to verify the evidence and advance the checkpoint. |
+
 Generic stopping needs no Save, model reply or normal native exit. The player
 chooses ordinary actions. Persistence, native exit, host settlement, supervision
 coverage and owned absence stay distinct. Fencing inputs does not pause a live

@@ -566,16 +566,16 @@ the [first actor's closure note](../contracts/player-host.md#request-stability-a
 This addresses [R-REPEATED-INPUT and R-SAVE-LOSS](../risks.md#operating-risks) at the
 cost of an inventory recheck and one package-bound launch claim per checkpoint.
 
-Use `python -m tools.campaign_resume abandon --package SUCCESSOR` to release a
-claim after a failed preparation or a zero-actor launch. The command holds both
-locks and archives the original claim, any launch marker, and a disposition with
-its time, reason and evidence digest. An unstarted package must have no launch
-marker, `started.json`, `session.sqlite3` or `native-process.json`.
-A zero-actor launch requires a sealed receipt that proves native absence,
-quiescent deciding hosts and revoked input authority, and a live userdir that
-matches the parent inventory byte for byte, even if launch failed before its
-marker was written.
-After abandonment, prepare a fresh successor from the same parent head.
+| Command | When to use it and what it verifies |
+| --- | --- |
+| `python -m tools.campaign_resume abandon --package SUCCESSOR` | Release an active claim after a verified `failed_pre_actor` terminal. Refuses a different terminal outcome or evidence that contradicts zero-actor close-out. |
+| `python -m tools.campaign_resume recover --package PACKAGE` | Clear a stranded `starting` claim or an `active` claim left before spawn. Refuses a held `supervisor-live.lock`, listening gateway or published viewer ports, and evidence of spawn, actors or Pause when recovering an unpublished terminal. |
+| `python -m tools.campaign_resume advance --run RUN` | Complete deferred checkpoint advancement after a verified `completed` or `orderly_stop` terminal. Refuses while the supervisor holds `supervisor-live.lock`, or if terminal, receipt, driver or Board evidence fails verification. Repeating the command for the current checkpoint returns `already_advanced`. |
+
+All three commands refuse while the shared game lock is held. The supervisor holds
+`supervisor-live.lock` for its full run lifetime. The lock file may remain after
+exit. After abandonment or pre-spawn recovery, prepare a fresh package against the
+current lineage head.
 
 For supervised play, supply `--curator-runner` exactly when the package freezes a
 curator runner. The supplied configuration must match the frozen
@@ -617,3 +617,12 @@ the finish-up reserve is checked against the limit for every new hold.
 This addresses [R-OVERSPEND](../risks.md#operating-risks) with one durable spend
 transaction per reservation or close-out, plus conservative pending exposure
 when the close-out cannot be verified.
+
+#### Provider-reported cost
+
+For OpenRouter, the adapter reads `cost` and
+`cost_details.upstream_inference_cost` from each usage record. With
+`is_byok: true`, both amounts are required and the adapter adds them. Otherwise,
+it uses the larger available amount. The largest usable charge across the
+response counts, including a charge received before a cutoff.
+[Billing adapter](../../tools/curator_host/providers.py)

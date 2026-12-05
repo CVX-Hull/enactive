@@ -43,7 +43,7 @@ def _make_closed_run(root: Path, name: str, *, session=SESSION, world='world', l
         actor = f'actor-{seq + 8}'
         store.add_actor(actor, f'{seq:064x}')
         op = dict(operation_id=f'{seq:032x}', actor_id=actor, kind='observe', created_wall=100.0 - seq)
-        assert store.begin(op, [], 0, deadline=200.0) == seq
+        assert store.begin(op, [], deadline=200.0) == seq
         source_id = f'{session}-{seq}'
         metadata = dict(
             schema='computer-source/1', source_id=source_id, session=session, capture_id=seq,

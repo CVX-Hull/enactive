@@ -20,7 +20,7 @@ from harness.player.journal import Journal
 from harness.player_mcp import StopRequests, make_server, run
 from harness.player_view import UnsupportedResult, actor_error, actor_result, short_result
 from tests.player_service_fixture import write_empty_knowledge
-from test_computer_runtime import make_runtime, key
+from test_computer_runtime import counts, make_runtime, key
 
 
 OPAQUE = dict(remaining={'requests': 987654}, deadline_monotonic=123456,
@@ -47,7 +47,7 @@ def test_direct_collection_handoff_and_accounting_stay_original(service):
     app, runtime, channel, actor = service
     raw = call(app, actor, 'computer_input', {'actions': [key()]})
     original = copy.deepcopy(raw)
-    counts = runtime.store.counts()
+    before = counts(runtime.store)
     view = actor_result(raw)
     assert view['schema'] == 'player-computer-operation/2'
     assert 'remaining' not in view and 'deadline_monotonic' not in view
@@ -58,7 +58,7 @@ def test_direct_collection_handoff_and_accounting_stay_original(service):
     collected = call(app, actor, 'computer_result', {'operation_id': raw['operation_id']})
     assert actor_result(collected) == view
     assert raw == original and runtime.store.operation(raw['operation_id']) == original
-    assert runtime.store.counts() == counts
+    assert counts(runtime.store) == before
     assert [item[0] for item in channel.calls] == ['input', 'observe']
     handoff = call(app, actor, 'player_handoff', {'summary': 'unfinished'})
     assert actor_result(handoff)['handoff'] == handoff['handoff']
@@ -71,7 +71,7 @@ def test_malformed_collection_id_keeps_repairable_feedback_without_computer_call
         call(app,actor,'computer_result',{'operation_id':'typo'})
     view=actor_result(dict(schema='player-error/1',error='ControlError',reason=str(failure.value),submission='rejected'))
     assert view['reason']=='Operation ID must be 32 lowercase hexadecimal characters'
-    assert view['input_replayed'] is False and channel.calls==[] and runtime.store.counts()['inputs']==0
+    assert view['input_replayed'] is False and channel.calls==[] and counts(runtime.store)['inputs']==0
 
 
 def test_controller_diagnostics_are_bounded_but_native_receipts_are_exact(service):
@@ -96,13 +96,13 @@ def test_controller_diagnostics_are_bounded_but_native_receipts_are_exact(servic
     # projection never rewrites its terminal status or sends input again.
     late_receipt = dict(native, disposition='delivered', emitted_events=2)
     channel.late[native['id']] = (late_receipt, None)
-    counts = runtime.store.counts()
+    before = counts(runtime.store)
     collected = call(app, actor, 'computer_result', {'operation_id': raw['operation_id']})
     late_view = actor_result(collected)
     assert late_view['status'] == 'unknown'
     assert [r['schema'] for r in late_view['receipts']] == ['computer-transport/2', 'computer-receipt/2']
     assert late_view['receipts'][-1] == late_receipt
-    assert runtime.store.counts() == counts
+    assert counts(runtime.store) == before
     with pytest.raises(ValueError):
         call(app, actor, 'computer_input', {'actions': [key()]})
     assert len(channel.calls) == 1

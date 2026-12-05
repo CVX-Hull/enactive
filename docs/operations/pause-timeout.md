@@ -41,7 +41,7 @@ For a planned stop, request finish-up on the active admission while it still has
 time and budget within its frozen limits.
 
 ```sh
-python -m tools.campaign_resume request-stop --run .runtime/computer-sessions/RUN --reason "Ready to stop"
+python -m tools.campaign_resume request-finish-up --run .runtime/computer-sessions/RUN --reason "Ready to stop"
 ```
 
 The one-shot request uses the existing orderly-stop control. The deciding

@@ -235,7 +235,7 @@ class _Writer:
                          actor_id=self.actor['id'], kind='input', status='pending', created_wall=time.time(),
                          deadline_monotonic=time.monotonic() + 15, receipts=[], source=None, remaining={},
                          reason='Original operation in progress', handoff=None)
-        seq = self.call('begin', operation, actions, 1, deadline=operation['deadline_monotonic'])
+        seq = self.call('begin', operation, actions, deadline=operation['deadline_monotonic'])
         native = f'{seq:032x}'
         self.natives[operation['operation_id']] = native
         self.call('native_intent', operation['operation_id'], native)
@@ -286,7 +286,7 @@ class _Writer:
                          actor_id=self.actor['id'], kind='handoff', status='sealed', created_wall=time.time(),
                          deadline_monotonic=time.monotonic() + 15, receipts=[], source=None, remaining={},
                          reason='Actor sealed', handoff=None)
-        self.call('begin', operation, None, 0, deadline=operation['deadline_monotonic'])
+        self.call('begin', operation, None, deadline=operation['deadline_monotonic'])
         self.call('finish', operation, seal_actor=True)
         self.log(self.result(call, 'player_handoff', operation))
         self.log(dict(type='settled', ok=True, reason='handoff'))

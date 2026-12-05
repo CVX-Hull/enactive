@@ -364,7 +364,8 @@ class Sleep:
             offset = row['offset'] if row else 0
             path = self.evidence_dir/actor/'host.jsonl'
             end, offset = wake_metrics.closed_attempts(
-                path, offset, operations, wake, actor_ended=actor in ended, expected_host=LIVE_HOST, session=self.session)
+                self.run, path, offset, operations, wake,
+                actor_ended=actor in ended, expected_host=LIVE_HOST, session=self.session)
             wake['offsets'] = {actor: offset}
             db.execute('DELETE FROM wake_offsets WHERE actor!=?', (actor,))
             observations = wake_metrics.operation_evidence(
@@ -504,14 +505,20 @@ class Sleep:
         summary['broker_request_id'] = attempt
         reply = sleep_model.call(self.broker_url, body, request_id=attempt, timeout=self.settings.timeout_seconds)
         summary['spend_usd'] = reply.spend_usd
+        failure = reply.failure
+        if failure == 'sleep_model_failed':
+            head, _ = self.lineage.read()
+            claim = head['claim']
+            if claim and claim['claim_id'] == binding.claim_id and claim['state'] == 'paused_terminal':
+                failure = 'claim_paused_terminal'
         with self.state.locked(binding.claim_id) as db:
             self._renew(db, segment)
             tokens = bound if reply.tokens is None else reply.tokens
             settle_attempt(db, attempt, tokens, reply.tokens is not None, 'answered')
-            if sleep_model.terminal_refusal(reply.failure):
+            if sleep_model.terminal_refusal(failure):
                 db.execute("UPDATE attempts SET phase='done' WHERE id=?", (attempt,))
-                finish_segment(db, segment.segment_id, 'failed', reply.failure)
-        return attempt, reply.candidate, reply.failure
+                finish_segment(db, segment.segment_id, 'failed', failure)
+        return attempt, reply.candidate, failure
 
     def _finish(self, binding, segment, attempt, disposition, reason):
         """Settle the owned lease once. Broker refusal consumes its range."""

@@ -49,6 +49,21 @@ def test_create_writes_schema_two_wal_and_canonical_money(tmp_path):
             'envelopes', 'holds', 'rate_breakers'}
 
 
+def test_totals_and_admission_preserve_usd_digits_beyond_default_decimal_precision(tmp_path):
+    tiny = '0.' + '0' * 40 + '1'
+    limit = '1.' + '0' * 40 + '1'
+    ledger = make(tmp_path, limit, '0')
+    first = hold(ledger, 'curator', '1')
+    second = hold(ledger, 'curator', tiny)
+    assert first.admitted and second.admitted
+    assert totals(ledger)['active_holds'] == limit
+    assert hold(ledger, 'curator', tiny).code == 'envelope-exhausted'
+    for decision, amount in ((first, '1'), (second, tiny)):
+        ledger.mark_dispatched(decision.hold_id)
+        ledger.settle_hold(decision.hold_id, Decimal(amount))
+    assert totals(ledger) == dict(tracked_spend=limit, active_holds='0', finish_spent_or_held='0')
+
+
 @pytest.mark.parametrize('bad', ['0\n', '01', '1.0', '+1', '1e-3', 1, 1.5, '', ' 1', '-1', '.5'])
 def test_money_must_be_canonical_exact_decimal_text(tmp_path, bad):
     with pytest.raises(ValueError):

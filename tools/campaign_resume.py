@@ -334,7 +334,11 @@ def recover_pre_spawn_cli(package: Path, *, root: Path = ROOT) -> dict:
 
 def advance_deferred_cli(run: Path, *, root: Path = ROOT) -> dict:
     """Retry clean advancement from the verified durable terminal; idempotent once advanced."""
+    from tools.lineage_head import supervisor_live
+
     run = _project_path(run, root / SESSIONS)
+    if supervisor_live(run):
+        raise ValueError('Cannot advance while the supervisor holds supervisor-live.lock')
     profile, digest = _read_profile(run)
     lineage = _selected_lineage(run, profile, root)
     binding = dict(expected_session=profile['session'], expected_claim_id=profile['lineage']['claim_id'],

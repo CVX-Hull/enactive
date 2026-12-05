@@ -178,9 +178,42 @@ def inline_images(request: object):
             stack.extend(v for k, v in item.items() if k not in OPAQUE)
 
 
-def is_sse_semantic_event(line: bytes) -> bool:
-    """Only SSE data with a payload advances the semantic idle clock."""
-    return line.startswith(b'data:') and bool(line[5:].strip())
+def sse_event_kind(frame: bytes) -> str | None:
+    """Classify a complete SSE event. Role, usage and heartbeat frames carry no model progress."""
+    event_name = next((line[6:].strip() for line in reversed(frame.splitlines()) if line.startswith(b'event:')), None)
+    if event_name == b'error':
+        return 'error'
+    if event_name == b'message_stop':
+        return 'complete'
+    document = next(_sse_documents(frame), b'')
+    if document.strip() == b'[DONE]':
+        return 'complete'
+    event = next(response_events(document, strict=True), None)
+    if event is None:
+        return None
+    if event.get('error') is not None or event.get('type') == 'error':
+        return 'error'
+    if event.get('finish_reason') or event.get('type') == 'message_stop':
+        return 'complete'
+    choices = event.get('choices')
+    choices = [choice for choice in choices if isinstance(choice, dict)] if isinstance(choices, list) else []
+    if any(choice.get('finish_reason') for choice in choices):
+        return 'complete'
+    delta = event.get('delta')
+    if isinstance(delta, dict) and delta.get('stop_reason'):
+        return 'complete'
+    blocks = [event, delta, event.get('content_block'), *choices]
+    blocks.extend(choice.get(key) for choice in choices for key in ('delta', 'message'))
+    for block in blocks:
+        if not isinstance(block, dict):
+            continue
+        if any(block.get(key) for key in ('text', 'content', 'thinking', 'reasoning', 'reasoning_content',
+                                         'reasoning_details', 'tool_calls', 'partial_json')):
+            return 'progress'
+        if block.get('type') == 'tool_use' and block.get('name'):
+            return 'progress'
+    return None
+
 
 def body_token_bound(_model: str, body: bytes, request: object) -> int:
     return len(body) + sum(IMAGE_TOKENS - len(data) for data in inline_images(request))
