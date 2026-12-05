@@ -6,7 +6,11 @@ from typing import Any
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError
 
+from harness.computer.protocol import source
 from harness.jsonio import canonical as _canonical, strict_loads
+
+
+OPERATION_SCHEMA = 'player-computer-operation/2'
 
 
 class PlayerError(ValueError):
@@ -89,3 +93,9 @@ def common_arguments(args: object) -> tuple[dict, str, list[str]]:
         raise PlayerError('Intent must be nonempty one-line text within 512 characters')
     cites = references(args.get('cites', []))
     return {k:v for k,v in args.items() if k not in {'intent', 'cites'}}, intent, cites
+
+
+def operation_source(value: object) -> None:
+    if type(value) is not dict or value.get('state') not in ('retained', 'evicted', 'missing'):
+        raise PlayerError('Unsupported operation source availability')
+    source({key: item for key, item in value.items() if key != 'state'})

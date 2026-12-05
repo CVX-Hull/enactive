@@ -5,7 +5,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from tests import player_service_fixture as fixture
 
-knowledge = Path(sys.argv.pop(1))
-application = fixture.Application
-fixture.Application = lambda *args, **kwargs: application(*args, **dict(kwargs, knowledge=knowledge))
+knowledge = sys.argv.pop(1)
+if knowledge != '-':
+    sys.argv.extend(['--knowledge', knowledge])
 fixture.main()

@@ -1,4 +1,4 @@
-"""`delivered-knowledge/5` reader, `player-knowledge/5` reads/compact queries and `bm25_1hop` ranking (#937, #950).
+"""`delivered-knowledge/6` reader, `player-knowledge/5` reads/compact queries and `bm25_1hop` ranking (#937, #950).
 
 Gate 1's Python half loads the shared reader fixtures; Gate 9 replays the #924 queries on test-only projections of
 the sealed `#896-b v91` and `#889 v17` files when the main checkout's evidence store holds them, and synthetic
@@ -44,7 +44,7 @@ FULL = SHARED / 'valid' / 'full-graph-and-history.json'
 
 
 def position(step: int, session: str = 's01') -> dict:
-    return dict(session=session, actor='001', step=step, order=[1, '001', step])
+    return dict(session=session, actor='actor-1', step=step, order=[1, 1, step])
 
 
 def flags(**fields) -> dict:
@@ -67,7 +67,7 @@ def fact(identity: str, text: str, subject: str | None = None, *, step: int = 1,
 
 
 def document(articles: list[dict], facts: list[dict], history: dict | None = None, version: str = 'v1') -> dict:
-    """A closed `delivered-knowledge/5` file; backlinks and `cited_by_articles` are derived as the exporter does."""
+    """A closed `delivered-knowledge/6` file; backlinks and `cited_by_articles` are derived as the exporter does."""
     articles, facts = copy.deepcopy(articles), copy.deepcopy(facts)
     records = {r['id']: r for r in articles + facts}
     for record in articles + facts:
@@ -92,23 +92,49 @@ def ids(result: dict) -> list[str]:
     return [r['id'] for r in result['records']]
 
 
+def current_fixture(value):
+    """Project frozen /5 test data into current input for the reader oracle."""
+    if isinstance(value, list):
+        return [current_fixture(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    result = {key: current_fixture(item) for key, item in value.items()}
+    if result.get('schema') == 'delivered-knowledge/5':
+        result['schema'] = SCHEMA
+    order = result.get('order')
+    if isinstance(order, list) and len(order) == 3 and isinstance(order[1], str) and order[1].isdigit():
+        order[1] = int(order[1])
+        for index in (0, 2):
+            if isinstance(order[index], float) and order[index].is_integer() and 1 <= order[index] <= MAX_SAFE_INT:
+                order[index] = int(order[index])
+    return result
+
+
+def fixture_value(path):
+    return current_fixture(json.loads(path.read_text()))
+
+
+def fixture_knowledge(path=FULL):
+    return Knowledge.from_dict(fixture_value(path), str(path))
+
+
 # Gate 1, Python half: the shared reader fixtures, which `tools/player_host/knowledge.mjs` loads too.
 
 @pytest.mark.parametrize('path', sorted((SHARED / 'valid').glob('*.json')) + [SHARED / 'valid' / 'empty.json'],
                          ids=lambda p: p.name)
 def test_every_shared_valid_fixture_is_accepted(path):
-    knowledge = Knowledge(path)
+    knowledge = fixture_knowledge(path)
     assert knowledge.value['schema'] == SCHEMA
 
 
 @pytest.mark.parametrize('path', sorted((SHARED / 'invalid').glob('*.json')), ids=lambda p: p.name)
 def test_every_shared_invalid_fixture_is_refused(path):
     with pytest.raises(PlayerError, match='unsupported delivered knowledge'):
-        Knowledge(path)
+        fixture_knowledge(path)
 
 
 def test_the_empty_file_is_exact_and_the_fixture_directories_are_populated():
-    assert Knowledge.from_dict(empty()).value == json.loads((SHARED / 'valid' / 'empty.json').read_text())
+    assert Knowledge.from_dict(empty()).value == fixture_value(SHARED / 'valid' / 'empty.json')
     assert len(list((SHARED / 'valid').glob('*.json'))) >= 5 and len(list((SHARED / 'invalid').glob('*.json'))) >= 25
 
 
@@ -217,7 +243,7 @@ def test_shadows_and_conflicts_that_disagree_with_the_classification_are_refused
 
 
 def test_the_full_graph_fixture_refuses_a_cleared_shadow():
-    value = json.loads(FULL.read_text())
+    value = fixture_value(FULL)
     Knowledge.from_dict(value)
     next(f for f in value['facts'] if f['id'] == 'fire-rule')['shadowed_by'] = []
     with pytest.raises(PlayerError, match='unsupported delivered knowledge'):
@@ -293,7 +319,7 @@ def test_safe_integer_version_revision_and_step_guards_avoid_int_str_limit():
     base = document([article('guide', 'Guide', 'Lead.', ('Claim.', ['fact-a']))], [fact('fact-a', 'A claim.')])
     base['coverage'] = dict(schema='curator-coverage/2', session='s01', actor='001', last_step=0.0)
     base['facts'][0]['seen']['step'] = float(MAX_SAFE_INT)
-    base['facts'][0]['seen']['order'] = [0.0, '001', float(MAX_SAFE_INT)]
+    base['facts'][0]['seen']['order'] = [1, 1, MAX_SAFE_INT]
     Knowledge.from_dict(base)
     for bad in (True, False, -1, -1.0, 1.5, float('nan'), float('inf'), MAX_SAFE_INT + 1, float(MAX_SAFE_INT + 1)):
         for mut in (
@@ -317,7 +343,7 @@ def read(knowledge: Knowledge, identity: str, **options) -> tuple[str, str | Non
 
 
 def test_every_resolution_on_the_shared_full_graph_fixture():
-    knowledge = Knowledge(FULL)
+    knowledge = fixture_knowledge()
     assert RESULT == 'player-knowledge/5'
     assert read(knowledge, 'camp-water') == ('current', None, ['camp-water'])
     assert read(knowledge, 'boil-water') == ('current', None, ['boil-water'])
@@ -342,7 +368,7 @@ def test_every_resolution_on_the_shared_full_graph_fixture():
 
 @pytest.mark.parametrize('by', ['id', 'any'])
 def test_state_key_read_resolves_every_current_reading_before_title_lookup(by):
-    value = json.loads(FULL.read_text())
+    value = fixture_value(FULL)
     value['articles'][0]['title'] = 'shelter-tank'
     knowledge = Knowledge.from_dict(value)
     result = knowledge.read('shelter-tank', by=by)
@@ -354,7 +380,7 @@ def test_state_key_read_resolves_every_current_reading_before_title_lookup(by):
 
 
 def test_graph_expands_state_key_dependencies_and_ignores_contradicts():
-    knowledge = Knowledge(FULL)
+    knowledge = fixture_knowledge()
     positions = {record['id']: i for i, record in enumerate(knowledge.records)}
     readings = [positions['tank-full'], positions['tank-empty']]
     neighbours = _graph(knowledge.records, positions, {'shelter-tank': readings})
@@ -367,7 +393,7 @@ def test_graph_expands_state_key_dependencies_and_ignores_contradicts():
 
 
 def test_query_filters_shadowed_records_and_keeps_current_contested_readings():
-    knowledge = Knowledge(FULL)
+    knowledge = fixture_knowledge()
     assert 'fire-rule' not in ids(knowledge.query('reliably'))
     result = knowledge.query('fire shelter tank')
     assert 'fire-rule' not in ids(result)
@@ -447,13 +473,13 @@ def test_an_identifier_wins_over_an_equal_title_and_by_id_never_falls_back_to_a_
 
 
 def test_read_records_are_closed_delivered_copies():
-    knowledge = Knowledge(FULL)
+    knowledge = fixture_knowledge()
     record = knowledge.read('camp-water')['records'][0]
     assert record == knowledge.value['articles'][0] and 'status' not in record and 'resolved_from' not in record
     record['title'] = 'changed'
     knowledge.read('broad-fire-claim')['records'][0]['text'] = 'changed'
     assert knowledge.read('camp-water')['records'][0]['title'] == 'Camp water'
-    assert knowledge.value == json.loads(FULL.read_text())
+    assert knowledge.value == fixture_value(FULL)
 
 
 # `bm25_1hop` ranking: synthetic corpora that always run.
@@ -652,7 +678,7 @@ def test_terms_fold_case_punctuation_and_one_regular_inflection_alike_for_query_
 
 def test_the_read_tool_takes_an_optional_by_and_the_application_passes_it(tmp_path):
     # `actor_result` rejects a revision read newer than the returned article's own revision.
-    newer_rev = dict(Knowledge(FULL).read('article-camp@v1'), version='v3', identity='article-camp@v2',
+    newer_rev = dict(fixture_knowledge().read('article-camp@v1'), version='v3', identity='article-camp@v2',
                      resolved_from='article-camp@v2')
     with pytest.raises(UnsupportedResult):
         actor_result(newer_rev)
@@ -663,7 +689,9 @@ def test_the_read_tool_takes_an_optional_by_and_the_application_passes_it(tmp_pa
     assert 'compact hits' in query_desc and 'player_knowledge_read' in query_desc
     runtime, _, actor = make_runtime(tmp_path)
     journal = Journal(tmp_path / 'player.sqlite3')
-    app = Application(runtime, journal, tmp_path / 'contexts', knowledge=FULL)
+    delivered = tmp_path / 'delivered-knowledge.json'
+    delivered.write_text(json.dumps(fixture_value(FULL)))
+    app = Application(runtime, journal, tmp_path / 'contexts', knowledge=delivered)
     try:
         def call(name, **args):
             return app.call(actor['token'], name, dict(args, intent='look up knowledge'), uuid.uuid4().hex)[0]
@@ -685,11 +713,11 @@ def test_the_read_tool_takes_an_optional_by_and_the_application_passes_it(tmp_pa
 
 
 def test_the_player_view_projects_only_the_current_knowledge_result():
-    knowledge = Knowledge(FULL)
+    knowledge = fixture_knowledge()
     for result in (knowledge.read('old-water-fact'), knowledge.read('unicorn'), knowledge.query('camp water')):
         assert actor_result(result) == result
     for fixture_name in ('read-state-key.json', 'query-compact-hits.json'):
-        fixture = json.loads((PLAYER_FIXTURES / fixture_name).read_text())
+        fixture = fixture_value(PLAYER_FIXTURES / fixture_name)
         assert actor_result(fixture) == fixture
     for bad in (dict(knowledge.read('camp-water'), schema='player-knowledge/1'),
                 dict(knowledge.read('camp-water'), schema='player-knowledge/2'),
@@ -708,7 +736,7 @@ def _changed(result: dict, change) -> dict:
 
 
 def test_the_player_view_projects_every_resolution_of_the_read_table():
-    knowledge = Knowledge(FULL)
+    knowledge = fixture_knowledge()
     for identity in ('camp-water', 'boil-water', 'camp-water@v12', 'camp-water@v4', 'old-water-fact', 'broad-fire-claim',
                      'broken-tank-claim', 'tank-previous', 'shelter-tank', 'ended-fire', 'wrong-fact', 'Camp water', 'camp water', 'unicorn'):
         assert actor_result(knowledge.read(identity)) == knowledge.read(identity)
@@ -735,15 +763,15 @@ def test_the_player_view_projects_every_resolution_of_the_read_table():
     ('camp-water', lambda r: r.update(resolution=[])),
     ('camp-water@v12', lambda r: r.update(resolved_from=None)),
     ('camp-water@v12', lambda r: r.update(resolved_from='camp-water')),
-    ('camp-water@v12', lambda r: r.update(records=Knowledge(FULL).read('boil-water')['records'])),
+    ('camp-water@v12', lambda r: r.update(records=fixture_knowledge().read('boil-water')['records'])),
     ('old-water-fact', lambda r: r.update(records=[])),
     ('old-water-fact', lambda r: r.update(resolved_from=' ')),
     ('old-water-fact', lambda r: r.update(resolved_from=None)),
-    ('ended-fire', lambda r: r.update(records=Knowledge(FULL).read('boil-water')['records'])),
+    ('ended-fire', lambda r: r.update(records=fixture_knowledge().read('boil-water')['records'])),
     ('wrong-fact', lambda r: r.update(resolved_from=None)),
-    ('Camp water', lambda r: r.update(records=Knowledge(FULL).read('boil-water')['records'])),
+    ('Camp water', lambda r: r.update(records=fixture_knowledge().read('boil-water')['records'])),
     ('Camp water', lambda r: r.update(resolved_from='Camp water')),
-    ('unknown-id', lambda r: r.update(records=Knowledge(FULL).read('boil-water')['records'])),
+    ('unknown-id', lambda r: r.update(records=fixture_knowledge().read('boil-water')['records'])),
     ('unknown-id', lambda r: r.update(resolved_from='unknown-id')),
     # The empty file's null version answers only `unknown` and `query`.
     ('ended-fire', lambda r: r.update(version=None)),
@@ -754,8 +782,8 @@ def test_the_player_view_projects_every_resolution_of_the_read_table():
     ('camp-water@v12', lambda r: r.update(identity='boil-water@v12', resolved_from='boil-water@v12')),
     ('camp-water@v4', lambda r: r.update(resolved_from='camp-water@v12')),
     ('old-water-fact', lambda r: r.update(resolved_from='other-fact')),
-    ('old-water-fact', lambda r: r.update(records=Knowledge(FULL).read('camp-water')['records'])),
-    ('broad-fire-claim', lambda r: r['records'].append(Knowledge(FULL).read('camp-water')['records'][0])),
+    ('old-water-fact', lambda r: r.update(records=fixture_knowledge().read('camp-water')['records'])),
+    ('broad-fire-claim', lambda r: r['records'].append(fixture_knowledge().read('camp-water')['records'][0])),
     ('ended-fire', lambda r: r.update(resolved_from='wrong-fact')),
     ('Camp water', lambda r: r.update(identity='Other title')),
     # A record that is not a closed, blinded delivered record.
@@ -772,20 +800,20 @@ def test_the_player_view_projects_every_resolution_of_the_read_table():
     ('boil-water', lambda r: r.update(records=[1])),
 ], ids=lambda value: value if isinstance(value, str) else 'mutation')
 def test_the_player_view_refuses_an_inconsistent_or_unblinded_knowledge_result(identity, change):
-    result = Knowledge(FULL).read(identity)
+    result = fixture_knowledge().read(identity)
     with pytest.raises(UnsupportedResult):
         actor_result(_changed(result, change))
 
 
 def test_the_player_view_refuses_malformed_or_oversized_compact_query_results():
     from harness.jsonio import canonical
-    query = Knowledge(FULL).query('camp water')
+    query = fixture_knowledge().query('camp water')
     article_hit = next(h for h in query['hits'] if h['kind'] == 'article')
     fact_hit = next(h for h in query['hits'] if h['kind'] == 'fact')
     full = _changed(query, lambda r: r.update(hits=[dict(fact_hit, id=f'fact-{i}') for i in range(QUERY_LIMIT)]))
     assert actor_result(full) == full
     # Supplementary Unicode at the 240-char snippet clipping boundary stays valid UTF-8.
-    base_doc = json.loads(FULL.read_text())
+    base_doc = fixture_value(FULL)
     emoji_lead = 'a' * 238 + '😀' + 'tail'
     emoji_doc = copy.deepcopy(base_doc)
     emoji_doc['articles'][0]['lead'] = emoji_lead
@@ -804,8 +832,8 @@ def test_the_player_view_refuses_malformed_or_oversized_compact_query_results():
         # Discriminated envelope: `query` cannot carry `records`, and `read` cannot carry `hits`.
         _changed(query, lambda r: (r.update(records=[]), r.pop('hits'))),
         _changed(query, lambda r: r.update(records=[])),
-        _changed(Knowledge(FULL).read('camp-water'), lambda r: (r.update(hits=[]), r.pop('records'))),
-        _changed(Knowledge(FULL).read('camp-water'), lambda r: r.update(hits=[])),
+        _changed(fixture_knowledge().read('camp-water'), lambda r: (r.update(hits=[]), r.pop('records'))),
+        _changed(fixture_knowledge().read('camp-water'), lambda r: r.update(hits=[])),
         # Closed per-kind compact hit validation.
         _changed(query, lambda r: r.update(hits=[dict(article_hit, status=[])])),
         _changed(query, lambda r: r.update(hits=[dict(article_hit, status=['needs_review', 'contested'])])),
@@ -830,7 +858,7 @@ def test_the_player_view_refuses_malformed_or_oversized_compact_query_results():
             actor_result(bad)
 
 
-# Gate 9: the #924 queries on test-only projections of sealed files into `delivered-knowledge/5`.
+# Gate 9: the #924 queries on test-only projections of sealed files into `delivered-knowledge/6`.
 
 def _sealed(corpus: str) -> Path:
     """The sealed file, or a skip when this checkout holds no store. A clone recorded as holding the store
@@ -860,7 +888,11 @@ BASELINE = {'v91': (1.000, 0.917), 'v17': (1.000, 1.000)}
 def test_gate_9_bm25_1hop_meets_the_frozen_baseline_on_projected_sealed_files(corpus):
     path = _sealed(corpus)
     from tools.knowledge_retrieval_benchmark import CUT, QUERIES, Corpus
-    knowledge = Corpus.load(corpus, path).knowledge
+    class CurrentCorpus(Corpus):
+        def _project(self, value: dict) -> dict:
+            return current_fixture(super()._project(value))
+
+    knowledge = CurrentCorpus.load(corpus, path).knowledge
     cites = {a['id']: {f for c in a['body'] for f in c['facts']} for a in knowledge.value['articles']}
     queries = [q for q in QUERIES if q.corpus == corpus]
     hits, reciprocal = [], []
@@ -903,9 +935,9 @@ def test_wave_two_read_vectors_and_closed_result_projection():
     for vector in vectors:
         name = vector.get('delivery') or ('valid/wave2-seeded-withholding.json' if vector['case'] == 'withheld'
                                          else 'valid/wave2-full-delivery.json')
-        knowledge = Knowledge(base / name)
+        knowledge = fixture_knowledge(base / name)
         args = vector['args']
-        expected = vector['response']
+        expected = current_fixture(vector['response'])
         if expected['schema'] == 'player-error/2':
             with pytest.raises(PlayerError, match=expected['reason']) as caught:
                 knowledge.read(args['id_or_title'], by=args.get('by', 'any'))
@@ -916,4 +948,40 @@ def test_wave_two_read_vectors_and_closed_result_projection():
             assert actor_result(actual) == expected, vector['case']
         if filename := vector.get('unfiltered_delivery'):
             with pytest.raises(PlayerError):
-                Knowledge(SHARED / filename)
+                fixture_knowledge(SHARED / filename)
+
+
+@pytest.mark.parametrize('literal', ['1.0', '1.0000000000000001', '9007199254740992', '"1"', 'true', '0', '-1'])
+@pytest.mark.parametrize('index', range(3))
+def test_sighting_order_refuses_invalid_json_integer_tokens(tmp_path, literal, index):
+    value = document([], [fact('a-fact', 'Observed evidence.')])
+    order = ['1', '2', '3']
+    order[index] = literal
+    value['facts'][0]['seen']['order'] = ['replace-order']
+    path = tmp_path / 'knowledge.json'
+    path.write_text(json.dumps(value).replace('["replace-order"]', f"[{','.join(order)}]"))
+    with pytest.raises(PlayerError, match='unsupported delivered knowledge'):
+        Knowledge(path)
+
+
+def test_archive_orders_actor_ten_after_actor_two_numerically():
+    value = document([], [])
+    template = dict(kind='fact', scope={'game': 'example'}, branch_relation=None, tags=[],
+                    disposition='ended', successor_ids=[], sources=[], statement_kind='observation',
+                    text='Observed evidence.')
+    older = dict(template, id='actor-two-row',
+                 observed=position(1) | {'actor': 'actor-2', 'order': [1, 2, MAX_SAFE_INT]})
+    newer = dict(template, id='actor-ten-row',
+                 observed=position(1) | {'actor': 'actor-10', 'order': [1, 10, 1]})
+    value['archive']['records'] = sorted([older, newer], key=lambda row: row['id'])
+    knowledge = Knowledge.from_dict(value)
+    assert knowledge.read('Observed evidence', by='history_topic')['records'] == [newer, older]
+
+
+def test_live_reader_refuses_retired_schema_and_admission_provenance():
+    with pytest.raises(PlayerError, match='unsupported delivered knowledge'):
+        Knowledge(SHARED / 'valid' / 'empty.json')
+    value = document([], [fact('a-fact', 'Observed evidence.')])
+    value['facts'][0]['seen']['admission'] = 1
+    with pytest.raises(PlayerError, match='unsupported delivered knowledge'):
+        Knowledge.from_dict(value)

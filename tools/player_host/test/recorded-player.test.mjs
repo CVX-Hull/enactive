@@ -136,7 +136,8 @@ test('actual host keeps current schemas and all 30 original images, refusing a p
     assert.equal(sha256(bytes),packet.sources[index].sha256);
   }
   const observed = events.find(event=>event.type==='tool-result' && event.tool==='computer_observe').result;
-  assert.deepEqual(observed.content.filter(part=>part.type==='text').slice(1).map(part=>JSON.parse(part.text).source),packet.sources);
+  assert.deepEqual(observed.content.filter(part=>part.type==='text').slice(1).map(part=>JSON.parse(part.text).source),
+    packet.sources.map(source=>({...source,state:'retained'})));
   assert.equal(observed.content.filter(part=>part.type==='image_reference').length,30);
   assert.deepEqual(observed.content.filter(part=>part.type==='image_reference').map(part=>part.sha256),
     packet.sources.map(source=>source.sha256));
@@ -169,7 +170,7 @@ test('exact member source read grows only its original image continuation',async
   assert.equal(continuationImages(payloads[1]).length,1);
   assert.equal(continuationImages(payloads[1])[0].image_url.url,'data:image/png;base64,'+originals[1].toString('base64'));
   const observed = events.find(event=>event.type==='tool-result').result;
-  assert.deepEqual(JSON.parse(observed.content[1].text),{historical:true,selected_current:false,source:packet.sources[1]});
+  assert.deepEqual(JSON.parse(observed.content[1].text),{historical:true,selected_current:false,source:{...packet.sources[1],state:'retained'}});
   assert.deepEqual(calls.map(call=>[call.name,call.arguments,call.read]),[['player_source',{intent:'Assess the retained fixture',source_id},true]]);
 });
 

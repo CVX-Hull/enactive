@@ -77,7 +77,7 @@ async function mockDelivery(t, value, fetch) {
     {name:'computer_input', inputSchema:{type:'object', properties:{intent:{type:'string'}}, required:['intent']}},
   ]);
   t.mock.method(McpClient.prototype, 'callTool', async () => ({content:[{type:'text', text:'Fixture receipt'}],
-    structuredContent:{schema:'player-computer-operation/1', status:'completed', kind:'input',
+    structuredContent:{schema:'player-computer-operation/2', status:'completed', kind:'input',
       actor_id:'actor-3', session:'2'.repeat(32)}}));
   const events = [], payloads = [];
   const result = await runHost({configuration, knowledge:value, session:'2'.repeat(32),

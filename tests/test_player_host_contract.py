@@ -1,4 +1,4 @@
-"""Adapter-agnostic conformance for `player-host/14` (docs/contracts/player-host.md).
+"""Adapter-agnostic conformance for `player-host/15` (docs/contracts/player-host.md).
 
 Each listed adapter is driven only through the contract surface: argv modes,
 files, environment, stdin, stdout JSONL, stderr and exit status. A scripted
@@ -9,7 +9,6 @@ provider, latency or gameplay outcome.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from decimal import Decimal
 import hashlib
 import json
 import os
@@ -28,13 +27,14 @@ import pytest
 from harness.computer.launch import close_group
 from harness.player.knowledge import empty
 from tools.player_working_state import empty_working_state, parse_working_state, serialize_working_state
-from tools import campaign_run
-from tools.campaign_player import HostEvents
 
 ROOT = Path(__file__).resolve().parents[1]
 MCP_DOUBLE = ROOT / "tests" / "fixtures" / "player_host_mcp.py"
-CREDENTIAL_ENV = "FIXTURE_PROVIDER_KEY"
-CREDENTIAL = "contract-credential-4f1c9a7e"
+BROKER_TOKEN = "a" * 64
+ACTOR_ID = "actor-3"
+
+
+
 @dataclass(frozen=True)
 class Adapter:
     """One listed adapter. The suite appends only a mode and contract flags to
@@ -75,15 +75,12 @@ def adapter(request) -> Adapter:
     return request.param
 
 
-#: What a request with no cost record counts for in these routes, and what each reference response reports.
-UNPRICED_REQUEST_USD = "0.25"
-RESPONSE_COST_USD = 0.004
+RESPONSE_COST_USD = "0.004"
 
 
-def route(adapter: Adapter, base_url: str, *, schema="player-host/14", spend_limit_usd="100") -> dict:
+def route(adapter: Adapter, base_url: str, *, schema="player-host/15") -> dict:
     """The contract envelope around the adapter-owned model."""
-    return dict(schema=schema, service_tier="default", api_key_env=CREDENTIAL_ENV,
-                spend_limit_usd=spend_limit_usd, unpriced_request_usd=UNPRICED_REQUEST_USD,
+    return dict(schema=schema, service_tier="default", broker_url=base_url.removesuffix("/v1") + "/cap/" + BROKER_TOKEN,
                 max_context_images=4, context_image_block=1, context_reserve_tokens=512, context_cut=None,
                 request_timeout_seconds=10, model=adapter.model(base_url), endpoint_costs=None, reflection=None)
 
@@ -101,7 +98,7 @@ def text_response(text: str) -> tuple:
              usage=dict(prompt_tokens=11, completion_tokens=5, total_tokens=16, cost=RESPONSE_COST_USD))))
 
 
-def tool_response(name: str, arguments: dict, *, cost: float = RESPONSE_COST_USD) -> tuple:
+def tool_response(name: str, arguments: dict, *, cost: str = RESPONSE_COST_USD) -> tuple:
     if name in ('player_finish', 'player_handoff'):
         arguments = {'intent':'Report the task disposition', 'summary':'Seal the current working state',
                      'board':dict(mode='confirm', base_version=0), **arguments}
@@ -110,6 +107,11 @@ def tool_response(name: str, arguments: dict, *, cost: float = RESPONSE_COST_USD
         dict(id="ref", model="ref-backend", choices=[dict(index=0, delta=dict(role="assistant", tool_calls=[call]), finish_reason=None)]),
         dict(id="ref", model="ref-backend", choices=[dict(index=0, delta={}, finish_reason="tool_calls")],
              usage=dict(prompt_tokens=11, completion_tokens=5, total_tokens=16, cost=cost))))
+
+
+def broker_refusal(code: str, status: int = 402) -> tuple:
+    return http_response(status, dict(error=dict(code=code, message="The fixture broker refused the request.")),
+                         {"X-Enactive-Broker-Refusal": code})
 
 
 def http_response(status: int, body: dict, headers=None) -> tuple:
@@ -156,7 +158,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         length = int(self.headers.get("Content-Length", 0))
         body = self.rfile.read(length)
-        step = self.server.take(dict(path=self.path, authorization=self.headers.get("Authorization", ""), body=body))
+        step = self.server.take(dict(path=self.path, authorization=self.headers.get("Authorization"),
+                                     actor=self.headers.get("X-Enactive-Actor-Id"),
+                                     request_id=self.headers.get("X-Enactive-Request-Id"), body=body))
         if step[0] == "hang":
             self.server.release.wait(60)
             return
@@ -183,13 +187,12 @@ class Handler(BaseHTTPRequestHandler):
 class Hosted:
     """One adapter invocation with the driver's launch shape and its own file set."""
 
-    def __init__(self, adapter, directory: Path, provider: Provider, *, enabled_tools=("observe",), effort="off", spend_limit_usd="100", finish_reserve_usd="0"):
+    def __init__(self, adapter, directory: Path, provider: Provider, *, enabled_tools=("observe",), effort="off"):
         self.adapter, self.directory, self.provider, self.effort = adapter, directory, provider, effort
-        self.finish_reserve_usd = finish_reserve_usd
         self.paths = {name: directory / name for name in ("route.json", "delivered-knowledge.json", "mcp.json", "context.txt", "prompt.txt", "final.txt",
                                                           "host.jsonl", "host-stderr.log", "mcp-log", "mcp-pid",
                                                           "working-state.json", "working-state-final.json")}
-        self.route = route(adapter, provider.base_url, spend_limit_usd=spend_limit_usd)
+        self.route = route(adapter, provider.base_url)
         self.paths["route.json"].write_text(json.dumps(self.route))
         self.paths["mcp.json"].write_text(json.dumps(self.mcp(enabled_tools)))
         self.paths["delivered-knowledge.json"].write_text(json.dumps(empty()))
@@ -204,17 +207,17 @@ class Hosted:
                     cwd=str(self.directory), enabled=True, required=True, enabled_tools=list(enabled_tools),
                     startup_timeout_sec=15, tool_timeout_sec=5)
 
-    def flags(self, timeout_seconds="30") -> list[str]:
+    def flags(self) -> list[str]:
         return ["--config", str(self.paths["route.json"]), "--mcp-config", str(self.paths["mcp.json"]),
                 "--context", str(self.paths["context.txt"]), "--prompt", str(self.paths["prompt.txt"]),
-                "--session", "2" * 32, "--actor-id", "3" * 32, "--pending-control-id", "none", "--delivered-knowledge", str(self.paths["delivered-knowledge.json"]), "--finish-reserve-usd", self.finish_reserve_usd, "--model", "fixture", "--effort", self.effort,
-                "--timeout-seconds", timeout_seconds, "-o", str(self.paths["final.txt"]),
+                "--session", "2" * 32, "--actor-id", ACTOR_ID, "--pending-control-id", "none", "--delivered-knowledge", str(self.paths["delivered-knowledge.json"]), "--model", "fixture", "--effort", self.effort,
+                "-o", str(self.paths["final.txt"]),
                 "--working-state", str(self.paths["working-state.json"]),
                 "--working-state-out", str(self.paths["working-state-final.json"])]
 
-    def start(self, arguments: list[str] | None = None, *, timeout_seconds="30") -> "Hosted":
-        arguments = ["run", *self.flags(timeout_seconds)] if arguments is None else arguments
-        environment = dict(PATH=os.environ.get("PATH", "/usr/bin:/bin"), LANG="en_US.UTF-8", **{CREDENTIAL_ENV: CREDENTIAL})
+    def start(self, arguments: list[str] | None = None) -> "Hosted":
+        arguments = ["run", *self.flags()] if arguments is None else arguments
+        environment = dict(PATH=os.environ.get("PATH", "/usr/bin:/bin"), LANG="en_US.UTF-8")
         with self.paths["host.jsonl"].open("x") as output, self.paths["host-stderr.log"].open("x") as errors:
             self.process = subprocess.Popen([*self.adapter.argv, *arguments], cwd=ROOT, env=environment, stdin=subprocess.PIPE,
                                             stdout=output, stderr=errors, start_new_session=True)
@@ -240,12 +243,15 @@ class Hosted:
     def mcp_pid(self) -> int:
         return int(self.paths["mcp-pid"].read_text())
 
-    def accounted(self) -> dict:
-        reader = HostEvents(self.paths["host.jsonl"])
-        try:
-            return reader.finish()
-        finally:
-            reader.close()
+    def attempts(self) -> list[dict]:
+        events = self.events()
+        started = [e['request_id'] for e in events if e['type'] == 'request-start']
+        completed = [event for event in events if event['type'] == 'response-complete']
+        assert started == [r['request_id'] for r in self.provider.requests]
+        assert started == [e['request_id'] for e in completed]
+        assert all(r['actor'] == ACTOR_ID for r in self.provider.requests)
+        assert self.settled()['requests'] == len(completed)
+        return completed
 
     def teardown(self) -> None:
         if self.process is not None and self.process.poll() is None:
@@ -308,10 +314,10 @@ def test_validate_accepts_reference_route_and_mcp_table_silently(adapter, valida
 
 
 def test_validate_rejects_old_route_schema(adapter, validation_files):
-    for schema in ("pi-player-host/7", *(f"player-host/{version}" for version in (0, 1, 2, 3, 7, 8, 9, 10, 11, 12, 13))):
+    for schema in ("pi-player-host/7", *(f"player-host/{version}" for version in (0, 1, 2, 3, 7, 8, 9, 10, 11, 12, 13, 14))):
         result = run_mode(adapter, ["validate", *validation_files(envelope=route(adapter, "http://127.0.0.1:9/v1", schema=schema))])
         assert result.returncode != 0, schema
-    with_recall = dict(route(adapter, "http://127.0.0.1:9/v1"), recall=dict(model=adapter.model("http://127.0.0.1:9/v1"), every=5, unpriced_request_usd=UNPRICED_REQUEST_USD, endpoint_costs=None))
+    with_recall = dict(route(adapter, "http://127.0.0.1:9/v1"), recall=dict(model=adapter.model("http://127.0.0.1:9/v1"), every=5, unpriced_request_usd="0.25", endpoint_costs=None))
     assert run_mode(adapter, ["validate", *validation_files(envelope=with_recall)]).returncode != 0
 
 
@@ -359,7 +365,7 @@ def test_run_with_invalid_arguments_settles_unsuccessfully(adapter, host_factory
     # Refusal shape: one unsuccessful settlement, no host-start, so accounting is incomplete.
     assert [event["type"] for event in hosted.events()] == ["settled"]
     assert hosted.settled()["ok"] is False
-    assert hosted.accounted()["accounting_complete"] is True
+    assert hosted.attempts() == []
     assert hosted.provider.requests == [] and hosted.final() == "reserved"
 
 
@@ -378,15 +384,13 @@ def test_completed_run_reports_final_text_and_accountable_telemetry(adapter, hos
     events = hosted.events()
     kinds = [event["type"] for event in events]
     assert kinds[0] == "host-start" and kinds.count("host-start") == 1
-    assert events[0]["schema"] == "player-host/14" and events[0]["telemetry_version"] == 14
+    assert events[0]["schema"] == "player-host/15" and events[0]["telemetry_version"] == 15
     assert kinds[-1] == "settled" and kinds.count("settled") == 1
-    accounting = hosted.accounted()
-    assert accounting["accounting_complete"] is True
-    assert accounting["observed_attempts"] == len(hosted.provider.requests) == 1
-    assert (accounting["reported_usd"], accounting["unpriced_requests"], accounting["spent_usd"]) == ("0.004", 0, "0.004")
-    assert accounting["settled"]["reason"] == "task_complete" and accounting["settled"]["ok"] is True
-    assert CREDENTIAL in hosted.provider.requests[0]["authorization"]
-    assert hosted.provider.requests[0]["path"].endswith("/chat/completions")
+    attempt, = hosted.attempts()
+    assert attempt["reported_cost_usd"] == attempt["spent_usd"] == "0.004"
+    assert hosted.settled()["reason"] == "task_complete" and hosted.settled()["ok"] is True
+    assert hosted.provider.requests[0]["authorization"] is None
+    assert hosted.provider.requests[0]["path"] == f"/cap/{BROKER_TOKEN}/chat/completions"
     assert process_gone(hosted.mcp_pid())
 
 
@@ -398,12 +402,12 @@ def test_a_listed_newer_knowledge_version_is_delivered_and_an_entry_that_does_no
     hosted = host_factory([tool_response("integer", dict(value=7)),
                            tool_response("player_finish", dict(disposition="task_complete", report="Done.", source_ids=[], control_id=None))],
                           enabled_tools=("integer",))
-    position = dict(session="s01", actor="001", step=1, order=[1, "001", 1])
+    position = dict(session="s01", actor=ACTOR_ID, step=1, order=[1, 3, 1])
     shared = dict(tags=[], scope=dict(game="example"), branch_relation=None, lifecycle_state="active", needs_review=False,
                   stale_citations=[], unverified_branch=False, links=[], backlinks=[], shadowed_by=[],
                   contradicted_by=[])
-    version = dict(schema="delivered-knowledge/5", version="v1", commit="c" * 40, repository_id="d" * 40,
-                   coverage=dict(schema="curator-coverage/2", session="s01", actor="001", last_step=20),
+    version = dict(schema="delivered-knowledge/6", version="v1", commit="c" * 40, repository_id="d" * 40,
+                   coverage=dict(schema="curator-coverage/2", session="s01", actor=ACTOR_ID, last_step=20),
                    frame_clocks={},
                    articles=[dict(id="article-a", revision="article-a@v1", title="A subject", lead="A useful lead. More.",
                                   body=[dict(text="A claim.", facts=["fact-a"])], **shared, last_confirmed=position)],
@@ -427,7 +431,7 @@ def test_a_listed_newer_knowledge_version_is_delivered_and_an_entry_that_does_no
     delivered, = (e for e in deliveries if e["outcome"] == "delivered")
     assert (delivered["version"], delivered["previous_version"], delivered["coverage"], delivered["receiving_player_request_id"]) == (
         "v1", None, version["coverage"], "request-1")
-    assert (delivered["delivered_knowledge_schema"], delivered["grants_authority"]) == ("delivered-knowledge/5", False)
+    assert (delivered["delivered_knowledge_schema"], delivered["grants_authority"]) == ("delivered-knowledge/6", False)
     begin, body, end = delivered["text"].split("\n")
     assert begin.startswith("BEGIN FALLIBLE KNOWLEDGE UPDATE (v1)") and end == "END FALLIBLE KNOWLEDGE UPDATE (v1)"
     assert json.loads(body)["article_changes"] == [dict(id="article-a", change="added", title="A subject", lead="A useful lead. More.")]
@@ -435,7 +439,7 @@ def test_a_listed_newer_knowledge_version_is_delivered_and_an_entry_that_does_no
     texts = lambda messages: [m["content"] if isinstance(m["content"], str) else "".join(p.get("text", "") for p in m["content"] or [])
                               for m in messages if m["role"] == "user"]
     assert texts(first).count(delivered["text"]) == 1 and second[:len(first)] == first
-    assert hosted.settled()["reason"] == "task_complete" and hosted.accounted()["accounting_complete"] is True
+    assert hosted.settled()["reason"] == "task_complete" and len(hosted.attempts()) == 2
     # The flag is closed like the others: repeated, it refuses before any request.
     repeated = run_mode(adapter, ["run", *hosted.flags(), "--knowledge-updates", str(updates), "--knowledge-updates", str(updates)])
     assert repeated.returncode != 0 and len(hosted.provider.requests) == 2
@@ -452,7 +456,7 @@ def test_a_hung_knowledge_updates_fifo_does_not_prevent_the_host_cli_from_exitin
         code = proc.wait(15)
         assert code == 0
         assert hosted.settled()["reason"] == "task_complete"
-        assert hosted.accounted()["accounting_complete"] is True
+        assert len(hosted.attempts()) == 1
     finally:
         try:
             fd = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
@@ -461,29 +465,18 @@ def test_a_hung_knowledge_updates_fifo_does_not_prevent_the_host_cli_from_exitin
             pass
 
 
-def test_the_dollar_limit_refuses_the_next_request_and_the_receipt_totals_follow_the_trace(adapter, host_factory):
-    """A run with a $0.01 limit and responses reporting $0.004 each: the third takes the total to $0.012, so the
-    fourth request is never sent. The driver's reading of the trace and the receipt's record agree with it."""
-    hosted = host_factory([tool_response("integer", dict(value=7)) for _ in range(4)], enabled_tools=("integer",), spend_limit_usd="0.01")
-    hosted.route["unpriced_request_usd"] = "0.001"
+def test_broker_reserve_refusal_settles_with_reported_spend_and_no_retry(adapter, host_factory):
+    hosted = host_factory([tool_response("integer", dict(value=7)),
+                           broker_refusal("spend-reserve-reached")], enabled_tools=("integer",))
+    hosted.route["request_timeout_seconds"] = 1
     hosted.paths["route.json"].write_text(json.dumps(hosted.route))
     assert hosted.start().wait() != 0
     settled = hosted.settled()
-    assert (settled["ok"], settled["reason"], settled["requests"]) == (False, "spend-limit", 3)
-    assert (settled["spent_usd"], settled["unpriced_requests"]) == ("0.012", 0)
-    assert len(hosted.provider.requests) == 3
-    counted = [(e["request_id"], e["counted_cost_usd"], e["cost_counted_as"], e["spent_usd"])
-               for e in hosted.events() if e["type"] == "response-complete"]
-    assert counted == [("request-1", "0.004", "provider-reported", "0.004"), ("request-2", "0.004", "provider-reported", "0.008"),
-                       ("request-3", "0.004", "provider-reported", "0.012")]
-    actor = hosted.accounted()
-    assert (actor["observed_attempts"], actor["reported_usd"], actor["unpriced_requests"], actor["spent_usd"],
-            actor["spend_complete"]) == (3, "0.012", 0, "0.012", True)
-    receipt = campaign_run.accounting(dict(spend_limit_usd="0.01"), hosted.route, actor, True)
-    assert receipt == dict(spend_limit_usd="0.01", reported_usd="0.012", unpriced_requests=0, unpriced_request_usd="0.001", unpriced_recall_requests=0, unpriced_recall_request_usd="0",
-                           spent_usd="0.012", observed_attempts=3, observed_recall_attempts=0, spend_complete=True)
-    # The overshoot is less than one response: the limit was not yet reached when the third request was sent.
-    assert Decimal(receipt["spent_usd"]) - Decimal(receipt["spend_limit_usd"]) < Decimal("0.004")
+    assert (settled["ok"], settled["reason"], settled["requests"], settled["spent_usd"]) == (
+        False, "spend-reserve-reached", 2, "0.004")
+    assert [e["reported_cost_usd"] for e in hosted.attempts()] == ["0.004", None]
+    refusal, = (e for e in hosted.events() if e["type"] == "broker-refusal")
+    assert (refusal["code"], refusal["request_id"]) == ("spend-reserve-reached", "request-2")
 
 
 @pytest.mark.parametrize("repeat_stall", [False, True])
@@ -508,19 +501,18 @@ def test_incomplete_stream_recovery_in_same_host(adapter, host_factory, repeat_s
     assert attempts[1]["response_progress"]["tool_argument_bytes"] > 0
     assert attempts[1]["reported_cost_usd"] is None
     assert hosted.settled()["reason"] == ("request-timeout" if repeat_stall else "task_complete")
-    accounting = hosted.accounted()
-    assert accounting["observed_attempts"] == 3 and accounting["unpriced_requests"] == 1 + repeat_stall
-    assert accounting["spend_complete"] and len([e for e in events if e["type"] == "mcp-connected"]) == 1
+    assert len(hosted.attempts()) == 3
+    assert len([e for e in events if e["type"] == "mcp-connected"]) == 1
 
 
-def test_a_successful_response_without_a_cost_stops_the_run_and_counts_at_the_bound(adapter, host_factory):
-    unpriced = ("sse", sse(dict(id="ref", model="ref-backend", choices=[dict(index=0, delta=dict(role="assistant", content="hello"),
-                                                                             finish_reason="stop")])))
-    hosted = host_factory([unpriced, text_response("must never be requested")])
-    assert hosted.start().wait() != 0
-    assert hosted.settled()["reason"] == "cost-unreported" and len(hosted.provider.requests) == 1
-    actor = hosted.accounted()
-    assert (actor["reported_usd"], actor["unpriced_requests"], actor["spent_usd"]) == ("0", 1, "0")
+def test_a_successful_response_without_a_cost_can_finish_and_reports_unknown_cost(adapter, host_factory):
+    finish = tool_response("player_finish", dict(disposition="task_complete", report="Done.", source_ids=[], control_id=None))
+    unpriced = ("sse", finish[1].replace(b', "cost": "0.004"', b''))
+    hosted = host_factory([unpriced])
+    assert hosted.start().wait() == 0
+    assert hosted.settled()["reason"] == "task_complete"
+    attempt, = hosted.attempts()
+    assert (attempt["reported_cost_usd"], attempt["spent_usd"]) == (None, "0")
 
 
 def test_plain_report_requires_a_direct_finish_call(adapter, host_factory):
@@ -534,7 +526,7 @@ def test_plain_report_requires_a_direct_finish_call(adapter, host_factory):
 
 
 def test_external_stop_uses_live_partial_jsonl_and_direct_finish_origin(adapter, host_factory):
-    command = dict(schema='player-control/1', id='a' * 32, session='2' * 32, actor_id='3' * 32, type='orderly_stop')
+    command = dict(schema='player-control/1', id='a' * 32, session='2' * 32, actor_id=ACTOR_ID, type='orderly_stop')
     hosted = host_factory([tool_response('player_finish', dict(disposition='external_stop_complete',
         report='Automation stopped.', source_ids=[], control_id=command['id']))])
     hosted.start()
@@ -567,20 +559,18 @@ def test_handoff_settles_once_leaves_final_unchanged_and_closes_the_mcp_child(ad
     handoffs = [event for event in hosted.events() if event["type"] == "handoff"]
     assert len(handoffs) == 1
     handoff = handoffs[0]
-    assert (handoff["actor_id"], handoff["session"], handoff["handoff_id"]) == ("3" * 32, "2" * 32, "1" * 32)
+    assert (handoff["actor_id"], handoff["session"], handoff["handoff_id"]) == (ACTOR_ID, "2" * 32, "1" * 32)
     assert handoff["context_id"] == "4" * 32 and handoff["context_sha256"] == "5" * 64
     assert handoff["grants_authority"] is False
     settled = hosted.settled()
     assert settled["ok"] is True and settled["reason"] == "handoff"
     assert hosted.final() == "reserved"
-    accounting = hosted.accounted()
-    assert accounting["accounting_complete"] is True and accounting["handoff"]["handoff_id"] == "1" * 32
-    assert accounting["observed_attempts"] == len(hosted.provider.requests) == 1
+    assert len(hosted.attempts()) == 1
     assert process_gone(hosted.mcp_pid())
 
 
 def test_credential_reaches_neither_output_nor_the_mcp_child(adapter, host_factory):
-    detail = dict(error=dict(message=f"rejected credential {CREDENTIAL}", type="forbidden"))
+    detail = dict(error=dict(message=f"rejected credential {BROKER_TOKEN}", type="forbidden"))
     hosted = host_factory([http_response(403, detail)])
     assert hosted.start().wait() != 0
     settled = hosted.settled()
@@ -590,11 +580,10 @@ def test_credential_reaches_neither_output_nor_the_mcp_child(adapter, host_facto
     assert (refusal["refusal_class"], refusal["provider_name"]) == ("auth", None)
     assert not any(e["type"] == "provider-retry" for e in hosted.events())
     for name in ("host.jsonl", "host-stderr.log"):
-        assert CREDENTIAL not in hosted.paths[name].read_text(), name
+        assert BROKER_TOKEN not in hosted.paths[name].read_text(), name
     assert hosted.final() == "reserved"
     environment = json.loads(hosted.paths["mcp-pid"].with_name("mcp-pid.env").read_text())
-    assert CREDENTIAL_ENV not in environment
-    assert all(CREDENTIAL not in value for value in environment.values())
+    assert all(BROKER_TOKEN not in value for value in environment.values())
     assert set(environment) <= {"PATH", "LANG", "__CF_USER_TEXT_ENCODING", "LC_CTYPE"}
     assert process_gone(hosted.mcp_pid())
 
@@ -603,7 +592,7 @@ def test_credential_reaches_neither_output_nor_the_mcp_child(adapter, host_facto
 def test_upstream_403_uses_the_shared_retry_through_the_cli(adapter, host_factory, suppress):
     """R-KEY-LEAK and R-OVERSPEND: redacted refusal fields and bounded attempt accounting."""
     private_message, private_raw = "private prompt echoed by fixture", "private endpoint response"
-    refusal = dict(code=403, message=f"{private_message} {CREDENTIAL}",
+    refusal = dict(code=403, message=f"{private_message} {BROKER_TOKEN}",
                    metadata=dict(provider_name="Fixture Endpoint", provider_code="endpoint_refused", raw=private_raw))
     headers = {"retry-after-ms": "0", **({"x-should-retry": "false"} if suppress else {})}
     finish = tool_response("player_finish", dict(disposition="task_complete", report="Done.", source_ids=[], control_id=None))
@@ -618,34 +607,21 @@ def test_upstream_403_uses_the_shared_retry_through_the_cli(adapter, host_factor
     assert eligible == ([] if suppress else ["provider-403-failover"])
     if not suppress:
         assert hosted.provider.requests[0]["body"] == hosted.provider.requests[1]["body"]
-    accounting = hosted.accounted()
-    assert accounting["accounting_complete"] is True and accounting["unpriced_requests"] == 1
+    assert hosted.attempts()[0]["reported_cost_usd"] is None
     for name in ("host.jsonl", "host-stderr.log"):
         output = hosted.paths[name].read_text()
-        assert all(value not in output for value in (CREDENTIAL, private_message, private_raw))
+        assert all(value not in output for value in (BROKER_TOKEN, private_message, private_raw))
 
 
-def test_spend_notice_crosses_the_work_budget_threshold_and_keeps_prior_messages(adapter, host_factory):
-    """R-OVERSPEND and R-REGRESSION: halving-step finish guidance before the reserve with stable request prefixes."""
-    # Work budget = $2.00 above $0.10 finish reserve (15% warning threshold = $0.30, above $0.25 unpriced bound).
-    calls = [
-        tool_response("integer", dict(value=7), cost=1.696),
-        tool_response("integer", dict(value=7), cost=0.004),
-        tool_response("integer", dict(value=7), cost=0.004),
-    ]
-    finish = tool_response("player_finish", dict(disposition="task_complete", report="Done.", source_ids=[], control_id=None))
-    hosted = host_factory([*calls, finish], enabled_tools=("integer",), spend_limit_usd="2.10", finish_reserve_usd="0.10")
-    assert hosted.start().wait() == 0
-    events = hosted.events()
-    assert events[0]["telemetry_version"] == 14
-    notices = [e for e in events if e["type"] == "tail-notice"]
-    # $2.00 work budget -> $0.30 after $1.70 crosses 100% ($0.30) on request-3;
-    # $0.296 on request-4 stays above 50% ($0.15) and still admits ordinary work ($1.704 + $0.10 + $0.25 < $2.10).
-    assert [(e["request_id"], e["kinds"]) for e in notices] == [("request-3", ["spend-reserve-reached"])]
-    payloads = [json.loads(request["body"])["messages"] for request in hosted.provider.requests]
-    assert all(after[:len(before)] == before for before, after in zip(payloads, payloads[1:]))
-    first = payloads[2][-1]["content"][0]["text"]
-    assert "about $0.3 of work budget remains" in first and "ending reserve" in first and "Wrap up with player_finish" in first
+def test_revoked_broker_capability_fences_the_host(adapter, host_factory):
+    hosted = host_factory([broker_refusal("broker-revoked", 403)])
+    assert hosted.start().wait() != 0
+    assert hosted.settled()["reason"] == "broker-revoked"
+    assert len(hosted.provider.requests) == 1
+    refusal, = (e for e in hosted.events() if e["type"] == "broker-refusal")
+    assert refusal["code"] == "broker-revoked"
+    assert hosted.final() == "reserved"
+    assert process_gone(hosted.mcp_pid())
 
 
 def test_sigterm_cancels_closes_the_mcp_child_and_leaves_no_process_group(adapter, host_factory):
@@ -663,16 +639,17 @@ def test_sigterm_cancels_closes_the_mcp_child_and_leaves_no_process_group(adapte
     assert cleanup["process_absent"] and cleanup["group_absent"] and cleanup["signals"] == []
 
 
-def test_deadline_settles_unsuccessfully_within_the_original_allowance(adapter, host_factory):
+def test_request_deadline_settles_unsuccessfully(adapter, host_factory):
     hosted = host_factory([HANG])
+    hosted.route["request_timeout_seconds"] = 1
+    hosted.paths["route.json"].write_text(json.dumps(hosted.route))
     started = time.monotonic()
-    assert hosted.start(timeout_seconds="5").wait(30) != 0
+    assert hosted.start().wait(15) != 0
     assert time.monotonic() - started < 25
     settled = hosted.settled()
-    assert settled["ok"] is False and settled["reason"] != "task_complete"
+    assert settled["ok"] is False and settled["reason"] == "request-timeout"
     assert hosted.final() == "reserved"
-    accounting = hosted.accounted()
-    assert accounting["accounting_complete"] is True and accounting["settled"]["requests"] == len(hosted.provider.requests)
+    assert len(hosted.attempts()) == 1
     if hosted.paths["mcp-pid"].exists():
         assert process_gone(hosted.mcp_pid())
     cleanup = close_group(hosted.process)
@@ -697,6 +674,6 @@ def test_lifecycle_writes_exact_private_working_state(adapter, host_factory):
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     commit, = [e for e in hosted.events() if e['type'] == 'working-state-commit']
     finish, = [e for e in hosted.events() if e['type'] == 'player-finish']
-    assert commit['cause'] == 'finish' and commit['working_state_sha256'] == finish['working_state_sha256'] == digest
+    assert commit['cause'] == 'finish' and commit['state_sha256'] == finish['working_state_sha256'] == digest
     assert 'Inspect shelter supplies' not in hosted.paths['host.jsonl'].read_text()
-    assert hosted.accounted()['accounting_complete'] is True
+    assert len(hosted.attempts()) == 1

@@ -6,47 +6,44 @@ actor succession across a live game, or gameplay outcomes.
 from pathlib import Path
 import sys
 import argparse
-from types import SimpleNamespace
-from unittest.mock import patch
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 
 import json
-import time
 import anyio
 
 from harness.application import Application
 from harness.computer.runtime import ComputerRuntime
 from harness.player.journal import Journal
+from harness.player.knowledge import empty
 from harness.player_mcp import run
 from harness.server import serve
 from tests.test_computer_runtime import Channel, Process
 
 
+def write_empty_knowledge(directory: Path) -> Path:
+    path = directory / 'delivered-knowledge.json'
+    path.write_text(json.dumps(empty()))
+    return path
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--stdio',action='store_true',required=True)
-    parser.add_argument('--actor-id')
+    parser.add_argument('--actor-id', choices=('actor-1',))
+    parser.add_argument('--knowledge', type=Path)
     parser.add_argument('--workspace',type=Path,required=True)
     args=parser.parse_args()
-    if args.actor_id is not None and (len(args.actor_id)!=32 or any(c not in '0123456789abcdef' for c in args.actor_id)):
-        raise SystemExit('Fixture actor identity must be32 lowercase hexadecimal characters')
     directory=args.workspace
     channel=Channel()
-    runtime=ComputerRuntime(directory,'a'*32,channel,Process(),time.monotonic()+90,
-        dict(max_inputs=100,max_requests=200,max_frames=200,max_bytes=2**30))
+    runtime=ComputerRuntime(directory, 'a'*32, channel, Process())
     memory=Journal(directory/'player.sqlite3')
-    application=Application(runtime,memory,directory/'contexts',knowledge=Path(__file__).with_name('fixtures')/'empty-delivered-knowledge.json')
+    knowledge=args.knowledge if args.knowledge is not None else write_empty_knowledge(directory)
+    application=Application(runtime,memory,directory/'contexts',knowledge=knowledge)
     server,thread=serve(application,0)
-    if args.actor_id is None:
-        actor=runtime.add_actor()
-    else:
-        # Controlled synthetic actor identity lets the real host invocation
-        # bind to the actual HTTP/MCP fixture before its subprocess starts.
-        # Only minting is deterministic; authorization/context/closure are real.
-        with patch('harness.computer.runtime.uuid.uuid4',return_value=SimpleNamespace(hex=args.actor_id)):
-            actor=runtime.add_actor()
+    actor=runtime.add_actor()
+    assert actor['actor_id'] == 'actor-1'
     config=directory/'actor.json'
     config.write_text(json.dumps(dict(schema='player-adapter/2',base_url=f'http://127.0.0.1:{server.server_port}',
         session=runtime.session,**actor)))

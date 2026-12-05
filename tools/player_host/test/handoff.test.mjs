@@ -204,7 +204,7 @@ test('the full record owns a direct handoff receipt even when extra text follows
 test('the model reads the short handoff result and the trace holds the full record beside it',async t=>{
   const {events,payloads}=await scenario(t,[reply(null,[['player_handoff',{...handoffArgs,mode:'pending'}]]),reply()],{enabledTools:handoffTools});
   const result=events.find(e=>e.type==='tool-result'&&e.tool==='player_handoff').result;
-  assert.equal(result.structuredContent.schema,'player-computer-operation/1');
+  assert.equal(result.structuredContent.schema,'player-computer-operation/2');
   assert.equal(result.structuredContent.operation_id,handoffId);
   const sent=payloads[1].messages.find(m=>m.role==='tool').content;
   const text=typeof sent==='string'?sent:sent.map(part=>part.text).join('');

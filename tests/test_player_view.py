@@ -1,6 +1,5 @@
 """Actor serialization over real service records; no native/game/provider calls."""
 from contextlib import asynccontextmanager
-from pathlib import Path
 import copy
 import json
 import signal
@@ -20,6 +19,7 @@ from harness.player.contracts import PlayerError, canonical
 from harness.player.journal import Journal
 from harness.player_mcp import StopRequests, make_server, run
 from harness.player_view import UnsupportedResult, actor_error, actor_result, short_result
+from tests.player_service_fixture import write_empty_knowledge
 from test_computer_runtime import make_runtime, key
 
 
@@ -31,7 +31,7 @@ OPAQUE = dict(remaining={'requests': 987654}, deadline_monotonic=123456,
 def service(tmp_path):
     runtime, channel, actor = make_runtime(tmp_path)
     memory = Journal(tmp_path / 'player.sqlite3')
-    app = Application(runtime, memory, tmp_path / 'contexts',knowledge=Path(__file__).with_name('fixtures')/'empty-delivered-knowledge.json')
+    app = Application(runtime, memory, tmp_path / 'contexts',knowledge=write_empty_knowledge(tmp_path))
     try:
         yield app, runtime, channel, actor
     finally:
@@ -49,7 +49,7 @@ def test_direct_collection_handoff_and_accounting_stay_original(service):
     original = copy.deepcopy(raw)
     counts = runtime.store.counts()
     view = actor_result(raw)
-    assert view['schema'] == 'player-computer-operation/1'
+    assert view['schema'] == 'player-computer-operation/2'
     assert 'remaining' not in view and 'deadline_monotonic' not in view
     assert view['receipts'] == original['receipts']
     assert view['source'] == original['source']
@@ -162,7 +162,7 @@ def test_real_adapter_instructions_are_identical_across_actors_and_name_no_ident
     # The host's system prompt embeds these instructions, so per-actor text here would change every
     # successor's request prefix; the host-side serialization tests use a fixture server instead.
     seen = []
-    for session, actor in (('a' * 32, 'b' * 32), ('c' * 32, 'd' * 32)):
+    for session, actor in (('a' * 32, 'actor-1'), ('c' * 32, 'actor-2')):
         client = SimpleNamespace(config={'session': session, 'actor_id': actor}, call=lambda name, args: None)
         with patch('harness.player_mcp.Server') as server:
             make_server(client)
@@ -224,9 +224,9 @@ def test_short_result_of_a_completed_input_with_a_frame_and_the_full_record_kept
     result = mcp_call(client, 'computer_input', {'actions': [key()]})
     shown = json.loads(result.content[0].text)
     assert shown == dict(schema='player-computer-result/2', status='completed',
-                         source_id=raw['source']['source_id'], width=4, height=4)
+                         source_id=raw['source']['source_id'], width=4, height=4, source_state='retained')
     full = actor_result(raw)
-    assert result.structured_content == full and full['schema'] == 'player-computer-operation/1'
+    assert result.structured_content == full and full['schema'] == 'player-computer-operation/2'
     assert len(result.content[0].text) * 8 < len(canonical(full))
     assert [part.type for part in result.content] == ['text', 'image']
     # The session database keeps the original receipts, and the call changed nothing in it.
@@ -249,7 +249,7 @@ def test_short_result_of_an_input_with_no_frame_and_of_an_observe(service):
     seen = call(app, actor, 'computer_observe', {})
     result = mcp_call(SimpleNamespace(config={}, call=lambda name, args: (seen, channel.png, False)), 'computer_observe')
     assert json.loads(result.content[0].text) == dict(schema='player-computer-result/2', status='completed',
-        source_id=seen['source']['source_id'], width=4, height=4)
+        source_id=seen['source']['source_id'], width=4, height=4, source_state='retained')
     assert result.structured_content == actor_result(seen)
     unread = dict(seen, image_unavailable=True, image_limit_bytes=1, image_note='Full source remains retained')
     result = mcp_call(SimpleNamespace(config={}, call=lambda name, args: (unread, None, False)), 'computer_observe')

@@ -30,7 +30,7 @@ async function fixtureWorkspace(t) {
   return workspace;
 }
 function productionMcp(workspace, enabled_tools, actorId) {
-  return {command:resolve(python),args:[fileURLToPath(new URL('./delivery-mcp.py',import.meta.url)), join(productionRoot,'tests/fixtures/delivered-knowledge-5/valid/empty.json'),'--stdio','--workspace',workspace,...(actorId ? ['--actor-id',actorId] : [])],
+  return {command:resolve(python),args:[fileURLToPath(new URL('./delivery-mcp.py',import.meta.url)), '-','--stdio','--workspace',workspace,...(actorId ? ['--actor-id',actorId] : [])],
     cwd:productionRoot,enabled:true,enabled_tools,startup_timeout_sec:5,tool_timeout_sec:2};
 }
 test('real production MCP discovery forwards all exact current actor-only tool schemas', async t=>{
@@ -121,12 +121,12 @@ test('production MCP preserves actual source JSON and PNG through Pi while event
   // The model reads the short result; the trace holds the full operation record beside it.
   const original=observed.result.structuredContent;
   assert.deepEqual(JSON.parse(observed.result.content[0].text),{schema:'player-computer-result/2',status:'completed',
-    source_id:original.source.source_id,width:4,height:4});
+    source_id:original.source.source_id,width:4,height:4,source_state:'retained'});
   const toolMessage=payloads[1].messages.find(message=>message.role==='tool');
   const sentText=typeof toolMessage.content==='string'?toolMessage.content:toolMessage.content.filter(part=>part.type==='text').map(part=>part.text).join('');
   assert.equal(sentText,observed.result.content[0].text);
   assert.ok(!sentText.includes('receipts')&&!sentText.includes('actor_id'));
-  assert.equal(original.schema,'player-computer-operation/1');assert.equal(original.status,'completed');
+  assert.equal(original.schema,'player-computer-operation/2');assert.equal(original.status,'completed');
   assert.ok(original.receipts.length>0&&original.receipts[0].schema==='computer-receipt/2');
   assert.equal(original.source.schema,'computer-source/1');
   assert.equal(original.source.width,4);assert.equal(original.source.height,4);
@@ -158,7 +158,7 @@ test('production MCP sealed handoff settles after earlier ordinary tool without 
   const sealed=events.find(e=>e.type==='tool-result'&&e.tool==='player_handoff').result;
   assert.deepEqual(JSON.parse(sealed.content[0].text),{schema:'player-computer-result/2',status:'sealed'});
   const value=sealed.structuredContent;
-  assert.equal(value.schema,'player-computer-operation/1');assert.equal(value.status,'sealed');
+  assert.equal(value.schema,'player-computer-operation/2');assert.equal(value.status,'sealed');
   assert.equal(value.handoff.schema,'player-handoff/1');assert.equal(value.handoff.grants_authority,false);
   const event=events.find(e=>e.type==='handoff');
   assert.equal(event.handoff_id,value.operation_id);assert.equal(event.session,value.session);

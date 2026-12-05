@@ -436,7 +436,8 @@ function resultSourceId(result) {
       if (value.status !== 'available') return null;
       if (valid(value.source_id)) return value.source_id;
     }
-    return valid(value.source?.source_id) ? value.source.source_id : null;
+    return valid(value.source?.source_id) && !['evicted', 'missing'].includes(value.source.state)
+      ? value.source.source_id : null;
   };
   const structured = sourceIdOf(record);
   if (structured !== null) return structured;
@@ -452,7 +453,7 @@ function resultSourceId(result) {
 /** Whether one computer input result leaves its delivery uncertain: a partial or unknown operation record, or a
  * transport receipt (no record; its first text) whose outcome is unknown. */
 function uncertainDelivery(result, record) {
-  if (record) return record.schema === 'player-computer-operation/1' && ['partial', 'unknown'].includes(record.status);
+  if (record) return record.schema === 'player-computer-operation/2' && ['partial', 'unknown'].includes(record.status);
   let value;
   try { value = JSON.parse((Array.isArray(result?.content) ? result.content : []).find(part => part.type === 'text')?.text); }
   catch { return false; }
@@ -891,7 +892,7 @@ function inspectHandoff(name, args, result, pending, session, actorId) {
     valid(value.status === 'unknown' && typeof value.reason === 'string');
     return {pending:origin};
   }
-  valid(value.schema === 'player-computer-operation/1');
+  valid(value.schema === 'player-computer-operation/2');
   if (['pending', 'unknown'].includes(value.status)) {
     valid(value.handoff === null);
     return {pending:origin};
@@ -1434,7 +1435,7 @@ export async function runHost(options) {
         if (name === 'computer_stop') streamRecoveryAvailable = false;
         const createsOperation = name === 'computer_input' || name === 'computer_observe';
         const record = resultRecord(result);
-        const completedOperation = createsOperation && record?.schema === 'player-computer-operation/1'
+        const completedOperation = createsOperation && record?.schema === 'player-computer-operation/2'
           && record.status === 'completed' && name === `computer_${record.kind}`
           && record.actor_id === options.actorId && record.session === options.session;
         if (createsOperation) streamRecoveryAvailable &&= completedOperation;
@@ -1448,7 +1449,7 @@ export async function runHost(options) {
           const origin = !result.isError && toolRecord(result);
           if ((name === 'player_source' && origin?.schema === 'player-source-read/2' && origin.status === 'available')
               || (['computer_input','computer_observe','computer_result'].includes(name)
-                && origin?.schema === 'player-computer-operation/1' && origin.status === 'completed')) {
+                && origin?.schema === 'player-computer-operation/2' && origin.status === 'completed')) {
             issuedSources.add(sourceId);
           }
         }

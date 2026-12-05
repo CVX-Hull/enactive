@@ -120,7 +120,8 @@ def make_server(packet: dict, images: dict[str, bytes], log: Path) -> Server:
             note='Selected current means only the last selected view in this frozen recorded packet. No capture or effect.')))]
         for metadata in selected:
             content.append(types.TextContent(type='text', text=canonical(dict(
-                historical=True, selected_current=metadata['source_id'] == packet['current_source_id'], source=metadata))))
+                historical=True, selected_current=metadata['source_id'] == packet['current_source_id'],
+                source=dict(metadata, state='retained')))))
             content.append(types.ImageContent(type='image', data=base64.b64encode(
                 images[metadata['source_id']]).decode('ascii'), mime_type='image/png'))
         return types.CallToolResult(content=content)

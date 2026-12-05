@@ -10,7 +10,9 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 import uuid
 
-from .computer.protocol import ControlError, canonical, closed, decode_json, read_json
+from .computer.protocol import OPERATION_SCHEMA, ControlError, canonical, closed, decode_json, read_json
+
+from .watch_terminal import actor_id_ordinal, is_hex32
 
 IMAGE_LIMIT = 16 * 1024 * 1024
 ADAPTER_CLOSE_REASON = 'Actor adapter closed'
@@ -27,9 +29,9 @@ class PlayerClient:
         if (url.scheme != 'http' or url.hostname != '127.0.0.1' or not url.port
                 or url.username or url.password or url.path or url.query or url.fragment):
             raise ControlError('Only the selected loopback computer service is supported')
-        for name in ('session','actor_id'):
-            if not isinstance(value[name],str) or re.fullmatch('[0-9a-f]{32}',value[name]) is None:
-                raise ControlError('Invalid mechanical actor/session identity')
+        if not is_hex32(value['session']):
+            raise ControlError('Invalid mechanical session identity')
+        actor_id_ordinal(value['actor_id'], error=ControlError)
         if not isinstance(value['token'],str) or re.fullmatch('[A-Za-z0-9_-]{32,128}',value['token']) is None:
             raise ControlError('Invalid actor capability')
         self.config=value
@@ -73,7 +75,7 @@ class PlayerClient:
             # A submitted handoff whose outcome is not yet known stays collectable by its original ID,
             # whether the transport lost the reply or the service reported it pending or unknown.
             uncertain=(value.get('schema') == 'player-transport/1' and value.get('status') == 'unknown'
-                       or value.get('schema') == 'computer-operation/1' and value.get('kind') == 'handoff'
+                       or value.get('schema') == OPERATION_SCHEMA and value.get('kind') == 'handoff'
                        and value.get('status') in ('pending','unknown'))
             if uncertain and isinstance(value.get('operation_id'),str):
                 self.pending_handoff=value['operation_id']
@@ -83,7 +85,7 @@ class PlayerClient:
         if name == 'computer_result' and args.get('operation_id') != original:
             return
         issued=value.get('handoff')
-        if (value.get('schema') == 'computer-operation/1' and value.get('kind') == 'handoff'
+        if (value.get('schema') == OPERATION_SCHEMA and value.get('kind') == 'handoff'
                 and value.get('status') == 'sealed' and isinstance(issued,dict)
                 and issued.get('schema') == 'player-handoff/1'
                 and value.get('operation_id') == original == issued.get('operation_id')
@@ -130,10 +132,10 @@ class PlayerClient:
                 png = self._post('/api/player-source', {'source_id': metadata['source_id']}, image=True, maximum=IMAGE_LIMIT)
                 if not isinstance(png, bytes):
                     reason = png.get('reason') if isinstance(png, dict) else None
-                    if reason not in ('unknown-or-out-of-scope', 'missing', 'integrity-failed', 'image-limit'):
+                    if reason not in ('unknown-or-out-of-scope', 'missing', 'integrity-failed', 'image-limit', 'evicted'):
                         reason = 'missing'
-                    return dict(schema='player-source-read/2', status='unavailable', source_id=value['source_id'],
-                                reason=reason, read_wall=value['read_wall']), None, False
+                    return dict(schema='player-source-read/2', status=reason if reason in ('evicted', 'missing') else 'unavailable',
+                                source_id=value['source_id'], reason=reason, read_wall=value['read_wall']), None, False
                 if hashlib.sha256(png).hexdigest() != metadata['sha256']:
                     return dict(schema='player-source-read/2', status='unavailable', source_id=value['source_id'],
                                 reason='integrity-failed', read_wall=value['read_wall']), None, False
@@ -147,9 +149,11 @@ class PlayerClient:
             return value, png, False
         metadata=value.get('source')
         png=None
-        if isinstance(metadata,dict) and metadata.get('schema') == 'computer-source/1':
+        if value.get('schema') == OPERATION_SCHEMA and isinstance(metadata, dict) and metadata.get('state') == 'retained':
             try:
                 png=self._post('/api/player-source',{'source_id':metadata['source_id']},image=True,maximum=IMAGE_LIMIT)
+                if isinstance(png, dict) and (state := png.get('reason')) in ('evicted', 'missing'):
+                    return dict(value, source=dict(metadata, state=state)), None, False
                 if not isinstance(png,bytes) or hashlib.sha256(png).hexdigest() != metadata['sha256']:
                     raise ControlError('Exact source image unavailable or digest differs')
             except (OSError,ValueError):
@@ -157,5 +161,5 @@ class PlayerClient:
                 # merely because a separate immutable-image read failed.
                 png=None
                 value=dict(value,image_unavailable=True,image_limit_bytes=IMAGE_LIMIT,
-                           image_note='Full source remains retained; this adapter did not return its pixels.')
+                           image_note='This adapter could not return verified source pixels.')
         return value,png,False

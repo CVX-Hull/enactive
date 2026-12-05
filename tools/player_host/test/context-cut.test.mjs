@@ -106,7 +106,7 @@ async function play(t, playerFetch, {contextCut = imageCut, maxImages = 2, block
     if (Object.hasOwn(toolResults, name)) return toolResults[name](args);
     const n = ++operations;
     return {content:[{type:'text', text:`Observation ${n}`}, {type:'image', data:png, mimeType:'image/png'}],
-      structuredContent:{schema:'player-computer-operation/1', kind:'observe', status:'completed',
+      structuredContent:{schema:'player-computer-operation/2', kind:'observe', status:'completed',
         actor_id:actorId, session:sessionId, operation_id:operationId(n), source:{source_id:sourceId(n)}}};
   });
   const appendCoverage = (...entries) => appendFile(list, entries.map(entry => JSON.stringify(entry) + '\n').join(''));
@@ -549,7 +549,7 @@ test('an unknown player-transport/2 operation in a batch prevents cutting that b
       return {content:[{type:'text', text:JSON.stringify({schema:'player-transport/2', status:'unknown', reason:'timeout'})}]};
     }
     return {content:[{type:'text', text:`Observation ${calls}`}, {type:'image', data:png, mimeType:'image/png'}],
-      structuredContent:{schema:'player-computer-operation/1', kind:'observe', status:'completed',
+      structuredContent:{schema:'player-computer-operation/2', kind:'observe', status:'completed',
         actor_id:actorId, session:sessionId, operation_id:operationId(calls), source:{source_id:sourceId(calls)}}};
   });
   const events = [], payloads = [];
@@ -600,14 +600,14 @@ test('handoff succeeds after a cut with a fresh Board confirmation', async t => 
   t.mock.method(McpClient.prototype, 'callTool', async name => {
     if (name === 'player_handoff') {
       return {content:[{type:'text', text:'Handoff sealed'}],
-        structuredContent:{schema:'player-computer-operation/1', kind:'handoff', status:'sealed',
+        structuredContent:{schema:'player-computer-operation/2', kind:'handoff', status:'sealed',
           actor_id:actorId, session:sessionId, operation_id:handoffOp,
           handoff:{schema:'player-handoff/1', grants_authority:false, operation_id:handoffOp, session:sessionId,
             actor_id:actorId, context_id:contextId, context_sha256:contextSha, sealed_wall:1.5}}};
     }
     const n = ++operations;
     return {content:[{type:'text', text:`Observation ${n}`}, {type:'image', data:png, mimeType:'image/png'}],
-      structuredContent:{schema:'player-computer-operation/1', kind:'observe', status:'completed',
+      structuredContent:{schema:'player-computer-operation/2', kind:'observe', status:'completed',
         actor_id:actorId, session:sessionId, operation_id:operationId(n), source:{source_id:sourceId(n)}}};
   });
   const events = [];
@@ -746,7 +746,7 @@ test('#1104 r45 pre-submission input rejection after a cut permits later covered
 });
 
 test('only an explicit pre-submission MCP error bypasses the covered and uncovered cut barriers', async t => {
-  const operation = {schema:'player-computer-operation/1', kind:'input', status:'completed',
+  const operation = {schema:'player-computer-operation/2', kind:'input', status:'completed',
     actor_id:actorId, session:sessionId, operation_id:operationId(99)};
   const operationResult = structuredContent => ({content:[{type:'text', text:'Input result'}],structuredContent});
   const cases = [
@@ -829,7 +829,7 @@ test('unknown player-transport/2 op fences BOTH covered and uncovered cuts even 
       return {content:[{type:'text', text:JSON.stringify({schema:'player-transport/2', status:'unknown', reason:'timeout'})}]};
     }
     return {content:[{type:'text', text:`Observation ${calls}`}, {type:'image', data:png, mimeType:'image/png'}],
-      structuredContent:{schema:'player-computer-operation/1', kind:'observe', status:'completed',
+      structuredContent:{schema:'player-computer-operation/2', kind:'observe', status:'completed',
         actor_id:actorId, session:sessionId, operation_id:operationId(calls), source:{source_id:sourceId(calls)}}};
   });
   const events = [];
@@ -867,7 +867,7 @@ test('repeated uncovered cuts track partial then full catch-up including read-on
     if (name === 'player_knowledge_read') return {content:[{type:'text', text:'read-only'}]};
     const n = ++ops;
     return {content:[{type:'text', text:`Observation ${n}`}, {type:'image', data:png, mimeType:'image/png'}],
-      structuredContent:{schema:'player-computer-operation/1', kind:'observe', status:'completed',
+      structuredContent:{schema:'player-computer-operation/2', kind:'observe', status:'completed',
         actor_id:actorId, session:sessionId, operation_id:operationId(n), source:{source_id:sourceId(n)}}};
   });
   const events = [];
@@ -920,7 +920,7 @@ test('uncovered best-effort retains the largest fitting reducing prefix even whe
       return {content:[{type:'text', text:JSON.stringify({schema:'player-transport/2', status:'unknown', reason:'timeout'})}]};
     }
     return {content:[{type:'text', text:`Observation ${calls}`}, {type:'image', data:png, mimeType:'image/png'}],
-      structuredContent:{schema:'player-computer-operation/1', kind:'observe', status:'completed',
+      structuredContent:{schema:'player-computer-operation/2', kind:'observe', status:'completed',
         actor_id:actorId, session:sessionId, operation_id:operationId(calls), source:{source_id:sourceId(calls)}}};
   });
   const events = [];

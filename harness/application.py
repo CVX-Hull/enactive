@@ -72,6 +72,9 @@ class Application:
     def status(self) -> dict[str, Any]:
         return dict(self.runtime.status(), host=copy.deepcopy(self.host), player_claims=[])
 
+    def stop(self, reason: str = 'Operator Pause') -> dict[str, Any]:
+        return self.runtime.stop(reason)
+
     def submission_status(self, actor_id: str, identity: str) -> str:
         if self.runtime.store.operation_exists(identity, actor_id):
             return 'uncertain'
@@ -93,15 +96,23 @@ class Application:
             # 1. Current mechanical session runtime store (clickable).
             if self.runtime.store.has_source(identity):
                 value, png = self.runtime.source(identity)
-                if actor_id is not None:
-                    self.runtime.store.issue_source(actor_id, identity)
+                state = value['state']
+                if state == 'retained' and actor_id is not None and png is not None:
+                    state = self.runtime.store.issue_source(actor_id, identity)
+                if state != 'retained':
+                    return dict(schema=SOURCE_READ_SCHEMA, status=state, source_id=identity,
+                                reason=state, read_wall=now), None
+                if len(png) > IMAGE_LIMIT:
+                    return dict(schema=SOURCE_READ_SCHEMA, status='unavailable', source_id=identity,
+                                reason='image-limit', read_wall=now), None
+                value.pop('state')
                 self._disclosed_sources.add(identity)
                 envelope: dict[str, Any] = dict(
                     schema=SOURCE_READ_SCHEMA,
                     status='available',
                     source_id=identity,
                     source=value,
-                    origin=dict(admission='current', actor=actor_id or '001', step=None),
+                    origin=dict(session=self.runtime.session, actor=actor_id, op_seq=None),
                     clickable=True,
                     read_wall=now,
                 )
@@ -120,8 +131,8 @@ class Application:
                 try:
                     value, png, origin = self.source_index.read_verified(identity, max_bytes=IMAGE_LIMIT)
                 except SourceUnavailable as exc:
-                    return dict(schema=SOURCE_READ_SCHEMA, status='unavailable', source_id=identity,
-                                reason=exc.reason, read_wall=now), None
+                    return dict(schema=SOURCE_READ_SCHEMA, status='evicted' if exc.reason == 'evicted' else 'unavailable',
+                                source_id=identity, reason=exc.reason, read_wall=now), None
                 envelope = dict(
                     schema=SOURCE_READ_SCHEMA,
                     status='available',
@@ -136,35 +147,17 @@ class Application:
                     envelope['clock_label'] = clock
                 return envelope, png
 
-            # 3. Current-session journal source fallback (never fabricate aliases for cross-session sources).
-            if self.journal.has_source(identity):
-                try:
-                    value, png = self.journal.read_source(identity)
-                except PlayerError:
-                    return dict(schema=SOURCE_READ_SCHEMA, status='unavailable', source_id=identity,
-                                reason='integrity-failed', read_wall=now), None
-                if value.get('session') != self.runtime.session:
-                    return dict(schema=SOURCE_READ_SCHEMA, status='unavailable', source_id=identity,
-                                reason='unknown-or-out-of-scope', read_wall=now), None
-                if len(png) > IMAGE_LIMIT:
-                    return dict(schema=SOURCE_READ_SCHEMA, status='unavailable', source_id=identity,
-                                reason='image-limit', read_wall=now), None
-                envelope = dict(
-                    schema=SOURCE_READ_SCHEMA,
-                    status='available',
-                    source_id=identity,
-                    source=value,
-                    origin=dict(admission='current', actor=actor_id or '001', step=None),
-                    clickable=False,
-                    read_wall=now,
-                )
-                clock = self._clock_label(identity)
-                if clock is not None:
-                    envelope['clock_label'] = clock
-                return envelope, png
-
             return dict(schema=SOURCE_READ_SCHEMA, status='unavailable', source_id=identity,
                         reason='unknown-or-out-of-scope', read_wall=now), None
+
+    def _journal_source(self, identity: str) -> tuple[str, dict | None, bytes | None]:
+        envelope, png = self.read_player_source(identity)
+        status = envelope['status']
+        if status == 'available':
+            return 'retained', envelope['source'], png
+        if envelope['reason'] in ('integrity-failed', 'image-limit'):
+            raise PlayerError(f'Source unavailable: {envelope["reason"]}')
+        return ('evicted' if status == 'evicted' else 'missing'), None, None
 
     def source(self, identity: str, actor_id: str | None = None) -> tuple[dict[str, Any], bytes]:
         """Authenticated `/api/player-source` image lookup using the exact same eligibility & disclosure gate."""
@@ -234,12 +227,10 @@ class Application:
                 if not {'text'} <= semantic.keys() or semantic.keys() - {'text', 'source_ids'}:
                     raise PlayerError('Hint requires text and optional source_ids')
                 ids = references(semantic.get('source_ids', []))
+                if self.journal.hint_exists(identity, actor):
+                    return self.journal.service_result(identity, actor)['value'], None
                 for source_id in ids:
-                    if not self.journal.has_source(source_id):
-                        envelope, png = self.read_player_source(source_id, actor)
-                        if envelope['status'] != 'available' or png is None:
-                            raise PlayerError(f'Unknown or unavailable source reference: {source_id}')
-                        self.journal.register_source(envelope['source'], png)
+                    self.journal.register_source(source_id, self._journal_source)
                 return self.journal.hint(identity, actor, semantic['text'], ids, intent, cites), None
             if name == 'player_result':
                 closed(semantic, {'operation_id'})

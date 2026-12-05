@@ -7,10 +7,11 @@ from __future__ import annotations
 
 import copy
 
-from .computer.protocol import receipt, source
-from .player.contracts import PlayerError, common_arguments, references
+from .computer.protocol import OPERATION_SCHEMA as COMPUTER_OPERATION_SCHEMA, receipt, source
+from .watch_terminal import MAX_SAFE_INT, actor_id_ordinal, is_hex32
+from .player.contracts import OPERATION_SCHEMA, PlayerError, common_arguments, operation_source, references
 from .player.knowledge import (
-    ALIAS, HISTORY_LIMIT, HISTORY_RESULT_BYTES, QUERY_LIMIT, RESULT, _clock_label, compact_bytes,
+    HISTORY_LIMIT, HISTORY_RESULT_BYTES, QUERY_LIMIT, RESULT, _clock_label, compact_bytes,
     delivered_record, historical_record, history_identity, history_order, history_terms,
     query_hit, revision_parts, terms_of, version_number,
 )
@@ -104,24 +105,22 @@ def _operation_reason(value):
     }.get(value['status'], _diagnostic(value['reason']))
 
 
-#: The actor's record of one computer operation: the original receipts, source and handoff issuance. The model reads it
-#: from `computer_result`; for the other computer calls the host and the trace hold it and the model reads `short_result`.
-OPERATION_SCHEMA = 'player-computer-operation/1'
 #: What the model reads for `computer_observe`, `computer_input` and `player_handoff`.
 RESULT_SCHEMA = 'player-computer-result/2'
 
 
 def _operation(value):
     result = _fields(value, {'schema', 'operation_id', 'session', 'actor_id', 'kind', 'status', 'created_wall',
-                             'deadline_monotonic', 'receipts', 'source', 'remaining', 'reason', 'handoff'},
+                             'seq', 'settled_through', 'receipts', 'source', 'storage', 'reason', 'handoff'},
                      {'image_unavailable', 'image_limit_bytes', 'image_note'})
-    result.pop('deadline_monotonic')
-    result.pop('remaining')
+    actor_id_ordinal(result['actor_id'], error=UnsupportedResult)
+    result.pop('storage')
+    result.pop('settled_through')
     result['schema'] = OPERATION_SCHEMA
     result['reason'] = _operation_reason(result)
     result['receipts'] = [_native(item) for item in result['receipts']]
     if result['source'] is not None:
-        source(result['source'])
+        operation_source(result['source'])
     if result['handoff'] is not None:
         issued = _fields(result['handoff'], {'schema', 'operation_id', 'session', 'actor_id', 'context_id',
                                             'context_sha256', 'sealed_wall', 'grants_authority'})
@@ -236,7 +235,7 @@ def _project(value):
     schema = value.get('schema')
     if schema == RESULT:
         return _knowledge(value)
-    if schema == 'computer-operation/1':
+    if schema == COMPUTER_OPERATION_SCHEMA:
         return _operation(value)
     if schema == 'player-service-result/2':
         return _service(value)
@@ -259,25 +258,23 @@ def _project(value):
             origin = result['origin']
             if (not isinstance(result['source_id'], str) or result['source_id'] != result['source']['source_id']
                     or type(result['clickable']) is not bool or type(result['read_wall']) not in (int, float)
-                    or not isinstance(origin, dict) or set(origin) != {'admission', 'actor', 'step'}):
+                    or not isinstance(origin, dict) or set(origin) != {'session', 'actor', 'op_seq'}
+                    or not is_hex32(origin['session']) or origin['session'] != result['source']['session']):
                 raise UnsupportedResult('Unsupported player source read result')
-            adm = origin['admission']
-            if adm != 'current' and (not isinstance(adm, str) or ALIAS.fullmatch(adm) is None):
-                raise UnsupportedResult('Unsupported player source read origin')
-            if adm != 'current' and result['clickable'] is not False:
-                raise UnsupportedResult('Ancestor player source cannot be clickable')
-            if not isinstance(origin['actor'], str) or not origin['actor'].strip():
-                raise UnsupportedResult('Unsupported player source read actor')
-            if origin['step'] is not None and (type(origin['step']) is not int or origin['step'] < 0):
-                raise UnsupportedResult('Unsupported player source read step')
+            if origin['actor'] is not None or not result['clickable']:
+                actor_id_ordinal(origin['actor'], error=UnsupportedResult)
+            seq = origin['op_seq']
+            if (seq is not None or not result['clickable']) and (type(seq) is not int or not 1 <= seq <= MAX_SAFE_INT):
+                raise UnsupportedResult('Unsupported player source read operation sequence')
             if 'clock_label' in result:
                 if not _clock_label(result['clock_label']):
                     raise UnsupportedResult('Unsupported player source clock_label')
             return result
-        if status == 'unavailable':
+        if status in ('unavailable', 'evicted', 'missing'):
             result = _fields(value, {'schema', 'status', 'source_id', 'reason', 'read_wall'})
             if (not isinstance(result['source_id'], str) or not result['source_id']
-                    or result['reason'] not in ('unknown-or-out-of-scope', 'missing', 'integrity-failed', 'image-limit')
+                    or result['reason'] not in (('unknown-or-out-of-scope', 'missing', 'integrity-failed', 'image-limit')
+                                                if status == 'unavailable' else (status,))
                     or type(result['read_wall']) not in (int, float)):
                 raise UnsupportedResult('Unsupported player source unavailable result')
             return result
@@ -299,7 +296,8 @@ def short_result(operation):
     result = dict(schema=RESULT_SCHEMA, status=status)
     frame = operation['source']
     if frame is not None:
-        result.update(source_id=frame['source_id'], width=frame['width'], height=frame['height'])
+        result.update(source_id=frame['source_id'], width=frame['width'], height=frame['height'],
+                      source_state=frame['state'])
     if operation.get('image_unavailable'):
         result['image_unavailable'] = True
     if status not in ('completed', 'sealed'):
