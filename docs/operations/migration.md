@@ -72,12 +72,13 @@ under the shared preparation lock. Unsettled attached spend, unresolved delivery
 missing checkpoint evidence or a hash mismatch blocks head creation. Native saves
 and sealed evidence retain their original bytes. *(Existing legacy cleanup gap:
 `tools/lineage_head.py convert` currently also still accepts retained
-`campaign-run/15` predecessors and upgrades an existing head's older supporting
-contracts offline; that standing old-format conversion path does not conform to
+`campaign-run/15` predecessors—including under `--relocate` when the head carries
+current contract pins—and upgrades an existing head's older supporting contracts
+offline; that standing old-format conversion and relocation path does not conform to
 [S-MIGRATION](../standards/migration.md)'s one-off conversion rule and is distinct
 from current-format head creation and relocation.)*
 
-When a live source root has been removed after sealing, current-format relocation
+When a live source root has been removed after sealing, relocating a current head
 uses its session ID to find the indexed copy at `.runtime/evidence/BUNDLE/run` and
 verifies the indexed SHA-256 manifest and retained image hashes. For a current head,
 use `python -m tools.lineage_head convert --relocate --run RUN` with the sealed copy
