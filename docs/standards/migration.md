@@ -22,8 +22,10 @@ Three owner principles govern this standard
 storage, tooling and documentation has one current format and behavior. Remove old
 readers and writers, fallback paths, deprecated aliases, compatibility shims and
 downgrade negotiation in the same change that replaces them. Do not keep an old path
-behind a flag or as an optional adapter. Do not reshape a design, avoid a schema change
-or add an unversioned field to keep a diff small or an old artifact usable.
+behind a flag or as an optional adapter. Unless the owner explicitly asks for it
+(Principle 3), do not reshape a design or avoid a schema change to keep a diff small or
+an old artifact usable; never add an unversioned shape hack to bypass a contract
+version.
 
 **Coordinated change.** At architecture level, identify every affected producer,
 consumer, dependency and persisted format before changing a contract. At
