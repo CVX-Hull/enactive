@@ -1,4 +1,3 @@
-import { migrateFixture } from './migrate-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -379,7 +378,7 @@ for (const [name, prepare, verify] of [
 }
 
 test('CLI marks ancestor Board pins stale for invalid PNGs and symlinked directories', async t => {
-  const delivery = migrateFixture(JSON.parse(await readFile(new URL('../../../tests/fixtures/delivered-knowledge-5/valid/wave2-full-delivery.json', import.meta.url))));
+  const delivery = JSON.parse(await readFile(new URL('../../../tests/fixtures/delivered-knowledge-6/valid/wave2-full-delivery.json', import.meta.url)));
   const ids = [...new Set(delivery.facts.filter(fact => Object.hasOwn(fact.scope, 'world')
     && ['same','inherited'].includes(fact.branch_relation) && !fact.unverified_branch)
     .flatMap(fact => fact.citation_source_ids))].slice(0, 5);

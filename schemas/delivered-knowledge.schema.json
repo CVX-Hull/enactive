@@ -80,9 +80,9 @@
         "order": {
           "type": "array",
           "prefixItems": [
-            {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
-            {"type": "string"},
-            {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+            {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+            {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+            {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
           ],
           "minItems": 3,
           "items": false
@@ -101,9 +101,9 @@
         "order": {
           "type": "array",
           "prefixItems": [
-            {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
-            {"type": "string"},
-            {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+            {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+            {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+            {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
           ],
           "minItems": 3,
           "items": false
@@ -381,7 +381,7 @@
         "archive"
       ],
       "properties": {
-        "schema": {"const": "delivered-knowledge/5"},
+        "schema": {"const": "delivered-knowledge/6"},
         "version": {"oneOf": [{"$ref": "#/$defs/version"}, {"type": "null"}]},
         "commit": {"oneOf": [{"$ref": "#/$defs/commit"}, {"type": "null"}]},
         "repository_id": {"oneOf": [{"$ref": "#/$defs/commit"}, {"type": "null"}]},

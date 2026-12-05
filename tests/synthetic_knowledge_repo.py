@@ -1,7 +1,7 @@
-"""Synthetic `curator-knowledge/6` repository builders for Wave 3 gate and export tests.
+"""Synthetic `curator-knowledge/7` repository builders for Wave 3 gate and export tests.
 
 Each builder commits real Git snapshots (`v0..vN`) using the exact on-disk layout of
-`curator-knowledge/6` (no `ontology/types.json`, `curator-fact/7` rows in `facts.jsonl`,
+`curator-knowledge/7` (no `ontology/types.json`, `curator-fact/8` rows in `facts.jsonl`,
 `provenance.json` with `frames`, `sessions` (including `context`), `branches`, `restores`,
 and `coverage.json` from `v1` onward). Every written record is validated against
 `schemas/curator-fact.schema.json` by default so gate and export slices share one verified
@@ -19,10 +19,11 @@ from typing import Any
 from jsonschema import Draft202012Validator
 
 from harness.curator import check
+from harness.watch_terminal import actor_id_ordinal
 
 SCHEMA_DIR = Path(__file__).resolve().parent.parent / 'schemas'
-KNOWLEDGE_SCHEMA = 'curator-knowledge/6'
-FACT_SCHEMA = 'curator-fact/7'
+KNOWLEDGE_SCHEMA = 'curator-knowledge/7'
+FACT_SCHEMA = 'curator-fact/8'
 COVERAGE_SCHEMA = 'curator-coverage/2'
 IDENTITY = (
     '-c', 'user.name=enactive-gate',
@@ -84,17 +85,17 @@ def frame_id(sid: str, number: int) -> str:
     return f'{sid}-{number}'
 
 
-def position(session_name: str, step: int, *, actor: str = '001', order_index: int = 1) -> dict[str, Any]:
-    return {'session': session_name, 'actor': actor, 'step': step, 'order': [order_index, actor, step]}
+def position(session_name: str, step: int, *, actor: str = 'actor-1', order_index: int = 1) -> dict[str, Any]:
+    return {'session': session_name, 'actor': actor, 'step': step, 'order': [order_index, actor_id_ordinal(actor), step]}
 
 
-def _order_key(pos: dict[str, Any]) -> tuple[int, str, int]:
+def _order_key(pos: dict[str, Any]) -> tuple[int, int, int]:
     order = pos['order']
     return (order[0], order[1], order[2])
 
 
 class SyntheticKnowledgeBuilder:
-    """Imperative builder that writes valid tagged `curator-knowledge/6` snapshots."""
+    """Imperative builder that writes valid tagged `curator-knowledge/7` snapshots."""
 
     def __init__(self, root: Path, game: str = 'example', *, validate: bool = True):
         self.root = Path(root)
@@ -138,17 +139,21 @@ class SyntheticKnowledgeBuilder:
         *,
         world: str | None = None,
         lineage: str | None = None,
-        admission: int | None = None,
+        session_ordinal: int | None = None,
+        parent_checkpoint_sha256: str | None = None,
         context: dict[str, str] | None = None,
         branch: dict[str, Any] | None = None,
     ) -> None:
-        self.provenance['sessions'][sid] = {
+        ordinal = check.next_session_ordinal(self.provenance) if session_ordinal is None else session_ordinal
+        row = {
             'name': name,
             'world': world,
             'lineage': lineage,
-            'admission': admission,
+            'parent_checkpoint_sha256': parent_checkpoint_sha256,
+            'session_ordinal': ordinal,
             'context': dict(context or {}),
         }
+        check._merge_sessions(self.provenance, dict(check.empty_reservations(), sessions={sid: row}))
         if lineage is not None:
             if branch is not None:
                 fork_ver = branch.get('fork_version')
@@ -166,12 +171,15 @@ class SyntheticKnowledgeBuilder:
         number: int,
         step: int,
         *,
-        actor: str = '001',
-        order_index: int = 1,
+        actor: str = 'actor-1',
+        order_index: int | None = None,
     ) -> str:
         fid = frame_id(sid, number)
-        session_name = self.provenance['sessions'][sid]['name']
-        self.provenance['frames'][fid] = position(session_name, step, actor=actor, order_index=order_index)
+        row = self.provenance['sessions'][sid]
+        ordinal = row['session_ordinal']
+        if order_index is not None and order_index != ordinal:
+            raise ValueError('frame order must match the session ordinal')
+        self.provenance['frames'][fid] = position(row['name'], step, actor=actor, order_index=ordinal)
         return fid
 
     def add_clock(self, fid: str, label: str) -> None:
@@ -574,7 +582,7 @@ class SyntheticKnowledgeBuilder:
         *,
         coverage_session: str,
         last_step: int,
-        actor: str = '001',
+        actor: str = 'actor-1',
         session_kind: str = 'admission',
         admission_citations: list[str] | None = None,
         message: str | None = None,
@@ -586,7 +594,7 @@ class SyntheticKnowledgeBuilder:
                 errors = sorted(_FACT_VALIDATOR.iter_errors(row), key=lambda e: list(e.path))
                 if errors:
                     detail = '; '.join(f'{".".join(str(p) for p in e.path)}: {e.message}' for e in errors)
-                    raise ValueError(f'synthetic record {row.get("id")!r} failed curator-fact/7 schema: {detail}')
+                    raise ValueError(f'synthetic record {row.get("id")!r} failed curator-fact/8 schema: {detail}')
         coverage = {
             'schema': COVERAGE_SCHEMA,
             'session': coverage_session,
@@ -660,7 +668,7 @@ def build_two_world_two_lineage_repo(root: Path, game: str = 'example') -> dict[
 
     # v1: admission 1 on world-alpha / lin-alpha-main.
     b.add_session(
-        sid_a1, sess_a1, world=WORLD_ALPHA, lineage=LINEAGE_A, admission=1,
+        sid_a1, sess_a1, world=WORLD_ALPHA, lineage=LINEAGE_A,
         context={'ruleset': 'standard', 'difficulty': 'normal'},
     )
     fa1 = b.add_frame(sid_a1, 1, 10, order_index=1)
@@ -741,7 +749,7 @@ def build_two_world_two_lineage_repo(root: Path, game: str = 'example') -> dict[
 
     # v2: admission 2 on world-beta / lin-beta-main (adds beta facts, winter guide, and narrows broad-shelter-loot).
     b.add_session(
-        sid_beta1, sess_beta1, world=WORLD_BETA, lineage=LINEAGE_BETA, admission=1,
+        sid_beta1, sess_beta1, world=WORLD_BETA, lineage=LINEAGE_BETA,
         context={'ruleset': 'winter', 'difficulty': 'hard'},
     )
     fbeta1 = b.add_frame(sid_beta1, 1, 12, order_index=2)
@@ -791,7 +799,7 @@ def build_two_world_two_lineage_repo(root: Path, game: str = 'example') -> dict[
 
     # v3: admission 3 on world-alpha / lin-alpha-fork (unknown fork; adds b-stash, mixed-lineage note, conflict-right).
     b.add_session(
-        sid_b1, sess_b1, world=WORLD_ALPHA, lineage=LINEAGE_B, admission=1,
+        sid_b1, sess_b1, world=WORLD_ALPHA, lineage=LINEAGE_B,
         context={'ruleset': 'standard', 'difficulty': 'normal'},
     )
     fb1 = b.add_frame(sid_b1, 1, 15, order_index=3)
@@ -922,7 +930,7 @@ def build_nested_cut_repo(root: Path, game: str = 'example') -> dict[str, Any]:
     sess_b = f'{LINEAGE_B}-a01-nested'
     sess_c = f'{LINEAGE_C}-a01-nested'
 
-    b.add_session(sid_a, sess_a, world=WORLD_ALPHA, lineage=LINEAGE_A, admission=1)
+    b.add_session(sid_a, sess_a, world=WORLD_ALPHA, lineage=LINEAGE_A)
     f_a1 = b.add_frame(sid_a, 1, 5, order_index=1)
     f_a2 = b.add_frame(sid_a, 2, 10, order_index=1)
 
@@ -948,7 +956,7 @@ def build_nested_cut_repo(root: Path, game: str = 'example') -> dict[str, Any]:
 
     # v4: B forks from A at v3 and adds a note on B's timeline.
     b.add_session(
-        sid_b, sess_b, world=WORLD_ALPHA, lineage=LINEAGE_B, admission=1,
+        sid_b, sess_b, world=WORLD_ALPHA, lineage=LINEAGE_B,
         branch={'parent': LINEAGE_A, 'fork_at': position(sess_a, 12, order_index=1), 'fork_version': 'v3'},
     )
     f_b1 = b.add_frame(sid_b, 1, 14, order_index=2)
@@ -984,7 +992,7 @@ def build_nested_cut_repo(root: Path, game: str = 'example') -> dict[str, Any]:
 
     # v8: C forks from B at v7 (step 16) and publishes its own post-fork record at v8.
     b.add_session(
-        sid_c, sess_c, world=WORLD_ALPHA, lineage=LINEAGE_C, admission=1,
+        sid_c, sess_c, world=WORLD_ALPHA, lineage=LINEAGE_C,
         branch={'parent': LINEAGE_B, 'fork_at': position(sess_b, 16, order_index=2), 'fork_version': 'v7'},
     )
     f_c1 = b.add_frame(sid_c, 1, 18, order_index=3)
@@ -1013,7 +1021,7 @@ def build_parent_target_repo(root: Path, game: str = 'example') -> dict[str, Any
     sess_b = f'{LINEAGE_B}-a01-parent'
     sess_c = f'{LINEAGE_C}-a01-parent'
 
-    b.add_session(sid_a, sess_a, world=WORLD_ALPHA, lineage=LINEAGE_A, admission=1)
+    b.add_session(sid_a, sess_a, world=WORLD_ALPHA, lineage=LINEAGE_A)
     f_a1 = b.add_frame(sid_a, 1, 5, order_index=1)
     f_a2 = b.add_frame(sid_a, 2, 10, order_index=1)
 
@@ -1033,7 +1041,7 @@ def build_parent_target_repo(root: Path, game: str = 'example') -> dict[str, Any
 
     # v3: B forks from A at v2 and ends `camp-fire` on B at step 15.
     b.add_session(
-        sid_b, sess_b, world=WORLD_ALPHA, lineage=LINEAGE_B, admission=1,
+        sid_b, sess_b, world=WORLD_ALPHA, lineage=LINEAGE_B,
         branch={'parent': LINEAGE_A, 'fork_at': position(sess_a, 12, order_index=1), 'fork_version': 'v2'},
     )
     f_b1 = b.add_frame(sid_b, 1, 15, order_index=2)
@@ -1053,7 +1061,7 @@ def build_parent_target_repo(root: Path, game: str = 'example') -> dict[str, Any
 
     # v5: C forks from A at v4 and adds a note at v5.
     b.add_session(
-        sid_c, sess_c, world=WORLD_ALPHA, lineage=LINEAGE_C, admission=1,
+        sid_c, sess_c, world=WORLD_ALPHA, lineage=LINEAGE_C,
         branch={'parent': LINEAGE_A, 'fork_at': position(sess_a, 30, order_index=1), 'fork_version': 'v4'},
     )
     f_c1 = b.add_frame(sid_c, 1, 35, order_index=3)
@@ -1077,7 +1085,7 @@ def build_restore_repo(root: Path, game: str = 'example') -> dict[str, Any]:
     b = SyntheticKnowledgeBuilder(root, game)
     sid_l = session_hex(31)
     sess_l = f'{LINEAGE_RESTORE}-a01-restore'
-    b.add_session(sid_l, sess_l, world=WORLD_ALPHA, lineage=LINEAGE_RESTORE, admission=1)
+    b.add_session(sid_l, sess_l, world=WORLD_ALPHA, lineage=LINEAGE_RESTORE)
 
     f_5 = b.add_frame(sid_l, 1, 5, order_index=1)
     f_10 = b.add_frame(sid_l, 2, 10, order_index=1)
@@ -1146,7 +1154,7 @@ def build_falsity_propagation_repo(root: Path, game: str = 'example') -> dict[st
     sess_b = f'{LINEAGE_B}-a01-falsity'
 
     b.add_session(
-        sid_a, sess_a, world=WORLD_ALPHA, lineage=LINEAGE_A, admission=1,
+        sid_a, sess_a, world=WORLD_ALPHA, lineage=LINEAGE_A,
         context={'ruleset': 'standard'},
     )
     f_a1 = b.add_frame(sid_a, 1, 10, order_index=1)
@@ -1182,7 +1190,7 @@ def build_falsity_propagation_repo(root: Path, game: str = 'example') -> dict[st
 
     # v2: register child B forked at v1, plus post-fork restatements, merge, and narrowing on A.
     b.add_session(
-        sid_b, sess_b, world=WORLD_ALPHA, lineage=LINEAGE_B, admission=1,
+        sid_b, sess_b, world=WORLD_ALPHA, lineage=LINEAGE_B,
         context={'ruleset': 'standard'},
         branch={'parent': LINEAGE_A, 'fork_at': position(sess_a, 12, order_index=1), 'fork_version': 'v1'},
     )
@@ -1261,7 +1269,7 @@ def build_cycle_and_withholding_repo(root: Path, game: str = 'example') -> dict[
     b = SyntheticKnowledgeBuilder(root, game)
     sid = session_hex(51)
     sess = f'{LINEAGE_A}-a01-cycle'
-    b.add_session(sid, sess, world=WORLD_ALPHA, lineage=LINEAGE_A, admission=1)
+    b.add_session(sid, sess, world=WORLD_ALPHA, lineage=LINEAGE_A)
     f1 = b.add_frame(sid, 1, 10, order_index=1)
     f2 = b.add_frame(sid, 2, 20, order_index=1)
 

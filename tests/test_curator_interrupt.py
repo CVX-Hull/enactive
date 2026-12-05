@@ -1,18 +1,15 @@
-"""Portable cancellation receipts and real loopback proxy closure; no provider calls."""
+"""Portable cancellation receipts and shared broker capability cleanup; no provider calls."""
 from __future__ import annotations
 
-from decimal import Decimal
 import fcntl
 import json
-import socket
 from types import SimpleNamespace
 
 import pytest
 
 from harness.curator import session
 from harness.curator.knowledge import Repository
-from harness.curator.proxy import ModelProxy
-from tests.test_curator_host import KEY, PRICES, host_config, synthetic_evidence
+from tests.test_curator_host import BROKER_URL, fixture_broker, host_config, synthetic_evidence
 from tests.test_trace_projection import make_session
 from tools.curator_host import runtime as host_runtime, shadow
 
@@ -75,98 +72,74 @@ def test_failed_interruption_closeout_preserves_the_interrupt_and_failure_receip
     assert not any((repo.state/'workspaces').iterdir())
 
 
-@pytest.mark.parametrize('phase', ['prepare', 'configure', 'run', 'success', 'shutdown'])
-def test_proxy_listener_is_closed_after_preparation_failure_or_interruption(tmp_path, monkeypatch, phase):
+@pytest.mark.parametrize('phase', ['configure', 'interrupt', 'success'])
+def test_capability_file_is_removed_without_closing_the_shared_broker(tmp_path, monkeypatch, phase):
     repo = Repository(tmp_path/'knowledge', 'testgame')
     repo.ensure()
     trace = make_session(tmp_path/'evidence')
-    model, config, directory = host_config(tmp_path)
-    proxies = []
+    model, _, directory = host_config(tmp_path)
+    seen = []
 
-    def proxy(**kwargs):
-        value = ModelProxy(**kwargs)
-        proxies.append(value)
-        if phase == 'shutdown':
-            close = value.close
+    def host_identity(*args):
+        if phase == 'configure':
+            raise OSError('configuration failed')
+        return {'name': 'fixture'}
 
-            def fail_after_close():
-                close()
-                raise OSError('shutdown receipt failure')
+    def run_session(repo, traces, config, **kwargs):
+        path = next(directory.glob('curator-host-*/host.json'))
+        seen.append(json.loads(path.read_text()))
+        assert config.proxy is None and config.proxy_port == broker.port
+        if phase == 'interrupt':
+            raise KeyboardInterrupt('operator cancelled')
+        return session.run_session(repo, traces, config, **kwargs)
 
-            value.close = fail_after_close
-        return value
-
-    def stop(*args, **kwargs):
-        raise KeyboardInterrupt('operator cancelled')
-
-    def fail(*args, **kwargs):
-        raise OSError('configuration write failed')
-
-    monkeypatch.setattr(host_runtime, 'ModelProxy', proxy)
     monkeypatch.setattr(host_runtime, 'host_argv', lambda *args: ('never-run',))
-    monkeypatch.setattr(host_runtime, 'host_identity', fail if phase == 'configure' else lambda *args: {'name': 'fixture'})
-    monkeypatch.setattr(host_runtime, 'run_session', session.run_session if phase == 'success' else stop)
-    if phase == 'success':
-        monkeypatch.setattr(session.sandbox, 'run', lambda *args, **kw: session.sandbox.Result(0, None, 0, 0, 0., []))
-    if phase == 'prepare':
-        monkeypatch.setattr(host_runtime, '_write', fail)
-    try:
+    monkeypatch.setattr(host_runtime, 'host_identity', host_identity)
+    monkeypatch.setattr(host_runtime, 'run_session', run_session)
+    monkeypatch.setattr(session.sandbox, 'run', lambda *args, **kwargs: session.sandbox.Result(0, None, 0, 0, 0., []))
+    with fixture_broker(tmp_path, 'http://127.0.0.1:9') as (broker, url):
         def run():
-            return shadow.run_one(arm_name='terra', lineage='syn', name='one', trace=trace, repo=repo,
-                                  host={'roots': (), 'env': {}},
-                                  config_path=config, config_dir=directory, model_config=model, prices=PRICES,
-                                  key=KEY, upstream='http://127.0.0.1:9', cap=Decimal(1), out=tmp_path/'out',
-                                  wall_seconds=10, max_output_tokens=4096)
+            return host_runtime.run_one(arm_name='terra', lineage='syn', name='one', trace=trace, repo=repo,
+                                        host={'roots': (), 'env': {}}, config_dir=directory, model_config=model,
+                                        broker_url=url, actor_id='curator-test', out=tmp_path/'out', wall_seconds=10)
 
-        if phase in ('configure', 'success'):
-            summary = run()
-            assert summary['run_state'].startswith('error:') if phase == 'configure' else summary['session_state'] == 'sealed'
-            assert summary['proxy']['revoked'] is False  # listener shutdown must not become a session incident
-        else:
-            with pytest.raises(OSError if phase == 'prepare' else KeyboardInterrupt):
+        if phase == 'interrupt':
+            with pytest.raises(KeyboardInterrupt, match='operator cancelled'):
                 run()
-        assert proxies
-        for value in proxies:
-            if phase == 'prepare':
-                assert value._server is None  # preparation now completes before acquiring the listener
-            else:
-                assert value._server is not None
-                assert not value._thread.is_alive()
-                with pytest.raises(OSError):
-                    socket.create_connection(value._server.server_address, timeout=.2)
-        if phase == 'shutdown':
-            assert json.loads((tmp_path/'out/syn/one/cleanup-failed.json').read_text()) == {'error': 'OSError'}
-    finally:
-        for value in proxies:
-            if value._server is not None:
-                ModelProxy.close(value)
+        elif phase == 'configure':
+            assert run()['run_state'].startswith('error: OSError:')
+        else:
+            assert run()['session_state'] == 'sealed'
+        assert seen == ([] if phase == 'configure' else [dict(model, broker_url=url, actor_id='curator-test')])
+        assert not list(directory.glob('curator-host-*'))
+        assert broker.issue_token('curator', 'next-window')['base_url'] != url
 
 
-@pytest.mark.parametrize(('settled', 'survivors', 'expected'), [
-    (False, [], 'proxy-unsettled'),
-    (True, None, 'cleanup-unconfirmed'),
-    (True, [12345], 'cleanup-unconfirmed'),
+@pytest.mark.parametrize(('run_state', 'survivors', 'expected'), [
+    ('broker-refusal', [], 'broker-refusal'),
+    ('broker-revoked', [], 'broker-revoked'),
+    ('completed', None, 'cleanup-unconfirmed'),
+    ('completed', [12345], 'cleanup-unconfirmed'),
 ])
-def test_generic_shadow_stops_on_incomplete_accounting_or_cleanup_without_optional_flag(tmp_path, monkeypatch, settled, survivors, expected):
+def test_shadow_stops_on_broker_or_cleanup_outcomes(tmp_path, monkeypatch, run_state, survivors, expected):
     evidence = synthetic_evidence(tmp_path, names=('sd1a1', 'sd1a2'))
     runtime = tmp_path/'runtime'
-    out = runtime/'curator-shadow/unsettled'
+    out = runtime/'curator-shadow/stopped'
     calls = []
 
-    def unsettled(**kwargs):
+    def stopped(**kwargs):
         calls.append(kwargs['name'])
-        return dict(run_state='completed', session_state='sealed' if survivors == [] else 'aborted', cost_usd='.001', requests=1,
-                    accepted=0, rejected=0, stopped_by_cap=False,
-                    proxy=dict(revoked=False, breaches=0, settled=settled), sandbox=dict(survivors=survivors))
+        return dict(run_state=run_state, session_state='sealed' if survivors == [] else 'aborted',
+                    host_reported_cost_usd='.001', requests=1, accepted=0, rejected=0, sandbox=dict(survivors=survivors))
 
     monkeypatch.setattr(shadow, 'host_tools', lambda: {})
     monkeypatch.setattr(shadow, 'host_identity', lambda *args: {'name': 'fixture'})
-    monkeypatch.setattr(shadow, 'run_one', unsettled)
+    monkeypatch.setattr(shadow, 'run_one', stopped)
     args = shadow.parser().parse_args(['--arm', 'terra', '--lineage', '397', '--sessions', 'sd1a1', 'sd1a2',
-                                      '--cap-usd', '1', '--runtime-root', str(runtime), '--out', str(out),
+                                      '--broker-url', BROKER_URL, '--runtime-root', str(runtime), '--out', str(out),
                                       '--evidence-root', str(evidence)])
     assert not args.stop_on_abort
-    run = shadow.run_shadow(args, KEY)
+    run = shadow.run_shadow(args)
     assert calls == ['sd1a1'] and run['stopped'] == expected and not run['complete']
 
 
@@ -180,17 +153,17 @@ def test_shadow_stop_policy_distinguishes_unresolved_and_rejection(tmp_path, mon
     calls = []
     def summary(**kwargs):
         calls.append(kwargs['name'])
-        return dict(run_state='completed', session_state='sealed', cost_usd='.001', requests=1,
-                    accepted=0, rejected=rejected, unresolved=unresolved, stopped_by_cap=False,
-                    proxy=dict(revoked=False, breaches=0, settled=True), sandbox=dict(survivors=[]))
+        return dict(run_state='completed', session_state='sealed', host_reported_cost_usd='.001', requests=1,
+                    accepted=0, rejected=rejected, unresolved=unresolved,
+                    sandbox=dict(survivors=[]))
     monkeypatch.setattr(shadow, 'host_tools', lambda: {})
     monkeypatch.setattr(shadow, 'host_identity', lambda *args: {'name': 'fixture'})
     monkeypatch.setattr(shadow, 'run_one', summary)
     args = shadow.parser().parse_args(['--arm', 'terra', '--lineage', '397', '--sessions', 'sd1a1', 'sd1a2',
-                                      '--cap-usd', '1', '--runtime-root', str(runtime),
+                                      '--broker-url', BROKER_URL, '--runtime-root', str(runtime),
                                       '--out', str(runtime/'curator-shadow/result'),
                                       '--evidence-root', str(evidence), *flags])
-    run = shadow.run_shadow(args, KEY)
+    run = shadow.run_shadow(args)
     assert calls == ['sd1a1'] and run['stopped'] == expected and not run['complete']
 
 
@@ -256,6 +229,6 @@ def test_a_callers_handled_exception_does_not_hide_a_new_cleanup_failure(synthet
 @pytest.mark.parametrize('option', ['--groom', '--groom-only'])
 def test_shadow_refuses_retired_boundary_grooming_options(option, capsys):
     with pytest.raises(SystemExit) as error:
-        shadow.parser().parse_args(['--arm', 'terra', '--lineage', '397', '--out', 'unused', '--cap-usd', '1', option])
+        shadow.parser().parse_args(['--arm', 'terra', '--lineage', '397', '--out', 'unused', '--broker-url', BROKER_URL, option])
     assert error.value.code == 2
     assert f'unrecognized arguments: {option}' in capsys.readouterr().err

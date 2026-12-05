@@ -11,7 +11,7 @@ import pytest
 from tools import curator_history_recount as recount
 from tools import knowledge_retrieval_benchmark as bench
 
-SEEN = {'session': 's', 'actor': '001', 'step': 1, 'order': [1, '001', 1]}
+SEEN = {'session': 's', 'actor': 'actor-1', 'step': 1, 'order': [1, 1, 1]}
 
 
 def delivered(articles: list[dict], facts: list[dict]) -> dict:
@@ -65,6 +65,7 @@ def test_sealed_v3_projection_preserves_the_frozen_statement_mapping_and_conditi
     snapshot['schema'] = 'delivered-knowledge/3'
     del snapshot['frame_clocks']
     for f, kind in zip(snapshot['facts'], kinds):
+        f['seen'] = dict(f['seen'], actor='010', order=[1, '010', 1])
         del f['statement_kind']
         f.update(claim_kind=kind, evidence_basis='observed', condition_unverified=True)
     snapshot['facts'][0].update(
@@ -77,7 +78,8 @@ def test_sealed_v3_projection_preserves_the_frozen_statement_mapping_and_conditi
     projected = bench._project_v3_to_current(snapshot)
     knowledge = bench.production.Knowledge.from_dict(projected)
     assert snapshot == original
-    assert projected['schema'] == 'delivered-knowledge/5' and projected['frame_clocks'] == {}
+    assert all(row['seen']['order'] == [1, 10, 1] for row in projected['facts'])
+    assert projected['schema'] == 'delivered-knowledge/6' and projected['frame_clocks'] == {}
     assert [f['statement_kind'] for f in knowledge.records] == [
         'state', 'observation', 'observation', 'observation', 'inference',
     ]

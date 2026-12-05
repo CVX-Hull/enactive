@@ -44,6 +44,7 @@ if __package__ in (None, ''):
 
 from harness.jsonio import canonical  # noqa: E402
 from harness.player import knowledge as production  # noqa: E402
+from harness.watch_terminal import validate_sighting_order  # noqa: E402
 
 LIMIT = production.QUERY_LIMIT
 CUT = 5
@@ -183,8 +184,19 @@ def _project_v3_to_current(snapshot: dict) -> dict:
     for entry in value['history']['replaced'].values():
         entry['by'].sort()
         entry['premise'] = 'stale' if entry['reason'] == 'corrected' else 'uncertain'
-    for record in value['articles'] + value['facts']:
-        record.pop('condition_unverified', None)
+    for records, field in ((value['articles'], 'last_confirmed'), (value['facts'], 'seen')):
+        for record in records:
+            record.pop('condition_unverified', None)
+            position = record[field]
+            session_order, actor, op_seq = position['order']
+            actor_order = int(actor) if isinstance(actor, str) and re.fullmatch(r'[0-9]+', actor) else actor
+            order = [session_order, actor_order, op_seq]
+            validate_sighting_order(order)
+            position['order'] = order
+            position['actor'] = f'actor-{actor_order}'
+    coverage = value['coverage']
+    if coverage is not None and isinstance(coverage['actor'], str) and re.fullmatch(r'[0-9]+', coverage['actor']):
+        coverage['actor'] = f"actor-{int(coverage['actor'])}"
     for fact in value['facts']:
         fact['statement_kind'] = LEGACY_CLAIM_KINDS[fact.pop('claim_kind')]
         if fact['statement_kind'] == 'state':

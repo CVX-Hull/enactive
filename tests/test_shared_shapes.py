@@ -1,5 +1,5 @@
-"""Wave 2 shared-shape validation (`curator-fact/7`, `curator-submission/4`,
-`delivered-knowledge/5` fixtures, and synthetic two-world/two-lineage repositories).
+"""Wave 2 shared-shape validation (`curator-fact/8`, `curator-submission/5`,
+`delivered-knowledge/6` fixtures, and synthetic two-world/two-lineage repositories).
 """
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ from tests.synthetic_knowledge_repo import (
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCHEMAS = REPO_ROOT / 'schemas'
-FIXTURES = REPO_ROOT / 'tests' / 'fixtures' / 'delivered-knowledge-5'
+FIXTURES = REPO_ROOT / 'tests' / 'fixtures' / 'delivered-knowledge-6'
 
 SID1 = session_hex(1)
 SID2 = session_hex(2)
@@ -66,6 +66,7 @@ EXPECTED_INVALID_FIXTURES = {
     'empty-version-with-records.json',
     'extra-top-level-key.json',
     'fractional-step.json',
+    'fractional-order.json',
     'lone-surrogate-order.json',
     'history-ended-revision-id.json',
     'history-overlap-ended-retracted.json',
@@ -109,12 +110,12 @@ def _load_validator(name: str) -> Draft202012Validator:
 
 
 def _pos(step: int = 10) -> dict:
-    return {'session': 'lin-a-a01-run', 'actor': '001', 'step': step, 'order': [1, '001', step]}
+    return {'session': 'lin-a-a01-run', 'actor': 'actor-1', 'step': step, 'order': [1, 1, step]}
 
 
 def _stored_fact(**overrides) -> dict:
     base = {
-        'schema': 'curator-fact/7',
+        'schema': 'curator-fact/8',
         'record': 'fact',
         'id': 'boil-water',
         'statement_kind': 'observation',
@@ -138,7 +139,7 @@ def _stored_fact(**overrides) -> dict:
 
 def _stored_article(**overrides) -> dict:
     base = {
-        'schema': 'curator-fact/7',
+        'schema': 'curator-fact/8',
         'record': 'article',
         'id': 'water-guide@v1',
         'slug': 'water-guide',
@@ -163,7 +164,7 @@ def _stored_article(**overrides) -> dict:
 
 def _submitted_fact(**overrides) -> dict:
     base = {
-        'schema': 'curator-fact/7',
+        'schema': 'curator-fact/8',
         'record': 'fact',
         'id': 'boil-water',
         'statement_kind': 'observation',
@@ -179,7 +180,7 @@ def _submitted_fact(**overrides) -> dict:
 
 def _submission(changes: list[dict], **overrides) -> dict:
     base = {
-        'schema': 'curator-submission/4',
+        'schema': 'curator-submission/5',
         'base_version': 'v0',
         'summary': 'Add initial knowledge.',
         'changes': changes,
@@ -369,7 +370,7 @@ def test_curator_submission_schema_accepts_every_operation():
         {
             'op': 'add_article',
             'article': {
-                'schema': 'curator-fact/7', 'record': 'article', 'slug': 'water-guide',
+                'schema': 'curator-fact/8', 'record': 'article', 'slug': 'water-guide',
                 'title': 'Water guide', 'lead': 'Boil water.',
                 'body': [{'text': 'Boil murky water.', 'facts': ['boil-water']}],
                 'tags': ['water'], 'links': [],
@@ -378,7 +379,7 @@ def test_curator_submission_schema_accepts_every_operation():
         {
             'op': 'supersede_fact', 'ids': ['camp-fire'], 'reason_kind': 'restated',
             'fact': {
-                'schema': 'curator-fact/7', 'record': 'fact', 'id': 'camp-fire-2',
+                'schema': 'curator-fact/8', 'record': 'fact', 'id': 'camp-fire-2',
                 'statement_kind': 'state', 'state_key': 'camp-hearth', 'tags': ['fire'],
                 'text': 'Restated inheriting world binding.', 'links': [], 'citations': [],
             },
@@ -386,7 +387,7 @@ def test_curator_submission_schema_accepts_every_operation():
         {
             'op': 'supersede_fact', 'ids': ['boil-water'], 'reason_kind': 'corrected',
             'fact': {
-                'schema': 'curator-fact/7', 'record': 'fact', 'id': 'boil-water-fixed',
+                'schema': 'curator-fact/8', 'record': 'fact', 'id': 'boil-water-fixed',
                 'statement_kind': 'observation', 'tags': ['water'],
                 'text': 'Corrected.', 'links': [], 'citations': [F2],
             },
@@ -445,7 +446,7 @@ def test_curator_submission_schema_accepts_every_operation():
     {
         'op': 'supersede_fact', 'ids': ['camp-fire'], 'reason_kind': 'restated',
         'fact': {
-            'schema': 'curator-fact/7', 'record': 'fact', 'id': 'camp-fire-2',
+            'schema': 'curator-fact/8', 'record': 'fact', 'id': 'camp-fire-2',
             'statement_kind': 'state', 'state_key': 'camp-hearth', 'tags': [],
             'text': 'Explicit empty binds refused for state.', 'binds': [], 'links': [], 'citations': [],
         },
@@ -453,7 +454,7 @@ def test_curator_submission_schema_accepts_every_operation():
     {
         'op': 'supersede_fact', 'ids': ['a'], 'reason_kind': 'corrected',
         'fact': {
-            'schema': 'curator-fact/7', 'record': 'fact', 'id': 'b',
+            'schema': 'curator-fact/8', 'record': 'fact', 'id': 'b',
             'statement_kind': 'observation', 'tags': [],
             'text': 'Corrected without citation.', 'links': [], 'citations': [],
         },
@@ -506,15 +507,15 @@ def test_shared_delivered_knowledge_fixtures_inventory_and_parity():
     node = subprocess.run(
         ['node', '--input-type=module', '-e', """
             import {readFileSync} from 'node:fs';
-            import {validateKnowledge} from './tools/player_host/knowledge.mjs';
+            import {parseDeliveredKnowledgeJson} from './tools/player_host/knowledge.mjs';
             const paths = JSON.parse(readFileSync(0, 'utf8'));
             const results = paths.map(path => {
-                const fixture = JSON.parse(readFileSync(path, 'utf8'));
+                const fixture = readFileSync(path, 'utf8');
                 try {
-                    validateKnowledge(fixture);
+                    parseDeliveredKnowledgeJson(fixture);
                     return [path, true];
                 } catch (error) {
-                    if (error.message !== 'invalid-delivered-knowledge') throw error;
+                    if (!error.message.startsWith('invalid-delivered-knowledge')) throw error;
                     return [path, false];
                 }
             });
@@ -543,7 +544,7 @@ def test_shared_delivered_knowledge_fixtures_inventory_and_parity():
         assert len(facts_by_id[target_id]['scope']) >= 2
 
 
-def test_synthetic_repositories_build_clean_curator_knowledge_6_trees(tmp_path: Path):
+def test_synthetic_repositories_build_clean_curator_knowledge_7_trees(tmp_path: Path):
     builders = [
         ('two_world', build_two_world_two_lineage_repo),
         ('nested_cut', build_nested_cut_repo),
@@ -560,7 +561,7 @@ def test_synthetic_repositories_build_clean_curator_knowledge_6_trees(tmp_path: 
         ).stdout.splitlines()
         assert 'v0' in tags and info['version'] in tags
         metadata = json.loads((repo_path / 'knowledge.json').read_text(encoding='utf-8'))
-        assert metadata == {'schema': 'curator-knowledge/6', 'game': info['game']}
+        assert metadata == {'schema': 'curator-knowledge/7', 'game': info['game']}
         assert not (repo_path / 'ontology' / 'types.json').exists()
         assert (repo_path / 'coverage.json').exists()
 
@@ -634,8 +635,8 @@ def test_synthetic_repositories_build_clean_curator_knowledge_6_trees(tmp_path: 
 def test_synthetic_builder_enforces_article_lineages_and_end_evidence(tmp_path: Path):
     b = SyntheticKnowledgeBuilder(tmp_path / 'probe')
     sid_a, sid_b = session_hex(91), session_hex(92)
-    b.add_session(sid_a, f'{LINEAGE_A}-a01-p', world=WORLD_ALPHA, lineage=LINEAGE_A, admission=1)
-    b.add_session(sid_b, f'{LINEAGE_B}-a01-p', world=WORLD_ALPHA, lineage=LINEAGE_B, admission=1)
+    b.add_session(sid_a, f'{LINEAGE_A}-a01-p', world=WORLD_ALPHA, lineage=LINEAGE_A)
+    b.add_session(sid_b, f'{LINEAGE_B}-a01-p', world=WORLD_ALPHA, lineage=LINEAGE_B)
     fa1 = b.add_frame(sid_a, 1, 10, order_index=1)
     fa2 = b.add_frame(sid_a, 2, 20, order_index=1)
     fb1 = b.add_frame(sid_b, 1, 15, order_index=2)
@@ -689,7 +690,7 @@ def test_synthetic_builder_enforces_article_lineages_and_end_evidence(tmp_path: 
     b2 = SyntheticKnowledgeBuilder(tmp_path / 'probe_timeline')
     sa, sb = session_hex(93), session_hex(94)
     sess_a, sess_b = f'{LINEAGE_A}-a01-t', f'{LINEAGE_B}-a01-t'
-    b2.add_session(sa, sess_a, world=WORLD_ALPHA, lineage=LINEAGE_A, admission=1)
+    b2.add_session(sa, sess_a, world=WORLD_ALPHA, lineage=LINEAGE_A)
     p1 = b2.add_frame(sa, 1, 10, order_index=1)
     b2.records.append(b2.make_fact(
         fact_id='f-parent', statement_kind='state', state_key='f-parent-key', tags=['fire'],
@@ -697,8 +698,8 @@ def test_synthetic_builder_enforces_article_lineages_and_end_evidence(tmp_path: 
     ))
     b2.commit_version(coverage_session=sess_a, last_step=10, admission_citations=[p1])
     b2.add_session(
-        sb, sess_b, world=WORLD_ALPHA, lineage=LINEAGE_B, admission=1,
-        branch={'parent': LINEAGE_A, 'fork_at': {'session': sess_a, 'actor': '001', 'step': 20, 'order': [1, '001', 20]},
+        sb, sess_b, world=WORLD_ALPHA, lineage=LINEAGE_B,
+        branch={'parent': LINEAGE_A, 'fork_at': {'session': sess_a, 'actor': 'actor-1', 'step': 20, 'order': [1, 1, 20]},
                 'fork_version': 'v1'},
     )
     c1 = b2.add_frame(sb, 1, 25, order_index=2)
@@ -721,7 +722,7 @@ def test_synthetic_builder_enforces_article_lineages_and_end_evidence(tmp_path: 
 
     # Unknown restore on parent before fork blocks child end.
     b3 = SyntheticKnowledgeBuilder(tmp_path / 'probe_parent_restore')
-    b3.add_session(sa, sess_a, world=WORLD_ALPHA, lineage=LINEAGE_A, admission=1)
+    b3.add_session(sa, sess_a, world=WORLD_ALPHA, lineage=LINEAGE_A)
     r_p1 = b3.add_frame(sa, 1, 10, order_index=1)
     b3.records.append(b3.make_fact(
         fact_id='f-uncertain', statement_kind='state', state_key='f-uncertain-key', tags=['fire'],
@@ -730,12 +731,12 @@ def test_synthetic_builder_enforces_article_lineages_and_end_evidence(tmp_path: 
     b3.commit_version(coverage_session=sess_a, last_step=10, admission_citations=[r_p1])
     b3.add_restore(
         lineage=LINEAGE_A,
-        restored_at={'session': sess_a, 'actor': '001', 'step': 15, 'order': [1, '001', 15]},
+        restored_at={'session': sess_a, 'actor': 'actor-1', 'step': 15, 'order': [1, 1, 15]},
         restored_version='v1', saved_at=None, saved_version=None,
     )
     b3.add_session(
-        sb, sess_b, world=WORLD_ALPHA, lineage=LINEAGE_B, admission=1,
-        branch={'parent': LINEAGE_A, 'fork_at': {'session': sess_a, 'actor': '001', 'step': 20, 'order': [1, '001', 20]},
+        sb, sess_b, world=WORLD_ALPHA, lineage=LINEAGE_B,
+        branch={'parent': LINEAGE_A, 'fork_at': {'session': sess_a, 'actor': 'actor-1', 'step': 20, 'order': [1, 1, 20]},
                 'fork_version': 'v1'},
     )
     r_c1 = b3.add_frame(sb, 1, 25, order_index=2)
@@ -747,7 +748,7 @@ def test_synthetic_builder_enforces_article_lineages_and_end_evidence(tmp_path: 
 
 
 def test_player_knowledge_5_contract_fixtures():
-    fixtures = REPO_ROOT / 'tests' / 'fixtures' / 'player-knowledge-5'
+    fixtures = REPO_ROOT / 'tests' / 'fixtures' / 'player-knowledge-6'
     knowledge = Knowledge(FIXTURES / 'valid' / 'full-graph-and-history.json')
     read_doc = json.loads((fixtures / 'read-state-key.json').read_text(encoding='utf-8'))
     assert read_doc['schema'] == 'player-knowledge/5'
@@ -803,6 +804,11 @@ def test_board_schema_and_canonical_bytes_match_the_host():
     validator.validate(board)
     assert not validator.is_valid(dict(board, threads=[]))
     assert not validator.is_valid(dict(board, schema='player-agenda-continuation/1'))
+    commit = dict(session='a' * 32, actor='actor-10', ordinal=1, parent_sha256=None, cause='finish',
+                  request_id='request-1', tool_call_id='tool-1', state_sha256=working_state_sha256(board), state=board)
+    commit_validator = Draft202012Validator(dict(validator.schema, **{'$ref': '#/$defs/board_commit'}))
+    commit_validator.validate(commit)
+    assert not commit_validator.is_valid(dict(commit, cause='unknown'))
     script = """
         import {readFileSync} from 'node:fs';
         import {serializeWorkingState, workingStateSha256} from './tools/player_host/working-state.mjs';

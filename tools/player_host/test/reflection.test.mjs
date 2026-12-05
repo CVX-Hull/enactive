@@ -1,4 +1,3 @@
-import { migrateFixture } from './migrate-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { reflectionBrokerUrl } from './host-scenario.mjs';
@@ -109,7 +108,7 @@ async function singleFork(t, state, response, overrides = {}) {
 // wire fixture used to verify canonical output, at the cost of one offline fork.
 test('the serialized OpenRouter fork preserves the foreground cache prefix and accepts the canonical no-op', async t => {
   const state = board();
-  const knowledge = validateKnowledge(await fromFixture('delivered-knowledge-5/valid/wave2-full-delivery.json'));
+  const knowledge = validateKnowledge(await fromFixture('delivered-knowledge-6/valid/wave2-full-delivery.json'));
   const configuration = configs({}, {every_decisions:2,max_requests:1});
   const model = configuration.model;
   configuration.model = {...model, provider:'openrouter', baseUrl:'https://openrouter.ai/api/v1',
@@ -494,10 +493,10 @@ test('a cut starts a fresh decision interval, while a cut skipped at max_request
 });
 
 const fixtures = new URL('../../../tests/fixtures/', import.meta.url);
-const fromFixture = async path => migrateFixture(JSON.parse(await readFile(new URL(path, fixtures))));
+const fromFixture = async path => JSON.parse(await readFile(new URL(path, fixtures)));
 
 test('the reflection index mirrors Board reference eligibility for the full graph and history', async () => {
-  const knowledge = validateKnowledge(await fromFixture('delivered-knowledge-5/valid/full-graph-and-history.json'));
+  const knowledge = validateKnowledge(await fromFixture('delivered-knowledge-6/valid/full-graph-and-history.json'));
   const index = reflectionKnowledgeIndex(knowledge);
   expectReferenceEligibility(knowledge,index);
   assert.deepEqual(index.facts.find(row=>row.id==='tank-full').status,['contested','unverified_branch','needs_review']);
@@ -506,9 +505,9 @@ test('the reflection index mirrors Board reference eligibility for the full grap
 });
 
 test('all explicit and ordinary Wave 2 read vectors and the public result goldens match the JS reader', async () => {
-  const prefix='delivered-knowledge-5/';
+  const prefix='delivered-knowledge-6/';
   const knowledge=validateKnowledge(await fromFixture(prefix+'valid/wave2-full-delivery.json'));
-  const vectors=await fromFixture('player-knowledge-5/wave2-read-vectors.json');
+  const vectors=await fromFixture('player-knowledge-6/wave2-read-vectors.json');
   for (const vector of vectors) {
     const path=vector.delivery??(vector.case==='withheld'?'valid/wave2-seeded-withholding.json':null);
     const snapshot=path?validateKnowledge(await fromFixture(prefix+path)):knowledge;
@@ -521,10 +520,10 @@ test('all explicit and ordinary Wave 2 read vectors and the public result golden
     }
   }
   const full=validateKnowledge(await fromFixture(prefix+'valid/full-graph-and-history.json'));
-  const read=await fromFixture('player-knowledge-5/read-state-key.json');
+  const read=await fromFixture('player-knowledge-6/read-state-key.json');
   assert.deepEqual(readKnowledge(full,read.identity),read);
   assert.equal(validKnowledgeResult(read),true);
-  assert.equal(validKnowledgeResult(await fromFixture('player-knowledge-5/query-compact-hits.json')),true);
+  assert.equal(validKnowledgeResult(await fromFixture('player-knowledge-6/query-compact-hits.json')),true);
   assert.deepEqual(readKnowledge(knowledge,'!!!','history_topic').records,[]);
 });
 
@@ -532,7 +531,7 @@ test('history body and arguments reach only the foreground and are excluded from
   const directory=await mkdtemp(join(tmpdir(),'wave-two-history-'));
   t.after(()=>rm(directory,{recursive:true,force:true}));
   await mkdir(join(directory,'actors','actor-1'),{recursive:true});
-  const knowledge=await fromFixture('delivered-knowledge-5/valid/wave2-full-delivery.json');
+  const knowledge=await fromFixture('delivered-knowledge-6/valid/wave2-full-delivery.json');
   const privateBody='The portable tank held two litres.';
   const privateIntent='Archive history safety check only';
   let reflectionSettled=false;

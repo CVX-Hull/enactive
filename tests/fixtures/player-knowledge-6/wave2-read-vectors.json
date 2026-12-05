@@ -1,0 +1,407 @@
+[
+  {"case":"current-key","args":{"id_or_title":"north-tank","intent":"Read the current north tank."},"response":{"schema":"player-knowledge/5","version":"v31","grants_authority":false,"identity":"north-tank","resolution":"state_key","resolved_from":null,"records":[{"id":"north-v3","statement_kind":"state","tags":["reserve"],"text":"The north tank holds six litres.","scope":{"game":"example","world":null},"branch_relation":"same","lifecycle_state":"active","needs_review":false,"stale_citations":[],"unverified_branch":false,"links":[],"backlinks":[],"shadowed_by":[],"contradicted_by":[],"cited_by_articles":[],"citation_source_ids":["11111111111111111111111111111111-15"],"seen":{"session":"s01","actor":"actor-1","step":15,"order":[1,1,15]},"state_key":"north-tank"}]}},
+  {"case":"ordinary-redirect","args":{"id_or_title":"south-v1","by":"id","intent":"Find the current south reading."},"response":{"schema":"player-knowledge/5","version":"v31","grants_authority":false,"identity":"south-v1","resolution":"restated","resolved_from":"south-v1","records":[{"id":"south-v3","statement_kind":"state","tags":["reserve"],"text":"The south tank holds seven litres.","scope":{"game":"example","world":null},"branch_relation":"same","lifecycle_state":"active","needs_review":false,"stale_citations":[],"unverified_branch":false,"links":[],"backlinks":[],"shadowed_by":[],"contradicted_by":[],"cited_by_articles":[],"citation_source_ids":["11111111111111111111111111111111-17"],"seen":{"session":"s01","actor":"actor-1","step":17,"order":[1,1,17]},"state_key":"south-tank"}]}},
+  {"case":"history_id:north-v1","args":{"id_or_title":"north-v1","by":"history_id","intent":"Check an earlier observation."},"response":{"schema":"player-knowledge/5","version":"v31","grants_authority":false,"identity":"north-v1","resolution":"history","resolved_from":null,"records":[{"id":"north-v1","kind":"fact","scope":{"game":"example","world":null},"branch_relation":"same","tags":["reserve"],"observed":{"session":"s01","actor":"actor-1","step":15,"order":[1,1,15]},"disposition":"restated","successor_ids":["north-v3"],"sources":[{"source_id":"11111111111111111111111111111111-15","clickable":false}],"statement_kind":"state","text":"The north tank holds six litres.","state_key":"north-tank"}],"by":"history_id","more":false}},
+  {"case":"history_key:north-tank","args":{"id_or_title":"north-tank","by":"history_key","intent":"Check an earlier observation."},"response":{"schema":"player-knowledge/5","version":"v31","grants_authority":false,"identity":"north-tank","resolution":"history","resolved_from":null,"records":[{"id":"north-v1","kind":"fact","scope":{"game":"example","world":null},"branch_relation":"same","tags":["reserve"],"observed":{"session":"s01","actor":"actor-1","step":15,"order":[1,1,15]},"disposition":"restated","successor_ids":["north-v3"],"sources":[{"source_id":"11111111111111111111111111111111-15","clickable":false}],"statement_kind":"state","text":"The north tank holds six litres.","state_key":"north-tank"},{"id":"north-v2","kind":"fact","scope":{"game":"example","world":null},"branch_relation":"same","tags":["reserve"],"observed":{"session":"s01","actor":"actor-1","step":15,"order":[1,1,15]},"disposition":"restated","successor_ids":["north-v3"],"sources":[{"source_id":"11111111111111111111111111111111-15","clickable":false}],"statement_kind":"state","text":"The north tank holds six litres.","state_key":"north-tank"}],"by":"history_key","more":false}},
+  {"case":"history_id:south-v1","args":{"id_or_title":"south-v1","by":"history_id","intent":"Check an earlier observation."},"response":{"schema":"player-knowledge/5","version":"v31","grants_authority":false,"identity":"south-v1","resolution":"history","resolved_from":null,"records":[{"id":"south-v1","kind":"fact","scope":{"game":"example","world":null},"branch_relation":"same","tags":["reserve"],"observed":{"session":"s01","actor":"actor-1","step":17,"order":[1,1,17]},"disposition":"restated","successor_ids":["south-v3"],"sources":[{"source_id":"11111111111111111111111111111111-17","clickable":false}],"statement_kind":"state","text":"The south tank holds seven litres.","state_key":"south-tank"}],"by":"history_id","more":false}},
+  {"case":"history_id:check-v1","args":{"id_or_title":"check-v1","by":"history_id","intent":"Check an earlier observation."},"response":{"schema":"player-knowledge/5","version":"v31","grants_authority":false,"identity":"check-v1","resolution":"history","resolved_from":null,"records":[{"id":"check-v1","kind":"fact","scope":{"game":"example","world":null},"branch_relation":"same","tags":["reserve"],"observed":{"session":"s01","actor":"actor-1","step":20,"order":[1,1,20]},"disposition":"restated","successor_ids":["check-v2"],"sources":[],"statement_kind":"observation","text":"The reserve was checked."}],"by":"history_id","more":false}},
+  {"case":"history_id:merge-v1","args":{"id_or_title":"merge-v1","by":"history_id","intent":"Check an earlier observation."},"response":{"schema":"player-knowledge/5","version":"v31","grants_authority":false,"identity":"merge-v1","resolution":"history","resolved_from":null,"records":[{"id":"merge-v1","kind":"fact","scope":{"game":"example","world":null},"branch_relation":"same","tags":["reserve"],"observed":{"session":"s01","actor":"actor-1","step":24,"order":[1,1,24]},"disposition":"restated","successor_ids":["merge-v3"],"sources":[],"statement_kind":"observation","text":"A sealed crate was visible."}],"by":"history_id","more":false}},
+  {"case":"history_id:west-v1","args":{"id_or_title":"west-v1","by":"history_id","intent":"Check an earlier observation."},"response":{"schema":"player-knowledge/5","version":"v31","grants_authority":false,"identity":"west-v1","resolution":"history","resolved_from":null,"records":[{"id":"west-v1","kind":"fact","scope":{"game":"example","world":null},"branch_relation":"same","tags":["reserve"],"observed":{"session":"s01","actor":"actor-1","step":25,"order":[1,1,25]},"disposition":"changed","successor_ids":["west-v2"],"sources":[],"statement_kind":"state","text":"The west tank holds three litres.","state_key":"west-tank"}],"by":"history_id","more":false}},
+  {"case":"history_id:ended-reserve","args":{"id_or_title":"ended-reserve","by":"history_id","intent":"Check an earlier observation."},"response":{"schema":"player-knowledge/5","version":"v31","grants_authority":false,"identity":"ended-reserve","resolution":"history","resolved_from":null,"records":[{"id":"ended-reserve","kind":"fact","scope":{"game":"example","world":null},"branch_relation":"same","tags":["reserve"],"observed":{"session":"s01","actor":"actor-1","step":23,"order":[1,1,23]},"disposition":"ended","successor_ids":[],"sources":[],"statement_kind":"state","text":"The portable tank held two litres.","state_key":"portable-tank"}],"by":"history_id","more":false}},
+  {"case":"history_id:label-v1","args":{"id_or_title":"label-v1","by":"history_id","intent":"Check an earlier observation."},"response":{"schema":"player-knowledge/5","version":"v31","grants_authority":false,"identity":"label-v1","resolution":"history","resolved_from":null,"records":[{"id":"label-v1","kind":"fact","scope":{"game":"example","world":null},"branch_relation":"same","tags":["reserve"],"observed":{"session":"s01","actor":"actor-1","step":28,"order":[1,1,28]},"disposition":"corrected","successor_ids":["label-v2"],"sources":[],"statement_kind":"observation","text":"The label reads potable."}],"by":"history_id","more":false}},
+  {"case":"history_id:retracted-count","args":{"id_or_title":"retracted-count","by":"history_id","intent":"Check an earlier observation."},"response":{"schema":"player-knowledge/5","version":"v31","grants_authority":false,"identity":"retracted-count","resolution":"history","resolved_from":null,"records":[{"id":"retracted-count","kind":"fact","scope":{"game":"example","world":null},"branch_relation":"same","tags":["reserve"],"observed":{"session":"s01","actor":"actor-1","step":12,"order":[1,1,12]},"disposition":"retracted","successor_ids":[],"sources":[],"statement_kind":"observation","text":"Four full reserve tanks are visible."}],"by":"history_id","more":false}},
+  {"case":"history_id:other-branch-reserve","args":{"id_or_title":"other-branch-reserve","by":"history_id","intent":"Check an earlier observation."},"response":{"schema":"player-knowledge/5","version":"v31","grants_authority":false,"identity":"other-branch-reserve","resolution":"history","resolved_from":null,"records":[],"by":"history_id","more":false}},
+  {"case":"history_id:south-private-hop","args":{"id_or_title":"south-private-hop","by":"history_id","intent":"Check an earlier observation."},"response":{"schema":"player-knowledge/5","version":"v31","grants_authority":false,"identity":"south-private-hop","resolution":"history","resolved_from":null,"records":[],"by":"history_id","more":false}},
+  {"case":"history_topic:portable tank","args":{"id_or_title":"portable tank","by":"history_topic","intent":"Check an earlier observation."},"response":{"schema":"player-knowledge/5","version":"v31","grants_authority":false,"identity":"portable tank","resolution":"history","resolved_from":null,"records":[{"id":"ended-reserve","kind":"fact","scope":{"game":"example","world":null},"branch_relation":"same","tags":["reserve"],"observed":{"session":"s01","actor":"actor-1","step":23,"order":[1,1,23]},"disposition":"ended","successor_ids":[],"sources":[],"statement_kind":"state","text":"The portable tank held two litres.","state_key":"portable-tank"}],"by":"history_topic","more":false}},
+  {"case":"withheld","args":{"id_or_title":"merge-v1","by":"history_id","intent":"Check an earlier observation."},"response":{"schema":"player-knowledge/5","version":"v31","grants_authority":false,"identity":"merge-v1","resolution":"history","resolved_from":null,"records":[],"by":"history_id","more":false}},
+  {
+    "case": "historical-article",
+    "delivery": "valid/wave2-historical-article.json",
+    "args": {
+      "id_or_title": "north-reserve-guide@v29",
+      "by": "history_id",
+      "intent": "Check an earlier observation."
+    },
+    "response": {
+      "schema": "player-knowledge/5",
+      "version": "v31",
+      "grants_authority": false,
+      "identity": "north-reserve-guide@v29",
+      "resolution": "history",
+      "resolved_from": null,
+      "records": [
+        {
+          "id": "north-reserve-guide@v29",
+          "kind": "article",
+          "scope": {
+            "game": "example",
+            "world": null
+          },
+          "branch_relation": "same",
+          "tags": [
+            "reserve"
+          ],
+          "observed": {
+            "session": "s01",
+            "actor": "actor-1",
+            "step": 15,
+            "order": [
+              1,
+              1,
+              15
+            ]
+          },
+          "disposition": "restated",
+          "successor_ids": [
+            "north-reserve-guide"
+          ],
+          "sources": [
+            {
+              "source_id": "11111111111111111111111111111111-15",
+              "clickable": false
+            }
+          ],
+          "title": "North reserve guide",
+          "lead": "The north tank was checked for its water reserve.",
+          "body": [
+            {
+              "text": "Both readings recorded six litres in the north tank.",
+              "facts": [
+                "north-v1",
+                "north-v3"
+              ]
+            }
+          ]
+        }
+      ],
+      "by": "history_id",
+      "more": false
+    }
+  },
+  {
+    "case": "malformed-history-request",
+    "args": {
+      "id_or_title": "",
+      "by": "history_topic",
+      "intent": "Check an earlier observation."
+    },
+    "response": {
+      "schema": "player-error/2",
+      "error": "service_error",
+      "input_replayed": false,
+      "reason": "History topic must be nonblank and at most 200 characters"
+    }
+  },
+  {
+    "case": "oversized-body-omitted",
+    "delivery": "valid/wave2-oversized-body-omitted.json",
+    "args": {
+      "id_or_title": "oversized-reserve-report",
+      "by": "history_id",
+      "intent": "Check an earlier observation."
+    },
+    "response": {
+      "schema": "player-knowledge/5",
+      "version": "v31",
+      "grants_authority": false,
+      "identity": "oversized-reserve-report",
+      "resolution": "history",
+      "resolved_from": null,
+      "records": [],
+      "by": "history_id",
+      "more": false
+    },
+    "unfiltered_delivery": "invalid/oversized-historical-body.json"
+  },
+  {
+    "case": "eligible-only-overflow",
+    "delivery": "valid/wave2-history-overflow.json",
+    "args": {
+      "id_or_title": "reserve gauge",
+      "by": "history_topic",
+      "intent": "Check an earlier observation."
+    },
+    "response": {
+      "schema": "player-knowledge/5",
+      "version": "v31",
+      "grants_authority": false,
+      "identity": "reserve gauge",
+      "resolution": "history",
+      "resolved_from": null,
+      "records": [
+        {
+          "id": "reserve-gauge-21",
+          "kind": "fact",
+          "scope": {
+            "game": "example",
+            "world": null
+          },
+          "branch_relation": "same",
+          "tags": [
+            "reserve"
+          ],
+          "observed": {
+            "session": "s01",
+            "actor": "actor-1",
+            "step": 21,
+            "order": [
+              1,
+              1,
+              21
+            ]
+          },
+          "disposition": "retracted",
+          "successor_ids": [],
+          "sources": [],
+          "statement_kind": "observation",
+          "text": "The reserve gauge showed 21 units."
+        },
+        {
+          "id": "reserve-gauge-20",
+          "kind": "fact",
+          "scope": {
+            "game": "example",
+            "world": null
+          },
+          "branch_relation": "same",
+          "tags": [
+            "reserve"
+          ],
+          "observed": {
+            "session": "s01",
+            "actor": "actor-1",
+            "step": 20,
+            "order": [
+              1,
+              1,
+              20
+            ]
+          },
+          "disposition": "retracted",
+          "successor_ids": [],
+          "sources": [],
+          "statement_kind": "observation",
+          "text": "The reserve gauge showed 20 units."
+        },
+        {
+          "id": "reserve-gauge-19",
+          "kind": "fact",
+          "scope": {
+            "game": "example",
+            "world": null
+          },
+          "branch_relation": "same",
+          "tags": [
+            "reserve"
+          ],
+          "observed": {
+            "session": "s01",
+            "actor": "actor-1",
+            "step": 19,
+            "order": [
+              1,
+              1,
+              19
+            ]
+          },
+          "disposition": "retracted",
+          "successor_ids": [],
+          "sources": [],
+          "statement_kind": "observation",
+          "text": "The reserve gauge showed 19 units."
+        },
+        {
+          "id": "reserve-gauge-18",
+          "kind": "fact",
+          "scope": {
+            "game": "example",
+            "world": null
+          },
+          "branch_relation": "same",
+          "tags": [
+            "reserve"
+          ],
+          "observed": {
+            "session": "s01",
+            "actor": "actor-1",
+            "step": 18,
+            "order": [
+              1,
+              1,
+              18
+            ]
+          },
+          "disposition": "retracted",
+          "successor_ids": [],
+          "sources": [],
+          "statement_kind": "observation",
+          "text": "The reserve gauge showed 18 units."
+        },
+        {
+          "id": "reserve-gauge-17",
+          "kind": "fact",
+          "scope": {
+            "game": "example",
+            "world": null
+          },
+          "branch_relation": "same",
+          "tags": [
+            "reserve"
+          ],
+          "observed": {
+            "session": "s01",
+            "actor": "actor-1",
+            "step": 17,
+            "order": [
+              1,
+              1,
+              17
+            ]
+          },
+          "disposition": "retracted",
+          "successor_ids": [],
+          "sources": [],
+          "statement_kind": "observation",
+          "text": "The reserve gauge showed 17 units."
+        },
+        {
+          "id": "reserve-gauge-16",
+          "kind": "fact",
+          "scope": {
+            "game": "example",
+            "world": null
+          },
+          "branch_relation": "same",
+          "tags": [
+            "reserve"
+          ],
+          "observed": {
+            "session": "s01",
+            "actor": "actor-1",
+            "step": 16,
+            "order": [
+              1,
+              1,
+              16
+            ]
+          },
+          "disposition": "retracted",
+          "successor_ids": [],
+          "sources": [],
+          "statement_kind": "observation",
+          "text": "The reserve gauge showed 16 units."
+        },
+        {
+          "id": "reserve-gauge-15",
+          "kind": "fact",
+          "scope": {
+            "game": "example",
+            "world": null
+          },
+          "branch_relation": "same",
+          "tags": [
+            "reserve"
+          ],
+          "observed": {
+            "session": "s01",
+            "actor": "actor-1",
+            "step": 15,
+            "order": [
+              1,
+              1,
+              15
+            ]
+          },
+          "disposition": "retracted",
+          "successor_ids": [],
+          "sources": [],
+          "statement_kind": "observation",
+          "text": "The reserve gauge showed 15 units."
+        },
+        {
+          "id": "reserve-gauge-14",
+          "kind": "fact",
+          "scope": {
+            "game": "example",
+            "world": null
+          },
+          "branch_relation": "same",
+          "tags": [
+            "reserve"
+          ],
+          "observed": {
+            "session": "s01",
+            "actor": "actor-1",
+            "step": 14,
+            "order": [
+              1,
+              1,
+              14
+            ]
+          },
+          "disposition": "retracted",
+          "successor_ids": [],
+          "sources": [],
+          "statement_kind": "observation",
+          "text": "The reserve gauge showed 14 units."
+        },
+        {
+          "id": "reserve-gauge-13",
+          "kind": "fact",
+          "scope": {
+            "game": "example",
+            "world": null
+          },
+          "branch_relation": "same",
+          "tags": [
+            "reserve"
+          ],
+          "observed": {
+            "session": "s01",
+            "actor": "actor-1",
+            "step": 13,
+            "order": [
+              1,
+              1,
+              13
+            ]
+          },
+          "disposition": "retracted",
+          "successor_ids": [],
+          "sources": [],
+          "statement_kind": "observation",
+          "text": "The reserve gauge showed 13 units."
+        },
+        {
+          "id": "reserve-gauge-12",
+          "kind": "fact",
+          "scope": {
+            "game": "example",
+            "world": null
+          },
+          "branch_relation": "same",
+          "tags": [
+            "reserve"
+          ],
+          "observed": {
+            "session": "s01",
+            "actor": "actor-1",
+            "step": 12,
+            "order": [
+              1,
+              1,
+              12
+            ]
+          },
+          "disposition": "retracted",
+          "successor_ids": [],
+          "sources": [],
+          "statement_kind": "observation",
+          "text": "The reserve gauge showed 12 units."
+        }
+      ],
+      "by": "history_topic",
+      "more": true
+    }
+  }
+]

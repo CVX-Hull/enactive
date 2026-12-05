@@ -1,4 +1,3 @@
-import { migrateFixture } from './migrate-fixture.mjs';
 import test from 'node:test';
 import { board, node } from './board-fixture.mjs';
 import assert from 'node:assert/strict';
@@ -10,7 +9,7 @@ import { PassThrough } from 'node:stream';
 import { McpClient } from '@earendil-works/pi-mcp';
 import { contest, knowledge } from './delivery-scenario.mjs';
 import { cutBriefing, openingBriefing, rankOverflowEntries, representsUpdate, substantiveDelta, updateDelivery,
-  validateKnowledge, CUT_DELTA_CHARS, CUT_BRIEFING_CHARS, CUT_BRIEFING_SNIPPET_CHARS } from '../knowledge.mjs';
+  parseDeliveredKnowledgeJson, validateKnowledge, CUT_DELTA_CHARS, CUT_BRIEFING_CHARS, CUT_BRIEFING_SNIPPET_CHARS } from '../knowledge.mjs';
 import { article, fact, model, position, reply, route, usageRecord, eventStream } from './host-scenario.mjs';
 import { runHost } from '../host.mjs';
 
@@ -18,17 +17,17 @@ import { runHost } from '../host.mjs';
 // reference, and the Python reader's suite loads it too.
 test('the shared delivered-knowledge/6 fixtures are accepted and refused with the coordinated sighting order',async () => {
   const fixtures = fileURLToPath(new URL('../../../tests/fixtures/',import.meta.url));
-  const load = async path => migrateFixture(JSON.parse(await readFile(path,'utf8')));
+  const load = path => readFile(path,'utf8');
   const all = async kind => {
-    const directory = join(fixtures,'delivered-knowledge-5',kind);
+    const directory = join(fixtures,'delivered-knowledge-6',kind);
     const names = (await readdir(directory)).filter(name => name.endsWith('.json')).sort();
     return Promise.all(names.map(async name => [name,await load(join(directory,name))]));
   };
   const valid = await all('valid'), invalid = await all('invalid');
   assert.ok(valid.length > 0 && invalid.length > 0);
-  for (const [name,value] of valid) assert.equal(validateKnowledge(value),value,name);
-  for (const [name,value] of invalid) assert.throws(() => validateKnowledge(value),{message:'invalid-delivered-knowledge'},name);
-  assert.equal(validateKnowledge(await load(join(fixtures,'delivered-knowledge-5','valid','empty.json'))).version,null);
+  for (const [name,value] of valid) assert.deepEqual(parseDeliveredKnowledgeJson(value),JSON.parse(value),name);
+  for (const [name,value] of invalid) assert.throws(() => parseDeliveredKnowledgeJson(value),/^Error: invalid-delivered-knowledge/,name);
+  assert.equal(parseDeliveredKnowledgeJson(await load(join(fixtures,'delivered-knowledge-6','valid','empty.json'))).version,null);
 });
 
 // Evidence gate 1 (reader parity): the revision order, derived graph and inherited flags are checked as
