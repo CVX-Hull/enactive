@@ -1625,7 +1625,7 @@ def test_a_real_sleep_consolidation_v2_summary_is_projected_for_its_own_session(
     client, _, _, _ = mission
     published, refused = real_sleep_summaries(tmp_path)
     assert published['schema'] == refused['schema'] == 'sleep-consolidation/2'
-    assert 'sleep_id' not in refused and refused['reason'] == 'claim_paused_terminal'
+    assert 'sleep_id' not in refused and 'tokens' not in refused and refused['reason'] == 'claim_paused_terminal'
     receipt = tmp_path / 'sleep-summary.json'
     attached = TestClient(create_app(client.app.state.catalog, frame_sources=FrameSources(sleep_consolidation=receipt)))
     get = lambda: attached.get('/api/view/run/mission/summary').json()['sleep_consolidation']
@@ -1697,6 +1697,7 @@ def test_sleep_consolidation_is_shown_only_from_a_configured_summary_for_this_ru
                          (json.dumps(changed(wake_segment=dict(segment_id='/private/x'))), 'unsupported'),
                          (json.dumps(changed(notes_sha256='zz')), 'unsupported'),
                          (json.dumps(changed(notes_cursor_before=-1)), 'unsupported'),
+                         (json.dumps(changed(disposition='rejected', notes_cursor_before=None)), 'unsupported'),
                          (json.dumps(changed(sleep_id=None)), 'unsupported'),           # only a pre-start refusal has none
                          (json.dumps(changed(tokens=dict(sleep_tokens=-1))), 'unsupported'),
                          (json.dumps(changed(tokens=dict(rsi_tax_limit_ratio=0))), 'unsupported'),

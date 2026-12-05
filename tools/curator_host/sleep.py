@@ -384,17 +384,18 @@ class Sleep:
     # -- one segment, end to end ---------------------------------------------------------------
     def consolidate(self, segment: Segment, *, candidate=None, transitions=()) -> dict:
         """Gate and publish one proposal for `segment`; every failure leaves the notes head untouched."""
-        summary = dict(schema=SCHEMA, sleep_id=uuid4().hex, session=self.session, lineage_key=self.lineage.key,
+        summary = dict(schema=SCHEMA, session=self.session, lineage_key=self.lineage.key,
                        wake_segment=segment.row(), disposition=None, reason=None, notes_sha256=None,
-                       notes_base=None, notes_cursor_before=None, started_wall=time.time(), gate=None, spend_usd='0',
+                       notes_base=None, notes_cursor_before=None, pinned_inputs_sha256=None,
+                       started_wall=time.time(), gate=None, spend_usd='0',
                        provenance=dict(manifest_sha256=None, claim_id=None, parent_checkpoint_sha256=None,
                                        pinned_inputs_sha256=None, notes_base_sha256=None))
         attempt = None
         try:
             binding, base = read_binding(self.lineage, self.session)
         except ValueError as exc:
-            return self._summary(summary, 'rejected', cas_reason(exc))
-        summary.update(notes_base=base.notes_sha256, notes_cursor_before=base.cursor)
+            return dict(summary, disposition='rejected', reason=cas_reason(exc), ended_wall=time.time())
+        summary.update(sleep_id=uuid4().hex, notes_base=base.notes_sha256, notes_cursor_before=base.cursor)
         summary['provenance'].update(manifest_sha256=binding.manifest_sha256, claim_id=binding.claim_id,
                                      parent_checkpoint_sha256=binding.parent_checkpoint_sha256,
                                      notes_base_sha256=base.notes_sha256)

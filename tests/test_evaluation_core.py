@@ -125,6 +125,9 @@ class FakeBinding:
                 return index
         return None
 
+    def advance_rungs(self, state, seq, frame):
+        return {rung.id for rung in self.ladder if self.rung_reached(rung, [frame]) == 0}
+
 
 # ---------------------------------------------------------------------------------------------
 # Synthetic run directories.
@@ -363,10 +366,10 @@ def test_record_follows_the_contract_tables(tmp_path):
     assert tables['metadata'] == ['key', 'value']
     assert tables['steps'] == ['seq', 'operation_id', 'actor', 'kind', 'wall', 'decision', 'tokens', 'dollars', 'game_time',
         'mode', 'source_id', 'frame_sha256', 'frame_changed', 'frame_state', 'frame_amended']
-    assert tables['host_traces'] == ['directory', 'actor', 'offset', 'line', 'count']
-    assert tables['host_events'] == ['directory', 'line', 'actor', 'type', 'wall', 'monotonic_ms', 'fields']
+    assert tables['host_traces'] == ['directory', 'actor', 'offset', 'line', 'count', 'closed']
+    assert tables['host_events'] == ['actor', 'offset', 'line', 'type', 'wall', 'monotonic_ms', 'fields']
     assert tables['host_purposes'] == ['directory', 'request_id', 'purpose']
-    assert connection.execute('PRAGMA user_version').fetchone()[0] == STORAGE_VERSION == 2
+    assert connection.execute('PRAGMA user_version').fetchone()[0] == STORAGE_VERSION == 3
     assert tables['readings'] == ['seq', 'reader', 'reader_version', 'value', 'confidence', 'abstain']
     assert tables['events'] == ['id', 'seq_start', 'seq_end', 'kind', 'source', 'confidence', 'payload']
     assert tables['metrics'] == ['name', 'key', 'version', 'value', 'count', 'denominator', 'missing']
@@ -529,12 +532,12 @@ def test_sources_read_only_the_settled_prefix_and_resume_after_a_sequence(tmp_pa
 
 
 class PassCost:
-    """What one live pass read and wrote: every host-trace tail it decoded (`offset` it started at, `read` bytes)
-    and the rows its record transaction changed. No whole-trace parse is allowed at all."""
+    """Count returned SQLite rows, VM work, writes and the bytes of each decoded host tail."""
 
     def __init__(self, monkeypatch):
         from harness.evaluation.core import pipeline, sources
-        self.tails, self.changes = [], None
+        from harness.trace import snapshot
+        self.reset()
         tail = pipeline.read_host_tail
 
         def counted(stream, name, hint, cursor, **kwargs):
@@ -546,6 +549,27 @@ class PassCost:
             raise AssertionError('a live pass re-parsed a whole host trace')
 
         close = RecordWriter.close
+        open_record = RecordWriter.open
+        query = snapshot._query
+
+        def source_query(*args, **kwargs):
+            columns, rows = query(*args, **kwargs)
+            self.source_rows += len(rows)
+            return columns, rows
+
+        def row(_cursor, values):
+            self.rows += 1
+            return values
+
+        def vm():
+            self.instructions += 1
+            return 0
+
+        def opening(_cls, path):
+            writer = open_record(path)
+            writer.connection.row_factory = row
+            writer.connection.set_progress_handler(vm, 100)
+            return writer
 
         def closing(writer):
             self.changes = writer.connection.total_changes
@@ -553,10 +577,13 @@ class PassCost:
 
         monkeypatch.setattr(pipeline, 'read_host_tail', counted)
         monkeypatch.setattr(sources, 'read_host', whole)
+        monkeypatch.setattr(snapshot, '_query', source_query)
+        monkeypatch.setattr(RecordWriter, 'open', classmethod(opening))
         monkeypatch.setattr(RecordWriter, 'close', closing)
 
     def reset(self):
         self.tails, self.changes = [], None
+        self.rows = self.source_rows = self.instructions = 0
 
 
 def long_live_run(directory: Path, steps: int) -> tuple[Run, str]:
@@ -574,11 +601,12 @@ def test_a_live_pass_reads_only_appended_trace_bytes_and_touches_o1_derived_rows
     not grow with the run's history."""
     short = live_pass_costs(tmp_path / 'short', monkeypatch, 12)
     long = live_pass_costs(tmp_path / 'long', monkeypatch, 96)
-    assert short[0] == long[0] < 64                                     # rows an append changes: independent of history
+    assert short[0] == long[0] < 80                                     # rows an append changes: independent of history
     assert long[0] * 8 < long[1]                                        # against the rows a full rewrite would write
+    assert short[2:] == long[2:]                                        # append and eviction rows read
 
 
-def live_pass_costs(tmp_path: Path, monkeypatch, history: int) -> tuple[int, int]:
+def live_pass_costs(tmp_path: Path, monkeypatch, history: int) -> tuple[int, int, int, int]:
     run_dir = tmp_path / 'run'
     run, a = long_live_run(run_dir, history)
     root = tmp_path / 'evals'
@@ -601,7 +629,9 @@ def live_pass_costs(tmp_path: Path, monkeypatch, history: int) -> tuple[int, int
     cost.reset()
     evaluate(run_dir, FakeBinding(), root, after_seq=history, created_wall=1.0, state='live')
     after = dump(path)
+    eviction_reads = cost.rows + cost.source_rows
     assert cost.tails == []                                             # zero host-trace bytes read
+    assert cost.instructions < 15 and eviction_reads < 60
     amended = [s for s in after['steps'] if s.frame_state == 'evicted']
     assert [s.seq for s in amended] == [1]                              # the evicted frame's step, amended in place
     for part in ('readings', 'events', 'metrics', 'run_facts', 'tool_calls', 'requests'):
@@ -616,6 +646,7 @@ def live_pass_costs(tmp_path: Path, monkeypatch, history: int) -> tuple[int, int
     cost.reset()
     evaluate(run_dir, FakeBinding(), root, after_seq=history, created_wall=1.0, state='live')
     assert cost.tails == [(decoded, appended)]                          # started at the cursor; read only the new bytes
+    assert cost.instructions < 100 and cost.rows + cost.source_rows < 150
     grown = dump(path)
     assert grown['meta']['last_seq'] == history + 1
     assert [s.frame_state for s in grown['steps']][:2] == ['evicted', 'retained']
@@ -623,8 +654,8 @@ def live_pass_costs(tmp_path: Path, monkeypatch, history: int) -> tuple[int, int
     monkeypatch.undo()
     # The rows a full rewrite writes from scratch: every step's clock reading and game time, every event, every host
     # row. An append writes the new step, its readings and the changed tail only.
-    return cost.changes, (len(grown['steps']) + len(grown['readings']) + len(grown['events']) + len(grown['tool_calls'])
-                          + len(grown['requests']))
+    return (cost.changes, len(grown['steps']) + len(grown['readings']) + len(grown['events']) + len(grown['tool_calls'])
+            + len(grown['requests']), cost.rows + cost.source_rows, eviction_reads)
 
 
 def test_an_unsettled_operation_is_read_once_it_settles(tmp_path):
@@ -652,6 +683,84 @@ def test_an_unsettled_operation_is_read_once_it_settles(tmp_path):
     full = dump(evaluate(run_dir, FakeBinding(), tmp_path / 'full', created_wall=1.0))
     for part in ('steps', 'readings', 'events', 'metrics', 'run_facts', 'tool_calls', 'requests'):
         assert caught_up[part] == full[part], part
+    run.store.close()
+
+
+def test_live_steps_rebind_only_host_events_at_the_settlement_frontier(tmp_path, monkeypatch):
+    run = Run(tmp_path / 'run')
+    actor = run.actor()
+    for index in range(300):
+        run.step(actor, 'observe', request=False)
+        run.host[actor].append(run.event(actor, 'tool-refused', run.wall() + 1, tool='computer_observe', reason=f'old-{index}'))
+    for offset in (12, 14, 16):
+        run.host[actor].append(run.event(actor, 'tool-refused', run.wall() + offset, tool='computer_observe',
+                                         reason=f'pending-{offset}'))
+    run.finish(close=False)
+    root = tmp_path / 'evaluations'
+    path = evaluate(run.directory, FakeBinding(), root, state='live')
+    evaluate(run.directory, FakeBinding(), root, state='live', after_seq=256)
+    indexed = {e['payload']['reason']: (e['id'], e['seq_start']) for e in events_of(path, 'tool_refused')}
+    assert indexed['pending-12'][1] == indexed['pending-16'][1] == 300
+    pending = run.step(actor, 'observe', pending=True, request=False)
+    run.step(actor, 'observe', request=False)
+    run.settle(pending)
+    with monkeypatch.context() as patch:
+        cost = PassCost(patch)
+        evaluate(run.directory, FakeBinding(), root, state='live', after_seq=300)
+        assert cost.tails == [] and cost.rows < 100 and cost.instructions < 100
+    found = {e['payload']['reason']: (e['id'], e['seq_start']) for e in events_of(path, 'tool_refused')}
+    assert len(found) == len(indexed)
+    assert {key: value for key, value in found.items() if key.startswith('old-')} == {
+        key: value for key, value in indexed.items() if key.startswith('old-')}
+    assert [found[f'pending-{offset}'] for offset in (12, 14, 16)] == [
+        (indexed[f'pending-{offset}'][0], 301) for offset in (12, 14, 16)]
+    run.base -= 3000
+    run.step(actor, 'observe', request=False)
+    with monkeypatch.context() as patch:
+        cost = PassCost(patch)
+        evaluate(run.directory, FakeBinding(), root, state='live', after_seq=302)
+        assert cost.tails == [] and cost.rows < 100 and cost.instructions < 100
+    assert {e['payload']['reason']: (e['id'], e['seq_start']) for e in events_of(path, 'tool_refused')} == found
+    run.store.close()
+
+
+@pytest.mark.parametrize('restart', ['clock', 'identity', 'identity_with_interleaved_clock', 'identity_then_clock_reset'])
+def test_a_live_episode_confirmation_across_pages_retains_the_candidate_rungs(tmp_path, restart):
+    from contextlib import closing
+
+    run = Run(tmp_path / 'run', hosts=False)
+    actor = run.actor()
+    first, candidate = (3600, 10_000) if restart == 'identity' else (200_000, 100)
+    if restart == 'identity_then_clock_reset':
+        first, candidate = 300_000, 200_000
+    new_identity = 1 if restart == 'clock' else 2
+    for clock, who, ate in ((first, 1, False), (first + 60, 1, False), (candidate, new_identity, True)):
+        run.step(actor, 'input', [key('j')], F('in_play', clock, identity=who, ate=ate))
+    run.finish(close=False)
+    root = tmp_path / 'live'
+    path = evaluate(run.directory, FakeBinding(), root, state='live')
+    assert not events_of(path, 'episode')
+    between = {'identity_with_interleaved_clock': (201_000,), 'identity_then_clock_reset': (100, 160)}.get(restart, (None,))
+    for clock in between:
+        run.step(actor, 'input', [key('j')], F('in_play', clock))
+    run.finish(close=False)
+    evaluate(run.directory, FakeBinding(), root, after_seq=3, state='live')
+    confirmation = 220 if restart == 'identity_then_clock_reset' else candidate + 60
+    run.step(actor, 'input', [key('j')], F('in_play', confirmation, identity=new_identity))
+    run.finish(close=False)
+    evaluate(run.directory, FakeBinding(), root, after_seq=3 + len(between), state='live')
+    final = evaluate(run.directory, FakeBinding(), tmp_path / 'final')
+    with closing(open_readonly(path)) as live_db, closing(open_readonly(final)) as final_db:
+        assert read_steps(live_db) == read_steps(final_db)
+        assert read_readings(live_db) == read_readings(final_db)
+        assert read_metrics(live_db) == read_metrics(final_db)
+
+    def event_values(record, kind):
+        return sorted(json.dumps({key: value for key, value in event.items() if key != 'id'}, sort_keys=True)
+                      for event in events_of(record, kind))
+
+    for kind in ('episode', 'milestone', 'long_activity'):
+        assert event_values(path, kind) == event_values(final, kind)
     run.store.close()
 
 

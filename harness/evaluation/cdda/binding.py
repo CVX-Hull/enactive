@@ -9,7 +9,7 @@ from PIL import Image
 
 from harness.evaluation.cdda import readers as rd
 from harness.evaluation.cdda.atlas import Atlas
-from harness.evaluation.cdda.ladder import LADDER, rung_reached
+from harness.evaluation.cdda.ladder import LADDER, advance_rungs, rung_reached
 from harness.evaluation.core.binding import FrameReading, Reading, Rung, Vital
 
 # #382's "severe" needs for the lineage day check, as (reader, field of its value) -> labels.
@@ -98,6 +98,9 @@ class CddaBinding:
 
     def rung_reached(self, rung: Rung, history: Sequence[FrameReading]) -> int | None:
         return rung_reached(rung, history)
+
+    def advance_rungs(self, state: dict, seq: int, frame: FrameReading) -> set[str]:
+        return advance_rungs(state, frame)
 
     def severe_needs(self, values: Mapping[str, object]) -> list[str] | None:
         """#382's day check: thirst, hunger and rest labels in `DAY_CHECK_SEVERE`.

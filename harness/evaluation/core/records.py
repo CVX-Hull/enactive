@@ -23,7 +23,7 @@ SCHEMA = 'evaluation-record/1'
 #: The SQLite layout of the current record: steps carry frame availability and its amendment, and a live record
 #: keeps each actor's decoded host-trace prefix (`host_traces`, `host_events`, `host_purposes`), so a live pass
 #: reads only appended trace bytes. A record of any other layout is refused, never migrated; it is re-scored.
-STORAGE_VERSION = 2
+STORAGE_VERSION = 3
 CORE_VERSION = 4
 EVENT_SOURCES = ('harness', 'reader', 'derived', 'player_claim', 'human')
 EVENT_KINDS = ('mode_change', 'long_activity', 'stall', 'ineffective_repeat', 'vital_change', 'threat_change',
@@ -177,20 +177,39 @@ CREATE TABLE steps(seq INTEGER PRIMARY KEY, operation_id TEXT NOT NULL UNIQUE, a
     frame_amended INTEGER);
 CREATE INDEX steps_source ON steps(source_id);
 CREATE INDEX steps_amended ON steps(frame_amended) WHERE frame_amended IS NOT NULL;
+CREATE INDEX steps_wall ON steps(wall, seq);
+CREATE INDEX steps_last_capture ON steps(seq) WHERE source_id IS NOT NULL;
 CREATE TABLE host_traces(directory TEXT PRIMARY KEY, actor TEXT, offset INTEGER NOT NULL, line INTEGER NOT NULL,
-    count INTEGER NOT NULL);
-CREATE TABLE host_events(directory TEXT NOT NULL, line INTEGER NOT NULL, actor TEXT NOT NULL, type TEXT NOT NULL,
-    wall REAL, monotonic_ms REAL, fields TEXT NOT NULL, PRIMARY KEY(directory, line));
+    count INTEGER NOT NULL, closed INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX host_traces_open ON host_traces(directory) WHERE closed=0;
+CREATE TABLE host_events(actor TEXT NOT NULL, offset INTEGER NOT NULL, line INTEGER NOT NULL, type TEXT NOT NULL,
+    wall REAL, monotonic_ms REAL, fields TEXT NOT NULL, PRIMARY KEY(actor, offset));
+CREATE INDEX host_events_by_wall ON host_events(wall);
 CREATE TABLE host_purposes(directory TEXT NOT NULL, request_id TEXT NOT NULL, purpose TEXT NOT NULL,
     PRIMARY KEY(directory, request_id));
 CREATE TABLE readings(seq INTEGER NOT NULL REFERENCES steps(seq), reader TEXT NOT NULL,
     reader_version INTEGER NOT NULL, value TEXT, confidence REAL, abstain TEXT,
     PRIMARY KEY(seq, reader), CHECK(abstain IS NULL OR value IS NULL));
-CREATE TABLE events(id INTEGER PRIMARY KEY, seq_start INTEGER NOT NULL, seq_end INTEGER NOT NULL,
+CREATE TABLE events(id INTEGER PRIMARY KEY AUTOINCREMENT, seq_start INTEGER NOT NULL, seq_end INTEGER NOT NULL,
     kind TEXT NOT NULL CHECK(kind IN ({','.join(repr(k) for k in EVENT_KINDS)})),
     source TEXT NOT NULL CHECK(source IN ({','.join(repr(s) for s in EVENT_SOURCES)})),
     confidence REAL CHECK(confidence IS NULL OR confidence BETWEEN 0 AND 1), payload TEXT NOT NULL);
 CREATE INDEX events_by_seq ON events(seq_start, kind);
+CREATE INDEX human_milestones ON events(id) WHERE source='human' AND kind='milestone';
+CREATE TABLE live_state(domain TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(domain, key));
+CREATE TABLE live_host_starts(actor TEXT NOT NULL, wall REAL NOT NULL, line INTEGER NOT NULL, decision INTEGER NOT NULL,
+    PRIMARY KEY(actor, wall, line));
+CREATE TABLE live_event_walls(event_id INTEGER PRIMARY KEY REFERENCES events(id), wall REAL);
+CREATE INDEX live_event_by_wall ON live_event_walls(wall);
+CREATE TABLE live_samples(series TEXT NOT NULL, prefix BLOB NOT NULL, histogram TEXT NOT NULL,
+    PRIMARY KEY(series, prefix));
+CREATE TABLE live_clock_alternatives(candidate INTEGER NOT NULL, seq INTEGER NOT NULL, delta TEXT NOT NULL,
+    PRIMARY KEY(candidate, seq));
+CREATE TABLE live_episode_alternatives(candidate INTEGER NOT NULL, seq INTEGER NOT NULL, payload TEXT,
+    PRIMARY KEY(candidate, seq));
+CREATE TABLE live_handoffs(ordinal INTEGER PRIMARY KEY, actor TEXT NOT NULL, rank INTEGER NOT NULL, resumed INTEGER, ratio REAL);
+CREATE INDEX live_handoffs_pending ON live_handoffs(ordinal, rank) WHERE resumed IS NULL;
+CREATE INDEX live_handoffs_actor ON live_handoffs(actor);
 CREATE TABLE metrics(name TEXT NOT NULL, key TEXT NOT NULL DEFAULT '', version INTEGER NOT NULL, value TEXT,
     count INTEGER, denominator REAL, missing TEXT, PRIMARY KEY(name, key));
 CREATE TABLE run_facts(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -263,9 +282,8 @@ class RecordWriter:
         return _Transaction(self.connection)
 
     def set_metadata(self, values: dict[str, object]) -> None:
-        old = dict(self.connection.execute('SELECT key, value FROM metadata'))
-        self.connection.executemany('INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
-            [(key, text) for key, value in values.items() if old.get(key) != (text := dumps(value))])
+        self.connection.executemany('INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value '
+            'WHERE metadata.value IS NOT excluded.value', [(key, dumps(value)) for key, value in values.items()])
 
     def metadata(self) -> dict[str, Any]:
         return {key: loads(value) for key, value in self.connection.execute('SELECT key,value FROM metadata')}
@@ -375,6 +393,14 @@ class RecordWriter:
         verb = 'REPLACE' if replace else 'IGNORE'
         self.connection.executemany(f'INSERT OR {verb} INTO metrics VALUES(?,?,?,?,?,?,?)', self._metric_values(metrics))
 
+    def update_metrics(self, metrics: Sequence[MetricRow]) -> None:
+        self.connection.executemany(
+            'INSERT INTO metrics VALUES(?,?,?,?,?,?,?) ON CONFLICT(name,key) DO UPDATE SET version=excluded.version, '
+            'value=excluded.value,count=excluded.count,denominator=excluded.denominator,missing=excluded.missing '
+            'WHERE (metrics.version,metrics.value,metrics.count,metrics.denominator,metrics.missing) IS NOT '
+            '(excluded.version,excluded.value,excluded.count,excluded.denominator,excluded.missing)',
+            self._metric_values(metrics))
+
     def replace_run_facts(self, facts: dict[str, object]) -> None:
         new = {k: dumps(v) for k, v in facts.items()}
         old = dict(self.connection.execute('SELECT key, value FROM run_facts'))
@@ -409,24 +435,20 @@ class RecordWriter:
 
     # A live record's decoded host-trace prefix --------------------------------------------------
 
-    def host_cursors(self) -> dict[str, tuple[str | None, int, int, int]]:
-        """`directory -> (actor, offset, line, count)` for every actor trace decoded so far."""
-        return {row[0]: tuple(row[1:]) for row in self.connection.execute(
-            'SELECT directory, actor, offset, line, count FROM host_traces')}
+    def open_host_cursors(self):
+        from .sources import HostCursor
+
+        return {name: HostCursor(*row) for name, *row in self.connection.execute(
+            'SELECT directory, offset, line, count, actor FROM host_traces WHERE closed=0')}
 
     def append_host(self, directory: str, actor: str | None, offset: int, line: int, count: int,
-                    events: Sequence[tuple]) -> None:
-        """Record one trace's newly decoded events `(line, actor, type, wall, monotonic_ms, fields)` and its cursor."""
+                    events: Sequence[tuple], *, closed: bool = False) -> None:
+        """Record one trace's new decoded events at their original byte positions and save its cursor."""
         self.connection.executemany('INSERT INTO host_events VALUES(?,?,?,?,?,?,?)',
-                                    [(directory, line_, actor_, type_, wall, ms, dumps(fields))
-                                     for line_, actor_, type_, wall, ms, fields in events])
-        self.connection.execute('INSERT OR REPLACE INTO host_traces VALUES(?,?,?,?,?)', (directory, actor, offset, line, count))
-
-    def host_rows(self, directory: str) -> list[tuple]:
-        """One trace's recorded events `(line, actor, type, wall, monotonic_ms, fields)`, in trace order."""
-        return [(row[0], row[1], row[2], row[3], row[4], loads(row[5], f'host_events:{directory}:{row[0]}'))
-                for row in self.connection.execute('SELECT line, actor, type, wall, monotonic_ms, fields FROM host_events '
-                                                   'WHERE directory=? ORDER BY line', (directory,))]
+                                    [(actor, byte, line_, kind, wall, ms, dumps(fields))
+                                     for byte, line_, kind, wall, ms, fields in events])
+        self.connection.execute('INSERT OR REPLACE INTO host_traces VALUES(?,?,?,?,?,?)',
+                                (directory, actor, offset, line, count, closed))
 
     def purposes(self, directory: str) -> 'PurposeIndex':
         return PurposeIndex(self.connection, directory)

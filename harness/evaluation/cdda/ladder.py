@@ -1,4 +1,4 @@
-"""CDDA milestone ladder, version 1, and the history scans that fire its reader rungs."""
+"""CDDA milestone ladder, version 1, and the incremental rules that fire its reader rungs."""
 from __future__ import annotations
 
 from typing import Sequence
@@ -36,74 +36,64 @@ def _vital(frame: FrameReading, name: str) -> float | None:
     return None
 
 
-def _elapsed(history: Sequence[FrameReading]):
-    """Yield (index, seconds since the first in-play clock reading) for in-play frames with a clock.
-
-    The only backward step accepted is the year turn (a Winter start reading later in Spring);
-    any other backward step is a different world or a misread and is skipped. A reading more
-    than three days beyond the last accepted one is skipped as a misread.
-    """
-    start = last = None
-    for i, frame in enumerate(history):
-        if frame.mode != 'in_play' or frame.game_time is None:
-            continue
-        if start is None:
-            start, last = frame.game_time, 0
-        delta = frame.game_time - start
-        if delta < 0 and start >= 3 * YEAR_SECONDS // 4 and frame.game_time < YEAR_SECONDS // 4:
-            delta += YEAR_SECONDS
-        if 0 <= delta <= last + 3 * 86400:
-            last = max(last, delta)
-            yield i, delta, start
+def _elapsed(state: dict, clock: int) -> tuple[int, int] | None:
+    """Advance the elapsed clock, allowing a year turn and rejecting isolated forward jumps."""
+    start = state.setdefault('start', clock)
+    last = state.get('elapsed', 0)
+    delta = clock - start
+    if delta < 0 and start >= 3 * YEAR_SECONDS // 4 and clock < YEAR_SECONDS // 4:
+        delta += YEAR_SECONDS
+    if not 0 <= delta <= last + 3 * 86400:
+        return None
+    state['elapsed'] = max(last, delta)
+    return delta, start
 
 
-def _improves(history: Sequence[FrameReading], name: str) -> int | None:
-    last = None
-    for i, frame in enumerate(history):
-        if frame.mode != 'in_play':
-            continue
-        value = _vital(frame, name)
-        if value is None:
-            continue
-        if last is not None and value - last >= IMPROVEMENT:
-            return i
-        last = value
-    return None
+def _rested(state: dict, delta: int, value: float) -> bool:
+    # The original FIFO advances only when every preceding sample is old enough.
+    # Only a new minimum of the discrete weariness ladder can improve its baseline.
+    waiting = state.setdefault('weariness', [])
+    best = state.get('rest_baseline', 1.0)
+    while waiting and delta >= waiting[0][0]:
+        _, before = waiting.pop(0)
+        best = min(best, before)
+    state['rest_baseline'] = best
+    if value - best >= SLEEP_GAIN:
+        return True
+    state['rest_clock'] = max(delta, state.get('rest_clock', delta))
+    if value < (waiting[-1][1] if waiting else best):
+        waiting.append([state['rest_clock'] + SLEEP_SECONDS, value])
+    return False
 
 
-def _slept(history: Sequence[FrameReading]) -> int | None:
-    seen: list[tuple[int, float]] = []   # (elapsed, weariness) of earlier in-play readings
-    best_before = float('inf')
-    pointer = 0
-    for i, delta, _ in _elapsed(history):
-        value = _vital(history[i], 'weariness')
-        if value is None:
-            continue
-        while pointer < len(seen) and delta - seen[pointer][0] >= SLEEP_SECONDS:
-            best_before = min(best_before, seen[pointer][1])
-            pointer += 1
-        if value - best_before >= SLEEP_GAIN:
-            return i
-        seen.append((delta, value))
-    return None
+def advance_rungs(state: dict, frame: FrameReading) -> set[str]:
+    if frame.mode != 'in_play':
+        return set()
+    newly = {'in_play'}
+    for rung, need in (('drank', 'thirst'), ('ate', 'hunger')):
+        value = _vital(frame, need)
+        if value is not None:
+            if value - state.get(need, value) >= IMPROVEMENT:
+                newly.add(rung)
+            state[need] = value
+    elapsed = _elapsed(state, frame.game_time) if frame.game_time is not None else None
+    if elapsed is not None:
+        delta, start = elapsed
+        newly.update(rung for rung, seconds in ELAPSED.items() if delta >= seconds)
+        if delta >= 86400 - start % 86400 + NIGHT_END:
+            newly.add('survived_first_night')
+        value = _vital(frame, 'weariness')
+        if value is not None and 'slept' not in state.get('reached', ()) and _rested(state, delta, value):
+            newly.add('slept')
+    reached = set(state.get('reached', ()))
+    state['reached'] = sorted(reached | newly)
+    return newly - reached
 
 
 def rung_reached(rung: Rung, history: Sequence[FrameReading]) -> int | None:
     if rung.evidence == 'human':
         return None
-    if rung.id == 'in_play':
-        return next((i for i, f in enumerate(history) if f.mode == 'in_play'), None)
-    if rung.id == 'drank':
-        return _improves(history, 'thirst')
-    if rung.id == 'ate':
-        return _improves(history, 'hunger')
-    if rung.id == 'slept':
-        return _slept(history)
-    if rung.id in ELAPSED:
-        return next((i for i, delta, _ in _elapsed(history) if delta >= ELAPSED[rung.id]), None)
-    if rung.id == 'survived_first_night':
-        for i, delta, start in _elapsed(history):
-            if delta >= 86400 - start % 86400 + NIGHT_END:
-                return i
-        return None
-    raise ValueError(f'unknown rung {rung.id!r}')
+    if rung not in LADDER:
+        raise ValueError(f'unknown rung {rung.id!r}')
+    state: dict = {}
+    return next((i for i, frame in enumerate(history) if rung.id in advance_rungs(state, frame)), None)

@@ -11,6 +11,7 @@ Each test names the Section 5 verification checkpoint it covers.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
 import json
 from pathlib import Path
 import sqlite3
@@ -53,6 +54,12 @@ def build_big_store(directory: Path) -> Big:
     began = time.perf_counter()
     store = SessionStore(directory, SESSION, dict(floor_bytes=0, finish_bytes=0, recent_frame_seconds=300,
                                                   pin_all_frames=False))
+    from tests.test_evaluation_core import F, png_bytes
+
+    pixels = png_bytes(F('in_play', 3600))
+    digest = hashlib.sha256(pixels).hexdigest()
+    for seq in range(FRAME_EVERY, OPERATIONS + 1, FRAME_EVERY):
+        (directory / 'sources' / f'{SESSION}-{seq}.png').write_bytes(pixels)
     db = store.connection
     with db:
         db.executemany('INSERT INTO actors VALUES(?,?,?,?)', (
@@ -67,7 +74,7 @@ def build_big_store(directory: Path) -> Big:
         db.executemany(
             'INSERT INTO sources(id,op_seq,created_wall,metadata,bytes) VALUES(?,?,?,?,?)',
             ((f'{SESSION}-{seq}', seq, synthetic_wall(seq),
-              canonical(dict(source_id=f'{SESSION}-{seq}', sha256=f'{seq:064x}', clock_label=None)), 512)
+              canonical(dict(source_id=f'{SESSION}-{seq}', sha256=digest, clock_label=None)), len(pixels))
              for seq in frames if seq % FRAME_EVERY == 0))
         db.executemany(
             'INSERT INTO native_intents(id,operation,op_seq,receipt,source,timing) VALUES(?,?,?,?,?,?)',
@@ -526,7 +533,7 @@ def test_pause_revokes_the_sleep_lane_like_every_other_and_sleep_reports_the_ref
     assert sleep_model.call(url, body, request_id='sleep-live').failure is None
     broker.revoke_all()  # Pause: every capability, the sleep lane included, is revoked at once
     refused = sleep_model.call(url, body, request_id='sleep-after-pause')
-    assert refused.failure == 'sleep_broker_refused:broker-revoked' and refused.status == 402 and refused.tokens == 0
+    assert refused.failure == 'sleep_broker_refused:broker-revoked' and refused.status == 402 and refused.tokens is None
     assert len(upstream.seen) == 1  # the refusal never reached the provider and was not retried
     assert [row['lane'] for row in broker.stand_in_ledger.status()['holds']] == ['sleep']
     broker.shutdown()
@@ -583,14 +590,14 @@ def test_a_starting_claim_recovers_on_both_sides_of_watch_start_and_recovery_is_
         launch(lineage, run, **{hook: crash})
     assert lineage.read()[0]['claim']['state'] == 'starting'
     if hook == 'after_starting_hook':
-        assert lineage.recover_pre_spawn_claim(run) == {'action': 'cleared_starting_no_watch_start'}
+        assert lineage.recover_pre_spawn_claim(run, processes_alive_fn=lambda: False) == {'action': 'cleared_starting_no_watch_start'}
     else:
         with monkeypatch.context() as patch:
             patch.setattr(lineage, '_write_head', lambda _: crash())
             with pytest.raises(SimulatedCrash):  # recovery itself interrupted after the tombstone
-                lineage.recover_pre_spawn_claim(run)
+                lineage.recover_pre_spawn_claim(run, processes_alive_fn=lambda: False)
         tombstone = (run / 'watch-terminal.json').read_bytes()
-        assert lineage.recover_pre_spawn_claim(run) == {'action': 'cancelled_starting'}
+        assert lineage.recover_pre_spawn_claim(run, processes_alive_fn=lambda: False) == {'action': 'cancelled_starting'}
         assert (run / 'watch-terminal.json').read_bytes() == tombstone
         assert verify_watch_terminal_on_disk(run)[0]['outcome'] == 'cancelled_starting'
     assert lineage.read()[0]['claim'] is None
@@ -601,11 +608,13 @@ def test_an_active_claim_crashed_before_any_child_becomes_failed_pre_actor_and_a
     launch(lineage, run)
     (run / 'session.sqlite3').touch()  # an ambiguous artifact: a store exists, so nothing can be proven absent
     before = lineage.read()
+    with pytest.raises(ValueError, match='children may be running'):
+        lineage.recover_pre_spawn_claim(run, processes_alive_fn=lambda: True)
     with pytest.raises(ValueError, match='recovery refused'):
-        lineage.recover_pre_spawn_claim(run)
+        lineage.recover_pre_spawn_claim(run, processes_alive_fn=lambda: False)
     assert lineage.read() == before and not (run / 'watch-terminal.json').exists()
     (run / 'session.sqlite3').unlink()
-    assert lineage.recover_pre_spawn_claim(run) == {'action': 'failed_pre_actor'}
+    assert lineage.recover_pre_spawn_claim(run, processes_alive_fn=lambda: False) == {'action': 'failed_pre_actor'}
     terminal, receipt = verify_watch_terminal_on_disk(run)
     assert (terminal['outcome'], terminal['reason'], terminal['pause_requested'], receipt) == (
         'failed_pre_actor', 'supervisor-crashed-pre-spawn', False, None)
@@ -669,7 +678,7 @@ def test_a_paused_terminal_head_refuses_advance_continue_and_rollback_across_res
             lambda: reopened.begin_launch_claim('7' * 32, MANIFEST),
             lambda: reopened.advance_on_closeout(run, **CLOSEOUT),
             lambda: reopened.abandon_pre_actor(run),
-            lambda: reopened.recover_pre_spawn_claim(run),
+            lambda: reopened.recover_pre_spawn_claim(run, processes_alive_fn=lambda: False),
             lambda: reopened.publish_operational_notes(**NOTES),
         ):
             with pytest.raises(ValueError, match='paused_terminal'):
@@ -742,6 +751,7 @@ def test_rolling_sleep_claims_sixty_four_disjoint_closed_segments_below_settled_
     from harness.curator import operational_notes as notes  # noqa: PLC0415
     from tests.test_lineage_head import config  # noqa: PLC0415
     from tests.test_sleep_consolidation import LABEL, WORLD, write_trace  # noqa: PLC0415
+    from tools.curator_host.sleep_model import ModelSettings  # noqa: PLC0415
     lineage = lineage_heads.Lineage(tmp_path / '.runtime', lineage_heads.lineage_key(WORLD, LABEL))
     lineage.write_config(config(lineage.key))
     lineage.begin_launch_claim(SESSION, 'c' * 64, claim_id='b' * 32)
@@ -752,7 +762,8 @@ def test_rolling_sleep_claims_sixty_four_disjoint_closed_segments_below_settled_
                              usage=dict(input=400, output=100, cacheRead=0, cacheWrite=0)) for n in range(8192)])
     worker = sleep_worker.Sleep(lineage, big.directory, session=SESSION, world=WORLD, label=LABEL,
                                 traces=lambda: {'actor-1': trace}, frontier_attempt=lambda end: 1 + end // 32,
-                                pin_inputs=lambda binding: 'f' * 64)
+                                pin_inputs=lambda binding: 'f' * 64, broker_url='http://127.0.0.1:0',
+                                settings=ModelSettings(SLEEP_MODEL))
     segments, seconds = [], []
     before = lineage.read()[0]
     while True:
@@ -762,6 +773,7 @@ def test_rolling_sleep_claims_sixty_four_disjoint_closed_segments_below_settled_
         if segment is None:
             break
         segments.append(segment)
+        assert segment.observations
         if len(segments) in (1, 33):  # publish two consecutive revisions through the real CAS
             source = max(segment.observations)
             observation = segment.observations[source]
@@ -775,6 +787,8 @@ def test_rolling_sleep_claims_sixty_four_disjoint_closed_segments_below_settled_
                 wall=observation.observed_wall)]
             seed['token_count'] = notes.estimate_tokens(seed)
             assert worker.consolidate(segment, candidate=seed)['disposition'] == 'published'
+        else:
+            assert worker.consolidate(segment)['reason'] == 'noisy_or_unresolved_evidence'
     ranges = [segment.op_seq_range for segment in segments]
     closed = OPERATIONS if read_page(big.directory, OPERATIONS - 1, 0).sealed else OPERATIONS - 1
     # Strictly below settled_through while the custodian runs; through its last operation once the store is sealed.
@@ -816,6 +830,210 @@ def test_sleep_publication_rules_hold_beside_the_scale_producers(tmp_path):
     suite.test_concurrent_sleep_publishers_have_one_winner_and_tokens_are_counted_once(tmp_path / 'race')
     (tmp_path / 'tax').mkdir()
     suite.test_rsi_tax_counts_every_attempt_retry_and_rejection_and_stays_below_five_percent(tmp_path / 'tax')
+
+
+def test_scale_restart_drains_both_cursors_and_projects_the_brokered_sleep_summary(tmp_path, monkeypatch):
+    """Pass 4 #13: the real producer, both cursor consumers, staged drain, and Sleep-to-Watch handoff."""
+    from importlib import import_module
+
+    from harness.curator.knowledge import Repository
+    from harness.curator.operational_notes import SCHEMA as NOTES_SCHEMA, MAX_TOKENS, estimate_tokens
+    from harness.curator.runner import TagLook
+    from harness.evaluation.core.pipeline import evaluate
+    from harness.evaluation.core.records import open_readonly, read_metadata
+    from harness.viewer.catalog import RunInfo
+    from harness.viewer.telemetry import sleep_consolidation
+    from tests.test_curator_gate import change_fact, publish, seeded
+    from tests.test_evaluation_core import BASE, F, FakeBinding, PassCost, Run, key
+    from tests.test_lineage_head import config
+    from tests.test_operational_notes import record
+    from tests.test_sleep_consolidation import CLAIM, LABEL, WORLD, stand_in
+
+    page_size = snapshot.DEFAULT_OP_PAGE_LIMIT
+    change_size = snapshot.DEFAULT_CHANGE_PAGE_LIMIT
+    history = 3 * max(page_size, change_size)
+    run = Run(tmp_path / 'run')
+    actor = run.actor()
+
+    def append(count):
+        identity = None
+        for _ in range(count):
+            identity = run.step(actor, 'input', [key('j')], F('in_play', 3600 + run.count, fill=run.count % 3),
+                                usage=Run.usage(cache_write=40_000))
+        run.finish(close=False)
+        return identity
+
+    def evict(count):
+        # Reserve a byte deficit matching the first N eligible frames. The free-byte probe clears
+        # the deficit only after the store has written its tombstones and unlinked that batch.
+        now = BASE + 10**6
+        size = run.store.connection.execute(
+            "SELECT SUM(bytes) FROM (SELECT bytes FROM sources WHERE state='retained' ORDER BY op_seq LIMIT ?)",
+            (count,)).fetchone()[0]
+        wal = run.store.wal_bytes()
+        free = iter([wal])
+        report = run.store.evict_oldest_unpinned(now, needed_bytes=size, max_batch=count,
+                                                free_bytes_fn=lambda _: next(free, 10**12))
+        assert report['evicted_count'] == count
+
+    append(history)
+    path = evaluate(run.directory, FakeBinding(), tmp_path / 'eval', state='live')
+    for cursor in range(page_size, history, page_size):
+        evaluate(run.directory, FakeBinding(), tmp_path / 'eval', state='live', after_seq=cursor)
+
+    trace = run.directory / 'actors' / actor / 'host.jsonl'
+    old_bytes = trace.stat().st_size
+    append(page_size)
+    with monkeypatch.context() as patch:
+        cost = PassCost(patch)
+        evaluate(run.directory, FakeBinding(), tmp_path / 'eval', state='live', after_seq=history)
+        assert cost.tails == [(old_bytes, trace.stat().st_size - old_bytes)]
+        assert cost.rows <= 40 * page_size + 100 and cost.instructions <= 100 * page_size
+        assert cost.source_rows <= 5 * page_size + 100
+        assert cost.changes <= 90 * page_size
+
+        evict(1)
+        cost.reset()
+        evaluate(run.directory, FakeBinding(), tmp_path / 'eval', state='live', after_seq=history + page_size)
+        assert cost.rows + cost.source_rows < 65 and cost.instructions < 15 and cost.changes <= 3
+        assert cost.tails == []
+
+    knowledge = tmp_path / 'knowledge'
+    knowledge.mkdir()
+    repo = seeded(knowledge)
+    for ordinal in range(2, 9):
+        assert publish(repo, knowledge, [change_fact(f'fact-{ordinal}')], name=f'publish-{ordinal}')['status'] == 'published'
+    reader_repo = Repository(repo.path.parent, repo.game)
+    look = TagLook(reader_repo)
+    settings = Settings(trigger_steps=page_size, ceiling_steps=page_size, watch_seconds=3600,
+                        op_page_limit=page_size, change_page_limit=change_size)
+    runner_dir = tmp_path / 'runner'
+    runner_dir.mkdir()
+    reader = LiveReader(run.directory, runner_dir, settings)
+    actor_dir = trace.parent
+    (actor_dir / 'working-state.json').write_text('{}')
+    files = {name: hashlib.sha256((actor_dir / name).read_bytes()).hexdigest()
+             for name in ('context.txt', 'prompt.txt', 'working-state.json')}
+    (actor_dir / 'frozen.json').write_text(json.dumps(dict(schema=snapshot.FROZEN_SCHEMA, actor_id=actor, files=files)))
+    staged = []
+
+    def session_call(read, window, label, **route):
+        with sqlite3.connect(read.directory / snapshot.STORE) as db:
+            seqs = [seq for seq, in db.execute('SELECT seq FROM operations ORDER BY seq')]
+        staged.append((seqs, read.verified_last))
+        assert seqs == list(range(window.first, window.last + 1))
+        assert len(seqs) <= page_size
+        return Outcome('sealed', (), session_id=label)
+
+    def make(reader):
+        return Runner(runner_dir, SESSION, snapshot=reader, stage=reader.stage, settings=settings, look=look,
+                      session_call=session_call, clock=Clock(), run=run.directory, drain_session=SESSION)
+
+    runner = make(reader)
+    assert runner.poll() and reader.model.cursors() == (page_size, 1)
+    assert len(staged) == 1 and look.next_tag == 9
+    evict(2 * change_size + 3)
+    last_operation = append(2 * page_size + 5)
+    total = run.count
+    lost = read_page(run.directory, *reader.model.cursors(), op_page_limit=page_size, change_page_limit=change_size)
+    assert len(lost.operations) == page_size and len(lost.changes) == change_size
+    reader.model.close()
+
+    retired = dict(run.store.connection.execute('SELECT id, state FROM sources'))
+    evicted = {identity for identity, state in retired.items() if state == 'evicted'}
+    final_change = run.store.connection.execute('SELECT MAX(seq) FROM changes').fetchone()[0]
+    run.store.set_actor_stage(actor, 'sealed')
+    assert run.store.seal_and_close()['settled_through'] == total
+    reader = LiveReader(run.directory, runner_dir, settings)
+    assert reader.model.cursors() == (page_size, 1)
+    runner = make(reader)
+    write_drain_request(runner_dir / 'drain-request.json', SESSION, total,
+                        dict(actor_id=actor, op_seq=total, operation=last_operation), None)
+
+    runner_module = import_module('harness.curator.runner')
+    gate_module = import_module('harness.curator.gate')
+    git, validate = runner_module._git, gate_module._validate_verdict
+    probes, journal = [], []
+
+    def inspect_git(directory, *args):
+        if args[0] == 'rev-parse':
+            probes.append(args[-1])
+        return git(directory, *args)
+
+    def inspect_row(row, number):
+        journal.append(number)
+        return validate(row, number)
+
+    assert publish(repo, knowledge, [change_fact('drain-append')], name='drain-append')['version'] == 'v9'
+    with monkeypatch.context() as patch:
+        patch.setattr(runner_module, '_git', inspect_git)
+        patch.setattr(gate_module, '_validate_verdict', inspect_row)
+        patch.setattr(reader_repo, '_tags', lambda: pytest.fail('TagLook scanned all tags during a drain poll'))
+        for _ in range(total // page_size + 2):
+            previous = reader.model.cursors()
+            count_before = len(staged)
+            runner.poll()
+            current = reader.model.cursors()
+            assert 0 <= current[0] - previous[0] <= page_size
+            assert 0 <= current[1] - previous[1] <= change_size
+            assert len(staged) - count_before <= 1
+            if current[1] < final_change:
+                assert current[1] > previous[1]
+            assert runner.state != 'stopped'
+            if runner.state == 'ended':
+                break
+    assert journal == [9] and probes[0] == 'refs/tags/v9' and set(probes[1:]) == {'refs/tags/v10'}
+    assert runner.reason == 'drained' and reader.model.cursors() == (total, final_change)
+    assert [seq for seqs, _ in staged for seq in seqs] == list(range(1, total + 1))
+    assert staged[-1][1] == total
+    assert reader.model.db.execute('SELECT COUNT(*), COUNT(DISTINCT seq) FROM operations').fetchone() == (total, total)
+    assert {identity for identity, in reader.model.db.execute("SELECT id FROM sources WHERE state='evicted'")} == evicted
+    reader.model.close()
+
+    # An evaluator process can resume independently from its two committed cursors.
+    cursor = history + page_size
+    final_meta = dict(change_cursor=1)
+    for _ in range(1 + max((total - cursor) // page_size, (final_change - 1) // change_size)):
+        evaluate(run.directory, FakeBinding(), tmp_path / 'eval', state='live', after_seq=cursor)
+        with open_readonly(path) as db:
+            next_meta = read_metadata(db)
+        assert 0 <= next_meta['last_seq'] - cursor <= page_size
+        assert 0 <= next_meta['change_cursor'] - final_meta['change_cursor'] <= change_size
+        final_meta, cursor = next_meta, next_meta['last_seq']
+    assert (cursor, final_meta['change_cursor']) == (total, final_change)
+    with open_readonly(path) as db:
+        assert db.execute('SELECT COUNT(*), COUNT(DISTINCT seq) FROM steps').fetchone() == (total, total)
+        assert {identity for identity, in db.execute("SELECT source_id FROM steps WHERE frame_state='evicted'")} == evicted
+
+    lineage = lineage_heads.Lineage(tmp_path / '.runtime', lineage_heads.lineage_key(WORLD, LABEL))
+    lineage.write_config(config(lineage.key))
+    digest = hashlib.sha256((run.directory / 'manifest.json').read_bytes()).hexdigest()
+    lineage.begin_launch_claim(SESSION, digest, claim_id=CLAIM)
+    lineage.activate_launch_claim(SESSION, CLAIM, digest)
+    source = f'{SESSION}-{total}'
+    metadata = json.loads(read_page(run.directory, total - 1, final_change).sources[0]['metadata'])
+    note = record(identity='last-settled-frame', revision=1, session=SESSION, op_seq=total, source_id=source,
+                  source_sha256=metadata['sha256'], wall=run.wall())
+    proposal = dict(schema=NOTES_SCHEMA, lineage_key=lineage.key, world=WORLD, lineage=LABEL, revision=1,
+                    parent_sha256=None, max_tokens=MAX_TOKENS, records=[note], rejection_ledger=[])
+    proposal['token_count'] = estimate_tokens(proposal)
+    upstream, broker, url = stand_in(tmp_path, content=dict(notes=proposal, evidence_resolved=True))
+    try:
+        out = tmp_path / 'out'
+        result = sleep_worker.main(['--runtime-root', str(lineage.runtime), '--world', WORLD, '--lineage', LABEL,
+                                   '--run', str(run.directory), '--session', SESSION, '--evidence-dir', str(trace.parent.parent),
+                                   '--broker-url', url, '--model', SLEEP_MODEL, '--out', str(out)])
+        assert result == 0 and len(upstream.seen) == 1
+        holds = broker.stand_in_ledger.status()['holds']
+        assert [(row['lane'], row['state']) for row in holds] == [('sleep', 'settled')]
+        info = RunInfo(SESSION, run.directory.name, path, run.directory, final_meta, {}, {}, total, 0)
+        displayed = sleep_consolidation(info, out / 'sleep-summary.json')
+        assert (displayed['source_status'], displayed['disposition']) == ('available', 'published')
+        assert displayed['tokens']['sleep_tokens'] == 40
+        assert displayed['wake_segment']['op_seq_range'] == [1, total]
+    finally:
+        broker.shutdown()
+        upstream.close()
 
 
 def test_the_synthetic_72_hour_run_report():

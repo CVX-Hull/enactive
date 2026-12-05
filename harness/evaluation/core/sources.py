@@ -460,6 +460,7 @@ class HostTail:
     events: tuple[HostEvent, ...]          # newly appended newline-terminated lines: never read again
     provisional: HostEvent | None = None   # an unterminated final line that parses; read again until terminated
     read_bytes: int = 0
+    offsets: tuple[int, ...] = ()         # start byte of each event in `events`
 
 
 def read_host_tail(stream, name: str, actor_hint: str, cursor: HostCursor = HostCursor(), *,
@@ -477,6 +478,7 @@ def read_host_tail(stream, name: str, actor_hint: str, cursor: HostCursor = Host
                            inputs=CURRENT_INPUTS, purpose_contract='explicit_reflection', cursor=cursor, purposes=purposes)
     stream.seek(cursor.offset)
     offset, number, events, provisional, read_bytes = cursor.offset, cursor.line, [], None, 0
+    offsets = []
     while True:
         limit = MAX_HOST_LINE_BYTES + 1 if size is None else min(MAX_HOST_LINE_BYTES + 1, size - offset)
         line = stream.readline(limit) if limit > 0 else b''
@@ -492,12 +494,13 @@ def read_host_tail(stream, name: str, actor_hint: str, cursor: HostCursor = Host
             break
         number += 1
         event = decoder.decode(number, line)
-        offset += len(line)
         if event is not None:
             events.append(event)
+            offsets.append(offset)
+        offset += len(line)
     if provisional is None:
         decoder.finish()
-    return HostTail(HostCursor(offset, number, decoder.count, decoder.actor), tuple(events), provisional, read_bytes)
+    return HostTail(HostCursor(offset, number, decoder.count, decoder.actor), tuple(events), provisional, read_bytes, tuple(offsets))
 
 
 def read_host(path: Path, actor_hint: str, *, session: str | None = None) -> tuple[str, tuple[HostEvent, ...]]:
@@ -601,6 +604,11 @@ def read_run(run_dir: Path, *, after_seq: int | None = None, settled_only: bool 
 
     session, operations, watermark, change_cursor, evicted = _operation_pages(
         run_dir, op_cursor=after_seq or 0, change_cursor=change_cursor, one_page=one_page)
+    if not read_hosts and one_page:
+        if manifest['session'] != session:
+            raise EvaluationError(f'{run_dir}: manifest session differs from the session database')
+        return RunInputs(run_dir, session, manifest, tuple(operations), operations[-1].seq if operations else None,
+                         (), {}, {}, None, end=end, settled_through=watermark, change_cursor=change_cursor, evicted=evicted)
     inputs = _read_run(run_dir, manifest, memory_path=memory_path, digests=digests, host_reader=read_host,
                        end_reader=lambda actors: end, carry_reader=read_carry, memory_reader=read_player_store,
                        operations_reader=lambda *_args, **_kwargs: (session, operations),
