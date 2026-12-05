@@ -39,11 +39,13 @@ new exports and `withholding-study-draw/2` draws through the
 Use `--working-state` and `--working-state-out` for live host invocation.
 The [Resume procedure](campaign-run.md#clean-stop-resume) requires exact
 receipt-bound Board bytes. It removes `--allow-telemetry-agenda-fallback`.
-[Offline archive readers](../contracts/evaluation-record.md#implementation-rules)
+Offline evaluator and spectator [archive readers](../contracts/evaluation-record.md#implementation-rules)
 accept only individually indexed sessions with their exact version tuples, including
-the six pre-Wave 2 `campaign-run/14` sessions and the nine `campaign-run/15` sessions (seven Wave 2, one Wave 4, one Wave 6). Live Resume, ancestor discovery and
-curator ingestion require the current formats. Use the original source and
-readers for preserved evidence outside the index. Native wire, canonical
+the six pre-Wave 2 `campaign-run/14` sessions and the nine `campaign-run/15` sessions
+(seven Wave 2, one Wave 4, one Wave 6); [trace projection](../contracts/measurement-tools.md#trace-projection)
+has its own admission and manifest-version rules. Live Resume, ancestor discovery and
+curator ingestion require the current formats. For evaluator and spectator reads of
+preserved evidence outside the index, use the original source and readers. Native wire, canonical
 `computer-operation/1`, `computer-source/1` and computer-session storage keep
 their independent versions.
 
@@ -60,30 +62,31 @@ manifests are refused rather than converted
 ## Convert a lineage checkpoint
 
 With all affected writers closed, run `python -m tools.lineage_head convert --run
-RUN` against the selected retained predecessor. Add `--knowledge-root ROOT` to
-pin the verified publication, and `--archive-refusal` to record a failed conversion
-in the lineage's archive directory. An existing head with older supporting contracts
-advances to a new generation when the same checkpoint converts. The immutable
-snapshots and their digest links remain available for inspection.
+RUN` against a selected retained current-format (`campaign-run/16`) predecessor to
+create its first lineage head. Add `--knowledge-root ROOT` to pin the verified
+publication, and `--archive-refusal` to record a failed check in the lineage's
+archive directory. The immutable snapshots and their digest links remain available
+for inspection.
 
-The converter verifies the sealed terminal and receipt, final Board and
-provenance, retained source index and closed source store, and the current userdir
-inventory under the shared preparation lock. It can read a retained
-`campaign-run/15` or `campaign-run/16` predecessor offline when the checkpoint,
-Board, provenance, source and knowledge formats preserve their meaning. After
-conversion, use a current launch template when the old package cannot supply
-current launch inputs. Unsettled attached spend, unresolved delivery, missing
-checkpoint evidence or a hash mismatch blocks conversion. Native saves and sealed
-evidence retain their original bytes.
+The command verifies the sealed terminal and receipt, final Board and provenance,
+retained source index and closed source store, and the current userdir inventory
+under the shared preparation lock. Unsettled attached spend, unresolved delivery,
+missing checkpoint evidence or a hash mismatch blocks head creation. Native saves
+and sealed evidence retain their original bytes. *(Existing legacy cleanup gap:
+`tools/lineage_head.py convert` currently also still accepts retained
+`campaign-run/15` predecessors—including under `--relocate` when the head carries
+current contract pins—and upgrades an existing head's older supporting contracts
+offline; that standing old-format conversion and relocation path does not conform to
+[S-MIGRATION](../standards/migration.md)'s one-off conversion rule and is distinct
+from current-format head creation and relocation.)*
 
-When a live source root has been removed after sealing, conversion uses its
-session ID to find the indexed copy at `.runtime/evidence/BUNDLE/run`. The
-converter verifies the indexed SHA-256 manifest and the retained image hashes.
-For a current head, use `python -m tools.lineage_head convert --relocate --run RUN`
-with the sealed copy of the last clean run, or the same run if only ancestor
-roots moved. Use the head's existing persistence mode. Relocation requires
-the same session, manifest, receipt, watch
-terminal, Board, and checkpoint inventory. The head advances one generation
+When a live source root has been removed after sealing, relocating a current head
+uses its session ID to find the indexed copy at `.runtime/evidence/BUNDLE/run` and
+verifies the indexed SHA-256 manifest and retained image hashes. For a current head,
+use `python -m tools.lineage_head convert --relocate --run RUN` with the sealed copy
+of the last clean run, or the same run if only ancestor roots moved. Use the head's
+existing persistence mode. Relocation requires the same session, manifest, receipt,
+watch terminal, Board, and checkpoint inventory. The head advances one generation
 and one sequence in a single compare-and-swap.
 
 [Operations index](../runbook.md).

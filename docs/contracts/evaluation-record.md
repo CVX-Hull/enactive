@@ -415,18 +415,20 @@ final native EOF into an earlier provider failure.
 
 ### Implementation rules
 
-- **Archived runs.** The evaluator reads older records only for a session and exact
-  manifest and record versions listed in the [closed archive index](../../data/evaluation/archive-sessions.json)
-  (`archive-sessions/1`), under [S-MIGRATION's closed-archive rule](../standards/migration.md#s-migration-one-current-contract-coordinated-migration).
+- **Archived runs.** The evaluator reads older records read-only for a session and exact
+  manifest and record versions listed in the [historical archive index](../../data/evaluation/archive-sessions.json)
+  (`archive-sessions/1`), under [S-MIGRATION](../standards/migration.md#s-migration-one-current-contract-coordinated-migration)
+  (the former per-session owner-approval requirement for archive entries was retired on
+  4 December 2026).
   The 12 [approved `campaign-run/10` sessions](../decisions/owner-decisions-archive.md#the-paid-runs-session-joins-the-archive-index)
   use `campaign-receipt/7`, `player-driver/7` and `campaign-watch-terminal/4`. Their host traces are `player-host/8` telemetry 8 and their actor
   inputs `player-host-inputs/3` with `delivered-knowledge/1`, the versions before a
   newer knowledge version could reach a running actor. The evaluator sets `labels.world` to null for manifests
   that predate the world label. The [two approved #889 sessions](../decisions/owner-decisions-archive.md#context-cut-go-and-archive-889)
-  use `campaign-run/12` with `player-host/9` telemetry 9, the 11 [approved #896 seven-day sessions](../decisions/owner-decisions.md#archive-index-adds-seven-day-896-sessions)
-  use `campaign-run/12` with `player-host/11` telemetry 11, and the 5 [approved #963 and #998 sessions](../decisions/owner-decisions.md#archive-index-adds-963-and-998-sessions)
+  use `campaign-run/12` with `player-host/9` telemetry 9, the 11 [approved #896 seven-day sessions](../decisions/owner-decisions-archive.md#archive-index-adds-seven-day-896-sessions)
+  use `campaign-run/12` with `player-host/11` telemetry 11, and the 5 [approved #963 and #998 sessions](../decisions/owner-decisions-archive.md#archive-index-adds-963-and-998-sessions)
   use `campaign-run/13` with `player-host/12` telemetry 12 (all using that same receipt, driver and terminal tuple).
-  The six [approved #1060 and #1084 sessions](../decisions/owner-decisions.md#archive-index-adds-1060-and-1084-sessions)
+  The six [approved #1060 and #1084 sessions](../decisions/owner-decisions-archive.md#archive-index-adds-1060-and-1084-sessions)
   use the exact `campaign-run/14`, `campaign-receipt/7`, `player-driver/7`,
   `player-host/13` (telemetry 13), `campaign-watch-terminal/4` tuple. Their
   frozen inputs are `player-host-inputs/5`, delivery is `delivered-knowledge/4`
@@ -436,7 +438,9 @@ final native EOF into an earlier provider failure.
   `campaign-receipt/7`, `player-driver/7`, `player-host/14` (telemetry 14) and
   `campaign-watch-terminal/4`, with `player-host-inputs/6`, `delivered-knowledge/5`
   and `player-knowledge/5`. Mixed tuples are refused and absent fields remain
-  unavailable. The index grants offline evaluator and spectator access only.
+  unavailable. The index is intended for read-only historical offline inspection only;
+  live evaluation currently still consults it while validating current manifests, and
+  live curator staging also reaches it through the [trace projection](measurement-tools.md#trace-projection).
   The index also includes `spend-limit-run-555` under the
   [“Add it to the index” decision](../decisions/owner-decisions-archive.md#index-the-spend-limit-check). The
   indexed session `522-held-out/computer-sessions/lh4a1` evaluates from its sealed copy,

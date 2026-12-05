@@ -652,7 +652,10 @@ replaces retired `curator-boundary-grooming/2` (`tools/curator_host/groom.py`) a
 `shadow.py --groom`/`--groom-only`, while `session_kind: "grooming"` readability and
 interleaved `hygiene` remain intact for `curator-knowledge/6` history and live play.
 Sleep runs over a pinned closed non-overlapping Wake range, charges `spend-authorization/1`
-(`lane: "sleep"`), writes `sleep-summary.json` (`sleep-consolidation/1`), and enforces:
+(`lane: "sleep"`), writes `sleep-summary.json` (`sleep-consolidation/1`), and enforces
+(note: `tools/curator_host/sleep.py` currently still accepts `campaign-run/15` and
+`campaign-receipt/7` inputs alongside current formats, so Sleep is not yet isolated from
+older run formats under [S-MIGRATION](../standards/migration.md)):
 
 - **Frozen manifest hash equality:** computes SHA-256 over frozen custody, safety,
   protocol, notes-fencing, gate and Wake instruction files before consolidation and again

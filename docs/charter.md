@@ -117,7 +117,9 @@ objective: reliable independent play, useful learning and a reviewable experienc
 Consider capabilities we can adopt or acquire across the existing ecosystem,
 including the game engine, platforms, libraries, tools, frameworks and services.
 Prefer the smallest effective integration and total delivery/operating cost over
-custom ownership or completeness for its own sake. Remove work that no longer
+custom ownership or completeness for its own sake. This governs avoiding unnecessary
+custom infrastructure in favor of reuse; it never means minimizing diff size or
+avoiding a needed schema or architecture change. Remove work that no longer
 contributes; adopting a framework is not itself progress.
 Value includes long-term capability and learning, not only immediate feature
 delivery. Invest in accelerators and enablers when their expected repeated use,
@@ -137,6 +139,12 @@ checks, recovery layers and abstraction frameworks need a concrete benefit; more
 defensive code is not inherently more reliable or maintainable.
 Maintain one current contract per boundary. Migrate the whole system together;
 do not carry backward-compatibility paths or mixed-version operation.
+Judge every design, schema, tooling and process choice purely on technical
+suitability, elegance and the actual requirements. Legacy continuity and size of
+change (diff size, schema bumps, archive churn) are never requirements unless the
+owner explicitly asks for them
+([owner decision](decisions/owner-decisions.md#zero-legacy-drag-historical-only-versioning-2026-12-04),
+[S-MIGRATION](standards/migration.md)).
 
 Reduce uncertainty through meaningful working slices and real development play
 before paying for comprehensive qualification. Match assurance to the claim and

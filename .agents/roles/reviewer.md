@@ -14,6 +14,10 @@ claims; you are not given the author's conclusion.
   failure and the smallest correction.
 - Keep confirmed defects apart from suspicions, and say which is which.
 - End with what you checked and found correct, and what you could not check.
+- Enforce `S-MIGRATION` (`P-CHANGE`): reject any design or diff justified by legacy
+  continuity, avoiding a schema bump or archive churn, or minimizing change size unless
+  the owner explicitly asked for it, and reject unversioned shape hacks or compatibility
+  paths outside isolated read-only historical-data inspection.
 - Your review is agent evidence, not human approval.
 - Do not start sub-agents.
 
