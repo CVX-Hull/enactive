@@ -1,4 +1,4 @@
-"""The read-only spectator viewer (ADR008, spectator-view/6) over synthetic runs and a pure fake binding.
+"""The read-only spectator viewer (ADR008, spectator-view/7) over synthetic runs and a pure fake binding.
 
 Every route is exercised through Starlette's TestClient: schema, bounds, pagination, frame digest refusal, no
 write methods, Pause conditions (met and clear) and incremental live evaluation. These tests establish the API
@@ -76,7 +76,7 @@ def archive(tmp_path):
 
 def run_routes(session: str) -> list[str]:
     base = f'/api/view/run/{session}'
-    return [f'{base}/summary', f'{base}/steps', f'{base}/tools', f'{base}/calls', f'{base}/requests', f'/api/view/archive/run/{session}/memory',
+    return [f'{base}/summary', f'{base}/steps', f'{base}/tools', f'{base}/calls', f'{base}/requests',
         f'{base}/curator', f'{base}/handoffs', f'{base}/feed', f'{base}/telemetry', f'{base}/delivered-knowledge',
         f'{base}/working-state', f'{base}/working-state/events']
 
@@ -152,7 +152,7 @@ def test_curator_draft_sources_page_by_manifest_snapshot(tmp_path):
     client = TestClient(create_app(Catalog(tmp_path / 'evaluation'), frame_sources=sources))
     route = '/api/view/curator-sources/drafts'
     labels = client.get('/api/view/curator-sources/draft-sources?limit=1').json()
-    assert labels == dict(schema='spectator-view/6', items=[dict(label='drafts')], total=2, next=1, limit=1)
+    assert labels == dict(schema='spectator-view/7', items=[dict(label='drafts')], total=2, next=1, limit=1)
     assert client.get('/api/view/curator-sources/draft-sources?after=1&limit=1').json()['items'] == [dict(label='other')]
     assert client.get(route, params=dict(source='unknown')).json()['error'] == 'unknown_source'
 
@@ -170,7 +170,7 @@ def test_curator_draft_sources_page_by_manifest_snapshot(tmp_path):
     params = dict(source='drafts', limit=2)
     response = client.get(route, params=params)
     first = response.json()
-    assert first['schema'] == 'spectator-view/6' and first['source_status'] == 'available'
+    assert first['schema'] == 'spectator-view/7' and first['source_status'] == 'available'
     assert first['total'] == 4 and first['next'] == 2 and first['limit'] == 2
     assert [(r['id'], r['bucket'], r['state']) for r in first['items']] == [('a-open', 'active', 'open'), ('z-stale', 'active', 'stale')]
     assert first['items'][0] == dict(id='a-open', bucket='active', state='open', untouched_sessions=2,
@@ -289,7 +289,7 @@ def test_every_json_route_has_the_schema_and_stays_bounded(archive):
         response = client.get(route)
         assert response.status_code == 200, (route, response.text[:200])
         assert response.headers['content-type'] == 'application/json'
-        assert response.json()['schema'] == API == 'spectator-view/6'
+        assert response.json()['schema'] == API == 'spectator-view/7'
         assert len(response.content) < MAX_BYTES
     assert client.get(f'/api/view/run/base1/summary').json()['session'] == session  # the directory name works too
     assert client.get('/api/view/run/nope/summary').status_code == 404
@@ -830,9 +830,8 @@ def test_current_journal_hints_are_read_only_public_reports(tmp_path):
     before = store.read_bytes()
     evaluate(directory,FakeBinding(),tmp_path/'root',created_wall=1.0)
     client = TestClient(create_app(Catalog(tmp_path/'root',(tmp_path/'runs',),data_dir=data_directory(tmp_path))))
-    value = client.get(f'/api/view/archive/run/{session}/memory').json()
-    assert value['store_schema']=='player-journal/1' and value['records']==[]
-    assert value['hints']==[hint] and value['provenance']=='player_public_report'
+    retired = client.get(f'/api/view/archive/run/{session}/memory')
+    assert retired.status_code == 404 and retired.json()['schema'] == API
     reader = client.get(f'/api/view/run/{session}/knowledge', params=dict(actor=actor,request='request-1')).json()
     assert reader['journal_available'] is True and reader['hints'][0]['cites']==['fact-visible']
     call = next(c for c in reader['calls'] if c['tool']=='computer_input')
@@ -847,8 +846,6 @@ def test_current_journal_hints_are_read_only_public_reports(tmp_path):
     assert reader['finishes'][0]['anchors'][0]['available'] is True
     assert store.read_bytes()==before
     store.unlink()
-    missing = client.get(f'/api/view/archive/run/{session}/memory').json()
-    assert missing['available'] is False and missing['store_schema']=='player-journal/1'
     assert client.get(f'/api/view/run/{session}/knowledge',params=dict(actor=actor)).json()['journal_available'] is False
 
 
@@ -2009,7 +2006,7 @@ def test_delivered_knowledge_shows_graph_flags_and_kinds_and_never_reads_private
     assert response.status_code == 200 and 'delivered' in opened and not any(private(p) for p in opened)
     assert 'farm-north' not in response.text and 'session_aliases' not in response.text
     body = response.json()
-    assert body['schema'] == 'spectator-view/6' and body['scope_counts'] == dict(world=3, game=3, unrecorded=0)
+    assert body['schema'] == 'spectator-view/7' and body['scope_counts'] == dict(world=3, game=3, unrecorded=0)
     assert body['statement_kind_counts'] == dict(state=2, observation=3, inference=1)
     assert body['history']['replaced']['tank-reading'] == dict(reason='changed', by=['tank-full'], by_omitted=0, premise='stale')
     assert body['tag_counts'] == [dict(tag='camp', count=4), dict(tag='fire', count=4), dict(tag='water', count=4)]

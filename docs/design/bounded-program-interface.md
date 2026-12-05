@@ -159,7 +159,7 @@ Two read-only evidence paths still carry the word `programs` solely to read clos
 
 | Location | Current role | Frozen boundary rule |
 | --- | --- | --- |
-| `harness/trace/memory_reader.py` | Read-only sealed-store reader for historical `player-memory/2` SQLite files (including their legacy `programs` table). | Sealed-evidence reader only; confers no authoring, storage, or execution capability. |
+| `harness/historical/memory_reader.py` | Read-only sealed-store reader for historical `player-memory/2` SQLite files (including their legacy `programs` table). | Sealed-evidence reader only; confers no authoring, storage, or execution capability. |
 | `harness/evaluation/core/sources.py:188` | `MemoryFacts.programs: dict[str, dict]` (`schema = 'player-memory/2'`) for closed-archive evaluation reads. | Never reused, overloaded, or extended to carry ADR 009 curator-submitted programs. |
 
 ## Active fact-store dependencies and the asserter-field rule

@@ -373,7 +373,7 @@ test('a scrubbed frame shows the Board recorded at or before it, and a frame bef
       }
       if (pathname.endsWith('/working-state')) {
         return req.respond({status: 200, contentType: 'application/json', body: JSON.stringify({
-          schema: 'spectator-view/6', available: true, snapshots_omitted: 1, intermediate_commits_without_bytes: 0,
+          schema: 'spectator-view/7', available: true, snapshots_omitted: 1, intermediate_commits_without_bytes: 0,
           snapshots: [
             {source: 'commit', actor: actor2, actor_index: 2, sealed_at: 'cut', wall_time: 1793941100,
               schema: 'player-working-state/1', version: 3, cut_count: 2, situation: 'Earlier non-conflicting Board.',
@@ -441,7 +441,7 @@ test('a scrubbed frame shows the Board recorded at or before it, and a frame bef
     conflictOnlyPage.on('request', req => {
       if (new URL(req.url()).pathname.endsWith('/working-state')) {
         return req.respond({status: 200, contentType: 'application/json', body: JSON.stringify({
-          schema: 'spectator-view/6', available: true, snapshots_omitted: 0,
+          schema: 'spectator-view/7', available: true, snapshots_omitted: 0,
           intermediate_commits_without_bytes: 1,
           snapshots: [
             {source: 'commit', actor: actor2, actor_index: 2, sealed_at: 'cut', wall_time: 1793941480,
@@ -481,7 +481,7 @@ test('a scrubbed frame shows the Board recorded at or before it, and a frame bef
     zeroSnapshotsPage.on('request', req => {
       if (new URL(req.url()).pathname.endsWith('/working-state')) {
         return req.respond({status: 200, contentType: 'application/json', body: JSON.stringify({
-          schema: 'spectator-view/6', available: true, snapshots_omitted: 0,
+          schema: 'spectator-view/7', available: true, snapshots_omitted: 0,
           intermediate_commits_without_bytes: 1, snapshots: [],
           commits: {total: 1, shown: 0, omitted: 0, statuses: [
             {actor: actor2, actor_index: 2, version: 4, cause: 'cut', working_state_sha256: 'c'.repeat(64), wall_time: null, status: 'absent', included: false},
@@ -1293,7 +1293,7 @@ test('recorded reader refreshes actors and public reports while staying on the p
       let body;
       if (!url.searchParams.get('actor')) {
         emptySeen ||= phase === 0;
-        body = {schema: 'spectator-view/6', actors: phase ? fixture.actors : [], actors_omitted: 0, actor: null, request_id: null};
+        body = {schema: 'spectator-view/7', actors: phase ? fixture.actors : [], actors_omitted: 0, actor: null, request_id: null};
       } else {
         body = structuredClone(fixture);
         if (phase === 2) { body.hints[0].text = 'A later public hint'; body.requests.push('request-2'); }
@@ -1327,7 +1327,7 @@ test('All runs Archive opens configured draft manifests and gate results with th
   const gate = {index: 0, operation_id: 'b'.repeat(32), operation: 'submission', status: 'published', base_version: 'v1',
     restored_from: null, version: 'v2', submission: markup, session: 'session-3', from_drafts: [archived.id],
     from_drafts_omitted: 1, diagnostics: []};
-  const schema = 'spectator-view/6';
+  const schema = 'spectator-view/7';
   const sources = {schema, items: [{label: 'fixture'}], total: 1, next: null, limit: 500};
   let digest = 'a'.repeat(64);
   const pages = [];
@@ -1428,8 +1428,8 @@ test('curator results select and show escaped recorded detail on a phone', {time
     await page.setRequestInterception(true);
     page.on('request', request => {
       const url = new URL(request.url());
-      const body = url.pathname.endsWith('/curator-sources/result-sources') ? {schema: 'spectator-view/6', items: [{label: 'fixture'}], total: 1, next: null, limit: 500}
-        : url.pathname.endsWith('/curator-sources/results') ? {schema: 'spectator-view/6', source: 'fixture', source_status: 'available', snapshot: {sha256: digest, bytes: 123}, items: [row], total: 1, next: null, limit: 25} : null;
+      const body = url.pathname.endsWith('/curator-sources/result-sources') ? {schema: 'spectator-view/7', items: [{label: 'fixture'}], total: 1, next: null, limit: 500}
+        : url.pathname.endsWith('/curator-sources/results') ? {schema: 'spectator-view/7', source: 'fixture', source_status: 'available', snapshot: {sha256: digest, bytes: 123}, items: [row], total: 1, next: null, limit: 25} : null;
       if (body) request.respond({status: 200, contentType: 'application/json', body: JSON.stringify(body)});
       else request.continue();
     });
@@ -1533,14 +1533,14 @@ test('curator paging and refresh keep empty, changed and failed sources distinct
       let body, status = 200;
       if (url.pathname.endsWith('/curator-sources/result-sources')) {
         const later = url.searchParams.get('after') === '500';
-        body = {schema: 'spectator-view/6', items: (later ? ['last'] : labels).map(label => ({label})), total: 501, next: later ? null : 500, limit: 500};
+        body = {schema: 'spectator-view/7', items: (later ? ['last'] : labels).map(label => ({label})), total: 501, next: later ? null : 500, limit: 500};
       } else if (url.pathname.endsWith('/curator-sources/results')) {
         const source = url.searchParams.get('source'), old = url.searchParams.get('snapshot');
         if (source === 'failed' && fail) { failedRequests++; status = 503; body = {viewer: 'unavailable'}; }
-        else if (old && old !== digest) { status = 409; body = {schema: 'spectator-view/6', error: 'source_changed'}; }
+        else if (old && old !== digest) { status = 409; body = {schema: 'spectator-view/7', error: 'source_changed'}; }
         else {
           const state = ['empty', 'missing', 'malformed'].includes(source) ? source : 'available';
-          body = {schema: 'spectator-view/6', source, source_status: state, snapshot: ['missing'].includes(source) ? null : {sha256: digest, bytes: 123},
+          body = {schema: 'spectator-view/7', source, source_status: state, snapshot: ['missing'].includes(source) ? null : {sha256: digest, bytes: 123},
             items: state === 'available' ? [row] : [], total: state === 'available' ? 1 : 0, next: null, limit: 25};
         }
       }
@@ -1603,10 +1603,10 @@ test('curator session selects a receipt and resets detail when its snapshot chan
     await page.setRequestInterception(true);
     page.on('request', request => {
       const url = new URL(request.url());
-      if (url.pathname.endsWith('/curator-sources/session-sources')) return request.respond({status: 200, contentType: 'application/json', body: JSON.stringify({schema: 'spectator-view/6', items: [{label: 'receipt'}], total: 1, next: null, limit: 500})});
+      if (url.pathname.endsWith('/curator-sources/session-sources')) return request.respond({status: 200, contentType: 'application/json', body: JSON.stringify({schema: 'spectator-view/7', items: [{label: 'receipt'}], total: 1, next: null, limit: 500})});
       if (url.pathname.endsWith('/curator-sources/session')) {
-        if (changed && url.searchParams.has('snapshot')) return request.respond({status: 409, contentType: 'application/json', body: JSON.stringify({schema: 'spectator-view/6', error: 'source_changed'})});
-        return request.respond({status: 200, contentType: 'application/json', body: JSON.stringify({schema: 'spectator-view/6', source: 'receipt', source_status: 'available', snapshot: {sha256: digest, bytes: 20}, header: {id: 's1', inputs: {session_kind: 'admission'}, pinned: {}, budgets: {cap_usd: '2'}, lifecycle: {state: 'sealed'}, resources: {}, published_after: 'v1'}, drafts: null, items: [row], total: 1, next: null, limit: 25})});
+        if (changed && url.searchParams.has('snapshot')) return request.respond({status: 409, contentType: 'application/json', body: JSON.stringify({schema: 'spectator-view/7', error: 'source_changed'})});
+        return request.respond({status: 200, contentType: 'application/json', body: JSON.stringify({schema: 'spectator-view/7', source: 'receipt', source_status: 'available', snapshot: {sha256: digest, bytes: 20}, header: {id: 's1', inputs: {session_kind: 'admission'}, pinned: {}, budgets: {cap_usd: '2'}, lifecycle: {state: 'sealed'}, resources: {}, published_after: 'v1'}, drafts: null, items: [row], total: 1, next: null, limit: 25})});
       }
       request.continue();
     });

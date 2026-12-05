@@ -24,9 +24,9 @@ from harness.curator.knowledge import Repository
 from harness.curator.proxy import ModelProxy
 from harness.curator.session import SessionConfig, run_session
 from harness.curator.window import FULL, Window, restrict
-from harness.trace.projection import project
+from harness.historical import archive_sessions, project_historical
 from tests.curator_stand_in import StandIn
-from tests.curator_trace import make_long_session
+from tests.curator_trace import archive_package, make_long_session
 from tests.test_curator_sandbox import custodian  # noqa: F401 - the escape suite's real listeners
 from tests.test_trace_projection import make_session, make_store
 from tools.curator_host import runtime as host_runtime, shadow
@@ -277,7 +277,9 @@ def test_the_footprint_is_recorded_for_the_documentation(tmp_path, world, capsys
 def synthetic_evidence(root: Path, lineage='397', names=('sd1a1',)) -> Path:
     evidence = root/'evidence'
     for name in names:
-        make_session(evidence/shadow.LINEAGES[lineage]['directory']/'computer-sessions', name)
+        directory = shadow.LINEAGES[lineage]['directory']
+        entry = next(e for e in archive_sessions().values() if (e.study, e.run) == (directory, name))
+        archive_package(make_session(evidence/directory/'computer-sessions', name, session_id=entry.session), entry)
     return evidence
 
 
@@ -544,7 +546,10 @@ def run_windows(tmp_path, upstream, windows, monkeypatch, *extra, out_name='wind
     runtime = tmp_path/'runtime'
     evidence = tmp_path/'evidence'
     if not (evidence/shadow.LINEAGES[lineage]['directory']).exists():
-        make_long_session(evidence/shadow.LINEAGES[lineage]['directory']/'computer-sessions', session, steps=steps)
+        directory = shadow.LINEAGES[lineage]['directory']
+        entry = next(e for e in archive_sessions().values() if (e.study, e.run) == (directory, session))
+        archive_package(make_long_session(evidence/directory/'computer-sessions', session,
+                                          steps=steps, session_id=entry.session), entry)
     monkeypatch.setenv(shadow.KEY_VARIABLE, KEY)
     listing = tmp_path/'windows.json'
     listing.write_text(json.dumps(windows))
@@ -715,7 +720,8 @@ def test_a_continued_repository_outside_the_runtimes_knowledge_directory_is_refu
 def test_a_window_never_exposes_the_memory_store_to_the_session(tmp_path, monkeypatch):
     one = [dict(session='aidB3', actor='001', first=1, last=4)]
     store = tmp_path/'evidence'/shadow.LINEAGES['372']['directory']/'player-memory-aidB3.sqlite3'
-    make_long_session(store.parent/'computer-sessions', 'aidB3')
+    entry = next(e for e in archive_sessions().values() if e.run == 'aidB3')
+    archive_package(make_long_session(store.parent/'computer-sessions', 'aidB3', session_id=entry.session), entry)
     make_store(store)
     with StandIn() as stand_in:
         code, out, _ = run_windows(tmp_path, stand_in.url, one, monkeypatch, lineage='372', session='aidB3',
@@ -733,14 +739,16 @@ def test_a_window_never_exposes_the_memory_store_to_the_session(tmp_path, monkey
 
 
 def test_restrict_removes_the_memory_store_a_projection_carries(tmp_path):
-    session = make_long_session(tmp_path/'evidence')
+    entry = next(e for e in archive_sessions().values() if e.run == 'sd1a1')
+    session = make_long_session(tmp_path/'evidence', session_id=entry.session)
+    archive_package(session, entry)
     store = tmp_path/'m.sqlite3'
     make_store(store)
     whole = tmp_path/'whole'
-    restrict(whole, project([session], whole, memory=store), FULL)
+    restrict(whole, project_historical([session], whole, memory=store), FULL)
     assert (whole/'memory.json').is_file()  # the full window keeps it
     out = tmp_path/'trace'
-    manifest = restrict(out, project([session], out, memory=store), Window('s1', '001', 1, 3))
+    manifest = restrict(out, project_historical([session], out, memory=store), Window('s1', '001', 1, 3))
     assert not (out/'memory.json').exists() and 'memory.json' not in manifest['files']
 
 

@@ -204,7 +204,7 @@ def test_wave2_gate_host_evaluator_and_spectator_rehearsal(tmp_path, monkeypatch
     assert [u.get('outcome') for u in rehearsal['actor2_updates']] == ['undelivered'], rehearsal['actor2_updates']
 
     # 4. Complete `campaign-run/16` run directory with real `player-host-inputs/6` frozen manifests
-    #    so evaluator, `spectator-view/6`, and `host_analysis` verify snapshots and inspect both actors.
+    #    so evaluator, `spectator-view/7`, and `host_analysis` verify snapshots and inspect both actors.
     manifest = dict(
         schema='campaign-run/16', session=SESSION_ID, source_commit='c' * 40,
         labels=dict(arm='rehearsal', start='S1', scenario='Wilderness / Campground / Survivor',
@@ -280,7 +280,7 @@ def test_wave2_gate_host_evaluator_and_spectator_rehearsal(tmp_path, monkeypatch
         started_wall=1.0, ended_wall=2.0,
     )))
 
-    # 6. Evaluate and verify `spectator-view/6` (`#464` + `#957` + `"undelivered"` + `#1178`) and `tools.host_analysis`.
+    # 6. Evaluate and verify `spectator-view/7` (`#464` + `#957` + `"undelivered"` + `#1178`) and `tools.host_analysis`.
     eval_root = tmp_path / 'evaluations'
     evaluate(run_dir, FakeBinding(), eval_root, created_wall=1.0)
     frames_cfg = FrameSources(
@@ -297,7 +297,7 @@ def test_wave2_gate_host_evaluator_and_spectator_rehearsal(tmp_path, monkeypatch
     summary_resp = client.get(f'/api/view/run/{SESSION_ID}/summary')
     assert summary_resp.status_code == 200
     summary_body = summary_resp.json()
-    assert summary_body['schema'] == 'spectator-view/6'
+    assert summary_body['schema'] == 'spectator-view/7'
     host = summary_body['host_telemetry']
     assert host['context_cuts']['applied'] >= 1
     assert host['context_cuts']['by_result']['best_effort'] >= 1
@@ -331,19 +331,19 @@ def test_wave2_gate_host_evaluator_and_spectator_rehearsal(tmp_path, monkeypatch
 
     # `#464` curator draft & gate views + API-scoped JSON 404/405 envelopes.
     draft_sources = client.get('/api/view/curator-sources/draft-sources').json()
-    assert draft_sources['schema'] == 'spectator-view/6'
+    assert draft_sources['schema'] == 'spectator-view/7'
     assert [i['label'] for i in draft_sources['items']] == ['rehearsal-drafts']
     drafts_body = client.get('/api/view/curator-sources/drafts', params=dict(source='rehearsal-drafts')).json()
-    assert drafts_body['schema'] == 'spectator-view/6' and drafts_body['source_status'] == 'available'
+    assert drafts_body['schema'] == 'spectator-view/7' and drafts_body['source_status'] == 'available'
     assert [d['id'] for d in drafts_body['items']] == ['draft-water-01']
     gate_results = client.get('/api/view/curator-sources/results', params=dict(source='rehearsal-gate')).json()
-    assert gate_results['schema'] == 'spectator-view/6' and gate_results['source_status'] == 'available'
+    assert gate_results['schema'] == 'spectator-view/7' and gate_results['source_status'] == 'available'
     assert any('draft-water-01' in (r.get('from_drafts') or ()) for r in gate_results['items'])
 
     r404 = client.get('/api/view/does-not-exist')
-    assert r404.status_code == 404 and r404.json()['schema'] == 'spectator-view/6' and r404.json()['error'] == 'not_found'
+    assert r404.status_code == 404 and r404.json()['schema'] == 'spectator-view/7' and r404.json()['error'] == 'not_found'
     r405 = client.post('/api/view/runs')
-    assert r405.status_code == 405 and r405.json()['schema'] == 'spectator-view/6' and r405.json()['error'] == 'method_not_allowed'
+    assert r405.status_code == 405 and r405.json()['schema'] == 'spectator-view/7' and r405.json()['error'] == 'method_not_allowed'
 
     # `#957` `tools.host_analysis` roll-up on the real `player-host/14` trace, plus `#1026` zero curator leakage.
     from harness.trace import projection
@@ -374,7 +374,7 @@ def test_wave2_gate_host_evaluator_and_spectator_rehearsal(tmp_path, monkeypatch
 @pytest.mark.skipif(not CURATOR_HOST_READY, reason='requires macOS Seatbelt and tools/curator_host/node_modules')
 def test_combined_live_curator_and_sleep_consolidation_with_seatbelt_stand_in(tmp_path, monkeypatch, clean_admission):
     """Run real Seatbelt live curator windows (Flex + prefix-suffix) and `tools.curator_host.sleep`
-    (`sleep-consolidation/1`) end-to-end, feeding the real `sleep-summary.json` directly into `spectator-view/6`."""
+    (`sleep-consolidation/1`) end-to-end, feeding the real `sleep-summary.json` directly into `spectator-view/7`."""
     from tests.test_campaign_resume import convert, put
     from tests.test_operational_notes import record
     from tests.test_sleep_consolidation import manifest, response, retain_wake_source, start, trace, usage
@@ -458,7 +458,7 @@ def test_combined_live_curator_and_sleep_consolidation_with_seatbelt_stand_in(tm
         )
 
     # Run real `tools.curator_host.sleep` (`sleep-consolidation/1`) over a closed lineage Wake run and feed
-    # its real `sleep-summary.json` directly into `spectator-view/6`.
+    # its real `sleep-summary.json` directly into `spectator-view/7`.
     from harness.curator import operational_notes as notes
     args, profile, _, _, _ = clean_admission
     wake_root = args.run.parents[2]
@@ -496,14 +496,14 @@ def test_combined_live_curator_and_sleep_consolidation_with_seatbelt_stand_in(tm
         frame_sources=FrameSources(sleep_consolidation=sleep_out / 'sleep-summary.json'),
     ))
     viewer_summary = client.get(f'/api/view/run/{wake_session}/summary').json()
-    assert viewer_summary['schema'] == 'spectator-view/6'
+    assert viewer_summary['schema'] == 'spectator-view/7'
     assert viewer_summary['sleep_consolidation']['source_status'] == 'available'
     assert viewer_summary['sleep_consolidation']['disposition'] == 'published'
     assert summary['tokens']['wake_curator_usage_complete'] and summary['tokens']['wake_reflection_usage_complete']
     assert viewer_summary['sleep_consolidation']['tokens'] == summary['tokens']
     assert viewer_summary['sleep_consolidation']['provenance']['operational_notes_after_sha256'] == summary['provenance']['operational_notes_after_sha256']
     viewer_curator = client.get(f'/api/view/run/{wake_session}/curator').json()
-    assert viewer_curator['schema'] == 'spectator-view/6'
+    assert viewer_curator['schema'] == 'spectator-view/7'
     assert viewer_curator['sleep_consolidation']['source_status'] == 'available'
     assert viewer_curator['sleep_consolidation']['disposition'] == 'published'
 

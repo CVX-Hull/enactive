@@ -242,8 +242,6 @@ def host_facts(actors: Sequence[str], host: dict[str, Sequence[HostEvent]]) -> H
             return by_key.get(key) or by_logical.get(key)  # type: ignore[arg-type]
 
         events = host.get(actor, ())
-        host_telemetry = (events[0].fields.get('telemetry_version')
-            if events and events[0].type == 'host-start' and type(events[0].fields.get('telemetry_version')) is int else None)
         background = background_requests(events)
         for event in events:
             fields = event.fields
@@ -257,7 +255,7 @@ def host_facts(actors: Sequence[str], host: dict[str, Sequence[HostEvent]]) -> H
                 logical = fields.get('logical_request_id') or key
                 if not isinstance(key, str):
                     continue
-                role = event.purpose or attempt_purpose(fields, host_telemetry)
+                role = event.purpose or attempt_purpose(fields)
                 if role == 'player' and logical not in ordinals:
                     ordinals[logical] = len(ordinals) + 1
                 attempts[logical] = attempts.get(logical, 0) + 1
@@ -365,7 +363,7 @@ def host_facts(actors: Sequence[str], host: dict[str, Sequence[HostEvent]]) -> H
                     facts.estimates[actor].append(int(fields['tokens']))
             elif kind == 'knowledge-delivery':
                 facts.knowledge_delivery_events += 1
-                exposed = event.exposed or is_delivered_exposure(fields, host_telemetry, background)
+                exposed = event.exposed or is_delivered_exposure(fields, background)
                 outcome = fields.get('outcome', 'delivered' if exposed else None)
                 if outcome in ('delivered', 'empty-suppressed', 'refused', 'undelivered'):
                     facts.knowledge_delivery_outcomes[outcome] += 1

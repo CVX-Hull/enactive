@@ -1,9 +1,7 @@
 """The `run_facts` table: what the run was configured to do (docs/contracts/evaluation-record.md).
 
-From the campaign manifest and the first host-start event. Operator labels come from the manifest. The caller
-may supply labels for a campaign-run/4 archive without them. Campaign-run/12 through /15 supply the world.
-The spend allowance comes from `spend_limit_usd` or, for archives predating that field, the ceiling minus
-what earlier admissions had reserved.
+Run facts describe operator labels, spend allowance and host configuration from the campaign manifest
+and the first host-start event. The caller can supply resolved labels and a spend allowance.
 """
 from __future__ import annotations
 

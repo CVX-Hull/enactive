@@ -40,6 +40,7 @@ if __package__ in (None, ''):
 from harness.curator.knowledge import Repository  # noqa: E402
 from harness.curator.gate import journal  # noqa: E402
 from harness.curator.window import FULL, Window, WindowError  # noqa: E402
+from harness.historical.trace import project_historical  # noqa: E402
 from tools.curator_host.runtime import (  # noqa: E402,F401 - re-exported for the replay tests
     ARMS, ARMS_FILE, ARMS_SCHEMA, DEFAULT_PRICES, GAME, HOST_BUDGET_SHARE, HOST_DIR, HOST_READABLE, HOST_SCHEMA,
     HOST_DEFAULTS, KEY_VARIABLE, LOOPBACK_KEY, MIN_UPSTREAM_TIMEOUT_SECONDS, OPENROUTER_ORIGIN, PRICES_SCHEMA, SCHEMA,
@@ -205,10 +206,13 @@ def run_shadow(args: argparse.Namespace, key: str) -> dict:
         remaining = cap - spent
         if remaining <= 0:
             return 'cap-reached'
-        summary = run_one(arm_name=args.arm, lineage=args.lineage, name=label, trace=traces[session_name], repo=repo, memory=memory,
-                          memory_note=note, host=host, config_path=config_path, config_dir=config_dir, model_config=model_config,
+        summary = run_one(arm_name=args.arm, lineage=args.lineage, name=label, trace=traces[session_name], repo=repo,
+                          host=host, config_path=config_path, config_dir=config_dir, model_config=model_config,
                           prices=prices, key=key, upstream=upstream, cap=min(remaining, session_cap or remaining), out=out,
-                          wall_seconds=args.wall_seconds, max_output_tokens=args.max_output_tokens, window=window)
+                          wall_seconds=args.wall_seconds, max_output_tokens=args.max_output_tokens, window=window,
+                          projector=lambda sources, target: project_historical(sources, target, memory=memory))
+        summary['memory'] = dict(passed=memory is not None, note=note)
+        _write(out/args.lineage/label/'summary.json', summary)
         spent += Decimal(summary['cost_usd'])
         run['sessions'].append(dict(label=label, trace_session=session_name, session_kind='admission', window=window.record() or None,
                                     summary=str((out/args.lineage/label/'summary.json').relative_to(out)),

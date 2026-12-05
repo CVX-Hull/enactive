@@ -8,22 +8,26 @@ from __future__ import annotations
 
 import ast
 import builtins
+from contextlib import closing
+import hashlib
+import json
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 
 import pytest
 
 from harness.curator import session
-from harness.evaluation.core import sources
+from harness.viewer import curator_ops, curator_runner
 from tests.test_campaign_resume import clean_admission, convert, put, rebind, update_manifest_pin  # noqa: F401
 from tests.test_sleep_consolidation import wake  # noqa: F401
-from tools import campaign_resume, starts
+from tools import campaign_resume, lineage_head, starts
 from tools.curator_host import sleep
 
 ROOT = Path(__file__).resolve().parents[1]
 LIVE_MODULES = ('tools/curator_host/live_runner.py', 'tools/curator_host/sleep.py', 'tools/curator_host/sleep_model.py',
-                'tools/lineage_head.py', 'tools/campaign_resume.py')
+                'tools/lineage_head.py', 'tools/campaign_resume.py', 'tools/campaign_supervision.py', 'tools/evaluate.py')
 
 
 def imported_modules(path: Path) -> set[str]:
@@ -43,23 +47,54 @@ def test_live_modules_do_not_import_the_shadow_replay_tool(relative):
     assert 'tools.curator_host.shadow' not in imported_modules(ROOT / relative)
 
 
-def test_importing_live_modules_leaves_shadow_unloaded():
-    code = (f'import sys, importlib\nsys.path.insert(0, {str(ROOT)!r})\n'
-            f'for name in {[m[:-3].replace("/", ".") for m in LIVE_MODULES]!r}:\n'
-            '    importlib.import_module(name)\n'
-            "assert 'tools.curator_host.shadow' not in sys.modules\n")
+def test_live_imports_and_default_evaluation_leave_offline_modules_unloaded(tmp_path):
+    from tests.test_evaluation_core import main_scenario
+
+    run = main_scenario(tmp_path / 'run')
+    assert json.loads((run / 'manifest.json').read_text())['schema'] == 'campaign-run/16'
+    code = f"""
+import sys, importlib
+from argparse import Namespace
+from pathlib import Path
+sys.path.insert(0, {str(ROOT)!r})
+for name in {[m[:-3].replace("/", ".") for m in LIVE_MODULES]!r}:
+    importlib.import_module(name)
+from tools.evaluate import evaluate_run, load_binding
+result = evaluate_run(Namespace(paths=[Path({str(run)!r})], root=Path({str(tmp_path / 'evaluation')!r}),
+                                memory=None, arm=None, replace=False), load_binding('cdda'))
+assert Path(result['record']).is_file() and result['metrics'], result
+assert 'tools.curator_host.shadow' not in sys.modules
+assert not any(m == 'harness.historical' or m.startswith('harness.historical.') for m in sys.modules)
+"""
     result = subprocess.run([sys.executable, '-I', '-c', code], cwd=ROOT, capture_output=True, text=True,
                             env={'PATH': '/usr/bin:/bin'})
     assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.parametrize('retired', ['manifest', 'receipt'])
-def test_sleep_refuses_retired_contracts(wake, retired):  # noqa: F811
+def retire_member(run, member, manifest, receipt):
+    if member == 'manifest':
+        manifest['schema'] = 'campaign-run/15'
+        put(run / 'manifest.json', manifest)
+        update_manifest_pin(run)
+    if member == 'receipt':
+        receipt['schema'] = 'campaign-receipt/7'
+    if member == 'driver':
+        receipt['driver']['schema'] = 'player-driver/7'
+    put(run / 'receipt.json', receipt)
+    terminal = campaign_resume._object(run / 'watch-terminal.json')
+    put(run / 'watch-terminal.json', dict(terminal, custodian_receipt=receipt))
+
+
+@pytest.mark.parametrize('member,diagnostic', [
+    ('manifest', 'unsupported Wake campaign schema'),
+    ('receipt', 'expected campaign-receipt/8'),
+    ('driver', 'unsupported Wake driver schema'),
+])
+def test_sleep_refuses_each_retired_contract(wake, member, diagnostic):  # noqa: F811
     run, runtime, _, _ = wake
-    path = run / ('manifest.json' if retired == 'manifest' else 'receipt.json')
-    value = campaign_resume._object(path)
-    put(path, dict(value, schema='campaign-run/15' if retired == 'manifest' else 'campaign-receipt/7'))
-    with pytest.raises(ValueError):
+    retire_member(run, member, campaign_resume._object(run / 'manifest.json'),
+                  campaign_resume._object(run / 'receipt.json'))
+    with pytest.raises(ValueError, match=diagnostic):
         sleep.read_wake_range([run], runtime)
 
 
@@ -91,15 +126,79 @@ def test_sleep_reads_current_runs_without_the_archive_index(wake, tmp_path, monk
     assert selected.session == session_id
 
 
-@pytest.mark.parametrize('schemas', [('campaign-run/15', 'campaign-receipt/7', 'player-driver/7')])
-def test_lineage_conversion_refuses_retired_contracts(tmp_path, clean_admission, schemas):  # noqa: F811
+@pytest.mark.parametrize('member,diagnostic', [
+    ('manifest', 'Unsupported predecessor campaign schema'),
+    ('receipt', 'expected campaign-receipt/8'),
+    ('driver', 'clean driver settlement and complete spend'),
+])
+def test_lineage_conversion_refuses_each_retired_contract(tmp_path, clean_admission, member, diagnostic):  # noqa: F811
     args, profile, receipt, userdir, _ = clean_admission
-    profile['schema'], receipt['schema'], receipt['driver']['schema'] = schemas
-    put(args.run / 'manifest.json', profile)
-    update_manifest_pin(args.run)
+    retire_member(args.run, member, profile, receipt)
     rebind(args.run, receipt, userdir, root=tmp_path)
-    with pytest.raises(ValueError, match='Unsupported predecessor campaign schema'):
+    with pytest.raises(ValueError, match=diagnostic):
         convert(args, tmp_path)
+    assert not list((tmp_path / '.runtime/lineages').rglob('head.json'))
+
+
+@pytest.mark.parametrize('operation', ['advance', 'relocate'])
+def test_retired_head_is_rejected_before_writing(tmp_path, clean_admission, monkeypatch, capsys, operation):  # noqa: F811
+    args, _, _, _, _ = clean_admission
+    head = convert(args, tmp_path)
+    lineage = lineage_head.Lineage(tmp_path / '.runtime', head['lineage_key'])
+    head_path = lineage.path / 'head.json'
+    snapshot = lineage.path / 'heads/1.json'
+    retired = dict(head, contracts=dict(head['contracts'], campaign_run='campaign-run/15'))
+    for path in (head_path, snapshot):
+        put(path, retired)
+    raw = head_path.read_bytes()
+    previous = hashlib.sha256(raw).hexdigest()
+    if operation == 'advance':
+        candidate = dict(head, previous_sha256=previous, sequence=2, generation=2)
+        with pytest.raises(ValueError, match='Lineage head uses retired contracts'):
+            lineage.advance(candidate, previous_sha256=previous, sequence=1)
+    else:
+        from functools import partial
+        from tests.test_lineage_head import seal_run
+
+        retained, _ = seal_run(tmp_path, args.run, 'retained-checkpoint')
+        monkeypatch.setattr(lineage_head, 'convert', partial(lineage_head.convert, root=tmp_path))
+        with pytest.raises(SystemExit) as stopped:
+            lineage_head.main(['convert', '--run', str(retained), '--relocate'])
+        assert stopped.value.code == 1
+        assert 'Lineage head uses retired contracts' in capsys.readouterr().err
+    assert head_path.read_bytes() == snapshot.read_bytes() == raw
+    assert list((lineage.path / 'heads').iterdir()) == [snapshot]
+
+
+def test_spend_rejects_a_persisted_grooming_reservation(tmp_path):
+    from tests.test_spend_authorization import LINEAGE, envelope
+
+    ledger = envelope(tmp_path)
+    ledger.reserve('recorded', 'curator', LINEAGE, '0.2', {})
+    with closing(sqlite3.connect(ledger.path)) as db, db:
+        db.execute("UPDATE reservation SET lane='grooming' WHERE reservation_key='recorded'")
+    with pytest.raises(ValueError, match='Unsupported spend authorization lane.*grooming'):
+        ledger.status()
+
+
+def test_viewer_rejects_a_persisted_grooming_runner_kind(tmp_path):
+    path = tmp_path / 'status.json'
+    put(path, dict(schema=curator_runner.SCHEMA, state='in-session',
+                   current=dict(session_kind='grooming')))
+    status = curator_runner.status(path, now=1)
+    assert status['source_status'] == 'available'
+    assert status['status']['current']['session_kind'] == curator_runner.UNKNOWN
+
+
+def test_viewer_does_not_relabel_a_persisted_grooming_summary(tmp_path):
+    group, label = 'curation', 'hygiene-01234567'
+    directory = tmp_path.joinpath(*curator_ops.SESSIONS, group, label)
+    directory.mkdir(parents=True)
+    path = directory / 'summary.json'
+    put(path, dict(session_kind='grooming'))
+    assert curator_ops._compact(tmp_path, group, label)['session_kind'] is None
+    put(path, dict(session_kind='hygiene'))
+    assert curator_ops._compact(tmp_path, group, label)['session_kind'] == 'hygiene'
 
 
 def test_curator_sessions_refuse_the_retired_grooming_kind(tmp_path):

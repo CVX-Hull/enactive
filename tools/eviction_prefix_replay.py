@@ -383,7 +383,7 @@ def calibrate_billing(actors):
                               break_reads.count(floor), append_samples, append_matches)
 
 
-def response_accounting(events, starts, telemetry, settled):
+def response_accounting(events, starts, settled):
     """Use counted charges and reconcile each response's cumulative settlement."""
     spend = Counter()
     large_reflections = Counter()
@@ -400,7 +400,7 @@ def response_accounting(events, starts, telemetry, settled):
         running += counted
         if running != Decimal(row['spent_usd']):
             raise ValueError(f'line {event.line}: response spend does not reconcile')
-        purpose = start.purpose or attempt_purpose(start.fields, telemetry)
+        purpose = start.purpose or attempt_purpose(start.fields)
         spend[purpose] += counted
         spend['unpriced'] += row['reported_cost_usd'] is None
         usage = row['usage'] if row.get('usage_available') else None
@@ -442,7 +442,7 @@ def read_actor(path, route, archive):
         raise ValueError(f'unsupported manifest replay from telemetry {telemetry}')
     manifests = replay_manifests(events)
     starts = indexed(events, 'request-start')
-    expected = {key for key, event in starts.items() if (event.purpose or attempt_purpose(event.fields, telemetry)) == 'player'}
+    expected = {key for key, event in starts.items() if (event.purpose or attempt_purpose(event.fields)) == 'player'}
     if not expected or expected != manifests.keys():
         raise ValueError('foreground request starts and exact manifests differ')
     return ActorTrace(events, route, manifests, indexed(events, 'response-complete'))
@@ -455,7 +455,7 @@ def analyze_actor(actor, calibration):
     estimates = indexed(events, 'context-estimate')
     cuts = indexed(events, 'context-cut')
     telemetry = events[0].fields['telemetry_version']
-    spend, observed_totals = response_accounting(events, starts, telemetry, events[-1].fields)
+    spend, observed_totals = response_accounting(events, starts, events[-1].fields)
 
     policies = new_policies(route)
     content = defaultdict(list)
@@ -483,7 +483,7 @@ def analyze_actor(actor, calibration):
             reflection_commits.append(request_id)
         elif event.type in ('request-start', 'response-complete') and request_id not in manifests:
             start = starts[request_id]
-            if (start.purpose or attempt_purpose(start.fields, telemetry)) == 'reflection':
+            if (start.purpose or attempt_purpose(start.fields)) == 'reflection':
                 reflections.add(request_id)
                 if event.type == 'request-start':
                     reflection_in_flight.add(request_id)

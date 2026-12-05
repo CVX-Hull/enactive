@@ -265,7 +265,7 @@ def session_host_configuration(config: dict, prices: dict, cap: Decimal, *,
                                text_only: bool = False, max_requests: int | None = None,
                                wall_seconds: int | None = None, max_output_tokens: int | None = None,
                                escalation_reason: str | None = None) -> dict:
-    """Freeze host settings from a runner configuration for admission, hygiene or boundary grooming."""
+    """Freeze host settings from a runner configuration for admission or hygiene."""
     host = config['host']
     arm = host_runtime.ARMS[config['arm']]
     effective_wall = wall_seconds if wall_seconds is not None else host['wall_seconds']
@@ -406,7 +406,7 @@ class Sessions:
                     return Outcome(state=None, stop='deadline-reached')
             summary = budgeted_proxy(self.spend,
                 arm_name=self.config['arm'], lineage=read.directory.name, name=label, trace=read.directory,
-                repo=self.repo, memory=None, memory_note='a window never reads the sealed memory store',
+                repo=self.repo,
                 host=self.tools, config_path=self.config_path, config_dir=self.config_dir,
                 model_config=model_config, prices=self.prices, key=self.key, upstream=self.config['upstream'],
                 cap=cap, out=self.out, live_ingestion=True, escalation_reason=escalation_reason,
@@ -511,7 +511,7 @@ class HygieneSessions:
                             if escalation_reason else self.model_config)
             summary = budgeted_proxy(self.sessions.spend if self.sessions is not None else None,
                 arm_name=self.config['arm'], lineage=self.LINEAGE, name=label, trace=read.directory,
-                repo=self.repo, memory=None, memory_note='hygiene is text-only over published records',
+                repo=self.repo,
                 host=self.tools, config_path=self.config_path, config_dir=self.config_dir,
                 model_config=model_config, prices=self.prices, key=self.key, upstream=self.config['upstream'],
                 cap=pass_cap, out=self.out, wall_seconds=hs.wall_seconds,

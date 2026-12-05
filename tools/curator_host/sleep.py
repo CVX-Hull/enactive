@@ -14,7 +14,7 @@ from uuid import uuid4
 
 from harness.curator import operational_notes as notes
 from harness.curator.knowledge import Repository
-from harness.evaluation.core.sources import EvaluationError, MANIFEST_SCHEMA, RECEIPT_SCHEMA
+from harness.evaluation.core.sources import DRIVER_SCHEMA, EvaluationError, MANIFEST_SCHEMA, RECEIPT_SCHEMA
 from harness.jsonio import canonical, file_sha256, strict_loads
 from tools import campaign_resume as boundary, knowledge_export, lineage_head, source_index
 from tools.curator_host import runtime as host_runtime, sleep_gate, sleep_model, wake_metrics
@@ -81,7 +81,9 @@ def _wake(path, runtime):
     if any(manifest.get('files', {}).get(name) != pins[name] for name in ('context.txt', 'prompt.txt')):
         raise ValueError(f'{run}: Wake instructions differ from the frozen package')
     driver = receipt.get('driver')
-    actors = driver.get('actors') if isinstance(driver, dict) else []
+    if not isinstance(driver, dict) or driver.get('schema') != DRIVER_SCHEMA:
+        raise ValueError(f'{run}: unsupported Wake driver schema; expected {DRIVER_SCHEMA}')
+    actors = driver.get('actors')
     if not isinstance(actors, list) or any(not isinstance(actor, dict) or actor.get('index') != index
                                            or type(actor['index']) is not int for index, actor in enumerate(actors, 1)):
         raise ValueError(f'{run}: malformed closed Wake actor inventory')

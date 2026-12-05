@@ -90,7 +90,7 @@ def validate_ref(value, *, world, lineage):
         raise ValueError('Invalid lineage persistence mode')
 
 
-def validate_head(value, *, current=True):
+def validate_head(value):
     _closed(value, {'schema', 'world', 'lineage', 'lineage_key', 'generation', 'sequence', 'previous_sha256',
                     'admission', 'last_clean_session', 'checkpoint', 'board', 'source_roots', 'knowledge',
                     'operational_notes', 'contracts', 'spend_authorization'})
@@ -138,10 +138,7 @@ def validate_head(value, *, current=True):
     if value['operational_notes'] is not None:
         _digest(value['operational_notes'])
     _closed(value['contracts'], set(CONTRACTS))
-    if any(not isinstance(version, str) or re.fullmatch(r'[a-z0-9-]+/[1-9][0-9]*', version) is None
-           for version in value['contracts'].values()):
-        raise ValueError('Invalid lineage contract version')
-    if current and value['contracts'] != CONTRACTS:
+    if value['contracts'] != CONTRACTS:
         raise ValueError('Lineage head uses retired contracts; only current contracts are supported')
     if value['spend_authorization'] is not None:
         spend_authorization.identifier(value['spend_authorization'])
@@ -196,9 +193,9 @@ class Lineage:
     def _snapshot(self, sequence):
         return self.path / 'heads' / f'{sequence}.json'
 
-    def read(self, *, current=True):
+    def read(self):
         raw = boundary._bytes(self.path / 'head.json', 64 * 1024 * 1024)
-        value = validate_head(strict_loads(raw), current=current)
+        value = validate_head(strict_loads(raw))
         sequence = value['sequence']
         if value['lineage_key'] != self.key or boundary._bytes(self._snapshot(sequence), 64 * 1024 * 1024) != raw:
             raise ValueError('Lineage head differs from its immutable snapshot')
@@ -215,7 +212,7 @@ class Lineage:
         """Recover an uncommitted next snapshot while the current sequence still owns the CAS."""
         validate_head(value)
         try:
-            current, digest = self.read(current=False)
+            current, digest = self.read()
         except FileNotFoundError:
             if boundary._present(self.path / 'head.json'):
                 raise

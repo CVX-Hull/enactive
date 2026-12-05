@@ -167,9 +167,6 @@ def create_app(catalog: Catalog, evaluator: LiveEvaluator | None = None, now: Ca
         return reply(views.context(catalog, info, connection, request.path_params['request_id'],
             request.query_params.get('actor') or None))
 
-    def memory(request: Request, info: RunInfo, connection) -> Response:
-        return reply(views.memory(catalog, info, connection))
-
     def knowledge_(request: Request, info: RunInfo, connection) -> Response:
         after, limit = paging(request)
         return reply(knowledge.projection(catalog, info, connection, request.query_params.get('actor') or None,
@@ -260,7 +257,6 @@ def create_app(catalog: Catalog, evaluator: LiveEvaluator | None = None, now: Ca
         Route(f'{prefix}/run/{{run}}/calls', with_run(calls), methods=['GET']),
         Route(f'{prefix}/run/{{run}}/requests', with_run(requests_), methods=['GET']),
         Route(f'{prefix}/run/{{run}}/context/{{request_id}}', with_run(context), methods=['GET']),
-        Route(f'{prefix}/archive/run/{{run}}/memory', with_run(memory), methods=['GET']),
         Route(f'{prefix}/run/{{run}}/knowledge', with_run(knowledge_), methods=['GET']),
         Route(f'{prefix}/run/{{run}}/feed', with_run(feed), methods=['GET']),
         Route(f'{prefix}/run/{{run}}/telemetry', with_run(telemetry_), methods=['GET']),

@@ -189,13 +189,12 @@ def test_player_host_12_undelivered_exposures_compact_query_hits_and_filtered_re
     from harness.evaluation.core.host import record_ids
     from harness.evaluation.core.sources import HostEvent, is_delivered_exposure
 
-    assert is_delivered_exposure(dict(kind='briefing', outcome='delivered'), 12) is True
-    assert is_delivered_exposure(dict(kind='briefing', outcome='undelivered'), 12) is False
-    assert is_delivered_exposure(dict(kind='briefing'), 12) is False
-    assert is_delivered_exposure(dict(kind='briefing'), 11) is False
-    assert is_delivered_exposure(dict(kind='reminder'), 9) is False
-    assert is_delivered_exposure(dict(kind='update', outcome='delivered'), 11) is True
-    assert is_delivered_exposure(dict(kind='update'), 11) is False
+    assert is_delivered_exposure(dict(kind='briefing', outcome='delivered')) is True
+    assert is_delivered_exposure(dict(kind='briefing', outcome='undelivered')) is False
+    assert is_delivered_exposure(dict(kind='briefing')) is False
+    assert is_delivered_exposure(dict(kind='reminder')) is False
+    assert is_delivered_exposure(dict(kind='update', outcome='delivered')) is True
+    assert is_delivered_exposure(dict(kind='update')) is False
 
     package = tmp_path / 'admission'
     actor = package / 'actors/001'

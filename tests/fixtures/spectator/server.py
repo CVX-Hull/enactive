@@ -5,7 +5,7 @@ It imitates only the parts of the supervised gateway that the page depends on:
 - sends the gateway's Content-Security-Policy on every response;
 - answers the control path: GET /api/status (computer-status/2), GET /api/source/<id>
   (PNG), POST /api/pause with a reason;
-- answers `/api/view/*` (`spectator-view/6`) from the JSON files beside this script (real viewer responses for one run
+- answers `/api/view/*` (`spectator-view/7`) from the JSON files beside this script (real viewer responses for one run
   and the cross-run routes, trimmed; `refresh.py` regenerates them), or `503 {"viewer": "unavailable"}` while the viewer
   is switched off. The `archive-*.json` files and everything in `synthetic.py` (the story feed, request telemetry,
   delivered knowledge, host telemetry and every curator figure of the live run) are invented, not captured,
@@ -97,7 +97,7 @@ class State:
 
 
 def summary_of(state: State, run: str, session: str, shown: list[dict], traced: bool) -> dict:
-    """One run's summary: the captured live summary, with the `spectator-view/6` fields and this run's own facts."""
+    """One run's summary: the captured live summary, with the `spectator-view/7` fields and this run's own facts."""
     body = load('summary.json')
     row = state.runs[run]
     body.update(run=run, session=session, labels=row['labels'])
@@ -241,20 +241,14 @@ def make_handler(state: State):
                 self.json(200, load('compare-start.json' if first('group') == 'start' else 'compare-arm.json')); return
             if route == 'explore':
                 self.json(200, load('explore.json')); return
-            match = re.fullmatch(r'(archive/)?run/([^/]+)/(.+)', route)
+            match = re.fullmatch(r'run/([^/]+)/(.+)', route)
             if not match:
                 self.error(404, 'not_found', 'route not found'); return
-            archive, run, sub = match.groups()
+            run, sub = match.groups()
             run = state.sessions.get(run, run)     # a run by session, or by its name, as the viewer resolves one
             session = next((s for s, name in state.sessions.items() if name == run), None)
             if session is None:
                 self.error(404, 'unknown_run', run); return
-            if archive:
-                if sub == 'memory':
-                    self.json(200, load('memory.json'))
-                else:
-                    self.error(404, 'not_found', 'route not found')
-                return
             if sub.startswith('frame/'):
                 self.reply(200, state.png, 'image/png'); return
             traced = run == LIVE_RUN

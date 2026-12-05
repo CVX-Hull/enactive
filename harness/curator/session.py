@@ -306,7 +306,8 @@ def _stage_workbench(workspace: Path) -> None:
 
 
 def run_session(repo: Repository, trace_sessions: list[Path], config: SessionConfig, *, window: Window = FULL,
-                memory: Path | None = None, journal: Path | None = None, session_id: str | None = None, session_kind: str = 'admission') -> dict:
+                journal: Path | None = None, session_id: str | None = None,
+                session_kind: str = 'admission', projector=None) -> dict:
     if session_kind not in check.SESSION_KINDS:
         raise SessionError('unknown session kind')
     if session_kind == 'hygiene' and not window.full:
@@ -324,7 +325,10 @@ def run_session(repo: Repository, trace_sessions: list[Path], config: SessionCon
     try:
         gate_journal(repo)
         record_dir.mkdir(parents=True)
-        return _run(repo, trace_sessions, config, memory, journal, window, session_id, record_dir, session_kind)
+        if projector is None:
+            def projector(sessions, out):
+                return project(sessions, out, journal=journal)
+        return _run(repo, trace_sessions, config, projector, window, session_id, record_dir, session_kind)
     finally:
         for name in (session_id, f'{session_id}.home', f'{session_id}.backing'):
             target = repo.state/'workspaces'/name
@@ -343,7 +347,7 @@ def run_session(repo: Repository, trace_sessions: list[Path], config: SessionCon
             lock.close()
 
 
-def _run(repo: Repository, trace_sessions: list[Path], config: SessionConfig, memory: Path | None, journal: Path | None, window: Window,
+def _run(repo: Repository, trace_sessions: list[Path], config: SessionConfig, projector, window: Window,
          session_id: str, record_dir: Path, session_kind: str) -> dict:
     """Prepare, run and close out one session. Any failure seals the record `aborted` with its error."""
     manifest: dict | None = None
@@ -366,7 +370,7 @@ def _run(repo: Repository, trace_sessions: list[Path], config: SessionConfig, me
         records = repo.records(version)
         backing = (repo.state/'workspaces'/f'{session_id}.backing').resolve()
         repo.export(version, backing)
-        trace_manifest = restrict(workspace/'trace', project(trace_sessions, workspace/'trace', memory=memory, journal=journal), window)
+        trace_manifest = restrict(workspace/'trace', projector(trace_sessions, workspace/'trace'), window)
         provenance = repo.provenance()
         if session_kind == 'hygiene':
             last = provenance.get('last_admission')

@@ -30,7 +30,7 @@ from .gate import COVERAGE
 
 MANIFEST = 'manifest.json'
 NAME = re.compile(r'[A-Za-z0-9_-]+')
-DROPPED = ('every other actor', 'sealed handoff packets', 'the sealed memory and journal stores',
+DROPPED = ('every other actor', 'sealed handoff packets', 'standalone store artifacts',
            "the actor's final report", 'steps, tool calls and frames outside the window')
 
 
@@ -143,8 +143,9 @@ def restrict(out: Path, manifest: dict, window: Window) -> dict:
     for frame in (out/'frames').iterdir():
         if frame.stem not in frames:
             frame.unlink()
-    (out/'memory.json').unlink(missing_ok=True)
-    (out/'journal.json').unlink(missing_ok=True)
+    for artifact in out.glob('*.json'):
+        if artifact.name != MANIFEST:
+            artifact.unlink()
     manifest['hints'] = 'in-window tool calls only'
     entry['actors'] = [dict(actor, steps=len(kept), frames=len(frames), tool_calls=len(calls))]
     entry['handoffs'] = []
@@ -251,8 +252,9 @@ def grooming_context(out: Path, manifest: dict, citations: set[str]) -> dict:
     for frame in (out/'frames').iterdir():
         if frame.stem not in citations and frame.stem not in boundaries:
             frame.unlink()
-    (out/'memory.json').unlink(missing_ok=True)
-    (out/'journal.json').unlink(missing_ok=True)
+    for artifact in out.glob('*.json'):
+        if artifact.name != MANIFEST:
+            artifact.unlink()
     manifest['hints'] = 'cited-step tool calls only'
     manifest['files'] = {str(p.relative_to(out)): hashlib.sha256(p.read_bytes()).hexdigest()
                          for p in sorted(out.rglob('*')) if p.is_file() and p.name != MANIFEST}

@@ -90,7 +90,7 @@ def delivery_exposed(event: HostEvent, background=()) -> bool:
     fields = event.fields
     if (fields.get('receiving_player_request_id') or fields.get('request_id')) in background:
         return False
-    return event.exposed is True or sources.is_delivered_exposure(fields, None, background)
+    return event.exposed is True or sources.is_delivered_exposure(fields, background)
 
 
 def read_historical_host(path: Path, actor_hint: str, entry: ArchiveSession | None, *,
@@ -143,7 +143,7 @@ def read_historical_memory(path: Path) -> MemoryFacts:
         raise EvaluationError(f'{path}: cannot read {MEMORY_SCHEMA} ({exc})') from exc
     finally:
         connection.close()
-    return MemoryFacts(path, records, programs)
+    return MemoryFacts(path, records, programs, MEMORY_SCHEMA)
 
 
 def read_historical_carry(run_dir: Path) -> dict[str, frozenset[str]]:

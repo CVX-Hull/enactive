@@ -47,12 +47,16 @@ def _state(value):
     return value if value in STATES else UNKNOWN
 
 
+def _session_kind(value):
+    return value if value in ('admission', 'hygiene') else UNKNOWN
+
+
 WALLS = {'began': _number, 'ended': _number}
 PLACE = {'actor': _text, 'step': _count, 'operation': _text, 'ordinal': _count}
 POSITION = {**PLACE, 'read_wall': WALLS}
 WINDOW = {'session': _text, 'actor': _text, 'first': _count, 'last': _count}
 STAMP = {'session': _text, 'actor': _text, 'last_step': _count}  # a `curator-coverage/2` stamp
-EXAMINED = {'session_kind': _text, 'label': _text, 'window': WINDOW, 'session_id': _text, 'outcome': _text, 'advanced': _flag,
+EXAMINED = {'session_kind': _session_kind, 'label': _text, 'window': WINDOW, 'session_id': _text, 'outcome': _text, 'advanced': _flag,
             'started_wall': _number, 'ended_wall': _number}
 RANGE = {'actor': _text, 'first': _count, 'last': _count}
 STATUS = {
@@ -61,7 +65,7 @@ STATUS = {
     'position': POSITION, 'as_of': POSITION,
     'snapshot': {'hold_seconds': _number, 'transaction_seconds': _number, 'staging_seconds': _number,
                  'read_wall': WALLS},
-    'current': {'session_kind': _text, 'label': _text, 'window': WINDOW, 'started_wall': _number},
+    'current': {'session_kind': _session_kind, 'label': _text, 'window': WINDOW, 'started_wall': _number},
     'covered_prefix': {'end': PLACE, 'restore': {'version': _text, 'restored_from': _text, 'counted_through': _text}},
     'lag': _count, 'stamp_distance': _count, 'backlog': _count,
     'last_confirmed': {'version': _text, 'label': _text, 'window': WINDOW, 'coverage': STAMP},

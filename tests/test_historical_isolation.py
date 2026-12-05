@@ -98,7 +98,7 @@ def test_historical_entry_points_require_the_indexed_manifest(tmp_path):
     from harness import historical
     from harness.evaluation.core.sources import EvaluationError
     from harness.trace.projection import ProjectionError
-    from tests.curator_trace import make_long_session, record_package
+    from tests.curator_trace import archive_package, make_long_session, record_package
 
     sessions = historical.archive_sessions()
     assert len(sessions) == 180
@@ -107,6 +107,7 @@ def test_historical_entry_points_require_the_indexed_manifest(tmp_path):
     }
     session = 'f92b35a8c21d725d3a456da073f92b2b'
     run = make_long_session(tmp_path, steps=1, actors=('001',), session_id=session)
+    archive_package(run, sessions[session])
     labels = dict(world='farm', lineage=None, admission=None)
     record_package(run, schema='campaign-run/14', session_id=session, labels=labels)
     assert historical.archive_entry(historical.read_historical_manifest(run)) == sessions[session]

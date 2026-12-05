@@ -17,7 +17,7 @@ JOURNAL_MANIFEST_SCHEMAS = (*BOARD_MANIFEST_SCHEMAS, AGENDA_MANIFEST_SCHEMA, 'ca
 
 #: The closed archive index (S-MIGRATION, closed archive reads): the sealed sessions the evaluator reads, keyed by
 #: session ID, each with the record versions its files carry and, for the `campaign-run/4` sessions, the operator
-#: labels their manifests predate. The index is closed; adding a session is an owner decision.
+#: labels their manifests predate. Register a historical reader when there is a technical need to inspect its data.
 #:
 #: An entry's presence does not by itself make an old version readable. The reader accepts an old version of a
 #: record only where the index lists that exact version for that session.

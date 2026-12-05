@@ -1,4 +1,4 @@
-"""Payload builders for the per-run `spectator-view/6` routes. Pure reads over one evaluation store.
+"""Payload builders for the per-run `spectator-view/7` routes. Pure reads over one evaluation store.
 
 Each builder takes the catalog, the run's `RunInfo` and an open read-only connection and returns a plain
 JSON-able dict (the app adds the schema field and bounds the size). Values keep their provenance:
@@ -18,7 +18,7 @@ import threading
 from harness.evaluation.core import context as ctx
 from harness.evaluation.core.metrics import nearest_rank
 from harness.evaluation.core.records import EvaluationError, loads
-from harness.evaluation.core.sources import MANIFEST_SCHEMA, RECEIPT_SCHEMA, read_host, read_manifest, read_player_store
+from harness.evaluation.core.sources import RECEIPT_SCHEMA, read_host, read_manifest, read_player_store
 
 from .catalog import MAX_RESPONSE_BYTES, Catalog, RunInfo, ViewError
 from .curator import read_rooted, rooted_status
@@ -442,15 +442,6 @@ def memory_store(catalog: Catalog, info: RunInfo):
     return read_player_store(Path(path))
 
 
-def memory(catalog: Catalog, info: RunInfo, connection: sqlite3.Connection) -> dict:
-    store = memory_store(catalog, info)
-    if store is None:
-        return dict(records=[], hints=[], available=False,
-                    store_schema='player-journal/1' if info.facts.get('manifest_schema') == MANIFEST_SCHEMA else None)
-    return dict(records=[], hints=list(store.hints[:500]), hints_omitted=max(0, len(store.hints) - 500),
-                store_schema=store.schema, available=True, provenance='player_public_report')
-
-
 def handoffs(catalog: Catalog, info: RunInfo, connection: sqlite3.Connection) -> dict:
     rows = connection.execute("SELECT e.seq_start, e.payload, s.decision, s.wall FROM events e LEFT JOIN steps s ON s.seq=e.seq_start "
         "WHERE e.kind='handoff' ORDER BY e.seq_start").fetchall()
@@ -474,6 +465,5 @@ def handoffs(catalog: Catalog, info: RunInfo, connection: sqlite3.Connection) ->
         items.append(dict(index=index, seq=seq, decision=decision, wall=wall, actor=value.get('actor'), context_id=context_id,
             context_sha256=value.get('context_sha256'), working_state_sha256=board_digests.get((value.get('actor'), context_id)),
             decisions_to_resume=None if resume is None else resume.value,
-            carry_ratio=None if ratio is None else ratio.value, carry_bytes=carry,
-            identity_check=dict(provenance='human', errors=[], checked=False)))
+            carry_ratio=None if ratio is None else ratio.value, carry_bytes=carry))
     return dict(handoffs=items)

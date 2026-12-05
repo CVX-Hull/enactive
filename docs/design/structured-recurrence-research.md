@@ -553,12 +553,10 @@ the campaign custodian, secret proxy, evaluator database or Git source history.
 The [preparation record](../acceptance/2026-11-16-cdda-recurrence-preparation.md)
 documents a deterministic update and readout cycle over one visible-trace prefix.
 
-Use the [frozen specification](https://github.com/CVX-Hull/enactive/blob/489ab510/data/recurrence-research/spec.json) to reproduce
-the preparation into a fresh output directory:
-
-```sh
-.venv/bin/python -m tools.recurrence_research.prepare --root "$PWD" --spec data/recurrence-research/spec.json --out .runtime/recurrence-preparation
-```
+The preparation used the former `tools/recurrence_research` tooling and its frozen
+specification at [commit `489ab510`](https://github.com/CVX-Hull/enactive/tree/489ab510/tools/recurrence_research).
+The maintained offline reader in [`harness/historical/`](../../harness/historical)
+reads indexed `campaign-run/14` and `player-host/13` evidence for analysis.
 
 ### Visible outcome feasibility
 

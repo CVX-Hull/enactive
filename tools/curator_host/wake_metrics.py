@@ -13,7 +13,7 @@ from tools import campaign_resume as boundary, source_index
 PROMPT = ('input', 'cacheRead', 'cacheWrite')
 FOREGROUND = (*PROMPT, 'output')
 THRESHOLD = 0.05
-INCOMPLETE_REASON_LIMIT = 100  # spectator-view/6 list limit
+INCOMPLETE_REASON_LIMIT = 100  # spectator-view/7 list limit
 TRUNCATED_REASONS = 'additional_incomplete_reasons_truncated'
 
 

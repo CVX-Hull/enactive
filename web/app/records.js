@@ -230,14 +230,12 @@ export function Handoffs({run}) {
   return html`<${Panel} title=${`${list.length} handoff${list.length === 1 ? '' : 's'} in this run`} note="how much carried over and how fast the next actor resumed" span="s7">
       <${Table} columns=${[{title: 'At step', num: true, render: x => `#${x.seq}`}, {title: 'Actor', render: x => shortId(x.actor)}, {title: 'Decisions to resume', num: true, render: x => x.decisions_to_resume ?? '—'},
         {title: 'Carry ratio', num: true, render: x => (x.carry_ratio === null || x.carry_ratio === undefined ? '—' : pct(x.carry_ratio, 1))}, {title: 'Carry', num: true, render: x => bytes(x.carry_bytes)},
-        {title: 'Working state', render: x => x.working_state_sha256 ? x.working_state_sha256.slice(0, 12) : '—'},
-        {title: 'Identity check', render: x => (x.identity_check.checked ? 'error confirmed' : 'none recorded')}]}
+        {title: 'Working state', render: x => x.working_state_sha256 ? x.working_state_sha256.slice(0, 12) : '—'}]}
         rows=${list} onPick=${i => setSel(i)} selected=${sel} /><//>
     <${Panel} title=${`Handoff at step ${h.seq}`} span="s5" className="handoff-detail">
       ${h.working_state_sha256 ? html`<h3>Sealed working state <${Pv} source="recorded" detail="host trace" /></h3>
         <p class="mono wrapany" data-carried-working-state>${h.working_state_sha256}</p>` : null}
-      ${current ? html`<${BoardReader} run=${run} handoff=${h} key=${`${run}/${h.index}`} />` : null}
-      ${h.identity_check.errors.length ? h.identity_check.errors.map(e => html`<${Callout}>Identity check <${Pv} source="human" detail=${e.author} />: ${e.verdict} ${label(e.code)}. ${e.note}<//>`) : html`<p class="note">No identity or world error was labelled for this handoff.</p>`}<//>`;
+      ${current ? html`<${BoardReader} run=${run} handoff=${h} key=${`${run}/${h.index}`} />` : null}<//>`;
 }
 
 /* ---------------------------------------------------------------- configured curator sources */

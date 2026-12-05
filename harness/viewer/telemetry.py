@@ -641,7 +641,7 @@ def project(actors: list[tuple[str, str, tuple[HostEvent, ...]]], untraced: tupl
             elif event.type == 'response-complete':
                 out.prices_recorded |= 'reported_cost_usd' in f
                 out.endpoints_recorded |= 'reported_provider' in f
-                response = _response(actor, event, tiers.get(identifier(f.get('request_id'))), attempt_purpose(f, host_telemetry))
+                response = _response(actor, event, tiers.get(identifier(f.get('request_id'))), attempt_purpose(f))
                 answered[None if response is None else response.request_id] += 1
                 if response is not None:
                     priced[response.request_id] += response.reported_usd is not None
@@ -669,7 +669,7 @@ def project(actors: list[tuple[str, str, tuple[HostEvent, ...]]], untraced: tupl
             elif event.type in ('knowledge-delivery', 'knowledge-undelivered') and f.get('kind') in ('update', 'briefing'):
                 if (f.get('receiving_player_request_id') or f.get('request_id')) in background:
                     continue
-                delivered = event.type == 'knowledge-delivery' and is_delivered_exposure(f, host_telemetry, background)
+                delivered = event.type == 'knowledge-delivery' and is_delivered_exposure(f, background)
                 delivery = delivery_fields(f, applied_requests=applied, delivered=delivered,
                                            undelivered=event.type == 'knowledge-undelivered', logical_requests=logical)
                 mark = Mark(actor, index, event.line, event.wall, delivery)

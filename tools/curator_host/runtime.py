@@ -300,11 +300,11 @@ def _write(path: Path, value: dict) -> Path:
     return path
 
 
-def run_one(*, arm_name: str, lineage: str, name: str, trace: Path, repo: Repository, memory: Path | None,
-            memory_note: str, host: dict, config_path: Path, config_dir: Path, model_config: dict, prices: dict[str, Price],
+def run_one(*, arm_name: str, lineage: str, name: str, trace: Path, repo: Repository, host: dict, config_path: Path, config_dir: Path, model_config: dict, prices: dict[str, Price],
             key: str, upstream: str, cap: Decimal, out: Path, wall_seconds: int, max_output_tokens: int,
             window: Window = FULL, session_kind: str = 'admission', live_ingestion: bool = False,
-            escalation_reason: str | None = None, sse_release_budget: SseReleaseBudget | None = None) -> dict:
+            escalation_reason: str | None = None, sse_release_budget: SseReleaseBudget | None = None,
+            projector=None) -> dict:
     """One curator session through its own proxy. Returns the `curator-shadow/2` session summary."""
     session_dir = out/lineage/name
     session_dir.mkdir(parents=True)
@@ -323,7 +323,6 @@ def run_one(*, arm_name: str, lineage: str, name: str, trace: Path, repo: Reposi
     session_config = _write(config_dir/f'{name}.json', dict(model_config, budget_usd=budget))
     summary = dict(schema=SCHEMA, kind='session', arm=arm_name, model=arm.model, effort=model_config['effort'],
                    lineage=lineage, trace_session=trace.name, session_kind=session_kind, window=window.record() or None,
-                   memory=dict(passed=memory is not None, note=memory_note),
                    cap_usd=str(cap), host_budget_usd=budget, published_before=repo.published(),
                    started_wall=time.time(), escalation_reason=escalation_reason,
                    requested_service_tier=model_config['service_tier'], applied_service_tiers=[])
@@ -338,7 +337,7 @@ def run_one(*, arm_name: str, lineage: str, name: str, trace: Path, repo: Reposi
             tools=(*host['roots'], config_dir.resolve()),
             limits=sandbox.Limits(wall_seconds=wall_seconds), proxy=proxy, proxy_port=port,
             extra_env=env, host=host_identity(host, model_config), grooming_brief=HOST_DIR/'grooming.md')
-        record = run_session(repo, [trace], config, window=window, memory=memory, session_id=f'{name}-{uuid.uuid4().hex[:8]}',
+        record = run_session(repo, [trace], config, window=window, projector=projector, session_id=f'{name}-{uuid.uuid4().hex[:8]}',
                              session_kind=session_kind)
         state = 'completed'
     except Exception as exc:  # noqa: BLE001 - a failed session is a result, not a crash of the run

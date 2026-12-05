@@ -18,10 +18,10 @@ import sys
 
 import pytest
 
-from harness.historical import project_historical
-from harness.trace import memory_reader
+from harness.historical import ARCHIVE_COMBINATIONS, archive_sessions, project_historical
+from harness.historical import memory_reader
 from harness.trace.projection import ProjectionError, _private_event, _result, project
-from tests.curator_trace import SESSION_ID, make_long_session, png, record_package as shared_record_package
+from tests.curator_trace import SESSION_ID, archive_package, make_long_session, png, record_package as shared_record_package
 
 ROOT = Path(__file__).resolve().parents[1]
 # A worktree has no evidence store; ENACTIVE_EVIDENCE_ROOT points at a checkout's sealed store.
@@ -31,7 +31,7 @@ BASE_URL = 'http://127.0.0.1:52341'
 ROUTE_KEY = 'provider-route-key-should-never-appear'
 
 
-def make_session(root: Path, name='s1') -> Path:
+def make_session(root: Path, name='s1', *, session_id=SESSION_ID) -> Path:
     session = root/name
     (session/'sources').mkdir(parents=True)
     (session/'contexts').mkdir()
@@ -45,9 +45,9 @@ def make_session(root: Path, name='s1') -> Path:
             deadline REAL NOT NULL, input_json TEXT NOT NULL, final_json TEXT);
         CREATE TABLE native_intents(id TEXT PRIMARY KEY, operation TEXT NOT NULL, receipt TEXT, source TEXT, timing TEXT NOT NULL);
         CREATE TABLE collections(native_id TEXT PRIMARY KEY, receipt TEXT NOT NULL, source TEXT);''')
-    db.execute("INSERT INTO metadata VALUES('session', ?)", (json.dumps('a'*32),))
+    db.execute("INSERT INTO metadata VALUES('session', ?)", (json.dumps(session_id),))
     for i, color in ((2, 'red'), (3, 'blue')):
-        sid = f'{"a"*32}-{i}'
+        sid = f'{session_id}-{i}'
         data = png(color)
         (session/'sources'/f'{sid}.png').write_bytes(data)
         db.execute('INSERT INTO sources VALUES(?,?,?)',
@@ -56,8 +56,8 @@ def make_session(root: Path, name='s1') -> Path:
                json.dumps(dict(status='completed', token=TOKEN))))
     db.execute('INSERT INTO operations VALUES(?,?,?,?,?,?,?)', ('op2', 'b'*32, 'input', 2.0, 9.0,
                json.dumps([dict(type='key', key='RIGHT', modifiers=[], secret=TOKEN)]), None))
-    db.execute("INSERT INTO native_intents VALUES('n1','op1',NULL,?, 't')", (f'{"a"*32}-2',))
-    db.execute("INSERT INTO native_intents VALUES('n2','op2',NULL,?, 't')", (f'{"a"*32}-3',))
+    db.execute("INSERT INTO native_intents VALUES('n1','op1',NULL,?, 't')", (f'{session_id}-2',))
+    db.execute("INSERT INTO native_intents VALUES('n2','op2',NULL,?, 't')", (f'{session_id}-3',))
     db.commit()
     db.close()
     (actor_dir/'actor.json').write_text(json.dumps(dict(token=TOKEN, base_url=BASE_URL, actor_id='b'*32)))
@@ -66,12 +66,13 @@ def make_session(root: Path, name='s1') -> Path:
     (actor_dir/'host-process.json').write_text(json.dumps(dict(pid=1, argv=['host', TOKEN])))
     (actor_dir/'prompt.txt').write_text('Play the game.')
     events = [
+        dict(type='host-start', schema='player-host/14', telemetry_version=14),
         dict(type='tool-start', tool_call_id='c1', tool='computer_input',
              arguments=dict(actions=[dict(type='key', key='RIGHT', modifiers=[])], authorization=TOKEN)),
         dict(type='tool-result', tool_call_id='c1', tool='computer_input', wall_time='t',
              result=dict(isError=False, content=[dict(type='text', text=json.dumps(dict(
                  schema='player-computer-result/1', operation_id='op2', status='completed', token=TOKEN,
-                 base_url=BASE_URL, source=dict(source_id=f'{"a"*32}-3'))))])),
+                 base_url=BASE_URL, source=dict(source_id=f'{session_id}-3'))))])),
         dict(type='response-complete', purpose='player', usage=dict(input=1), route=BASE_URL),
     ]
     (actor_dir/'host.jsonl').write_text('\n'.join(json.dumps(e) for e in events))
@@ -140,7 +141,7 @@ def test_projection_keeps_what_the_actor_saw_and_drops_every_secret(tmp_path):
     assert tool['outcome'] == dict(error=False, schema='player-computer-result/1', operation_id='op2',
                                    status='completed', source_id=f'{"a"*32}-3')
     assert (out/'s1'/'001'/'received.txt').read_text() == 'Play the game.'
-    assert json.loads((out/'s1'/'handoffs'/'ctx.json').read_text())['summary'] == 'carry on'
+    assert 'summary' not in json.loads((out/'s1'/'handoffs'/'ctx.json').read_text())
     names = {p.name for p in out.rglob('*')}
     assert not names & {'actor.json', 'route.json', 'host-process.json', 'custodian-stdout.txt', 'host.jsonl'}
     assert manifest['sessions'][0]['actors'][0]['frames'] == 2
@@ -171,37 +172,40 @@ def test_a_frame_that_differs_from_its_sealed_hash_is_refused_and_leaves_nothing
     assert no_output(tmp_path)
 
 
-@pytest.mark.parametrize('channel', ['final report', 'handoff knowledge', 'handoff summary', 'memory record',
+@pytest.mark.parametrize('channel', ['final report', 'handoff knowledge',
                                      'error reason', 'key pattern'])
 def test_the_secret_guard_fails_closed_on_free_text_channels(tmp_path, channel):
     session = make_session(tmp_path)
     actor = session/'actors'/'001'
-    memory = None
     if channel == 'final report':
         (actor/'player-final.txt').write_text(f'Done. My token was {TOKEN}.')
     elif channel == 'handoff knowledge':
         (session/'contexts'/'ctx.json').write_text(json.dumps(dict(
             schema='player-handoff-context/1', context_id='ctx', summary='carry on',
             knowledge=dict(records=[dict(text=f'connect to {BASE_URL}')]))))
-    elif channel == 'handoff summary':
-        (session/'contexts'/'ctx.json').write_text(json.dumps(dict(
-            schema='player-handoff-context/1', context_id='ctx', summary=f'route key {ROUTE_KEY}', knowledge={})))
-    elif channel == 'memory record':
-        memory = tmp_path/'m.sqlite3'
-        make_store(memory)
-        db = sqlite3.connect(memory)
-        db.execute('UPDATE records SET document=? WHERE id=?',
-                   (json.dumps(dict(actor_id='x', created_wall=1, text=TOKEN, data={})), 'r1'))
-        db.commit()
-        db.close()
     elif channel == 'error reason':
         events = [json.loads(line) for line in (actor/'host.jsonl').read_text().splitlines()]
-        events[1]['result']['content'][0]['text'] = json.dumps(dict(status='failed', reason=f'cannot reach {BASE_URL}'))
+        events[2]['result']['content'][0]['text'] = json.dumps(dict(status='failed', reason=f'cannot reach {BASE_URL}'))
         (actor/'host.jsonl').write_text('\n'.join(json.dumps(e) for e in events))
     else:
         (actor/'player-final.txt').write_text('debug: Bearer abcdefghijklmnopqrstuvwxyz0123')
     with pytest.raises(ProjectionError, match='Secret guard'):
-        project([session], tmp_path/'trace', memory=memory)
+        project([session], tmp_path/'trace')
+    assert no_output(tmp_path)
+
+
+def test_historical_memory_projection_uses_the_same_secret_guard(tmp_path):
+    entry = next(e for e in archive_sessions().values() if e.run == 'sd1a1')
+    session = archive_package(make_session(tmp_path, entry.run, session_id=entry.session), entry)
+    memory = tmp_path/'m.sqlite3'
+    make_store(memory)
+    db = sqlite3.connect(memory)
+    db.execute('UPDATE records SET document=? WHERE id=?',
+               (json.dumps(dict(actor_id='x', created_wall=1, text=TOKEN, data={})), 'r1'))
+    db.commit()
+    db.close()
+    with pytest.raises(ProjectionError, match='Secret guard'):
+        project_historical([session], tmp_path/'trace', memory=memory)
     assert no_output(tmp_path)
 
 
@@ -214,7 +218,7 @@ def test_wait_durations_input_sources_and_refused_or_unfinished_calls_are_kept(t
     db.close()
     actor = session/'actors'/'001'
     events = [json.loads(line) for line in (actor/'host.jsonl').read_text().splitlines()]
-    events[0]['arguments']['source_id'] = f'{"a"*32}-2'
+    events[1]['arguments']['source_id'] = f'{"a"*32}-2'
     events += [dict(type='tool-start', tool_call_id='c2', tool='computer_input', arguments=dict(actions=[])),
                dict(type='tool-refused', tool_call_id='c2', tool='computer_input', reason='orderly-stop'),
                dict(type='tool-start', tool_call_id='c3', tool='computer_observe', arguments={})]
@@ -338,6 +342,7 @@ def test_projection_records_verified_session_labels_from_two_worlds(tmp_path, la
 def test_sealed_version_ten_package_supplies_no_world(tmp_path, lineage, admission):
     session_id = 'd16ea238c2794897a7839549df297a69'
     session = make_long_session(tmp_path, steps=1, actors=('001',), session_id=session_id)
+    archive_package(session, archive_sessions()[session_id])
     record_package(session, schema='campaign-run/10', session_id=session_id, labels=dict(lineage=lineage, admission=admission))
     entry, = project_historical([session], tmp_path/'trace')['sessions']
     assert (entry['world'], entry['lineage'], entry['admission'], entry['label_check'], entry['label_error']) == (
@@ -350,6 +355,7 @@ def test_sealed_version_ten_package_supplies_no_world(tmp_path, lineage, admissi
 ])
 def test_archived_labels_require_closed_archive_index(tmp_path, schema, indexed_sid, context):
     indexed = make_long_session(tmp_path, 'indexed', steps=1, actors=('001',), session_id=indexed_sid)
+    archive_package(indexed, archive_sessions()[indexed_sid])
     record_package(indexed, schema=schema, session_id=indexed_sid, context=context,
                    labels=dict(world='campground', lineage='survivor', admission=1))
     unindexed = make_long_session(tmp_path, 'unindexed', steps=1, actors=('001',), session_id='c' * 32)
@@ -761,6 +767,7 @@ def test_explicit_history_is_closed_in_trace_and_journal(tmp_path, by):
 def test_wave_two_archive_labels_require_explicit_offline_projection(tmp_path):
     session_id = 'f92b35a8c21d725d3a456da073f92b2b'
     session = make_long_session(tmp_path, steps=1, actors=('001',), session_id=session_id)
+    archive_package(session, archive_sessions()[session_id])
     record_package(session, schema='campaign-run/14', session_id=session_id, context={},
                    labels=dict(world='sealed-world', lineage=None, admission=None))
     live = tmp_path/'live'
@@ -781,3 +788,35 @@ def test_bare_computer_sessions_have_no_package_labels(tmp_path):
     assert entry['actors'][0]['frames'] == 1
     with pytest.raises(ProjectionError, match='historical manifest'):
         project_historical([session], tmp_path/'offline')
+
+
+@pytest.mark.parametrize('schema,telemetry', [('player-host/14', 3), ('player-host/3', 14)])
+def test_current_package_rejects_unsupported_host_telemetry(tmp_path, schema, telemetry):
+    session = make_session(tmp_path)
+    record_package(session, labels=dict(world=None, lineage=None, admission=None))
+    host = session/'actors'/'001'/'host.jsonl'
+    _, _, rest = host.read_text().partition('\n')
+    host.write_text(json.dumps(dict(type='host-start', schema=schema, telemetry_version=telemetry)) + '\n' + rest)
+    with pytest.raises(ProjectionError, match='unsupported host trace version'):
+        project([session], tmp_path/'trace')
+    assert no_output(tmp_path)
+
+
+@pytest.mark.parametrize('combination', ARCHIVE_COMBINATIONS,
+                         ids=lambda c: f"{c.versions['manifest']}-{c.versions['host']}-{c.versions['run_ending']}")
+def test_historical_projection_requires_the_indexed_host_header(tmp_path, combination):
+    entries = [e for e in archive_sessions().values() if e.combination == combination]
+    entry = next((e for e in entries if e.run in ('sd1a1', 'aidB3')), entries[0])
+    session = make_long_session(tmp_path, entry.run, steps=1, actors=('001',), session_id=entry.session)
+    archive_package(session, entry)
+    projected, = project_historical([session], tmp_path/'trace')['sessions']
+    assert projected['session_id'] == entry.session
+    assert projected['actors'][0]['tool_calls'] == 1
+
+    host = session/'actors'/'001'/'host.jsonl'
+    header, _, rest = host.read_text().partition('\n')
+    header = dict(json.loads(header), telemetry_version=combination.versions['host_telemetry'] + 1)
+    host.write_text(json.dumps(header) + '\n' + rest)
+    with pytest.raises(ProjectionError, match='unsupported host trace version'):
+        project_historical([session], tmp_path/'wrong-version')
+    assert not (tmp_path/'wrong-version').exists()

@@ -486,12 +486,12 @@ class HostAnalysisTests(unittest.TestCase):
         (run / "receipt.json").write_text(json.dumps(dict(schema="campaign-receipt/3", outcome="incomplete",
             driver=dict(schema="player-driver/3", attempts_charged=2, configured_estimate_usd=0.5))))
         with mock.patch("harness.historical.archive.ARCHIVE_INDEX", index):
-            row = analyze_trace(path)
+            row = analyze_trace(path, historical=True)
             self.assertEqual((row["coverage"], row["configuration"]["schema"]), ("player_host", "player-host/3"))
             self.assertEqual(row["context_cuts"], dict(applied=1, held_back=0,
                 by_result=dict(target=0, best_effort=0, rescue=0, unrecorded=1)))
             self.assertEqual(row["spend_reserve_reached"], dict(count=0, events=[]))
-            summary = host_summary([run])
+            summary = host_summary([run], historical=True)
             for grouped in (summary["runs"][0], summary["selection"]):
                 self.assertEqual(grouped["context_cuts"], row["context_cuts"])
                 self.assertEqual(grouped["spend_reserve_reached"], dict(count=0))
@@ -501,9 +501,9 @@ class HostAnalysisTests(unittest.TestCase):
                 host_seconds_used=None, configured_estimate_usd=0.5, missing_usage_attempts=None))
             # The same trace outside its run directory, or naming another session, is an unsupported version.
             loose = self.trace([self.event("host-start", 0, session=session, **old)])
-            self.assertEqual(analyze_trace(loose)["coverage"], "unsupported_version")
+            self.assertEqual(analyze_trace(loose, historical=True)["coverage"], "unsupported_version")
             path.write_text(json.dumps(self.event("host-start", 0, session="b" * 32, **old)) + "\n")
-            self.assertEqual(analyze_trace(path)["coverage"], "unsupported_version")
+            self.assertEqual(analyze_trace(path, historical=True)["coverage"], "unsupported_version")
 
     def request_events(self, request_id, start, end, prompt, cost=None, tools=(), stop="toolUse"):
         """A request whose usage splits `prompt` across input and cache read (`None`: no cache write recorded); `tools` are tool-result times."""

@@ -1,4 +1,4 @@
-"""The spectator's frame (`spectator-view/6`, ADR 009's spectator direction) over synthetic runs, container indexes and episodes.
+"""The spectator's frame (`spectator-view/7`, ADR 009's spectator direction) over synthetic runs, container indexes and episodes.
 
 No sealed evidence is read: one synthetic run stands in for an actor session, a synthetic index describes it and a
 synthetic `probe-episodes/1` document anchors episodes in its frames. The tracked #397 index and episodes are
@@ -23,8 +23,8 @@ from tests.test_viewer_api import TestClient, data_directory, snapshot
 
 SESSION = 'a' * 32
 ABSENT = 'e' * 32
-FRAME = 'spectator-view/6'
-ROUTES = ['/api/view/archive/containers', '/api/view/archive/episodes', '/api/view/archive/run/base1/memory']
+FRAME = 'spectator-view/7'
+ROUTES = ['/api/view/archive/containers', '/api/view/archive/episodes']
 
 
 def manifest(name: str, session: str, state: str = 'sealed') -> dict:

@@ -74,9 +74,9 @@ class MemoryFacts:
     path: Path
     records: dict[str, dict]
     programs: dict[str, dict]
+    schema: str
     hints: tuple[dict, ...] = ()
     calls: tuple[dict, ...] = ()
-    schema: str = 'player-memory/2'
 
 
 @dataclass(frozen=True)
@@ -305,19 +305,18 @@ class HostTraceUnsupported(EvaluationError):
         self.kind = kind
 
 
-def attempt_purpose(fields: dict, telemetry: int | None) -> str:
+def attempt_purpose(fields: dict) -> str:
     """Classify an attempt by the current host's explicit purpose."""
-    return fields.get('purpose', 'player')
+    return fields['purpose']
 
 
 def background_requests(events) -> dict[str, str]:
-    telemetry = events[0].fields.get('telemetry_version') if events else None
     return {e.fields['request_id']: purpose for e in events if e.type == 'request-start'
         and isinstance(e.fields.get('request_id'), str)
-        and (purpose := e.purpose or attempt_purpose(e.fields, telemetry)) != 'player'}
+        and (purpose := e.purpose or attempt_purpose(e.fields)) != 'player'}
 
 
-def is_delivered_exposure(fields: dict, host_telemetry: int | None, background=()) -> bool:
+def is_delivered_exposure(fields: dict, background=()) -> bool:
     """Whether a `knowledge-delivery` event records a placement the player actually received.
 
     Current deliveries always carry an explicit `outcome`, including `empty-suppressed` for an update without
@@ -393,7 +392,7 @@ def _iter_host(path, actor_hint, *, partial_tail, session, expected, inputs) -> 
                     raise EvaluationError(f'{path}:{number}: response purpose does not match its request')
             if inputs is not None and event['type'] in ('knowledge-delivery', 'knowledge-undelivered'):
                 declared = event.get('delivered_knowledge_schema')
-                exposed = event['type'] == 'knowledge-delivery' and is_delivered_exposure(event, expected[1])
+                exposed = event['type'] == 'knowledge-delivery' and is_delivered_exposure(event)
                 if (declared is not None or exposed) and declared != inputs[1]:
                     raise EvaluationError(f'{path}:{number}: expected delivery schema {inputs[1]}')
             if inputs is not None and event['type'] == 'tool-result' and event.get('tool') in (
@@ -427,7 +426,7 @@ def read_player_store(path: Path) -> MemoryFacts:
         raise EvaluationError(f'{path}: cannot read player-journal/1 ({exc})') from exc
     finally:
         connection.close()
-    return MemoryFacts(path, {}, {}, tuple(data['hints']), tuple(data['calls']), data['schema'])
+    return MemoryFacts(path, {}, {}, data['schema'], hints=tuple(data['hints']), calls=tuple(data['calls']))
 
 
 def read_carry(run_dir: Path) -> dict[str, frozenset[str]]:

@@ -32,7 +32,8 @@ Each `host.jsonl` trace reports its coverage (`player_host`, `empty`,
 `unsupported_format`, `unsupported_version` or `invalid`), request attempts and
 censoring, host time and request share. It gives distributions (count, sum, p50, p95,
 max) of response, tool, timing, usage and context figures. `--format markdown` prints
-the tables.
+the tables. Use `python -m tools.host_analysis --historical PATH...` to include
+indexed sealed traces.
 
 **`response_by_prompt`** is reported per trace, per run directory and for the whole
 selection. It covers foreground responses and each prompt-size band, where prompt size is input
@@ -165,11 +166,17 @@ Live trace projection (`harness/trace/projection.py`) accepts only current
 It reads `manifest.json` and `watch-start.json` directly, checks both session
 IDs against the store and the manifest bytes against the SHA-256 in the
 `campaign-watch-start/4` record, and supplies `world`, `lineage`, `admission`
-and `context`. Any manifest older than `campaign-run/16` fails with
-`ProjectionError`. Explicit read-only offline inspection of indexed historical
-sessions (`campaign-run/14`, `/13`, `/12`, and `/10`) lives separately in
-`harness/historical/trace.py` (`project_historical`). A save path
-supplies no world label. Missing or invalid evidence leaves all labels null. `label_check`
+and `context`. A retired manifest or a host trace whose header differs from
+`player-host/14` with telemetry version 14 raises `ProjectionError`. The live
+projector accepts only the current journal as an optional store and projects it
+to `journal.json`.
+
+`harness/historical/trace.py` projects indexed sealed sessions with
+`campaign-run/4`, `/5`, `/6`, `/7`, `/10`, `/12`, `/13`, `/14` and `/15`,
+using each session's exact indexed host header. Offline projection uses
+`harness/historical/memory_reader.py` to read sealed `player-memory/2` stores.
+
+Labels come from the verified manifest. Missing or invalid evidence leaves all labels null. `label_check`
 is `manifest-schema` for a package file, schema or label error,
 `manifest-session` for a package session mismatch, or `supervisor-digest` for a
 launch-record or digest error. `label_error` gives a fixed explanation. Both
@@ -180,7 +187,7 @@ diagnostics are null on success.
 | Frames and per-actor steps | Verified PNGs. Each step records `seq`, `operation_id`, `kind`, `created_wall`, allowlisted `actions` (including wait duration), `status` and `frame`. |
 | Per-actor tool calls | `tool`, `wall_time`, arguments allowlisted for that tool, and named outcome fields. Refused and unfinished calls carry their respective flags. |
 | Actor inputs and outputs | Prompt, working guide and final report when present, plus allowlisted sealed handoff fields. |
-| Optional store | Historical `memory.json` or current `journal.json`, as described by the [evidence readers](../components/curator.md#projection-and-evidence-readers). |
+| Optional store | `journal.json` contains the [public player journal](../components/curator.md#projection-and-evidence-readers). |
 
 Explicit history calls use the [closed telemetry redaction](player-host-telemetry.md#telemetry)
 in the curator journal as well. Live curator staging uses current `campaign-run/16`

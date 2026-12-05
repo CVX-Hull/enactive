@@ -94,7 +94,7 @@ Node tests: `cd tools/curator_host && npm test`.
   `SessionConfig.grooming_brief`, pointing to
   [`grooming.md`](../../tools/curator_host/grooming.md) for `session_kind: "hygiene"`
   passes (retired `session_kind: "grooming"` is rejected). The
-  [curator contract](../contracts/curator.md#admission-and-grooming) owns session
+  [curator contract](../contracts/curator.md#admission-and-hygiene) owns session
   inputs, responsibilities and publication rules. The shadow CLI runs admission sessions
   and refuses retired `--groom`/`--groom-only` flags; live runs use the
   [live curator runner](campaign-run.md#live-knowledge-updates), and inter-session
@@ -417,6 +417,6 @@ suppression, deterministic paired probes (including Wave 6 step-153), bounded re
 ledgers, and loopback `lane: "sleep"` spend settlement at `$0`.
 `tests/test_curator_host.py`, `tests/test_curator_runner.py`, and
 `tests/test_wave4c_combined_rehearsal.py` cover the real Node host, proxy, gate, live
-interleaved `hygiene`, Seatbelt sandbox, and `sleep-consolidation/1` → `spectator-view/6`
+interleaved `hygiene`, Seatbelt sandbox, and `sleep-consolidation/1` → `spectator-view/7`
 projection using loopback fixtures and no real credentials. Native host unit tests run
 with `npm test` in `tools/curator_host`. No paid run or store-size measurement is implied.

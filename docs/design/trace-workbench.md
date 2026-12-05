@@ -89,7 +89,7 @@ refusal. [Retained secret-scan evidence](../acceptance/2026-11-08-moved-measurem
 
 ## Evidence reader
 
-[`memory_reader.read`](../../harness/trace/memory_reader.py) reads sealed
+[`memory_reader.read`](../../harness/historical/memory_reader.py) reads sealed
 `player-memory/2` stores as data. It returns records with supports and sources,
 programs and source metadata. It opens SQLite in immutable mode and refuses a
 non-empty write-ahead log because that mode would ignore the log.

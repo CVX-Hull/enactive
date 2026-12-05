@@ -196,7 +196,10 @@ class Ledger:
             result[name] = strict_loads(result[name]) if result[name] is not None else None
         for name in ('closed', 'breached'):
             result[name] = bool(result[name])
-        rows = db.execute('SELECT amount, charge, status FROM reservation').fetchall()
+        rows = db.execute('SELECT lane, amount, charge, status FROM reservation').fetchall()
+        for reservation in rows:
+            if reservation['lane'] not in LANES:
+                raise ValueError(f"Unsupported spend authorization lane {reservation['lane']!r}")
         result['settled_usd'] = dollars(total(row['charge'] for row in rows if row['status'] == 'settled'))
         result['pending_conservative_usd'] = dollars(total(row['amount'] for row in rows if row['status'] == 'reserved'))
         return result
@@ -462,6 +465,7 @@ class Ledger:
 
     def record_proxy_close(self, key, path: Path):
         with self._transaction() as db:
+            self._envelope(db)
             session = db.execute('SELECT * FROM proxy_session WHERE reservation_key = ? AND path = ?',
                                  (key, str(path))).fetchone()
             if session is None:

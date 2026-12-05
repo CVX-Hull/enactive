@@ -113,7 +113,7 @@ def test_proxy_listener_is_closed_after_preparation_failure_or_interruption(tmp_
     try:
         def run():
             return shadow.run_one(arm_name='terra', lineage='syn', name='one', trace=trace, repo=repo,
-                                  memory=None, memory_note='fixture', host={'roots': (), 'env': {}},
+                                  host={'roots': (), 'env': {}},
                                   config_path=config, config_dir=directory, model_config=model, prices=PRICES,
                                   key=KEY, upstream='http://127.0.0.1:9', cap=Decimal(1), out=tmp_path/'out',
                                   wall_seconds=10, max_output_tokens=4096)
