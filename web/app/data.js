@@ -10,6 +10,8 @@ const VIEW_TIMEOUT_MS = 4000;
 export const SUMMARY_MS = 2000;
 export const RUNS_MS = 10000;
 export const LIMIT = 500;
+/** The most steps the page holds: a window of the run around the playhead, paged by sequence, never the whole run. */
+export const STEP_WINDOW = 2000;
 /** A live feed re-reads this many of its newest entries: pending calls settle and findings may be added late. */
 const FEED_OVERLAP = 60;
 /** Every this many polls a live feed is read whole, for a finding placed further back than the overlap. */
@@ -19,7 +21,7 @@ const FEED_WHOLE = 30;
 const subscribers = new Set();
 /** `feedFinalized` is the recorded state ('final', or 'live' for a run never finalized) in which a run that is no longer
  *  live had its whole feed read; null while it is live, so the last passes' findings are read once more when it ends. */
-const EMPTY_RUN = {summary: null, steps: [], feed: [], feedMeta: null, feedFinalized: null, feedFinalCursor: null, cursor: null, inspect: null, held: false, boardFocus: null};
+const EMPTY_RUN = {summary: null, steps: [], stepsExtent: null, amendedThrough: 0, feed: [], feedMeta: null, feedFinalized: null, feedFinalCursor: null, cursor: null, inspect: null, held: false, boardFocus: null};
 export const store = {
   viewerOk: true, viewerSeen: false, lastOk: null,
   runs: null, runId: null, // runId: the selected run's session, the only name two runs never share
@@ -128,9 +130,9 @@ export function useView(path, every = 5000, schema = API, refresh = 0) {
 /* ---------------------------------------------------------------- run polling */
 let generation = 0;
 /** Pages of a list route (`items`, `next`), continuing from the known cursor until it ends. */
-async function pages(path, after, token) {
+async function pages(path, after, token, most = 40) {
   let items = [], last = null, next = after, done = false;
-  for (let page = 0; page < 40; page++) {
+  for (let page = 0; page < most; page++) {
     const body = await viewerGet(`${path}${path.includes('?') ? '&' : '?'}after=${next}&limit=${LIMIT}`);
     if (token !== generation) return null;
     items = items.concat(body.items || []);
@@ -141,12 +143,109 @@ async function pages(path, after, token) {
   return {items, last, next, done};
 }
 
+/* The step window (#1191). The page holds at most STEP_WINDOW steps of the run, paged by sequence: the newest ones while
+ * the window reaches the run's last step (it then follows the run, dropping its oldest steps), or a stretch of history
+ * around the playhead. Moving past either edge, or jumping to a step outside it, reads the neighbouring page. */
+const lastSeq = () => (store.steps.length ? store.steps[store.steps.length - 1].seq : 0);
+const firstSeq = () => (store.steps.length ? store.steps[0].seq : 0);
+/** The run's extent as the newest step page stated it; null until a page states one. */
+function extentOf(body) {
+  return body && Number.isInteger(body.total) ? {first: body.first_seq, last: body.last_seq, total: body.total} : store.stepsExtent;
+}
+/** Whether the window holds the run's newest step, so new steps belong at its end. */
+export const windowAtHead = () => !store.stepsExtent || !store.steps.length || lastSeq() >= (store.stepsExtent.last ?? 0);
+/** Whether older steps exist before the window. */
+export const windowHasEarlier = () => !!store.stepsExtent && store.steps.length > 0 && store.stepsExtent.first !== null && firstSeq() > store.stepsExtent.first;
+/** Keep the window within bounds: the steps nearest the playhead, or the newest ones while following. */
+function bounded(steps, keepTail) {
+  if (steps.length <= STEP_WINDOW) return steps;
+  if (keepTail) return steps.slice(steps.length - STEP_WINDOW);
+  const at = store.cursor === null ? steps.length - 1 : Math.max(0, steps.findIndex(s => s.seq >= store.cursor));
+  const start = Math.max(0, Math.min(steps.length - STEP_WINDOW, at - STEP_WINDOW / 2));
+  return steps.slice(start, start + STEP_WINDOW);
+}
+/** Read the run's new steps into the window; returns the record's amendment number the page stated (or null). */
+async function pollSteps(run, token) {
+  if (!store.steps.length) {
+    // First read of a run: when it fits in one page, start at the beginning (`after=0`); otherwise jump to the newest page.
+    const latest = store.summary && Number.isInteger(store.summary.latest_step_seq) ? store.summary.latest_step_seq : null;
+    const body = await viewerGet(runPath(run, latest === null || latest <= LIMIT ? `steps?after=0&limit=${LIMIT}` : `steps?before=${latest + 1}&limit=${LIMIT}`));
+    if (token !== generation) return null;
+    set({steps: bounded(body.items || [], true), stepsExtent: extentOf(body), amendedThrough: body.amended_through ?? 0});
+    return null;
+  }
+  if (store.cursor !== null && !windowAtHead()) {
+    // A window in history stays where the owner put it; only the run's extent is refreshed. A followed window catches
+    // up with the run a few pages per poll.
+    const body = await viewerGet(runPath(run, `steps?after=${lastSeq()}&limit=1`));
+    if (token !== generation) return null;
+    set({stepsExtent: extentOf(body)});
+    return body.amended_through ?? null;
+  }
+  const found = await pages(runPath(run, 'steps'), lastSeq(), token, Math.ceil(STEP_WINDOW / LIMIT));
+  if (!found || token !== generation) return null;
+  set({steps: found.items.length ? bounded(store.steps.concat(found.items), store.cursor === null) : store.steps, stepsExtent: extentOf(found.last)});
+  return found.last ? found.last.amended_through ?? null : null;
+}
+/** Evictions settled after steps were read, read only when a step page states a newer amendment than the page holds:
+ *  a frame evicted after its step loaded then shows as evicted, never as a broken image. */
+async function pollAmendments(run, token, target) {
+  let after = store.amendedThrough;
+  if (!Number.isInteger(target) || target <= after) return;
+  for (let page = 0; page < 8; page++) {
+    const body = await viewerGet(runPath(run, `frame-amendments?after=${after}&limit=${LIMIT}`));
+    if (token !== generation) return;
+    const changed = new Map((body.items || []).map(item => [item.seq, item.frame_availability]));
+    const steps = changed.size ? store.steps.map(s => (changed.has(s.seq) ? {...s, frame_availability: changed.get(s.seq)} : s)) : store.steps;
+    after = body.next ?? body.amended_through ?? after;
+    set({steps, amendedThrough: after});
+    if (body.next === null || body.next === undefined) return;
+  }
+}
+/** Read the page before or after the window, keeping at most STEP_WINDOW steps. Returns whether any step was added. */
+export async function extendWindow(direction) {
+  const run = store.runId, token = generation;
+  if (!run || !store.steps.length) return false;
+  const body = await viewerGet(runPath(run, direction < 0 ? `steps?before=${firstSeq()}&limit=${LIMIT}` : `steps?after=${lastSeq()}&limit=${LIMIT}`));
+  if (token !== generation || !(body.items || []).length) return false;
+  const known = new Set(store.steps.map(s => s.seq));
+  const fresh = body.items.filter(s => !known.has(s.seq));
+  if (!fresh.length) return false;
+  const joined = direction < 0 ? fresh.concat(store.steps) : store.steps.concat(fresh);
+  const trimmed = joined.length <= STEP_WINDOW ? joined : direction < 0 ? joined.slice(0, STEP_WINDOW) : joined.slice(joined.length - STEP_WINDOW);
+  set({steps: trimmed, stepsExtent: extentOf(body)});
+  return true;
+}
+/** Make the window hold `seq` (a jump into history), reading the page around it when it is outside. */
+async function ensureSeq(seq) {
+  const run = store.runId, token = generation;
+  if (!run || (store.steps.length && seq >= firstSeq() && seq <= lastSeq())) return;
+  const body = await viewerGet(runPath(run, `steps?after=${Math.max(0, seq - LIMIT / 2 - 1)}&limit=${LIMIT}`));
+  if (token !== generation || !(body.items || []).length) return;
+  set({steps: body.items, stepsExtent: extentOf(body)});
+}
+/** Make the window hold the step that recorded `sourceId`, and return that step (null when the record has none). */
+export async function stepOfSource(sourceId) {
+  const run = store.runId, token = generation;
+  const held = store.steps.find(s => s.source_id === sourceId);
+  if (held || !run) return held || null;
+  let body;
+  try { body = await viewerGet(runPath(run, `steps?source=${encodeURIComponent(sourceId)}&limit=${LIMIT}`)); } catch (error) {
+    if (error instanceof RouteError) return null;
+    throw error;
+  }
+  if (token !== generation || !(body.items || []).length) return null;
+  set({steps: body.items, stepsExtent: extentOf(body)});
+  return body.items.find(s => s.source_id === sourceId) || null;
+}
+
 async function pollRunOnce(run, token) {
   const summary = await viewerGet(runPath(run, 'summary'));
-  const seen = store.steps.length ? store.steps[store.steps.length - 1].seq : 0;
-  const steps = await pages(runPath(run, 'steps'), seen, token);
-  if (!steps || token !== generation) return;
-  set({summary, steps: steps.items.length ? store.steps.concat(steps.items) : store.steps});
+  if (token !== generation) return;
+  set({summary});
+  const amended = await pollSteps(run, token);
+  if (token !== generation) return;
+  await pollAmendments(run, token, amended);
   announce();
   await pollFeed(run, token, summary);
 }
@@ -241,8 +340,9 @@ export function startPolling() {
 export const pollState = () => ({inFlight: loopInFlight});
 
 /* ---------------------------------------------------------------- playhead */
-/** Epoch seconds of the run's first step. */
-export const runStart = () => (store.steps[0] && typeof store.steps[0].wall === 'number' ? store.steps[0].wall : 0);
+/** Epoch seconds of the run's first step (the summary states it; the window may start later in the run). */
+export const runStart = () => (store.summary && typeof store.summary.started_wall === 'number' ? store.summary.started_wall
+  : store.steps[0] && typeof store.steps[0].wall === 'number' ? store.steps[0].wall : 0);
 export const liveRun = () => (store.runs || []).find(r => r.state === 'live') || null;
 export const selectedRun = () => (store.runs || []).find(r => r.session === store.runId) || null;
 /** False only while the owner has moved the playhead into history; an unavailable viewer counts as live. */
@@ -266,20 +366,37 @@ export const cursorStep = () => store.steps[cursorIndex()] || null;
 export function setCursorIndex(index) {
   const steps = store.steps;
   if (!steps.length) return;
+  // Past an edge of the window: read the neighbouring page first, then move onto its nearest step.
+  if (index < 0 && windowHasEarlier()) {
+    const edge = steps[0].seq;
+    void extendWindow(-1).then(added => { if (added) setCursorIndex(store.steps.findIndex(s => s.seq >= edge) - 1); }).catch(() => {});
+    return;
+  }
+  if (index > steps.length - 1 && !windowAtHead()) {
+    const edge = steps[steps.length - 1].seq;
+    void extendWindow(1).then(added => { if (added) setCursorIndex(store.steps.findIndex(s => s.seq > edge)); }).catch(() => {});
+    return;
+  }
   const i = Math.max(0, Math.min(steps.length - 1, index));
   const run = selectedRun();
-  const atEdge = i === steps.length - 1;
+  const atEdge = i === steps.length - 1 && windowAtHead();
   set({cursor: atEdge && run && run.state === 'live' ? null : steps[i].seq});
   announce();
 }
-/** Put the playhead on a recorded step; unlike a move, this never falls back to following live. */
-export function setCursorSeq(seq) { set({cursor: seq}); announce(); }
+/** Put the playhead on a recorded step; unlike a move, this never falls back to following live. A step outside the
+ *  window is read with the page around it. */
+export function setCursorSeq(seq) { set({cursor: seq}); announce(); void ensureSeq(seq).catch(() => {}); }
 /** Open Watch at one step of the selected run. */
 export function jumpToSeq(seq) {
   setCursorSeq(seq);
   if (location.hash !== '#watch') location.hash = '#watch';
 }
-export function goLive() { set({cursor: null}); announce(); }
+export function goLive() {
+  // Following live needs the run's newest steps: a window left in history is replaced by the newest page.
+  set({cursor: null, ...(windowAtHead() ? {} : {steps: [], stepsExtent: null})});
+  announce();
+  if (!store.steps.length && !loopInFlight) { clearTimeout(runTimer); void loop(); }
+}
 
 /** The facts the Pause sheet repeats: those of the run that Pause would end, or none. Another run's are never given. */
 export function announce() {

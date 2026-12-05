@@ -97,7 +97,7 @@ for (const width of [1440, 1160]) {
       assert.equal(bar.clipped, false, 'no pill is cut off');
       assert.equal(await page.$eval('#runpick', s => getComputedStyle(s).whiteSpace), 'nowrap');
       assert.deepEqual(await page.$$eval('#runpick optgroup', g => g.map(x => x.label)), ['Lineage reflection-aid', 'Lineage ceiling-line']);
-      assert.match(await page.$eval('#pill-spend', n => n.title), /^Loop spend \$\d\.\d\d \(partial\)\. Player \+ reflection \$\d\.\d\d of a \$5\.00 limit\. Player \+ reflection: \$\d\.\d\d · Curator ingestion: \$0\.98 · Interleaved hygiene: \$0\.25 · Sleep consolidation: unavailable$/);
+      assert.match(await page.$eval('#pill-spend', n => n.title), /^Loop spend \$\d\.\d\d \(partial\)\. Player \+ reflection \$\d\.\d\d of a \$5\.00 limit\. Player \+ reflection: \$\d\.\d\d · Curator ingestion: \$0\.98 · Interleaved hygiene: \$0\.25$/);
       assert.match(await flat(page, '#pill-context'), /^35\.0k tok 5 cuts WAIT \d+s$/);
       assert.equal(await page.$eval('#wait-badge', n => getComputedStyle(n).animationName), 'pulse', 'a held wait pulses');
       assert.equal(await flat(page, '#pill-curator').then(t => t.replace(/^Head /, '')), 'v6 lag 20');
@@ -792,10 +792,25 @@ test('Curator identifies tier escalation and released reservations in the sessio
   } finally { await page.close(); }
 });
 
+/** An attached `sleep-consolidation/2` projection (`spectator-view/8`), as the viewer serves one for its own session. */
+const SLEEP_V2 = {source_status: 'available', sleep_id: 'c'.repeat(32), disposition: 'published', reason: null,
+  wake_segment: {segment_id: 'e'.repeat(32), session: 'a'.repeat(32), op_seq_range: [1, 11], attempt_range: [1, 12]},
+  notes: {base_sha256: null, cursor_before: 0, published_sha256: '4'.repeat(64)}, pinned_inputs_sha256: '5'.repeat(64),
+  tokens: {wake_foreground_tokens: 1000, wake_usage_complete: true, sleep_tokens: 40, sleep_attempts: 2, sleep_retries: 1, sleep_rejections: 0,
+    sleep_usage_complete: true, rsi_tax_budget_tokens: 49, rsi_tax_limit_ratio: 0.05}, started_wall: 1, ended_wall: 2};
+
 test('Curator: operations, sessions with a detail drawer, honest limits and run-filtered verdicts', {timeout: 45000}, async () => {
   const page = await openPage(`${fx.url}#curator`, {width: 1440});
   try {
     await S.ready(page);
+    // The shared fixture server attaches its archived run's Sleep summary; serve it in the current `/2` projection.
+    await page.setRequestInterception(true);
+    page.on('request', async request => {
+      if (!/\/curator$/.test(new URL(request.url()).pathname)) return request.continue();
+      const body = await (await fetch(request.url())).json();
+      if (body.sleep_consolidation?.source_status === 'available') body.sleep_consolidation = SLEEP_V2;
+      request.respond({status: 200, contentType: 'application/json', body: JSON.stringify(body)});
+    });
     await S.until(page, () => document.querySelectorAll('#cur-sessions tbody tr').length === 5);
     assert.equal(await page.$eval('#app section[data-view]', n => n.getAttribute('aria-label')), 'Curator');
     assert.match(await flat(page, '#cur-runner'), /Coverage & runner stopped for the rest of the admission curator-runner-status\/3 Examined 160 operations Unexamined 20 operations Latest version v7 → Memory Publications 7 Rate breaker closed · 0 failures/);
@@ -835,7 +850,7 @@ test('Curator: operations, sessions with a detail drawer, honest limits and run-
     assert.equal(await page.$('#cur-limits'), null);
     assert.match(await flat(page, '#cur-hygiene'), /State disabled Last version none Windows pending 0 Rate breaker closed/);
     await page.click('#cur-sleep > summary');
-    await S.until(page, () => /Disposition published .*Wake error-token density incomplete · a: missing_actor_trace · trigger 5\.00% not fired/.test(document.getElementById('cur-sleep')?.innerText.replace(/\s+/g, ' ') || ''));
+    await S.until(page, () => /Disposition published Wake segment operations 1–11 · attempts 1–12 Operational notes none → 444444444444… · cursor 0 .*Sleep tokens 40 · 2 attempts · 1 retry · 0 rejections RSI Tax budget 49 tokens of a 5\.00% limit/.test(document.getElementById('cur-sleep')?.innerText.replace(/\s+/g, ' ') || ''));
     assert.equal(await flat(page, '#cur-hygiene-share'), '0 / 2 recorded sessions');
     assert.match(await flat(page, '#cur-gates > summary'), /1 verdict in session summaries · 1 draft created in sessions/);
     if (!(await page.$eval('#cur-gates', d => d.open))) await page.click('#cur-gates > summary');
@@ -867,7 +882,7 @@ test('Diagnostics: four cards, honest spend parts, the context chart, costliest 
     const spend = await flat(page, '#kpi-spend');
     assert.match(spend, /^Loop spend \$\d\.\d\d player \+ reflection \+ curator partial recorded host trace host open curator incomplete unpriced Player \+ reflection subtotal provider-reported \$\d\.\d\d of \$5\.00/);
     assert.match(spend, /Player priced subtotal \$\d\.\d\d Reflection priced subtotal \$0\.02 Unpriced or in flight 0 player · 1 reflection/);
-    assert.match(spend, /Curator ingestion proxy-accounted \$0\.98 Interleaved hygiene proxy-accounted \$0\.25 Curator total \$1\.23 · 4\/5 settled Sleep consolidation proxy-accounted recorded outside admission Configured-rate estimate \$3\.98/);
+    assert.match(spend, /Curator ingestion proxy-accounted \$0\.98 Interleaved hygiene proxy-accounted \$0\.25 Curator total \$1\.23 · 4\/5 settled Sleep consolidation not itemized no summary attached Configured-rate estimate \$3\.98/);
     assert.doesNotMatch(spend, /recall|\$0\.00/i, 'no recall row on a run that made no recall request, and no silent zero');
     assert.match(await page.$eval('#kpi-spend [data-exact]', n => n.dataset.exact), /^\d\.\d{4}$/, 'the exact provider text is kept');
     assert.match(await flat(page, '#kpi-context'), /32\.8k tok p50 prompt · max 49\.9k · latest 35\.0k .*Player cache hit share 93\.1% Reflection cache hit share 75\.0% Applied cuts 5 · 4 covered · 1 uncovered · 1 rescue Held back 2 Coverage waits 2 · longest \d+ s · peak 63\.2k tok · 1 holding now Tail notices 2 Knowledge deliveries 11 · head v6/);
@@ -923,7 +938,7 @@ test('Diagnostics: four cards, honest spend parts, the context chart, costliest 
       assert.ok(tools[tool], `${tool} has a label`);
     await S.pick(page, 'aidA2');
     await S.until(page, () => /no host trace for this run/.test(document.getElementById('kpi-context')?.innerText || ''));
-    assert.match(await flat(page, '#kpi-spend'), /— no provider-reported cost.*Player provider-reported Unavailable.*no session recorded.*recorded outside admission/i);
+    assert.match(await flat(page, '#kpi-spend'), /— no provider-reported cost.*Player provider-reported Unavailable.*no session recorded.*no summary attached/i);
     assert.doesNotMatch(await text(page, '#kpi-spend'), /Spend reserve/);
     assert.match(await text(page, '#kpi-routing'), /answering endpoint not recorded/);
     assert.deepEqual(page.problems, []);
@@ -936,10 +951,10 @@ test('Diagnostics: each part of the spend keeps its basis, and a combined figure
     unpriced_requests: 0, unpriced_player_requests: 0, unpriced_reflection_requests: 0};
   const closedCurator = {sessions_total: 2, sessions_settled: 2, sessions_unsettled: 0, spent_usd: '1.5', unsettled_requests: 0, spend_complete: true,
     ingestion_usd: '1.2', hygiene_usd: '0.3', hygiene_share: 0.2, ingestion_sessions: 1, hygiene_sessions: 1, applied_tiers: {flex: 2}, deferrals: 0};
-  const groomed = {source_status: 'available', sleep_id: 'sleep-a', disposition: 'published', reason: null,
-    spend: {authorization_id: 'auth-1', reservation_key: 'res-1', lane: 'sleep', settlement_state: 'settled', spent_usd: '0.36140535', spend_complete: true}};
-  const absent = {source_status: 'not_configured', sleep_id: null, disposition: null, reason: null, wake_range: null, provenance: null, tokens: null,
-    wake_error_density: null, spend: null};
+  // A `sleep-consolidation/2` summary states no amount: Sleep charges the shared envelope and is never a part of this figure.
+  const groomed = SLEEP_V2;
+  const absent = {source_status: 'not_configured', sleep_id: null, disposition: null, reason: null, wake_segment: null, notes: null,
+    pinned_inputs_sha256: null, tokens: null, started_wall: null, ended_wall: null};
   let player, curator, sleep;
   try {
     await S.ready(page);
@@ -956,17 +971,16 @@ test('Diagnostics: each part of the spend keeps its basis, and a combined figure
       await S.until(page, ({big, partial, pattern}) => document.querySelector('#kpi-spend .big').textContent === big && !!document.getElementById('spend-partial') === partial
         && new RegExp(pattern, 'i').test(document.getElementById('kpi-spend').innerText.replace(/\s+/g, ' ')), want);
     };
-    await shows(closedPlayer, closedCurator, groomed, '$5.50', false, 'player \\+ curator \\+ sleep consolidation .*Curator ingestion proxy-accounted \\$1\\.20 Interleaved hygiene proxy-accounted \\$0\\.30 .*Sleep consolidation proxy-accounted \\$0\\.36 · published · settled');
-    await shows(closedPlayer, closedCurator, absent, '$5.14', true, 'Sleep consolidation proxy-accounted recorded outside admission');
-    await shows(closedPlayer, closedCurator, {...absent, source_status: 'other_run'}, '$5.14', true, 'recorded outside admission');
-    await shows(closedPlayer, closedCurator, {...absent, source_status: 'malformed'}, '$5.14', true, 'receipt unreadable');
-    await shows(closedPlayer, closedCurator, {...groomed, spend: {...groomed.spend, spent_usd: null, spend_complete: false, settlement_state: 'unsettled'}, disposition: 'failed'}, '$5.14', true, 'unavailable · failed · unsettled');
-    await shows(closedPlayer, closedCurator, {...groomed, spend: {...groomed.spend, spend_complete: false, settlement_state: 'pending'}}, '$5.50', true, '\\$0\\.36 · published · pending · unsettled · authorization auth-1 · envelope res-1');
-    await shows(closedPlayer, {...closedCurator, spent_usd: null, ingestion_usd: null, hygiene_usd: null, spend_complete: false, sessions_settled: 0}, groomed, '$4.00', true, 'Curator ingestion proxy-accounted Unavailable .*Curator total Unavailable · 0/2 settled');
-    await shows(closedPlayer, {...closedCurator, hygiene_usd: null, hygiene_sessions: 0}, groomed, '$5.50', false, 'Interleaved hygiene proxy-accounted none · no hygiene pass');
-    await shows(closedPlayer, null, groomed, '$4.00', true, 'Curator ingestion proxy-accounted no session recorded');
-    await shows({...closedPlayer, spend_complete: false, unpriced_requests: 1, unpriced_player_requests: 1}, closedCurator, groomed, '$5.50', true, 'player open .*Player subtotal provider-reported \\$3\\.64 .*Unpriced or in flight 1 player');
-    await shows({...closedPlayer, reported_cost_usd: null}, closedCurator, groomed, '—', true, 'no combined figure .*Player provider-reported Unavailable .*\\$1\\.50 .*\\$0\\.36');
+    await shows(closedPlayer, closedCurator, groomed, '$5.14', false, 'player \\+ curator .*Curator ingestion proxy-accounted \\$1\\.20 Interleaved hygiene proxy-accounted \\$0\\.30 .*Sleep consolidation not itemized published · 40 tokens · charged to the shared envelope');
+    await shows(closedPlayer, closedCurator, absent, '$5.14', false, 'Sleep consolidation not itemized no summary attached');
+    await shows(closedPlayer, closedCurator, {...absent, source_status: 'other_run'}, '$5.14', false, 'no summary attached');
+    await shows(closedPlayer, closedCurator, {...absent, source_status: 'malformed'}, '$5.14', false, 'summary unreadable');
+    await shows(closedPlayer, closedCurator, {...groomed, sleep_id: null, tokens: null, disposition: 'rejected', reason: 'claim_paused_terminal'}, '$5.14', false, 'Sleep consolidation not itemized rejected · charged to the shared envelope');
+    await shows(closedPlayer, {...closedCurator, spent_usd: null, ingestion_usd: null, hygiene_usd: null, spend_complete: false, sessions_settled: 0}, groomed, '$3.64', true, 'Curator ingestion proxy-accounted Unavailable .*Curator total Unavailable · 0/2 settled');
+    await shows(closedPlayer, {...closedCurator, hygiene_usd: null, hygiene_sessions: 0}, groomed, '$5.14', false, 'Interleaved hygiene proxy-accounted none · no hygiene pass');
+    await shows(closedPlayer, null, groomed, '$3.64', true, 'Curator ingestion proxy-accounted no session recorded');
+    await shows({...closedPlayer, spend_complete: false, unpriced_requests: 1, unpriced_player_requests: 1}, closedCurator, groomed, '$5.14', true, 'player open .*Player subtotal provider-reported \\$3\\.64 .*Unpriced or in flight 1 player');
+    await shows({...closedPlayer, reported_cost_usd: null}, closedCurator, groomed, '—', true, 'no combined figure .*Player provider-reported Unavailable .*\\$1\\.50');
     assert.doesNotMatch(await text(page, '#kpi-spend'), /\$0\.00/);
     // The bar shows an unavailable curator figure as that, never as nothing spent.
     await shows(closedPlayer, {...closedCurator, spent_usd: null, spend_complete: false}, absent, '$3.64', true, 'Unavailable');
@@ -1668,6 +1682,101 @@ test('Watch Fit mode never crops a 960x640 canvas, keeps stage badge off canvas,
     await page.keyboard.press('Escape');
     await S.until(page, () => document.querySelector('details.src-details')?.open === false);
     assert.equal(await S.overflow(page), 0);
+    assert.deepEqual(page.problems, []);
+  } finally { await page.close(); }
+});
+
+test('Watch holds a bounded step window of a long run, pages across its edges, and shows an evicted frame as evicted (#1191)', {timeout: 60000}, async () => {
+  // A run of TOTAL steps (more than the window), served by sequence with the `spectator-view/8` step page: `after` or
+  // `before`, the run's extent and `amended_through`. A frame evicted after its step loaded arrives as an amendment.
+  const TOTAL = 9000, png = fs.readFileSync(path.join(__dirname, 'fixtures/spectator/frame.png'));
+  let total = TOTAL, amended = 0, evictedSeq = null;
+  const served = [], frames = [];
+  const page = await openPage(`${fx.url}#watch`, {width: 1440});
+  try {
+    await S.ready(page);
+    const session = await page.evaluate(async () => (await import('/app/data.js')).store.runId);
+    const step = seq => ({seq, decision: seq, wall: 1793940000 + seq, kind: 'input', mode: 'in_play', game_time: null, source_id: `${session}-${seq}`,
+      frame_changed: true, dollars: 0, keys: ['key:j'], frame_availability: seq === evictedSeq ? 'evicted' : 'retained'});
+    await page.setRequestInterception(true);
+    page.on('request', async request => {
+      const url = new URL(request.url());
+      if (!url.pathname.startsWith(`/api/view/run/${session}/`)) return request.continue();
+      const tail = url.pathname.slice(`/api/view/run/${session}/`.length), q = url.searchParams;
+      const reply = body => request.respond({status: 200, contentType: 'application/json', body: JSON.stringify({schema: 'spectator-view/8', ...body})});
+      if (tail === 'summary') {
+        const body = await (await fetch(request.url())).json();
+        return request.respond({status: 200, contentType: 'application/json', body: JSON.stringify({...body, latest_step_seq: total, started_wall: 1793940001})});
+      }
+      if (tail === 'steps') {
+        const limit = Number(q.get('limit') || 100);
+        let first, last;
+        if (q.get('before')) { last = Math.min(total, Number(q.get('before')) - 1); first = Math.max(1, last - limit + 1); }
+        else { first = Number(q.get('after') || 0) + 1; last = Math.min(total, first + limit - 1); }
+        served.push([q.get('before') ? 'before' : 'after', first, last]);
+        const items = [];
+        for (let seq = first; seq <= last; seq++) items.push(step(seq));
+        return reply({items, limit, next: last < total && items.length ? last : null, previous: first > 1 && items.length ? first : null,
+          first_seq: 1, last_seq: total, total, amended_through: amended});
+      }
+      if (tail.startsWith('frame-amendments')) {
+        const after = Number(q.get('after') || 0);
+        return reply({items: amended > after ? [{amended, seq: evictedSeq, source_id: `${session}-${evictedSeq}`, frame_availability: 'evicted'}] : [],
+          limit: 500, amended_through: amended, next: null});
+      }
+      const frame = /^frame\/(.+)$/.exec(tail);
+      if (frame) {
+        frames.push(decodeURIComponent(frame[1]));
+        return request.respond({status: 200, contentType: 'image/png', body: png});
+      }
+      return request.continue();
+    });
+    const data = () => page.evaluate(async () => {
+      const {store} = await import('/app/data.js');
+      return {length: store.steps.length, first: store.steps[0]?.seq, last: store.steps.at(-1)?.seq, extent: store.stepsExtent, cursor: store.cursor};
+    });
+    // A new selection reads the newest page only: never the whole history.
+    await page.evaluate(async () => { const d = await import('/app/data.js'); d.set({steps: [], stepsExtent: null}); });
+    await S.until(page, async () => { const {store} = await import('/app/data.js'); return store.steps.at(-1)?.seq === 9000; });
+    let held = await data();
+    assert.ok(held.length <= 2000 && held.last === TOTAL && held.extent.total === TOTAL, JSON.stringify(held));
+    assert.ok(!served.some(([kind, first]) => kind === 'after' && first === 1), 'the first page is never step 1 of a long run');
+    // The run grows by far more than the window while followed: the window keeps the newest 2,000 steps.
+    total = TOTAL + 3500;
+    await S.until(page, async () => { const {store} = await import('/app/data.js'); return store.steps.at(-1)?.seq === 12500; }, null, 20000);
+    held = await data();
+    assert.equal(held.length, 2000);
+    assert.equal(held.first, 12500 - 1999);
+    // A jump into history reads the page around the step, and the window stays bounded.
+    await scrub(page, 5000);
+    await S.until(page, async () => { const {store} = await import('/app/data.js'); return store.steps[0]?.seq <= 5000 && store.steps.at(-1)?.seq >= 5000; });
+    held = await data();
+    assert.ok(held.length <= 2000 && held.cursor === 5000 && held.first > 1 && held.last < 12500, JSON.stringify(held));
+    assert.match(await flat(page, '#tl-position'), /of 12,500$/);
+    // Stepping back past the window's first step reads the page before it.
+    await scrub(page, held.first);
+    await S.until(page, first => new RegExp(`Step ${first}(?!\\d)`).test(document.getElementById("playinfo")?.innerText || ""), held.first);
+    assert.equal(await page.$eval('#feed-back', b => b.disabled), false, 'the first step of the window is not the run\'s first');
+    await page.click('#feed-back');
+    await S.until(page, first => new RegExp(`Step ${first - 1}(?!\\d)`).test(document.getElementById("playinfo")?.innerText || ""), held.first);
+    const back = await data();
+    assert.ok(back.first < held.first && back.length <= 2000 && back.cursor === held.first - 1, JSON.stringify(back));
+    // The run kept growing meanwhile; a window in history stays where it is.
+    assert.ok(back.last < 12500);
+    // A frame on screen that is evicted after its step loaded is shown as evicted, and is never requested again.
+    await scrub(page, 60);
+    await S.until(page, () => /step 60 /.test(document.getElementById('feed-meta')?.innerText || ''));
+    const before = frames.length;
+    evictedSeq = 60; amended = 1;
+    await S.until(page, () => document.getElementById('feed-unavailable')?.dataset.availability === 'evicted', null, 15000);
+    assert.match(await flat(page, '#feed-evicted'), /^Frame evicted: step 60's pixels were reclaimed/);
+    assert.equal(await page.$('#feed-retained'), null, 'an evicted frame is not a failed decode');
+    assert.equal(await page.$eval('#feed', c => c.hidden), true, 'no other frame is shown in its place');
+    await scrub(page, 61);
+    await S.until(page, () => /step 61 /.test(document.getElementById('feed-meta')?.innerText || ''));
+    await scrub(page, 60);
+    await S.until(page, () => document.getElementById('feed-unavailable')?.dataset.availability === 'evicted');
+    assert.ok(!frames.slice(before).includes(`${session}-60`), 'the evicted frame was not requested after its amendment');
     assert.deepEqual(page.problems, []);
   } finally { await page.close(); }
 });

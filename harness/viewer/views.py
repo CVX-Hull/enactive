@@ -250,13 +250,65 @@ def summary(catalog: Catalog, info: RunInfo, connection: sqlite3.Connection, liv
 
 # Steps, frames --------------------------------------------------------------------------------------
 
-def steps(connection: sqlite3.Connection, after: int, limit: int) -> dict:
-    rows = connection.execute("SELECT s.seq, s.decision, s.wall, s.kind, s.mode, s.game_time, s.source_id, s.frame_changed, "
-        "s.dollars, r.value FROM steps s LEFT JOIN readings r ON r.seq=s.seq AND r.reader='core.input' "
-        "WHERE s.seq > ? ORDER BY s.seq LIMIT ?", (after, limit + 1)).fetchall()
-    items = [dict(seq=a, decision=b, wall=c, kind=d, mode=e, game_time=f, source_id=g,
-        frame_changed=None if h is None else bool(h), dollars=i, keys=loads(j) or []) for a, b, c, d, e, f, g, h, i, j in rows]
-    return page(items, limit, lambda item: item['seq'])
+STEP_COLUMNS = ("s.seq, s.decision, s.wall, s.kind, s.mode, s.game_time, s.source_id, s.frame_changed, s.dollars, "
+                "s.frame_state, r.value FROM steps s LEFT JOIN readings r ON r.seq=s.seq AND r.reader='core.input'")
+
+
+def _step(row) -> dict:
+    seq, decision, wall, kind, mode, game_time, source_id, changed, dollars, state, keys = row
+    return dict(seq=seq, decision=decision, wall=wall, kind=kind, mode=mode, game_time=game_time, source_id=source_id,
+        frame_changed=None if changed is None else bool(changed), dollars=dollars,
+        frame_availability=None if source_id is None else state, keys=loads(keys) or [])
+
+
+def steps(connection: sqlite3.Connection, after: int, limit: int, before: int | None = None) -> dict:
+    """One page of steps by sequence: after `after` (ascending), or the `limit` steps just before `before`. Each step
+    states its frame's availability (`retained`, `evicted` or `missing`; null without a frame). The page carries the
+    record's extent (`first_seq`, `last_seq`, `total`), the `previous` cursor of the page before it (a `before` value),
+    and `amended_through`, from which `frame_amendments` reports later evictions of steps already read."""
+    if before is None:
+        rows = connection.execute(f'SELECT {STEP_COLUMNS} WHERE s.seq > ? ORDER BY s.seq LIMIT ?', (after, limit + 1)).fetchall()
+        result = page([_step(row) for row in rows], limit, lambda item: item['seq'])
+    else:
+        rows = connection.execute(f'SELECT {STEP_COLUMNS} WHERE s.seq < ? ORDER BY s.seq DESC LIMIT ?',
+                                  (before, limit)).fetchall()[::-1]
+        last = connection.execute('SELECT MAX(seq) FROM steps').fetchone()[0]
+        items = [_step(row) for row in rows]
+        result = dict(items=items, next=items[-1]['seq'] if items and items[-1]['seq'] != last else None, limit=limit)
+    first, last, total = connection.execute('SELECT MIN(seq), MAX(seq), COUNT(*) FROM steps').fetchone()
+    items = result['items']
+    return dict(result, first_seq=first, last_seq=last, total=total,
+                previous=items[0]['seq'] if items and items[0]['seq'] != first else None,
+                amended_through=_amended_through(connection))
+
+
+def seq_of_source(connection: sqlite3.Connection, source_id: str) -> int:
+    if not SOURCE_ID.fullmatch(source_id):
+        raise ViewError(400, 'bad_source_id')
+    row = connection.execute('SELECT MIN(seq) FROM steps WHERE source_id=?', (source_id,)).fetchone()
+    if row[0] is None:
+        raise ViewError(404, 'unknown_frame', source_id)
+    return row[0]
+
+
+def _amended_through(connection: sqlite3.Connection) -> int:
+    row = connection.execute("SELECT value FROM metadata WHERE key='frame_amended_through'").fetchone()
+    return 0 if row is None else int(loads(row[0]))
+
+
+def frame_amendments(connection: sqlite3.Connection, after: int, limit: int) -> dict:
+    """Steps whose frame availability an `evict_source` change amended after amendment `after`, oldest first; a
+    page already holding those steps replaces their availability, so a frame evicted after it was loaded is shown
+    as evicted rather than as a broken image."""
+    # A page ends on a whole amendment, so the `next` cursor (an amendment number) never splits one.
+    cut = connection.execute('SELECT frame_amended FROM steps WHERE frame_amended > ? ORDER BY frame_amended '
+                             'LIMIT 1 OFFSET ?', (after, limit - 1)).fetchone()
+    through = _amended_through(connection) if cut is None else cut[0]
+    rows = connection.execute('SELECT frame_amended, seq, source_id, frame_state FROM steps WHERE frame_amended > ? '
+                              'AND frame_amended <= ? ORDER BY frame_amended, seq', (after, through)).fetchall()
+    items = [dict(amended=a, seq=b, source_id=c, frame_availability=d) for a, b, c, d in rows]
+    more = connection.execute('SELECT 1 FROM steps WHERE frame_amended > ? LIMIT 1', (through,)).fetchone() is not None
+    return dict(items=items, limit=limit, amended_through=_amended_through(connection), next=through if more else None)
 
 
 _verified_frames: OrderedDict[tuple, str | None] = OrderedDict()

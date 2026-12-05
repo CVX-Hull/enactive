@@ -1984,35 +1984,17 @@ print(json.dumps([published(repo, f'v{number}', **labels) for number in range(in
 """
     archived = subprocess.run([sys.executable, '-c', script, str(root / relative), str(root / selection_path), str(end)],
                               cwd=checkout, capture_output=True, text=True, check=True)
-    values = json.loads(archived.stdout)
-    from harness.player.knowledge import SCHEMA
+    # Replay the recorded views through today's renderer: the sealed /4 views are projected to the current reader
+    # shape only by the historical reader, which names every field it synthesizes.
+    from harness.historical.benchmark_knowledge import project_delivered_v4
 
-    for value in values:
-        if value['schema'] != 'delivered-knowledge/4':
-            raise ValueError(f'{admission}: expected the archived delivered-knowledge/4 shape')
-        # Replay the recorded current views through today's renderer. Frozen /4 tags
-        # carry neither Wave 2 certificates nor explicit-read archive bodies.
-        value.update(schema=SCHEMA, archive={'records': []})
-        _integer_orders(value)
-        for entry in value['history']['replaced'].values():
-            entry['by'].sort()
-            entry['premise'] = 'stale' if entry['reason'] == 'corrected' else 'uncertain'
-    return values
-
-
-def _integer_orders(node) -> None:
-    """Give every recorded sighting `order` the current integer form: a frozen `[session, "001", step]` takes its
-    actor's number (`[session, 1, step]`) so today's renderer reads it as a current `[session_ordinal, actor_ordinal,
-    op_seq]` order. Nothing else of a frozen record changes."""
-    if isinstance(node, dict):
-        order = node.get('order')
-        if isinstance(order, list) and len(order) == 3 and isinstance(order[1], str) and order[1].isdecimal():
-            node['order'] = [order[0], int(order[1]), order[2]]
-        for item in node.values():
-            _integer_orders(item)
-    elif isinstance(node, list):
-        for item in node:
-            _integer_orders(item)
+    projected = []
+    for value in json.loads(archived.stdout):
+        try:
+            projected.append(project_delivered_v4(value).document)
+        except ValueError as exc:
+            raise ValueError(f'{admission}: {exc}') from exc
+    return projected
 
 
 def briefing_replay(evidence: Path | None) -> dict:

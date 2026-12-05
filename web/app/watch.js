@@ -2,7 +2,7 @@
 import {html, useEffect, useLayoutEffect, useMemo, useRef, useState, Panel, Pv, Segmented, Waiting, Disclosure, clockTime, gameClock, keyText, kilo,
   label, mmss, count, plural, readingNote, secs, actorNumber} from './ui.js';
 import {store, set, framePath, selectedRun, setCursorIndex, setCursorSeq, cursorIndex, goLive, isLive, runStart, setFeedWide,
-  recordedPage, runPath, useView, memoryHref} from './data.js';
+  recordedPage, runPath, useView, memoryHref, windowAtHead, windowHasEarlier} from './data.js';
 import {findingText, vitalBadges} from './supervise.js';
 import {Inspector} from './inspector.js';
 import {BoardHistory, BoardReader, BriefingText, ReflectionDetails, snapshotAt} from './records.js';
@@ -51,7 +51,14 @@ function FeedPlayer({run, step, onShown}) {
   const framed = following || !step ? null : step.source_id ? step : store.steps.slice(0, cursorIndex()).findLast(s => s.source_id) || null;
   // The live capture belongs to the control session; it paints only while that is the run on screen.
   const controlMatches = !!store.runId && store.control.status?.session === store.runId;
-  const src = following ? (controlMatches ? store.control.frameUrl : null) : framed ? framePath(run, framed.source_id) : null;
+  // A frame whose pixels were reclaimed (`evicted`) or never stored (`missing`) is never requested: its step keeps
+  // its metadata and SHA-256, and the stage says what happened instead of failing to decode.
+  const [refused, setRefused] = useState(null);
+  const recordedPath = framed ? framePath(run, framed.source_id) : null;
+  const unavailable = following || !framed ? null
+    : framed.frame_availability === 'evicted' || framed.frame_availability === 'missing' ? framed.frame_availability
+    : refused && refused.path === recordedPath ? refused.state : null;
+  const src = following ? (controlMatches ? store.control.frameUrl : null) : framed && !unavailable ? recordedPath : null;
   const canvas = useRef(null), shell = useRef(null);
   const held = store.held, setHeld = value => { if (store.held !== value) set({held: value}); };
   const [scale, setScale] = useState(savedScale);
@@ -78,7 +85,21 @@ function FeedPlayer({run, step, onShown}) {
       }
       target.getContext('2d').drawImage(image, 0, 0);
       setShown({...what, width: image.naturalWidth, height: image.naturalHeight});
-    }).catch(() => { if (!cancelled) setFailed(src); });   // a frame that fails to decode leaves the last good one in place, labelled as retained
+    }).catch(async () => {
+      if (cancelled) return;
+      // The route states why a recorded frame is absent: an eviction since the step loaded is shown as one.
+      if (!what.following) {
+        try {
+          const response = await fetch(src, {cache: 'no-store', credentials: 'same-origin'});
+          const body = response.status === 404 ? await response.json() : null;
+          if (!cancelled && body && (body.error === 'frame_evicted' || body.error === 'frame_unavailable')) {
+            setRefused({path: src, state: body.error === 'frame_evicted' ? 'evicted' : 'missing'});
+            return;
+          }
+        } catch { /* fall through: a decode failure */ }
+      }
+      if (!cancelled) setFailed(src);   // a frame that fails to decode leaves the last good one in place, labelled as retained
+    });
     return () => { cancelled = true; };
   }, [src, held]);
   // While this stage has painted the very capture the control strip shows, the strip's copy is a duplicate and steps aside
@@ -116,8 +137,9 @@ function FeedPlayer({run, step, onShown}) {
   const steps = store.steps;
   const actions = {
     hold: toggleHold,
-    back: () => { if (index > 0) stepTo(index - 1); },
-    forward: () => { if (index >= 0 && index < steps.length - 1) stepTo(index + 1); },
+    // Past an edge of the step window the neighbouring page is read (data.js), so the whole run stays reachable.
+    back: () => { if (index > 0 || (index === 0 && windowHasEarlier())) stepTo(index - 1); },
+    forward: () => { if (index >= 0 && (index < steps.length - 1 || !windowAtHead())) stepTo(index + 1); },
     live: () => { setHeld(false); setHeldAt(null); goLive(); },
     wide: () => setFeedWide(!store.feedWide),
     full: expand,
@@ -152,8 +174,11 @@ function FeedPlayer({run, step, onShown}) {
   const missing = !following && step && !step.source_id ? ` · no frame at step ${step.seq}` : '';
   // The pixels on the canvas are the last frame that decoded. When they belong to another step than the one selected (still
   // decoding, failed to decode, or the step has no frame) the stage says so instead of presenting them as this step's.
-  const retained = !following && step && shown && (shown.following || shown.seq !== step.seq)
+  const retained = !unavailable && !following && step && shown && (shown.following || shown.seq !== step.seq)
     ? `Retained frame: the screen shows ${shown.following ? 'the live capture' : `step ${shown.seq}`}, not step ${step.seq}${failed === src && src ? ' (its frame could not be decoded)' : step.source_id ? ' (decoding)' : ' (no frame recorded at this step)'}.` : null;
+  const absent = unavailable === 'evicted'
+    ? `Frame evicted: step ${framed.seq}'s pixels were reclaimed to keep disk headroom. Its metadata and SHA-256 are kept; no other step's frame is shown in its place.`
+    : unavailable === 'missing' ? `Frame missing: step ${framed.seq}'s pixels were never stored or no longer match their SHA-256.` : null;
   // The caption names the decision on screen: the step for a recorded frame, the newest step while following live.
   const shownStep = shown && !shown.following ? steps.find(s => s.seq === shown.seq) : null;
   const words = shown ? (shown.following ? caption(held ? shown.latest : steps[steps.length - 1], 'latest ') : caption(shownStep)) : '';
@@ -163,7 +188,8 @@ function FeedPlayer({run, step, onShown}) {
   const age = shown && shown.following && shown.source && typeof shown.source.received_wall === 'number'
     ? Math.max(0, Math.round(now / 1000 - shown.source.received_wall)) : null;
   const behind = !liveRunSelected ? 0 : held && following && heldAt !== null ? Math.max(0, steps.length - heldAt)
-    : !following && index >= 0 ? steps.length - 1 - index : 0;
+    : !following && index >= 0 ? steps.length - 1 - index
+      + (store.stepsExtent && steps.length ? Math.max(0, (store.stepsExtent.last ?? 0) - steps[steps.length - 1].seq) : 0) : 0;
   const atLatest = following || index === steps.length - 1;
   const canExpand = typeof document !== 'undefined' && document.fullscreenEnabled;
   const wide = store.feedWide;
@@ -173,19 +199,21 @@ function FeedPlayer({run, step, onShown}) {
     ? html`<span class="stagepill ${held ? 'held' : 'live'}"><i></i>${held ? 'HELD' : 'LIVE'}</span>`
     : html`<span class="stagepill history">STEP #${step ? step.seq : '—'} · ${recordedPage || !liveRunSelected ? 'RECORDED' : 'HISTORY'}</span>`;
   return html`<div class="frame-col"><div class="player" ref=${shell} data-scale=${scale} data-held=${held ? 'yes' : 'no'} data-wide=${wide ? 'yes' : 'no'}>
-    <div class="player-view">${src || shown ? null : html`<span class="frame-empty">No frame</span>`}
-      <canvas ref=${canvas} id="feed" role="img" hidden=${!shown}
+    <div class="player-view">${absent ? html`<span class="frame-empty frame-${unavailable}" id="feed-unavailable" data-availability=${unavailable} role="status">${unavailable === 'evicted' ? 'Frame evicted' : 'Frame missing'}</span>`
+      : src || shown ? null : html`<span class="frame-empty">No frame</span>`}
+      <canvas ref=${canvas} id="feed" role="img" hidden=${!shown || !!absent}
         aria-label=${shown ? `Game screen, ${where}` : 'Game screen not yet shown'}></canvas></div>
     <div class="stagerow"><div class="stagetop">${pill}${atLatest ? null : html`<button type="button" class="stageback" id="backlive" onClick=${actions.live}>${liveRunSelected ? 'Return to live' : 'Latest step'}</button>`}</div>
       <div class="stagemeta" id="playinfo" role="status">${step ? html`<b>Step ${step.seq}${following ? ' (live)' : ''}${step.source_id ? '' : ' · No frame at this step'}</b><span>Decision ${step.decision ?? '—'}</span><span>${gameClock(step.game_time)}</span><span>${label(step.mode || 'unknown')}</span>
       ${badges.map(b => html`<span class="vital ${b.critical ? 'critical' : ''}" title=${`read · ${readingNote(b.reading)}`}>${b.name}: ${b.text}</span>`)}
       ${step.source_id ? html`<span class="mono src" title=${step.source_id}>source ${step.source_id.split('-').pop()}</span>` : null}` : 'No steps yet.'}</div></div>
     ${retained ? html`<div class="player-retained badge stale" id="feed-retained" role="status">${retained}</div>` : null}
+    ${absent ? html`<div class="player-retained badge" id="feed-evicted" data-availability=${unavailable} role="status">${absent}</div>` : null}
     ${words ? html`<div class="player-caption" id="feed-caption" title=${words}>${words}</div>` : null}
     <div class="player-bar" role="toolbar" aria-label=${recordedPage ? 'Recorded frame player' : 'Feed player (view only; never pauses the run)'}>
-      <button type="button" id="feed-back" aria-label="Previous recorded frame" title="Previous recorded frame (←)" disabled=${index <= 0} onClick=${actions.back}>◀</button>
+      <button type="button" id="feed-back" aria-label="Previous recorded frame" title="Previous recorded frame (←)" disabled=${index < 0 || (index === 0 && !windowHasEarlier())} onClick=${actions.back}>◀</button>
       <button type="button" id="feed-hold" aria-pressed=${held} title=${recordedPage ? 'Freeze this view (Space)' : 'Freeze this view; the run keeps going (Space)'} onClick=${actions.hold}>Hold view</button>
-      <button type="button" id="feed-forward" aria-label="Next recorded frame" title="Next recorded frame (→)" disabled=${index < 0 || index >= steps.length - 1} onClick=${actions.forward}>▶</button>
+      <button type="button" id="feed-forward" aria-label="Next recorded frame" title="Next recorded frame (→)" disabled=${index < 0 || (index >= steps.length - 1 && windowAtHead())} onClick=${actions.forward}>▶</button>
       ${age !== null ? html`<span class="badge ${feedStale ? 'stale' : ''}" id="feed-age" title="Time since this frame reached the page">frame ${age} s old</span>` : null}
       ${behind > 0 ? html`<button type="button" class="badge behind" id="feed-behind" title="Jump to the live frame" onClick=${actions.live}>${plural(behind, 'step')} behind live</button>` : null}
       <span class="player-gap"></span>
@@ -251,6 +279,7 @@ function useMarks(steps, feed, summary) {
 
 function Timeline() {
   const steps = store.steps;
+  const extent = store.stepsExtent;
   const index = cursorIndex();
   const step = steps[index];
   const last = Math.max(0, steps.length - 1);
@@ -308,7 +337,8 @@ function Timeline() {
         <span class="lg-memory"><i></i>Memory <b class="num">${counts.memory}</b></span>
         <span class="lg-read"><i></i>Reads <b class="num">${m.reads.length}</b></span>
         <span class="lg-alert"><i></i>Alerts <b class="num">${counts.alert}</b></span></span>
-      <span class="num">${steps.length ? `${count(Math.max(0, index) + 1)} / ${count(steps.length)}` : 'no steps'}</span></div></section>`;
+      <span class="num" id="tl-position">${steps.length ? `${count(Math.max(0, index) + 1)} / ${count(steps.length)}` : 'no steps'}${extent && extent.total > steps.length
+        ? ` · steps ${count(steps[0].seq)}–${count(steps[steps.length - 1].seq)} of ${count(extent.total)}` : ''}</span></div></section>`;
 }
 
 /* ---------------------------------------------------------------- working state */

@@ -372,40 +372,61 @@ The kernel also limits each process to 1,800 CPU seconds, 64 MiB per file and 25
 
 ## Inter-session Sleep consolidation
 
-After a closed non-overlapping Wake range ends, run Sleep consolidation to produce or
-prune lineage-pinned `operational-notes/2` artifacts and measure offline Wake Error Token
-Density. Boundary grooming (`tools/curator_host/groom.py`, `curator-boundary-grooming/2`)
-and `shadow.py --groom`/`--groom-only` and live `session_kind: "grooming"` are retired;
-live interleaved `hygiene` stays intact.
-
-Model-backed Sleep consolidation requires both `--config CONFIG` and a `spend-authorization/2`
-envelope (`--spend-authorization AUTHORIZATION`), reserving and settling under `lane: "sleep"`.
-Deterministic offline verification uses `--candidate-notes FILE` (optionally paired with
-`--sleep-usage FILE` to replay per-attempt Sleep token usage; omitting `--sleep-usage`
-records `0` Sleep tokens for offline fixture replay) with `$0` spend.
+Sleep consolidates rolling closed Wake segments of the session that holds the lineage's
+active launch claim, producing or pruning lineage-pinned `operational-notes/2` records.
+Each run claims one disjoint segment `{session, op_seq_range, attempt_range}`: operations
+strictly below the store's `settled_through` (through it once the store is sealed), read
+in short bounded pages, and the foreground attempts before the host's attempt frontier.
+Boundary grooming (`tools/curator_host/groom.py`, `curator-boundary-grooming/2`),
+`shadow.py --groom`/`--groom-only`, live `session_kind: "grooming"` and the retired
+admission-list Sleep runner (`--runs RUN [RUN ...] --out OUT`) are gone; live interleaved
+`hygiene` stays intact.
 
 ```sh
-.venv/bin/python -m tools.curator_host.sleep --runs RUN [RUN ...] --out OUT \
-  --config CONFIG --spend-authorization AUTHORIZATION [--cap-usd USD] [--runtime-root PATH]
+.venv/bin/python -m tools.curator_host.sleep --world WORLD --lineage LINEAGE \
+  --run RUN --session SESSION --frontier-attempt N \
+  [--traces RUN/actors/actor-N/host.jsonl ...] \
+  [--broker-url URL --model MODEL [--service-tier default|flex]] \
+  [--candidate-notes FILE] [--runtime-root PATH]
 ```
 
-`RUN` paths must be closed, canonical Wake sessions from one `(world, lineage)` in strictly
-increasing admission order that do not overlap any already-consolidated range in
-`.runtime/lineages/<lineage_key>/sleep-ranges.json` (which also persists cumulative Sleep
-attempt token totals across retries and rejections on overlapping sessions). `OUT` must be a
-fresh directory inside `.runtime` outside protected runtime data.
+- `RUN` is the session's store directory and `SESSION` its 32-hex session ID; the lineage
+  head must hold an active launch claim for that session.
+- `--frontier-attempt N` is the first foreground attempt the segment does not close.
+  `--traces` names the actor `host.jsonl` files the Wake meter reads; it reads only bytes
+  appended since its persisted offsets.
+- A model-backed attempt needs `--broker-url` and `--model`. The model call goes through
+  the supervisor's loopback spend broker, which charges the shared
+  `spend-authorization/2` envelope under `lane: "sleep"`. The Sleep worker holds no
+  provider key and no game or lineage lock while the model runs.
+- `--candidate-notes FILE` gates and publishes a prepared `operational-notes/2` candidate
+  with no model call and `$0` spend, for deterministic offline verification.
+- Without `--model` or `--candidate-notes`, the run abstains with `no_model_configured`.
 
-Read `OUT/sleep-summary.json` (`sleep-consolidation/2`) for `disposition` (`published`,
-`abstained`, `rejected`, `failed`), `reason`, closed `wake_range`, `provenance` digests
-(including frozen custody/safety/protocol manifest hash equality), `tokens` (cumulative
-`RSI Tax < 5%` over foreground Wake tokens with reflection and curator tokens plus their
-independent completeness flags reported separately), offline `wake_error_density` (marked
-incomplete with at most `100` sanitized reasons and suppressing the `>= 5%` compaction
-trigger on any missing manifest, unmatched/ambiguous result join, or unusable/zero
-denominator), deterministic/paired `gate` outcomes (including the Wave 6 step-153
-counterexample probe and bounded rejection ledger), and `spend` settlement state. Exit `0`
-reports `published` or `abstained`, exit `1` reports `rejected` or `failed`, and exit `2`
-reports a preflight refusal.
+Per-session state (claimed segments, attempts and cumulative Wake and Sleep token
+totals) lives in `.runtime/lineages/<lineage_key>/sleep/<session>/state.json`. Cumulative Sleep usage across
+every attempt, retry and rejection stays within the `RSI Tax < 5%` budget
+`floor((W - 1) / 20)` over foreground Wake tokens `W`. Each publication is the six-field
+`operational-notes-head/1` compare-and-swap; it never mutates the claimed parent checkpoint
+in `lineage-head/2`. A worker that returns after close-out, a successor launch or Pause is
+refused by that compare-and-swap.
+
+The command prints the disposition (`published`, `abstained`, `rejected` or `failed`) with
+its reason or Sleep ID, then the claimed `wake_segment` as JSON. Exit `0` reports
+`published`, `abstained` or no closed segment. Exit `1` reports `rejected` or `failed`.
+Exit `2` reports a preflight refusal. The `sleep-consolidation/2` summary that
+`Sleep.consolidate` returns holds the following fields:
+
+- `sleep_id`, `session`, `lineage_key` and `wake_segment`.
+- The notes compare-and-swap: `notes_base`, `notes_cursor_before` and `notes_sha256`.
+- `pinned_inputs_sha256` and the deterministic/paired `gate` outcome.
+- `tokens`: Sleep attempt, retry and rejection totals, foreground Wake tokens with
+  completeness flags, and the `RSI Tax` budget.
+- `started_wall` and `ended_wall`.
+
+A summary refused before Sleep began has no `sleep_id` and no `tokens`. The viewer shows
+one such summary with `--sleep-consolidation FILE`
+([spectator contract](../contracts/spectator-view.md#host-telemetry-and-curator-spend)).
 
 ## Zero-spend Sleep and hygiene verification
 

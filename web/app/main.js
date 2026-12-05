@@ -115,7 +115,7 @@ function SpendPill({s}) {
   const total = p.sum !== null ? p.sum : player;
   const estimate = total === null && typeof s.dollars === 'number' ? s.dollars : null;
   if (total === null && estimate === null) return null;
-  const parts = [[p.playerName, p.player.usd], ['Curator ingestion', p.ingestion.usd], ['Interleaved hygiene', p.hygiene.usd], ['Sleep consolidation', p.sleep.usd]];
+  const parts = [[p.playerName, p.player.usd], ['Curator ingestion', p.ingestion.usd], ['Interleaved hygiene', p.hygiene.usd]];
   const title = `${total !== null ? `Loop spend ${usd2(total)}${p.partial ? ' (partial)' : ''}` : `Configured-rate estimate ${usd2(estimate)}; no provider cost is recorded`}`
     + `${limit === null ? '' : `. ${p.playerName} ${usd2(player)} of a ${usd2(limit)} limit`}. ${parts.map(([n, v]) => `${n}: ${v === null || v === undefined ? 'unavailable' : usd2(v)}`).join(' · ')}`;
   return html`<a class="spill spend" id="pill-spend" href="#diagnostics" title=${title}><span class="sub">Spend</span>

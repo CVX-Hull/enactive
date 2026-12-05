@@ -3,7 +3,7 @@
 // the operator's configured curator sources for the whole lineage.
 // Read-only: every value comes from the viewer's routes; anchors open Watch or the original frame.
 import {html, useState, useEffect, Panel, Pv, Waiting, Table, Insufficient, Callout, Disclosure, SubNav, bytes, fmtMoney, pct, shortId, trim, label, plural, clockTime} from './ui.js';
-import {store, set, framePath, runPath, selectRun, sessionOf, setCursorSeq, useStore, useView, API} from './data.js';
+import {store, set, framePath, runPath, selectRun, sessionOf, setCursorSeq, stepOfSource, useStore, useView, API} from './data.js';
 import {sourceReadText, toolLabel, workingStateLabel, changedNodesText, hasWorkingState} from './continuity.js';
 
 const CURATOR_SOURCES = [['curator-drafts', 'Curator drafts'], ['results', 'Gate results'], ['sessions', 'Curator sessions']];
@@ -462,9 +462,15 @@ export function openAnchor(anchor, setBusy, setFailed) {
   if (session === null) { setBusy(null); setFailed(anchor.source_id); return; }
   selectRun(session);
   const end = Date.now() + 90000;
+  let asked = false;
   const timer = setInterval(() => {
     if (location.hash !== from) return finish();
     const step = store.runId === session ? store.steps.find(s => s.source_id === anchor.source_id) : null;
+    if (!step && !asked && store.runId === session && store.steps.length) {
+      // The page holds a window of the run; a frame outside it is found by its source, with the page around its step.
+      asked = true;
+      void stepOfSource(anchor.source_id).catch(() => {});
+    }
     if (step) {
       finish();
       setCursorSeq(step.seq);

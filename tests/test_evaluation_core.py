@@ -24,7 +24,7 @@ from harness.evaluation.core.binding import FrameReading, Reading, Rung, Vital
 from harness.evaluation.core.derive import guard_clock
 from harness.evaluation.core.lineage import stitch
 from harness.evaluation.core.pipeline import evaluate
-from harness.evaluation.core.records import (CORE_VERSION, EvaluationError, RecordWriter, open_readonly, read_events, read_metadata,
+from harness.evaluation.core.records import (CORE_VERSION, STORAGE_VERSION, EvaluationError, RecordWriter, open_readonly, read_events, read_metadata,
     read_metrics, read_readings, read_requests, read_run_facts, read_steps, read_tool_calls, record_path)
 from harness.evaluation.core.survival import (Observation, bootstrap_rmst, compare, kaplan_meier, logrank,
     restricted_mean, rmst)
@@ -258,8 +258,9 @@ class Run:
         self.store.finish(self.records[operation])
 
     def finish(self, memory: Path | None = None, close: bool = True, settled: dict | None = None, **manifest) -> Path:
-        """Write the host traces and manifest. `close=False` leaves the store open to keep growing.
-        `settled` replaces the last actor's terminal `settled` fields (default: ok, task_complete)."""
+        """Write the host traces and manifest. `close=False` leaves the store open to keep growing, and the traces
+        append-only as a real host writes them: an actor's terminal `settled` event is written only when the store
+        closes. `settled` replaces the last actor's terminal `settled` fields (default: ok, task_complete)."""
         if close:
             self.store.close()
         for index, actor in enumerate(self.actors, 1):
@@ -268,9 +269,16 @@ class Run:
             fields = dict(ok=True, reason='task_complete')
             if settled is not None and actor == self.actors[-1]:
                 fields = settled
-            events = [*self.host[actor], self.event(actor, 'settled', **fields,
-                requests=sum(e['type'] == 'request-start' for e in self.host[actor]))]
-            (directory / 'host.jsonl').write_text(''.join(json.dumps(e) + '\n' for e in events))
+            events = [*self.host[actor], *([self.event(actor, 'settled', **fields,
+                requests=sum(e['type'] == 'request-start' for e in self.host[actor]))] if close else [])]
+            trace, text = directory / 'host.jsonl', ''.join(json.dumps(e) + '\n' for e in events)
+            written = trace.read_text() if trace.is_file() else None
+            if written is not None and text.startswith(written):
+                if text != written:              # a growing trace is appended to, as a host writes it
+                    with trace.open('a') as stream:
+                        stream.write(text[len(written):])
+            else:
+                trace.write_text(text)
             (directory / 'actor.json').write_text(json.dumps(dict(schema='player-adapter/1' if self.historical else 'player-adapter/2', actor_id=actor)))
             (directory / 'context.txt').write_text('GUIDE')
             (directory / 'prompt.txt').write_text(f'ASSIGNMENT {index}')
@@ -354,7 +362,11 @@ def test_record_follows_the_contract_tables(tmp_path):
         for r in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert tables['metadata'] == ['key', 'value']
     assert tables['steps'] == ['seq', 'operation_id', 'actor', 'kind', 'wall', 'decision', 'tokens', 'dollars', 'game_time',
-        'mode', 'source_id', 'frame_sha256', 'frame_changed']
+        'mode', 'source_id', 'frame_sha256', 'frame_changed', 'frame_state', 'frame_amended']
+    assert tables['host_traces'] == ['directory', 'actor', 'offset', 'line', 'count']
+    assert tables['host_events'] == ['directory', 'line', 'actor', 'type', 'wall', 'monotonic_ms', 'fields']
+    assert tables['host_purposes'] == ['directory', 'request_id', 'purpose']
+    assert connection.execute('PRAGMA user_version').fetchone()[0] == STORAGE_VERSION == 2
     assert tables['readings'] == ['seq', 'reader', 'reader_version', 'value', 'confidence', 'abstain']
     assert tables['events'] == ['id', 'seq_start', 'seq_end', 'kind', 'source', 'confidence', 'payload']
     assert tables['metrics'] == ['name', 'key', 'version', 'value', 'count', 'denominator', 'missing']
@@ -514,6 +526,105 @@ def test_sources_read_only_the_settled_prefix_and_resume_after_a_sequence(tmp_pa
     assert [op.seq for op in read_run(run_dir, after_seq=2).operations] == [3, 4]
     assert read_run(run_dir).operations[2].operation_id == pending
     run.store.close()
+
+
+class PassCost:
+    """What one live pass read and wrote: every host-trace tail it decoded (`offset` it started at, `read` bytes)
+    and the rows its record transaction changed. No whole-trace parse is allowed at all."""
+
+    def __init__(self, monkeypatch):
+        from harness.evaluation.core import pipeline, sources
+        self.tails, self.changes = [], None
+        tail = pipeline.read_host_tail
+
+        def counted(stream, name, hint, cursor, **kwargs):
+            found = tail(stream, name, hint, cursor, **kwargs)
+            self.tails.append((cursor.offset, found.read_bytes))
+            return found
+
+        def whole(*_args, **_kwargs):
+            raise AssertionError('a live pass re-parsed a whole host trace')
+
+        close = RecordWriter.close
+
+        def closing(writer):
+            self.changes = writer.connection.total_changes
+            close(writer)
+
+        monkeypatch.setattr(pipeline, 'read_host_tail', counted)
+        monkeypatch.setattr(sources, 'read_host', whole)
+        monkeypatch.setattr(RecordWriter, 'close', closing)
+
+    def reset(self):
+        self.tails, self.changes = [], None
+
+
+def long_live_run(directory: Path, steps: int) -> tuple[Run, str]:
+    run = Run(directory)
+    a = run.actor()
+    for index in range(steps):
+        run.step(a, 'input', [key('j' if index % 2 else 'h')], F('in_play', 3600 + 60 * index, 'none', identity=1, fill=index % 3))
+    run.finish(close=False)
+    return run, a
+
+
+def test_a_live_pass_reads_only_appended_trace_bytes_and_touches_o1_derived_rows(tmp_path, monkeypatch):
+    """Pass 4 #6: an eviction-only or idle tick reads no host-trace byte and changes no derived row; a single-page
+    append reads exactly the appended bytes, never an already-decoded one, and changes a number of rows that does
+    not grow with the run's history."""
+    short = live_pass_costs(tmp_path / 'short', monkeypatch, 12)
+    long = live_pass_costs(tmp_path / 'long', monkeypatch, 96)
+    assert short[0] == long[0] < 64                                     # rows an append changes: independent of history
+    assert long[0] * 8 < long[1]                                        # against the rows a full rewrite would write
+
+
+def live_pass_costs(tmp_path: Path, monkeypatch, history: int) -> tuple[int, int]:
+    run_dir = tmp_path / 'run'
+    run, a = long_live_run(run_dir, history)
+    root = tmp_path / 'evals'
+    path = evaluate(run_dir, FakeBinding(), root, created_wall=1.0, state='live')
+    trace = run_dir / 'actors' / a / 'host.jsonl'
+    decoded = trace.stat().st_size
+    before = dump(path)
+    cost = PassCost(monkeypatch)
+
+    # Idle: every trace is at its cursor, so no trace is even opened, and no derived row is written.
+    evaluate(run_dir, FakeBinding(), root, after_seq=history, created_wall=1.0, state='live')
+    assert cost.tails == []
+    assert dump(path) == before
+
+    # Eviction only: the custodian reclaims the oldest settled frame after it was read.
+    free = iter([0])                                                    # one byte short once, then plenty
+    evicted = run.store.evict_oldest_unpinned(BASE + 10**6, needed_bytes=1, max_batch=1,
+                                              free_bytes_fn=lambda _path: next(free, 10**12))
+    assert evicted['evicted_count'] == 1
+    cost.reset()
+    evaluate(run_dir, FakeBinding(), root, after_seq=history, created_wall=1.0, state='live')
+    after = dump(path)
+    assert cost.tails == []                                             # zero host-trace bytes read
+    amended = [s for s in after['steps'] if s.frame_state == 'evicted']
+    assert [s.seq for s in amended] == [1]                              # the evicted frame's step, amended in place
+    for part in ('readings', 'events', 'metrics', 'run_facts', 'tool_calls', 'requests'):
+        assert after[part] == before[part], part                        # no derived row depends on an eviction
+    assert cost.changes <= 3                                            # the step row and two metadata cursors
+    assert after['meta']['frame_amended_through'] == 1 and amended[0].frame_state == 'evicted'
+
+    # One more page: only the appended bytes of the one trace that grew are decoded.
+    run.step(a, 'input', [key('k')], F('in_play', 3600 + 60 * history, 'none', identity=1, fill=1))
+    run.finish(close=False)
+    appended = trace.stat().st_size - decoded
+    cost.reset()
+    evaluate(run_dir, FakeBinding(), root, after_seq=history, created_wall=1.0, state='live')
+    assert cost.tails == [(decoded, appended)]                          # started at the cursor; read only the new bytes
+    grown = dump(path)
+    assert grown['meta']['last_seq'] == history + 1
+    assert [s.frame_state for s in grown['steps']][:2] == ['evicted', 'retained']
+    run.store.close()
+    monkeypatch.undo()
+    # The rows a full rewrite writes from scratch: every step's clock reading and game time, every event, every host
+    # row. An append writes the new step, its readings and the changed tail only.
+    return cost.changes, (len(grown['steps']) + len(grown['readings']) + len(grown['events']) + len(grown['tool_calls'])
+                          + len(grown['requests']))
 
 
 def test_an_unsettled_operation_is_read_once_it_settles(tmp_path):

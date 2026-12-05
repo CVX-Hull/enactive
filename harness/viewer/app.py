@@ -159,7 +159,24 @@ def create_app(catalog: Catalog, evaluator: LiveEvaluator | None = None, now: Ca
 
     def steps(request: Request, info: RunInfo, connection) -> Response:
         after, limit = paging(request)
-        return reply(views.steps(connection, after, limit))
+        raw = request.query_params.get('before')
+        before = None
+        if raw not in (None, ''):
+            try:
+                before = int(raw)
+            except ValueError:
+                raise ViewError(400, 'bad_before', 'before must be an integer') from None
+            if before < 1:
+                raise ViewError(400, 'bad_before', 'before must be 1..any')
+        source = request.query_params.get('source')
+        if source:
+            # The page around the first step that recorded this frame: a link to a frame opens Watch at its step.
+            after = max(0, views.seq_of_source(connection, source) - limit // 2 - 1)
+        return reply(views.steps(connection, after, limit, before))
+
+    def frame_amendments(request: Request, info: RunInfo, connection) -> Response:
+        after, limit = paging(request)
+        return reply(views.frame_amendments(connection, after, limit))
 
     def frame(request: Request, info: RunInfo, connection) -> Response:
         data = views.frame(catalog, info, connection, request.path_params['source_id'])
@@ -269,6 +286,7 @@ def create_app(catalog: Catalog, evaluator: LiveEvaluator | None = None, now: Ca
         Route(f'{prefix}/runs', plain(runs), methods=['GET']),
         Route(f'{prefix}/run/{{run}}/summary', with_run(summary), methods=['GET']),
         Route(f'{prefix}/run/{{run}}/steps', with_run(steps), methods=['GET']),
+        Route(f'{prefix}/run/{{run}}/frame-amendments', with_run(frame_amendments), methods=['GET']),
         Route(f'{prefix}/run/{{run}}/frame/{{source_id}}', with_run(frame), methods=['GET']),
         Route(f'{prefix}/run/{{run}}/tools', with_run(tools), methods=['GET']),
         Route(f'{prefix}/run/{{run}}/calls', with_run(calls), methods=['GET']),

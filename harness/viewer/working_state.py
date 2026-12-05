@@ -85,6 +85,36 @@ def bound_commit(run_dir, mark, session, parents):
     return None
 
 
+def _mark_order(mark):
+    return (mark.wall is None, mark.wall or 0, mark.actor_index, mark.line)
+
+
+def board_index(host):
+    """The Board's commit index of one host projection, built once when the projection is (a projection is rebuilt
+    only when a trace grows): each actor's terminal mark and earliest wall, the first recorded commit digest of each
+    Board version, and each actor's distinct `cut`/`reflection` commit marks in recorded order. A Board page reads
+    only the shown actors' entries, so a poll costs the page, not the run's history."""
+    if host.board_index is None:
+        terminals, earliest, parents, commits, seen = {}, {}, {}, {}, set()
+        for mark in host.working_state_events:
+            if mark.wall is not None:
+                earliest[mark.actor] = min(mark.wall, earliest.get(mark.actor, mark.wall))
+            event = mark.fields['event']
+            if event in ('handoff', 'player-finish'):
+                terminals[mark.actor] = mark
+            if event != 'working-state-commit':
+                continue
+            parents.setdefault(mark.fields['ordinal'], mark.fields['commit_sha256'])
+            key = (mark.actor, mark.fields['ordinal'], mark.fields['commit_sha256'])
+            if mark.fields['cause'] in ('cut', 'reflection') and key not in seen:
+                seen.add(key)
+                commits.setdefault(mark.actor, []).append(mark)
+        for marks in commits.values():
+            marks.sort(key=_mark_order)
+        host.board_index = dict(terminals=terminals, earliest=earliest, parents=parents, commits=commits)
+    return host.board_index
+
+
 def snapshots(info, *, commit_after=None, commit_limit=COMMIT_SNAPSHOT_LIMIT, actor_after=None, actor_limit=ACTOR_LIMIT):
     """The verified lifecycle snapshots and Board commits of one run, one page at a time.
 
@@ -110,7 +140,8 @@ def snapshots(info, *, commit_after=None, commit_limit=COMMIT_SNAPSHOT_LIMIT, ac
         _append(items, opening, 'opening')
         return dict(result, snapshots=items, available=True)
 
-    terminals = {mark.actor: mark for mark in host.working_state_events if mark.fields['event'] in ('handoff', 'player-finish')}
+    index = board_index(host)
+    terminals, earliest, parents = index['terminals'], index['earliest'], index['parents']
     ordered = [(directory, actor, actor_id_ordinal(directory)) for directory, actor in host.directories.items()]
     if actor_after is None:
         window = ordered[-actor_limit:]
@@ -121,23 +152,8 @@ def snapshots(info, *, commit_after=None, commit_limit=COMMIT_SNAPSHOT_LIMIT, ac
                       previous=None if not window or window[0] is ordered[0] else window[0][2] - 1,
                       next=window[-1][2] if window and window[-1] is not ordered[-1] else None)
 
-    # The recorded commit marks of the shown actors, in recorded order, each distinct (actor, ordinal, commit) once.
-    seen_marks, marks = set(), []
-    parents: dict[int, str] = {}
-    earliest = {}
-    for mark in host.working_state_events:
-        if mark.wall is not None:
-            earliest[mark.actor] = min(mark.wall, earliest.get(mark.actor, mark.wall))
-        if mark.fields['event'] != 'working-state-commit':
-            continue
-        parents.setdefault(mark.fields['ordinal'], mark.fields['commit_sha256'])
-        if mark.fields['cause'] not in ('cut', 'reflection') or mark.actor not in shown_actors:
-            continue
-        key = (mark.actor, mark.fields['ordinal'], mark.fields['commit_sha256'])
-        if key not in seen_marks:
-            seen_marks.add(key)
-            marks.append(mark)
-    marks.sort(key=lambda m: (m.wall is None, m.wall or 0, m.actor_index, m.line))
+    # The recorded commit marks of the shown actors, in recorded order: read from the index, never by a walk of the run.
+    marks = sorted((mark for actor in shown_actors for mark in index['commits'].get(actor, ())), key=_mark_order)
     start = max(0, len(marks) - commit_limit) if commit_after is None else min(commit_after, len(marks))
     page = marks[start:start + commit_limit]
     commit_page = dict(total=len(marks), previous=start - commit_limit if start > 0 and start - commit_limit >= 0 else (0 if start > 0 else None),

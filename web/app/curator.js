@@ -15,23 +15,25 @@ const digest = v => (v ? html`<span title=${v}>${v.slice(0, 12)}…</span>` : 'n
 const wall = v => (isNumber(v) ? new Date(v * 1000).toISOString().replace('.000Z', 'Z') : 'unknown');
 const ratio = v => (isNumber(v) ? `${(v * 100).toFixed(2)}%` : 'none');
 
-/** One Sleep consolidation receipt, read-only: the closed Wake range, its disposition, provenance, token totals, Wake error density and spend settlement. */
+/** One rolling Sleep summary (`sleep-consolidation/2`), read-only: the closed Wake segment it consolidated, its
+ *  disposition, the operational-notes compare-and-swap and its token totals. A summary refused before Sleep began
+ *  carries no Sleep identity and no token totals. Sleep spend is charged to the shared envelope, not itemized here. */
 function SleepReceipt({sleep}) {
   if (sleep.source_status !== 'available') {
-    return html`<p class="note" id="cur-sleep-none">${sleep.source_status === 'not_configured' || sleep.source_status === 'other_run' ? 'No receipt for this run is attached: Sleep consolidation is recorded outside the run.' : `Receipt ${label(sleep.source_status)}.`}</p>`;
+    return html`<p class="note" id="cur-sleep-none">${sleep.source_status === 'not_configured' || sleep.source_status === 'other_run' ? 'No summary for this run is attached: Sleep consolidation is recorded outside the run.' : `Summary ${label(sleep.source_status)}.`}</p>`;
   }
-  const {wake_range: range, provenance: prov, tokens, wake_error_density: density, spend} = sleep;
+  const {wake_segment: segment, notes, tokens} = sleep;
+  const [first, last] = segment.op_seq_range, [from, to] = segment.attempt_range;
   return html`<dl class="kv" id="cur-sleep-receipt">
     <dt>Disposition</dt><dd>${sleep.disposition}${sleep.reason ? ` · ${label(sleep.reason)}` : ''}</dd>
-    <dt>Wake range</dt><dd>${plural(range.sessions.length, 'session')} · admissions ${range.admissions.join(', ')} · ${range.first_session}..${range.last_session} · ${range.non_overlapping ? 'non-overlapping' : 'overlapping'}</dd>
-    <dt>Lineage head</dt><dd>${digest(prov.lineage_head_before_sha256)} → ${digest(prov.lineage_head_after_sha256)}</dd>
-    <dt>Operational notes</dt><dd>${digest(prov.operational_notes_before_sha256)} → ${digest(prov.operational_notes_after_sha256)}</dd>
-    <dt>Frozen manifest</dt><dd>${prov.frozen_manifest_unchanged ? 'unchanged' : 'changed or unchecked'} · ${digest(prov.frozen_manifest_before_sha256)}</dd>
-    <dt>Wake tokens</dt><dd>foreground ${count(tokens.wake_foreground_tokens)}${tokens.wake_usage_complete ? '' : ' (incomplete)'} · reflection ${count(tokens.wake_reflection_tokens)}${tokens.wake_reflection_usage_complete ? '' : ' (incomplete)'} · curator ${count(tokens.wake_curator_tokens)}${tokens.wake_curator_usage_complete ? '' : ' (incomplete)'}</dd>
+    <dt>Wake segment</dt><dd id="cur-sleep-segment">operations ${first}–${last} · ${to < from ? 'no foreground attempt' : `attempts ${from}–${to}`}</dd>
+    <dt>Operational notes</dt><dd>${digest(notes.base_sha256)} → ${digest(notes.published_sha256)}${notes.cursor_before === null ? '' : ` · cursor ${notes.cursor_before}`}</dd>
+    <dt>Pinned inputs</dt><dd>${digest(sleep.pinned_inputs_sha256)}</dd>
+    ${tokens ? html`<dt>Wake tokens</dt><dd>foreground ${count(tokens.wake_foreground_tokens)}${tokens.wake_usage_complete ? '' : ' (incomplete)'}</dd>
     <dt>Sleep tokens</dt><dd>${count(tokens.sleep_tokens)} · ${plural(tokens.sleep_attempts, 'attempt')} · ${plural(tokens.sleep_retries, 'retry')} · ${plural(tokens.sleep_rejections, 'rejection')}${tokens.sleep_usage_complete ? '' : ' · incomplete'}</dd>
-    <dt>RSI Tax</dt><dd>${ratio(tokens.rsi_tax_ratio)} of a ${ratio(tokens.rsi_tax_limit_ratio)} limit · budget ${count(tokens.rsi_tax_budget_tokens)} tokens · ${tokens.rsi_tax_within_budget ? 'within budget' : 'not within budget'}</dd>
-    <dt>Wake error-token density</dt><dd id="cur-sleep-density">${density.complete ? `${ratio(density.density_ratio)} · ${count(density.error_tokens)} / ${count(density.foreground_prompt_tokens)} tokens` : `incomplete · ${density.incomplete_reasons.join('; ') || 'no reason recorded'}`} · trigger ${ratio(density.trigger_threshold)} ${density.compaction_trigger_fired ? 'fired' : 'not fired'}</dd>
-    <dt>Spend</dt><dd>${spend.spent_usd === null ? 'unrecorded' : usd2(spend.spent_usd)} · ${spend.settlement_state}${spend.spend_complete ? '' : ' · unsettled'}${spend.authorization_id ? ` · authorization ${spend.authorization_id}` : ''}${spend.reservation_key ? ` · envelope ${spend.reservation_key}` : ''}</dd></dl>`;
+    <dt>RSI Tax</dt><dd>budget ${count(tokens.rsi_tax_budget_tokens)} tokens of a ${ratio(tokens.rsi_tax_limit_ratio)} limit</dd>`
+      : html`<dt>Tokens</dt><dd>none: refused before Sleep began</dd>`}
+    <dt>Ran</dt><dd>${wall(sleep.started_wall)} → ${wall(sleep.ended_wall)}</dd></dl>`;
 }
 
 function Stat({name, children, id}) {

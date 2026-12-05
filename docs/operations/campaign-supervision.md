@@ -29,55 +29,72 @@ spending or new admission. General unattended operation remains unqualified.
 
 ```mermaid
 flowchart TB
-  accTitle: Supervised processes, input custody and credentials of one campaign run
-  accDescr: The guardian launches each child in its own process group. The custodian, gateway and keep-awake process are supervised. The viewer and the optional curator runner are not, and their exit never stops play. The custodian runs the driver and owns the game and the single input writer. It starts the player host, which owns its MCP child. The route key passes from the guardian through the custodian environment to the player host. The curator runner resolves its own key for its model proxy, and the sandboxed curator host gets only a revocable proxy token. No key reaches the game, MCP, gateway, keep-awake or viewer. When spend-authorization/1 is attached, the custodian starts and settles player and reflection slices, the curator runner starts its slice, registers proxies, writes spend-close.json and settles, and the guardian supplies a missing spend-close.json and settles after runner teardown.
+  accTitle: Supervised processes, input custody and spend of one campaign run
+  accDescr: The guardian runs the gateway and the loopback spend broker as threads of its own process and launches each child in its own process group. The custodian and keep-awake process are supervised. The viewer and the optional curator runner are not, and their exit never stops play. The custodian runs the driver and owns the game and the single input writer. It starts the player host, which owns its MCP child. Only the spend broker holds provider keys. The guardian issues scoped capability URLs, never a raw key, for the player and reflection lanes through the custodian, for the curator runner, and for Sleep. Every model request goes through the broker, which holds and settles it against the one shared rolling spend-authorization/2 envelope. No process starts or settles a per-lane slice. Pause revokes every capability.
   U["Operator"] -->|"Pause with a reason"| W
-  U -->|"Signal"| G["Guardian, campaign_supervision.py<br/>Custody deadline, Pause receipt, owned cleanup"]
+  U -->|"Signal"| G
+  subgraph GP["Guardian process, campaign_supervision.py"]
+    G["Guardian<br/>Custody deadline, Pause receipt, owned cleanup"]
+    W["Gateway thread, campaign_watch.py<br/>Page, passive reads, Pause"]
+    B["Spend broker thread, spend_broker.py<br/>Holds the provider keys"]
+  end
   subgraph S["Supervised run: loss of any part ends it"]
-    C["Custodian and driver, campaign_run.py<br/>Own group, single input writer, original limits"]
-    W["Gateway, campaign_watch.py<br/>Own group"]
+    C["Custodian and driver, campaign_run.py<br/>Own group, single input writer"]
     K["Keep-awake, caffeinate<br/>Own group"]
     N["Game, OwnedTarget<br/>Own group"]
-    H["Player host<br/>Own group, uses the route key"]
+    H["Player host<br/>Own group, capability URL only"]
     M["stdio MCP adapter<br/>In the host's group"]
   end
   subgraph R["Not supervised: exit never stops play"]
     V["Viewer, harness.viewer<br/>Own group, read-only"]
-    L["Curator runner with its model proxy<br/>Own group, uses the curator key"]
-    X["Sandboxed curator host<br/>Own group, revocable proxy token only"]
+    L["Curator runner<br/>Own group, capability URL only"]
+    X["Sandboxed curator host<br/>Own group, capability URL only"]
   end
-  G -->|"Launches and closes,<br/>passes the route key"| C
-  G -->|"Launches and closes,<br/>receives its Pause datagram"| W
+  G -->|"Starts, revokes every<br/>capability on Pause"| B
+  G -->|"Launches and closes,<br/>passes player and reflection capabilities"| C
   G -->|"Launches and closes"| K
   G -->|"Launches and closes"| V
-  G -->|"Launches with --curator-runner,<br/>and closes"| L
+  G -->|"Launches with --curator-runner,<br/>passes the curator capability"| L
   W -->|"Verified Pause and passive reads"| C
   W -->|"Bounded view reads"| V
   C -->|"Inherited socket,<br/>the only automated input route"| N
-  C -->|"Starts per actor,<br/>passes the route key"| H
+  C -->|"Starts per actor,<br/>passes its capability"| H
   H -->|"Starts, sends sequential tool calls"| M
   M -.->|"HTTP with the actor's capability"| C
   L -->|"One session at a time"| X
-  D["Spend ledger, spend-authorization/1<br/>.runtime/spend-authorizations/ID/ledger.sqlite3"]
-  C -->|"Starts and settles player<br/>and reflection slices"| D
-  L -->|"Starts curator slice, registers proxies,<br/>writes spend-close.json and settles"| D
-  G -->|"Supplies a missing spend-close.json<br/>and settles after runner teardown"| D
+  H -->|"Model requests"| B
+  X -->|"Model requests"| B
+  D["Spend ledger, spend-authorization/2<br/>.runtime/spend-authorizations/ID/ledger.sqlite3"]
+  B -->|"Holds and settles each request<br/>in the shared rolling envelope"| D
 ```
 
 This diagram answers “Which process owns what in one supervised run, and which can
-spend or send input?” Boxes are processes (and the SQLite WAL spend ledger) and solid arrows are launches, calls or
-signals as labelled; the dashed arrow is the MCP adapter's call back into the
-custodian. When a package attaches `spend-authorization/2`, the custodian starts
-and settles the player and reflection slices, the curator runner starts its slice,
-registers each proxy session, seals `spend-close.json` and settles its slice, and
-the guardian supplies a missing `spend-close.json` and settles after confirming
-runner teardown or when the runner never launched. “Own group” is a process group of its own. The frames separate processes
-whose unexpected loss ends the run from those whose exit does not. Only the custodian
-sends automated game input. Two processes call a
-paid model: the player host with the route key, and the curator runner's proxy with its
-own key. The guardian and custodian only pass the route key on; the game, MCP adapter,
-gateway, keep-awake process, viewer and sandboxed curator host hold no key. The sections
-below own [launch](#freeze-launch-and-inspect) and [cleanup](#failure-and-owned-cleanup).
+spend or send input?” Boxes are processes, threads and the SQLite WAL spend ledger. Solid
+arrows are launches, calls or signals as labelled. The dashed arrow is the MCP adapter's
+call back into the custodian. “Own group” is a process group of its own. The frames
+separate the guardian's own process, the processes whose unexpected loss ends the run,
+and those whose exit does not. Only the custodian sends automated game input.
+
+Only the supervisor-owned [spend broker](../../tools/spend_broker.py) holds provider
+keys. The guardian resolves them from the environment or the mapped keychain items and
+pins each upstream origin and route. It issues scoped loopback capability URLs, never a
+key, to four lanes:
+
+- `player` and `reflection`, through the custodian (`ENACTIVE_CAMPAIGN_CAPABILITIES`) to
+  each player host;
+- `curator`, to the curator runner, whose sandboxed host uses it;
+- `sleep`, published in `private/sleep-broker-url` for the
+  [Sleep worker](curator-hosts.md#inter-session-sleep-consolidation).
+
+Every request takes a hold from the one shared rolling `spend-authorization/2` envelope
+and settles best-effort against it: the exact provider cost when reported, a token
+estimate when a stream was cut, otherwise a diagnosed `missing_usage` row. The envelope
+keeps the protected finish-up reserve. No process starts or settles a per-lane slice, and
+no package carries its own spend limit. Pause revokes every capability at once. A broker
+that stops, or an envelope within `finish_up.grace_seconds` of expiry, requests an orderly
+finish-up. The game, MCP adapter, player and curator hosts, gateway, keep-awake process
+and viewer hold no key. The sections below own [launch](#freeze-launch-and-inspect) and
+[cleanup](#failure-and-owned-cleanup).
 
 ## Freeze, launch and inspect
 
@@ -90,9 +107,9 @@ below own [launch](#freeze-launch-and-inspect) and [cleanup](#failure-and-owned-
 2. Supply the selected route's credential: export its environment variable, or
    map it to your own keychain item in the git-ignored `.runtime/credentials.json`
    ([setup](../setup.md#install-the-generic-gameplay-host)). The supervisor reads a mapped
-   item with `security find-generic-password` only when the variable is unset,
-   and passes the value only to the custodian; gateway and keep-awake children
-   receive executable lookup and locale. No global permission entry is installed.
+   item with `security find-generic-password` only when the variable is unset, and
+   gives the value only to its own spend broker; every child receives capability URLs,
+   executable lookup and locale, never a key. No global permission entry is installed.
 3. Invoke from the selected checkout through engineering command permissions:
 
    ```sh
@@ -122,9 +139,9 @@ below own [launch](#freeze-launch-and-inspect) and [cleanup](#failure-and-owned-
    ([`tools/curator_host/live_runner.py`](../../tools/curator_host/live_runner.py) states its fields).
    The supervisor then creates `curator-read.lock` and the runner's directory
    `curator-runner/` in the run directory before the custodian starts, and starts the
-   runner after the custodian as an unsupervised child, without the route credential:
-   its environment is the gateway's and `HOME`, so it resolves its own provider key
-   from the keychain item mapped in `.runtime/credentials.json`.
+   runner after the custodian as an unsupervised child with no provider key: the
+   broker holds the curator routes' keys, and the runner receives only the `curator`
+   capability URL (`ENACTIVE_CURATOR_BROKER_URL`).
    A package that sets [`live_knowledge_updates`](campaign-run.md#live-knowledge-updates)
    receives the versions the runner leaves in `curator-runner/delivered/`.
    Without the option neither is created. With it, a package that already holds either
@@ -202,8 +219,9 @@ game's clock. Apply save/reload/exit criteria in their separately frozen lane.
 
 | Artifact | Current version and meaning |
 | --- | --- |
-| `watch-start.json` | `campaign-watch-start/5`; exclusive reservation before children, binding session/source, manifest SHA256, wall/monotonic start and the planned `viewer_port`, which the gateway must match. Prior/partial markers refuse; never delete to rearm. |
-| `watch-terminal.json` | `campaign-watch-terminal/5`; reason, `pause_reason` (`loop`, `fault`, `spend`, `other` or `unspecified`; null when the owner did not press Pause), the Pause clock and whether the custodian's reply was forwarded, exact children (the viewer with its pid, port and `supervised: false`, or its launch error), bounded cleanup and custodian disposition as separate facts. |
+| `watch-start.json` | `campaign-watch-start/5`, exactly `{schema, session, claim_id, manifest_sha256, viewer_port, source_commit}`: the exclusive reservation before any child, binding the session, the lineage launch claim, the manifest digest, the planned `viewer_port` (which the gateway must match) and the source commit, published as one complete file. A prior or partial marker refuses; never delete one to rearm. |
+| `watch-terminal.json` | `campaign-watch-terminal/5`, exactly `{schema, session, claim_id, manifest_sha256, outcome, ended_at, receipt_sha256, receipt_ref, pause_requested, reason}`. `outcome` is `completed`, `orderly_stop`, `failed_pre_actor`, `failed_post_actor`, `paused` or `cancelled_starting`; `receipt_sha256` and `receipt_ref` bind the custodian's `campaign-receipt/9` when there is one. Only `completed` and `orderly_stop` may advance the lineage head; `paused` leaves the session permanently terminal. |
+| `private/sleep-broker-url` | The `sleep` lane's capability URL, published for the Sleep worker while the broker serves and removed at teardown. |
 | `viewer-stdout.txt`, `viewer-stderr.txt` | The viewer's own output, created exclusively by the supervisor; diagnostics only. |
 | `curator-read.lock`, `curator-runner/` | Only with `--curator-runner`: the read admission lock, created before the custodian and never replaced, and the runner's own directory (its record, status file and output, `stdout.txt`, `stderr.txt` and, for a package with live knowledge updates, the exported versions under `delivered/`). `watch-terminal.json` records the runner as `curator_runner` with `supervised: false`, or its launch error, and its cleanup with `exited_before_teardown`, `snapshots_removed` and, when the wait expired, `grace_expired: true`. |
 

@@ -9,12 +9,21 @@ from the whole record. A full pass is deterministic: the same run, binding and
 source is not yet durable (and every later operation) waits for a later pass; nothing is
 recorded for it and no earlier row is ever rewritten.
 
+A live pass costs the delta, not the history, in what it reads from the run and what it
+writes: it reads one store page of operations and changes, and only the bytes each host
+trace appended since the record's cursor for it. An `evict_source` change amends only the
+step's frame availability. When nothing a derived row depends on moved (an idle or
+eviction-only pass) no derived row is touched; otherwise the derivation runs over the
+stored record and writes only the rows that differ. The derivation itself still reads the
+stored steps and decoded host events (the guarded clock confirms a reading by its
+successor, and the metrics are whole-run aggregates); it never re-reads the run's files.
+
 A binding that returns a reader name the core uses itself is refused; the core's own
 readers are `frame` (the normalised frame reading), `input`, `game_time` and `map_change`.
 """
 from __future__ import annotations
 
-from dataclasses import replace as replace_row
+from dataclasses import asdict, replace as replace_row
 import hashlib
 import os
 from pathlib import Path
@@ -32,8 +41,10 @@ from .host import HostFacts, host_events, host_facts, seq_resolver
 from .metrics import compute_metrics
 from .lineage import DAY_METRIC, ELAPSED_METRIC, KNOWLEDGE_METRIC, METRIC as LINEAGE_METRIC
 LINEAGE_METRICS = (LINEAGE_METRIC, ELAPSED_METRIC, DAY_METRIC, KNOWLEDGE_METRIC)
-from .records import EvaluationError, EventRow, MetricRow, ReadingRow, RecordWriter, StepRow, record_path
-from .sources import CURRENT_INPUTS, RunInputs, read_bound_knowledge, read_manifest, read_run, run_name
+from .records import (PRESERVED, EvaluationError, EventRow, MetricRow, ReadingRow, RecordWriter, StepRow, dumps,
+    record_path)
+from .sources import (CURRENT_INPUTS, HostCursor, HostEvent, RunInputs, list_actor_dirs, read_bound_knowledge,
+    read_host_tail, read_manifest, read_run, run_name)
 
 
 def _frame_matches(png: Path, sha256: str | None) -> bool:
@@ -41,32 +52,34 @@ def _frame_matches(png: Path, sha256: str | None) -> bool:
         return hashlib.file_digest(stream, 'sha256').hexdigest() == sha256
 
 
-def _read_new_steps(inputs: RunInputs, binding: Binding, known: list[StepRow], facts) -> tuple[list[StepRow], list[ReadingRow]]:
-    previous = next((s for s in reversed(known) if s.source_id is not None), None)
+def _read_new_steps(inputs: RunInputs, binding: Binding, last: StepRow | None, previous: StepRow | None,
+                    facts) -> tuple[list[StepRow], list[ReadingRow]]:
+    """The steps and readings of the operations after `last`; `previous` is the last recorded step with a frame."""
     previous_sha = previous.frame_sha256 if previous else None
     previous_png = inputs.run_dir / 'sources' / f'{previous.source_id}.png' if previous else None
-    last_seq = known[-1].seq if known else 0
-    decisions = known[-1].decision if known and known[-1].decision is not None else 0
+    last_seq = last.seq if last else 0
+    decisions = last.decision if last and last.decision is not None else 0
     steps, readings = [], []
     for op in inputs.operations:
         if op.seq <= last_seq:
             continue
         frame, frame_abstain = None, None
+        frame_state = None if op.source_id is None else 'retained'
         if op.source_id is None:
             frame_abstain = 'no_frame'
         elif op.source_id in inputs.evicted or op.frame_state == 'evicted':
-            frame_abstain = 'evicted'
+            frame_abstain = frame_state = 'evicted'
         elif op.png is None:
-            frame_abstain = 'missing'
+            frame_abstain = frame_state = 'missing'
         else:
             try:
                 if _frame_matches(op.png, op.sha256):
                     frame = binding.read_frame(op.png)
                 else:
-                    frame_abstain = 'frame_integrity'
+                    frame_abstain, frame_state = 'frame_integrity', 'missing'
             except FileNotFoundError:
-                frame_abstain = ('evicted' if committed_source_state(inputs.run_dir, op.source_id) == 'evicted'
-                                else 'missing')
+                frame_abstain = frame_state = ('evicted' if committed_source_state(inputs.run_dir, op.source_id) == 'evicted'
+                                               else 'missing')
             except Exception as exc:
                 raise EvaluationError(f'{op.png}: binding {binding.binding_id} raised {type(exc).__name__}: {exc}') from exc
             for reading in frame.readings if frame else ():
@@ -79,7 +92,7 @@ def _read_new_steps(inputs: RunInputs, binding: Binding, known: list[StepRow], f
         decision = decisions
         changed = None if op.sha256 is None or previous_sha is None else op.sha256 != previous_sha
         steps.append(StepRow(op.seq, op.operation_id, op.actor, op.kind, op.created_wall, decision, tokens, dollars,
-            None, frame.mode if frame else NO_FRAME.mode, op.source_id, op.sha256, changed))
+            None, frame.mode if frame else NO_FRAME.mode, op.source_id, op.sha256, changed, frame_state))
         readings.append(ReadingRow(op.seq, READER_FRAME, binding.binding_version,
             frame_summary(frame) if frame else None, None, frame_abstain))
         for reading in frame.readings if frame else ():
@@ -99,6 +112,55 @@ def _read_new_steps(inputs: RunInputs, binding: Binding, known: list[StepRow], f
         if op.source_id is not None:
             previous_sha, previous_png = op.sha256, op.png
     return steps, readings
+
+
+def advance_host_traces(writer: RecordWriter, inputs: RunInputs) -> tuple[int, dict[str, HostEvent]]:
+    """Decode only the bytes appended to each actor's host trace since the record's cursor for it, and record the
+    new events and cursors in the pass's transaction. A trace whose size equals its cursor is not opened. Returns the
+    number of newly recorded events and each trace's unterminated provisional tail event (read again on the next
+    pass, never recorded)."""
+    cursors = writer.host_cursors()
+    new, provisional = 0, {}
+    for name in list_actor_dirs(inputs.run_dir):
+        trace = inputs.run_dir / 'actors' / name / 'host.jsonl'
+        if not trace.is_file():
+            continue
+        actor, offset, line, count = cursors.get(name, (None, 0, 0, 0))
+        size = trace.stat().st_size
+        if name in cursors and size == offset:
+            continue
+        cursor = HostCursor(offset, line, count, actor)
+        with trace.open('rb') as stream:
+            tail = read_host_tail(stream, str(trace), name, cursor, session=inputs.manifest.get('session'),
+                                  purposes=writer.purposes(name), size=size)
+        if tail.cursor.actor != name and (tail.cursor.count or tail.provisional is not None):
+            raise EvaluationError(f'{trace}: actor differs from its directory')
+        if tail.provisional is not None:
+            provisional[name] = tail.provisional
+        if tail.events or tail.cursor != cursor or name not in cursors:
+            writer.append_host(name, tail.cursor.actor, tail.cursor.offset, tail.cursor.line, tail.cursor.count,
+                               [(e.line, e.actor, e.type, e.wall, e.monotonic_ms, e.fields) for e in tail.events])
+            new += len(tail.events)
+    return new, provisional
+
+
+def load_host_traces(writer: RecordWriter, inputs: RunInputs,
+                     provisional: Mapping[str, HostEvent]) -> tuple[tuple[str, ...], dict[str, tuple[HostEvent, ...]]]:
+    """Every recorded host event, per actor in actor order, followed by that trace's provisional tail event."""
+    actors, host = [], {}
+    for name in list_actor_dirs(inputs.run_dir):
+        events = [HostEvent(actor, line, kind, wall, ms, fields) for line, actor, kind, wall, ms, fields in writer.host_rows(name)]
+        if name in provisional:
+            events.append(provisional[name])
+        if events:
+            host[name] = tuple(events)
+            actors.append(name)
+    return tuple(actors), host
+
+
+def _provisional_signature(provisional: Mapping[str, HostEvent]) -> dict:
+    return {name: [event.line, hashlib.sha256(dumps(event.fields).encode()).hexdigest()]
+            for name, event in sorted(provisional.items())}
 
 
 def _read_opening_knowledge(run_dir: Path, manifest: dict) -> tuple[str | None, str | None]:
@@ -199,7 +261,8 @@ def evaluate(run_dir: Path, binding: Binding, root: Path, memory_store: Path | N
         finally:
             connection.close()
     inputs = read_run(Path(run_dir), memory_path=memory_store, digests=state == 'final',
-                      after_seq=after_seq, change_cursor=change_cursor, one_page=state == 'live')
+                      after_seq=after_seq, change_cursor=change_cursor, one_page=state == 'live',
+                      read_hosts=state != 'live')
     return _evaluate_inputs(inputs, binding, root, memory_store, replace, after_seq, arm=arm,
         external=external, created_wall=created_wall, state=state,
         opening_knowledge=_read_opening_knowledge(inputs.run_dir, inputs.manifest), change_cursor=change_cursor)
@@ -239,23 +302,36 @@ def _evaluate_inputs(inputs, binding, root, memory_store, replace, after_seq, *,
         with writer.transaction():
             if incremental and recorded.get('change_cursor', 0) != change_cursor:
                 raise EvaluationError(f'{final}: concurrent evaluation pass advanced the change cursor')
-            previous = [EventRow(row['seq_start'], row['seq_end'], row['kind'], row['source'], row['confidence'],
-                                 row['payload']) for row in writer.events()
-                        if row['payload'].get('operation_id') and row['kind'] in ('handoff', 'custody_stop')]
             custody = dict(recorded.get('custody') or {}) if incremental else {}
             receipts = [r for op in inputs.operations for r in op.receipts]
             custody['receipts'] = custody.get('receipts', 0) + len(receipts)
             custody['uncertain'] = custody.get('uncertain', 0) + sum(map(receipt_uncertain, receipts))
             external = {'custody': custody, **(external or {})}
-            if inputs.evicted:
-                writer.mark_evicted(inputs.evicted)
-            known = writer.steps()
-            steps, readings = _read_new_steps(inputs, binding, known, facts)
-            writer.append_steps(steps, readings)
-            derived = _derive(writer, inputs, binding, facts, external, digests=state == 'final',
-                              opening_knowledge=opening_knowledge, extra_event_deriver=extra_event_deriver,
-                              extend_metrics=extend_metrics, extend_facts=extend_facts, previous_operations=previous)
-            writer.set_metadata(dict(last_seq=inputs.last_seq or after_seq or 0,
+            # A live record keeps each trace's decoded prefix: only appended bytes are read (`advance_host_traces`).
+            new_host, provisional = advance_host_traces(writer, inputs) if state == 'live' else (0, {})
+            writer.amend_evicted(inputs.evicted)   # availability only: no derived row depends on it
+            last = writer.last_step()
+            fresh = any(op.seq > (last.seq if last else 0) for op in inputs.operations)
+            signature = None if state != 'live' else dumps(dict(
+                provisional=_provisional_signature(provisional), end=asdict(inputs.end), custody=custody,
+                preserved=writer.connection.execute(f'SELECT COALESCE(MAX(id),0) FROM events WHERE {PRESERVED}').fetchone()[0]))
+            if incremental and not fresh and not new_host and recorded.get('derived_signature') == signature:
+                # Nothing a derived row depends on moved (an idle or eviction-only pass): no derived row is touched.
+                derived = dict(first_in_play_seq=recorded.get('first_in_play_seq'))
+            else:
+                if state == 'live':
+                    actors, host = load_host_traces(writer, inputs, provisional)
+                    inputs = replace_row(inputs, actors=actors, host=host)
+                    facts = build_host_facts(inputs.actors, inputs.host)
+                previous = [EventRow(row['seq_start'], row['seq_end'], row['kind'], row['source'], row['confidence'],
+                                     row['payload']) for row in writer.events()
+                            if row['payload'].get('operation_id') and row['kind'] in ('handoff', 'custody_stop')]
+                steps, readings = _read_new_steps(inputs, binding, last, writer.last_step(with_frame=True), facts)
+                writer.append_steps(steps, readings)
+                derived = _derive(writer, inputs, binding, facts, external, digests=state == 'final',
+                                  opening_knowledge=opening_knowledge, extra_event_deriver=extra_event_deriver,
+                                  extend_metrics=extend_metrics, extend_facts=extend_facts, previous_operations=previous)
+            writer.set_metadata(dict(derived_signature=signature, last_seq=inputs.last_seq or after_seq or 0,
                 op_cursor=inputs.last_seq or after_seq or 0, change_cursor=inputs.change_cursor,
                 settled_through=inputs.settled_through, terminal_only=inputs.terminal_only,
                 outcome=inputs.end.outcome, finish_up=inputs.end.finish_up, custody=custody,

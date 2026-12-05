@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import json
 from pathlib import Path
 
-from harness.evaluation.core.probes import ProbeError, episodes as validate_episodes
+from harness.evaluation.core.probes import ProbeError, _episode_rows, episodes as validate_episodes
 from harness.trace.snapshot import committed_source_state
 from harness.trace.sidecar import INDEX_SCHEMA, ManifestError, validate
 
@@ -27,8 +27,47 @@ class FrameSources:
     sleep_consolidation: Path | None = None  # one Sleep consolidation receipt, shown only for a run in its closed Wake range
     curator_drafts: tuple[tuple[str, Path], ...] = ()
     #: Sealed `probe-episodes/1` documents already decoded to structured anchors by the historical reader, which
-    #: the viewer may not import; the caller that may import it supplies them, and they show beside the live ones.
+    #: the viewer may not import; `--sealed-episodes FILE` supplies them (`read_sealed_episodes`), shown beside
+    #: the live ones.
     sealed_episodes: tuple[dict, ...] = ()
+
+
+#: The derived inspection record `python -m harness.historical.probes --out FILE` writes: the tracked sealed
+#: `probe-episodes/1` documents, already decoded by the isolated historical reader to the structured
+#: `{run, actor, frame, text}` anchors the live `probe-episodes/2` route serves. The viewer never decodes `/1` itself.
+SEALED_EPISODES_SCHEMA = 'sealed-probe-episodes/1'
+SEALED_SOURCE_SCHEMA = 'probe-episodes/1'
+
+
+def _sealed_anchor(anchor, where):
+    if (not isinstance(anchor, dict) or set(anchor) != {'run', 'actor', 'frame', 'text'}
+            or not all(isinstance(anchor[key], str) and anchor[key] for key in ('run', 'actor'))
+            or not all(anchor[key] is None or isinstance(anchor[key], str) for key in ('frame', 'text'))):
+        raise ProbeError(f'{where}: expected a decoded run, actor, frame and text')
+
+
+def read_sealed_episodes(path: Path) -> tuple[dict, ...]:
+    """The decoded sealed lineages of one `sealed-probe-episodes/1` file, each checked to the structured anchor shape;
+    any other file, version or shape is refused whole (a ValueError), never shown half-read."""
+    from .curator import read_file
+    state, _, data = read_file(path)
+    if state != 'available':
+        raise ValueError(f'{path}: {state}')
+    try:
+        value = json.loads(data)
+    except (ValueError, RecursionError) as exc:
+        raise ValueError(f'{path}: malformed JSON') from exc
+    documents = value.get('documents') if isinstance(value, dict) else None
+    if not isinstance(value, dict) or value.get('schema') != SEALED_EPISODES_SCHEMA or not isinstance(documents, list):
+        raise ValueError(f'{path}: expected {SEALED_EPISODES_SCHEMA}')
+    for index, document in enumerate(documents):
+        if not isinstance(document, dict) or document.get('schema') != SEALED_SOURCE_SCHEMA:
+            raise ValueError(f'{path}: documents[{index}]: expected a decoded {SEALED_SOURCE_SCHEMA} document')
+        try:
+            _episode_rows(document, _sealed_anchor)
+        except ProbeError as exc:
+            raise ValueError(f'{path}: documents[{index}]: {exc}') from exc
+    return tuple(documents)
 
 
 def read_json(root: Path, *parts: str):

@@ -264,6 +264,45 @@ def test_an_unreadable_store_marks_its_anchors_and_leaves_the_routes_up(frame, m
     assert served['needed']['available'] is False and served['needed']['reason'] == 'record_unavailable'
 
 
+def test_the_viewer_launcher_decodes_the_tracked_sealed_episodes_and_serves_them(tmp_path, monkeypatch):
+    """Pass 4 #11: the historical reader decodes the tracked sealed `probe-episodes/1` document
+    (`python -m harness.historical.probes --out FILE`) and `python -m harness.viewer --sealed-episodes FILE` passes it to
+    the frame, so the recorded view lists lineage 397 on its episode route. The viewer never imports that reader."""
+    from harness.historical import probes
+    from harness.viewer import __main__ as command
+    decoded = tmp_path / 'sealed.json'
+    assert probes.main(['--out', str(decoded)]) == 0
+    assert json.loads(decoded.read_text())['schema'] == 'sealed-probe-episodes/1'
+    seen = {}
+    monkeypatch.setattr(command, 'create_app', lambda catalog, evaluator, **options: seen.update(options, catalog=catalog))
+    monkeypatch.setattr(command.uvicorn, 'run', lambda *a, **k: None)
+    assert command.main(['--root', str(tmp_path / 'none'), '--recorded-page', '--sealed-episodes', str(decoded)]) == 0
+    sealed = seen['frame_sources'].sealed_episodes
+    assert sealed == probes.sealed_documents()
+    assert [e['id'] for e in sealed[0]['episodes']] == ['batteries', 'fishing-rod', 'rations', 'roof-tank']
+    client = TestClient(create_app(Catalog(tmp_path / 'none', data_dir=tmp_path), frame_sources=seen['frame_sources'],
+                                   recorded_page=True))
+    lineages = client.get('/api/view/archive/episodes').json()['lineages']
+    assert [lineage['lineage'] for lineage in lineages] == ['397'] and len(lineages[0]['episodes']) == 4
+    observed = lineages[0]['episodes'][0]['observed']
+    assert (observed['run'], observed['actor']) == ('sd1a1', '001')
+    assert command.main(['--root', str(tmp_path / 'none')]) == 0 and seen['frame_sources'].sealed_episodes == ()
+    # Another version, a raw sealed `/1` document or an undecoded anchor refuses the launch, never a half-read lineage.
+    raw = json.loads((DATA_ROOT / 'evaluation' / 'probes' / '397' / 'episodes.json').read_text())
+    good = json.loads(decoded.read_text())
+    for bad in (dict(good, schema='sealed-probe-episodes/2'), raw, dict(good, documents=[raw]),
+                dict(good, documents=[dict(good['documents'][0], schema='probe-episodes/2')])):
+        decoded.write_text(json.dumps(bad))
+        with pytest.raises(SystemExit):
+            command.main(['--root', str(tmp_path / 'none'), '--sealed-episodes', str(decoded)])
+    # An altered tracked document is refused by the historical reader itself.
+    altered = tmp_path / 'probes' / '397'
+    altered.mkdir(parents=True)
+    (altered / 'episodes.json').write_text((DATA_ROOT / 'evaluation' / 'probes' / '397' / 'episodes.json').read_text() + ' ')
+    with pytest.raises(SystemExit):
+        probes.main(['--out', str(decoded), '--root', str(tmp_path / 'probes')])
+
+
 def test_the_tracked_data_follows_the_shapes_the_frame_reads(tmp_path):
     """The tracked #397 index validates, and its sealed `probe-episodes/1` document, decoded by the historical reader
     to the same structured anchors, shows beside live ones; with no evidence in the catalog every anchor is

@@ -311,6 +311,36 @@ def test_runs_summarise_facts_outcome_and_versions(archive):
     assert died['decisions'] == 13 and died['dollars'] == pytest.approx(0.14)
 
 
+def test_steps_state_typed_frame_availability_and_amend_a_frame_evicted_after_it_was_loaded(tmp_path):
+    """Pass 4 #9b: a step names its frame `retained`, `evicted` or `missing`, and an `evict_source` change settled after a
+    page was loaded reaches that page through `frame-amendments`, so Watch shows an evicted frame as evicted."""
+    from tests.test_evaluation_core import long_live_run
+    run, a = long_live_run(tmp_path / 'runs' / 'live', 6)
+    root = tmp_path / 'root'
+    evaluate(run.directory, FakeBinding(), root, created_wall=1.0, state='live')
+    client = TestClient(create_app(Catalog(root, (tmp_path / 'runs',), data_dir=data_directory(tmp_path))))
+    url = f'/api/view/run/{SESSION}'
+    loaded = client.get(f'{url}/steps').json()
+    assert [s['frame_availability'] for s in loaded['items']] == ['retained'] * 6 and loaded['amended_through'] == 0
+    assert client.get(f'{url}/frame-amendments?after=0').json() == dict(schema=API, items=[], limit=100, amended_through=0, next=None)
+    first = loaded['items'][0]
+    assert client.get(f'{url}/frame/{first["source_id"]}').status_code == 200
+    free = iter([0])
+    assert run.store.evict_oldest_unpinned(BASE + 10**6, needed_bytes=1, max_batch=1,
+                                           free_bytes_fn=lambda _path: next(free, 10**12))['evicted_count'] == 1
+    evaluate(run.directory, FakeBinding(), root, after_seq=6, state='live')   # the viewer's next live pass
+    amended = client.get(f'{url}/frame-amendments?after={loaded["amended_through"]}').json()
+    assert amended['items'] == [dict(amended=1, seq=first['seq'], source_id=first['source_id'], frame_availability='evicted')]
+    assert amended['amended_through'] == 1 and amended['next'] is None
+    assert client.get(f'{url}/frame-amendments?after=1').json()['items'] == []
+    assert client.get(f'{url}/steps').json()['items'][0]['frame_availability'] == 'evicted'
+    gone = client.get(f'{url}/frame/{first["source_id"]}')
+    assert gone.status_code == 404 and gone.json()['error'] == 'frame_evicted'      # typed, never a generic failure
+    for bad in ('after=-1', 'limit=0'):
+        assert client.get(f'{url}/frame-amendments?{bad}').status_code == 400
+    run.store.close()
+
+
 def test_limits_and_cursors_are_validated_and_paging_is_complete(archive):
     client, _, _ = archive
     steps = '/api/view/run/' + 'a' * 32 + '/steps'
@@ -329,7 +359,22 @@ def test_limits_and_cursors_are_validated_and_paging_is_complete(archive):
     assert seen == list(range(1, 15))
     first = client.get(steps).json()['items'][2]
     assert (first['seq'], first['decision'], first['mode'], first['game_time'], first['keys']) == (3, 2, 'in_play', 3600, ['key:j'])
-    assert set(first) == {'seq', 'decision', 'wall', 'kind', 'mode', 'game_time', 'source_id', 'frame_changed', 'dollars', 'keys'}
+    assert set(first) == {'seq', 'decision', 'wall', 'kind', 'mode', 'game_time', 'source_id', 'frame_changed', 'dollars', 'keys',
+                          'frame_availability'}
+    assert first['frame_availability'] == 'retained'
+    # Backward pages: the steps just before a cursor, in ascending order, with the extent to page on from.
+    back = client.get(f'{steps}?limit=5&before=12').json()
+    assert [item['seq'] for item in back['items']] == [7, 8, 9, 10, 11]
+    assert (back['previous'], back['next'], back['first_seq'], back['last_seq'], back['total']) == (7, 11, 1, 14, 14)
+    assert client.get(f'{steps}?limit=5&before=3').json()['previous'] is None
+    for bad in ('before=0', 'before=x'):
+        assert client.get(f'{steps}?{bad}').json()['error'] == 'bad_before', bad
+    # A frame link opens the page around its step, wherever it lies in the run.
+    framed = client.get(f'{steps}?limit=500').json()['items'][9]
+    around = client.get(f'{steps}?limit=4&source={framed["source_id"]}').json()['items']
+    assert framed['seq'] in [item['seq'] for item in around] and len(around) == 4
+    assert client.get(f'{steps}?source=' + 'a' * 32 + '-999').json()['error'] == 'unknown_frame'
+    assert client.get(f'{steps}?source=x/y').json()['error'] == 'bad_source_id'
     runs = client.get('/api/view/runs?limit=3').json()
     assert len(runs['items']) == 3 and runs['next'] == 3 and runs['total'] == 4
     assert client.get('/api/view/runs?limit=3&after=3').json()['next'] is None
@@ -1354,6 +1399,61 @@ def test_a_symlink_anywhere_on_the_way_to_a_trace_falls_back_to_the_record(missi
     assert body['source'] == 'evaluation_record' and body['requests'] and body['spend']['player_reported_usd'] is None
 
 
+def test_the_host_projection_reads_only_the_actor_that_grew_and_the_board_pages_from_its_index(tmp_path, monkeypatch):
+    """Pass 4 #8: when one actor's trace appends, the viewer reads only that actor's appended bytes (no other trace is
+    opened, nothing already decoded is re-read), and a Board page reads the commit index built once per projection."""
+    from harness.viewer import telemetry, working_state
+    run = Run(tmp_path / 'runs' / 'two')
+    first = run.actor()
+    for index in range(3):
+        run.step(first, 'input', [key('j')], F('in_play', 3600 + 60 * index))
+    second = run.actor()
+    run.step(second, 'input', [key('h')], F('in_play', 3900))
+    run.finish(close=False)
+    root = tmp_path / 'root'
+    evaluate(run.directory, FakeBinding(), root, created_wall=1.0, state='live')
+    client = TestClient(create_app(Catalog(root, (tmp_path / 'runs',), data_dir=data_directory(tmp_path))))
+    tails = []
+    real = telemetry.read_host_tail
+
+    def counted(stream, name, hint, cursor, **kwargs):
+        found = real(stream, name, hint, cursor, **kwargs)
+        tails.append((hint, cursor.offset, found.read_bytes))
+        return found
+
+    monkeypatch.setattr(telemetry, 'read_host_tail', counted)
+    url = f'/api/view/run/{SESSION}'
+    assert client.get(f'{url}/summary').json()['host_telemetry'] is not None
+    assert sorted(hint for hint, _, _ in tails) == [first, second] and all(offset == 0 for _, offset, _ in tails)
+    traces = {actor: run.directory / 'actors' / actor / 'host.jsonl' for actor in (first, second)}
+    sizes = {actor: path.stat().st_size for actor, path in traces.items()}
+    tails.clear()
+    client.get(f'{url}/summary')
+    client.get(f'{url}/telemetry')
+    assert tails == []                                         # nothing grew: no trace is opened
+    run.step(second, 'input', [key('k')], F('in_play', 3960))
+    run.finish(close=False)
+    assert traces[first].stat().st_size == sizes[first]
+    host = client.get(f'{url}/summary').json()['host_telemetry']
+    appended = traces[second].stat().st_size - sizes[second]
+    assert tails == [(second, sizes[second], appended)]        # the grown actor only, from its decoded offset
+    assert host['player_requests'] == 5                     # the new request is in the projection
+    # The Board commit index is built once per projection and reused by every Board page.
+    projection = telemetry.read(client.app.state.catalog.find(SESSION))
+    built = []
+    index = working_state.board_index
+
+    def tracked(host):
+        built.append(host.board_index is None)
+        return index(host)
+
+    monkeypatch.setattr(working_state, 'board_index', tracked)
+    for _ in range(3):
+        assert client.get(f'{url}/working-state?commit_limit=2').status_code == 200
+    assert built == [True, False, False] and projection.board_index is not None
+    run.store.close()
+
+
 def test_a_trace_over_the_input_limit_falls_back_to_the_record_without_being_read_whole(mission, monkeypatch):
     from harness.evaluation.core.sources import MAX_JSON_FILE_BYTES
     from harness.viewer import curator, telemetry
@@ -1363,7 +1463,7 @@ def test_a_trace_over_the_input_limit_falls_back_to_the_record_without_being_rea
     with trace.open('ab') as stream:      # one long line, under the parser's own 64 MiB line bound
         stream.write(b'{"type":"tool-start","pad":"' + b'x' * (MAX_JSON_FILE_BYTES - size) + b'"}\n')
     assert trace.stat().st_size > MAX_JSON_FILE_BYTES
-    monkeypatch.setattr(telemetry, 'read_host', lambda *a, **k: pytest.fail('an oversized trace was parsed'))
+    monkeypatch.setattr(telemetry, 'read_host_tail', lambda *a, **k: pytest.fail('an oversized trace was parsed'))
     for route, source in (('feed', 'evaluation_record'), ('telemetry', 'evaluation_record')):
         response = client.get(f'/api/view/run/mission/{route}')
         assert response.status_code == 200 and response.json()['source'] == source
@@ -1487,31 +1587,74 @@ def test_curator_spend_is_unknown_and_never_zero_where_nothing_can_be_read(missi
     assert get() is None
 
 
-def sleep_receipt(sessions=(SESSION,), **changes) -> dict:
-    value = dict(schema='sleep-consolidation/1', sleep_id='c' * 32, world='w', lineage='l', lineage_key='k',
-        wake_range=dict(sessions=list(sessions), admissions=list(range(1, len(sessions) + 1)), first_session=sessions[0],
-                        last_session=sessions[-1], non_overlapping=True),
-        disposition='published', reason=None,
-        provenance=dict(lineage_head_before_sha256='1' * 64, lineage_head_after_sha256='2' * 64, operational_notes_before_sha256='3' * 64,
-            operational_notes_after_sha256=None, frozen_manifest_before_sha256='5' * 64, frozen_manifest_after_sha256='5' * 64,
-            frozen_manifest_unchanged=True),
-        tokens=dict(wake_foreground_tokens=1000, wake_reflection_tokens=200, wake_curator_tokens=300, wake_usage_complete=True,
-            wake_reflection_usage_complete=True, wake_curator_usage_complete=True,
-            sleep_tokens=40, sleep_attempts=2, sleep_retries=1, sleep_rejections=0, sleep_usage_complete=True,
-            rsi_tax_budget_tokens=75, rsi_tax_ratio=0.03, rsi_tax_limit_ratio=0.05, rsi_tax_within_budget=True),
-        wake_error_density=dict(complete=True, incomplete_reasons=[], error_tokens=10, foreground_prompt_tokens=400, density_ratio=0.025,
-            trigger_threshold=0.05, compaction_trigger_fired=False, actors_measured=1),
-        spend=dict(authorization_id='auth-1', reservation_key='res-1', lane='sleep', settlement_state='settled', cap_usd='1',
-            spent_usd='0.36140535', spend_complete=True),
-        gate=dict(passed=True), started_wall=1.0, ended_wall=2.0)
+def real_sleep_summaries(tmp_path: Path) -> tuple[dict, dict]:
+    """Two `sleep-consolidation/2` summaries written by the real `tools/curator_host/sleep.py` against a real store and
+    lineage: one published, and one refused before Sleep began because its launch claim was superseded."""
+    from tests.test_sleep_consolidation import Fixture
+    (tmp_path / 'sleep').mkdir()
+    fixture = Fixture(tmp_path / 'sleep')
+    try:
+        worker = fixture.worker()
+        segment = worker.claim_segment()
+        published = worker.consolidate(segment, candidate=fixture.candidate(worker, segment))
+        fixture.settle(2)
+        later = worker.claim_segment()
+        paused = fixture.tmp_path / '.runtime' / 'computer-sessions' / 'paused'
+        paused.mkdir(parents=True)
+        fixture.lineage.record_paused_terminal(paused, reason='operator pause')
+        refused = worker.consolidate(later, candidate={'not': 'notes'})
+    finally:
+        fixture.close()
+    return json.loads(json.dumps(published)), json.loads(json.dumps(refused))
+
+
+def sleep_receipt(session=SESSION, **changes) -> dict:
+    """A `sleep-consolidation/2` summary in exactly the shape the real Sleep worker writes, for this run's session."""
+    value = dict(schema='sleep-consolidation/2', sleep_id='c' * 32, session=session, lineage_key='k' * 64,
+        wake_segment=dict(segment_id='e' * 32, session=session, op_seq_range=[1, 11], attempt_range=[1, 12]),
+        notes_base=None, notes_cursor_before=0, disposition='published', reason=None, notes_sha256='4' * 64,
+        tokens=dict(sleep_tokens=40, sleep_attempts=2, sleep_retries=1, sleep_rejections=0, sleep_usage_complete=True,
+            wake_foreground_tokens=1000, wake_usage_complete=True, rsi_tax_budget_tokens=49, rsi_tax_limit_ratio=0.05),
+        started_wall=1.0, pinned_inputs_sha256='5' * 64, gate=dict(passed=True), ended_wall=2.0)
     return dict(value, **changes)
 
 
-def test_sleep_consolidation_is_shown_only_from_a_configured_receipt_in_this_runs_wake_range(mission, tmp_path):
+def test_a_real_sleep_consolidation_v2_summary_is_projected_for_its_own_session(mission, tmp_path):
+    """Summaries the real rolling Sleep worker writes (`sleep-consolidation/2`, `wake_segment`) are projected, not
+    rejected; the projection is shown only for the run whose session the closed Wake segment belongs to."""
+    client, _, _, _ = mission
+    published, refused = real_sleep_summaries(tmp_path)
+    assert published['schema'] == refused['schema'] == 'sleep-consolidation/2'
+    assert 'sleep_id' not in refused and refused['reason'] == 'claim_paused_terminal'
+    receipt = tmp_path / 'sleep-summary.json'
+    attached = TestClient(create_app(client.app.state.catalog, frame_sources=FrameSources(sleep_consolidation=receipt)))
+    get = lambda: attached.get('/api/view/run/mission/summary').json()['sleep_consolidation']
+    assert published['session'] == refused['session'] == SESSION      # the real worker ran over this run's session
+    receipt.write_text(json.dumps(published))                         # the worker's bytes, unmodified
+    segment = published['wake_segment']
+    assert get() == dict(source_status='available', sleep_id=published['sleep_id'], disposition='published', reason=None,
+        wake_segment=dict(segment_id=segment['segment_id'], session=SESSION, op_seq_range=[1, 11], attempt_range=[1, 12]),
+        notes=dict(base_sha256=None, cursor_before=0, published_sha256=published['notes_sha256']),
+        pinned_inputs_sha256=published['pinned_inputs_sha256'],
+        tokens={key: published['tokens'][key] for key in (
+            'wake_foreground_tokens', 'sleep_tokens', 'sleep_attempts', 'sleep_retries', 'sleep_rejections',
+            'rsi_tax_budget_tokens', 'wake_usage_complete', 'sleep_usage_complete', 'rsi_tax_limit_ratio')},
+        started_wall=published['started_wall'], ended_wall=published['ended_wall'])
+    receipt.write_text(json.dumps(refused))
+    shown = get()
+    assert (shown['source_status'], shown['sleep_id'], shown['disposition'], shown['reason'], shown['tokens'], shown['notes']) == (
+        'available', None, 'rejected', 'claim_paused_terminal', None, dict(base_sha256=None, cursor_before=None, published_sha256=None))
+    assert shown['wake_segment']['op_seq_range'] == refused['wake_segment']['op_seq_range'] == [12, 13]
+    other = 'f' * 32
+    receipt.write_text(json.dumps(dict(published, session=other, wake_segment=dict(segment, session=other))))
+    assert get()['source_status'] == 'other_run'
+
+
+def test_sleep_consolidation_is_shown_only_from_a_configured_summary_for_this_runs_wake_segment(mission, tmp_path):
     client, directory, _, _ = mission
     absent = client.get('/api/view/run/mission/summary').json()['sleep_consolidation']
-    assert absent == dict(source_status='not_configured', sleep_id=None, disposition=None, reason=None, wake_range=None, provenance=None,
-        tokens=None, wake_error_density=None, spend=None)
+    assert absent == dict(source_status='not_configured', sleep_id=None, disposition=None, reason=None, wake_segment=None, notes=None,
+        pinned_inputs_sha256=None, tokens=None, started_wall=None, ended_wall=None)
     assert 'boundary_grooming' not in client.get('/api/view/run/mission/summary').json()
     receipt = tmp_path / 'sleep-summary.json'
     attached = TestClient(create_app(client.app.state.catalog, frame_sources=FrameSources(sleep_consolidation=receipt)))
@@ -1519,52 +1662,45 @@ def test_sleep_consolidation_is_shown_only_from_a_configured_receipt_in_this_run
     assert get() == dict(absent, source_status='missing')
     (directory.parent / 'sleep-summary.json').write_text(json.dumps(sleep_receipt()))     # a neighbour is never looked for
     assert get() == dict(absent, source_status='missing')
-    receipt.write_text(json.dumps(sleep_receipt(sessions=('b' * 32, SESSION))))
+    receipt.write_text(json.dumps(sleep_receipt()))
     shown = get()
     assert shown == dict(source_status='available', sleep_id='c' * 32, disposition='published', reason=None,
-        wake_range=dict(sessions=['b' * 32, SESSION], admissions=[1, 2], first_session='b' * 32, last_session=SESSION, non_overlapping=True),
-        provenance=dict(lineage_head_before_sha256='1' * 64, lineage_head_after_sha256='2' * 64, operational_notes_before_sha256='3' * 64,
-            operational_notes_after_sha256=None, frozen_manifest_before_sha256='5' * 64, frozen_manifest_after_sha256='5' * 64,
-            frozen_manifest_unchanged=True),
-        tokens=dict(wake_foreground_tokens=1000, wake_reflection_tokens=200, wake_curator_tokens=300, wake_usage_complete=True,
-            wake_reflection_usage_complete=True, wake_curator_usage_complete=True,
-            sleep_tokens=40, sleep_attempts=2, sleep_retries=1, sleep_rejections=0, sleep_usage_complete=True,
-            rsi_tax_budget_tokens=75, rsi_tax_ratio=0.03, rsi_tax_limit_ratio=0.05, rsi_tax_within_budget=True),
-        wake_error_density=dict(complete=True, incomplete_reasons=[], error_tokens=10, foreground_prompt_tokens=400, density_ratio=0.025,
-            trigger_threshold=0.05, compaction_trigger_fired=False),
-        spend=dict(authorization_id='auth-1', reservation_key='res-1', lane='sleep', settlement_state='settled',
-            spent_usd='0.36140535', spend_complete=True))
+        wake_segment=dict(segment_id='e' * 32, session=SESSION, op_seq_range=[1, 11], attempt_range=[1, 12]),
+        notes=dict(base_sha256=None, cursor_before=0, published_sha256='4' * 64), pinned_inputs_sha256='5' * 64,
+        tokens=dict(wake_foreground_tokens=1000, wake_usage_complete=True, sleep_tokens=40, sleep_attempts=2, sleep_retries=1,
+            sleep_rejections=0, sleep_usage_complete=True, rsi_tax_budget_tokens=49, rsi_tax_limit_ratio=0.05),
+        started_wall=1.0, ended_wall=2.0)
     assert str(tmp_path) not in attached.get('/api/view/run/mission/summary').text
     curator = attached.get('/api/view/run/mission/curator').json()
     assert curator['sleep_consolidation'] == shown and 'grooming' not in curator
-    receipt.write_text(json.dumps(sleep_receipt(sessions=('d' * 32,))))        # a closed Wake range that excludes this run
+    receipt.write_text(json.dumps(sleep_receipt(session='d' * 32)))        # a closed Wake segment of another session
     assert get() == dict(absent, source_status='other_run')
-    # An incomplete Wake error density shows as incomplete and never fires the trigger.
-    incomplete = dict(sleep_receipt()['wake_error_density'], complete=False, incomplete_reasons=['x: missing_actor_trace'], density_ratio=None)
-    receipt.write_text(json.dumps(sleep_receipt(wake_error_density=incomplete)))
-    assert get()['wake_error_density'] == dict(complete=False, incomplete_reasons=['x: missing_actor_trace'], error_tokens=10,
-        foreground_prompt_tokens=400, density_ratio=None, trigger_threshold=0.05, compaction_trigger_fired=False)
+    # An empty attempt range (no foreground attempt closed in the segment) is still a closed segment.
+    receipt.write_text(json.dumps(sleep_receipt(wake_segment=dict(sleep_receipt()['wake_segment'], attempt_range=[13, 12]))))
+    assert get()['wake_segment']['attempt_range'] == [13, 12]
     base = sleep_receipt()
     def changed(**fields):
         return dict(base, **{key: dict(base[key], **value) if isinstance(value, dict) else value for key, value in fields.items()})
+    retired = dict({key: value for key, value in base.items() if key not in ('session', 'wake_segment')}, schema='sleep-consolidation/1',
+        wake_range=dict(sessions=[SESSION], admissions=[1], first_session=SESSION, last_session=SESSION, non_overlapping=True))
     for text, status in (('{"schema":', 'malformed'), ('', 'empty'), ('[]', 'unsupported'),
+                         (json.dumps(retired), 'unsupported'),                           # S-MIGRATION: `/1` is rejected
+                         (json.dumps(dict(base, schema='sleep-consolidation/1')), 'unsupported'),
                          (json.dumps(dict(base, schema='curator-boundary-grooming/2')), 'unsupported'),
                          (json.dumps(changed(disposition='x')), 'unsupported'),
                          (json.dumps(changed(sleep_id='a/b')), 'unsupported'),
                          (json.dumps(changed(reason='a\\b')), 'unsupported'),
-                         (json.dumps(changed(wake_range=dict(admissions=[2, 1]))), 'unsupported'),
-                         (json.dumps(changed(wake_range=dict(sessions=['short']))), 'unsupported'),
-                         (json.dumps(changed(wake_range=dict(non_overlapping=False))), 'unsupported'),
-                         (json.dumps(changed(provenance=dict(frozen_manifest_before_sha256='zz'))), 'unsupported'),
+                         (json.dumps(changed(wake_segment=dict(session='b' * 32))), 'unsupported'),
+                         (json.dumps(changed(wake_segment=dict(op_seq_range=[5, 4]))), 'unsupported'),
+                         (json.dumps(changed(wake_segment=dict(op_seq_range=[0, 4]))), 'unsupported'),
+                         (json.dumps(changed(wake_segment=dict(attempt_range=[3, 1]))), 'unsupported'),
+                         (json.dumps(changed(wake_segment=dict(segment_id='/private/x'))), 'unsupported'),
+                         (json.dumps(changed(notes_sha256='zz')), 'unsupported'),
+                         (json.dumps(changed(notes_cursor_before=-1)), 'unsupported'),
+                         (json.dumps(changed(sleep_id=None)), 'unsupported'),           # only a pre-start refusal has none
                          (json.dumps(changed(tokens=dict(sleep_tokens=-1))), 'unsupported'),
                          (json.dumps(changed(tokens=dict(rsi_tax_limit_ratio=0))), 'unsupported'),
-                         (json.dumps(changed(wake_error_density=dict(complete=False, compaction_trigger_fired=True, density_ratio=None))), 'unsupported'),
-                         (json.dumps(changed(wake_error_density=dict(complete=False, density_ratio=0.1))), 'unsupported'),
-                         (json.dumps(changed(wake_error_density=dict(incomplete_reasons=['/private/x']))), 'unsupported'),
-                         (json.dumps(changed(spend=dict(lane='curator'))), 'unsupported'),
-                         (json.dumps(changed(spend=dict(settlement_state='x'))), 'unsupported'),
-                         (json.dumps(changed(spend=dict(reservation_key='/private/key'))), 'unsupported'),
-                         (json.dumps(changed(spend=dict(spent_usd='-1'))), 'unsupported')):
+                         (json.dumps(changed(ended_wall=0.5)), 'unsupported')):
         receipt.write_text(text)
         assert get() == dict(absent, source_status=status), text[:60]
 
