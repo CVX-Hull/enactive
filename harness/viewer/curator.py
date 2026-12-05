@@ -46,7 +46,7 @@ def parse_sources(values: list[str], entry: str = 'LABEL=FILE') -> tuple[tuple[s
 
 
 def valid(row):
-    if not isinstance(row, dict) or set(row) != KEYS or row['schema'] != 'curator-gate/2':
+    if not isinstance(row, dict) or set(row) != KEYS or row['schema'] != 'curator-gate/3':
         return False
     op, status = row['operation'], row['status']
     text = lambda v: isinstance(v, str) and bool(v.strip())

@@ -118,7 +118,7 @@ def events(record_dir: Path):
 # ---------------------------------------------------------------- the host through the proxy and the sandbox
 def test_shadow_verdict_summary_distinguishes_submissions_and_unresolved_results():
     from tools.curator_host.shadow import verdict_summary
-    def result(operation, status, schema='curator-gate/2'):
+    def result(operation, status, schema='curator-gate/3'):
         return dict(schema=schema, operation=operation, status=status, submission='s', version=None, diagnostics=[])
     summary = verdict_summary([result('submission', 'published'), result('submission', 'rejected'),
                                result('restore', 'published'), result('restore', 'unchanged')])

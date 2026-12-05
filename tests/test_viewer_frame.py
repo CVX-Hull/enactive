@@ -347,7 +347,7 @@ def test_the_frame_writes_nothing_and_accepts_no_write_method(frame):
 
 
 def curator_row(**changes):
-    row = dict(schema='curator-gate/2', operation='submission', operation_id='a' * 32,
+    row = dict(schema='curator-gate/3', operation='submission', operation_id='a' * 32,
                status='published', base_version='v1', restored_from=None, version='v2',
                submission='submission', session='session', from_drafts=[], diagnostics=[], restore=None)
     row.update(changes)

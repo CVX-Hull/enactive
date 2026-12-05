@@ -267,7 +267,7 @@ def test_curator_drafts_refuse_symlinks_and_non_directories(tmp_path):
 
 
 def test_gate_results_and_session_verdicts_project_bounded_draft_ids(tmp_path):
-    result = dict(schema='curator-gate/2', operation='submission', operation_id='a' * 32, status='published',
+    result = dict(schema='curator-gate/3', operation='submission', operation_id='a' * 32, status='published',
                   base_version='v1', restored_from=None, version='v2', submission='submission', session='receipt',
                   from_drafts=[f'draft-{i}' for i in range(LIST_LIMIT + 1)], diagnostics=[], restore=None)
     gate, receipt = tmp_path / 'gate.jsonl', tmp_path / 'close-out.json'
@@ -2863,7 +2863,7 @@ def test_v4_run_curator_filters_lineage_and_withholds_unlisted_session_fields(mi
     gate = tmp_path / 'gate.jsonl'
 
     def result(session, n):
-        return dict(schema='curator-gate/2', operation='submission', operation_id=f'{n:032x}', status='published',
+        return dict(schema='curator-gate/3', operation='submission', operation_id=f'{n:032x}', status='published',
                     base_version='v1', restored_from=None, version='v2', submission=f'submission-{n}', session=session,
                     from_drafts=[], diagnostics=[hidden], restore=None)
 
@@ -3140,7 +3140,7 @@ def test_v4_primary_review_regressions_retry_join_settled_wait_and_foreign_statu
     foreign_status = tmp_path / 'foreign-status.json'
     foreign_status.write_text(json.dumps(runner_status(session='other-admission')))
     gate = tmp_path / 'gate.jsonl'
-    gate.write_text(json.dumps(dict(schema='curator-gate/2', operation='submission', operation_id='1' * 32,
+    gate.write_text(json.dumps(dict(schema='curator-gate/3', operation='submission', operation_id='1' * 32,
         status='published', base_version='v1', restored_from=None, version='v2', submission='sub-foreign',
         session='foreign-session-id', from_drafts=[], diagnostics=[], restore=None)) + '\n')
     sessions = run_dir / 'curator-runner' / 'sessions' / 'admission-x'

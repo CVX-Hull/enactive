@@ -1180,7 +1180,8 @@ def _sleep_projection(value) -> dict | None:
         tokens, cursor = None, None
     else:
         tokens, cursor = _sleep_tokens(value.get('tokens')), value.get('notes_cursor_before')
-        if not _sleep_hex(sleep_id) or tokens is None or type(cursor) is not int or cursor < 0:
+        cursor_ok = (cursor is None and value['disposition'] == 'rejected') or (type(cursor) is int and cursor >= 0)
+        if not _sleep_hex(sleep_id) or tokens is None or not cursor_ok:
             return None
     return dict(sleep_id=sleep_id, disposition=value['disposition'], reason=reason,
         wake_segment=dict(segment_id=segment['segment_id'], session=session, op_seq_range=ops, attempt_range=attempts),

@@ -567,7 +567,7 @@ returns that label, `source_status`, `snapshot`, `items`, `total`, `next` and `l
   `status`, `base_version`, `restored_from`, `version`, `submission`, `session` and
   bounded `diagnostics`. When the gate records draft IDs, `from_drafts` lists the first
   100 in recorded order and `from_drafts_omitted` counts any excess. The same fields
-  appear on session verdict rows. Only the exact [`curator-gate/2`](curator.md#gate-result-curator-gate2)
+  appear on session verdict rows. Only the exact [`curator-gate/3`](curator.md#gate-result-curator-gate3)
   shape and its operation, status and null conventions are accepted, with no alias or
   historical converter.
 - Text, identifiers and lists use the existing bounded omission conventions. An overlong
@@ -595,7 +595,7 @@ operator-supplied aliases, with the same label, bounded regular-file read, pagin
 source status and snapshot rules as recorded results. JSON does not require a final
 newline. A source change requires a fresh snapshot; no receipt is associated with a
 run or a separate result journal. The reader accepts the current close-out object,
-terminal curator-session `container-manifest/1` and current `curator-gate/2` results;
+terminal curator-session `container-manifest/1` and current `curator-gate/3` results;
 unsupported metadata and records yield no partial projection.
 Required close-out lifecycle fields and prepared-session metadata must be present;
 the producer's minimal preparation-abort receipt remains valid. Restricted windows

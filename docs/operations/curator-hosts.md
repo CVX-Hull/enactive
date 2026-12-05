@@ -384,27 +384,31 @@ admission-list Sleep runner (`--runs RUN [RUN ...] --out OUT`) are gone; live in
 
 ```sh
 .venv/bin/python -m tools.curator_host.sleep --world WORLD --lineage LINEAGE \
-  --run RUN --session SESSION --frontier-attempt N \
-  [--traces RUN/actors/actor-N/host.jsonl ...] \
+  --run RUN --session SESSION [--evidence-dir RUN/actors] [--out PATH] \
   [--broker-url URL --model MODEL [--service-tier default|flex]] \
   [--candidate-notes FILE] [--runtime-root PATH]
 ```
 
 - `RUN` is the session's store directory and `SESSION` its 32-hex session ID; the lineage
   head must hold an active launch claim for that session.
-- `--frontier-attempt N` is the first foreground attempt the segment does not close.
-  `--traces` names the actor `host.jsonl` files the Wake meter reads; it reads only bytes
-  appended since its persisted offsets.
+- `--evidence-dir` names the actor directory containing `actor-N/host.jsonl` (default
+  `RUN/actors`). The worker derives the closed operation-to-attempt frontier and verified
+  Wake observations directly from the settled store and incremental host-log byte offsets.
+- `--out` writes the bounded `sleep-consolidation/2` summary JSON (default:
+  `sleep-summary.json` in the lineage Sleep directory).
 - A model-backed attempt needs `--broker-url` and `--model`. The model call goes through
   the supervisor's loopback spend broker, which charges the shared
   `spend-authorization/2` envelope under `lane: "sleep"`. The Sleep worker holds no
-  provider key and no game or lineage lock while the model runs.
+  provider key and no game or lineage lock while the model runs. Broker revocation or
+  refusal ends the segment terminally without retrying.
 - `--candidate-notes FILE` gates and publishes a prepared `operational-notes/2` candidate
   with no model call and `$0` spend, for deterministic offline verification.
 - Without `--model` or `--candidate-notes`, the run abstains with `no_model_configured`.
 
-Per-session state (claimed segments, attempts and cumulative Wake and Sleep token
-totals) lives in `.runtime/lineages/<lineage_key>/sleep/<session>/state.json`. Cumulative Sleep usage across
+Per-session state (claimed segments, leases, incremental host offsets, and cumulative
+Wake and Sleep token totals) lives in a bounded SQLite WAL database at
+`.runtime/lineages/<lineage_key>/sleep/<session>/sleep-state.sqlite3`, which recovers
+expired or interrupted claims transactionally on restart. Cumulative Sleep usage across
 every attempt, retry and rejection stays within the `RSI Tax < 5%` budget
 `floor((W - 1) / 20)` over foreground Wake tokens `W`. Each publication is the six-field
 `operational-notes-head/1` compare-and-swap; it never mutates the claimed parent checkpoint
