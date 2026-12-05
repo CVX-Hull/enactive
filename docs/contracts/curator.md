@@ -18,7 +18,7 @@ Terms are in the [glossary](../glossary.md).
 | [`curator-fact/8`](#facts-curator-fact8) | `facts.jsonl`: [facts](#facts-curator-fact8) and [articles](#articles) | Gate, from submissions |
 | [`curator-submission/5`](#submissions-curator-submission5) | `submissions/<id>/submission.json` | Curator |
 | [`curator-coverage/2`](#coverage-stamp-curator-coverage2) | `coverage.json` | Gate, from the session runner's stamp |
-| [`curator-gate/2`](#gate-result-curator-gate2) | `gate.jsonl` | Gate |
+| [`curator-gate/3`](#gate-result-curator-gate3) | `gate.jsonl` | Gate |
 | [`curator-runner-status/3`](#live-runner-status) | Live runner `status.json` | Live runner |
 | `container-manifest/1` | [Session](#session-close-out) and [draft](#drafts) manifests | Session runner |
 | [`operational-notes/2`](#operational-notes-operational-notes2) | `.runtime/lineages/<key>/operational-notes/<sha256>.json` | Sleep consolidation (`tools/curator_host/sleep.py`) |
@@ -371,11 +371,13 @@ unpublished work in the tree. A publication writes `facts.jsonl`, `provenance.js
 `coverage.json` together. If a failure leaves it unclear whether the tag exists, the
 result is `unknown`; resolve it against tagged history before retrying.
 
-### Gate result (`curator-gate/2`)
+<a id="gate-result-curator-gate2"></a>
+
+### Gate result (`curator-gate/3`)
 
 | Field | Value |
 | --- | --- |
-| `schema` | `curator-gate/2` |
+| `schema` | `curator-gate/3` |
 | `operation` | `submission` or `restore` |
 | `operation_id` | Software-generated; also in the publication commit's message |
 | `status` | `published`, `rejected`, `unchanged` (restore only) or `unknown` |
@@ -385,6 +387,7 @@ result is `unknown`; resolve it against tagged history before retrying.
 | `submission`, `session` | Submission directory and curator session; null for a restore |
 | `from_drafts` | Draft IDs the submission names; empty for a restore |
 | `diagnostics` | List of strings |
+| `restore` | For a published restore, `{seq, wall, target_version}`. The sequence is the gate journal row position, the wall time is recorded immediately before publication, and the target version is the integer ordinal. A restore with unknown reporting can also carry the record. Other outcomes use null. |
 
 Only a published submission promotes drafts. The last ten results appear in the next
 session's brief. An unsupported row in an active `gate.jsonl` blocks submissions,
@@ -408,8 +411,10 @@ python -m harness.curator.gate restore ROOT --game GAME --expected-base VERSION 
 - **What is kept.** Restored records keep their original `seen`, `last_confirmed`,
   `published_in`, session and citations. Record IDs, article slugs and session labels
   stay reserved across all compatible tags, including those absent from the restored tree.
-- **Reporting.** The commit names the operation, base and target. A reporting failure
-  after tagging leaves the restore published, even when the result is `unknown`.
+- **Reporting.** The tagged commit records the operation, base, target and complete
+  restore record before the tag becomes visible. The gate appends the same record
+  to its journal. A reporting failure after tagging can return `unknown` while the
+  published tag still gives the runner the complete restore record.
 
 Frozen packages keep their version and digest. A running actor receives no restored
 version, and a restore [invalidates the covered prefix](../components/curator.md#delivery-to-a-running-actor).
@@ -639,52 +644,48 @@ and a bounded `rejection_ledger` (at most `64` entries). Every record carries `i
 or `AGENT_HYPOTHESIS`; `OPERATOR_CONTRACT` is strictly rejected and reserved for frozen
 operator text), `[iff <precondition>]` observable-context scoping, concise `guidance`,
 explicit `temporal_anchor` (`session`, `actor`, `step`, `clock_label`, `observed_wall`),
-verified `source_id`, and lightweight provenance (`root_cause`, `rationale`,
-`predicted_vs_observed`, `model_id`). At Wake boundaries (`tools/campaign_run.py` and
-`tools/campaign_player.py`), non-empty active records are rendered into a clearly fenced
-non-authoritative block in actor `prompt.txt` (surviving every `context_cut` while keeping
-`context.txt` and package `prompt.txt` pure `OPERATOR_CONTRACT`).
+verified `source_id`, and provenance (`root_cause`, `rationale`,
+`predicted_vs_observed`, `model_id`). At actor start and handoff, the player host
+renders the separately frozen Notes as a non-authoritative model input that survives
+context cuts. The curator's public-file allowlist excludes the Notes. Staging carries
+a private guard containing only Notes prose from designated fields. The projection
+redacts that prose from tool arguments and refuses other observed leaks. Public lineage
+labels and temporal anchor identifiers retain their normal meaning in the projection.
 
 <a id="sleep-consolidation-sleep-consolidation1"></a>
 
 ### Sleep consolidation (`sleep-consolidation/2`)
 
-[Sleep consolidation](../operations/curator-hosts.md#inter-session-sleep-consolidation)
-replaces retired `curator-boundary-grooming/2` (`tools/curator_host/groom.py`),
-`shadow.py --groom`/`--groom-only`, and live `session_kind: "grooming"` (live curator
-sessions accept `admission` and `hygiene` only).
-Sleep runs over a pinned closed non-overlapping current-format (`campaign-run/17`,
-`campaign-receipt/9`) Wake range, charges `spend-authorization/2`
-(`lane: "sleep"`), writes `sleep-summary.json` (`sleep-consolidation/2`), and enforces:
+Sleep claims disjoint segments of an actively claimed run. Each segment identifies
+one session and inclusive operation and foreground attempt ranges. The worker joins
+settled operations strictly below the live watermark with completed player-host
+request batches. A later foreground request or actor settlement closes a batch.
+The worker verifies retained source bytes against the store's digests and supplies
+the matching operation observations to the model.
 
-- **Frozen manifest hash equality:** computes SHA-256 over frozen custody, safety,
-  protocol, notes-fencing, gate and Wake instruction files before consolidation and again
-  before CAS publication; any mismatch fails with `frozen_manifest_mismatch` and publishes
-  nothing.
-- **`RSI Tax < 5%` token budget:** cumulatively bounds all Sleep attempts, retries and
-  rejections across overlapping Wake sessions (persisted in `sleep-ranges.json`) to
-  `floor((W - 1) / 20)` over foreground Wake tokens `W`; zero, exhausted or incomplete
-  Wake or prior Sleep usage abstains with zero spend. Wake reflection and curator tokens
-  are reported separately with independent `wake_reflection_usage_complete` and
-  `wake_curator_usage_complete` flags (historical curator proxy ledgers written without
-  `usage` mark curator usage incomplete and contribute `0`).
-- **Deterministic/paired regression gate (zero LLM self-grading):** validates schema,
-  token and record caps, non-operator `authority_tier`, normalized fence/authority-word
-  safety, `[iff]` scoping, immutable `created_revision` and verified `last_verified_revision`,
-  verified source and temporal anchors, SIM provenance, rejection-ledger non-replay,
-  structural and lexical refusal of deferred RSI modes (multi-file skill libraries, code
-  rewriting, weight updates — Sleep has no write surface beyond `operational-notes/2`),
-  abstention on noisy/unresolved/no-op evidence, and paired positive, Wave 6 step-153
-  counterexample, and neighboring-context non-regression probes before atomic CAS
-  publication.
-- **Offline Wake Error Token Density:** replays foreground `context-manifest`
-  `tool_result_text` `bytes` uniquely matched within each actor trace (by `tool_call_id`
-  plus originating request/result occurrence) to error `tool-result` (`isError: true`)
-  and `tool-refused` events (`sum(ceil(bytes / 4)) / sum(usage.input + usage.cacheRead + usage.cacheWrite)`),
-  excluding non-history `provider-refusal` records; any missing manifest, unmatched or
-  ambiguous join, or missing/unusable/zero denominator marks density incomplete (capped at
-  `100` sanitized reasons) and suppresses the `>= 5%` compaction trigger without blocking
-  Sleep when foreground Wake usage is complete and note evidence is resolved.
+`tools.curator_host.sleep --run RUN --session SESSION --world WORLD --lineage LINEAGE`
+reads actor logs under `RUN/actors`. `--evidence-dir` names a separate directory with
+the same actor layout. Model work uses `--broker-url` and `--model` through the broker's
+`sleep` lane. `--candidate-notes` supplies a proposal directly for deterministic gate
+verification. The six-field Notes CAS binds the active lineage claim, Notes base and
+cursor, and frozen input digests. It refuses publication after close-out or Pause.
+
+The `sleep-state.sqlite3` WAL database commits the segment cursor, claim lease, and
+token ledger transactionally. Expired claims can reopen the same range. An undispatched
+reservation releases its tokens. If dispatch may have spent tokens, the ledger retains
+the reservation until usage is known. Completed or broker-refused ranges stay consumed.
+Rolling counters survive pruning of completed segment and attempt history. The cumulative allowance for attempts, retries and rejections is
+`floor((W - 1) / 20)` for `W` foreground Wake tokens. If the provider exceeds its
+reservation, Sleep records the reported usage and rejects the proposal.
+
+Each consolidation atomically replaces `sleep-summary.json` in the lineage's session
+Sleep directory by default. `--out` selects a directory or a JSON file. The receipt
+records `wake_segment`, `disposition`, `reason`, `provenance` (the manifest, claim,
+parent checkpoint, Notes base and frozen input pin), cumulative `tokens`, and the
+deterministic `gate` result when evaluated. `notes_sha256` identifies a published Notes
+revision when the attempt changes the head. `spend_usd` reports a canonical USD amount
+when available, or null for a model call whose charge is unknown. The broker maintains
+the authoritative spend settlement. A broker refusal or revocation consumes the segment.
 
 ## Drafts
 

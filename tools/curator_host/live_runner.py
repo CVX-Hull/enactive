@@ -312,7 +312,7 @@ def delivery_target(run: Path, *, session_id: str | None = None, root: Path = RO
 class Delivery:
     """Leaves confirmed versions and the unbroken covered prefix in `<runner directory>/delivered/`.
 
-    The file is the version exported as `delivered-knowledge/5` for the package's target
+    The file is the version exported as `delivered-knowledge/6` for the package's target
     (`tools.knowledge_export.published`), written whole to a temporary name, synced and renamed, so the
     driver only ever sees a complete file. Only a version the runner has confirmed in this admission is
     exported (its tag was seen, an examined session reports it and its stamp is that window), never a
@@ -351,7 +351,7 @@ class Delivery:
         try:
             with runner.lock:
                 number = max(runner.confirmed_numbers[-1] if runner.confirmed_numbers else -1,
-                             int(runner.last_hygiene_version[1:]) if runner.last_hygiene_version else -1)
+                             runner.last_hygiene_version if runner.last_hygiene_version is not None else -1)
             if number > self.last:
                 version = f'v{number}'
                 self._write(f'{version}.json', knowledge_export.published(

@@ -20,6 +20,9 @@ STORE_READ_LOCK = 'store-read.lock'
 STORE_CLOSING_MARKER = 'store-closing.json'
 STORE_SCHEMA = 'computer-session/2'
 STORE_USER_VERSION = 2
+# The curator stages only projection inputs. This store carries no custody or paging state.
+STAGED_SCHEMA = 'curator-window-store/1'
+STAGED_USER_VERSION = 1
 READ_HOLD_BOUND_SECONDS = 2.0
 DRAIN_REQUEST = 'drain-request.json'
 DRAIN_REQUEST_SCHEMA = 'curator-drain-request/2'

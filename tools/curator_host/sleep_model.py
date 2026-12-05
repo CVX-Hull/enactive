@@ -9,11 +9,12 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 import http.client
 import json
+import re
 
 from harness.curator import operational_notes
 from harness.curator.proxy import MAX_RESPONSE, body_token_bound
 from harness.jsonio import canonical, strict_loads
-from tools.curator_host.providers import OPENROUTER
+from tools.curator_host.providers import OPENROUTER, reported_cost_usd
 from tools.curator_host.wake_metrics import response_tokens
 from tools.spend_broker import ACTOR_HEADER, REFUSAL_HEADER, REQUEST_HEADER, validate_broker_url
 
@@ -50,6 +51,12 @@ class Reply:
     tokens: int | None
     failure: str | None
     status: int | None = None
+    spend_usd: str | None = None
+
+
+def terminal_refusal(reason: str | None) -> bool:
+    return isinstance(reason, str) and (reason.startswith('sleep_broker_refused:')
+                                        or reason in ('402', 'broker-refusal', 'broker-revoked', 'revoked', 'reserve-protected'))
 
 
 def _prompt_bound(model, wire, body):
@@ -80,8 +87,7 @@ def request_body(settings: ModelSettings, seed, observations, transitions, token
     return None
 
 
-def _proposal(raw: bytes):
-    result = strict_loads(raw)
+def _proposal(result):
     proposal = strict_loads(result['choices'][0]['message']['content'])
     if proposal is not None and not isinstance(proposal, dict):
         raise ValueError('Expected a Sleep proposal object or JSON null')
@@ -91,7 +97,7 @@ def _proposal(raw: bytes):
             document['token_count'] = operational_notes.estimate_tokens(document)
         except (KeyError, TypeError, ValueError):
             pass  # a malformed proposal is kept as rejected evidence
-    return result, proposal
+    return proposal
 
 
 def call(broker_url: str, body: bytes, *, request_id: str, actor_id: str | None = None,
@@ -111,16 +117,36 @@ def call(broker_url: str, body: bytes, *, request_id: str, actor_id: str | None 
         return Reply(None, None, 'sleep_model_failed')
     finally:
         client.close()
+    if refusal is None and raw:
+        try:
+            error = strict_loads(raw).get('error', {})
+            if (isinstance(error, dict) and isinstance(error.get('code'), str)
+                    and (error.get('type') in ('broker_refusal', 'broker-refusal') or terminal_refusal(error['code']))):
+                refusal = error['code']
+        except (AttributeError, ValueError, RecursionError):
+            pass
     if refusal is not None or status == 402:
-        # A refusal was decided before dispatch: nothing was generated, nothing is retried.
-        return Reply(None, 0, f'sleep_broker_refused:{refusal or "payment-required"}', status)
+        code = refusal or 'payment-required'
+        if not re.fullmatch(r'[a-z0-9_-]{1,80}', code):
+            code = 'policy-refusal'
+        # Revocation can interrupt an upstream response. A 402 alone cannot establish zero usage.
+        pre_dispatch = code in ('reserve-protected', 'envelope-exhausted', 'unknown-capability', 'unpriced-model')
+        return Reply(None, 0 if pre_dispatch else None, f'sleep_broker_refused:{code}', status,
+                     '0' if pre_dispatch else None)
     if status != 200 or len(raw) > MAX_RESPONSE:
         return Reply(None, None, 'sleep_model_failed', status)
     try:
-        result, proposal = _proposal(raw)
+        spend = reported_cost_usd(raw)
+    except (ValueError, ArithmeticError):
+        spend = None
+    tokens = None
+    try:
+        result = strict_loads(raw)
+        tokens = response_tokens(result)
+        proposal = _proposal(result)
     except (ValueError, KeyError, IndexError, TypeError, RecursionError):
-        return Reply(None, None, 'sleep_model_failed', status)
-    return Reply(proposal, response_tokens(result), None, status)
+        return Reply(None, tokens, 'sleep_model_failed', status, spend)
+    return Reply(proposal, tokens, None, status, spend)
 
 
 def prepare(settings: ModelSettings, *, seed, observations, transitions, token_budget: int):

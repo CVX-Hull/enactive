@@ -103,8 +103,8 @@ from harness.trace.snapshot import (BoundExceeded, READ_MODEL, ReadModel, ReadRe
                                     stage_window)
 from harness.trace.stores import DRAIN_REQUEST, STORE_CLOSING_MARKER, SealedStoreError, read_drain_request
 
-from .gate import COVERAGE, journal
-from .knowledge import KnowledgeError, Repository
+from .gate import COVERAGE, journal_since, tagged_restore
+from .knowledge import KnowledgeError, Repository, _git
 from .window import Window
 
 STATUS_SCHEMA = 'curator-runner-status/3'
@@ -215,6 +215,7 @@ class Reading:
     transaction_seconds: float = 0.0
     staging_seconds: float = 0.0
     directory: Path | None = None
+    verified_last: int | None = None
 
 
 @dataclass(frozen=True)
@@ -239,7 +240,7 @@ Stager = Callable[[Reading, Window, Path], Reading]  # stage this window into th
 Session = Callable[[Reading, Window, str], Outcome]  # run one session over a window, under a label
 HygieneSession = Callable[[Reading, str], Outcome]  # run one text-only hygiene session, under a label
 HygieneCheck = Callable[[], dict]  # deterministic hygiene_trigger(records) result
-Look = Callable[[], dict[str, dict]]  # every tag: {version: {coverage, restored_from, restore}}
+Look = Callable[[], dict[str, dict]]  # new or updated tags: {version: {coverage, restored_from, restore}}
 
 
 class LiveReader:
@@ -256,20 +257,10 @@ class LiveReader:
         if bound is not None:
             kwargs['transaction_bound'] = bound
         started = time.monotonic()
-        if closed:
-            hold = transaction = 0.0
-            while True:
-                op_cursor, change_cursor = self.model.cursors()
-                page = read_page(self.run, op_cursor, change_cursor, closed_store=True, **kwargs)
-                position = self.model.apply(page)
-                transaction += page.transaction_seconds
-                if position.op_cursor >= (position.settled_through if upto is None else min(upto, position.settled_through)):
-                    break
-        else:
-            op_cursor, change_cursor = self.model.cursors()
-            page = read_page(self.run, op_cursor, change_cursor, **kwargs)
-            position = self.model.apply(page)
-            hold, transaction = page.hold_seconds, page.transaction_seconds
+        op_cursor, change_cursor = self.model.cursors()
+        page = read_page(self.run, op_cursor, change_cursor, closed_store=closed, **kwargs)
+        position = self.model.apply(page)
+        hold, transaction = page.hold_seconds, page.transaction_seconds
         run = tuple(self.model.next_run(after, limit, upto))
         ended = bool(run) and self.model.actor_ended(run[0]['actor_id'])
         return Reading(position.settled_through, position.op_cursor, position.last_operation, run, ended,
@@ -278,36 +269,46 @@ class LiveReader:
     def stage(self, reading: Reading, window: Window, parent: Path) -> Reading:
         began = time.monotonic()
         staged = stage_window(self.model, self.run, parent, window.actor, window.first, window.last)
-        return replace(reading, directory=staged.directory, staging_seconds=time.monotonic() - began)
+        return replace(reading, directory=staged.directory, staging_seconds=time.monotonic() - began,
+                       verified_last=staged.verified_last)
 
 
 class TagLook:
-    """The real look at the knowledge repository: every version tag, its coverage stamp and, for a
-    restore, the version it restored and the gate's durable `{seq, wall, target_version}` (from the gate's
-    journal; `unknown` while that cannot be read)."""
+    """Read appended journal rows and probe only consecutive new tag ordinals."""
 
     def __init__(self, repo: Repository):
         self.repo = repo
-        self.coverage: dict[str, object] = {}
+        self.next_tag = 0
+        self.offset = self.journal_rows = 0
 
     def __call__(self) -> dict[str, dict]:
-        try:
-            restores = {row['version']: row for row in journal(self.repo)
-                        if row['operation'] == 'restore' and row['status'] == 'published'}
-        except KnowledgeError:
-            restores = None
+        offset, number, rows = journal_since(self.repo, self.offset, self.journal_rows, live=True)
         found = {}
-        for tag in self.repo._tags():
-            if tag not in self.coverage:
-                try:
-                    self.coverage[tag] = self.repo.provenance(tag).get('last_admission', {}).get('coverage')
-                except (KnowledgeError, ValueError):
-                    found[tag] = dict(coverage=UNKNOWN, restored_from=UNKNOWN, restore=UNKNOWN)
-                    continue
-            row = None if restores is None else restores.get(tag)
-            found[tag] = dict(coverage=self.coverage[tag],
-                              restored_from=UNKNOWN if restores is None else row and row['restored_from'],
-                              restore=UNKNOWN if restores is None else row and row['restore'])
+        if not (self.repo.path/'.git').exists():
+            return found
+        restores = {row['version']: row for row in rows if row['restore'] is not None and row['version'] is not None}
+        ordinal = self.next_tag
+        while True:
+            tag = f'v{ordinal}'
+            ref = f'refs/tags/{tag}'
+            oid = _git(self.repo.path, 'rev-parse', '--revs-only', '--no-flags', ref).decode().strip()
+            if not oid:
+                break
+            self.repo._check_schema(oid)
+            provenance = json.loads(self.repo._show(oid, 'provenance.json'))
+            target, record = tagged_restore(_git(self.repo.path, 'show', '-s', '--format=%B', oid))
+            row = restores.pop(tag, None)
+            if row is not None and (row['restored_from'], row['restore']) != (target, record):
+                raise KnowledgeError(f'{tag}: restore journal disagrees with the tagged commit')
+            found[tag] = dict(coverage=provenance.get('last_admission', {}).get('coverage'),
+                              restored_from=target, restore=record)
+            ordinal += 1
+        for tag, row in restores.items():
+            target, record = tagged_restore(_git(self.repo.path, 'show', '-s', '--format=%B', f'refs/tags/{tag}'))
+            if (target, record) != (row['restored_from'], row['restore']):
+                raise KnowledgeError(f'{tag}: restore journal disagrees with the tagged commit')
+        self.next_tag = ordinal
+        self.offset, self.journal_rows = offset, number
         return found
 
 
@@ -514,7 +515,9 @@ class Runner:
                 if row['label'] not in self.pending_claims:
                     self.unconfirmed_ops += row['window']['last'] - row['window']['first'] + 1
                 self.pending_claims[row['label']] = dict(window=row['window'], version=verdict.get('version'),
-                                                         operation=row.get('last_operation_id'), index=index)
+                                                         verified_last=row.get('verified_last', row['window']['last']),
+                                                         operation=row.get('verified_operation', row.get('last_operation_id')),
+                                                         index=index)
 
     def _stamp(self, window: dict) -> dict:
         return dict(schema=COVERAGE, session=window['session'], actor=window['actor'], last_step=window['last'])
@@ -532,8 +535,8 @@ class Runner:
         else:
             self.publication_count += 1
         restored = entry['restored_from']
-        if restored is not None and not entry['baseline']:
-            target = number - 1 if restored == UNKNOWN else _number(restored)
+        if restored not in (None, UNKNOWN) and not entry['baseline']:
+            target = _number(restored)
             self.dead.append((target, number))
             kept = bisect_right(self.confirmed_numbers, target)  # confirmed versions at or below the target
             for dropped in self.confirmed_numbers[kept:]:
@@ -543,18 +546,20 @@ class Runner:
             record = entry.get('restore')
             self.restore = record if isinstance(record, dict) else dict(seq=UNKNOWN, wall=UNKNOWN, target_version=target)
             return
-        self._confirm_claims(record=record_confirmation)
+        self._confirm_claims(record=record_confirmation, through=number if not record_confirmation else None)
 
-    def _confirm_claims(self, *, record: bool = True) -> None:
+    def _confirm_claims(self, *, record: bool = True, through: int | None = None) -> None:
         for label, claim in sorted(self.pending_claims.items(), key=lambda item: item[1]['version'] and _number(item[1]['version']) or 0):
             version = claim['version']
             entry = self.versions.get(version) if version else None
             number = _number(version) if version else None
-            if (entry is None or entry['restored_from'] is not None or entry['coverage'] != self._stamp(claim['window'])
-                    or not self._live(number)):
-                continue
             window = claim['window']
-            self.coverage.add(window['first'], window['last'], window['actor'], claim['operation'] or UNKNOWN)
+            last = claim['verified_last']
+            if (entry is None or (through is not None and number > through) or entry['restored_from'] is not None
+                    or entry['coverage'] != self._stamp(dict(window, last=last)) or not self._live(number)):
+                continue
+            if last >= window['first']:
+                self.coverage.add(window['first'], last, window['actor'], claim['operation'] or UNKNOWN)
             insort(self.confirmed_numbers, number)
             covered_end = self.coverage.snapshot()
             self.prefix_at[number] = covered_end
@@ -675,8 +680,9 @@ class Runner:
                                  first_present_ended_wall=ended, coverage=info['coverage'],
                                  restored_from=info['restored_from'], restore=info.get('restore'))
                     fresh = True
-                elif (entry['coverage'], entry['restored_from']) != (info['coverage'], info['restored_from']) \
-                        and UNKNOWN not in (info['coverage'], info['restored_from']):
+                elif ((entry['coverage'], entry['restored_from'], entry.get('restore'))
+                      != (info['coverage'], info['restored_from'], info.get('restore'))
+                      and UNKNOWN not in (info['coverage'], info['restored_from'])):
                     entry = dict(entry, coverage=info['coverage'], restored_from=info['restored_from'],
                                  restore=info.get('restore'))
                     fresh = False
@@ -685,6 +691,9 @@ class Runner:
                 self.versions[version] = entry
                 if fresh:
                     self._absorb(version, entry)
+                elif entry['restored_from'] is not None:
+                    # Rebuild in publication order once when an earlier restore is resolved.
+                    self._replay()
                 else:
                     self._confirm_claims()
                 number = _number(version)
@@ -985,11 +994,13 @@ class Runner:
         self.state = 'in-session'
         self._write_status()
         stop, watcher = self._watching()
+        verified_last = window.last
         try:
             route = {'escalation_reason': escalation_reason} if escalation_reason else {}
             if self.drain is not None:
                 route['drain_deadline'] = self.drain_end
             staged = self.stage(read, window, parent) if self.stage is not None else read
+            verified_last = staged.verified_last if staged.verified_last is not None else window.last
             outcome = self.session_call(staged, window, label, **route)
         except Exception as exc:  # noqa: BLE001 - a session that raised is a failed session, not a crashed runner
             outcome = Outcome(state=None, error=f'{type(exc).__name__}: {str(exc)[:400]}')
@@ -998,7 +1009,8 @@ class Runner:
             watcher.join()
         self._look()  # once after it returns
         how = classify(outcome)
-        self._end(label, outcome, how)
+        verified_operation = next((op['operation'] for op in read.run if op['op_seq'] == verified_last), None)
+        self._end(label, outcome, how, verified=(verified_last, verified_operation))
         if outcome.stop == SPEND_REFUSED:
             self._finish('stopped', SPEND_REFUSED)
             return False
@@ -1012,7 +1024,8 @@ class Runner:
         self._write_status()
         return True
 
-    def _end(self, label: str, outcome: Outcome, how: tuple[str, bool, bool]) -> None:
+    def _end(self, label: str, outcome: Outcome, how: tuple[str, bool, bool], *,
+             verified: tuple[int, str | None] | None = None) -> None:
         name, advanced, failed = how
         start = next(row for row in reversed(self.rows) if row['event'] == 'start' and row['label'] == label)
         end = dict(schema=EXAMINED_SCHEMA, event='end', label=label, window=start['window'],
@@ -1022,6 +1035,8 @@ class Runner:
                              for v in outcome.verdicts],
                    details=outcome.details, ended_wall=self.clock.time(),
                    last_operation_id=start.get('last_operation'))
+        if verified is not None and verified[0] != start['window']['last']:
+            end['verified_last'], end['verified_operation'] = verified
         if start.get('session_kind') == 'hygiene':
             end['session_kind'] = 'hygiene'
         with self.lock:

@@ -786,6 +786,9 @@ def test_the_real_reader_closes_a_sealed_store_for_a_drain_and_verifies_the_froz
     runner.drain_session = run.session
     runner.run_directory = run.directory
     write_drain_request(directory/'drain-request.json', run.session, 9, op(9), time.time() + 600)
+    assert runner.poll()
+    assert reader.model.cursors()[0] == 4
+    assert [(w.first, w.last) for w, _, _ in staged] == [(1, 3)]
     for _ in range(6):
         if not runner.poll():
             break
@@ -809,3 +812,84 @@ def test_the_tag_look_carries_the_gates_durable_restore_record_into_the_runners_
     assert found['v3']['restored_from'] == 'v1' and found['v3']['restore'] == result['restore']
     assert found['v3']['restore']['target_version'] == 1 and found['v2']['restore'] is None
     assert Repository(repo.path.parent, repo.game) and TagLook(Repository(repo.path.parent, repo.game))()['v3'] == found['v3']
+
+
+def test_restore_metadata_arriving_after_the_tag_is_applied_once(world):
+    world.outcomes = ['accepted', 'accepted']
+    runner = world.runner()
+    for _ in range(2):
+        world.play(1, 20)
+        runner.poll()
+    world.tags['v3'] = dict(coverage=None, restored_from=None, restore=None)
+    runner._look()
+    assert runner.covered_prefix()['end']['op_seq'] == 40
+    record = dict(seq=3, wall=1234., target_version=1)
+    world.tags['v3'] = dict(coverage=None, restored_from='v1', restore=record)
+    runner._look()
+    assert runner.covered_prefix()['end']['op_seq'] == 20
+    assert runner.covered_prefix()['restore'] == record
+    versions_path = world.directory/'versions.jsonl'
+    rows = versions_path.read_bytes()
+    runner._look()
+    assert versions_path.read_bytes() == rows
+    assert runner.publication_count == 3
+    assert world.runner().covered_prefix()['end']['op_seq'] == 20
+
+
+def test_tag_look_visits_only_new_ordinals_and_validates_only_appended_journal_rows(tmp_path, monkeypatch):
+    from importlib import import_module
+    from tests.test_curator_gate import publish, seeded, change_fact
+
+    gate_module = import_module('harness.curator.gate')
+    writer = seeded(tmp_path)
+    reader = Repository(writer.path.parent, writer.game)
+    look = TagLook(reader)
+    assert set(look()) == {'v0', 'v1'}
+    publish(writer, tmp_path, [change_fact('f2')], name='next')
+    restore(writer, expected_base='v2', target='v0')
+    visits, rows = [], []
+    git, validate = live._git, gate_module._validate_verdict
+
+    def inspect_git(path, *args):
+        if args[0] == 'rev-parse':
+            visits.append(args[-1])
+        return git(path, *args)
+
+    def inspect_row(row, number):
+        rows.append(number)
+        return validate(row, number)
+
+    def no_full_scan():
+        pytest.fail('a poll enumerated the full tag history')
+
+    monkeypatch.setattr(live, '_git', inspect_git)
+    monkeypatch.setattr(gate_module, '_validate_verdict', inspect_row)
+    monkeypatch.setattr(reader, '_tags', no_full_scan)
+    assert set(look()) == {'v2', 'v3'}
+    assert visits == ['refs/tags/v2', 'refs/tags/v3', 'refs/tags/v4']
+    assert rows == [2, 3]
+    assert look() == {} and rows == [2, 3] and visits[-1] == 'refs/tags/v4'
+
+
+def test_runner_confirms_only_the_verified_prefix_of_a_published_window(tmp_path):
+    from harness.curator.window import coverage, restrict
+    from harness.trace.projection import project
+
+    run, runner, reader, _ = real_world(tmp_path, 8, trigger_steps=8, ceiling_steps=8, op_page_limit=8)
+    run.evict(f'{run.session}-3')
+    seen = {}
+
+    def publish(read, window, label, **route):
+        out = tmp_path/'trace'
+        manifest = restrict(out, project([read.directory], out), window)
+        seen['v1'] = dict(coverage=coverage(window, [RUN], manifest), restored_from=None, restore=None)
+        return Outcome('sealed', (dict(status='published', version='v1', operation='submission'),), session_id=label)
+
+    runner.look = lambda: seen
+    runner.session_call = publish
+    runner.poll()
+    assert runner.cursor == 8
+    assert runner.covered_prefix()['end'] == op(2)
+    assert runner.unconfirmed_ops == 0
+    reader.model.close()
+    run.store.connection.close()

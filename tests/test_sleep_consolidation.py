@@ -185,8 +185,8 @@ def test_a_released_segment_is_claimed_again_exactly(fx):
     assert summary['disposition'] == 'rejected'
     assert worker.claim_segment() is None
     binding, _ = sleep.read_binding(fx.lineage, fx.session)
-    with worker.state.locked(binding.claim_id) as state:
-        state['segments'][segment.segment_id]['state'] = 'released'
+    with worker.state.locked(binding.claim_id) as db:
+        db.execute("UPDATE segments SET status='released' WHERE id=?", (segment.segment_id,))
     assert worker.claim_segment().row() == segment.row()
 
 
@@ -370,8 +370,8 @@ def model_fixture(tmp_path, *, wake=usage(40_000, 10_000), tokens=(30, 10), **kw
     seed_candidate = fixture.candidate(probe, segment)
     upstream, broker, url = stand_in(tmp_path, tokens=tokens, content=dict(notes=seed_candidate, evidence_resolved=True), **kwargs)
     # Release the probe claim so the brokered worker consumes the identical segment.
-    with probe.state.locked(CLAIM) as state:
-        state['segments'][segment.segment_id]['state'] = 'released'
+    with probe.state.locked(CLAIM) as db:
+        db.execute("UPDATE segments SET status='released' WHERE id=?", (segment.segment_id,))
     worker = fixture.worker(broker_url=url, settings=sleep_model.ModelSettings(MODEL),
                             evidence=lambda observations: {key: sleep_gate.Observation(
                                 item.session, item.op_seq, item.source_sha256, item.observed_wall, None,
@@ -475,7 +475,7 @@ def test_a_broker_refusal_is_reported_distinctly_and_never_retried(tmp_path):
     summary = worker.consolidate(segment)
     assert summary['disposition'] == 'failed' and summary['reason'].startswith('sleep_broker_refused:')
     assert upstream.seen == [] and summary['tokens']['sleep_attempts'] == 1 and summary['tokens']['sleep_tokens'] == 0
-    assert worker.claim_segment().row() == segment.row()  # the segment is released for a later attempt
+    assert worker.claim_segment() is None  # the refusal consumes the segment
     broker.shutdown()
     upstream.close()
     fixture.close()
@@ -618,3 +618,132 @@ def test_default_frozen_inputs_exist_and_the_pin_binds_the_claim():
     binding = sleep.Binding('a' * 32, CLAIM, MANIFEST, None)
     other = sleep.Binding('a' * 32, '7' * 32, MANIFEST, None)
     assert sleep.pinned_inputs(binding) == sleep.pinned_inputs(binding) != sleep.pinned_inputs(other)
+
+
+def write_production_trace(fixture):
+    directory = fixture.run.directory/'actors'/'actor-1'
+    rows = [dict(type='host-start', schema='player-host/15', telemetry_version=15,
+                 actor_id='actor-1', session=fixture.session)]
+    for op_seq in range(1, fixture.run.count + 1):
+        request = f'request-{op_seq}'
+        rows.extend([
+            dict(type='request-start', request_id=request, purpose='player'),
+            response(request, usage(40_000, 10_000)),
+            dict(type='tool-result', tool='computer_observe', request_id=request, result=dict(
+                isError=False, structuredContent=dict(schema='player-computer-operation/2',
+                                                      operation_id=f'op-{op_seq}', status='completed'))),
+        ])
+    # The last attempt has no subsequent foreground request and is still open.
+    write_trace(directory/'host.jsonl', rows)
+
+
+@pytest.mark.parametrize('revoked', [False, True], ids=['reaches-model', 'broker-402'])
+def test_sleep_cli_derives_closed_wake_evidence_and_writes_the_summary(tmp_path, monkeypatch, revoked):
+    fixture = Fixture(tmp_path)
+    write_production_trace(fixture)
+    seed = fixture.worker()._seed(None, None)
+    upstream, broker, url = stand_in(tmp_path, content=dict(notes=seed, evidence_resolved=False))
+    replies = []
+    call = sleep_model.call
+
+    def observe_reply(*args, **kwargs):
+        reply = call(*args, **kwargs)
+        replies.append(reply)
+        return reply
+
+    monkeypatch.setattr(sleep_model, 'call', observe_reply)
+    if revoked:
+        broker.revoke_all()
+    output = tmp_path/'output'
+    arguments = ['--runtime-root', str(fixture.lineage.runtime), '--run', str(fixture.run.directory),
+                 '--session', fixture.session, '--world', WORLD, '--lineage', LABEL, '--broker-url', url,
+                 '--model', MODEL, '--out', str(output)]
+    try:
+        assert sleep.main(arguments) == int(revoked)
+        summary = json.loads((output/'sleep-summary.json').read_bytes())
+        assert summary['schema'] == 'sleep-consolidation/2'
+        assert summary['wake_segment']['op_seq_range'] == summary['wake_segment']['attempt_range'] == [1, 11]
+        assert summary['provenance']['manifest_sha256'] == MANIFEST and summary['provenance']['claim_id'] == CLAIM
+        assert summary['tokens']['wake_foreground_tokens'] == 11 * 50_000
+        assert summary['notes_sha256'] is None
+        if revoked:
+            assert [reply.status for reply in replies] == [402]
+            assert summary['disposition'] == 'failed' and summary['reason'] == 'sleep_broker_refused:broker-revoked'
+            assert summary['spend_usd'] is None
+            assert 0 < summary['tokens']['sleep_tokens'] <= summary['tokens']['rsi_tax_budget_tokens']
+            assert summary['tokens']['sleep_usage_complete'] is False
+            assert upstream.seen == []
+            assert sleep.main(arguments) == 0
+            assert len(replies) == 1
+        else:
+            assert [reply.status for reply in replies] == [200]
+            assert summary['disposition'] == 'abstained' and summary['reason'] == 'noisy_or_unresolved_evidence'
+            assert summary['spend_usd'] == '0.0001' and summary['tokens']['sleep_tokens'] == 40
+            assert summary['gate']['passed'] is False
+            request, = upstream.seen
+            packet = json.loads(request['body']['messages'][1]['content'])
+            assert {row['op_seq'] for row in packet['observations']} == set(range(1, 12))
+            assert all(row['evidence'] and row['session'] == fixture.session for row in packet['observations'])
+    finally:
+        broker.shutdown()
+        upstream.close()
+        fixture.close()
+
+
+@pytest.mark.parametrize('phase', ['reserved', 'dispatched'])
+def test_expired_sleep_claim_requeues_exact_range_and_settles_the_reservation(fx, phase):
+    worker = fx.worker()
+    original = worker.claim_segment()
+    with worker.state.locked(CLAIM) as db:
+        db.execute('INSERT INTO attempts VALUES(?,?,?,?,0)', ('interrupted', original.segment_id, 80, phase))
+        db.execute('UPDATE progress SET sleep_tokens=80, sleep_attempts=1, incomplete_attempts=1')
+        db.execute('UPDATE segments SET lease_until=0, attempt_count=1')
+    restarted = fx.worker()
+    recovered = restarted.claim_segment()
+    assert recovered.row() == original.row() and recovered.lease_id != original.lease_id
+    totals = sleep.totals(restarted.state.read())
+    assert totals['sleep_tokens'] == (0 if phase == 'reserved' else 80)
+    assert totals['sleep_usage_complete'] is (phase == 'reserved')
+    binding, _ = sleep.read_binding(fx.lineage, fx.session)
+    worker._finish(binding, original, 'interrupted', 'failed', 'old lease')
+    with restarted.state.locked(CLAIM) as db:
+        assert db.execute('SELECT lease_id FROM segments').fetchone()[0] == recovered.lease_id
+        assert db.execute('SELECT phase FROM attempts').fetchone()[0] == 'done'
+    published = restarted.consolidate(recovered, candidate=fx.candidate(restarted, recovered))
+    assert published['disposition'] == 'published'
+    assert fx.worker().claim_segment() is None
+
+
+def test_sleep_updates_and_retains_a_bounded_wal_history(tmp_path, monkeypatch):
+    fixture = Fixture(tmp_path, count=2, attempts=0)
+    worker = fixture.worker()
+    monkeypatch.setattr(sleep, 'HISTORY_LIMIT', 4)
+    real_read = sleep.read_closed_range
+
+    def one_operation(*args, **kwargs):
+        return real_read(*args, **(kwargs | {'limit': 1}))
+
+    monkeypatch.setattr(sleep, 'read_closed_range', one_operation)
+    writes = []
+    binding, _ = sleep.read_binding(fixture.lineage, fixture.session)
+    try:
+        for index in range(36):
+            segment = worker.claim_segment()
+            assert segment.op_seq_range == (index + 1, index + 1)
+            with worker.state.locked(CLAIM) as db:
+                before = db.total_changes
+                db.execute('INSERT INTO attempts VALUES(?,?,?,?,1)', (f'attempt-{index}', segment.segment_id, 10, 'done'))
+                db.execute('UPDATE progress SET sleep_tokens=sleep_tokens+10, sleep_attempts=sleep_attempts+1')
+                sleep.finish_segment(db, segment.segment_id, 'published', None)
+                writes.append(db.total_changes - before)
+            fixture.settle()
+        with worker.state.locked(binding.claim_id) as db:
+            assert db.execute('PRAGMA journal_mode').fetchone()[0] == 'wal'
+            assert db.execute('SELECT COUNT(*) FROM segments').fetchone()[0] == 4
+            assert db.execute('SELECT COUNT(*) FROM attempts').fetchone()[0] == 4
+            assert db.execute('SELECT claimed_through FROM progress').fetchone()[0] == 36
+        assert writes[:4] == [3] * 4 and writes[4:] == [5] * 32
+        assert sleep.totals(worker.state.read())['sleep_tokens'] == 360
+        assert worker.state.path.name == 'sleep-state.sqlite3'
+    finally:
+        fixture.close()

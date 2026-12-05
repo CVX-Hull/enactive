@@ -33,13 +33,17 @@ lineage. Preserve the previous stores and draws as sealed evidence. Build new ex
 | Admission and host | `campaign-run/17`, `player-host/15` with telemetry 15, `player-host-inputs/7` |
 | Lineage, spend and finish-up | `lineage-head/2`, `lineage-config/1`, `operational-notes-head/1`, `spend-authorization/2` (rolling envelope held by the supervisor-owned `tools/spend_broker.py`), `finish-up-request/1` |
 | Strategic Board and Resume | `player-working-state/1`, `player-working-state-provenance/1` |
-| Curator store and submissions | `curator-knowledge/7`, `curator-fact/8`, `curator-submission/5`, `curator-gate/2`, `operational-notes/2`, `sleep-consolidation/2` |
-| Curator host and runner | `curator-host/3`, `curator-drain-request/2`, `curator-runner-status/3`, `curator-runner-poll/2` |
+| Curator store and submissions | `curator-knowledge/7`, `curator-fact/8`, `curator-submission/5`, `curator-gate/3`, `operational-notes/2`, `sleep-consolidation/2` |
+| Curator host and runner | `curator-window-store/1`, `curator-host/3`, `curator-drain-request/2`, `curator-runner-status/3`, `curator-runner-poll/2` |
 | Delivery and reads | `delivered-knowledge/6`, `player-knowledge/5`, `player-source-index/2`, `player-source-read/2`, `knowledge-update-entry/1`, `coverage-update-entry/1` |
 | Computer boundary | `computer-session/2`, `computer-request/4`, `computer-operation/2`, `computer-start/2`, `computer-ready/2`, `computer-status/3`, `player-journal/2` |
 | Closure and spectator | `campaign-receipt/9`, `player-driver/9`, `campaign-watch-start/5`, `campaign-watch-terminal/5`, `spectator-view/8`, `trace-projection/4` |
 | Evaluation records | `dev-run/4`, `run-metrics/2`, `probe-episodes/2` |
 | Actor projection | `player-computer-result/2`, `player-computer-operation/2`, `player-error/2`, `player-transport/2` |
+
+Start Sleep with a fresh `sleep-state.sqlite3` per session. Preserve the retired JSON
+state and older gate journals as evidence. The runner needs a fresh read model so
+it can index the current actor logs from their original contents.
 
 Use `--working-state` and `--working-state-out` for live host invocation.
 The [Resume procedure](campaign-run.md#clean-stop-resume) requires exact

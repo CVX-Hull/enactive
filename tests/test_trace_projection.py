@@ -23,6 +23,7 @@ import pytest
 from harness.historical import memory_reader
 from harness.trace.projection import ProjectionError, _private_event, _result, project
 from harness.trace.snapshot import _STAGED_SCHEMA
+from harness.trace.stores import STAGED_SCHEMA
 
 ROOT = Path(__file__).resolve().parents[1]
 # A worktree has no evidence store; ENACTIVE_EVIDENCE_ROOT points at a checkout's sealed store.
@@ -69,7 +70,7 @@ def refresh_launch_digest(session: Path) -> None:
 def _store(session: Path, session_id: str) -> sqlite3.Connection:
     db = sqlite3.connect(session/'session.sqlite3')
     db.executescript(_STAGED_SCHEMA)
-    db.executemany('INSERT INTO metadata VALUES(?,?)', [('schema', '"computer-session/2"'),
+    db.executemany('INSERT INTO metadata VALUES(?,?)', [('schema', json.dumps(STAGED_SCHEMA)),
                                                         ('session', json.dumps(session_id))])
     return db
 
@@ -783,10 +784,10 @@ def test_actors_are_numeric_directories_ordered_by_their_number_never_lexically(
     assert [a['directory'] for a in manifest['sessions'][0]['actors']] == ['actor-1', 'actor-2', 'actor-10']
 
 
-def test_a_store_that_is_not_computer_session_2_is_refused(tmp_path):
+def test_a_store_with_an_unsupported_version_is_refused(tmp_path):
     session = make_session(tmp_path)
     db = sqlite3.connect(session/'session.sqlite3')
-    db.execute('PRAGMA user_version=1')
+    db.execute('PRAGMA user_version=99')
     db.close()
     with pytest.raises(ProjectionError, match='unsupported store'):
         project([session], tmp_path/'trace')

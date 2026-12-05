@@ -561,7 +561,7 @@ def test_valid_submission_is_accepted_and_versions_are_exportable(tmp_path):
     verdict = run(repo, directory)
     operation_id = verdict['operation_id']
     assert operation_id
-    assert {k: v for k, v in verdict.items() if k != 'operation_id'} == {'schema': 'curator-gate/2', 'operation': 'submission', 'status': 'published',
+    assert {k: v for k, v in verdict.items() if k != 'operation_id'} == {'schema': 'curator-gate/3', 'operation': 'submission', 'status': 'published',
                        'submission': 's1', 'session': 'sess', 'restored_from': None,
                        'base_version': 'v0', 'version': 'v1', 'from_drafts': ['d1'], 'diagnostics': [], 'restore': None}
     assert repo.published() == 'v1'
@@ -2485,3 +2485,24 @@ def test_publish_restore_publish_never_reuses_a_session_ordinal(tmp_path):
                    frames={f3: position('s3', 1, order_index=3)},
                    session_labels={third: labels('s3', lineage=None)})['status'] == 'published'
     assert check.next_session_ordinal(_history(repo)[2]) == 4
+
+
+def test_restore_tag_carries_the_record_before_the_gate_journal_append(tmp_path, monkeypatch):
+    from harness.curator.runner import TagLook
+
+    repo = seeded(tmp_path)
+    look = TagLook(repo)
+    look()
+    commit = repo.commit_snapshot
+    observed = {}
+
+    def observe_between_commit_and_append(files, message):
+        version = commit(files, message)
+        assert len(journal_rows(repo)) == 1
+        observed.update(look())
+        return version
+
+    monkeypatch.setattr(repo, 'commit_snapshot', observe_between_commit_and_append)
+    result = restore(repo, expected_base='v1', target='v0')
+    assert observed['v2']['restored_from'] == 'v0' and observed['v2']['restore'] == result['restore']
+    assert look() == {}

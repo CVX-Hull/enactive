@@ -194,3 +194,91 @@ def test_a_read_admitted_before_the_closing_marker_is_waited_for_and_the_store_t
     assert len(outcome['page'].operations) == 3 and outcome['page'].hold_seconds < READ_HOLD_BOUND_SECONDS
     assert seal['wal_bytes'] == 0 and not (run.directory/'store-closing.json').exists()
     assert snapshot.read_page(run.directory, closed_store=True).sealed
+
+
+def test_staged_handoff_filters_private_note_echo_and_keeps_public_identifiers(tmp_path):
+    from tests.test_trace_projection import NOTES_SENTINEL
+
+    run = Run(tmp_path)
+    run.settle(frame=True)
+    run.store.set_actor_stage('actor-1', 'quiescent')
+    _, operation, frame = run.settle('actor-2', frame=True)
+    actor = prepare_actor(run, 'actor-2', operations=1)
+    shared = 'public-survivor-lineage'
+    record_package(run.directory, session_id=run.session, labels=dict(world='world', lineage=shared))
+    notes = dict(schema='operational-notes/2', lineage=shared, records=[
+        dict(guidance=NOTES_SENTINEL, temporal_anchor=dict(source_id=frame, session=run.session))])
+    note_file = actor/'operational-notes.json'
+    note_file.write_text(json.dumps(notes))
+    frozen = actor/'frozen.json'
+    inputs = json.loads(frozen.read_text())
+    inputs['files'][note_file.name] = hashlib.sha256(note_file.read_bytes()).hexdigest()
+    frozen.write_text(json.dumps(inputs))
+
+    path = actor/'host.jsonl'
+    header, _, log = path.read_text().partition('\n')
+    hint = dict(type='tool-start', tool='player_hint', tool_call_id='hint',
+                arguments=dict(text=f'Quote: {NOTES_SENTINEL}', source_ids=[frame]))
+    answer = dict(type='tool-result', tool='player_hint', tool_call_id='hint', result={})
+    path.write_text(header + '\n' + json.dumps(hint) + '\n' + json.dumps(answer) + '\n'
+                    + log.replace('op-1', operation))
+    model = run.model()
+    try:
+        poll(run.directory, model)
+        staged = stage(run, model, tmp_path, 2, 2, 'actor-2')
+        out = tmp_path/'trace'
+        manifest = project([staged.directory], out)
+        projected = (out/'run'/'actor-2'/'tools.jsonl').read_text()
+        assert json.loads(projected.splitlines()[0])['arguments']['source_ids'] == [frame]
+        assert NOTES_SENTINEL not in projected
+        assert manifest['sessions'][0]['lineage'] == shared
+        assert (out/'frames'/f'{frame}.png').is_file()
+        assert not list(staged.directory.rglob('operational-notes.json'))
+        assert not list(out.rglob('*notes*'))
+    finally:
+        model.close()
+        run.store.connection.close()
+
+
+def test_successive_windows_resume_from_the_prior_host_byte_offset_after_restart(live, monkeypatch):
+    run, model, tmp_path = live
+    path = run.directory/'actors'/'actor-1'/'host.jsonl'
+    lines = path.read_bytes().splitlines(keepends=True)
+    first = b''.join(lines[:7])
+    path.write_bytes(first)
+    stage(run, model, tmp_path, 1, 3)
+    with path.open('ab') as stream:
+        stream.writelines(lines[7:])
+    boundary = len(first)
+    assert model.db.execute('SELECT offset FROM host_offsets').fetchone() == (boundary,)
+    model.close()
+    model = run.model()
+    parsed = []
+    original = snapshot._host_event
+
+    def track(line, path, offset):
+        parsed.append(offset)
+        return original(line, path, offset)
+
+    monkeypatch.setattr(snapshot, '_host_event', track)
+    parent = tmp_path/'next'
+    parent.mkdir()
+    try:
+        staged = stage_window(model, run.directory, parent, 'actor-1', 4, 6)
+        log = (staged.directory/'actors'/'actor-1'/'host.jsonl').read_text()
+        assert 'op-3' not in log and 'op-4' in log and 'op-6' in log
+        assert len(parsed) == 13 and all(not offset or offset >= boundary for offset in parsed)
+    finally:
+        model.close()
+
+
+def test_the_projection_store_cannot_be_read_as_a_live_computer_session(live):
+    from harness.trace.stores import STAGED_SCHEMA, STAGED_USER_VERSION, sealed
+
+    run, model, tmp_path = live
+    staged = stage(run, model, tmp_path, 2, 4)
+    with sealed(staged.directory/'session.sqlite3') as db:
+        assert db.execute('PRAGMA user_version').fetchone() == (STAGED_USER_VERSION,)
+        assert db.execute("SELECT value FROM metadata WHERE key='schema'").fetchone() == (json.dumps(STAGED_SCHEMA),)
+    with pytest.raises(SnapshotError, match=r'unsupported store .*curator-window-store/1'):
+        snapshot.read_page(staged.directory, closed_store=True)

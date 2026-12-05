@@ -84,11 +84,11 @@ FULL = Window()
 
 def coverage(window: Window, sessions: list[str], manifest: dict) -> dict:
     """What a session read, for the gate to publish with the version it makes: the session, the actor and
-    the last step read (the window's, as clamped to the steps the actor has). A whole-admission session has no single actor or last step."""
+    the last verified step before an unavailable frame. A whole-admission session has no single actor or last step."""
     require_current(manifest)
     if window.full:
         return dict(schema=COVERAGE, session=','.join(sessions), actor=None, last_step=None)
-    return dict(schema=COVERAGE, session=window.session, actor=window.actor, last_step=manifest['window']['last'])
+    return dict(schema=COVERAGE, session=window.session, actor=window.actor, last_step=manifest['window'].get('verified_last', manifest['window']['last']))
 
 
 def _jsonl(path: Path) -> list[dict]:
@@ -156,6 +156,9 @@ def restrict(out: Path, manifest: dict, window: Window) -> dict:
     manifest['files'] = {str(p.relative_to(out)): hashlib.sha256(p.read_bytes()).hexdigest()
                          for p in sorted(out.rglob('*')) if p.is_file() and p.name != MANIFEST}
     manifest['window'] = dict(window.record(), last=last, steps_available=len(steps))
+    unverified = next((step['seq'] for step in kept if step.get('frame_state') in ('evicted', 'missing') or step.get('unverified_frame')), None)
+    if unverified is not None:
+        manifest['window']['verified_last'] = unverified - 1
     manifest['dropped'] = [*manifest['dropped'], *DROPPED]
     (out/MANIFEST).write_text(json.dumps(manifest, sort_keys=True, indent=1))
     return manifest

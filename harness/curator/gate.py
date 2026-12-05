@@ -19,7 +19,7 @@ from . import check, temporal
 from .check import DRAFT_ID, FACT as FACT, SUBMISSION as SUBMISSION, VERSION as _VERSION, current as current
 from .knowledge import SCHEMA, KnowledgeError, Repository, _knowledge_metadata
 
-VERDICT = 'curator-gate/2'
+VERDICT = 'curator-gate/3'
 COVERAGE = 'curator-coverage/2'
 _COVERAGE_KEYS = {'schema', 'session', 'actor', 'last_step'}
 
@@ -37,42 +37,80 @@ def _restore_record(value: object) -> bool:
             and type(value['target_version']) is int and 0 <= value['target_version'] <= MAX_SAFE_INT)
 
 
-def journal(repo: Repository) -> list[dict]:
-    """Read the active journal only under the current result contract."""
+def _validate_verdict(row: object, number: int) -> None:
+    if (not isinstance(row, dict) or set(row) != _RESULT_KEYS or row['schema'] != VERDICT
+            or row['operation'] not in ('submission', 'restore')
+            or row['status'] not in ('published', 'rejected', 'unchanged', 'unknown')
+            or not isinstance(row['operation_id'], str) or not re.fullmatch(r'[0-9a-f]{32}', row['operation_id'])
+            or not isinstance(row['diagnostics'], list)
+            or not all(isinstance(d, str) for d in row['diagnostics'])
+            or not isinstance(row['from_drafts'], list)
+            or not all(isinstance(d, str) and DRAFT_ID.fullmatch(d) for d in row['from_drafts'])
+            or any(v is not None and (not isinstance(v, str) or not _VERSION.fullmatch(v))
+                   for v in (row['base_version'], row['restored_from'], row['version']))
+            or (row['operation'] == 'restore' and
+                (row['submission'] is not None or row['session'] is not None or row['from_drafts']
+                 or row['base_version'] is None or row['restored_from'] is None))
+            or (row['operation'] == 'submission' and
+                (not _text(row['submission']) or not _text(row['session']) or row['restored_from'] is not None))
+            or (row['status'] == 'rejected' and row['version'] is not None)
+            or (row['status'] in ('published', 'unchanged') and row['version'] is None)
+            or (row['status'] == 'published' and row['base_version'] is None)
+            or (row['status'] == 'unchanged' and row['operation'] != 'restore')
+            or (row['restore'] is not None and (
+                row['operation'] != 'restore' or row['status'] not in ('published', 'unknown')
+                or not _restore_record(row['restore']) or row['restore']['seq'] != number
+                or row['restore']['target_version'] != int(row['restored_from'][1:])))
+            or (row['operation'] == 'restore' and row['status'] == 'published' and row['restore'] is None)):
+        raise ValueError('unsupported result')
+
+
+def journal_since(repo: Repository, offset: int, number: int, *, live: bool = False) -> tuple[int, int, list[dict]]:
+    """Read complete appended journal rows and return the new byte and row positions."""
     path = repo.state / 'gate.jsonl'
-    if not path.exists():
-        return []
+    rows = []
     try:
-        rows = [json.loads(line) for line in path.read_text().split('\n') if line]
-        for number, row in enumerate(rows, 1):
-            if (not isinstance(row, dict) or set(row) != _RESULT_KEYS or row['schema'] != VERDICT
-                    or row['operation'] not in ('submission', 'restore')
-                    or row['status'] not in ('published', 'rejected', 'unchanged', 'unknown')
-                    or not isinstance(row['operation_id'], str) or not re.fullmatch(r'[0-9a-f]{32}', row['operation_id'])
-                    or not isinstance(row['diagnostics'], list)
-                    or not all(isinstance(d, str) for d in row['diagnostics'])
-                    or not isinstance(row['from_drafts'], list)
-                    or not all(isinstance(d, str) and DRAFT_ID.fullmatch(d) for d in row['from_drafts'])
-                    or any(v is not None and (not isinstance(v, str) or not _VERSION.fullmatch(v))
-                           for v in (row['base_version'], row['restored_from'], row['version']))
-                    or (row['operation'] == 'restore' and
-                        (row['submission'] is not None or row['session'] is not None or row['from_drafts']
-                         or row['base_version'] is None or row['restored_from'] is None))
-                    or (row['operation'] == 'submission' and
-                        (not _text(row['submission']) or not _text(row['session']) or row['restored_from'] is not None))
-                    or (row['status'] == 'rejected' and row['version'] is not None)
-                    or (row['status'] in ('published', 'unchanged') and row['version'] is None)
-                    or (row['status'] == 'published' and row['base_version'] is None)
-                    or (row['status'] == 'unchanged' and row['operation'] != 'restore')
-                    or (row['restore'] is not None and (
-                        row['operation'] != 'restore' or row['status'] not in ('published', 'unknown')
-                        or not _restore_record(row['restore']) or row['restore']['seq'] != number
-                        or row['restore']['target_version'] != int(row['restored_from'][1:])))
-                    or (row['operation'] == 'restore' and row['status'] == 'published' and row['restore'] is None)):
-                raise ValueError('unsupported result')
-        return rows
+        with path.open('rb') as stream:
+            stream.seek(offset)
+            while line := stream.readline():
+                if not line.endswith(b'\n'):
+                    if live:
+                        break
+                    raise ValueError('incomplete gate journal row')
+                offset += len(line)
+                if line.strip():
+                    number += 1
+                    row = strict_loads(line)
+                    _validate_verdict(row, number)
+                    rows.append(row)
+    except FileNotFoundError:
+        if offset:
+            raise KnowledgeError('active gate journal disappeared') from None
     except (OSError, ValueError, RecursionError, UnicodeError) as error:
         raise KnowledgeError('unsupported active gate journal; use fresh state') from error
+    return offset, number, rows
+
+
+def journal(repo: Repository) -> list[dict]:
+    """Read the active journal only under the current result contract."""
+    return journal_since(repo, 0, 0)[2]
+
+
+def tagged_restore(message: bytes) -> tuple[str | None, dict | None]:
+    """Recover the restore record from the immutable commit reached by a published tag."""
+    target = None
+    record = None
+    for line in message.decode().splitlines():
+        if line.startswith('restored-from: '):
+            target = line.removeprefix('restored-from: ')
+        elif line.startswith('restore: '):
+            record = strict_loads(line.removeprefix('restore: '), KnowledgeError)
+    if target is not None and (not _VERSION.fullmatch(target) or not _restore_record(record)
+                               or record['target_version'] != int(target[1:])):
+        raise KnowledgeError('tagged restore metadata is missing or invalid')
+    if target is None and record is not None:
+        raise KnowledgeError('tagged restore metadata has no target')
+    return target, record
 
 
 def _text(value: object) -> bool:
@@ -280,16 +318,18 @@ def restore(repo: Repository, *, expected_base: str, target: str) -> dict:
                 result['status'], result['version'] = 'unchanged', current
             else:
                 next_version = f'v{int(current[1:]) + 1}'
+                result['restore'] = dict(seq=position, wall=time.time(), target_version=int(target[1:]))
+                metadata = json.dumps(result['restore'])
                 message = (f'Restore {target} as {next_version}\n\noperation: {result["operation_id"]}\n'
-                           f'base: {current}\nrestored-from: {target}')
+                           f'base: {current}\nrestored-from: {target}\nrestore: {metadata}')
                 result['version'] = repo.commit_snapshot(snapshots[target], message)
                 result['status'] = 'published'
         except (KnowledgeError, OSError, UnicodeError) as error:
             if next_version:
                 result['status'], result['version'] = _failed_publication(repo, next_version)
             result['diagnostics'].append(failure)
-        if result['status'] in ('published', 'unknown'):
-            result['restore'] = dict(seq=position, wall=time.time(), target_version=int(target[1:]))
+        if result['status'] == 'rejected':
+            result['restore'] = None
         try:
             with (repo.state / 'gate.jsonl').open('a', encoding='utf-8') as handle:
                 handle.write(json.dumps(result, ensure_ascii=False) + '\n')

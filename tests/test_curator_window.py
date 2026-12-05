@@ -347,3 +347,15 @@ def test_an_evicted_cited_frame_is_dropped_from_hygiene_context_and_never_covere
     assert frame_id(2) not in {p.stem for p in (out/'frames').iterdir()}
     with pytest.raises(WindowError, match='missing from trace'):
         grooming_context(out, reduced, {'a' * 32 + '-99'})
+
+
+@pytest.mark.parametrize('evicted', [2, 3], ids=['first-frame', 'middle-frame'])
+def test_verified_coverage_stops_before_the_first_evicted_frame(tmp_path, evicted):
+    run = make_long_session(tmp_path, steps=6, actors=('actor-1',))
+    with closing(sqlite3.connect(run/'session.sqlite3')) as db, db:
+        db.execute("UPDATE sources SET state='evicted' WHERE id=?", (frame_id(evicted),))
+    out, window = tmp_path/'trace', Window('s1', 'actor-1', 2, 6)
+    manifest = restrict(out, project([run], out), window)
+    assert manifest['window']['last'] == 6
+    assert coverage(window, ['s1'], manifest)['last_step'] == evicted - 1
+    assert steps(out)[-1]['frame'] == frame_id(6)

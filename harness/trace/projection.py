@@ -24,7 +24,7 @@ Layout written under `out`:
   <session>/<actor>/guide.txt            the working guide it was given
   <session>/<actor>/final.txt            its final report, when one exists
   <session>/handoffs/<context_id>.json   sealed handoff packets
-  journal.json                           sealed player-journal/1 public data, without image bytes
+  journal.json                           sealed player-journal/2 public data, without image bytes
 
 The manifest records which optional journal was included and what the projection drops.
 
@@ -55,7 +55,7 @@ from harness.watch_terminal import is_hex64, list_actor_dirs, validate_watch_sta
 
 from . import journal_reader
 from .manifest import ProjectionError, SCHEMA
-from .stores import STORE_SCHEMA, STORE_USER_VERSION, SealedStoreError, sealed
+from .stores import STAGED_SCHEMA, STAGED_USER_VERSION, STORE_SCHEMA, STORE_USER_VERSION, SealedStoreError, sealed
 
 LIVE_PACKAGE_SCHEMA = 'campaign-run/17'
 LIVE_HOST = ('player-host/15', 15)
@@ -67,6 +67,9 @@ PRIVATE_EVENTS = ('player-agenda', 'working-state-commit', 'working-state-reflec
 PACKAGE_LABELS = ('world', 'lineage')
 PUBLIC_ACTOR_FILES = (('prompt.txt', 'received.txt'), ('context.txt', 'guide.txt'), ('player-final.txt', 'final.txt'))
 NOTES_FILES = ('operational-notes.json',)
+NOTES_GUARD = 'private-notes-guard.json'  # guard input in the private staging directory only
+NOTES_TEXT_FIELDS = frozenset(('statement', 'condition', 'text', 'rationale', 'title', 'notes',
+                               'precondition', 'guidance', 'root_cause', 'predicted_vs_observed', 'detail'))
 HANDOFF_FIELDS = ('schema', 'context_id', 'session', 'actor_id', 'knowledge', 'created_wall',
                   'grants_authority', 'summary_is_hint')
 ACTION_FIELDS = ('type', 'key', 'modifiers', 'text', 'seconds', 'x', 'y', 'button')
@@ -298,20 +301,6 @@ def _secrets(session: Path) -> set[bytes]:
                 elif isinstance(item, str) and len(item) >= 8 and (
                         '://' in item or (key is not None and SECRET_KEY.search(key))):
                     found.add(item.encode())
-    for name in NOTES_FILES:  # private model-input text: nothing of it may surface in a trace
-        for path in (*session.glob(name), *session.glob(f'actors/*/{name}'), *session.glob(f'contexts/{name}')):
-            try:
-                stack = [json.loads(path.read_text())]
-            except (OSError, ValueError):
-                continue
-            while stack:
-                item = stack.pop()
-                if isinstance(item, dict):
-                    stack.extend(item.values())
-                elif isinstance(item, list):
-                    stack.extend(item)
-                elif isinstance(item, str) and len(item) >= 12 and re.fullmatch(r'[a-z][a-z-]*/[0-9]+', item) is None:
-                    found.add(item.encode())
     try:
         with sealed(session/'session.sqlite3') as db:
             keep = {json.loads(dict(db.execute('SELECT key, value FROM metadata'))['session'])}
@@ -321,13 +310,56 @@ def _secrets(session: Path) -> set[bytes]:
     return {s for s in found if s.decode() not in keep}
 
 
+def notes_text(document) -> set[str]:
+    """Collect Notes prose by field. Anchors, labels and provenance identifiers are public."""
+    found = set()
+    stack = [(None, document)]
+    while stack:
+        field, value = stack.pop()
+        if isinstance(value, dict):
+            stack.extend(value.items())
+        elif isinstance(value, list):
+            stack.extend((field, item) for item in value)
+        elif field in NOTES_TEXT_FIELDS and isinstance(value, str) and value.strip():
+            found.add(value)
+    return found
+
+
+def _notes_guard(session: Path) -> set[str]:
+    found = set()
+    directories = [session, session/'contexts', *session.glob('actors/*')]
+    for directory in directories:
+        for name in NOTES_FILES:
+            path = directory/name
+            if path.exists() or path.is_symlink():
+                found.update(notes_text(_json(path)))
+        path = directory/NOTES_GUARD
+        if path.exists() or path.is_symlink():
+            values = _json(path)
+            if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
+                raise ProjectionError(f'{path}: invalid private Notes guard')
+            found.update(values)
+    return found
+
+
+def redact_notes(value, private: set[str]):
+    """Remove exact Notes echoes while leaving structured identifiers intact."""
+    if isinstance(value, dict):
+        return {key: redact_notes(item, private) for key, item in value.items()}
+    if isinstance(value, list):
+        return [redact_notes(item, private) for item in value]
+    if isinstance(value, str) and (value in private or any(text in value for text in private if len(text) >= 12)):
+        return '[private Notes text removed]'
+    return value
+
+
 def _steps(session: Path, session_id: str) -> tuple[dict[str, list[dict]], dict[str, dict]]:
     frame_id = re.compile(re.escape(session_id) + r'-([0-9]+)')
     try:
         with sealed(session/'session.sqlite3') as db:
             version = db.execute('PRAGMA user_version').fetchone()[0]
             schema = json.loads(dict(db.execute('SELECT key, value FROM metadata')).get('schema', 'null'))
-            if version != STORE_USER_VERSION or schema != STORE_SCHEMA:
+            if (version, schema) not in ((STORE_USER_VERSION, STORE_SCHEMA), (STAGED_USER_VERSION, STAGED_SCHEMA)):
                 raise ProjectionError(f'{session}: unsupported store {schema!r} (user_version {version}); '
                                       f'expected {STORE_SCHEMA}')
             sources = {sid: dict(json.loads(meta), state=state)
@@ -352,8 +384,10 @@ def _steps(session: Path, session_id: str) -> tuple[dict[str, list[dict]], dict[
                 raise ProjectionError(f'{session}: unreadable operation {op_id}') from exc
             step = by_operation[op_id] = dict(
                 seq=seq, operation_id=op_id, actor_id=actor, kind=kind, created_wall=wall, status=status, frame=None,
-                frame_state=None, frame_source=None,
+                frame_state=None, frame_source=None, sources=[],
                 actions=[a for a in map(_action, actions if isinstance(actions, list) else []) if a is not None])
+        if source:
+            step['sources'].append(source)
         if source and (step['frame'] is None
                        or int(frame_id.fullmatch(source)[1]) > int(frame_id.fullmatch(step['frame'])[1])):
             step['frame'] = step['frame_source'] = source
@@ -425,7 +459,7 @@ def _tools(host: Path, expected=LIVE_HOST, arguments=_arguments) -> list[dict]:
     return calls
 
 
-def _project_into(sessions: list[Path], out: Path, journal: Path | None, *, package_contract, write_artifacts, read_steps, read_actors, read_labels, read_journal) -> dict:
+def _project_into(sessions: list[Path], out: Path, journal: Path | None, *, private_notes, package_contract, write_artifacts, read_steps, read_actors, read_labels, read_journal) -> dict:
     (out/'frames').mkdir(parents=True)
     hashes: dict[str, str] = {}
 
@@ -486,11 +520,22 @@ def _project_into(sessions: list[Path], out: Path, journal: Path | None, *, pack
             for step in steps:
                 if step['frame'] is not None:
                     step['frame_state'] = 'present'
+                    for source in step.get('sources', ()):
+                        meta = sources.get(source)
+                        path = session/'sources'/f'{source}.png'
+                        if meta is None or meta['state'] == 'evicted' or path.is_symlink() or not path.is_file():
+                            step['unverified_frame'] = True
+                            break
             _write_jsonl(target/'steps.jsonl', ({k: s[k] for k in ('seq', 'operation_id', 'kind', 'created_wall',
-                                                                    'actions', 'status', 'frame', 'frame_state', 'frame_source')}
+                                                                    'actions', 'status', 'frame', 'frame_state',
+                                                                    'frame_source', 'unverified_frame') if k in s}
                                                 for s in steps))
             record_file(target/'steps.jsonl')
             tools = _tools(directory/'host.jsonl', host, arguments)
+            for call in tools:
+                for field in ('text', 'intent', 'query', 'id_or_title'):
+                    if field in call['arguments']:
+                        call['arguments'][field] = redact_notes(call['arguments'][field], private_notes[session])
             _write_jsonl(target/'tools.jsonl', tools)
             record_file(target/'tools.jsonl')
             for name, out_name in PUBLIC_ACTOR_FILES:
@@ -565,10 +610,16 @@ def _project(sessions, out, *, journal, package_contract, write_artifacts=None,
         raise ProjectionError(f'{out}: projection target must not exist')
     partial = out.with_name(f'.{out.name}.partial-{uuid.uuid4().hex[:8]}')
     try:
-        manifest = _project_into(sessions, partial, journal, package_contract=package_contract,
+        private_notes = {session: _notes_guard(session) for session in sessions}
+        manifest = _project_into(sessions, partial, journal, private_notes=private_notes,
+                                 package_contract=package_contract,
                                  write_artifacts=write_artifacts, read_steps=read_steps, read_actors=read_actors,
                                  read_labels=read_labels, read_journal=read_journal)
-        guard(partial, set().union(*(_secrets(s) for s in sessions)) if sessions else set())
+        secrets = set().union(*(_secrets(s) for s in sessions))
+        for text in set().union(*private_notes.values()):
+            if len(text) >= 12:
+                secrets.update((text.encode(), json.dumps(text, ensure_ascii=False)[1:-1].encode()))
+        guard(partial, secrets)
         partial.rename(out)
         return manifest
     except BaseException:

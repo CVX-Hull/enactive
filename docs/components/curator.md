@@ -52,7 +52,7 @@ flowchart LR
   subgraph B["After a closed Wake range: operator"]
     Z["Closed non-overlapping<br/>Wake range"] --> Q["tools.curator_host.sleep<br/>Sleep consolidation"]
   end
-  W -->|"Submission"| G["Gate, curator-gate/2<br/>Pure checks, scopes, fixed point"]
+  W -->|"Submission"| G["Gate, curator-gate/3<br/>Pure checks, scopes, fixed point"]
   G -->|"Publishes"| K["Knowledge repository<br/>curator-knowledge/7, curator-fact/8<br/>Version tag vN"]
   O["Operator restore<br/>of a compatible snapshot"] --> G
   K -->|"Runner exports confirmed live version,<br/>for package world, lineage and context"| D["delivered/vN.json"]
@@ -167,44 +167,31 @@ the lock. After revoking input the custodian marks the store as closing and wait
 up to the read bound for an admitted reader. Reads add disk work and can delay
 checkpointing. An overrun can leave a log the sealed reader refuses.
 
-The staged directory keeps the session name. Each included actor contributes its
-longest finished prefix in creation-time and operation-ID order. Each operation needs
-a terminal row. Until the actor ends it also needs a matching host result by operation
-ID and settled native receipts or collections. Staging keeps frozen actor inputs,
-whole host-log lines, verified frames, metadata for the secret scan and the package
-and supervisor launch records when present. The window excludes the journal.
-Clock reversals, wall-time ties and late frame associations can affect comparisons
-with later snapshots. Failed snapshots are discarded, and a poll releases its staged copy.
+The staged directory keeps the session name and one bounded range of an actor's
+settled operations, ordered by canonical `op_seq`. Its `curator-window-store/1`
+database contains projection inputs. The live paged reader requires
+`computer-session/2`. Staging uses a per-actor host-log byte cursor to index complete
+new lines and extracts the selected window's answered tool calls. It includes
+verified frames and the frozen inputs used by the projection. Failed snapshots are
+discarded, and a poll releases its staged copy. A drain materializes at most one
+closed-store page before selecting and processing its next window.
 
 ### Publication and coverage
 
-The runner watches version tags before, during and after a session. Tags present
-on its first successful look form the baseline. For a newly seen tag, publication
-falls between the start of the last look without it and the end of the first look
-with it. Confirmation requires a seen tag, a recorded publication verdict and a
-stamp matching the session's window. A session can publish and subsequently fail.
-Its confirmed publications still count, and unresolved publications are recorded for
-reconciliation. A stamp describes one window. The covered prefix joins contiguous
-confirmed ranges from the first step and crosses actors only when the ended actor's
-final step is covered.
+The runner watches consecutive new tag ordinals and appended gate journal bytes.
+Tags present on its first successful look form the baseline. For a newly seen tag,
+publication falls between the start of the last look without it and the end of the
+first look with it. Confirmation requires the tag, a recorded publication verdict,
+and a stamp matching the verified part of the session's window. An evicted or missing
+frame stops that window's coverage before the affected operation. Confirmed contiguous
+ranges extend the covered prefix from the first operation. A restore carries its
+record in the tagged commit and resets the prefix to the nearest confirmed version
+at or below the target. The runner also applies a restore record that arrives after
+its version is observed.
 
-Lag counts finished operations after that prefix. The runner locates its endpoint
-by operation ID in the latest successful snapshot, across actors. An unplaceable
-endpoint leaves lag unknown. At the first restore, the runner counts versions only through the restore target (through
-the version preceding the restore if the target is unknown). Coverage beyond that
-point and lag are unknown. The [spectator status contract](../contracts/spectator-view.md#curator-runner-status)
-gives the read position, backlog, unexamined ranges and status fields. Later steps
-must be counted from the sealed trace. The [schedule replay](../contracts/measurement-tools.md#runner-records-and-schedule-replay)
-maps this prefix to player requests for the [context cut](../contracts/player-host.md#coverage-gated-context-cut).
-
-The live runner runs admission and interleaved `hygiene` sessions against its configured
-knowledge repository. After a closed non-overlapping Wake range ends, the operator can run
-[inter-session Sleep consolidation](../operations/curator-hosts.md#inter-session-sleep-consolidation)
-(`tools.curator_host.sleep`) over sealed Wake sessions; Sleep pins lineage
-[`operational-notes/2`](../contracts/curator.md#operational-notes-operational-notes2)
-through `lineage-head/2` after deterministic gating and does not submit to
-`curator-gate/2`. The [first-run rationale](../design/live-curator-integration.md#what-a-first-live-run-measures)
-explains which lag, cost, staging and player-pace questions require real play.
+The live runner runs ingestion and interleaved hygiene against the knowledge
+repository. [Sleep consolidation](../contracts/curator.md#sleep-consolidation-sleep-consolidation2)
+uses its own broker lane and publishes private Notes to the active lineage Notes head.
 
 ### Delivery to a running actor
 

@@ -57,9 +57,9 @@ import uuid
 
 from harness.watch_terminal import MAX_SAFE_INT, actor_id_ordinal
 
-from .projection import SECRET_FILES, _private_event, _result, history_mode, history_summary
-from .stores import (READ_HOLD_BOUND_SECONDS, STORE_CLOSING_MARKER, STORE_READ_LOCK, STORE_SCHEMA,
-                     STORE_USER_VERSION, sealed)
+from .projection import NOTES_FILES, NOTES_GUARD, SECRET_FILES, _private_event, _result, history_mode, history_summary, notes_text
+from .stores import (READ_HOLD_BOUND_SECONDS, STAGED_SCHEMA, STAGED_USER_VERSION, STORE_CLOSING_MARKER,
+                     STORE_READ_LOCK, STORE_SCHEMA, STORE_USER_VERSION, sealed)
 
 TRANSACTION_BOUND_SECONDS = 1.5  # the read transaction is cancelled here, from the lock's taking
 STORE = 'session.sqlite3'
@@ -389,7 +389,12 @@ CREATE INDEX idx_model_operations_actor ON operations(actor, seq);
 CREATE TABLE sources(id TEXT PRIMARY KEY, op_seq INTEGER NOT NULL, created_wall REAL NOT NULL, metadata TEXT NOT NULL,
     bytes INTEGER NOT NULL, state TEXT NOT NULL CHECK(state IN ('retained','evicted')));
 CREATE TABLE actors(id TEXT PRIMARY KEY, ordinal INTEGER NOT NULL UNIQUE, stage TEXT NOT NULL);
-PRAGMA user_version=1;
+CREATE TABLE host_offsets(actor TEXT PRIMARY KEY, offset INTEGER NOT NULL, header BLOB NOT NULL);
+CREATE TABLE host_answers(actor TEXT NOT NULL, op_seq INTEGER NOT NULL, offset INTEGER NOT NULL,
+    PRIMARY KEY(actor, op_seq));
+CREATE TABLE host_pending(actor TEXT NOT NULL, operation TEXT NOT NULL, offset INTEGER NOT NULL,
+    PRIMARY KEY(actor, operation));
+PRAGMA user_version=2;
 '''
 
 
@@ -417,7 +422,7 @@ class ReadModel:
         self.db.execute('PRAGMA synchronous=FULL')
         if fresh:
             self.db.executescript(_MODEL_SCHEMA)
-        elif self.db.execute('PRAGMA user_version').fetchone()[0] != 1:
+        elif self.db.execute('PRAGMA user_version').fetchone()[0] != 2:
             self.db.close()
             raise SnapshotError(f'{self.path}: unsupported read model')
 
@@ -453,6 +458,9 @@ class ReadModel:
                 self.db.execute('INSERT OR REPLACE INTO operations VALUES(?,?,?,?,?,?,?,?,?,?)',
                                 (o['seq'], o['id'], o['actor'], o['kind'], o['created_wall'], o['deadline'],
                                  o['input_json'], o['final_json'], o['status'], json.dumps(o['frames'])))
+                self.db.execute('INSERT OR IGNORE INTO host_answers SELECT actor, ?, offset FROM host_pending '
+                                'WHERE actor=? AND operation=?', (o['seq'], o['actor'], o['id']))
+                self.db.execute('DELETE FROM host_pending WHERE actor=? AND operation=?', (o['actor'], o['id']))
             for s in page.sources:
                 # `evicted` is terminal-monotone: a replayed older read never revives a tombstoned source.
                 self.db.execute(
@@ -541,7 +549,7 @@ CREATE TABLE sources(id TEXT PRIMARY KEY, op_seq INTEGER, created_wall REAL NOT 
 CREATE TABLE native_intents(id TEXT PRIMARY KEY, operation TEXT NOT NULL, op_seq INTEGER NOT NULL, receipt TEXT,
     source TEXT, timing TEXT NOT NULL);
 CREATE TABLE collections(native_id TEXT PRIMARY KEY, receipt TEXT NOT NULL, source TEXT);
-PRAGMA user_version={STORE_USER_VERSION};
+PRAGMA user_version={STAGED_USER_VERSION};
 '''
 
 
@@ -558,16 +566,77 @@ def _file(path: Path) -> bytes:
     return path.read_bytes()
 
 
-def _host(path: Path) -> list[tuple[bytes, dict | None]]:
-    """The host log's whole lines, each with its event."""
-    data = path.read_bytes() if path.is_file() and not path.is_symlink() else b''
-    lines = []
-    for number, line in enumerate(data[:data.rfind(b'\n') + 1].splitlines(keepends=True), 1):
-        event = _json(line, f'{path}:{number}') if line.strip() else None
-        if event is not None and not isinstance(event, dict):
-            raise SnapshotError(f'{path}:{number}: expected an event object')
-        lines.append((line, event))
-    return lines
+def _host_event(line: bytes, path: Path, offset: int) -> dict | None:
+    event = _json(line, f'{path} at byte {offset}') if line.strip() else None
+    if event is not None and not isinstance(event, dict):
+        raise SnapshotError(f'{path} at byte {offset}: expected an event object')
+    return event
+
+
+def _index_host(model: ReadModel, stream, path: Path, actor: str, last: int) -> bytes:
+    """Index complete lines through the requested answer once, without storing their private payloads."""
+    db = model.db
+    offset, header = db.execute('SELECT offset, header FROM host_offsets WHERE actor=?', (actor,)).fetchone() or (0, b'')
+    if db.execute('SELECT 1 FROM host_answers WHERE actor=? AND op_seq=?', (actor, last)).fetchone():
+        return header
+    stream.seek(offset)
+    db.execute('BEGIN IMMEDIATE')
+    try:
+        while line := stream.readline():
+            if not line.endswith(b'\n'):
+                break
+            event = _host_event(line, path, offset)
+            offset += len(line)
+            if not event:
+                if not header or not header.strip():
+                    header += line
+                continue
+            if not header or not header.strip():
+                if event.get('type') != 'host-start':
+                    raise SnapshotError(f'{path}: expected a leading host-start event')
+                header += line
+            if event.get('type') != 'tool-result':
+                continue
+            identity = _result(event.get('result')).get('operation_id')
+            if not isinstance(identity, str):
+                continue
+            row = db.execute('SELECT seq FROM operations WHERE id=? AND actor=?', (identity, actor)).fetchone()
+            if row is None:
+                # It may be a result beyond the page's watermark. Bind it when the operation is paged.
+                db.execute('INSERT OR IGNORE INTO host_pending VALUES(?,?,?)', (actor, identity, offset))
+                continue
+            db.execute('INSERT OR IGNORE INTO host_answers VALUES(?,?,?)', (actor, row[0], offset))
+            if row[0] == last:
+                break
+        db.execute('INSERT OR REPLACE INTO host_offsets VALUES(?,?,?)', (actor, offset, header))
+        db.execute('COMMIT')
+    except BaseException:
+        db.execute('ROLLBACK')
+        raise
+    return header
+
+
+def _host(model: ReadModel, path: Path, actor: str, first: int, last: int) -> list[tuple[bytes, dict | None]]:
+    if not path.is_file() or path.is_symlink():
+        return []
+    with path.open('rb') as stream:
+        header = _index_host(model, stream, path, actor, last)
+        first_answer, end = model.db.execute('SELECT MIN(offset), MAX(offset) FROM host_answers '
+                                             'WHERE actor=? AND op_seq BETWEEN ? AND ?', (actor, first, last)).fetchone()
+        if end is None:
+            return []
+        previous = model.db.execute('SELECT offset FROM host_answers WHERE actor=? AND op_seq < ? AND offset < ? '
+                                    'ORDER BY op_seq DESC LIMIT 1', (actor, first, first_answer)).fetchone()
+        start = previous[0] if previous else len(header)
+        stream.seek(start)
+        lines = [(header.lstrip(), _host_event(header, path, 0))]
+        while start < end:
+            line = stream.readline()
+            if not line.endswith(b'\n'):
+                raise SnapshotError(f'{path}: indexed host log was truncated')
+            lines.append((line, _host_event(line, path, start)))
+            start += len(line)
+        return lines
 
 
 def _without_private(value):
@@ -618,18 +687,32 @@ def _scrub_log(lines):
 
 
 def _cut_log(operations: list[dict], lines: list[tuple[bytes, dict | None]]) -> list[bytes]:
-    """The scrubbed host log, cut after the last included operation's first result line, with no
-    `tool-start` left in the cut without its answer."""
+    """Keep answered calls from the selected operations and intervening public calls."""
     lines = list(_scrub_log(lines))
-    answered: dict[str, int] = {}
+    wanted = {operation['id'] for operation in operations}
+    rejected = set()
+    end = -1
+    answered = set()
     for index, (_, event) in enumerate(lines):
         if event is not None and event.get('type') == 'tool-result':
             named = _result(event.get('result')).get('operation_id')
             if isinstance(named, str):
-                answered.setdefault(named, index)
-    kept = lines[:max((answered[o['id']] for o in operations if o['id'] in answered), default=-1) + 1]
-    closed = {e.get('tool_call_id') for _, e in kept if e and e.get('type') in ('tool-result', 'tool-refused')}
-    return [line for line, e in kept if not (e and e.get('type') == 'tool-start' and e.get('tool_call_id') not in closed)]
+                if named not in wanted:
+                    rejected.add((event.get('request_id'), event.get('tool_call_id')))
+                elif named not in answered:
+                    answered.add(named)
+                    end = index
+    kept = lines[:end + 1]
+    closed = {(e.get('request_id'), e.get('tool_call_id')) for _, e in kept
+              if e and e.get('type') in ('tool-result', 'tool-refused')}
+    output = []
+    for line, event in kept:
+        if event and event.get('type') in ('tool-start', 'tool-result', 'tool-refused'):
+            identity = (event.get('request_id'), event.get('tool_call_id'))
+            if identity in rejected or identity not in closed:
+                continue
+        output.append(line)
+    return output
 
 
 def _frozen(run: Path, actor_id: str) -> tuple[str, dict[str, bytes]]:
@@ -673,6 +756,14 @@ class Staged:
     evicted: tuple[str, ...]  # frames the window names that were evicted (never covered)
     missing: tuple[str, ...]  # frames the window names that could not be read
 
+    @property
+    def verified_last(self) -> int:
+        unavailable = set(self.evicted) | set(self.missing)
+        for operation in self.operations:
+            if unavailable.intersection(operation['frames']):
+                return operation['seq'] - 1
+        return self.last
+
 
 def _place_frame(source: Path, dest: Path, digest: object) -> bool:
     """Link or copy one frame, never over an existing file, and check its recorded digest."""
@@ -714,11 +805,22 @@ def stage_window(model: ReadModel, run: Path, parent: Path, actor_id: str, first
         raise SnapshotError(f'actor {actor_id} has no operation in [{first}, {last}]')
     ordinal = actor_id_ordinal(actor_id, error=SnapshotError)
     _, files = _frozen(run, actor_id)
-    lines = _host(run/'actors'/actor_id/'host.jsonl')
+    actor = run/'actors'/actor_id
+    private_notes = set()
+    frozen = _json(files['frozen.json'], str(actor/'frozen.json'))['files']
+    for name in NOTES_FILES:
+        path = actor/name
+        if name in frozen or path.exists() or path.is_symlink():
+            data = _file(path)
+            if hashlib.sha256(data).hexdigest() != frozen.get(name):
+                raise SnapshotError(f'{path}: not bound by the frozen manifest')
+            private_notes.update(notes_text(_json(data, str(path))))
+    lines = _host(model, actor/'host.jsonl', actor_id, first, last)
     log = _cut_log(operations, lines)
     captured = {name: _file(run/name) for name in RUN_FILES if (run/name).exists()}
     partial = parent/f'.{run.name}.window-{uuid.uuid4().hex[:8]}'
     placed, evicted, missing = [], [], []
+    examined = set()
     try:
         partial.mkdir(mode=0o700)
         (partial/'sources').mkdir(mode=0o700)
@@ -726,7 +828,7 @@ def stage_window(model: ReadModel, run: Path, parent: Path, actor_id: str, first
         with closing(sqlite3.connect(partial/STORE)) as db:
             db.executescript(_STAGED_SCHEMA)
             db.executemany('INSERT INTO metadata VALUES(?,?)', [
-                ('schema', json.dumps(STORE_SCHEMA)), ('session', json.dumps(position.session))])
+                ('schema', json.dumps(STAGED_SCHEMA)), ('session', json.dumps(position.session))])
             db.execute('INSERT INTO actors VALUES(?,?,?,?)', (actor_id, ordinal, '-', 'quiescent'))
             for o in operations:
                 db.execute('INSERT INTO operations VALUES(?,?,?,?,?,?,?,?,?,1)',
@@ -734,30 +836,33 @@ def stage_window(model: ReadModel, run: Path, parent: Path, actor_id: str, first
                             o['final_json'], o['status']))
             for o in operations:
                 for number, frame in enumerate(o['frames']):
-                    row = sources.get(frame)
-                    if row is None:
-                        missing.append(frame)
-                        continue
-                    state = row['state']
-                    if state == 'retained':
-                        digest = _json(row['metadata'].encode(), f'source {frame}').get('sha256')
-                        if not _place_frame(run/'sources'/f'{frame}.png', partial/'sources'/f'{frame}.png', digest):
-                            # A vanished file is a tombstone only when the committed store says so.
-                            state = 'evicted' if committed_source_state(run, frame) == 'evicted' else 'retained'
-                            (missing if state == 'retained' else evicted).append(frame)
+                    if frame not in examined:
+                        examined.add(frame)
+                        row = sources.get(frame)
+                        if row is None:
+                            missing.append(frame)
                         else:
-                            placed.append(frame)
-                    else:
-                        evicted.append(frame)
-                    if frame not in {r[0] for r in db.execute('SELECT id FROM sources WHERE id=?', (frame,))}:
-                        db.execute('INSERT INTO sources VALUES(?,?,?,?,?,?)',
-                                   (frame, row['op_seq'], row['created_wall'], row['metadata'], row['bytes'], state))
+                            state = row['state']
+                            if state == 'retained':
+                                digest = _json(row['metadata'].encode(), f'source {frame}').get('sha256')
+                                if _place_frame(run/'sources'/f'{frame}.png', partial/'sources'/f'{frame}.png', digest):
+                                    placed.append(frame)
+                                else:
+                                    # Only a committed tombstone distinguishes eviction from missing bytes.
+                                    state = 'evicted' if committed_source_state(run, frame) == 'evicted' else 'retained'
+                                    (missing if state == 'retained' else evicted).append(frame)
+                            else:
+                                evicted.append(frame)
+                            db.execute('INSERT INTO sources VALUES(?,?,?,?,?,?)',
+                                       (frame, row['op_seq'], row['created_wall'], row['metadata'], row['bytes'], state))
                     db.execute('INSERT INTO native_intents VALUES(?,?,?,NULL,?,?)',
                                (f'{o["id"]}-{number}', o['id'], o['seq'], frame, '{}'))
             db.commit()
         for name, data in files.items():
             _write_new(partial/'actors'/actor_id/name, data)
         _write_new(partial/'actors'/actor_id/'host.jsonl', b''.join(log))
+        if private_notes:
+            _write_new(partial/'actors'/actor_id/NOTES_GUARD, json.dumps(sorted(private_notes)).encode())
         for name, data in captured.items():
             _write_new(partial/name, data)
         partial.rename(target)

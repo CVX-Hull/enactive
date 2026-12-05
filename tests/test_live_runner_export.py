@@ -111,3 +111,28 @@ def test_session_passes_supervisor_capability_and_bounded_window_to_current_host
     assert call['broker_url'] == broker and call['window'] == window
     assert call['model_config']['schema'] == 'curator-host/3'
     assert not {'budget_usd', 'api_key'} & set(call['model_config'])
+
+
+def test_live_delivery_exports_hygiene_then_a_later_ingestion(tmp_path):
+    from harness.curator.knowledge import Repository
+
+    root = tmp_path/'knowledge'
+    fixture = build_two_world_two_lineage_repo(root)
+    world, lineage = fixture['worlds'][0], fixture['lineages'][0]
+    repo = Repository(fixture['repo_path'].parent, fixture['repo_path'].name)
+    hygiene = fixture['version']
+    files = repo.snapshot(hygiene)
+    coverage = json.loads(files['coverage.json'])
+    coverage['last_step'] = 42
+    ingestion = repo.commit_snapshot(files | {'coverage.json': json.dumps(coverage).encode()},
+                                     'Publish more admission evidence')
+    runner = SimpleNamespace(lock=Lock(), confirmed_numbers=[], last_hygiene_version=int(hygiene[1:]),
+                             covered_prefix=lambda: dict(end=None, restore=None))
+    directory = tmp_path/'curator'
+    directory.mkdir()
+    delivery = live_runner.Delivery(directory, repo.path, world, session=SESSION, lineage=lineage)
+    delivery(runner)
+    runner.confirmed_numbers.append(int(ingestion[1:]))
+    delivery(runner)
+    assert Knowledge(directory/'delivered'/f'{hygiene}.json')
+    assert Knowledge(directory/'delivered'/f'{ingestion}.json')

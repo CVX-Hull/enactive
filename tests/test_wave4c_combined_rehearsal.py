@@ -21,7 +21,7 @@ from tests.test_operational_notes import document, record
 from tools.campaign_player import run_hosts
 from tools.campaign_resume import atomic_sidecar
 from tools.campaign_supervision import free_loopback_port
-from tools.curator_host.sleep import store_notes
+from tools.curator_host.sleep import pinned_inputs, read_binding, store_notes
 from tools.lineage_head import Lineage
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,10 +52,13 @@ def test_campaign_rehearsal_uses_private_notes_and_bounded_actor_settlements(tmp
     next_text = 'Private successor notes sentinel.'
     first_doc = document(labels['world'], labels['lineage'], records=[record(guidance=first_text)])
     initial = store_notes(lineage, first_doc)
+    binding, _ = read_binding(lineage, SESSION)
+    pin = pinned_inputs(binding)
+
     def publish(digest, before, cursor):
         return lineage.publish_operational_notes(session_id=SESSION, claim_id=CLAIM, parent_checkpoint_sha256=None,
-            notes_base=before, expected_cursor=cursor - 1, pinned_inputs_sha256='1' * 64,
-            new_notes_sha256=digest, new_notes_cursor=cursor)
+            notes_base=before, expected_cursor=cursor - 1, pinned_inputs_sha256=pin,
+            new_notes_sha256=digest, new_notes_cursor=cursor, expected_pinned_inputs_sha256=pin)
     publish(initial, None, 1)
     if scenario == 'handoff-with-new-notes':
         successor = document(labels['world'], labels['lineage'], parent=initial, revision=2,

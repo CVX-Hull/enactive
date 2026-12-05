@@ -5,9 +5,11 @@ newline-terminated line. A segment therefore costs what it appended, never a re-
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 from harness.jsonio import strict_loads
+from harness.trace.projection import _result
 from harness.watch_terminal import actor_id_ordinal
 
 PROMPT = ('input', 'cacheRead', 'cacheWrite')
@@ -83,3 +85,92 @@ def advance(state: dict, traces: dict[str, Path], *, below_attempt: int | None =
                 delta['last_attempt'] = state['attempts']
         state['offsets'][actor] = offset
     return delta
+
+
+def closed_attempts(path, offset, operations, state, *, actor_ended, expected_host, session):
+    """Fold complete foreground request batches whose computer results have all settled.
+
+    A subsequent foreground start or the host's settlement closes the batch. Response completion
+    alone cannot close it because the host dispatches the response's tools afterward.
+    """
+    seq_by_id = {row['id']: row['seq'] for row in operations}
+    end = operations[0]['seq'] - 1
+    if not path.is_file() or path.is_symlink():
+        return end, offset
+    actor = operations[0]['actor']
+    request = None
+    response = None
+    answered = set()
+    safe_offset = offset
+
+    def close_batch(position):
+        nonlocal end, safe_offset
+        if request is None:
+            safe_offset = position
+            return True
+        if response is None or answered - seq_by_id.keys():
+            return False
+        counted = count_fields(response.get('usage') if response.get('usage_available') is True else None, FOREGROUND)
+        state['tokens'] += counted or 0
+        state['attempts'] += 1
+        state['complete'] &= counted is not None
+        end = max(end, *(seq_by_id[identity] for identity in answered)) if answered else end
+        safe_offset = position
+        return True
+
+    with path.open('rb') as stream:
+        if offset == 0:
+            line = stream.readline(MAX_LINE_BYTES + 1)
+            if not line.endswith(b'\n') or len(line) > MAX_LINE_BYTES:
+                return end, offset
+            header = strict_loads(line)
+            if (not isinstance(header, dict) or header.get('type') != 'host-start'
+                    or (header.get('schema'), header.get('telemetry_version')) != expected_host
+                    or header.get('actor_id') != actor or header.get('session') != session):
+                raise ValueError('Sleep host trace differs from the current session or host contract')
+            safe_offset = stream.tell()
+        else:
+            stream.seek(offset)
+        while True:
+            position = stream.tell()
+            line = stream.readline(MAX_LINE_BYTES + 1)
+            if not line.endswith(b'\n') or len(line) > MAX_LINE_BYTES:
+                if not line and actor_ended:
+                    close_batch(position)
+                break
+            event = strict_loads(line)
+            if not isinstance(event, dict):
+                raise ValueError('Expected a Sleep host event object')
+            kind = event.get('type')
+            if kind == 'settled':
+                close_batch(stream.tell())
+                break
+            if kind == 'request-start' and event.get('purpose') == 'player':
+                if not close_batch(position) or end == operations[-1]['seq']:
+                    break
+                request = event.get('request_id')
+                if not isinstance(request, str) or not request:
+                    raise ValueError('Sleep host request has no identity')
+                response, answered = None, set()
+            elif request is not None and event.get('request_id') == request:
+                if kind == 'response-complete' and event.get('purpose') == 'player':
+                    response = event
+                elif kind == 'tool-result' and event.get('tool') in (
+                        'computer_observe', 'computer_input', 'computer_result', 'player_handoff'):
+                    identity = _result(event.get('result')).get('operation_id')
+                    if isinstance(identity, str):
+                        answered.add(identity)
+    return end, safe_offset
+
+
+def operation_evidence(operations, observations):
+    """Attach mechanical evidence to source bytes checked against their settled store digest."""
+    by_seq = {operation['seq']: operation for operation in operations}
+    verified = {}
+    for source, item in observations.items():
+        operation = by_seq.get(item.op_seq)
+        if operation is not None and source in operation['frames']:
+            statement = f"Verified retained frame from settled {operation['kind']} at op_seq {item.op_seq}."
+            status = f"Recorded operation status: {operation['status']}."
+            verified[source] = replace(item, evidence=(statement, status))
+    return verified
