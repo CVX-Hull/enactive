@@ -24,10 +24,10 @@ Your working directory is the workspace. All paths are relative to it.
 | --- | --- | --- |
 | `brief.md` | The session brief | read |
 | `grooming.md` | The configured instructions, present in grooming and hygiene sessions | read |
-| `knowledge/knowledge.json` | `curator-knowledge/6` and the game's name | read |
+| `knowledge/knowledge.json` | `curator-knowledge/7` and the game's name | read |
 | `knowledge/index.md` | Compact article list and per-world `state_key` index | read |
 | `knowledge/records/<id>.json` | JSON for an individual record | read |
-| `knowledge/provenance.json` | Software-owned frame positions, `frame_clocks`, session labels and admission citations | read |
+| `knowledge/provenance.json` | Software-owned frame positions, `frame_clocks`, session labels (keyed by session id, with a repository-wide `session_ordinal`) and the integer sighting `order` `[session_ordinal, actor_ordinal, op_seq]`; actors are `actor-<N>`, compared numerically | read |
 | `knowledge/coverage.json` | Software-owned coverage of the published version, when present | read |
 | `trace/` | The window of recorded sessions. The brief says when it is a range of one actor's steps | read |
 | `trace/manifest.json` | Sessions, actors, step and frame counts, a digest of every file, and the range when there is one | read |
@@ -150,16 +150,16 @@ Keep records findable and non-monolithic:
 6. **Topical `see_also` only:** reserve `see_also` for topical cross-references; never build
    chronological chains between sequential world observations.
 
-## Records: `curator-fact/7`
+## Records: `curator-fact/8`
 
-Facts and articles share the `curator-fact/7` schema. Each has a `record` discriminator. Every
+Facts and articles share the `curator-fact/8` schema. Each has a `record` discriminator. Every
 fact ID, article slug, and `state_key` matches `[a-z0-9][a-z0-9-]{0,63}` and shares **one global
 reserved namespace** across all current and historical records: no `state_key` may equal any fact
 ID or article slug, and no fact ID or article slug may be reused. A fact never changes: a new
 reading gets a new fact ID (sharing the same `state_key` across temporal readings of one world
 fluent). An article keeps its slug across revisions (`<slug>@<version>`).
 
-**Fact** (submitted fields): `schema`: `curator-fact/7`, `record`: `fact`, `id`, `statement_kind`,
+**Fact** (submitted fields): `schema`: `curator-fact/8`, `record`: `fact`, `id`, `statement_kind`,
 `tags`, `text`, `scope`, `links`, `citations`, and optional `state_key`, `anchor`,
 `depiction_source_id`, `subject`, `binds`, and `when`.
 
@@ -176,7 +176,7 @@ fluent). An article keeps its slug across revisions (`<slug>@<version>`).
   `observation` facts. When a character creation or start summary is visible, keep the exact
   displayed build label, ratings (with their labels), starting skills and other closeout-relevant
   specifics together with the eligible summary frame citation. Use the verified fact for exact
-  closeout details on later admissions and retain the frame for direct evidence when needed.
+  closeout details in later sessions and retain the frame for direct evidence when needed.
   The gameplay briefing holds at most 24 facts, so keep the summary directly searchable.
   Record completed milestones as dated `observation` or `outcome` facts as appropriate.
   Keep both out of mutable state values.
@@ -242,9 +242,9 @@ lineage. Origin extractions use their verified publication lineage. Carry the ci
 scopes and rejects a value that disagrees with the cited sessions. Supersessions preserve the
 target's scope.
 
-**Article** (submitted fields): `schema`: `curator-fact/7`, `record`: `article`, `slug`, `title`,
+**Article** (submitted fields): `schema`: `curator-fact/8`, `record`: `article`, `slug`, `title`,
 `lead`, `body`, `tags`, `links`, and optional `scope`. World articles represent **current state**
-by subject; when a live admission transitions (`changed`) or ends (`ended`) a world fact cited by a
+by subject; when a live session transitions (`changed`) or ends (`ended`) a world fact cited by a
 current world article, you MUST update the affected citing world-article claim block(s) in the same
 submission. Editing or revising a world article cannot silently drop a still-active world fact
 unless another current world article cites it or the fact ends/is superseded/retracted in the same
@@ -254,9 +254,9 @@ submission.
 `lifecycle_state`, `stale_citations`, `needs_review`, `superseded_by`, `superseded_reason`,
 `retired`, `retagged`, `lineages`, `published_in`, or `session`.
 
-## Submission contract: `curator-submission/4`
+## Submission contract: `curator-submission/5`
 
-Write `submissions/<id>/submission.json`. Each submission has `schema`: `curator-submission/4`,
+Write `submissions/<id>/submission.json`. Each submission has `schema`: `curator-submission/5`,
 `base_version`, `summary`, `changes` (1–200 operations, ≤ 256 KiB), optional `from_drafts`, and
 optional top-level **`frame_clocks`**: `{"<frame_source_id>": "<clock_label>"}`.
 
@@ -308,12 +308,12 @@ Operations apply in order on a working copy:
 Example submission (state transition with `frame_clocks`, atomic world-article repair, and a new observation):
 
 ```json
-{"schema": "curator-submission/4", "base_version": "v4",
+{"schema": "curator-submission/5", "base_version": "v4",
  "summary": "Record updated container fuel level and menu key",
  "frame_clocks": {"0f1e2d3c4b5a69788796a5b4c3d2e1f0-40": "Spring, day 61 10:15 AM"},
  "changes": [
   {"op": "supersede_fact", "ids": ["camp-brazier-fuel-full"], "reason_kind": "changed",
-   "fact": {"schema": "curator-fact/7", "record": "fact", "id": "camp-brazier-fuel-empty",
+   "fact": {"schema": "curator-fact/8", "record": "fact", "id": "camp-brazier-fuel-empty",
     "statement_kind": "state", "state_key": "camp-brazier-fuel", "anchor": "camp-clearing",
     "tags": ["camp-clearing", "fuel"],
     "text": "The brazier in the camp clearing held no fuel after the fire burned out.",
@@ -323,7 +323,7 @@ Example submission (state transition with `frame_clocks`, atomic world-article r
      "old_facts": ["camp-brazier-fuel-full"],
      "text": "The camp clearing brazier is empty after the fire burned out.",
      "facts": ["camp-brazier-fuel-empty"]}]},
-  {"op": "add_fact", "fact": {"schema": "curator-fact/7", "record": "fact", "id": "help-key-lists-commands",
+  {"op": "add_fact", "fact": {"schema": "curator-fact/8", "record": "fact", "id": "help-key-lists-commands",
    "statement_kind": "observation", "tags": ["key-binding"],
    "text": "Pressing ? opens the keybindings screen listing commands and their keys.",
    "scope": {}, "links": [], "citations": ["0f1e2d3c4b5a69788796a5b4c3d2e1f0-40"]}}
