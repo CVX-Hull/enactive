@@ -417,10 +417,9 @@ final native EOF into an earlier provider failure.
 
 - **Archived runs.** The evaluator reads older records read-only for a session and exact
   manifest and record versions listed in the [historical archive index](../../data/evaluation/archive-sessions.json)
-  (`archive-sessions/1`), under [S-MIGRATION](../standards/migration.md#s-migration-one-current-contract-coordinated-migration).
-  (The former per-session owner-approval requirement for archive entries was retired on
-  4 December 2026; the current evaluator still consults the index while validating
-  current manifests, so live evaluation is not yet isolated from the archive index.)
+  (`archive-sessions/1`), under [S-MIGRATION](../standards/migration.md#s-migration-one-current-contract-coordinated-migration)
+  (the former per-session owner-approval requirement for archive entries was retired on
+  4 December 2026).
   The 12 [approved `campaign-run/10` sessions](../decisions/owner-decisions-archive.md#the-paid-runs-session-joins-the-archive-index)
   use `campaign-receipt/7`, `player-driver/7` and `campaign-watch-terminal/4`. Their host traces are `player-host/8` telemetry 8 and their actor
   inputs `player-host-inputs/3` with `delivered-knowledge/1`, the versions before a
