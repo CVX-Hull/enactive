@@ -22,7 +22,7 @@ const SLEEP = {not_configured: 'recorded outside admission', other_run: 'recorde
   too_large: 'receipt unreadable', empty: 'receipt unreadable', malformed: 'receipt unreadable', unsupported: 'receipt unsupported'};
 
 /** The parts of the loop's spend, each on the basis it was counted: what the provider reported for the player,
- *  reflection and archived recall, and what the curator's proxy charged for ingestion windows, interleaved hygiene
+ *  reflection, and what the curator's proxy charged for ingestion windows, interleaved hygiene
  *  and Sleep consolidation. A part that states no amount is never zero, and their sum is a partial one unless every part is
  *  there and closed. */
 export function spendParts(s) {
@@ -30,10 +30,9 @@ export function spendParts(s) {
   const traced = !!host && host.reported_cost_usd !== null;
   const counted = host && host.unpriced_requests !== null ? host : receipt;
   const unpriced = {player: counted?.unpriced_player_requests ?? counted?.unpriced_requests ?? 0,
-    reflection: host?.unpriced_reflection_requests ?? 0, recall: counted?.unpriced_recall_requests ?? 0};
-  const open = (counted?.unpriced_requests ?? 0) + unpriced.recall;
+    reflection: host?.unpriced_reflection_requests ?? 0};
+  const open = (counted?.unpriced_requests ?? 0);
   const settled = host && host.spend_complete !== null ? host.spend_complete : receipt ? true : null;
-  const recallRequests = host ? host.recall_requests || 0 : receipt ? (receipt.unpriced_recall_requests || 0) : 0;
   const reflectionRequests = host?.reflection_requests ?? 0;
   const player = {usd: traced ? host.reported_cost_usd : receipt ? receipt.reported_usd : null, closed: settled === true && !open};
   const live = {usd: curator ? curator.spent_usd : null, closed: !!curator && curator.spend_complete};
@@ -45,7 +44,7 @@ export function spendParts(s) {
   const parts = [player, live, sleepPart];
   const present = parts.filter(p => p.usd !== null);
   return {player, live, ingestion, hygiene, sleep: sleepPart, unpriced, open, settled, reflectionRequests,
-    playerName: ['Player', reflectionRequests > 0 && 'reflection', recallRequests > 0 && 'recall'].filter(Boolean).join(' + '),
+    playerName: ['Player', reflectionRequests > 0 && 'reflection'].filter(Boolean).join(' + '),
     source: traced ? 'host trace' : 'custodian receipt',
     // Without the player's part the rest is not a spend of the loop; each part then stands alone.
     sum: player.usd === null ? null : present.reduce((a, p) => a + Number(p.usd), 0),
@@ -73,8 +72,8 @@ function SpendCard({s}) {
     <dl class="kv">${p.reflectionRequests ? html`
         <dt>Player priced subtotal</dt><dd>${usd2(host.player_reported_cost_usd)}</dd>
         <dt>Reflection priced subtotal</dt><dd>${usd2(host.reflection_reported_cost_usd)}</dd>` : null}
-      ${p.open ? html`<dt>${s.live ? 'Unpriced or in flight' : 'Unpriced attempts'}</dt><dd>${p.unpriced.player} player${p.reflectionRequests ? ` · ${p.unpriced.reflection} reflection` : ''}${!p.reflectionRequests || p.unpriced.recall ? ` · ${p.unpriced.recall} recall` : ''}
-        ${p.open > p.unpriced.player + p.unpriced.reflection + p.unpriced.recall ? ` · ${p.open - p.unpriced.player - p.unpriced.reflection - p.unpriced.recall} unattributed` : ''}</dd>` : null}
+      ${p.open ? html`<dt>${s.live ? 'Unpriced or in flight' : 'Unpriced attempts'}</dt><dd>${p.unpriced.player} player${p.reflectionRequests ? ` · ${p.unpriced.reflection} reflection` : ''}
+        ${p.open > p.unpriced.player + p.unpriced.reflection ? ` · ${p.open - p.unpriced.player - p.unpriced.reflection} unattributed` : ''}</dd>` : null}
       ${reserve?.count > 0 ? html`<dt>Spend reserve</dt><dd>Reached ${plural(reserve.count, 'time')}${reserve.latest ? ` · latest ${usd2(reserve.latest.spent_usd)} spent of ${usd2(reserve.latest.spend_limit_usd)} · ${usd2(reserve.latest.finish_reserve_usd)} finish reserve` : ''}</dd>` : null}
       <dt>Curator ingestion <small>proxy-accounted</small></dt><dd id="spend-ingestion">${curatorPart(p.ingestion, 'no window session')}</dd>
       <dt>Interleaved hygiene <small>proxy-accounted</small></dt><dd id="spend-hygiene">${curatorPart(p.hygiene, 'no hygiene pass')}</dd>
@@ -118,7 +117,7 @@ function RoutingCard({s, tools}) {
       ${host?.reflection_requests ? html`<dt>Reflection endpoint</dt><dd id="reflection-endpoint">${reflection?.endpoint || 'not recorded'}${!reflection?.endpoint && reflection?.provider ? ` (via ${reflection.provider})` : ''}</dd>
         <dt>Reflection model</dt><dd id="reflection-model">${reflection?.model || 'not recorded'}</dd>` : null}
       <dt>Player tier</dt><dd id="tier-player">${tierText(player)}</dd><dt>Curator tier</dt><dd id="tier-curator">${curator ? tierText(curator) : 'no session recorded'}</dd>
-      <dt>Requests</dt><dd>${host ? `${count(host.player_requests)} player${host.recall_requests ? ` · ${count(host.recall_requests)} recall` : ''}${host.reflection_requests ? ` · ${count(host.reflection_requests)} reflection` : ''}` : '—'}</dd>
+      <dt>Requests</dt><dd>${host ? `${count(host.player_requests)} player${host.reflection_requests ? ` · ${count(host.reflection_requests)} reflection` : ''}` : '—'}</dd>
       <dt>${input ? `${toolLabel(input.tool)} latency` : 'Tool latency'}</dt><dd>${input ? `p50 ${input.p50_ms === null ? '—' : Math.round(input.p50_ms)} · p95 ${input.p95_ms === null ? '—' : Math.round(input.p95_ms)} ms` : '—'}</dd></dl><//>`;
 }
 
@@ -144,7 +143,7 @@ function CustodyCard({s}) {
 
 /* ---------------------------------------------------------------- charts */
 function ContextChart({data}) {
-  const player = useMemo(() => data.requests.filter(r => (r.purpose === undefined ? !r.is_recall : r.purpose === 'player') && r.prompt_tokens !== null), [data]);
+  const player = useMemo(() => data.requests.filter(r => r.purpose === 'player' && r.prompt_tokens !== null), [data]);
   const cuts = data.cuts.filter(c => c.outcome === 'applied');
   const option = useMemo(() => (player.length ? contextOption(player, cuts, data.coverage_waits || [], data.handoffs || []) : null), [data, store.themeEpoch]);
   const latest = useRef(player);
@@ -223,8 +222,8 @@ function ReaderCoverage({s}) {
 }
 
 const GROUPS = {survival: 'Survival', custody: 'Custody', pace: 'Pace and game time', stall: 'Stalls', mode: 'Mode', host: 'Host and spend', input: 'Input',
-  knowledge: 'Knowledge', context: 'Context', agenda: 'Agenda (archived)', working_state: 'Working state', source: 'Source reads', memory: 'Memory (archived)', handoff: 'Handoffs',
-  programs: 'Programs (archived)', tools: 'Tool calls', needs: 'Needs', lineage: 'Lineage', run: 'Run losses'};
+  knowledge: 'Knowledge', context: 'Context', working_state: 'Working state', source: 'Source reads', handoff: 'Handoffs',
+  tools: 'Tool calls', needs: 'Needs', lineage: 'Lineage', run: 'Run losses'};
 /** One metric's value as words. A recorded object is read for its value, never shown as JSON. */
 export function metricText(m) {
   const v = m.value;

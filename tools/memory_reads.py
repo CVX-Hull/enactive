@@ -28,7 +28,9 @@ from pathlib import Path
 from harness.evaluation.core.host import (MEMORY_READ_TOOLS, ToolCall, frame_source, host_facts, memory_reads,
     record_ids, typed_text)
 from harness.evaluation.core.records import open_readonly, read_steps
-from harness.evaluation.core.sources import JOURNAL_MANIFEST_SCHEMAS, read_carry, read_host, read_historical_memory, run_archive_entry
+from harness.evaluation.core.sources import read_carry
+from harness.historical import read_historical_carry, read_historical_host, run_archive_entry
+from harness.historical import JOURNAL_MANIFEST_SCHEMAS, read_historical_memory
 
 MEMORY_TOOLS = ('player_memory_append', *MEMORY_READ_TOOLS)
 
@@ -93,7 +95,7 @@ def read_runs(runs: list[Path], clock, before: int, after: int) -> dict:
         entry = run_archive_entry(run)
         host, names = {}, {}
         for directory in sorted(p for p in (run / 'actors').iterdir() if (p / 'host.jsonl').is_file()):
-            actor, events = read_host(directory / 'host.jsonl', directory.name, entry)
+            actor, events = read_historical_host(directory / 'host.jsonl', directory.name, entry)
             host[actor], names[actor] = events, directory.name
             authors[actor] = f'{run.name}/{directory.name}'
             for event in events:  # what the model wrote besides its tool calls: counted by the host, never kept
@@ -102,7 +104,7 @@ def read_runs(runs: list[Path], clock, before: int, after: int) -> dict:
                     responses += 1
                     with_text += bool(progress.get('content_bytes'))
                     with_reasoning += bool(progress.get('reasoning_bytes'))
-        carry = read_carry(run, historical=entry is not None and entry.combination.versions['manifest'] not in JOURNAL_MANIFEST_SCHEMAS)
+        carry = (read_historical_carry(run) if entry and entry.combination.versions['manifest'] not in JOURNAL_MANIFEST_SCHEMAS else read_carry(run))
         facts = host_facts(tuple(host), host)
         traces += len(host)
         calls += len(facts.calls)
@@ -177,7 +179,7 @@ def rediscoveries(probes: Path, runs: list[Path], result: dict, store: Path | No
     for run in runs:
         entry = run_archive_entry(run)
         for directory in sorted(p for p in (run / 'actors').iterdir() if (p / 'host.jsonl').is_file()):
-            actor, events = read_host(directory / 'host.jsonl', directory.name, entry)
+            actor, events = read_historical_host(directory / 'host.jsonl', directory.name, entry)
             calls = host_facts((actor,), {actor: events}).calls
             frames[(run.name, directory.name)] = {source: c for c in calls if (source := frame_source(c))}
     for (run, actor) in frames:

@@ -485,7 +485,7 @@ class HostAnalysisTests(unittest.TestCase):
         (run / "manifest.json").write_text(json.dumps(dict(schema="campaign-run/5", session=session, source_commit="abc")))
         (run / "receipt.json").write_text(json.dumps(dict(schema="campaign-receipt/3", outcome="incomplete",
             driver=dict(schema="player-driver/3", attempts_charged=2, configured_estimate_usd=0.5))))
-        with mock.patch("harness.evaluation.core.sources.ARCHIVE_INDEX", index):
+        with mock.patch("harness.historical.archive.ARCHIVE_INDEX", index):
             row = analyze_trace(path)
             self.assertEqual((row["coverage"], row["configuration"]["schema"]), ("player_host", "player-host/3"))
             self.assertEqual(row["context_cuts"], dict(applied=1, held_back=0,

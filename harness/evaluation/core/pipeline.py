@@ -24,14 +24,13 @@ from .binding import Binding
 from .derive import (CORE_READERS, CORE_VERSION, NO_FRAME, READER_CLOCK, READER_FRAME, READER_INPUT, READER_MAP,
     build_timeline, clock_readings, core_events, describe_actions, frame_summary, map_change_fraction,
     operation_events)
-from .facts import LABEL_KEYS, run_facts
+from .facts import run_facts
 from .host import HostFacts, host_events, host_facts, seq_resolver
 from .metrics import compute_metrics
 from .lineage import DAY_METRIC, ELAPSED_METRIC, KNOWLEDGE_METRIC, METRIC as LINEAGE_METRIC
 LINEAGE_METRICS = (LINEAGE_METRIC, ELAPSED_METRIC, DAY_METRIC, KNOWLEDGE_METRIC)
 from .records import EvaluationError, MetricRow, ReadingRow, RecordWriter, StepRow, record_path
-from .sources import (AGENDA_MANIFEST_SCHEMA, BOARD_MANIFEST_SCHEMAS, INPUTS_BY_MANIFEST, MANIFEST_SCHEMA, RunInputs, archive_entry,
-                      read_bound_knowledge, read_run, run_name)
+from .sources import CURRENT_INPUTS, RunInputs, read_bound_knowledge, read_run, run_name
 
 
 def _frame_matches(png: Path, sha256: str | None) -> bool:
@@ -98,23 +97,18 @@ def _read_opening_knowledge(run_dir: Path, manifest: dict) -> tuple[str | None, 
     name = 'delivered-knowledge.json'
     files = manifest.get('files')
     expected = files.get(name) if isinstance(files, dict) else None
-    inputs = INPUTS_BY_MANIFEST.get(manifest['schema'])
-    archived = {'campaign-run/12': 'delivered-knowledge/2', 'campaign-run/10': 'delivered-knowledge/1',
-                'campaign-run/7': 'delivered-knowledge/1'}
-    schema = inputs[1] if inputs else archived.get(manifest['schema'])
-    if schema is None or not isinstance(expected, str):
+    if not isinstance(expected, str):
         return None, None
-    strict = manifest['schema'] in (*BOARD_MANIFEST_SCHEMAS, AGENDA_MANIFEST_SCHEMA)
-    snapshot = read_bound_knowledge(run_dir, expected, schema, strict=strict)
+    snapshot = read_bound_knowledge(run_dir, expected, CURRENT_INPUTS[1], strict=True)
     if snapshot is None:
         return None, None
     version = snapshot.get('version')
     return (version if isinstance(version, str) and version else None), expected
 
 
-def _knowledge_versions(inputs: RunInputs, facts: HostFacts, *, digests: bool) -> dict[str, str | None]:
+def _knowledge_versions(inputs: RunInputs, facts: HostFacts, *, digests: bool, opening_knowledge: tuple[str | None, str | None]) -> dict[str, str | None]:
     briefing = next((delivery for delivery in facts.deliveries if delivery.kind == 'briefing'), None)
-    frozen_version, digest = _read_opening_knowledge(inputs.run_dir, inputs.manifest)
+    frozen_version, digest = opening_knowledge
     if digests and digest is not None:
         inputs.digests['delivered-knowledge.json'] = digest
     opening = briefing.version if briefing is not None and briefing.version is not None else frozen_version
@@ -123,8 +117,9 @@ def _knowledge_versions(inputs: RunInputs, facts: HostFacts, *, digests: bool) -
 
 
 def _derive(writer: RecordWriter, inputs: RunInputs, binding: Binding, facts: HostFacts, external: Mapping[str, Any] | None,
-            labels: Mapping[str, object] | None, *, digests: bool) -> dict:
-    knowledge_versions = _knowledge_versions(inputs, facts, digests=digests)
+            labels: Mapping[str, object] | None, *, digests: bool, opening_knowledge: tuple[str | None, str | None],
+            world_labels: bool = True) -> dict:
+    knowledge_versions = _knowledge_versions(inputs, facts, digests=digests, opening_knowledge=opening_knowledge)
     steps = writer.steps()
     timeline = build_timeline(steps, writer.readings(), binding)
     clock = clock_readings(timeline, binding)
@@ -136,7 +131,7 @@ def _derive(writer: RecordWriter, inputs: RunInputs, binding: Binding, facts: Ho
     human = frozenset(e['payload'].get('rung') for e in writer.events() if e['source'] == 'human' and e['kind'] == 'milestone')
     metrics = compute_metrics(timeline, inputs.operations, events, facts, binding, inputs.carry, human, external,
         inputs.end, manifest_schema=inputs.manifest['schema'], memory_schema=inputs.memory.schema if inputs.memory else None)
-    run = run_facts(inputs.manifest, inputs.host, inputs.actors, labels)
+    run = run_facts(inputs.manifest, inputs.host, inputs.actors, labels, world_labels=world_labels)
     run.update(knowledge_versions)
     writer.replace_run_facts(run)
     writer.replace_host_rows(facts.tool_rows(), facts.request_rows())
@@ -174,22 +169,24 @@ def evaluate(run_dir: Path, binding: Binding, root: Path, memory_store: Path | N
     incremental store; no digests). A `live` store is replaced by any pass of the same versions; a `final`
     store is only rewritten by a `final` pass with `replace=True`. A `live` pass is refused when a `final`
     store of the same versions exists, and an incremental pass (`after_seq`) continues only a record whose
-    recorded state is the requested one, so a `final` record is never continued. `labels` stand in for the operator labels that a
-    campaign-run/4 manifest lacks (default: the archive's labels for its session). `external` optionally carries numbers computed by the existing host and
+    recorded state is the requested one, so a `final` record is never continued. `external` optionally carries numbers computed by the existing host and
     control summaries: `response_ms` and `first_chunk_ms` (lists) and `custody` (`{"receipts": n, "uncertain": n}`).
     `created_wall` defaults to the current time; fix it for byte-identical records.
     """
     if state not in ('live', 'final'):
         raise ValueError(f'state must be live or final, not {state!r}')
-    run_dir = Path(run_dir)
+    inputs = read_run(Path(run_dir), memory_path=memory_store, digests=state == 'final')
+    return _evaluate_inputs(inputs, binding, root, memory_store, replace, after_seq, arm=arm,
+        external=external, created_wall=created_wall, state=state, labels=labels,
+        opening_knowledge=_read_opening_knowledge(inputs.run_dir, inputs.manifest))
+
+
+def _evaluate_inputs(inputs, binding, root, memory_store, replace, after_seq, *, arm, external,
+                     created_wall, state, labels, opening_knowledge, world_labels=True):
+    run_dir = inputs.run_dir
     incremental = after_seq is not None
-    inputs = read_run(run_dir, memory_path=memory_store, digests=state == 'final')
     final = record_path(Path(root), inputs.session, binding.binding_id, binding.binding_version)
     facts = host_facts(inputs.actors, inputs.host)
-    if labels is None and inputs.manifest.get('schema') != MANIFEST_SCHEMA:
-        entry = archive_entry(inputs.manifest)
-        if entry is not None and entry.labels is not None:
-            labels = {key: entry.labels.get(key) for key in LABEL_KEYS}
     if arm is not None and labels is None:
         labels = dict(arm=arm)
     base = dict(core_version=CORE_VERSION, binding_id=binding.binding_id, binding_version=binding.binding_version,
@@ -226,7 +223,8 @@ def evaluate(run_dir: Path, binding: Binding, root: Path, memory_store: Path | N
             known = writer.steps()
             steps, readings = _read_new_steps(inputs, binding, known, facts)
             writer.append_steps(steps, readings)
-            derived = _derive(writer, inputs, binding, facts, external, labels, digests=state == 'final')
+            derived = _derive(writer, inputs, binding, facts, external, labels, digests=state == 'final',
+                              opening_knowledge=opening_knowledge, world_labels=world_labels)
             writer.set_metadata(dict(last_seq=inputs.last_seq or 0, inputs=inputs.digests if state == 'final' else {},
                 pending_seqs=[op.seq for op in inputs.operations if op.status == 'pending'], **derived))
     except BaseException:

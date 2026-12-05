@@ -9,7 +9,7 @@ const S = require('./support.cjs');
 
 const ROUTES = ['#watch', '#memory', '#memory/articles', '#memory/facts', '#memory/usage', '#curator', '#diagnostics', '#diagnostics/metrics',
   '#diagnostics/readers', '#runs/lineage', '#runs/compare', '#runs/explore', '#runs/changes', '#runs/failures', '#runs/archive', '#runs/archive/containers',
-  '#runs/archive/player'];
+  '#runs/archive/episodes'];
 const CONFIGS = [['light', 1280, 'light', false], ['dark', 1280, 'dark', false], ['phone', 390, 'light', true]];
 
 function start(viewer) {

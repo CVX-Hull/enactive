@@ -1,14 +1,11 @@
 // What the story feed says about the player's continuity: actors and handoffs, context cuts and coverage waits, memory
-// deliveries, the player's own agenda and its reads. Pure functions over the feed, the summary and the handoffs; shared by
+// deliveries, the Strategic Board and its reads. Pure functions over the feed, the summary and the handoffs; shared by
 // Watch, the Step Inspector, Memory and Diagnostics so that each names a thing the same way.
 import {label, actorNumber, plural} from './ui.js';
 
 export const TOOL_LABELS = {computer_input: 'input', computer_observe: 'observe', computer_result: 'collect result',
   player_knowledge_query: 'knowledge query', player_knowledge_read: 'knowledge read', player_source: 'source re-read',
-  player_agenda: 'agenda', player_hint: 'hint', player_handoff: 'handoff', player_finish: 'finish',
-  // archived runs only
-  player_memory_append: 'memory write', player_memory_query: 'memory query', player_memory_read: 'memory read',
-  player_memory_context: 'memory bundle', player_program_save: 'program save', player_program_run: 'program run'};
+  player_hint: 'hint', player_handoff: 'handoff', player_finish: 'finish'};
 export const toolLabel = tool => TOOL_LABELS[tool] || label(tool || 'recorded step');
 export const isKnowledgeTool = tool => tool === 'player_knowledge_query' || tool === 'player_knowledge_read';
 export const isReadTool = tool => isKnowledgeTool(tool) || tool === 'player_source';
@@ -46,20 +43,6 @@ export function actorNumbers(feed, handoffs = []) {
 }
 
 const before = (e, seq) => e.seq === null || e.seq === undefined || seq === null || e.seq <= seq;
-
-/** The committed agenda as of a step: the run's starting agenda, then each `player_agenda` change up to the step. At a
- *  handoff with no change since, the next actor holds what was carried to it. Never a guess: absent is null. */
-export function agendaAt(seq, feed, summary, handoffs = []) {
-  let state = summary && summary.agenda ? summary.agenda.initial : null;
-  let change = null;
-  for (const e of feed) {
-    if (e.entry_kind === 'agenda_change' && before(e, seq)) { state = e.agenda; change = e; }
-  }
-  const handoff = [...handoffs].filter(h => h.seq !== null && h.seq !== undefined && (seq === null || h.seq <= seq)).pop() || null;
-  const carried = handoff && (!change || change.seq === null || change.seq < handoff.seq) ? handoff : null;
-  if (carried && carried.carried_agenda) state = carried.carried_agenda;
-  return {state, change, carried};
-}
 
 export function hasWorkingState(summary) {
   return !!(summary?.working_state || summary?.host_telemetry?.telemetry_version === 14);
@@ -102,23 +85,6 @@ export function workingStateLabel(entry) {
     'handoff': 'Board sealed at handoff',
     'player-finish': 'Board sealed at finish',
   })[entry.event] || 'Working state';
-}
-
-/** Each agenda change with what it changed against the state before it: threads added, closed or retitled. */
-export function agendaDiffs(feed, summary) {
-  const out = new Map();
-  let prior = summary && summary.agenda && summary.agenda.initial ? summary.agenda.initial.threads : [];
-  for (const e of feed) {
-    if (e.entry_kind !== 'agenda_change') continue;
-    const now = (e.agenda && e.agenda.threads) || [];
-    const was = new Map(prior.map(t => [t.id, t]));
-    const changed = now.filter(t => !was.has(t.id) || was.get(t.id).status !== t.status || was.get(t.id).title !== t.title)
-      .map(t => ({id: t.id, title: t.title, status: t.status, change: was.has(t.id) ? (was.get(t.id).status !== t.status ? `${was.get(t.id).status} → ${t.status}` : 'retitled') : 'new'}));
-    const gone = prior.filter(t => !now.some(n => n.id === t.id)).map(t => ({id: t.id, title: t.title, status: t.status, change: 'cleared'}));
-    out.set(e.id, [...changed, ...gone]);
-    prior = now;
-  }
-  return out;
 }
 
 /** The newest delivered knowledge version at a step (and no later than `wall` when given), or null. */

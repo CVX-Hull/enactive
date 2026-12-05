@@ -1,11 +1,11 @@
 // Curator: what the live curator did for this run. Its runner's cadence and coverage, what it spent by kind of session
 // and tier, the health of its interleaved hygiene, every session it ran with a drawer for one, and the run's own gate
-// verdicts and drafts. Limits are shown only where the runner recorded them: an archived status has none.
+// verdicts and drafts. Limits are shown where the runner recorded them.
 import {html, useEffect, useRef, useState, Panel, Pv, Waiting, Insufficient, Disclosure, Table, count, label, plural, pct, secs, usd2, bytes} from './ui.js';
 import {store, runPath, useView} from './data.js';
 import {RunnerDetail, RUNNER_STATES, RUNNER_STATUS, known} from './records.js';
 
-const KINDS = {admission: 'Window', ingestion: 'Window', hygiene: 'Hygiene', grooming: 'Grooming'};
+const KINDS = {admission: 'Window', ingestion: 'Window', hygiene: 'Hygiene'};
 const isNumber = v => typeof v === 'number' && Number.isFinite(v);
 const ms = v => (isNumber(v) ? `${Math.round(v * 1000)} ms` : known({v}, 'v'));
 const wall = v => (isNumber(v) ? new Date(v * 1000).toISOString().replace('.000Z', 'Z') : 'unknown');
@@ -236,7 +236,7 @@ export function CuratorTab({csess}) {
   return html`<section class="grid" data-view="curator" aria-label="Curator">
     ${empty ? html`<${Panel} title="Curator" span="s12"><div class="insuf" id="curator-empty" role="status">No curator data for this run.</div><span hidden data-runner-status>${runner.source_status}</span><//>` : html`
     <div class="kpis three s12"><${RunnerCard} runner=${runner} /><${SpendCard} spend=${data.spend} runner=${runner} /><${HygieneCard} spend=${data.spend} sessions=${data.sessions} runner=${runner} /></div>
-    <${Panel} title="Sessions" note=${`${plural(data.sessions.length, 'session')} · window, hygiene and grooming · open one for its ledger`} span="s12" className="sessions">
+    <${Panel} title="Sessions" note=${`${plural(data.sessions.length, 'session')} · window and hygiene · open one for its ledger`} span="s12" className="sessions">
       <div class="sessionswrap"><${SessionsTable} sessions=${data.sessions} selected=${csess} open=${open} omitted=${data.sessions_omitted} awaitSummary=${awaitSummary} />
         ${csess ? html`<${SessionDrawer} run=${run} id=${csess} close=${close} awaitSummary=${awaitSummary} key=${csess} />` : null}</div><//>`}
     <${Disclosure} id="cur-wal" title="Snapshot timings and unexamined ranges" note="how long each WAL snapshot held the store">${() => html`<${Panel} span="s12">

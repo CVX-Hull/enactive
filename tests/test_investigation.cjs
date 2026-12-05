@@ -254,20 +254,15 @@ test('Diagnostics tools: table, transition matrix, filtered calls and the frame 
   assert.match(await page.$eval('.frame.small img', i => i.getAttribute('src')), /^\/api\/view\/run\/.+\/frame\//);
 });
 
-test('archived player records keep audit labels and cited frames; handoffs and their identity check are in Memory', async () => {
-  await go('#runs/archive/player');
-  await waitFor(() => document.querySelector('#app .chips button'));
-  const body = await text('#app');
-  assert.match(body, /Ongoing indefinite survival/);
-  assert.match(body, /confirm: identity or world error/);
-  assert.ok(await page.$('#app .pv.human'));
-  await page.$eval('#app .chips button', b => b.click());
-  await waitFor(() => document.querySelector('.frame.small img'));
-  assert.ok((await requests()).some(r => r === `archive/run/${S.SESSIONS.ceil09}/memory`), 'the archived store is read from its archive route');
+test('All runs exposes containers and episodes and Memory displays the handoff Board', async () => {
+  await go('#runs/archive');
+  await waitFor(() => document.querySelector('#archive-nav'));
+  assert.match(await text('#archive-nav'), /Forgetting episodes/);
+  assert.match(await text('#archive-nav'), /Containers/);
+  assert.doesNotMatch(await text('#archive-nav'), /Archived player memory/);
   await go('#memory/usage');
-  await waitFor(() => document.querySelector('.handoff-detail'));
-  assert.match(await text('.handoff-detail'), /Identity check/);
-  assert.match(await text('.handoff-detail'), /Baytown/);
+  await waitFor(() => document.querySelector('[data-carried-working-state]'));
+  assert.match(await text('.handoff-detail'), /Sealed working state/);
 });
 
 test('Diagnostics requests: the costliest open a context replayed on request, exact versus reconstructed is labelled', async () => {

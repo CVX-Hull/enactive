@@ -103,7 +103,7 @@ const KINDS = ['state', 'observation', 'outcome', 'synthesis', 'inference'];
 const seenText = p => (p ? `${p.session ? `session ${p.session} · ` : ''}actor ${p.actor ?? 'unrecorded'} · step ${p.step ?? p.last_step ?? 'unrecorded'}${clockText(p)}` : 'unrecorded');
 /** The scope class: a world-bound record's world is never named, only that it is this run's world. */
 const SCOPE_TEXT = {world: 'this world', game: 'game-wide'};
-const FLAGS = [['unverified_branch', 'unverified branch'], ['needs_review', 'needs review'], ['condition_unverified', 'condition unverified']];
+const FLAGS = [['unverified_branch', 'unverified branch'], ['needs_review', 'needs review']];
 
 function Jump({anchor, position}) {
   return html`<p class="jump"><span class="note wrapany">${seenText(position)}</span> ${anchor ? html`<${FrameAnchor} anchor=${anchor} />` : html`<span class="note">no cited frame of this run</span>`}</p>`;
@@ -111,11 +111,11 @@ function Jump({anchor, position}) {
 
 /** Scope, kind, lifecycle and review state as chips; tags search the version. */
 function Chips({value, search}) {
-  const kind = value.statement_kind || value.claim_kind;
+  const kind = value.statement_kind;
   return html`<p class="cardrow" data-chips>
     ${value.scope ? html`<span class="tag scope-${value.scope}" data-scope=${value.scope}>${SCOPE_TEXT[value.scope] || value.scope} scope</span>` : html`<span class="tag">scope unrecorded</span>`}
     ${Object.entries(value.scope_axes || {}).map(([axis, v]) => html`<span class="tag" data-axis=${axis}>${label(axis)}: ${v}</span>`)}
-    ${kind ? html`<span class="tag" data-kind>${label(kind)}</span>` : null}${value.evidence_basis ? html`<span class="tag" data-evidence>${value.evidence_basis}</span>` : null}
+    ${kind ? html`<span class="tag" data-kind>${label(kind)}</span>` : null}
     ${value.lifecycle_state === 'contested' ? html`<span class="state watch" data-flag="contested">contested</span>` : value.lifecycle_state ? html`<span class="tag">${value.lifecycle_state}</span>` : null}
     ${FLAGS.filter(([name]) => value[name]).map(([name, text]) => html`<span class="state watch" data-flag=${name}>${text}</span>`)}
     ${(value.tags || []).map(tag => html`<button type="button" class="factpill" data-tag=${tag} onClick=${() => search(tag)}>#${tag}</button>`)}</p>`;

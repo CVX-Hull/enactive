@@ -15,7 +15,7 @@ import threading
 from typing import Any
 
 from harness.evaluation.core.records import (CORE_VERSION, EvaluationError, open_readonly, read_metadata, read_metrics, read_run_facts)
-from harness.evaluation.core.sources import read_json_file, read_json_lines, read_manifest
+from harness.evaluation.core.sources import MANIFEST_SCHEMA, read_json_file, read_json_lines, read_manifest
 
 API = 'spectator-view/6'
 #: Bounds shared by the projections: a text is cut and says so, an identifier is whole or absent, a list states its omissions.
@@ -153,7 +153,11 @@ class Catalog:
             if meta.get('core_version') != CORE_VERSION:
                 self._cache[path] = (state, session)
                 return session
-            facts, metrics = read_run_facts(connection), read_metrics(connection)
+            facts = read_run_facts(connection)
+            if facts.get('manifest_schema') != MANIFEST_SCHEMA:
+                self._cache[path] = (state, session)
+                return session
+            metrics = read_metrics(connection)
             decisions, dollars = connection.execute('SELECT MAX(decision), MAX(dollars) FROM steps').fetchone()
             spend = connection.execute('SELECT SUM(dollars) FROM requests').fetchone()[0]
         except (EvaluationError, sqlite3.Error, ValueError, RecursionError):

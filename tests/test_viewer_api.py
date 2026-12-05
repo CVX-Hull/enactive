@@ -17,7 +17,7 @@ from starlette.testclient import TestClient as StarletteTestClient
 
 from harness.evaluation.core.pipeline import evaluate
 from harness.evaluation.core.records import CORE_VERSION, open_readonly, read_metadata
-from harness.evaluation.core.sources import MANIFEST_SCHEMA, MAX_JSON_FILE_BYTES, RECEIPT_SCHEMA, archive_sessions
+from harness.evaluation.core.sources import MANIFEST_SCHEMA, MAX_JSON_FILE_BYTES, RECEIPT_SCHEMA
 from harness.player.contracts import PlayerError
 from harness.player.knowledge import Knowledge
 from harness.viewer.app import MAX_BYTES, create_app
@@ -25,9 +25,8 @@ from harness.viewer.catalog import API, ID_LIMIT, LIST_LIMIT, TEXT_LIMIT, Catalo
 from harness.viewer.frame import FrameSources
 from harness.viewer.live import LiveEvaluator
 from harness.viewer.pause import dollars_per_minute, looping_streak
-from tests.legacy_player_store import legacy_player_archive
 from tests.test_evaluation_core import (BASE, F, FakeBinding, LIMITS, MULTI_DAY_SESSIONS, Run, SESSION, ended_run, growing_run, iso, key,
-    main_scenario, memory_scenario)
+    main_scenario)
 
 
 TestClient = partial(StarletteTestClient, base_url='http://127.0.0.1')
@@ -432,7 +431,7 @@ def test_summary_projects_only_the_selected_current_custodian_receipt(archive):
     path = runs / 'base2' / 'receipt.json'
     manifest_path = path.with_name('manifest.json')
     manifest = json.loads(manifest_path.read_text())
-    accounting = dict(reported_usd='0.102442', spent_usd='0.102442', unpriced_requests=0, unpriced_recall_requests=0)
+    accounting = dict(reported_usd='0.102442', spent_usd='0.102442', unpriced_requests=0)
     expected = dict(outcome='player_task_complete_unassessed', normal_native_exit_zero=False,
         native_absence_verified=True, deciding_hosts_quiescent=None, input_authority_revoked=True, accounting=accounting)
     receipt = dict(expected, schema=RECEIPT_SCHEMA, session=session, source_commit=manifest['source_commit'],
@@ -463,8 +462,8 @@ def test_summary_reports_complete_provider_cost_and_unpriced_attempts(archive):
     receipt = dict(schema=RECEIPT_SCHEMA, session=manifest['session'], source_commit=manifest['source_commit'],
         outcome='incomplete')
     route = f"/api/view/run/{manifest['session']}/summary"
-    zero = dict(reported_usd='0', spent_usd='0', unpriced_requests=0, unpriced_recall_requests=0)
-    unpriced = dict(reported_usd='1.64493095', spent_usd='1.64493095', unpriced_requests=1, unpriced_recall_requests=1)
+    zero = dict(reported_usd='0', spent_usd='0', unpriced_requests=0)
+    unpriced = dict(reported_usd='1.64493095', spent_usd='1.64493095', unpriced_requests=1)
     for values in (zero, unpriced):
         path.write_text(json.dumps(dict(receipt, accounting=dict(values, spend_complete=True))))
         payload = client.get(route).json()['custodian_receipt']
@@ -475,7 +474,7 @@ def test_summary_reports_complete_provider_cost_and_unpriced_attempts(archive):
                     *(dict(zero, spend_complete=True, **change) for change in (
                         dict(reported_usd='1e-7'), dict(spent_usd=0), dict(reported_usd='-1'),
                         dict(spent_usd='0.01'), dict(reported_usd='1'),
-                        dict(unpriced_requests=True), dict(unpriced_recall_requests=-1)))):
+                        dict(unpriced_requests=True), dict(unpriced_requests=-1)))):
         path.write_text(json.dumps(dict(receipt, accounting=invalid)))
         payload = client.get(route).json()['custodian_receipt']
         assert payload['outcome'] == 'incomplete' and payload['accounting'] is None
@@ -510,31 +509,6 @@ def test_context_route_is_exact_with_a_manifest_and_reconstructed_without(tmp_pa
     built = client.get(f'/api/view/run/{SESSION}/context/request-1').json()
     assert built['exact'] is False and [p['kind'] for p in built['parts']] == ['text', 'text']
     assert client.get(f'/api/view/run/{SESSION}/context/request-99').status_code == 404
-
-
-def test_archived_memory_and_handoffs(tmp_path, legacy_player_archive):
-    runs = tmp_path / 'runs'
-    memory_scenario(runs / 'mem')
-    evaluate(runs / 'mem', FakeBinding(), tmp_path / 'root', created_wall=1.0)
-    data = data_directory(tmp_path)
-    client = TestClient(create_app(Catalog(tmp_path / 'root', (runs,), data_dir=data)))
-    records = client.get(f'/api/view/archive/run/{SESSION}/memory').json()
-    assert records['available'] is True and [r['kind'] for r in records['records']] == ['work', 'decision', 'claim']
-    first, second, third = records['records']
-    assert first['carried_by'] and not third['carried_by'] and second['text'] == 'note' and second['chain'] == []
-    assert {r['tool'] for r in first['reads']} >= {'player_memory_read', 'player_memory_query'}
-    handoffs = client.get(f'/api/view/run/{SESSION}/handoffs').json()['handoffs']
-    assert len(handoffs) == 1 and handoffs[0]['decisions_to_resume'] == 2 and handoffs[0]['carry_text'] == 'carry'
-    assert handoffs[0]['carried_agenda'] is None
-    (runs / 'mem' / 'actors' / '002' / 'agenda.json').write_text(json.dumps(agenda_document('Successor agenda', 2)))
-    assert client.get(f'/api/view/run/{SESSION}/handoffs').json()['handoffs'][0]['carried_agenda'] is None
-    assert handoffs[0]['carried_ids'] == [first['id']] and handoffs[0]['carry_ratio'] == pytest.approx(0.25)
-    # a human label that names a carried record is the identity check
-    (data / 'labels.jsonl').write_text(json.dumps(dict(id='l', session=SESSION, seq_start=0, seq_end=0, target=first['id'],
-        code='identity_or_world_error', verdict='confirm', note='wrong world', author='o', date='d', taxonomy_version=1)) + '\n')
-    checked = client.get(f'/api/view/run/{SESSION}/handoffs').json()['handoffs'][0]['identity_check']
-    assert checked['checked'] is True and checked['errors'][0]['note'] == 'wrong world'
-    assert client.get(f'/api/view/archive/run/{SESSION}/memory').json()['records'][0]['labels'][0]['id'] == 'l'
 
 
 def test_improve_compare_and_explore_over_the_archive(archive):
@@ -835,14 +809,10 @@ def test_the_labels_file_is_bounded_and_a_bad_line_names_its_position(tmp_path):
 
 
 #: Sessions the closed archive index lists with each sealed manifest version.
-ARCHIVED_SESSIONS = {'campaign-run/12': '49964eb42a7d4dabaef0c5ff6230a9be', 'campaign-run/10': 'd16ea238c2794897a7839549df297a69'}
-
-
-@pytest.mark.parametrize('schema', [MANIFEST_SCHEMA, 'campaign-run/12', 'campaign-run/10'])
-def test_current_journal_hints_are_read_only_public_reports(tmp_path, schema):
+def test_current_journal_hints_are_read_only_public_reports(tmp_path):
     from harness.player.journal import Journal
     directory = tmp_path/'runs'/'current'
-    session = ARCHIVED_SESSIONS.get(schema, SESSION)
+    session = SESSION
     run = Run(directory, session=session)
     actor = run.actor()
     operation = run.step(actor, 'input', [key('j')], F('in_play', 3600))
@@ -856,13 +826,7 @@ def test_current_journal_hints_are_read_only_public_reports(tmp_path, schema):
         journal.record_call('hint-call',actor,'player_hint',args)
         hint = journal.hint('hint-call',actor,args['text'],[],args['intent'],args['cites'])
     run.call(actor,'player_hint',args,hint)
-    if schema != MANIFEST_SCHEMA:
-        from harness.evaluation.core.sources import archive_sessions
-        versions = archive_sessions()[session].combination.versions
-        run.host[actor][0].update(schema=versions['host'], telemetry_version=versions['host_telemetry'])
-    run.finish(memory=store, labels=dict(world='farm') if schema != 'campaign-run/10' else {})
-    sealed = {k: v for k, v in run.manifest.items() if k != 'context'}
-    (directory/'manifest.json').write_text(json.dumps(run.manifest if schema == MANIFEST_SCHEMA else dict(sealed, schema=schema)))
+    run.finish(memory=store, labels=dict(world='farm'))
     before = store.read_bytes()
     evaluate(directory,FakeBinding(),tmp_path/'root',created_wall=1.0)
     client = TestClient(create_app(Catalog(tmp_path/'root',(tmp_path/'runs',),data_dir=data_directory(tmp_path))))
@@ -879,7 +843,7 @@ def test_current_journal_hints_are_read_only_public_reports(tmp_path, schema):
     assert reader['finishes'][0]['report']=='I believe I am done' and reader['finishes'][0]['disposition']=='task_complete'
     summary = client.get(f'/api/view/run/{session}/summary').json()
     assert reader['outcome'] == summary['outcome']
-    assert summary['labels']['world'] == ('farm' if schema != 'campaign-run/10' else None)
+    assert summary['labels']['world'] == 'farm'
     assert reader['finishes'][0]['anchors'][0]['available'] is True
     assert store.read_bytes()==before
     store.unlink()
@@ -893,11 +857,7 @@ def test_recorded_knowledge_projection_keeps_selection_delivery_and_public_calls
     run = Run(directory)
     actor = run.actor()
     run.request(actor)
-    run.host[actor].append(run.event(actor, 'request-start', request_id='recall-1'))
-    recall = run.event(actor, 'knowledge-recall', status='selected', request_id='recall-1', article_ids=['article-a'], fact_ids=['fact-a'], reply_text='private-reasoning')
-    recall['kind'] = 'briefing'
-    run.host[actor].append(recall)
-    delivery = run.event(actor, 'knowledge-delivery', outcome='delivered', recall_request_id='recall-1', receiving_player_request_id='request-1', version='v18', article_ids=['article-a'], fact_ids=['fact-a'])
+    delivery = run.event(actor, 'knowledge-delivery', outcome='delivered', receiving_player_request_id='request-1', version='v18', article_ids=['article-a'], fact_ids=['fact-a'])
     delivery['kind'] = 'briefing'
     run.host[actor].append(delivery)
     run.call(actor, 'player_knowledge_read', dict(intent='inspect', cites=['fact-a'], id_or_title='passage-state', secret='credential'),
@@ -913,7 +873,7 @@ def test_recorded_knowledge_projection_keeps_selection_delivery_and_public_calls
     long_hit = dict(id='x' * (ID_LIMIT + 1), kind='fact', snippet='s' * (TEXT_LIMIT + 1),
         status=['contested', 12], cited_by_articles=['article-a', 'x' * (ID_LIMIT + 1)])
     run.call(actor, 'player_knowledge_query', dict(query='oversized results'),
-        dict(hits=[long_hit, None, dict(id=42), *[dict(id=f'fact-{n}') for n in range(21)]]))
+        dict(schema='player-knowledge/5', hits=[long_hit, None, dict(id=42), *[dict(id=f'fact-{n}') for n in range(21)]]))
     run.finish()
     actor_dir = next((directory/'actors').iterdir())
     articles, facts = published([article_record('article-a', ['fact-a'], 'v18', title='A', lead='Lead', body=[dict(text='Claim', facts=['fact-a'])],
@@ -948,7 +908,7 @@ def test_recorded_knowledge_projection_keeps_selection_delivery_and_public_calls
     assert fact['citation_source_ids'] == [f'{SESSION}-1'] and fact['cited_by_articles'] == ['article-a'] and fact['backlinks'] == []
     assert fact['anchors'] == [dict(run='recorded', source_id=f'{SESSION}-1', available=False, reason='unknown_frame')]     # a run with no step
     assert [e['type'] for e in page['events']]==['knowledge-delivery']
-    assert page['events'][0]['recall_request_id']=='recall-1'
+    assert 'recall_request_id' not in page['events'][0]
     assert page['calls'][0]['returned_ids']==['fact-a'] and page['calls'][0]['intent']=='inspect'
     assert page['calls'][0]['query'] == 'passage-state'
     assert page['calls'][0]['result'] == dict(resolution='state_key', resolved_from=None)
@@ -971,8 +931,6 @@ def test_recorded_knowledge_projection_keeps_selection_delivery_and_public_calls
         status=['contested'], status_omitted=1, cited_by_articles=['article-a'], cited_by_articles_omitted=1,
         omitted_characters=dict(id=ID_LIMIT + 1, snippet=1))
     assert 'credential' not in json.dumps(page) and 'private-reasoning' not in json.dumps(page)
-    selection=client.get(url,params=dict(actor=actor,request='recall-1')).json()
-    assert [e['type'] for e in selection['events']]==['knowledge-recall','knowledge-delivery']
     assert client.get(url,params=dict(actor=actor,request='missing')).status_code==404
     assert client.get(url,params=dict(actor=actor,after=1,limit=1)).json()['snapshot']['items'][0]['id']=='fact-a'
     assert client.get(url,params=dict(actor=actor,entry='fact-a')).json()['snapshot']['items'][0]['id']=='fact-a'
@@ -1001,7 +959,7 @@ def test_knowledge_exact_source_anchors_and_omissions(tmp_path):
     actor = run.actor()
     run.request(actor)
     long_id = 'x'*513
-    e = run.event(actor, 'knowledge-recall', request_id='request-1', status='selected', article_ids=[long_id, *[f'a-{i}' for i in range(101)]])
+    e = run.event(actor, 'knowledge-delivery', request_id='request-1', kind='briefing', status='selected', article_ids=[long_id, *[f'a-{i}' for i in range(101)]])
     e['kind'] = 'briefing'
     run.host[actor].append(e)
     run.call(actor, 'player_knowledge_read', dict(intent='x'*1100, cites=[long_id]), dict(records=[dict(id=long_id),dict(id='fact')]))
@@ -1243,7 +1201,7 @@ def test_summary_reads_real_spend_endpoints_cuts_and_prompts_from_the_host_trace
     client, directory, _, _ = mission
     host = client.get('/api/view/run/mission/summary').json()['host_telemetry']
     assert host['reported_cost_usd'] == host['spent_usd'] == '0.0082000005'   # exact decimal text, no rounding and no exponent
-    assert (host['player_requests'], host['recall_requests'], host['unpriced_requests'], host['unpriced_recall_requests']) == (4, 0, 0, 0)
+    assert (host['player_requests'], host['unpriced_requests']) == (4, 0)
     assert host['spend_complete'] is True
     assert host['response_by_endpoint'] == {'Endpoint A': 3, 'Endpoint B': 1}
     assert host['latest_provider'] == 'Endpoint A'      # the one that answered last, not the most frequent
@@ -1301,26 +1259,6 @@ def test_spend_is_complete_only_when_every_start_has_a_priced_response(tmp_path,
     host = spend_of(directory, tmp_path / 'root')
     # The settlement claims nothing unpriced and the right total; the events decide.
     assert (host['reported_cost_usd'], host['spent_usd'], host['spend_complete'], host['unpriced_requests']) == ('0.1', '0.1', complete, unpriced)
-
-
-def test_archived_host_spend_requires_both_recall_counters(tmp_path):
-    directory = tmp_path/'runs'/'spend'
-    session = next(iter(MULTI_DAY_SESSIONS))
-    run = spend_run(directory, ['request-1'], [('request-1', '0.1')], player=1, spent='0.1', session=session)
-    (directory/'manifest.json').write_text(json.dumps(dict(run.manifest, schema='campaign-run/13')))
-    path = directory/'actors'/'001'/'host.jsonl'
-    events = [json.loads(line) for line in path.read_text().splitlines()]
-    events[0].update(schema='player-host/12', telemetry_version=12)
-    path.write_text(''.join(json.dumps(event) + '\n' for event in events))
-    root = tmp_path/'root'
-    evaluate(directory, FakeBinding(), root, created_wall=1.0)
-    client = TestClient(create_app(Catalog(root, (directory.parent,), data_dir=data_directory(tmp_path))))
-    url = f'/api/view/run/{session}/summary'
-    assert client.get(url).json()['host_telemetry']['spend_complete'] is True
-    for field in ('recall_requests', 'unpriced_recall_requests'):
-        settled = {key: value for key, value in events[-1].items() if key != field}
-        path.write_text(''.join(json.dumps(event) + '\n' for event in [*events[:-1], settled]))
-        assert client.get(url).json()['host_telemetry']['spend_complete'] is False
 
 
 @pytest.mark.parametrize('damage', ['missing', 'empty', 'no_directory_entry'])
@@ -1465,7 +1403,7 @@ def test_an_older_trace_states_no_price_or_endpoint_it_does_not_record(archive):
     client, _, runs = archive
     host = client.get('/api/view/run/aid1/summary').json()['host_telemetry']
     assert host['reported_cost_usd'] is None and host['spend_complete'] is None and host['response_by_endpoint'] == {}
-    assert host['unpriced_requests'] is None and host['unpriced_recall_requests'] is None
+    assert host['unpriced_requests'] is None
     assert host['player_requests'] > 0 and host['context_cuts'] == dict(applied=0, held_back=0, latest=None, uncovered_cuts=0, uncovered_turns_total=0,
         by_result=dict(target=0, best_effort=0, rescue=0))
     assert host['knowledge_updates'] == dict(count=0, latest_version=None)
@@ -1820,13 +1758,13 @@ def test_telemetry_series_marks_cuts_at_their_requests_and_keeps_both_costs(miss
     client, _, _, actor = mission
     body = client.get('/api/view/run/mission/telemetry').json()
     assert body['source'] == 'host_trace' and (body['requests_total'], body['requests_omitted'], body['cuts_omitted']) == (4, 0, 0)
-    assert [(r['request_id'], r['is_recall'], r['prompt_tokens'], r['reported_cost_usd']) for r in body['requests']] == [('request-1', False, 2100, '0.0051855'),
-        ('request-2', False, 2100, '0.0020145'), ('request-3', False, 2100, '0.001'), ('request-4', False, 2100, '0.0000000005')]
+    assert [(r['request_id'], r['prompt_tokens'], r['reported_cost_usd']) for r in body['requests']] == [('request-1', 2100, '0.0051855'),
+        ('request-2', 2100, '0.0020145'), ('request-3', 2100, '0.001'), ('request-4', 2100, '0.0000000005')]
     assert [r['index'] for r in body['requests']] == [0, 1, 2, 3] and body['requests'][0]['estimated_dollars'] == 0.01 and body['requests'][0]['actor'] == actor
     assert [(c['outcome'], c['request_id'], c['index'], c['seq']) for c in body['cuts']] == [('held_back', 'request-2', 1, 1), ('applied', 'request-3', 2, 2)]
     assert body['response_by_endpoint'] == {'Endpoint A': 3, 'Endpoint B': 1}
     assert body['spend'] == dict(player_reported_usd='0.0082000005', player_estimated_usd=pytest.approx(0.04), spend_limit_usd=5.0, spend_complete=True,
-        unpriced_requests=0, unpriced_recall_requests=0, curator_spent_usd='1.6714952', curator_spend_complete=False, curator_sessions_settled=2,
+        unpriced_requests=0, curator_spent_usd='1.6714952', curator_spend_complete=False, curator_sessions_settled=2,
         curator_sessions_total=3, unpriced_player_requests=0, unpriced_reflection_requests=0,
         player_reported_cost_usd='0.0082000005', reflection_reported_cost_usd=None)
 
@@ -2144,87 +2082,7 @@ def test_the_new_routes_leave_the_run_untouched_and_name_no_path(mission, tmp_pa
     assert snapshot(directory) == before
 
 
-def test_a_sealed_pre_world_session_keeps_its_frozen_snapshot_readable(tmp_path):
-    """S-MIGRATION, closed archive reads (#838): a sealed `campaign-run/10` session of the archive index carries
-    `player-host-inputs/3` and `delivered-knowledge/1`. The viewer reads those versions for it and for no current run."""
-    session = 'd16ea238c2794897a7839549df297a69'
-    directory = tmp_path/'runs'/'sealed'
-    run = Run(directory, session=session)
-    actor = run.actor()
-    run.request(actor)
-    run.finish()
-    (directory/'manifest.json').write_text(json.dumps(dict(run.manifest, schema='campaign-run/10')))
-    trace = directory/'actors'/'001'/'host.jsonl'
-    events = [json.loads(line) for line in trace.read_text().splitlines()]
-    events[0].update(schema='player-host/8', telemetry_version=8)
-    trace.write_text(''.join(json.dumps(e) + '\n' for e in events))
-    actor_dir = next((directory/'actors').iterdir())
-    path = actor_dir/'delivered-knowledge.json'
-    path.write_text(json.dumps(dict(schema='delivered-knowledge/1', version='v7', coverage=None, articles=[],
-        facts=[dict(id='fact-a', text='A fact')])))
-    digest = hashlib.sha256(path.read_bytes()).hexdigest()
-    (actor_dir/'frozen.json').write_text(json.dumps(dict(schema='player-host-inputs/3', session=session, actor_id=actor,
-        files={'delivered-knowledge.json': digest})))
-    evaluate(directory, FakeBinding(), tmp_path/'root', created_wall=1.0)
-    client = TestClient(create_app(Catalog(tmp_path/'root', (tmp_path/'runs',), data_dir=data_directory(tmp_path))))
-    url = f'/api/view/run/{session}/knowledge'
-    sealed = client.get(url, params=dict(actor=actor)).json()
-    assert sealed['snapshot_status'] == 'verified' and sealed['snapshot']['version'] == 'v7'
-    assert [item['id'] for item in sealed['snapshot']['items']] == ['fact-a']
-    # The current versions are not this sealed session's.
-    (actor_dir/'frozen.json').write_text(json.dumps(dict(schema='player-host-inputs/6', session=session, actor_id=actor,
-        knowledge_updates=None, files={'delivered-knowledge.json': digest})))
-    assert client.get(url, params=dict(actor=actor)).json()['snapshot_status'] == 'hash_unavailable'
-
-
-@pytest.mark.parametrize('session', [
-    ARCHIVED_SESSIONS['campaign-run/12'],
-    '7a28b7bea730dce80c4ea14cbb16e421',  # indexed #896 seven-day-896-b-admission-10 campaign-run/12 + player-host/11
-])
-@pytest.mark.parametrize('frozen_schema, knowledge_schema', [('player-host-inputs/6', 'delivered-knowledge/2'),
-    ('player-host-inputs/3', 'delivered-knowledge/1'), ('player-host-inputs/6', 'delivered-knowledge/5'), (None, None)])
-def test_sealed_campaign_run_12_snapshot_hash_is_unavailable(tmp_path, session, frozen_schema, knowledge_schema):
-    """S-MIGRATION, closed archive reads: a sealed `#889` or `#896` `campaign-run/12` session carries
-    `delivered-knowledge/2`, which nothing reads now. Its snapshot is `hash_unavailable`, never verified as the
-    archived `/1` nor as the current `/4`, and its files are not read: an actor without them (`None`) is
-    `hash_unavailable` too."""
-    directory = tmp_path/'runs'/'sealed-12'
-    run = Run(directory, session=session)
-    actor = run.actor()
-    versions = archive_sessions()[session].combination.versions
-    run.host[actor][0].update(schema=versions['host'], telemetry_version=versions['host_telemetry'])
-    request = run.request(actor)
-    run.call(actor, 'player_knowledge_query', dict(query='fact'), dict(schema='player-knowledge/2', records=[dict(id='fact-a')]))
-    run.host[actor].append(run.event(actor, 'context-cut', BASE + 1, request_id=request, outcome='cut', removed_turns=3))
-    run.finish()
-    (directory/'manifest.json').write_text(json.dumps(dict({k: v for k, v in run.manifest.items() if k != 'context'}, schema='campaign-run/12')))
-    actor_dir = next((directory/'actors').iterdir())
-    path = actor_dir/'delivered-knowledge.json'
-    if knowledge_schema is not None:
-        path.write_text(json.dumps(dict(schema=knowledge_schema, version='v7', coverage=None, articles=[], facts=[dict(id='fact-a', text='A fact')])))
-        (actor_dir/'frozen.json').write_text(json.dumps(dict(schema=frozen_schema, session=session, actor_id=actor, knowledge_updates=None,
-            files={'delivered-knowledge.json': hashlib.sha256(path.read_bytes()).hexdigest()})))
-    evaluate(directory, FakeBinding(), tmp_path/'root', created_wall=1.0)
-    client = TestClient(create_app(Catalog(tmp_path/'root', (tmp_path/'runs',), data_dir=data_directory(tmp_path))))
-    url = f'/api/view/run/{session}'
-    value = client.get(f'{url}/knowledge', params=dict(actor=actor)).json()
-    assert value['schema'] == 'spectator-view/6' and value['snapshot_status'] == 'hash_unavailable' and value['snapshot'] is None
-    call = value['calls'][0]
-    assert call['returned_ids'] == ['fact-a'] and call['returned_hits'] == [] and call['returned_hits_omitted'] == 0
-    host = client.get(f'{url}/summary').json()['host_telemetry']
-    assert host['context_cuts']['applied'] == 1 and host['context_cuts']['by_result'] == dict(target=0, best_effort=0, rescue=0)
-    assert host['spend_reserve_reached'] == dict(count=0, latest=None)
-    notices = dict(count=0, by_kind={'context-capacity': 0, 'host-timeout': 0, 'spend-limit': 0})
-    assert host['tail_notices'] == notices
-    feed_cut = next(row for row in client.get(f'{url}/feed').json()['items'] if row['entry_kind'] == 'context_cut')
-    series = client.get(f'{url}/telemetry').json()
-    assert series['spend_reserve_reached'] == [] and series['tail_notices'] == notices
-    for cut in (host['context_cuts']['latest'], feed_cut, series['cuts'][0]):
-        assert cut['removed_turns'] == 3
-        assert all(cut[field] is None for field in ('cut_result', 'cumulative_removed_turns', 'briefing_tokens', 'source_ids_count'))
-
-
-def frozen_reader(tmp_path: Path, articles=(), facts=(), coverage=COVERAGE, *, session=SESSION, document=None, archived=False):
+def frozen_reader(tmp_path: Path, articles=(), facts=(), coverage=COVERAGE, *, session=SESSION, document=None):
     """A current run whose actor's verified frozen snapshot is a `delivered-knowledge/5` file of `articles` and `facts`,
     also exported as its `v1`, beside another catalog run whose first frame (`OTHER_SESSION-1`) they may cite."""
     runs = tmp_path/'runs'
@@ -2233,16 +2091,12 @@ def frozen_reader(tmp_path: Path, articles=(), facts=(), coverage=COVERAGE, *, s
     other.finish()
     run = Run(runs/'reader', session=session)
     actor = run.actor()
-    if archived:
-        run.host[actor][0].update(schema='player-host/12', telemetry_version=12)
     run.request(actor)
     run.finish()
-    if archived:
-        (run.directory/'manifest.json').write_text(json.dumps(dict(run.manifest, schema='campaign-run/13')))
     actor_dir = runs/'reader'/'actors'/'001'
     path = actor_dir/'delivered-knowledge.json'
     path.write_text(json.dumps(document if document is not None else delivered_document('v1', articles, facts, coverage=coverage)))
-    (actor_dir/'frozen.json').write_text(json.dumps(dict(schema='player-host-inputs/4' if archived else 'player-host-inputs/6', session=session, actor_id=actor, knowledge_updates=None,
+    (actor_dir/'frozen.json').write_text(json.dumps(dict(schema='player-host-inputs/6', session=session, actor_id=actor, knowledge_updates=None,
         files={'delivered-knowledge.json': hashlib.sha256(path.read_bytes()).hexdigest()})))
     exported = runs/'reader'/'curator-runner'/'delivered'
     exported.mkdir(parents=True)
@@ -2251,35 +2105,6 @@ def frozen_reader(tmp_path: Path, articles=(), facts=(), coverage=COVERAGE, *, s
         evaluate(directory, FakeBinding(), tmp_path/'root', created_wall=1.0)
     client = TestClient(create_app(Catalog(tmp_path/'root', (runs,), data_dir=data_directory(tmp_path))))
     return client, actor, actor_dir
-
-
-@pytest.mark.parametrize('session, archived', [*((session, True) for session in MULTI_DAY_SESSIONS),
-                                               (SESSION, False)])
-def test_delivered_v3_reads_are_limited_to_the_approved_archive(tmp_path, session, archived):
-    fact = dict(id='old-fact', claim_kind='instance_state', evidence_basis='observed',
-                condition_unverified=True, when=dict(note='while open', requires=dict(phase='late')),
-                seen=position(2), citation_source_ids=[f'{OTHER_SESSION}-1'])
-    document = dict(schema='delivered-knowledge/3', version='v1', coverage=COVERAGE, articles=[], facts=[fact])
-    client, actor, actor_dir = frozen_reader(tmp_path, session=session, document=document, archived=archived)
-    browse = f'/api/view/run/{session}/delivered-knowledge'
-    recorded = f'/api/view/run/{session}/knowledge'
-    initial_files = {path: path.read_bytes() for path in (
-        actor_dir/'frozen.json', actor_dir/'delivered-knowledge.json',
-        actor_dir.parents[1]/'curator-runner'/'delivered'/'v1.json')}
-    listing = client.get(browse).json()
-    snapshot = client.get(recorded, params=dict(actor=actor))
-    if not archived:
-        assert listing['versions'][0]['status'] == 'unsupported'
-        assert client.get(browse, params=dict(version='v1')).json()['error'] == 'unsupported_knowledge'
-        assert snapshot.status_code == 409 and snapshot.json()['error'] == 'unsupported_knowledge'
-    else:
-        assert listing['versions'][0]['status'] == 'available' and snapshot.status_code == 200
-        assert listing['claim_kind_counts'] == {'instance_state': 1}
-        for row in (listing['facts']['items'][0], snapshot.json()['snapshot']['items'][0]):
-            for field in ('claim_kind', 'evidence_basis', 'condition_unverified', 'when'):
-                assert row[field] == fact[field]
-        assert client.post(browse).status_code == 405 and client.post(recorded).status_code == 405
-    assert all(path.read_bytes() == original for path, original in initial_files.items())
 
 
 def test_a_current_snapshot_anchors_only_cited_frames_and_an_article_through_its_facts(tmp_path):
@@ -2464,19 +2289,14 @@ def test_a_symlinked_record_is_restamped_when_only_its_log_changes(tmp_path):
         writer.close()
 
 
-def test_blinded_markers_drop_source_id_archived_facts_keep_type_and_anchors_omitted_is_exact(mission):
+def test_blinded_markers_drop_source_id_and_anchors_omitted_is_exact(mission):
     from harness.viewer.knowledge import entry as project_entry, marker
     client, directory, _, actor = mission
     catalog = client.app.state.catalog
     runs = catalog.runs()
-    # 1. Blinded /4 marker drops stray `source_id` (raw label) while archived /1 marker keeps it.
-    raw = dict(session='s01', actor='001', step=1, order=[1, '001', 1], source_id='raw-world-label-1')
+    raw = dict(session='s01', actor='001', step=1, source_id='raw-world-label-1')
     assert 'source_id' not in marker(raw, blinded=True)
-    assert marker(raw, blinded=False)['source_id'] == 'raw-world-label-1'
-    # 2. Archived /1 fact preserves `type`.
-    v1_fact = dict(id='f-old', type='container', text='old fact', seen=raw, source_ids=[])
-    assert project_entry(v1_fact, 'fact', catalog, runs, schema='delivered-knowledge/1')['type'] == 'container'
-    # 3. >20 distinct valid citations report exact `anchors_omitted` for both facts and articles.
+    # >20 distinct valid citations report exact `anchors_omitted` for both facts and articles.
     cites = [f'{"a" * 32}-{i}' for i in range(1, 24)]
     fact_many = dict(id='f-many', statement_kind='observation', tags=[], text='many cites',
                      scope=dict(game='cdda'), branch_relation=None, lifecycle_state='active', stale_citations=[],
@@ -2713,62 +2533,6 @@ def test_v4_coverage_wait_grows_under_one_trace_anchor_then_closes_at_cut(missio
     bands = client.get('/api/view/run/mission/telemetry').json()['coverage_waits']
     assert [band['ended_by'] for band in bands] == ['cut', 'superseded', 'trace_end']
     assert len({band['id'] for band in bands}) == 3
-
-
-def agenda_document(title, cut_count=0):
-    return dict(schema='player-agenda-continuation/1', cut_count=cut_count,
-        threads=[dict(id='water', title=title, status='active', notes='x' * 270, refs=['fact-water'] * 9)])
-
-
-def test_archive_agenda_projects_events_and_rooted_continuation_files(tmp_path):
-    from harness.evaluation.core.sources import archive_sessions
-    session = 'f92b35a8c21d725d3a456da073f92b2b'
-    directory = tmp_path/'mission'
-    run = Run(directory, session=session)
-    actor = run.actor()
-    versions = archive_sessions()[session].combination.versions
-    run.host[actor][0].update(schema=versions['host'], telemetry_version=versions['host_telemetry'])
-    run.step(actor, 'observe', [], F('in_play', 3600))
-    run.finish()
-    (directory/'manifest.json').write_text(json.dumps(dict(run.manifest, schema=versions['manifest'])))
-    actor_dir = directory / 'actors' / '001'
-    delivery = delivered_document(None, coverage=None)
-    del delivery['archive']
-    delivery['schema'] = 'delivered-knowledge/4'
-    payload = json.dumps(delivery).encode()
-    (actor_dir / 'delivered-knowledge.json').write_bytes(payload)
-    (actor_dir / 'frozen.json').write_text(json.dumps(dict(schema='player-host-inputs/5', session=session,
-        actor_id=actor, files={'delivered-knowledge.json': hashlib.sha256(payload).hexdigest()})))
-    (directory / 'receipt.json').write_text(json.dumps(dict(schema=versions['receipt'], session=session,
-        driver=dict(schema=versions['driver'], actors=[dict(actor_id=actor)]))))
-    evaluate(directory, FakeBinding(), tmp_path/'root', created_wall=1.0)
-    client = TestClient(create_app(Catalog(tmp_path/'root', (tmp_path,), data_dir=data_directory(tmp_path))))
-    trace = actor_dir / 'host.jsonl'
-    original = trace.read_text()
-    append = [
-        dict(type='tool-start', request_id='request-4', tool_call_id='agenda-1', tool='player_agenda',
-             arguments=dict(op='upsert')),
-        dict(type='player-agenda', request_id='request-4', tool_call_id='agenda-1', op='upsert',
-             cut_count=2, active_count=1, thread_count=1, agenda=agenda_document('Find water', 2)),
-    ]
-    trace.write_text(original + ''.join(json.dumps(dict(row, monotonic_ms=100000 + i, wall_time=iso(BASE + 60))) + '\n'
-                                      for i, row in enumerate(append)))
-    (directory / 'agenda.json').write_text(json.dumps(agenda_document('Initial')))
-    summary = lambda: client.get('/api/view/run/mission/summary').json()['agenda']
-    current = summary()
-    assert current['initial']['threads'][0]['title'] == 'Initial'
-    assert current['latest']['threads'][0]['title'] == 'Find water'
-    assert (current['events_count'], current['tool_calls'], current['reconstructed'], current['final']) == (1, 1, True, None)
-    assert len(current['latest']['threads'][0]['notes']) == 240 and len(current['latest']['threads'][0]['refs']) == 8
-    entry = next(row for row in client.get('/api/view/run/mission/feed').json()['items'] if row['entry_kind'] == 'agenda_change')
-    assert (entry['actor'], entry['op'], entry['tool_call_id'], entry['cut_count']) == (actor, 'upsert', 'agenda-1', 2)
-    (directory / 'actors' / '001' / 'agenda-final.json').write_text(json.dumps(agenda_document('Actor final', 3)))
-    assert summary()['final']['threads'][0]['title'] == 'Actor final'
-    (directory / 'agenda-final.json').symlink_to(directory / 'agenda.json')
-    assert summary()['final']['threads'][0]['title'] == 'Actor final'
-    (directory / 'agenda-final.json').unlink()
-    (directory / 'agenda-final.json').write_text(json.dumps(agenda_document('Run final', 4)))
-    assert summary()['final']['threads'][0]['title'] == 'Run final' and summary()['reconstructed'] is False
 
 
 def test_v4_service_tiers_and_top_costliest_use_the_unthinned_request_series(mission, monkeypatch):
@@ -3179,7 +2943,7 @@ def test_v4_primary_review_regressions_retry_join_settled_wait_and_foreign_statu
     run.host[a1].append(run.event(a1, 'context-cut', outcome='held-back', reason='uncovered', request_id=r5, tokens_before=42000))
     run.host[a1].append(run.event(a1, 'knowledge-undelivered', kind='update', version='v9', reason='actor-ended'))
     run.host[a1].append(run.event(a1, 'settled', player_requests=2, recall_requests=0, spent_usd='0.10',
-                                  unpriced_requests=0, unpriced_recall_requests=0))
+                                  unpriced_requests=0))
     a2 = run.actor()
     run.step(a2, 'input', [key('k')], F('in_play', 3660, fill=2))
     run.call(a2, 'player_source', dict(source_id=f'{"d"*32}-1'),
@@ -3334,7 +3098,6 @@ def test_working_state_metadata_uses_bound_inputs_and_separates_reflection_and_h
     (actor_dir/'working-state.json').write_bytes(board)
     (actor_dir/'frozen.json').write_text(json.dumps(dict(schema='player-host-inputs/6', actor_id=actor,
         session=SESSION, files={'working-state.json': digest})))
-    (directory/'agenda.json').write_text(json.dumps(agenda_document(private)))
     trace = actor_dir/'host.jsonl'
     rows = [json.loads(line) for line in trace.read_text().splitlines()]
     reflection, rejected, player = 'request-9', 'request-10', 'request-4'
@@ -3369,7 +3132,7 @@ def test_working_state_metadata_uses_bound_inputs_and_separates_reflection_and_h
         'summary', 'feed', 'telemetry', f'knowledge?actor={actor}&request={player}')]
     assert all(response.is_success and private not in response.text for response in (summary, feed, series, knowledge))
     about = summary.json()
-    assert about['agenda'] is None
+    assert 'agenda' not in about
     board_view = about['working_state']
     assert board_view['initial']['working_state_sha256'] == digest
     assert board_view['latest']['version'] == 1 and board_view['latest']['changed_nodes'] == 1

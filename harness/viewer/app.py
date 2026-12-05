@@ -113,7 +113,7 @@ def create_app(catalog: Catalog, evaluator: LiveEvaluator | None = None, now: Ca
         # A final store of the live run is served read-only; the evaluator status says live evaluation stopped.
         body = views.summary(catalog, info, connection, is_live, evaluator.status if mine else None, clock())
         host = telemetry.read(info)
-        return reply(dict(body, host_telemetry=telemetry.summary(host), agenda=telemetry.agenda_summary(info, host),
+        return reply(dict(body, host_telemetry=telemetry.summary(host),
             working_state=telemetry.working_state_summary(info, host),
             published_knowledge_head=delivered.published_head(info),
             curator_spend=telemetry.curator_spend(info),

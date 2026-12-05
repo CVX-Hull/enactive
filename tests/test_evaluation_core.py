@@ -27,7 +27,11 @@ from harness.evaluation.core.records import (CORE_VERSION, EvaluationError, Reco
     read_metrics, read_readings, read_requests, read_run_facts, read_steps, read_tool_calls, record_path)
 from harness.evaluation.core.survival import (Observation, bootstrap_rmst, compare, kaplan_meier, logrank,
     restricted_mean, rmst)
-from tests.legacy_player_store import legacy_player_archive, write_memory
+from tests.legacy_player_store import write_memory
+from tests.test_historical_isolation import legacy_player_archive
+from harness import historical
+from harness.historical import evaluate_historical, read_historical_end_facts, read_historical_host, read_historical_manifest, read_historical_run
+from harness.historical import archive as historical_index
 from tools.evaluate import main
 
 SESSION = 'a' * 32
@@ -721,7 +725,7 @@ def memory_scenario(directory: Path) -> Path:
 
 
 def test_memory_program_and_handoff_events_and_metrics(tmp_path, legacy_player_archive):
-    path = run_and_evaluate(tmp_path, memory_scenario)
+    path = evaluate_historical(memory_scenario(tmp_path / 'run'), FakeBinding(), tmp_path / 'evals')
     writes = events_of(path, 'memory_write')
     assert [e['payload']['record_kind'] for e in writes] == ['work', 'decision', 'claim']
     assert all(e['source'] == 'player_claim' and e['confidence'] is None for e in writes)
@@ -1349,7 +1353,7 @@ def test_lineage_day_check_rewind_lag_start_and_episodes(tmp_path):
 
 
 def test_lineage_reports_identity_and_rewound_game_time(tmp_path, capsys, monkeypatch):
-    monkeypatch.setattr("tools.evaluate.run_external", lambda run: dict(custody=dict(receipts=7, uncertain=0)))
+    monkeypatch.setattr("tools.evaluate.run_external", lambda run, **kwargs: dict(custody=dict(receipts=7, uncertain=0)))
     first = lineage_run(tmp_path / 'one', '1' * 32, [3600, 3660, 3720], 1, BASE)
     second = lineage_run(tmp_path / 'two', '2' * 32, [3780, 3840], 1, BASE + 1000)       # continues
     third = lineage_run(tmp_path / 'three', '3' * 32, [3000, 3060], 1, BASE + 2000)      # rewound by 840 s
@@ -1399,7 +1403,7 @@ def test_unsupported_input_versions_are_errors(tmp_path):
         evaluate(directory, FakeBinding(), tmp_path / 'e1')
     # The versions the dollar limit replaced are refused like any other old version: this session is not archived.
     (directory / 'manifest.json').write_text(json.dumps(dict(schema='campaign-run/5', session=SESSION)))
-    with pytest.raises(EvaluationError, match=r'manifest\.json.*campaign-run/5.*not listed'):
+    with pytest.raises(EvaluationError, match=r'manifest\.json.*campaign-run/5.*expected campaign-run/16'):
         evaluate(directory, FakeBinding(), tmp_path / 'e1')
     # The manifest version before delivery of a newer knowledge version to a running actor is refused too.
     (directory / 'manifest.json').write_text(json.dumps(dict(schema='campaign-run/11', session=SESSION)))
@@ -1542,7 +1546,7 @@ def test_evaluate_options_are_refused_for_other_commands_and_externals_are_used(
     capsys.readouterr()
     # Numbers the host and control summaries produce are what the core stores, not re-derived ones.
     directory = main_scenario(tmp_path / 'run')
-    monkeypatch.setattr('tools.evaluate.run_external', lambda run: dict(response_ms=[10, 20, 30], first_chunk_ms=[1, 2],
+    monkeypatch.setattr('tools.evaluate.run_external', lambda run, **kwargs: dict(response_ms=[10, 20, 30], first_chunk_ms=[1, 2],
         custody=dict(receipts=7, uncertain=2)))
     assert main(['evaluate-run', str(directory), '--binding', 'fake', '--root', str(tmp_path / 'evals')],
         binding=FakeBinding()) == 0
@@ -1810,11 +1814,11 @@ def test_end_facts_read_only_the_supported_receipt_and_terminal_versions(tmp_pat
     # The archived /2 terminal is read for the Pause only, and only for an archived session; it has no reason of its own.
     receipt.unlink()
     terminal.write_text(json.dumps(dict(schema='campaign-watch-terminal/2', reason='operator_pause', pause_reason='loop')))
-    facts = read_end_facts(directory, archived)
+    facts = read_historical_end_facts(directory, archived)
     assert facts.paused is True and facts.pause_reason is None
     for manifest in (current, dict(archived, session='f' * 32)):
-        with pytest.raises(EvaluationError, match=r'watch-terminal\.json.*campaign-watch-terminal/2'):
-            read_end_facts(directory, manifest)
+        with pytest.raises(EvaluationError, match=r'watch-terminal\.json.*campaign-watch-terminal/2|not listed'):
+            (read_end_facts if manifest['schema'] == 'campaign-run/16' else read_historical_end_facts)(directory, manifest)
     # No other shape counts as a Pause: not the old nested field, nor a forwarded reply on its own.
     receipt.write_text(json.dumps(bound_receipt))
     terminal.write_text(json.dumps(dict(bound_terminal, reason='custodian_terminal',
@@ -1825,7 +1829,7 @@ def test_end_facts_read_only_the_supported_receipt_and_terminal_versions(tmp_pat
         terminal.write_text(json.dumps(dict(schema=found, reason='operator_pause')))
         for manifest in (current, archived):
             with pytest.raises(EvaluationError, match=rf'watch-terminal\.json.*{found}'):
-                read_end_facts(directory, manifest)
+                (read_end_facts if manifest['schema'] == 'campaign-run/16' else read_historical_end_facts)(directory, manifest)
     terminal.unlink()
     actor = dict(settled=dict(ok=True, reason='task_complete'), player_finish=dict(disposition='task_complete'))
     driver = dict(schema='player-driver/8', actors=[actor], ending_request=dict(trigger='spend'), spent_usd='0.012')
@@ -1838,15 +1842,15 @@ def test_end_facts_read_only_the_supported_receipt_and_terminal_versions(tmp_pat
     old_driver = dict(driver, schema='player-driver/3', ending_request=dict(trigger='http_attempts'))
     old_receipt = dict(schema='campaign-receipt/3', session=SESSION, outcome='complete', driver=old_driver)
     receipt.write_text(json.dumps(old_receipt))
-    facts = read_end_facts(directory, archived)
+    facts = read_historical_end_facts(directory, archived)
     assert (facts.outcome, facts.ending_trigger, facts.finishes) == ('complete', 'http_attempts', ('task_complete',))
     for manifest in (current, dict(archived, session='f' * 32)):
-        with pytest.raises(EvaluationError, match=r'receipt\.json.*campaign-receipt/3'):
-            read_end_facts(directory, manifest)
+        with pytest.raises(EvaluationError, match=r'receipt\.json.*campaign-receipt/3|not listed'):
+            (read_end_facts if manifest['schema'] == 'campaign-run/16' else read_historical_end_facts)(directory, manifest)
     for found in ('player-driver/2', 'player-driver/4', None):
         receipt.write_text(json.dumps(dict(old_receipt, driver=dict(old_driver, schema=found))))
         with pytest.raises(EvaluationError, match=rf'receipt\.json: unsupported driver record version.*{found}'):
-            read_end_facts(directory, archived)
+            read_historical_end_facts(directory, archived)
     receipt.write_text(json.dumps(dict(bound_receipt, outcome='complete', driver=old_driver)))
     with pytest.raises(EvaluationError, match=r'receipt\.json: unsupported driver record version.*player-driver/3'):
         read_end_facts(directory, current)
@@ -1854,7 +1858,7 @@ def test_end_facts_read_only_the_supported_receipt_and_terminal_versions(tmp_pat
         receipt.write_text(json.dumps(dict(schema=found, outcome='complete')))
         for manifest in (current, archived):
             with pytest.raises(EvaluationError, match=rf'receipt\.json.*{found}'):
-                read_end_facts(directory, manifest)
+                (read_end_facts if manifest['schema'] == 'campaign-run/16' else read_historical_end_facts)(directory, manifest)
 
 
 def test_a_run_with_an_unsupported_terminal_or_receipt_version_is_an_error(tmp_path):
@@ -1875,38 +1879,38 @@ def test_a_listed_sealed_session_reads_its_v3_terminal_and_no_other_session_does
     written = dict(schema='campaign-watch-terminal/3', session=SESSION, reason='operator_pause', pause_reason='spend',
                    attention='best-effort', watch_seconds=None, accepted=[])
     terminal.write_text(json.dumps(written))
-    facts = sources.read_end_facts(directory, listed)
+    facts = read_historical_end_facts(directory, listed)
     assert facts.paused is True and facts.pause_reason == 'spend'
     assert not {'attention', 'watch_seconds', 'accepted'} & set(vars(facts))
     # A listed session's terminal must be its own: another session's, or none, is refused.
     for other in ('f' * 32, None):
         terminal.write_text(json.dumps(dict(written, session=other)))
         with pytest.raises(EvaluationError, match=r'watch-terminal\.json.*campaign-watch-terminal/3 session.*differs'):
-            sources.read_end_facts(directory, listed)
+            read_historical_end_facts(directory, listed)
     terminal.write_text(json.dumps(written))
-    with pytest.raises(EvaluationError, match=r'watch-terminal\.json.*unsupported version.*campaign-watch-terminal/3'):
-        sources.read_end_facts(directory, dict(listed, session='f' * 32))
+    with pytest.raises(EvaluationError, match='not listed'):
+        read_historical_end_facts(directory, dict(listed, session='f' * 32))
     with pytest.raises(EvaluationError, match='requires manifest'):
-        sources.read_end_facts(directory, dict(schema='campaign-run/4', session=SESSION))
+        read_historical_end_facts(directory, dict(schema='campaign-run/4', session=SESSION))
     for found in ('campaign-watch-terminal/1', 'campaign-watch-terminal/2'):
         terminal.write_text(json.dumps(dict(schema=found, reason='operator_pause')))
         with pytest.raises(EvaluationError, match=rf'watch-terminal\.json.*{found}'):
-            sources.read_end_facts(directory, listed)
+            read_historical_end_facts(directory, listed)
     terminal.write_text(json.dumps(dict(schema='campaign-watch-terminal/4', reason='operator_pause', pause_reason='loop')))
     with pytest.raises(EvaluationError, match='unsupported version.*campaign-watch-terminal/4'):
-        sources.read_end_facts(directory, listed)
+        read_historical_end_facts(directory, listed)
     # Through the pipeline: the listed run evaluates, the same run unlisted is an error, and so is a current run
     # beside that terminal.
     files = {'watch-terminal.json': dict(schema='campaign-watch-terminal/3', session=SESSION, reason='operator_pause',
         pause_reason='fault', attention='best-effort')}
     run = as_archived(ended_run(tmp_path / 'sealed', files=files), OLD_TERMINAL)
-    path = evaluate(run, FakeBinding(), tmp_path / 'evals', created_wall=1.0)
+    path = evaluate_historical(run, FakeBinding(), tmp_path / 'evals', created_wall=1.0)
     assert survival_of(path)['censor_reason'] == 'owner_pause'
     with pytest.raises(EvaluationError, match=r'watch-terminal\.json.*unsupported version.*campaign-watch-terminal/3'):
         evaluate(ended_run(tmp_path / 'current', session='f' * 32, files=files), FakeBinding(), tmp_path / 'current-evals')
     archive_of(tmp_path, monkeypatch, {})
     with pytest.raises(EvaluationError, match=r'manifest\.json.*campaign-run/5.*not listed'):
-        evaluate(run, FakeBinding(), tmp_path / 'again')
+        evaluate_historical(run, FakeBinding(), tmp_path / 'again')
 
 
 def test_a_sealed_pre_world_session_reads_its_older_host_trace_and_no_other_session_does(tmp_path):
@@ -1916,18 +1920,18 @@ def test_a_sealed_pre_world_session_reads_its_older_host_trace_and_no_other_sess
     from harness.evaluation.core import sources
     pre_world = ('campaign-run/10', 'campaign-receipt/7', 'player-driver/7', 'player-host/8', 8, 'campaign-watch-terminal/4')
     listed = '2cda0867c34442f394299555aece7009'  # the paid live curator run (#859)
-    assert tuple(sources.archive_sessions()[listed].combination.versions.values()) == pre_world
+    assert tuple(historical_index.archive_sessions()[listed].combination.versions.values()) == pre_world
     run = as_archived(ended_run(tmp_path / 'sealed', session=listed), pre_world)
-    inputs = sources.read_run(run, digests=False)
+    inputs = read_historical_run(run, digests=False)
     start = inputs.host[inputs.actors[0]][0].fields
     assert (inputs.manifest['schema'], start['schema'], start['telemetry_version']) == ('campaign-run/10', 'player-host/8', 8)
-    assert survival_of(evaluate(run, FakeBinding(), tmp_path / 'evals', created_wall=1.0)) is not None
+    assert survival_of(evaluate_historical(run, FakeBinding(), tmp_path / 'evals', created_wall=1.0)) is not None
     unlisted = as_archived(ended_run(tmp_path / 'unlisted'), pre_world)
     with pytest.raises(EvaluationError, match=r'manifest\.json.*campaign-run/10.*not listed'):
-        sources.read_run(unlisted, digests=False)
+        read_historical_run(unlisted, digests=False)
     other = as_archived(ended_run(tmp_path / 'other', session=listed), pre_world[:3] + ('player-host/7', 7) + pre_world[5:])
     with pytest.raises(EvaluationError, match=r'host\.jsonl.*unsupported host trace version.*player-host/7'):
-        sources.read_run(other, digests=False)
+        read_historical_run(other, digests=False)
 
 
 OLD_MANIFEST = ('campaign-run/4', 'campaign-receipt/3', 'player-driver/3', 'player-host/3', 3, 'campaign-watch-terminal/2')
@@ -1989,7 +1993,8 @@ def as_archived(directory: Path, versions: tuple, *, receipt: bool = False) -> P
 
 @pytest.mark.parametrize('session', [*MULTI_DAY_SESSIONS, SESSION])
 def test_campaign_13_and_host_12_read_only_for_indexed_sessions(tmp_path, session):
-    from harness.evaluation.core.sources import archive_entry, read_host, read_manifest
+    from harness.evaluation.core.sources import read_host
+    from harness.historical import archive_entry, read_historical_host, read_historical_manifest
 
     manifest = dict(schema='campaign-run/13', session=session, context={})
     (tmp_path/'manifest.json').write_text(json.dumps(manifest))
@@ -1998,19 +2003,19 @@ def test_campaign_13_and_host_12_read_only_for_indexed_sessions(tmp_path, sessio
                                     session=session, actor_id='actor')) + '\n')
     if session not in MULTI_DAY_SESSIONS:
         with pytest.raises(EvaluationError, match=r'campaign-run/13.*not listed'):
-            read_manifest(tmp_path)
+            read_historical_manifest(tmp_path)
         with pytest.raises(EvaluationError, match=r'unsupported host trace version.*player-host/12'):
             read_host(trace, 'unknown')
         return
-    assert read_manifest(tmp_path) == manifest
-    actor, events = read_host(trace, 'unknown', archive_entry(manifest))
+    assert read_historical_manifest(tmp_path) == manifest
+    actor, events = read_historical_host(trace, 'unknown', archive_entry(manifest))
     assert actor == 'actor' and events[0].fields['telemetry_version'] == 12
 
 
 def test_the_shipped_archive_index_preserves_exact_approved_sessions():
     from collections import Counter
     import harness.evaluation.core.sources as sources
-    sessions = sources.archive_sessions()
+    sessions = historical_index.archive_sessions()
     assert len(sessions) == 180 and all(len(key) == 32 and set(key) <= set('0123456789abcdef') for key in sessions)
     assert all(key == item.session for key, item in sessions.items())
     assert len({(item.study, item.run) for item in sessions.values()}) == 180
@@ -2019,8 +2024,8 @@ def test_the_shipped_archive_index_preserves_exact_approved_sessions():
     pre_world = ('campaign-run/10', 'campaign-receipt/7', 'player-driver/7', 'player-host/8', 8, 'campaign-watch-terminal/4')
     agenda_archive = ('campaign-run/14', 'campaign-receipt/7', 'player-driver/7', 'player-host/13', 13, 'campaign-watch-terminal/4')
     board_archive = ('campaign-run/15', 'campaign-receipt/7', 'player-driver/7', 'player-host/14', 14, 'campaign-watch-terminal/4')
-    assert [tuple(c.versions.items()) for c in sources.ARCHIVE_COMBINATIONS] == [
-        tuple(zip(sources.ARCHIVE_VERSION_KEYS, versions)) for versions in (
+    assert [tuple(c.versions.items()) for c in historical_index.ARCHIVE_COMBINATIONS] == [
+        tuple(zip(historical_index.ARCHIVE_VERSION_KEYS, versions)) for versions in (
             OLD_MANIFEST, OLD_TERMINAL, CURRENT_TERMINAL, spend_limit, memory_adoption, pre_world, PRE_CONTEXT_CUT, SEVEN_DAY_896, MULTI_DAY_ARCHIVE, agenda_archive, board_archive)]
     assert Counter(tuple(item.combination.versions.values()) for item in sessions.values()) == {
         OLD_MANIFEST: 30, OLD_TERMINAL: 22, CURRENT_TERMINAL: 2, spend_limit: 1, memory_adoption: 80, pre_world: 12,
@@ -2028,10 +2033,10 @@ def test_the_shipped_archive_index_preserves_exact_approved_sessions():
     # A combination names the fields read from exactly the records the reader takes in an old version.
     current = dict(manifest=sources.MANIFEST_SCHEMA, receipt=sources.RECEIPT_SCHEMA, driver=sources.DRIVER_SCHEMA,
                    host=sources.HOST_SCHEMA, run_ending=sources.WATCH_TERMINAL_SCHEMA)
-    for combination in sources.ARCHIVE_COMBINATIONS:
+    for combination in historical_index.ARCHIVE_COMBINATIONS:
         assert set(combination.fields) == {key for key, value in current.items() if combination.versions[key] != value}
         assert (combination.versions['host_telemetry'] != sources.HOST_TELEMETRY) == ('host' in combination.fields)
-    combinations = sources.ARCHIVE_COMBINATIONS
+    combinations = historical_index.ARCHIVE_COMBINATIONS
     assert combinations[6].fields['manifest'] == (*combinations[5].fields['manifest'], 'live_knowledge_updates')
     assert combinations[7].fields == combinations[6].fields
     assert combinations[8].fields['manifest'] == (*combinations[7].fields['manifest'], 'context')
@@ -2039,13 +2044,13 @@ def test_the_shipped_archive_index_preserves_exact_approved_sessions():
     assert {key: (item.study, item.run) for key, item in sessions.items()
             if item.combination.versions['manifest'] == 'campaign-run/13'} == {
                 key: (name, name) for key, name in MULTI_DAY_SESSIONS.items()}
-    assert sources.MANIFEST_SCHEMAS == ('campaign-run/4', 'campaign-run/5', 'campaign-run/6', 'campaign-run/7',
+    assert historical_index.MANIFEST_SCHEMAS == ('campaign-run/4', 'campaign-run/5', 'campaign-run/6', 'campaign-run/7',
                                        'campaign-run/10', 'campaign-run/12', 'campaign-run/13', 'campaign-run/14', 'campaign-run/15', 'campaign-run/16')
-    assert [c.fields.get('run_ending') for c in sources.ARCHIVE_COMBINATIONS] == [
+    assert [c.fields.get('run_ending') for c in historical_index.ARCHIVE_COMBINATIONS] == [
         ('reason',), ('session', 'reason', 'pause_reason'), None, None, None, None, None, None, None, None, None]
-    assert ['labels' in c.fields.get('manifest', ()) for c in sources.ARCHIVE_COMBINATIONS] == [False] + [True] * 10
-    assert all('accounting' in c.fields['manifest'] for c in sources.ARCHIVE_COMBINATIONS[:3])
-    assert 'spend_limit_usd' in sources.ARCHIVE_COMBINATIONS[3].fields['manifest']
+    assert ['labels' in c.fields.get('manifest', ()) for c in historical_index.ARCHIVE_COMBINATIONS] == [False] + [True] * 10
+    assert all('accounting' in c.fields['manifest'] for c in historical_index.ARCHIVE_COMBINATIONS[:3])
+    assert 'spend_limit_usd' in historical_index.ARCHIVE_COMBINATIONS[3].fields['manifest']
     # The operator labels are on the 30 older sessions and nowhere else.
     labelled = {key for key, item in sessions.items() if item.labels is not None}
     assert labelled == {key for key, item in sessions.items() if item.combination.versions['manifest'] == 'campaign-run/4'}
@@ -2068,7 +2073,8 @@ def test_the_shipped_archive_index_preserves_exact_approved_sessions():
 
 
 def test_only_the_listed_sessions_can_read_pre_context_cut_host_traces(tmp_path):
-    from harness.evaluation.core.sources import HostTraceUnsupported, read_host, run_archive_entry
+    from harness.evaluation.core.sources import HostTraceUnsupported, read_host
+    from harness.historical import run_archive_entry, read_historical_host
 
     trace = tmp_path/'actors'/'001'/'host.jsonl'
     trace.parent.mkdir(parents=True)
@@ -2078,14 +2084,14 @@ def test_only_the_listed_sessions_can_read_pre_context_cut_host_traces(tmp_path)
     manifest = tmp_path/'manifest.json'
     manifest.write_text(json.dumps(dict(schema='campaign-run/12', session=SESSION)))
     with pytest.raises(EvaluationError, match='campaign-run/12.*not listed'):
-        read_host(trace, '001', run_archive_entry(tmp_path))
+        read_historical_host(trace, '001', run_archive_entry(tmp_path))
     manifest.write_text(json.dumps(dict(schema='campaign-run/12', session=session)))
     entry = run_archive_entry(tmp_path)
-    actor, (event,) = read_host(trace, '001', entry)
+    actor, (event,) = read_historical_host(trace, '001', entry)
     assert actor == start['actor_id'] and event.fields == start
     trace.write_text(json.dumps(dict(start, session=SESSION)) + '\n')
     with pytest.raises(HostTraceUnsupported, match='player-host/9'):
-        read_host(trace, '001', entry)
+        read_historical_host(trace, '001', entry)
 
 
 def test_only_the_listed_896_sessions_can_read_campaign_run_12_with_host_11(tmp_path):
@@ -2093,12 +2099,12 @@ def test_only_the_listed_896_sessions_can_read_campaign_run_12_with_host_11(tmp_
 
     listed = '7a28b7bea730dce80c4ea14cbb16e421'
     run = as_archived(ended_run(tmp_path / 'listed', session=listed), SEVEN_DAY_896)
-    inputs = sources.read_run(run, digests=False)
+    inputs = read_historical_run(run, digests=False)
     assert inputs.manifest['schema'] == 'campaign-run/12'
-    assert survival_of(evaluate(run, FakeBinding(), tmp_path / 'evals', created_wall=1.0)) is not None
+    assert survival_of(evaluate_historical(run, FakeBinding(), tmp_path / 'evals', created_wall=1.0)) is not None
     unlisted = as_archived(ended_run(tmp_path / 'unlisted', session='e' * 32), SEVEN_DAY_896)
     with pytest.raises(EvaluationError, match=r'manifest\.json.*campaign-run/12.*not listed'):
-        sources.read_run(unlisted, digests=False)
+        read_historical_run(unlisted, digests=False)
 
 
 def sealed_store() -> Path:
@@ -2132,7 +2138,7 @@ def recorded_versions(directory: Path) -> dict:
 def test_the_archive_index_matches_the_sealed_store():
     import harness.evaluation.core.sources as sources
     from tools.run_ledger import read_ledger
-    store, sessions = sealed_store(), sources.archive_sessions()
+    store, sessions = sealed_store(), historical_index.archive_sessions()
     ledger = {row['session']: row for row in read_ledger()}
     listed = set()
     manifests = {}
@@ -2143,7 +2149,7 @@ def test_the_archive_index_matches_the_sealed_store():
     for session, item in sessions.items():
         directory = manifests[session]
         assert directory.relative_to(store).parts[0] == item.study
-        manifest = sources.read_manifest(directory)
+        manifest = read_historical_manifest(directory)
         assert manifest['session'] == session, directory
         versions = recorded_versions(directory)
         if manifest['schema'] == 'campaign-run/10':
@@ -2151,39 +2157,40 @@ def test_the_archive_index_matches_the_sealed_store():
             assert item.run == row['run'] and manifest['labels']['admission'] == row['admission']
             assert directory.name == (f"admission-{row['admission']}" if row['admission'] is not None else 'run')
             assert versions == item.combination.versions
-            inputs = sources.read_run(directory, digests=False)
+            inputs = read_historical_run(directory, digests=False)
             assert all(not ids for ids in inputs.carry.values())
         elif session in LIVE_VALIDATION_ARCHIVES:
             assert directory.relative_to(store) == Path(*LIVE_VALIDATION_ARCHIVES[session])
             assert all(item.combination.versions[key] == value for key, value in versions.items()), directory
             for trace in directory.glob('actors/*/host.jsonl'):
-                assert next(sources.iter_host(trace, trace.parent.name, entry=item)).fields['schema'] == 'player-host/9'
+                assert next(historical.iter_historical_host(trace, trace.parent.name, item)).fields['schema'] == 'player-host/9'
         elif session in SEVEN_DAY_896_ARCHIVES:
             assert directory.relative_to(store) == Path(item.study, 'run')
             assert item.run == ledger[session]['run']
             assert all(item.combination.versions[key] == value for key, value in versions.items()), directory
             for trace in directory.glob('actors/*/host.jsonl'):
-                assert next(sources.iter_host(trace, trace.parent.name, entry=item)).fields['schema'] == 'player-host/11'
+                assert next(historical.iter_historical_host(trace, trace.parent.name, item)).fields['schema'] == 'player-host/11'
         elif manifest['schema'] == 'campaign-run/14':
             assert directory.relative_to(store) == Path(item.run, 'run')
             assert versions == item.combination.versions
-            inputs = sources.read_run(directory, digests=False)
+            inputs = read_historical_run(directory, digests=False)
             assert inputs.actors and inputs.session == session
-            from harness.evaluation.core.pipeline import _read_opening_knowledge
-            from harness.viewer.knowledge import frozen_snapshot
+            from harness.historical.evaluation import _opening_knowledge
             for name, actor in zip(sorted(directory.glob('actors/*/host.jsonl')), inputs.actors, strict=True):
-                status, value = frozen_snapshot(directory, ('actors', name.parent.name), 'player-host-inputs/5',
-                                                'delivered-knowledge/4', actor, session)
-                assert status == 'verified' and value['schema'] == 'delivered-knowledge/4'
+                pins = json.loads(name.with_name('frozen.json').read_bytes())
+                assert pins['schema'] == 'player-host-inputs/5' and pins['actor_id'] == actor
+                value = historical.read_historical_knowledge(name.parent,
+                    pins['files']['delivered-knowledge.json'], 'delivered-knowledge/4')
+                assert value['schema'] == 'delivered-knowledge/4'
             delivery = json.loads((directory/'delivered-knowledge.json').read_bytes())
             assert delivery['schema'] == 'delivered-knowledge/4'
             if delivery['version'] is not None:
-                assert _read_opening_knowledge(directory, manifest)[0] == delivery['version']
+                assert _opening_knowledge(directory, manifest, item)[0] == delivery['version']
         elif manifest['schema'] == 'campaign-run/15':
             assert directory.relative_to(store) == Path(item.study, 'run')
             assert item.run == ledger[session]['run']
             assert versions == item.combination.versions
-            inputs = sources.read_run(directory, digests=False)
+            inputs = read_historical_run(directory, digests=False)
             assert inputs.actors and inputs.session == session
             raw = json.loads((directory/'receipt.json').read_text())
             assert inputs.end.outcome == raw['outcome']
@@ -2192,11 +2199,11 @@ def test_the_archive_index_matches_the_sealed_store():
             assert directory.relative_to(store) == Path(item.study, 'run')
             assert versions == item.combination.versions
             for trace in directory.glob('actors/*/host.jsonl'):
-                assert next(sources.iter_host(trace, trace.parent.name, entry=item)).fields['schema'] == 'player-host/12'
+                assert next(historical.iter_historical_host(trace, trace.parent.name, item)).fields['schema'] == 'player-host/12'
         else:
             assert directory.name == item.run
             assert all(item.combination.versions[key] == value for key, value in versions.items()), directory
-        facts = sources.read_end_facts(directory, manifest)
+        facts = read_historical_end_facts(directory, manifest)
         assert isinstance(facts.paused, bool) and (facts.pause_reason is None or facts.paused)
         listed.add(directory)
     # Every other campaign session in the store: none is listed, and none is read in an old version. One sealed
@@ -2227,21 +2234,21 @@ def archive_of(tmp_path: Path, monkeypatch, labelled: dict, sealed: dict | None 
     labels), `sealed` campaign-run/5 sessions with a campaign-watch-terminal/3 terminal and `launch` ones with a
     campaign-watch-terminal/4 terminal (`study` and `run`)."""
     import harness.evaluation.core.sources as sources
-    entries = {session: dict(study='sealed', run=item['run'], versions=dict(zip(sources.ARCHIVE_VERSION_KEYS, OLD_MANIFEST)),
+    entries = {session: dict(study='sealed', run=item['run'], versions=dict(zip(historical_index.ARCHIVE_VERSION_KEYS, OLD_MANIFEST)),
         labels={key: value for key, value in item.items() if key != 'run'}) for session, item in labelled.items()}
     for versions, group in ((OLD_TERMINAL, sealed), (CURRENT_TERMINAL, launch)):
-        entries.update({session: dict(item, versions=dict(zip(sources.ARCHIVE_VERSION_KEYS, versions)))
+        entries.update({session: dict(item, versions=dict(zip(historical_index.ARCHIVE_VERSION_KEYS, versions)))
             for session, item in (group or {}).items()})
     path = tmp_path / 'archive-sessions.json'
-    path.write_text(json.dumps(dict(schema=sources.ARCHIVE_INDEX_SCHEMA, sessions=entries)))
-    monkeypatch.setattr(sources, 'ARCHIVE_INDEX', path)
+    path.write_text(json.dumps(dict(schema=historical_index.ARCHIVE_INDEX_SCHEMA, sessions=entries)))
+    monkeypatch.setattr(historical_index, 'ARCHIVE_INDEX', path)
     return path
 
 
 def test_an_index_entry_with_an_unlisted_version_combination_is_refused_at_load(tmp_path, monkeypatch):
     import harness.evaluation.core.sources as sources
     path = archive_of(tmp_path, monkeypatch, {SESSION: dict(run='old01', arm='pilot')}, {'b' * 32: dict(study='sealed', run='old02')})
-    assert {key: item.labels for key, item in sources.archive_sessions().items()} == {SESSION: dict(arm='pilot'), 'b' * 32: None}
+    assert {key: item.labels for key, item in historical_index.archive_sessions().items()} == {SESSION: dict(arm='pilot'), 'b' * 32: None}
     index = json.loads(path.read_text())
 
     def rewritten(session: str, **changes) -> None:
@@ -2255,21 +2262,21 @@ def test_an_index_entry_with_an_unlisted_version_combination_is_refused_at_load(
                     dict(versions, host_telemetry=2), {key: value for key, value in versions.items() if key != 'driver'}, None):
         rewritten(SESSION, versions=changed)
         with pytest.raises(EvaluationError, match=r'archive-sessions\.json.*version combination that is not accepted'):
-            sources.archive_sessions()
+            historical_index.archive_sessions()
         with pytest.raises(EvaluationError, match=r'archive-sessions\.json'):
-            sources.read_end_facts(tmp_path, dict(schema='campaign-run/5', session='b' * 32))
+            read_historical_end_facts(tmp_path, dict(schema='campaign-run/5', session='b' * 32))
     # The labels belong to the campaign-run/4 combination and to no other.
     for session, changes in ((SESSION, dict(labels=None)), ('b' * 32, dict(labels=dict(arm='pilot')))):
         rewritten(session, **changes)
         with pytest.raises(EvaluationError, match=rf'archive-sessions\.json.*{session}.*must hold exactly'):
-            sources.archive_sessions()
+            historical_index.archive_sessions()
     # Another index version, or no index, is an error naming the file.
     path.write_text(json.dumps(dict(index, schema='archive-sessions/2')))
     with pytest.raises(EvaluationError, match=r"archive-sessions\.json: unsupported archive index version 'archive-sessions/2'"):
-        sources.archive_sessions()
+        historical_index.archive_sessions()
     path.unlink()
     with pytest.raises(EvaluationError, match=r'archive-sessions\.json: missing archive index'):
-        sources.archive_sessions()
+        historical_index.archive_sessions()
 
 
 def archived_run(directory: Path, session: str = SESSION) -> Path:
@@ -2291,7 +2298,7 @@ def archived_run(directory: Path, session: str = SESSION) -> Path:
 def test_a_campaign_run_4_manifest_is_read_only_for_a_listed_session(tmp_path, monkeypatch):
     listed = dict(run='old01', arm='pilot', start='S1', scenario='Evacuee', lineage=None, admission=None)
     archive_of(tmp_path, monkeypatch, {SESSION: listed})
-    path = evaluate(archived_run(tmp_path / 'old01'), FakeBinding(), tmp_path / 'evals', created_wall=1.0)
+    path = evaluate_historical(archived_run(tmp_path / 'old01'), FakeBinding(), tmp_path / 'evals', created_wall=1.0)
     connection = open_readonly(path)
     assert read_run_facts(connection)['labels'] == dict(
         arm='pilot', start='S1', scenario='Evacuee', lineage=None, admission=None, world=None)
@@ -2301,17 +2308,17 @@ def test_a_campaign_run_4_manifest_is_read_only_for_a_listed_session(tmp_path, m
     assert metrics['memory.reads'].value == metrics['memory.writes'].value == metrics['programs.runs'].value == 0
     assert 'knowledge.reads' not in metrics
     # The directory name is not the key: a renamed run directory is the same listed session.
-    renamed = evaluate(archived_run(tmp_path / 'renamed'), FakeBinding(), tmp_path / 'other', created_wall=1.0)
+    renamed = evaluate_historical(archived_run(tmp_path / 'renamed'), FakeBinding(), tmp_path / 'other', created_wall=1.0)
     assert metrics_of(renamed)['survival.game_hours'].value['hours'] == pytest.approx(120 / 3600)
 
 
 def test_a_campaign_run_4_manifest_of_an_unlisted_session_is_an_error(tmp_path, monkeypatch):
     archive_of(tmp_path, monkeypatch, {'f' * 32: dict(run=SESSION)})
     with pytest.raises(EvaluationError, match=r'manifest\.json.*campaign-run/4.*not listed'):
-        evaluate(archived_run(tmp_path / SESSION), FakeBinding(), tmp_path / 'evals')
+        evaluate_historical(archived_run(tmp_path / SESSION), FakeBinding(), tmp_path / 'evals')
     archive_of(tmp_path, monkeypatch, {})
     with pytest.raises(EvaluationError, match='campaign-run/4'):
-        evaluate(archived_run(tmp_path / 'again'), FakeBinding(), tmp_path / 'evals')
+        evaluate_historical(archived_run(tmp_path / 'again'), FakeBinding(), tmp_path / 'evals')
 
 
 def test_an_archived_session_reads_its_v2_terminal_for_the_owner_pause(tmp_path, monkeypatch):
@@ -2320,7 +2327,7 @@ def test_an_archived_session_reads_its_v2_terminal_for_the_owner_pause(tmp_path,
     directory = archived_run(tmp_path / 'old01')
     (directory / 'watch-terminal.json').write_text(json.dumps(
         dict(schema='campaign-watch-terminal/2', reason='operator_pause')))
-    path = evaluate(directory, FakeBinding(), tmp_path / 'evals', created_wall=1.0)
+    path = evaluate_historical(directory, FakeBinding(), tmp_path / 'evals', created_wall=1.0)
     assert survival_of(path)['censor_reason'] == 'owner_pause'
 
 
@@ -2330,7 +2337,7 @@ def test_a_current_run_with_a_v2_terminal_is_an_error(tmp_path, monkeypatch):
     directory = ended_run(tmp_path / 'current', files={'watch-terminal.json': dict(
         schema='campaign-watch-terminal/2', reason='operator_pause')})
     assert json.loads((directory / 'manifest.json').read_text())['schema'] == 'campaign-run/16'
-    with pytest.raises(EvaluationError, match='requires manifest'):
+    with pytest.raises(EvaluationError, match='unsupported version'):
         evaluate(directory, FakeBinding(), tmp_path / 'evals')
 
 
@@ -2361,12 +2368,12 @@ def test_an_archived_session_of_each_combination_is_read_in_the_versions_the_ind
         return directory
 
     directory = build(tmp_path / 'old01')
-    inputs = sources.read_run(directory)
+    inputs = read_historical_run(directory)
     assert inputs.manifest['schema'] == versions[0] and inputs.host[inputs.actors[0]][0].fields['schema'] == 'player-host/3'
     assert (inputs.end.outcome, inputs.end.ending_trigger, inputs.end.finishes, inputs.end.paused, inputs.end.pause_reason) == (
         'player_external_stop_complete_unassessed', 'http_attempts', ('external_stop_complete',), True,
         None if versions == OLD_MANIFEST else 'spend')
-    path = evaluate(directory, FakeBinding(), tmp_path / 'evals', created_wall=1.0)
+    path = evaluate_historical(directory, FakeBinding(), tmp_path / 'evals', created_wall=1.0)
     connection = open_readonly(path)
     facts = read_run_facts(connection)
     connection.close()
@@ -2377,12 +2384,12 @@ def test_an_archived_session_of_each_combination_is_read_in_the_versions_the_ind
     # The same files under a session the index does not list are refused, and so is a listed session's trace that
     # names another session.
     with pytest.raises(EvaluationError, match=rf'manifest\.json.*{versions[0]}.*not listed'):
-        sources.read_run(build(tmp_path / 'other', session='f' * 32))
+        read_historical_run(build(tmp_path / 'other', session='f' * 32))
     trace = directory / 'actors' / '001' / 'host.jsonl'
     lines = trace.read_text().splitlines()
     trace.write_text(''.join(line + '\n' for line in [json.dumps(json.loads(lines[0]) | dict(session='f' * 32)), *lines[1:]]))
     with pytest.raises(EvaluationError, match=r'host\.jsonl: unsupported host trace version.*player-host/3'):
-        sources.read_run(directory)
+        read_historical_run(directory)
 
 
 def test_run_end_events_for_finishes_and_orderly_stops(tmp_path):
@@ -2813,7 +2820,7 @@ def agenda_delivery_with_graph():
 
 @pytest.mark.parametrize('version', [None, 'v0', 'v9007199254740991'])
 def test_bound_agenda_delivery_accepts_historical_values(tmp_path, version):
-    from harness.evaluation.core.sources import read_bound_knowledge
+    from harness.historical import read_historical_knowledge as read_bound_knowledge
 
     if version is None:
         document = dict(agenda_delivery(), version=None, commit=None, repository_id=None, coverage=None)
@@ -2855,7 +2862,7 @@ def test_bound_agenda_delivery_accepts_historical_values(tmp_path, version):
     (('articles', 0, 'title'), '\u0085'),
 ])
 def test_bound_agenda_delivery_rejects_historical_violations_with_matching_digest(tmp_path, path, invalid):
-    from harness.evaluation.core.sources import read_bound_knowledge
+    from harness.historical import read_historical_knowledge as read_bound_knowledge
 
     document = agenda_delivery_with_graph()
     field = document
@@ -2894,17 +2901,16 @@ def two_actor_agenda_archive(tmp_path):
 
 
 def test_agenda_archive_checks_every_actors_frozen_delivery(tmp_path, two_actor_agenda_archive):
-    from harness.evaluation.core.sources import read_run
 
     directory, actors = two_actor_agenda_archive
-    assert read_run(directory).actors == actors
+    assert read_historical_run(directory).actors == actors
     frozen_path = directory / 'actors' / '002' / 'frozen.json'
     delivery_path = frozen_path.with_name('delivered-knowledge.json')
     frozen = json.loads(frozen_path.read_bytes())
     payload = delivery_path.read_bytes()
     frozen_path.write_text(json.dumps(dict(frozen, schema='player-host-inputs/6')))
     with pytest.raises(EvaluationError, match=r'002/frozen\.json: expected player-host-inputs/5'):
-        evaluate(directory, FakeBinding(), tmp_path / 'evals')
+        evaluate_historical(directory, FakeBinding(), tmp_path / 'evals')
 
     for bad in (dict(json.loads(payload), schema='delivered-knowledge/5'),
                 dict(schema='delivered-knowledge/4', version='v1')):
@@ -2912,29 +2918,29 @@ def test_agenda_archive_checks_every_actors_frozen_delivery(tmp_path, two_actor_
         delivery_path.write_bytes(malformed)
         frozen_path.write_text(json.dumps(dict(frozen, files={delivery_path.name: hashlib.sha256(malformed).hexdigest()})))
         with pytest.raises(EvaluationError, match=r'002/delivered-knowledge\.json: expected delivered-knowledge/4'):
-            evaluate(directory, FakeBinding(), tmp_path / 'evals')
+            evaluate_historical(directory, FakeBinding(), tmp_path / 'evals')
 
     delivery_path.write_bytes(payload)
     with pytest.raises(EvaluationError, match=r'002/delivered-knowledge\.json: frozen knowledge digest differs'):
-        evaluate(directory, FakeBinding(), tmp_path / 'evals')
+        evaluate_historical(directory, FakeBinding(), tmp_path / 'evals')
 
 
 def test_agenda_archive_rejects_a_missing_actor_directory(tmp_path, two_actor_agenda_archive):
-    from harness.evaluation.core.sources import read_run
 
     directory, actors = two_actor_agenda_archive
-    inputs = read_run(directory)
+    inputs = read_historical_run(directory)
     assert inputs.actors == actors
     assert {operation.actor for operation in inputs.operations} == set(actors)
     (directory / 'actors' / '002').rename(tmp_path / 'omitted-actor')
     with pytest.raises(EvaluationError, match='archived driver actor list differs from discovered actor directories'):
-        read_run(directory)
+        read_historical_run(directory)
 
 
 @pytest.mark.parametrize('schema', ['campaign-run/14', 'campaign-run/16'])
 def test_terminal_and_receipt_must_belong_to_the_manifest_session(tmp_path, schema):
     from harness.evaluation.core.sources import read_end_facts
 
+    reader = read_historical_end_facts if schema == 'campaign-run/14' else read_end_facts
     first, second = list(AGENDA_SESSIONS)[:2]
     session = first if schema == 'campaign-run/14' else SESSION
     manifest = dict(schema=schema, session=session)
@@ -2944,23 +2950,23 @@ def test_terminal_and_receipt_must_belong_to_the_manifest_session(tmp_path, sche
     terminal_path = tmp_path / 'watch-terminal.json'
     receipt_path.write_text(json.dumps(receipt))
     terminal_path.write_text(json.dumps(terminal))
-    read_end_facts(tmp_path, manifest)
+    reader(tmp_path, manifest)
 
     foreign_receipt = dict(receipt, session=second)
     terminal_path.write_text(json.dumps(dict(terminal, session=second, custodian_receipt=foreign_receipt)))
     with pytest.raises(EvaluationError, match=r'watch-terminal\.json: campaign-watch-terminal/4 session .* differs'):
-        read_end_facts(tmp_path, manifest)
+        reader(tmp_path, manifest)
 
     terminal_path.write_text(json.dumps(dict(terminal, custodian_receipt=foreign_receipt)))
     with pytest.raises(EvaluationError, match='custodian receipt differs from receipt.json'):
-        read_end_facts(tmp_path, manifest)
+        reader(tmp_path, manifest)
 
     receipt_path.write_text(json.dumps(foreign_receipt))
     with pytest.raises(EvaluationError, match=r'receipt\.json: session differs'):
-        read_end_facts(tmp_path, manifest)
+        reader(tmp_path, manifest)
     terminal_path.unlink()
     with pytest.raises(EvaluationError, match=r'receipt\.json: session differs'):
-        read_end_facts(tmp_path, manifest)
+        reader(tmp_path, manifest)
 
 
 def test_terminal_custodian_receipt_compares_json_types(tmp_path):
@@ -2974,10 +2980,10 @@ def test_terminal_custodian_receipt_compares_json_types(tmp_path):
     (tmp_path / 'receipt.json').write_text(json.dumps(receipt))
     terminal_path = tmp_path / 'watch-terminal.json'
     terminal_path.write_text(json.dumps(dict(terminal, custodian_receipt=receipt)))
-    assert read_end_facts(tmp_path, manifest).normal_native_exit_zero is True
+    assert read_historical_end_facts(tmp_path, manifest).normal_native_exit_zero is True
     terminal_path.write_text(json.dumps(dict(terminal, custodian_receipt=dict(receipt, normal_native_exit_zero=1))))
     with pytest.raises(EvaluationError, match='custodian receipt differs from receipt.json'):
-        read_end_facts(tmp_path, manifest)
+        read_historical_end_facts(tmp_path, manifest)
 
 
 def test_receipt_requires_a_manifest_session_even_without_a_terminal(tmp_path):
@@ -2998,40 +3004,40 @@ def test_receipt_requires_a_manifest_session_even_without_a_terminal(tmp_path):
 @pytest.mark.parametrize('session, run_name', AGENDA_SESSIONS.items())
 def test_agenda_archive_requires_the_exact_tuple(tmp_path, session, run_name):
     from harness.evaluation.core import sources
-    from harness.evaluation.core.pipeline import _read_opening_knowledge
+    from harness.historical.evaluation import _opening_knowledge
 
     manifest = dict(schema='campaign-run/14', session=session, context={})
     path = tmp_path/'manifest.json'
     path.write_text(json.dumps(manifest))
-    entry = sources.archive_entry(sources.read_manifest(tmp_path))
+    entry = historical_index.archive_entry(read_historical_manifest(tmp_path))
     assert (entry.study, entry.run) == (run_name, run_name)
     assert entry.combination.inputs == ('player-host-inputs/5', 'delivered-knowledge/4', 'player-knowledge/4')
     trace = tmp_path/'host.jsonl'
     current = dict(type='host-start', schema='player-host/14', telemetry_version=14, session=session)
     trace.write_text(json.dumps(current) + '\n')
     with pytest.raises(sources.HostTraceUnsupported, match='expected player-host/13 telemetry 13'):
-        sources.read_host(trace, '001', entry)
+        read_historical_host(trace, '001', entry)
     historical = dict(current, schema='player-host/13', telemetry_version=13)
     trace.write_text(json.dumps(historical) + '\n')
-    assert sources.read_host(trace, '001', entry)[1][0].fields == historical
+    assert read_historical_host(trace, '001', entry)[1][0].fields == historical
 
     delivery = tmp_path/'delivered-knowledge.json'
     delivery.write_text(json.dumps(dict(schema='delivered-knowledge/5', version='v1')))
     manifest['files'] = {delivery.name: hashlib.sha256(delivery.read_bytes()).hexdigest()}
     with pytest.raises(EvaluationError, match='expected delivered-knowledge/4'):
-        _read_opening_knowledge(tmp_path, manifest)
+        _opening_knowledge(tmp_path, manifest, entry)
     delivery.write_text(json.dumps(agenda_delivery()))
     with pytest.raises(EvaluationError, match='digest differs'):
-        _read_opening_knowledge(tmp_path, manifest)
+        _opening_knowledge(tmp_path, manifest, entry)
     manifest['files'][delivery.name] = hashlib.sha256(delivery.read_bytes()).hexdigest()
-    assert _read_opening_knowledge(tmp_path, manifest)[0] == 'v1'
+    assert _opening_knowledge(tmp_path, manifest, entry)[0] == 'v1'
 
     path.write_text(json.dumps(dict(manifest, schema='campaign-run/15')))
     with pytest.raises(EvaluationError, match='requires manifest'):
-        sources.read_manifest(tmp_path)
+        read_historical_manifest(tmp_path)
     path.write_text(json.dumps(dict(manifest, session='f' * 32)))
     with pytest.raises(EvaluationError, match='campaign-run/14.*not listed'):
-        sources.read_manifest(tmp_path)
+        read_historical_manifest(tmp_path)
 
 
 def test_indexed_board_archive_rejects_a_mixed_receipt_or_driver_and_unlisted_session(tmp_path):
@@ -3041,19 +3047,19 @@ def test_indexed_board_archive_rejects_a_mixed_receipt_or_driver_and_unlisted_se
     manifest=dict(schema='campaign-run/15',session=session,context={})
     path=tmp_path/'manifest.json'
     path.write_text(json.dumps(manifest))
-    assert sources.read_manifest(tmp_path)==manifest
+    assert read_historical_manifest(tmp_path)==manifest
     settled=dict(ok=False,reason='provider-error')
     driver=dict(schema='player-driver/7',outcome='incomplete',actors=[dict(settled=settled)])
     receipt=dict(schema='campaign-receipt/7',session=session,outcome='incomplete',driver=driver)
     evidence=tmp_path/'receipt.json'
     evidence.write_text(json.dumps(receipt))
-    assert sources.read_end_facts(tmp_path,manifest).final_settled==settled
+    assert read_historical_end_facts(tmp_path,manifest).final_settled==settled
     evidence.write_text(json.dumps(dict(receipt,schema='campaign-receipt/8')))
     with pytest.raises(EvaluationError,match='expected campaign-receipt/7'):
-        sources.read_end_facts(tmp_path,manifest)
+        read_historical_end_facts(tmp_path,manifest)
     evidence.write_text(json.dumps(dict(receipt,driver=dict(driver,schema='player-driver/8'))))
     with pytest.raises(EvaluationError,match='expected player-driver/7'):
-        sources.read_end_facts(tmp_path,manifest)
+        read_historical_end_facts(tmp_path,manifest)
     path.write_text(json.dumps(dict(manifest,session='f'*32)))
     with pytest.raises(EvaluationError,match='not listed'):
-        sources.read_manifest(tmp_path)
+        read_historical_manifest(tmp_path)

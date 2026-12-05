@@ -18,8 +18,9 @@ import numpy as np
 from harness.computer.protocol import ControlError, read_json
 from harness.evaluation.core.metrics import nearest_rank
 from harness.evaluation.core.records import EvaluationError
-from harness.evaluation.core.sources import (DRIVER_SCHEMA, MANIFEST_SCHEMA, RECEIPT_SCHEMA, ArchiveSession,
-    HostTraceUnsupported, accepted_versions, attempt_purpose, iter_host, run_archive_entry)
+from harness.evaluation.core.sources import (DRIVER_SCHEMA, MANIFEST_SCHEMA, RECEIPT_SCHEMA,
+    HostTraceUnsupported, attempt_purpose, iter_host)
+from harness.historical import ArchiveSession, accepted_versions, iter_historical_host, run_archive_entry
 
 MAX_REQUESTS = 200_000
 #: Prompt-size bands in tokens, lower bound inclusive and upper bound exclusive: exactly 20,000 tokens is in the
@@ -432,7 +433,7 @@ def progress_metadata(value: dict | None) -> dict:
     return {key: value.get(key) if number(value.get(key)) else None for key in PROGRESS_NUMBERS} if value else {}
 
 
-def analyze_trace(path: Path, tokenizers=None) -> dict:
+def analyze_trace(path: Path, tokenizers=None, *, historical=True) -> dict:
     """`tokenizers` is `resolve_tokenizers`' result, used only for the optional tokenizer check of `prompt_composition`."""
     if path.is_symlink() or not path.is_file():
         raise ControlError("Select a bounded regular trace file")
@@ -456,8 +457,9 @@ def analyze_trace(path: Path, tokenizers=None) -> dict:
     abort = None
     # An older trace is read only inside the run directory of a session the closed archive index lists.
     try:
-        archived = run_archive_entry(run_root(path))
-        for parsed in iter_host(path, path.parent.name, entry=archived):
+        archived = run_archive_entry(run_root(path)) if historical else None
+        events = iter_historical_host(path, path.parent.name, archived) if archived else iter_host(path, path.parent.name)
+        for parsed in events:
             event, line_number = parsed.fields, parsed.line
             kind, at = parsed.type, event.get("monotonic_ms")
             counts[kind] += 1
@@ -517,7 +519,7 @@ def analyze_trace(path: Path, tokenizers=None) -> dict:
                 identity = event.get("request_id")
                 if not isinstance(identity, str) or not identity or identity in rows or len(rows) >= MAX_REQUESTS:
                     raise ControlError(f"Invalid/duplicate request identity or request bound: {path}:{line_number}")
-                rows[identity] = {"request_id": identity, "purpose": attempt_purpose(event, telemetry_version), "start_ms": at, "reported_provider": None,
+                rows[identity] = {"request_id": identity, "purpose": parsed.purpose or attempt_purpose(event, telemetry_version), "start_ms": at, "reported_provider": None,
                     **{key: event.get(key) for key in ("logical_request_id", "payload_bytes", "text_bytes", "image_parts",
                         "image_bytes", "host_inspection_ms", "sdk_after_payload_ms")}}
             elif kind in ("request-fetch-start", "response-headers", "response-first-chunk", "response-complete", "provider-refusal"):
@@ -681,14 +683,14 @@ def analyze_trace(path: Path, tokenizers=None) -> dict:
         "event_output": output_sink, "campaign_evidence": campaign_evidence(path, archived), "requests": list(rows.values())}
 
 
-def host_summary(paths: list[Path], tokenizers=None) -> dict:
+def host_summary(paths: list[Path], tokenizers=None, *, historical=True) -> dict:
     """`tokenizers` maps a route (a host's `model`, or `None` for all) to an encoding name or counting function, for the
     optional tokenizer check; without it the report reads only the provider's usage and the trace's sizes."""
     resolved = resolve_tokenizers(tokenizers)
     reports = []
     for path in discover(paths):
         try:
-            reports.append(analyze_trace(path, resolved))
+            reports.append(analyze_trace(path, resolved, historical=historical))
         except (ControlError, EvaluationError, OSError, ValueError, UnicodeError, RecursionError) as exc:
             reports.append({"path": str(path), "coverage": "invalid", "error": str(exc)})
     hosts = [r for r in reports if r["coverage"] == "player_host"]

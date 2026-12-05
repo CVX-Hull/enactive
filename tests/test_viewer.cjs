@@ -9,7 +9,7 @@ const S = require('./fixtures/spectator/support.cjs');
 
 const ROUTES = ['#watch', '#memory', '#memory?version=v2', '#memory/articles', '#memory/facts', '#memory/usage?version=v0', '#curator', '#curator?csess=session-h-002-1',
   '#diagnostics', '#diagnostics/metrics', '#diagnostics/readers', '#diagnostics/calls', '#diagnostics/requests',
-  '#runs/lineage', '#runs/compare', '#runs/explore', '#runs/changes', '#runs/failures', '#runs/archive', '#runs/archive/containers', '#runs/archive/player'];
+  '#runs/lineage', '#runs/compare', '#runs/explore', '#runs/changes', '#runs/failures', '#runs/archive', '#runs/archive/containers'];
 const CONFIGS = [['light', 1440, 'light', false], ['dark', 1440, 'dark', false], ['narrow', 900, 'light', false], ['phone', 390, 'light', true]];
 let fx, browser;
 before(async () => { fx = await S.startFixture(); browser = await S.launch(); });
@@ -183,7 +183,7 @@ test('Continuity feed: steps, joined cut and briefing, the #1037 badge, coverage
     assert.match(top, /#\d+ · \d+ ms · endpoint-a · \$0\.01\d\d/);
     assert.ok((await text(page, '#story')).includes('<img src=x onerror=window.storyExecuted=true>'), 'a hostile intent is text');
     assert.equal(await page.evaluate(() => window.storyExecuted), undefined);
-    assert.deepEqual(await page.$$eval('.storyhead .seg button', b => b.map(x => x.id)), ['story-all', 'story-cuts', 'story-memory', 'story-agenda', 'story-alerts']);
+    assert.deepEqual(await page.$$eval('.storyhead .seg button', b => b.map(x => x.id)), ['story-all', 'story-cuts', 'story-memory', 'story-working-state', 'story-alerts']);
     // Cuts & Waits: five applied cuts, each with its joined briefing where one was recorded, and two edge-computed waits.
     await page.click('#story-cuts');
     await S.until(page, () => document.querySelectorAll('#story .card').length === 7);
@@ -219,7 +219,7 @@ test('Continuity feed: steps, joined cut and briefing, the #1037 badge, coverage
     await page.click('[data-nav="watch"]');
     await S.until(page, () => document.querySelector('#story .card'));
     // Working State & Reads includes lifecycle metadata, knowledge and source reads, and the handoff.
-    await page.click('#story-agenda');
+    await page.click('#story-working-state');
     await S.until(page, () => document.querySelectorAll('#story [data-kind="working_state"]').length === 11);
     const continuity = await flat(page, '#story');
     assert.match(continuity, /Board commit · cut version 4 · 2 active · 3 cuts · 0 tombstones/);
@@ -404,7 +404,7 @@ test('a scrubbed frame shows the Board recorded at or before it, and a frame bef
     assert.equal(await emptyPage.$('[data-board-source]'), null);
     // Open Board on the newest Continuity commit (actor2 v4, different digest from conflictSha): reports unknown
     // verification and falls back past the conflicting v4 digest to priorSha — both timed and when wall is null.
-    await emptyPage.click('#story-agenda');
+    await emptyPage.click('#story-working-state');
     await S.until(emptyPage, () => document.querySelector('[data-board-commit]'));
     await emptyPage.click('[data-board-commit]');
     await S.until(emptyPage, () => document.querySelector('[data-board-focus]')?.innerText.includes('verification status is unknown'));
@@ -601,7 +601,7 @@ test('Step Inspector: opens by button or key, sits below the bar, shows working 
     await page.keyboard.press('Escape');
     await S.until(page, () => !document.getElementById('inspector'));
     // A source re-read names the real frame and the alias the player saw.
-    await page.click('#story-agenda');
+    await page.click('#story-working-state');
     await S.until(page, () => document.querySelector('[data-entry="3010"] .inspect'));
     await page.click('[data-entry="3010"] .inspect');
     await S.until(page, () => document.getElementById('inspect-source'));
@@ -831,10 +831,10 @@ test('Curator: operations, sessions with a detail drawer, honest limits and run-
     assert.match(await flat(page, '[data-runner-facts]'), /Stop reason flex-capacity-deferred Last read error SnapshotError: read timed out Consecutive Flex deferrals 3 Unexamined tail 20 steps as of the last read/);
     await page.click('#cur-sleep > summary');
     await S.until(page, () => document.getElementById('cur-sleep-none'));
-    // An archived runner status records no limits: none are shown, and the Sleep consolidation receipt of that run is.
+    // A recorded status may omit limits: none are shown, and the Sleep consolidation receipt of that run is.
     await S.pick(page, 'ceil08');
     await S.until(page, () => document.getElementById('cur-limits-none'));
-    assert.match(await text(page, '#cur-limits-none'), /^No configured limits recorded \(curator-runner-status\/1\)\.$/);
+    assert.match(await text(page, '#cur-limits-none'), /^No configured limits recorded \(curator-runner-status\/2\)\.$/);
     assert.equal(await page.$('#cur-limits'), null);
     assert.match(await flat(page, '#cur-hygiene'), /consecutive failures not recorded/);
     await page.click('#cur-sleep > summary');
@@ -916,7 +916,7 @@ test('Diagnostics: four cards, honest spend parts, the context chart, costliest 
     for (const pattern of [/Knowledge deliveries/, /Context uncovered cuts/i, /Working state commits/i, /Source reads ancestor reads/i, /retry share .*none \(aborts 0|retry share[^·]*none/i])
       assert.match(metrics, pattern);
     const tools = await page.evaluate(async () => (await import('/app/continuity.js')).TOOL_LABELS);
-    for (const tool of ['computer_input', 'computer_observe', 'computer_result', 'player_knowledge_query', 'player_knowledge_read', 'player_source', 'player_agenda', 'player_hint', 'player_handoff', 'player_finish'])
+    for (const tool of ['computer_input', 'computer_observe', 'computer_result', 'player_knowledge_query', 'player_knowledge_read', 'player_source', 'player_hint', 'player_handoff', 'player_finish'])
       assert.ok(tools[tool], `${tool} has a label`);
     await S.pick(page, 'aidA2');
     await S.until(page, () => /no host trace for this run/.test(document.getElementById('kpi-context')?.innerText || ''));
@@ -930,7 +930,7 @@ test('Diagnostics: four cards, honest spend parts, the context chart, costliest 
 test('Diagnostics: each part of the spend keeps its basis, and a combined figure is whole only when every part is closed', {timeout: 45000}, async () => {
   const page = await openPage(`${fx.url}#diagnostics`, {width: 1440});
   const closedPlayer = {reported_cost_usd: '3.6427473', spent_usd: '3.6427473', spend_complete: true, reflection_requests: 0,
-    unpriced_requests: 0, unpriced_player_requests: 0, unpriced_recall_requests: 0, unpriced_reflection_requests: 0};
+    unpriced_requests: 0, unpriced_player_requests: 0, unpriced_reflection_requests: 0};
   const closedCurator = {sessions_total: 2, sessions_settled: 2, sessions_unsettled: 0, spent_usd: '1.5', unsettled_requests: 0, spend_complete: true,
     ingestion_usd: '1.2', hygiene_usd: '0.3', hygiene_share: 0.2, ingestion_sessions: 1, hygiene_sessions: 1, applied_tiers: {flex: 2}, deferrals: 0};
   const groomed = {source_status: 'available', sleep_id: 'sleep-a', disposition: 'published', reason: null,
@@ -962,8 +962,7 @@ test('Diagnostics: each part of the spend keeps its basis, and a combined figure
     await shows(closedPlayer, {...closedCurator, spent_usd: null, ingestion_usd: null, hygiene_usd: null, spend_complete: false, sessions_settled: 0}, groomed, '$4.00', true, 'Curator ingestion proxy-accounted Unavailable .*Curator total Unavailable · 0/2 settled');
     await shows(closedPlayer, {...closedCurator, hygiene_usd: null, hygiene_sessions: 0}, groomed, '$5.50', false, 'Interleaved hygiene proxy-accounted none · no hygiene pass');
     await shows(closedPlayer, null, groomed, '$4.00', true, 'Curator ingestion proxy-accounted no session recorded');
-    await shows({...closedPlayer, spend_complete: false, unpriced_requests: 1, unpriced_player_requests: 1}, closedCurator, groomed, '$5.50', true, 'player open .*Player subtotal provider-reported \\$3\\.64 .*Unpriced or in flight 1 player · 0 recall');
-    await shows({...closedPlayer, recall_requests: 3}, closedCurator, groomed, '$5.50', false, 'player \\+ recall \\+ curator .*Player \\+ recall provider-reported \\$3\\.64');
+    await shows({...closedPlayer, spend_complete: false, unpriced_requests: 1, unpriced_player_requests: 1}, closedCurator, groomed, '$5.50', true, 'player open .*Player subtotal provider-reported \\$3\\.64 .*Unpriced or in flight 1 player');
     await shows({...closedPlayer, reported_cost_usd: null}, closedCurator, groomed, '—', true, 'no combined figure .*Player provider-reported Unavailable .*\\$1\\.50 .*\\$0\\.36');
     assert.doesNotMatch(await text(page, '#kpi-spend'), /\$0\.00/);
     // The bar shows an unavailable curator figure as that, never as nothing spent.
@@ -1012,10 +1011,10 @@ test('recorded Diagnostics shows exact provider cost, unpriced attempts and unav
       && term.nextElementSibling.textContent.trim().startsWith(value)), [name, value]);
     await S.until(page, () => document.querySelector('#runpick')?.value);
     await S.pick(page, 'aidA1');
-    await waitFor('Player + recall subtotal', '$1.64');
+    await waitFor('Player subtotal', '$1.64');
     assert.equal(await page.$eval('#kpi-spend [data-exact]', n => n.dataset.exact), '1.64493095');
     assert.match(await text(page, '#kpi-spend'), /custodian receipt/);
-    assert.equal(await amount('Unpriced attempts'), '1 player · 1 recall');
+    assert.equal(await amount('Unpriced attempts'), '1 player');
     assert.match(await amount('Configured-rate estimate'), /^\$\d/);
     await S.pick(page, 'aidA3');
     await waitFor('Player', '$0.00');
@@ -1213,19 +1212,23 @@ test('every module under web/app is reachable from the page, and none writes an 
 test('current hints stay unverified text', {timeout: 30000}, async () => {
   const page = await openPage(`${fx.url}#watch`, {width: 390, height: 900, mobile: true});
   const hint = {id: 'hint-visible', actor_id: 'a'.repeat(32), text: '<script>window.hintExecuted=true</script> An uncertain report',
-    intent: 'Report what needs checking', cites: ['fact-visible'], source_ids: ['source-unverified']};
+    intent: 'Report what needs checking', cites: ['fact-visible'], source_ids: ['source-unverified'], anchors: [{source_id: 'source-unverified', available: false}]};
   try {
     await S.ready(page);
-    page.on('request', request => {
-      const value = new URL(request.url()).pathname.endsWith('/memory') ? {schema: 'spectator-view/6', available: true, store_schema: 'player-journal/1', records: [], hints: [hint], hints_omitted: 0} : null;
-      if (value) request.respond({status: 200, contentType: 'application/json', body: JSON.stringify(value)});
-      else request.continue();
+    page.on('request', async request => {
+      const url = new URL(request.url());
+      if (!url.pathname.endsWith('/knowledge') || !url.searchParams.get('actor')) return request.continue();
+      const value = await (await fetch(url)).json();
+      value.hints = [hint];
+      request.respond({status: 200, contentType: 'application/json', body: JSON.stringify(value)});
     });
     await page.setRequestInterception(true);
-    await go(page, '#runs/archive/player');
+    await go(page, '#memory/usage');
+    await S.until(page, () => [...(document.querySelector('[data-reader-actor]')?.options || [])].some(o => o.value === 'actor-1'));
+    await page.select('[data-reader-actor]', 'actor-1');
     await S.until(page, () => document.getElementById('app').innerText.includes('An uncertain report'));
     const body = await page.$eval('#app', node => node.innerText);
-    for (const value of ['unverified player reports', hint.text, hint.intent, 'fact-visible', 'source-unverified']) assert.ok(body.includes(value), value);
+    for (const value of ['Public hints (unverified)', hint.text, hint.intent, 'fact-visible', 'source-unverified']) assert.ok(body.includes(value), value);
     assert.doesNotMatch(body, /No memory records|0 written/);
     assert.equal(await page.evaluate(() => window.hintExecuted), undefined);
     assert.ok((await fx.state()).view_requests.length >= 0);

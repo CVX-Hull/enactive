@@ -6,7 +6,7 @@ opened from the run directory down without following a symlink, and read up to t
 readable traces, or with one that is larger, a symlink or damaged, has no projection (`None`): nothing is guessed from a
 trace this reader does not support.
 
-Player, reflection and recall dollars are the provider's own decimal text and curator dollars its proxy's, each summed exactly. The
+Player and reflection dollars are the provider's own decimal text and curator dollars its proxy's, each summed exactly. The
 configured-rate estimate is a separate field and never stands in for either.
 """
 from __future__ import annotations
@@ -31,8 +31,8 @@ from jsonschema import Draft202012Validator
 from harness.evaluation.core.host import HostFacts, ToolCall, host_facts
 from harness.evaluation.core.metrics import nearest_rank
 from harness.evaluation.core.records import EvaluationError
-from harness.evaluation.core.sources import (AGENDA_MANIFEST_SCHEMA, BOARD_MANIFEST_SCHEMAS, HOST_TELEMETRY, INPUTS_BY_MANIFEST, HostEvent,
-    archive_entry, attempt_purpose, background_requests, is_delivered_exposure, read_host, read_manifest)
+from harness.evaluation.core.sources import (CURRENT_INPUTS, MANIFEST_SCHEMA, HOST_TELEMETRY, HostEvent,
+    attempt_purpose, background_requests, is_delivered_exposure, read_host, read_manifest)
 from harness.jsonio import canonical, strict_loads
 
 from .catalog import ID_LIMIT, LIST_LIMIT, RunInfo
@@ -150,7 +150,6 @@ class HostProjection:
     briefings: list[Mark] = field(default_factory=list)
     deliveries: list[Mark] = field(default_factory=list)
     coverage_waits: list[dict] = field(default_factory=list)
-    agenda_events: list[Mark] = field(default_factory=list)
     working_state_events: list[Mark] = field(default_factory=list)
     host_diagnostics: list[Mark] = field(default_factory=list)  # provider refusals and cut overflows, as recorded
     reflections: dict[tuple[str, str], dict] = field(default_factory=dict)
@@ -207,7 +206,6 @@ def cut_fields(f: dict) -> dict:
 DIFFERENCE = ('added', 'updated', 'removed')
 DELTA_BUCKETS = ('corrections', 'state_changes', 'flag_changes', 'added_facts', 'claim_updates', 'article_changes')
 SERVICE_TIERS = ('default', 'priority', 'flex')
-AGENDA_SCHEMA = 'player-agenda-continuation/1'
 
 
 def _preview(delta, buckets):
@@ -494,12 +492,12 @@ def board_metadata(board):
 
 
 def actor_board_input(run_dir, directory, actor, session, manifest_schema):
-    if manifest_schema not in BOARD_MANIFEST_SCHEMAS:
+    if manifest_schema != MANIFEST_SCHEMA:
         return None
     parts = ('actors', directory)
     _, frozen = _document(read_rooted(run_dir, *parts, 'frozen.json'))
     if (isinstance(frozen, dict) and (frozen.get('schema'), frozen.get('actor_id'), frozen.get('session'))
-            == (INPUTS_BY_MANIFEST[manifest_schema][0], actor, session)):
+            == (CURRENT_INPUTS[0], actor, session)):
         return working_state_input(run_dir, parts, frozen.get('files'))
     return None
 
@@ -510,7 +508,7 @@ def actor_working_state(run_dir, directory, actor, session, manifest_schema):
 
 def working_state_summary(info, host):
     manifest = run_manifest(info)
-    if manifest is None or manifest['schema'] not in BOARD_MANIFEST_SCHEMAS:
+    if manifest is None or manifest['schema'] != MANIFEST_SCHEMA:
         return None
     events = host.working_state_events if host else []
     commits = [mark for mark in events if mark.fields['event'] == 'working-state-commit']
@@ -531,78 +529,6 @@ def reflection_context(host: HostProjection | None, actor: str, request_id: str)
         **{key: getattr(response, key) if priced else None for key in
            ('prompt_tokens', 'input_tokens', 'cache_read', 'cache_write', 'output_tokens', 'estimated_dollars')},
         reported_cost_usd=usd_text(response.reported_usd) if priced and response.reported_usd is not None else None)
-
-
-def agenda(value):
-    """A bounded continuation projection shared by the summary, feed and handoffs."""
-    if not isinstance(value, dict) or value.get('schema') != AGENDA_SCHEMA or not isinstance(value.get('threads'), list):
-        return None
-    cut_count = count(value.get('cut_count'))
-    if cut_count is None:
-        return None
-    threads = []
-    for item in value['threads'][:16]:
-        if not isinstance(item, dict) or item.get('status') not in ('active', 'paused', 'done', 'dropped'):
-            return None
-        if not identifier(item.get('id'), 32) or not isinstance(item.get('title'), str):
-            return None
-        thread = {key: item[key][:limit] for key, limit in (('id', 32), ('title', 120), ('status', 16), ('notes', 240),
-                  ('summary', 240), ('stop_when', 160), ('drop_reason', 160)) if isinstance(item.get(key), str)}
-        refs = item.get('refs')
-        thread['refs'] = [v for x in refs[:8] if (v := identifier(x, 128)) is not None] if isinstance(refs, list) else []
-        threads.append(thread)
-    return dict(cut_count=cut_count, thread_count=len(value['threads']),
-                active_count=sum(t['status'] in ('active', 'paused') for t in threads), threads=threads)
-
-
-def read_agenda(run_dir, *parts):
-    return agenda(_document(read_rooted(run_dir, *parts))[1]) if run_dir is not None else None
-
-
-def _agenda_directories(run_dir):
-    try:
-        return _actor_directories(run_dir)
-    except OSError:
-        return []
-
-
-def agenda_for_actor(info, actor, *, previous_actor=None):
-    run_dir = info.run_dir
-    manifest = run_manifest(info)
-    if manifest is None or manifest['schema'] != AGENDA_MANIFEST_SCHEMA:
-        return None
-    names = _agenda_directories(run_dir)
-    directory = None
-    for name in names:
-        _, value = _document(read_rooted(run_dir, 'actors', name, 'actor.json'))
-        if actor is not None and (name == actor or isinstance(value, dict) and value.get('actor_id') == actor):
-            directory = name
-            break
-        if previous_actor is not None and isinstance(value, dict) and value.get('actor_id') == previous_actor:
-            at = names.index(name) + 1
-            directory = names[at] if at < len(names) else None
-    if directory is None:
-        return None
-    return (read_agenda(run_dir, 'actors', directory, 'agenda.json')
-            or read_agenda(run_dir, 'actors', directory, 'agenda-final.json') or read_agenda(run_dir, 'agenda.json'))
-
-
-def agenda_summary(info, host):
-    manifest = run_manifest(info)
-    if manifest is None or manifest['schema'] != AGENDA_MANIFEST_SCHEMA:
-        return None
-    initial = read_agenda(info.run_dir, 'agenda.json')
-    final = read_agenda(info.run_dir, 'agenda-final.json')
-    if final is None and info.run_dir is not None:
-        for name in reversed(_agenda_directories(info.run_dir)):
-            final = read_agenda(info.run_dir, 'actors', name, 'agenda-final.json')
-            if final is not None:
-                break
-    events = host.agenda_events if host is not None else []
-    calls = sum(call.tool == 'player_agenda' for call in host.calls) if host is not None else 0
-    latest = events[-1].fields['agenda'] if events else None
-    return dict(initial=initial, latest=latest or final or initial, final=final, tool_calls=calls,
-                events_count=len(events), reconstructed=bool(latest is not None and final is None))
 
 
 def coverage_waits(actor, index, events, responses, *, is_last_actor: bool = True):
@@ -701,7 +627,7 @@ def project(actors: list[tuple[str, str, tuple[HostEvent, ...]]], untraced: tupl
         priced: Counter = Counter()
         for event in events:
             f = event.fields
-            if manifest_schema in BOARD_MANIFEST_SCHEMAS and (meta := working_state_event(event.type, f)):
+            if manifest_schema == MANIFEST_SCHEMA and (meta := working_state_event(event.type, f)):
                 board_events.append(Mark(actor, index, event.line, event.wall, meta))
                 request = meta['request_id']
                 if request is not None and event.type in REFLECTION_EVENTS:
@@ -724,7 +650,7 @@ def project(actors: list[tuple[str, str, tuple[HostEvent, ...]]], untraced: tupl
                     out.by_request[(actor, response.request_id)] = response
             elif event.type == 'context-cut' and identifier(f.get('request_id')) not in background:
                 fields = cut_fields(f)
-                if manifest_schema in BOARD_MANIFEST_SCHEMAS:
+                if manifest_schema == MANIFEST_SCHEMA:
                     fields.update({k: count(f.get(k)) if fields['outcome'] == 'applied' else None
                                    for k in ('working_state_version', 'working_state_cut_count')})
                 out.cuts.append(Mark(actor, index, event.line, event.wall, fields))
@@ -754,23 +680,13 @@ def project(actors: list[tuple[str, str, tuple[HostEvent, ...]]], untraced: tupl
                     out.briefings.append(mark)
                 if delivered:
                     out.latest_version = delivery['knowledge_version'] or out.latest_version
-            elif event.type == 'player-agenda' and manifest_schema == AGENDA_MANIFEST_SCHEMA:
-                state = agenda(f.get('agenda'))
-                if state is not None:
-                    out.agenda_events.append(Mark(actor, index, event.line, event.wall, dict(
-                        request_id=identifier(f.get('request_id')), tool_call_id=identifier(f.get('tool_call_id')),
-                        op=identifier(f.get('op'), LABEL_LIMIT), cut_count=state['cut_count'], thread_count=state['thread_count'],
-                        active_count=state['active_count'], agenda=state)))
             elif event.type == 'tool-refused':
                 reason = identifier(f.get('reason'), 1024)
                 if reason is not None:
                     out.refusals[(actor, identifier(f.get('request_id')), identifier(f.get('tool_call_id')))] = reason
             elif event.type == 'settled':
                 out.settled[actor] = {key: f.get(key) for key in
-                    ('requests', 'player_requests', 'recall_requests', 'spent_usd', 'unpriced_requests', 'unpriced_recall_requests')}
-                if host_telemetry in (13, HOST_TELEMETRY):
-                    for key in ('recall_requests', 'unpriced_recall_requests'):
-                        out.settled[actor][key] = f.get(key, 0)
+                    ('requests', 'player_requests', 'spent_usd', 'unpriced_requests')}
         for mark in board_events:
             if mark.fields['event'] in REFLECTION_EVENTS:
                 mark.fields.update(reflections.get(mark.fields['request_id'], {}))
@@ -817,7 +733,6 @@ def _project_run(info: RunInfo, run_dir: Path, directories: list[str]) -> HostPr
     manifest = read_manifest(run_dir)
     if manifest.get('session') != info.session:
         raise EvaluationError(f'{run_dir}: manifest session differs from the evaluation record')
-    entry = archive_entry(manifest)
     actors, untraced = [], []
     for name in directories:
         state, _, data = read_rooted(run_dir, 'actors', name, 'host.jsonl')
@@ -827,7 +742,7 @@ def _project_run(info: RunInfo, run_dir: Path, directories: list[str]) -> HostPr
         if state != 'available':
             raise EvaluationError(f'actors/{name}/host.jsonl: {state}')
         captured: Any = Captured(f'actors/{name}/host.jsonl', data)
-        actor, events = read_host(captured, name, entry)
+        actor, events = read_host(captured, name)
         session = events[0].fields.get('session')
         if session is not None and session != info.session:
             raise EvaluationError(f'{captured}: the trace belongs to another session')
@@ -933,30 +848,26 @@ def reflection_route(host: HostProjection) -> dict | None:
 
 
 def spend(host: HostProjection) -> dict:
-    """Provider-reported spend of player, reflection and archived recall requests. `spend_complete` is true only when every actor
+    """Provider-reported spend of player and reflection requests. `spend_complete` is true only when every actor
     directory has a trace, every actor has settled, its settlement agrees with the events read here, and every request
     started has a priced response. A settlement that claims fewer unpriced requests than the events show is not
     believed: the larger count stands. A trace that records no provider cost has unknown (null) completeness and
     unpriced counts."""
-    reported = {purpose: [] for purpose in ('player', 'reflection', 'recall')}
+    reported = {purpose: [] for purpose in ('player', 'reflection')}
     for response in host.responses:
         if response.reported_usd is not None:
             reported[response.purpose].append(response.reported_usd)
     spent: list[Decimal] = []
-    totals: dict[str, Any] = dict(player_requests=0, recall_requests=0, unpriced_requests=0, unpriced_recall_requests=0)
+    totals: dict[str, Any] = dict(player_requests=0, unpriced_requests=0)
     reflection_requests = unpriced_player = unpriced_reflection = 0
     complete = not host.untraced
     for actor in host.actors:
         mine = [r for r in host.responses if r.actor == actor]
         settled = host.settled.get(actor)
-        observed = dict(player_requests=host.starts[actor]['player'], recall_requests=host.starts[actor]['recall'],
-            unpriced_requests=host.unpriced[actor]['player'], unpriced_recall_requests=host.unpriced[actor]['recall'])
-        current = host.telemetry_versions.get(actor) == HOST_TELEMETRY
-        unpriced_player += observed['unpriced_requests']
-        if current:
-            reflection_requests += host.starts[actor]['reflection']
-            unpriced_reflection += host.unpriced[actor]['reflection']
-            observed['unpriced_requests'] += host.unpriced[actor]['reflection']
+        observed = dict(player_requests=host.starts[actor]['player'], unpriced_requests=sum(host.unpriced[actor].values()))
+        unpriced_player += host.unpriced[actor]['player']
+        reflection_requests += host.starts[actor]['reflection']
+        unpriced_reflection += host.unpriced[actor]['reflection']
         total = None if settled is None else usd(settled['spent_usd'])
         stated = {} if settled is None else {key: count(settled[key]) for key in totals}
         if (settled is not None and settled['spent_usd'] is None and not any(host.starts[actor].values())
@@ -968,18 +879,16 @@ def spend(host: HostProjection) -> dict:
             if value is None or (key.startswith('unpriced') and value < observed[key]):
                 value = observed[key]
             totals[key] += value
-            if key == 'unpriced_requests' and not current:
-                unpriced_player += value - observed[key]
         if (settled is None or total != own or any(stated[key] != observed[key] for key in totals)
                 or any(host.unpriced[actor].values()) or host.unmatched[actor]
-                or current and settled.get('requests') != sum(host.starts[actor].values())):
+                or settled.get('requests') != sum(host.starts[actor].values())):
             complete = False
         if total is None:
             total = next((r.spent_usd for r in reversed(mine) if r.spent_usd is not None), None)
         if total is not None:
             spent.append(total)
     if not host.prices_recorded:
-        totals.update(unpriced_requests=None, unpriced_recall_requests=None)
+        totals.update(unpriced_requests=None)
     return dict(reported_cost_usd=usd_text(usd_sum(amount for prices in reported.values() for amount in prices))
         if any(reported.values()) else None,
         **{f'{purpose}_reported_cost_usd': usd_text(usd_sum(reported[purpose])) if reported[purpose] else None
@@ -1095,7 +1004,7 @@ def telemetry(info: RunInfo, connection: sqlite3.Connection) -> dict:
         rows = [dict(request_id=r.request_id, actor=r.actor, seq=seq(r.wall) if r.purpose != 'reflection' else None, wall=r.wall, prompt_tokens=r.prompt_tokens,
             cache_read=r.cache_read, cache_write=r.cache_write, output_tokens=r.output_tokens,
             reported_provider=r.reported_provider, reported_cost_usd=None if r.reported_usd is None else usd_text(r.reported_usd),
-            estimated_dollars=r.estimated_dollars, purpose=r.purpose, is_recall=r.purpose == 'recall', applied_service_tier=r.applied_service_tier) for r in host.responses]
+            estimated_dollars=r.estimated_dollars, purpose=r.purpose, applied_service_tier=r.applied_service_tier) for r in host.responses]
         # A request that was retried answers more than once; a cut belongs to its first answer.
         position: dict[tuple[str, str], int] = {}
         for index, r in enumerate(host.responses):
@@ -1114,9 +1023,7 @@ def telemetry(info: RunInfo, connection: sqlite3.Connection) -> dict:
             rows.append(dict(request_id=request_id, actor=actor, seq=seq(wall), wall=wall,
                 prompt_tokens=None if any(v is None for v in known) else sum(known), cache_read=cache_read, cache_write=cache_write,
                 output_tokens=output, reported_provider=None, reported_cost_usd=None, estimated_dollars=dollars,
-                purpose=None if info.facts.get('manifest_schema') in BOARD_MANIFEST_SCHEMAS else
-                    'recall' if request_id.startswith('recall-') else 'player',
-                is_recall=request_id.startswith('recall-'), applied_service_tier=None))
+                purpose=None, applied_service_tier=None))
         money, by_endpoint = {}, {}
     marked = {c['index'] + offset for c in cuts if c['index'] is not None and c['outcome'] == 'applied'
         for offset in (-1, 0) if c['index'] + offset >= 0}
@@ -1152,7 +1059,7 @@ def telemetry(info: RunInfo, connection: sqlite3.Connection) -> dict:
         working_state_events_omitted=max(0, working_state_total - LIST_LIMIT),
         spend=dict(player_reported_usd=money.get('reported_cost_usd'), player_estimated_usd=info.dollars,
             spend_limit_usd=info.facts.get('spend_allowance_usd'), spend_complete=money.get('spend_complete'),
-            unpriced_requests=money.get('unpriced_requests'), unpriced_recall_requests=money.get('unpriced_recall_requests'),
+            unpriced_requests=money.get('unpriced_requests'),
             unpriced_player_requests=money.get('unpriced_player_requests'),
             unpriced_reflection_requests=money.get('unpriced_reflection_requests'),
             player_reported_cost_usd=money.get('player_reported_cost_usd'),

@@ -8,9 +8,9 @@ It imitates only the parts of the supervised gateway that the page depends on:
 - answers `/api/view/*` (`spectator-view/6`) from the JSON files beside this script (real viewer responses for one run
   and the cross-run routes, trimmed; `refresh.py` regenerates them), or `503 {"viewer": "unavailable"}` while the viewer
   is switched off. The `archive-*.json` files and everything in `synthetic.py` (the story feed, request telemetry,
-  delivered knowledge, the agenda, host telemetry and every curator figure of the live run) are invented, not captured,
+  delivered knowledge, host telemetry and every curator figure of the live run) are invented, not captured,
   so `refresh.py` does not touch them. Every other run has no host trace, delivered knowledge or curator, which is how an
-  older run looks; `ceil08`, an earlier admission of the live run's lineage, has an archived curator status (`/1`, no
+  older run looks; `ceil08`, an earlier admission of the live run's lineage, has a recorded curator status (`/2`, no
   limits). The operator's curator sources (`/curator-sources/*`) are not configured: a test that needs them answers
   them itself.
 
@@ -113,7 +113,6 @@ def summary_of(state: State, run: str, session: str, shown: list[dict], traced: 
     body['metrics'] = body['metrics'] + synthetic.CORE4_METRICS
     body['host_telemetry'] = synthetic.host_telemetry(shown) if traced else None
     body['published_knowledge_head'] = 'v8' if traced else 'v0' if run == 'ceil07' else None
-    body['agenda'] = synthetic.agenda_summary() if traced else dict(initial=None, latest=None, final=None, tool_calls=0, events_count=0, reconstructed=False)
     body['working_state'] = synthetic.working_state_summary() if traced else None
     body['curator_spend'] = synthetic.curator_spend() if traced else None
     body['sleep_consolidation'] = synthetic.sleep_consolidation()
@@ -300,12 +299,12 @@ def make_handler(state: State):
                         normal_native_exit_zero=True, native_absence_verified=True,
                         deciding_hosts_quiescent=None, input_authority_revoked=False,
                         accounting=dict(reported_usd='1.64493095', spent_usd='1.64493095',
-                                        unpriced_requests=1, unpriced_recall_requests=1))
+                                        unpriced_requests=1))
                 if run in ('aidA3', 'aidA4'):
                     body['custodian_receipt'] = dict(outcome='incomplete', accounting=None)
                 if run == 'aidA3':
                     body['custodian_receipt']['accounting'] = dict(reported_usd='0', spent_usd='0',
-                        unpriced_requests=0, unpriced_recall_requests=0)
+                        unpriced_requests=0)
                 body['decisions'] = state.steps[visible - 1]['decision']
                 body['findings'] = [f for f in body['findings'] if f['seq_start'] <= state.steps[visible - 1]['seq']]
                 self.json(200, body); return
@@ -374,8 +373,6 @@ def make_handler(state: State):
                 body = load('handoffs.json')
                 if traced:
                     for h in body['handoffs']:
-                        h['carried_agenda'] = synthetic.CARRIED
-                        h['carry_text'] = None
                         h['working_state_sha256'] = next(b for b in synthetic.board_snapshots() if b['source'] == 'actor-final' and b['sealed_at'] == 'handoff')['working_state_sha256']
                 else:
                     body['handoffs'] = []

@@ -1,7 +1,7 @@
 // Step Inspector: everything mechanical about one step, in a drawer over the story, below the Mission Control bar.
 import {html, useEffect, useRef, useState, Pv, Insufficient, ShareBar, Swatch, bytes, count, keyText, label} from './ui.js';
 import {store, set, runPath, viewerGet} from './data.js';
-import {agendaAt, isKnowledgeTool, toolLabel, sourceReadText, hasWorkingState, workingStateAt, workingStateText} from './continuity.js';
+import {isKnowledgeTool, toolLabel, sourceReadText, hasWorkingState, workingStateAt, workingStateText} from './continuity.js';
 
 const PART_COLOURS = ['--series-1', '--p-claim', '--teal', '--watch', '--violet', '--series-2', '--quiet'];
 
@@ -58,17 +58,7 @@ function pretty(text) {
   try { return JSON.stringify(JSON.parse(text), null, 1); } catch { return text; }   // a cut preview is shown as it is
 }
 
-/** The agenda the player had committed when it made this request. */
-function AgendaSnapshot({entry, handoffs}) {
-  const {state, change, carried} = agendaAt(entry.seq, store.feed, store.summary, handoffs);
-  const threads = state ? state.threads : [];
-  return html`<section id="inspect-agenda"><h3>Agenda at this request <${Pv} source="player_claim" detail="player_agenda" /></h3>
-    ${threads.length ? html`<ul class="threads compact">${threads.map(t => html`<li data-status=${t.status}><span class="tstat">${t.status}</span><b>${t.title}</b></li>`)}</ul>`
-      : html`<p class="note">No committed threads${state ? ` (${state.cut_count} cuts so far)` : ''}.</p>`}
-    <p class="note">${change && change.seq !== null ? `Last changed at step ${change.seq}${change.op ? ` (${label(change.op)})` : ''}.` : 'Unchanged since the run started.'}${carried ? ` Carried at the handoff at step ${carried.seq}.` : ''}</p></section>`;
-}
-
-function Body({entry, handoffs}) {
+function Body({entry}) {
   const result = entry.result;
   const read = entry.source_read;
   // A knowledge query reads the memory store and issues no computer operation, so it has no operation or reason to record.
@@ -98,13 +88,13 @@ function Body({entry, handoffs}) {
       <p class="note">One request may issue several calls; its tokens and cost are the request's, not this call's alone.</p></section>
     ${hasWorkingState(store.summary) ? html`<section id="inspect-working-state"><h3>Working state at this request <${Pv} source="recorded" detail="host trace" /></h3>
       <p>${workingStateText(workingStateAt(entry.seq, store.feed, store.summary, entry.order).state)}</p></section>`
-      : store.summary?.agenda ? html`<${AgendaSnapshot} entry=${entry} handoffs=${handoffs} />` : null}
+      : null}
     <section><h3>Identity</h3><dl class="kv wide ids"><dt>Step</dt><dd>${entry.seq === null ? 'unavailable' : `${entry.seq}${entry.exact_step ? '' : ' (the latest before it; this call made no step)'}`}</dd><dt>Decision of the step</dt><dd>${shown(entry.step_decision)}</dd><dt>Decision of the call</dt><dd>${shown(entry.decision)}</dd>
       ${[['source_id', 'Source'], ['operation_id', 'Operation'], ['request_id', 'Request'], ['tool_call_id', 'Tool call'], ['actor', 'Actor']].map(([key, name]) => html`<dt>${name}</dt><dd class="mono wrapany">${shown(entry[key])}</dd>`)}</dl></section>
     <section><h3>Context composition</h3>${entry.request_id ? html`<${RequestContext} key=${entry.id} run=${store.runId} requestId=${entry.request_id} actor=${entry.actor} />` : html`<${Insufficient}>No request is recorded for this step.<//>`}</section></div>`;
 }
 
-export function Inspector({handoffs = []}) {
+export function Inspector() {
   const box = useRef(null), back = useRef(null);
   const inspectId = store.inspect;
   const entry = inspectId === null ? null : store.feed.find(e => e.id === inspectId) || null;
@@ -135,5 +125,5 @@ export function Inspector({handoffs = []}) {
       <button type="button" class="btn" aria-label="Previous entry" disabled=${i <= 0} onClick=${() => go(at[i - 1])}>◀</button>
       <button type="button" class="btn" aria-label="Next entry" disabled=${i < 0 || i >= at.length - 1} onClick=${() => go(at[i + 1])}>▶</button>
       <button type="button" class="btn drawerclose" aria-label="Close the inspector" onClick=${() => set({inspect: null})}>Close</button></header>
-    <${Body} entry=${entry} handoffs=${handoffs} /></aside>`;
+    <${Body} entry=${entry} /></aside>`;
 }

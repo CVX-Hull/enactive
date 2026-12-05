@@ -77,3 +77,15 @@ forbidden_modules = ["harness.__main__", "tools"]
 [tool.pytest.ini_options]
 addopts = "--strict-markers"
 testpaths = ["tests"]
+
+[[tool.importlinter.contracts]]
+name = "Live packages cannot import historical readers"
+type = "forbidden"
+source_modules = ["harness.computer", "harness.player", "harness.player_client", "harness.player_tools", "harness.player_mcp", "harness.application", "harness.server", "harness.curator", "harness.trace", "harness.evaluation", "harness.viewer"]
+forbidden_modules = ["harness.historical"]
+
+[[tool.importlinter.contracts]]
+name = "Historical readers hold no custody, curation, or network access"
+type = "forbidden"
+source_modules = ["harness.historical"]
+forbidden_modules = ["harness.computer.runtime", "harness.computer.channel", "harness.computer.launch", "harness.application", "harness.server", "harness.player_mcp", "harness.player_client", "harness.curator", "tools", "http", "urllib", "socket", "subprocess"]

@@ -524,12 +524,13 @@ def test_wave2_provider_replay_exercises_cas_lifecycle_collection_and_reserves()
 
 def test_six_sealed_wave1_admissions_read_at_their_original_versions(tmp_path):
     from harness.evaluation.core import sources
-    from harness.evaluation.core.pipeline import _read_opening_knowledge
+    from harness import historical
+    from harness.historical.evaluation import _opening_knowledge
     from harness.jsonio import file_sha256
     from tools.evidence import default_store, read_index, read_manifest
     from tools.campaign_package import preflight
 
-    archives = {session: entry for session, entry in sources.archive_sessions().items()
+    archives = {session: entry for session, entry in historical.archive_sessions().items()
                 if entry.combination.versions['manifest'] == 'campaign-run/14'}
     assert {entry.run for entry in archives.values()} == {
         'continuous-memory-1060-admission-01',
@@ -554,17 +555,17 @@ def test_six_sealed_wave1_admissions_read_at_their_original_versions(tmp_path):
             paths.extend([trace, trace.with_name('frozen.json')])
         for path in paths:
             assert hashes[path.relative_to(run.parent).as_posix()] == file_sha256(path)
-        manifest = sources.read_manifest(run)
-        assert sources.archive_entry(manifest) == entry
-        assert _read_opening_knowledge(run, manifest)[1] == manifest['files']['delivered-knowledge.json']
-        assert sources.read_end_facts(run, manifest).outcome == json.loads((run / 'receipt.json').read_bytes())['outcome']
+        manifest = historical.read_historical_manifest(run)
+        assert historical.archive_entry(manifest) == entry
+        assert _opening_knowledge(run, manifest, entry)[1] == manifest['files']['delivered-knowledge.json']
+        assert historical.read_historical_end_facts(run, manifest).outcome == json.loads((run / 'receipt.json').read_bytes())['outcome']
         for trace in traces:
             with pytest.raises(sources.HostTraceUnsupported):
                 sources.read_host(trace, trace.parent.name)
-            _, events = sources.read_host(trace, trace.parent.name, entry, session=session)
+            _, events = historical.read_historical_host(trace, trace.parent.name, entry, session=session)
             assert events[0].fields['schema'] == 'player-host/13' and events[0].fields['telemetry_version'] == 13
         with pytest.raises(sources.EvaluationError):
-            sources.archive_entry(dict(manifest, schema='campaign-run/16'))
+            historical.archive_entry(dict(manifest, schema='campaign-run/16'))
 
     # Same bytes are refused by the live package reader at its entry point.
     from unittest.mock import patch

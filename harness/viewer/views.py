@@ -18,22 +18,20 @@ import threading
 from harness.evaluation.core import context as ctx
 from harness.evaluation.core.metrics import nearest_rank
 from harness.evaluation.core.records import EvaluationError, loads
-from harness.evaluation.core.sources import (BOARD_MANIFEST_SCHEMAS, JOURNAL_MANIFEST_SCHEMAS, RECEIPT_SCHEMA,
-    accepted_versions, archive_entry, read_carry, read_host,
-    read_manifest, read_historical_memory, read_player_store, run_archive_entry)
+from harness.evaluation.core.sources import MANIFEST_SCHEMA, RECEIPT_SCHEMA, read_host, read_manifest, read_player_store
 
 from .catalog import MAX_RESPONSE_BYTES, Catalog, RunInfo, ViewError
 from .curator import read_rooted, rooted_status
-from .telemetry import Captured, agenda_for_actor, read as read_telemetry, reflection_context, run_manifest
+from .telemetry import Captured, read as read_telemetry, reflection_context
 from . import pause
 
 SOURCE_ID = re.compile(r'^[A-Za-z0-9._-]{1,128}$')
 FINDING_KINDS = ('stall', 'long_activity', 'ineffective_repeat', 'handoff', 'death', 'episode', 'run_end', 'custody_stop',
-    'tool_refused', 'memory_write', 'program_save', 'context_eviction')
+    'tool_refused', 'memory_write', 'context_eviction')
 PROVENANCE = {'survival': 'derived', 'pace': 'derived', 'stall': 'derived', 'lineage': 'derived', 'handoff': 'derived',
     'run': 'derived', 'mode': 'read', 'needs': 'read', 'ladder': 'read', 'reader': 'read'}
 DERIVED_NAMES = ('memory.retrieved_beyond_carry', 'memory.late_write_share', 'knowledge.reads', 'knowledge.deliveries',
-    'context.uncovered_cuts', 'agenda.calls', 'source.ancestor_reads')
+    'context.uncovered_cuts', 'source.ancestor_reads')
 HEADLINE = ('survival.game_hours', 'stall.longest', 'stall.count', 'mode.out_of_play_share', 'mode.ui_share',
     'mode.interruption_share', 'pace.routine_seconds_per_decision', 'host.dollars_per_decision', 'host.large_rewrite_share',
     'run.infrastructure_loss')
@@ -60,7 +58,7 @@ def scalar(value: object) -> float | None:
 
 # The validated readers each metric is derived from. A metric is `validated` only when every one of them has `pass: true`
 # in data/evaluation/reader-validation.json; a missing entry or `pass: null` (unmeasured) is unvalidated. Metrics that
-# read no frame reader (host, tool, custody, memory, program and handoff facts) are `null`. The split of out-of-play
+# read no frame reader (host, tool, custody, memory and handoff facts) are `null`. The split of out-of-play
 # decisions into game screens and interruptions depends on `mode_ui`, the mode reader's ui-versus-prompt boundary,
 # which is validated apart from the in-play boundary.
 NEEDS_READERS = ('hunger', 'thirst', 'weariness', 'pain')
@@ -98,7 +96,7 @@ RECEIPT_OUTCOMES = ('incomplete', 'interrupted', 'player_task_complete_unassesse
 RECEIPT_FLAGS = ('normal_native_exit_zero', 'native_absence_verified', 'deciding_hosts_quiescent',
     'input_authority_revoked')
 RECEIPT_AMOUNTS = ('reported_usd', 'spent_usd')
-RECEIPT_UNPRICED = ('unpriced_requests', 'unpriced_recall_requests')
+RECEIPT_UNPRICED = ('unpriced_requests',)
 USD_TEXT = re.compile(r'(0|[1-9][0-9]*)(\.[0-9]+)?')
 
 
@@ -125,16 +123,14 @@ def custodian_receipt(info: RunInfo) -> dict | None:
         return None
     try:
         manifest = read_manifest(info.run_dir)
-        if (manifest['schema'] not in JOURNAL_MANIFEST_SCHEMAS
-                or (manifest.get('session'), manifest.get('source_commit')) != (info.session, commit)):
+        if (manifest.get('session'), manifest.get('source_commit')) != (info.session, commit):
             return None
         state, _, data = read_rooted(info.run_dir, 'receipt.json')
         receipt = loads(data) if state == 'available' else None
-        schema, = accepted_versions(archive_entry(manifest), 'receipt', RECEIPT_SCHEMA)
     except (OSError, EvaluationError):
         return None
     if not isinstance(receipt, dict) or (receipt.get('schema'), receipt.get('session'), receipt.get('source_commit')) != (
-            schema, info.session, commit):
+            RECEIPT_SCHEMA, info.session, commit):
         return None
     disposition = receipt.get('outcome')
     return dict(outcome=disposition if disposition in RECEIPT_OUTCOMES else None,
@@ -404,7 +400,7 @@ def host_events(catalog: Catalog, info: RunInfo, actor: str):
         raise ViewError(404, 'host_unavailable', f'{actor}: {state}')
     captured = Captured(f'actors/{directory.name}/host.jsonl', data)
     try:
-        return read_host(captured, directory.name, run_archive_entry(run_dir), session=info.session)[1]
+        return read_host(captured, directory.name, session=info.session)[1]
     except EvaluationError as exc:
         raise ViewError(409, 'unsupported_host_trace', str(exc)) from exc
 
@@ -433,7 +429,7 @@ def context(catalog: Catalog, info: RunInfo, connection: sqlite3.Connection, req
     return dict(value, bytes_by_kind=kinds)
 
 
-# Memory, programs, handoffs ------------------------------------------------------------------------
+# Journal and handoffs ------------------------------------------------------------------------
 
 def memory_store(catalog: Catalog, info: RunInfo):
     try:
@@ -443,79 +439,41 @@ def memory_store(catalog: Catalog, info: RunInfo):
     path = info.meta.get('memory_store') or manifest.get('player_store')
     if not path or not Path(path).is_file():
         return None
-    return (read_player_store(Path(path)) if manifest['schema'] in JOURNAL_MANIFEST_SCHEMAS
-            else read_historical_memory(Path(path)))
+    return read_player_store(Path(path))
 
 
 def memory(catalog: Catalog, info: RunInfo, connection: sqlite3.Connection) -> dict:
     store = memory_store(catalog, info)
     if store is None:
         return dict(records=[], hints=[], available=False,
-                    store_schema='player-journal/1' if info.facts.get('manifest_schema') in JOURNAL_MANIFEST_SCHEMAS else None)
-    reads: dict[str, list[dict]] = {}
-    for seq, payload in connection.execute("SELECT seq_start, payload FROM events WHERE kind='memory_read' ORDER BY seq_start"):
-        value = loads(payload)
-        for record_id in value.get('record_ids', ()):
-            reads.setdefault(record_id, []).append(dict(seq=seq, actor=value.get('actor'), tool=value.get('tool')))
-    carried: dict[str, list[str]] = {}
-    run_dir = catalog.need_run_dir(info)
-    legacy_memory = read_manifest(run_dir)['schema'] not in JOURNAL_MANIFEST_SCHEMAS
-    for actor, ids in read_carry(run_dir, historical=legacy_memory).items():
-        for record_id in ids:
-            carried.setdefault(record_id, []).append(actor)
-    labels = [l for l in catalog.labels() if l.get('session') == info.session]
-    items = []
-    for record_id, doc in list(store.records.items())[:500]:
-        chain = []
-        parent = doc.get('supersedes')
-        while parent and len(chain) < 20:
-            chain.append(parent)
-            parent = (store.records.get(parent) or {}).get('supersedes')
-        items.append(dict(id=record_id, kind=doc.get('kind'), actor_id=doc.get('actor_id'), created_wall=doc.get('created_wall'),
-            text=(doc.get('text') or '')[:4000], data=doc.get('data'), sources=doc.get('sources') or [],
-            supports=doc.get('supports') or [], supersedes=doc.get('supersedes'), chain=chain, reads=reads.get(record_id, []),
-            carried_by=carried.get(record_id, []), labels=[l for l in labels if l.get('target') == record_id]))
-    return dict(records=items, hints=list(store.hints[:500]), hints_omitted=max(0,len(store.hints)-500), store_schema=store.schema, available=True, provenance='player_public_report' if store.schema=='player-journal/1' else 'player_claim')
+                    store_schema='player-journal/1' if info.facts.get('manifest_schema') == MANIFEST_SCHEMA else None)
+    return dict(records=[], hints=list(store.hints[:500]), hints_omitted=max(0, len(store.hints) - 500),
+                store_schema=store.schema, available=True, provenance='player_public_report')
 
 
 def handoffs(catalog: Catalog, info: RunInfo, connection: sqlite3.Connection) -> dict:
     rows = connection.execute("SELECT e.seq_start, e.payload, s.decision, s.wall FROM events e LEFT JOIN steps s ON s.seq=e.seq_start "
         "WHERE e.kind='handoff' ORDER BY e.seq_start").fetchall()
-    labels = [l for l in catalog.labels() if l.get('session') == info.session]
     items = []
     run_dir = info.run_dir
     host = read_telemetry(info)
-    manifest = run_manifest(info)
-    current = manifest is not None and manifest['schema'] in BOARD_MANIFEST_SCHEMAS
     board_digests = {(mark.actor, mark.fields.get('context_id')): mark.fields['working_state_sha256']
                      for mark in host.working_state_events if mark.fields['event'] == 'handoff'} if host else {}
     for index, (seq, payload, decision, wall) in enumerate(rows):
         value = loads(payload)
-        carry, text, ids = None, None, []
+        carry = None
         context_id = value.get('context_id')
         if run_dir is not None and isinstance(context_id, str) and SOURCE_ID.fullmatch(context_id):
             state, snapshot, data = read_rooted(run_dir, 'contexts', f'{context_id}.json')
             try:
-                packet = loads(data) if state == 'available' else {}
-                if not isinstance(packet, dict):
-                    packet = {}
-                text = None if current else packet.get('summary')
-                knowledge = packet.get('knowledge') or {}
-                ids = [n['id'] for k in ('records', 'programs') for n in knowledge.get(k, ()) if isinstance(n, dict) and 'id' in n]
                 carry = snapshot['bytes'] if state == 'available' else None
             except (OSError, EvaluationError):
                 pass
         resume = info.metrics.get(('handoff.decisions_to_resume', str(index)))
         ratio = info.metrics.get(('handoff.carry_ratio', str(index)))
-        errors = [l for l in labels if l.get('target') in ids and l.get('code') == 'identity_or_world_error'
-            and l.get('verdict') == 'confirm']
-        successor = connection.execute('SELECT actor FROM steps WHERE seq > ? AND actor != ? ORDER BY seq LIMIT 1',
-                                       (seq, value.get('actor'))).fetchone()
-        actor = None if successor is None else successor[0]
-        carried_agenda = agenda_for_actor(info, actor, previous_actor=value.get('actor'))
         items.append(dict(index=index, seq=seq, decision=decision, wall=wall, actor=value.get('actor'), context_id=context_id,
             context_sha256=value.get('context_sha256'), working_state_sha256=board_digests.get((value.get('actor'), context_id)),
             decisions_to_resume=None if resume is None else resume.value,
-            carry_ratio=None if ratio is None else ratio.value, carry_bytes=carry, carry_text=text, carried_ids=ids, carried_agenda=carried_agenda,
-            identity_check=dict(provenance='human', errors=errors, checked=bool(errors))))
+            carry_ratio=None if ratio is None else ratio.value, carry_bytes=carry,
+            identity_check=dict(provenance='human', errors=[], checked=False)))
     return dict(handoffs=items)

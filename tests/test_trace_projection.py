@@ -18,6 +18,7 @@ import sys
 
 import pytest
 
+from harness.historical import project_historical
 from harness.trace import memory_reader
 from harness.trace.projection import ProjectionError, _private_event, _result, project
 from tests.curator_trace import SESSION_ID, make_long_session, png, record_package as shared_record_package
@@ -335,9 +336,10 @@ def test_projection_records_verified_session_labels_from_two_worlds(tmp_path, la
 
 @pytest.mark.parametrize('lineage,admission', [('pond survivor', 3), (None, None)])
 def test_sealed_version_ten_package_supplies_no_world(tmp_path, lineage, admission):
-    session = make_long_session(tmp_path, steps=1, actors=('001',))
-    record_package(session, schema='campaign-run/10', labels=dict(lineage=lineage, admission=admission))
-    entry, = project([session], tmp_path/'trace', offline_archive=True)['sessions']
+    session_id = 'd16ea238c2794897a7839549df297a69'
+    session = make_long_session(tmp_path, steps=1, actors=('001',), session_id=session_id)
+    record_package(session, schema='campaign-run/10', session_id=session_id, labels=dict(lineage=lineage, admission=admission))
+    entry, = project_historical([session], tmp_path/'trace')['sessions']
     assert (entry['world'], entry['lineage'], entry['admission'], entry['label_check'], entry['label_error']) == (
         None, lineage, admission, None, None)
 
@@ -353,11 +355,11 @@ def test_archived_labels_require_closed_archive_index(tmp_path, schema, indexed_
     unindexed = make_long_session(tmp_path, 'unindexed', steps=1, actors=('001',), session_id='c' * 32)
     record_package(unindexed, schema=schema, session_id='c' * 32,
                    labels=dict(world='secret-world', lineage='secret-lineage', admission=1))
-    ok, refused = project([indexed, unindexed], tmp_path/'trace', offline_archive=True)['sessions']
+    ok, = project_historical([indexed], tmp_path/'trace')['sessions']
     assert (ok['world'], ok['lineage'], ok['admission'], ok['label_check']) == ('campground', 'survivor', 1, None)
     assert ok['context'] == (context or {})
-    assert (refused['world'], refused['lineage'], refused['admission'], refused['label_check']) == (
-        None, None, None, 'manifest-schema')
+    with pytest.raises(ProjectionError, match='not listed'):
+        project_historical([unindexed], tmp_path/'refused')
 
 
 def test_world_label_can_have_null_lineage_and_admission(tmp_path):
@@ -477,7 +479,6 @@ def test_unusable_label_evidence_files_keep_the_trace_and_no_labels(
 
 
 @pytest.mark.parametrize('file,field,value,check,diagnostic', [
-    ('manifest.json', 'schema', 'campaign-run/999', 'manifest-schema', 'unsupported run package manifest schema'),
     ('manifest.json', 'session', 'private-diagnostic-sentinel', 'manifest-session',
      'manifest session differs from sealed session'),
     ('watch-start.json', 'schema', 'private-diagnostic-sentinel', 'supervisor-digest',
@@ -591,7 +592,7 @@ DEV_LOOP = EVIDENCE.parent/'372-382-dev-loop'
 @pytest.mark.parametrize('run', SAMPLE_372)
 def test_real_372_projection_carries_no_token_route_or_key(tmp_path, run):
     session = DEV_LOOP/'computer-sessions'/run
-    project([session], tmp_path/'trace', memory=DEV_LOOP/f'player-memory-{run}.sqlite3')
+    project_historical([session], tmp_path/'trace', memory=DEV_LOOP/f'player-memory-{run}.sqlite3')
     secrets = secrets_of([session])
     data = all_bytes(tmp_path/'trace')
     assert len(secrets) >= 2 and not [s for s in secrets if s.encode() in data]
@@ -602,7 +603,7 @@ def test_real_372_projection_carries_no_token_route_or_key(tmp_path, run):
 def test_real_397_projection_carries_no_token_route_or_key(tmp_path):
     out = tmp_path/'trace'
     sessions = sorted((EVIDENCE/'computer-sessions').glob('sd1a*'))
-    manifest = project(sessions, out, memory=EVIDENCE/'player-memory-sd1.sqlite3')
+    manifest = project_historical(sessions, out, memory=EVIDENCE/'player-memory-sd1.sqlite3')
     secrets = secrets_of(sessions)
     data = all_bytes(out)
     assert len(secrets) > 14 and not [s for s in secrets if s.encode() in data]
@@ -763,25 +764,20 @@ def test_wave_two_archive_labels_require_explicit_offline_projection(tmp_path):
     record_package(session, schema='campaign-run/14', session_id=session_id, context={},
                    labels=dict(world='sealed-world', lineage=None, admission=None))
     live = tmp_path/'live'
-    with pytest.raises(ProjectionError, match='obsolete campaign-run/14'):
+    with pytest.raises(ProjectionError, match='unsupported campaign-run/14'):
         project([session], live)
     assert not live.exists()
-    offline, = project([session], tmp_path/'offline', offline_archive=True)['sessions']
+    offline, = project_historical([session], tmp_path/'offline')['sessions']
     assert offline['label_check'] is None and offline['world'] == 'sealed-world'
     assert list((tmp_path/'offline'/'frames').glob('*.png'))
 
 
-def test_live_projection_refuses_an_indexed_archive_with_no_manifest(tmp_path):
+def test_bare_computer_sessions_have_no_package_labels(tmp_path):
     session_id = 'f92b35a8c21d725d3a456da073f92b2b'
     session = make_long_session(tmp_path, steps=1, actors=('001',), session_id=session_id)
-    assert not (session/'manifest.json').exists()
     live = tmp_path/'live'
-    with pytest.raises(ProjectionError, match='requires explicit offline archive projection'):
-        project([session], live)
-    assert not live.exists()
-
-    offline = tmp_path/'offline'
-    entry, = project([session], offline, offline_archive=True)['sessions']
+    entry, = project([session], live)['sessions']
     assert entry['label_check'] == 'manifest-schema'
     assert entry['actors'][0]['frames'] == 1
-    assert len(list((offline/'frames').glob('*.png'))) == 1
+    with pytest.raises(ProjectionError, match='historical manifest'):
+        project_historical([session], tmp_path/'offline')

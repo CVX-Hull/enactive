@@ -173,7 +173,7 @@ def _ledger(run_dir, parts, *, detail=False):
 
 def _kind(summary, label):
     value = summary.get('session_kind')
-    if value in ('admission', 'ingestion', 'hygiene', 'grooming'):
+    if value in ('admission', 'ingestion', 'hygiene'):
         return value
     if re.fullmatch(r'hygiene-[0-9a-f]{8}', label):
         return 'hygiene'

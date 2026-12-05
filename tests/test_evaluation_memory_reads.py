@@ -6,8 +6,9 @@ from pathlib import Path
 from harness.evaluation.core.host import (ToolCall, frame_source, host_facts, memory_reads, names_record, record_ids,
     returned_records, typed_text)
 from harness.evaluation.core.records import RecordWriter, StepRow
-from harness.evaluation.core.sources import read_carry, read_host, run_archive_entry
-from tests.legacy_player_store import legacy_player_archive, write_memory
+from harness.historical import read_historical_carry, read_historical_host, run_archive_entry
+from tests.legacy_player_store import write_memory
+from tests.test_historical_isolation import legacy_player_archive
 from tools.memory_reads import main
 
 SESSION = 'c' * 32
@@ -94,13 +95,13 @@ def build(root: Path) -> Path:
 
 
 def facts_of(run: Path):
-    host = dict(read_host(directory / 'host.jsonl', directory.name, run_archive_entry(run)) for directory in sorted((run / 'actors').iterdir()))
+    host = dict(read_historical_host(directory / 'host.jsonl', directory.name, run_archive_entry(run)) for directory in sorted((run / 'actors').iterdir()))
     return host_facts(tuple(host), host)
 
 
 def test_reads_list_records_held_ids_and_the_calls_around_them(tmp_path, legacy_player_archive):
     run = build(tmp_path)
-    query, read = memory_reads(facts_of(run), read_carry(run, historical=True))  # the failed read is not listed
+    query, read = memory_reads(facts_of(run), read_historical_carry(run))  # the failed read is not listed
     assert (query.call.tool, query.request, query.actor_requests) == ('player_memory_query', 2, 8)
     assert [record['id'] for record in query.records] == record_ids(query.call) == [TORCH, LOCKER]
     assert query.held == {TORCH}  # the handoff context carried it; the locker record is new to this actor
@@ -127,7 +128,7 @@ def test_a_short_computer_result_gives_its_operation_and_frame_from_the_full_rec
     trace.call('computer_input', dict(actions=[]), dict(operation_id='8' * 32, source=dict(source_id=f'{SESSION}-4')))  # an earlier trace
     trace.write(tmp_path / 'actors' / '001')
     (tmp_path/'manifest.json').write_text(json.dumps(dict(schema='campaign-run/7',session=SESSION)))
-    host = dict([read_host(tmp_path / 'actors' / '001' / 'host.jsonl', '001', run_archive_entry(tmp_path))])
+    host = dict([read_historical_host(tmp_path / 'actors' / '001' / 'host.jsonl', '001', run_archive_entry(tmp_path))])
     short, earlier = host_facts(tuple(host), host).calls
     assert (short.operation_id, frame_source(short)) == ('7' * 32, frame)
     assert short.result_bytes == len(json.dumps(shown).encode())  # what the model read, not the record beside it

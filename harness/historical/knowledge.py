@@ -1,6 +1,6 @@
 """Frozen delivered-knowledge/4 validation for sealed campaign-run/14 evidence.
 
-Ported from the historical player reader at dd4ea04c. The evaluator owns
+Ported from the historical player reader at dd4ea04c. The historical reader owns
 this archive contract independently of the live player and its schema.
 """
 from __future__ import annotations

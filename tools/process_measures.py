@@ -21,7 +21,7 @@ import numpy as np
 
 from harness.evaluation.core import judge, records
 from harness.evaluation.core.host import frame_source
-from harness.evaluation.core.sources import read_host, run_archive_entry
+from harness.historical import read_historical_host, run_archive_entry
 from harness.jsonio import file_sha256
 from tools.memory_measure import (HELD_OUT, NAME, NOT_CORRECTED, PACKET_TOKENS, Building,
     Frame, MeasureError, StartBootstrap, budget_entry, cohen_kappa, copy_frame, cut, events_target, frame_row, json_text,
@@ -236,7 +236,7 @@ def player_text(runs: Sequence[Path]) -> tuple[dict[tuple[str, str], list[dict]]
         for actor_dir in sorted((directory / 'actors').iterdir()):
             if not (actor_dir / 'host.jsonl').is_file():
                 continue
-            actor, events = read_host(actor_dir / 'host.jsonl', actor_dir.name, run_archive_entry(directory))
+            actor, events = read_historical_host(actor_dir / 'host.jsonl', actor_dir.name, run_archive_entry(directory))
             key = (admission.name, actor_dir.name)
             found[key] = []
             requests = {r.key: r.decision for r in admission.facts.requests if r.actor == actor and r.role == 'player'}
