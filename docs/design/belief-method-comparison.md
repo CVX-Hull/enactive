@@ -2,7 +2,7 @@
 owner: lead
 status: active
 date: '2026-11-28'
-scope: 'Approved $0 CDDA belief-method replay protocol, #1060/#998 revision-and-conflict census, and feasibility stop deferring paid replay and tools/recurrence_research/ edits under #666'
+scope: 'Approved $0 CDDA belief-method replay protocol, #1060/#998 revision-and-conflict census, and feasibility stop deferring paid replay under #666'
 review_trigger: 'A recurring curator failure survives provenance-hygiene, scope, and extraction fixes and an owner-named decision reopens #666 under C-STUDY and C-SPEND'
 ---
 
@@ -11,8 +11,8 @@ review_trigger: 'A recurring curator failure survives provenance-hygiene, scope,
 ## At a glance
 
 - **Question.** On the sealed `#1060` (`curator-knowledge/5`) and `#998` (`curator-knowledge/4`) corpora, can provenance-aware belief-method replay separate qualitative revision from numerical uncertainty (Subjective Logic, Beta, decay) in a way that informs `#457`?
-- **Approved disposition ([28 November 2026 decision](../decisions/owner-decisions.md#belief-method-replay-scoping-and-feasibility-stop-677)).**
-  1. **Close `#677` at `$0` with a frozen replay protocol and a feasibility stop.** Across both sealed worlds (`n = 2` already-inspected worlds in `1` scenario profile, `0` reserved unseen worlds, `0` independent label groups), `#1060` (`v0–v39`) contains **`0` genuine empirical revisions**, **`0` `contradicts` edges**, and **`0` `contested` states**; `#998` (`v0–v101`) also contains **`0` `contradicts` edges** and at most `1` state-conditioned control correction. Paid offline replay and edits to `tools/recurrence_research/` (`R-CONTROL-BLOAT`, `R-STUDY-OVERRUN`) are **deferred**, behind the sequenced `C-STUDY` / `C-SPEND` reopen gate for parent [#666](https://github.com/CVX-Hull/enactive/issues/666).
+- **Approved disposition ([28 November 2026 decision](../decisions/owner-decisions.md#belief-method-replay-scoping-and-feasibility-stop-677), narrowed [4 December 2026](../decisions/owner-decisions.md#grooming-pause-closeout-recurrence-and-horizon-2026-12-04)).**
+  1. **Frozen `$0` replay protocol and feasibility stop.** Across both sealed worlds (`n = 2` already-inspected worlds in `1` scenario profile, `0` reserved unseen worlds, `0` independent label groups), `#1060` (`v0–v39`) contains **`0` genuine empirical revisions**, **`0` `contradicts` edges**, and **`0` `contested` states**; `#998` (`v0–v101`) also contains **`0` `contradicts` edges** and at most `1` state-conditioned control correction. Paid offline replay is **deferred** behind the sequenced `C-STUDY` / `C-SPEND` reopen gate for [#666](https://github.com/CVX-Hull/enactive/issues/666), and legacy `tools/recurrence_research/` is scheduled for deletion (any future replay reuses `harness/evaluation/core/`).
   2. **Production consequence for `#457`.** [No belief value in the fact store](../decisions/owner-decisions.md#no-belief-value-in-the-fact-store) stays in force: nothing in either world supports adding numerical belief fields (and absence of conflicting-origin cases does not claim numerical methods are useless — `R-FALSE-CLAIM`). The real failures exposed in `#1060` and `#998` — grooming link-repair churn, the erroneous `v38` `depends_on` retirement, entity/scope ambiguity, and end-of-run coverage cursor lag — are extraction, scope, and provenance-hygiene defects routed to existing `#387` / `#457` curator work, not a belief-calculus choice.
 - **Parent policy.** Claims that delivered memory improves gameplay come only from campaign outcomes under [#136](https://github.com/CVX-Hull/enactive/issues/136) ([decision](../decisions/owner-decisions.md#memory-benefit-measured-in-campaigns)). Shared blinded-packet, `ordinary_exposure`, and `unknown`-label rules live in [assessing memory during CDDA play](delayed-memory-assessment.md).
 
@@ -68,7 +68,7 @@ If `#677` is reopened under `#666`, replay reuses the three-view blinded packet 
 
 ### Status of the `#735` mechanical baseline (`tools/recurrence_research/`)
 
-- `tools/recurrence_research/belief.py`, `belief_replay.py`, and `data/recurrence-research/belief-replay-cases.json` ([case inventory](../acceptance/2026-11-17-belief-replay-case-inventory.md)) remain **untouched** (`R-CONTROL-BLOAT`) as the historical `#735` mechanical check of exact rational arithmetic, repeat-origin invariance, and retraction.
+- `tools/recurrence_research/belief.py`, `belief_replay.py`, and `data/recurrence-research/belief-replay-cases.json` ([case inventory](../acceptance/2026-11-17-belief-replay-case-inventory.md)) were the historical `#735` mechanical check of exact rational arithmetic, repeat-origin invariance, and retraction; `tools/recurrence_research/` is scheduled for deletion in `#1187` under the [4 December 2026 decision](../decisions/owner-decisions.md#grooming-pause-closeout-recurrence-and-horizon-2026-12-04) (Git retains its history).
 - `belief-replay-fixture/1` cannot serve as `#677`'s blinded packet: it contains only `5` pre-`/5` fixtures (`#397`, `#711`; `0` cases from `#998` or `#1060`), hard-codes `W = 2, a = 1/2`, counts distinct origins `(r, s)` and derives verdicts from `bool(r), bool(s)` (producing identical qualitative and numerical readouts across all `12` checkpoints by construction), and exposes raw source IDs and pre-authored applicability lists.
 
 ### Extraction, attribution, and competing arms
