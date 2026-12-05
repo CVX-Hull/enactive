@@ -68,7 +68,7 @@ If `#677` is reopened under `#666`, replay reuses the three-view blinded packet 
 
 ### Status of the `#735` mechanical baseline (`tools/recurrence_research/`)
 
-- `tools/recurrence_research/belief.py`, `belief_replay.py`, and `data/recurrence-research/belief-replay-cases.json` ([case inventory](../acceptance/2026-11-17-belief-replay-case-inventory.md)) remain **untouched** (`R-CONTROL-BLOAT`) as the historical `#735` mechanical check of exact rational arithmetic, repeat-origin invariance, and retraction.
+- `tools/recurrence_research/belief.py`, `belief_replay.py`, and `data/recurrence-research/belief-replay-cases.json` ([case inventory](../acceptance/2026-11-17-belief-replay-case-inventory.md)) were the historical `#735` mechanical check of exact rational arithmetic, repeat-origin invariance, and retraction; `tools/recurrence_research/` is scheduled for deletion in `#1187` under the [4 December 2026 decision](../decisions/owner-decisions.md#grooming-pause-closeout-recurrence-and-horizon-2026-12-04) (Git retains its history).
 - `belief-replay-fixture/1` cannot serve as `#677`'s blinded packet: it contains only `5` pre-`/5` fixtures (`#397`, `#711`; `0` cases from `#998` or `#1060`), hard-codes `W = 2, a = 1/2`, counts distinct origins `(r, s)` and derives verdicts from `bool(r), bool(s)` (producing identical qualitative and numerical readouts across all `12` checkpoints by construction), and exposes raw source IDs and pre-authored applicability lists.
 
 ### Extraction, attribution, and competing arms
