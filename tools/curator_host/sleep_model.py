@@ -10,7 +10,7 @@ from harness.curator import operational_notes
 from harness.curator.proxy import MAX_RESPONSE, ModelProxy, body_token_bound
 from harness.jsonio import canonical, strict_loads
 from tools import campaign_resume as boundary, spend_authorization as authorization
-from tools.curator_host import live_runner, shadow
+from tools.curator_host import live_runner, runtime as host_runtime
 from tools.curator_host.providers import OPENROUTER
 from tools.curator_host.wake_metrics import proxy_rows, proxy_tokens
 
@@ -114,7 +114,7 @@ def _run_proxy(*, ledger, row, deadline, out, lineage, name, cap, wall_seconds, 
 def propose(config_path, *, runtime, out, sleep_id, lineage_key, cap_usd, authorization_id, token_budget,
             seed, observations, transitions, spend):
     config = live_runner.read_config(config_path, runtime)
-    prices = shadow.load_prices(config['prices'])
+    prices = host_runtime.load_prices(config['prices'])
     maximum = min(config['cap'], config['session_cap'] or config['cap'])
     cap = authorization.money(cap_usd) if cap_usd is not None else maximum
     if not 0 < cap <= maximum:
@@ -124,7 +124,7 @@ def propose(config_path, *, runtime, out, sleep_id, lineage_key, cap_usd, author
     if request is None:
         return None, [], 'sleep_prompt_exceeds_rsi_budget'
     body, output_limit, model, routing = request
-    key = shadow.route_key(config['upstream'], runtime)
+    key = host_runtime.route_key(config['upstream'], runtime)
     if not key:
         raise ValueError('Sleep route credential unavailable')
     wall = config['host']['wall_seconds']

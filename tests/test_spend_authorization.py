@@ -52,7 +52,7 @@ def test_sqlite_wal_concurrent_admission_and_idempotency(tmp_path):
     def compete(key):
         handle = spend.Ledger(tmp_path, 'test')
         try:
-            handle.reserve(key, 'grooming', OTHER, '0.5', {})
+            handle.reserve(key, 'sleep', OTHER, '0.5', {})
         except ValueError as error:
             assert 'exceed' in str(error)
             return False
@@ -77,7 +77,7 @@ def test_scope_wall_horizon_and_exact_decimal(tmp_path):
     with pytest.raises(ValueError, match='wall_seconds'):
         ledger.reserve('late', 'player', LINEAGE, '0.1', {}, wall_seconds=4000)
     ledger.reserve('first', 'curator', LINEAGE, '0.10000000000000000000000000001', {})
-    ledger.reserve('second', 'grooming', LINEAGE, '0.2', {})
+    ledger.reserve('second', 'sleep', LINEAGE, '0.2', {})
     assert ledger.status()['pending_conservative_usd'] == '0.30000000000000000000000000001'
     with pytest.raises(ValueError, match='finish-up'):
         ledger.reserve('third', 'sleep', LINEAGE, '0.000000000000000000000000000001', {})
@@ -120,7 +120,7 @@ def test_player_and_reflection_slices_settle_atomically_with_full_foreground_cha
     with pytest.raises(ValueError, match='finish-up'):
         ledger.reserve('curator', 'curator', LINEAGE, '0.000001', {})
     with pytest.raises(ValueError, match='finish-up'):
-        ledger.reserve('grooming', 'grooming', LINEAGE, '0.1', {})
+        ledger.reserve('sleep', 'sleep', LINEAGE, '0.1', {})
     ledger.verify(rows, deadline=ref['deadline_utc'], start=True)
     with pytest.raises(ValueError, match='already started'):
         ledger.verify(rows, deadline=ref['deadline_utc'], start=True)
@@ -156,7 +156,7 @@ def test_disabled_reflection_and_full_envelope_breach(tmp_path):
     assert status['pending_conservative_usd'] == '0'
     assert status['breached'] and status['breach_detail']['reservation_keys'] == ['player']
     with pytest.raises(ValueError, match='breached'):
-        ledger.reserve('later', 'grooming', LINEAGE, '0.01', {})
+        ledger.reserve('later', 'sleep', LINEAGE, '0.01', {})
     ledger.close()
     assert ledger.status()['closed']
 
@@ -301,7 +301,7 @@ def test_reflection_subcap_cannot_cut_into_player_finish_reserve(tmp_path):
         spend.player_requests(directory, profile, route, LINEAGE)
 
 
-@pytest.mark.parametrize('lane', ['curator', 'grooming', 'sleep'])
+@pytest.mark.parametrize('lane', ['curator', 'sleep'])
 def test_proxy_close_reconciles_registered_slice_and_keeps_orphan_pending(tmp_path, lane):
     ledger = envelope(tmp_path)
     path = tmp_path / 'child'
@@ -366,3 +366,10 @@ def test_started_sleep_reservation_requires_proxy_close_out(tmp_path, registered
     assert ledger.status()['pending_conservative_usd'] == '0.5'
     with pytest.raises(ValueError, match='unsettled'):
         ledger.close()
+
+
+def test_retired_grooming_lane_is_rejected(tmp_path):
+    ledger = envelope(tmp_path)
+    assert 'grooming' not in spend.LANES
+    with pytest.raises(ValueError):
+        ledger.reserve('retired', 'grooming', LINEAGE, '0.1', {})

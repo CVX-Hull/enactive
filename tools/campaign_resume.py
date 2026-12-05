@@ -428,7 +428,7 @@ def prepare_resume(args, *, root: Path = ROOT) -> dict:
 
     from harness.curator.knowledge import Repository
     from tools import campaign_package, knowledge_export, lineage_head, source_index, spend_authorization
-    from tools.curator_host import live_runner
+    from tools.curator_host import live_runner, runtime as host_runtime
 
     root = root.resolve()
     runtime = root / '.runtime'
@@ -454,25 +454,19 @@ def prepare_resume(args, *, root: Path = ROOT) -> dict:
             raise ValueError('Predecessor Board or provenance differs from the lineage head')
 
         # The conversion/close-out retained the exact profile bytes in head storage.
-        # An explicit current template supplies launch settings after a schema or installation change.
-        template = predecessor
-        if args.template is None:
-            profile = lineage.profile(head)
-        else:
-            template = _project_path(args.template, runtime)
-            profile = _object(template / 'manifest.json', MANIFEST_SCHEMA)
+        profile = lineage.profile(head)
         if profile.get('schema') != MANIFEST_SCHEMA or set(profile) != campaign_package.FIELDS:
-            raise ValueError('Select a current launch template for this migrated lineage')
+            raise ValueError('The lineage head profile is not a current launch manifest')
         if (profile['labels']['world'], profile['labels']['lineage']) != (args.world, args.lineage):
-            raise ValueError('Launch template labels differ from the lineage head')
+            raise ValueError('Launch profile labels differ from the lineage head')
         if prepared_userdir(profile) != runtime / 'user':
-            raise ValueError('Launch template must use the canonical preparation lock and userdir')
+            raise ValueError('Launch profile must use the canonical preparation lock and userdir')
         session, claim_id = uuid4().hex, uuid4().hex
         config_bytes, config = None, None
         pin = head['knowledge']
         if pin is not None:
             knowledge_root = _project_path(root / pin['root'], runtime / 'knowledge')
-            repo = Repository(knowledge_root, live_runner.shadow.GAME)
+            repo = Repository(knowledge_root, host_runtime.GAME)
             locks.enter_context(lineage_head.exclusive_lock(repo.state / 'lock', create=True))
             if knowledge_export.tag_commit(repo.path, pin['version']) != pin['commit']:
                 raise ValueError('Pinned knowledge tag differs from the lineage head')
@@ -504,12 +498,12 @@ def prepare_resume(args, *, root: Path = ROOT) -> dict:
         local_pins = (EXPECTED_FINGERPRINT, 'curator-runner-config.json')
         for name, sha in profile['initial_files'].items():
             path = Path(name)
-            if path.parent == template:
+            if path.parent == predecessor:
                 if path.name not in local_pins and profile.get('lineage_head') is not None:
-                    raise ValueError(f'Launch template contains an unsupported session-local pin: {name}')
+                    raise ValueError(f'Launch package contains an unsupported session-local pin: {name}')
                 continue
-            copied = template / path.name
-            if (template.is_relative_to(runtime / 'evidence') and path.name in local_pins
+            copied = predecessor / path.name
+            if (predecessor.is_relative_to(runtime / 'evidence') and path.name in local_pins
                     and not copied.is_symlink() and copied.is_file() and file_sha256(copied) == sha):
                 # The sealed copy preserves the launch inputs, but its manifest
                 # still names the old live package's absolute pins.
@@ -520,9 +514,9 @@ def prepare_resume(args, *, root: Path = ROOT) -> dict:
         try:
             hashes = {}
             for name in ('route.json', 'mcp-template.json', 'context.txt', 'prompt.txt', 'target.json'):
-                data = _bytes(template / name)
+                data = _bytes(predecessor / name)
                 if hashlib.sha256(data).hexdigest() != profile['files'][name]:
-                    raise ValueError(f'{template / name}: frozen launch input differs from the pinned profile')
+                    raise ValueError(f'{predecessor / name}: frozen launch input differs from the pinned profile')
                 if name == 'route.json':
                     route = strict_loads(data)
                     if route.get('schema') != campaign_package.HOST_SCHEMA or route.get('reflection') != profile['reflection']:
@@ -542,7 +536,7 @@ def prepare_resume(args, *, root: Path = ROOT) -> dict:
                 for name, sha in dict(profile['private_files'], **{'delivered-knowledge.json':
                                       profile['files']['delivered-knowledge.json']}).items():
                     relative = name if name == 'delivered-knowledge.json' else f'private/{name}'
-                    data = _bytes(template / relative, 64 * 1024 * 1024)
+                    data = _bytes(predecessor / relative, 64 * 1024 * 1024)
                     if hashlib.sha256(data).hexdigest() != sha:
                         raise ValueError(f'{relative}: frozen knowledge bytes differ')
                     atomic_sidecar(out / relative, data, durable=True)
@@ -601,7 +595,6 @@ def main(argv=None) -> int:
     resume.add_argument('--world', required=True)
     resume.add_argument('--lineage', required=True)
     resume.add_argument('--out', type=Path, required=True)
-    resume.add_argument('--template', type=Path, help='current launch package supplying updated launch inputs')
     resume.add_argument('--curator-config', type=Path)
     resume.add_argument('--spend-authorization', required=True)
     resume.add_argument('--spend-limit-usd', required=True)

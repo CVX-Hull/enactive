@@ -1650,7 +1650,7 @@ the [no-belief-value decision](../decisions/owner-decisions.md#no-belief-value-i
 requires. Every numerical view is computed at offline replay time and never written back.
 The [belief-method comparison](belief-method-comparison.md) replays cases in the
 `belief-replay-fixture/1` form that
-[`belief_replay.py`](../../tools/recurrence_research/belief_replay.py) reads. Each
+[`belief_replay.py`](https://github.com/CVX-Hull/enactive/blob/489ab510/tools/recurrence_research/belief_replay.py) reads. Each
 observation there has a `source_id` and reports with `origin`, `event` and `polarity`. A
 case has `applicable_events`, optional `required_support`, a `dependence_group`, and
 checkpoints with `withdrawn_origins`. Today's replay reads a frozen exposure prefix,

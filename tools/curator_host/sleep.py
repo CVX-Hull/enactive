@@ -17,7 +17,7 @@ from harness.curator.knowledge import Repository
 from harness.evaluation.core.sources import EvaluationError, MANIFEST_SCHEMA, RECEIPT_SCHEMA
 from harness.jsonio import canonical, file_sha256, strict_loads
 from tools import campaign_resume as boundary, knowledge_export, lineage_head, source_index
-from tools.curator_host import shadow, sleep_gate, sleep_model, wake_metrics
+from tools.curator_host import runtime as host_runtime, sleep_gate, sleep_model, wake_metrics
 
 SCHEMA = 'sleep-consolidation/1'
 RANGES_SCHEMA = 'sleep-ranges/1'
@@ -27,7 +27,6 @@ FROZEN_FILES = (
     'tools/campaign_resume.py', 'tools/spend_authorization.py', 'tools/lineage_head.py', 'docs/player-guide.md',
 )
 RUN_FILES = ('manifest.json', 'receipt.json', 'watch-terminal.json', 'context.txt', 'prompt.txt')
-RUN_VERSIONS = {MANIFEST_SCHEMA: RECEIPT_SCHEMA, 'campaign-run/15': 'campaign-receipt/7'}
 ERRORS = (OSError, ValueError, TypeError, KeyError, sqlite3.Error, EvaluationError, ArithmeticError,
           subprocess.SubprocessError, RecursionError)
 USAGE_COUNTS = ('sleep_tokens', 'sleep_attempts', 'sleep_retries', 'sleep_rejections')
@@ -64,10 +63,9 @@ def _wake(path, runtime):
             if pins[name] != source_index._sealed_file(run / name, seal):
                 raise ValueError(f'{run}: Wake artifact changed during seal verification')
     manifest = boundary._object(run / 'manifest.json')
-    receipt_schema = RUN_VERSIONS.get(manifest.get('schema'))
-    if receipt_schema is None:
+    if manifest.get('schema') != MANIFEST_SCHEMA:
         raise ValueError(f'{run}: unsupported Wake campaign schema')
-    receipt = boundary._object(run / 'receipt.json', receipt_schema)
+    receipt = boundary._object(run / 'receipt.json', RECEIPT_SCHEMA)
     terminal = boundary._object(run / 'watch-terminal.json', 'campaign-watch-terminal/4')
     session = manifest.get('session')
     if (not notes.is_hex(session, 32) or receipt.get('session') != session or terminal.get('session') != session
@@ -171,7 +169,7 @@ def _knowledge_evidence(lineage, head, observations):
     pin = head['knowledge']
     if pin is None:
         return ()
-    repo = Repository(lineage.runtime.parent / pin['root'], shadow.GAME)
+    repo = Repository(lineage.runtime.parent / pin['root'], host_runtime.GAME)
     if repo.path != repo.path.resolve() or knowledge_export.tag_commit(repo.path, pin['version']) != pin['commit']:
         raise ValueError('Pinned Wake knowledge tag or path changed')
     provenance = strict_loads(repo._show(pin['commit'], 'provenance.json'))

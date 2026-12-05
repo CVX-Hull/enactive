@@ -20,7 +20,7 @@ def test_session_forwards_provider_error_alongside_terminal_proxy_stop(tmp_path,
     sessions.out, sessions.repo, sessions.key = tmp_path, None, 'offline-fixture'
     sessions.tools = object()
     sessions.config_path = sessions.config_dir = sessions.model_config = None
-    sessions.prices = live_runner.shadow.load_prices(live_runner.shadow.DEFAULT_PRICES)
+    sessions.prices = live_runner.host_runtime.load_prices(live_runner.host_runtime.DEFAULT_PRICES)
     sessions.sse_release_budget = live_runner.SseReleaseBudget()
     sessions.spend = None
     sessions.spent = Decimal(0)
@@ -29,7 +29,7 @@ def test_session_forwards_provider_error_alongside_terminal_proxy_stop(tmp_path,
     summary = dict(proxy=dict(revoked=revoked), sandbox=dict(stopped='provider-error', survivors=[]),
                    stopped_by_cap=False, session_id='fixture', session_state='failed', run_state='completed',
                    cost_usd='0')
-    monkeypatch.setattr(live_runner.shadow, 'run_one', lambda **kwargs: summary)
+    monkeypatch.setattr(live_runner.host_runtime, 'run_one', lambda **kwargs: summary)
     monkeypatch.setattr(live_runner, 'counted_spend', lambda path: Decimal(0))
     outcome = sessions(SimpleNamespace(directory=Path('fixture')), None, 'window')
     assert outcome.provider_error is True

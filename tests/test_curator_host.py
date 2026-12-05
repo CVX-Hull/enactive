@@ -29,7 +29,7 @@ from tests.curator_stand_in import StandIn
 from tests.curator_trace import make_long_session
 from tests.test_curator_sandbox import custodian  # noqa: F401 - the escape suite's real listeners
 from tests.test_trace_projection import make_session, make_store
-from tools.curator_host import shadow
+from tools.curator_host import runtime as host_runtime, shadow
 from tools.curator_host.providers import OPENROUTER
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -320,7 +320,7 @@ def no_keychain(monkeypatch):
         seen.append(mapping)
         return os.environ.get(name) or None
 
-    monkeypatch.setattr(shadow, 'credential', stub)
+    monkeypatch.setattr(host_runtime, 'credential', stub)
     return seen
 
 
@@ -854,7 +854,7 @@ def test_grooming_runs_end_to_end_with_the_stand_in_and_advises_about_unfiled_fa
             config = replace(config, grooming_brief=custom_brief)
             admission = run_session(repo, trace, config, session_id='admission')
             assert admission['published_after'] == 'v1', admission
-            grooming = run_session(repo, trace, config, session_id='grooming', session_kind='grooming')
+            grooming = run_session(repo, trace, config, session_id='grooming', session_kind='hygiene')
         finally:
             proxy.close()
     assert grooming['manifest']['lifecycle']['state'] == 'sealed', grooming

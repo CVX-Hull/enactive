@@ -311,7 +311,7 @@ def live_run(out: Path, knowledge_root: Path, args: argparse.Namespace) -> dict:
     """The guardian with the runner, the writer in the custodian's place and the stand-in upstream."""
     from tests.curator_stand_in import StandIn
     from tools import campaign_supervision as guard
-    from tools.curator_host import live_runner, shadow
+    from tools.curator_host import live_runner, runtime as host_runtime
 
     session, commit = uuid.uuid4().hex, source_commit()
     run = out/'run'/RUN_NAME
@@ -330,7 +330,7 @@ def live_run(out: Path, knowledge_root: Path, args: argparse.Namespace) -> dict:
         # The only upstream is the loopback stand-in, and the runner presents only the fixed test key.
         checked = live_runner.read_config(config, ROOT/'.runtime')
         if (checked['upstream'] != stand_in.url or not re.fullmatch(r'http://127\.0\.0\.1:[0-9]+', checked['upstream'])
-                or shadow.route_key(checked['upstream'], ROOT/'.runtime') != shadow.LOOPBACK_KEY):
+                or host_runtime.route_key(checked['upstream'], ROOT/'.runtime') != host_runtime.LOOPBACK_KEY):
             raise SystemExit('refused: the runner configuration names an upstream other than the loopback stand-in')
         try:
             bad = dict(json.loads(config.read_text()), upstream='https://example.com')
@@ -431,7 +431,7 @@ def measure(out: Path, live: dict, alone_record: Path) -> dict:
     from harness.trace.snapshot import TRANSACTION_BOUND_SECONDS
     from harness.trace.stores import READ_HOLD_BOUND_SECONDS, SealedStoreError, sealed
     from tests.curator_stand_in import ROUTE
-    from tools.curator_host import shadow
+    from tools.curator_host import runtime as host_runtime
 
     run = live['run']
     runner_dir = run/'curator-runner'
@@ -614,7 +614,7 @@ def measure(out: Path, live: dict, alone_record: Path) -> dict:
     report['time_to_publication_seconds'] = publication
 
     # Cost as the proxy counted it, and new facts per window.
-    repo = Repository(Path(live['config']['knowledge_root']), shadow.GAME)
+    repo = Repository(Path(live['config']['knowledge_root']), host_runtime.GAME)
     costs = []
     for w in windows:
         if not w['summary'] or not Path(w['summary']).is_file():
@@ -826,7 +826,7 @@ def run_main(args: argparse.Namespace) -> int:
     import platform
 
     from harness.curator import sandbox
-    from tools.curator_host import shadow
+    from tools.curator_host import runtime as host_runtime
 
     main = main_checkout()
     out = Path(args.output)
@@ -840,7 +840,7 @@ def run_main(args: argparse.Namespace) -> int:
         raise SystemExit(f'refused: {out} exists; a run never reuses an output directory')
     if platform.system() != 'Darwin' or not Path(sandbox.SANDBOX_EXEC).exists():
         raise SystemExit('refused: the curator sandbox needs macOS Seatbelt')
-    if not (shadow.HOST_DIR/'node_modules').is_dir() or shutil.which('node') is None:
+    if not (host_runtime.HOST_DIR/'node_modules').is_dir() or shutil.which('node') is None:
         raise SystemExit('refused: install the curator host first (npm ci in tools/curator_host, docs/operations/coding-agents.md)')
     if not (ROOT/'tools'/'player_host'/'node_modules').is_dir():
         raise SystemExit('refused: install the player host first (npm ci in tools/player_host, docs/setup.md); '
@@ -848,7 +848,7 @@ def run_main(args: argparse.Namespace) -> int:
     knowledge_root = ROOT/'.runtime'/'knowledge'/'live-curator-stand-in-run'/out.name
     if knowledge_root.exists():
         raise SystemExit(f'refused: {knowledge_root} exists; the runner needs a fresh knowledge repository')
-    os.environ.pop(shadow.KEY_VARIABLE, None)  # nothing here may present a provider key
+    os.environ.pop(host_runtime.KEY_VARIABLE, None)  # nothing here may present a provider key
     out.mkdir(parents=True)
     live = live_run(out, knowledge_root, args)
     alone = writer_alone(out, args)

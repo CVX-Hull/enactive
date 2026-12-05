@@ -92,8 +92,8 @@ Node tests: `cd tools/curator_host && npm test`.
   Both admission and interleaved hygiene use game-neutral instructions and treat facts as
   hypotheses. The host selects the hygiene instructions with
   `SessionConfig.grooming_brief`, pointing to
-  [`grooming.md`](../../tools/curator_host/grooming.md) (keeping historical
-  `session_kind: "grooming"` readability for hygiene passes). The
+  [`grooming.md`](../../tools/curator_host/grooming.md) for `session_kind: "hygiene"`
+  passes (retired `session_kind: "grooming"` is rejected). The
   [curator contract](../contracts/curator.md#admission-and-grooming) owns session
   inputs, responsibilities and publication rules. The shadow CLI runs admission sessions
   and refuses retired `--groom`/`--groom-only` flags; live runs use the
@@ -264,7 +264,7 @@ reservation, with any larger known charge still counted as a breach
 (read from `otool -L`), `/opt/homebrew/opt` (links only), the directory holding the frozen
 configuration, and the Python base prefix for the workbench. From the host package the roots are
 only `host.mjs`, `run.mjs`, `workspace-tools.mjs`, `prompt.md`, `package.json`, `node_modules` and
-`launch.py` (`HOST_READABLE` in `tools/curator_host/shadow.py`), each as its own root. The runner,
+`launch.py` (`HOST_READABLE` in `tools/curator_host/runtime.py`), each as its own root. The runner,
 report, providers and any `__pycache__` beside them are not readable by the curator; `launch.py`
 is the only Python file the sandbox's own argv runs. Two facts about running node under the
 profile:
@@ -375,8 +375,8 @@ The kernel also limits each process to 1,800 CPU seconds, 64 MiB per file and 25
 After a closed non-overlapping Wake range ends, run Sleep consolidation to produce or
 prune lineage-pinned `operational-notes/1` artifacts and measure offline Wake Error Token
 Density. Boundary grooming (`tools/curator_host/groom.py`, `curator-boundary-grooming/2`)
-and `shadow.py --groom`/`--groom-only` are retired; `session_kind: "grooming"` readability
-and live interleaved `hygiene` stay intact.
+and `shadow.py --groom`/`--groom-only` and live `session_kind: "grooming"` are retired;
+live interleaved `hygiene` stays intact.
 
 Model-backed Sleep consolidation requires both `--config CONFIG` and a `spend-authorization/1`
 envelope (`--spend-authorization AUTHORIZATION`), reserving and settling under `lane: "sleep"`.

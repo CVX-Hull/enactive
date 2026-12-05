@@ -331,7 +331,7 @@ def test_live_curator_refuses_obsolete_campaign_evidence_before_starting_host(tm
     record = run_session(repo, traces, host(tmp_path, 'would-publish', SUBMIT))
     lifecycle = record['manifest']['lifecycle']
     assert lifecycle['state'] == 'aborted'
-    assert any(f'obsolete campaign-run/{version}' in error for error in lifecycle['errors'])
+    assert any(f'unsupported campaign-run/{version}' in error for error in lifecycle['errors'])
     assert repo.published() == 'v0' and not record['verdicts']
     assert not (repo.state/'sessions'/record['manifest']['id']/'host-output.log').exists()
 

@@ -160,20 +160,15 @@ and one entry per session. Each entry has a unique directory `name` and unique
 sealed `session_id`, actor and handoff lists, and nullable `world`, `lineage`
 and `admission` labels.
 
-Before label validation, default (non-archive) projection raises `ProjectionError`
-for any `campaign-run/<N>` manifest older than `campaign-run/16` and for any session ID
-listed in `data/evaluation/archive-sessions.json`. For sessions that pass admission,
-the projector reads `manifest.json` and `watch-start.json` directly, checks both session
+Live trace projection (`harness/trace/projection.py`) accepts only current
+`campaign-run/16` manifests and never reads `data/evaluation/archive-sessions.json`.
+It reads `manifest.json` and `watch-start.json` directly, checks both session
 IDs against the store and the manifest bytes against the SHA-256 in the
-`campaign-watch-start/4` record, and checks the session's indexed `versions.manifest`
-entry rather than a full archive tuple. A verified current `campaign-run/16` manifest
-supplies `world`, `lineage`, `admission` and `context`. In offline-archive mode,
-indexed `campaign-run/14` and indexed `campaign-run/13` supply `world`, `lineage`,
-`admission` and `context`; indexed `campaign-run/12` supplies `world`, `lineage` and
-`admission` (empty `context`); and unindexed or matching-indexed `campaign-run/10`
-supplies `lineage` and `admission` and leaves `world` null (empty `context`). Any other
-manifest version that reaches label validation (including indexed `campaign-run/15` in
-offline-archive mode) fails with `manifest-schema` and leaves all labels null. A save path
+`campaign-watch-start/4` record, and supplies `world`, `lineage`, `admission`
+and `context`. Any manifest older than `campaign-run/16` fails with
+`ProjectionError`. Explicit read-only offline inspection of indexed historical
+sessions (`campaign-run/14`, `/13`, `/12`, and `/10`) lives separately in
+`harness/historical/trace.py` (`project_historical`). A save path
 supplies no world label. Missing or invalid evidence leaves all labels null. `label_check`
 is `manifest-schema` for a package file, schema or label error,
 `manifest-session` for a package session mismatch, or `supervisor-digest` for a
@@ -189,10 +184,8 @@ diagnostics are null on success.
 
 Explicit history calls use the [closed telemetry redaction](player-host-telemetry.md#telemetry)
 in the curator journal as well. Live curator staging uses current `campaign-run/16`
-evidence, though `harness/trace/projection.py` currently still consults
-`data/evaluation/archive-sessions.json` while validating manifests (including for
-current runs), so live curation is not yet isolated from the historical archive index
-under [S-MIGRATION](../standards/migration.md).
+evidence only and is strictly isolated from `harness/historical/` and
+`data/evaluation/archive-sessions.json` under [S-MIGRATION](../standards/migration.md).
 
 The [curator window](../../harness/curator/window.py) exposes the directory name,
 world, lineage, admission and both diagnostics by sealed session ID through

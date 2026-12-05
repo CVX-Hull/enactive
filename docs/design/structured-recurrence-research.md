@@ -553,7 +553,7 @@ the campaign custodian, secret proxy, evaluator database or Git source history.
 The [preparation record](../acceptance/2026-11-16-cdda-recurrence-preparation.md)
 documents a deterministic update and readout cycle over one visible-trace prefix.
 
-Use the [frozen specification](../../data/recurrence-research/spec.json) to reproduce
+Use the [frozen specification](https://github.com/CVX-Hull/enactive/blob/489ab510/data/recurrence-research/spec.json) to reproduce
 the preparation into a fresh output directory:
 
 ```sh

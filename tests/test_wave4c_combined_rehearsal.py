@@ -38,7 +38,7 @@ from tests.curator_trace import SESSION_ID, LiveWriter, record_package
 from tests.test_campaign_resume import clean_admission  # noqa: F401 - pytest fixture
 from tests.test_viewer_api import FakeBinding, data_directory
 from tools import host_analysis, knowledge_export
-from tools.curator_host import live_runner, shadow, sleep
+from tools.curator_host import live_runner, runtime as curator_runtime, sleep
 
 
 def _stale_records(repo: Repository, version: str) -> int:
@@ -51,7 +51,7 @@ CURATOR_HOST_READY = (
     platform.system() == 'Darwin'
     and Path(sandbox.SANDBOX_EXEC).exists()
     and shutil.which('node') is not None
-    and (shadow.HOST_DIR / 'node_modules').is_dir()
+    and (curator_runtime.HOST_DIR / 'node_modules').is_dir()
 )
 ACTOR_ID = '3' * 32
 
@@ -83,7 +83,7 @@ def test_wave2_gate_host_evaluator_and_spectator_rehearsal(tmp_path, monkeypatch
     #    `add_fact`, `add_article`, `edit_article`, `remap_citations`, `retire_fact`.
     frames = [f'{SESSION_ID}-{1000 + i}' for i in range(1, 5)]
 
-    repo = Repository(tmp_path / 'knowledge', shadow.GAME)
+    repo = Repository(tmp_path / 'knowledge', curator_runtime.GAME)
     repo.ensure()
     sub_work = tmp_path / 'submissions'
 
@@ -121,7 +121,7 @@ def test_wave2_gate_host_evaluator_and_spectator_rehearsal(tmp_path, monkeypatch
     ])
     assert repo.published() == 'v2'
 
-    # A later correction leaves a stale article citation for grooming to repair.
+    # A later correction leaves a stale article citation for hygiene to repair.
     _submit(repo, sub_work, 'sub-v3', frames, [
         dict(op='supersede_fact', ids=['fact-boil-old'], reason_kind='restated', fact=dict(
             schema='curator-fact/7', record='fact', id='fact-boil-new', statement_kind='observation',
@@ -131,19 +131,19 @@ def test_wave2_gate_host_evaluator_and_spectator_rehearsal(tmp_path, monkeypatch
     assert repo.published() == 'v3'
     assert _stale_records(repo, 'v3') == 1
 
-    # Grooming submission clears stale citations via `remap_citations` + `edit_article`.
+    # Hygiene submission clears stale citations via `remap_citations` + `edit_article`.
     _submit(repo, sub_work, 'sub-v4-groom', frames, [
         dict(op='remap_citations', **{'from': ['fact-boil-old'], 'to': 'fact-boil-new', 'in': ['water-purification']}),
         dict(op='edit_article', slug='water-purification',
              set_lead='Boil dirty river water over fire for five minutes before drinking.',
              add_claims=[dict(text='Keep purified water inside sealed jugs.', facts=['fact-clean-water'])]),
-    ], session_kind='grooming')
+    ], session_kind='hygiene')
     assert repo.published() == 'v4'
     assert _stale_records(repo, 'v4') == 0
 
     # Verify `#918` proxy reservation bounds against frozen terra prices.
-    prices = shadow.load_prices(shadow.DEFAULT_PRICES)
-    terra_price = prices[shadow.ARMS['terra'].model]
+    prices = curator_runtime.load_prices(curator_runtime.DEFAULT_PRICES)
+    terra_price = prices[curator_runtime.ARMS['terra'].model]
     assert isinstance(terra_price, Price)
     reservation = terra_price.reservation(120_000, 16_384)
     assert Decimal('0') < reservation < Decimal('5.00')
@@ -420,10 +420,10 @@ def test_combined_live_curator_and_sleep_consolidation_with_seatbelt_stand_in(tm
         )))
         config = live_runner.read_config(config_path, runtime)
         assert config['service_tier'] == 'flex' and config['host']['request_timeout_seconds'] == 960
-        repo = Repository(config['knowledge_root'], shadow.GAME)
+        repo = Repository(config['knowledge_root'], curator_runtime.GAME)
         repo.ensure()
-        sessions = live_runner.Sessions(tmp_path / 'runner', config, repo, shadow.LOOPBACK_KEY)
-        hygiene_sessions = live_runner.HygieneSessions(tmp_path / 'runner', config, repo, shadow.LOOPBACK_KEY, sessions=sessions)
+        sessions = live_runner.Sessions(tmp_path / 'runner', config, repo, curator_runtime.LOOPBACK_KEY)
+        hygiene_sessions = live_runner.HygieneSessions(tmp_path / 'runner', config, repo, curator_runtime.LOOPBACK_KEY, sessions=sessions)
         with LiveWriter(run) as writer:
             record_package(run, labels=dict(world='rehearsal-world', lineage='rehearsal-lineage', admission=1),
                            context=dict(ruleset='standard'), live=True)

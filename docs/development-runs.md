@@ -87,20 +87,18 @@ boundary, day point and death from frames.
 
 ## Reusable starts
 
-`python -m tools.starts create seven-day-end-01` copies the sealed seven-day lineage's
-`user/` and `player-memory-sd1.sqlite3` without editing their contents. The tool
-checks every copied path and hash against `data/evidence/397-seven-day.sha256`,
-refuses missing, changed or extra files, and prints the `start-manifest/2` SHA-256. The sealed source store remains historical input;
-reset prepares a fresh current journal in `work/`. Unsupported old active starts refuse.
+`python -m tools.starts create NAME --from STUDY` copies a sealed study's `user/`
+directory without editing its contents (`--from` is required; no default study is
+hardcoded). The tool checks every copied path and hash against
+`data/evidence/<STUDY>.sha256`, refuses missing, changed or extra files, and prints
+the `start-manifest/3` SHA-256. Reset prepares a fresh current journal in `work/`.
+Unsupported older start manifests (`start-manifest/2`) are refused.
 Starts live in the main checkout's `.runtime/starts/<name>/`; `list` reports their
 hashes and player-store paths. A run using a start cites its manifest hash and says
-that the copied lineage is no longer held out. These copies do not establish a
+that the copied source is no longer held out. These copies do not establish a
 held-out comparison. Every start of one source is a byte-identical, hash-verified copy.
-`create NAME --from STUDY` takes another sealed study as the source: one whose files
-hold a saved game under `user/save/` and the player store, laid out as a lineage
-(`user/` and the store at the root) or as a disposed start (`start/`, `user/`, and the
-store under `start/work/` or `start/`). The start manifest records `source_study` and
-`source_manifest_sha256`; the default source stays `397-seven-day`. A new source's
+The source study must hold a saved game under `user/save/`. The start manifest records
+`source_study` and `source_manifest_sha256`. A new source's
 copies are not known to load until a load check has used one of them.
 A load check is a minimal custodian run that loads the save and reads the character and
 time; it uses the start up, so the starts a study plays are fresh copies of a source

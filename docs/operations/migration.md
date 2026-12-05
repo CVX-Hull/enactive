@@ -39,12 +39,13 @@ new exports and `withholding-study-draw/2` draws through the
 Use `--working-state` and `--working-state-out` for live host invocation.
 The [Resume procedure](campaign-run.md#clean-stop-resume) requires exact
 receipt-bound Board bytes. It removes `--allow-telemetry-agenda-fallback`.
-Offline evaluator and spectator [archive readers](../contracts/evaluation-record.md#implementation-rules)
+Isolated read-only [historical readers](../contracts/evaluation-record.md#implementation-rules)
+(`harness/historical/`, invoked via `tools/evaluate.py --historical`)
 accept only individually indexed sessions with their exact version tuples, including
 the six pre-Wave 2 `campaign-run/14` sessions and the nine `campaign-run/15` sessions
-(seven Wave 2, one Wave 4, one Wave 6); [trace projection](../contracts/measurement-tools.md#trace-projection)
-has its own admission and manifest-version rules. Live Resume, ancestor discovery and
-curator ingestion require the current formats. For evaluator and spectator reads of
+(seven Wave 2, one Wave 4, one Wave 6). Live evaluation, trace projection, viewer,
+Resume, lineage conversion, Sleep, ancestor discovery and curator ingestion require
+current formats only and never read `archive-sessions.json`. For reads of
 preserved evidence outside the index, use the original source and readers. Native wire, canonical
 `computer-operation/1`, `computer-source/1` and computer-session storage keep
 their independent versions.
@@ -70,15 +71,11 @@ for inspection.
 
 The command verifies the sealed terminal and receipt, final Board and provenance,
 retained source index and closed source store, and the current userdir inventory
-under the shared preparation lock. Unsettled attached spend, unresolved delivery,
+under the shared preparation lock. Predecessors older than `campaign-run/16`
+(`campaign-receipt/8`, `player-driver/8`) and heads with retired contract pins are
+rejected rather than converted or upgraded. Unsettled attached spend, unresolved delivery,
 missing checkpoint evidence or a hash mismatch blocks head creation. Native saves
-and sealed evidence retain their original bytes. *(Existing legacy cleanup gap:
-`tools/lineage_head.py convert` currently also still accepts retained
-`campaign-run/15` predecessors—including under `--relocate` when the head carries
-current contract pins—and upgrades an existing head's older supporting contracts
-offline; that standing old-format conversion and relocation path does not conform to
-[S-MIGRATION](../standards/migration.md)'s one-off conversion rule and is distinct
-from current-format head creation and relocation.)*
+and sealed evidence retain their original bytes.
 
 When a live source root has been removed after sealing, relocating a current head
 uses its session ID to find the indexed copy at `.runtime/evidence/BUNDLE/run` and

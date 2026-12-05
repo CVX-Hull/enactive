@@ -438,9 +438,12 @@ final native EOF into an earlier provider failure.
   `campaign-receipt/7`, `player-driver/7`, `player-host/14` (telemetry 14) and
   `campaign-watch-terminal/4`, with `player-host-inputs/6`, `delivered-knowledge/5`
   and `player-knowledge/5`. Mixed tuples are refused and absent fields remain
-  unavailable. The index is intended for read-only historical offline inspection only;
-  live evaluation currently still consults it while validating current manifests, and
-  live curator staging also reaches it through the [trace projection](measurement-tools.md#trace-projection).
+  unavailable. All historical archive decoding and reads of
+  `data/evaluation/archive-sessions.json` are isolated behind the explicit read-only
+  `harness/historical/` entry point (`tools/evaluate.py --historical`); live evaluation,
+  trace projection, curation, Sleep, and viewer paths never import `harness.historical`
+  or read `archive-sessions.json` (enforced by Import Linter contracts in
+  `pyproject.toml` under [S-MIGRATION](../standards/migration.md)).
   The index also includes `spend-limit-run-555` under the
   [“Add it to the index” decision](../decisions/owner-decisions-archive.md#index-the-spend-limit-check). The
   indexed session `522-held-out/computer-sessions/lh4a1` evaluates from its sealed copy,

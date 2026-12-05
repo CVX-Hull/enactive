@@ -128,9 +128,7 @@ as run-wide. Watch and Diagnostics show recorded reflection outcomes and
 allowlisted rejection details from the [host telemetry](player-host-telemetry.md#telemetry). Current
 handoffs show the recorded working-state digest. The handoff detail shows
 recorded carry text when present and omits the empty text block when a Board
-digest is available. The legacy agenda and carried agenda
-views use recorded agenda evidence only on admitted archives. Missing events remain
-unavailable.
+digest is available. Missing events remain unavailable.
 
 ### Strategic Board snapshots
 
@@ -212,8 +210,7 @@ the same limits and may not itself be a symlink; its directories are the operato
   For current traces, `unpriced_requests` covers both purposes and
   `unpriced_player_requests` and `unpriced_reflection_requests` count the
   starts of each purpose without a priced response. A settlement count above
-  the observed total remains unattributed. Archived recall counts
-  (`recall_requests` and `unpriced_recall_requests`) retain their recorded units.
+  the observed total remains unattributed.
   `spend_complete` is true only when every directory under `actors/` has a readable trace,
   every actor has settled, its settlement equals the events read, every start has a priced
   response and every response a start. Otherwise the cost is a subtotal. A trace that
@@ -321,7 +318,6 @@ request number; neither replaces the other.
 | `coverage_wait` | A span opens on a held-back cut. A repeated reason and covered-operation edge extends the same wait. A different edge, an applied cut, actor settlement, a handoff to a successor actor or the end of the last actor's trace closes the observed span (`ended_by` is `superseded`, `cut`, `settled`, `handoff` or `trace_end`). It remains `active` only at `trace_end`. Fields include `start_request_id`, `end_request_id`, `duration_seconds`, `requests` and `peak_tokens`. |
 | `knowledge_delivery` | `delivery_kind` is `opening_briefing`, `post_cut_briefing`, `update`, `empty_suppressed`, `refused` or `undelivered`. The row carries version and request IDs, outcome, lead/index counts, and recorded delta counts and preview. |
 | `working_state` | `event` identifies a Board commit, reflection outcome, reflection rejection diagnostic, tail notice, handoff or finish. A commit includes `changed_nodes`. A diagnostic includes `request_id`, the allowlisted `code` and the matching outcome fields when recorded. |
-| `agenda_change` (archive) | `request_id`, `tool_call_id`, `op`, `cut_count`, `thread_count`, `active_count` and the projected `agenda`. |
 | `finding` | `finding_kind` (`stall`, `death`, `custody_stop`, `handoff` or `run_end`), `seq_end`, `source`, `payload` |
 
 An applied cut joins a delivered post-cut briefing using the cut's request ID and
@@ -681,10 +677,8 @@ The reader returns `source_status` (`available`, `not_configured`, `other_run`, 
 `unreadable`, `too_large`, `empty`, `malformed` or `unsupported`), `snapshot`
 (`sha256` and `bytes` when available), `read_wall` and `status`. When the file
 is unavailable, `status` is null. For a readable status, `status_schema` identifies
-the producer format. Current files use [`curator-runner-status/2`](curator.md#live-runner-status).
-Archived `curator-runner-status/1` files still project recorded values. The viewer
-leaves unrecorded `limits`, `failures.hygiene` and `failures.flex_deferrals`
-unpopulated (null).
+the producer format. Current files use [`curator-runner-status/2`](curator.md#live-runner-status);
+older status schemas are rejected as `unsupported`.
 
 The projection includes the runner's session, state and timestamps, settings,
 last observed position and snapshot timings, current session, covered prefix, lag,
@@ -751,10 +745,12 @@ out. Host paths are withheld in both projections.
 
 ### Archive
 
-The viewer reads current `campaign-run/16` and the indexed `campaign-run/15` and
-`campaign-run/14` sessions with their recorded input formats. The viewer uses the evaluator's [exact tuple and session checks](evaluation-record.md#implementation-rules)
-before accepting an archived trace or export. It preserves the archived agenda,
-knowledge graph and frame clocks at their recorded versions.
+The live viewer reads current `campaign-run/16` sessions only and never imports
+`harness/historical/` or reads `data/evaluation/archive-sessions.json` (enforced by
+Import Linter contracts under [S-MIGRATION](../standards/migration.md)). Retired
+Agenda, recall, program, grooming-session, and archived player-memory panels are
+removed; offline inspection of older sealed sessions goes through
+`harness/historical/`.
 
 The archive routes read tracked containers and forgetting probes, and can project
 player records from a selected run. The container and probe roots default to

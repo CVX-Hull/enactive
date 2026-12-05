@@ -648,14 +648,12 @@ non-authoritative block in actor `prompt.txt` (surviving every `context_cut` whi
 ### Sleep consolidation (`sleep-consolidation/1`)
 
 [Sleep consolidation](../operations/curator-hosts.md#inter-session-sleep-consolidation)
-replaces retired `curator-boundary-grooming/2` (`tools/curator_host/groom.py`) and
-`shadow.py --groom`/`--groom-only`, while `session_kind: "grooming"` readability and
-interleaved `hygiene` remain intact for `curator-knowledge/6` history and live play.
-Sleep runs over a pinned closed non-overlapping Wake range, charges `spend-authorization/1`
-(`lane: "sleep"`), writes `sleep-summary.json` (`sleep-consolidation/1`), and enforces
-(note: `tools/curator_host/sleep.py` currently still accepts `campaign-run/15` and
-`campaign-receipt/7` inputs alongside current formats, so Sleep is not yet isolated from
-older run formats under [S-MIGRATION](../standards/migration.md)):
+replaces retired `curator-boundary-grooming/2` (`tools/curator_host/groom.py`),
+`shadow.py --groom`/`--groom-only`, and live `session_kind: "grooming"` (live curator
+sessions accept `admission` and `hygiene` only).
+Sleep runs over a pinned closed non-overlapping current-format (`campaign-run/16`,
+`campaign-receipt/8`) Wake range, charges `spend-authorization/1`
+(`lane: "sleep"`), writes `sleep-summary.json` (`sleep-consolidation/1`), and enforces:
 
 - **Frozen manifest hash equality:** computes SHA-256 over frozen custody, safety,
   protocol, notes-fencing, gate and Wake instruction files before consolidation and again
@@ -810,7 +808,7 @@ A change to a format here migrates its readers and writers in the same change
 | `harness/curator/window.py`, `harness/trace/projection.py` | Session labels, `context`, frame positions and coverage stamps, from `trace-projection/3` |
 | `harness/curator/runner.py`, `tools/curator_host/live_runner.py` | Version tags, `last_admission` stamp, `provider-error` outcomes and gate results |
 | `tools/curator_host/host.mjs`, `run.mjs`, `workspace-tools.mjs` | Curator host tool set (`validate_submission`), atomic writes and `provider-error` exit `75` |
-| `tools/curator_host/shadow.py`, `sleep.py`, `sleep_gate.py`, `sleep_model.py`, `wake_metrics.py`, `harness/curator/operational_notes.py` | Gate results, `operational-notes/1`, `sleep-consolidation/1` summaries and offline Wake error-token density |
+| `tools/curator_host/runtime.py`, `shadow.py`, `sleep.py`, `sleep_gate.py`, `sleep_model.py`, `wake_metrics.py`, `harness/curator/operational_notes.py` | Gate results, `operational-notes/1`, `sleep-consolidation/1` summaries and offline Wake error-token density |
 | `tools/curator_host/prompt.md`, `grooming.md` | Restate the `curator-submission/4` and `curator-fact/7` shapes to the curator (including interleaved `hygiene`) |
 | `tools/knowledge_export.py`, `tools/campaign_package.py`, `tools/lineage_head.py`, `tools/campaign_player.py` | Scoped selection, public history, archive, blinding aliases, `delivered-knowledge/5`, `campaign-run/16`, `lineage-head/1` `operational_notes` pins and Wake-boundary fenced prompt rendering |
 | `harness/player/`, `tools/player_host/` | Delivered `delivered-knowledge/5` validation, `player-knowledge/5` reads and compact query hits, ranking and projections |

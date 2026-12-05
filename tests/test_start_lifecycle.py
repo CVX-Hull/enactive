@@ -16,7 +16,8 @@ import pytest
 from harness.prepared_app import game_lock
 from tools import evidence, starts
 
-NAME = 'seven-day-end-01'
+NAME = 'saved-game-start-01'
+SOURCE = 'saved-game-source'
 CITED = ['docs/overview.md']
 REFUSE_GAME = starts.refuse_game
 
@@ -31,17 +32,18 @@ def manager(tmp_path, monkeypatch):
     (source / 'user' / 'config').mkdir()
     (source / 'user' / 'config' / 'options.json').write_text('{}')
     (source / 'user' / 'empty').mkdir()
-    (source / starts.PLAYER_STORE).write_bytes(b'player database bytes')
     store, manifests = root / '.runtime' / 'evidence', root / 'data' / 'evidence'
-    evidence.seal(starts.STUDY, [('.', source, 'fixture')], CITED, 'fixture', store=store, manifests=manifests)
+    evidence.seal(SOURCE, [('.', source, 'fixture')], CITED, 'fixture', store=store, manifests=manifests)
     manager = starts.Starts(root=root, store=store, manifests=manifests)
+    create = manager.create
+    manager.create = lambda name, study=SOURCE: create(name, study)
     # Avoid depending on the machine's process table; process parsing is exercised below.
     monkeypatch.setattr(starts, 'refuse_game', lambda: None)
     return manager
 
 
 def test_copy_matches_every_manifest_hash_and_never_opens_sealed_original_for_writing(manager, monkeypatch):
-    source = manager.store / starts.STUDY
+    source = manager.store / SOURCE
     before = starts.inventory(source)
     modes = {p: (source / p).stat().st_mode for p in before}
     original_open, path_open = builtins.open, Path.open
@@ -65,9 +67,9 @@ def test_copy_matches_every_manifest_hash_and_never_opens_sealed_original_for_wr
     description = manager.create(NAME)
     target = manager.starts / NAME
     manifest = json.loads((target / 'manifest.json').read_text())
-    assert manifest['schema'] == 'start-manifest/2'
-    assert manifest['lineage'] == 397 and manifest['source_study'] == starts.STUDY
-    assert manifest['source_manifest_sha256'] == evidence.file_sha256(manager.manifests / f'{starts.STUDY}.sha256')
+    assert manifest['schema'] == 'start-manifest/3'
+    assert 'lineage' not in manifest and manifest['source_study'] == SOURCE
+    assert manifest['source_manifest_sha256'] == evidence.file_sha256(manager.manifests / f'{SOURCE}.sha256')
     assert manifest['files'] == before
     assert manifest['held_out'] is False and manifest['created']
     assert description['manifest_sha256'] == evidence.file_sha256(target / 'manifest.json')
@@ -81,20 +83,18 @@ def test_copy_matches_every_manifest_hash_and_never_opens_sealed_original_for_wr
         manager.create(NAME)
 
 
-@pytest.mark.parametrize('damage', ['changed', 'missing', 'extra', 'database-sidecar'])
+@pytest.mark.parametrize('damage', ['changed', 'missing', 'extra'])
 def test_refuses_changed_missing_extra_source_files(manager, damage):
-    source = manager.store / starts.STUDY
+    source = manager.store / SOURCE
     evidence._writable(source)  # damage only the temporary fixture
     save = source / 'user' / 'save' / 'A world' / 'survivor.sav'
     if damage == 'changed':
         save.write_bytes(b'damaged save')
     elif damage == 'missing':
         save.unlink()
-    elif damage == 'extra':
-        (save.parent / 'extra.sav').write_bytes(b'extra save')
     else:
-        (source / (starts.PLAYER_STORE + '-wal')).write_bytes(b'unsealed state')
-    with pytest.raises(ValueError, match='missing .*extra .*changed'):
+        (save.parent / 'extra.sav').write_bytes(b'extra save')
+    with pytest.raises(ValueError, match='missing .*extra|changed files'):
         manager.create(NAME)
     assert not (manager.starts / NAME).exists()
 
@@ -104,7 +104,7 @@ def test_refuses_corrupted_copy_even_when_original_matches(manager, monkeypatch)
 
     def corrupt(source, target, **kwargs):
         result = original_copy(source, target, **kwargs)
-        if Path(target).name == starts.PLAYER_STORE:
+        if Path(target).name == 'survivor.sav':
             Path(target).write_bytes(b'bad copy')
         return result
 
@@ -141,12 +141,10 @@ def test_install_archives_and_verifies_before_replacing_then_uses_writable_store
     starts.check_files(Path(receipt['archive']) / 'user', previous)
     assert starts.inventory(manager.user) == starts.inventory(manager.starts / NAME / 'user')
     from harness.player.journal import Journal
-    source_bytes = (manager.starts/NAME/starts.PLAYER_STORE).read_bytes()
     with Journal(description['player_store']) as journal:
         assert journal.calls()==[] and journal.hints()==[]
         journal.record_call('fixture-hint','actor','player_hint',dict(intent='Report an uncertain observation',text='Unverified'))
         journal.hint('fixture-hint','actor','Unverified',[],'Report an uncertain observation',[])
-    assert (manager.starts/NAME/starts.PLAYER_STORE).read_bytes()==source_bytes
     assert (manager.user / 'save' / 'A world' / 'survivor.sav').stat().st_mode & 0o200
     manager.create('seven-day-end-02')
     with pytest.raises(ValueError, match='dispose'):
@@ -315,7 +313,7 @@ def test_names_and_unsupported_start_versions_are_refused(manager):
             manager.create(name)
     manager.create(NAME)
     path = manager.starts / NAME / 'manifest.json'
-    path.write_text(path.read_text().replace('start-manifest/2', 'start-manifest/0'))
+    path.write_text(path.read_text().replace('start-manifest/3', 'start-manifest/0'))
     with pytest.raises(ValueError, match='unsupported'):
         manager.install(NAME)
 
@@ -442,7 +440,7 @@ def test_full_verification_of_only_disposal_study_precedes_removal(manager, monk
     calls = []
     def damaged_seal(*a, **kw):
         entry = seal(*a, **kw)
-        sealed = manager.store / 'verify-outputs' / 'start' / starts.PLAYER_STORE
+        sealed = manager.store / 'verify-outputs' / 'start' / 'user' / 'save' / 'A world' / 'survivor.sav'
         if damage == 'manifest':
             (manager.manifests / 'verify-outputs.sha256').write_text('changed manifest\n')
         else:
@@ -627,7 +625,7 @@ def test_lifecycle_allows_symlinked_parent_but_rejects_links_inside_project(mana
     parent.symlink_to(manager.root.parent, target_is_directory=True)
     root = parent / manager.root.name
     aliased = starts.Starts(root=root, store=root / '.runtime' / 'evidence', manifests=root / 'data' / 'evidence')
-    aliased.create(NAME)
+    aliased.create(NAME, SOURCE)
     previous = old_user(aliased)
     installation = aliased.install(NAME)
     aliased.dispose(NAME, 'symlink-parent-outputs', CITED, '')

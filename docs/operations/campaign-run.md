@@ -558,9 +558,8 @@ python -m tools.campaign_resume resume --world WORLD --lineage LINEAGE \
 
 Resume reads the active head, rechecks the receipt-bound fingerprint under the
 shared game lock, and freezes the exact Board and indexed ancestor source hashes.
-It builds the source index directly from the head. Supply `--template DIR` if a
-converted predecessor needs current launch settings. `--wall-seconds` and
-`--max-actors` override those limits for the new lease. Use `--curator-config`
+It builds the source index and launch inputs directly from the head's pinned profile.
+`--wall-seconds` and `--max-actors` override those limits for the new lease. Use `--curator-config`
 to freeze and reserve the live curator cap when the head pins that repository.
 
 The `lineage-head-ref/1` in the package binds the head sequence and digest, predecessor
