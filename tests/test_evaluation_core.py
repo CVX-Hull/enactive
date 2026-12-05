@@ -283,7 +283,7 @@ def key(name: str) -> dict:
     return dict(type='key', key=name, modifiers=[])
 
 
-def main_scenario(directory: Path, **options) -> Path:
+def main_scenario(directory: Path, *, labels=None, **options) -> Path:
     """The scenario used for most event and metric checks (see each assertion)."""
     run = Run(directory, **options)
     a = run.actor()
@@ -303,7 +303,7 @@ def main_scenario(directory: Path, **options) -> Path:
     step('input', [key('h')], F('in_play', 6020, 'high', fill=7, **crit))
     step('input', [key('j')], F('in_play', 6080, 'high', fill=8, **crit))
     step('input', [key('j')], F('dead', 6140, 'high', death=True, cause=True, fill=9, identity=1))
-    run.finish()
+    run.finish(**({} if labels is None else {'labels': labels}))
     return directory
 
 
@@ -771,7 +771,7 @@ def test_knowledge_metrics_missing_without_a_host_trace(tmp_path):
     metrics = metrics_of(run_and_evaluate(tmp_path, build))
     assert metrics['knowledge.reads'].value is None and metrics['knowledge.reads'].missing == 'no_host_trace'
     for name, denominator in [('knowledge.deliveries', None), ('context.uncovered_cuts', 0),
-                             ('agenda.calls', None), ('source.ancestor_reads', None)]:
+                             ('source.ancestor_reads', None)]:
         row = metrics[name]
         assert (row.value, row.count, row.denominator, row.missing) == (None, 0, denominator, 'no_host')
     assert metrics['host.dollars_per_decision'].missing == 'no_host_trace'
@@ -789,11 +789,9 @@ def test_current_knowledge_and_context_metrics(tmp_path):
     run.host[actor].append(run.event(actor, 'knowledge-undelivered', kind='update', version='v2', reason='actor-ended'))
     for outcome, uncovered in [('cut', 0), ('cut', 2), ('held-back', 8)]:
         run.host[actor].append(run.event(actor, 'context-cut', outcome=outcome, uncovered_turns=uncovered))
-    for tool in ('player_knowledge_read', 'player_knowledge_query', 'player_memory_read'):
+    for tool in ('player_knowledge_read', 'player_knowledge_query'):
         run.call(actor, tool, {}, {})
     run.call(actor, 'player_knowledge_read', {}, {}, error=True)
-    run.call(actor, 'player_agenda', {}, {})
-    run.call(actor, 'player_agenda', {}, {}, error=True)
     for schema, clickable, origin in [
         ('player-source-read/2', False, dict(admission='s01', actor='001', step=1)),
         ('player-source-read/2', False, dict(admission='current', actor='001', step=None)),
@@ -802,8 +800,7 @@ def test_current_knowledge_and_context_metrics(tmp_path):
         ('player-source-read/2', False, None),
     ]:
         run.call(actor, 'player_source', {}, dict(schema=schema, clickable=clickable, origin=origin))
-    for tool in ('player_agenda', 'player_source'):
-        run.host[actor].append(run.event(actor, 'tool-refused', tool=tool, request_id=request, tool_call_id=tool))
+    run.host[actor].append(run.event(actor, 'tool-refused', tool='player_source', request_id=request, tool_call_id='refused'))
     path = evaluate(run.finish(), FakeBinding(), tmp_path / 'evals')
     metrics = metrics_of(path)
     expected = {
@@ -814,7 +811,6 @@ def test_current_knowledge_and_context_metrics(tmp_path):
         ('knowledge.deliveries', 'refused'): (1, 1, 5),
         ('knowledge.deliveries', 'undelivered'): (1, 1, 5),
         'context.uncovered_cuts': (1, 1, 2),
-        'agenda.calls': (2, 2, None),
         'source.ancestor_reads': (1, 1, 6),
     }
     for name, values in expected.items():
@@ -822,7 +818,7 @@ def test_current_knowledge_and_context_metrics(tmp_path):
         assert (row.value, row.count, row.denominator) == values and row.missing is None
     assert all(not row.name.startswith(('memory.', 'programs.')) for row in metrics.values())
     assert [event['payload']['tool'] for event in events_of(path, 'memory_read')] == [
-        'player_knowledge_read', 'player_knowledge_query', 'player_memory_read']
+        'player_knowledge_read', 'player_knowledge_query']
 
 
 def test_uncovered_cuts_distinguishes_missing_field_and_opening_knowledge_refuses_symlinks(tmp_path):
@@ -860,17 +856,6 @@ def test_uncovered_cuts_distinguishes_missing_field_and_opening_knowledge_refuse
     assert (mixed_row.value, mixed_row.count, mixed_row.denominator, mixed_row.missing) == (0, 0, 1, 'unrecorded_uncovered_turns')
 
 
-def test_current_manifest_with_legacy_write_retains_legacy_metrics(tmp_path):
-    run = Run(tmp_path / 'run')
-    actor = run.actor()
-    run.request(actor)
-    run.call(actor, 'player_memory_append', {}, dict(id='old-record', kind='work'))
-    metrics = metrics_of(evaluate(run.finish(), FakeBinding(), tmp_path / 'evals'))
-    assert metrics['memory.writes'].value == 1
-    assert metrics['programs.saved'].value == 0
-    assert 'knowledge.reads' not in metrics
-
-
 # ---------------------------------------------------------------------------------------------
 # Metrics: denominator and missing rule for each row of the table.
 
@@ -881,14 +866,13 @@ def test_every_metric_row_is_present_with_count_and_denominator(tmp_path):
         'stall.longest', 'stall.count',
         'input.actions_per_call', 'input.unseen_action_share', 'input.frame_unchanged_rate',
         'custody.uncertain_receipts', 'custody.stopped', 'knowledge.reads', 'knowledge.deliveries',
-        'context.uncovered_cuts', 'agenda.calls', 'source.ancestor_reads',
+        'context.uncovered_cuts', 'source.ancestor_reads',
         'handoff.decisions_to_resume', 'handoff.carry_ratio', 'host.dollars_per_decision', 'host.cache_write_share',
         'host.large_rewrite_share', 'host.retry_share', 'needs.severe_share', 'ladder.reached',
         'lineage.continuity', 'run.infrastructure_loss'}
     assert expected <= set(metrics)
     for name, denominator, missing in [('knowledge.deliveries', None, None),
                                        ('context.uncovered_cuts', 0, 'no_cuts'),
-                                       ('agenda.calls', None, None),
                                        ('source.ancestor_reads', None, 'no_source_reads')]:
         row = metrics[name]
         assert (row.value, row.count, row.denominator, row.missing) == (0, 0, denominator, missing)
@@ -1620,7 +1604,7 @@ def test_a_confirmed_identity_change_starts_a_new_episode(tmp_path):
 
 def ended_run(directory: Path, *, finish: list[dict] = (), controls: list[dict] = (), settled: dict | None = None,
               status: str = 'completed', receipt: str = 'delivered', files: dict | None = None, hosts: bool = True,
-              dead: bool = False, session: str = SESSION) -> Path:
+              dead: bool = False, session: str = SESSION, labels=None) -> Path:
     run = Run(directory, hosts=hosts, session=session)
     a = run.actor()
     for index, t in enumerate((3600, 3660, 3720)):
@@ -1633,7 +1617,7 @@ def ended_run(directory: Path, *, finish: list[dict] = (), controls: list[dict] 
         run.host[a].append(run.event(a, 'control-accepted', iso(BASE + 40 + index), session=SESSION, actor_id=a, **fields))
     for index, fields in enumerate(finish):
         run.host[a].append(run.event(a, 'player-finish', iso(BASE + 50 + index), request_id='request-1', report='r', **fields))
-    run.finish(settled=settled)
+    run.finish(settled=settled, **({} if labels is None else {'labels': labels}))
     files = dict(files or {})
     watch = files.get('watch-terminal.json')
     if watch and watch['schema'] == 'campaign-watch-terminal/4':
@@ -2286,7 +2270,7 @@ def archived_run(directory: Path, session: str = SESSION) -> Path:
         run.step(a, 'input', [key('j')], F('in_play', t, identity=1, fill=index))
     run.finish()
     manifest = json.loads((directory / 'manifest.json').read_text())
-    manifest['schema'] = 'campaign-run/4'
+    manifest.update(schema='campaign-run/4', max_http_attempts=250)
     (directory / 'manifest.json').write_text(json.dumps(manifest))
     trace = directory/'actors'/'001'/'host.jsonl'
     events = [json.loads(line) for line in trace.read_text().splitlines()]
@@ -2303,6 +2287,7 @@ def test_a_campaign_run_4_manifest_is_read_only_for_a_listed_session(tmp_path, m
     assert read_run_facts(connection)['labels'] == dict(
         arm='pilot', start='S1', scenario='Evacuee', lineage=None, admission=None, world=None)
     assert read_run_facts(connection)['manifest_schema'] == 'campaign-run/4'
+    assert read_run_facts(connection)['max_http_attempts'] == 250
     connection.close()
     metrics = metrics_of(path)
     assert metrics['memory.reads'].value == metrics['memory.writes'].value == metrics['programs.runs'].value == 0
@@ -2445,9 +2430,11 @@ def test_run_facts_labels_and_host_rows(tmp_path):
     assert metrics_of(path)['tools.calls', 'player_source+zoom'].value == 0
 
 
-def test_archived_manifests_use_supplied_labels(tmp_path):
-    directory = main_scenario(tmp_path / 'run')
-    path = evaluate(directory, FakeBinding(), tmp_path / 'evals', created_wall=1.0, labels=dict(arm='Old', start='S2'))
+def test_archived_manifests_use_supplied_labels(tmp_path, monkeypatch):
+    archive_of(tmp_path, monkeypatch, {SESSION: dict(run='old01', arm='pilot')})
+    directory = archived_run(tmp_path / 'old01')
+    path = evaluate_historical(directory, FakeBinding(), tmp_path / 'evals', created_wall=1.0,
+                               labels=dict(arm='Old', start='S2'))
     connection = open_readonly(path)
     assert read_run_facts(connection)['labels']['arm'] == 'Old' and read_metadata(connection)['arm'] == 'Old'
     connection.close()
@@ -2883,6 +2870,9 @@ def two_actor_agenda_archive(tmp_path):
         actor = run.actor()
         run.host[actor][0].update(schema='player-host/13', telemetry_version=13)
         run.step(actor, 'observe', [], F('in_play', 3600))
+        run.call(actor, 'player_agenda', {}, {}, error=len(run.actors) == 2)
+        run.host[actor].append(run.event(actor, 'tool-refused', tool='player_agenda',
+                                        request_id='request-1', tool_call_id='refused'))
     payload = json.dumps(agenda_delivery()).encode()
     digest = hashlib.sha256(payload).hexdigest()
     directory = run.finish(files={'delivered-knowledge.json': digest})
@@ -2904,6 +2894,9 @@ def test_agenda_archive_checks_every_actors_frozen_delivery(tmp_path, two_actor_
 
     directory, actors = two_actor_agenda_archive
     assert read_historical_run(directory).actors == actors
+    evaluated = evaluate_historical(directory, FakeBinding(), tmp_path / 'valid-evals')
+    agenda = metrics_of(evaluated)['agenda.calls']
+    assert (agenda.value, agenda.count, agenda.denominator, agenda.missing) == (2, 2, None, None)
     frozen_path = directory / 'actors' / '002' / 'frozen.json'
     delivery_path = frozen_path.with_name('delivered-knowledge.json')
     frozen = json.loads(frozen_path.read_bytes())

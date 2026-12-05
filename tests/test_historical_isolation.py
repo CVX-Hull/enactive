@@ -138,3 +138,34 @@ def test_evaluate_cli_requires_historical_selection(tmp_path, monkeypatch, capsy
     record = json.loads(capsys.readouterr().out)
     assert record['session'] == SESSION
     assert Catalog(root).runs() == []
+
+
+def test_live_evaluation_ignores_retired_tools_and_fields(tmp_path):
+    from pathlib import Path
+
+    from harness.evaluation.core import pipeline
+    from harness.evaluation.core.records import open_readonly, read_run_facts
+    from tests.test_evaluation_core import FakeBinding, Run, events_of, metrics_of
+
+    run = Run(tmp_path / 'run')
+    actor = run.actor()
+    run.request(actor)
+    run.call(actor, 'player_agenda', {}, {})
+    run.call(actor, 'player_memory_append', {}, {'id': 'old-record', 'kind': 'work'})
+    run.call(actor, 'player_memory_read', {}, {'id': 'old-record'})
+    run.call(actor, 'player_program_save', {}, {'id': 'old-program'})
+    run.call(actor, 'player_program_run', {'program_id': 'old-program'}, {})
+    record = pipeline.evaluate(run.finish(max_http_attempts=250), FakeBinding(), tmp_path / 'evals', state='live')
+    metrics = metrics_of(record)
+    assert 'agenda.calls' not in metrics
+    assert metrics['knowledge.reads'].value == 0
+    assert not any(row.name.startswith(('memory.', 'programs.')) for row in metrics.values())
+    for kind in ('memory_write', 'memory_read', 'program_save', 'program_run'):
+        assert events_of(record, kind) == []
+    with open_readonly(record) as connection:
+        assert 'max_http_attempts' not in read_run_facts(connection)
+
+    core = Path(pipeline.__file__).parent
+    retired_tools = ('player_memory_', 'player_program_', 'player_agenda')
+    for path in core.rglob('*.py'):
+        assert not any(tool in path.read_text() for tool in retired_tools), path

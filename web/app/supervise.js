@@ -89,7 +89,6 @@ export function findingText(f) {
     case 'run_end': return `Run ended: ${label(p.reason || 'unknown')}`;
     case 'custody_stop': return `Custody stop: ${p.reason || label(p.cause || 'unknown')}`;
     case 'tool_refused': return `Tool refused: ${p.tool} (${p.reason})`;
-    case 'memory_write': return `Memory write: ${p.record_kind} (cites ${p.sources} frames)`;
     case 'context_eviction': return `Images evicted: ${p.omitted_images} omitted, ${p.retained_images} kept`;
     default: return label(f.kind);
   }

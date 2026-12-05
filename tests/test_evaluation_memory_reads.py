@@ -3,10 +3,12 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 
-from harness.evaluation.core.host import (ToolCall, frame_source, host_facts, memory_reads, names_record, record_ids,
-    returned_records, typed_text)
+from harness.evaluation.core.host import ToolCall, frame_source, typed_text
 from harness.evaluation.core.records import RecordWriter, StepRow
-from harness.historical import read_historical_carry, read_historical_host, run_archive_entry
+from harness.historical import (
+    historical_host_facts, memory_reads, names_record, read_historical_carry, read_historical_host,
+    record_ids, returned_records, run_archive_entry,
+)
 from tests.legacy_player_store import write_memory
 from tests.test_historical_isolation import legacy_player_archive
 from tools.memory_reads import main
@@ -96,7 +98,7 @@ def build(root: Path) -> Path:
 
 def facts_of(run: Path):
     host = dict(read_historical_host(directory / 'host.jsonl', directory.name, run_archive_entry(run)) for directory in sorted((run / 'actors').iterdir()))
-    return host_facts(tuple(host), host)
+    return historical_host_facts(tuple(host), host)
 
 
 def test_reads_list_records_held_ids_and_the_calls_around_them(tmp_path, legacy_player_archive):
@@ -129,7 +131,7 @@ def test_a_short_computer_result_gives_its_operation_and_frame_from_the_full_rec
     trace.write(tmp_path / 'actors' / '001')
     (tmp_path/'manifest.json').write_text(json.dumps(dict(schema='campaign-run/7',session=SESSION)))
     host = dict([read_historical_host(tmp_path / 'actors' / '001' / 'host.jsonl', '001', run_archive_entry(tmp_path))])
-    short, earlier = host_facts(tuple(host), host).calls
+    short, earlier = historical_host_facts(tuple(host), host).calls
     assert (short.operation_id, frame_source(short)) == ('7' * 32, frame)
     assert short.result_bytes == len(json.dumps(shown).encode())  # what the model read, not the record beside it
     assert (earlier.operation_id, frame_source(earlier)) == ('8' * 32, f'{SESSION}-4')

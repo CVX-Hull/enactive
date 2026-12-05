@@ -633,7 +633,8 @@ DELIVERY_VERSIONS = f'{MANIFEST_SCHEMA} or indexed historical /15, /14, /13, /10
 
 def build_facts(run: Path, runs: Sequence[Path]) -> dict:
     """Build judged-facts from delivered data and the order of actual player exposures."""
-    from harness.evaluation.core.host import host_facts, returned_records
+    from harness.evaluation.core.host import host_facts
+    from harness.historical import returned_records
     from harness.evaluation.core.sources import background_requests
     from harness.player.knowledge import SCHEMA
     from tools.knowledge_export import units, selection_matches

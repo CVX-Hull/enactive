@@ -64,12 +64,13 @@ def archive(tmp_path):
     labels = {'base1': dict(arm='base', start='S1'), 'base2': dict(arm='base', start='S2'),
         'aid1': dict(arm='aid', start='S1'), 'aid2': dict(arm='aid', start='S2')}
     for name, session in sessions.items():
+        run_labels = dict(labels[name], scenario='s', lineage=None, admission=None)
         if name == 'base1':
-            main_scenario(runs / name, session=session)
+            main_scenario(runs / name, session=session, labels=run_labels)
         else:
-            ended_run(runs / name, session=session, settled=dict(ok=False, reason='provider-error') if name == 'aid2' else None)
-        evaluate(runs / name, FakeBinding(), tmp_path / 'root', created_wall=1.0, labels=dict(labels[name], scenario='s',
-            lineage=None, admission=None))
+            ended_run(runs / name, session=session, labels=run_labels,
+                      settled=dict(ok=False, reason='provider-error') if name == 'aid2' else None)
+        evaluate(runs / name, FakeBinding(), tmp_path / 'root', created_wall=1.0)
     catalog = Catalog(tmp_path / 'root', (runs,), data_dir=data_directory(tmp_path))
     return TestClient(create_app(catalog)), catalog, runs
 
@@ -550,8 +551,8 @@ def test_improve_compare_and_explore_over_the_archive(archive):
 def test_bootstrap_interval_for_a_median_needs_five_values(tmp_path):
     runs = tmp_path / 'runs'
     for index in range(6):
-        ended_run(runs / f'r{index}', session=f'{index + 1:032x}')
-        evaluate(runs / f'r{index}', FakeBinding(), tmp_path / 'root', created_wall=1.0, labels=dict(arm='x', start='S1'))
+        ended_run(runs / f'r{index}', session=f'{index + 1:032x}', labels=dict(arm='x', start='S1'))
+        evaluate(runs / f'r{index}', FakeBinding(), tmp_path / 'root', created_wall=1.0)
     client = TestClient(create_app(Catalog(tmp_path / 'root', (runs,), data_dir=data_directory(tmp_path))))
     stats = client.get('/api/view/explore?metric=survival.game_hours').json()['stats']
     assert stats['n'] == 6 and stats['bootstrap']['low'] <= stats['median'] <= stats['bootstrap']['high']
@@ -2727,6 +2728,7 @@ def test_v4_run_curator_filters_lineage_and_withholds_unlisted_session_fields(mi
     assert client.get(f'{url}/summary').json()['curator_spend'] == data['spend']
     chart = client.get(f'{url}/telemetry').json()['curator_sessions']
     assert [(row['label'], row['session_kind']) for row in chart] == [('w1', 'admission'), ('w2', 'hygiene'), ('w3', None)]
+    assert curator_ops._kind({'session_kind': 'ingestion'}, 'w3') is None
     assert len(calls) == 3
     for name in ('session-a', 'w1', 'admission-a:w1'):
         response = client.get(f'{url}/curator/session/{name}')

@@ -174,7 +174,7 @@ def _ledger(run_dir, parts, *, detail=False):
 def _kind(summary, label):
     value = summary.get('session_kind')
     if 'session_kind' in summary:
-        return value if value in ('admission', 'ingestion', 'hygiene') else None
+        return value if value in ('admission', 'hygiene') else None
     if re.fullmatch(r'hygiene-[0-9a-f]{8}', label):
         return 'hygiene'
     if re.fullmatch(r'[0-9]+-[1-9][0-9]*-[1-9][0-9]*-[0-9a-f]{8}', label):
@@ -275,7 +275,7 @@ def _spend(rows, unread):
     amounts = [n for r in rows if (n := usd(r['cost_usd'])) is not None]
     spent = usd_sum(amounts)
     hygiene = [r for r in rows if r['session_kind'] == 'hygiene']
-    ingestion = [r for r in rows if r['session_kind'] in ('admission', 'ingestion')]
+    ingestion = [r for r in rows if r['session_kind'] == 'admission']
     hyg_amounts = [n for r in hygiene if (n := usd(r['cost_usd'])) is not None]
     ing_amounts = [n for r in ingestion if (n := usd(r['cost_usd'])) is not None]
     hyg = usd_sum(hyg_amounts)

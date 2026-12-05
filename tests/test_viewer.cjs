@@ -913,6 +913,12 @@ test('Diagnostics: four cards, honest spend parts, the context chart, costliest 
     await S.until(page, () => document.querySelector('#more-metrics .dbody'));
     const metrics = await flat(page, '#more-metrics');
     assert.doesNotMatch(metrics, /\{|\}|"excluded"|null/);
+    const summary = await page.evaluate(async () => {
+      const run = document.getElementById('runpick').value;
+      return (await fetch(`/api/view/run/${run}/summary`)).json();
+    });
+    assert.ok(summary.metrics.some(row => row.name === 'knowledge.reads'));
+    assert.ok(summary.metrics.every(row => !/^(agenda\.calls$|memory\.|programs\.)/.test(row.name)));
     for (const pattern of [/Knowledge deliveries/, /Context uncovered cuts/i, /Working state commits/i, /Source reads ancestor reads/i, /retry share .*none \(aborts 0|retry share[^·]*none/i])
       assert.match(metrics, pattern);
     const tools = await page.evaluate(async () => (await import('/app/continuity.js')).TOOL_LABELS);

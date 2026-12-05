@@ -41,10 +41,10 @@ from typing import Sequence
 import zlib
 
 from harness.curator.runner import POLL_SCHEMA, POLLS, STATUS, STATUS_SCHEMA, UNKNOWN
-from harness.evaluation.core.host import CREATING_TOOLS, LARGE_REWRITE_CACHE_TOKENS, HostFacts, frame_source, host_facts, memory_reads
+from harness.evaluation.core.host import LARGE_REWRITE_CACHE_TOKENS, HostFacts, frame_source, host_facts
 from harness.evaluation.core.metrics import nearest_rank
 from harness.evaluation.core.sources import read_carry
-from harness.historical import read_historical_carry, read_historical_host, run_archive_entry
+from harness.historical import CREATING_TOOLS, memory_reads, read_historical_carry, read_historical_host, run_archive_entry
 from tools.memory_reads import game_clock, run_dirs
 
 LAGS = (10, 20, 47, 94)

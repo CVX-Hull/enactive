@@ -32,7 +32,6 @@
   },
   "manifest_schema": "campaign-run/4",
   "max_hosts": 2,
-  "max_http_attempts": 250,
   "model": "openai/gpt-6.1-terra",
   "prior_reserved_usd": 278.392494979,
   "provider": "openrouter",
@@ -2207,51 +2206,6 @@
    "source": "derived"
   },
   {
-   "name": "memory.late_write_share",
-   "key": "",
-   "value": 1.0,
-   "count": 1,
-   "denominator": 1.0,
-   "missing": null,
-   "source": "derived"
-  },
-  {
-   "name": "memory.reads",
-   "key": "",
-   "value": 0,
-   "count": 0,
-   "denominator": null,
-   "missing": null,
-   "source": "recorded"
-  },
-  {
-   "name": "memory.records",
-   "key": "work",
-   "value": 1,
-   "count": 1,
-   "denominator": 1.0,
-   "missing": null,
-   "source": "recorded"
-  },
-  {
-   "name": "memory.retrieved_beyond_carry",
-   "key": "",
-   "value": 0.0,
-   "count": 0,
-   "denominator": 1.0,
-   "missing": null,
-   "source": "derived"
-  },
-  {
-   "name": "memory.writes",
-   "key": "",
-   "value": 1,
-   "count": 1,
-   "denominator": null,
-   "missing": null,
-   "source": "recorded"
-  },
-  {
    "name": "mode.out_of_play_share",
    "key": "",
    "value": {
@@ -2305,42 +2259,6 @@
    "denominator": 107.0,
    "missing": null,
    "source": "derived"
-  },
-  {
-   "name": "programs.outcomes",
-   "key": "",
-   "value": 0,
-   "count": 0,
-   "denominator": null,
-   "missing": "no_program_runs",
-   "source": "recorded"
-  },
-  {
-   "name": "programs.reused",
-   "key": "",
-   "value": 0,
-   "count": 0,
-   "denominator": null,
-   "missing": null,
-   "source": "recorded"
-  },
-  {
-   "name": "programs.runs",
-   "key": "",
-   "value": 0,
-   "count": 0,
-   "denominator": null,
-   "missing": null,
-   "source": "recorded"
-  },
-  {
-   "name": "programs.saved",
-   "key": "",
-   "value": 0,
-   "count": 0,
-   "denominator": null,
-   "missing": null,
-   "source": "recorded"
   },
   {
    "name": "reader.coverage",

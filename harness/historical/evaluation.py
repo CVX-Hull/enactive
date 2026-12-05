@@ -1,17 +1,24 @@
 """Read and evaluate indexed evidence using its registered record versions."""
 from __future__ import annotations
 
-from dataclasses import replace as replace_event
+from dataclasses import dataclass, replace as replace_event
 from functools import partial
 import hashlib
+import json
 from pathlib import Path
+import re
 import sqlite3
-from typing import Iterator
+from typing import Callable, Iterator, Mapping, Sequence
 
 from harness.evaluation.core import sources
 from harness.evaluation.core.facts import LABEL_KEYS
+from harness.evaluation.core.host import (
+    CREATING_TOOLS as CURRENT_CREATING_TOOLS, HostFacts, ToolCall, host_facts, returned_hits,
+    returned_records as knowledge_records, typed_text,
+)
+from harness.evaluation.core.metrics import _row
 from harness.evaluation.core.pipeline import _evaluate_inputs
-from harness.evaluation.core.records import EvaluationError, loads
+from harness.evaluation.core.records import EvaluationError, EventRow, MetricRow, loads
 from harness.evaluation.core.sources import (
     DRIVER_SCHEMA, MANIFEST_SCHEMA, MAX_JSON_FILE_BYTES, RECEIPT_SCHEMA, WATCH_TERMINAL_SCHEMA,
     HostEvent, MemoryFacts, RunInputs,
@@ -29,6 +36,141 @@ from .archive import (
 from .knowledge import valid_archive_delivery
 
 MEMORY_SCHEMA = 'player-memory/2'
+
+CREATING_TOOLS = (*CURRENT_CREATING_TOOLS, 'player_program_run')
+RETIRED_MEMORY_READ_TOOLS = ('player_memory_query', 'player_memory_read', 'player_memory_context')
+MEMORY_READ_TOOLS = (*RETIRED_MEMORY_READ_TOOLS, 'player_knowledge_read', 'player_knowledge_query')
+
+
+def historical_host_facts(actors: Sequence[str], host: dict[str, Sequence[HostEvent]]) -> HostFacts:
+    return host_facts(actors, host, creating_tools=CREATING_TOOLS)
+
+
+def returned_records(call: ToolCall) -> list[dict]:
+    """Records from either a knowledge result or a retired memory tool."""
+    value = call.result
+    if (call.history is None and isinstance(value, dict) and isinstance(value.get('id'), str)
+            and not isinstance(value.get('records'), list)):
+        return [value]
+    return knowledge_records(call)
+
+
+def record_ids(call: ToolCall) -> list[str]:
+    return [row['id'] for row in returned_records(call) or returned_hits(call)]
+
+
+_WORD = re.compile(r'[^\W\d_]{3,}')
+
+
+def names_record(text: str, record: dict) -> bool:
+    """Whether every word of `text` occurs in the record's text or data. A word is three letters or more; two words
+    match when they are equal or share their first five letters ("battery", "batteries"). It is a lexical pointer
+    that knows nothing of the game: it finds where to look and decides nothing."""
+    def words(value: str) -> set[str]:
+        return set(_WORD.findall(value.casefold()))
+    wanted = words(text)
+    have = words(f"{record.get('text', '')} {json.dumps(record.get('data'), ensure_ascii=False)}")
+    return bool(wanted) and all(any(w == h or len(w) >= 5 and w[:5] == h[:5] for h in have) for w in wanted)
+
+
+@dataclass(frozen=True)
+class RecordReference:
+    """A later call of the reading actor that points at a returned record.
+
+    `how` is `typed` (the call typed text that `names_record` finds in the record; `detail` is the text), `source`
+    (it read a source the record cites; `detail` is the source ID) or `record` (a memory or handoff call named the
+    record; `detail` is `supports`, `supersedes`, `read`, `context` or `handoff`). `repeated` says the actor had
+    already typed that text, or read that source, before the memory read, so the read cannot be what prompted it.
+    A reference is a place to look. It is not a finding that the record was used."""
+
+    call: ToolCall
+    record_id: str
+    how: str
+    detail: str
+    repeated: bool
+
+
+@dataclass(frozen=True)
+class MemoryRead:
+    """One memory read, what it returned and what its actor did around it.
+
+    `request` is the actor's own request number (the N of its trace's `request-N`), of `actor_requests`. `held` holds
+    the returned IDs the actor already had when it read: it wrote them, an earlier read of its own returned them, or
+    the handoff context it started from carried them. `before` and `after` are the actor's other tool calls, in
+    order; `after` runs to the end of its trace."""
+
+    call: ToolCall
+    request: int | None
+    actor_requests: int
+    records: tuple[dict, ...]
+    held: frozenset[str]
+    before: tuple[ToolCall, ...]
+    after: tuple[ToolCall, ...]
+    references: tuple[RecordReference, ...]
+
+
+def _references(records: Sequence[dict], before: Sequence[ToolCall], after: Sequence[ToolCall]) -> list[RecordReference]:
+    typed = {text.casefold() for call in before for text in typed_text(call)}
+    sources = {call.arguments.get('source_id') for call in before if call.tool == 'player_source'}
+    found = []
+    for call in after:
+        arguments = call.arguments
+        written = arguments.get('record') if isinstance(arguments.get('record'), dict) else {}
+        named = {  # how a memory or handoff call can name a record
+            'supports': written.get('supports') if call.tool == 'player_memory_append' else None,
+            'supersedes': [written.get('supersedes')] if call.tool == 'player_memory_append' else None,
+            'read': [arguments.get('record_id')] if call.tool == 'player_memory_read' else None,
+            'context': arguments.get('ids') if call.tool == 'player_memory_context' else None,
+            'handoff': arguments.get('ids') if call.tool == 'player_handoff' else None}
+        for record in records:
+            for text in typed_text(call):
+                if names_record(text, record):
+                    found.append(RecordReference(call, record['id'], 'typed', text, text.casefold() in typed))
+            cited = record.get('sources') if isinstance(record.get('sources'), list) else ()
+            if call.tool == 'player_source' and arguments.get('source_id') in cited:
+                found.append(RecordReference(call, record['id'], 'source', arguments['source_id'],
+                    arguments['source_id'] in sources))
+            for detail, ids in named.items():
+                if isinstance(ids, list) and record['id'] in ids:
+                    found.append(RecordReference(call, record['id'], 'record', detail, False))
+    return found
+
+
+def memory_reads(facts: HostFacts, carry: dict[str, frozenset[str]] | None = None) -> list[MemoryRead]:
+    """Every finished memory read (`MEMORY_READ_TOOLS`) of a run, in actor and call order.
+
+    `carry` is `sources.read_carry`: the IDs each handing-off actor's context carried. An actor starts holding what
+    the actor before it carried. A failed, refused or unfinished read is not listed, as in `host_events`. Nothing
+    here reads a game screen or judges use: it lists what a reviewer needs in order to judge it."""
+    received = {taker: (carry or {}).get(giver, frozenset()) for giver, taker in zip(facts.actors, facts.actors[1:])}
+    spans: dict[str, tuple[int, int]] = {}
+    for request in facts.requests:
+        if request.decision is None:continue
+        low, high = spans.get(request.actor, (request.decision, request.decision))
+        spans[request.actor] = (min(low, request.decision), max(high, request.decision))
+    calls: dict[str, list[ToolCall]] = {}
+    for call in facts.calls:
+        calls.setdefault(call.actor, []).append(call)
+    reads = []
+    for actor in facts.actors:
+        held = set(received.get(actor, ()))
+        first, last = spans.get(actor, (1, 0))
+        for position, call in enumerate(calls.get(actor, ())):
+            if not call.finished or call.error or call.refused:
+                continue
+            value = call.result if isinstance(call.result, dict) else {}
+            if call.tool == 'player_memory_append' and isinstance(value.get('id'), str):
+                held.add(value['id'])
+            if call.tool not in MEMORY_READ_TOOLS:
+                continue
+            records = tuple(returned_records(call))
+            ids = {record['id'] for record in records}
+            before, after = tuple(calls[actor][:position]), tuple(calls[actor][position + 1:])
+            reads.append(MemoryRead(call, None if call.decision is None else call.decision - first + 1,
+                last - first + 1, records, frozenset(held & ids), before, after,
+                tuple(_references(records, before, after))))
+            held |= ids
+    return reads
 
 
 def _historical_manifest(run_dir: Path, index: Path | None) -> tuple[dict, ArchiveSession]:
@@ -254,6 +396,107 @@ def _opening_knowledge(run_dir, manifest, entry):
     return (version if isinstance(version, str) and version else None), expected
 
 
+def _retired_tool_events(facts: HostFacts, resolve: Callable[[float | None], int], *,
+                         memory: MemoryFacts | None) -> list[EventRow]:
+    events: list[EventRow] = []
+    saved_by: dict[str, str] = {}
+    for call in facts.calls:
+        if not call.finished or call.error or call.refused:
+            continue
+        seq = resolve(call.wall)
+        value = call.result if isinstance(call.result, dict) else {}
+        if call.tool == 'player_memory_append' and isinstance(value.get('id'), str):
+            events.append(EventRow(seq, seq, 'memory_write', 'player_claim', None, dict(actor=call.actor,
+                record_id=value['id'], record_kind=value.get('kind'), supports=len(value.get('supports') or ()),
+                sources=len(value.get('sources') or ()), call=call.index)))
+        elif call.tool in RETIRED_MEMORY_READ_TOOLS:
+            events.append(EventRow(seq, seq, 'memory_read', 'harness', None, dict(actor=call.actor, tool=call.tool,
+                record_ids=record_ids(call), call=call.index)))
+        elif call.tool == 'player_program_save' and isinstance(value.get('id'), str):
+            saved_by[value['id']] = call.actor
+            events.append(EventRow(seq, seq, 'program_save', 'player_claim', None, dict(actor=call.actor,
+                program_id=value['id'], parent_id=value.get('parent_id'), call=call.index)))
+    for call in facts.calls:
+        if call.tool != 'player_program_run' or not call.finished or call.error or call.refused:
+            continue
+        seq = resolve(call.wall)
+        value = call.result if isinstance(call.result, dict) else {}
+        program_id = value.get('program_id') or call.arguments.get('program_id')
+        author = saved_by.get(program_id)
+        if author is None and memory is not None and program_id in memory.programs:
+            author = memory.programs[program_id].get('actor_id')
+        events.append(EventRow(seq, seq, 'program_run', 'harness', None, dict(actor=call.actor, program_id=program_id,
+            status=value.get('status'), run_id=value.get('run_id'), author=author,
+            reused=None if author is None else author != call.actor, call=call.index)))
+    return events
+
+
+def _legacy_memory_metrics(events: Sequence[EventRow], reads: Sequence[EventRow], facts: HostFacts,
+                           carry: Mapping[str, frozenset[str]], no_host: str | None) -> list[MetricRow]:
+    rows: list[MetricRow] = []
+    writes = [e for e in events if e.kind == 'memory_write']
+    rows.append(_row('memory.writes', len(writes) if facts.present else None, len(writes), None, no_host))
+    rows.append(_row('memory.reads', len(reads) if facts.present else None, len(reads), None, no_host))
+    previous_actor = {actor: facts.actors[i - 1] for i, actor in enumerate(facts.actors) if i > 0}
+    beyond: set[str] = set()  # distinct record IDs read that the reading actor's handoff context did not carry
+    for actor in facts.actors:
+        returned_ids = {r for e in reads if e.payload['actor'] == actor for r in e.payload['record_ids']}
+        beyond |= returned_ids - carry.get(previous_actor.get(actor, ''), frozenset())
+    written = {e.payload['record_id'] for e in writes}
+    rows.append(_row('memory.retrieved_beyond_carry', min(1.0, len(beyond) / len(written)) if written else None, len(beyond),
+        len(written), None if written else ('no_writes' if facts.present else no_host)))
+    calls = {actor: sum(1 for c in facts.calls if c.actor == actor and not c.refused) for actor in facts.actors}
+    late = sum(1 for e in writes if e.payload['call'] >= calls[e.payload['actor']] - 6)
+    rows.append(_row('memory.late_write_share', late / len(writes) if writes else None, late, len(writes),
+        None if writes else ('no_writes' if facts.present else no_host)))
+    saves = [e for e in events if e.kind == 'program_save']
+    runs = [e for e in events if e.kind == 'program_run']
+    outcomes: dict[str, int] = {}
+    for e in runs:
+        outcomes[str(e.payload['status'])] = outcomes.get(str(e.payload['status']), 0) + 1
+    rows.append(_row('programs.saved', len(saves) if facts.present else None, len(saves), None, no_host))
+    rows.append(_row('programs.runs', len(runs) if facts.present else None, len(runs), None, no_host))
+    reused = sum(1 for e in runs if e.payload['reused'])
+    rows.append(_row('programs.reused', reused if facts.present else None, reused, None, no_host))
+    if not facts.present or not outcomes:
+        rows.append(_row('programs.outcomes', None if not facts.present else 0, len(runs), None,
+            no_host or 'no_program_runs'))
+    for status in sorted(outcomes):
+        rows.append(_row('programs.outcomes', outcomes[status], outcomes[status], len(runs), key=status))
+    kinds: dict[str, int] = {}
+    for e in writes:
+        kinds[str(e.payload['record_kind'])] = kinds.get(str(e.payload['record_kind']), 0) + 1
+    if not kinds:
+        rows.append(_row('memory.records', None if not facts.present else 0, 0, 0, no_host or 'no_writes'))
+    for kind in sorted(kinds):
+        rows.append(_row('memory.records', kinds[kind], kinds[kind], len(writes), key=kind))
+    return rows
+
+
+def _extend_metrics(rows: list[MetricRow], events: Sequence[EventRow], facts: HostFacts, *,
+                    inputs: RunInputs) -> None:
+    no_host = None if facts.present else 'no_host'
+    agenda_calls = sum(1 for call in facts.calls if call.tool == 'player_agenda' and not call.refused)
+    rows.append(_row('agenda.calls', agenda_calls if facts.present else None, agenda_calls, None, no_host))
+
+    legacy_store = inputs.memory is not None and inputs.memory.schema == MEMORY_SCHEMA
+    legacy_writes = any(event.kind in ('memory_write', 'program_save', 'program_run') for event in events)
+    if inputs.manifest['schema'] not in JOURNAL_MANIFEST_SCHEMAS or legacy_store or legacy_writes:
+        rows[:] = [row for row in rows if row.name != 'knowledge.reads']
+        reads = [event for event in events if event.kind == 'memory_read']
+        rows.extend(_legacy_memory_metrics(events, reads, facts, inputs.carry,
+                                          None if facts.present else 'no_host_trace'))
+
+
+def _extend_facts(run: dict, manifest: dict, labels: Mapping[str, object] | None) -> None:
+    if not isinstance(manifest.get('labels'), dict) and labels is not None:
+        run['labels'] = {key: labels.get(key) if key != 'world' else None for key in LABEL_KEYS}
+    if manifest['schema'] not in (*BOARD_MANIFEST_SCHEMAS, AGENDA_MANIFEST_SCHEMA, 'campaign-run/13', 'campaign-run/12'):
+        run['labels']['world'] = None
+        if 'max_http_attempts' in manifest:
+            run['max_http_attempts'] = manifest['max_http_attempts']
+
+
 def evaluate_historical(run_dir, binding, root, memory_store=None, replace=False, *, index=None,
                         arm=None, external=None, created_wall=None, labels=None):
     """Derive an evaluation record in a separate output root from an indexed run."""
@@ -261,10 +504,11 @@ def evaluate_historical(run_dir, binding, root, memory_store=None, replace=False
     if root.resolve().is_relative_to(run_dir.resolve()):
         raise EvaluationError(f'{root}: historical evaluation output must be outside the source run')
     inputs, entry = _read_historical_inputs(run_dir, index=index, memory_path=memory_store)
-    if labels is None and entry.labels is not None:
-        labels = {key: entry.labels.get(key) for key in LABEL_KEYS}
+    if labels is None:
+        labels = entry.labels if entry.labels is not None else (dict(arm=arm) if arm is not None else None)
     return _evaluate_inputs(inputs, binding, root, memory_store, replace, None, arm=arm, external=external,
         created_wall=created_wall, state='final', labels=labels,
         opening_knowledge=_opening_knowledge(run_dir, inputs.manifest, entry),
-        world_labels=inputs.manifest['schema'] in (*BOARD_MANIFEST_SCHEMAS, AGENDA_MANIFEST_SCHEMA,
-                                                   'campaign-run/13', 'campaign-run/12'))
+        build_host_facts=historical_host_facts, extra_event_deriver=partial(_retired_tool_events, memory=inputs.memory),
+        extend_metrics=partial(_extend_metrics, inputs=inputs),
+        extend_facts=partial(_extend_facts, manifest=inputs.manifest, labels=labels))

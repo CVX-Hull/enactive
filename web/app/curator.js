@@ -5,7 +5,7 @@ import {html, useEffect, useRef, useState, Panel, Pv, Waiting, Insufficient, Dis
 import {store, runPath, useView} from './data.js';
 import {RunnerDetail, RUNNER_STATES, RUNNER_STATUS, known} from './records.js';
 
-const KINDS = {admission: 'Window', ingestion: 'Window', hygiene: 'Hygiene'};
+const KINDS = {admission: 'Window', hygiene: 'Hygiene'};
 const isNumber = v => typeof v === 'number' && Number.isFinite(v);
 const ms = v => (isNumber(v) ? `${Math.round(v * 1000)} ms` : known({v}, 'v'));
 const wall = v => (isNumber(v) ? new Date(v * 1000).toISOString().replace('.000Z', 'Z') : 'unknown');

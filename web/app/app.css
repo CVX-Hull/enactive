@@ -434,7 +434,7 @@ ul.plain { margin: 0; padding-left: 1.1em; display: grid; gap: 4px; font-size: .
 .seq { display: grid; grid-template-columns: repeat(13, minmax(0, 1fr)); gap: 2px; } .seq span { height: 22px; border-radius: 2px; font: 600 .7rem var(--mono); display: grid; place-items: center; color: var(--surface); } .seq .in_play { background: var(--quiet); } .seq .ui { background: var(--teal); } .seq .prompt { background: var(--watch); } .seq .menu { background: var(--muted); } .seq .dead { background: var(--alert); } .seq .unknown { background: var(--sunk); color: var(--muted); } .aligned { display: grid; gap: 10px; }
 .anchors { display: grid; gap: 8px; } .anchor { border-top: 1px solid var(--line); padding-top: 8px; display: grid; gap: 4px; font-size: .84rem; min-width: 0; } .anchor .acts { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; }
 .kindbadge { display: inline-flex; font: 650 .68rem/1 var(--body); padding: 3px 6px; border-radius: 4px; background: var(--sunk); color: var(--muted); }
-.kindbadge.admission, .kindbadge.ingestion { background: var(--accent-soft); color: var(--accent); } .kindbadge.hygiene { background: var(--teal-soft); color: var(--teal); }
+.kindbadge.admission { background: var(--accent-soft); color: var(--accent); } .kindbadge.hygiene { background: var(--teal-soft); color: var(--teal); }
 .sessionswrap { position: relative; min-width: 0; }
 .curdrawer { position: fixed; inset: auto; top: calc(var(--sticky-height) + 8px); right: 8px; bottom: 8px; width: min(460px, calc(100vw - 16px)); z-index: 7; }
 .kv.limits { border-top: 1px dashed var(--line); }

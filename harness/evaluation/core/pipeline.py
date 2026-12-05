@@ -117,8 +117,8 @@ def _knowledge_versions(inputs: RunInputs, facts: HostFacts, *, digests: bool, o
 
 
 def _derive(writer: RecordWriter, inputs: RunInputs, binding: Binding, facts: HostFacts, external: Mapping[str, Any] | None,
-            labels: Mapping[str, object] | None, *, digests: bool, opening_knowledge: tuple[str | None, str | None],
-            world_labels: bool = True) -> dict:
+            *, digests: bool, opening_knowledge: tuple[str | None, str | None],
+            extra_event_deriver=None, extend_metrics=None, extend_facts=None) -> dict:
     knowledge_versions = _knowledge_versions(inputs, facts, digests=digests, opening_knowledge=opening_knowledge)
     steps = writer.steps()
     timeline = build_timeline(steps, writer.readings(), binding)
@@ -127,11 +127,13 @@ def _derive(writer: RecordWriter, inputs: RunInputs, binding: Binding, facts: Ho
         timeline.readings.setdefault(row.seq, {})[READER_CLOCK] = row
     resolve = seq_resolver([(s.seq, s.wall) for s in steps])
     events = [*core_events(timeline, binding), *operation_events(inputs.operations, inputs.end),
-        *host_events(facts, resolve, inputs.memory)]
+        *host_events(facts, resolve, extra_event_deriver=extra_event_deriver)]
     human = frozenset(e['payload'].get('rung') for e in writer.events() if e['source'] == 'human' and e['kind'] == 'milestone')
-    metrics = compute_metrics(timeline, inputs.operations, events, facts, binding, inputs.carry, human, external,
-        inputs.end, manifest_schema=inputs.manifest['schema'], memory_schema=inputs.memory.schema if inputs.memory else None)
-    run = run_facts(inputs.manifest, inputs.host, inputs.actors, labels, world_labels=world_labels)
+    metrics = compute_metrics(timeline, inputs.operations, events, facts, binding, human, external,
+        inputs.end, extend_metrics=extend_metrics)
+    run = run_facts(inputs.manifest, inputs.host, inputs.actors)
+    if extend_facts is not None:
+        extend_facts(run)
     run.update(knowledge_versions)
     writer.replace_run_facts(run)
     writer.replace_host_rows(facts.tool_rows(), facts.request_rows())
@@ -161,8 +163,7 @@ def existing_state(path: Path) -> str | None:
 
 def evaluate(run_dir: Path, binding: Binding, root: Path, memory_store: Path | None = None, replace: bool = False,
              after_seq: int | None = None, *, arm: str | None = None, external: Mapping[str, Any] | None = None,
-             created_wall: float | None = None, state: str = 'final',
-             labels: Mapping[str, object] | None = None) -> Path:
+             created_wall: float | None = None, state: str = 'final') -> Path:
     """Evaluate one run and return its record path.
 
     `state` is `final` (default: after the run ended; input digests are taken) or `live` (the viewer's
@@ -177,18 +178,17 @@ def evaluate(run_dir: Path, binding: Binding, root: Path, memory_store: Path | N
         raise ValueError(f'state must be live or final, not {state!r}')
     inputs = read_run(Path(run_dir), memory_path=memory_store, digests=state == 'final')
     return _evaluate_inputs(inputs, binding, root, memory_store, replace, after_seq, arm=arm,
-        external=external, created_wall=created_wall, state=state, labels=labels,
+        external=external, created_wall=created_wall, state=state,
         opening_knowledge=_read_opening_knowledge(inputs.run_dir, inputs.manifest))
 
 
 def _evaluate_inputs(inputs, binding, root, memory_store, replace, after_seq, *, arm, external,
-                     created_wall, state, labels, opening_knowledge, world_labels=True):
+                     created_wall, state, opening_knowledge, labels=None, build_host_facts=host_facts,
+                     extra_event_deriver=None, extend_metrics=None, extend_facts=None):
     run_dir = inputs.run_dir
     incremental = after_seq is not None
     final = record_path(Path(root), inputs.session, binding.binding_id, binding.binding_version)
-    facts = host_facts(inputs.actors, inputs.host)
-    if arm is not None and labels is None:
-        labels = dict(arm=arm)
+    facts = build_host_facts(inputs.actors, inputs.host)
     base = dict(core_version=CORE_VERSION, binding_id=binding.binding_id, binding_version=binding.binding_version,
         game_time_unit=binding.game_time_unit, run=run_name(run_dir), run_dir=str(run_dir.resolve()),
         session=inputs.session, arm=arm or (labels or {}).get('arm') or (inputs.manifest.get('labels') or {}).get('arm'),
@@ -223,8 +223,9 @@ def _evaluate_inputs(inputs, binding, root, memory_store, replace, after_seq, *,
             known = writer.steps()
             steps, readings = _read_new_steps(inputs, binding, known, facts)
             writer.append_steps(steps, readings)
-            derived = _derive(writer, inputs, binding, facts, external, labels, digests=state == 'final',
-                              opening_knowledge=opening_knowledge, world_labels=world_labels)
+            derived = _derive(writer, inputs, binding, facts, external, digests=state == 'final',
+                              opening_knowledge=opening_knowledge, extra_event_deriver=extra_event_deriver,
+                              extend_metrics=extend_metrics, extend_facts=extend_facts)
             writer.set_metadata(dict(last_seq=inputs.last_seq or 0, inputs=inputs.digests if state == 'final' else {},
                 pending_seqs=[op.seq for op in inputs.operations if op.status == 'pending'], **derived))
     except BaseException:

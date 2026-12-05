@@ -27,10 +27,10 @@ from . import pause
 
 SOURCE_ID = re.compile(r'^[A-Za-z0-9._-]{1,128}$')
 FINDING_KINDS = ('stall', 'long_activity', 'ineffective_repeat', 'handoff', 'death', 'episode', 'run_end', 'custody_stop',
-    'tool_refused', 'memory_write', 'context_eviction')
+    'tool_refused', 'context_eviction')
 PROVENANCE = {'survival': 'derived', 'pace': 'derived', 'stall': 'derived', 'lineage': 'derived', 'handoff': 'derived',
     'run': 'derived', 'mode': 'read', 'needs': 'read', 'ladder': 'read', 'reader': 'read'}
-DERIVED_NAMES = ('memory.retrieved_beyond_carry', 'memory.late_write_share', 'knowledge.reads', 'knowledge.deliveries',
+DERIVED_NAMES = ('knowledge.reads', 'knowledge.deliveries',
     'context.uncovered_cuts', 'source.ancestor_reads')
 HEADLINE = ('survival.game_hours', 'stall.longest', 'stall.count', 'mode.out_of_play_share', 'mode.ui_share',
     'mode.interruption_share', 'pace.routine_seconds_per_decision', 'host.dollars_per_decision', 'host.large_rewrite_share',
