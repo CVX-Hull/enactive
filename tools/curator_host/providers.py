@@ -14,6 +14,7 @@ from decimal import Decimal
 import json
 
 from harness.curator.proxy import IMAGE_TOKENS, Price, Provider, body_token_bound, canonical_bytes, inline_images, response_events, usage_events
+from harness.money import format_usd, parse_provider_usd
 
 PER = Decimal(1_000_000)
 
@@ -139,11 +140,22 @@ def _openrouter_request(request: dict) -> str | None:
 
 
 def _amount(value) -> Decimal | None:
-    if isinstance(value, (Decimal, int)) and not isinstance(value, bool):
-        amount = Decimal(value)
-        if amount.is_finite() and amount >= 0:
-            return amount
-    return None
+    """Parse one provider-reported JSON number once into `Decimal` (`parse_provider_usd`).
+
+    Responses are decoded with `parse_float=Decimal`, so a float or string here is not a provider
+    number; bools, strings, floats, negatives and non-finite values are all rejected as None."""
+    if not isinstance(value, (Decimal, int)):
+        return None
+    try:
+        return parse_provider_usd(value)
+    except ValueError:
+        return None
+
+
+def reported_cost_usd(body: bytes) -> str | None:
+    """`reported_cost` as a canonical USD wire string, or None when the provider reported none."""
+    cost = reported_cost(body)
+    return None if cost is None else format_usd(cost)
 
 
 def reported_cost(body: bytes) -> Decimal | None:

@@ -9,7 +9,7 @@ import threading
 
 import pytest
 
-from harness.curator.proxy import IMAGE_TOKENS, ModelProxy, Price, SseReleaseBudget, body_token_bound, canonical_bytes
+from harness.curator.proxy import IMAGE_TOKENS, ModelProxy, Price, body_token_bound, canonical_bytes, is_sse_semantic_event
 from tools.curator_host.providers import ANTHROPIC, OPENROUTER
 
 
@@ -186,10 +186,10 @@ def upstream():
             thread.join()
 
 
-def stream_proxy(tmp_path, upstream, *, provider=OPENROUTER, admission=None):
+def stream_proxy(tmp_path, upstream, *, provider=OPENROUTER):
     return ModelProxy(provider=provider, upstream=f'http://127.0.0.1:{upstream.server_port}', key='offline',
                       prices={MODEL: Price(Decimal(1), Decimal(1))}, cap_usd=Decimal(1),
-                      ledger=tmp_path, sse_release_budget=admission)
+                      ledger=tmp_path)
 
 
 def send(proxy, port, request):
@@ -271,20 +271,19 @@ def test_billable_rate_limit_can_still_breach_its_reservation(tmp_path, request_
     assert closed['revoked'] and closed['breaches'] == 1
 
 
-def test_proxy_rate_limit_release_cap_per_session_and_admission(tmp_path, request_body, upstream):
-    budget = SseReleaseBudget()
+def test_proxy_rate_limit_release_is_capped_per_session_with_no_admission_counter(tmp_path, request_body, upstream):
+    """The retired lifetime 12/admission counter is gone: each fresh session gets its own two releases."""
     request = dict(request_body, service_tier='flex')
     for number in range(7):
-        proxy = stream_proxy(tmp_path/f'session-{number}', upstream, admission=budget)
+        proxy = stream_proxy(tmp_path/f'session-{number}', upstream)
         try:
             port = proxy.start()
-            for _ in range(2 if number < 6 else 0):
+            for _ in range(2):
                 row = send(proxy, port, request)
                 assert row['provider_refused'] and Decimal(row['charged']) == 0 and not proxy.revoked
-            if number in (0, 6):
-                row = send(proxy, port, request)
-                assert not row['provider_refused'] and Decimal(row['charged']) == Decimal(row['reserved']) > 0
-                assert proxy.revoked
+            row = send(proxy, port, request)
+            assert not row['provider_refused'] and Decimal(row['charged']) == Decimal(row['reserved']) > 0
+            assert proxy.revoked
         finally:
             assert proxy.close()['settled']
 
@@ -301,16 +300,34 @@ def test_proxy_rate_limit_release_leaves_prior_revocation_latched(tmp_path, requ
     assert closed['settled'] and closed['revoked'] and not closed['breaches']
 
 
-def test_sse_accounting_exception_never_draws_from_release_budget(tmp_path, request_body, upstream):
+def test_sse_accounting_exception_never_releases(tmp_path, request_body, upstream):
     def broken_decoder(_body):
         raise ValueError('cannot account for this response')
 
     provider = replace(OPENROUTER, response_error=broken_decoder)
-    admission = SseReleaseBudget(used=11)
-    proxy = stream_proxy(tmp_path/'broken', upstream, provider=provider, admission=admission)
+    proxy = stream_proxy(tmp_path/'broken', upstream, provider=provider)
     try:
         row = send(proxy, proxy.start(), dict(request_body, service_tier='flex'))
     finally:
         assert proxy.close()['revoked']
     assert row['accounting_error'] == 'ValueError' and not row['provider_refused']
-    assert row['charged'] == row['reserved'] and admission.take()
+    assert row['charged'] == row['reserved']
+
+
+@pytest.mark.parametrize('line,semantic', [
+    (b'data: {"choices":[]}\n', True), (b'event: error\n', True), (b'data: [DONE]', True),
+    (b': OPENROUTER PROCESSING\n', False), (b':\n', False), (b': ping\r\n', False), (b'\n', False), (b'\r\n', False),
+    (b'', False), (b'   \n', False),
+])
+def test_sse_keepalive_and_blank_lines_are_not_semantic_progress(line, semantic):
+    assert is_sse_semantic_event(line) is semantic
+
+
+def test_close_snapshot_money_is_canonical_plain_decimal(tmp_path):
+    from harness.money import is_canonical_usd
+    proxy = _proxy(tmp_path, cap='1')
+    proxy.spent = Decimal('1E-7')
+    proxy.reserved = Decimal('2.50')
+    closed = proxy.close()
+    assert closed['spent_snapshot_usd'] == '0.0000001' and closed['pending_reserved_usd'] == '2.5'
+    assert all(is_canonical_usd(closed[key]) for key in ('spent_snapshot_usd', 'pending_reserved_usd'))

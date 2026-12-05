@@ -26,7 +26,9 @@ The dollar cap is enforced by reservation:
 - **Release proven refusals.** An HTTP error without usage releases its reservation after
   clean transport and accounting, regardless of content type. An identity-encoded Flex
   HTTP 200 SSE response can also release its reservation when the adapter certifies a
-  zero-output rate limit, within the session and admission limits.
+  zero-output rate limit, within the per-session limit. The retired lifetime per-admission release
+  counter is replaced by the spend broker's header, semantic-idle and absolute deadlines and its
+  persisted failure-loop rate breaker (`tools/spend_broker.py`).
 - **Fail closed.** Every other response without usage keeps the whole reservation: a 200, a
   stream cut after it began, a timeout and a transport failure. A 200 without usage or a proven
   refusal revokes the token. A charge above its reservation is a breach and revokes.
@@ -56,13 +58,14 @@ import threading
 import time
 from urllib.parse import urlsplit
 
+from harness.money import format_usd
+
 MAX_BODY = 8 << 20
 MAX_RESPONSE = 32 << 20
 READ_TIMEOUT = 30
 CLOSE_TIMEOUT = 5.0
 MAX_CONCURRENT = 8
 SSE_RELEASES_PER_SESSION = 2
-SSE_RELEASES_PER_ADMISSION = 12
 # Headers every provider receives from the host; `Provider.forward_headers` adds its own.
 FORWARD_HEADERS = frozenset({'content-type', 'accept', 'user-agent'})
 
@@ -237,6 +240,13 @@ def inline_images(request: object):
             stack.extend(v for k, v in item.items() if k not in OPAQUE)
 
 
+def is_sse_semantic_event(line: bytes) -> bool:
+    """True when one SSE line is real progress. Blank lines and `:` comment/keepalive lines are not,
+    so a stalled provider cannot hold a window open by pinging."""
+    line = line.strip(b'\r\n')
+    return bool(line.strip()) and not line.startswith(b':')
+
+
 def body_token_bound(_model: str, body: bytes, request: object) -> int:
     return len(body) + sum(IMAGE_TOKENS - len(data) for data in inline_images(request))
 
@@ -322,28 +332,13 @@ def usage_events(body: bytes):
                 break
 
 
-class SseReleaseBudget:
-    """Shared between the proxies of one admission, including hygiene."""
-
-    def __init__(self, used: int = 0):
-        self._remaining = max(0, SSE_RELEASES_PER_ADMISSION - used)
-        self._lock = threading.Lock()
-
-    def take(self) -> bool:
-        with self._lock:
-            if self._remaining <= 0:
-                return False
-            self._remaining -= 1
-            return True
-
-
 class ModelProxy:
     """One proxy per session. `upstream` is the provider base URL (https in use; http only in tests)."""
 
     def __init__(self, *, provider: Provider, upstream: str, key: str, prices: dict[str, Price],
                  cap_usd: Decimal, ledger: Path, max_output_tokens: int = 64_000,
                  betas: frozenset[str] = frozenset(), routing: dict | None = None,
-                 upstream_timeout: float = 960.0, sse_release_budget: SseReleaseBudget | None = None):
+                 upstream_timeout: float = 960.0):
         parts = urlsplit(upstream)
         if parts.scheme not in ('https', 'http') or not parts.hostname or parts.path not in ('', '/'):
             raise ValueError('Upstream must be a bare http(s) origin')
@@ -367,7 +362,6 @@ class ModelProxy:
         self.revoked = False
         self.breaches = 0
         self._lock = threading.Lock()
-        self._sse_release_budget = sse_release_budget if sse_release_budget is not None else SseReleaseBudget()
         self._sse_releases = 0
         self._settled_prefix: tuple[int, list[bytes], bytes] | None = None
         self._ledger_lock = threading.Lock()  # blocked disk I/O must not prevent bounded accounting shutdown
@@ -430,7 +424,7 @@ class ModelProxy:
         with self._lock:
             sse_released = (sse_refusal and actual is None and usage is None and error is None
                             and accounting_error is None and settlement_error is None
-                            and self._sse_releases < SSE_RELEASES_PER_SESSION and self._sse_release_budget.take())
+                            and self._sse_releases < SSE_RELEASES_PER_SESSION)
             if sse_released:
                 self._sse_releases += 1
             charge = reservation if actual is None else actual
@@ -703,6 +697,6 @@ class ModelProxy:
         with self._condition:
             idle = self._condition.wait_for(lambda: self._active == 0, timeout=CLOSE_TIMEOUT)
             return dict(schema='curator-proxy-close/1', settled=idle and self.reserved == 0 and self._receipt_error is None,
-                        unsettled_requests=self._active, pending_reserved_usd=str(self.reserved),
-                        spent_snapshot_usd=str(self.spent), revoked=self.revoked, breaches=self.breaches,
+                        unsettled_requests=self._active, pending_reserved_usd=format_usd(self.reserved),
+                        spent_snapshot_usd=format_usd(self.spent), revoked=self.revoked, breaches=self.breaches,
                         receipt_error=self._receipt_error)

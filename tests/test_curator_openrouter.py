@@ -14,7 +14,7 @@ import threading
 import pytest
 
 from harness.curator.proxy import IMAGE_TOKENS, ModelProxy, Price, body_token_bound, refusal
-from tools.curator_host.providers import ANTHROPIC, OPENROUTER, PNG_960X640_PREFIX, TERRA, TERRA_FRAME_TOKENS, reported_cost
+from tools.curator_host.providers import ANTHROPIC, OPENROUTER, PNG_960X640_PREFIX, TERRA, TERRA_FRAME_TOKENS, reported_cost, reported_cost_usd
 
 ROUTE = '/api/v1/chat/completions'
 MODEL = 'vendor/model-a'
@@ -714,3 +714,26 @@ def test_flex_tier_and_prefix_mode_are_recorded(tmp_path):
         assert [row['reservation_mode'] for row in (first, second)] == ['full-bound', 'prefix-suffix']
         assert Decimal(second['reserved']) < Decimal(first['reserved'])
         assert second['requested_service_tier'] == second['applied_service_tier'] == 'flex'
+
+
+def usage_event(cost):
+    return b'data: {"usage":{"prompt_tokens":1,"completion_tokens":1,"cost":' + cost + b'}}\n\n'
+
+
+@pytest.mark.parametrize('cost,expected', [(b'0', '0'), (b'0.0', '0'), (b'0.025', '0.025'), (b'12.50', '12.5'),
+                                           (b'1E-7', '0.0000001'), (b'10', '10'), (b'null', None)])
+def test_provider_costs_are_parsed_once_into_decimal_and_emitted_as_canonical_usd(cost, expected):
+    assert reported_cost_usd(usage_event(cost)) == expected
+    if expected is not None:
+        assert isinstance(reported_cost(usage_event(cost)), Decimal)
+
+
+@pytest.mark.parametrize('cost', [b'"0.5"', b'"0\\n"', b'-1', b'true', b'[]', b'{}', b'"1e-3"'])
+def test_non_numeric_negative_or_boolean_provider_costs_are_rejected(cost):
+    with pytest.raises(ValueError):
+        reported_cost(usage_event(cost))
+
+
+def test_provider_costs_do_not_accumulate_float_drift():
+    total = sum((reported_cost(usage_event(b'0.1')) for _ in range(10)), Decimal(0))
+    assert total == Decimal(1) and reported_cost_usd(usage_event(b'0.30000000000000004')) == '0.30000000000000004'
