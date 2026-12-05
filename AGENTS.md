@@ -39,10 +39,10 @@ Explorers/reviewers never send game inputs.
   document existing coupling rather than claiming unqualified portability.
 - Follow S-MIGRATION: one current contract; migrate every caller and persisted format
   together, remove old paths, and reject unsupported versions. Versioning exists only
-  for read-only historical data inspection, isolated from live paths; no other legacy
+  for read-only historical-data inspection, isolated from live paths; no other legacy
   paths or non-git versioning. Judge every design and change on technical suitability,
-  elegance and actual requirements, never legacy continuity or change size
-  (`S-MIGRATION`, `P-CHANGE`).
+  elegance and actual requirements—never legacy continuity or change size unless the
+  owner explicitly asks for them (`S-MIGRATION`, `P-CHANGE`).
 - New dependencies, saves, caches and outputs stay project-local or in explicitly
   recorded owned temporary builds. No global installs/profiles/application changes.
 - Verify public commit identities and full messages, including co-author trailers,

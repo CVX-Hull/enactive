@@ -57,10 +57,12 @@ supported save procedures; do not edit saves or remove authentic engine behavior
 
 **Review.** Every affected PR identifies the old and new contracts, the migrated callers
 and data, the removed paths and the rejection tests, or explains why no migration
-applies. Review rejects a justification from legacy continuity, change size or archive
-churn, an unversioned shape hack and any compatibility path outside isolated
-historical-data reading (`C-REVIEW`, `R-TECH-DEBT`). Existing version guards, schemas and
-negative tests enforce known boundaries; no static control proves the absence of
-unlisted compatibility paths across all code.
+applies. Review enforces the three principles above (`P-CHANGE`): it rejects any
+justification from legacy continuity, change size, schema-bump avoidance or archive
+churn unless the owner explicitly asked for it, any unversioned shape hack, and any
+compatibility path outside isolated read-only historical-data reading (`C-REVIEW`,
+`R-TECH-DEBT`). Existing version guards, schemas and negative tests enforce known
+boundaries; no static control proves the absence of unlisted compatibility paths across
+all code.
 
 [Standards index](../engineering.md).

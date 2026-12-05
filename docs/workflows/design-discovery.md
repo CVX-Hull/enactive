@@ -35,9 +35,9 @@ lead's thread stays focused on synthesis and trade-offs:
 3. **Cross-family independent architectural critique.** Start clean-context explorers
    from distinct model families (`tools/delegate.py --role explorer`) on the same scoped
    questions, testing portability (`P-GENERALITY`), latency/hot-path budgets and
-   migration boundaries (`S-MIGRATION`). Options are judged on technical suitability,
-   elegance and actual requirements; legacy continuity, archive churn and change size
-   are not criteria unless the owner asked for them.
+   migration boundaries ([S-MIGRATION](../standards/migration.md), including its third
+   principle on judging options purely by technical suitability, elegance and actual
+   requirements unless the owner explicitly asks otherwise).
 
 **Contingent follow-up (Round 2).** When initial discovery exposes a sharp disagreement
 between model families, an unverified empirical assumption (such as uninspected frames
@@ -47,10 +47,8 @@ disagreements silently.
 
 Synthesize findings concisely for the owner: separate directly verified facts from
 inferences, highlight negative results, state concrete trade-offs where options
-diverge, and recommend one option per open choice, ranked purely on technical
-suitability, elegance and actual requirements. Never rank an option by legacy
-continuity, archive churn or smaller change size unless the owner explicitly asked
-for it ([S-MIGRATION](../standards/migration.md)).
+diverge, and recommend one option per open choice under the same
+[S-MIGRATION](../standards/migration.md) selection rule.
 
 ## 2. Owner-decision settlement
 
