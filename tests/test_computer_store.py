@@ -40,7 +40,7 @@ def begin(store, n, *, created=100):
     operation = dict(schema=OPERATION_SCHEMA, operation_id=f'{n:032x}', session=SESSION,
                      actor_id=ACTOR, kind='observe', created_wall=created, receipts=[], source=None,
                      storage=store.storage, reason='', handoff=None)
-    operation['seq'] = store.begin(operation, [], deadline=500.)
+    operation['seq'] = store.begin(operation, [], 0, deadline=500.)
     return operation
 
 

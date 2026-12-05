@@ -104,6 +104,9 @@ def test_activation_compares_all_claim_fields(lineage_run):
     assert lineage.activate_launch_claim(SESSION, CLAIM, MANIFEST)['started_wall'] == 42.0
 
 
+DEAD = lambda: False  # noqa: E731
+
+
 class SimulatedCrash(RuntimeError):
     pass
 
@@ -121,17 +124,17 @@ def test_starting_recovery_before_and_after_watch_start(lineage_run, monkeypatch
     if hook == 'after_starting_hook':
         leftover = run / '.watch-start.json.orphan.tmp'
         leftover.touch()
-        assert lineage.recover_pre_spawn_claim(run) == {'action': 'cleared_starting_no_watch_start'}
+        assert lineage.recover_pre_spawn_claim(run, processes_alive_fn=DEAD) == {'action': 'cleared_starting_no_watch_start'}
         assert not leftover.exists()
         assert not (run / 'watch-terminal.json').exists()
     else:
         with monkeypatch.context() as patch:
             patch.setattr(lineage, '_write_head', lambda _: crash())
             with pytest.raises(SimulatedCrash):
-                lineage.recover_pre_spawn_claim(run)
+                lineage.recover_pre_spawn_claim(run, processes_alive_fn=DEAD)
         raw = (run / 'watch-terminal.json').read_bytes()
         assert lineage.read()[0]['claim']['state'] == 'starting'
-        assert lineage.recover_pre_spawn_claim(run) == {'action': 'cancelled_starting'}
+        assert lineage.recover_pre_spawn_claim(run, processes_alive_fn=DEAD) == {'action': 'cancelled_starting'}
         assert (run / 'watch-terminal.json').read_bytes() == raw
         terminal, receipt = verify_watch_terminal_on_disk(run)
         assert terminal['reason'] == 'supervisor-crashed-starting'
@@ -156,8 +159,33 @@ def test_active_pre_spawn_recovery_writes_terminal_before_releasing(lineage_run,
     assert terminal['pause_requested'] is False
     assert receipt is None
     assert lineage.read()[0]['claim']['state'] == 'active'
-    assert lineage.recover_pre_spawn_claim(run) == {'action': 'failed_pre_actor'}
+    assert lineage.recover_pre_spawn_claim(run, processes_alive_fn=DEAD) == {'action': 'failed_pre_actor'}
     assert lineage.read()[0]['claim'] is None
+
+
+def test_recovery_requires_a_liveness_proof_and_refuses_a_live_supervisor(lineage_run):
+    lineage, run = lineage_run
+    launch(lineage, run)
+    with pytest.raises(TypeError):
+        lineage.recover_pre_spawn_claim(run)
+    with heads.hold_supervisor_live(run):
+        assert heads.supervisor_live(run)
+        with pytest.raises(ValueError, match='may be running'):
+            lineage.recover_pre_spawn_claim(run, processes_alive_fn=DEAD)
+        assert lineage.read()[0]['claim']['state'] == 'active'
+        assert not (run / 'watch-terminal.json').exists()
+    assert not heads.supervisor_live(run)
+    assert lineage.recover_pre_spawn_claim(run, processes_alive_fn=DEAD) == {'action': 'failed_pre_actor'}
+
+
+def test_notes_require_the_expected_pinned_inputs_digest(lineage_run):
+    lineage, run = lineage_run
+    launch(lineage, run)
+    without = {key: value for key, value in NOTES.items() if key != 'expected_pinned_inputs_sha256'}
+    with pytest.raises(TypeError):
+        lineage.publish_operational_notes(**without)
+    with pytest.raises(ValueError, match='pinned inputs'):
+        lineage.publish_operational_notes(**(NOTES | dict(expected_pinned_inputs_sha256='3' * 64)))
 
 
 @pytest.mark.parametrize('artifact', ['session.sqlite3', 'actors/actor-10', 'pause-requested.json', 'receipt.json'])
@@ -176,7 +204,7 @@ def test_recovery_keeps_ambiguous_launch_fenced(lineage_run, artifact, starting)
         evidence.touch()
     before = lineage.read()
     with pytest.raises(ValueError, match='recovery refused'):
-        lineage.recover_pre_spawn_claim(run)
+        lineage.recover_pre_spawn_claim(run, processes_alive_fn=DEAD)
     assert lineage.read() == before
     assert not (run / 'watch-terminal.json').exists()
 
@@ -235,7 +263,7 @@ def test_only_zero_actor_failure_can_abandon(lineage_run, outcome):
         with pytest.raises(ValueError, match='failed_pre_actor'):
             lineage.abandon_pre_actor(run)
         with pytest.raises(ValueError, match='failed_pre_actor'):
-            lineage.recover_pre_spawn_claim(run)
+            lineage.recover_pre_spawn_claim(run, processes_alive_fn=DEAD)
         assert lineage.read()[0]['claim']['state'] == 'active'
 
 
@@ -256,7 +284,7 @@ def test_emergency_pause_persists_and_never_releases_claim(lineage_run, starting
         lambda: reopened.begin_launch_claim('7' * 32, MANIFEST),
         lambda: reopened.advance_on_closeout(run, **CLOSEOUT),
         lambda: reopened.abandon_pre_actor(run),
-        lambda: reopened.recover_pre_spawn_claim(run),
+        lambda: reopened.recover_pre_spawn_claim(run, processes_alive_fn=DEAD),
         lambda: reopened.publish_operational_notes(**NOTES),
     ):
         with pytest.raises(ValueError, match='paused_terminal'):

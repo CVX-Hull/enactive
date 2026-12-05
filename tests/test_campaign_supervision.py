@@ -21,9 +21,10 @@ from harness.watch_terminal import (
 )
 from tests.test_campaign_run import CAPS, CLAIM, COMMIT, SESSION, package
 from tools import campaign_supervision as guard
+from tools import campaign_resume as resume
 from tools.campaign_resume import atomic_sidecar
 from tools.campaign_watch import gateway
-from tools.lineage_head import Lineage
+from tools.lineage_head import Lineage, supervisor_live
 
 
 def _clean(directory):
@@ -226,18 +227,19 @@ def test_supervised_direct_pause_uses_shared_arbiter_and_private_fence_applies_o
         watch.join(2)
 
 
-@pytest.mark.parametrize('phase', ['sealing', 'planned-drain', 'relay-and-marker-failure', 'receiptless', 'clean'])
+@pytest.mark.parametrize('phase', ['sealing', 'planned-drain', 'relay-and-marker-failure', 'receiptless', 'clean', 'clean-fsync-failure'])
 def test_supervision_reaps_before_paused_terminal_and_binds_the_final_receipt(tmp_path, monkeypatch, phase):
     curator = dict(arm='terra', schema='curator-runner-config/4',
                    knowledge_root=str(tmp_path / '.runtime/knowledge/fixture'))
-    run, profile = package(tmp_path, curator=curator if phase in ('planned-drain', 'clean') else None)
+    run, profile = package(tmp_path, curator=curator if phase in ('planned-drain', 'clean', 'clean-fsync-failure') else None)
     digest = file_sha256(run / 'manifest.json')
     lineage = Lineage(tmp_path / '.runtime', profile['lineage']['key'])
     caps = CAPS | {'curator': CAPS['player'], 'sleep': CAPS['player']}
     broker = SimpleNamespace(revoke_all=Mock(), shutdown=Mock(), _thread=SimpleNamespace(is_alive=lambda: True))
     addr_ready, child_sealed, relay_failed = [threading.Event() for _ in range(3)]
     children = {}
-    clean = phase in ('planned-drain', 'clean')
+    clean = phase in ('planned-drain', 'clean', 'clean-fsync-failure')
+    finishing = phase in ('clean', 'clean-fsync-failure')
     expected = 'orderly_stop' if clean else 'interrupted'
     receipt = dict(schema='campaign-receipt/9', session=SESSION, manifest_sha256=digest, outcome=expected,
         custody=dict(native_absence_verified=True, normal_native_exit_zero=True, deciding_hosts_quiescent=True,
@@ -306,6 +308,7 @@ time.sleep(float(sys.argv[2]))
 
     def popen(argv, **kwargs):
         active, _ = lineage.read()
+        assert supervisor_live(run)
         assert active['claim']['state'] == 'active' and broker.shutdown.call_count == 0
         read_watch_start(run, expected_session=SESSION, expected_claim_id=CLAIM, expected_manifest_sha256=digest)
         if 'tools.campaign_run' in argv:
@@ -317,7 +320,7 @@ time.sleep(float(sys.argv[2]))
             name = 'custodian'
         elif 'tools.curator_host.live_runner' in argv:
             assert kwargs['env']['ENACTIVE_CURATOR_BROKER_URL'] == caps['curator']
-            command = [sys.executable, '-c', runner_code, str(run), '.75' if phase == 'clean' else '7']
+            command = [sys.executable, '-c', runner_code, str(run), '.75' if finishing else '7']
             name = 'curator'
         else:
             return subprocess.Popen([sys.executable, '-c', 'pass'], **kwargs)
@@ -349,19 +352,38 @@ time.sleep(float(sys.argv[2]))
             time.sleep(.01)
         assert expected_file.exists() and not (run / WATCH_TERMINAL_FILE).exists()
         assert broker.shutdown.call_count == 0
-        if clean:
+        if finishing:
             children['custodian'].wait(timeout=2)
             assert children['curator'].poll() is None
         return _pause_http(port, 'loop')
 
+    if phase == 'clean-fsync-failure':
+        def fail_directory_sync(_directory):
+            raise OSError('injected directory fsync failure')
+
+        monkeypatch.setattr(guard, 'sync_directory', fail_directory_sync)
+        with pytest.raises(OSError, match='injected directory fsync failure'):
+            guard.run_supervised(run, popen=popen, viewer_port=lambda: 12345)
+        assert not supervisor_live(run)
+        assert lineage.read()[0]['claim']['state'] == 'active'
+        assert not (run / 'private' / 'sleep-broker-url').exists()
+        broker.shutdown.assert_called_once()
+        recovered = resume.advance_deferred_cli(run, root=tmp_path)
+        assert recovered['action'] == 'advanced'
+        head = lineage.read()[0]
+        assert head['claim'] is None and head['checkpoint']['session'] == SESSION
+        assert resume.advance_deferred_cli(run, root=tmp_path) == dict(
+            action='already_advanced', checkpoint_sha256=head['checkpoint_sha256'])
+        return
     with ThreadPoolExecutor() as pool:
-        pause = None if phase == 'clean' else pool.submit(request_pause)
+        pause = None if finishing else pool.submit(request_pause)
         terminal = guard.run_supervised(run, popen=popen, viewer_port=lambda: 12345)
         if pause is not None:
             assert pause.result(5)[0] == 200
     bound_terminal, bound_receipt = verify_watch_terminal_on_disk(run)
     assert bound_terminal == terminal and bound_receipt == (None if phase == 'receiptless' else receipt)
     broker.shutdown.assert_called_once()
+    assert not supervisor_live(run)
     if phase == 'clean':
         assert terminal['outcome'] == 'orderly_stop'
         assert lineage.read()[0]['claim'] is None
@@ -370,3 +392,47 @@ time.sleep(float(sys.argv[2]))
         broker.revoke_all.assert_called_once()
         assert terminal['outcome'] == 'paused' and terminal['reason'] == 'loop'
         assert lineage.read()[0]['claim']['state'] == 'paused_terminal'
+
+
+def test_unexpected_exception_still_cleans_up_and_releases_the_supervisor_lock(tmp_path, monkeypatch):
+    run, profile = package(tmp_path)
+    lineage = Lineage(tmp_path / '.runtime', profile['lineage']['key'])
+    broker = SimpleNamespace(revoke_all=Mock(), shutdown=Mock(), _thread=SimpleNamespace(is_alive=lambda: True))
+    monkeypatch.setattr(guard, 'ROOT', tmp_path)
+    monkeypatch.setattr(guard, 'read_lineage_config', lambda _: lineage.read_config())
+    monkeypatch.setattr(guard, 'preflight', lambda _: (profile, {}, {}))
+    monkeypatch.setattr(guard, '_broker', lambda *_: (broker, CAPS | {'sleep': CAPS['player']}, time.time() + 1000))
+
+    def broken_gateway(*_args, **_kwargs):
+        raise AttributeError('unexpected fixture failure')
+
+    monkeypatch.setattr(guard, 'watch_gateway', broken_gateway)
+    terminal = guard.run_supervised(run, popen=Mock(), viewer_port=lambda: 12345)
+    assert terminal['outcome'] == 'failed_pre_actor' and 'AttributeError' in terminal['reason']
+    broker.shutdown.assert_called_once()
+    assert not supervisor_live(run)
+    assert not (run / 'private' / 'sleep-broker-url').exists()
+
+
+def test_close_out_waits_briefly_for_the_game_lock(tmp_path):
+    lineage = Lineage(tmp_path / '.runtime', 'survivor')
+    holding, release = threading.Event(), threading.Event()
+
+    def hold():
+        with lineage.game_locked():
+            holding.set()
+            release.wait(3)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    try:
+        assert holding.wait(1)
+        with pytest.raises(ValueError, match='holds the lock'):
+            with lineage.game_locked():
+                pass
+        threading.Timer(.3, release.set).start()
+        with lineage.game_locked(timeout=3):
+            assert release.is_set()
+    finally:
+        release.set()
+        holder.join(2)

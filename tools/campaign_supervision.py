@@ -32,17 +32,17 @@ from harness.watch_terminal import (
     verify_watch_terminal_on_disk,
 )
 from tools.campaign_package import ROOT, RUNNER_DIRECTORY, SAVE_MANIFEST, preflight, read_lineage_config
-from tools.campaign_resume import atomic_sidecar
+from tools.campaign_resume import atomic_sidecar, checkpoint_board
 from tools.campaign_watch import UNSPECIFIED, gateway as watch_gateway
-from tools.lineage_head import Lineage
+from tools.lineage_head import Lineage, hold_supervisor_live
 from tools.spend_authorization import Ledger
 from tools.curator_host.providers import player_provider_spec
 from tools.spend_broker import ProviderRoute, SpendBroker
-from tools.player_working_state import MAX_COMMIT_BYTES, read_board_commit
 
 CREDENTIALS = ROOT / '.runtime' / 'credentials.json'
 PAUSE_REPLY_SECONDS = 1.5
 REAP_GRACE_SECONDS = 15.0
+GAME_LOCK_WAIT_SECONDS = 5.0
 
 
 def credential(name: str, *, environ=os.environ, mapping: Path = CREDENTIALS, run=subprocess.run) -> str | None:
@@ -304,36 +304,14 @@ def _planned(receipt, child, directory):
             and driver['settled_through'] == seal['settled_through'] and file_sha256(index) == driver['actor_index_sha256'])
 
 
-def _checkpoint_board(lineage, directory, session, driver):
-    """Keep a content-addressed Board commit available to the next session."""
-    tip = driver['board_tip']
-    if tip is None:
-        head, _ = lineage.read()
-        return head['checkpoint']['board_commit'] if head['checkpoint'] else None
-    source = directory / 'working-state-commits' / f'v{tip["ordinal"]}.json'
-    read_board_commit(source, session=session, tip=tip)
-    with source.open('rb') as stream:
-        raw = stream.read(MAX_COMMIT_BYTES + 1)
-    identity = tip['commit_sha256']
-
-    if hashlib.sha256(raw).hexdigest() != identity:
-        raise ValueError('Board commit changed during close-out')
-    parent = lineage.path / 'board-commits'
-    parent.mkdir(mode=0o700, exist_ok=True)
-    if parent.is_symlink():
-        raise ValueError('Lineage Board commit directory must be canonical')
-    sync_directory(lineage.path)
-    target = parent / f'{identity}.json'
-    try:
-        atomic_sidecar(target, raw, durable=True)
-    except FileExistsError:
-        if target.is_symlink() or file_sha256(target) != identity:
-            raise ValueError('Existing lineage Board commit differs from its digest')
-        sync_directory(parent)
-    return identity
+def run_supervised(directory: Path, **options) -> dict:
+    """Supervise one campaign while holding the run's lifetime lock, so recovery cannot race it."""
+    directory = directory.resolve(strict=True)
+    with hold_supervisor_live(directory):
+        return _supervise(directory, **options)
 
 
-def run_supervised(directory: Path, *, runs: Path | None = None, popen=subprocess.Popen,
+def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Popen,
                    clock=time, viewer_port: Callable[[], int] = free_loopback_port, curator_results=(),
                    curator_sessions=(), curator_drafts=(), curator_runner: Path | None = None) -> dict:
     directory = directory.resolve(strict=True)
@@ -471,7 +449,7 @@ def run_supervised(directory: Path, *, runs: Path | None = None, popen=subproces
                     if interrupted.is_set():
                         arbiter.request(UNSPECIFIED)
                         break
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+    except Exception as exc:
         reason = f'{type(exc).__name__}: {str(exc)[:240]}'
         _terminate(child)
     paused_recorded = False
@@ -511,8 +489,8 @@ def run_supervised(directory: Path, *, runs: Path | None = None, popen=subproces
                 _, bound = verify_watch_terminal_on_disk(directory, expected_session=profile['session'],
                     expected_claim_id=profile['lineage']['claim_id'], expected_manifest_sha256=digest)
                 driver = read_json(directory / 'driver.json', 262144)
-                with lineage.game_locked():
-                    board_commit = _checkpoint_board(lineage, directory, profile['session'], driver)
+                with lineage.game_locked(timeout=GAME_LOCK_WAIT_SECONDS):
+                    board_commit = checkpoint_board(lineage, directory, profile['session'], driver)
                     lineage.advance_on_closeout(directory, closeout_sha256=file_sha256(directory / WATCH_TERMINAL_FILE),
                         save_manifest_sha256=bound['save_evidence_ref']['sha256'], board_commit=board_commit)
         if arbiter.won():

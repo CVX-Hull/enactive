@@ -34,7 +34,7 @@ def running(tmp_path):
 def test_finish_up_is_canonical_durable_and_first_cause_wins(tmp_path, running):
     with ThreadPoolExecutor(max_workers=2) as pool:
         requests = list(pool.map(
-            lambda reason: resume.request_stop(running, reason, root=tmp_path), ('first', 'second'),
+            lambda reason: resume.request_finish_up_cli(running, reason, root=tmp_path), ('first', 'second'),
         ))
     path = running / FINISH_UP_REQUEST
     request = read(path)
@@ -80,7 +80,7 @@ def test_finish_up_refuses_symlink_package_and_exposes_cli(tmp_path, running, ca
         resume.request_finish_up_cli(alias, root=tmp_path)
     publish = resume.request_finish_up_cli
     monkeypatch.setattr(resume, 'request_finish_up_cli', lambda *args: publish(*args, root=tmp_path))
-    assert resume.main(['request_finish_up', '--run', str(running), '--reason', 'Wrap up']) == 0
+    assert resume.main(['request-finish-up', '--run', str(running), '--reason', 'Wrap up']) == 0
     assert json.loads(capsys.readouterr().out)['reason'] == 'Wrap up'
 
 
@@ -183,3 +183,82 @@ def test_fingerprint_preserves_receipt_binding_and_refuses_changed_or_linked_sav
     with pytest.raises(OSError):
         resume.verify_userdir_fingerprint(path, userdir, root=tmp_path)
     assert os.stat(path).st_mode & 0o777 == 0o600
+
+
+def sealed_with_driver(run, outcome='orderly_stop'):
+    manifest_sha256 = file_sha256(run / 'manifest.json')
+    put(run / 'driver.json', dict(schema='player-driver/9', session=SESSION, board_tip=None))
+    put(run / 'receipt.json', dict(
+        schema=RECEIPT_SCHEMA, session=SESSION, manifest_sha256=manifest_sha256,
+        driver_ref=dict(ref='driver.json', sha256=file_sha256(run / 'driver.json')),
+        save_evidence_ref=dict(ref='save-manifest.jsonl', sha256='e' * 64)))
+    put(run / 'watch-terminal.json', dict(
+        schema=WATCH_TERMINAL_SCHEMA, session=SESSION, claim_id=CLAIM, manifest_sha256=manifest_sha256,
+        outcome=outcome, ended_at=10.0, receipt_sha256=file_sha256(run / 'receipt.json'),
+        receipt_ref='receipt.json', pause_requested=False, reason=None))
+
+
+def test_advance_cli_completes_a_deferred_advancement_and_is_idempotent(tmp_path, launched, capsys):
+    lineage, run = launched
+    with pytest.raises(FileNotFoundError):
+        resume.advance_deferred_cli(run, root=tmp_path)
+    sealed_with_driver(run)
+    first = resume.advance_deferred_cli(run, root=tmp_path)
+    head, _ = lineage.read()
+    assert first == dict(action='advanced', checkpoint_sha256=head['checkpoint_sha256'])
+    assert head['claim'] is None and head['checkpoint']['session'] == SESSION
+    assert head['checkpoint']['save_manifest_sha256'] == 'e' * 64
+    assert resume.advance_deferred_cli(run, root=tmp_path) == dict(
+        action='already_advanced', checkpoint_sha256=head['checkpoint_sha256'])
+    assert lineage.read()[0] == head
+
+
+def test_advance_cli_refuses_ineligible_terminal_and_exposes_command(tmp_path, launched, monkeypatch, capsys):
+    lineage, run = launched
+    sealed_with_driver(run, 'failed_post_actor')
+    with pytest.raises(ValueError, match='Cannot advance'):
+        resume.advance_deferred_cli(run, root=tmp_path)
+    assert lineage.read()[0]['claim']['state'] == 'active'
+    sealed_with_driver(run)
+    publish = resume.advance_deferred_cli
+    monkeypatch.setattr(resume, 'advance_deferred_cli', lambda *args: publish(*args, root=tmp_path))
+    assert resume.main(['advance', '--run', str(run)]) == 0
+    assert json.loads(capsys.readouterr().out)['action'] == 'advanced'
+
+
+def test_recover_cli_clears_pre_spawn_active_claim_but_not_a_live_supervisor(tmp_path, launched):
+    lineage, run = launched
+    with lineage_head.hold_supervisor_live(run):
+        with pytest.raises(ValueError, match='may be running'):
+            resume.recover_pre_spawn_cli(run, root=tmp_path)
+    assert lineage.read()[0]['claim']['state'] == 'active'
+    assert resume.recover_pre_spawn_cli(run, root=tmp_path) == {'action': 'failed_pre_actor'}
+    assert lineage.read()[0]['claim'] is None
+
+
+def test_recover_cli_clears_starting_claim_and_refuses_a_listening_port(tmp_path):
+    import socket
+
+    lineage = lineage_head.Lineage(tmp_path / '.runtime', 'survivor')
+    config_sha256 = lineage.write_config(config(lineage.key))
+    run = tmp_path / resume.SESSIONS / 'starting'
+    put(run / 'manifest.json', dict(
+        schema='campaign-run/17', session=SESSION, lineage=dict(
+            key=lineage.key, claim_id=CLAIM, config_sha256=config_sha256, parent_checkpoint_sha256=None)))
+
+    def crash():
+        raise RuntimeError('simulated supervisor crash')
+
+    with pytest.raises(RuntimeError):
+        lineage.launch_start_two_phase(
+            run, session=SESSION, claim_id=CLAIM, manifest_sha256=file_sha256(run / 'manifest.json'),
+            viewer_port=None, source_commit='f' * 40, after_watch_start_hook=crash)
+    assert lineage.read()[0]['claim']['state'] == 'starting'
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1', 0))
+        listener.listen()
+        manifest = read(run / 'manifest.json') | dict(port=listener.getsockname()[1])
+        assert resume._pre_spawn_processes_alive(run, manifest) is True
+    assert resume._pre_spawn_processes_alive(run, manifest) is False
+    assert resume.recover_pre_spawn_cli(run, root=tmp_path) == {'action': 'cancelled_starting'}
+    assert lineage.read()[0]['claim'] is None

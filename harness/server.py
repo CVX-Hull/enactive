@@ -165,7 +165,7 @@ def serve(application, port: int, *, operator_stopped: threading.Event | None = 
                 self._failure(exc,actor,identity)
 
         def _forward_pause(self, body: bytes):
-            connection = HTTPConnection('127.0.0.1', supervisor.port, timeout=2.0)
+            connection = HTTPConnection('127.0.0.1', supervisor.port, timeout=4.5)
             try:
                 connection.request('POST', supervisor.path, body, {'Content-Type': 'application/json'})
                 response = connection.getresponse()

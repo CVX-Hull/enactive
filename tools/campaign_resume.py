@@ -7,11 +7,12 @@ import math
 import os
 from pathlib import Path, PurePosixPath
 import re
+import socket
 import stat
 import tempfile
 import time
 
-from harness.computer.protocol import START_SCHEMA
+from harness.computer.protocol import START_SCHEMA, read_json
 from harness.finish_up import (
     CAUSE_OPERATOR, FINISH_UP_REQUEST as FINISH_UP_REQUEST, FINISH_UP_SCHEMA as FINISH_UP_SCHEMA,
     finish_up_requested as finish_up_requested, read_finish_up_request, request_finish_up,
@@ -19,9 +20,10 @@ from harness.finish_up import (
 )
 from harness.watch_terminal import (
     ADVANCE_ELIGIBLE_OUTCOMES, PAUSE_REQUESTED_FILE, RECEIPT_FILE, WATCH_TERMINAL_FILE,
-    read_watch_start, verify_watch_terminal_on_disk,
+    WATCH_START_FILE, read_watch_start, verify_watch_terminal_on_disk,
 )
 from harness.jsonio import canonical, file_sha256, strict_loads
+from tools.player_working_state import MAX_COMMIT_BYTES, read_board_commit
 
 ROOT = Path(__file__).resolve().parents[1]
 SESSIONS = Path('.runtime/computer-sessions')
@@ -114,8 +116,6 @@ def request_finish_up_cli(
         raise ValueError(f'{run}: published finish-up request is unavailable')
     return request
 
-
-request_stop = request_finish_up_cli
 
 
 def prepared_userdir(profile: dict) -> Path:
@@ -273,25 +273,118 @@ def abandon(package: Path, *, root: Path = ROOT) -> dict:
         return lineage.abandon_pre_actor(package)
 
 
+def checkpoint_board(lineage, directory, session, driver):
+    """Keep a content-addressed Board commit available to the next session."""
+    tip = driver['board_tip']
+    if tip is None:
+        head, _ = lineage.read()
+        return head['checkpoint']['board_commit'] if head['checkpoint'] else None
+    source = directory / 'working-state-commits' / f'v{tip["ordinal"]}.json'
+    read_board_commit(source, session=session, tip=tip)
+    with source.open('rb') as stream:
+        raw = stream.read(MAX_COMMIT_BYTES + 1)
+    identity = tip['commit_sha256']
+
+    if hashlib.sha256(raw).hexdigest() != identity:
+        raise ValueError('Board commit changed during close-out')
+    parent = lineage.path / 'board-commits'
+    parent.mkdir(mode=0o700, exist_ok=True)
+    if parent.is_symlink():
+        raise ValueError('Lineage Board commit directory must be canonical')
+    sync_directory(lineage.path)
+    target = parent / f'{identity}.json'
+    try:
+        atomic_sidecar(target, raw, durable=True)
+    except FileExistsError:
+        if target.is_symlink() or file_sha256(target) != identity:
+            raise ValueError('Existing lineage Board commit differs from its digest')
+        sync_directory(parent)
+    return identity
+
+
+def _port_listening(port) -> bool:
+    if type(port) is not int or not 0 < port < 65536:
+        return False
+    try:
+        with socket.create_connection(('127.0.0.1', port), timeout=.5):
+            return True
+    except OSError:
+        return False
+
+
+def _pre_spawn_processes_alive(run: Path, profile: dict) -> bool:
+    """Liveness proof beyond the supervisor lock: the loopback ports the launch published."""
+    ports = [profile.get('port')]
+    try:
+        ports.append(read_json(run / WATCH_START_FILE, 16384).get('viewer_port'))
+    except (OSError, ValueError):
+        pass
+    return any(_port_listening(port) for port in ports)
+
+
+def recover_pre_spawn_cli(package: Path, *, root: Path = ROOT) -> dict:
+    """Clear a `starting` or pre-spawn `active` claim only when no supervisor can be alive."""
+    package = _project_path(package, root / SESSIONS)
+    profile, _ = _read_profile(package)
+    lineage = _selected_lineage(package, profile, root)
+    with lineage.game_locked():
+        return lineage.recover_pre_spawn_claim(
+            package, processes_alive_fn=lambda: _pre_spawn_processes_alive(package, profile))
+
+
+def advance_deferred_cli(run: Path, *, root: Path = ROOT) -> dict:
+    """Retry clean advancement from the verified durable terminal; idempotent once advanced."""
+    run = _project_path(run, root / SESSIONS)
+    profile, digest = _read_profile(run)
+    lineage = _selected_lineage(run, profile, root)
+    binding = dict(expected_session=profile['session'], expected_claim_id=profile['lineage']['claim_id'],
+                   expected_manifest_sha256=digest)
+    with lineage.game_locked():
+        terminal, receipt = verify_watch_terminal_on_disk(run, **binding, fsync_dir=True)
+        head, _ = lineage.read()
+        checkpoint = head['checkpoint']
+        if head['claim'] is None and checkpoint is not None and checkpoint['session'] == profile['session']:
+            return dict(action='already_advanced', checkpoint_sha256=head['checkpoint_sha256'])
+        if terminal['outcome'] not in ADVANCE_ELIGIBLE_OUTCOMES or receipt is None:
+            raise ValueError(f'Cannot advance from {terminal["outcome"]} terminal')
+        driver_path = run / 'driver.json'
+        driver_ref = receipt.get('driver_ref')
+        if not isinstance(driver_ref, dict) or file_sha256(driver_path) != driver_ref.get('sha256'):
+            raise ValueError('Driver record does not match the verified receipt')
+        driver = read_json(driver_path, 262144)
+        board_commit = checkpoint_board(lineage, run, profile['session'], driver)
+        head = lineage.advance_on_closeout(
+            run, closeout_sha256=file_sha256(run / WATCH_TERMINAL_FILE),
+            save_manifest_sha256=receipt['save_evidence_ref']['sha256'], board_commit=board_commit)
+        return dict(action='advanced', checkpoint_sha256=head['checkpoint_sha256'])
+
+
 def main(argv=None) -> int:
     import json
 
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
-    stop = commands.add_parser('request-finish-up', aliases=['request_finish_up'],
-                               help='request bounded finish-up in an active session')
+    stop = commands.add_parser('request-finish-up', help='request bounded finish-up in an active session')
     stop.add_argument('--run', type=Path, required=True)
     stop.add_argument('--reason', default='Operator requested finish-up')
     release = commands.add_parser('abandon', help='release a verified zero-actor launch claim')
     release.add_argument('--package', type=Path, required=True)
+    recover = commands.add_parser('recover', help='clear a pre-spawn launch claim left by a crashed supervisor')
+    recover.add_argument('--package', type=Path, required=True)
+    advance = commands.add_parser('advance', help='finish a deferred clean advancement from a verified terminal')
+    advance.add_argument('--run', type=Path, required=True)
     resume = commands.add_parser('resume', help='verify the predecessor and print the successor lineage binding')
     resume.add_argument('--run', type=Path, required=True)
     args = parser.parse_args(argv)
     try:
-        if args.command in ('request-finish-up', 'request_finish_up'):
+        if args.command == 'request-finish-up':
             result = request_finish_up_cli(args.run, args.reason)
         elif args.command == 'abandon':
             result = abandon(args.package)
+        elif args.command == 'recover':
+            result = recover_pre_spawn_cli(args.package)
+        elif args.command == 'advance':
+            result = advance_deferred_cli(args.run)
         else:
             result = prepare_resume(args.run)
     except (OSError, ValueError, RecursionError) as exc:

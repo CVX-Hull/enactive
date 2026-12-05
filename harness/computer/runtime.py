@@ -283,8 +283,9 @@ class ComputerRuntime:
                 actor_id=actor_id, kind=kind, status='pending', created_wall=time.time(),
                 receipts=[], source=None, storage=self._storage.copy(),
                 reason='Original operation in progress', handoff=None)
+            count = sum(a['type'] != 'wait' for a in actions)
             try:
-                seq = self.store.begin(result, actions, deadline=original,
+                seq = self.store.begin(result, actions, count, deadline=original,
                                        source_id=source_id if geometry is not None else None)
                 if seq is None:
                     return self.result(actor_id, identity)
@@ -386,7 +387,7 @@ class ComputerRuntime:
                 actor_id=actor_id, kind='handoff', status='sealed', created_wall=now,
                 receipts=[], source=None, storage=self._storage.copy(),
                 reason='Actor sealed; successor requires actual host/MCP quiescence', handoff=issuance)
-            seq = self.store.begin(result, None, deadline=time.monotonic())
+            seq = self.store.begin(result, None, 0, deadline=time.monotonic())
             if seq is None:
                 return self.store.operation(identity, actor_id)
             result['seq'] = seq

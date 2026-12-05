@@ -26,6 +26,7 @@ from tools import campaign_resume as boundary
 
 LINEAGE_HEAD_SCHEMA = 'lineage-head/2'
 LINEAGE_CONFIG_SCHEMA = 'lineage-config/1'
+SUPERVISOR_LIVE_LOCK = 'supervisor-live.lock'
 NOTES_HEAD_SCHEMA = OPERATIONAL_NOTES_HEAD_SCHEMA
 _CONFIG_FIELDS = {
     'schema', 'lineage_key', 'world', 'live_knowledge_updates', 'reflection', 'curator',
@@ -121,16 +122,43 @@ def validate_head(value: object) -> dict:
 
 
 @contextmanager
-def exclusive_lock(path: Path, *, create=False, wait=False):
+def exclusive_lock(path: Path, *, create=False, wait=False, timeout=0.0):
+    """Hold an exclusive flock; `timeout` bounds retries of a non-blocking attempt."""
     flags = os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC | (os.O_CREAT if create else 0)
     with os.fdopen(os.open(path, flags, 0o600), 'rb+') as lock:
         if not stat.S_ISREG(os.fstat(lock.fileno()).st_mode):
             raise ValueError(f'{path}: expected a regular lock file')
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise ValueError(f'{path}: an active process holds the lock') from exc
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError as exc:
+                if wait or time.monotonic() >= deadline:
+                    raise ValueError(f'{path}: an active process holds the lock') from exc
+                time.sleep(0.05)
         yield
+
+
+@contextmanager
+def hold_supervisor_live(run_dir: Path):
+    """Held by one supervisor for its whole lifetime; recovery refuses while it is held."""
+    with exclusive_lock(Path(run_dir) / SUPERVISOR_LIVE_LOCK, create=True):
+        yield
+
+
+def supervisor_live(run_dir: Path) -> bool:
+    """True while a supervisor holds the lifetime lock of this run directory."""
+    path = Path(run_dir) / SUPERVISOR_LIVE_LOCK
+    if not boundary._present(path):
+        return False
+    try:
+        with exclusive_lock(path):
+            return False
+    except ValueError as exc:
+        if 'holds the lock' in str(exc):
+            return True
+        raise
 
 
 def _mkdir(path: Path):
@@ -171,10 +199,10 @@ class Lineage:
             yield self
 
     @contextmanager
-    def game_locked(self):
+    def game_locked(self, timeout=0.0):
         game = game_lock_path(self.runtime)
         _mkdir(game.parent)
-        with exclusive_lock(game, create=True):
+        with exclusive_lock(game, create=True, timeout=timeout):
             yield self
 
     @contextmanager
@@ -318,10 +346,11 @@ class Lineage:
         if actors.is_symlink() or list_actor_dirs(run_dir):
             raise ValueError('Pre-spawn recovery refused with actor evidence')
 
-    def recover_pre_spawn_claim(self, run_dir, *, processes_alive_fn=None) -> dict:
+    def recover_pre_spawn_claim(self, run_dir, *, processes_alive_fn) -> dict:
+        """Clear a pre-spawn claim only with proof that no supervisor or child is alive."""
         run_dir = self._run_directory(run_dir)
         with self.locked():
-            if processes_alive_fn is not None and processes_alive_fn() is not False:
+            if supervisor_live(run_dir) or processes_alive_fn() is not False:
                 raise ValueError('Supervisor, gateway, or children may be running')
             head, _ = self.read()
             claim = _claim_in(head, 'starting', 'active')
@@ -432,7 +461,7 @@ class Lineage:
     def publish_operational_notes(
         self, *, session_id: str, claim_id: str, parent_checkpoint_sha256: str | None,
         notes_base: str | None, expected_cursor: int, pinned_inputs_sha256: str,
-        new_notes_sha256: str, new_notes_cursor: int, expected_pinned_inputs_sha256: str | None = None,
+        new_notes_sha256: str, new_notes_cursor: int, expected_pinned_inputs_sha256: str,
     ) -> dict:
         with self.locked():
             head, _ = self.read()
@@ -448,8 +477,7 @@ class Lineage:
                 raise ValueError('Operational Notes CAS base or cursor mismatch')
             if type(new_notes_cursor) is not int or new_notes_cursor <= cursor:
                 raise ValueError('Operational Notes cursor must advance')
-            if expected_pinned_inputs_sha256 is not None and (
-                    pinned_inputs_sha256 != expected_pinned_inputs_sha256
+            if (pinned_inputs_sha256 != expected_pinned_inputs_sha256
                     or current is not None and current['pinned_inputs_sha256'] != expected_pinned_inputs_sha256):
                 raise ValueError('Operational Notes CAS pinned inputs mismatch')
             notes = validate_operational_notes_head(dict(
