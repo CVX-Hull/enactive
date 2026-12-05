@@ -1,4 +1,4 @@
-"""Frozen same-lineage ancestor source index (`player-source-index/1`).
+"""Frozen same-lineage ancestor source index (`player-source-index/2`).
 
 Pure player-domain data/verification helpers with no custody, server, evaluation, or curator imports.
 """
@@ -13,23 +13,23 @@ from typing import Any
 
 from harness.computer.protocol import ControlError, source as validate_computer_source
 from harness.jsonio import strict_loads
+from harness.watch_terminal import MAX_SAFE_INT, actor_id_ordinal
 
-SOURCE_INDEX_SCHEMA = 'player-source-index/1'
+SOURCE_INDEX_SCHEMA = 'player-source-index/2'
 SOURCE_READ_SCHEMA = 'player-source-read/2'
 
 IMAGE_LIMIT = 16 * 1024 * 1024
 
 _HEX32 = re.compile(r'[0-9a-f]{32}')
 _HEX64 = re.compile(r'[0-9a-f]{64}')
-_ALIAS = re.compile(r's(?:0[1-9]|[1-9][0-9]+)')
 _SOURCE_ID = re.compile(r'[0-9a-f]{32}-[1-9][0-9]*')
 _LABEL = re.compile(r'[ -~]{1,40}')
 _PROVENANCE_KINDS = frozenset(('sealed-evidence', 'closed-session'))
-_UNAVAILABLE_REASONS = frozenset(('unknown-or-out-of-scope', 'missing', 'integrity-failed', 'image-limit'))
+_UNAVAILABLE_REASONS = frozenset(('unknown-or-out-of-scope', 'missing', 'integrity-failed', 'image-limit', 'evicted'))
 
 
 class SourceIndexError(ValueError):
-    """Raised when a frozen `player-source-index/1` document is malformed."""
+    """Raised when a frozen `player-source-index/2` document is malformed."""
 
 
 class SourceUnavailable(Exception):
@@ -65,7 +65,7 @@ def validate_source_index(
     expected_lineage: str | None = None,
     check_labels: bool = False,
 ) -> dict[str, Any]:
-    """Validate a closed `player-source-index/1` sidecar."""
+    """Validate a closed `player-source-index/2` sidecar."""
     if not isinstance(value, dict) or set(value) != {'schema', 'world', 'lineage', 'roots', 'sources'}:
         raise SourceIndexError(f'Expected closed {SOURCE_INDEX_SCHEMA} object')
     if value['schema'] != SOURCE_INDEX_SCHEMA:
@@ -85,10 +85,9 @@ def validate_source_index(
     if lineage is None and (roots or sources):
         raise SourceIndexError('Source index without a lineage must have empty roots and sources')
 
-    seen_sessions: set[str] = set()
-    root_fields = {'path', 'provenance', 'session_id', 'admission', 'evidence_manifest_sha256'}
+    root_fields = {'path', 'provenance', 'session_id', 'evidence_manifest_sha256'}
     for alias, entry in roots.items():
-        if not isinstance(alias, str) or _ALIAS.fullmatch(alias) is None:
+        if not isinstance(alias, str) or _HEX32.fullmatch(alias) is None:
             raise SourceIndexError(f'Invalid ancestor root alias {alias!r}')
         if not isinstance(entry, dict) or set(entry) != root_fields:
             raise SourceIndexError(f'Ancestor root {alias!r} has invalid fields')
@@ -96,13 +95,8 @@ def validate_source_index(
         prov = entry['provenance']
         if prov not in _PROVENANCE_KINDS:
             raise SourceIndexError(f'Ancestor root {alias!r} has invalid provenance {prov!r}')
-        sid = entry['session_id']
-        if not isinstance(sid, str) or _HEX32.fullmatch(sid) is None or sid in seen_sessions:
-            raise SourceIndexError(f'Ancestor root {alias!r} has invalid or duplicate session_id')
-        seen_sessions.add(sid)
-        adm = entry['admission']
-        if type(adm) is not int or not 1 <= adm <= 10000:
-            raise SourceIndexError(f'Ancestor root {alias!r} has invalid admission number')
+        if entry['session_id'] != alias:
+            raise SourceIndexError(f'Ancestor root {alias!r} session does not match its key')
         ev_sha = entry['evidence_manifest_sha256']
         if prov == 'sealed-evidence':
             if not isinstance(ev_sha, str) or _HEX64.fullmatch(ev_sha) is None:
@@ -115,14 +109,14 @@ def validate_source_index(
             if not candidate.is_relative_to(resolved_root):
                 raise SourceIndexError(f'Ancestor root {alias!r} escapes .runtime/')
 
-    source_fields = {'root', 'relpath', 'source', 'actor', 'step'}
+    source_fields = {'root', 'relpath', 'source', 'actor', 'op_seq', 'state'}
     for source_id, entry in sources.items():
         if not isinstance(source_id, str) or _SOURCE_ID.fullmatch(source_id) is None:
             raise SourceIndexError(f'Invalid ancestor source_id {source_id!r}')
         if not isinstance(entry, dict) or set(entry) != source_fields:
             raise SourceIndexError(f'Ancestor source {source_id!r} has invalid fields')
         root_alias = entry['root']
-        if root_alias not in roots:
+        if not isinstance(root_alias, str) or root_alias not in roots:
             raise SourceIndexError(f'Ancestor source {source_id!r} names unknown root {root_alias!r}')
         if not source_id.startswith(roots[root_alias]['session_id'] + '-'):
             raise SourceIndexError(f'Ancestor source {source_id!r} session prefix differs from root {root_alias!r}')
@@ -135,11 +129,11 @@ def validate_source_index(
             raise SourceIndexError(f'Ancestor source {source_id!r} has invalid computer-source/1 metadata: {exc}') from exc
         if meta['source_id'] != source_id or meta['session'] != roots[root_alias]['session_id']:
             raise SourceIndexError(f'Ancestor source {source_id!r} metadata identity differs from index entry')
-        if not isinstance(entry['actor'], str) or not 1 <= len(entry['actor']) <= 64 or not entry['actor'].strip():
-            raise SourceIndexError(f'Ancestor source {source_id!r} has invalid actor')
-        step = entry['step']
-        if step is not None and (type(step) is not int or step < 0):
-            raise SourceIndexError(f'Ancestor source {source_id!r} has invalid step')
+        actor_id_ordinal(entry['actor'], error=SourceIndexError)
+        if type(entry['op_seq']) is not int or not 1 <= entry['op_seq'] <= MAX_SAFE_INT:
+            raise SourceIndexError(f'Ancestor source {source_id!r} has invalid op_seq')
+        if entry['state'] not in ('retained', 'evicted'):
+            raise SourceIndexError(f'Ancestor source {source_id!r} has invalid state')
     return value
 
 
@@ -147,7 +141,7 @@ def _open_nofollow_file(base: Path, parts: tuple[str, ...]) -> int:
     """Walk every path component from `base` using O_NOFOLLOW; refuse symlinks and non-regular files."""
     dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, 'O_CLOEXEC', 0)
     file_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, 'O_CLOEXEC', 0)
-    dfd = os.open(base, os.O_RDONLY | os.O_DIRECTORY | getattr(os, 'O_CLOEXEC', 0))
+    dfd = os.open(base, dir_flags)
     try:
         for segment in parts[:-1]:
             try:
@@ -170,10 +164,12 @@ def _open_nofollow_file(base: Path, parts: tuple[str, ...]) -> int:
 
 
 class SourceIndex:
-    """Read-only verified reader for a frozen `player-source-index/1` sidecar."""
+    """Read-only verified reader for a frozen `player-source-index/2` sidecar."""
 
     def __init__(self, value: dict[str, Any], *, root_dir: Path) -> None:
-        self.root_dir = root_dir.resolve()
+        self.root_dir = root_dir.absolute()
+        if self.root_dir != self.root_dir.resolve():
+            raise SourceIndexError('Project root must be canonical and symlink-free')
         self.value = validate_source_index(value, root_dir=self.root_dir)
         self.roots: dict[str, dict[str, Any]] = self.value['roots']
         self.sources: dict[str, dict[str, Any]] = self.value['sources']
@@ -189,9 +185,14 @@ class SourceIndex:
         check_labels: bool = False,
     ) -> SourceIndex:
         try:
-            raw = path.read_bytes()
-            data = strict_loads(raw)
-        except (OSError, ValueError, RecursionError) as exc:
+            absolute = path.absolute()
+            parts = _safe_rel_parts(absolute.relative_to(absolute.anchor).as_posix())
+            fd = _open_nofollow_file(Path(absolute.anchor), parts)
+            with os.fdopen(fd, 'rb') as stream:
+                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                    raise SourceIndexError('Expected a regular source index file')
+                data = strict_loads(stream.read())
+        except (OSError, ValueError, RecursionError, SourceUnavailable) as exc:
             raise SourceIndexError(f'Unreadable source index {path}: {exc}') from exc
         validate_source_index(
             data,
@@ -215,8 +216,9 @@ class SourceIndex:
         if not self.contains(source_id):
             raise SourceUnavailable('unknown-or-out-of-scope')
         entry = self.sources[source_id]
-        root_alias = entry['root']
-        root = self.roots[root_alias]
+        if entry['state'] == 'evicted':
+            raise SourceUnavailable('evicted')
+        root = self.roots[entry['root']]
         parts = _safe_rel_parts(root['path'], require_prefix=('.runtime',)) + _safe_rel_parts(entry['relpath'])
         fd = _open_nofollow_file(self.root_dir, parts)
         try:
@@ -237,5 +239,5 @@ class SourceIndex:
         meta = dict(entry['source'])
         if digest != meta['sha256']:
             raise SourceUnavailable('integrity-failed', 'Ancestor frame SHA-256 differs from frozen index')
-        origin = dict(admission=root_alias, actor=entry['actor'], step=entry['step'])
+        origin = dict(session=root['session_id'], actor=entry['actor'], op_seq=entry['op_seq'])
         return meta, png, origin

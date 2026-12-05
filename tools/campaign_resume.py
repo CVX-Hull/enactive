@@ -1,4 +1,4 @@
-"""Request a bounded finish-up or prepare a fresh admission from a verified clean stop."""
+"""Request orderly finish-up and verify the checkpoint for a successor launch."""
 from __future__ import annotations
 
 import argparse
@@ -11,20 +11,25 @@ import stat
 import tempfile
 import time
 
-from harness.computer.protocol import ControlError
-from harness.evaluation.core.sources import DRIVER_SCHEMA, MANIFEST_SCHEMA, RECEIPT_SCHEMA
+from harness.computer.protocol import START_SCHEMA
+from harness.finish_up import (
+    CAUSE_OPERATOR, FINISH_UP_REQUEST as FINISH_UP_REQUEST, FINISH_UP_SCHEMA as FINISH_UP_SCHEMA,
+    finish_up_requested as finish_up_requested, read_finish_up_request, request_finish_up,
+    sync_directory as sync_directory,
+)
+from harness.watch_terminal import (
+    ADVANCE_ELIGIBLE_OUTCOMES, PAUSE_REQUESTED_FILE, RECEIPT_FILE, WATCH_TERMINAL_FILE,
+    read_watch_start, verify_watch_terminal_on_disk,
+)
 from harness.jsonio import canonical, file_sha256, strict_loads
 
 ROOT = Path(__file__).resolve().parents[1]
 SESSIONS = Path('.runtime/computer-sessions')
-STOP_REQUEST = 'operator-stop-request.json'
+MANIFEST_SCHEMA = 'campaign-run/17'
 FINGERPRINT = 'userdir-fingerprint.json'
 EXPECTED_FINGERPRINT = 'expected-userdir-fingerprint.json'
 WORKING_STATE_PROVENANCE = 'working-state-provenance.json'
 WORKING_STATE_PROVENANCE_SCHEMA = 'player-working-state-provenance/1'
-LAUNCH_ARTIFACTS = ('started.json', 'session.sqlite3', 'native-process.json')
-
-_STOP_SCHEMA = 'operator-stop-request/1'
 _FINGERPRINT_SCHEMA = 'userdir-fingerprint/1'
 _FINGERPRINT_FIELDS = {
     'schema', 'session', 'captured_wall', 'captured_under_lock', 'userdir_relpath',
@@ -92,46 +97,25 @@ def atomic_sidecar(path: Path, payload: dict | bytes, *, replace: bool = False, 
 
 
 
-def sync_directory(path: Path) -> None:
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-def _check_stop_request(value: dict, session: str) -> None:
-    if (set(value) != {'schema', 'session', 'requested_wall', 'reason'}
-            or value['schema'] != _STOP_SCHEMA or value['session'] != session
-            or not _positive_wall(value['requested_wall'])
-            or not isinstance(value['reason'], str) or not value['reason'].strip()
-            or len(value['reason']) > 200):
-        raise ValueError('Invalid operator stop request schema, session, wall time or reason')
-
-
-def operator_stop_requested(directory: Path, session: str) -> bool:
-    path = directory / STOP_REQUEST
-    try:
-        _check_stop_request(_object(path, limit=4096), session)
-    except FileNotFoundError:
-        return False
-    except (OSError, ValueError, RecursionError) as exc:
-        raise ControlError(f'{path.name}: {exc}') from exc
-    return True
-
-
-def request_stop(run: Path, reason: str = 'Operator requested finish-up', *, root: Path = ROOT) -> dict:
+def request_finish_up_cli(
+    run: Path, reason: str = 'Operator requested finish-up', *, root: Path = ROOT,
+) -> dict:
     run = _project_path(run, root / SESSIONS)
     manifest = _object(run / 'manifest.json', MANIFEST_SCHEMA)
     session = manifest.get('session')
-    started = _object(run / 'started.json', 'computer-start/1')
+    started = _object(run / 'started.json', START_SCHEMA)
     if not _hex(session, 32) or started.get('session') != session:
         raise ValueError(f'{run}: invalid or mismatched session')
-    if any(_present(run / name) for name in ('receipt.json', 'watch-terminal.json')):
-        raise ValueError(f'{run}: admission has already ended')
-    request = dict(schema=_STOP_SCHEMA, session=session, requested_wall=time.time(), reason=reason)
-    _check_stop_request(request, session)
-    atomic_sidecar(run / STOP_REQUEST, request)
+    if any(_present(run / name) for name in (RECEIPT_FILE, WATCH_TERMINAL_FILE, PAUSE_REQUESTED_FILE)):
+        raise ValueError(f'{run}: session has already ended or Emergency Pause was requested')
+    finish_up_id = request_finish_up(run, session, CAUSE_OPERATOR, reason=reason)
+    request = read_finish_up_request(run, session)
+    if request is None or request['finish_up_id'] != finish_up_id:
+        raise ValueError(f'{run}: published finish-up request is unavailable')
     return request
+
+
+request_stop = request_finish_up_cli
 
 
 def prepared_userdir(profile: dict) -> Path:
@@ -226,390 +210,91 @@ def verify_userdir_fingerprint(path: Path, userdir: Path, *, root: Path = ROOT,
     return fingerprint
 
 
-def _known_pid_absent(value, path: Path) -> None:
-    if value is None:
-        return
-    if type(value) is not int or value <= 0:
-        raise ValueError(f'{path}: invalid active-process evidence')
-    try:
-        os.kill(value, 0)
-    except ProcessLookupError:
-        return
-    except PermissionError:
-        pass
-    raise ValueError(f'{path}: recorded process {value} is still present')
+def _selected_lineage(run: Path, profile: dict, root: Path):
+    from tools.lineage_head import Lineage
+
+    if not _hex(profile.get('session'), 32):
+        raise ValueError(f'{run}: invalid session identity')
+    binding = profile.get('lineage')
+    if not isinstance(binding, dict) or set(binding) != {
+            'key', 'config_sha256', 'parent_checkpoint_sha256', 'claim_id'}:
+        raise ValueError(f'{run}: invalid lineage binding')
+    if (not _hex(binding['config_sha256'], 64) or not _hex(binding['claim_id'], 32)
+            or binding['parent_checkpoint_sha256'] is not None and not _hex(binding['parent_checkpoint_sha256'], 64)):
+        raise ValueError(f'{run}: invalid lineage digest or claim')
+    return Lineage(root / '.runtime', binding['key'])
 
 
-def _clean_stop(run: Path, manifest: dict, receipt: dict, *, driver_schema=DRIVER_SCHEMA) -> tuple[bool, list]:
-    from harness.computer.channel import NATIVE_EOF_REASON
-    from harness.evaluation.core.sources import read_operations
-    from harness.trace.stores import sealed
-
-    session = manifest['session']
-    terminal = _object(run / 'watch-terminal.json', 'campaign-watch-terminal/4')
-    coverage = ('terminal_coverage_verified', 'cleanup_verified', 'custodian_receipt_unchanged', 'manifest_unchanged')
-    if (terminal.get('session') != session or terminal.get('reason') != 'custodian_terminal'
-            or not all(terminal.get(field) is True for field in coverage)
-            or terminal.get('manifest_sha256') != file_sha256(run / 'manifest.json')
-            or terminal.get('custodian_receipt') != receipt):
-        raise ValueError(f'{run}: positive custodian terminal coverage is required')
-    if any(key.endswith('_error') for key in receipt) or not all(receipt.get(field) is True for field in (
-            'input_authority_revoked', 'deciding_hosts_quiescent', 'native_absence_verified')):
-        raise ValueError(f'{run}: custodian authority or process absence is unresolved')
-    runner = terminal.get('children', {}).get('curator_runner', {})
-    if runner.get('pid') is not None:
-        cleanup = terminal.get('cleanup', {}).get('curator_runner', {})
-        if not all(cleanup.get(field) is True for field in ('process_absent', 'group_absent')):
-            raise ValueError(f'{run}: supervised curator cleanup is unresolved')
-        _known_pid_absent(runner['pid'], run / 'watch-terminal.json')
-
-    driver = receipt.get('driver') or {}
-    actors = driver.get('actors')
-    if (driver.get('schema') != driver_schema or driver.get('spend_complete') is not True
-            or (receipt.get('accounting') or {}).get('spend_complete') is not True
-            or not isinstance(actors, list) or not actors or any(not isinstance(actor, dict) for actor in actors)):
-        raise ValueError(f'{run}: clean driver settlement and complete spend are required')
-    final = actors[-1]
-    settled, finish = final.get('settled') or {}, final.get('player_finish') or {}
-    if not isinstance(settled, dict) or not isinstance(finish, dict):
-        raise ValueError(f'{run}: final actor did not finish and settle cleanly')
-    reason = settled.get('reason')
-    actor_cleanup = final.get('cleanup') or {}
-    if (settled.get('ok') is not True or reason not in ('external_stop_complete', 'task_complete', 'cannot_continue')
-            or finish.get('disposition') != reason or final.get('orchestration_error') is not None
-            or any(actor.get('receipt_error') is not None or actor.get('interruption') is not None for actor in actors)
-            or final.get('accounting_complete') is not True or actor_cleanup.get('returncode') != 0
-            or actor_cleanup.get('signals') != [] or actor_cleanup.get('process_absent') is not True
-            or actor_cleanup.get('group_absent') is not True
-            or driver.get('outcome') != f'player_{reason}_unassessed' or receipt.get('outcome') != driver['outcome']):
-        raise ValueError(f'{run}: final actor did not finish and settle cleanly')
-    ending_id = (driver.get('ending_request') or {}).get('id') if reason == 'external_stop_complete' else None
-    if ((reason == 'external_stop_complete' and not _hex(ending_id, 32))
-            or settled.get('control_id') != ending_id or finish.get('control_id') != ending_id):
-        raise ValueError(f'{run}: final actor control ID does not match the accepted finish')
-
-    native = (receipt.get('cleanup') or {}).get('native') or {}
-    normal_exit = (receipt.get('normal_native_exit_zero') is True and native.get('returncode') == 0
-                   and native.get('signals') == [])
-    db, wal = run / 'session.sqlite3', run / 'session.sqlite3-wal'
-    if db.is_symlink() or wal.is_symlink() or (_present(wal) and (not wal.is_file() or wal.stat().st_size)):
-        raise ValueError(f'{run}: session database must be closed with no nonempty WAL or symlinks')
-    stored_session, operations = read_operations(run)
-    if stored_session != session:
-        raise ValueError(f'{run}: operation store belongs to a different session')
-    with sealed(db) as connection:
-        if connection.execute('SELECT 1 FROM native_intents WHERE receipt IS NULL LIMIT 1').fetchone():
-            raise ValueError(f'{run}: a native intent has no receipt')
-        collections = {}
-        for identity, encoded in connection.execute('SELECT operation, collections.receipt FROM collections '
-                                                     'JOIN native_intents ON native_id=native_intents.id'):
-            collections.setdefault(identity, []).append(strict_loads(encoded))
-    for index, operation in enumerate(operations):
-        receipts = (*operation.receipts, *collections.get(operation.operation_id, ()))
-        deliveries = {entry['disposition'] for entry in receipts}
-        eof = (normal_exit and index == len(operations) - 1 and operation.status == 'unknown'
-               and operation.reason == NATIVE_EOF_REASON
-               and all(entry['reason'] == NATIVE_EOF_REASON for entry in receipts if entry['disposition'] == 'unknown'))
-        if (operation.status in ('pending', 'partial') or 'partial' in deliveries
-                or (operation.status == 'unknown' or 'unknown' in deliveries) and not eof):
-            raise ValueError(f'{run}: unresolved, partial or unknown delivery at operation {operation.operation_id}')
-    return normal_exit, operations
+def _read_profile(run: Path) -> tuple[dict, str]:
+    raw = _bytes(run / 'manifest.json')
+    profile = strict_loads(raw)
+    if not isinstance(profile, dict) or profile.get('schema') != MANIFEST_SCHEMA:
+        raise ValueError(f'{run}: expected {MANIFEST_SCHEMA}')
+    return profile, hashlib.sha256(raw).hexdigest()
 
 
-def _carried_working_state(run: Path, session: str, receipt: dict) -> str:
-    from tools.source_index import read_board
+def prepare_resume(run: Path, *, root: Path = ROOT) -> dict:
+    """Verify predecessor authority and freeze the new lineage binding for package preparation."""
+    from uuid import uuid4
 
-    actors = receipt['driver']['actors']
-    final = actors[-1]
-    index, actor = final.get('index'), final.get('actor_id')
-    digest = final['player_finish'].get('working_state_sha256')
-    if type(index) is not int or index != len(actors) or not _hex(actor, 32) or not _hex(digest, 64):
-        raise ValueError(f'{run}: final actor receipt lacks a bound working state')
-    actor_dir = run / 'actors' / f'{index:03d}'
-    _project_path(actor_dir, run)
-    for path in (run / 'working-state-final.json', actor_dir / 'working-state-final.json'):
-        data, _ = read_board(path)
-        if hashlib.sha256(data).hexdigest() != digest:
-            raise ValueError(f'{path}: working state differs from the closed finish digest')
-    provenance = _object(run / WORKING_STATE_PROVENANCE, WORKING_STATE_PROVENANCE_SCHEMA, limit=4096)
-    expected = dict(schema=WORKING_STATE_PROVENANCE_SCHEMA, session=session, actor_id=actor,
-                    actor_index=index, kind='finish', working_state_sha256=digest)
-    if type(provenance.get('actor_index')) is not int or provenance != expected:
-        raise ValueError(f'{run}: working state provenance differs from the closed finish')
-    return digest
-
-
-def _tail_gap(predecessor: Path, session: str, operations: list, coverage: dict, provenance: dict) -> dict:
-    from collections import Counter
-    from contextlib import closing
-    from harness.trace.stores import sealed
-
-    counts = Counter(operation.actor for operation in operations)
-    with sealed(predecessor / 'session.sqlite3') as db:
-        actors = [actor for (actor,) in db.execute('SELECT id FROM actors ORDER BY rowid')]
-    if counts.keys() - set(actors):
-        raise ValueError(f'{predecessor}: operations reference an unknown actor')
-    names = {predecessor.name, session}
-    for source, row in provenance['frames'].items():
-        if source.startswith(session + '-'):
-            names.add(row['session'])
-    covered = 0
-    stamps = (coverage, (provenance.get('last_admission') or {}).get('coverage'))
-    for stamp in stamps:
-        if not stamp or stamp['session'] not in names or stamp['actor'] is None:
-            continue
-        for index, actor in enumerate(actors, 1):
-            if stamp['actor'] == f'{index:03d}':
-                step = stamp['last_step']
-                if type(step) is not int or not 0 <= step <= counts[actor]:
-                    raise ValueError(f'{predecessor}: published coverage exceeds the sealed operation prefix')
-                covered = max(covered, sum(counts[prior] for prior in actors[:index - 1]) + step)
-                break
-        else:
-            raise ValueError(f'{predecessor}: published coverage references an unknown actor')
-    return dict(total_operations=len(operations), covered_operations=covered, uncovered_operations=len(operations) - covered)
+    run = _project_path(run, root / SESSIONS)
+    profile, manifest_sha256 = _read_profile(run)
+    lineage = _selected_lineage(run, profile, root)
+    with lineage.paired():
+        head, _ = lineage.read()
+        claim = head['claim']
+        if claim is not None and claim['state'] == 'paused_terminal':
+            raise ValueError('Emergency Pause permanently fenced this lineage (paused_terminal)')
+        binding = dict(expected_session=profile['session'], expected_claim_id=profile['lineage']['claim_id'],
+                       expected_manifest_sha256=manifest_sha256)
+        terminal, _ = verify_watch_terminal_on_disk(run, **binding)
+        if terminal['outcome'] == 'paused':
+            raise ValueError('Emergency Pause permanently fenced this session (paused)')
+        if terminal['outcome'] not in ADVANCE_ELIGIBLE_OUTCOMES:
+            raise ValueError(f'Cannot resume from {terminal["outcome"]} terminal')
+        read_watch_start(run, **binding)
+        if claim is not None:
+            raise ValueError('Lineage already has a launch claim')
+        checkpoint = head['checkpoint']
+        if (checkpoint is None or checkpoint['session'] != profile['session']
+                or checkpoint['parent_checkpoint_sha256'] != profile['lineage']['parent_checkpoint_sha256']
+                or head['config_sha256'] != profile['lineage']['config_sha256']):
+            raise ValueError('Verified predecessor does not match the current checkpoint')
+        return dict(key=lineage.key, config_sha256=head['config_sha256'],
+                    parent_checkpoint_sha256=head['checkpoint_sha256'], claim_id=uuid4().hex)
 
 
 def abandon(package: Path, *, root: Path = ROOT) -> dict:
-    """Release a prepared successor or a proven zero-actor launch from its parent claim."""
-    from tools import lineage_head, spend_authorization
-
-    root = root.resolve()
-    runtime = root / '.runtime'
+    """Release only a launch with a verified zero-actor terminal."""
     package = _project_path(package, root / SESSIONS)
-    manifest = package / 'manifest.json'
-    profile, manifest_digest = spend_authorization.read_proof(manifest)
-    labels = profile['labels']
-    ref = profile.get('lineage_head')
-    if profile.get('schema') != MANIFEST_SCHEMA or ref is None:
-        raise ValueError('Abandon requires a current successor package with a parent claim')
-    lineage_head.validate_ref(ref, world=labels['world'], lineage=labels['lineage'])
-    lineage = lineage_head.Lineage(runtime, ref['lineage_key'])
-    with lineage.paired():
-        if spend_authorization.read_proof(manifest)[1] != manifest_digest:
-            raise ValueError('Successor manifest changed before disposition')
-        head = lineage.require_claim(ref, profile['session'], package, manifest_sha256=manifest_digest)
-        claim = lineage._claim_path(ref['head_sha256'])
-        marker = claim.with_suffix('.launched.json')
-        receipt_path = package / 'receipt.json'
-        spend = profile['spend_authorization']
-        spend_authorization.validate_ref(spend)
-        ledger = spend_authorization.Ledger(runtime, spend['authorization_id'])
-        if not any(_present(path) for path in (marker, receipt_path, *(package / name for name in LAUNCH_ARTIFACTS))):
-            ledger._release_package_unstarted(package, profile, lineage.key, manifest_sha256=manifest_digest,
-                                              allow_missing=True)
-            reason, evidence = 'abandoned-unstarted', manifest_digest
-        else:
-            receipt, evidence = spend_authorization.read_proof(receipt_path)
-            if (receipt.get('driver') is not None or receipt.get('lineage_head') != ref
-                    or receipt.get('session') != profile['session'] or receipt.get('spend_authorization') != spend
-                    or not all(receipt.get(field) is True for field in (
-                        'native_absence_verified', 'deciding_hosts_quiescent', 'input_authority_revoked'))):
-                raise ValueError('Abandon requires a sealed zero-actor receipt and verified custody close-out')
-            if _present(marker) and _object(marker, limit=4096) != dict(claim_sha256=file_sha256(claim)):
-                raise ValueError('Launch marker differs from the durable claim')
-            fingerprint = _project_path(root / head['checkpoint']['userdir_fingerprint_path'], runtime)
-            lineage_head.verify_checkpoint(head, fingerprint, runtime / 'user', root=root)
-            ledger.settle_player(package)
-            curator_key = spend['curator_reservation_key']
-            if curator_key is not None:
-                ledger.settle(curator_key)
-            reason = 'abandoned-zero-actor'
-        record = lineage.archive_claim(ref['head_sha256'], reason, evidence=evidence)
-        return _object(record)
-
-
-def prepare_resume(args, *, root: Path = ROOT) -> dict:
-    """Freeze one successor from the active lineage head and reserve its complete spend slice."""
-    from contextlib import ExitStack
-    import shutil
-    import subprocess
-    from uuid import uuid4
-
-    from harness.curator.knowledge import Repository
-    from tools import campaign_package, knowledge_export, lineage_head, source_index, spend_authorization
-    from tools.curator_host import live_runner, runtime as host_runtime
-
-    root = root.resolve()
-    runtime = root / '.runtime'
-    key = lineage_head.lineage_key(args.world, args.lineage)
-    lineage = lineage_head.Lineage(runtime, key)
-    out = _project_path(args.out, root / SESSIONS)
-    if _present(out):
-        raise ValueError(f'{out}: Resume needs a fresh directory')
-    with lineage.paired(), ExitStack() as locks:
-        head, digest = lineage.read()
-        lineage.assert_unclaimed(digest)
-        if head['operational_notes'] is not None:
-            lineage.read_operational_notes(head['operational_notes'], world=head['world'], lineage=head['lineage'])
-        predecessor = _project_path(root / head['last_clean_session']['run_path'], runtime)
-        if out.is_relative_to(predecessor):
-            raise ValueError('Resume output must be outside its predecessor')
-        fingerprint_path = _project_path(root / head['checkpoint']['userdir_fingerprint_path'], runtime)
-        fingerprint = lineage_head.verify_checkpoint(head, fingerprint_path, runtime / 'user', root=root)
-        board_bytes, _ = source_index.read_board(predecessor / 'working-state-final.json')
-        board_digest = hashlib.sha256(board_bytes).hexdigest()
-        if (board_digest != head['board']['working_state_sha256']
-                or hashlib.sha256(_bytes(predecessor / WORKING_STATE_PROVENANCE)).hexdigest() != head['board']['provenance_sha256']):
-            raise ValueError('Predecessor Board or provenance differs from the lineage head')
-
-        # The conversion/close-out retained the exact profile bytes in head storage.
-        profile = lineage.profile(head)
-        if profile.get('schema') != MANIFEST_SCHEMA or set(profile) != campaign_package.FIELDS:
-            raise ValueError('The lineage head profile is not a current launch manifest')
-        if (profile['labels']['world'], profile['labels']['lineage']) != (args.world, args.lineage):
-            raise ValueError('Launch profile labels differ from the lineage head')
-        if prepared_userdir(profile) != runtime / 'user':
-            raise ValueError('Launch profile must use the canonical preparation lock and userdir')
-        session, claim_id = uuid4().hex, uuid4().hex
-        config_bytes, config = None, None
-        pin = head['knowledge']
-        if pin is not None:
-            knowledge_root = _project_path(root / pin['root'], runtime / 'knowledge')
-            repo = Repository(knowledge_root, host_runtime.GAME)
-            locks.enter_context(lineage_head.exclusive_lock(repo.state / 'lock', create=True))
-            if knowledge_export.tag_commit(repo.path, pin['version']) != pin['commit']:
-                raise ValueError('Pinned knowledge tag differs from the lineage head')
-        if args.curator_config is not None:
-            config_bytes = _bytes(args.curator_config)
-            config = live_runner.read_config(args.curator_config, runtime)
-            if pin is None or config['knowledge_root'] != knowledge_root or config_bytes != _bytes(args.curator_config):
-                raise ValueError('Curator configuration changed or differs from the pinned knowledge repository')
-
-        authorization_id = args.spend_authorization
-        if head['spend_authorization'] not in (None, authorization_id):
-            spend_authorization.Ledger(runtime, head['spend_authorization']).assert_settled(lineage=key)
-        ledger = spend_authorization.Ledger(runtime, authorization_id)
-        ref = spend_authorization.package_ref(ledger, session, reflection=profile['reflection'], curator=config is not None)
-        successor = dict(profile, session=session, labels=dict(profile['labels'], admission=head['admission'] + 1),
-                         source_commit=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip(),
-                         player_store=str(out / 'player.sqlite3'), experiment_overlay=None,
-                         lineage_head=lineage_head.reference(head, digest, claim_id), spend_authorization=ref,
-                         spend_limit_usd=args.spend_limit_usd,
-                         live_knowledge_updates=config is not None and profile['live_knowledge_updates'])
-        for field in ('wall_seconds', 'max_actors'):
-            override = getattr(args, field)
-            if override is not None:
-                successor[field] = override
-        spend_authorization.check_deadline(ref['deadline_utc'], successor['wall_seconds'])
-        index = source_index.index_from_roots(args.world, args.lineage, head['source_roots'],
-                                             root=root, verify_images=True)
-        initial_files = {}
-        local_pins = (EXPECTED_FINGERPRINT, 'curator-runner-config.json')
-        for name, sha in profile['initial_files'].items():
-            path = Path(name)
-            if path.parent == predecessor:
-                if path.name not in local_pins and profile.get('lineage_head') is not None:
-                    raise ValueError(f'Launch package contains an unsupported session-local pin: {name}')
-                continue
-            copied = predecessor / path.name
-            if (predecessor.is_relative_to(runtime / 'evidence') and path.name in local_pins
-                    and not copied.is_symlink() and copied.is_file() and file_sha256(copied) == sha):
-                # The sealed copy preserves the launch inputs, but its manifest
-                # still names the old live package's absolute pins.
-                continue
-            initial_files[name] = sha
-
-        out.mkdir(mode=0o700, parents=True)
-        try:
-            hashes = {}
-            for name in ('route.json', 'mcp-template.json', 'context.txt', 'prompt.txt', 'target.json'):
-                data = _bytes(predecessor / name)
-                if hashlib.sha256(data).hexdigest() != profile['files'][name]:
-                    raise ValueError(f'{predecessor / name}: frozen launch input differs from the pinned profile')
-                if name == 'route.json':
-                    route = strict_loads(data)
-                    if route.get('schema') != campaign_package.HOST_SCHEMA or route.get('reflection') != profile['reflection']:
-                        raise ValueError('Launch route schema or reflection differs from the profile')
-                    route['spend_limit_usd'] = args.spend_limit_usd
-                    data = (canonical(route) + '\n').encode()
-                atomic_sidecar(out / name, data, durable=True)
-                hashes[name] = hashlib.sha256(data).hexdigest()
-            if pin is not None:
-                exports = knowledge_export.export(out, repo, version=pin['version'], world=args.world, lineage=args.lineage,
-                                                  context=profile['context'])
-                successor['private_files'] = {name: exports[f'private/{name}'] for name in ('knowledge-full.json', 'units.json')}
-                hashes['delivered-knowledge.json'] = exports['delivered-knowledge.json']
-            else:
-                # A standalone closed package may carry only its already frozen delivery.
-                (out / 'private').mkdir()
-                for name, sha in dict(profile['private_files'], **{'delivered-knowledge.json':
-                                      profile['files']['delivered-knowledge.json']}).items():
-                    relative = name if name == 'delivered-knowledge.json' else f'private/{name}'
-                    data = _bytes(predecessor / relative, 64 * 1024 * 1024)
-                    if hashlib.sha256(data).hexdigest() != sha:
-                        raise ValueError(f'{relative}: frozen knowledge bytes differ')
-                    atomic_sidecar(out / relative, data, durable=True)
-                hashes['delivered-knowledge.json'] = profile['files']['delivered-knowledge.json']
-            atomic_sidecar(out / 'source-index.json', index, durable=True)
-            atomic_sidecar(out / 'working-state.json', board_bytes, durable=True)
-            hashes.update({'source-index.json': file_sha256(out / 'source-index.json'), 'working-state.json': board_digest})
-            expected = out / EXPECTED_FINGERPRINT
-            atomic_sidecar(expected, fingerprint, durable=True)
-            initial_files[str(expected)] = file_sha256(expected)
-            if config_bytes is not None:
-                path = out / 'curator-runner-config.json'
-                atomic_sidecar(path, config_bytes, durable=True)
-                initial_files[str(path)] = file_sha256(path)
-            successor.update(files=hashes, initial_files=initial_files)
-            manifest = out / 'manifest.json'
-            atomic_sidecar(manifest, successor, durable=True)
-            campaign_package.preflight(out)
-            rows = spend_authorization.player_requests(out, successor, route, key)
-            if config is not None:
-                rows.append(spend_authorization.curator_request(out, out / campaign_package.RUNNER_DIRECTORY,
-                                                               successor, config, key))
-            sync_directory(out.parent)
-            manifest_digest = file_sha256(manifest)
-            lineage.claim(digest, session, claim_id, out, manifest_sha256=manifest_digest)
-            try:
-                ledger.reserve_many(rows, wall_seconds=successor['wall_seconds'])
-            except ValueError:
-                # Admission failed before committing any additions. Keep the claim
-                # as evidence and leave the parent available for a corrected package.
-                lineage.archive_claim(digest, 'reservation-refused', evidence=manifest_digest)
-                raise
-        except BaseException:
-            # Preserve a published package after an ambiguous reservation outcome
-            # so abandon can reconcile it under the same locks.
-            if not _present(lineage._claim_path(digest)):
-                shutil.rmtree(out)
-            raise
-    return successor
+    profile, _ = _read_profile(package)
+    lineage = _selected_lineage(package, profile, root)
+    with lineage.game_locked():
+        return lineage.abandon_pre_actor(package)
 
 
 def main(argv=None) -> int:
     import json
-    import sqlite3
-    import subprocess
-    from harness.evaluation.core.sources import EvaluationError
 
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
-    stop = commands.add_parser('request-stop', help='request one bounded finish-up in an active admission')
+    stop = commands.add_parser('request-finish-up', aliases=['request_finish_up'],
+                               help='request bounded finish-up in an active session')
     stop.add_argument('--run', type=Path, required=True)
     stop.add_argument('--reason', default='Operator requested finish-up')
-    release = commands.add_parser('abandon', help='archive a successor claim with zero-actor or unstarted proof')
+    release = commands.add_parser('abandon', help='release a verified zero-actor launch claim')
     release.add_argument('--package', type=Path, required=True)
-    resume = commands.add_parser('resume', help='freeze one successor from the current lineage head')
-    resume.add_argument('--world', required=True)
-    resume.add_argument('--lineage', required=True)
-    resume.add_argument('--out', type=Path, required=True)
-    resume.add_argument('--curator-config', type=Path)
-    resume.add_argument('--spend-authorization', required=True)
-    resume.add_argument('--spend-limit-usd', required=True)
-    for field in ('wall-seconds', 'max-actors'):
-        resume.add_argument(f'--{field}', type=int)
+    resume = commands.add_parser('resume', help='verify the predecessor and print the successor lineage binding')
+    resume.add_argument('--run', type=Path, required=True)
     args = parser.parse_args(argv)
     try:
-        if args.command == 'request-stop':
-            result = request_stop(args.run, args.reason)
+        if args.command in ('request-finish-up', 'request_finish_up'):
+            result = request_finish_up_cli(args.run, args.reason)
         elif args.command == 'abandon':
             result = abandon(args.package)
         else:
-            result = prepare_resume(args)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, ArithmeticError,
-            RecursionError, sqlite3.Error, subprocess.SubprocessError, EvaluationError, ControlError) as exc:
+            result = prepare_resume(args.run)
+    except (OSError, ValueError, RecursionError) as exc:
         parser.exit(1, f'campaign_resume: {exc}\n')
     print(json.dumps(result, sort_keys=True))
     return 0
