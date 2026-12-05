@@ -30,6 +30,7 @@ from harness.curator.proxy import Price  # noqa: E402
 from harness.curator.session import SessionConfig, run_session  # noqa: E402
 from harness.curator.gate import VERDICT  # noqa: E402
 from harness.curator.window import FULL, Window  # noqa: E402
+from harness.money import format_usd, parse_provider_usd  # noqa: E402
 from tools.spend_broker import validate_broker_url  # noqa: E402
 
 SCHEMA = 'curator-shadow/2'
@@ -237,11 +238,24 @@ def telemetry(rows: list[dict]) -> dict:
     """Digest of the host's JSON-lines telemetry."""
     start = next((r for r in rows if r.get('type') == 'host-start'), None)
     starts = [r for r in rows if r.get('type') == 'request-start']
-    ends = [r for r in rows if r.get('type') == 'request-end' and not r.get('retry')]
+    attempt_ends = [r for r in rows if r.get('type') == 'request-end']
+    ends = [r for r in attempt_ends if not r.get('retry')]
     calls = [r for r in rows if r.get('type') == 'tool-call']
     end = next((r for r in reversed(rows) if r.get('type') == 'host-end'), None)
     total = lambda key: sum(r[key] for r in ends if isinstance(r.get(key), int))  # noqa: E731
-    costs = [r['cost'] for r in ends if isinstance(r.get('cost'), (int, float))]
+    costs = []
+    priced_attempts = set()
+    for row in attempt_ends:
+        value = row.get('cost')
+        if type(value) not in (int, float):
+            continue
+        try:
+            costs.append(parse_provider_usd(value))
+        except ValueError:
+            continue
+        request_id = row.get('request_id')
+        if isinstance(request_id, str) and not row.get('retry') and row.get('stop_reason') not in ('error', 'aborted'):
+            priced_attempts.add(request_id)
     by_name: dict[str, int] = {}
     for call in calls:
         by_name[call['name']] = by_name.get(call['name'], 0) + 1
@@ -253,7 +267,8 @@ def telemetry(rows: list[dict]) -> dict:
         applied_service_tiers=applied_tiers,
         tokens=dict(prompt=total('prompt_tokens'), completion=total('completion_tokens'), cached=total('cached_tokens'),
                     cache_write=total('cache_write_tokens'), reasoning=total('reasoning_tokens')),
-        host_reported_cost_usd=str(sum(Decimal(str(c)) for c in costs)) if costs else None,
+        host_reported_cost_usd=format_usd(sum(costs)) if costs else None,
+        host_cost_complete=all(isinstance(r.get('request_id'), str) and r['request_id'] in priced_attempts for r in starts),
         tool_calls=dict(count=len(calls), failed=sum(1 for c in calls if not c.get('ok')), by_name=by_name,
                         bytes=sum(c.get('bytes', 0) for c in calls)),
         host_end=dict(reason=end.get('reason'), ok=end.get('ok')) if end else None,

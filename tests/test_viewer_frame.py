@@ -20,7 +20,8 @@ from harness.viewer.frame import DATA_ROOT, FrameSources
 from harness.viewer import curator_runner
 from tests.test_curator_gate import current_contracts  # noqa: F401  (an autouse fixture: the gate's contracts)
 from tests.test_evaluation_core import FakeBinding, main_scenario
-from tests.test_viewer_api import TestClient, data_directory, snapshot
+from tests.test_viewer_api import TestClient, data_directory, host_summary, snapshot
+from tools.curator_host.runtime import telemetry
 
 SESSION = 'a' * 32
 ABSENT = 'e' * 32
@@ -159,6 +160,27 @@ def test_the_runner_status_of_a_selected_run_is_its_own(frame):
     own.write_text(json.dumps(runner_status(state='ended', publication_count=7)))
     assert client.get(RUNNER_STATUS).json()['runner']['status']['publication_count'] == 7
     assert client.get('/api/view/run/nope/curator').status_code == 404
+
+
+@pytest.mark.parametrize(('costs', 'amount', 'settled'), [
+    ([0.0000001], '0.0000001', True),
+    ([0.01, None], '0.01', False),
+], ids=['canonical-small-cost', 'partial-cost'])
+def test_curator_spend_requires_complete_attempt_pricing(frame, costs, amount, settled):
+    client, _, _, tmp_path = frame
+    rows = []
+    for index, cost in enumerate(costs, 1):
+        request_id = f'request-{index}'
+        rows.extend([dict(type='request-start', request_id=request_id, monotonic_ms=0),
+                     dict(type='request-end', request_id=request_id, cost=cost, stop_reason='stop')])
+    rows.append(dict(type='host-end', reason='finished', ok=True))
+    summary = host_summary('session-cost', None, **telemetry(rows))
+    path = tmp_path / 'runs' / 'base1' / 'curator-runner' / 'sessions' / 'admission-a' / 'w1'
+    path.mkdir(parents=True)
+    (path / 'summary.json').write_text(json.dumps(summary))
+
+    [session] = client.get('/api/view/run/base1/curator').json()['sessions']
+    assert (session['cost_usd'], session['settled']) == (amount, settled)
 
 
 @pytest.mark.parametrize('component', ['curator-runner', 'curator-runner/status.json'])

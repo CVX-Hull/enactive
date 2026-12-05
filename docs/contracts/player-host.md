@@ -484,12 +484,12 @@ from that version.
 
 A `coverage-update-entry/1` line has exactly `schema`, `session`, `actor_id`,
 `operation_id`, `version` and `restored`. The session is 32 lowercase hexadecimal
-characters. A publication sets `restored:false` and names a 32-character
-lowercase hexadecimal actor and operation ID and a version `vN` with positive
-safe integer `N`. A restore sets `restored:true` and sets the actor, operation
-and version to null. The refresh stages these lines from the same list. The
-request builder applies them between requests. The host ignores another session's
-entry and publications for another actor.
+characters. A publication sets `restored:false` and names an `actor_id` of the form
+`actor-<positive decimal ordinal>`, a 32-character lowercase hexadecimal `operation_id`,
+and a version `vN` with positive safe integer `N`. A restore sets `restored:true`
+and sets the actor, operation and version to null. The refresh stages these lines
+from the same list. The request builder applies them between requests. The host
+ignores another session's entry and publications for another actor.
 
 The host uses the operation from the highest coverage version at or below its
 adopted knowledge version. The latest line for that version supplies its operation.

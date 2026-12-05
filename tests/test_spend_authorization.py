@@ -183,6 +183,29 @@ def test_settlement_is_exact_estimated_or_missing_and_never_wedges(tmp_path):
     assert ledger.settle_hold(exact.hold_id, Decimal('9'))['settled_usd'] == '1.25'  # terminal rows never change
 
 
+def test_admission_refuses_a_tiny_overage_after_settling_the_limit(tmp_path):
+    ledger = make(tmp_path, '100', '0')
+    decision = hold(ledger, 'curator', '100')
+    ledger.mark_dispatched(decision.hold_id)
+    ledger.settle_hold(decision.hold_id, Decimal('100'))
+
+    refused = hold(ledger, 'curator', '0.' + '0' * 197 + '1')
+    assert not refused.admitted and refused.code == 'envelope-exhausted'
+
+
+def test_totals_keep_tiny_amounts_alongside_large_amounts(tmp_path):
+    ledger = make(tmp_path, '101', '0')
+    tiny = '0.' + '0' * 197 + '1'
+    expected = '100.' + '0' * 197 + '1'
+    large, small = (hold(ledger, 'curator', amount) for amount in ('100', tiny))
+    assert totals(ledger)['active_holds'] == expected
+
+    for decision, amount in ((large, '100'), (small, tiny)):
+        ledger.mark_dispatched(decision.hold_id)
+        ledger.settle_hold(decision.hold_id, Decimal(amount))
+    assert totals(ledger)['tracked_spend'] == expected
+
+
 def test_dispatched_holds_cannot_be_released_as_pre_dispatch_aborts(tmp_path):
     ledger = make(tmp_path)
     decision = hold(ledger)

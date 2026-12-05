@@ -142,15 +142,16 @@ def _drafts_summary(summary):
 
 def settlement(summary: dict) -> tuple[Decimal | None, bool]:
     """`(amount, settled)` for one session from the summary the curator host writes when it ends
-    (`tools/curator_host/runtime.py`): the host-reported cost of its completed requests. A session that started no
-    request spent a measured zero. It is settled once that amount is known and either the host recorded its end or
-    it started no request, so no request it began can still be outstanding at the broker."""
+    (`tools/curator_host/runtime.py`). A session that started no request spent a measured zero.
+    Current summaries must report complete attempt pricing. Older summaries infer it from a recorded
+    amount. Settlement also requires a host end or zero started requests."""
     amount = usd(summary.get('host_reported_cost_usd'))
     started = summary.get('requests')
     idle = type(started) is int and started == 0
     if amount is None and idle:
         amount = Decimal(0)
-    return amount, amount is not None and (isinstance(summary.get('host_end'), dict) or idle)
+    complete = summary.get('host_cost_complete', True) is True
+    return amount, amount is not None and complete and (isinstance(summary.get('host_end'), dict) or idle)
 
 
 def _compact(run_dir, group, label):

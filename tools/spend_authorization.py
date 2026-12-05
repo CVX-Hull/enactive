@@ -13,7 +13,7 @@ import argparse
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from decimal import Context, Decimal, localcontext
+from decimal import MAX_EMAX, MIN_EMIN, Context, Decimal, localcontext
 import json
 import math
 from pathlib import Path
@@ -40,7 +40,6 @@ BREAKER_MAX_COOLDOWN_SECONDS = 300.0
 
 _IDENTIFIER = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,159}')
 _RFC3339_UTC = re.compile(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|\+00:00)')
-_USD_CONTEXT = Context(prec=200)
 
 _DDL = """
 CREATE TABLE envelopes (
@@ -67,6 +66,13 @@ CREATE TABLE rate_breakers (
     probe_attempt_id TEXT, probe_expires_wall REAL, probe_broker_instance_id TEXT
 );
 """
+
+
+def _usd_context(*amounts: Decimal) -> Context:
+    """Cover all places from the largest operand to the smallest, plus a carry digit."""
+    highest = max(amount.adjusted() for amount in amounts)
+    lowest = min(amount.as_tuple().exponent for amount in amounts)
+    return Context(prec=highest - lowest + 2, Emin=MIN_EMIN, Emax=MAX_EMAX)
 
 
 def identifier(value, *, what: str = 'identifier') -> str:
@@ -192,14 +198,14 @@ class Ledger:
                               (envelope['id'],)):
             if row['state'] in SETTLED_STATES:
                 amount = parse_usd(row['settled_usd'])
-                tracked = _USD_CONTEXT.add(tracked, amount)
+                tracked = _usd_context(tracked, amount).add(tracked, amount)
             elif row['state'] in LIVE_STATES:
                 amount = parse_usd(row['hold_usd'])
-                active = _USD_CONTEXT.add(active, amount)
+                active = _usd_context(active, amount).add(active, amount)
             else:
                 continue
             if row['finish_up']:
-                finish = _USD_CONTEXT.add(finish, amount)
+                finish = _usd_context(finish, amount).add(finish, amount)
         return dict(tracked_spend=tracked, active_holds=active, finish_spent_or_held=finish)
 
     def status(self, *, now: float | None = None) -> dict:
@@ -252,9 +258,9 @@ class Ledger:
                 return 'concurrency-limit', 'Too many concurrent player-side holds'
         totals = self._totals(db, envelope)
         limit, reserve = parse_usd(envelope['limit_usd']), parse_usd(envelope['finish_reserve_usd'])
-        with localcontext(_USD_CONTEXT):
-            committed = totals['tracked_spend'] + totals['active_holds'] + amount
-            finishing = totals['finish_spent_or_held']
+        tracked, active, finishing = totals['tracked_spend'], totals['active_holds'], totals['finish_spent_or_held']
+        with localcontext(_usd_context(tracked, active, amount, reserve, finishing)):
+            committed = tracked + active + amount
             if finish_up:
                 if finishing + amount > reserve or committed > limit:
                     return 'finish-reserve-exhausted', 'The finish-up reserve cannot cover this request'

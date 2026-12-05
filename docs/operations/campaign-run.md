@@ -524,10 +524,11 @@ bound to the sealed custodian receipt.
 
 A lineage's `lineage-head/2` is created with its `lineage-config/1` and moves only by closeout
 (see [lineage checkpoints](migration.md#lineage-checkpoints)); there is no conversion of a
-retained predecessor. After a claimed successor closes, `python -m tools.lineage_head`
-advances the head from its `--run` (`advance_on_closeout`). Native saves are preserved and
-the advance refuses a Board, receipt, original source or live userdir that differs from
-recorded evidence. Persistence mode `native-exit-zero` is the default; use
+retained predecessor. After a claimed successor closes cleanly, the supervisor advances
+the head (`advance_on_closeout`); if that advancement was deferred, use
+`campaign_resume advance` (below). Native saves are preserved and the advance refuses
+a Board, receipt, original source or live userdir that differs from recorded evidence.
+Persistence mode `native-exit-zero` is the default; use
 `save-to-title` only after visibly confirming Save & Quit to the title screen, which also checks
 that a resumed run's checkpoint changed from its launch inventory.
 
@@ -570,7 +571,7 @@ cost of an inventory recheck and one package-bound launch claim per checkpoint.
 | --- | --- |
 | `python -m tools.campaign_resume abandon --package SUCCESSOR` | Release an active claim after a verified `failed_pre_actor` terminal. Refuses a different terminal outcome or evidence that contradicts zero-actor close-out. |
 | `python -m tools.campaign_resume recover --package PACKAGE` | Clear a stranded `starting` claim or an `active` claim left before spawn. Refuses a held `supervisor-live.lock`, listening gateway or published viewer ports, and evidence of spawn, actors or Pause when recovering an unpublished terminal. |
-| `python -m tools.campaign_resume advance --run RUN` | Complete deferred checkpoint advancement after a verified `completed` or `orderly_stop` terminal. Refuses while the supervisor holds `supervisor-live.lock`, or if terminal, receipt, driver or Board evidence fails verification. Repeating the command for the current checkpoint returns `already_advanced`. |
+| `python -m tools.campaign_resume advance --run RUN` | Complete deferred checkpoint advancement after a verified `completed` or `orderly_stop` terminal. Refuses while the supervisor holds `supervisor-live.lock`, or if terminal, receipt, driver or Board evidence fails verification. Repeating the command for the current checkpoint while no successor claim exists returns `already_advanced`. |
 
 All three commands refuse while the shared game lock is held. The supervisor holds
 `supervisor-live.lock` for its full run lifetime. The lock file may remain after

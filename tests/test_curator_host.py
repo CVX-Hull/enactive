@@ -31,7 +31,7 @@ from tests.curator_stand_in import StandIn
 from tests.curator_trace import archive_package, make_long_session
 from tests.test_curator_sandbox import custodian  # noqa: F401 - the escape suite's real listeners
 from tests.test_trace_projection import make_session, make_store
-from tools.curator_host import shadow
+from tools.curator_host import runtime, shadow
 from tools.curator_host.providers import OPENROUTER
 from tools.spend_authorization import Ledger
 from tools.spend_broker import ProviderRoute, SpendBroker
@@ -508,7 +508,7 @@ SUMMARY_FIELDS = {'window', 'coverage', 'schema', 'kind', 'arm', 'model', 'effor
                   'run_state', 'wall_seconds', 'session_id', 'record', 'session_state',
                   'sandbox', 'errors', 'refused', 'submissions', 'accepted', 'rejected', 'unresolved', 'verdicts', 'drafts', 'published_after',
                   'requests', 'time_to_first_request_seconds', 'first_request_prompt_tokens', 'requested_service_tier', 'applied_service_tiers',
-                  'tokens', 'host_reported_cost_usd', 'escalation_reason',
+                  'tokens', 'host_reported_cost_usd', 'host_cost_complete', 'escalation_reason',
                   'tool_calls', 'host_end', 'model_status', 'broker_refusals', 'published_before', 'session_kind'}
 
 
@@ -522,6 +522,7 @@ def test_a_dry_run_writes_a_complete_summary_per_session_and_per_run(tmp_path, m
     assert session['schema'] == 'curator-shadow/2' and session['kind'] == 'session' and session['session_state'] == 'sealed'
     assert session['escalation_reason'] is None
     assert session['host_reported_cost_usd'] == '0.0036' and session['requests'] == 3 and session['first_request_prompt_tokens'] == 1000
+    assert session['host_cost_complete'] is True
     assert session['tokens'] == dict(prompt=3300, completion=120, cached=1600, cache_write=0, reasoning=30)
     assert session['broker_refusals'] == [] and session['submissions'] == 1
     assert (session['accepted'], session['rejected']) == (1, 0)
@@ -707,6 +708,30 @@ def test_a_continued_repository_must_belong_to_the_arm_and_lineage_of_the_run(tm
         code, out, _ = run_windows(tmp_path, BROKER_URL, one, '--knowledge-root', str(root),
                                    out_name=f'wrong-{arm}-{lineage}')
         assert code == 2 and f'arm {arm!r}, lineage {lineage!r}' in capsys.readouterr().err and not out.exists()
+
+
+@pytest.mark.parametrize('other_end', [
+    None,
+    dict(cost=None, stop_reason='stop'),
+    dict(cost=0.0, stop_reason='error'),
+    dict(cost=0.0, stop_reason='aborted'),
+    dict(cost=0.0, stop_reason='error', retry=True),
+    dict(cost=-1, stop_reason='stop'),
+    dict(cost=True, stop_reason='stop'),
+    dict(cost=float('inf'), stop_reason='stop'),
+], ids=['no-end', 'unpriced', 'error', 'aborted', 'retry', 'negative', 'boolean', 'non-finite'])
+def test_host_cost_is_canonical_and_tracks_every_attempt(other_end):
+    rows = [dict(type='request-start', request_id='request-1', monotonic_ms=0),
+            dict(type='request-end', request_id='request-1', cost=0.0000001, stop_reason='stop')]
+    host_end = dict(type='host-end', reason='finished', ok=True)
+    summary = runtime.telemetry([*rows, host_end])
+    assert summary['host_reported_cost_usd'] == '0.0000001' and summary['host_cost_complete'] is True
+
+    rows.insert(0, dict(type='request-start', request_id='request-2', monotonic_ms=0))
+    if other_end is not None:
+        rows.insert(1, dict(type='request-end', request_id='request-2', **other_end))
+    summary = runtime.telemetry([*rows, host_end])
+    assert summary['host_reported_cost_usd'] == '0.0000001' and summary['host_cost_complete'] is False
 
 
 @native

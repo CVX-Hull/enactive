@@ -770,6 +770,42 @@ def test_a_stall_after_output_began_is_not_retried(stack):
     assert json.loads(row['diagnostic_json'])['stall'] == 'deadline'
 
 
+@pytest.mark.parametrize('parts', [
+    (EVENT[:-2] + b'\r', b'\r'),
+    (b'data: {"choices":\r', b'\ndata: [{"delta":{"content":"hi"}}]}\r', b'\n\r', b'\n'),
+    (EVENT,),
+], ids=['cr', 'split-crlf', 'lf'])
+def test_sse_line_endings_deliver_output_before_the_upstream_completes(stack, parts):
+    client_received_output = threading.Event()
+    done = b'data: [DONE]\n\n'
+
+    def script(handler, _number):
+        handler.send_response(200)
+        handler.send_header('content-type', 'text/event-stream')
+        handler.send_header('transfer-encoding', 'chunked')
+        handler.end_headers()
+        # HTTP chunks give read1 distinct pieces even when TCP coalesces the writes.
+        for part in parts:
+            handler.wfile.write(b'%x\r\n%s\r\n' % (len(part), part))
+        assert client_received_output.wait(5)
+        handler.wfile.write(b'%x\r\n%s\r\n0\r\n\r\n' % (len(done), done))
+
+    upstream = Upstream(script)
+    _, broker, _ = stack(upstream)
+    with raw_client(broker, broker.issue_token('sleep', 's')) as sock:
+        sock.settimeout(2)
+        with http.client.HTTPResponse(sock) as response:
+            try:
+                response.begin()
+                assert response.status == 200
+                first = response.read1()
+            finally:
+                client_received_output.set()
+            assert first
+            assert first + response.read() == b''.join(parts) + done
+    assert len(upstream.seen) == 1
+
+
 def test_the_persisted_breaker_opens_probes_and_survives_a_broker_restart(stack):
     upstream = Upstream()
     upstream.script = keepalive_only(upstream)
@@ -842,18 +878,26 @@ def test_breaker_counts_http_and_sse_errors_once_even_when_the_client_leaves(sta
     assert len(upstream.seen) == 4
 
 
-@pytest.mark.parametrize('client_leaves', [True, False], ids=['client-eof', 'completed-body'])
-def test_http_failure_closes_upstream_during_sqlite_breaker_write(stack, monkeypatch, client_leaves):
+@pytest.mark.parametrize('ending', ['client-eof', 'complete', 'truncated-length', 'truncated-chunked'])
+def test_http_failure_closes_upstream_during_sqlite_breaker_write(stack, monkeypatch, ending):
     send_failure, request_received, writing = (threading.Event() for _ in range(3))
+    truncated = ending.startswith('truncated-')
+    provider_status = 500 if truncated else 429
 
     def script(handler, _number):
         request_received.set()
         assert send_failure.wait(5)
-        handler.send_response(429)
-        handler.send_header('transfer-encoding', 'chunked')
+        handler.send_response(provider_status)
+        if ending == 'truncated-length':
+            handler.send_header('content-length', '10')
+        else:
+            handler.send_header('transfer-encoding', 'chunked')
         handler.end_headers()
-        if not client_leaves:
+        if ending == 'complete':
             handler.wfile.write(b'2\r\n{}\r\n0\r\n\r\n')
+        elif truncated:
+            handler.wfile.write(b'{}' if ending == 'truncated-length' else b'1\r\n{\r\n9\r\n}')
+            handler.connection.shutdown(socket.SHUT_WR)
         handler.connection.settimeout(5)
         if handler.connection.recv(1) == b'':
             upstream.disconnected.set()
@@ -876,15 +920,22 @@ def test_http_failure_closes_upstream_during_sqlite_breaker_write(stack, monkeyp
         sock.settimeout(0.15)
         with pytest.raises(TimeoutError):
             sock.recv(1)
-        if client_leaves:
+        if ending == 'client-eof':
             sock.shutdown(socket.SHUT_WR)
         assert upstream.disconnected.wait(0.5), 'upstream EOF waited for the breaker write lock'
         lock.commit()
-        if not client_leaves:
+        if ending != 'client-eof':
             sock.settimeout(2)
             with http.client.HTTPResponse(sock) as response:
                 response.begin()
-                assert response.status == 429 and response.read() == b'{}'
+                assert response.status == provider_status
+                assert response.getheader('x-enactive-broker-refusal') is None
+                if truncated:
+                    with pytest.raises(http.client.IncompleteRead) as cut:
+                        response.read()
+                    assert cut.value.partial == b'{}'
+                else:
+                    assert response.read() == b'{}'
     wait_for(lambda: ledger.status()['active_holds'] == '0')
     assert ledger.rate_breaker_status('router:curator')['failures'] == 1
 

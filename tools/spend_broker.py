@@ -51,6 +51,7 @@ STATUS_PATH = '/v1/enactive/status'
 RESPONSE_HEADERS = ('content-type', 'request-id', 'x-request-id', 'retry-after', 'retry-after-ms', 'x-should-retry')
 CAPABILITY_PATH = re.compile(r'/cap/([0-9a-f]{64})')
 _CORRELATION = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}')
+_SSE_LINE_ENDING = re.compile(br'\r\n?|\n')
 _PENDING_CONNECT = (0, errno.EINPROGRESS, errno.EWOULDBLOCK)
 
 
@@ -665,7 +666,7 @@ class SpendBroker:
             with http.client.HTTPResponse(_Shim(io_.raw()), method='POST') as response:
                 response.begin()
                 attempt.status = response.status
-                forward = self._stream(handler, job, attempt, response, io_)
+                forward, truncated = self._stream(handler, job, attempt, response, io_)
         except (OSError, ValueError):
             if handle.cancelled:
                 raise _Cancelled from None
@@ -677,6 +678,9 @@ class SpendBroker:
                 attempt.failure_write.result()
         self._check_pending(handler, job)
         forward()
+        if truncated is not None:
+            # Keep the provider headers and buffered payload, and leave the downstream body incomplete.
+            raise truncated
 
     def _dispatch(self, handler, job: _Request, attempt: _Attempt, final: bool) -> bool:
         try:
@@ -785,6 +789,8 @@ class SpendBroker:
         frame = bytearray()
         last = time.monotonic()
         semantic_output = False
+        trailing_cr = False
+        truncated = None
 
         def forward():
             failure = attempt.failure_write
@@ -808,22 +814,32 @@ class SpendBroker:
         while True:
             io_.deadline = min(last + route.semantic_idle_timeout, job.deadline)
             io_.check()
-            chunk = response.read1(65536)
+            try:
+                chunk = response.read1(65536)
+            except http.client.IncompleteRead as exc:
+                # read1 already returned the body bytes. Any exc.partial here is chunk framing.
+                truncated = exc
+                break
             if not chunk:
+                if response.length:
+                    truncated = http.client.IncompleteRead(b'', response.length)
                 break
             if len(attempt.received) + len(chunk) > MAX_RESPONSE:
                 raise ResponseTooLarge('upstream response exceeded its byte limit')
             attempt.received += chunk
             progress = not sse
             if sse:
-                *lines, tail = chunk.split(b'\n')
+                # CR terminates a line immediately. Skip its LF if it arrives in the next read.
+                data = chunk[1:] if trailing_cr and chunk.startswith(b'\n') else chunk
+                trailing_cr = chunk.endswith(b'\r')
+                *lines, tail = _SSE_LINE_ENDING.split(data)
                 if lines and partial:
                     partial.extend(lines[0])
                     lines[0] = partial
                     partial = bytearray()
                 partial.extend(tail)
                 for item in lines:
-                    if item.rstrip(b'\r'):
+                    if item:
                         frame.extend(item + b'\n')
                     elif frame:
                         kind = sse_event_kind(frame)
@@ -839,15 +855,10 @@ class SpendBroker:
             pending += chunk
             if semantic_output or attempt.failure_write is not None:
                 forward()
-        if response.length:
-            if attempt.failure_write is not None:
-                attempt.failure_write.result()
-                io_.on_poll = None
-                forward()
-            raise http.client.IncompleteRead(b'', response.length)
-        if sse and response.status == 200 and not semantic_output and not any(usage_events(attempt.received)):
+        if (truncated is None and sse and response.status == 200 and not semantic_output
+                and not any(usage_events(attempt.received))):
             raise TimeoutError
-        return forward
+        return forward, truncated
 
     @staticmethod
     def _limit_client_write(handler, job):
