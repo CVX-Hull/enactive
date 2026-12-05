@@ -2,9 +2,8 @@
 import pytest
 
 from harness.curator.hygiene import ARTICLE_CUTOFF_BYTES, hygiene_trigger, worklist, worklist_section
-from tests.synthetic_knowledge_repo import position
 from tests.test_curator_batch1_invariants import _fact as _submitted_fact, _repo, _submit
-from tools.curator_host import live_runner
+from tests.test_curator_gate import current_contracts, position  # noqa: F401  (the autouse fixture applies the current contracts)
 
 
 def _fact(identity, **extra):
@@ -353,6 +352,8 @@ def test_live_hygiene_cannot_narrow_game_wide_parent_into_world_child(tmp_path, 
 
 
 def test_live_runner_hygiene_check_pins_records_and_provenance(tmp_path, monkeypatch):
+    from tools.curator_host import live_runner
+
     reads = []
 
     class Repository:
@@ -394,3 +395,22 @@ def test_live_runner_hygiene_check_pins_records_and_provenance(tmp_path, monkeyp
     monkeypatch.setattr(live_runner.signal, 'signal', lambda *_: None)
     assert live_runner.main(['--run', str(tmp_path), '--directory', str(tmp_path), '--config', 'unused']) == 0
     assert reads == [('published',), ('records', 'v1'), ('provenance', 'v1')]
+
+
+def test_a_keyed_trigger_is_computed_once_per_immutable_publication_and_never_returns_a_shared_object(monkeypatch):
+    from harness.curator import hygiene
+
+    calls = []
+    real = hygiene._hygiene_trigger
+    monkeypatch.setattr(hygiene, '_hygiene_trigger', lambda *args: calls.append(args) or real(*args))
+    hygiene._TRIGGER_CACHE.clear()
+    rows = [_fact('f1', stale_citations=['older']), _fact('f2', text='Boil water')]
+    first = hygiene_trigger(rows, key='commit-a')
+    first['reasons'].append('mutated by a caller')
+    again = hygiene_trigger(rows, key='commit-a')  # the same published content: no re-scan
+    assert len(calls) == 1 and again == hygiene_trigger(rows) and 'mutated by a caller' not in again['reasons']
+    hygiene_trigger(rows, key='commit-b')
+    assert len(calls) == 3  # the unkeyed comparison above scanned once; the new publication scanned once
+    for index in range(10):
+        hygiene_trigger(rows, key=f'commit-{index}')
+    assert len(hygiene._TRIGGER_CACHE) <= hygiene._TRIGGER_CACHE_SIZE  # bounded memory

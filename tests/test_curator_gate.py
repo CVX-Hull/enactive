@@ -18,10 +18,80 @@ import pytest
 
 from harness.curator import check, containers, knowledge, sandbox, session, temporal
 from harness.curator.containers import Drafts, UnsafeTree, copy_tree
-from harness.curator.gate import _history, current, gate, restore
+from harness.curator.gate import _history, current, gate, journal as gate_journal, restore
 from harness.curator.knowledge import KnowledgeError, Repository
 from harness.curator.validate import validate
-from tests.synthetic_knowledge_repo import build_cycle_and_withholding_repo, position
+from harness.watch_terminal import actor_id_ordinal
+from tests import synthetic_knowledge_repo as synthetic
+from tests.synthetic_knowledge_repo import build_cycle_and_withholding_repo
+
+
+def position(session_name, step, *, actor='actor-1', order_index=1):
+    """A sighting position under the current contract: `order` is integer `[session_ordinal, actor_ordinal, op_seq]`."""
+    return {'session': session_name, 'actor': actor, 'step': step, 'order': [order_index, actor_id_ordinal(actor), step]}
+
+
+def _current_schema_dir(root: Path) -> Path:
+    """The repository's curator schemas under the current contracts, in a scratch copy. The `schemas/` files are
+    owned by the integrator; every change made here is idempotent, so it is a no-op once they are current."""
+    root.mkdir(parents=True, exist_ok=True)
+    for source in (Path(check.__file__).resolve().parents[2]/'schemas').glob('curator-*.json'):
+        text = source.read_text(encoding='utf-8')
+        for old, new in (('curator-fact/7', 'curator-fact/8'), ('curator-submission/4', 'curator-submission/5'),
+                         ('curator-knowledge/7', 'curator-knowledge/7')):
+            text = text.replace(old, new)
+        document = json.loads(text)
+        order = document.get('$defs', {}).get('position', {}).get('properties', {}).get('order')
+        if order is not None:
+            order['prefixItems'] = [{'type': 'integer', 'minimum': 1, 'maximum': 2**53 - 1}] * 3
+        (root/source.name).write_text(json.dumps(document), encoding='utf-8')
+    return root
+
+
+def _add_session(self, sid, name, *, world=None, lineage=None, admission=None, context=None, branch=None,
+                 session_ordinal=None, parent_checkpoint_sha256=None):
+    """The builder's session row under the current contract: a unique repository-wide `session_ordinal`."""
+    used = {row['session_ordinal'] for key, row in self.provenance['sessions'].items() if key != sid}
+    ordinal = session_ordinal or admission or 1
+    while ordinal in used:
+        ordinal += 1
+    self.provenance['sessions'][sid] = {'name': name, 'world': world, 'lineage': lineage,
+                                        'parent_checkpoint_sha256': parent_checkpoint_sha256,
+                                        'session_ordinal': ordinal, 'context': dict(context or {})}
+    if lineage is not None:
+        if branch is not None:
+            self.provenance['branches'][lineage] = deepcopy(branch)
+        else:
+            self.provenance['branches'].setdefault(lineage, {'parent': None, 'fork_at': None, 'fork_version': None})
+
+
+def _add_frame(self, sid, number, step, *, actor='actor-1', order_index=1):
+    fid = synthetic.frame_id(sid, number)
+    row = self.provenance['sessions'][sid]
+    self.provenance['frames'][fid] = position(row['name'], step, actor=actor, order_index=row['session_ordinal'])
+    return fid
+
+
+@pytest.fixture(autouse=True)
+def current_contracts(monkeypatch, tmp_path_factory):
+    """Run the shared synthetic builders and the checks under `curator-knowledge/7` and `curator-fact/8`."""
+    from jsonschema import Draft202012Validator
+
+    directory = _current_schema_dir(tmp_path_factory.mktemp('schemas'))
+    monkeypatch.setattr(check, '_SCHEMA_DIR', directory)
+    check._validator.cache_clear()
+    monkeypatch.setattr(synthetic, 'SCHEMA_DIR', directory)
+    monkeypatch.setattr(synthetic, 'KNOWLEDGE_SCHEMA', 'curator-knowledge/7')
+    monkeypatch.setattr(synthetic, 'FACT_SCHEMA', 'curator-fact/8')
+    monkeypatch.setattr(synthetic, '_FACT_VALIDATOR', Draft202012Validator(
+        json.loads((directory/'curator-fact.schema.json').read_text(encoding='utf-8'))))
+    monkeypatch.setattr(synthetic, 'position', position)
+    monkeypatch.setattr(synthetic.SyntheticKnowledgeBuilder, 'add_session', _add_session)
+    monkeypatch.setattr(synthetic.SyntheticKnowledgeBuilder, 'add_frame', _add_frame)
+    monkeypatch.setattr(synthetic.SyntheticKnowledgeBuilder.commit_version, '__kwdefaults__',
+                        dict(synthetic.SyntheticKnowledgeBuilder.commit_version.__kwdefaults__, actor='actor-1'))
+    yield directory
+    check._validator.cache_clear()
 
 SEALED = '1' * 32
 FRAME1 = f'{SEALED}-1'
@@ -37,18 +107,18 @@ def make_repo(tmp_path: Path) -> Repository:
 
 
 def fact(fact_id='f1', citations=None, **extra):
-    return dict(schema='curator-fact/7', record='fact', id=fact_id, statement_kind='observation', text=f'text {fact_id}', scope={}, tags=['mechanic'], links=[],
+    return dict(schema='curator-fact/8', record='fact', id=fact_id, statement_kind='observation', text=f'text {fact_id}', scope={}, tags=['mechanic'], links=[],
                 citations=list(citations if citations is not None else [FRAME1]), subject='a thing') | extra
 
 
 def article(slug='guide', title='A subject', facts=('f1',), **extra):
-    return dict(schema='curator-fact/7', record='article', slug=slug, title=title,
+    return dict(schema='curator-fact/8', record='article', slug=slug, title=title,
                 lead='A hypothesis.', body=[dict(text='An arbitrary claim.', facts=list(facts))],
                 links=[], tags=[]) | extra
 
 
 def submission(tmp_path: Path, changes, name='s1', **top) -> Path:
-    body = {'schema': 'curator-submission/4', 'base_version': 'v0', 'summary': 'sum',
+    body = {'schema': 'curator-submission/5', 'base_version': 'v0', 'summary': 'sum',
             'changes': changes, **top}
     directory = tmp_path / 'submissions' / name
     directory.mkdir(parents=True)
@@ -56,12 +126,12 @@ def submission(tmp_path: Path, changes, name='s1', **top) -> Path:
     return directory
 
 
-COVERAGE = {'schema': 'curator-coverage/2', 'session': 's1', 'actor': '001', 'last_step': 20,}
+COVERAGE = {'schema': 'curator-coverage/2', 'session': 's1', 'actor': 'actor-1', 'last_step': 20}
 
 
 def run(repo, directory, frames=FRAMES, coverage=COVERAGE, session_kind='admission', *, session_labels=None):
     positions = frames if isinstance(frames, dict) else {frame: dict(session=(session_labels or {}).get(frame.partition('-')[0], {}).get('name', 's1'),
-                             actor='001', step=index, order=[1, '001', index])
+                             actor='actor-1', step=index, order=[1, 1, index])
                  for index, frame in enumerate(sorted(frames), 1)}
     return gate(repo, directory, session_id='sess', window_frames=positions, coverage=coverage,
                 session_kind=session_kind, session_labels=session_labels)
@@ -332,11 +402,18 @@ def test_restore_refuses_non_regular_snapshot_entries(tmp_path):
 
 
 def test_restore_cli_accepts_only_version_selection(tmp_path):
-    repo = seeded(tmp_path)
+    repo = make_repo(tmp_path)
+    baseline = repo.snapshot('v0')
+    # The subprocess uses the checkout's schemas. Use a coverage-only revision so this
+    # CLI test is independent of the migrated fact schema supplied by the pytest fixture.
+    assert repo.commit_snapshot(baseline | {'coverage.json': json.dumps(COVERAGE).encode()}, 'Seed coverage') == 'v1'
     result = subprocess.run([sys.executable, '-m', 'harness.curator.gate', 'restore', str(repo.path.parent),
                              '--game', repo.game, '--expected-base', 'v1', '--target', 'v0'],
                             capture_output=True, text=True, check=True)
-    assert json.loads(result.stdout)['status'] == 'published' and repo.published() == 'v2'
+    verdict = json.loads(result.stdout)
+    assert verdict['status'] == 'published', verdict
+    assert verdict['restore'] == dict(seq=1, wall=verdict['restore']['wall'], target_version=0)
+    assert repo.published() == 'v2' and repo.snapshot('v2') == baseline
     before = snapshot(repo)
     refused = subprocess.run([sys.executable, '-m', 'harness.curator.gate', 'restore', str(repo.path.parent),
                               '--game', repo.game, '--expected-base', 'v2', '--target', 'v1', '--reason', 'advice'],
@@ -470,7 +547,7 @@ def test_ensure_is_idempotent_and_starts_at_v0(tmp_path):
     assert repo.published() == 'v0'
     assert repo.records() == []
     assert json.loads((repo.path / 'knowledge.json').read_text()) == {
-        'schema': 'curator-knowledge/6', 'game': 'cdda'}
+        'schema': 'curator-knowledge/7', 'game': 'cdda'}
     assert repo.provenance() == {'frames': {}, 'frame_clocks': {}, 'sessions': {}, 'branches': {}, 'restores': []}
     assert 'ontology/types.json' not in repo.snapshot('v0')
     assert (repo.path / 'programs' / '.keep').exists() and (repo.path / 'tests' / '.keep').exists()
@@ -486,7 +563,7 @@ def test_valid_submission_is_accepted_and_versions_are_exportable(tmp_path):
     assert operation_id
     assert {k: v for k, v in verdict.items() if k != 'operation_id'} == {'schema': 'curator-gate/2', 'operation': 'submission', 'status': 'published',
                        'submission': 's1', 'session': 'sess', 'restored_from': None,
-                       'base_version': 'v0', 'version': 'v1', 'from_drafts': ['d1'], 'diagnostics': []}
+                       'base_version': 'v0', 'version': 'v1', 'from_drafts': ['d1'], 'diagnostics': [], 'restore': None}
     assert repo.published() == 'v1'
     stored = repo.facts()
     assert stored[0]['id'] == 'f1' and stored[0]['published_in'] == 'v1'
@@ -573,7 +650,7 @@ def test_envelope_problems_are_rejected(tmp_path):
     }
     huge = submission(tmp_path, change, name='d')
     (huge / 'submission.json').write_text(json.dumps(
-        {'schema': 'curator-submission/4', 'base_version': 'v0', 'summary': 'x' * 300_000,
+        {'schema': 'curator-submission/5', 'base_version': 'v0', 'summary': 'x' * 300_000,
          'changes': change}))
     garbage = tmp_path / 'submissions' / 'e'
     garbage.mkdir()
@@ -623,7 +700,7 @@ def test_gate_log_gains_one_line_per_call(tmp_path):
 def test_the_gate_reads_neither_links_nor_special_files(tmp_path):
     repo = make_repo(tmp_path)
     secret = tmp_path / 'secret.json'
-    secret.write_text(json.dumps({'schema': 'curator-submission/4', 'base_version': 'v0', 'summary': 's',
+    secret.write_text(json.dumps({'schema': 'curator-submission/5', 'base_version': 'v0', 'summary': 's',
                                   'changes': [dict(op='add_fact', fact=fact('seed-fact'))]}))
     linked = tmp_path / 'submissions' / 'link'
     linked.mkdir(parents=True)
@@ -863,7 +940,7 @@ def test_subject_is_optional_and_seen_is_the_latest_cited_position(tmp_path):
     del item['subject']
     verdict = run(repo, submission(tmp_path, [{'op': 'add_fact', 'fact': item}]))
     assert (verdict['status'] == 'published'), verdict['diagnostics']
-    assert repo.facts()[0]['seen'] == dict(session='s1', actor='001', step=2, order=[1, '001', 2])
+    assert repo.facts()[0]['seen'] == dict(session='s1', actor='actor-1', step=2, order=[1, 1, 2])
 
 
 @pytest.mark.parametrize('first_step, replay_step', [(41, 42), (42, 41)])
@@ -872,7 +949,7 @@ def test_shared_frame_keeps_its_first_published_position_across_windows(tmp_path
     windows = [(FRAME1, first_step), (FRAME1, replay_step), (FRAME2, 43)]
     expected_positions = {}
     for index, (frame, step) in enumerate(windows, 1):
-        position = dict(session='s1', actor='001', step=step, order=[1, '001', step])
+        position = dict(session='s1', actor='actor-1', step=step, order=[1, 1, step])
         expected_positions.setdefault(frame, position)
         changes = [dict(op='add_fact', fact=fact(f'f{index}', citations=[frame]))]
         directory = submission(tmp_path, changes, name=f'window-{index}', base_version=f'v{index - 1}')
@@ -890,7 +967,7 @@ def test_the_gate_rejects_invalid_candidate_frame_positions_before_commit(tmp_pa
     repo = seeded(tmp_path)
     before = snapshot(repo)
     monkeypatch.setattr(repo, 'commit', lambda *args: pytest.fail('invalid candidate reached commit'))
-    position = dict(session='s1', actor='001', step='42', order=[1, '001', 42])
+    position = dict(session='s1', actor='actor-1', step='42', order=[1, 1, 42])
     directory = submission(tmp_path, [dict(op='add_fact', fact=fact('f2', citations=[FRAME3]))], base_version='v1')
     verdict = gate(repo, directory, session_id='sess', window_frames={FRAME3: position},
                    coverage={**COVERAGE, 'last_step': 42}, session_kind='admission')
@@ -967,7 +1044,7 @@ def test_repository_refuses_other_layout_schemas_for_every_reader_and_writer(tmp
     before = snapshot(repo)
     for action in [repo.ensure, repo.published, repo.records, repo.provenance,
                    lambda: repo.export('v1', tmp_path/'export'), lambda: repo.commit({}, 'forbidden')]:
-        with pytest.raises(KnowledgeError, match='expected curator-knowledge/6; start a new repository'):
+        with pytest.raises(KnowledgeError, match='expected curator-knowledge/7; start a new repository'):
             action()
     verdict = run(repo, submission(tmp_path, [dict(op='add_fact', fact=fact('seed-fact'))], base_version='v1'))
     assert not (verdict['status'] == 'published') and 'start a new repository' in verdict['diagnostics'][0]
@@ -981,7 +1058,7 @@ def test_gate_requires_an_explicit_session_kind():
 
 @pytest.mark.parametrize('options, expected', [
     ({'session_kind': 'unknown'}, 'unknown session kind'),
-    ({'session_kind': 'hygiene', 'window': session.Window('s1', '001', 1, 2)}, 'not a window'),
+    ({'session_kind': 'hygiene', 'window': session.Window('s1', 'actor-1', 1, 2)}, 'not a window'),
     ({'session_kind': 'grooming'}, 'unknown session kind'),
 ])
 def test_run_session_refuses_invalid_session_selection(tmp_path, options, expected):
@@ -992,12 +1069,12 @@ def test_run_session_refuses_invalid_session_selection(tmp_path, options, expect
 @pytest.mark.parametrize('problem, expected', [
     ('no-admission', 'hygiene needs a published admission'),
     ('wrong-trace', 'hygiene trace must be the last admission'),
-    ('old-record', 'curator-fact/7'),
+    ('old-record', 'curator-fact/8'),
     ('old-layout-file', 'unsupported snapshot layout'),
-    ('old-layout', 'expected curator-knowledge/6; start a new repository'),
+    ('old-layout', 'expected curator-knowledge/7; start a new repository'),
 ])
 def test_session_preparation_refuses_invalid_grooming_inputs_before_starting_a_host(tmp_path, monkeypatch, problem, expected):
-    from tests.curator_trace import make_long_session
+    from tests.test_trace_projection import make_long_session
 
     repo = make_repo(tmp_path) if problem == 'no-admission' else seeded(tmp_path)
     if problem == 'old-record':
@@ -1017,11 +1094,11 @@ def test_session_preparation_refuses_invalid_grooming_inputs_before_starting_a_h
 
 
 def test_grooming_without_a_configured_brief_aborts_before_host_start(tmp_path, monkeypatch):
-    from tests.curator_trace import frame_id, make_long_session
+    from tests.test_trace_projection import frame_id, make_long_session
 
     repo = make_repo(tmp_path)
     trace = make_long_session(tmp_path/'evidence')
-    citation = frame_id(1, 1)
+    citation = frame_id(1)
     assert run(repo, submission(tmp_path, [dict(op='add_fact', fact=fact(citations=[citation]))]),
                frames={citation})['status'] == 'published'
     started = []
@@ -1165,8 +1242,11 @@ def test_correction_retracts_and_requires_a_fresh_frame(tmp_path):
     assert new['citations'] == [FRAME2]
 
 
-def labels(name='s1', *, world='pond', lineage='main', admission=1, **extra):
-    return dict(name=name, world=world, lineage=lineage, admission=admission, context={'mode': 'hard'}) | extra
+def labels(name='s1', *, world='pond', lineage='main', session_ordinal=None, **extra):
+    """One session's row; its repository-wide ordinal is the number in its name (`s2` is the second) unless given."""
+    ordinal = session_ordinal or (int(name[1:]) if name[1:].isdigit() else 1)
+    return dict(name=name, world=world, lineage=lineage, parent_checkpoint_sha256=None, session_ordinal=ordinal,
+                context={'mode': 'hard'}) | extra
 
 
 def test_declared_scope_compatibility_world_bindings_and_article_scope(tmp_path):
@@ -1192,7 +1272,7 @@ def test_world_bound_fact_refuses_unknown_or_mixed_worlds(tmp_path, world, diagn
     frame = f'{other}-1'
     result = publish(repo, tmp_path, [change_fact(citations=[FRAME1, frame], binds=['world'])],
                      frames={FRAME1, frame},
-                     session_labels={SEALED: labels(), other: labels('s2', world=world, lineage=None, admission=None)})
+                     session_labels={SEALED: labels(), other: labels('s2', world=world, lineage=None, session_ordinal=2)})
     assert result['status'] == 'rejected' and diagnostic in result['diagnostics'][0]
 
 
@@ -1441,7 +1521,7 @@ def test_validation_parity_for_ordered_multi_submission_repairs_with_a_rejected_
 
 @pytest.mark.parametrize('different', [
     {'name': 'changed'}, {'world': 'changed'}, {'lineage': 'changed'},
-    {'admission': 2}, {'context': {'mode': 'easy'}},
+    {'session_ordinal': 2}, {'parent_checkpoint_sha256': '7' * 64}, {'context': {'mode': 'easy'}},
 ])
 def test_validation_and_gate_reserve_session_labels_across_restore(tmp_path, different):
     repo = make_repo(tmp_path)
@@ -1611,7 +1691,7 @@ def test_a_changed_transition_aligns_on_the_earliest_proving_frame_and_refuses_m
     assert rows['phone-off']['valid_to']['step'] == 153
     assert rows['phone-on']['valid_from']['step'] == 153 and rows['phone-on']['valid_to']['step'] == 155
     assert rows['phone-on']['scope']['ruleset'] == 'standard'
-    assert json.loads(repo._show('v3', 'knowledge.json'))['schema'] == 'curator-knowledge/6'
+    assert json.loads(repo._show('v3', 'knowledge.json'))['schema'] == 'curator-knowledge/7'
 
 
 @pytest.mark.parametrize(('identity', 'premise', 'original', 'use'), [
@@ -1620,7 +1700,7 @@ def test_a_changed_transition_aligns_on_the_earliest_proving_frame_and_refuses_m
 ])
 def test_cross_window_synthesis_needs_sound_explicit_use(tmp_path, identity, premise, original, use):
     repo = make_repo(tmp_path)
-    old_actor, use_actor = ('001', '001') if original < use else ('001', '002')
+    old_actor, use_actor = ('actor-1', 'actor-1') if original < use else ('actor-1', 'actor-2')
     old_frame, use_frame = FRAME1, FRAME2
     old_pos = position('s1', original, actor=old_actor)
     use_pos = position('s1', use, actor=use_actor)
@@ -1658,7 +1738,7 @@ def test_cross_window_synthesis_needs_sound_explicit_use(tmp_path, identity, pre
 
 def test_lineageless_dated_synthesis_checks_witnesses_and_retraction(tmp_path):
     repo = make_repo(tmp_path)
-    incoming = {SEALED: labels(world='w1', lineage=None, admission=None)}
+    incoming = {SEALED: labels(world='w1', lineage=None)}
     first = {FRAME1: position('s1', 1), FRAME2: position('s1', 2)}
     pin = dict(rel='depends_on', target='premise')
     verdict = publish(repo, tmp_path, [
@@ -1698,7 +1778,7 @@ def test_lineageless_dated_synthesis_checks_witnesses_and_retraction(tmp_path):
 def test_lineageless_dated_synthesis_rejects_falsified_restatement(tmp_path, reason):
     repo = make_repo(tmp_path)
     evidence = dict(frames={FRAME1: position('s1', 1), FRAME2: position('s1', 2)},
-                    session_labels={SEALED: labels(world='w1', lineage=None, admission=None)})
+                    session_labels={SEALED: labels(world='w1', lineage=None)})
     assert publish(repo, tmp_path, [change_fact('p1', binds=['world'])], **evidence)['status'] == 'published'
     assert publish(repo, tmp_path, [restate('p1', 'p2')], **evidence)['status'] == 'published'
     if reason == 'wrong':
@@ -1724,7 +1804,7 @@ def test_lineageless_dated_synthesis_rejects_falsified_restatement(tmp_path, rea
 def test_lineageless_dated_synthesis_checks_narrowed_premise(tmp_path, binds, synthesis_scope, expected):
     repo = make_repo(tmp_path)
     evidence = dict(frames={FRAME1: position('s1', 1), FRAME2: position('s1', 2)},
-                    session_labels={SEALED: labels(world='w1', lineage=None, admission=None,
+                    session_labels={SEALED: labels(world='w1', lineage=None,
                                                   context={'mode': 'campaign'})})
     assert publish(repo, tmp_path, [change_fact('p1', binds=binds)], **evidence)['status'] == 'published'
     narrow = dict(op='narrow_fact', id='p1', facts=[
@@ -1746,14 +1826,14 @@ def test_lineageless_dated_synthesis_checks_narrowed_premise(tmp_path, binds, sy
     assert f'support is {expected} at the cited use' in refused['diagnostics'][0]
 
 
-@pytest.mark.parametrize('lineage, admission', [(None, None), ('main', 1)], ids=['lineageless', 'lineage'])
-def test_dated_synthesis_accepts_article_link_in_either_lineage_context(tmp_path, lineage, admission):
+@pytest.mark.parametrize('lineage', [None, 'main'], ids=['lineageless', 'lineage'])
+def test_dated_synthesis_accepts_article_link_in_either_lineage_context(tmp_path, lineage):
     repo = make_repo(tmp_path)
     synthesis = change_fact('synthesis', binds=['world'], statement_kind='synthesis',
                             links=[dict(rel='depends_on', target='guide')])
     verdict = publish(repo, tmp_path, [change_fact(), change_article(), synthesis],
                       frames={FRAME1: position('s1', 1)},
-                      session_labels={SEALED: labels(world='w1', lineage=lineage, admission=admission)})
+                      session_labels={SEALED: labels(world='w1', lineage=lineage)})
     assert verdict['status'] == 'published', verdict
 
 
@@ -1764,7 +1844,7 @@ def test_fact_citations_reject_mixed_rulesets_across_sessions(tmp_path, other_co
     other_frame = f'{other_session}-1'
     frames = {FRAME1: position('s1', 1), other_frame: position('s2', 1, order_index=2)}
     incoming = {SEALED: labels(context={'ruleset': 'standard'}),
-                other_session: labels('s2', admission=2, context=other_context)}
+                other_session: labels('s2', session_ordinal=2, context=other_context)}
     refused = publish(repo, tmp_path, [change_fact('mixed', citations=[FRAME1, other_frame])],
                       frames=frames, session_labels=incoming)
     assert refused['status'] == 'rejected', refused
@@ -1781,7 +1861,7 @@ def test_restatement_preserves_legacy_scope_without_ruleset(tmp_path):
     replacement = restate('legacy', 'legacy-restated')
     replacement['fact']['citations'] = [new_frame]
     verdict = publish(repo, tmp_path, [replacement], frames={new_frame: position('s2', 1, order_index=2)},
-                      session_labels={new_session: labels('s2', admission=2, context={'ruleset': 'standard'})})
+                      session_labels={new_session: labels('s2', session_ordinal=2, context={'ruleset': 'standard'})})
     assert verdict['status'] == 'published', verdict
     row = public_rows(repo)['legacy-restated']
     assert row['scope'] == original_scope == {'game': 'cdda'}
@@ -2107,7 +2187,7 @@ def test_origin_extraction_retains_parent_evidence_and_child_publication(tmp_pat
     cut = dict(parent='main', fork_at=position('s1', 2), fork_version='v2')
     child = '2' * 32
     sibling_branch = dict(branches={'sibling': cut})
-    child_labels = {child: labels('child-run', lineage='child', branch=cut, **sibling_branch)}
+    child_labels = {child: labels('child-run', session_ordinal=2, lineage='child', branch=cut, **sibling_branch)}
     extraction = change_fact('cache-origin', binds=['world'], citations=[FRAME1],
                              links=[dict(rel='derived_from_history', target='old-cache')])
     for name, op, kind in [
@@ -2151,7 +2231,7 @@ def test_origin_extraction_retains_parent_evidence_and_child_publication(tmp_pat
     branch = dict(parent='child', fork_at=position('child-run', 1, order_index=2), fork_version='v4')
     verdict = publish(repo, tmp_path, [change_fact('grandchild-note', citations=[f'{grandchild}-1'], binds=['world'])],
                       frames={f'{grandchild}-1': position('grandchild-run', 2, order_index=3)},
-                      session_labels={grandchild: labels('grandchild-run', lineage='grandchild', branch=branch)})
+                      session_labels={grandchild: labels('grandchild-run', session_ordinal=3, lineage='grandchild', branch=branch)})
     assert verdict['status'] == 'published', verdict
     restore_event = dict(lineage='main', restored_at=position('s1', 4), saved_at=position('s1', 2),
                          restored_version='v5', saved_version='v2')
@@ -2257,8 +2337,8 @@ def test_staged_editorial_replacement_uses_its_original_branch_coverage(tmp_path
 
     builder = SyntheticKnowledgeBuilder(tmp_path / 'repository')
     main, other = session_hex(1), session_hex(2)
-    builder.add_session(main, 'main-run', world='pond', lineage='main', admission=1)
-    builder.add_session(other, 'other-run', world='pond', lineage='other', admission=1)
+    builder.add_session(main, 'main-run', world='pond', lineage='main', session_ordinal=1)
+    builder.add_session(other, 'other-run', world='pond', lineage='other', session_ordinal=2)
     source = builder.add_frame(main, 1, 1)
     builder.records.append(builder.make_fact(fact_id='pond-reading', text='The pond is full.',
         citations=[source], published_in='v1', session='curator', bind_world=True))
@@ -2282,3 +2362,126 @@ def test_staged_editorial_replacement_uses_its_original_branch_coverage(tmp_path
         assert view.transition(old, new, 'main') is False
         assert view.transition(old, new, 'other') is True
     assert temporal.BranchView(version, snap, {}).transition(old, new, 'main') is False
+
+
+# ------------------------------------------------------------------------------- #1191: restore record, ordinals, order
+
+
+def test_a_restore_publication_records_its_durable_seq_wall_and_target_version(tmp_path):
+    repo = seeded(tmp_path)
+    before = __import__('time').time()
+    result = restore(repo, expected_base='v1', target='v0')
+    assert result['status'] == 'published' and result['version'] == 'v2'
+    record = result['restore']
+    assert set(record) == {'seq', 'wall', 'target_version'} and record['target_version'] == 0
+    assert record['seq'] == 2 and before <= record['wall'] <= __import__('time').time()  # the second journal row
+    rows = journal_rows(repo)
+    assert [r['operation'] for r in rows] == ['submission', 'restore'] and rows[0]['restore'] is None
+    assert rows[1]['restore'] == record
+    # A later restore gets the next position, and the record survives a fresh reader of the journal.
+    assert publish(repo, tmp_path, [change_fact('f2')], name='again')['status'] == 'published'
+    later = restore(repo, expected_base='v3', target='v1')
+    assert later['restore']['seq'] == 4 and later['restore']['target_version'] == 1
+    assert [r['restore'] for r in journal_rows(Repository(repo.path.parent, repo.game)) if r['restore']] == [record, later['restore']]
+
+
+def test_a_rejected_or_unchanged_restore_records_no_restore(tmp_path):
+    repo = seeded(tmp_path)
+    assert restore(repo, expected_base='v0', target='v0')['restore'] is None  # stale base: rejected
+    assert restore(repo, expected_base='v1', target='v1')['restore'] is None  # unchanged
+    assert all(r['restore'] is None for r in journal_rows(repo))
+
+
+@pytest.mark.parametrize('damage', [
+    dict(seq=1), dict(seq=True), dict(wall=0), dict(wall=float('inf')), dict(target_version=-1), dict(target_version=1),
+    dict(extra=1),
+])
+def test_a_journal_row_with_a_damaged_restore_record_is_refused(tmp_path, damage):
+    repo = seeded(tmp_path)
+    restore(repo, expected_base='v1', target='v0')
+    path = repo.state/'gate.jsonl'
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    rows[1]['restore'] = rows[1]['restore'] | damage
+    path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+    with pytest.raises(KnowledgeError, match='unsupported active gate journal'):
+        gate_journal(repo)
+
+
+def journal_rows(repo):
+    return gate_journal(repo)
+
+
+def test_a_published_restore_without_its_record_is_refused(tmp_path):
+    repo = seeded(tmp_path)
+    restore(repo, expected_base='v1', target='v0')
+    path = repo.state/'gate.jsonl'
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    rows[1]['restore'] = None
+    path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+    with pytest.raises(KnowledgeError, match='unsupported active gate journal'):
+        gate_journal(repo)
+
+
+@pytest.mark.parametrize('order', [
+    [1, 1, 1], [2**53 - 1, 2**53 - 1, 2**53 - 1], [1, 10, 5],
+])
+def test_a_sighting_order_is_three_strict_integers_matching_the_actor_and_step(order):
+    actor = f'actor-{order[1]}'
+    assert check.valid_position(dict(session='s1', actor=actor, step=order[2], order=order))
+
+
+@pytest.mark.parametrize('order', [
+    [1.0, 1, 1], [1, 1.0, 1], [1, 1, 1.0], [1, 1, 1.0000000000000001], [1, 1, 2**53], [0, 1, 1], [1, 1, 0],
+    [True, 1, 1], ['1', 1, 1], [1, '001', 1], [1, 1], [1, 1, 1, 1], [-1, 1, 1], None,
+])
+def test_a_sighting_order_that_is_not_strictly_integer_is_refused(order):
+    assert not check.valid_position(dict(session='s1', actor='actor-1', step=1, order=order))
+
+
+def test_a_sighting_order_must_name_its_own_actor_and_operation():
+    assert not check.valid_position(dict(session='s1', actor='actor-1', step=1, order=[1, 2, 1]))
+    assert not check.valid_position(dict(session='s1', actor='actor-1', step=2, order=[1, 1, 1]))
+    assert not check.valid_position(dict(session='s1', actor='001', step=1, order=[1, 1, 1]))
+    assert not check.valid_position(dict(session='s1', actor='actor-1', step=True, order=[1, 1, True]))
+
+
+def test_actor_10_follows_actor_2_in_the_numeric_order_and_never_lexically():
+    low = position('s1', 5, actor='actor-2')
+    high = position('s1', 1, actor='actor-10')
+    assert low['order'] < high['order'] and check._order(high) > check._order(low)
+    assert 'actor-10' < 'actor-2'  # the lexical order the numeric one replaces
+
+
+@pytest.mark.parametrize('literal', ['1.0', '1.0000000000000001', '9007199254740992', '0', '-1', 'true'])
+def test_a_stored_snapshot_with_a_fractional_or_out_of_range_order_is_refused(literal):
+    for index in (0, 1, 2):
+        order = json.loads('[1, 1, 1]')
+        order[index] = json.loads(literal)
+        provenance = dict(frames={FRAME1: dict(session='s1', actor='actor-1', step=1, order=order)},
+                          sessions={SEALED: labels()}, branches={'main': dict(parent=None, fork_at=None, fork_version=None)},
+                          restores=[])
+        with pytest.raises(ValueError, match='invalid frame position'):
+            check.validate_snapshot([], provenance, 'cdda', 'v1')
+
+
+def test_publish_restore_publish_never_reuses_a_session_ordinal(tmp_path):
+    """The reservations replay every published version, so a restore (whose snapshot lacks a later session)
+    cannot lower the high-water mark."""
+    repo = make_repo(tmp_path)
+    second, third = '2' * 32, '3' * 32
+    assert publish(repo, tmp_path, [change_fact('f1')], session_labels={SEALED: labels()})['version'] == 'v1'
+    f2 = f'{second}-1'
+    assert publish(repo, tmp_path, [change_fact('f2', citations=[f2])], frames={f2: position('s2', 1, order_index=2)},
+                   session_labels={second: labels('s2', lineage=None)})['version'] == 'v2'
+    assert check.next_session_ordinal(_history(repo)[2]) == 3
+    assert restore(repo, expected_base='v2', target='v1')['version'] == 'v3'
+    assert second not in repo.provenance()['sessions']  # the restored snapshot no longer lists the session ...
+    assert check.next_session_ordinal(_history(repo)[2]) == 3  # ... but the reservations still hold its ordinal
+    f3 = f'{third}-1'
+    refused = publish(repo, tmp_path, [change_fact('f3', citations=[f3])], frames={f3: position('s3', 1, order_index=2)},
+                      session_labels={third: labels('s3', lineage=None, session_ordinal=2)})
+    assert refused['status'] == 'rejected' and 'two sealed identifiers' in refused['diagnostics'][0]
+    assert publish(repo, tmp_path, [change_fact('f3', citations=[f3])], name='fresh',
+                   frames={f3: position('s3', 1, order_index=3)},
+                   session_labels={third: labels('s3', lineage=None)})['status'] == 'published'
+    assert check.next_session_ordinal(_history(repo)[2]) == 4

@@ -1,4 +1,9 @@
-"""The closed, content-addressed Operational Notes contract and its Wake rendering."""
+"""The closed, content-addressed `operational-notes/2` contract and its Wake rendering.
+
+Each record is anchored to one settled operation of one session by `temporal_anchor`
+`{session, op_seq, source_id, source_sha256, observed_wall, clock_label}`: the store's canonical
+`op_seq` and the frame's recorded digest, never an admission position or an actor directory.
+"""
 from __future__ import annotations
 
 import hashlib
@@ -7,8 +12,11 @@ import re
 import unicodedata
 
 from harness.jsonio import canonical
+from harness.watch_terminal import MAX_SAFE_INT, is_hex32, is_hex64
 
-SCHEMA = 'operational-notes/1'
+from .check import valid_clock_label
+
+SCHEMA = 'operational-notes/2'
 MAX_TOKENS = 2048
 MAX_RECORDS = 32
 MAX_REJECTIONS = 64
@@ -62,8 +70,8 @@ def _wall(value):
 
 def _records_text(records):
     return '\n'.join(
-        f"[{record['polarity']} | {record['authority_tier']} | step={anchor['step']} | "
-        f"session={anchor['session'][:8]} | source={record['source_id']}] "
+        f"[{record['polarity']} | {record['authority_tier']} | op_seq={anchor['op_seq']} | "
+        f"session={anchor['session'][:8]} | source={anchor['source_id']}] "
         f"[iff {record['precondition']}] {record['guidance']}"
         for record in records for anchor in (record['temporal_anchor'],)
     )
@@ -84,7 +92,7 @@ def estimate_tokens(document):
 
 
 def _validate_record(record, revision):
-    _closed(record, 'id polarity authority_tier precondition guidance temporal_anchor source_id provenance '
+    _closed(record, 'id polarity authority_tier precondition guidance temporal_anchor provenance '
                     'status created_revision last_verified_revision')
     if not isinstance(record['id'], str) or re.fullmatch(r'[a-z0-9][a-z0-9-]{0,63}', record['id']) is None:
         raise ValueError('Invalid Operational Notes record ID')
@@ -95,15 +103,16 @@ def _validate_record(record, revision):
         raise ValueError('Operational Notes require a non-operator authority tier')
     _text(record['precondition'], 200, rendered=True)
     _text(record['guidance'], 400, rendered=True)
-    _text(record['source_id'], rendered=True)
     anchor = record['temporal_anchor']
-    _closed(anchor, 'session actor step clock_label observed_wall')
-    if not is_hex(anchor['session'], 32):
+    _closed(anchor, 'session op_seq source_id source_sha256 clock_label observed_wall')
+    if not is_hex32(anchor['session']):
         raise ValueError('Invalid Operational Notes source session')
-    _text(anchor['actor'])
-    _integer(anchor['step'], 1)
-    if anchor['clock_label'] is not None:
-        _text(anchor['clock_label'])
+    _integer(anchor['op_seq'], 1, MAX_SAFE_INT)
+    _text(anchor['source_id'], rendered=True)
+    if not is_hex64(anchor['source_sha256']):
+        raise ValueError('Invalid Operational Notes source digest')
+    if anchor['clock_label'] is not None and not valid_clock_label(anchor['clock_label']):
+        raise ValueError('Invalid Operational Notes clock label')
     _wall(anchor['observed_wall'])
     provenance = record['provenance']
     _closed(provenance, 'root_cause rationale predicted_vs_observed model_id')

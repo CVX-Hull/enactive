@@ -481,8 +481,7 @@ def custodian(tmp_path):
 
     directory = tmp_path/'runtime'
     directory.mkdir()
-    runtime = ComputerRuntime(directory, 'a'*32, Channel(), Process(), time.monotonic()+90,
-                              dict(max_inputs=10, max_requests=20, max_frames=20, max_bytes=2**20))
+    runtime = ComputerRuntime(directory, 'a'*32, Channel(), Process())
     memory = Journal(directory/'player.sqlite3')
     server, thread = serve(Application(runtime, memory, directory/'contexts',knowledge=Path(__file__).with_name('fixtures')/'empty-delivered-knowledge.json'), 0)
     actor = runtime.add_actor()

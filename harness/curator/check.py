@@ -1,4 +1,4 @@
-"""Shared, Git-free submission and snapshot checks for curator knowledge (`curator-knowledge/6`)."""
+"""Shared, Git-free submission and snapshot checks for curator knowledge (`curator-knowledge/7`)."""
 
 from __future__ import annotations
 
@@ -16,11 +16,12 @@ import stat
 from jsonschema import Draft202012Validator
 
 from harness.jsonio import strict_loads
+from harness.watch_terminal import MAX_SAFE_INT, actor_id_ordinal, is_hex64, validate_sighting_order
 
 from . import temporal
 
-SUBMISSION = 'curator-submission/4'
-FACT = 'curator-fact/7'
+SUBMISSION = 'curator-submission/5'
+FACT = 'curator-fact/8'
 MAX_BYTES = 256 * 1024
 VERSION = re.compile(r'v(0|[1-9][0-9]*)')
 DRAFT_ID = re.compile(r'[a-z0-9][a-z0-9-]{0,63}')
@@ -29,7 +30,7 @@ _AXIS = re.compile(r'[a-z][a-z0-9_]{0,31}')
 _LABEL = re.compile(r'[ -~]{1,40}')
 _FRAME_ID = re.compile(r'[0-9a-f]{32}-[1-9][0-9]*')
 _CONTROL_CHARS = re.compile(r'[\x00-\x1f\x7f]')
-_SESSION_FIELDS = ('name', 'world', 'lineage', 'admission', 'context')
+_SESSION_FIELDS = ('name', 'world', 'lineage', 'parent_checkpoint_sha256', 'session_ordinal', 'context')
 _ROOT_BRANCH = dict(parent=None, fork_at=None, fork_version=None)
 _SCHEMA_DIR = Path(__file__).resolve().parents[2] / 'schemas'
 
@@ -138,10 +139,28 @@ def _validate_axes(scope: dict, declared: set[str]) -> None:
         raise ValueError(f'undeclared scope axes {sorted(unknown)!r}; declared axes: {sorted(declared)!r}')
 
 
-def _position(value: object) -> bool:
-    validator = _validator('curator-fact.schema.json', 'position')
-    return (validator.is_valid(value) and type(value['step']) is int
-            and type(value['order'][0]) is int and type(value['order'][2]) is int)
+def valid_position(value: object) -> bool:
+    """A sighting position: `order` is strict integer `[session_ordinal, actor_ordinal, op_seq]` in
+    `[1, 2**53 - 1]` (no float, `1.0`, bool or `2**53`), its second component is the numeric part of
+    `actor` (`actor-<N>`, so `actor-10` sorts after `actor-2`) and its third is `step`, the canonical `op_seq`."""
+    if not isinstance(value, dict) or set(value) != {'session', 'actor', 'step', 'order'}:
+        return False
+    try:
+        order = validate_sighting_order(value['order'])
+        return (isinstance(value['session'], str) and bool(value['session'].strip())
+                and actor_id_ordinal(value['actor']) == order[1] and value['step'] == order[2]
+                and type(value['step']) is int)
+    except ValueError:
+        return False
+
+
+_position = valid_position
+
+
+def next_session_ordinal(reserved: dict) -> int:
+    """The next repository-wide `session_ordinal`: one past the highest ever reserved across every
+    published version, so a restored snapshot never lets an ordinal be reused."""
+    return max((row['session_ordinal'] for row in reserved['sessions'].values()), default=0) + 1
 
 
 def _version_or_null(value: object) -> bool:
@@ -157,18 +176,17 @@ def _merge_sessions(reserved: dict, incoming: dict) -> None:
     recorded = reserved['sessions']
     names = {row['name']: sid for sid, row in recorded.items()}
     worlds = {row['lineage']: row['world'] for row in recorded.values() if row['lineage'] is not None}
-    slots = {(row['lineage'], row['admission']): sid for sid, row in recorded.items()
-             if row['lineage'] is not None}
+    ordinals = {row['session_ordinal']: sid for sid, row in recorded.items()}
     for sid, row in incoming['sessions'].items():
         if (not re.fullmatch(r'[0-9a-f]{32}', sid) or not isinstance(row, dict)
                 or set(row) != set(_SESSION_FIELDS)):
             raise ValueError('invalid session provenance')
-        name, world, lineage, admission, context = (row[k] for k in _SESSION_FIELDS)
+        name, world, lineage, parent, ordinal, context = (row[k] for k in _SESSION_FIELDS)
         if (not isinstance(name, str) or not name.strip()
                 or any(v is not None and (not isinstance(v, str) or not _LABEL.fullmatch(v))
                        for v in (world, lineage))
-                or (lineage is None) != (admission is None)
-                or (admission is not None and (type(admission) is not int or not 1 <= admission <= 10000))):
+                or (parent is not None and not is_hex64(parent))
+                or type(ordinal) is not int or not 1 <= ordinal <= MAX_SAFE_INT):
             raise ValueError('invalid session labels')
         if (not isinstance(context, dict) or len(context) > 8
                 or any(not _AXIS.fullmatch(key) or key in ('game', 'world', 'lineage') or not isinstance(value, str)
@@ -178,13 +196,13 @@ def _merge_sessions(reserved: dict, incoming: dict) -> None:
             raise ValueError(f'session {sid!r} has different recorded labels or name')
         if name in names and names[name] != sid:
             raise ValueError(f'session directory {name!r} has two sealed identifiers')
+        if ordinals.get(ordinal, sid) != sid:
+            raise ValueError(f'session ordinal {ordinal} has two sealed identifiers')
         if lineage is not None:
-            slot = lineage, admission
-            if slot in slots and slots[slot] != sid:
-                raise ValueError(f'lineage {lineage!r} admission {admission} has two sealed identifiers')
             if lineage in worlds and worlds[lineage] != world:
                 raise ValueError(f'lineage {lineage!r} has two different worlds')
-            slots[slot], worlds[lineage] = sid, world
+            worlds[lineage] = world
+        ordinals[ordinal] = sid
         names[name], recorded[sid] = sid, row
     branches = reserved['branches']
     for lineage, branch in incoming['branches'].items():
@@ -1473,8 +1491,8 @@ def validate_snapshot(records: list[dict], provenance: dict, game: str, version:
         if not _FRAME_ID.fullmatch(frame) or not _position(position):
             raise ValueError('invalid frame position')
         labels = _labels(frame, provenance)
-        if labels and position['session'] != labels['name']:
-            raise ValueError('frame position has a different session name from its sealed identifier')
+        if labels and (position['session'] != labels['name'] or position['order'][0] != labels['session_ordinal']):
+            raise ValueError('frame position has a different session name or ordinal from its sealed identifier')
     for frame, label in provenance.get('frame_clocks', {}).items():
         if not _FRAME_ID.fullmatch(frame) or frame not in frames or not valid_clock_label(label):
             raise ValueError(f'invalid frame_clocks entry for {frame!r}')

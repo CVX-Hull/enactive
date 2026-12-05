@@ -16,17 +16,28 @@ nothing is published. The projection is built in a sibling directory and renamed
 only when complete, so a failure never leaves a partial `trace/`.
 
 Layout written under `out`:
-  manifest.json                          trace-projection/3: session labels and projected file hashes
+  manifest.json                          trace-projection/4: session labels and projected file hashes
   frames/<source_id>.png                 frames, verified
-  <session>/<actor>/steps.jsonl          operations in order: kind, input actions, status, frame
+  <session>/<actor>/steps.jsonl          operations in canonical `seq` order: kind, input actions, status, frame, frame_state
   <session>/<actor>/tools.jsonl          tool calls: name, allowlisted arguments, outcome
-  <session>/<actor>/received.txt         the actor's prompt
+  <session>/<actor>/received.txt         the actor's prompt (`prompt.txt`, the public-file allowlist below)
   <session>/<actor>/guide.txt            the working guide it was given
   <session>/<actor>/final.txt            its final report, when one exists
   <session>/handoffs/<context_id>.json   sealed handoff packets
   journal.json                           sealed player-journal/1 public data, without image bytes
 
 The manifest records which optional journal was included and what the projection drops.
+
+**Public-file allowlist.** Only `PUBLIC_ACTOR_FILES` are copied from an actor directory (`prompt.txt` as
+`received.txt`, `context.txt` as `guide.txt`, `player-final.txt` as `final.txt`). The private
+`operational-notes.json`, its rendered parts and every other manifest entry are never copied, and the
+guard also scans the output for the notes' own text, so a copy through any other channel fails closed.
+
+**Ordering and identity.** Operations are read and numbered by the store's canonical `operations.seq`
+(never a wall clock; a step's `seq` is that number), actors are the numeric `actor-<N>` directories,
+and only `computer-session/2` stores (`PRAGMA user_version = 2`) are read: a `/1` store belongs to
+`harness/historical/`. A frame whose source row is `evicted`, or whose file cannot be read, is never
+projected: its step carries `frame: null` and `frame_state` `evicted` or `missing` and `frame_source` still names the source.
 """
 from __future__ import annotations
 
@@ -40,19 +51,22 @@ from typing import Literal
 import uuid
 
 from harness.jsonio import strict_loads
+from harness.watch_terminal import is_hex64, list_actor_dirs, validate_watch_start
 
 from . import journal_reader
 from .manifest import ProjectionError, SCHEMA
-from .stores import SealedStoreError, sealed
+from .stores import STORE_SCHEMA, STORE_USER_VERSION, SealedStoreError, sealed
 
-LIVE_PACKAGE_SCHEMA = 'campaign-run/16'
-LIVE_HOST = ('player-host/14', 14)
+LIVE_PACKAGE_SCHEMA = 'campaign-run/17'
+LIVE_HOST = ('player-host/15', 15)
 HISTORY_MODES = ('history_id', 'history_key', 'history_topic')
 PRIVATE_TOOLS = ('player_agenda', 'working_state_reflection')
 PRIVATE_EVENTS = ('player-agenda', 'working-state-commit', 'working-state-reflection',
                   'working-state-reflection-diagnostic', 'tail-notice')
 
-PACKAGE_LABELS = ('world', 'lineage', 'admission')
+PACKAGE_LABELS = ('world', 'lineage')
+PUBLIC_ACTOR_FILES = (('prompt.txt', 'received.txt'), ('context.txt', 'guide.txt'), ('player-final.txt', 'final.txt'))
+NOTES_FILES = ('operational-notes.json',)
 HANDOFF_FIELDS = ('schema', 'context_id', 'session', 'actor_id', 'knowledge', 'created_wall',
                   'grants_authority', 'summary_is_hint')
 ACTION_FIELDS = ('type', 'key', 'modifiers', 'text', 'seconds', 'x', 'y', 'button')
@@ -73,7 +87,7 @@ NEVER = ('actor.json', 'route.json', 'mcp.json', 'mcp-template.json', 'host-proc
          'agenda.json', 'agenda-final.json', 'working-state.json', 'working-state-final.json',
          'working-state-provenance.json', 'working-state-commits', 'source-index.json',
          'driver-receipt.json', 'host-stderr.log', 'host.jsonl (raw)', 'custodian-*', 'native-*', 'viewer-*',
-         'watch-*', 'receipt.json', 'started.json', 'ready.json', 'target.json', 'orderly-stop.json',
+         'watch-*', 'operational-notes.json', 'operational-notes-*', 'notes-head.json', 'receipt.json', 'started.json', 'ready.json', 'target.json', 'orderly-stop.json',
          'session.sqlite3 (raw)', 'manifest.json (raw run package)')
 DROPPED = ('host request and response telemetry', 'contents returned by player_result',
            'receipts and timing of native intents')
@@ -206,37 +220,38 @@ def _verified_labels(session: Path, session_id: str, *, package_schema=LIVE_PACK
     if package.get('session') != session_id:
         raise _LabelEvidenceError('manifest-session', 'manifest session differs from sealed session')
     _, opening = _label_evidence(session/'watch-start.json', 65536, 'supervisor-digest')
-    if not isinstance(opening, dict) or opening.get('schema') != 'campaign-watch-start/4':
-        raise _LabelEvidenceError('supervisor-digest', 'unsupported supervisor launch record schema')
+    try:
+        opening = validate_watch_start(opening)
+    except ValueError as exc:
+        raise _LabelEvidenceError('supervisor-digest', f'unsupported supervisor launch record: {exc}') from exc
     if opening.get('session') != session_id:
         raise _LabelEvidenceError('supervisor-digest', 'supervisor launch record session differs from sealed session')
     if opening.get('manifest_sha256') != hashlib.sha256(data).hexdigest():
         raise _LabelEvidenceError('supervisor-digest', 'manifest SHA-256 differs from supervisor launch record')
 
     labels = package.get('labels')
-    if not isinstance(labels, dict) or not all(field in labels for field in fields):
+    if not isinstance(labels, dict) or set(labels) != set(fields):
         raise _LabelEvidenceError('manifest-schema', 'run package manifest lacks its required labels')
     selected = _pick(labels, fields)
     for field in ('world', 'lineage'):
         value = selected.get(field)
         if value is not None and (not isinstance(value, str) or re.fullmatch(r'[ -~]{1,40}', value) is None):
             raise _LabelEvidenceError('manifest-schema', f'run package manifest has an invalid {field} label')
-    admission = selected['admission']
-    if admission is not None and (type(admission) is not int or not 1 <= admission <= 10000):
-        raise _LabelEvidenceError('manifest-schema', 'run package manifest has an invalid admission position')
-    if (selected['lineage'] is None) != (admission is None):
-        raise _LabelEvidenceError('manifest-schema', 'run package manifest must label lineage and admission together')
     if 'world' in fields and selected['lineage'] is not None and selected['world'] is None:
         raise _LabelEvidenceError('manifest-schema', 'run package manifest must label the world of a lineage')
     context = package.get('context') if context_required else {}
     if not valid_context(context):
         raise _LabelEvidenceError('manifest-schema', 'run package manifest has invalid context axes')
-    return dict(selected, context=context)
+    binding = package.get('lineage')
+    parent = binding.get('parent_checkpoint_sha256') if isinstance(binding, dict) else None
+    if parent is not None and not is_hex64(parent):
+        raise _LabelEvidenceError('manifest-schema', 'run package manifest has an invalid parent checkpoint digest')
+    return dict(selected, parent_checkpoint_sha256=parent, context=context)
 
 
 def _session_labels(session: Path, session_id: str, *, package_schema=LIVE_PACKAGE_SCHEMA, fields=PACKAGE_LABELS, context_required=True) -> dict:
     """Read only the label fields bound to this sealed session at launch."""
-    labels = dict(world=None, lineage=None, admission=None, context={}, label_check=None, label_error=None)
+    labels = dict(world=None, lineage=None, parent_checkpoint_sha256=None, context={}, label_check=None, label_error=None)
     try:
         labels.update(_verified_labels(session, session_id, package_schema=package_schema, fields=fields, context_required=context_required))
     except _LabelEvidenceError as exc:
@@ -283,6 +298,20 @@ def _secrets(session: Path) -> set[bytes]:
                 elif isinstance(item, str) and len(item) >= 8 and (
                         '://' in item or (key is not None and SECRET_KEY.search(key))):
                     found.add(item.encode())
+    for name in NOTES_FILES:  # private model-input text: nothing of it may surface in a trace
+        for path in (*session.glob(name), *session.glob(f'actors/*/{name}'), *session.glob(f'contexts/{name}')):
+            try:
+                stack = [json.loads(path.read_text())]
+            except (OSError, ValueError):
+                continue
+            while stack:
+                item = stack.pop()
+                if isinstance(item, dict):
+                    stack.extend(item.values())
+                elif isinstance(item, list):
+                    stack.extend(item)
+                elif isinstance(item, str) and len(item) >= 12 and re.fullmatch(r'[a-z][a-z-]*/[0-9]+', item) is None:
+                    found.add(item.encode())
     try:
         with sealed(session/'session.sqlite3') as db:
             keep = {json.loads(dict(db.execute('SELECT key, value FROM metadata'))['session'])}
@@ -296,16 +325,22 @@ def _steps(session: Path, session_id: str) -> tuple[dict[str, list[dict]], dict[
     frame_id = re.compile(re.escape(session_id) + r'-([0-9]+)')
     try:
         with sealed(session/'session.sqlite3') as db:
-            sources = {sid: json.loads(meta) for sid, meta in db.execute('SELECT id, metadata FROM sources')}
+            version = db.execute('PRAGMA user_version').fetchone()[0]
+            schema = json.loads(dict(db.execute('SELECT key, value FROM metadata')).get('schema', 'null'))
+            if version != STORE_USER_VERSION or schema != STORE_SCHEMA:
+                raise ProjectionError(f'{session}: unsupported store {schema!r} (user_version {version}); '
+                                      f'expected {STORE_SCHEMA}')
+            sources = {sid: dict(json.loads(meta), state=state)
+                       for sid, meta, state in db.execute('SELECT id, metadata, state FROM sources')}
             rows = db.execute(
-                'SELECT o.id, o.actor, o.kind, o.created_wall, o.input_json, o.final_json, '
+                'SELECT o.seq, o.id, o.actor, o.kind, o.created_wall, o.input_json, o.final_json, '
                 'COALESCE(c.source, n.source) FROM operations o '
                 'LEFT JOIN native_intents n ON n.operation = o.id LEFT JOIN collections c ON c.native_id = n.id '
-                'ORDER BY o.created_wall, o.id').fetchall()
+                'ORDER BY o.seq, n.id').fetchall()
     except (SealedStoreError, sqlite3.Error, ValueError) as exc:
         raise ProjectionError(f'{session}: unreadable session store: {exc}') from exc
     by_operation: dict[str, dict] = {}
-    for op_id, actor, kind, wall, payload, final, source in rows:
+    for seq, op_id, actor, kind, wall, payload, final, source in rows:
         if source is not None and frame_id.fullmatch(source) is None:
             raise ProjectionError(f'{session}: frame id outside this session: {source!r}')
         step = by_operation.get(op_id)
@@ -316,18 +351,15 @@ def _steps(session: Path, session_id: str) -> tuple[dict[str, list[dict]], dict[
             except (ValueError, AttributeError) as exc:
                 raise ProjectionError(f'{session}: unreadable operation {op_id}') from exc
             step = by_operation[op_id] = dict(
-                operation_id=op_id, actor_id=actor, kind=kind, created_wall=wall, status=status, frame=None,
+                seq=seq, operation_id=op_id, actor_id=actor, kind=kind, created_wall=wall, status=status, frame=None,
+                frame_state=None, frame_source=None,
                 actions=[a for a in map(_action, actions if isinstance(actions, list) else []) if a is not None])
         if source and (step['frame'] is None
                        or int(frame_id.fullmatch(source)[1]) > int(frame_id.fullmatch(step['frame'])[1])):
-            step['frame'] = source
+            step['frame'] = step['frame_source'] = source
     per_actor: dict[str, list[dict]] = {}
-    for step in by_operation.values():
+    for step in sorted(by_operation.values(), key=lambda s: s['seq']):
         per_actor.setdefault(step['actor_id'], []).append(step)
-    for steps in per_actor.values():
-        steps.sort(key=lambda s: (s['created_wall'], s['operation_id']))
-        for seq, step in enumerate(steps, 1):
-            step['seq'] = seq
     return per_actor, sources
 
 
@@ -421,7 +453,11 @@ def _project_into(sessions: list[Path], out: Path, journal: Path | None, *, pack
         fields, context_required, host, arguments, handoff_fields = package_contract(session, session_id, package)
         per_actor, sources = _steps(session, session_id)
         actors = []
-        for directory in sorted(p for p in (session/'actors').iterdir() if p.is_dir() and not p.is_symlink()):
+        try:
+            actor_names = list_actor_dirs(session)
+        except ValueError as exc:
+            raise ProjectionError(f'{session}: {exc}') from exc
+        for directory in (session/'actors'/name for name in actor_names):
             if not (directory/'frozen.json').is_file():
                 raise ProjectionError(f'{directory}: no frozen inputs, so the actor cannot be identified')
             actor_id = _json(directory/'frozen.json').get('actor_id')
@@ -434,22 +470,28 @@ def _project_into(sessions: list[Path], out: Path, journal: Path | None, *, pack
                 if sid is None or (out/'frames'/f'{sid}.png').exists():
                     continue
                 png, meta = session/'sources'/f'{sid}.png', sources.get(sid)
+                if meta is not None and meta['state'] == 'evicted':
+                    step['frame'], step['frame_state'] = None, 'evicted'  # a tombstone: never covered
+                    continue
                 if png.is_symlink() or not png.is_file() or meta is None:
-                    step['frame'] = None  # referenced but not sealed: never invent one
+                    step['frame'], step['frame_state'] = None, 'missing'  # referenced but not sealed: never invent one
                     continue
                 if hashlib.sha256(png.read_bytes()).hexdigest() != meta.get('sha256'):
                     raise ProjectionError(f'{png}: SHA-256 differs from sealed metadata')
                 _copy(png, out/'frames'/f'{sid}.png')
                 record_file(out/'frames'/f'{sid}.png')
                 frames += 1
+            for step in steps:
+                if step['frame'] is not None:
+                    step['frame_state'] = 'present'
             _write_jsonl(target/'steps.jsonl', ({k: s[k] for k in ('seq', 'operation_id', 'kind', 'created_wall',
-                                                                    'actions', 'status', 'frame')} for s in steps))
+                                                                    'actions', 'status', 'frame', 'frame_state', 'frame_source')}
+                                                for s in steps))
             record_file(target/'steps.jsonl')
             tools = _tools(directory/'host.jsonl', host, arguments)
             _write_jsonl(target/'tools.jsonl', tools)
             record_file(target/'tools.jsonl')
-            for name, out_name in (('prompt.txt', 'received.txt'), ('context.txt', 'guide.txt'),
-                                   ('player-final.txt', 'final.txt')):
+            for name, out_name in PUBLIC_ACTOR_FILES:
                 if (directory/name).is_file() or (directory/name).is_symlink():
                     _copy(directory/name, target/out_name)
                     record_file(target/out_name)
@@ -460,7 +502,11 @@ def _project_into(sessions: list[Path], out: Path, journal: Path | None, *, pack
             context_required=context_required)
         handoffs = []
         for path in sorted((session/'contexts').glob('*.json')) if (session/'contexts').is_dir() else []:
-            kept = _pick(_json(path), handoff_fields)
+            packet = _json(path)
+            if not (isinstance(packet, dict) and str(packet.get('schema')).startswith('player-handoff-context/')
+                    and packet.get('context_id') == path.stem):
+                continue  # only sealed handoff packets are public; anything else beside them is never copied
+            kept = _pick(packet, handoff_fields)
             target = out/session.name/'handoffs'/f'{path.stem}.json'
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(json.dumps(kept, sort_keys=True, ensure_ascii=False, indent=1))

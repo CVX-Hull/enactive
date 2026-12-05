@@ -1,7 +1,9 @@
-"""Trace projection and the sealed-memory evidence reader (#452).
+"""Trace projection (`trace-projection/4`) over sealed `computer-session/2` stores, and the sealed-memory evidence reader.
 
-The synthetic fixture is portable. The real-evidence scan projects the sealed #397 lineage
-and skips when the evidence store is absent from this checkout.
+The synthetic fixtures are portable and shared by the other trace and curator tests: `make_session`,
+`make_long_session` and `record_package` build the shape a sealed run has now (canonical `operations.seq`,
+numeric `actor-<N>` directories, `campaign-run/17` with `campaign-watch-start/5`). Historical `/1` stores,
+packages and labels are read only under `harness/historical/` and are tested there.
 """
 from __future__ import annotations
 
@@ -10,63 +12,99 @@ import io
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import sqlite3
 import subprocess
 import sys
 
+from PIL import Image
 import pytest
 
-from harness.historical import ARCHIVE_COMBINATIONS, archive_sessions, project_historical
 from harness.historical import memory_reader
 from harness.trace.projection import ProjectionError, _private_event, _result, project
-from tests.curator_trace import SESSION_ID, archive_package, make_long_session, png, record_package as shared_record_package
+from harness.trace.snapshot import _STAGED_SCHEMA
 
 ROOT = Path(__file__).resolve().parents[1]
 # A worktree has no evidence store; ENACTIVE_EVIDENCE_ROOT points at a checkout's sealed store.
 EVIDENCE = Path(os.environ.get('ENACTIVE_EVIDENCE_ROOT', ROOT/'.runtime'/'evidence'))/'397-seven-day'
+SESSION_ID = 'a' * 32
 TOKEN = 'secret-custody-token-0123456789abcdef'
 BASE_URL = 'http://127.0.0.1:52341'
 ROUTE_KEY = 'provider-route-key-should-never-appear'
+NOTES_SENTINEL = 'private operational note sentinel: press the amber latch twice'
+PACKAGE = 'campaign-run/17'
+
+
+def png(color) -> bytes:
+    stream = io.BytesIO()
+    Image.new('RGB', (4, 4), color).save(stream, format='PNG')
+    return stream.getvalue()
+
+
+def frame_id(operation: int, session_id: str = SESSION_ID) -> str:
+    return f'{session_id}-{operation}'
+
+
+def record_package(session: Path, *, labels=None, schema: str = PACKAGE, session_id: str = SESSION_ID,
+                   context: dict | None = None, parent: str | None = None) -> None:
+    """The run package manifest and its atomic `campaign-watch-start/5` launch record."""
+    package = json.dumps(dict(schema=schema, session=session_id, source_commit='c' * 40, context=context or {},
+                              labels=dict(world=None, lineage=None) if labels is None else labels,
+                              lineage=dict(key='k' * 8, config_sha256='d' * 64, parent_checkpoint_sha256=parent,
+                                           claim_id='e' * 32),
+                              private_files={'private-note': 'raw package sentinel'})).encode()
+    (session/'manifest.json').write_bytes(package)
+    (session/'watch-start.json').write_text(json.dumps(dict(
+        schema='campaign-watch-start/5', session=session_id, claim_id='e' * 32,
+        manifest_sha256=hashlib.sha256(package).hexdigest(), viewer_port=54321, source_commit='c' * 40)))
+
+
+def refresh_launch_digest(session: Path) -> None:
+    launch = session/'watch-start.json'
+    opening = json.loads(launch.read_bytes())
+    opening['manifest_sha256'] = hashlib.sha256((session/'manifest.json').read_bytes()).hexdigest()
+    launch.write_text(json.dumps(opening))
+
+
+def _store(session: Path, session_id: str) -> sqlite3.Connection:
+    db = sqlite3.connect(session/'session.sqlite3')
+    db.executescript(_STAGED_SCHEMA)
+    db.executemany('INSERT INTO metadata VALUES(?,?)', [('schema', '"computer-session/2"'),
+                                                        ('session', json.dumps(session_id))])
+    return db
 
 
 def make_session(root: Path, name='s1', *, session_id=SESSION_ID) -> Path:
+    """One session, one actor (`actor-1`), two operations; the second names its frame."""
     session = root/name
     (session/'sources').mkdir(parents=True)
     (session/'contexts').mkdir()
-    actor_dir = session/'actors'/'001'
+    actor_dir = session/'actors'/'actor-1'
     actor_dir.mkdir(parents=True)
-    db = sqlite3.connect(session/'session.sqlite3')
-    db.executescript('''
-        CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);
-        CREATE TABLE sources(id TEXT PRIMARY KEY, metadata TEXT NOT NULL, bytes INTEGER NOT NULL);
-        CREATE TABLE operations(id TEXT PRIMARY KEY, actor TEXT NOT NULL, kind TEXT NOT NULL, created_wall REAL NOT NULL,
-            deadline REAL NOT NULL, input_json TEXT NOT NULL, final_json TEXT);
-        CREATE TABLE native_intents(id TEXT PRIMARY KEY, operation TEXT NOT NULL, receipt TEXT, source TEXT, timing TEXT NOT NULL);
-        CREATE TABLE collections(native_id TEXT PRIMARY KEY, receipt TEXT NOT NULL, source TEXT);''')
-    db.execute("INSERT INTO metadata VALUES('session', ?)", (json.dumps(session_id),))
+    db = _store(session, session_id)
+    db.execute("INSERT INTO actors VALUES('actor-1', 1, 't', 'quiescent')")
     for i, color in ((2, 'red'), (3, 'blue')):
         sid = f'{session_id}-{i}'
         data = png(color)
         (session/'sources'/f'{sid}.png').write_bytes(data)
-        db.execute('INSERT INTO sources VALUES(?,?,?)',
-                   (sid, json.dumps(dict(source_id=sid, sha256=hashlib.sha256(data).hexdigest())), len(data)))
-    db.execute('INSERT INTO operations VALUES(?,?,?,?,?,?,?)', ('op1', 'b'*32, 'observe', 1.0, 9.0, '[]',
-               json.dumps(dict(status='completed', token=TOKEN))))
-    db.execute('INSERT INTO operations VALUES(?,?,?,?,?,?,?)', ('op2', 'b'*32, 'input', 2.0, 9.0,
-               json.dumps([dict(type='key', key='RIGHT', modifiers=[], secret=TOKEN)]), None))
-    db.execute("INSERT INTO native_intents VALUES('n1','op1',NULL,?, 't')", (f'{session_id}-2',))
-    db.execute("INSERT INTO native_intents VALUES('n2','op2',NULL,?, 't')", (f'{session_id}-3',))
+        db.execute('INSERT INTO sources VALUES(?,?,?,?,?,?)',
+                   (sid, i - 1, float(i), json.dumps(dict(source_id=sid, sha256=hashlib.sha256(data).hexdigest())),
+                    len(data), 'retained'))
+    db.execute("INSERT INTO operations VALUES(1,'op1','actor-1','observe',1.0,9.0,'[]',?,'completed',1)",
+               (json.dumps(dict(status='completed', token=TOKEN)),))
+    db.execute("INSERT INTO operations VALUES(2,'op2','actor-1','input',2.0,9.0,?,NULL,'pending',0)",
+               (json.dumps([dict(type='key', key='RIGHT', modifiers=[], secret=TOKEN)]),))
+    db.execute("INSERT INTO native_intents VALUES('n1','op1',1,NULL,?, 't')", (f'{session_id}-2',))
+    db.execute("INSERT INTO native_intents VALUES('n2','op2',2,NULL,?, 't')", (f'{session_id}-3',))
     db.commit()
     db.close()
-    (actor_dir/'actor.json').write_text(json.dumps(dict(token=TOKEN, base_url=BASE_URL, actor_id='b'*32)))
+    (actor_dir/'actor.json').write_text(json.dumps(dict(token=TOKEN, base_url=BASE_URL, actor_id='actor-1')))
     (actor_dir/'route.json').write_text(json.dumps(dict(provider=dict(api_key=ROUTE_KEY, base_url=BASE_URL))))
-    (actor_dir/'frozen.json').write_text(json.dumps(dict(actor_id='b'*32)))
+    (actor_dir/'frozen.json').write_text(json.dumps(dict(actor_id='actor-1')))
     (actor_dir/'host-process.json').write_text(json.dumps(dict(pid=1, argv=['host', TOKEN])))
     (actor_dir/'prompt.txt').write_text('Play the game.')
     events = [
-        dict(type='host-start', schema='player-host/14', telemetry_version=14),
+        dict(type='host-start', schema='player-host/15', telemetry_version=15),
         dict(type='tool-start', tool_call_id='c1', tool='computer_input',
              arguments=dict(actions=[dict(type='key', key='RIGHT', modifiers=[])], authorization=TOKEN)),
         dict(type='tool-result', tool_call_id='c1', tool='computer_input', wall_time='t',
@@ -82,13 +120,64 @@ def make_session(root: Path, name='s1', *, session_id=SESSION_ID) -> Path:
     return session
 
 
+def make_long_session(root: Path, name: str = 's1', steps: int = 12, actors: tuple[str, ...] = ('actor-1', 'actor-2'),
+                      *, session_id: str = SESSION_ID, wall_steps_back: bool = False) -> Path:
+    """Each actor has `steps` operations, one frame per operation and one `computer_input` tool call per
+    operation. The canonical `seq` runs on across actors, in the order given. Every third operation is preceded
+    by a `player_hint` call that names no operation. Each actor has a final report; the session has a handoff packet.
+    `wall_steps_back` makes the wall clock decrease while `seq` increases."""
+    session = root/name
+    (session/'sources').mkdir(parents=True)
+    (session/'contexts').mkdir()
+    db = _store(session, session_id)
+    seq = 0
+    for number, directory in enumerate(actors, 1):
+        actor_dir = session/'actors'/directory
+        actor_dir.mkdir(parents=True)
+        db.execute('INSERT INTO actors VALUES(?,?,?,?)', (directory, int(directory.split('-')[1]), 't', 'quiescent'))
+        (actor_dir/'frozen.json').write_text(json.dumps(dict(actor_id=directory)))
+        (actor_dir/'prompt.txt').write_text(f'Play the game as {directory}.')
+        (actor_dir/'player-final.txt').write_text(f'Actor {directory} report: everything, including the end.')
+        events = [dict(type='host-start', schema='player-host/15', telemetry_version=15)]
+        for step in range(1, steps + 1):
+            seq += 1
+            sid, op = frame_id(seq, session_id), f'op-{seq}'
+            data = png((seq * 7 % 256, number * 40, 90))
+            (session/'sources'/f'{sid}.png').write_bytes(data)
+            db.execute('INSERT INTO sources VALUES(?,?,?,?,?,?)', (
+                sid, seq, float(seq), json.dumps(dict(source_id=sid, sha256=hashlib.sha256(data).hexdigest())),
+                len(data), 'retained'))
+            wall = float(10000 - seq if wall_steps_back else seq)
+            db.execute('INSERT INTO operations VALUES(?,?,?,?,?,?,?,?,?,1)', (
+                seq, op, directory, 'input', wall, 9e9, json.dumps([dict(type='key', key='RIGHT', modifiers=[])]),
+                json.dumps(dict(status='completed')), 'completed'))
+            db.execute("INSERT INTO native_intents VALUES(?,?,?,NULL,?, 't')", (f'n-{seq}', op, seq, sid))
+            if step % 3 == 0:
+                events += [dict(type='tool-start', tool_call_id=f'm{seq}', tool='player_hint', arguments=dict(
+                               text=f'hint at step {step}', source_ids=[], intent='remember', cites=[])),
+                           dict(type='tool-result', tool_call_id=f'm{seq}', tool='player_hint', wall_time='t',
+                                result=dict(isError=False, content=[dict(type='text', text=json.dumps(dict(records=[])))]))]
+            events += [dict(type='tool-start', tool_call_id=f'c{seq}', tool='computer_input',
+                            arguments=dict(actions=[dict(type='key', key='RIGHT', modifiers=[])])),
+                       dict(type='tool-result', tool_call_id=f'c{seq}', tool='computer_input', wall_time='t',
+                            result=dict(isError=False, content=[dict(type='text', text=json.dumps(dict(
+                                schema='player-computer-result/1', operation_id=op, status='completed',
+                                source=dict(source_id=sid))))]))]
+        (actor_dir/'host.jsonl').write_text('\n'.join(json.dumps(e) for e in events))
+    db.commit()
+    db.close()
+    (session/'contexts'/'ctx.json').write_text(json.dumps(dict(
+        schema='player-handoff-context/1', context_id='ctx', summary='carry on', knowledge={})))
+    return session
+
+
 def all_bytes(root: Path) -> bytes:
     return b''.join(p.read_bytes() for p in root.rglob('*') if p.is_file())
 
 
 def test_projection_omits_agenda_files_calls_and_telemetry(tmp_path):
     session = make_session(tmp_path)
-    actor = session/'actors'/'001'
+    actor = session/'actors'/'actor-1'
     private = ('frozen-agenda-text', 'final-agenda-text', 'private-ancestry', 'private-thread-text')
     files = (actor/'agenda.json', actor/'agenda-final.json', session/'source-index.json')
     for path, value in zip(files, private[:3], strict=True):
@@ -114,11 +203,11 @@ def test_reflection_diagnostic_is_private_without_a_request_join(tmp_path):
     diagnostic = dict(type='working-state-reflection-diagnostic', request_id='request-2',
                       code='unearned_ref', monotonic_ms=10, wall_time='2026-12-01T00:00:00.000Z')
     assert _private_event(diagnostic, set(), set())
-    with (session/'actors'/'001'/'host.jsonl').open('a') as stream:
+    with (session/'actors'/'actor-1'/'host.jsonl').open('a') as stream:
         stream.write('\n' + json.dumps(diagnostic) + '\n')
     out = tmp_path/'trace'
     manifest = project([session], out)
-    assert manifest['schema'] == 'trace-projection/3'
+    assert manifest['schema'] == 'trace-projection/4'
     assert manifest['secret_guard'] == 'passed'
     data = all_bytes(out)
     assert diagnostic['type'].encode() not in data
@@ -132,15 +221,15 @@ def test_projection_keeps_what_the_actor_saw_and_drops_every_secret(tmp_path):
     data = all_bytes(out)
     for secret in (TOKEN, BASE_URL, ROUTE_KEY):
         assert secret.encode() not in data
-    steps = [json.loads(line) for line in (out/'s1'/'001'/'steps.jsonl').read_text().splitlines()]
+    steps = [json.loads(line) for line in (out/'s1'/'actor-1'/'steps.jsonl').read_text().splitlines()]
     assert [s['kind'] for s in steps] == ['observe', 'input'] and steps[1]['actions'] == [
         dict(type='key', key='RIGHT', modifiers=[])]
     assert steps[0]['status'] == 'completed' and steps[1]['frame'] == f'{"a"*32}-3'
-    tool = json.loads((out/'s1'/'001'/'tools.jsonl').read_text())
+    tool = json.loads((out/'s1'/'actor-1'/'tools.jsonl').read_text())
     assert tool['arguments'] == dict(actions=[dict(type='key', key='RIGHT', modifiers=[])])
     assert tool['outcome'] == dict(error=False, schema='player-computer-result/1', operation_id='op2',
                                    status='completed', source_id=f'{"a"*32}-3')
-    assert (out/'s1'/'001'/'received.txt').read_text() == 'Play the game.'
+    assert (out/'s1'/'actor-1'/'received.txt').read_text() == 'Play the game.'
     assert 'summary' not in json.loads((out/'s1'/'handoffs'/'ctx.json').read_text())
     names = {p.name for p in out.rglob('*')}
     assert not names & {'actor.json', 'route.json', 'host-process.json', 'custodian-stdout.txt', 'host.jsonl'}
@@ -176,7 +265,7 @@ def test_a_frame_that_differs_from_its_sealed_hash_is_refused_and_leaves_nothing
                                      'error reason', 'key pattern'])
 def test_the_secret_guard_fails_closed_on_free_text_channels(tmp_path, channel):
     session = make_session(tmp_path)
-    actor = session/'actors'/'001'
+    actor = session/'actors'/'actor-1'
     if channel == 'final report':
         (actor/'player-final.txt').write_text(f'Done. My token was {TOKEN}.')
     elif channel == 'handoff knowledge':
@@ -194,29 +283,14 @@ def test_the_secret_guard_fails_closed_on_free_text_channels(tmp_path, channel):
     assert no_output(tmp_path)
 
 
-def test_historical_memory_projection_uses_the_same_secret_guard(tmp_path):
-    entry = next(e for e in archive_sessions().values() if e.run == 'sd1a1')
-    session = archive_package(make_session(tmp_path, entry.run, session_id=entry.session), entry)
-    memory = tmp_path/'m.sqlite3'
-    make_store(memory)
-    db = sqlite3.connect(memory)
-    db.execute('UPDATE records SET document=? WHERE id=?',
-               (json.dumps(dict(actor_id='x', created_wall=1, text=TOKEN, data={})), 'r1'))
-    db.commit()
-    db.close()
-    with pytest.raises(ProjectionError, match='Secret guard'):
-        project_historical([session], tmp_path/'trace', memory=memory)
-    assert no_output(tmp_path)
-
-
 def test_wait_durations_input_sources_and_refused_or_unfinished_calls_are_kept(tmp_path):
     session = make_session(tmp_path)
     db = sqlite3.connect(session/'session.sqlite3')
-    db.execute('INSERT INTO operations VALUES(?,?,?,?,?,?,?)', ('op3', 'b'*32, 'input', 3.0, 9.0,
-               json.dumps([dict(type='wait', seconds=2.5)]), None))
+    db.execute("INSERT INTO operations VALUES(3,'op3','actor-1','input',3.0,9.0,?,NULL,'pending',0)",
+               (json.dumps([dict(type='wait', seconds=2.5)]),))
     db.commit()
     db.close()
-    actor = session/'actors'/'001'
+    actor = session/'actors'/'actor-1'
     events = [json.loads(line) for line in (actor/'host.jsonl').read_text().splitlines()]
     events[1]['arguments']['source_id'] = f'{"a"*32}-2'
     events += [dict(type='tool-start', tool_call_id='c2', tool='computer_input', arguments=dict(actions=[])),
@@ -224,9 +298,9 @@ def test_wait_durations_input_sources_and_refused_or_unfinished_calls_are_kept(t
                dict(type='tool-start', tool_call_id='c3', tool='computer_observe', arguments={})]
     (actor/'host.jsonl').write_text('\n'.join(json.dumps(e) for e in events))
     project([session], tmp_path/'trace')
-    steps = [json.loads(line) for line in (tmp_path/'trace'/'s1'/'001'/'steps.jsonl').read_text().splitlines()]
+    steps = [json.loads(line) for line in (tmp_path/'trace'/'s1'/'actor-1'/'steps.jsonl').read_text().splitlines()]
     assert steps[2]['actions'] == [dict(type='wait', seconds=2.5)]
-    tools = [json.loads(line) for line in (tmp_path/'trace'/'s1'/'001'/'tools.jsonl').read_text().splitlines()]
+    tools = [json.loads(line) for line in (tmp_path/'trace'/'s1'/'actor-1'/'tools.jsonl').read_text().splitlines()]
     assert tools[0]['arguments']['source_id'] == f'{"a"*32}-2'
     assert tools[1]['outcome'] == dict(refused=True, reason='orderly-stop')
     assert tools[2]['tool'] == 'computer_observe' and tools[2]['outcome'] == dict(unfinished=True)
@@ -235,7 +309,7 @@ def test_wait_durations_input_sources_and_refused_or_unfinished_calls_are_kept(t
 @pytest.mark.parametrize('damage', ['foreign frame id', 'symlinked prompt', 'no frozen inputs', 'bad event'])
 def test_damaged_sealed_inputs_are_refused(tmp_path, damage):
     session = make_session(tmp_path)
-    actor = session/'actors'/'001'
+    actor = session/'actors'/'actor-1'
     if damage == 'foreign frame id':
         db = sqlite3.connect(session/'session.sqlite3')
         db.execute("UPDATE native_intents SET source='../../escape-2' WHERE id='n1'")
@@ -253,11 +327,15 @@ def test_damaged_sealed_inputs_are_refused(tmp_path, damage):
     assert no_output(tmp_path)
 
 
-def test_stray_files_in_the_actors_directory_are_ignored(tmp_path):
+def test_a_stray_file_or_a_non_numeric_directory_in_the_actors_directory_is_refused(tmp_path):
     session = make_session(tmp_path)
     (session/'actors'/'.DS_Store').write_bytes(b'x')
-    manifest = project([session], tmp_path/'trace')
-    assert [a['directory'] for a in manifest['sessions'][0]['actors']] == ['001']
+    with pytest.raises(ProjectionError, match='unexpected non-directory'):
+        project([session], tmp_path/'trace')
+    (session/'actors'/'.DS_Store').unlink()
+    (session/'actors'/'001').mkdir()
+    with pytest.raises(ProjectionError, match='actor-<N>'):
+        project([session], tmp_path/'trace2')
 
 
 def test_workbench_commands_over_a_projection(tmp_path):
@@ -271,7 +349,7 @@ def test_workbench_commands_over_a_projection(tmp_path):
 
     trace = str(tmp_path/'trace')
     assert [s['seq'] for s in run('steps', trace, '--kind', 'input')] == [2]
-    frames = run('frames', trace, '--actor', 's1/001')
+    frames = run('frames', trace, '--actor', 's1/actor-1')
     assert [f['frame'] for f in frames] == [f'{"a"*32}-2', f'{"a"*32}-3']
     assert run('tools', trace, '--tool', 'computer_input')[0]['outcome']['status'] == 'completed'
     cells = run('diff', trace, frames[0]['frame'], frames[1]['frame'], '--grid', '2x2')
@@ -307,11 +385,11 @@ def test_workbench_refuses_an_old_projection(tmp_path, capsys):
 
     trace = tmp_path/'trace'
     manifest = project([make_session(tmp_path)], trace)
-    (trace/'manifest.json').write_text(json.dumps(dict(manifest, schema='trace-projection/2')))
+    (trace/'manifest.json').write_text(json.dumps(dict(manifest, schema='trace-projection/3')))
     with pytest.raises(SystemExit) as caught:
         workbench.main(['steps', str(trace)])
     assert caught.value.code == 2
-    assert 'Expected a trace-projection/3 manifest' in capsys.readouterr().err
+    assert 'Expected a trace-projection/4 manifest' in capsys.readouterr().err
 
 
 @pytest.fixture
@@ -319,11 +397,12 @@ def labelled_sessions(tmp_path):
     sessions = []
     expected = []
     for name, session_id in [('pond', SESSION_ID), ('forest', 'b' * 32)]:
-        session = make_long_session(tmp_path, name, steps=1, actors=('001',), session_id=session_id)
-        labels = dict(world=name, lineage=f'{name} survivor', admission=3)
-        record_package(session, session_id=session_id, labels=labels)
+        session = make_long_session(tmp_path, name, steps=1, actors=('actor-1',), session_id=session_id)
+        labels = dict(world=name, lineage=f'{name} survivor')
+        record_package(session, session_id=session_id, labels=labels, parent=('1' if name == 'pond' else '2') * 64)
         sessions.append(session)
-        expected.append(dict(name=name, session_id=session_id, **labels, label_check=None, label_error=None))
+        expected.append(dict(name=name, session_id=session_id, **labels, label_check=None, label_error=None,
+                             parent_checkpoint_sha256=('1' if name == 'pond' else '2') * 64))
     return sessions[0], sessions[1], expected
 
 
@@ -331,73 +410,26 @@ def test_projection_records_verified_session_labels_from_two_worlds(tmp_path, la
     first, second, expected = labelled_sessions
     out = tmp_path/'trace'
     manifest = project([first, second], out)
-    assert manifest['schema'] == 'trace-projection/3'
+    assert manifest['schema'] == 'trace-projection/4'
     assert [{key: row[key] for key in expected[0]} for row in manifest['sessions']] == expected
     assert json.loads((out/'manifest.json').read_text()) == manifest
     assert not list(out.rglob('watch-start.json'))
     assert b'raw package sentinel' not in all_bytes(out)
 
 
-@pytest.mark.parametrize('lineage,admission', [('pond survivor', 3), (None, None)])
-def test_sealed_version_ten_package_supplies_no_world(tmp_path, lineage, admission):
-    session_id = 'd16ea238c2794897a7839549df297a69'
-    session = make_long_session(tmp_path, steps=1, actors=('001',), session_id=session_id)
-    archive_package(session, archive_sessions()[session_id])
-    record_package(session, schema='campaign-run/10', session_id=session_id, labels=dict(lineage=lineage, admission=admission))
-    entry, = project_historical([session], tmp_path/'trace')['sessions']
-    assert (entry['world'], entry['lineage'], entry['admission'], entry['label_check'], entry['label_error']) == (
-        None, lineage, admission, None, None)
-
-
-@pytest.mark.parametrize(('schema', 'indexed_sid', 'context'), [
-    ('campaign-run/12', '49964eb42a7d4dabaef0c5ff6230a9be', None),
-    ('campaign-run/13', '3bf4413b14c83ceff112ca69a99e2715', dict(phase='late')),
-])
-def test_archived_labels_require_closed_archive_index(tmp_path, schema, indexed_sid, context):
-    indexed = make_long_session(tmp_path, 'indexed', steps=1, actors=('001',), session_id=indexed_sid)
-    archive_package(indexed, archive_sessions()[indexed_sid])
-    record_package(indexed, schema=schema, session_id=indexed_sid, context=context,
-                   labels=dict(world='campground', lineage='survivor', admission=1))
-    unindexed = make_long_session(tmp_path, 'unindexed', steps=1, actors=('001',), session_id='c' * 32)
-    record_package(unindexed, schema=schema, session_id='c' * 32,
-                   labels=dict(world='secret-world', lineage='secret-lineage', admission=1))
-    ok, = project_historical([indexed], tmp_path/'trace')['sessions']
-    assert (ok['world'], ok['lineage'], ok['admission'], ok['label_check']) == ('campground', 'survivor', 1, None)
-    assert ok['context'] == (context or {})
-    with pytest.raises(ProjectionError, match='not listed'):
-        project_historical([unindexed], tmp_path/'refused')
-
-
-def test_world_label_can_have_null_lineage_and_admission(tmp_path):
-    session = make_long_session(tmp_path, steps=1, actors=('001',))
-    labels = dict(world='pond', lineage=None, admission=None)
+def test_world_label_can_have_a_null_lineage_and_no_parent_checkpoint(tmp_path):
+    session = make_long_session(tmp_path, steps=1, actors=('actor-1',))
+    labels = dict(world='pond', lineage=None)
     record_package(session, labels=labels)
     entry, = project([session], tmp_path/'trace')['sessions']
     assert {key: entry[key] for key in labels} == labels
     assert entry['label_check'] is entry['label_error'] is None
 
 
-def refresh_launch_digest(session: Path) -> None:
-    launch = session/'watch-start.json'
-    opening = json.loads(launch.read_bytes())
-    opening['manifest_sha256'] = hashlib.sha256((session/'manifest.json').read_bytes()).hexdigest()
-    launch.write_text(json.dumps(opening))
-
-
-def record_package(session: Path, *, labels, schema='campaign-run/16', session_id=SESSION_ID, context=None):
-    if schema != 'campaign-run/16':
-        shared_record_package(session, labels=labels, schema=schema, session_id=session_id, context=context)
-        return
-    shared_record_package(session, labels=labels, schema=schema, session_id=session_id)
-    path = session/'manifest.json'
-    path.write_text(json.dumps(dict(json.loads(path.read_bytes()), context=context or {}, live_knowledge_updates=False)))
-    refresh_launch_digest(session)
-
-
 def assert_failed_labels(out: Path, labelled_sessions, check: str, diagnostic: str) -> None:
     first, second, expected = labelled_sessions
     entry, untouched = project([first, second], out)['sessions']
-    assert entry['world'] is entry['lineage'] is entry['admission'] is None
+    assert entry['world'] is entry['lineage'] is entry['parent_checkpoint_sha256'] is None
     assert (entry['label_check'], entry['label_error']) == (check, diagnostic)
     assert entry['actors'][0]['frames'] == 1
     assert {key: untouched[key] for key in expected[1]} == expected[1]
@@ -406,27 +438,18 @@ def assert_failed_labels(out: Path, labelled_sessions, check: str, diagnostic: s
 
 @pytest.mark.parametrize('labels,diagnostic', [
     pytest.param(None, 'run package manifest lacks its required labels', id='missing-labels'),
-    pytest.param(dict(world='pond', admission=None), 'run package manifest lacks its required labels',
-                 id='world-with-missing-lineage-field'),
-    pytest.param(dict(world='private-diagnostic-sentinel\n', lineage='survivor', admission=3),
+    pytest.param(dict(world='pond'), 'run package manifest lacks its required labels', id='world-with-missing-lineage-field'),
+    pytest.param(dict(world='pond', lineage='survivor', admission=3), 'run package manifest lacks its required labels',
+                 id='the-retired-admission-label'),
+    pytest.param(dict(world='private-diagnostic-sentinel\n', lineage='survivor'),
                  'run package manifest has an invalid world label', id='non-printable-world'),
-    pytest.param(dict(world='pond', lineage='private-diagnostic-sentinel\n', admission=3),
+    pytest.param(dict(world='pond', lineage='private-diagnostic-sentinel\n'),
                  'run package manifest has an invalid lineage label', id='non-printable-lineage'),
-    pytest.param(dict(world='pond', lineage='survivor', admission=True),
-                 'run package manifest has an invalid admission position', id='invalid-admission'),
-    pytest.param(dict(world='pond', lineage='survivor', admission=0),
-                 'run package manifest has an invalid admission position', id='admission-below-range'),
-    pytest.param(dict(world='pond', lineage='survivor', admission=10001),
-                 'run package manifest has an invalid admission position', id='admission-above-range'),
-    pytest.param(dict(world='pond', lineage='s' * 41, admission=3),
+    pytest.param(dict(world='pond', lineage='s' * 41),
                  'run package manifest has an invalid lineage label', id='lineage-too-long'),
-    pytest.param(dict(world='pond', lineage=5, admission=3),
+    pytest.param(dict(world='pond', lineage=5),
                  'run package manifest has an invalid lineage label', id='lineage-not-text'),
-    pytest.param(dict(world='pond', lineage='survivor', admission=None),
-                 'run package manifest must label lineage and admission together', id='lineage-without-admission'),
-    pytest.param(dict(world='pond', lineage=None, admission=3),
-                 'run package manifest must label lineage and admission together', id='admission-without-lineage'),
-    pytest.param(dict(world=None, lineage='survivor', admission=3),
+    pytest.param(dict(world=None, lineage='survivor'),
                  'run package manifest must label the world of a lineage', id='lineage-without-world'),
 ])
 def test_unusable_label_shapes_keep_the_trace_and_no_labels(tmp_path, labelled_sessions, labels, diagnostic):
@@ -444,7 +467,8 @@ def test_unusable_label_shapes_keep_the_trace_and_no_labels(tmp_path, labelled_s
 
 @pytest.mark.parametrize('file,check,diagnostic', [
     ('manifest.json', 'manifest-schema', 'unsupported run package manifest schema'),
-    ('watch-start.json', 'supervisor-digest', 'unsupported supervisor launch record schema'),
+    ('watch-start.json', 'supervisor-digest',
+     'unsupported supervisor launch record: Invalid campaign-watch-start/5 fields'),
 ])
 def test_label_evidence_that_is_not_an_object_keeps_the_trace_and_no_labels(
         tmp_path, labelled_sessions, file, check, diagnostic):
@@ -488,12 +512,12 @@ def test_unusable_label_evidence_files_keep_the_trace_and_no_labels(
     ('manifest.json', 'session', 'private-diagnostic-sentinel', 'manifest-session',
      'manifest session differs from sealed session'),
     ('watch-start.json', 'schema', 'private-diagnostic-sentinel', 'supervisor-digest',
-     'unsupported supervisor launch record schema'),
-    ('watch-start.json', 'session', 'private-diagnostic-sentinel', 'supervisor-digest',
+     "unsupported supervisor launch record: Expected 'campaign-watch-start/5'"),
+    ('watch-start.json', 'session', 'b' * 32, 'supervisor-digest',
      'supervisor launch record session differs from sealed session'),
-    ('watch-start.json', 'manifest_sha256', None, 'supervisor-digest',
+    ('watch-start.json', 'manifest_sha256', 'f' * 64, 'supervisor-digest',
      'manifest SHA-256 differs from supervisor launch record'),
-    ('manifest.json', 'labels', dict(world='farm', lineage='pond survivor', admission=3), 'supervisor-digest',
+    ('manifest.json', 'labels', dict(world='farm', lineage='pond survivor'), 'supervisor-digest',
      'manifest SHA-256 differs from supervisor launch record'),
 ])
 def test_mismatched_label_evidence_keeps_the_trace_and_no_labels(
@@ -516,8 +540,8 @@ def test_mismatched_label_evidence_keeps_the_trace_and_no_labels(
     ('s2', SESSION_ID, 'Two session directories share a sealed identifier'),
 ])
 def test_projection_requires_distinct_names_and_sealed_identifiers(tmp_path, name, session_id, diagnostic):
-    first = make_long_session(tmp_path/'first', steps=1, actors=('001',))
-    second = make_long_session(tmp_path/'second', name, steps=1, actors=('001',), session_id=session_id)
+    first = make_long_session(tmp_path/'first', steps=1, actors=('actor-1',))
+    second = make_long_session(tmp_path/'second', name, steps=1, actors=('actor-1',), session_id=session_id)
     with pytest.raises(ProjectionError, match=diagnostic):
         project([first, second], tmp_path/'trace')
     assert no_output(tmp_path)
@@ -569,54 +593,6 @@ def test_evidence_reader_refuses_other_schemas(tmp_path, schema):
         memory_reader.read(tmp_path/'m.sqlite3')
 
 
-def secrets_of(sessions) -> set[str]:
-    secrets = set()
-    for session in sessions:
-        for path in session.glob('actors/*/actor.json'):
-            value = json.loads(path.read_text())
-            secrets |= {value['token'], value['base_url']}
-        routes = list(session.glob('actors/*/route.json'))
-        stack = [json.loads(path.read_text()) for path in routes]
-        while stack:
-            item = stack.pop()
-            if isinstance(item, dict):
-                stack.extend(item.values())
-            elif isinstance(item, list):
-                stack.extend(item)
-            elif isinstance(item, str) and len(item) >= 12 and ('://' in item or 'key' in item.lower()):
-                secrets.add(item)
-    return secrets
-
-
-# Development lineages only: #382's three lineages, stored as `lh1`–`lh3`, are held out and never projected here (owner
-# decision, 8 November 2026). The #372 runs are the seeded sample of docs/design/probe-protocol.md.
-SAMPLE_372 = ('aidB3', 'ceil09', 'ceil07', 'ceil05', 'aidB9', 'aidA5')
-DEV_LOOP = EVIDENCE.parent/'372-382-dev-loop'
-
-
-@pytest.mark.skipif(not (DEV_LOOP/'computer-sessions').is_dir(), reason='sealed #372 evidence not on this checkout')
-@pytest.mark.parametrize('run', SAMPLE_372)
-def test_real_372_projection_carries_no_token_route_or_key(tmp_path, run):
-    session = DEV_LOOP/'computer-sessions'/run
-    project_historical([session], tmp_path/'trace', memory=DEV_LOOP/f'player-memory-{run}.sqlite3')
-    secrets = secrets_of([session])
-    data = all_bytes(tmp_path/'trace')
-    assert len(secrets) >= 2 and not [s for s in secrets if s.encode() in data]
-    assert not re.search(rb'sk-[A-Za-z0-9_-]{16,}|Bearer [A-Za-z0-9]{16,}', data)
-
-
-@pytest.mark.skipif(not (EVIDENCE/'computer-sessions').is_dir(), reason='sealed #397 evidence not on this checkout')
-def test_real_397_projection_carries_no_token_route_or_key(tmp_path):
-    out = tmp_path/'trace'
-    sessions = sorted((EVIDENCE/'computer-sessions').glob('sd1a*'))
-    manifest = project_historical(sessions, out, memory=EVIDENCE/'player-memory-sd1.sqlite3')
-    secrets = secrets_of(sessions)
-    data = all_bytes(out)
-    assert len(secrets) > 14 and not [s for s in secrets if s.encode() in data]
-    assert not re.search(rb'sk-[A-Za-z0-9_-]{16,}|Bearer [A-Za-z0-9]{16,}', data)
-    assert len(manifest['sessions']) == 7 and len(memory_reader.read(EVIDENCE/'player-memory-sd1.sqlite3')['records']) == 11
-
-
 from harness.trace import sidecar  # noqa: E402
 
 
@@ -640,7 +616,7 @@ def test_sidecar_cli_writes_a_valid_index_without_secret_file_digests(tmp_path):
     study = tmp_path/'study'
     (study/'computer-sessions').mkdir(parents=True)
     session = make_session(study/'computer-sessions')
-    (session/'actors'/'001'/'frozen.json').write_text(json.dumps(dict(
+    (session/'actors'/'actor-1'/'frozen.json').write_text(json.dumps(dict(
         actor_id='b'*32, files={'actor.json': 'a'*64, 'route.json': 'b'*64, 'prompt.txt': 'c'*64})))
     sidecar.main([str(study), '--study', 'study', '--out', str(tmp_path/'index.json')])
     index = json.loads((tmp_path/'index.json').read_text())
@@ -695,7 +671,7 @@ def test_journal_projection_is_public_read_only_and_hashed(tmp_path):
     out = tmp_path/'trace'
     manifest = project([session], out, journal=journal)
     doc = json.loads((out/'journal.json').read_text())
-    assert manifest['schema'] == 'trace-projection/3' and manifest['hints'] == 'journal.json and tool calls'
+    assert manifest['schema'] == 'trace-projection/4' and manifest['hints'] == 'journal.json and tool calls'
     assert doc['hints'][0]['text'] == 'out-of-window journal sentinel'
     assert doc['calls'][0]['arguments']['intent'] == 'remember'
     assert b'private' not in (out/'journal.json').read_bytes()
@@ -734,7 +710,7 @@ def test_secret_in_journal_fails_closed(tmp_path):
 @pytest.mark.parametrize('by', ('history_id', 'history_key', 'history_topic'))
 def test_explicit_history_is_closed_in_trace_and_journal(tmp_path, by):
     session = make_session(tmp_path)
-    actor = session/'actors'/'001'
+    actor = session/'actors'/'actor-1'
     journal = tmp_path/'journal.sqlite3'
     make_journal(journal)
     private = 'historical private sentinel'
@@ -755,7 +731,7 @@ def test_explicit_history_is_closed_in_trace_and_journal(tmp_path, by):
         stream.write('\n' + ''.join(json.dumps(event) + '\n' for event in events))
     out = tmp_path/'trace'
     project([session], out, journal=journal)
-    calls = [json.loads(line) for line in (out/session.name/'001'/'tools.jsonl').read_text().splitlines()]
+    calls = [json.loads(line) for line in (out/session.name/'actor-1'/'tools.jsonl').read_text().splitlines()]
     call, = [call for call in calls if call['tool'] == 'player_knowledge_read']
     assert call['arguments'] == {'by': by}
     assert call['outcome'] == {'history': dict(version='v7', by=by, record_count=1, more=True, outcome='ok')}
@@ -764,37 +740,20 @@ def test_explicit_history_is_closed_in_trace_and_journal(tmp_path, by):
     assert private.encode() not in all_bytes(out)
 
 
-def test_wave_two_archive_labels_require_explicit_offline_projection(tmp_path):
-    session_id = 'f92b35a8c21d725d3a456da073f92b2b'
-    session = make_long_session(tmp_path, steps=1, actors=('001',), session_id=session_id)
-    archive_package(session, archive_sessions()[session_id])
-    record_package(session, schema='campaign-run/14', session_id=session_id, context={},
-                   labels=dict(world='sealed-world', lineage=None, admission=None))
-    live = tmp_path/'live'
-    with pytest.raises(ProjectionError, match='unsupported campaign-run/14'):
-        project([session], live)
-    assert not live.exists()
-    offline, = project_historical([session], tmp_path/'offline')['sessions']
-    assert offline['label_check'] is None and offline['world'] == 'sealed-world'
-    assert list((tmp_path/'offline'/'frames').glob('*.png'))
-
-
 def test_bare_computer_sessions_have_no_package_labels(tmp_path):
     session_id = 'f92b35a8c21d725d3a456da073f92b2b'
-    session = make_long_session(tmp_path, steps=1, actors=('001',), session_id=session_id)
+    session = make_long_session(tmp_path, steps=1, actors=('actor-1',), session_id=session_id)
     live = tmp_path/'live'
     entry, = project([session], live)['sessions']
     assert entry['label_check'] == 'manifest-schema'
     assert entry['actors'][0]['frames'] == 1
-    with pytest.raises(ProjectionError, match='historical manifest'):
-        project_historical([session], tmp_path/'offline')
 
 
-@pytest.mark.parametrize('schema,telemetry', [('player-host/14', 3), ('player-host/3', 14)])
+@pytest.mark.parametrize('schema,telemetry', [('player-host/15', 3), ('player-host/14', 15), ('player-host/14', 14)])
 def test_current_package_rejects_unsupported_host_telemetry(tmp_path, schema, telemetry):
     session = make_session(tmp_path)
-    record_package(session, labels=dict(world=None, lineage=None, admission=None))
-    host = session/'actors'/'001'/'host.jsonl'
+    record_package(session, labels=dict(world=None, lineage=None))
+    host = session/'actors'/'actor-1'/'host.jsonl'
     _, _, rest = host.read_text().partition('\n')
     host.write_text(json.dumps(dict(type='host-start', schema=schema, telemetry_version=telemetry)) + '\n' + rest)
     with pytest.raises(ProjectionError, match='unsupported host trace version'):
@@ -802,21 +761,124 @@ def test_current_package_rejects_unsupported_host_telemetry(tmp_path, schema, te
     assert no_output(tmp_path)
 
 
-@pytest.mark.parametrize('combination', ARCHIVE_COMBINATIONS,
-                         ids=lambda c: f"{c.versions['manifest']}-{c.versions['host']}-{c.versions['run_ending']}")
-def test_historical_projection_requires_the_indexed_host_header(tmp_path, combination):
-    entries = [e for e in archive_sessions().values() if e.combination == combination]
-    entry = next((e for e in entries if e.run in ('sd1a1', 'aidB3')), entries[0])
-    session = make_long_session(tmp_path, entry.run, steps=1, actors=('001',), session_id=entry.session)
-    archive_package(session, entry)
-    projected, = project_historical([session], tmp_path/'trace')['sessions']
-    assert projected['session_id'] == entry.session
-    assert projected['actors'][0]['tool_calls'] == 1
+# ------------------------------------------------------------------------------- #1191: order, identity, leakage
 
-    host = session/'actors'/'001'/'host.jsonl'
-    header, _, rest = host.read_text().partition('\n')
-    header = dict(json.loads(header), telemetry_version=combination.versions['host_telemetry'] + 1)
-    host.write_text(json.dumps(header) + '\n' + rest)
-    with pytest.raises(ProjectionError, match='unsupported host trace version'):
-        project_historical([session], tmp_path/'wrong-version')
-    assert not (tmp_path/'wrong-version').exists()
+
+def steps_of(out: Path, session: str, actor: str) -> list[dict]:
+    return [json.loads(line) for line in (out/session/actor/'steps.jsonl').read_text().splitlines()]
+
+
+def test_steps_follow_the_canonical_seq_not_the_wall_clock_and_carry_it_as_their_number(tmp_path):
+    session = make_long_session(tmp_path, steps=4, actors=('actor-1', 'actor-2'), wall_steps_back=True)
+    project([session], tmp_path/'trace')
+    first, second = steps_of(tmp_path/'trace', 's1', 'actor-1'), steps_of(tmp_path/'trace', 's1', 'actor-2')
+    assert [s['seq'] for s in first] == [1, 2, 3, 4] and [s['seq'] for s in second] == [5, 6, 7, 8]
+    assert [s['created_wall'] for s in first] == [9999.0, 9998.0, 9997.0, 9996.0]  # the wall clock ran backwards
+    assert [s['operation_id'] for s in second] == ['op-5', 'op-6', 'op-7', 'op-8']
+
+
+def test_actors_are_numeric_directories_ordered_by_their_number_never_lexically(tmp_path):
+    session = make_long_session(tmp_path, steps=1, actors=('actor-2', 'actor-10', 'actor-1'))
+    manifest = project([session], tmp_path/'trace')
+    assert [a['directory'] for a in manifest['sessions'][0]['actors']] == ['actor-1', 'actor-2', 'actor-10']
+
+
+def test_a_store_that_is_not_computer_session_2_is_refused(tmp_path):
+    session = make_session(tmp_path)
+    db = sqlite3.connect(session/'session.sqlite3')
+    db.execute('PRAGMA user_version=1')
+    db.close()
+    with pytest.raises(ProjectionError, match='unsupported store'):
+        project([session], tmp_path/'trace')
+    assert no_output(tmp_path)
+
+
+def test_an_evicted_or_missing_frame_is_never_projected_and_is_marked(tmp_path):
+    session = make_long_session(tmp_path, steps=3, actors=('actor-1',))
+    evicted, lost = frame_id(1), frame_id(2)
+    db = sqlite3.connect(session/'session.sqlite3')
+    db.execute("UPDATE sources SET state='evicted' WHERE id=?", (evicted,))
+    db.commit()
+    db.close()
+    (session/'sources'/f'{evicted}.png').unlink()
+    (session/'sources'/f'{lost}.png').unlink()  # no tombstone: lost bytes
+    out = tmp_path/'trace'
+    manifest = project([session], out)
+    steps = steps_of(out, 's1', 'actor-1')
+    assert [(s['frame'], s['frame_state'], s['frame_source']) for s in steps] == [
+        (None, 'evicted', evicted), (None, 'missing', lost), (frame_id(3), 'present', frame_id(3))]
+    assert [p.stem for p in (out/'frames').iterdir()] == [frame_id(3)]
+    assert manifest['sessions'][0]['actors'][0]['frames'] == 1
+
+
+def test_the_parent_checkpoint_is_a_label_from_the_manifests_lineage_binding(tmp_path):
+    session = make_long_session(tmp_path, steps=1, actors=('actor-1',))
+    record_package(session, labels=dict(world='pond', lineage='survivor'), parent='9' * 64)
+    entry, = project([session], tmp_path/'trace')['sessions']
+    assert entry['parent_checkpoint_sha256'] == '9' * 64 and entry['label_check'] is None
+    document = json.loads((session/'manifest.json').read_bytes())
+    document['lineage']['parent_checkpoint_sha256'] = 'not-a-digest'
+    (session/'manifest.json').write_text(json.dumps(document))
+    refresh_launch_digest(session)
+    entry, = project([session], tmp_path/'bad')['sessions']
+    assert entry['label_check'] == 'manifest-schema' and 'parent checkpoint digest' in entry['label_error']
+
+
+def test_a_historical_package_schema_is_not_a_live_package(tmp_path):
+    session = make_long_session(tmp_path, steps=1, actors=('actor-1',))
+    record_package(session, schema='campaign-run/16')
+    with pytest.raises(ProjectionError, match='unsupported campaign-run/16'):
+        project([session], tmp_path/'trace')
+
+
+@pytest.mark.parametrize('handoff', [False, True], ids=['initial-start', 'mid-lease-handoff'])
+def test_operational_notes_never_reach_the_projected_trace_or_the_received_prompt(tmp_path, handoff):
+    """The notes ride to the host beside the prompt, never in it: no projected file may hold them."""
+    actors = ('actor-1', 'actor-2') if handoff else ('actor-1',)
+    session = make_long_session(tmp_path, steps=2, actors=actors)
+    notes = json.dumps(dict(schema='operational-notes/2', records=[dict(guidance=NOTES_SENTINEL)]))
+    for directory in actors:
+        for name in ('operational-notes.json', 'operational-notes-part-1.txt', 'operational-notes-rendered.txt'):
+            (session/'actors'/directory/name).write_text(notes)
+    (session/'operational-notes.json').write_text(notes)
+    (session/'notes-head.json').write_text(notes)
+    (session/'contexts'/'operational-notes.json').write_text(notes)
+    if handoff:  # the mid-lease handoff packet's own files, beside its sealed packet
+        (session/'contexts'/'ctx-notes.json').write_text(notes)
+    out = tmp_path/'trace'
+    manifest = project([session], out)
+    assert NOTES_SENTINEL.encode() not in all_bytes(out)
+    assert not [p for p in out.rglob('*') if 'operational-notes' in p.name or p.name == 'notes-head.json']
+    for directory in actors:
+        assert (out/'s1'/directory/'received.txt').read_text() == f'Play the game as {directory}.'
+    assert 'operational-notes.json' in manifest['never_projected']
+    assert {p.name for p in (out/'s1'/'actor-1').iterdir()} == {'steps.jsonl', 'tools.jsonl', 'received.txt', 'final.txt'}
+
+
+def test_the_guard_fails_closed_if_the_notes_text_reaches_a_copied_public_file(tmp_path):
+    session = make_long_session(tmp_path, steps=1, actors=('actor-1',))
+    notes = json.dumps(dict(schema='operational-notes/2', records=[dict(guidance=NOTES_SENTINEL)]))
+    (session/'actors'/'actor-1'/'operational-notes.json').write_text(notes)
+    (session/'actors'/'actor-1'/'prompt.txt').write_text(f'Play. {NOTES_SENTINEL}')  # a leak through a public file
+    with pytest.raises(ProjectionError, match='Secret guard'):
+        project([session], tmp_path/'trace')
+    assert no_output(tmp_path)
+
+
+def test_a_real_sealed_computer_session_2_store_projects_in_canonical_order(tmp_path):
+    from tests.test_trace_stores import Run
+
+    run = Run(tmp_path)
+    for wall in (30., 20., 10.):
+        run.settle(frame=True, wall=wall)
+    run.store.seal_and_close()
+    directory = run.directory
+    actor = directory/'actors'/'actor-1'
+    actor.mkdir(parents=True)
+    (actor/'frozen.json').write_text(json.dumps(dict(actor_id='actor-1')))
+    (actor/'prompt.txt').write_text('Play.')
+    manifest = project([directory], tmp_path/'trace')
+    steps = steps_of(tmp_path/'trace', 'run', 'actor-1')
+    assert [(s['seq'], s['operation_id'], s['frame_state']) for s in steps] == [
+        (1, 'op-1', 'present'), (2, 'op-2', 'present'), (3, 'op-3', 'present')]
+    assert manifest['schema'] == 'trace-projection/4'

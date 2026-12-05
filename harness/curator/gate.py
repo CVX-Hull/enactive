@@ -6,11 +6,14 @@ from copy import deepcopy
 from dataclasses import dataclass
 import fcntl
 import json
+import math
 from pathlib import Path
 import re
+import time
 import uuid
 
 from harness.jsonio import strict_loads
+from harness.watch_terminal import MAX_SAFE_INT
 
 from . import check, temporal
 from .check import DRAFT_ID, FACT as FACT, SUBMISSION as SUBMISSION, VERSION as _VERSION, current as current
@@ -21,7 +24,17 @@ COVERAGE = 'curator-coverage/2'
 _COVERAGE_KEYS = {'schema', 'session', 'actor', 'last_step'}
 
 _RESULT_KEYS = {'schema', 'operation', 'operation_id', 'status', 'base_version', 'restored_from',
-                'version', 'submission', 'session', 'from_drafts', 'diagnostics'}
+                'version', 'submission', 'session', 'from_drafts', 'diagnostics', 'restore'}
+_RESTORE_KEYS = {'seq', 'wall', 'target_version'}
+
+
+def _restore_record(value: object) -> bool:
+    """The durable `{seq, wall, target_version}` of one restore publication: `seq` the 1-based position of
+    its row in this journal, `wall` the publication's wall clock, `target_version` the restored version's number."""
+    return (isinstance(value, dict) and set(value) == _RESTORE_KEYS
+            and type(value['seq']) is int and 1 <= value['seq'] <= MAX_SAFE_INT
+            and type(value['wall']) in (int, float) and 0 < value['wall'] < math.inf
+            and type(value['target_version']) is int and 0 <= value['target_version'] <= MAX_SAFE_INT)
 
 
 def journal(repo: Repository) -> list[dict]:
@@ -31,7 +44,7 @@ def journal(repo: Repository) -> list[dict]:
         return []
     try:
         rows = [json.loads(line) for line in path.read_text().split('\n') if line]
-        for row in rows:
+        for number, row in enumerate(rows, 1):
             if (not isinstance(row, dict) or set(row) != _RESULT_KEYS or row['schema'] != VERDICT
                     or row['operation'] not in ('submission', 'restore')
                     or row['status'] not in ('published', 'rejected', 'unchanged', 'unknown')
@@ -50,7 +63,12 @@ def journal(repo: Repository) -> list[dict]:
                     or (row['status'] == 'rejected' and row['version'] is not None)
                     or (row['status'] in ('published', 'unchanged') and row['version'] is None)
                     or (row['status'] == 'published' and row['base_version'] is None)
-                    or (row['status'] == 'unchanged' and row['operation'] != 'restore')):
+                    or (row['status'] == 'unchanged' and row['operation'] != 'restore')
+                    or (row['restore'] is not None and (
+                        row['operation'] != 'restore' or row['status'] not in ('published', 'unknown')
+                        or not _restore_record(row['restore']) or row['restore']['seq'] != number
+                        or row['restore']['target_version'] != int(row['restored_from'][1:])))
+                    or (row['operation'] == 'restore' and row['status'] == 'published' and row['restore'] is None)):
                 raise ValueError('unsupported result')
         return rows
     except (OSError, ValueError, RecursionError, UnicodeError) as error:
@@ -187,7 +205,7 @@ def gate(repo: Repository, submission_dir: Path, *, session_id: str,
         'schema': VERDICT, 'operation': 'submission', 'operation_id': uuid.uuid4().hex,
         'submission': submission_dir.name, 'session': session_id, 'status': 'rejected',
         'base_version': base if isinstance(base, str) and _VERSION.fullmatch(base) else None,
-        'restored_from': None, 'version': None,
+        'restored_from': None, 'version': None, 'restore': None,
         'from_drafts': drafts if isinstance(drafts, list)
         and all(isinstance(item, str) and DRAFT_ID.fullmatch(item) for item in drafts) else [],
         'diagnostics': diagnostics,
@@ -241,10 +259,10 @@ def restore(repo: Repository, *, expected_base: str, target: str) -> dict:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise KnowledgeError('Another curator session holds this repository') from error
-        journal(repo)
+        position = len(journal(repo)) + 1
         result = dict(schema=VERDICT, operation='restore', operation_id=uuid.uuid4().hex,
                       status='rejected', base_version=expected_base, restored_from=target, version=None,
-                      submission=None, session=None, from_drafts=[], diagnostics=[])
+                      submission=None, session=None, from_drafts=[], diagnostics=[], restore=None)
         next_version = None
         failure = 'incompatible or unavailable history'
         try:
@@ -270,6 +288,8 @@ def restore(repo: Repository, *, expected_base: str, target: str) -> dict:
             if next_version:
                 result['status'], result['version'] = _failed_publication(repo, next_version)
             result['diagnostics'].append(failure)
+        if result['status'] in ('published', 'unknown'):
+            result['restore'] = dict(seq=position, wall=time.time(), target_version=int(target[1:]))
         try:
             with (repo.state / 'gate.jsonl').open('a', encoding='utf-8') as handle:
                 handle.write(json.dumps(result, ensure_ascii=False) + '\n')

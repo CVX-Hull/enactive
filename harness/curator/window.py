@@ -1,7 +1,8 @@
 """A window of decisions: the part of one actor's trace a curator session reads (#460).
 
 A whole-admission session reads every actor of its sealed sessions. A window narrows that to one
-actor of one session and a range of its steps (`seq` in `steps.jsonl`, first and last inclusive).
+actor of one session and a range of its steps (`seq` in `steps.jsonl`, which is the store's canonical
+`operations.seq`, first and last inclusive; an actor's steps are not numbered from 1).
 Both run the same path: `harness.trace.projection.project` writes the whole projection, then
 `restrict` edits it in place, and with the full window it changes nothing.
 
@@ -25,6 +26,7 @@ import re
 import shutil
 
 from harness.trace.manifest import require_current
+from harness.watch_terminal import actor_id_ordinal
 
 from .gate import COVERAGE
 
@@ -41,7 +43,7 @@ class WindowError(ValueError):
 @dataclass(frozen=True)
 class Window:
     """`Window()` covers everything. A restricted window names a session, an actor directory and
-    steps `first` to `last` (inclusive, 1-based)."""
+    canonical operation sequences `first` to `last` (inclusive)."""
 
     session: str | None = None
     actor: str | None = None
@@ -126,9 +128,11 @@ def restrict(out: Path, manifest: dict, window: Window) -> dict:
         raise WindowError(f'session {window.session!r} has no actor {window.actor!r}')
     directory = out/window.session/window.actor
     steps = _jsonl(directory/'steps.jsonl')
-    if window.first > len(steps):
-        raise WindowError(f'{window.actor!r} has {len(steps)} steps; the window starts at {window.first}')
-    last = min(window.last, len(steps))
+    newest = max((s['seq'] for s in steps), default=0)
+    if window.first > newest:
+        raise WindowError(f'{window.actor!r} has {len(steps)} steps ending at op_seq {newest}; '
+                          f'the window starts at {window.first}')
+    last = min(window.last, newest)
     kept = [s for s in steps if window.first <= s['seq'] <= last]
     frames = {s['frame'] for s in kept if s['frame']}
     calls = _jsonl(directory/'tools.jsonl')
@@ -177,7 +181,7 @@ def opening_frames(frames: dict[str, dict]) -> list[tuple[str, dict]]:
 def session_labels(manifest: dict) -> dict[str, dict]:
     """Return labels for the gate and projection diagnostics keyed by sealed identifier."""
     require_current(manifest)
-    fields = ('name', 'world', 'lineage', 'admission', 'label_check', 'label_error')
+    fields = ('name', 'world', 'lineage', 'parent_checkpoint_sha256', 'label_check', 'label_error')
     return {
         session['session_id']: {key: session[key] for key in fields}
         | {'context': session.get('context', {})}
@@ -186,20 +190,31 @@ def session_labels(manifest: dict) -> dict[str, dict]:
     }
 
 
-def positions(out: Path, manifest: dict, previous: dict[str, dict]) -> FramePositions:
+def positions(out: Path, manifest: dict, previous: dict[str, dict], reserved: dict | None = None) -> FramePositions:
     """Keep each frame's recorded position, or its earliest occurrence in this window.
 
-    Session order follows the supplied order; actor order is directory order;
-    step order is seq. The identity and seq are retained beside the ordinal for inspection.
+    A position's `order` is integer `[session_ordinal, actor_ordinal, op_seq]`: the session's
+    repository-wide ordinal, the number of `actor-<N>` (so `actor-10` follows `actor-2`) and the
+    operation's canonical sequence. A session keeps the ordinal the cross-version reservations
+    (`reserved`, every session of every published version, including those a restore dropped) already
+    hold; a new one takes the next above the highest ever reserved, so a restore never reuses one.
     """
     result = FramePositions(session_labels(manifest))
-    admissions = {p['session']: p['order'][0] for p in previous.values()}
-    next_admission = max(admissions.values(), default=0)
+    known = {row['name']: row['session_ordinal'] for row in (reserved or {'sessions': {}})['sessions'].values()}
+    for position in previous.values():
+        known.setdefault(position['session'], position['order'][0])
+    next_ordinal = max(known.values(), default=0) + 1
+    admissions = {}
     for session in manifest['sessions']:
-        if session['name'] not in admissions:
-            next_admission += 1
-            admissions[session['name']] = next_admission
+        if session['name'] in known:
+            admissions[session['name']] = known[session['name']]
+        else:
+            admissions[session['name']] = known[session['name']] = next_ordinal
+            next_ordinal += 1
+        result.sessions[session['session_id']]['session_ordinal'] = admissions[session['name']]
+    for session in manifest['sessions']:
         for actor in session['actors']:
+            ordinal = actor_id_ordinal(actor['directory'], error=WindowError)
             for step in _jsonl(out/session['name']/actor['directory']/'steps.jsonl'):
                 frame = step.get('frame')
                 if not frame:
@@ -207,7 +222,7 @@ def positions(out: Path, manifest: dict, previous: dict[str, dict]) -> FramePosi
                 if frame in previous:
                     result[frame] = previous[frame]
                     continue
-                order = [admissions[session['name']], actor['directory'], step['seq']]
+                order = [admissions[session['name']], ordinal, step['seq']]
                 if frame not in result or order < result[frame]['order']:
                     result[frame] = dict(session=session['name'], actor=actor['directory'], step=step['seq'], order=order)
     missing = {Path(name).stem for name in manifest['files'] if name.startswith('frames/')} - result.keys()
@@ -220,8 +235,17 @@ def grooming_context(out: Path, manifest: dict, citations: set[str]) -> dict:
     """Retain the last admission's citations and each actor's boundary observations."""
     require_current(manifest)
     available = {Path(name).stem for name in manifest['files'] if name.startswith('frames/')}
+    unavailable = set()
     if citations - available:
-        raise WindowError(f'last admission citations missing from trace: {sorted(citations - available)}')
+        # A cited frame whose pixels were evicted (or are gone) cannot be shown again, and is never covered;
+        # any other absence is a broken trace.
+        gone = {s['frame_source'] for session in manifest['sessions'] for actor in session['actors']
+                for s in _jsonl(out/session['name']/actor['directory']/'steps.jsonl')
+                if s.get('frame_state') in ('evicted', 'missing') and s.get('frame_source')}
+        if citations - available - gone:
+            raise WindowError(f'last admission citations missing from trace: {sorted(citations - available - gone)}')
+        unavailable = citations - available
+        citations = citations & available
     boundaries = set()
     for session in manifest['sessions']:
         for actor in session['actors']:
@@ -259,6 +283,7 @@ def grooming_context(out: Path, manifest: dict, citations: set[str]) -> dict:
     manifest['files'] = {str(p.relative_to(out)): hashlib.sha256(p.read_bytes()).hexdigest()
                          for p in sorted(out.rglob('*')) if p.is_file() and p.name != MANIFEST}
     manifest['grooming_citations'] = sorted(citations)
+    manifest['grooming_unavailable_citations'] = sorted(unavailable)
     manifest['grooming_boundary_frames'] = sorted(boundaries)
     (out/MANIFEST).write_text(json.dumps(manifest, sort_keys=True, indent=1))
     return manifest

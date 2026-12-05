@@ -15,13 +15,20 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+import re
 import sys
 
 from . import images, manifest
 
 
+def _actor_key(steps: Path) -> tuple[str, int, str]:
+    """Session name, then the actor's number: `actor-10` follows `actor-2`, never lexically."""
+    number = re.fullmatch(r'actor-([1-9][0-9]*)', steps.parent.name)
+    return steps.parent.parent.name, int(number[1]) if number else 0, steps.parent.name
+
+
 def _actors(trace: Path, only: str | None):
-    for steps in sorted(trace.glob('*/*/steps.jsonl')):
+    for steps in sorted(trace.glob('*/*/steps.jsonl'), key=_actor_key):
         name = f'{steps.parent.parent.name}/{steps.parent.name}'
         if only is None or only == name:
             yield name, steps.parent

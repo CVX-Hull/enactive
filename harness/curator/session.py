@@ -298,11 +298,12 @@ def _stage_workbench(workspace: Path) -> None:
     (curator / '__init__.py').write_text('')
     for name in ('check.py', 'validate.py', 'hygiene.py', 'search.py', 'temporal.py'):
         shutil.copyfile(Path(__file__).with_name(name), curator / name)
-    shutil.copyfile(Path(__file__).resolve().parents[1] / 'jsonio.py', harness / 'jsonio.py')
+    for name in ('jsonio.py', 'watch_terminal.py', 'finish_up.py'):  # `check` validates sighting order with the shared module
+        shutil.copyfile(Path(__file__).resolve().parents[1] / name, harness / name)
     schemas = workbench / 'schemas'
     schemas.mkdir()
     for name in ('curator-submission.schema.json', 'curator-fact.schema.json'):
-        shutil.copyfile(Path(__file__).resolve().parents[2] / 'schemas' / name, schemas / name)
+        shutil.copyfile(check._SCHEMA_DIR / name, schemas / name)
 
 
 def run_session(repo: Repository, trace_sessions: list[Path], config: SessionConfig, *, window: Window = FULL,
@@ -382,7 +383,7 @@ def _run(repo: Repository, trace_sessions: list[Path], config: SessionConfig, pr
             coverage = last['coverage']
         else:
             coverage = window_coverage(window, [p.name for p in trace_sessions], trace_manifest)
-        window_frames = positions(workspace/'trace', trace_manifest, provenance['frames'])
+        window_frames = positions(workspace/'trace', trace_manifest, provenance['frames'], reservations)
         labels = window_frames.sessions
         context = dict(base_version=version, session_id=session_id, reserved_ids=sorted(reserved_ids),
                        reserved_state_keys=sorted(reserved_state_keys),

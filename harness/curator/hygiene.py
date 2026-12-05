@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from decimal import Decimal
+from copy import deepcopy
 import hashlib
 from itertools import combinations
 import math
@@ -575,8 +576,28 @@ def worklist(records: list[dict], *, provenance: dict | None = None, version: st
     )
 
 
-def hygiene_trigger(records: list[dict], *, provenance: dict | None = None) -> dict:
-    """Fingerprint work a text-only pass can act on, using the runner's existing clean-pass digest."""
+_TRIGGER_CACHE: dict[str, dict] = {}
+_TRIGGER_CACHE_SIZE = 4
+
+
+def hygiene_trigger(records: list[dict], *, provenance: dict | None = None, key: str | None = None) -> dict:
+    """Fingerprint work a text-only pass can act on, using the runner's existing clean-pass digest.
+
+    `key` names the immutable content the records came from (a published version's commit id). The
+    fingerprint is a pure function of that content, so a poll that sees the same published knowledge
+    answers from the last few results instead of re-scanning every record; a new publication scans once.
+    """
+    if key is not None and key in _TRIGGER_CACHE:
+        return deepcopy(_TRIGGER_CACHE[key])
+    result = _hygiene_trigger(records, provenance)
+    if key is not None:
+        while len(_TRIGGER_CACHE) >= _TRIGGER_CACHE_SIZE:
+            del _TRIGGER_CACHE[next(iter(_TRIGGER_CACHE))]
+        _TRIGGER_CACHE[key] = deepcopy(result)
+    return result
+
+
+def _hygiene_trigger(records: list[dict], provenance: dict | None) -> dict:
     report = worklist(records, provenance=provenance, limit=None)
     active = {check.owner(row): row for row in records if check.current(row)}
     stale = [(item['target'], owner)
