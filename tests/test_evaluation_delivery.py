@@ -18,7 +18,7 @@ def delivered_fixture(fact_ids, articles):
         [article(identity, identity, identity, (identity, cited)) for identity, cited in articles.items()],
         [fact(identity, identity) for identity in fact_ids],
     )
-    snapshot['coverage'] = dict(schema='curator-coverage/2', session='s01', actor='001', last_step=1)
+    snapshot['coverage'] = dict(schema='curator-coverage/2', session='s01', actor='actor-1', last_step=1)
     return snapshot
 
 
@@ -49,9 +49,9 @@ def test_judged_facts_builder_resolves_shared_facts_from_the_recorded_citing_art
     (package/'manifest.json').write_text(json.dumps(dict(schema='campaign-run/17', context={},session='a'*32, labels=dict(world=None, lineage=None),
         live_knowledge_updates=False,files={'delivered-knowledge.json':hashes['delivered-knowledge.json']},
         private_files={n:hashes['private/'+n] for n in ('knowledge-full.json','units.json')})))
-    actor=package/'actors/001';actor.mkdir(parents=True)
-    (actor/'host.jsonl').write_text(json.dumps(dict(type='host-start',schema='player-host/15',telemetry_version=15,session='a'*32,actor_id='actor'))+'\n')
-    value=build_facts(tmp_path/'memory-measure/result',[package])['admissions']['package']['001']
+    actor=package/'actors/actor-1';actor.mkdir(parents=True)
+    (actor/'host.jsonl').write_text(json.dumps(dict(type='host-start',schema='player-host/15',telemetry_version=15,session='a'*32,actor_id='actor-1'))+'\n')
+    value=build_facts(tmp_path/'memory-measure/result',[package])['admissions']['package']['actor-1']
     route='index' if articles_delivered else 'withheld'
     assert any(f['id']=='fact-3' for f in value[route])
 
@@ -132,7 +132,7 @@ def test_the_newly_archived_spend_limit_run_retains_its_recorded_spend(tmp_path)
 
 
 def test_builder_uses_first_text_exposure_and_last_completed_player_decision(tmp_path):
-    package=tmp_path/'admission';actor=package/'actors/001';actor.mkdir(parents=True)
+    package=tmp_path/'admission';actor=package/'actors/actor-1';actor.mkdir(parents=True)
     full = delivered_fixture(['brief', 'read-first', 'lead-first', 'index', 'withheld'],
                              {'article-' + x: [x] for x in ('brief', 'read-first', 'lead-first', 'withheld')})
     seed=next(n for n in range(1000) if {f['id'] for f in draw(full,n)[0]['facts']}=={'brief','read-first','lead-first','index'})
@@ -160,20 +160,20 @@ def test_builder_uses_first_text_exposure_and_last_completed_player_decision(tmp
     for n,e in enumerate(events):e.update(monotonic_ms=n,wall_time=f'2026-11-13T00:00:{n:02d}Z')
     path=actor/'host.jsonl';path.write_text(''.join(json.dumps(e)+'\n' for e in events))
     out=tmp_path/'memory-measure/demo'
-    value=build_facts(out,[package])['admissions']['admission']['001']
+    value=build_facts(out,[package])['admissions']['admission']['actor-1']
     assert value['lead']==[dict(id='brief',text='brief'),dict(id='lead-first',text='lead-first',from_decision=2)]
     assert value['read']==[dict(id='read-first',text='read-first',from_decision=2)]
     assert value['index']==[dict(id='index',text='index')]
     assert value['withheld']==[dict(id='withheld',text='withheld')]
     assert value['reminders']==[dict(decision=2,text='reminder')]
-    assert read_facts(out/'judged-facts.json',{'admission':{'001':(1,4)}})
-    actor_id,parsed=read_host(path,'001')
+    assert read_facts(out/'judged-facts.json',{'admission':{'actor-1':(1,4)}})
+    actor_id,parsed=read_host(path,'actor-1')
     facts=host_facts([actor_id],{actor_id:parsed})
     assert [c.decision for c in facts.calls]==[1,2,3,4]
     assert facts.requests[0].role=='reflection' and not facts.requests[0].completed
     _,actors=read_lineage([package])
     assert (actors[0].first,actors[0].requests)==(1,4)
-    report=recall_measure(out,[dict(start='admission',actor='001',fact='lead-first',last=3,label='in_line'),dict(start='admission',actor='001',fact='lead-first',last=4,label='did_not_apply')])
+    report=recall_measure(out,[dict(start='admission',actor='actor-1',fact='lead-first',last=3,label='in_line'),dict(start='admission',actor='actor-1',fact='lead-first',last=4,label='did_not_apply')])
     assert report['silence']==dict(numerator=1,denominator=2,value=.5)
     assert report['precision']==dict(numerator=1,denominator=2,value=.5)
 
@@ -197,7 +197,7 @@ def test_player_host_12_undelivered_exposures_compact_query_hits_and_filtered_re
     assert is_delivered_exposure(dict(kind='update')) is False
 
     package = tmp_path / 'admission'
-    actor = package / 'actors/001'
+    actor = package / 'actors/actor-1'
     actor.mkdir(parents=True)
     full = delivered_fixture(['kept', 'stripped', 'hit-only', 'hit-then-read', 'undelivered'],
                              {'article-kept': ['kept'], 'article-stripped': ['stripped']})
@@ -243,21 +243,21 @@ def test_player_host_12_undelivered_exposures_compact_query_hits_and_filtered_re
     path = actor / 'host.jsonl'
     path.write_text(''.join(json.dumps(e) + '\n' for e in events))
     out = tmp_path / 'memory-measure/demo'
-    value = build_facts(out, [package])['admissions']['admission']['001']
+    value = build_facts(out, [package])['admissions']['admission']['actor-1']
     assert [f['id'] for f in value['lead']] == ['kept']
     assert [f['id'] for f in value['read']] == ['hit-then-read']
     assert sorted(f['id'] for f in value['index']) == ['hit-only', 'stripped', 'undelivered']
     assert value['briefing'] == ''
     # `record_ids` still projects compact `hits` IDs for host/viewer records.
-    actor_id, parsed = read_host(path, '001')
+    actor_id, parsed = read_host(path, 'actor-1')
     facts = host_facts([actor_id], {actor_id: parsed})
     assert [d.kind for d in facts.deliveries] == ['reminder']
     assert record_ids(facts.calls[0]) == ['hit-only', 'hit-then-read', 'article-stripped']
     assert record_ids(facts.calls[1]) == ['hit-then-read']
     # Recall precision credits only 'kept' (delivered), ignoring 'stripped' (selected but filtered out).
     report = recall_measure(out, [
-        dict(start='admission', actor='001', fact='kept', last=3, label='in_line'),
-        dict(start='admission', actor='001', fact='stripped', last=3, label='did_not_apply'),
+        dict(start='admission', actor='actor-1', fact='kept', last=3, label='in_line'),
+        dict(start='admission', actor='actor-1', fact='stripped', last=3, label='did_not_apply'),
     ])
     assert report['precision'] == dict(numerator=1, denominator=1, value=1.0)
     # Historical `/11` trace without `outcome` still records briefing exposure in `host_facts`.

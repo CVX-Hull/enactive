@@ -1,4 +1,5 @@
-// A synthetic actor decision stream with real Notes input and Board persistence.
+// A synthetic actor decision stream with real Notes input and Board persistence,
+// plus `--sealed-briefings` replay for `tools/player_host_replay_benchmark.py`.
 import assert from 'node:assert/strict';
 import {createHash, randomUUID} from 'node:crypto';
 import {readFile, writeFile} from 'node:fs/promises';
@@ -7,8 +8,78 @@ import {createInterface} from 'node:readline';
 import {readOperationalNotes} from '../../tools/player_host/operational-notes.mjs';
 import {persistBoardCommit, readBoardTip, parseWorkingState, serializeWorkingState,
   serializeBoardCommit, workingStateSha256} from '../../tools/player_host/working-state.mjs';
+import {emptyKnowledge} from '../../tools/player_host/test/host-scenario.mjs';
+import {board as boardFixture, node as nodeFixture} from '../../tools/player_host/test/board-fixture.mjs';
+import {CUT_DELTA_CHARS, openingBriefing, cutBriefing, cutKnowledge, cutMarker, updateDelivery, validateKnowledge} from '../../tools/player_host/knowledge.mjs';
+import {withPlacedNotices} from '../../tools/player_host/host.mjs';
+
+const dataFrom = text => JSON.parse(text.split('\n')[1]);
+
+function sealedBriefingReplay(schedule) {
+  const metrics = {versions:schedule.length, countChecks:0, maxChars:0, byteStablePrefixes:0};
+  let previous = emptyKnowledge();
+  for (const [index, value] of schedule.entries()) {
+    validateKnowledge(value);
+    const pin = value.facts.find(fact => fact.state_key);
+    const state = boardFixture(pin ? [nodeFixture(1, {refs:[{kind:'fact_id', id:pin.id}]})] : []);
+    const ranking = {workingState:state, recentIntents:['Verify the current situation'],
+      recentReadIds:value.articles.slice(0, 2).map(row => row.id)};
+    const opening = openingBriefing(value, {workingState:state});
+    const {briefing, changesSince, reservedChars} = cutKnowledge(previous, value, ranking);
+    const pressure = cutBriefing(value, {...ranking, reservedChars:CUT_DELTA_CHARS});
+    const filed = new Set(value.articles.flatMap(article => article.body.flatMap(claim => claim.facts)));
+    for (const [rendered, reserved] of [[opening, 0], [briefing, reservedChars], [pressure, CUT_DELTA_CHARS]]) {
+      const {world_situation:world, memory_map:map, tactical_overflow:tactical, leads, index:rows} = dataFrom(rendered.text);
+      const visible = new Set([...world.rows, ...leads, ...rows].map(row => row.id));
+      assert.equal(visible.size, world.rows.length + leads.length + rows.length);
+      const omitted = {articles:0, standalone_facts:0, filed_facts:0};
+      for (const article of value.articles) if (!visible.has(article.id)) omitted.articles++;
+      for (const fact of value.facts) if (!visible.has(fact.id)) omitted[filed.has(fact.id) ? 'filed_facts' : 'standalone_facts']++;
+      assert.deepEqual(map.unlisted, omitted);
+      assert.equal(tactical.unlisted, omitted.articles + omitted.standalone_facts);
+      assert.ok(rendered.article_ids.length <= 64);
+      assert.ok(value.facts.filter(fact => visible.has(fact.id) && !filed.has(fact.id)).length <= 24);
+      const chosen = [...world.read_ids, ...tactical.read_ids];
+      assert.ok(new Set(chosen).size === chosen.length && chosen.every(id => !visible.has(id)));
+      if (tactical.unlisted > world.read_ids.length) assert.ok(tactical.read_ids.length);
+      const chars = rendered.text.length + reserved;
+      assert.ok(chars <= 24_000);
+      metrics.maxChars = Math.max(metrics.maxChars, chars);
+      metrics.countChecks++;
+    }
+    const world = dataFrom(opening.text).world_situation;
+    metrics.latestOpening = {version:value.version,
+      worldStateProse:world.rows.filter(row => row.state_key && (row.lead || row.index)).length,
+      worldIdOnly:world.rows.filter(row => !row.lead && !row.index).length};
+    const marker = cutMarker({removedTurns:1, coveredThroughOperationId:null, knowledgeVersion:value.version,
+      sourceIds:[], changesSince});
+    const folded = dataFrom(marker).changes_since;
+    assert.equal(folded ? JSON.stringify({changes_since:folded}).length : 0, reservedChars);
+    const update = updateDelivery(value, schedule[index + 1] ?? value);
+    const user = content => ({role:'user', content});
+    const mission = 'Frozen replay objective.\n\n';
+    const system = {role:'system', content:'Replay system'};
+    for (const prefix of [[system, user(mission + opening.text)],
+      [system, user(mission + briefing.text), user(marker)]]) {
+      const extended = withPlacedNotices([...prefix, {role:'assistant', content:'Replay turn.'}],
+        [{at:prefix.length, message:user(update?.text ?? 'Finish the replay segment.')}]);
+      assert.equal(JSON.stringify(extended.slice(0, prefix.length)), JSON.stringify(prefix));
+      metrics.byteStablePrefixes++;
+    }
+    previous = value;
+  }
+  return metrics;
+}
 
 const [mode, ...argv] = process.argv.slice(2);
+if (mode === '--sealed-briefings') {
+  const chunks = [];
+  for await (const chunk of process.stdin) chunks.push(chunk);
+  const schedules = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  const output = Object.fromEntries(Object.entries(schedules).map(([name, schedule]) => [name, sealedBriefingReplay(schedule)]));
+  console.log(JSON.stringify(output));
+  process.exit(0);
+}
 assert.equal(mode, 'run');
 const flags = Object.fromEntries(argv.filter((_, i) => i % 2 === 0).map((key, i) => [key, argv[2 * i + 1]]));
 const actor = flags['--actor-id'];

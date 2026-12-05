@@ -457,12 +457,14 @@ def _project_into(sessions: list[Path], out: Path, journal: Path | None, *, pack
             actor_names = read_actors(session)
         except ValueError as exc:
             raise ProjectionError(f'{session}: {exc}') from exc
-        for directory in (session/'actors'/name for name in actor_names):
+        for entry in actor_names:
+            source_name, projected_name = entry if isinstance(entry, tuple) else (entry, entry)
+            directory = session/'actors'/source_name
             if not (directory/'frozen.json').is_file():
                 raise ProjectionError(f'{directory}: no frozen inputs, so the actor cannot be identified')
             actor_id = _json(directory/'frozen.json').get('actor_id')
             steps = per_actor.get(actor_id, [])
-            target = out/session.name/directory.name
+            target = out/session.name/projected_name
             target.mkdir(parents=True)
             frames = 0
             for step in steps:
@@ -495,7 +497,7 @@ def _project_into(sessions: list[Path], out: Path, journal: Path | None, *, pack
                 if (directory/name).is_file() or (directory/name).is_symlink():
                     _copy(directory/name, target/out_name)
                     record_file(target/out_name)
-            actors.append(dict(directory=directory.name, actor_id=actor_id, steps=len(steps), frames=frames,
+            actors.append(dict(directory=projected_name, actor_id=actor_id, steps=len(steps), frames=frames,
                                tool_calls=len(tools)))
         labels = read_labels(session, session_id,
             package_schema=schema if schema is not None else LIVE_PACKAGE_SCHEMA, fields=fields,

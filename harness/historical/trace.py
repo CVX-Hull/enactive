@@ -90,8 +90,8 @@ def _read_journal(path):
 
 
 def _actors(run):
-    return sorted(path.name for path in (run / 'actors').iterdir()
-                  if path.is_dir() and not path.is_symlink() and re.fullmatch(r'[0-9]{3}', path.name))
+    return [(path.name, f'actor-{int(path.name)}') for path in sorted((run / 'actors').iterdir(), key=lambda p: p.name)
+            if path.is_dir() and not path.is_symlink() and re.fullmatch(r'[0-9]{3}', path.name) and int(path.name) >= 1]
 
 
 def _labels(session, session_id, *, package_schema, fields, context_required):

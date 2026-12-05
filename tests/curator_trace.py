@@ -67,14 +67,29 @@ def record_package(session: Path, *, labels: dict, schema: str = 'campaign-run/1
 
 
 def archive_package(session: Path, entry) -> Path:
-    """Give a synthetic trace the manifest and host headers of one indexed session."""
+    """Give a synthetic trace the manifest, /1 store, and host headers of one indexed session."""
     versions = entry.combination.versions
     record_package(session, schema=versions['manifest'], session_id=entry.session,
                    labels=dict(world=None, lineage=None, admission=None))
+    db_path = session / 'session.sqlite3'
+    if db_path.is_file():
+        with sqlite3.connect(db_path) as connection:
+            connection.execute("UPDATE metadata SET value=? WHERE key='schema'", (json.dumps('computer-session/1'),))
+            connection.execute(
+                "UPDATE operations SET final_json=json_set(final_json,'$.schema','computer-operation/1') "
+                "WHERE final_json IS NOT NULL"
+            )
+            connection.execute('PRAGMA user_version=1')
+            connection.commit()
     for path in session.glob('actors/*/host.jsonl'):
         _, _, events = path.read_text().partition('\n')
         header = dict(type='host-start', schema=versions['host'], telemetry_version=versions['host_telemetry'])
         path.write_text(json.dumps(header) + '\n' + events)
+    actors_root = session / 'actors'
+    if actors_root.is_dir():
+        for child in sorted(actors_root.iterdir()):
+            if child.is_dir() and child.name.startswith('actor-') and child.name[6:].isdigit():
+                child.rename(actors_root / f'{int(child.name[6:]):03d}')
     return session
 
 

@@ -38,8 +38,8 @@ from harness.player_view import UnsupportedResult, actor_error, actor_result
 from test_computer_runtime import make_runtime
 
 FIXTURES = Path(__file__).with_name('fixtures')
-SHARED = FIXTURES / 'delivered-knowledge-5'
-PLAYER_FIXTURES = FIXTURES / 'player-knowledge-5'
+SHARED = FIXTURES / 'delivered-knowledge-6'
+PLAYER_FIXTURES = FIXTURES / 'player-knowledge-6'
 FULL = SHARED / 'valid' / 'full-graph-and-history.json'
 
 
@@ -92,26 +92,8 @@ def ids(result: dict) -> list[str]:
     return [r['id'] for r in result['records']]
 
 
-def current_fixture(value):
-    """Project frozen /5 test data into current input for the reader oracle."""
-    if isinstance(value, list):
-        return [current_fixture(item) for item in value]
-    if not isinstance(value, dict):
-        return value
-    result = {key: current_fixture(item) for key, item in value.items()}
-    if result.get('schema') == 'delivered-knowledge/5':
-        result['schema'] = SCHEMA
-    order = result.get('order')
-    if isinstance(order, list) and len(order) == 3 and isinstance(order[1], str) and order[1].isdigit():
-        order[1] = int(order[1])
-        for index in (0, 2):
-            if isinstance(order[index], float) and order[index].is_integer() and 1 <= order[index] <= MAX_SAFE_INT:
-                order[index] = int(order[index])
-    return result
-
-
 def fixture_value(path):
-    return current_fixture(json.loads(path.read_text()))
+    return json.loads(path.read_text())
 
 
 def fixture_knowledge(path=FULL):
@@ -888,11 +870,7 @@ BASELINE = {'v91': (1.000, 0.917), 'v17': (1.000, 1.000)}
 def test_gate_9_bm25_1hop_meets_the_frozen_baseline_on_projected_sealed_files(corpus):
     path = _sealed(corpus)
     from tools.knowledge_retrieval_benchmark import CUT, QUERIES, Corpus
-    class CurrentCorpus(Corpus):
-        def _project(self, value: dict) -> dict:
-            return current_fixture(super()._project(value))
-
-    knowledge = CurrentCorpus.load(corpus, path).knowledge
+    knowledge = Corpus.load(corpus, path).knowledge
     cites = {a['id']: {f for c in a['body'] for f in c['facts']} for a in knowledge.value['articles']}
     queries = [q for q in QUERIES if q.corpus == corpus]
     hits, reciprocal = [], []
@@ -937,7 +915,7 @@ def test_wave_two_read_vectors_and_closed_result_projection():
                                          else 'valid/wave2-full-delivery.json')
         knowledge = fixture_knowledge(base / name)
         args = vector['args']
-        expected = current_fixture(vector['response'])
+        expected = vector['response']
         if expected['schema'] == 'player-error/2':
             with pytest.raises(PlayerError, match=expected['reason']) as caught:
                 knowledge.read(args['id_or_title'], by=args.get('by', 'any'))
@@ -979,8 +957,9 @@ def test_archive_orders_actor_ten_after_actor_two_numerically():
 
 
 def test_live_reader_refuses_retired_schema_and_admission_provenance():
+    retired = dict(fixture_value(SHARED / 'valid' / 'empty.json'), schema='delivered-knowledge/5')
     with pytest.raises(PlayerError, match='unsupported delivered knowledge'):
-        Knowledge(SHARED / 'valid' / 'empty.json')
+        Knowledge.from_dict(retired)
     value = document([], [fact('a-fact', 'Observed evidence.')])
     value['facts'][0]['seen']['admission'] = 1
     with pytest.raises(PlayerError, match='unsupported delivered knowledge'):

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable
-from dataclasses import replace
 from decimal import Decimal
 from enum import Enum, auto
 from http.client import HTTPConnection, HTTPException
@@ -37,7 +36,7 @@ from tools.campaign_resume import atomic_sidecar
 from tools.campaign_watch import UNSPECIFIED, gateway as watch_gateway
 from tools.lineage_head import Lineage
 from tools.spend_authorization import Ledger
-from tools.curator_host.providers import OPENROUTER
+from tools.curator_host.providers import player_provider_spec
 from tools.spend_broker import ProviderRoute, SpendBroker
 from tools.player_working_state import MAX_COMMIT_BYTES, read_board_commit
 
@@ -234,21 +233,7 @@ def _broker(profile, route, config, directory):
     model = route['model']
     rates = model['cost']
     price = Price(*(Decimal(str(rates[key])) for key in ('input', 'output', 'cacheWrite', 'cacheRead')))
-    routing = model.get('compat', {}).get('openRouterRouting')
-    if model['provider'] == 'openrouter':
-        provider, key_name = OPENROUTER, 'OPENROUTER_API_KEY'
-        upstream = 'https://openrouter.ai'
-    else:
-        def direct_request(payload):
-            if payload.get('store') not in (None, False):
-                return 'provider-side storage is not allowed'
-            return None
-        output_field = model.get('compat', {}).get('maxTokensField', 'max_completion_tokens')
-        provider = replace(OPENROUTER, name='openai-completions', routes=frozenset({'/chat/completions'}),
-            output_field=output_field, fields=(OPENROUTER.fields - {'provider'}) | {output_field, 'reasoning_effort'},
-            request_refusal=direct_request, affinity_header=None, response_error=lambda _body: None,
-            zero_output_rate_limit=None)
-        key_name, upstream = 'OPENAI_API_KEY', model['baseUrl']
+    provider, key_name, upstream, routing = player_provider_spec(model)
     player = ProviderRoute('player', provider, upstream, credential(key_name),
                            {model['id']: price}, routing=routing, max_output_tokens=model['maxTokens'],
                            absolute_timeout=route['request_timeout_seconds'])

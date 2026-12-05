@@ -21,7 +21,6 @@ from harness.computer.channel import NATIVE_EOF_REASON
 from harness.computer.launch import close_group
 from harness.computer.protocol import ControlError,canonical,read_json
 from harness.curator.operational_notes import validate as validate_operational_notes
-from harness.evaluation.core.sources import DRIVER_SCHEMA, HOST_SCHEMA
 from harness.finish_up import finish_up_requested, read_finish_up_request, sync_directory
 from harness.money import format_usd, parse_usd
 from harness.watch_terminal import actor_id_ordinal
@@ -33,6 +32,9 @@ from tools.player_working_state import read_board_commit, serialize_working_stat
 from tools.spend_broker import validate_broker_url
 from tools.configure_player_tools import ROOT,configuration
 from tools.source_index import read_board
+
+DRIVER_SCHEMA = 'player-driver/9'
+HOST_SCHEMA = 'player-host/15'
 
 #: An actor's append-only list of adopted versions and covered-prefix updates, beside its frozen inputs.
 UPDATES_FILE='knowledge-updates.jsonl'

@@ -538,7 +538,7 @@ inspection cues are visible in the brief and excluded from live scheduling.
 ### Live runner configuration
 
 Supervision, Resume and [Sleep consolidation](../operations/curator-hosts.md#inter-session-sleep-consolidation)
-validate `curator-runner-config/3`.
+validate `curator-runner-config/4`.
 An attached live runner uses the frozen curator reservation for its admission cap.
 The Python runner registers each window or hygiene proxy before dispatch and
 settles the admission from verified proxy close-outs when the runner ends.

@@ -110,7 +110,7 @@ Node tests: `cd tools/curator_host && npm test`.
   `8,192` output tokens). Its proxy cap is the smallest of `hygiene.pass_cap_usd`, the
   hygiene share `cap_usd × hygiene.max_spend_share` less hygiene spend so far, the
   configured `session_cap_usd` when set, and what remains of `cap_usd`. Configurable
-  `hygiene` defaults in `curator-runner-config/3` are
+  `hygiene` defaults in `curator-runner-config/4` are
   `min_windows: 3`, `max_unexamined_steps: 25`, `max_requests: 8`, `wall_seconds: 150`
   (`120 s` host wall), `pass_cap_usd: "0.30"`, and `max_spend_share: "0.10"`.
 - The host reads `CURATOR_PROXY_URL` (must be `http://127.0.0.1:<port>`) and presents
@@ -234,7 +234,7 @@ and scientific use requires an approved runtime freeze that includes the explici
 Nothing else Pi sends may be refused: the proxy allowlist and the ledger's refusal count are the check
 (the [#454 record](../acceptance/2026-11-08-curator-shadow-454.md#isolation) holds the runs' result).
 
-**Live route escalation.** A fresh admission uses `curator-runner-config/3`, with
+**Live route escalation.** A fresh session uses `curator-runner-config/4`, with
 `flex_escalation` omitted or `null` by default. On a Flex-capable arm with the
 Flex tier and its automatic provider pin, set `"flex_escalation": {}` to opt in.
 The three closed keys let the operator set the deferral threshold (`after_deferrals`,

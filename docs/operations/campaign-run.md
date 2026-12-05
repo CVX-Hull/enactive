@@ -315,8 +315,8 @@ player-visible input is determining the
 ### Experiment overlay
 
 Freeze `experiment_overlay` as null for ordinary play. A study can bind
-`experiment-overlay/1` with `plan_id`, `arm`, `start`, `scenario`, `admission`,
-`withholding` and `stop`. Study labels match the manifest. An optional withholding
+`experiment-overlay/2` with `plan_id`, `arm`, `start`, `scenario`, `lineage_key`,
+`withholding` and `stop` (dropping retired `admission`). Study labels match the manifest and frozen `lineage-config/1`. An optional withholding
 value pins the SHA-256 of the draw in the private units record and rules out live
 knowledge updates; any package whose `private/units.json` holds a study draw
 (`knowledge-units/2` or `draw_sha256`) must bind `experiment_overlay` with `withholding`
@@ -324,15 +324,19 @@ set to that draw's `draw_sha256`, and preflight refuses a study draw under a nul
 either all required scorecard checks or a bounded-observation e-value rule with a
 frozen null mean, bet and boundary. [The overlay module](../../tools/experiment_overlay.py)
 advances a session-bound evidence cursor and records the first triggered rule.
-Its only control output is the existing one-shot operator request for orderly stop.
+Its only control output is the shared atomic `finish-up-request/1` (`request_finish_up`).
 
 ### Ending reserve and external stop
 
-`ending_reserve` is closed: `seconds,usd,inputs,requests,frames,frame_bytes`.
-Every value but `usd` is a positive integer strictly below its corresponding original
-lease work horizon (`wall_seconds - 30`) or mechanical limit. Use the [spend limit rules](#spend-limit) for the dollar
-reserve. Before admission the lead forecasts reserve adequacy for the largest
-already-admitted input burst, pending player requests, control delivery,
+Mechanical lease caps (`wall_seconds`, `max_actors`, `limits.max_*`, and mechanical
+`ending_reserve`) are retired. Planned stops and continuation use orderly finish-up
+exclusively via the atomic session sidecar `finish-up-request.json`
+(`finish-up-request/1`, `request_finish_up`), where the first cause across disk
+pressure (`storage.finish_bytes`), imminent envelope expiry, foreground spend reaching
+the protected finish-up reserve `R` (`spend-authorization/2`), broker crash, operator
+finish-up request, or experiment policy wins durably and unlocks `R` exclusively for
+the finishing foreground actor. Emergency Pause uses its own immediate latch and
+remains strictly terminal (neither checkpoint continuation nor prior-head rollback).
 any permitted successor and the expected finish-up under the original limits.
 Set these values for the planned run in place of the example numbers.
 

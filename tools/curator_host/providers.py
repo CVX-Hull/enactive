@@ -282,3 +282,25 @@ OPENROUTER = Provider(
     tool_refusal=_openrouter_tool, cost=_openrouter_cost, request_refusal=_openrouter_request,
     affinity_header='x-session-id', response_error=_openrouter_error, prompt_bound=_openrouter_prompt_bound,
     suffix_bound=suffix_prompt_bound, zero_output_rate_limit=_zero_output_rate_limit, **COMMON)
+
+
+def player_provider_spec(model: dict) -> tuple[Provider, str, str, dict | None]:
+    """Return `(provider, key_env_name, upstream_origin, routing)` for one player route model."""
+    from dataclasses import replace
+
+    routing = model.get('compat', {}).get('openRouterRouting')
+    if model['provider'] == 'openrouter':
+        return OPENROUTER, 'OPENROUTER_API_KEY', 'https://openrouter.ai', routing
+
+    def direct_request(payload: dict) -> str | None:
+        if payload.get('store') not in (None, False):
+            return 'provider-side storage is not allowed'
+        return None
+
+    output_field = model.get('compat', {}).get('maxTokensField', 'max_completion_tokens')
+    provider = replace(
+        OPENROUTER, name='openai-completions', routes=frozenset({'/chat/completions'}),
+        output_field=output_field, fields=(OPENROUTER.fields - {'provider'}) | {output_field, 'reasoning_effort'},
+        request_refusal=direct_request, affinity_header=None, response_error=lambda _body: None,
+        zero_output_rate_limit=None)
+    return provider, 'OPENAI_API_KEY', model['baseUrl'], routing

@@ -235,7 +235,12 @@ class Corpus:
         aliases: dict[str, str] = {}
 
         def alias(position: dict) -> dict:
-            return dict(position, session=aliases.setdefault(position['session'], f's{len(aliases) + 1:02}'))
+            projected = dict(position, session=aliases.setdefault(position['session'], f's{len(aliases) + 1:02}'))
+            order = projected.get('order')
+            if isinstance(order, list) and len(order) == 3:
+                actor_ord = int(order[1]) if isinstance(order[1], str) and order[1].isdigit() else order[1]
+                projected['order'] = [int(order[0]), actor_ord, int(order[2])]
+            return projected
 
         def common(record: dict, *, bound: bool = False) -> dict:
             scope = {'game': 'cdda', 'world': None} if bound else {'game': 'cdda'}
