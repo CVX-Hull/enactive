@@ -81,7 +81,7 @@ from harness.jsonio import file_sha256
 from harness.trace import images
 from harness.trace.projection import ACTION_FIELDS
 from tools.knowledge_export import delivered_fact_ids, blocked_assignment, read_study_draw
-from tools.memory_reads import run_dirs
+from tools.memory_reads import actor_directories, run_dirs
 from tools.memory_screen_checks import read_lineage
 
 USE_LABELS, HOLDS, ROUTES = judge.USE_LABELS, judge.HOLDS, judge.ROUTES
@@ -674,8 +674,7 @@ def build_facts(run: Path, runs: Sequence[Path]) -> dict:
             raise MeasureError(f'{directory}: delivered facts differ from the private draw')
         articles = {a['id']:a for a in full['articles']}
         host, names = {}, {}
-        for actor_dir in sorted((directory/'actors').iterdir()):
-            if not (actor_dir/'host.jsonl').is_file():continue
+        for actor_dir in actor_directories(directory, archive is not None):
             actor, events = read_historical_host(actor_dir/'host.jsonl', actor_dir.name, archive, session=manifest.get('session'))
             host[actor], names[actor] = events, actor_dir.name
         facts = host_facts(tuple(host), host)

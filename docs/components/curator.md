@@ -25,10 +25,10 @@ world-scoped articles, all carrying `scope.ruleset == "standard"`,
 [live validation #963](../acceptance/2026-11-25-wave3-wave4-live-validation-963.md))
 and one multi-day standard-build campaign
 ([#998](../acceptance/2026-11-26-multi-day-standard-build-campaign-998.md)).
-The current `curator-knowledge/6` store uses `curator-fact/7` facts and article revisions.
+The current `curator-knowledge/7` store uses `curator-fact/8` facts and article revisions.
 Dated facts keep support tied to witnessed use. Keyed projections track current readings.
 Grooming and hygiene can extract an observation from documented history on a verified
-publication lineage. Player delivery uses `delivered-knowledge/5`, with an archive for
+publication lineage. Player delivery uses `delivered-knowledge/6`, with an archive for
 explicit historical lookup. The tagged gate, scoped exporter and staged validator have
 offline coverage. [Curator contract](../contracts/curator.md)
 Field-weighted BM25 + 1-hop ranking was evaluated offline on projected `#889`/`#896-b`
@@ -44,16 +44,16 @@ with `live_knowledge_updates`. Otherwise the actor uses its frozen knowledge exp
 ```mermaid
 flowchart LR
   accTitle: Curator pipeline from live trace to delivered knowledge
-  accDescr: During play a bounded snapshot under a shared read lock is projected and a runner session examines one window, submitting to the gate which alone publishes a repository version tag. Facts and articles carry declared scopes and typed links. A confirmed live version is exported for the running actor with the unbroken covered prefix, and a restore invalidates that prefix. After a closed non-overlapping Wake range ends, Sleep consolidation evaluates sealed Wake evidence and atomically pins operational-notes/1 via lineage-head/1 without submitting to the curator gate; those non-authoritative notes are adopted at the next Wake boundary.
+  accDescr: During play a bounded snapshot under a shared read lock is projected and a runner session examines one window, submitting to the gate which alone publishes a repository version tag. Facts and articles carry declared scopes and typed links. A confirmed live version is exported for the running actor with the unbroken covered prefix, and a restore invalidates that prefix. After a closed non-overlapping Wake range ends, Sleep consolidation evaluates sealed Wake evidence and atomically pins operational-notes/2 via lineage-head/2 without submitting to the curator gate; those non-authoritative notes are adopted at the next Wake boundary.
   subgraph L["During an admission: curator runner"]
-    S["Live write-ahead-log store<br/>Bounded snapshot under curator-read.lock"] --> P["trace-projection/3<br/>Allowlisted, secret-guarded"]
+    S["Live write-ahead-log store<br/>Bounded snapshot under curator-read.lock"] --> P["trace-projection/4<br/>Allowlisted, secret-guarded"]
     P --> W["Window session in the sandbox<br/>v1 to vN"]
   end
   subgraph B["After a closed Wake range: operator"]
     Z["Closed non-overlapping<br/>Wake range"] --> Q["tools.curator_host.sleep<br/>Sleep consolidation"]
   end
   W -->|"Submission"| G["Gate, curator-gate/2<br/>Pure checks, scopes, fixed point"]
-  G -->|"Publishes"| K["Knowledge repository<br/>curator-knowledge/6, curator-fact/7<br/>Version tag vN"]
+  G -->|"Publishes"| K["Knowledge repository<br/>curator-knowledge/7, curator-fact/8<br/>Version tag vN"]
   O["Operator restore<br/>of a compatible snapshot"] --> G
   K -->|"Runner exports confirmed live version,<br/>for package world, lineage and context"| D["delivered/vN.json"]
   K -->|"Runner writes unbroken confirmed coverage"| C["delivered/covered-prefix.json"]
@@ -61,7 +61,7 @@ flowchart LR
   D --> A["Driver to running actor"]
   C --> A
   K -->|"Exported into a later package"| F["Frozen delivered-knowledge.json"]
-  Q -->|"Deterministic gate and CAS"| N["Lineage operational-notes/1<br/>pinned in lineage-head/1"]
+  Q -->|"Deterministic gate and CAS"| N["Lineage operational-notes/2<br/>pinned in lineage-head/2"]
   N -.->|"Wake-boundary fenced block"| A
 ```
 
@@ -78,7 +78,7 @@ actor uses the covered prefix.
 
 | Part | Owned data and consequence |
 | --- | --- |
-| [Trace projection](../../harness/trace/projection.py) | `trace-projection/3`: an allowlisted, secret-guarded copy of sealed sessions (frames, steps, received text, handoffs) for a curator workspace. [Projection and evidence readers](#projection-and-evidence-readers) |
+| [Trace projection](../../harness/trace/projection.py) | `trace-projection/4`: an allowlisted, secret-guarded copy of sealed sessions (frames, steps, received text, handoffs) for a curator workspace. [Projection and evidence readers](#projection-and-evidence-readers) |
 | [Sealed readers](../../harness/trace/stores.py), [memory reader](../../harness/historical/memory_reader.py) | Immutable SQLite opens that refuse a non-empty write-ahead log; a read-only current journal reader and explicit data-only historical readers |
 | [Workbench](../../harness/trace/workbench.py), [images](../../harness/trace/images.py) | Read-only JSON lines from the [workbench commands](#workbench-and-sidecars) |
 | [Sidecars](../../harness/trace/sidecar.py) | `container-manifest/1` and `container-index/1` beside sealed evidence (`data/containers/`), which is never rewritten |
@@ -92,7 +92,7 @@ actor uses the covered prefix.
 | [Shadow runner](../../tools/curator_host/shadow.py) | Replays sealed traces offline from the seven-day development lineage (#397) and the development-loop sample (#372) under a dollar cap. The runner refuses the held-out lineages (#382, #522) by name. The lead knows #382's from operating them and reviewing admission summaries. The [curator memory study](../design/curator-memory-study-protocol-revised.md#limitations) records that exposure. |
 | [Curator runner](../../harness/curator/runner.py) | Window triggers, the durable record of examined ranges, publication watching, covered prefix and lag, stops, and status. [Runner windows](#runner-windows) |
 | [Runner process](../../tools/curator_host/live_runner.py) (an adapter) | The process the guardian starts with `--curator-runner`: its `curator-runner-config/3` file (defaulting `flex`-capable arms to `service_tier: "flex"` on their pinned non-real-time endpoint), sessions through the [shared session runtime](../../tools/curator_host/runtime.py) under the runner's cap (including tier-configurable routing and bounded interleaved hygiene passes), its own knowledge repository, signal handling and [delivery to a running actor](#delivery-to-a-running-actor) |
-| [Sleep consolidation](../../tools/curator_host/sleep.py) (an adapter) | Consolidates a closed non-overlapping Wake range into lineage-pinned `operational-notes/1` under frozen-manifest, `<5%` RSI Tax, and deterministic/paired regression gates, charging `spend-authorization/1` (`lane='sleep'`). Writes a `sleep-consolidation/1` receipt (`sleep-summary.json`). |
+| [Sleep consolidation](../../tools/curator_host/sleep.py) (an adapter) | Consolidates a closed non-overlapping Wake range into lineage-pinned `operational-notes/2` under frozen-manifest, `<5%` RSI Tax, and deterministic/paired regression gates, charging `spend-authorization/2` (`lane='sleep'`). Writes a `sleep-consolidation/2` receipt (`sleep-summary.json`). |
 
 ## Projection and evidence readers
 
@@ -201,8 +201,8 @@ The live runner runs admission and interleaved `hygiene` sessions against its co
 knowledge repository. After a closed non-overlapping Wake range ends, the operator can run
 [inter-session Sleep consolidation](../operations/curator-hosts.md#inter-session-sleep-consolidation)
 (`tools.curator_host.sleep`) over sealed Wake sessions; Sleep pins lineage
-[`operational-notes/1`](../contracts/curator.md#operational-notes-operational-notes1)
-through `lineage-head/1` after deterministic gating and does not submit to
+[`operational-notes/2`](../contracts/curator.md#operational-notes-operational-notes2)
+through `lineage-head/2` after deterministic gating and does not submit to
 `curator-gate/2`. The [first-run rationale](../design/live-curator-integration.md#what-a-first-live-run-measures)
 explains which lag, cost, staging and player-pace questions require real play.
 
@@ -212,12 +212,12 @@ When the package sets [`live_knowledge_updates`](../operations/campaign-run.md#l
 the [runner process](../../tools/curator_host/live_runner.py) looks once after each
 poll that returned for a newly confirmed version. It exports the highest confirmed
 publication that is not a restore and is above the last version it exported, restarts
-included, as `delivered-knowledge/5` for the package's world, lineage and context. It writes the file whole
+included, as `delivered-knowledge/6` for the package's world, lineage and context. It writes the file whole
 to `curator-runner/delivered/vN.json` (temporary name, sync, rename), so the driver
 never sees a partial file. A failed export is reported on stderr once per version and
 error and tried again at the next poll. The runner reads `live_knowledge_updates`
 and the world only from a manifest whose bytes have the SHA-256 that the supervisor's
-`campaign-watch-start/4` launch record names for the same session, the checks the
+`campaign-watch-start/5` launch record names for the same session, the checks the
 [trace projection](../../harness/trace/projection.py) makes before it reads labels.
 After the corresponding `vN.json` is on disk, the runner atomically publishes
 `curator-runner/delivered/covered-prefix.json` (`curator-covered-prefix/1`). It

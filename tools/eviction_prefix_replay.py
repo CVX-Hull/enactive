@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Replay sealed player-host/13 and /14 image projections without a provider or the game."""
+"""Replay the image projections of current (player-host/15, telemetry 15) and sealed historical (player-host/13 and
+/14) runs without a provider or the game. A run is read as the kind its manifest says: a current run's actors
+`actor-<N>` in numeric order, a sealed run through `harness/historical/`; one command never mixes the two kinds.
+`--schedule FILE` (`curator-coverage-schedule/2` for a current run, `/1` for a sealed one; one run) replays each
+request's covered prefix from the recorded curator coverage to project each recorded cut, its uncovered-cut fallback
+and the request's headroom."""
 from __future__ import annotations
 
 import argparse
@@ -8,6 +13,7 @@ from dataclasses import asdict, dataclass, field
 from decimal import Decimal
 from hashlib import sha256
 from itertools import takewhile
+from math import ceil
 import json
 from pathlib import Path
 from statistics import median, median_low
@@ -19,9 +25,13 @@ if __package__ in (None, ''):
 from harness.evaluation.core.context import replay_manifests  # noqa: E402
 from harness.evaluation.core.records import EvaluationError  # noqa: E402
 from harness.evaluation.core.sources import (  # noqa: E402
-    HostEvent, attempt_purpose, read_json_file, run_name,
+    HOST_SCHEMA, HOST_TELEMETRY, HostEvent, attempt_purpose, read_json_file, read_manifest, run_name,
 )
 from harness.historical import iter_historical_host, run_archive_entry  # noqa: E402
+from harness.watch_terminal import list_actor_dirs  # noqa: E402
+from tools.memory_screen_checks import (  # noqa: E402
+    check_schedule, read_lineage, schedule_coverage, turn_starts,
+)
 from tools.player_host_replay_benchmark import IMAGE_CHARS, chars, tokens  # noqa: E402
 
 MILLION = Decimal(1_000_000)
@@ -341,6 +351,7 @@ class ActorTrace:
     route: dict
     manifests: dict
     completions: dict
+    coverage: list[int] | None = None  # covered turns at each foreground request, from a recorded schedule
 
     @property
     def billing_group(self):
@@ -383,8 +394,10 @@ def calibrate_billing(actors):
                               break_reads.count(floor), append_samples, append_matches)
 
 
-def response_accounting(events, starts, settled):
-    """Use counted charges and reconcile each response's cumulative settlement."""
+def response_accounting(events, starts, settled, sealed):
+    """Use counted charges and reconcile each response's cumulative settlement. A current trace's counted charge is
+    its `reported_cost_usd` (canonical USD, `null` when the provider reported none); a sealed one also records the
+    `counted_cost_usd` it must match."""
     spend = Counter()
     large_reflections = Counter()
     running = Decimal(0)
@@ -393,7 +406,7 @@ def response_accounting(events, starts, settled):
             continue
         row = event.fields
         start = starts[row['request_id']]
-        counted_text = row['counted_cost_usd']
+        counted_text = row['counted_cost_usd'] if sealed else row['reported_cost_usd']
         if counted_text != row['reported_cost_usd']:
             raise ValueError(f'line {event.line}: counted and reported response costs differ')
         counted = Decimal(counted_text) if counted_text is not None else Decimal(0)
@@ -402,7 +415,7 @@ def response_accounting(events, starts, settled):
             raise ValueError(f'line {event.line}: response spend does not reconcile')
         purpose = start.purpose or attempt_purpose(start.fields)
         spend[purpose] += counted
-        spend['unpriced'] += row['reported_cost_usd'] is None
+        spend['responses_without_reported_cost'] += row['reported_cost_usd'] is None
         usage = row['usage'] if row.get('usage_available') else None
         if purpose == 'reflection' and usage is not None and usage['cacheWrite'] > LARGE_WRITE:
             large_reflections['large_reflection_responses'] += 1
@@ -430,6 +443,7 @@ def transition_cost(usage, rates, warm):
 
 
 def read_actor(path, route, archive):
+    sealed = archive is not None
     events = tuple(iter_historical_host(path, path.parent.name, archive))
     host = events[0].fields
     if events[-1].type != 'settled':
@@ -438,14 +452,35 @@ def read_actor(path, route, archive):
         if host[key] != route[key]:
             raise ValueError(f'host-start and route disagree on {key}')
     telemetry = host['telemetry_version']
-    if telemetry not in (13, 14):
-        raise ValueError(f'unsupported manifest replay from telemetry {telemetry}')
+    if sealed and telemetry not in (13, 14):
+        raise ValueError(f'unsupported manifest replay from sealed telemetry {telemetry}')
+    if not sealed and (host['schema'], telemetry) != (HOST_SCHEMA, HOST_TELEMETRY):
+        raise ValueError(f'unsupported manifest replay: expected {HOST_SCHEMA} telemetry {HOST_TELEMETRY}')
     manifests = replay_manifests(events)
     starts = indexed(events, 'request-start')
     expected = {key for key, event in starts.items() if (event.purpose or attempt_purpose(event.fields)) == 'player'}
     if not expected or expected != manifests.keys():
         raise ValueError('foreground request starts and exact manifests differ')
     return ActorTrace(events, route, manifests, indexed(events, 'response-complete'))
+
+
+def scheduled_cut(route, context, cut, briefing_tokens, turn, covered):
+    """What a recorded schedule makes of the request at `turn` (from 0), whose context holds `turn` earlier turns of
+    which the schedule covers `covered`. A recorded cut decision (`cut`, none on a retry) is `covered` when the
+    covered turns reach the cut's `min_free`, an `uncovered-fallback` when they do not but the context is past the
+    uncovered high mark with `min_free` turns to cut, else `held-back`. `headroom_tokens` is what the recorded context
+    estimate leaves below the model's input limit."""
+    config, model = route['context_cut'], route['model']
+    limit = model['contextWindow'] - model['maxTokens']
+    eligible = min(covered, turn)
+    row = dict(covered_turns=eligible, uncovered_turns=turn - eligible, projected_cut=None,
+               headroom_tokens=limit - context['tokens'])
+    if cut is not None and config:
+        uncovered_high = min(max(config['high_mark'], limit - config['low_mark']), ceil(config['high_mark'] * 5 / 3))
+        pressure = context['tokens'] - briefing_tokens > uncovered_high
+        row['projected_cut'] = ('covered' if eligible >= config['min_free'] else
+                                'uncovered-fallback' if pressure and turn >= config['min_free'] else 'held-back')
+    return row
 
 
 def analyze_actor(actor, calibration):
@@ -455,7 +490,7 @@ def analyze_actor(actor, calibration):
     estimates = indexed(events, 'context-estimate')
     cuts = indexed(events, 'context-cut')
     telemetry = events[0].fields['telemetry_version']
-    spend, observed_totals = response_accounting(events, starts, events[-1].fields)
+    spend, observed_totals = response_accounting(events, starts, events[-1].fields, telemetry in (13, 14))
 
     policies = new_policies(route)
     content = defaultdict(list)
@@ -471,6 +506,7 @@ def analyze_actor(actor, calibration):
     first_briefing = next((r for r in deliveries[next(iter(manifests))] if r['kind'] == 'briefing'), None)
     briefing_tokens = tokens(chars(first_briefing['text'])) if first_briefing else 0
     warm = {}
+    turn_of = {}  # each logical foreground request's turn (from 0), as a recorded schedule counts turns
     for event in events:
         row = event.fields
         request_id = row.get('request_id')
@@ -500,6 +536,7 @@ def analyze_actor(actor, calibration):
         context = estimates[logical].fields
         cut = cuts[logical].fields if logical in cuts else None
         retry = logical == previous_logical
+        turn = turn_of.setdefault(logical, len(turn_of))
         cut_applied = bool(cut and cut['outcome'] == 'cut' and not retry)
         if cut_applied:
             briefing_tokens = cut['briefing_tokens']
@@ -544,6 +581,14 @@ def analyze_actor(actor, calibration):
                 if actual_omissions[:16] != preview:
                     raise ValueError(f'{request_id}: baseline does not reproduce omission provenance')
 
+        scheduled = None
+        if actor.coverage is not None:
+            scheduled = scheduled_cut(route, context, cut if not retry else None, briefing_tokens, turn, actor.coverage[turn])
+            observed_totals['scheduled_requests'] += 1
+            if scheduled['projected_cut'] is not None:
+                observed_totals[f'scheduled_cut_{scheduled["projected_cut"]}'.replace('-', '_')] += 1
+            observed_totals['scheduled_applied_cuts_not_covered'] += cut_applied and scheduled['projected_cut'] != 'covered'
+            observed_totals['scheduled_requests_without_headroom'] += scheduled['headroom_tokens'] <= 0
         evicted = previous_sent & omitted
         introduced_omissions = omitted - previous_omitted
         updates = [r['version'] for r in deliveries[request_id] if r['kind'] == 'update']
@@ -578,7 +623,8 @@ def analyze_actor(actor, calibration):
                                                     'images_after', 'tokens_before', 'tokens_after') if k in cut})
                       if cut and not retry else None,
                       reported_cost_usd=response.get('reported_cost_usd'),
-                      counted_cost_usd=response.get('counted_cost_usd'), spent_usd=response.get('spent_usd'))
+                      counted_cost_usd=response.get('counted_cost_usd', response.get('reported_cost_usd')),
+                      spent_usd=response.get('spent_usd'), **({} if scheduled is None else dict(scheduled=scheduled)))
         if usage is not None:
             detail.update(transition_cost(usage, rates, warm.get(reference_key)))
         rows.append(detail)
@@ -648,23 +694,54 @@ def totals_for(actors):
                 actors=len(actors), spend=spend, observed=observed, policies=result)
 
 
-def read_run_traces(run):
-    archive = run_archive_entry(run)
-    directories = sorted(p for p in (run / 'actors').iterdir() if p.is_dir())
-    if not directories:
+def actor_names(run, archived):
+    """The run's actor directories in admission order: numeric `actor-<N>` for a current run, sorted names for a
+    sealed one."""
+    if archived:
+        names = sorted(p.name for p in (run / 'actors').iterdir() if p.is_dir())
+    else:
+        names = list_actor_dirs(run)
+    if not names:
         raise ValueError(f'{run}: no actor directories')
+    return names
+
+
+def read_run_traces(run, schedule=None):
+    """The run's actors by directory and, with a schedule, what replaying it over the run left in and out."""
+    archive = run_archive_entry(run)
+    if archive is None and (run / 'manifest.json').exists():
+        read_manifest(run)
     actors = {}
-    for directory in directories:
+    for name in actor_names(run, archive is not None):
+        directory = run / 'actors' / name
         try:
             route = read_json_file(directory / 'route.json') if (directory / 'route.json').exists() else read_json_file(run / 'route.json')
             actors[directory] = read_actor(directory / 'host.jsonl', route, archive)
         except (EvaluationError, KeyError, OSError, TypeError, ValueError) as error:
             raise ValueError(f'{directory}: {error}') from error
-    return actors
+    replayed = None
+    if schedule is not None:
+        lineage, _ = read_lineage([run])
+        placed = lineage[0]
+        changes = check_schedule(schedule, placed.directories, archived=placed.archived)
+        by_actor, left_out = schedule_coverage(placed, changes, turn_starts(placed))
+        for actor_id, limits in by_actor.items():
+            actors[run / 'actors' / placed.directories[placed.facts.actors.index(actor_id)]].coverage = limits
+        replayed = dict(read=len(changes), applied=len(changes) - left_out, left_out=left_out)
+    return actors, replayed
 
 
-def read_runs(paths, details):
-    traces = [(path, read_run_traces(path)) for path in paths]
+def read_runs(paths, details, schedule=None):
+    if schedule is not None and len(paths) != 1:
+        raise ValueError(f'a schedule is replayed over exactly one run; {len(paths)} were given')
+    kinds = {run_archive_entry(path) is not None for path in paths}
+    if len(kinds) > 1:
+        raise ValueError('current and sealed historical runs are never replayed together; select one kind')
+    traces = []
+    replayed = {}
+    for path in paths:
+        actors, replayed[path] = read_run_traces(path, schedule)
+        traces.append((path, actors))
     groups = defaultdict(list)
     for _, actors in traces:
         for actor in actors.values():
@@ -685,6 +762,8 @@ def read_runs(paths, details):
         run_actors = list(breakdown.values())
         all_actors.extend(run_actors)
         output = dict(run=run_name(path), **totals_for(run_actors))
+        if replayed[path] is not None:
+            output['schedule'] = replayed[path]
         output['actor_breakdown'] = {
             key: actor if details else {k: v for k, v in actor.items() if k != 'requests'}
             for key, actor in breakdown.items()
@@ -698,9 +777,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('runs', metavar='RUN_DIR', nargs='+', type=Path)
     parser.add_argument('--details', action='store_true', help='also emit every foreground attempt and its exact manifest diff')
+    parser.add_argument('--schedule', type=Path, help='a curator-coverage-schedule file (/2 current, /1 sealed) replayed over the one run')
     args = parser.parse_args(argv)
     try:
-        output = read_runs(args.runs, args.details)
+        schedule = None if args.schedule is None else json.loads(args.schedule.read_text())
+        output = read_runs(args.runs, args.details, schedule)
     except (EvaluationError, OSError, ValueError) as error:
         parser.exit(1, f'{parser.prog}: {error}\n')
     print(json.dumps(output, indent=2, sort_keys=True,

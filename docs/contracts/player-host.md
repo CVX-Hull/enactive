@@ -6,7 +6,7 @@ status: active
 
 # Player host contract
 
-`player-host/14` is the current boundary between the
+`player-host/15` is the current boundary between the
 [campaign driver](../../tools/campaign_player.py) and the program hosting a
 deciding player. The host owns the model/tool loop, player context and ephemeral
 Strategic Board. The finite test driver owns original limits, process-group
@@ -52,7 +52,7 @@ zero requires successful settlement, owned MCP closure and any final-file write.
 
 ## Route envelope
 
-The closed route has `schema:"player-host/14"`, `model`, `api_key_env`,
+The closed route has `schema:"player-host/15"`, `model`, `api_key_env`,
 `spend_limit_usd`, `unpriced_request_usd`, `max_context_images`,
 `context_image_block`, `context_reserve_tokens`, `context_cut`, `request_timeout_seconds`,
 `service_tier`, `endpoint_costs` and required [`reflection`](#reflection).
@@ -201,12 +201,12 @@ admits no successor. The observed subtotal still records only provider charges.
 
 ### Delivered knowledge
 
-Every `campaign-run/16` package carries `delivered-knowledge.json` (`delivered-knowledge/5`),
-`source-index.json` (`player-source-index/1`) and `working-state.json` (`player-working-state/1`),
+Every `campaign-run/17` package carries `delivered-knowledge.json` (`delivered-knowledge/6`),
+`source-index.json` (`player-source-index/2`) and `working-state.json` (`player-working-state/1`),
 including empty files of those formats when no prior knowledge, ancestor frames or Board exist.
-`private_files` is a closed manifest map of `knowledge-full.json` and `units.json` hashes; neither private file is given to the host or application. The application requires the delivered file; every caller supplies it, including an explicit empty file when there is no knowledge. The driver copies the exact bytes of `delivered-knowledge.json` and `working-state.json` into the actor's frozen inputs (`player-host-inputs/6`). It records the finish reserve there too.
+`private_files` is a closed manifest map of `knowledge-full.json` and `units.json` hashes; neither private file is given to the host or application. The application requires the delivered file; every caller supplies it, including an explicit empty file when there is no knowledge. The driver copies the exact bytes of `delivered-knowledge.json` and `working-state.json` into the actor's frozen inputs (`player-host-inputs/7`). It records the finish reserve there too.
 
-`delivered-knowledge/5` has exactly `schema`, `version`, `commit`, `repository_id`,
+`delivered-knowledge/6` has exactly `schema`, `version`, `commit`, `repository_id`,
 `coverage`, `frame_clocks`, `articles`, `facts`, `history` and `archive`. `commit` is the 40-hexadecimal commit of
 the published version's tag. `repository_id` is the commit of the repository's first
 version `v0`, which every later version of that repository shares. The exporter writes
@@ -251,7 +251,7 @@ other:
   The empty delivery and withholding arms have empty history and `archive.records`.
 
 
-`player-host-inputs/6` (`actors/NNN/frozen.json`) has `schema`, `actor_id`,
+`player-host-inputs/7` (`actors/NNN/frozen.json`) has `schema`, `actor_id`,
 `session`, `finish_reserve_usd`, `files` (the SHA-256 of `actor.json`, `route.json`,
 `mcp.json`, `context.txt`, `prompt.txt`, `delivered-knowledge.json` and `working-state.json`) and
 `knowledge_updates`: `"knowledge-updates.jsonl"` in a run that delivers newer
@@ -265,7 +265,7 @@ package's declared context map), `delivered_sha256` (the SHA-256 of the delivere
 and `excluded_unknown_axis` (count of candidate records excluded because a scope axis
 was absent from `context`). The delivered knowledge is the one player-visible input
 whose contents depend on [operator labels and context](../operations/campaign-run.md#operator-labels).
-Preflight requires the private file to be `delivered-knowledge/5` and checks that
+Preflight requires the private file to be `delivered-knowledge/6` and checks that
 `selection` has those six keys and matches `labels.world`, `labels.lineage`, `context`
 and the verified digest of `delivered-knowledge.json`.
 The delivered file carries the selected content without the selection object.
@@ -320,7 +320,7 @@ monotonically and are never reused. The host increments the document generation
 on each applied cut or modifying commit and increments revisions on affected
 nodes and structural incidences. Situation has its own revision.
 
-For `player-host/14`, the host writes intermediate `cut` and `reflection`
+For `player-host/15`, the host writes intermediate `cut` and `reflection`
 commits to `working-state-commits/v<version>.json` beside `--working-state-out`.
 The directory is created with mode `0700` and each file with mode `0600`. Each
 file holds the exact compact canonical `player-working-state/1` UTF-8 bytes
@@ -333,7 +333,7 @@ finish, including same-version confirmations.
 
 The intermediate directory serves only as private evidence. Admission, driver,
 control and player paths do not read it, and curator snapshots and projections
-exclude it. Evidence readers report its absence in older `player-host/14` runs
+exclude it. Evidence readers report its absence in older `player-host/15` runs
 as `not recorded`. See the [telemetry binding](player-host-telemetry.md#working-state-commit-evidence).
 
 Terminal nodes carry integer `terminal_cut` (null when unfinished or reopened),
@@ -458,8 +458,8 @@ say when a package may set the field.
 
 | Step | Owner | Rule |
 | --- | --- | --- |
-| Export | [Curator runner](../components/curator.md#delivery-to-a-running-actor) | After a poll in which it confirmed a version, it writes that version as `delivered-knowledge/5` for the package's world, lineage and context to `RUN/curator-runner/delivered/vN.json`, whole (temporary name, sync, rename). It exports a confirmed publication only, never a restore, and only above the last version it exported. |
-| Adoption | [Driver](../../tools/campaign_player.py) | A thread of its own looks at `RUN/curator-runner/delivered` every tenth of a second, so no read there delays the driver's deadline checks, settlement or handoff. It takes the highest `vN.json` above the version it holds that is `delivered-knowledge/5`, names version `vN` and has the `repository_id` of the version held (any repository after the empty file). For a running actor it copies the bytes to `actors/NNN/knowledge/vN.json`, writes the update list with one more line to a temporary file, synced, and renames it over `actors/NNN/knowledge-updates.jsonl`; only then does the application serve the version and the driver hold it. A version prepared for an actor that has since stopped is decided again. A version that does not verify or cannot be written is reported on the custodian's stderr and never tried again; the list, the application and the next actor stay on the version held. |
+| Export | [Curator runner](../components/curator.md#delivery-to-a-running-actor) | After a poll in which it confirmed a version, it writes that version as `delivered-knowledge/6` for the package's world, lineage and context to `RUN/curator-runner/delivered/vN.json`, whole (temporary name, sync, rename). It exports a confirmed publication only, never a restore, and only above the last version it exported. |
+| Adoption | [Driver](../../tools/campaign_player.py) | A thread of its own looks at `RUN/curator-runner/delivered` every tenth of a second, so no read there delays the driver's deadline checks, settlement or handoff. It takes the highest `vN.json` above the version it holds that is `delivered-knowledge/6`, names version `vN` and has the `repository_id` of the version held (any repository after the empty file). For a running actor it copies the bytes to `actors/NNN/knowledge/vN.json`, writes the update list with one more line to a temporary file, synced, and renames it over `actors/NNN/knowledge-updates.jsonl`; only then does the application serve the version and the driver hold it. A version prepared for an actor that has since stopped is decided again. A version that does not verify or cannot be written is reported on the custodian's stderr and never tried again; the list, the application and the next actor stay on the version held. |
 | Reads | Application | `player_knowledge_read` and `player_knowledge_query` answer from the adopted version as `player-knowledge/5` from then on (full records on read with `state_key` and exact-title-first casefolded fallback; compact hits on query with zero-hit fuzzy fallback). Each result names its `version`. |
 | Delivery | Host | A refresh beside play, at start, every second and after each player response, reads the whole unread lines of `--knowledge-updates` and their files in an isolated helper (bounded per read so one stalled file never blocks later updates or CLI exit) and stages verified candidates above its own. Building a player request reads no file: it adopts the newest staged candidate that fits within context capacity, if any, so a stalled read never delays a request. |
 | Successor | Driver | A successor's `delivered-knowledge.json` is the latest version adopted in the run, taken from memory, or the package's file when none was. Its update list starts empty. |
@@ -472,7 +472,7 @@ of that file and its `coverage` stamp.
 The host verifies a knowledge entry before it adopts it: the line is a closed entry; the
 version number is above the adopted one; `repository_id` is the adopted version's,
 unless that is the empty file; the file's SHA-256 is the entry's; the file is
-`delivered-knowledge/5` in its closed form; and its `version`, `commit`,
+`delivered-knowledge/6` in its closed form; and its `version`, `commit`,
 `repository_id` and `coverage` are the entry's. It tries unread entries newest first
 and stages every candidate that verifies, deciding each on its own, so one malformed
 or oversized entry never hides an older valid one. When the next request is built,

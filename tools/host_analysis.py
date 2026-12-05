@@ -31,7 +31,7 @@ RESPONSE_LIMITS_MS = {"within_2s": 2000, "within_5s": 5000}
 #: A `HostTraceUnsupported.kind` is reported as this coverage.
 UNSUPPORTED_COVERAGE = {"empty": "empty", "format": "unsupported_format", "version": "unsupported_version"}
 CUT_RESULTS = ("target", "best_effort", "rescue")
-RESERVE_FIELDS = ("actor_id", "spent_usd", "spend_limit_usd", "finish_reserve_usd", "unpriced_bound_usd", "monotonic_ms")
+REFUSAL_FIELDS = ("request_id", "actor_id", "code", "status", "purpose", "monotonic_ms")
 REFLECTION_DIAGNOSTIC_CODES = ("tool_output", "oversized_output", "incomplete_stop", "json_syntax", "wire_shape",
     "base_revs_footprint", "unearned_ref", "board_stale", "invalid_board", "other_semantic", "fenced")
 
@@ -448,7 +448,7 @@ def analyze_trace(path: Path, tokenizers=None, *, historical=False) -> dict:
     cuts = set()
     cut_results = dict.fromkeys((*CUT_RESULTS, "unrecorded"), 0)
     held_back_cuts = 0
-    spend_reserves = []
+    broker_refusals = []
     reflection_diagnostics = Counter()
     rows, tools, tool_intervals = {}, {}, []
     counts = Counter()
@@ -511,8 +511,8 @@ def analyze_trace(path: Path, tokenizers=None, *, historical=False) -> dict:
                     cut_results[result if result in CUT_RESULTS else "unrecorded"] += 1
                 elif outcome == "held-back":
                     held_back_cuts += 1
-            elif kind == "spend-reserve-reached":
-                spend_reserves.append({key: event.get(key) for key in RESERVE_FIELDS})
+            elif kind == "broker-refusal":
+                broker_refusals.append({key: event.get(key) for key in REFUSAL_FIELDS})
             elif kind == "working-state-reflection-diagnostic":
                 code, identity = event.get("code"), event.get("request_id")
                 if (code not in REFLECTION_DIAGNOSTIC_CODES or not isinstance(identity, str)
@@ -682,7 +682,7 @@ def analyze_trace(path: Path, tokenizers=None, *, historical=False) -> dict:
         "context": {key: distribution(x.get(key) for x in context) for key in
             ("projection_ms", "input_images", "omitted_images", "retained_images")},
         "context_cuts": dict(applied=sum(cut_results.values()), held_back=held_back_cuts, by_result=cut_results),
-        "spend_reserve_reached": dict(count=len(spend_reserves), events=spend_reserves),
+        "broker_refusals": dict(count=len(broker_refusals), events=broker_refusals),
         "reflection_diagnostics": reflection_diagnostic_summary(reflection_diagnostics),
         "event_output": output_sink, "campaign_evidence": campaign_evidence(path, archived), "requests": list(rows.values())}
 
@@ -718,7 +718,7 @@ def host_summary(paths: list[Path], tokenizers=None, *, historical=False) -> dic
                 held_back=sum(r["context_cuts"]["held_back"] for r in group),
                 by_result={result: sum(r["context_cuts"]["by_result"][result] for r in group)
                     for result in (*CUT_RESULTS, "unrecorded")}),
-            "spend_reserve_reached": dict(count=sum(r["spend_reserve_reached"]["count"] for r in group)),
+            "broker_refusals": dict(count=sum(r["broker_refusals"]["count"] for r in group)),
             "reflection_diagnostics": {**reflection_diagnostic_summary(diagnostics),
                 "recorded_traces": recorded, "not_recorded_traces": len(group) - recorded}}
 

@@ -25,7 +25,7 @@ The current campaign accepts the explicit default
 service tier. Configuration metadata/prices are not invoice, quality or latency
 attestation. New live calls remain bounded by the package's dollar limit and operational capacities.
 
-The package freezes `route.json` (`player-host/14`), `delivered-knowledge.json`, `source-index.json`,
+The package freezes `route.json` (`player-host/15`), `delivered-knowledge.json`, `source-index.json`,
 `working-state.json`, `mcp-template.json`, `context.txt`, `prompt.txt` and `target.json`. The route declares explicit model
 text/image capabilities, context/output capacities, effort mapping, costs, request
 timeout, the dollar limit, the planning bound for an in-flight
@@ -46,7 +46,7 @@ The [host reference](../../tools/player_host/README.md) owns exact closed fields
 Unsupported route and player-view configurations are rejected as executable inputs.
 
 The driver creates each actor's `player-adapter/2`, explicit MCP table, fixed
-context, ongoing-objective/knowledge prompt, starting `working-state.json` and `player-host-inputs/6` hashes.
+context, ongoing-objective/knowledge prompt, starting `working-state.json` and `player-host-inputs/7` hashes.
 With [live knowledge updates](campaign-run.md#live-knowledge-updates) it also passes
 `--knowledge-updates`, and a successor starts from the latest version adopted in the
 run ([host contract](../contracts/player-host.md#a-newer-version-during-play)).
@@ -55,7 +55,7 @@ version is adopted. Once the driver sees a restore, it seeds each successor's
 list with the invalidation before the host starts.
 Experiment quotas, actor limits and ending reserves remain outside player context. Pi loads no coding-agent
 shell/file tools, personal settings, resource discovery or resumed history.
-Every actor starts fresh under the same `campaign-run/16` custody lease.
+Every actor starts fresh under the same `campaign-run/17` custody lease.
 Each actor's route carries in `spend_limit_usd` the dollars available after prior actors' reported spend and unpriced bounds.
 The effective reflection value carries its own remaining attempt limit. The driver checks remaining wall time,
 dollars and mechanical capacity before every actor launch. The

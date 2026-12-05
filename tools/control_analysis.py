@@ -12,7 +12,10 @@ import re
 import sqlite3
 from typing import Iterator
 
-from harness.computer.protocol import ControlError, closed, decode_json, receipt, source
+from harness.computer.protocol import (
+    OPERATION_SCHEMA, SESSION_SCHEMA, ControlError, closed, decode_json, receipt, source,
+)
+from harness.computer.store import STORE_USER_VERSION
 from harness.evaluation.core.records import EvaluationError, connect_readonly
 from tools.host_analysis import delta, distribution, number
 
@@ -45,10 +48,10 @@ def session_database(path: Path) -> Iterator[tuple[sqlite3.Connection, Path, str
         connection = connect_readonly(selected, timeout=.25)
         connection.execute('PRAGMA query_only=ON')
         connection.execute('BEGIN')
-        if connection.execute('PRAGMA user_version').fetchone()[0] != 1:
+        if connection.execute('PRAGMA user_version').fetchone()[0] != STORE_USER_VERSION:
             raise ControlError('Unsupported computer session database version')
         metadata = dict(connection.execute("SELECT key,value FROM metadata WHERE key IN ('schema','session')"))
-        if decode_json(metadata.get('schema', 'null')) != 'computer-session/1':
+        if decode_json(metadata.get('schema', 'null')) != SESSION_SCHEMA:
             raise ControlError('Unsupported computer session schema')
         session = decode_json(metadata.get('session', 'null'))
         if not isinstance(session, str) or re.fullmatch('[0-9a-f]{32}', session) is None:
@@ -116,7 +119,7 @@ def analyze_session(path: Path) -> dict:
             status = 'pending'
             if final is not None:
                 value = decode_json(final, 262144)
-                if (not isinstance(value, dict) or value.get('schema') != 'computer-operation/1'
+                if (not isinstance(value, dict) or value.get('schema') != OPERATION_SCHEMA
                         or value.get('session') != session or value.get('operation_id') != identity
                         or value.get('actor_id') != actor or value.get('kind') != kind
                         or value.get('status') not in ('pending', 'completed', 'sealed', 'partial', 'unknown', 'refused')):

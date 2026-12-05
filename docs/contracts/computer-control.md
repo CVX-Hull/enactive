@@ -20,7 +20,7 @@ connects them; player assertions never grant input custody or certify a save.
 All game-specific preparation stays outside the computer package.
 
 Start a fresh explicit session under `.runtime/computer-sessions/`, with a new
-`computer-session/1` SQLite store and exclusive launch marker **before** DB/native
+`computer-session/2` SQLite store and exclusive launch marker **before** DB/native
 creation. A selected partial directory refuses even without a DB. Never scan or
 drain old inboxes or unrelated retained sessions. The runtime rejects versions
 outside the current formats specified here. Retain upstream saves unchanged and
@@ -73,7 +73,7 @@ cannot accept a new ID.
 
 | Value | Closed fields |
 | --- | --- |
-| `computer-request/3` | `schema,id,session,kind,expires_ms,continue_ms,input`. `id` and `session` are 32 hexadecimal characters. Kind is `observe`, `input` or `pause`. Input is null for observe and Pause. `expires_ms` ≤ `continue_ms`, with equality for Pause. |
+| `computer-request/4` | `schema,id,session,kind,expires_ms,continue_ms,input`. `id` and `session` are 32 hexadecimal characters. Kind is `observe`, `input` or `pause`. Input is null for observe and Pause. `expires_ms` ≤ `continue_ms`, with equality for Pause. |
 | `computer-target/2` | `schema,session,pid,window_id,paused,takeover_generation,latest_frame,error` |
 | Frame | `name,capture_id,presented_ms,width,height,window_width,window_height,viewport`; name is logical `frame-N.png`, never a native filesystem path |
 | `computer-receipt/2` | `schema,id,session,disposition,emitted_events,reason,frame`. Disposition is `delivered`, `rejected`, `partial` or `unknown`. `emitted_events` is 0 to 8. The frame is null or the frame above. |
@@ -134,7 +134,7 @@ returned to that actor; keys/text need no source.
 Validate the complete sequence before its first effect. Partial/unknown delivery
 permanently stops new input; collection retains the original IDs, never repeats it.
 
-`computer-operation/1` has `schema,operation_id,session,actor_id,kind,status,
+`computer-operation/2` has `schema,operation_id,session,actor_id,kind,status,
 created_wall,deadline_monotonic,receipts,source,remaining,reason,handoff`.
 Kinds: observe/input/handoff. Status: pending/completed/refused/partial/unknown/sealed.
 Client assigns the ID before HTTP submission; duplicates collect or refuse, never
@@ -159,7 +159,7 @@ binds `handoff:{schema:"player-handoff/1",operation_id,session,actor_id,context_
 context_sha256,sealed_wall,grants_authority:false}`. A sealed token permits only
 original result and retained-source reads.
 
-The host settles handoff only on a sealed `player-computer-operation/1` record
+The host settles handoff only on a sealed `player-computer-operation/2` record
 from its direct handoff or exact collection of its own pending original handoff.
 The driver verifies the canonical issuance, the context digest and actual
 quiescence of the old host and MCP process group before minting a successor under
@@ -188,7 +188,7 @@ The custodian serves these loopback routes to the spectator and serves no page. 
 supervision the gateway ([spectator](../components/spectator.md))
 serves the page and relays them.
 
-`GET /api/status` is `computer-status/2`. When a host is present,
+`GET /api/status` is `computer-status/3`. When a host is present,
 `host.observed_attempts` reports observed HTTP starts across this admission.
 `GET /api/source/ID` verifies and
 serves this session's original retained PNG. A public read failure is unavailable
@@ -222,7 +222,7 @@ authority renewal follows. Pause reasons never reach the actor or native stop in
 
 ## Reuse and qualification limits
 
-The spectator view API ([contract](spectator-view.md#spectator-view-api-spectator-view7))
+The spectator view API ([contract](spectator-view.md#spectator-view-api-spectator-view8))
 is a separate read-only projection of recorded data. It has no actor/native effects,
 grants no authority, replaces no current status/source and cannot block independent
 Pause. No archive, collector or semantic control API is added to these runtime ports.

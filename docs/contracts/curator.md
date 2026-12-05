@@ -14,15 +14,15 @@ Terms are in the [glossary](../glossary.md).
 
 | Format | Where | Written by |
 | --- | --- | --- |
-| [`curator-knowledge/6`](#knowledge-repository-curator-knowledge6) | `knowledge.json` | Repository initialization |
-| [`curator-fact/7`](#facts-curator-fact7) | `facts.jsonl`: [facts](#facts-curator-fact7) and [articles](#articles) | Gate, from submissions |
-| [`curator-submission/4`](#submissions-curator-submission4) | `submissions/<id>/submission.json` | Curator |
+| [`curator-knowledge/7`](#knowledge-repository-curator-knowledge7) | `knowledge.json` | Repository initialization |
+| [`curator-fact/8`](#facts-curator-fact8) | `facts.jsonl`: [facts](#facts-curator-fact8) and [articles](#articles) | Gate, from submissions |
+| [`curator-submission/5`](#submissions-curator-submission5) | `submissions/<id>/submission.json` | Curator |
 | [`curator-coverage/2`](#coverage-stamp-curator-coverage2) | `coverage.json` | Gate, from the session runner's stamp |
 | [`curator-gate/2`](#gate-result-curator-gate2) | `gate.jsonl` | Gate |
-| [`curator-runner-status/2`](#live-runner-status) | Live runner `status.json` | Live runner |
+| [`curator-runner-status/3`](#live-runner-status) | Live runner `status.json` | Live runner |
 | `container-manifest/1` | [Session](#session-close-out) and [draft](#drafts) manifests | Session runner |
-| [`operational-notes/1`](#operational-notes-operational-notes1) | `.runtime/lineages/<key>/operational-notes/<sha256>.json` | Sleep consolidation (`tools/curator_host/sleep.py`) |
-| [`sleep-consolidation/1`](#sleep-consolidation-sleep-consolidation1) | `sleep-summary.json` | Sleep consolidation (`tools/curator_host/sleep.py`) |
+| [`operational-notes/2`](#operational-notes-operational-notes2) | `.runtime/lineages/<key>/operational-notes/<sha256>.json` | Sleep consolidation (`tools/curator_host/sleep.py`) |
+| [`sleep-consolidation/2`](#sleep-consolidation-sleep-consolidation2) | `sleep-summary.json` | Sleep consolidation (`tools/curator_host/sleep.py`) |
 
 ## Who decides what
 
@@ -37,7 +37,7 @@ whether an unbound fact holds in every world, or whether article prose repeats o
 world's detail. Facts are hypotheses that an actor is told to check cheaply before
 relying on them.
 
-## Knowledge repository (`curator-knowledge/6`)
+## Knowledge repository (`curator-knowledge/7`)
 
 One Git repository per game lives under a project-local root, by default
 `.runtime/knowledge/`
@@ -57,7 +57,7 @@ A published tree holds exactly these files:
 
 | File | Content |
 | --- | --- |
-| `knowledge.json` | Exactly `schema` (`curator-knowledge/6`) and `game` |
+| `knowledge.json` | Exactly `schema` (`curator-knowledge/7`) and `game` |
 | `facts.jsonl` | Fact and article revision records, current and historical |
 | `provenance.json` | [Frame positions, sparse `frame_clocks`, session labels, lineage edges and the last admission](#provenance) |
 | `coverage.json` | The [coverage stamp](#coverage-stamp-curator-coverage2); present from the first publication of a submission |
@@ -126,7 +126,7 @@ A session recorded with no world stays so.
 
 <a id="facts-curator-fact6"></a>
 
-## Facts (`curator-fact/7`)
+## Facts (`curator-fact/8`)
 
 A fact is one durable claim. The JSON Schema in
 [`schemas/curator-fact.schema.json`](../../schemas/curator-fact.schema.json) closes its
@@ -138,7 +138,7 @@ govern the fields.
 
 | Field | Written by | Rule |
 | --- | --- | --- |
-| `schema`, `record` | curator | `curator-fact/7` and `fact` |
+| `schema`, `record` | curator | `curator-fact/8` and `fact` |
 | `id` | curator | Matches `[a-z0-9][a-z0-9-]{0,63}`; unused across compatible tagged history and disjoint from all `state_key`s |
 | `statement_kind` | curator | Fixed kind: `observation`, `state`, `outcome`, `inference` or `synthesis` (Kinds 1–5; `synthesis` requires at least one `depends_on` link) |
 | `state_key` | curator | Optional opaque kebab identifier matching `id`; required on `state`, optional on world-bound `synthesis`, forbidden elsewhere; shares the global namespace with IDs and slugs |
@@ -236,12 +236,12 @@ govern the fields.
 
 Facts are the unit of evidence and articles the unit of reading
 ([decision](../decisions/owner-decisions.md#curator-writes-articles-over-facts)).
-Articles share `facts.jsonl` and `curator-fact/7`. Each article has a stable `slug`
+Articles share `facts.jsonl` and `curator-fact/8`. Each article has a stable `slug`
 across revisions; software assigns each revision ID `<slug>@v<N>`.
 
 | Field | Written by | Rule |
 | --- | --- | --- |
-| `schema`, `record` | curator | `curator-fact/7` and `article` |
+| `schema`, `record` | curator | `curator-fact/8` and `article` |
 | `slug` | curator | Stable identifier (`[a-z0-9][a-z0-9-]{0,63}`); unique among current articles and disjoint from fact IDs and `state_key`s |
 | `id` | software | `<slug>@v<N>` assigned on publication; facts, slugs and `state_key`s share one namespace |
 | `title` | curator | Non-blank; unique among current articles |
@@ -260,15 +260,15 @@ facts of that one world or unbound facts. Every claim traces through a fact to a
 
 <a id="submissions-curator-submission3"></a>
 
-## Submissions (`curator-submission/4`)
+## Submissions (`curator-submission/5`)
 
 A submission is a directory `submissions/<id>/` with one `submission.json` of at most
 200 changes and 256 KiB, closed by
 [`schemas/curator-submission.schema.json`](../../schemas/curator-submission.schema.json).
 
 ```json
-{"schema": "curator-submission/4", "base_version": "v3", "summary": "…",
- "changes": [{"op": "add_fact", "fact": {"schema": "curator-fact/7", "record": "fact",
+{"schema": "curator-submission/5", "base_version": "v3", "summary": "…",
+ "changes": [{"op": "add_fact", "fact": {"schema": "curator-fact/8", "record": "fact",
               "id": "f12", "statement_kind": "observation",
               "tags": ["doors"], "text": "…", "scope": {}, "links": [],
               "citations": ["00000000000000000000000000000001-1"]}}]}
@@ -342,7 +342,7 @@ nothing a submission or repository contains and calls no model. Its controls add
 Stages run in this order, and the first stage with a problem rejects the submission and
 lists that stage's diagnostics:
 
-1. **Well formed.** JSON Schema validation (`curator-submission/4`), exact fields and
+1. **Well formed.** JSON Schema validation (`curator-submission/5`), exact fields and
    size limits.
 2. **Base version.** `base_version` is the published version; otherwise the submission is
    stale.
@@ -574,7 +574,7 @@ cooldown.
 ### Planned-stop tail drain
 
 After a direct planned finish and closed native and SQLite custody, the custodian
-can publish `curator-runner/drain-request.json` (`curator-drain-request/1`). It binds
+can publish `curator-runner/drain-request.json` (`curator-drain-request/2`). It binds
 the mechanical session, ordered eligible actors and last original operation to the
 earlier of the configured drain allowance and the original wall deadline less the
 closeout reserve. The runner verifies that sealed prefix against the closed store.
@@ -582,7 +582,7 @@ An in-flight session can settle within the same deadline. The runner then consid
 each actor ended so short tails can produce covering windows. It applies the original
 curator cap and Flex policy and starts no hygiene pass in drain.
 
-`curator-runner-status/2` records a drain disposition of `drained`,
+`curator-runner-status/3` records a drain disposition of `drained`,
 `deadline-reached`, `budget-reached`, `provider-limited` or `interrupted`, with
 separate `examined_through` and `confirmed_covered_through` positions. The latter
 requires confirmed contiguous publications. A drained cursor can extend beyond
@@ -591,7 +591,7 @@ confirmed coverage when a window publishes nothing.
 ### Live runner status
 
 The runner atomically replaces `curator-runner/status.json` at polls and session
-boundaries. The `curator-runner-status/2` file records progress as of its last
+boundaries. The `curator-runner-status/3` file records progress as of its last
 successful read. The live host's `limits` records configured `cap_usd`, nullable
 `session_cap_usd`, `service_tier`, nullable `flex_deferral_limit` and `hygiene`
 settings. `flex_deferral_limit` is `null` when Flex deferrals trigger backoff.
@@ -625,13 +625,13 @@ for reading archived status files.
 <a id="boundary-grooming-summary-curator-boundary-grooming2"></a>
 <a id="operational-notes-operational-notes1"></a>
 
-### Operational Notes (`operational-notes/1`)
+### Operational Notes (`operational-notes/2`)
 
-Bounded Dual-Polarity Operational Notes are stored outside `curator-knowledge/6` as
+Bounded Dual-Polarity Operational Notes are stored outside `curator-knowledge/7` as
 immutable content-addressed canonical JSON files under
 `.runtime/lineages/<lineage_key>/operational-notes/<sha256>.json`, cryptographically
-pinned by digest in `lineage-head/1`'s `operational_notes` field (`tools/lineage_head.py`).
-Each document carries `schema: "operational-notes/1"`, `lineage_key`, `world`, `lineage`,
+pinned by digest in `lineage-head/2`'s `operational_notes` field (`tools/lineage_head.py`).
+Each document carries `schema: "operational-notes/2"`, `lineage_key`, `world`, `lineage`,
 `revision`, `parent_sha256`, `max_tokens: 2048`, deterministic `token_count <= 2048`,
 at most `32` individually pruned active `records` (never rolling-summarized prose blobs),
 and a bounded `rejection_ledger` (at most `64` entries). Every record carries `id`,
@@ -647,15 +647,15 @@ non-authoritative block in actor `prompt.txt` (surviving every `context_cut` whi
 
 <a id="sleep-consolidation-sleep-consolidation1"></a>
 
-### Sleep consolidation (`sleep-consolidation/1`)
+### Sleep consolidation (`sleep-consolidation/2`)
 
 [Sleep consolidation](../operations/curator-hosts.md#inter-session-sleep-consolidation)
 replaces retired `curator-boundary-grooming/2` (`tools/curator_host/groom.py`),
 `shadow.py --groom`/`--groom-only`, and live `session_kind: "grooming"` (live curator
 sessions accept `admission` and `hygiene` only).
-Sleep runs over a pinned closed non-overlapping current-format (`campaign-run/16`,
-`campaign-receipt/8`) Wake range, charges `spend-authorization/1`
-(`lane: "sleep"`), writes `sleep-summary.json` (`sleep-consolidation/1`), and enforces:
+Sleep runs over a pinned closed non-overlapping current-format (`campaign-run/17`,
+`campaign-receipt/9`) Wake range, charges `spend-authorization/2`
+(`lane: "sleep"`), writes `sleep-summary.json` (`sleep-consolidation/2`), and enforces:
 
 - **Frozen manifest hash equality:** computes SHA-256 over frozen custody, safety,
   protocol, notes-fencing, gate and Wake instruction files before consolidation and again
@@ -673,7 +673,7 @@ Sleep runs over a pinned closed non-overlapping current-format (`campaign-run/16
   safety, `[iff]` scoping, immutable `created_revision` and verified `last_verified_revision`,
   verified source and temporal anchors, SIM provenance, rejection-ledger non-replay,
   structural and lexical refusal of deferred RSI modes (multi-file skill libraries, code
-  rewriting, weight updates — Sleep has no write surface beyond `operational-notes/1`),
+  rewriting, weight updates — Sleep has no write surface beyond `operational-notes/2`),
   abstention on noisy/unresolved/no-op evidence, and paired positive, Wave 6 step-153
   counterexample, and neighboring-context non-regression probes before atomic CAS
   publication.
@@ -783,7 +783,7 @@ Proxy shutdown and unsettled accounting are separate
 ## Delivery boundary
 
 The exporter selects current records for the package's world, lineage and context.
-`delivered-knowledge/5` carries public history redirects, terminal dispositions and
+`delivered-knowledge/6` carries public history redirects, terminal dispositions and
 a separate archive of eligible older bodies. It blinds raw world, lineage and session
 labels. An old ID, old body, old source and current terminal pointer each have their
 own eligibility check. Historical bodies require known surviving ancestry and fit a
@@ -807,12 +807,12 @@ A change to a format here migrates its readers and writers in the same change
 | --- | --- |
 | `harness/curator/gate.py`, `knowledge.py`, `check.py`, `validate.py`, `temporal.py` | Every repository format, JSON Schemas, pure validation, publication, history validation and restore |
 | `harness/curator/session.py`, `type_usage.py`, `hygiene.py`, `containers.py` | Record schemas, tag usage, deterministic hygiene worklist, provenance, gate results, staged workbench, session and draft manifests |
-| `harness/curator/window.py`, `harness/trace/projection.py` | Session labels, `context`, frame positions and coverage stamps, from `trace-projection/3` |
+| `harness/curator/window.py`, `harness/trace/projection.py` | Session labels, `context`, frame positions and coverage stamps, from `trace-projection/4` |
 | `harness/curator/runner.py`, `tools/curator_host/live_runner.py` | Version tags, `last_admission` stamp, `provider-error` outcomes and gate results |
 | `tools/curator_host/host.mjs`, `run.mjs`, `workspace-tools.mjs` | Curator host tool set (`validate_submission`), atomic writes and `provider-error` exit `75` |
-| `tools/curator_host/runtime.py`, `shadow.py`, `sleep.py`, `sleep_gate.py`, `sleep_model.py`, `wake_metrics.py`, `harness/curator/operational_notes.py` | Gate results, `operational-notes/1`, `sleep-consolidation/1` summaries and offline Wake error-token density |
-| `tools/curator_host/prompt.md`, `grooming.md` | Restate the `curator-submission/4` and `curator-fact/7` shapes to the curator (including interleaved `hygiene`) |
-| `tools/knowledge_export.py`, `tools/campaign_package.py`, `tools/lineage_head.py`, `tools/campaign_player.py` | Scoped selection, public history, archive, blinding aliases, `delivered-knowledge/5`, `campaign-run/16`, `lineage-head/1` `operational_notes` pins and Wake-boundary fenced prompt rendering |
-| `harness/player/`, `tools/player_host/` | Delivered `delivered-knowledge/5` validation, `player-knowledge/5` reads and compact query hits, ranking and projections |
+| `tools/curator_host/runtime.py`, `shadow.py`, `sleep.py`, `sleep_gate.py`, `sleep_model.py`, `wake_metrics.py`, `harness/curator/operational_notes.py` | Gate results, `operational-notes/2`, `sleep-consolidation/2` summaries and offline Wake error-token density |
+| `tools/curator_host/prompt.md`, `grooming.md` | Restate the `curator-submission/5` and `curator-fact/8` shapes to the curator (including interleaved `hygiene`) |
+| `tools/knowledge_export.py`, `tools/campaign_package.py`, `tools/lineage_head.py`, `tools/campaign_player.py` | Scoped selection, public history, archive, blinding aliases, `delivered-knowledge/6`, `campaign-run/17`, `lineage-head/2` `operational_notes` pins and Wake-boundary fenced prompt rendering |
+| `harness/player/`, `tools/player_host/` | Delivered `delivered-knowledge/6` validation, `player-knowledge/5` reads and compact query hits, ranking and projections |
 | `tools/memory_screen_checks.py` | Fact and article records of every version |
-| `harness/viewer/`, `tools/campaign_watch.py` | Gate results, close-out receipts, coverage stamps, `sleep-consolidation/1` (`spectator-view/7`) and delivered snapshots |
+| `harness/viewer/`, `tools/campaign_watch.py` | Gate results, close-out receipts, coverage stamps, `sleep-consolidation/2` (`spectator-view/8`) and delivered snapshots |

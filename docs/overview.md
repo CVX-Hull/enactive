@@ -13,12 +13,14 @@ visible computer observations while a user watches and can stop automation. The
 [charter](charter.md) owns purpose, the continuous long-horizon play target (with
 operator-initiated pause and resume carrying over game knowledge and prior goals)
 and the non-blocking latency constraints. Emergency Pause permanently fences automation
-and terminates the supervised admission. CLI Request finish-up asks the deciding player
-to wrap up within the original limits. Clean-stop CLI Resume reads the lineage's atomic-CAS head under
-`.runtime/lineages/<key>/` (`lineage-head/1`), reserves bounded spend slices in
-`.runtime/spend-authorizations/<id>/ledger.sqlite3` (`spend-authorization/1`),
+and terminates the supervised admission; it is strictly terminal and never resumes. CLI Request
+finish-up (`finish-up-request/1`) asks the deciding player to wrap up. Clean-stop CLI Resume reads
+the lineage's atomic-CAS head under `.runtime/lineages/<key>/` (`lineage-head/2` beside its
+`lineage-config/1`), draws on one rolling spend envelope in
+`.runtime/spend-authorizations/<id>/ledger.sqlite3` (`spend-authorization/2`, settled by the
+supervisor-owned spend broker with no per-admission slices or background sub-caps),
 and packages a fresh admission with verified checkpoint bytes, published
-knowledge and a receipt-bound Strategic Board.
+knowledge, pinned operational notes and a receipt-bound Strategic Board.
 [Pause and timeout](operations/pause-timeout.md) ·
 [Campaign procedure](operations/campaign-run.md#clean-stop-resume). CDDA is the first actual
 target; no second game or unattended survival service is qualified.
@@ -35,14 +37,14 @@ remains available when a hint fails and mechanical custody is healthy.
 A separate [curator](components/curator.md) is the sole writer of durable long-term
 memory: it reads what happened, publishes cited facts and articles through a gate,
 and holds no custody. It works beside play without making the player wait, and
-between runs. Each fact (`curator-fact/7`) carries an open scope map, a closed five-value
+between runs. Each fact (`curator-fact/8`) carries an open scope map, a closed five-value
 `statement_kind` (Kinds 1–5 only, with no recommendations or plans), optional `state_key`,
 kinematic `anchor`, grounded `when`, `depiction_source_id` and typed links, so world-bound
 and context-scoped knowledge is delivered only to matching runs. Player-owned ephemeral
 working state and self-directed goals live in the host-owned Strategic Board
 (`player-working-state/1`), which carries across cuts, verified handoffs and clean
 Resume. Explicit history reads retrieve eligible original bodies from
-`delivered-knowledge/5` as fallible provenance. The
+`delivered-knowledge/6` as fallible provenance. The
 [migration procedure](operations/migration.md) lists the live format versions.
 
 ## How it works
@@ -54,7 +56,7 @@ custodian serializes basic actions through the SDL adapter; the game determines
 effects. The user can Pause independently. Curated knowledge and hints never grant custody.
 
 Optional same-context reflection updates the Board asynchronously under a
-separate request and spend sub-cap inside the admission budget.
+separate request that draws on the same rolling spend envelope.
 [Host contract](contracts/player-host.md#reflection) · [Spend control](controls.md)
 
 Each finite test admission freezes one [player host](components/player-interface.md) adapter
@@ -88,7 +90,7 @@ Knowledge moves beside play in four steps, each optional for a run:
    (refusing an oversized one for context capacity), while a successor starts from the
    driver's latest adopted version. Otherwise every actor keeps the package's frozen
    version.
-3. **Cut.** The `player-host/14` route can enable `context_cut`. The host then replaces
+3. **Cut.** The `player-host/15` route can enable `context_cut`. The host then replaces
    older turns with a fresh deterministic briefing (zero background LLM recall) and a cut
    marker carrying `recent_intents`, removed `source_ids`, a bounded substantive
    `changes_since` delta, `uncovered_turns` and the committed Strategic Board,
@@ -99,8 +101,8 @@ Knowledge moves beside play in four steps, each optional for a run:
    `covered_through_operation_id` and while keeping disk WAL ingestion unchanged
    ([#1037](https://github.com/CVX-Hull/enactive/issues/1037)).
 4. **Consolidate.** After a planned stop, the live runner can drain the sealed eligible tail. Between closed Wake ranges, the operator can run
-   [Sleep consolidation](operations/curator-hosts.md#inter-session-sleep-consolidation) (`sleep-consolidation/1`) to
-   pin bounded `operational-notes/1` artifacts under `<5%` RSI Tax and deterministic/paired regression gates and measure offline Wake error-token density.
+   [Sleep consolidation](operations/curator-hosts.md#inter-session-sleep-consolidation) (`sleep-consolidation/2`) to
+   pin bounded `operational-notes/2` artifacts under `<5%` RSI Tax and deterministic/paired regression gates and measure offline Wake error-token density.
 
 No cheaper player model is adopted; the
 [acceptance index](acceptance/index.md) holds each investigation and its limits.
@@ -120,7 +122,7 @@ The [architecture](architecture.md) explains ownership, the
 | Player context | The [player guide](player-guide.md#play-from-observed-effects) works from observed effects. The player's spatial and search claims can exceed the evidence. No causal prompt benefit or general reliability is qualified. Live coverage-gated context cuts ran in the [seven-day campaign (#896)](acceptance/2026-11-22-seven-day-campaign-896.md) on `player-host/11`; causal benefit on task outcome remains unqualified. |
 | Actor replacement | Actual old host/MCP quiescence and immutable context preceded a fresh successor under original limits. No game menu, save or identity condition grants authority. Real-play actor handoffs alongside the live curator ran in the [seven-day campaign (#896)](acceptance/2026-11-22-seven-day-campaign-896.md) (`A4`, `A9`). |
 | Historical inspection | [`harness/historical/`](../harness/historical) reads exact indexed versions of sealed runs for offline evaluation and trace projection. |
-| Spectator | The [spectator](components/spectator.md) separates a supervised control path (frame, status, Pause with a recorded reason) from a read-only viewer of the [run evaluator](contracts/evaluation-record.md), the curator runner's status and Sleep consolidation summaries (`spectator-view/7`, [#1187](https://github.com/CVX-Hull/enactive/issues/1187)). It shows whether anything warrants a Pause, drills from every number to its instances, and tracks changes, failure modes and cross-run comparisons with provenance on every value. Reader accuracy is validated on held-out frames, with gaps in night clocks, popups, need labels, creature counting and death recall ([reader validation](acceptance/2026-11-06-development-loop.md#evaluator-re-score-and-power-check-383)). Human-usability efficacy remains unqualified. |
+| Spectator | The [spectator](components/spectator.md) separates a supervised control path (frame, status, Pause with a recorded reason) from a read-only viewer of the [run evaluator](contracts/evaluation-record.md), the curator runner's status and Sleep consolidation summaries (`spectator-view/8`, [#1187](https://github.com/CVX-Hull/enactive/issues/1187)). It shows whether anything warrants a Pause, drills from every number to its instances, and tracks changes, failure modes and cross-run comparisons with provenance on every value. Reader accuracy is validated on held-out frames, with gaps in night clocks, popups, need labels, creature counting and death recall ([reader validation](acceptance/2026-11-06-development-loop.md#evaluator-re-score-and-power-check-383)). Human-usability efficacy remains unqualified. |
 | Strategic Board | [Wave 2 (#1128)](acceptance/2026-12-01-wave2-live-validation-1128.md) verified `curator-knowledge/6` (`v0`→`v19`, `139` facts), `9/9` covered `#1118` cuts, `v0`→`v36` Board transport across handoff and two `0 s` Resumes, and `23/23` reflections (prior [`#1104`](acceptance/2026-12-01-wave2-live-validation-1104.md), [`#1115`](acceptance/2026-12-01-wave2-live-validation-1115.md)). Partial runs [`#1142`](acceptance/2026-12-03-wave4-live-validation-1142.md) and [`#1156`](acceptance/2026-12-03-wave6-live-validation-1156.md) added `#1138` reflection efficiency (`94.34%`–`94.69%` cache reuse), `#1139` steering, `100%` `#1141` commit byte verification (`7/7`, `14/14`), `24.04 h` survival with `normal_native_exit_zero: true` (`#1156`), and live `#1125` SSE `429` deferral handling (`7` sessions, `#1142`). Full `#1120` alignment, live `#1136` hygiene, non-SSE `429` retry, `#1155` escalation, causal benefit, and multi-lineage reliability remain unqualified. |
 | Spend-reserve finish-up | A01 Actor 002 reached `spend-reserve-reached` and emitted `control-accepted` for `orderly_stop` 26 ms later in the sealed host trace. [Wave 2 live validation (#1104)](acceptance/2026-12-01-wave2-live-validation-1104.md) |
 | Not yet qualified | Useful apparent cadence, causal learning benefit, general or default-stat seven-day survival beyond the single custom-character [#896](acceptance/2026-11-22-seven-day-campaign-896.md) lineage, multi-day standard-build survival beyond the single [three-day lineage (#998)](acceptance/2026-11-26-multi-day-standard-build-campaign-998.md), second-game control, broader geometry, Unicode/IME and actual-human takeover are not qualified. |

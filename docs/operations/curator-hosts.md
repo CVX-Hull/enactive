@@ -373,12 +373,12 @@ The kernel also limits each process to 1,800 CPU seconds, 64 MiB per file and 25
 ## Inter-session Sleep consolidation
 
 After a closed non-overlapping Wake range ends, run Sleep consolidation to produce or
-prune lineage-pinned `operational-notes/1` artifacts and measure offline Wake Error Token
+prune lineage-pinned `operational-notes/2` artifacts and measure offline Wake Error Token
 Density. Boundary grooming (`tools/curator_host/groom.py`, `curator-boundary-grooming/2`)
 and `shadow.py --groom`/`--groom-only` and live `session_kind: "grooming"` are retired;
 live interleaved `hygiene` stays intact.
 
-Model-backed Sleep consolidation requires both `--config CONFIG` and a `spend-authorization/1`
+Model-backed Sleep consolidation requires both `--config CONFIG` and a `spend-authorization/2`
 envelope (`--spend-authorization AUTHORIZATION`), reserving and settling under `lane: "sleep"`.
 Deterministic offline verification uses `--candidate-notes FILE` (optionally paired with
 `--sleep-usage FILE` to replay per-attempt Sleep token usage; omitting `--sleep-usage`
@@ -395,7 +395,7 @@ increasing admission order that do not overlap any already-consolidated range in
 attempt token totals across retries and rejections on overlapping sessions). `OUT` must be a
 fresh directory inside `.runtime` outside protected runtime data.
 
-Read `OUT/sleep-summary.json` (`sleep-consolidation/1`) for `disposition` (`published`,
+Read `OUT/sleep-summary.json` (`sleep-consolidation/2`) for `disposition` (`published`,
 `abstained`, `rejected`, `failed`), `reason`, closed `wake_range`, `provenance` digests
 (including frozen custody/safety/protocol manifest hash equality), `tokens` (cumulative
 `RSI Tax < 5%` over foreground Wake tokens with reflection and curator tokens plus their
@@ -410,13 +410,13 @@ reports a preflight refusal.
 ## Zero-spend Sleep and hygiene verification
 
 `tests/test_operational_notes.py` and `tests/test_sleep_consolidation.py` verify
-`operational-notes/1` validation, `<= 2,048`-token bounds, non-operator `authority_tier`
+`operational-notes/2` validation, `<= 2,048`-token bounds, non-operator `authority_tier`
 enforcement, Wake-boundary fenced prompt rendering, frozen-manifest hash checks, `RSI Tax`
 budget boundaries, offline Wake Error Token Density unique joins and incomplete-coverage
 suppression, deterministic paired probes (including Wave 6 step-153), bounded rejection
 ledgers, and loopback `lane: "sleep"` spend settlement at `$0`.
 `tests/test_curator_host.py`, `tests/test_curator_runner.py`, and
 `tests/test_wave4c_combined_rehearsal.py` cover the real Node host, proxy, gate, live
-interleaved `hygiene`, Seatbelt sandbox, and `sleep-consolidation/1` → `spectator-view/7`
+interleaved `hygiene`, Seatbelt sandbox, and `sleep-consolidation/2` → `spectator-view/8`
 projection using loopback fixtures and no real credentials. Native host unit tests run
 with `npm test` in `tools/curator_host`. No paid run or store-size measurement is implied.

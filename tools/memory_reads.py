@@ -28,6 +28,7 @@ from pathlib import Path
 from harness.evaluation.core.host import ToolCall, frame_source, host_facts, typed_text
 from harness.evaluation.core.records import open_readonly, read_steps
 from harness.evaluation.core.sources import read_carry
+from harness.watch_terminal import list_actor_dirs
 from harness.historical import (
     JOURNAL_MANIFEST_SCHEMAS, MEMORY_READ_TOOLS, memory_reads, read_historical_carry, read_historical_host,
     read_historical_memory, record_ids, run_archive_entry,
@@ -48,6 +49,16 @@ def run_dirs(paths: list[Path]) -> list[Path]:
     if not found:
         raise ValueError('No run directory selected')
     return found
+
+
+def actor_directories(run: Path, archived: bool) -> list[Path]:
+    """The run's actor directories that hold a host trace, in admission order: numeric `actor-<N>` order for a
+    current run, sorted names for a sealed historical one."""
+    if archived:
+        names = sorted(p.name for p in (run / 'actors').iterdir())
+    else:
+        names = list_actor_dirs(run)
+    return [run / 'actors' / name for name in names if (run / 'actors' / name / 'host.jsonl').is_file()]
 
 
 def game_clock(root: Path | None):
@@ -95,7 +106,7 @@ def read_runs(runs: list[Path], clock, before: int, after: int) -> dict:
     for run in runs:
         entry = run_archive_entry(run)
         host, names = {}, {}
-        for directory in sorted(p for p in (run / 'actors').iterdir() if (p / 'host.jsonl').is_file()):
+        for directory in actor_directories(run, entry is not None):
             actor, events = read_historical_host(directory / 'host.jsonl', directory.name, entry)
             host[actor], names[actor] = events, directory.name
             authors[actor] = f'{run.name}/{directory.name}'
@@ -179,7 +190,7 @@ def rediscoveries(probes: Path, runs: list[Path], result: dict, store: Path | No
     frames: dict[tuple[str, str], dict[str, ToolCall]] = {}
     for run in runs:
         entry = run_archive_entry(run)
-        for directory in sorted(p for p in (run / 'actors').iterdir() if (p / 'host.jsonl').is_file()):
+        for directory in actor_directories(run, entry is not None):
             actor, events = read_historical_host(directory / 'host.jsonl', directory.name, entry)
             calls = host_facts((actor,), {actor: events}).calls
             frames[(run.name, directory.name)] = {source: c for c in calls if (source := frame_source(c))}

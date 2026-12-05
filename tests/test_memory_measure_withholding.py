@@ -141,12 +141,12 @@ def pilot_fixture(tmp_path, withheld=None, kind='blind', starts=2, quiet_west=Fa
             units=[dict(unit, withheld=(unit['id'] == 'article-a') if withheld is None else withheld)
                 for unit in units(knowledge)['units']], shared=units(knowledge)['shared'])
         path = save(package / 'private' / 'units.json', record)
-        save(package / 'manifest.json', dict(schema='campaign-run/16', context={}, session=json.loads((package / 'manifest.json').read_text())['session'],
+        save(package / 'manifest.json', dict(schema='campaign-run/17', context={}, session=json.loads((package / 'manifest.json').read_text())['session'],
             private_files={'units.json': memory_measure.file_sha256(path)}))
         available = delivered_fact_ids(record)
         entry = dict(index=[fact for fact in knowledge['facts'] if fact['id'] in available],
             withheld=[fact for fact in knowledge['facts'] if fact['id'] not in available])
-        admissions[package.name] = {'001': entry, '002': entry}
+        admissions[package.name] = {'actor-1': entry, 'actor-2': entry}
     if facts_edit is not None:
         facts_edit(admissions)
     run = tmp_path / 'memory-measure' / 'pilot'
@@ -161,7 +161,7 @@ def pilot_fixture(tmp_path, withheld=None, kind='blind', starts=2, quiet_west=Fa
             verdicts = []
             for opaque, identity in packet['fact_ids'].items():
                 east = packet['start'] == 'pilot-east'
-                label = dict(mixed=('found_again' if packet['actor'] == '002' else 'in_line') if east else 'in_line',
+                label = dict(mixed=('found_again' if packet['actor'] == 'actor-2' else 'in_line') if east else 'in_line',
                     straight='in_line', quiet='cannot_tell', lone='found_again' if east else 'in_line',
                     idle='did_not_apply', shared='found_again')[identity]
                 if identity == 'mixed' and packet['packet'] == disputed:
@@ -199,7 +199,7 @@ def test_pilot_aggregates_mixed_windows_actors_and_exclusive_units(tmp_path):
     assert report['shared']['arms'] == dict(withheld=dict(touched=0, missed=0), delivered=dict(touched=2, missed=2))
     assert report['secondary']['by_arm']['withheld'] == dict(against_only=0, found_again_only=0, both=1, stale_or_false=2)
     assert report['secondary']['by_arm']['delivered']['found_again_only'] == 1
-    assert report['secondary']['no_frames'] == ['pilot-west/002']
+    assert report['secondary']['no_frames'] == ['pilot-west/actor-2']
     assert report['simulation'] == dict(touched=dict(value=2.0, interval=[2.0, 2.0]),
         missed=dict(value=0.5, interval=[0.0, 1.0]), rho=1.0, wrong=report['judges']['wrong']['value'])
     assert 'descriptive' in report['not_a_claim'] and 'adjudicated' in report['not_corrected']
@@ -281,7 +281,7 @@ def test_pilot_refuses_ineligible_or_inconsistent_inputs(tmp_path, fault, messag
             record['seed'] += 1
         save(unit_path, record)
         if fault != 'hash':
-            save(packages[0] / 'manifest.json', dict(schema='campaign-run/16', context={}, session=json.loads((packages[0] / 'manifest.json').read_text())['session'],
+            save(packages[0] / 'manifest.json', dict(schema='campaign-run/17', context={}, session=json.loads((packages[0] / 'manifest.json').read_text())['session'],
                 private_files={'units.json': memory_measure.file_sha256(unit_path)}))
     else:
         path = run / {'adjudicated-version': 'adjudicated.json', 'facts-version': 'judged-facts.json',
@@ -473,7 +473,7 @@ def test_pilot_pools_missed_units_from_both_starts_for_its_pvalue(tmp_path):
     assert all(pooled != start['p'] for start in starts)
 
 
-@pytest.mark.parametrize('start, actor', [('pilot-east', '002'), ('pilot-west', '002')])
+@pytest.mark.parametrize('start, actor', [('pilot-east', 'actor-2'), ('pilot-west', 'actor-2')])
 def test_pilot_requires_every_fact_for_each_judged_actor_including_no_frames(tmp_path, start, actor):
     def omit_fact(admissions):
         entry = admissions[start][actor]
@@ -488,12 +488,12 @@ def test_pilot_requires_every_fact_for_each_judged_actor_including_no_frames(tmp
 @pytest.mark.parametrize('keep_not_judged', [True, False])
 def test_pilot_refuses_an_actor_with_frames_but_no_judged_entry(tmp_path, keep_not_judged):
     def omit_actor(admissions):
-        del admissions['pilot-west']['001']
+        del admissions['pilot-west']['actor-1']
 
     run, packages = pilot_fixture(tmp_path, facts_edit=omit_actor)
     path = run / 'private' / 'judge-mapping.json'
     mapping = json.loads(path.read_text())
-    assert mapping['not_judged'] == ['pilot-west/001']
+    assert mapping['not_judged'] == ['pilot-west/actor-1']
     if not keep_not_judged:
         del mapping['not_judged']
         save(path, mapping)
@@ -515,9 +515,9 @@ def test_pilot_refuses_an_actor_listed_as_not_judged(tmp_path):
     ('mixed', 'withheld', 'index'), ('lone', 'index', 'withheld'), ('shared', 'index', 'withheld')])
 def test_pilot_requires_judged_routes_to_match_the_draw_including_shared_facts(tmp_path, identity, source, target):
     def reroute(admissions):
-        entry = admissions['pilot-east']['002']
+        entry = admissions['pilot-east']['actor-2']
         moved = next(fact for fact in entry[source] if fact['id'] == identity)
-        admissions['pilot-east']['002'] = dict(entry,
+        admissions['pilot-east']['actor-2'] = dict(entry,
             **{source: [fact for fact in entry[source] if fact != moved], target: [*entry[target], moved]})
 
     run, packages = pilot_fixture(tmp_path, facts_edit=reroute)
@@ -538,7 +538,7 @@ def test_pilot_refuses_a_resolved_package_path_under_the_held_out_lineage(tmp_pa
 
 
 @pytest.mark.parametrize('fault, message', [
-    ('campaign-schema', 'requires campaign-run/16'), ('facts-hash', 'differs from the judge mapping hash'),
+    ('campaign-schema', 'requires campaign-run/17'), ('facts-hash', 'differs from the judge mapping hash'),
     ('tampered-pair', 'adjudicated pairs differ'), ('shared-in-unit', 'shared facts must be separate'),
     ('holds', 'holds values from the known set')])
 def test_pilot_refuses_invalid_provenance_units_and_holds(tmp_path, fault, message):
@@ -553,7 +553,7 @@ def test_pilot_refuses_invalid_provenance_units_and_holds(tmp_path, fault, messa
         record = json.loads(path.read_text())
         next(unit for unit in record['units'] if unit['id'] == 'article-a')['fact_ids'].append('shared')
         save(path, record)
-        save(packages[0] / 'manifest.json', dict(schema='campaign-run/16', context={}, session=json.loads((packages[0] / 'manifest.json').read_text())['session'],
+        save(packages[0] / 'manifest.json', dict(schema='campaign-run/17', context={}, session=json.loads((packages[0] / 'manifest.json').read_text())['session'],
             private_files={'units.json': memory_measure.file_sha256(path)}))
     else:
         path = run / 'adjudicated.json'

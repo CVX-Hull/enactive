@@ -10,7 +10,7 @@ This contract covers the journal, the MCP projection and envelopes, player knowl
 
 ## Player journal
 
-The selected `player-journal/1` store
+The selected `player-journal/2` store
 (SQLite `user_version=1`) may span fresh native-child sessions. A supported current
 journal may be reopened; a nonempty unrecognized or unsupported store is refused
 before native launch. The journal stores public calls, hints and referenced source
@@ -19,7 +19,7 @@ metadata and PNGs, not player-authored durable knowledge or programs.
 ## MCP projection and envelopes
 
 At MCP serialization, [the actor projection](../../harness/player_view.py) returns
-the operation record `player-computer-operation/1`: the operation identity, status,
+the operation record `player-computer-operation/2`: the operation identity, status,
 original receipts, source and handoff stay intact, but `deadline_monotonic` and
 global `remaining` are absent. This covers immediate results, exact collection and
 declared nested computer results in `player_result`. Native `computer-receipt/2`
@@ -54,7 +54,7 @@ original collection identity without experiment countdowns. Unknown mechanical
 versions fail with a bounded unsupported-result error, never raw pass-through.
 Player-authored text, code, interpretation and state are opaque; keys named
 `remaining` or `requests` inside them are not deleted. Canonical
-`computer-operation/1`, internal HTTP/client errors and operator accounting remain
+`computer-operation/2`, internal HTTP/client errors and operator accounting remain
 unchanged; the actor projection is not a database migration. An operation's
 `receipts` hold `computer-receipt/2`, `computer-local/1` or `computer-transport/2`
 values (see the [native channel table](computer-control.md#native-channel)).
@@ -66,8 +66,8 @@ Internal service envelopes, below the actor projection, are `player-response/1`,
 is their authority. It maps the internal error and transport envelopes to
 `player-error/2` and `player-transport/2` for the model.
 
-**Source retrieval (`player_source`, `player-source-index/1`, `player-source-read/2`).**
-Each `campaign-run/16` package freezes a read-only `player-source-index/1` (`source-index.json`)
+**Source retrieval (`player_source`, `player-source-index/2`, `player-source-read/2`).**
+Each `campaign-run/17` package freezes a read-only `player-source-index/2` (`source-index.json`)
 listing verified same-`(world, lineage)` ancestor session roots (`sealed-evidence` or
 verified `closed-session` checkpoints, never copying PNGs or opening live WAL stores).
 `player_source` resolves current-session frames directly and resolves ancestor frames only
@@ -78,7 +78,7 @@ delivered knowledge (`citation_source_ids` / `depiction_source_id`) or the verif
 - When `status` is `available`: `source` (`computer-source/1`), blinded `origin`
   (`{admission, actor, step}` where `admission` is `"current"` or a session alias `s01`…
   with zero raw world/lineage labels), `clickable` (`true` on current-session frames,
-  `false` on ancestor frames) and optional `clock_label` from `delivered-knowledge/5`.
+  `false` on ancestor frames) and optional `clock_label` from `delivered-knowledge/6`.
 - When `status` is `unavailable`: closed `reason` (`unknown-or-out-of-scope`, `missing`,
   `integrity-failed` or `image-limit`). Ancestor I/O, missing-file, symlink, size-limit or
   digest failures return a clean `unavailable` result and never trip `runtime.stop`.
@@ -96,7 +96,7 @@ validate the metadata; only semantic arguments reach the mechanical runtime.
 
 The read arguments are `{id_or_title,intent,?by,?cites}`. The default `any` and
 existing `id` resolve current records and public redirects. Explicit history reads
-use only the eligible `delivered-knowledge/5` archive:
+use only the eligible `delivered-knowledge/6` archive:
 
 | `by` | Meaning of `id_or_title` |
 | --- | --- |

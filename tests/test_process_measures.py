@@ -86,10 +86,10 @@ def judged(tmp_path, override_b=None, **options):
 
 
 @pytest.mark.parametrize('kind,cls,extra,positive', [
-    (judge.STUCK, judge.StuckVerdict, dict(window='admission/001:1-6'), 'stuck'),
-    (judge.RETRY, judge.RetryVerdict, dict(window='admission/001:1-6'), 'repeated_failed_approach'),
+    (judge.STUCK, judge.StuckVerdict, dict(window='admission/actor-1:1-6'), 'stuck'),
+    (judge.RETRY, judge.RetryVerdict, dict(window='admission/actor-1:1-6'), 'repeated_failed_approach'),
     (judge.MILESTONE, judge.MilestoneVerdict, dict(milestone='goal'), 'reached'),
-    (judge.CLAIM, judge.ClaimVerdict, dict(window='admission/001:1-6', claim='claim-0001'), 'unsupported'),
+    (judge.CLAIM, judge.ClaimVerdict, dict(window='admission/actor-1:1-6', claim='claim-0001'), 'unsupported'),
 ])
 def test_new_event_kinds_reject_malformed_and_duplicate_pairs(tmp_path, kind, cls, extra, positive):
     event = cls(**extra, label=positive, cited_frames=('frame-a', 'frame-b'), judge='judge-a', model='host',
@@ -228,7 +228,7 @@ def test_window_budget_counts_serialized_text_and_never_splits_decisions(tmp_pat
     source = evidence(tmp_path, decisions=15, size=(960, 640))
     run = frozen(tmp_path, [source])
     frames = recorded_frames([source])[0][source.name]
-    own = pm.player_text([source])[0][source.name, '001']
+    own = pm.player_text([source])[0][source.name, 'actor-1']
     contents = pm.window_contents(own, 1, 4, 12, {f.source: f'{i:016x}' for i, f in enumerate(frames[:4])})
     budget = pm.candidate(frames[:4], 60000, contents, pm.WINDOW_INSTRUCTIONS)['budget']['estimated']['total'] + 2
     mapping = pm.packets(run, [source], budget=budget, sample_unflagged=100)
@@ -408,7 +408,7 @@ def test_single_driving_label_can_pass_binary_floor_or_drop_below_it(tmp_path, k
 
 
 def test_binding_comparison_aligns_sources_and_actor_across_different_counters(tmp_path):
-    packets = [dict(packet=f'packet-{i}', admission='admission', actor_id='actor', actor='001',
+    packets = [dict(packet=f'packet-{i}', admission='admission', actor_id='actor', actor='actor-1',
         first=2 * i + 1, last=2 * i + 2, frames={f'local-{i}': f'source-{i}'}) for i in range(4)]
     mapping = dict(admissions=['admission'], sessions=dict(admission='session'), packets=packets)
     rows = [dict(kind=kind, start='admission', packet=p['packet'],
@@ -534,7 +534,7 @@ def test_actor_windows_keep_text_attribution_and_no_frame_tails(tmp_path):
         (actor / 'player-final.txt').write_text(f'Actor {actor.name} finished.')
     run = frozen(tmp_path, [source])
     mapping = pm.packets(run, [source], sample_unflagged=10)
-    assert [(w['actor'], w['first'], w['last']) for w in mapping['windows']] == [('001', 1, 3), ('002', 4, 7)]
+    assert [(w['actor'], w['first'], w['last']) for w in mapping['windows']] == [('actor-1', 1, 3), ('actor-2', 4, 7)]
     for packet in mapping['packets']:
         if packet['mode'] == 'window':
             own = json.loads((run / 'process-packets' / packet['packet'] / 'player-text.json').read_text())
@@ -546,7 +546,7 @@ def test_milestone_reach_is_union_over_all_shuffled_packets(tmp_path):
     source = evidence(tmp_path, decisions=15, size=(960, 640))
     run = frozen(tmp_path, [source])
     frames = recorded_frames([source])[0][source.name]
-    own = pm.player_text([source])[0][source.name, '001']
+    own = pm.player_text([source])[0][source.name, 'actor-1']
     contents = pm.window_contents(own, 1, 4, 12, {f.source: f'{i:016x}' for i, f in enumerate(frames[:4])})
     budget = pm.candidate(frames[:4], 60000, contents,
         pm.WINDOW_INSTRUCTIONS)['budget']['estimated']['total'] + 2
@@ -632,7 +632,7 @@ def test_forged_answer_keys_and_one_frame_retry_fail_before_writing(tmp_path, fo
 @pytest.mark.parametrize('with_request_report', [False, True])
 def test_report_whitespace_deduplication_and_requestless_finish_fallback(tmp_path, with_request_report):
     source = evidence(tmp_path)
-    actor = source / 'actors' / '001'
+    actor = source / 'actors' / 'actor-1'
     path = actor / 'host.jsonl'
     events = [json.loads(line) for line in path.read_text().splitlines()]
     if with_request_report:
@@ -743,7 +743,7 @@ def test_every_admission_packet_excludes_real_forbidden_fixture_inputs(tmp_path)
     for name, tag in [('admission-a', 'a'), ('admission-b', 'b')]:
         source = admission(tmp_path / 'evidence', name, tag, [1, 2, None, 'handoff', 3, 4, None])
         (source / 'prompt.txt').write_text('Reach the destination.')
-        save(source / 'delivered-knowledge.json', dict(schema='delivered-knowledge/5', facts=['DELIVERED KNOWLEDGE']))
+        save(source / 'delivered-knowledge.json', dict(schema='delivered-knowledge/6', facts=['DELIVERED KNOWLEDGE']))
         for actor in (source / 'actors').iterdir():
             (actor / 'prompt.txt').write_text('Continue. <player-context>{"carry":"HANDOFF CARRY"}</player-context>'
                 '<knowledge>ACTOR KNOWLEDGE</knowledge> SECRET REPORT')
@@ -761,7 +761,7 @@ def test_every_admission_packet_excludes_real_forbidden_fixture_inputs(tmp_path)
                 writer.connection.execute('INSERT INTO events(seq_start,seq_end,kind,source,confidence,payload) VALUES(?,?,?,?,?,?)',
                     (1, 2, 'stall', 'derived', None, json.dumps(dict(reason='BINDING FINDING'))))
         assert b'BINDING FINDING' in (source / 'evaluation.sqlite3').read_bytes()
-        assert 'HANDOFF CARRY' in (source / 'actors' / '002' / 'prompt.txt').read_text()
+        assert 'HANDOFF CARRY' in (source / 'actors' / 'actor-2' / 'prompt.txt').read_text()
         fixture_bytes = b'\n'.join(p.read_bytes() for p in source.rglob('*') if p.is_file())
         assert all(secret.encode() in fixture_bytes for secret in secrets)
         sources.append(source)
@@ -771,7 +771,7 @@ def test_every_admission_packet_excludes_real_forbidden_fixture_inputs(tmp_path)
     for source in sources:
         selected = [(run / 'milestone-packets' / p['packet']) for p in goals if p['admission'] == source.name]
         scoring = [p for p in mapping['packets'] if p['admission'] == source.name]
-        assert {p['actor'] for p in scoring if p['mode'] == 'window'} == {'001', '002'}
+        assert {p['actor'] for p in scoring if p['mode'] == 'window'} == {'actor-1', 'actor-2'}
         assert {p['mode'] for p in scoring} == {'window', 'milestones'}
         selected += [run / 'process-packets' / p['packet'] for p in scoring]
         for directory in selected:

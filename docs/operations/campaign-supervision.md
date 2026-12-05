@@ -67,7 +67,7 @@ flowchart TB
 This diagram answers “Which process owns what in one supervised run, and which can
 spend or send input?” Boxes are processes (and the SQLite WAL spend ledger) and solid arrows are launches, calls or
 signals as labelled; the dashed arrow is the MCP adapter's call back into the
-custodian. When a package attaches `spend-authorization/1`, the custodian starts
+custodian. When a package attaches `spend-authorization/2`, the custodian starts
 and settles the player and reflection slices, the curator runner starts its slice,
 registers each proxy session, seals `spend-close.json` and settles its slice, and
 the guardian supplies a missing `spend-close.json` and settles after confirming
@@ -81,7 +81,7 @@ below own [launch](#freeze-launch-and-inspect) and [cleanup](#failure-and-owned-
 
 ## Freeze, launch and inspect
 
-1. Prepare the exact clean source and fresh `campaign-run/16` package through the
+1. Prepare the exact clean source and fresh `campaign-run/17` package through the
    [campaign procedure](campaign-run.md). Resolve scope, spending, original
    resources, ending reserves and stop rules before admission. Preserve original
    saves and failed chains; old experiment launchers stay historical evidence.
@@ -202,14 +202,14 @@ game's clock. Apply save/reload/exit criteria in their separately frozen lane.
 
 | Artifact | Current version and meaning |
 | --- | --- |
-| `watch-start.json` | `campaign-watch-start/4`; exclusive reservation before children, binding session/source, manifest SHA256, wall/monotonic start and the planned `viewer_port`, which the gateway must match. Prior/partial markers refuse; never delete to rearm. |
-| `watch-terminal.json` | `campaign-watch-terminal/4`; reason, `pause_reason` (`loop`, `fault`, `spend`, `other` or `unspecified`; null when the owner did not press Pause), the Pause clock and whether the custodian's reply was forwarded, exact children (the viewer with its pid, port and `supervised: false`, or its launch error), bounded cleanup and custodian disposition as separate facts. |
+| `watch-start.json` | `campaign-watch-start/5`; exclusive reservation before children, binding session/source, manifest SHA256, wall/monotonic start and the planned `viewer_port`, which the gateway must match. Prior/partial markers refuse; never delete to rearm. |
+| `watch-terminal.json` | `campaign-watch-terminal/5`; reason, `pause_reason` (`loop`, `fault`, `spend`, `other` or `unspecified`; null when the owner did not press Pause), the Pause clock and whether the custodian's reply was forwarded, exact children (the viewer with its pid, port and `supervised: false`, or its launch error), bounded cleanup and custodian disposition as separate facts. |
 | `viewer-stdout.txt`, `viewer-stderr.txt` | The viewer's own output, created exclusively by the supervisor; diagnostics only. |
 | `curator-read.lock`, `curator-runner/` | Only with `--curator-runner`: the read admission lock, created before the custodian and never replaced, and the runner's own directory (its record, status file and output, `stdout.txt`, `stderr.txt` and, for a package with live knowledge updates, the exported versions under `delivered/`). `watch-terminal.json` records the runner as `curator_runner` with `supervised: false`, or its launch error, and its cleanup with `exited_before_teardown`, `snapshots_removed` and, when the wait expired, `grace_expired: true`. |
 
 Supervision and the gateway refuse watch records of any other version.
 
-Current `computer-start/1`, `computer-ready/1` and `campaign-receipt/8` must match
+Current `computer-start/2`, `computer-ready/2` and `campaign-receipt/9` must match
 the fresh owned custodian/session/source and chronology. A terminal receipt at or
 after the custody deadline, a substituted receipt/manifest or unresolved cleanup
 cannot certify supervision success. No wrapper receipt accepts gameplay or restores

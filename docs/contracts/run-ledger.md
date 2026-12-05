@@ -15,28 +15,23 @@ Development-run quantities live as data in git, and pages render them or cite th
 
 | File | Format | Written by |
 | --- | --- | --- |
-| `runs.jsonl` | One [`dev-run/3`](../../schemas/dev-run.schema.json) row per admission: study issue, run (the package directory's name, or for a sealed bundle's `<bundle>/run` the bundle's name, as in [evaluation records](evaluation-record.md#inputs)), label (the run's short name in its study's dated record; by default the run), arm, start, lineage, admission, session, source commit, UTC end, receipt outcome, observed attempts for current runs, wall seconds, and spend as decimal strings | `tools/run_ledger.py record`, from the package's `campaign-run/16` manifest and `campaign-receipt/8` alone |
-| `run-metrics.jsonl` | One [`run-metrics/1`](../../schemas/run-metrics.schema.json) row per session and evaluator core and binding version: the headline metric values, copied verbatim from the evaluation record | `tools/evaluate.py evaluate-table RECORDS --snapshot data/evaluation/run-metrics.jsonl` |
+| `runs.jsonl` | One [`dev-run/4`](../../schemas/dev-run.schema.json) row per admission: study issue, run (the package directory's name, or for a sealed bundle's `<bundle>/run` the bundle's name, as in [evaluation records](evaluation-record.md#inputs)), label (the run's short name in its study's dated record; by default the run), arm, start, lineage, session, source commit, UTC end, receipt outcome, observed attempts for current runs, wall seconds, and spend as decimal strings | `tools/run_ledger.py record`, from the package's `campaign-run/17` manifest and `campaign-receipt/9` alone |
+| `run-metrics.jsonl` | One [`run-metrics/2`](../../schemas/run-metrics.schema.json) row per session and evaluator core and binding version: the headline metric values, copied verbatim from the evaluation record | `tools/evaluate.py evaluate-table RECORDS --snapshot data/evaluation/run-metrics.jsonl` |
 
-- **Origin.** `record` accepts the current `campaign-run/16` and
-  `campaign-receipt/8` pair. It copies the receipt's provider subtotal,
-  observed attempts and unpriced player count. Incomplete traces
-  preserve the observed starts as a lower bound. A complete trace has basis
-  `provider-reported` and equal `spend_usd` and `provider_usd`. The per-attempt
-  charge fields are null for current rows. On a complete trace the unpriced
-  count describes observed attempts with an unknown charge.
-- **Incomplete trace.** `--record-upper-bound` records the observed subtotal
-  and counts under basis `incomplete-trace`. The separate
-  `spend_upper_bound_usd` is a planning amount for admission. It uses the
-  larger of the declared limit and observed subtotal, plus one possible
-  in-flight player request. Ledger totals show the provider subtotal and
-  the admission amounts separately. See the
-  [campaign procedure](../operations/campaign-run.md#start-and-close).
-- **Historical basis.** Rows with basis `historical` hold the original counted totals
-  and any original split, with a null `spend_upper_bound_usd`. Their totals may include
-  per-attempt bounds or configured estimates.
-- **Rejection.** A row without `schema: dev-run/3`, a schema violation (a label is required),
-  a repeated study and run, a repeated session, more unpriced attempts than recorded attempts, or an
+- **Origin.** `record` accepts the current `campaign-run/17` and `campaign-receipt/9`
+  pair, or a verified terminal without a receipt. It copies the receipt's settled spend
+  (`spend_usd`), the provider-reported subtotal (`provider_usd`) and observed attempts, as
+  canonical decimal USD. `accounting_basis` is `broker` for a row with a receipt and
+  `terminal-only` for one without. A provider subtotal cannot exceed the recorded spend, and
+  one without recorded spend is an error. The row carries no admission label and no
+  planning or per-attempt unpriced amounts: the rolling envelope has no per-admission
+  slices. See the [campaign procedure](../operations/campaign-run.md#start-and-close).
+- **Historical rows.** The `192` rows recorded as `dev-run/3`, and their `run-metrics/1`
+  rows, are kept untouched in `data/evaluation/runs-historical-v3.jsonl` and
+  `data/evaluation/run-metrics-historical-v1.jsonl`, read only through
+  `tools/evaluate.py --historical` and `harness/historical/`. The live files start fresh.
+- **Rejection.** A row without `schema: dev-run/4`, a schema violation (a label is required),
+  a repeated study and run, a repeated session, or an
   inconsistent spend split is an error naming the line. `record` refuses a package whose
   study and run, or whose session under any run name, is already recorded, before it
   writes anything. Snapshot rows are validated against

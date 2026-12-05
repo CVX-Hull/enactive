@@ -42,8 +42,8 @@ connection, timeout, unlisted viewer status or unavailable forwarding slot retur
   It can also pass completed current run directories, labelled curator draft directories, result and session files,
   and the configured runner's status file.
 - A launch failure or exit leaves the run running. The supervisor stops the viewer at
-  the end and records its port in `campaign-watch-start/4` and its child entry in
-  `campaign-watch-terminal/4`.
+  the end and records its port in `campaign-watch-start/5` and its child entry in
+  `campaign-watch-terminal/5`.
 - The viewer evaluates the live run incrementally and writes only its `live` evaluation store.
 
 - **View request rules:**
@@ -60,10 +60,10 @@ connection, timeout, unlisted viewer status or unavailable forwarding slot retur
 <a id="spectator-view-api-spectator-view5"></a>
 <a id="spectator-view-api-spectator-view6"></a>
 
-## Spectator view API (`spectator-view/7`)
+## Spectator view API (`spectator-view/8`)
 
 All viewer routes are read-only and use `GET`. Every JSON response from the viewer
-under `/api/view/*`, including errors, carries `"schema": "spectator-view/7"`. The frame
+under `/api/view/*`, including errors, carries `"schema": "spectator-view/8"`. The frame
 route returns PNG on success. The 4 MiB cap applies to both formats. Use the session ID
 for `<run>`. Paginated lists accept `after` and `limit` (1–500).
 
@@ -267,7 +267,7 @@ flex deferrals (or `null` when none are recorded), with `deferrals_complete` sta
 whether every session reported a count.
 
 `sleep_consolidation` is what one operator-configured
-[Sleep consolidation receipt](curator.md#sleep-consolidation-sleep-consolidation1) states.
+[Sleep consolidation receipt](curator.md#sleep-consolidation-sleep-consolidation2) states.
 Sleep runs after a closed non-overlapping Wake range ends and writes outside its run
 packages, so the viewer reads only the file that `--sleep-consolidation FILE`
 (`FrameSources.sleep_consolidation`) names, and looks in no other directory. Retired
@@ -451,7 +451,7 @@ native captures and Pause. See the [recorded viewer procedure](../operations/sta
 
 ### Recorded custodian receipt
 
-`custodian_receipt` projects the current `campaign-receipt/8` when the
+`custodian_receipt` projects the current `campaign-receipt/9` when the
 catalogued directory's current manifest and receipt agree with the summary's session
 and source commit. A missing, unreadable, unsupported or mismatched source yields
 `null`. The projection contains `outcome` (the custodian's disposition) and the
@@ -488,8 +488,8 @@ request ID; hints and finish claims remain actor-wide. An unknown actor/request 
 - `snapshot_status` is `verified`, `unavailable`, `hash_unavailable` or
   `hash_mismatch`. Entries are served only after the actor's version-matched
   `frozen.json` names this actor/session and its `delivered-knowledge.json` digest
-  matches. Current `campaign-run/16` uses `player-host-inputs/6` with
-  `delivered-knowledge/5`.
+  matches. Current `campaign-run/17` uses `player-host-inputs/7` with
+  `delivered-knowledge/6`.
   Missing/mismatched bytes are never presented as the frozen contents.
   The snapshot is the version the actor started with, never one adopted during play.
   Typed snapshots expose only public article/fact fields (including
@@ -662,7 +662,7 @@ The reader returns `source_status` (`available`, `not_configured`, `other_run`, 
 `unreadable`, `too_large`, `empty`, `malformed` or `unsupported`), `snapshot`
 (`sha256` and `bytes` when available), `read_wall` and `status`. When the file
 is unavailable, `status` is null. For a readable status, `status_schema` identifies
-the producer format. Current files use [`curator-runner-status/2`](curator.md#live-runner-status);
+the producer format. Current files use [`curator-runner-status/3`](curator.md#live-runner-status);
 older status schemas are rejected as `unsupported`.
 
 The projection includes the runner's session, state and timestamps, settings,
@@ -733,7 +733,7 @@ out. Host paths are withheld in both projections.
 The Archive page shows the tracked container inventory and forgetting probes.
 The container and probe roots default to `data/containers` and
 `data/evaluation/probes`. Tests can override them with `create_app(frame_sources=)`.
-The viewer's run routes read current `campaign-run/16` sessions. Explicit offline
+The viewer's run routes read current `campaign-run/17` sessions. Explicit offline
 tools use [the historical readers](measurement-tools.md#trace-projection) to inspect
 indexed sealed runs.
 

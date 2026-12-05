@@ -119,19 +119,19 @@ capacity and applies coverage lines internally to govern cuts. On a route with
 Neither the runner's exit nor a missing update stops
 play. After a closed non-overlapping Wake range ends, the operator can run
 [inter-session Sleep consolidation](operations/curator-hosts.md#inter-session-sleep-consolidation)
-to pin lineage `operational-notes/1` through `lineage-head/1` for later Wake-boundary
+to pin lineage `operational-notes/2` through `operational-notes-head/1` and `lineage-head/2` for later Wake-boundary
 fenced prompt adoption without submitting to the curator gate.
 
 Fresh session stores live under `.runtime/computer-sessions/`. A selected player
 journal may span fresh native-child sessions.
 
 The campaign tools keep the active clean checkpoint and its immutable
-`lineage-head/1` history under `.runtime/lineages/<key>/`. Preparing or releasing
-a successor claim uses the shared game lock before the lineage lock. A separate
-SQLite WAL ledger at `.runtime/spend-authorizations/<id>/ledger.sqlite3` holds the
-`spend-authorization/1` envelope and per-lane reservations. A frozen package
-binds its reservation keys and, for a successor, the claimed parent head.
-Player receipts and curator proxy close-outs settle the corresponding slices.
+`lineage-head/2` history (beside its `lineage-config/1`) under `.runtime/lineages/<key>/`.
+Preparing or releasing a successor claim uses the shared game lock before the lineage lock. A
+separate SQLite WAL ledger at `.runtime/spend-authorizations/<id>/ledger.sqlite3` holds the single
+rolling `spend-authorization/2` envelope, which the supervisor-owned `tools/spend_broker.py`
+draws on by transient holds for every lane. A frozen package binds the envelope and, for a
+successor, the claimed parent head.
 See [clean-stop Resume](operations/campaign-run.md#clean-stop-resume) and
 [spend authorization](operations/campaign-run.md#spend-authorization).
 
@@ -216,7 +216,7 @@ Current coupling. None of it is in the shared player code. The entries inside
 | Game download, verification, patching and installing the built adapter | [`tools/setup.py`](../tools/setup.py), [`tools/patch_game.py`](../tools/patch_game.py), [`tools/prepare_game.py`](../tools/prepare_game.py) | [Setup](setup.md) |
 | CDDA screen readers and the only registered evaluation binding | [`harness/evaluation/cdda/`](../harness/evaluation/cdda), `BINDINGS` in the viewer and in [`tools/evaluate.py`](../tools/evaluate.py) | [Evaluation contract](contracts/evaluation-record.md) |
 | CDDA-class vocabulary in the game-neutral evaluation core (modes including `dead`, threat buckets) | [`harness/evaluation/core/binding.py`](../harness/evaluation/core/binding.py) | [Evaluation contract](contracts/evaluation-record.md) |
-| CDDA vitals (`hunger`, `thirst`, `weariness`, `pain`, `vital.limb.*`) hard-coded in the viewer's `NEEDS_READERS` and metric-to-reader map, and in the spectator page's game-state panel | [`harness/viewer/views.py`](../harness/viewer/views.py), [`web/app/supervise.js`](../web/app/supervise.js) | [Evaluation contract](contracts/spectator-view.md#spectator-view-api-spectator-view7) |
+| CDDA vitals (`hunger`, `thirst`, `weariness`, `pain`, `vital.limb.*`) hard-coded in the viewer's `NEEDS_READERS` and metric-to-reader map, and in the spectator page's game-state panel | [`harness/viewer/views.py`](../harness/viewer/views.py), [`web/app/supervise.js`](../web/app/supervise.js) | [Evaluation contract](contracts/spectator-view.md#spectator-view-api-spectator-view8) |
 | macOS SDL adapter loaded into the game process | [`harness/computer/native/`](../harness/computer/native) | [Native control](components/native-control.md) |
 | Adapter injection through `DYLD_INSERT_LIBRARIES` | [`harness/computer/launch.py`](../harness/computer/launch.py) | [Native control](components/native-control.md) |
 | CDDA-specific play guidance | [Player guide](player-guide.md) | Player guide |
