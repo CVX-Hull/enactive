@@ -74,6 +74,7 @@ class SessionStore:
             CREATE TABLE sources(id TEXT PRIMARY KEY,op_seq INTEGER REFERENCES operations(seq),
                 created_wall REAL NOT NULL, metadata TEXT NOT NULL,bytes INTEGER NOT NULL,
                 state TEXT NOT NULL DEFAULT 'retained' CHECK(state IN ('retained','evicted')));
+            CREATE INDEX idx_sources_op_seq ON sources(op_seq);
             CREATE INDEX idx_sources_eviction ON sources(state,created_wall,op_seq);
             CREATE TABLE native_intents(id TEXT PRIMARY KEY,operation TEXT NOT NULL REFERENCES operations(id),
                 op_seq INTEGER NOT NULL REFERENCES operations(seq),

@@ -41,7 +41,9 @@ async function stageWorkbench(root) {
   await writeNodeFile(join(root, 'workbench/harness/__init__.py'), '');
   await writeNodeFile(join(curator, '__init__.py'), '');
   for (const name of ['check.py', 'validate.py', 'temporal.py']) await copyFile(join(REPOSITORY, 'harness/curator', name), join(curator, name));
-  await copyFile(join(REPOSITORY, 'harness/jsonio.py'), join(root, 'workbench/harness/jsonio.py'));
+  for (const name of ['jsonio.py', 'watch_terminal.py', 'finish_up.py']) {
+    await copyFile(join(REPOSITORY, 'harness', name), join(root, 'workbench/harness', name));
+  }
   for (const name of ['curator-fact.schema.json', 'curator-submission.schema.json']) {
     await copyFile(join(REPOSITORY, 'schemas', name), join(schemas, name));
   }
@@ -97,11 +99,11 @@ async function knowledge(root, t = null) {
   await mkdir(backing, { recursive: true });
   await writeNodeFile(join(backing, 'facts.jsonl'), '');
   await writeNodeFile(join(backing, 'knowledge.json'), JSON.stringify({ schema: GATE.knowledge, game: 'g' }));
-  await writeNodeFile(join(backing, 'provenance.json'), JSON.stringify({ frames: {}, frame_clocks: {}, sessions: {}, branches: {}, restores: [], last_admission: null }));
+  await writeNodeFile(join(backing, 'provenance.json'), JSON.stringify({ frames: {}, frame_clocks: {}, sessions: {}, branches: {}, restores: [] }));
   await writeNodeFile(join(backing, 'validation-context.json'), JSON.stringify({
     base_version: 'v0', session_id: 'session', reserved_ids: [], reserved_state_keys: [], reserved_sessions: { sessions: {}, branches: {}, restores: [] },
-    session_kind: 'admission', window_frames: { [FRAME]: { session: 's1', actor: '001', step: 1, order: [1, '001', 1] } },
-    session_labels: { [SEALED]: { name: 's1', world: null, lineage: null, admission: null, context: {} } }, declared_axes: [] }));
+    session_kind: 'admission', window_frames: { [FRAME]: { session: 's1', actor: 'actor-1', step: 1, order: [1, 1, 1] } },
+    session_labels: { [SEALED]: { name: 's1', world: null, lineage: null, parent_checkpoint_sha256: null, session_ordinal: 1, context: {} } }, declared_axes: [] }));
   return backing;
 }
 const addFact = (id, base) => JSON.stringify({ schema: GATE.submission, base_version: base, summary: `add ${id}`,
