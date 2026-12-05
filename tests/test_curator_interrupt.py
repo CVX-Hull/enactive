@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import fcntl
+from http.client import HTTPConnection
 import json
 from types import SimpleNamespace
 
@@ -113,6 +114,12 @@ def test_capability_file_is_removed_without_closing_the_shared_broker(tmp_path, 
         assert seen == ([] if phase == 'configure' else [dict(model, broker_url=url, actor_id='curator-test')])
         assert not list(directory.glob('curator-host-*'))
         assert broker.issue_token('curator', 'next-window')['base_url'] != url
+        connection = HTTPConnection('127.0.0.1', broker.port, timeout=2)
+        try:
+            connection.request('GET', '/')
+            assert connection.getresponse().status == 404
+        finally:
+            connection.close()
 
 
 @pytest.mark.parametrize(('run_state', 'survivors', 'expected'), [

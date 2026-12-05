@@ -30,6 +30,8 @@ from harness.curator import proxy as proxy_module
 from harness.curator import sandbox
 from harness.curator.proxy import ModelProxy, Price
 from tools.curator_host.providers import ANTHROPIC
+from tools.spend_authorization import Ledger
+from tools.spend_broker import ProviderRoute, SpendBroker
 
 ROOT = Path(__file__).resolve().parents[1]
 ADVERSARY = Path(__file__).with_name('curator_adversary.py')
@@ -591,20 +593,39 @@ def test_no_state_survives_into_the_next_session(tmp_path):
 
 
 @native
-def test_the_proxy_is_the_only_channel_out(tmp_path):
-    layout = make_layout(tmp_path/'s')
-    script = ("import http.client,json,os,sys\n"
-              "c=http.client.HTTPConnection('127.0.0.1',int(sys.argv[1]),timeout=10)\n"
-              "body=json.dumps(dict(model='model-a',max_tokens=10,messages=[])).encode()\n"
-              "for token in (os.environ['CURATOR_PROXY_TOKEN'],'forged'):\n"
-              "    c.request('POST','/v1/messages',body=body,headers={'x-api-key':token})\n"
-              "    r=c.getresponse(); r.read(); print(r.status)\n")
-    with running_proxy(tmp_path) as (proxy, port, upstream), tempfile.TemporaryFile() as out:
-        result = sandbox.run([str(PYTHON), '-I', '-c', script, str(port)], layout, proxy_port=port,
-                             token=proxy.token, stdout=out)
-        out.seek(0)
-        statuses = out.read().decode().split()
-    assert result.returncode == 0 and statuses == ['200', '401'] and len(upstream.requests) == 1
+def test_the_broker_capability_is_the_only_provider_channel(tmp_path):
+    layout = make_layout(tmp_path / 's')
+    upstream = Upstream()
+    ledger = Ledger.create('sandbox-fixture', '1', '0.1', '2099-01-01T00:00:00Z', path=tmp_path / 'broker.sqlite3')
+    route = ProviderRoute('fixture', ANTHROPIC, upstream.url, 'stand-in-key', PRICES)
+    broker = SpendBroker(ledger, route)
+    broker.start()
+    capability = broker.issue_token('curator', 'a' * 32)
+    (layout.workspace / 'broker.json').write_text(json.dumps(dict(url=capability['base_url'])))
+    script = """import http.client,json,os
+from urllib.parse import urlsplit
+capability = urlsplit(json.load(open('broker.json'))['url'])
+assert 'CURATOR_PROXY_TOKEN' not in os.environ
+conn = http.client.HTTPConnection('127.0.0.1', capability.port, timeout=10)
+body = json.dumps(dict(model='model-a', max_tokens=10, messages=[]))
+for path in (capability.path, '/cap/' + '0' * 64):
+    conn.request('POST', path + '/v1/messages', body=body, headers={
+        'Content-Type': 'application/json', 'X-Enactive-Actor-Id': 'sandbox-fixture',
+        'X-Enactive-Request-Id': 'fixture-request'})
+    response = conn.getresponse()
+    response.read()
+    print(response.status)
+"""
+    try:
+        with tempfile.TemporaryFile() as out:
+            result = sandbox.run([str(PYTHON), '-I', '-c', script], layout, proxy_port=broker.port, stdout=out)
+            out.seek(0)
+            statuses = out.read().decode().split()
+        assert result.returncode == 0 and statuses == ['200', '401'] and len(upstream.requests) == 1
+        assert [(row['lane'], row['state']) for row in ledger.status()['holds']] == [('curator', 'settled')]
+    finally:
+        broker.shutdown()
+        upstream.close()
 
 
 SPIN = 'while True: pass'

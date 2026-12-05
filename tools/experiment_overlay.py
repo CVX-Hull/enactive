@@ -9,9 +9,13 @@ import re
 
 from harness.computer.protocol import ControlError, closed, decode_json, integer, read_json
 from harness.evaluation.core.sources import MANIFEST_SCHEMA
-from tools.campaign_resume import SESSIONS, _project_path, atomic_sidecar, operator_stop_requested, request_stop
+from harness.finish_up import CAUSE_EXPERIMENT_POLICY, request_finish_up
+from harness.watch_terminal import PAUSE_REQUESTED_FILE, RECEIPT_FILE, WATCH_TERMINAL_FILE, read_watch_start
+from tools.campaign_resume import SESSIONS, _project_path, atomic_sidecar
+from tools.campaign_package import read_lineage_config
+from tools.run_ledger import validator as ledger_validator
 
-SCHEMA = 'experiment-overlay/1'
+SCHEMA = 'experiment-overlay/2'
 PROGRESS_SCHEMA = 'experiment-overlay-progress/1'
 PROGRESS = 'experiment-overlay-progress.json'
 IDENTIFIER = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}')
@@ -31,19 +35,22 @@ def _number(value) -> Decimal:
     return Decimal(value)
 
 
-def validate_binding(overlay: dict, labels: dict, units: Path, live_knowledge_updates: bool) -> None:
+def validate_binding(overlay: dict, manifest: dict, units: Path, config: dict) -> None:
     """Validate the frozen study labels, private draw linkage and optional stop rule."""
-    closed(overlay, {'schema', 'plan_id', 'arm', 'start', 'scenario', 'admission', 'withholding', 'stop'})
+    closed(overlay, {'schema', 'plan_id', 'arm', 'start', 'scenario', 'lineage_key', 'live_knowledge_updates', 'withholding', 'stop'})
     if overlay['schema'] != SCHEMA:
         raise ControlError(f'Expected {SCHEMA}')
     _name(overlay['plan_id'])
-    for field in ('arm', 'start', 'scenario'):
-        if not isinstance(overlay[field], str) or not overlay[field] or overlay[field] != labels[field]:
-            raise ControlError(f'Experiment {field} differs from the frozen run label')
-    if overlay['admission'] != labels['admission']:
-        raise ControlError('Experiment admission differs from the frozen run label')
-    if overlay['admission'] is not None:
-        integer(overlay['admission'], 1, 10000)
+    for field in ('arm', 'scenario'):
+        if not isinstance(overlay[field], str) or not re.fullmatch(r'[ -~]{1,80}', overlay[field]):
+            raise ControlError(f'Invalid frozen experiment {field} label')
+    ledger = ledger_validator()
+    if not ledger.evolve(schema=ledger.schema['properties']['start']).is_valid(overlay['start']):
+        raise ControlError('Invalid frozen experiment start code')
+    if overlay['lineage_key'] != manifest['lineage']['key'] or overlay['lineage_key'] != config['lineage_key']:
+        raise ControlError('Experiment lineage differs from the frozen lineage')
+    if overlay['live_knowledge_updates'] is not config['live_knowledge_updates']:
+        raise ControlError('Experiment knowledge update policy differs from the frozen lineage')
     draw = overlay['withholding']
     private = read_json(units, 16 * 1024 * 1024)
     if not isinstance(private, dict):
@@ -52,7 +59,7 @@ def validate_binding(overlay: dict, labels: dict, units: Path, live_knowledge_up
     if draw is None and has_draw:
         raise ControlError('Study draw requires an experiment binding')
     if draw is not None:
-        if live_knowledge_updates:
+        if config['live_knowledge_updates']:
             raise ControlError('live_knowledge_updates cannot be combined with withholding')
         if (not isinstance(draw, str) or not SHA256.fullmatch(draw)
                 or not has_draw or private.get('draw_sha256') != draw):
@@ -95,11 +102,11 @@ def evaluate(run: Path, observations, *, root: Path) -> dict:
         fcntl.flock(stream, fcntl.LOCK_EX)
         raw = stream.read(1048577)
         manifest = decode_json(raw, 1048576)
-        watch = read_json(run/'watch-start.json', 65536)
-        if (not isinstance(manifest, dict) or not isinstance(watch, dict)
-                or (watch.get('schema'), watch.get('session'), watch.get('manifest_sha256'))
-                != ('campaign-watch-start/4', manifest.get('session'), hashlib.sha256(raw).hexdigest())):
-            raise ControlError('The experiment must match its supervised frozen manifest')
+        if not isinstance(manifest, dict) or manifest.get('schema') != MANIFEST_SCHEMA:
+            raise ControlError('The experiment requires a current campaign manifest')
+        read_watch_start(run, expected_session=manifest['session'],
+                         expected_manifest_sha256=hashlib.sha256(raw).hexdigest(),
+                         expected_claim_id=manifest['lineage']['claim_id'])
         return _advance(run, manifest, observations, root=root)
 
 
@@ -107,7 +114,7 @@ def _advance(run: Path, manifest: dict, observations, *, root: Path) -> dict:
     if manifest.get('schema') != MANIFEST_SCHEMA or manifest.get('experiment_overlay') is None:
         raise ControlError('No frozen experiment overlay on this current admission')
     overlay = manifest['experiment_overlay']
-    validate_binding(overlay, manifest['labels'], run/'private/units.json', manifest['live_knowledge_updates'])
+    validate_binding(overlay, manifest, run/'private/units.json', read_lineage_config(manifest, root=root, verify_parent=False))
     rule = overlay['stop']
     if rule is None:
         raise ControlError('No prospective stop rule was frozen')
@@ -149,10 +156,8 @@ def _advance(run: Path, manifest: dict, observations, *, root: Path) -> dict:
             if triggered:
                 break
         atomic_sidecar(path, state, replace=True)
-    if state['triggered_rule'] is not None and not operator_stop_requested(run, session):
-        try:
-            request_stop(run, f'Experiment {overlay["plan_id"]} reached {name} at evidence {state["cursor"]}', root=root)
-        except FileExistsError:
-            if not operator_stop_requested(run, session):
-                raise
+    if state['triggered_rule'] is not None and not any(
+            (run / name).exists() for name in (RECEIPT_FILE, WATCH_TERMINAL_FILE, PAUSE_REQUESTED_FILE)):
+        request_finish_up(run, session, CAUSE_EXPERIMENT_POLICY,
+                          reason=f'Experiment {overlay["plan_id"]} reached {name} at evidence {state["cursor"]}')
     return state

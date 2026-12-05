@@ -387,13 +387,15 @@ def test_live_runner_hygiene_check_pins_records_and_provenance(tmp_path, monkeyp
     monkeypatch.setattr(live_runner, 'read_config', lambda *_: config)
     monkeypatch.setattr(live_runner, 'Repository', lambda *_: repo)
     monkeypatch.setattr(live_runner, 'journal', lambda *_: None)
-    monkeypatch.setattr(live_runner.host_runtime, 'route_key', lambda *_: 'stand-in-key')
+    monkeypatch.setenv('ENACTIVE_CURATOR_BROKER_URL', 'http://127.0.0.1:9876/cap/' + 'a' * 64)
     monkeypatch.setattr(live_runner, 'delivery_target', lambda *_, **__: (False, None, None, None, None))
-    for name in ('Sessions', 'HygieneSessions', 'staged', 'limits', 'TagLook'):
-        monkeypatch.setattr(live_runner, name, lambda *_, **__: None)
+    from types import SimpleNamespace
+    monkeypatch.setattr(live_runner, 'Sessions', lambda *_, **__: SimpleNamespace(hygiene=None))
+    monkeypatch.setattr(live_runner, 'LiveReader', lambda *_, **__: SimpleNamespace(stage=None))
+    monkeypatch.setattr(live_runner, 'TagLook', lambda *_, **__: None)
     monkeypatch.setattr(live_runner, 'DeliveringRunner', Runner)
     monkeypatch.setattr(live_runner.signal, 'signal', lambda *_: None)
-    assert live_runner.main(['--run', str(tmp_path), '--directory', str(tmp_path), '--config', 'unused']) == 0
+    assert live_runner.main(['--run', str(tmp_path), '--directory', str(tmp_path / 'curator-runner'), '--config', 'unused', '--session', 'a' * 32]) == 0
     assert reads == [('published',), ('records', 'v1'), ('provenance', 'v1')]
 
 

@@ -91,18 +91,16 @@ def outcome(info: RunInfo) -> dict:
         episodes=None if value is None else value.get('episodes'), lost=info.lost)
 
 
-RECEIPT_OUTCOMES = ('incomplete', 'interrupted', 'player_task_complete_unassessed',
-    'player_cannot_continue_unassessed', 'player_external_stop_complete_unassessed')
 RECEIPT_FLAGS = ('normal_native_exit_zero', 'native_absence_verified', 'deciding_hosts_quiescent',
     'input_authority_revoked')
-RECEIPT_AMOUNTS = ('reported_usd', 'spent_usd')
-
-
 def receipt_accounting(value: object) -> dict | None:
-    if not isinstance(value, dict):
+    if not isinstance(value, dict) or not is_canonical_usd(value.get('reported_usd')):
         return None
-    amounts = {key: value.get(key) for key in RECEIPT_AMOUNTS}
-    return amounts if all(map(is_canonical_usd, amounts.values())) else None
+    observed, unreported, complete = (value.get(key) for key in ('observed_attempts', 'unreported_attempts', 'complete'))
+    if type(observed) is not int or type(unreported) is not int or not 0 <= unreported <= observed or type(complete) is not bool:
+        return None
+    return dict(reported_usd=value['reported_usd'], observed_attempts=observed,
+                unreported_attempts=unreported, complete=complete)
 
 
 def custodian_receipt(info: RunInfo) -> dict | None:
@@ -121,9 +119,11 @@ def custodian_receipt(info: RunInfo) -> dict | None:
     if terminal is None:
         return None
     receipt = receipt or {}
+    custody = receipt.get('custody')
+    custody = custody if isinstance(custody, dict) else {}
     return dict(outcome=terminal['outcome'], reason=terminal['reason'], pause_requested=terminal['pause_requested'],
                 accounting=receipt_accounting(receipt.get('spend')),
-                **{key: receipt[key] if type(receipt.get(key)) is bool else None for key in RECEIPT_FLAGS})
+                **{key: custody[key] if type(custody.get(key)) is bool else None for key in RECEIPT_FLAGS})
 
 
 def headline(info: RunInfo) -> dict:

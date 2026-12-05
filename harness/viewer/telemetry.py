@@ -55,7 +55,6 @@ UNKNOWN_ENDPOINT = 'unknown'
 CUT_OUTCOMES = {'cut': 'applied', 'held-back': 'held_back', 'applied': 'applied'}
 CUT_RESULTS = ('target', 'best_effort', 'rescue')
 CUT_DETAIL_FIELDS = ('cut_result', 'cumulative_removed_turns', 'briefing_tokens', 'source_ids_count', 'uncovered_turns')
-RESERVE_AMOUNTS = ('spent_usd', 'spend_limit_usd', 'finish_reserve_usd', 'unpriced_bound_usd')
 TAIL_NOTICE_KINDS = ('context-capacity', 'host-timeout', 'spend-limit')
 
 
@@ -655,11 +654,10 @@ def project(actors: list[tuple[str, str, tuple[HostEvent, ...]]], untraced: tupl
                 out.cuts.append(Mark(actor, index, event.line, event.wall, fields))
             elif event.type in HOST_DIAGNOSTIC_EVENTS and (diagnostic := host_diagnostic(event.type, f)) is not None:
                 out.host_diagnostics.append(Mark(actor, index, event.line, event.wall, diagnostic))
-            elif event.type == 'spend-reserve-reached':
-                amounts = {key: usd(f.get(key)) for key in RESERVE_AMOUNTS}
-                out.spend_reserves.append(Mark(actor, index, event.line, event.wall, dict(
-                    actor_id=identifier(f.get('actor_id')),
-                    **{key: None if amount is None else usd_text(amount) for key, amount in amounts.items()})))
+                if event.type == 'broker-refusal' and diagnostic['reason'] == 'spend-reserve-reached' and diagnostic['purpose'] == 'player':
+                    out.spend_reserves.append(Mark(actor, index, event.line, event.wall, dict(
+                        actor_id=actor if f.get('actor_id') == actor else None,
+                        request_id=diagnostic['request_id'], status=diagnostic['status'])))
             elif event.type == 'tail-notice':
                 out.tail_notice_events += 1
                 kinds = f.get('kinds')

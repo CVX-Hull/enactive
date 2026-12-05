@@ -1,19 +1,17 @@
 """Private HTTP worker for campaign_supervision; no provider credentials or game inputs."""
 from hashlib import sha256
-import argparse
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import re
-import socket
-import subprocess
 import threading
 import time
 from urllib.parse import urlsplit
 
-from harness.computer.protocol import decode_json, read_json
+from harness.computer.protocol import decode_json
 from harness.evaluation.core.sources import MANIFEST_SCHEMA
+from harness.watch_terminal import read_watch_start
 from harness.spectator_assets import PAGE_POLICY, WEB, static_file
 
 PAGES = {'/api/status'}
@@ -31,37 +29,13 @@ VIEW_SLOTS = 8
 VIEW_PATH = re.compile(r'/api/view/[A-Za-z0-9_./=&?%,|:+~-]*')
 
 
-def bind_pause_receiver(connection: HTTPConnection, upstream: int, receiver_pid: int) -> None:
-    """Mac deployment limit: verify this connected socket belongs to the exact child.
-
-    receiver_pid is supplied only by the supervisor's newly created Popen handle,
-    never by mutable retained JSON. No POST precedes verification.
-    """
-    if type(receiver_pid) is not int or receiver_pid <= 0:
-        raise ValueError('Pause has no exact owned receiver')
-    connection.connect()
-    local_port = connection.sock.getsockname()[1]
-    expected = f'n127.0.0.1:{upstream}->127.0.0.1:{local_port}'
-    sample = subprocess.run(['/usr/sbin/lsof', '-nP', '-a', '-p', str(receiver_pid),
-        f'-iTCP:{upstream}', '-sTCP:ESTABLISHED', '-Fn'], capture_output=True, text=True, timeout=.4)
-    if sample.returncode != 0 or expected not in sample.stdout.splitlines():
-        raise ValueError('Pause receiver did not own the connected spectator socket')
-
-
 class ViewerRefused(Exception):
     """The viewer answered, but not with something this gateway may pass on."""
 
 
-def worker(package: Path, session: str, source_commit: str, upstream: int, receiver_pid: int,
-           stops: socket.socket, *, viewer_port: int, web: Path = WEB,
-           receiver_check=bind_pause_receiver, connection_factory=HTTPConnection) -> None:
-    """Serve the page, status, frames and viewer reads, and forward Pause.
-
-    `stops` is the one datagram channel to the guardian: the listening port first, then Pause.
-    """
-    if re.fullmatch('[a-f0-9]{32}', session) is None or re.fullmatch('[a-f0-9]{40}', source_commit) is None:
-        raise ValueError('Invalid frozen watch binding')
-    opening = read_json(package/'watch-start.json')
+def gateway(package: Path, session: str, source_commit: str, upstream: int, pause,
+            *, viewer_port: int, web: Path = WEB, connection_factory=HTTPConnection) -> ThreadingHTTPServer:
+    """Bind the spectator ingress to the supervisor's own Pause arbiter."""
     with (package/'manifest.json').open('rb') as stream:
         manifest_bytes = stream.read(1048577)
     manifest = decode_json(manifest_bytes, 1048576)
@@ -69,23 +43,18 @@ def worker(package: Path, session: str, source_commit: str, upstream: int, recei
             or manifest.get('session') != session or manifest.get('source_commit') != source_commit):
         raise ValueError('Worker has no current exclusively reserved supervision')
     manifest_sha256 = sha256(manifest_bytes).hexdigest()
-    if (type(opening) is not dict or opening.get('schema') != 'campaign-watch-start/4'
-            or opening.get('session') != session
-            or type(viewer_port) is not int or opening.get('viewer_port') != viewer_port
-            or opening.get('source_commit') != source_commit
-            or opening.get('manifest_sha256') != manifest_sha256):
+    opening = read_watch_start(package, expected_session=session,
+                               expected_manifest_sha256=manifest_sha256,
+                               expected_claim_id=manifest['lineage']['claim_id'])
+    if opening['viewer_port'] != viewer_port or opening['source_commit'] != source_commit:
         raise ValueError('Worker has no current exclusively reserved supervision')
     source_pattern = re.compile(re.escape(session)+r'-[0-9]+')
-    stops.setblocking(False)
     view_slots = threading.BoundedSemaphore(VIEW_SLOTS)
 
-    def relay(path, body=None):
+    def relay(path):
         connection = connection_factory('127.0.0.1', upstream, timeout=2)
         try:
-            if body is not None:
-                receiver_check(connection, upstream, receiver_pid)
-            connection.request('GET' if body is None else 'POST', path, body,
-                               {} if body is None else {'Content-Type': 'application/json'})
+            connection.request('GET', path)
             response = connection.getresponse()
             data = response.read(MAX_BODY+1)
             if len(data) > MAX_BODY:
@@ -146,10 +115,10 @@ def worker(package: Path, session: str, source_commit: str, upstream: int, recei
         def reply_json(self, status, **value):
             self.reply(status, json.dumps(value).encode(), 'application/json')
 
-        def scoped(self, mutation=False):
+        def scoped(self):
             host = f'127.0.0.1:{self.server.server_port}'
             origin = self.headers.get('Origin')
-            return self.headers.get('Host') == host and (origin == 'http://'+host or (origin is None and not mutation))
+            return self.headers.get('Host') == host and origin in (None, 'http://'+host)
 
         def do_GET(self):
             if not self.scoped():
@@ -196,38 +165,10 @@ def worker(package: Path, session: str, source_commit: str, upstream: int, recei
             return reason if type(reason) is str and reason in PAUSE_REASONS else UNSPECIFIED
 
         def do_POST(self):
-            if (not self.scoped(mutation=True) or self.path != '/api/pause'
+            if (not self.scoped() or self.path != '/api/pause'
                     or self.headers.get('Content-Type') != 'application/json'):
                 self.send_error(403); return
-            try:
-                reason = self.pause_reason()
-                stops.send(f"pause:{time.monotonic()!r}:{reason}".encode())
-                # The custodian receives the original empty Pause; the reason is not its concern.
-                status, payload, media = relay(self.path, b'{}')
-                received = json.loads(payload)
-                if (status != 200 or received['schema'] != 'computer-pause/1'
-                        or received['session'] != session or received['stop']['stop_requested'] is not True):
-                    raise ValueError('Original Pause reply did not confirm the selected session')
-                self.reply(status, payload, media); self.wfile.flush()
-                stops.send(b'pause-replied')
-            except (KeyError, OSError, TypeError, ValueError, OverflowError, subprocess.TimeoutExpired) as exc:
-                self.reply_json(409, error=str(exc))
+            status, result = pause(self.pause_reason())
+            self.reply_json(status, **result)
 
-    with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
-        stops.send(json.dumps(dict(port=server.server_port)).encode())
-        server.serve_forever()
-
-
-if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('package', type=Path)
-    parser.add_argument('session')
-    parser.add_argument('source_commit')
-    parser.add_argument('upstream', type=int)
-    parser.add_argument('receiver_pid', type=int)
-    parser.add_argument('stops_fd', type=int)
-    parser.add_argument('--viewer-port', type=int, required=True)
-    parser.add_argument('--web-root', type=Path, default=WEB)
-    options = parser.parse_args()
-    worker(options.package, options.session, options.source_commit, options.upstream, options.receiver_pid,
-           socket.socket(fileno=options.stops_fd), viewer_port=options.viewer_port, web=options.web_root)
+    return ThreadingHTTPServer(('127.0.0.1', 0), Handler)

@@ -6,9 +6,7 @@ synthetic clock. The real current producers then read it: the bounded-page reade
 `curator-runner-status/3`, the lineage with its launch claim and `operational-notes-head/1`, the loopback spend
 broker, and rolling Sleep. No game, no provider, no spend, no real sleeps.
 
-Each test names the Section 5 verification checkpoint it covers. The one piece that cannot run on this branch yet,
-the `#1197` supervision Pause arbiter and the historical-reader regressions, is listed in
-`test_the_1197_supervision_and_historical_checks_are_a_named_extension_point`.
+Each test names the Section 5 verification checkpoint it covers.
 """
 from __future__ import annotations
 
@@ -681,20 +679,55 @@ def test_a_paused_terminal_head_refuses_advance_continue_and_rollback_across_res
     assert LINEAGE_SESSION == BOUND['session']
 
 
-def test_the_1197_supervision_and_historical_checks_are_a_named_extension_point():
-    """Extension point for `#1197`: these Section 5 sub-assertions need the integrated supervisor and historical readers.
+def test_scale_terminal_rename_and_a_losing_pause_keep_one_bounded_disposition(tmp_path):
+    from threading import Event  # noqa: PLC0415
+    from harness.jsonio import file_sha256  # noqa: PLC0415
+    from tests.test_campaign_run import package  # noqa: PLC0415
+    from tools.campaign_resume import atomic_sidecar  # noqa: PLC0415
+    from tools.campaign_supervision import PauseArbiter, _terminal  # noqa: PLC0415
 
-    - the `_arbiter_lock` Pause state machine (`OPEN`, `COMMITTING_CLEAN`, `CLEAN_FAILED`, `PAUSE_WON`) and its
-      `POST /internal/fence` relay: `tools/campaign_supervision.py`, not yet carrying the arbiter on this branch;
-    - `tools/evaluate.py evaluate-run` on `failed_pre_actor` before `run_external()`, the real `campaign_watch.py`
-      gateway and `live_runner.py` delivery readers against `/5`;
-    - the sealed `campaign-watch-terminal/4`, `player-journal/1`, `curator-runner-status/2` and
-      `eviction_prefix_replay.py` historical regressions under `harness/historical/`.
-    The producers this branch does carry (two-phase claim, shared validator, strictly terminal Pause head) are
-    asserted above; wiring the rest is `#1197`'s to add here."""
-    from tools import campaign_resume  # noqa: PLC0415
-    source = (campaign_resume.ROOT / 'tools' / 'campaign_supervision.py').read_text()
-    assert '_arbiter_lock' not in source  # flips when #1197 lands; replace this marker with the arbiter assertions
+    run, profile = package(tmp_path)
+    digest = file_sha256(run / 'manifest.json')
+    receipt = dict(schema='campaign-receipt/9', session=SESSION, manifest_sha256=digest,
+        started_at=WALL0, ended_at=synthetic_wall(OPERATIONS), outcome='orderly_stop',
+        custody=dict(deciding_hosts_quiescent=True), pause=False,
+        driver_ref=dict(ref='driver.json', sha256='a' * 64, actor_count=ACTORS),
+        spend=dict(reported_usd='0'), store_seal=dict(sealed=True, settled_through=OPERATIONS),
+        save_evidence_ref=dict(ref='save-manifest.jsonl', sha256='b' * 64))
+    atomic_sidecar(run / 'receipt.json', receipt, durable=True)
+    teardown = Event()
+    arbiter = PauseArbiter(run, SESSION, teardown.set)
+    terminal = _terminal(run, profile, digest, receipt, 'orderly_stop', None, time)
+    assert arbiter.publish_clean(terminal)
+    assert arbiter.request('spend') == (409, {'error': 'already-terminated'})
+    assert not teardown.is_set() and not (run / 'pause-requested.json').exists()
+    assert verify_watch_terminal_on_disk(run) == (terminal, receipt)
+    assert (run / 'watch-terminal.json').stat().st_size < 512
+    assert (run / 'receipt.json').stat().st_size < 1024
+
+
+@pytest.mark.parametrize('scenario', ['staging', 'rename-commits', 'rename-fails', 'after-failure', 'directory-fsync',
+    'private-fence', 'sealing', 'planned-drain', 'relay-and-marker-failure', 'receiptless'])
+def test_pause_arbiter_checkpoints_use_the_production_supervisor(tmp_path, monkeypatch, scenario):
+    from tests import test_campaign_supervision as supervision  # noqa: PLC0415
+
+    cases = {
+        'staging': lambda: supervision.test_pause_during_staging_and_second_pause_during_aborted_unlink(tmp_path, monkeypatch),
+        'rename-commits': lambda: supervision.test_pause_in_committing_clean_fires_immediately_then_rename_decides(
+            tmp_path, monkeypatch, True),
+        'rename-fails': lambda: supervision.test_pause_in_committing_clean_fires_immediately_then_rename_decides(
+            tmp_path, monkeypatch, False),
+        'after-failure': lambda: supervision.test_pause_can_win_after_replace_failure_without_a_concurrent_request(
+            tmp_path, monkeypatch),
+        'directory-fsync': lambda: supervision.test_successful_rename_is_committed_before_directory_fsync_and_reader_can_retry(
+            tmp_path, monkeypatch),
+        'private-fence': lambda: supervision.test_supervised_direct_pause_uses_shared_arbiter_and_private_fence_applies_once(
+            tmp_path),
+    }
+    if scenario in cases:
+        cases[scenario]()
+    else:
+        supervision.test_supervision_reaps_before_paused_terminal_and_binds_the_final_receipt(tmp_path, monkeypatch, scenario)
 
 
 # ---- checkpoint 7: rolling Sleep over the 72-hour session -----------------------------------------------

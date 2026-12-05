@@ -86,11 +86,11 @@ def test_stdio_current_schemas_exact_original_pairs_and_all_other_tools_refused(
                     assert json.loads(observed.content[0].text)['current_source_id'] == packet['current_source_id']
                     for index, metadata in enumerate(packet['sources']):
                         label = json.loads(observed.content[1 + index * 2].text)
-                        assert label == dict(historical=True, selected_current=index == 2, source=metadata)
+                        assert label == dict(historical=True, selected_current=index == 2, source=dict(metadata, state='retained'))
                         assert base64.b64decode(observed.content[2 + index * 2].data) == images[index]
                         exact = await client.call_tool('player_source', {'intent':'Inspect the exact retained image','source_id': metadata['source_id']})
                         assert not exact.is_error
-                        assert json.loads(exact.content[1].text)['source'] == metadata
+                        assert json.loads(exact.content[1].text)['source'] == dict(metadata, state='retained')
                         assert base64.b64decode(exact.content[2].data) == images[index]
                     for name, (_, schema) in tool_specs().items():
                         if name not in ('computer_observe', 'player_source'):

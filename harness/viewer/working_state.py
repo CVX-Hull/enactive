@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import stat
 
 from harness.evaluation.core.sources import MANIFEST_SCHEMA
 from harness.jsonio import canonical, strict_loads
@@ -11,7 +10,7 @@ from harness.trace.projection import valid_context
 from harness.watch_terminal import actor_id_ordinal
 
 from .catalog import API, public
-from .curator import read_rooted, rooted_entries
+from .curator import read_rooted
 from .telemetry import (BOARD_VALIDATOR, MAX_BOARD_BYTES, _document, _ordered_board_fields, actor_board_input,
                         bound_working_state, digest, read, working_state_input)
 
@@ -50,29 +49,17 @@ COMMIT_FIELDS = frozenset(('session', 'actor', 'ordinal', 'parent_sha256', 'caus
                            'state_sha256', 'state'))
 
 
-def _intermediate_files(run_dir, directory):
-    """Names present in an actor's commit directory, symlinks included so they read as rejected, not absent. A missing
-    directory is an empty set; an unreadable one or one behind a symlink is None: its commits are rejected, not absent."""
-    try:
-        return {name for name, status in rooted_entries(run_dir, 'actors', directory, 'working-state-commits')
-                if stat.S_ISREG(status.st_mode) or stat.S_ISLNK(status.st_mode)}
-    except FileNotFoundError:
-        return set()
-    except OSError:
-        return None
-
-
 def _serialized_size(payload):
     return len(json.dumps(public(dict(payload, schema=API)), separators=(',', ':'), allow_nan=False, default=str).encode())
 
 
-def bound_commit(run_dir, directory, mark, session, parents):
+def bound_commit(run_dir, mark, session, parents):
     """The Board of one `board-commit` record, or None. The record's own bytes must match the host's `commit_sha256`;
-    it must name this session, actor, ordinal and cause; its state must be a canonical, schema-valid Board whose digest is
-    the recorded `state_sha256`; and its parent must be the same actor's previous recorded commit, when one was recorded."""
+    It must name this session, actor, ordinal and cause. Its state must match the recorded
+    digest and its parent must match the preceding recorded commit when available."""
     fields = mark.fields
     name = f"v{fields['ordinal']}.json"
-    state, snapshot, data = read_rooted(run_dir, 'actors', directory, 'working-state-commits', name, maximum=MAX_COMMIT_BYTES)
+    state, snapshot, data = read_rooted(run_dir, 'working-state-commits', name, maximum=MAX_COMMIT_BYTES)
     if state != 'available' or snapshot['sha256'] != fields['commit_sha256']:
         return None
     try:
@@ -83,7 +70,7 @@ def bound_commit(run_dir, directory, mark, session, parents):
                 or record['state_sha256'] != fields['working_state_sha256']
                 or (record['request_id'], record['tool_call_id']) != (fields.get('request_id'), fields.get('tool_call_id'))):
             return None
-        previous = parents.get((mark.actor, fields['ordinal'] - 1))
+        previous = parents.get(fields['ordinal'] - 1)
         if previous is not None and record['parent_sha256'] != previous:
             return None
         if previous is None and record['parent_sha256'] is not None and digest(record['parent_sha256']) is None:
@@ -124,7 +111,6 @@ def snapshots(info, *, commit_after=None, commit_limit=COMMIT_SNAPSHOT_LIMIT, ac
         return dict(result, snapshots=items, available=True)
 
     terminals = {mark.actor: mark for mark in host.working_state_events if mark.fields['event'] in ('handoff', 'player-finish')}
-    _, provenance = _document(read_rooted(run_dir, 'working-state-provenance.json', maximum=4096))
     ordered = [(directory, actor, actor_id_ordinal(directory)) for directory, actor in host.directories.items()]
     if actor_after is None:
         window = ordered[-actor_limit:]
@@ -137,11 +123,14 @@ def snapshots(info, *, commit_after=None, commit_limit=COMMIT_SNAPSHOT_LIMIT, ac
 
     # The recorded commit marks of the shown actors, in recorded order, each distinct (actor, ordinal, commit) once.
     seen_marks, marks = set(), []
-    parents: dict[tuple[str, int], str] = {}
+    parents: dict[int, str] = {}
+    earliest = {}
     for mark in host.working_state_events:
+        if mark.wall is not None:
+            earliest[mark.actor] = min(mark.wall, earliest.get(mark.actor, mark.wall))
         if mark.fields['event'] != 'working-state-commit':
             continue
-        parents.setdefault((mark.actor, mark.fields['ordinal']), mark.fields['commit_sha256'])
+        parents.setdefault(mark.fields['ordinal'], mark.fields['commit_sha256'])
         if mark.fields['cause'] not in ('cut', 'reflection') or mark.actor not in shown_actors:
             continue
         key = (mark.actor, mark.fields['ordinal'], mark.fields['commit_sha256'])
@@ -167,11 +156,10 @@ def snapshots(info, *, commit_after=None, commit_limit=COMMIT_SNAPSHOT_LIMIT, ac
     previous_actor = None
     for directory, actor in host.directories.items():
         index = actor_id_ordinal(directory)
-        own_walls = [mark.wall for mark in host.working_state_events if mark.actor == actor and mark.wall is not None]
         started = host.actor_started.get(actor)
         previous_wall = walls.get(previous_actor) if previous_actor is not None else None
         begun = (previous_wall if previous_wall is not None else started if started is not None
-                 else min(own_walls) if own_walls else None) if previous_actor is not None else None
+                 else earliest.get(actor)) if previous_actor is not None else None
         previous_actor = actor
         if directory not in shown:
             continue
@@ -179,18 +167,15 @@ def snapshots(info, *, commit_after=None, commit_limit=COMMIT_SNAPSHOT_LIMIT, ac
         if actor_open is not None:
             lifecycle_digests.add(actor_open['working_state_sha256'])
         entry = dict(actor=actor, index=index, begun=begun, opening=actor_open, commits=[], final=None)
-        present = _intermediate_files(run_dir, directory)
         for mark in by_actor.get(actor, ()):
             fields = mark.fields
-            name = f"v{fields['ordinal']}.json"
-            board = None
-            if present is None:
-                status = 'rejected'
-            elif name not in present:
-                status = 'absent'
+            board = bound_commit(run_dir, mark, info.session, parents)
+            if board is not None:
+                status = 'verified'
             else:
-                board = bound_commit(run_dir, directory, mark, info.session, parents)
-                status = 'verified' if board is not None else 'rejected'
+                state, _, _ = read_rooted(run_dir, 'working-state-commits', f"v{fields['ordinal']}.json",
+                                           maximum=MAX_COMMIT_BYTES)
+                status = 'absent' if state == 'missing' else 'rejected'
             if status == 'verified':
                 verified.add(fields['working_state_sha256'])
             row = dict(actor=actor, actor_index=index, version=fields['ordinal'], cause=fields['cause'],
@@ -207,14 +192,6 @@ def snapshots(info, *, commit_after=None, commit_limit=COMMIT_SNAPSHOT_LIMIT, ac
             if final_board is not None:
                 lifecycle_digests.add(final_board['working_state_sha256'])
             entry['final'] = (final_board, event, terminal.wall)
-            admission = None
-            if event == 'player-finish' and actor == host.actors[-1] and provenance == dict(
-                    schema='player-working-state-provenance/1', session=info.session, actor_id=actor, actor_index=index,
-                    kind='finish', working_state_sha256=expected) and type(provenance['actor_index']) is int:
-                admission = bound_working_state(run_dir, ('working-state-final.json',), expected)
-                if admission is not None:
-                    lifecycle_digests.add(admission['working_state_sha256'])
-            entry['admission'] = admission
         actors.append(entry)
     statuses = [rows[id(mark)] for mark in page if id(mark) in rows]
 
@@ -236,9 +213,6 @@ def snapshots(info, *, commit_after=None, commit_limit=COMMIT_SNAPSHOT_LIMIT, ac
                 if board is not None:
                     records.append((board, 'actor-final',
                                     dict(actor=entry['actor'], actor_index=entry['index'], sealed_at=event, wall_time=wall)))
-                if entry.get('admission') is not None:
-                    records.append((entry['admission'], 'admission-final',
-                                    dict(actor=entry['actor'], actor_index=entry['index'], sealed_at='player-finish', wall_time=wall)))
         return records
 
     lifecycle = lifecycle_records()
@@ -258,9 +232,6 @@ def snapshots(info, *, commit_after=None, commit_limit=COMMIT_SNAPSHOT_LIMIT, ac
                 if entry['final'] is not None:
                     board, event, wall = entry['final']
                     _append(items, board, 'actor-final', actor=entry['actor'], actor_index=entry['index'], sealed_at=event, wall_time=wall)
-                    if entry.get('admission') is not None:
-                        _append(items, entry['admission'], 'admission-final', actor=entry['actor'], actor_index=entry['index'],
-                            sealed_at='player-finish', wall_time=wall)
         else:
             for board, source, kwargs in lifecycle[drop_lifecycle:]:
                 _append(items, board, source, **kwargs)

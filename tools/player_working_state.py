@@ -192,3 +192,42 @@ def classify_source_pins(ids, *, session=None, issued=(), indexed=(), available=
         if eligible:
             provenance.add(identity)
     return {'retained': retained, 'provenance': provenance, 'retrievable': provenance & available}
+
+
+COMMIT_FIELDS = frozenset({
+    'session', 'actor', 'ordinal', 'parent_sha256', 'cause', 'request_id', 'tool_call_id', 'state_sha256', 'state',
+})
+MAX_COMMIT_BYTES = MAX_BYTES + 4096
+
+
+def read_board_commit(path, *, session, tip, parent=None, event=None):
+    """Verify a fsynced Board record against its pointer and, when supplied, a host event."""
+    import os
+    import stat
+
+    from harness.jsonio import strict_loads
+    from harness.watch_terminal import actor_id_ordinal, is_hex64
+
+    if not isinstance(tip, dict) or set(tip) != {'ordinal', 'commit_sha256', 'state_sha256'}:
+        raise ValueError('Invalid Board tip fields')
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError('Board commit is not a regular file')
+        raw = stream.read(MAX_COMMIT_BYTES + 1)
+    if len(raw) > MAX_COMMIT_BYTES or sha256(raw).hexdigest() != tip['commit_sha256']:
+        raise ValueError('Board commit differs from its pointer')
+    record = strict_loads(raw)
+    if (not isinstance(record, dict) or set(record) != COMMIT_FIELDS or record['session'] != session
+            or type(record['ordinal']) is not int or record['ordinal'] != tip['ordinal']
+            or record['state_sha256'] != tip['state_sha256']
+            or record['parent_sha256'] is not None and not is_hex64(record['parent_sha256'])):
+        raise ValueError('Invalid Board commit binding')
+    actor_id_ordinal(record['actor'])
+    if event is not None and (record['parent_sha256'] != parent
+            or any(record[key] != event.get(key) for key in ('cause', 'request_id', 'tool_call_id'))
+            or record['actor'] != event.get('actor_id')):
+        raise ValueError('Board commit differs from the host event or its parent')
+    state = validate_working_state(record['state'])
+    if state['version'] != tip['ordinal'] or sha256(_compact(state)).hexdigest() != tip['state_sha256']:
+        raise ValueError('Board commit state differs from its pointer')
+    return state

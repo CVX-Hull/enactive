@@ -447,12 +447,12 @@ def test_summary_projects_only_the_receipt_the_verified_terminal_binds(archive):
     route = f'/api/view/run/{session}/summary'
     baseline = client.get(route).json()
     assert baseline['custodian_receipt'] is None
-    spend = dict(reported_usd='0.102442', spent_usd='0.102442', observed_attempts=4)
+    spend = dict(reported_usd='0.102442', observed_attempts=4, unreported_attempts=1, complete=True)
     flags = dict(normal_native_exit_zero=False, native_absence_verified=True, deciding_hosts_quiescent=None,
                  input_authority_revoked=True)
-    path = bind_receipt(directory, session, spend=spend, cleanup=dict(pid=123), **flags)
+    path = bind_receipt(directory, session, spend=spend, custody=dict(flags, pid=123))
     expected = dict(outcome='orderly_stop', reason=None, pause_requested=False,
-                    accounting=dict(reported_usd='0.102442', spent_usd='0.102442'), **flags)
+                    accounting=spend, **flags)
     assert client.get(route).json() == dict(baseline, custodian_receipt=expected)
     assert client.get('/api/view/run/aid1/summary').json()['custodian_receipt'] is None
     # A Pause keeps its reason, with or without the receipt a custodian sealed before it.
@@ -462,14 +462,14 @@ def test_summary_projects_only_the_receipt_the_verified_terminal_binds(archive):
         outcome='paused', reason='operator', pause_requested=True, accounting=None,
         **{key: None for key in flags})
     # Anything the terminal does not verify is not projected: a changed receipt, another session or manifest.
-    bind_receipt(directory, session, spend=spend, **flags)
+    bind_receipt(directory, session, spend=spend, custody=flags)
     path.write_text(json.dumps(dict(json.loads(path.read_text()), reason='private fixture')))
     assert client.get(route).json()['custodian_receipt'] is None
     for change in (dict(session='c' * 32), dict(manifest_sha256='f' * 64), dict(schema='campaign-receipt/8')):
         bind_receipt(directory, session, receipt=dict(dict(schema='campaign-receipt/9', session=session,
             manifest_sha256=hashlib.sha256((directory / 'manifest.json').read_bytes()).hexdigest(), spend=spend), **change))
         assert client.get(route).json()['custodian_receipt'] is None
-    bind_receipt(directory, session, spend=spend, **flags)
+    bind_receipt(directory, session, spend=spend, custody=flags)
     manifest_path = directory / 'manifest.json'
     manifest = json.loads(manifest_path.read_text())
     for change in (dict(schema=MANIFEST_SCHEMA + '-invalid'), dict(session='c' * 32)):
@@ -481,13 +481,15 @@ def test_summary_reports_only_canonical_receipt_spend(archive):
     client, _, runs = archive
     session = 'b' * 32
     route = f'/api/view/run/{session}/summary'
-    for amounts in (dict(reported_usd='0', spent_usd='0'), dict(reported_usd='1.64493095', spent_usd='2.5')):
+    for reported in ('0', '1.64493095'):
+        amounts = dict(reported_usd=reported, observed_attempts=4, unreported_attempts=1, complete=True)
         bind_receipt(runs / 'base2', session, spend=amounts)
         payload = client.get(route).json()['custodian_receipt']
         assert payload['outcome'] == 'orderly_stop' and payload['accounting'] == amounts
-    for invalid in (None, [], dict(reported_usd='1e-7', spent_usd='0'), dict(reported_usd='0', spent_usd=0),
-                    dict(reported_usd='-1', spent_usd='0'), dict(reported_usd='1.0', spent_usd='1'),
-                    dict(reported_usd='0', spent_usd='0\n'), dict(reported_usd='01', spent_usd='1'), dict(reported_usd='0')):
+    base = dict(reported_usd='0', observed_attempts=4, unreported_attempts=1, complete=True)
+    for invalid in (None, [], dict(base, reported_usd='1e-7'), dict(base, reported_usd=0),
+                    dict(base, reported_usd='-1'), dict(base, reported_usd='1.0'), dict(base, reported_usd='0\n'),
+                    dict(base, reported_usd='01'), dict(base, unreported_attempts=5), dict(base, complete=None)):
         bind_receipt(runs / 'base2', session, spend=invalid)
         payload = client.get(route).json()['custodian_receipt']
         assert payload['outcome'] == 'orderly_stop' and payload['accounting'] is None
@@ -1807,14 +1809,13 @@ def test_current_cut_reserve_and_tail_notice_telemetry(tmp_path, monkeypatch):
         run.host[actor].append(run.event(actor, 'context-cut', wall, request_id=request, outcome='cut', **dict(zip(fields, values))))
     run.host[actor].append(run.event(actor, 'context-cut', wall, request_id=request, outcome='held-back',
         cut_result='rescue', cumulative_removed_turns=5, briefing_tokens=10, source_ids_count=2))
-    run.host[actor].append(run.event(actor, 'spend-reserve-reached', wall, actor_id='x' * (ID_LIMIT + 1),
-        spent_usd='NaN', spend_limit_usd=-1, finish_reserve_usd='-0.5', unpriced_bound_usd='-0.00'))
+    run.host[actor].append(run.event(actor, 'broker-refusal', wall, actor_id='x' * (ID_LIMIT + 1),
+        code='spend-reserve-reached', purpose='player', request_id=request, status=402))
     run.host[actor].append(run.event(actor, 'tail-notice', wall, request_id=request,
         kinds=['context-capacity', 'context-capacity', 'spend-limit', 'invalid', {}], tokens=42))
     next_actor = run.actor()
-    amount = dict(spent_usd='4.75', spend_limit_usd='5', finish_reserve_usd='0.25', unpriced_bound_usd='0.01')
-    run.host[next_actor].append(run.event(next_actor, 'spend-reserve-reached', wall + 1,
-        actor_id=next_actor, **amount))
+    run.host[next_actor].append(run.event(next_actor, 'broker-refusal', wall + 1,
+        actor_id=next_actor, code='spend-reserve-reached', purpose='player', request_id='request-2', status=402))
     run.host[next_actor].append(run.event(next_actor, 'tail-notice', wall + 1, request_id='request-2',
         kinds=['host-timeout', 'spend-limit'], tokens=22))
     run.finish()
@@ -1825,7 +1826,7 @@ def test_current_cut_reserve_and_tail_notice_telemetry(tmp_path, monkeypatch):
     cuts = host['context_cuts']
     assert (cuts['applied'], cuts['held_back'], cuts['by_result']) == (3, 1, dict(target=1, best_effort=1, rescue=1))
     assert tuple(cuts['latest'][field] for field in fields) == expected[-1]
-    latest = dict(actor=next_actor, actor_id=next_actor, **amount)
+    latest = dict(actor=next_actor, actor_id=next_actor, request_id='request-2', status=402)
     assert host['spend_reserve_reached'] == dict(count=2, latest=dict(latest, wall_time=wall + 1))
     notices = dict(count=2, by_kind={'context-capacity': 2, 'host-timeout': 1, 'spend-limit': 2})
     assert host['tail_notices'] == notices
@@ -1837,8 +1838,7 @@ def test_current_cut_reserve_and_tail_notice_telemetry(tmp_path, monkeypatch):
     assert [row['outcome'] for row in series['cuts']] == ['applied', 'applied', 'applied', 'held_back']
     assert series['coverage_waits'][0]['active'] is False
     assert series['coverage_waits'][0]['ended_by'] in ('settled', 'handoff')
-    first = dict(actor=actor, actor_id=None, seq=1, wall=wall, spent_usd=None, spend_limit_usd=None,
-        finish_reserve_usd=None, unpriced_bound_usd=None)  # only canonical decimal USD text is an amount
+    first = dict(actor=actor, actor_id=None, seq=1, wall=wall, request_id=request, status=402)
     latest_row = dict(latest, seq=1, wall=wall + 1)
     assert series['spend_reserve_reached'] == [first, latest_row] and series['spend_reserve_reached_omitted'] == 0
     assert series['tail_notices'] == notices
@@ -3245,11 +3245,6 @@ def test_persisted_board_snapshots_are_bound_to_opening_handoff_and_finish(tmp_p
     run.host[b].append(run.event(b, 'player-finish', BASE + 31, request_id='request-3', working_state_sha256=end_sha))
     run.finish(files={'working-state.json': start_sha})
     (directory / 'working-state.json').write_bytes(start)
-    (directory / 'working-state-final.json').write_bytes(end)
-    provenance = directory / 'working-state-provenance.json'
-    seal = dict(schema='player-working-state-provenance/1', session=SESSION, actor_id=b, actor_index=2,
-        kind='finish', working_state_sha256=end_sha)
-    provenance.write_text(json.dumps(seal))
     for index, actor, initial, digest, terminal in ((1, a, start, start_sha, middle), (2, b, middle, middle_sha, end)):
         target = directory / 'actors' / f'actor-{index}'
         (target / 'working-state.json').write_bytes(initial)
@@ -3270,7 +3265,7 @@ def test_persisted_board_snapshots_are_bound_to_opening_handoff_and_finish(tmp_p
     assert body['schema'] == API and body['intermediate_commits_without_bytes'] == 1
     assert [(row['source'], row['version'], row['working_state_sha256']) for row in boards] == [
         ('opening', 0, start_sha), ('actor-opening', 0, start_sha), ('actor-final', 2, middle_sha),
-        ('actor-opening', 2, middle_sha), ('actor-final', 4, end_sha), ('admission-final', 4, end_sha)]
+        ('actor-opening', 2, middle_sha), ('actor-final', 4, end_sha)]
     # The successor's opening is stamped with the predecessor's handoff time, so it never reads as earlier than that.
     assert boards[3]['wall_time'] == BASE + 20 and boards[1]['wall_time'] is None
     assert '[path withheld]' in boards[-1]['situation'] and boards[-1]['tombstones'] == final['tombstones']
@@ -3287,7 +3282,7 @@ def test_persisted_board_snapshots_are_bound_to_opening_handoff_and_finish(tmp_p
     assert [e['outcome'] for e in events if 'outcome' in e] == ['discarded'] * 8
     assert not any('rejection_code' in e for e in events)
 
-    # Correct bytes behind a symlink, mismatched bytes, and a mismatched admission seal each withhold their snapshot.
+    # Correct bytes behind a symlink and mismatched bytes each withhold their snapshot.
     actor_final = directory / 'actors/actor-1/working-state-final.json'
     spare = tmp_path / 'otherwise-valid-board'
     spare.write_bytes(middle)
@@ -3297,8 +3292,6 @@ def test_persisted_board_snapshots_are_bound_to_opening_handoff_and_finish(tmp_p
     actor_final.unlink()
     actor_final.write_bytes(end)
     assert not any(row['source'] == 'actor-final' and row['actor'] == a for row in snapshots()['snapshots'])
-    provenance.write_text(json.dumps(dict(seal, actor_id=a)))
-    assert not any(row['source'] == 'admission-final' for row in snapshots()['snapshots'])
 
     # A matching hash alone cannot establish canonical, schema-valid Board bytes.
     manifest = directory / 'manifest.json'
@@ -3345,7 +3338,7 @@ def _board_run(tmp_path, name, commits, *, extra=None):
         files={'working-state.json': start_sha})))
     evaluate(directory, FakeBinding(), root, created_wall=1.0)
     client = TestClient(create_app(Catalog(root, (directory.parent,), data_dir=data_directory(tmp_path / name))))
-    return client, target / 'working-state-commits', records
+    return client, directory / 'working-state-commits', records
 
 
 def test_live_board_commits_are_verified_individually_and_bounded(tmp_path):
@@ -3404,8 +3397,8 @@ def test_live_board_commits_precede_the_handoff_terminal_board(tmp_path):
     (target / 'working-state-final.json').write_bytes(handoff)
     (target / 'frozen.json').write_text(json.dumps(dict(schema='player-host-inputs/7', actor_id=a, session=SESSION,
         files={'working-state.json': start_sha})))
-    (target / 'working-state-commits').mkdir()
-    (target / 'working-state-commits' / 'v1.json').write_bytes(record)
+    (directory / 'working-state-commits').mkdir()
+    (directory / 'working-state-commits' / 'v1.json').write_bytes(record)
     evaluate(directory, FakeBinding(), root, created_wall=1.0)
     client = TestClient(create_app(Catalog(root, (directory.parent,), data_dir=data_directory(tmp_path))))
     rows = client.get('/api/view/run/handed/working-state').json()['snapshots']
@@ -3425,7 +3418,7 @@ def test_live_board_commit_response_stays_far_below_the_gateway_cap_and_pages_wi
         (directory / f'v{version}.json').write_bytes(record)
     verified = []
     original = working_state.bound_commit
-    monkeypatch.setattr(working_state, 'bound_commit', lambda *args: verified.append(args[2].fields['ordinal']) or original(*args))
+    monkeypatch.setattr(working_state, 'bound_commit', lambda *args: verified.append(args[1].fields['ordinal']) or original(*args))
     response = client.get('/api/view/run/long/working-state')
     body = response.json()
     assert response.is_success and len(response.content) < 1_000_000

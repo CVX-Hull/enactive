@@ -1,45 +1,49 @@
-"""Mac finite-test spectator supervision around the existing campaign custodian.
-
-This engineering entry point grants no player authority and certifies no game
-outcome. The guardian never performs HTTP work; only the custodian child receives
-the selected credential environment variable.
-"""
+"""Launch a campaign and arbitrate its terminal outcome and Emergency Pause."""
 from __future__ import annotations
 
 import argparse
 from collections.abc import Callable
+from dataclasses import replace
+from decimal import Decimal
+from enum import Enum, auto
+from http.client import HTTPConnection, HTTPException
 import hashlib
 import json
-import math
 import os
 from pathlib import Path
-import select
-import shutil
+import secrets
 import signal
+import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
-import traceback
 
 from harness.computer.launch import close_group
 from harness.computer.protocol import read_json
+from harness.curator.proxy import Price
 from harness.curator.knowledge import Repository
-from harness.evaluation.core.sources import RECEIPT_SCHEMA
-from harness.prepared_app import game_lock_path
-from harness.trace.stores import CURATOR_READ_LOCK, DRAIN_REQUEST, PLANNED_OUTCOMES, read_drain_request
-from tools import lineage_head, spend_authorization
-from tools.campaign_package import RUNNER_DIRECTORY, preflight  # the curator runner's own files, in the run directory
-from tools.campaign_player import write_new
-from tools.campaign_watch import PAUSE_RECORDED, UNSPECIFIED
+from harness.finish_up import CAUSE_BROKER_CRASH, CAUSE_ENVELOPE_EXPIRY, request_finish_up, sync_directory
+from harness.jsonio import canonical, file_sha256
+from harness.trace.stores import DRAIN_REQUEST, read_drain_request
+from harness.watch_terminal import (
+    ADVANCE_ELIGIBLE_OUTCOMES, PAUSE_REQUESTED_FILE, RECEIPT_FILE, RECEIPT_SCHEMA, WATCH_START_FILE,
+    WATCH_TERMINAL_FILE, WATCH_TERMINAL_SCHEMA, list_actor_dirs, validate_watch_terminal,
+    verify_watch_terminal_on_disk,
+)
+from tools.campaign_package import ROOT, RUNNER_DIRECTORY, SAVE_MANIFEST, preflight, read_lineage_config
+from tools.campaign_resume import atomic_sidecar
+from tools.campaign_watch import UNSPECIFIED, gateway as watch_gateway
+from tools.lineage_head import Lineage
+from tools.spend_authorization import Ledger
+from tools.curator_host.providers import OPENROUTER
+from tools.spend_broker import ProviderRoute, SpendBroker
+from tools.player_working_state import MAX_COMMIT_BYTES, read_board_commit
 
-ROOT = Path(__file__).resolve().parents[1]
-PAUSE_REPLY = .75
-CURATOR_RUNNER_TEARDOWN_GRACE_SECONDS = 15.0
-MARKERS = ('watch-start.json', 'watch-terminal.json')
-# Optional, git-ignored map from a credential variable to the operator's own
-# macOS keychain item: {"<KEY_VARIABLE>": {"keychain_service": "NAME"}}.
-CREDENTIALS = ROOT/'.runtime'/'credentials.json'
+CREDENTIALS = ROOT / '.runtime' / 'credentials.json'
+PAUSE_REPLY_SECONDS = 1.5
+REAP_GRACE_SECONDS = 15.0
 
 
 def credential(name: str, *, environ=os.environ, mapping: Path = CREDENTIALS, run=subprocess.run) -> str | None:
@@ -82,484 +86,490 @@ def free_loopback_port() -> int:
         return probe.getsockname()[1]
 
 
-def finite(value: object) -> bool:
-    return type(value) in (int, float) and math.isfinite(value)
+class State(Enum):
+    OPEN = auto()
+    COMMITTING_CLEAN = auto()
+    CLEAN_COMMITTED = auto()
+    CLEAN_FAILED = auto()
+    PAUSE_WON = auto()
 
 
-def terminal_coverage(receipt: dict, *, session: str, source_commit: str, ready_wall: float | None,
-                      ready_at: float | None, started_wall: float, native_pid: int | None,
-                      custody_end: float) -> bool:
-    """The custodian's receipt is the current one for this owned run and ended before the custody deadline."""
-    try:
-        cleanup = receipt['cleanup']
-        native = cleanup['native']
-        if (receipt['schema'] != RECEIPT_SCHEMA or receipt['session'] != session
-                or receipt['source_commit'] != source_commit
-                or ready_wall is None
-                or not finite(custody_end)
-                or not all(finite(receipt[k]) for k in ('started_wall', 'ended_wall', 'elapsed_seconds'))
-                or not started_wall <= receipt['started_wall'] <= ready_wall <= receipt['ended_wall']
-                or receipt['elapsed_seconds'] < 0
-                or abs(receipt['ended_wall'] - receipt['started_wall'] - receipt['elapsed_seconds']) > 1
-                or any(receipt[k] is not True for k in ('native_absence_verified',
-                    'deciding_hosts_quiescent', 'input_authority_revoked'))
-                or cleanup['schema'] != 'computer-cleanup/1' or cleanup['session'] != session
-                or cleanup['native_absence_verified'] is not True
-                or type(cleanup['normal_native_exit_zero']) is not bool
-                or native['pid'] != native_pid or native['pgid'] != native_pid
-                or type(native['returncode']) is not int
-                or native['process_absent'] is not True or native['group_absent'] is not True):
-            return False
-        # Readiness maps the receipt's wall-clock end onto the guard's monotonic clock.
-        return ready_at + receipt['ended_wall'] - ready_wall < custody_end
-    except (KeyError, TypeError, ValueError):
-        return False
+class PauseArbiter:
+    """Arbitrate before I/O and use the terminal rename as the clean commit point."""
 
+    def __init__(self, directory: Path, session: str, teardown: Callable[[], None]):
+        self.directory, self.session, self.teardown = directory, session, teardown
+        self._arbiter_lock = threading.Lock()
+        self.state = State.OPEN
+        self.pause_seen_during_commit = False
+        self.reason = None
+        self._teardown_started = False
+        self._resolved = threading.Event()
+        self._durable_pause = threading.Event()
+        self.paused = threading.Event()
 
-def supervise(package: Path, profile: dict, child: subprocess.Popen, gateway: subprocess.Popen,
-              wake: subprocess.Popen, stops: socket.socket,
-              interrupted: Callable[[], bool], result: dict, *, clock=time,
-              curator: subprocess.Popen | None = None) -> str:
-    """Guard the original custody clock and Pause datagrams, independently of the gateway worker."""
-    ready, started, receipt = (package/name for name in ('ready.json', 'started.json', 'receipt.json'))
-    custody_end = result['started_monotonic'] + profile['wall_seconds']
-    stops.setblocking(False)
-    ready_at = ready_wall = None
-    have_started = False
-    draining = False
-    drain_end = None
-
-    def receive_stop():
+    def _record_pause(self) -> None:
         try:
-            message = stops.recv(128)
+            atomic_sidecar(self.directory / PAUSE_REQUESTED_FILE,
+                           dict(session=self.session, reason=self.reason, requested_at=time.time()),
+                           durable=True)
         except OSError:
-            message = b''
-        if not message:
-            # The gateway closed its end: a dead gateway reads as reset or end of stream, never as a Pause.
-            return 'supervision_lost'
-        fields = message.decode(errors='replace').split(':')
-        if fields[0] != 'pause' or len(fields) != 3:
-            return 'invalid_pause_message'
-        try:
-            pause_at = float(fields[1])
-        except ValueError:
-            return 'invalid_pause_clock'
-        if not finite(pause_at) or not result['started_monotonic'] <= pause_at <= clock.monotonic():
-            return 'invalid_pause_clock'
-        reason = fields[2] or UNSPECIFIED  # a missing reason is recorded; it never refuses the stop
-        if reason not in PAUSE_RECORDED:
-            return 'invalid_pause_reason'
-        result['pause_requested'] = pause_at
-        result['pause_reason'] = reason
-        if draining and curator.poll() is None:
-            try:
-                curator.terminate()  # runner unwinds the owned sandbox's separate process group
-            except ProcessLookupError:
-                pass
-        if draining:
-            result['terminal_coverage_verified'] = False
-        now = clock.monotonic()
-        if now >= custody_end:
-            return 'custody_deadline'
-        if select.select([stops], [], [], min(PAUSE_REPLY, custody_end-now))[0]:
-            try:
-                result['pause_reply_forwarded'] = stops.recv(128) == b'pause-replied'
-            except OSError:
-                pass  # The gateway died after sending Pause; the stop stands and no reply was forwarded.
-        return 'operator_pause'
+            return
+        self._durable_pause.set()
 
-    while True:
-        # Pause wins a simultaneous terminal race and never extends custody.
-        if select.select([stops], [], [], 0)[0]:
-            return receive_stop()
-        child_exited = child.poll() is not None
-        wake_code = wake.poll()
-        if (interrupted() or gateway.poll() is not None
-                or (wake_code is not None and (not child_exited or wake_code != 0))):
-            return 'supervision_lost'
-        if child_exited:
-            if draining:
-                if curator.poll() is not None or clock.monotonic() >= drain_end:
-                    if select.select([stops], [], [], 0)[0]:
-                        return receive_stop()
-                    return 'custodian_terminal'
-                if select.select([stops], [], [], min(.1, max(0., drain_end-clock.monotonic())))[0]:
-                    result['terminal_coverage_verified'] = False
-                    return receive_stop()
-                continue
-            if not receipt.is_file():
-                return 'custodian_receipt_missing'
-            report = read_json(receipt, 1048576)
-            result['custodian_receipt'] = report
-            covered = have_started and terminal_coverage(report, session=profile['session'],
-                source_commit=profile['source_commit'], ready_wall=ready_wall,
-                ready_at=ready_at, started_wall=result['started_wall'], native_pid=result.get('native_pid'),
-                custody_end=custody_end)
-            result['terminal_coverage_verified'] = bool(covered)
-            if select.select([stops], [], [], 0)[0]:
-                result['terminal_coverage_verified'] = False
-                return receive_stop()
-            drain = profile.get('curator_drain')
-            if (covered and drain is not None and report.get('outcome') in PLANNED_OUTCOMES
-                    and curator is not None and curator.poll() is None):
-                request = read_drain_request(package/RUNNER_DIRECTORY/DRAIN_REQUEST, profile['session'])
-                if request is not None:
-                    drain_end = min(custody_end-drain['closeout_reserve_seconds'],
-                        clock.monotonic()+min(drain['max_seconds'], request['drain_deadline_wall']-clock.time()))
-                    draining = True
-                    continue
-            return 'custodian_terminal' if covered else 'terminal_watch_unverified'
-        if not have_started and started.is_file():
+    def request(self, reason: str) -> tuple[int, dict]:
+        teardown = record = False
+        with self._arbiter_lock:
+            if self.state == State.COMMITTING_CLEAN:
+                self.pause_seen_during_commit = True
+            elif self.state in (State.OPEN, State.CLEAN_FAILED):
+                self.state = State.PAUSE_WON
+                record = True
+            if self.state in (State.COMMITTING_CLEAN, State.PAUSE_WON) and not self._teardown_started:
+                self._teardown_started = teardown = True
+                self.reason = reason
+            committing = self.state == State.COMMITTING_CLEAN
+        if teardown:
+            self.teardown()
+        if record:
+            self.paused.set()
+            threading.Thread(target=self._record_pause, name='pause-marker', daemon=True).start()
+        if committing:
+            self._resolved.wait(PAUSE_REPLY_SECONDS)
+        with self._arbiter_lock:
+            state = self.state
+        if state == State.CLEAN_COMMITTED:
+            return 409, dict(error='already-terminated')
+        if state == State.PAUSE_WON and self._durable_pause.wait(PAUSE_REPLY_SECONDS):
+            return 200, dict(schema='computer-pause/1', session=self.session, stop=dict(stop_requested=True))
+        return 503, dict(error='Pause disposition is not yet durable')
+
+    def won(self) -> bool:
+        with self._arbiter_lock:
+            return self.state == State.PAUSE_WON
+
+    def publish_clean(self, value: dict) -> bool:
+        terminal = self.directory / WATCH_TERMINAL_FILE
+        staged = terminal.with_suffix('.json.tmp')
+        try:
+            with staged.open('xb') as stream:
+                stream.write((canonical(value) + '\n').encode())
+                stream.flush()
+                os.fsync(stream.fileno())
+            with self._arbiter_lock:
+                aborted = self.state != State.OPEN
+                if not aborted:
+                    self.state = State.COMMITTING_CLEAN
+            if aborted:
+                return False
             try:
-                opening = read_json(started)
-            except json.JSONDecodeError:
-                # Current producers expose the pathname before their buffered
-                # write closes. Retry incomplete JSON under the original clock.
-                pass
-            except (OSError, ValueError):
-                return 'invalid_custodian_start'
-            else:
-                if type(opening) is not dict:
-                    return 'invalid_custodian_start'
-                end = opening.get('deadline_monotonic')
-                wall = opening.get('started_wall')
-                now = clock.monotonic()
-                if (opening.get('schema') != 'computer-start/1' or opening.get('session') != profile['session']
-                        or not finite(end) or not finite(wall)
-                        or not result['started_wall'] <= wall <= clock.time()
-                        or not now < end <= now + profile['wall_seconds']
-                        or abs(end - (result['started_monotonic'] + wall - result['started_wall']
-                                      + profile['wall_seconds'])) > 1):
-                    return 'invalid_custodian_start'
-                custody_end = end
-                result['custody_deadline_monotonic'] = end
-                have_started = True
-        if have_started and ready_at is None and ready.is_file():
-            try:
-                target = read_json(ready)
-            except json.JSONDecodeError:
-                pass
-            except (OSError, ValueError):
-                return 'invalid_custodian_ready'
-            else:
-                if type(target) is not dict:
-                    return 'invalid_custodian_ready'
-                wall = target.get('ready_wall')
-                if (target.get('schema') != 'computer-ready/1' or target.get('session') != profile['session']
-                        or target.get('viewer_url') != f"http://127.0.0.1:{profile['port']}/"
-                        or type(target.get('pid')) is not int or target['pid'] <= 0 or not finite(wall)
-                        or not opening['started_wall'] <= wall <= clock.time()):
-                    return 'invalid_custodian_ready'
-                ready_wall = wall
-                ready_at = clock.monotonic() - (clock.time() - wall)
-                result.update(ready_wall=ready_wall, ready_monotonic=ready_at, native_pid=target['pid'])
-                print(f"Exact spectator ready: {result.get('gateway_url')} ({profile['session']})", flush=True)
-        if select.select([stops], [], [], max(0, min(.1, custody_end-clock.monotonic())))[0]:
-            return receive_stop()
-        if clock.monotonic() >= custody_end:
-            return 'custody_deadline'
+                os.replace(staged, terminal)
+            except OSError:
+                with self._arbiter_lock:
+                    record = self.pause_seen_during_commit
+                    self.state = State.PAUSE_WON if record else State.CLEAN_FAILED
+                if record:
+                    self.paused.set()
+                    threading.Thread(target=self._record_pause, name='pause-marker', daemon=True).start()
+                self._resolved.set()
+                if record:
+                    return False
+                raise
+            with self._arbiter_lock:
+                self.state = State.CLEAN_COMMITTED
+            self._resolved.set()
+            sync_directory(self.directory)
+            return True
+        finally:
+            staged.unlink(missing_ok=True)
+
+    def publish_paused(self, value: dict) -> None:
+        if not self.won():
+            raise ValueError('Pause has not won terminal arbitration')
+        atomic_sidecar(self.directory / WATCH_TERMINAL_FILE, value, durable=True)
+        self._durable_pause.set()
+
+
+def _fence(port: int, token: str) -> None:
+    connection = HTTPConnection('127.0.0.1', port, timeout=.75)
+    try:
+        connection.request('POST', '/internal/fence', b'{}',
+                           {'Content-Type': 'application/json', 'X-Enactive-Fence-Token': token})
+        response = connection.getresponse()
+        if response.status != 200:
+            raise OSError('Custodian refused the private fence')
+        response.read(4096)
+    finally:
+        connection.close()
+
+
+def _terminate(child) -> None:
+    if child is not None and child.poll() is None:
+        try:
+            child.terminate()
+        except ProcessLookupError:
+            pass
+
+
+def _reap(child, *, grace=0) -> None:
+    if child is None:
+        return
+    if grace and child.poll() is None:
+        try:
+            child.wait(timeout=grace)
+        except subprocess.TimeoutExpired:
+            pass
+    result = close_group(child)
+    if not (result['process_absent'] and result['group_absent']):
+        raise ValueError('Owned process group has not been reaped')
+
+
+def _broker(profile, route, config, directory):
+    ref = profile['authorization']
+    ledger = Ledger(Ledger.path_for(ROOT / '.runtime', ref['id']))
+    envelope = ledger.status()
+    if (envelope['policy_sha256'], envelope['lineage_key']) != (
+            ref['policy_sha256'], profile['lineage']['key']) or envelope['revoked'] or envelope['expired']:
+        raise ValueError('Campaign does not bind an active authorized envelope')
+    model = route['model']
+    rates = model['cost']
+    price = Price(*(Decimal(str(rates[key])) for key in ('input', 'output', 'cacheWrite', 'cacheRead')))
+    routing = model.get('compat', {}).get('openRouterRouting')
+    if model['provider'] == 'openrouter':
+        provider, key_name = OPENROUTER, 'OPENROUTER_API_KEY'
+        upstream = 'https://openrouter.ai'
+    else:
+        def direct_request(payload):
+            if payload.get('store') not in (None, False):
+                return 'provider-side storage is not allowed'
+            return None
+        output_field = model.get('compat', {}).get('maxTokensField', 'max_completion_tokens')
+        provider = replace(OPENROUTER, name='openai-completions', routes=frozenset({'/chat/completions'}),
+            output_field=output_field, fields=(OPENROUTER.fields - {'provider'}) | {output_field, 'reasoning_effort'},
+            request_refusal=direct_request, affinity_header=None, response_error=lambda _body: None,
+            zero_output_rate_limit=None)
+        key_name, upstream = 'OPENAI_API_KEY', model['baseUrl']
+    player = ProviderRoute('player', provider, upstream, credential(key_name),
+                           {model['id']: price}, routing=routing, max_output_tokens=model['maxTokens'],
+                           absolute_timeout=route['request_timeout_seconds'])
+    routes = {'player': player}
+    if config is not None:
+        from tools.curator_host.live_runner import broker_routes
+        routes.update(broker_routes(config, credential))
+    broker = SpendBroker(ledger, routes)
+    broker.start()
+    caps = {}
+    for lane, route_name, enabled in (
+            ('player', 'player', True), ('reflection', 'player', route['reflection'] is not None),
+            ('curator', 'curator', config is not None), ('sleep', 'curator' if config else 'player', True)):
+        if enabled:
+            caps[lane] = broker.issue_token(lane, profile['session'], session_dir=directory,
+                                            route=route_name)['base_url']
+    if 'curator-default' in routes:
+        caps['curator_default'] = broker.issue_token('curator', profile['session'], session_dir=directory,
+                                                      route='curator-default')['base_url']
+    return broker, caps, envelope['expires_wall']
+
+
+def _finish_trigger(broker, expires, directory, profile, clock) -> None:
+    if not broker._thread.is_alive():
+        request_finish_up(directory, profile['session'], CAUSE_BROKER_CRASH)
+    elif clock.time() >= expires - profile['finish_up']['grace_seconds']:
+        now = clock.time()
+        request_finish_up(directory, profile['session'], CAUSE_ENVELOPE_EXPIRY, now, max(expires, now))
+
+
+def _terminal(directory, profile, digest, receipt, outcome, reason, clock):
+    binding = file_sha256(directory / RECEIPT_FILE) if receipt is not None else None
+    return validate_watch_terminal(dict(schema=WATCH_TERMINAL_SCHEMA, session=profile['session'],
+        claim_id=profile['lineage']['claim_id'], manifest_sha256=digest, outcome=outcome, ended_at=clock.time(),
+        receipt_sha256=binding, receipt_ref=RECEIPT_FILE if binding else None,
+        pause_requested=outcome == 'paused', reason=reason))
+
+
+def _receipt(directory, profile, digest):
+    path = directory / RECEIPT_FILE
+    if not os.path.lexists(path):
+        return None
+    receipt = read_json(path, 262144)
+    if (receipt.get('schema'), receipt.get('session'), receipt.get('manifest_sha256')) != (
+            RECEIPT_SCHEMA, profile['session'], digest):
+        raise ValueError('Custodian receipt does not match launch')
+    return receipt
+
+
+def _planned(receipt, child, directory):
+    if not receipt or child is None or child.returncode != 0 or receipt['outcome'] not in ADVANCE_ELIGIBLE_OUTCOMES:
+        return False
+    custody, driver_ref, save, seal = (receipt.get(key) for key in ('custody', 'driver_ref', 'save_evidence_ref', 'store_seal'))
+    if (not isinstance(custody, dict) or not all(custody.get(key) is True for key in
+                ('deciding_hosts_quiescent', 'native_absence_verified', 'input_authority_revoked',
+                 'normal_native_exit_zero')) or receipt.get('pause') is not False or not isinstance(seal, dict) or seal.get('sealed') is not True
+            or not driver_ref or driver_ref.get('ref') != 'driver.json'
+            or not save or save.get('ref') != SAVE_MANIFEST):
+        return False
+    driver_path, save_path, index = directory / driver_ref['ref'], directory / save['ref'], directory / 'actors.jsonl'
+    if any(path.is_symlink() or not path.is_file() for path in (driver_path, save_path, index)):
+        return False
+    if file_sha256(driver_path) != driver_ref['sha256'] or file_sha256(save_path) != save['sha256']:
+        return False
+    driver = read_json(driver_path, 262144)
+    return (driver.get('schema') == 'player-driver/9' and driver.get('session') == receipt['session']
+            and driver.get('outcome') == receipt['outcome'] and driver['actor_count'] == driver_ref['actor_count']
+            and driver['settled_through'] == seal['settled_through'] and file_sha256(index) == driver['actor_index_sha256'])
+
+
+def _checkpoint_board(lineage, directory, session, driver):
+    """Keep a content-addressed Board commit available to the next session."""
+    tip = driver['board_tip']
+    if tip is None:
+        head, _ = lineage.read()
+        return head['checkpoint']['board_commit'] if head['checkpoint'] else None
+    source = directory / 'working-state-commits' / f'v{tip["ordinal"]}.json'
+    read_board_commit(source, session=session, tip=tip)
+    with source.open('rb') as stream:
+        raw = stream.read(MAX_COMMIT_BYTES + 1)
+    identity = tip['commit_sha256']
+
+    if hashlib.sha256(raw).hexdigest() != identity:
+        raise ValueError('Board commit changed during close-out')
+    parent = lineage.path / 'board-commits'
+    parent.mkdir(mode=0o700, exist_ok=True)
+    if parent.is_symlink():
+        raise ValueError('Lineage Board commit directory must be canonical')
+    sync_directory(lineage.path)
+    target = parent / f'{identity}.json'
+    try:
+        atomic_sidecar(target, raw, durable=True)
+    except FileExistsError:
+        if target.is_symlink() or file_sha256(target) != identity:
+            raise ValueError('Existing lineage Board commit differs from its digest')
+        sync_directory(parent)
+    return identity
 
 
 def run_supervised(directory: Path, *, runs: Path | None = None, popen=subprocess.Popen,
-                   clock=time, viewer_port: Callable[[], int] = free_loopback_port, curator_results=(), curator_sessions=(),
-                   curator_drafts=(), curator_runner: Path | None = None) -> dict:
+                   clock=time, viewer_port: Callable[[], int] = free_loopback_port, curator_results=(),
+                   curator_sessions=(), curator_drafts=(), curator_runner: Path | None = None) -> dict:
     directory = directory.resolve(strict=True)
-    if any((directory/name).exists() or (directory/name).is_symlink() for name in MARKERS):
-        raise ValueError('Selected package has prior/partial supervision; never rearm it')
-    runner_config = None
-    if curator_runner is not None:
-        if any(os.path.lexists(directory/name) for name in (CURATOR_READ_LOCK, RUNNER_DIRECTORY)):
-            raise ValueError('Selected package already holds a curator read lock or runner directory; never rearm it')
-        runner_config = Path(curator_runner).resolve(strict=True)
-        if not runner_config.is_file():
-            raise ValueError('The curator runner configuration must be a regular file')
-        from tools.curator_host import live_runner, runtime as curator_runtime
-
-        try:
-            config = live_runner.read_config(runner_config, ROOT/'.runtime')
-        except (live_runner.ConfigError, OSError, ValueError) as exc:
-            raise ValueError(f'The curator runner configuration is invalid: {exc}') from exc
     profile, route, _ = preflight(directory)
-    is_resumed = profile.get('lineage_head') is not None
-    spend = profile.get('spend_authorization')
-    if spend is not None and (spend['curator_reservation_key'] is not None) != (runner_config is not None):
-        raise ValueError('Supply the curator runner exactly when the package reserves its slice')
-    if runner_config is not None:
-        if is_resumed or spend is not None:
-            frozen_config = directory / 'curator-runner-config.json'
-            if frozen_config.is_symlink() or not frozen_config.is_file():
-                raise ValueError('Resumed package has no frozen curator-runner-config.json; refusing unbudgeted --curator-runner')
-            if runner_config.read_bytes() != frozen_config.read_bytes():
-                raise ValueError('Supplied --curator-runner differs from the resumed package frozen curator-runner-config.json')
-        if spend is not None:
-            lineage = lineage_head.lineage_key(profile['labels']['world'], profile['labels']['lineage'])
-            ledger = spend_authorization.Ledger(ROOT / '.runtime', spend['authorization_id'])
-            row = spend_authorization.curator_request(directory, directory / RUNNER_DIRECTORY, profile, config, lineage)
-            ledger.verify([row], deadline=spend['deadline_utc'], wall_seconds=profile['wall_seconds'])
-        # The lineage's gate state directory; the gate creates it lazily after launch, so it need not exist yet.
-        state = Repository(config['knowledge_root'], curator_runtime.GAME).state
+    lineage = Lineage(ROOT / '.runtime', profile['lineage']['key'])
+    settings = read_lineage_config(profile)
+    config = None
+    if settings['curator'] is not None:
+        from tools.curator_host.live_runner import read_config
+        config_path = directory / 'curator-runner-config.json'
+        if curator_runner is not None and file_sha256(curator_runner) != file_sha256(config_path):
+            raise ValueError('Selected curator runner differs from the frozen configuration')
+        config = read_config(config_path, ROOT / '.runtime')
+        state = Repository(config['knowledge_root'], 'cdda').state
         if not any(value.startswith('live=') for value in curator_drafts):
             curator_drafts = (*curator_drafts, f'live={state}')
         if not any(value.startswith('live=') for value in curator_results):
-            curator_results = (*curator_results, f'live={state/"gate.jsonl"}')
-    secret = credential(route['api_key_env'])
-    if not secret:
-        raise ValueError('Selected provider credential is unavailable; supply its environment variable '
-                         'or map it to a keychain item in .runtime/credentials.json')
-    manifest_path = directory / 'manifest.json'
-    with manifest_path.open('rb') as stream:
-        manifest_sha = hashlib.file_digest(stream, 'sha256').hexdigest()
+            curator_results = (*curator_results, f'live={state / "gate.jsonl"}')
+    elif curator_runner is not None:
+        raise ValueError('Lineage has no frozen curator configuration')
+    digest = file_sha256(directory / 'manifest.json')
     port = viewer_port()
-    result = dict(schema='campaign-watch-terminal/4', session=profile['session'],
-        source_commit=profile['source_commit'], manifest_sha256=manifest_sha,
-        started_wall=clock.time(), started_monotonic=clock.monotonic(),
-        viewer_port=port, children={}, cleanup={}, gateway_url=None, pause_reason=None,
-        pause_reply_forwarded=False, terminal_coverage_verified=False, reason='startup_failed')
-    # Exclusive reservation before any child. Even a partial reservation is inert forever.
-    opening = {**{k: result[k] for k in ('session', 'source_commit',
-        'manifest_sha256', 'started_wall', 'started_monotonic', 'viewer_port')},
-        'schema': 'campaign-watch-start/4'}
-    if profile.get('labels', {}).get('admission') == 1:
-        # Share the launch-publication boundary with admission-1 reserve-package.
-        game = game_lock_path(ROOT / '.runtime')
-        game.parent.mkdir(parents=True, exist_ok=True)
-        with lineage_head.exclusive_lock(game, create=True):
-            if spend_authorization.read_proof(manifest_path) != (profile, manifest_sha):
-                raise ValueError('Manifest changed before supervised launch')
-            write_new(directory / 'watch-start.json', opening)
-    else:
-        write_new(directory / 'watch-start.json', opening)
-    interrupted = False
-    previous = {}
-    handles = {}
-    # The viewer and the curator runner are outside supervision: their exit never counts as loss,
-    # so they are kept apart from `handles`, which the startup wait and guard treat as supervised children.
-    viewer = {}
-    runner = {}
-    def stop(signum, frame):
-        nonlocal interrupted
-        interrupted = True
-        result['signal'] = signal.Signals(signum).name
-    try:
-        for sig in (signal.SIGINT, signal.SIGTERM):
-            previous[sig] = signal.signal(sig, stop)
-        env = dict(PATH=os.environ.get('PATH', '/usr/bin:/bin'), LANG='en_US.UTF-8')
-        # One datagram channel from the gateway: its listening port first, then Pause.
-        stops, stop_tx = socket.socketpair(type=socket.SOCK_DGRAM)
-        with stops, stop_tx:
-            with (directory/'custodian-stdout.txt').open('xb') as stdout, (directory/'custodian-stderr.txt').open('xb') as stderr:
-                def launch(name, argv, **kwargs):
-                    if interrupted:
-                        raise ValueError('Launch cancelled before '+name)
-                    handle = popen(argv, start_new_session=True, **kwargs)
-                    handles[name] = handle
-                    result['children'][name] = dict(pid=handle.pid, pgid=handle.pid,
-                                                   created_process_group=True, argv=argv)
-                    return handle
-                if runner_config is not None:
-                    # The read admission lock exists before the custodian starts and is never created
-                    # by it, nor replaced while the session is live (docs/operations/campaign-supervision.md#freeze-launch-and-inspect).
-                    os.close(os.open(directory/CURATOR_READ_LOCK, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
-                    (directory/RUNNER_DIRECTORY).mkdir(mode=0o700)
-                child = launch('custodian', [sys.executable, '-m', 'tools.campaign_run', '--run', str(directory)],
-                    cwd=ROOT, env={**env, route['api_key_env']: secret}, stdout=stdout, stderr=stderr)
-                del secret
-                try:
-                    with (directory/'viewer-stdout.txt').open('xb') as viewer_out, \
-                            (directory/'viewer-stderr.txt').open('xb') as viewer_err:
-                        argv = [sys.executable, '-m', 'harness.viewer', '--run', str(directory),
-                                '--root', str(ROOT/'.runtime'/'evaluations'),
-                                *(['--runs', str(runs)] if runs is not None else []),
-                                '--port', str(port), '--host', '127.0.0.1',
-                                *[arg for value in curator_results for arg in ('--curator-results', value)],
-                                *[arg for value in curator_sessions for arg in ('--curator-sessions', value)],
-                                *[arg for value in curator_drafts for arg in ('--curator-drafts', value)],
-                                *(['--curator-runner-status', str(directory/RUNNER_DIRECTORY/'status.json')]
-                                  if runner_config is not None else [])]
-                        handle = popen(argv, start_new_session=True, cwd=ROOT, env=env,
-                                       stdout=viewer_out, stderr=viewer_err)
-                        viewer['handle'] = handle
-                        result['children']['viewer'] = dict(pid=handle.pid, pgid=handle.pid, port=port,
-                                                            created_process_group=True, argv=argv, supervised=False)
-                except OSError as exc:
-                    result['children']['viewer'] = dict(port=port, supervised=False, launch_error=type(exc).__name__)
-                if runner_config is not None:
-                    try:
-                        with (directory/RUNNER_DIRECTORY/'stdout.txt').open('xb') as runner_out, \
-                                (directory/RUNNER_DIRECTORY/'stderr.txt').open('xb') as runner_err:
-                            argv = [sys.executable, '-m', 'tools.curator_host.live_runner', '--run', str(directory),
-                                    '--directory', str(directory/RUNNER_DIRECTORY), '--config', str(runner_config),
-                                    '--session', profile['session']]
-                            if spend is not None:
-                                argv.extend(('--spend-authorization', spend['authorization_id']))
-                            # No route credential: the runner resolves its own provider key (HOME for the keychain).
-                            handle = popen(argv, start_new_session=True, cwd=ROOT,
-                                           env={**env, **{k: os.environ[k] for k in ('HOME',) if k in os.environ}},
-                                           stdout=runner_out, stderr=runner_err)
-                        runner['handle'] = handle
-                        result['children']['curator_runner'] = dict(pid=handle.pid, pgid=handle.pid,
-                                                                    created_process_group=True, argv=argv, supervised=False)
-                    except OSError as exc:
-                        result['children']['curator_runner'] = dict(supervised=False, launch_error=type(exc).__name__)
-                gateway = launch('gateway', [sys.executable, '-m', 'tools.campaign_watch', str(directory),
-                    profile['session'], profile['source_commit'], str(profile['port']), str(child.pid),
-                    str(stop_tx.fileno()), '--viewer-port', str(port)], cwd=ROOT, env=env,
-                    pass_fds=(stop_tx.fileno(),), stdout=stdout, stderr=stderr)
-                stop_tx.close()
-                wake = launch('wake', ['/usr/bin/caffeinate', '-di', '-w', str(child.pid)], env=env,
-                              stdout=stdout, stderr=stderr)
-                # Bounded startup remains interruptible and observes all owned handles.
-                end = clock.monotonic()+8
-                while not select.select([stops], [], [], .1)[0]:
-                    if interrupted or any(h.poll() is not None for h in handles.values()) or clock.monotonic() >= end:
-                        raise ValueError('Spectator gateway failed to start or launch cancelled')
-                opening = json.loads(stops.recv(4096))
-                if (type(opening) is not dict or set(opening) != {'port'} or type(opening['port']) is not int
-                        or not 1024 <= opening['port'] <= 65535):
-                    raise ValueError('Invalid gateway startup')
-                result['gateway_url'] = f"http://127.0.0.1:{opening['port']}/"
-                result['reason'] = supervise(directory, profile, child, gateway, wake, stops,
-                                             lambda: interrupted, result, clock=clock, curator=runner.get('handle'))
-    except (Exception, KeyboardInterrupt) as exc:
-        result['error'] = f'{type(exc).__name__}: {str(exc)[:400]}'
-        result['reason'] = 'launch_or_supervision_error'
-    finally:
-        result['guard_terminal_monotonic'] = clock.monotonic()
-        # Request the original custodian stop and remove HTTP service immediately,
-        # before waiting for the custodian's bounded independent closeout.
-        termination = {}
-        for name in ('custodian', 'gateway'):
-            if name in handles and handles[name].poll() is None:
-                try:
-                    handles[name].terminate()
-                    termination[name] = dict(termination_requested=True)
-                except ProcessLookupError:
-                    pass
-                except OSError as exc:
-                    termination[name] = dict(termination_error=type(exc).__name__)
-        # close_group is only used for handles launched here with start_new_session.
-        # The unsupervised children are waited for last, after the custodian's own bounded wait.
-        unsupervised = dict(viewer=viewer, curator_runner=runner)
-        early = {}
-        for name, entry in unsupervised.items():
-            if 'handle' in entry:
-                early[name] = entry['handle'].poll()
-                if early[name] is None:
-                    try:
-                        entry['handle'].terminate()
-                    except OSError:
-                        pass
-        for name in ('gateway', 'custodian', 'wake', 'viewer', 'curator_runner'):
-            if name in unsupervised:
-                if name == 'curator_runner' and runner_config is None:
-                    continue
-                if 'handle' not in unsupervised[name]:
-                    result['cleanup'][name] = dict(launched=False)
-                    continue
-                exited = dict(exited_before_teardown=early[name] is not None) if name == 'curator_runner' else {}
-                try:
-                    handle = unsupervised[name]['handle']
-                    graceful = {}
-                    if name == 'curator_runner' and handle.poll() is None:
-                        try:
-                            handle.wait(timeout=CURATOR_RUNNER_TEARDOWN_GRACE_SECONDS)
-                        except subprocess.TimeoutExpired:
-                            graceful['grace_expired'] = True
-                    result['cleanup'][name] = dict(launched=True, **exited, **graceful, **close_group(handle))
-                except BaseException as exc:
-                    result['cleanup'][name] = dict(launched=True, **exited, process_absent=False, group_absent=False,
-                        error=type(exc).__name__, error_message=str(exc)[:400])
-                if name == 'curator_runner':
-                    # A runner killed mid-poll can leave a staged snapshot, which holds custody copies.
-                    try:
-                        shutil.rmtree(directory/RUNNER_DIRECTORY/'snapshots', ignore_errors=False)
-                        result['cleanup'][name]['snapshots_removed'] = True
-                    except FileNotFoundError:
-                        result['cleanup'][name]['snapshots_removed'] = True
-                    except BaseException as exc:
-                        result['cleanup'][name]['snapshots_removed'] = False
-                        result['cleanup'][name]['snapshots_error'] = type(exc).__name__
-                continue
-            if name not in handles:
-                result['cleanup'][name] = dict(launched=False)
-                continue
+    with lineage.game_locked():
+        lineage.launch_start_two_phase(directory, session=profile['session'], manifest_sha256=digest,
+            claim_id=profile['lineage']['claim_id'], source_commit=profile['source_commit'], viewer_port=port)
+    broker = child = viewer = runner = wake = gateway = gateway_thread = None
+    token = secrets.token_hex(32)
+    sleep_capability = directory / 'private' / 'sleep-broker-url'
+    sleep_published = False
+    interrupted = threading.Event()
+    stopped_broker = None
+    broker_shutdown_lock = threading.Lock()
+    teardown_started = threading.Event()
+
+    def shutdown_broker():
+        nonlocal stopped_broker
+        with broker_shutdown_lock:
+            if broker is not None and stopped_broker is None:
+                stopped_broker = threading.Thread(target=broker.shutdown, name='campaign-broker-close', daemon=True)
+                stopped_broker.start()
+            return stopped_broker
+
+    def teardown():
+        if broker is not None:
+            broker.revoke_all()
+            shutdown_broker()
+
+        def fence():
             try:
-                handle = handles[name]
-                graceful = termination.get(name, {})
-                if name in {'custodian', 'gateway'} and handle.poll() is None:
-                    # Preserve the original bounded custodian closeout opportunity;
-                    # its own native/host cleanup remains authoritative.
-                    try:
-                        handle.wait(timeout=60 if name == 'custodian' else 5)
-                    except subprocess.TimeoutExpired:
-                        graceful['grace_expired'] = True
-                result['cleanup'][name] = dict(launched=True, **graceful, **close_group(handle))
-            except BaseException as exc:
-                result['cleanup'][name] = dict(launched=True, process_absent=False, group_absent=False,
-                    error=type(exc).__name__, error_message=str(exc)[:400],
-                    error_traceback=traceback.format_exc(limit=8))
-        for sig, handler in previous.items():
-            signal.signal(sig, handler)
-        # Capture custodian disposition separately even when supervision failed.
-        if 'custodian' in handles and (directory/'receipt.json').is_file():
-            try:
-                final_receipt = read_json(directory/'receipt.json', 1048576)
-                result['custodian_receipt_unchanged'] = (
-                    'custodian_receipt' not in result or result['custodian_receipt'] == final_receipt)
-                if not result['custodian_receipt_unchanged']:
-                    result['terminal_coverage_verified'] = False
-                    result['custodian_receipt_after_cleanup'] = final_receipt
-                else:
-                    result['custodian_receipt'] = final_receipt
-            except (OSError, ValueError) as exc:
-                result['custodian_receipt_error'] = type(exc).__name__
-                result['terminal_coverage_verified'] = False
-        elif 'custodian' in handles:
-            result['custodian_receipt_missing_after_cleanup'] = True
-            result['terminal_coverage_verified'] = False
-        result['cleanup_verified'] = all(v.get('process_absent') is True and v.get('group_absent') is True
-            for v in result['cleanup'].values() if v['launched'])
-        if runner_config is not None and spend is not None:
-            cleanup = result['cleanup']['curator_runner']
-            if not cleanup['launched'] or all(cleanup.get(field) is True for field in ('process_absent', 'group_absent')):
-                runner_dir = directory / RUNNER_DIRECTORY
-                try:
-                    runner_dir.mkdir(mode=0o700, exist_ok=True)
-                    result['curator_spend_settled'] = live_runner.finish_runner_spend(
-                        runner_dir, (ledger, spend['curator_reservation_key'], profile['session']))
-                except OSError as exc:
-                    result['curator_spend_close_error'] = type(exc).__name__
-        result['ended_wall'] = clock.time(); result['ended_monotonic'] = clock.monotonic()
+                _fence(profile['port'], token)
+            except (HTTPException, OSError):
+                _terminate(child)
+
+        threading.Thread(target=fence, name='pause-fence', daemon=True).start()
+        teardown_started.set()
         try:
-            with (directory/'manifest.json').open('rb') as stream:
-                result['manifest_unchanged'] = hashlib.file_digest(stream, 'sha256').hexdigest() == manifest_sha
+            _terminate(runner)
+        except OSError:
+            pass  # exact cleanup is checked by the owning supervisor
+
+    arbiter = PauseArbiter(directory, profile['session'], teardown)
+
+    def interrupt(_signum, _frame):
+        interrupted.set()
+
+    previous = {sig: signal.signal(sig, interrupt) for sig in (signal.SIGINT, signal.SIGTERM)}
+    env = dict(PATH=os.environ.get('PATH', '/usr/bin:/bin'), LANG='en_US.UTF-8')
+
+    def launch(name, argv, extra=None):
+        with (directory / f'{name}-stdout.txt').open('xb') as output, (directory / f'{name}-stderr.txt').open('xb') as errors:
+            return popen(argv, cwd=ROOT, env=env | (extra or {}), stdout=output, stderr=errors, start_new_session=True)
+
+    def auxiliary(name, argv, extra=None):
+        try:
+            return launch(name, argv, extra)
         except OSError as exc:
-            result['manifest_unchanged'] = False
-            result['manifest_error'] = type(exc).__name__
-        if not result['manifest_unchanged']:
-            result['terminal_coverage_verified'] = False
-        write_new(directory/'watch-terminal.json', result)
-    return result
+            print(f'campaign_supervision: {name} could not start: {type(exc).__name__}', file=sys.stderr)
+            return None
+
+    receipt = None
+    reason = None
+    try:
+        broker, caps, expires = _broker(profile, route, config, directory)
+        atomic_sidecar(sleep_capability, (caps['sleep'] + '\n').encode())
+        sleep_published = True
+        gateway = watch_gateway(directory, profile['session'], profile['source_commit'], profile['port'],
+                                arbiter.request, viewer_port=port)
+        gateway_thread = threading.Thread(target=gateway.serve_forever, name='campaign-watch', daemon=True)
+        gateway_thread.start()
+        url = f'http://127.0.0.1:{gateway.server_port}'
+        print(f'Campaign spectator: {url}/', flush=True)
+        if config is not None:
+            (directory / RUNNER_DIRECTORY).mkdir(mode=0o700, exist_ok=True)
+        if not arbiter.paused.is_set():
+            child = launch('custodian', [sys.executable, '-m', 'tools.campaign_run', '--run', str(directory)],
+                dict(ENACTIVE_CAMPAIGN_CAPABILITIES=json.dumps({k: caps[k] for k in ('player', 'reflection') if k in caps}),
+                     ENACTIVE_PAUSE_URL=url + '/api/pause', ENACTIVE_FENCE_TOKEN=token))
+        if arbiter.paused.is_set():
+            _terminate(child)
+        else:
+            viewer = auxiliary('viewer', [sys.executable, '-m', 'harness.viewer', '--run', str(directory),
+                '--root', str(ROOT / '.runtime' / 'evaluations'), '--port', str(port), '--host', '127.0.0.1',
+                *(['--runs', str(runs)] if runs is not None else []),
+                *[arg for value in curator_results for arg in ('--curator-results', value)],
+                *[arg for value in curator_sessions for arg in ('--curator-sessions', value)],
+                *[arg for value in curator_drafts for arg in ('--curator-drafts', value)],
+                *(['--curator-runner-status', str(directory / RUNNER_DIRECTORY / 'status.json')] if config else [])])
+            if config and not arbiter.paused.is_set():
+                runner = auxiliary('curator-runner', [sys.executable, '-m', 'tools.curator_host.live_runner',
+                    '--run', str(directory), '--directory', str(directory / RUNNER_DIRECTORY),
+                    '--config', str(config_path), '--session', profile['session']],
+                    dict(ENACTIVE_CURATOR_BROKER_URL=caps['curator'],
+                         ENACTIVE_CURATOR_DEFAULT_BROKER_URL=caps.get('curator_default', '')))
+            if Path('/usr/bin/caffeinate').is_file() and not arbiter.paused.is_set():
+                wake = launch('wake', ['/usr/bin/caffeinate', '-di', '-w', str(child.pid)])
+        finish_triggered = False
+        while child is not None and child.poll() is None and not teardown_started.wait(.1):
+            if interrupted.is_set():
+                arbiter.request(UNSPECIFIED)
+                break
+            if not finish_triggered and (not broker._thread.is_alive() or
+                    clock.time() >= expires - profile['finish_up']['grace_seconds']):
+                _finish_trigger(broker, expires, directory, profile, clock)
+                finish_triggered = True
+        _reap(child, grace=REAP_GRACE_SECONDS if teardown_started.is_set() else 0)
+        receipt = _receipt(directory, profile, digest)
+        if runner is not None and not teardown_started.is_set() and _planned(receipt, child, directory):
+            request = read_drain_request(directory / RUNNER_DIRECTORY / DRAIN_REQUEST, profile['session'])
+            if request is not None:
+                bound = settings['curator']['drain_seconds']
+                remaining = bound if request['drain_deadline_wall'] is None else request['drain_deadline_wall'] - clock.time()
+                deadline = clock.monotonic() + min(bound, remaining)
+                while (runner.poll() is None and clock.monotonic() < deadline
+                       and not teardown_started.wait(.1)):
+                    if interrupted.is_set():
+                        arbiter.request(UNSPECIFIED)
+                        break
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+        reason = f'{type(exc).__name__}: {str(exc)[:240]}'
+        _terminate(child)
+    paused_recorded = False
+    try:
+        _reap(child, grace=REAP_GRACE_SECONDS)
+        _terminate(runner)
+        try:
+            _reap(runner, grace=2)
+            if runner is not None:
+                try:
+                    shutil.rmtree(directory / RUNNER_DIRECTORY / 'snapshots')
+                except FileNotFoundError:
+                    pass
+        except (OSError, ValueError) as exc:
+            reason = reason or f'Curator cleanup failed: {str(exc)[:240]}'
+        shutdown = shutdown_broker()
+        if shutdown is not None:
+            shutdown.join(5)
+            if shutdown.is_alive() and not arbiter.won():
+                reason = 'Spend broker shutdown did not complete'
+        receipt = _receipt(directory, profile, digest)
+        if not arbiter.won():
+            planned = reason is None and _planned(receipt, child, directory)
+            outcome = receipt['outcome'] if planned else (
+                'failed_post_actor' if list_actor_dirs(directory) else 'failed_pre_actor')
+            terminal = _terminal(directory, profile, digest, receipt, outcome, reason, clock)
+            try:
+                committed = arbiter.publish_clean(terminal)
+            except OSError:
+                if arbiter.state == State.CLEAN_COMMITTED:
+                    raise  # the reader must sync the directory before advancement
+                arbiter.paused.wait(PAUSE_REPLY_SECONDS)
+                if not arbiter.won():
+                    raise
+                committed = False
+            if committed and planned:
+                _, bound = verify_watch_terminal_on_disk(directory, expected_session=profile['session'],
+                    expected_claim_id=profile['lineage']['claim_id'], expected_manifest_sha256=digest)
+                driver = read_json(directory / 'driver.json', 262144)
+                with lineage.game_locked():
+                    board_commit = _checkpoint_board(lineage, directory, profile['session'], driver)
+                    lineage.advance_on_closeout(directory, closeout_sha256=file_sha256(directory / WATCH_TERMINAL_FILE),
+                        save_manifest_sha256=bound['save_evidence_ref']['sha256'], board_commit=board_commit)
+        if arbiter.won():
+            terminal = _terminal(directory, profile, digest, receipt, 'paused', arbiter.reason, clock)
+            try:
+                arbiter.publish_paused(terminal)
+            finally:
+                lineage.record_paused_terminal(directory, reason=arbiter.reason)
+                paused_recorded = True
+        return terminal
+    finally:
+        try:
+            if arbiter.won() and not paused_recorded:
+                lineage.record_paused_terminal(directory, reason=arbiter.reason)
+        finally:
+            if gateway is not None:
+                if gateway_thread is not None:
+                    gateway.shutdown()
+                    gateway_thread.join(2)
+                gateway.server_close()
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
+            if sleep_published:
+                sleep_capability.unlink(missing_ok=True)
+            for handle in (wake, viewer):
+                _reap(handle, grace=0)
 
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--run', type=Path, required=True)
-    parser.add_argument('--runs', type=Path, default=None,
-        help='directory of archived run directories for the viewer to list beside the live run')
-    parser.add_argument('--curator-results', action='append', default=[], metavar='LABEL=FILE')
-    parser.add_argument('--curator-sessions', action='append', default=[], metavar='LABEL=FILE')
-    parser.add_argument('--curator-drafts', action='append', default=[], metavar='LABEL=DIR')
-    parser.add_argument('--curator-runner', type=Path, default=None, metavar='CONFIG',
-        help='start the curator runner beside the custodian with this curator-runner-config/3 file')
+    parser.add_argument('--runs', type=Path)
+    parser.add_argument('--curator-results', action='append', default=[])
+    parser.add_argument('--curator-sessions', action='append', default=[])
+    parser.add_argument('--curator-drafts', action='append', default=[])
+    parser.add_argument('--curator-runner', type=Path)
     options = parser.parse_args(argv)
     result = run_supervised(options.run, runs=options.runs, curator_results=options.curator_results,
                             curator_sessions=options.curator_sessions, curator_drafts=options.curator_drafts,
                             curator_runner=options.curator_runner)
     print(json.dumps(result))
-    return 0 if (result['reason'] == 'custodian_terminal' and result['terminal_coverage_verified']
-        and result['cleanup_verified'] and result['manifest_unchanged']
-        and result['cleanup']['custodian']['returncode'] == 0) else 1
+    return 0 if result['outcome'] in ADVANCE_ELIGIBLE_OUTCOMES else 1
 
 
 if __name__ == '__main__':
