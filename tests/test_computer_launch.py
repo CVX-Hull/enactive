@@ -4,25 +4,28 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import time
 from unittest.mock import patch
 
 import pytest
 
 from harness.computer.launch import OwnedTarget, close_group
-from harness.computer.protocol import ControlError
+from harness.computer.protocol import DEFAULT_STORAGE_POLICY, ControlError, read_json
 
 
 def owner(path):
     path.mkdir()
     return OwnedTarget(path, 'a'*32, dict(argv=[sys.executable, '-c', 'pass'],
-        cwd=str(path), env={}), path/'bridge.dylib', path.parent/'shared.lock', time.monotonic()+10)
+        cwd=str(path), env={}), path/'bridge.dylib', path.parent/'shared.lock')
 
 
 def test_marker_precedes_launch_and_cannot_be_reopened(tmp_path):
     first=owner(tmp_path/'first')
     first.reserve()
-    assert (first.directory/'started.json').is_file()
+    marker = read_json(first.directory / 'started.json')
+    assert marker['schema'] == 'computer-start/2'
+    assert marker['seq'] == marker['settled_through'] == 0
+    assert marker['storage'] == DEFAULT_STORAGE_POLICY
+    assert 'deadline_monotonic' not in marker
     assert not (first.directory/'session.sqlite3').exists()
     second=owner(tmp_path/'second')
     try:
@@ -30,7 +33,7 @@ def test_marker_precedes_launch_and_cannot_be_reopened(tmp_path):
         assert not (second.directory/'started.json').exists()
     finally:first.close();second.close()
     reopened=OwnedTarget(first.directory, 'b'*32, first.target, first.library,
-        first.shared_lock, time.monotonic()+10)
+        first.shared_lock)
     with pytest.raises(FileExistsError):reopened.reserve()
     assert reopened.process is None
     reopened.close()

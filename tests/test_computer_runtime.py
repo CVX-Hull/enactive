@@ -13,6 +13,8 @@ from harness.computer.runtime import ComputerRuntime
 
 
 class Process:
+    pid = 123
+
     def poll(self):
         return None
 
@@ -25,6 +27,7 @@ class Channel:
         self.stop_reason = None
         self.fault = None
         self.calls = []
+        self.id_counter = 0
         self.capture = 1
         self.unknown = False
         self.late = {}
@@ -49,7 +52,11 @@ class Channel:
     def stop_origin(self):
         return dict(requested_wall=self.stop_started_wall,reason=self.stop_reason)
 
-    def request(self, kind, value, deadline, identity):
+    def allocate_id(self):
+        self.id_counter += 1
+        return f'{self.id_counter:032x}'
+
+    def send_prepared(self, identity, kind, value, deadline):
         if self.before_request:
             self.before_request()
         self.calls.append((kind, value, deadline, identity))
@@ -82,12 +89,11 @@ class Channel:
         self.stop('closed')
 
 
-def make_runtime(tmp_path, **limits):
+def make_runtime(tmp_path, **kwargs):
     channel = Channel()
-    values = dict(max_inputs=20, max_requests=30, max_frames=40, max_bytes=2**30)
-    values.update(limits)
-    runtime = ComputerRuntime(tmp_path, 'a'*32, channel, Process(), time.monotonic()+60, values)
+    runtime = ComputerRuntime(tmp_path, 'a'*32, channel, Process(), **kwargs)
     actor = runtime.add_actor()
+    assert actor['actor_id'] == 'actor-1'
     return runtime, channel, actor
 
 
@@ -126,11 +132,11 @@ def test_original_id_duplicate_collects_without_charging_or_redispatch(tmp_path)
         first, png = runtime.input(actor['actor_id'], [key()], operation_id=identity)
         assert first['status'] == 'completed' and png == channel.png
         count = len(channel.calls)
-        original_remaining = runtime.remaining()['inputs']
+        input_count = runtime.store.counts()['inputs']
         second, png2 = runtime.input(actor['actor_id'], [key('z')], operation_id=identity)
         assert second == first and png2 == png
         assert len(channel.calls) == count
-        assert runtime.remaining()['inputs'] == original_remaining
+        assert runtime.store.counts()['inputs'] == input_count
         assert runtime.store.connection.execute('PRAGMA foreign_keys').fetchone()[0] == 1
     finally:
         runtime.close()
@@ -147,21 +153,25 @@ def test_each_receipt_precedes_next_input_and_unchanged_images_do_not_veto_keys(
         second, _ = runtime.input(actor['actor_id'], [key(), key('y')])
         assert first['source']['source_id'] == second['source']['source_id']
         assert len([r for r in channel.calls if r[0] == 'input']) == 2
-        assert runtime.remaining()['frames'] == 39
+        assert runtime.store.counts()['frames'] == 1
     finally:
         runtime.close()
 
 
-def test_complete_validation_and_frame_capacity_precede_all_events(tmp_path):
-    runtime, channel, actor = make_runtime(tmp_path, max_bytes=10)
+def test_complete_validation_precedes_all_events_with_no_session_caps(tmp_path):
+    runtime, channel, actor = make_runtime(tmp_path)
     try:
         with pytest.raises(ControlError):
             runtime.input(actor['actor_id'], [key(), {'type':'key','key':'bad'}])
         assert channel.calls == []
-        with pytest.raises(ControlError, match='capture reservation'):
-            runtime.input(actor['actor_id'], [key()])
-        assert channel.calls == []
         assert runtime.store.counts()['inputs'] == 0
+        for _ in range(35):
+            operation, png = runtime.input(actor['actor_id'], [key()])
+            assert operation['schema'] == 'computer-operation/2'
+            assert operation['status'] == 'completed' and png == channel.png
+        assert runtime.store.counts()['inputs'] == 35
+        assert operation['seq'] == operation['settled_through'] == 35
+        assert 'remaining' not in operation and 'deadline_monotonic' not in operation
     finally:
         runtime.close()
 
@@ -186,7 +196,7 @@ def test_unknown_is_charged_late_collection_cannot_replay_or_restore(tmp_path):
     try:
         channel.unknown = True
         result, _ = runtime.input(actor['actor_id'], [key()])
-        assert result['status'] == 'unknown' and runtime.remaining()['inputs'] == 19
+        assert result['status'] == 'unknown' and runtime.store.counts()['inputs'] == 1
         identity = result['receipts'][0]['id']
         channel.late[identity] = (dict(schema='computer-receipt/2', id=identity, session='a'*32,
             disposition='delivered', emitted_events=2, reason='late original', frame=None), None)
@@ -204,7 +214,7 @@ def test_handoff_changes_only_custody_and_keeps_original_resources(tmp_path):
     runtime, channel, actor = make_runtime(tmp_path)
     try:
         first, _ = runtime.observe(actor['actor_id'])
-        remaining = runtime.remaining()['requests']
+        count = runtime.store.counts()['requests']
         sealed = runtime.seal_actor(actor['actor_id'], 'b'*32, 'c'*32, 'd'*64)
         assert sealed['handoff']['grants_authority'] is False
         assert runtime.authorize(actor['token']) == actor['actor_id']
@@ -214,9 +224,9 @@ def test_handoff_changes_only_custody_and_keeps_original_resources(tmp_path):
             runtime.add_actor()
         runtime.confirm_quiescent(actor['actor_id'], sealed['operation_id'], host_quiescent=True)
         successor = runtime.add_actor()
-        assert runtime.remaining()['requests'] == remaining - 1
-        assert successor['actor_id'] != actor['actor_id'] and not channel.stopped.is_set()
-        assert runtime.result(actor['actor_id'], first['operation_id'])[0] == first
+        assert runtime.store.counts()['requests'] == count + 1
+        assert successor['actor_id'] == 'actor-2' and not channel.stopped.is_set()
+        assert runtime.result(actor['actor_id'], first['operation_id'])[0] == dict(first, settled_through=2)
         with pytest.raises(ControlError):
             runtime.input(actor['actor_id'], [key()])
         with pytest.raises(ControlError):
@@ -231,7 +241,7 @@ def test_pause_and_smaller_deadline_cannot_become_handoff_or_renewal(tmp_path):
     try:
         limit = time.monotonic() + .5
         result, _ = runtime.observe(actor['actor_id'], deadline_monotonic=limit)
-        assert result['deadline_monotonic'] == limit
+        assert channel.calls[0][2] == limit and 'deadline_monotonic' not in result
         runtime.stop('user')
         with pytest.raises(ControlError):
             runtime.seal_actor(actor['actor_id'], 'b'*32, 'c'*32, 'd'*64)
@@ -423,7 +433,7 @@ def test_owned_target_before_unlock_runs_only_under_verified_exclusive_custody(t
     from harness.computer.launch import OwnedTarget
 
     path = tmp_path / 'target.lock'
-    owner = OwnedTarget(tmp_path, 'a' * 32, {}, tmp_path / 'library', path, time.monotonic() + 10)
+    owner = OwnedTarget(tmp_path, 'a' * 32, {}, tmp_path / 'library', path)
     owner.reserve()
     owner.console = (tmp_path / 'console').open('w')
     seen = []
@@ -448,3 +458,78 @@ def test_owned_target_before_unlock_runs_only_under_verified_exclusive_custody(t
     with path.open('rb') as contender:
         fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
     assert owner.close(before_unlock=lambda _: pytest.fail('cleanup repeated')) is result
+
+
+def test_ready_and_status_report_seq_storage_and_typed_latest_source(tmp_path):
+    runtime, channel, actor = make_runtime(tmp_path, free_bytes_fn=lambda _: 0)
+    try:
+        ready = runtime.ready(1234)
+        assert ready['schema'] == 'computer-ready/2'
+        assert ready['seq'] == ready['settled_through'] == 0
+        value, png = runtime.observe(actor['actor_id'])
+        assert png == channel.png
+        status = runtime.status()
+        assert status['schema'] == 'computer-status/3'
+        assert status['seq'] == status['settled_through'] == value['seq'] == 1
+        assert status['storage']['finish_up_id'] == value['storage']['finish_up_id']
+        assert status['storage']['finish_up_id']
+        assert status['latest_source']['state'] == 'retained'
+        assert not channel.stopped.is_set()
+    finally:
+        runtime.close()
+
+
+def test_pause_beats_blocked_durable_native_intent(tmp_path, monkeypatch):
+    import socket
+
+    from harness.computer.channel import NativeChannel
+    from harness.computer.protocol import encode_packet
+    from tests.test_computer_channel import receive_packet
+
+    left, right = socket.socketpair()
+    right.settimeout(2)
+    channel = NativeChannel(left, 'a' * 32, Process.pid)
+    runtime = ComputerRuntime(tmp_path, 'a' * 32, channel, Process())
+    entered, resume = threading.Event(), threading.Event()
+    results = []
+    operation = pause = None
+    original = runtime.store.native_intent
+
+    def delayed(*args):
+        entered.set()
+        assert resume.wait(2)
+        original(*args)
+
+    try:
+        right.sendall(encode_packet('state', dict(schema='computer-target/2', session=runtime.session,
+            pid=Process.pid, window_id=1, paused=False, takeover_generation=0, latest_frame=None, error='')))
+        end = time.monotonic() + 1
+        while channel.target() is None and time.monotonic() < end:
+            time.sleep(.001)
+        actor = runtime.add_actor()
+        monkeypatch.setattr(runtime.store, 'native_intent', delayed)
+        operation = threading.Thread(target=lambda: results.append(runtime.input(actor['actor_id'], [key()])))
+        operation.start()
+        assert entered.wait(1)
+        pause = threading.Thread(target=runtime.stop)
+        pause.start()
+        header, _ = receive_packet(right)
+        assert header['value']['kind'] == 'pause'
+        assert header['value']['id'] == f'{2:032x}'
+        pause.join(1)
+        assert not pause.is_alive() and operation.is_alive()
+        resume.set()
+        operation.join(1)
+        assert results[0][0]['status'] == 'refused'
+        assert results[0][0]['receipts'][0]['schema'] == 'computer-local/1'
+        right.settimeout(.02)
+        with pytest.raises(TimeoutError):
+            right.recv(1)
+    finally:
+        resume.set()
+        if operation is not None:
+            operation.join(2)
+        if pause is not None:
+            pause.join(2)
+        runtime.close()
+        right.close()

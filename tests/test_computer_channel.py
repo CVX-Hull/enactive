@@ -10,6 +10,9 @@ import pytest
 from harness.computer.channel import NATIVE_EOF_REASON,NativeChannel
 from harness.computer.protocol import NoDispatch,decode_json,encode_packet
 
+FIRST_ID = f'{1:032x}'
+SECOND_ID = f'{2:032x}'
+
 
 def receive_packet(link):
     def take(size):
@@ -55,13 +58,13 @@ def test_interrupted_framing_half_closes_before_any_pause_packet():
     channel=NativeChannel(link,'a'*32,123)
     right.settimeout(1)
     try:
-        result,_=channel.request('input',{'type':'key','key':'x','modifiers':[]},time.monotonic()+1,'b'*32)
+        result,_=channel.request('input',{'type':'key','key':'x','modifiers':[]},time.monotonic()+1)
         assert result['disposition']=='unknown' and channel.stopped.is_set()
         assert len(right.recv(4096))==7
         assert right.recv(4096)==b''
         assert link.sends==[7] and socket.SHUT_WR in link.shutdowns
         with pytest.raises(NoDispatch):
-            channel.request('input',{},time.monotonic()+1,'c'*32)
+            channel.request('input',{},time.monotonic()+1)
     finally:
         channel.close();right.close()
 
@@ -72,16 +75,16 @@ def test_request_carries_start_and_continuation_bounds(seconds,start,continuatio
     left,right=socket.socketpair();channel=NativeChannel(left,'a'*32,123);result=[]
     try:
         before=time.time()
-        thread=threading.Thread(target=lambda:result.append(channel.request('input',{},time.monotonic()+seconds,'b'*32)))
+        thread=threading.Thread(target=lambda:result.append(channel.request('input',{},time.monotonic()+seconds)))
         thread.start();header,_=receive_packet(right)
         value=header['value']
-        assert value['schema']=='computer-request/3'
+        assert value['schema']=='computer-request/4'
         assert value['expires_ms']<=value['continue_ms']
         assert abs(value['expires_ms']/1000-before-start)<.1
         assert abs(value['continue_ms']/1000-before-continuation)<.1
-        right.sendall(encode_packet('receipt',native_receipt('b'*32)))
+        right.sendall(encode_packet('receipt',native_receipt(FIRST_ID)))
         thread.join(2);assert result[0][0]['disposition']=='delivered'
-        channel.release('b'*32)
+        channel.release(FIRST_ID)
     finally:
         channel.close();right.close()
 
@@ -91,7 +94,7 @@ def test_request_inside_collection_margin_is_refused_before_publication():
     try:
         right.settimeout(.2)
         with pytest.raises(NoDispatch,match='collection margin'):
-            channel.request('input',{},time.monotonic()+.2,'b'*32)
+            channel.request('input',{},time.monotonic()+.2)
         with pytest.raises(socket.timeout):right.recv(4096)
     finally:
         channel.close();right.close()
@@ -100,9 +103,9 @@ def test_request_inside_collection_margin_is_refused_before_publication():
 def test_native_eof_leaves_the_original_input_unknown_and_fences_new_input():
     left,right=socket.socketpair();channel=NativeChannel(left,'a'*32,123);results=[]
     right.settimeout(2)
-    identity='b'*32
+    identity=FIRST_ID
     request=threading.Thread(target=lambda:results.append(channel.request(
-        'input',dict(type='key',key='y',modifiers=[]),time.monotonic()+2,identity)))
+        'input',dict(type='key',key='y',modifiers=[]),time.monotonic()+2)))
     try:
         request.start()
         header,_=receive_packet(right)
@@ -115,7 +118,7 @@ def test_native_eof_leaves_the_original_input_unknown_and_fences_new_input():
         assert receipt['reason']==channel.stop_origin()['reason']==NATIVE_EOF_REASON
         assert channel.collect(identity) is None and channel.stopped.is_set()
         with pytest.raises(NoDispatch,match='original collection only'):
-            channel.request('input',{},time.monotonic()+1,'c'*32)
+            channel.request('input',{},time.monotonic()+1)
     finally:
         channel.close();right.close();request.join(2)
 
@@ -184,9 +187,9 @@ def test_native_fence_origin_survives_cleanup_and_late_collection(cause):
             right.sendall(encode_packet('state',value))
         else:
             request=threading.Thread(target=lambda:result.append(
-                channel.request('input',{},time.monotonic()+2,'b'*32)))
+                channel.request('input',{},time.monotonic()+2)))
             request.start();receive_packet(right)
-            value=native_receipt('b'*32,disposition=cause,reason=reason)
+            value=native_receipt(FIRST_ID,disposition=cause,reason=reason)
             right.sendall(encode_packet('receipt',value))
         assert channel.stopped.wait(2)
         origin=channel.stop_origin()
@@ -197,10 +200,10 @@ def test_native_fence_origin_survives_cleanup_and_late_collection(cause):
         assert channel.stop_origin()==origin
         assert finish_interruption(channel)['stop']==origin
         with pytest.raises(NoDispatch):
-            channel.request('input',{},time.monotonic()+1,'c'*32)
+            channel.request('input',{},time.monotonic()+1)
         if request:
             request.join(2);assert not request.is_alive()
-            assert result[0][0]==value and channel.collect('b'*32)[0]==value
+            assert result[0][0]==value and channel.collect(FIRST_ID)[0]==value
     finally:
         channel.close();right.close()
         if request:request.join(2)
@@ -242,18 +245,18 @@ def test_fragmented_receipt_keeps_exact_identity_and_arrival_clock():
     channel=NativeChannel(link,'a'*32,123);result=[]
     try:
         before=time.time()
-        thread=threading.Thread(target=lambda:result.append(channel.request('input',{},time.monotonic()+2,'b'*32)))
+        thread=threading.Thread(target=lambda:result.append(channel.request('input',{},time.monotonic()+2)))
         thread.start()
         header,_=receive_packet(right)
-        assert header['value']['id']=='b'*32
-        right.sendall(encode_packet('receipt',native_receipt('b'*32)))
+        assert header['value']['id']==FIRST_ID
+        right.sendall(encode_packet('receipt',native_receipt(FIRST_ID)))
         thread.join(2)
-        assert not thread.is_alive() and result[0][0]['id']=='b'*32
-        timing=channel.timing('b'*32)
+        assert not thread.is_alive() and result[0][0]['id']==FIRST_ID
+        timing=channel.timing(FIRST_ID)
         assert before<=timing['receipt_received_wall']<=time.time()
         assert timing['send_started_monotonic']<=timing['receipt_received_monotonic']
         assert link.reads>10
-        channel.release('b'*32)
+        channel.release(FIRST_ID)
     finally:
         channel.close();right.close()
 
@@ -261,7 +264,7 @@ def test_fragmented_receipt_keeps_exact_identity_and_arrival_clock():
 def test_late_original_receipt_is_collectible_without_any_resubmission():
     left,right=socket.socketpair();channel=NativeChannel(left,'a'*32,123);result=[]
     try:
-        thread=threading.Thread(target=lambda:result.append(channel.request('input',{},time.monotonic()+.4,'b'*32)))
+        thread=threading.Thread(target=lambda:result.append(channel.request('input',{},time.monotonic()+.4)))
         thread.start();header,_=receive_packet(right)
         thread.join(1)
         assert result[0][0]['disposition']=='unknown'
@@ -269,9 +272,92 @@ def test_late_original_receipt_is_collectible_without_any_resubmission():
         assert pause['value']['kind']=='pause'
         right.sendall(encode_packet('receipt',native_receipt(header['value']['id'])))
         end=time.monotonic()+1
-        while channel.collect('b'*32) is None and time.monotonic()<end:time.sleep(.001)
-        assert channel.collect('b'*32)[0]['disposition']=='delivered'
+        while channel.collect(FIRST_ID) is None and time.monotonic()<end:time.sleep(.001)
+        assert channel.collect(FIRST_ID)[0]['disposition']=='delivered'
         assert channel.stopped.is_set()
-        with pytest.raises(NoDispatch):channel.request('input',{},time.monotonic()+1,'c'*32)
+        with pytest.raises(NoDispatch):channel.request('input',{},time.monotonic()+1)
     finally:
         channel.close();right.close()
+
+
+def test_prepared_id_is_consumed_when_pause_overtakes_it():
+    left, right = socket.socketpair()
+    channel = NativeChannel(left, 'a' * 32, 123)
+    right.settimeout(1)
+    thread = None
+    try:
+        identity = channel.allocate_id()
+        confirmations = []
+        thread = threading.Thread(target=lambda: confirmations.append(channel.stop('Operator Pause')))
+        thread.start()
+        header, _ = receive_packet(right)
+        pause_id = header['value']['id']
+        assert identity == FIRST_ID and pause_id == SECOND_ID
+        assert header['value']['kind'] == 'pause'
+        right.sendall(encode_packet('receipt', native_receipt(pause_id, emitted_events=0)))
+        thread.join(1)
+        assert confirmations[0]['native_pause_confirmed']
+        with pytest.raises(NoDispatch):
+            channel.send_prepared(identity, 'input', {}, time.monotonic() + 1)
+        assert channel.next_native_id() == f'{3:032x}'
+        right.settimeout(.02)
+        with pytest.raises(TimeoutError):
+            right.recv(1)
+    finally:
+        channel.close()
+        right.close()
+        if thread is not None:
+            thread.join(1)
+
+
+def test_publish_checks_order_and_generates_ids_past_former_ceiling():
+    left, right = socket.socketpair()
+    channel = NativeChannel(left, 'a' * 32, 123)
+    right.settimeout(1)
+    try:
+        ids = [channel.allocate_id() for _ in range(65538)]
+        assert ids == [f'{n:032x}' for n in range(1, 65539)]
+        results = []
+        worker = threading.Thread(target=lambda: results.append(channel.send_prepared(
+            ids[-1], 'observe', None, time.monotonic() + 1)))
+        worker.start()
+        header, _ = receive_packet(right)
+        assert header['value']['id'] == ids[-1]
+        right.sendall(encode_packet('receipt', native_receipt(ids[-1], emitted_events=0)))
+        worker.join(1)
+        assert results[0][0]['id'] == ids[-1]
+        channel.release(ids[-1])
+        for identity in ids[-2:]:
+            with pytest.raises(NoDispatch, match='newer allocated ID'):
+                channel.send_prepared(identity, 'input', {}, time.monotonic() + 1)
+        assert not channel.stopped.is_set()
+    finally:
+        channel.close()
+        right.close()
+
+
+@pytest.mark.parametrize('fault', ['sender-held', 'write-failed'])
+def test_pause_half_closes_even_when_no_pause_bytes_are_written(fault, monkeypatch):
+    left, right = socket.socketpair()
+    link = Link(left)
+    channel = NativeChannel(link, 'a' * 32, 123)
+    right.settimeout(1)
+
+    def fail(_):
+        raise OSError('Injected Pause write failure')
+
+    if fault == 'sender-held':
+        channel._send_lock.acquire()
+    else:
+        monkeypatch.setattr(link, 'send', fail)
+    try:
+        before = time.monotonic()
+        assert channel.stop('Operator Pause')['stop_requested']
+        assert time.monotonic() - before < .5
+        assert right.recv(1) == b''
+        assert socket.SHUT_WR in link.shutdowns and not link.sends
+    finally:
+        if fault == 'sender-held':
+            channel._send_lock.release()
+        channel.close()
+        right.close()

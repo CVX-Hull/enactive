@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import copy
 import hashlib
-import hmac
 import math
+from collections.abc import Callable
 from pathlib import Path
 import re
 import secrets
@@ -15,8 +15,10 @@ from typing import Any
 import uuid
 
 from .channel import NativeChannel
-from .protocol import (COLLECTION_MARGIN_SECONDS, ControlError, NoDispatch, GEOMETRY_KEYS,
-                       MAX_FRAME_BYTES, validate_actions)
+from .protocol import (
+    COLLECTION_MARGIN_SECONDS, GEOMETRY_KEYS, MAX_HEADER_BYTES, OPERATION_SCHEMA, READY_SCHEMA,
+    STATUS_SCHEMA, ControlError, NoDispatch, validate_actions,
+)
 from .store import SessionStore
 
 
@@ -35,34 +37,41 @@ def request_identity(value: str | None) -> str:
 class ComputerRuntime:
     """No game interpretation, recovery phases, restored custody or semantic veto."""
 
-    def __init__(self, directory: Path, session: str, channel: NativeChannel,
-                 process: Any, deadline: float, limits: dict[str, int], *, max_actors: int = 999) -> None:
+    def __init__(self, directory: Path, session: str, channel: NativeChannel, process: Any,
+                 storage: dict[str, Any] | None = None, *,
+                 free_bytes_fn: Callable[[Path], int] | None = None) -> None:
         self.directory, self.session = directory, session
-        self.channel, self.process, self.deadline = channel, process, deadline
-        self.limits, self.max_actors = limits.copy(), max_actors
-        self.store = SessionStore(directory, session, limits, deadline)
+        self.channel, self.process = channel, process
+        self.store = SessionStore(directory, session, storage)
         self.serial = threading.RLock()
         self._custody = threading.RLock()
-        self._actors: dict[str, dict[str, Any]] = {}
-        self._counts = self.store.counts()
+        self._actors: dict[str, str] = {}
+        self._tokens: dict[str, str] = {}
+        self._current_actor: str | None = None
+        self._handoff_id: str | None = None
         self._last: dict[str, Any] | None = None
         self._latest_source: dict[str, Any] | None = None
-        self._handoffs: dict[str, dict[str, Any]] = {}
+        self._storage = dict(self.store.storage, available_bytes=None, wal_bytes=0, evicted_count=0,
+                             finish_up_id=None)
+        self._free_bytes_fn = free_bytes_fn
         self._closed = False
 
     def add_actor(self) -> dict[str, str]:
         with self.serial:
-            if not self.lease_healthy() or time.monotonic() >= self.deadline:
+            if not self.lease_healthy():
                 raise ControlError('Stopped run cannot mint actor custody')
-            if len(self._actors) >= self.max_actors or any(v['stage'] != 'quiescent' for v in self._actors.values()):
-                raise ControlError('Prior actor is not quiescent or original actor capacity exhausted')
-            identity, token = uuid.uuid4().hex, secrets.token_urlsafe(32)
+            if self._current_actor is not None and self.actor_stage(self._current_actor) != 'quiescent':
+                raise ControlError('Prior actor is not quiescent')
+            identity, token = f'actor-{len(self._actors) + 1}', secrets.token_urlsafe(32)
             digest = hashlib.sha256(token.encode()).hexdigest()
             self.store.add_actor(identity, digest)
             with self._custody:
                 if not self.lease_healthy():
                     raise ControlError('Lease stopped during actor admission')
-                self._actors[identity] = dict(token_hash=digest, stage='active')
+                self._actors[identity] = 'active'
+                self._tokens[digest] = identity
+                self._current_actor = identity
+                self._handoff_id = None
             return dict(actor_id=identity, token=token)
 
     def lease_healthy(self) -> bool:
@@ -80,7 +89,7 @@ class ComputerRuntime:
                     self.store.set_actor_stage(actor_id, 'quiescent')
                     with self._custody:
                         if self.lease_healthy():
-                            self._actors[actor_id]['stage'] = 'quiescent'
+                            self._actors[actor_id] = 'quiescent'
                             return dict(retired=True)
             except (sqlite3.Error, ValueError):
                 pass
@@ -91,41 +100,44 @@ class ComputerRuntime:
             raise ControlError('Actor capability unavailable')
         digest = hashlib.sha256(token.encode()).hexdigest()
         with self._custody:
-            for identity, actor in self._actors.items():
-                if hmac.compare_digest(digest, actor['token_hash']):
-                    if write and actor['stage'] != 'active':
-                        raise ControlError('Actor sealed; original collection/read only')
-                    return identity
-        raise ControlError('Unknown ephemeral actor capability')
+            identity = self._tokens.get(digest)
+            if identity is None:
+                raise ControlError('Unknown ephemeral actor capability')
+            if write and self._actors[identity] != 'active':
+                raise ControlError('Actor sealed; original collection/read only')
+            return identity
 
     def actor_stage(self, actor_id: str) -> str | None:
         with self._custody:
-            return self._actors.get(actor_id, {}).get('stage')
-
-    def remaining(self) -> dict[str, int | float]:
-        counts = self._counts.copy()
-        return dict(custodian_seconds=max(0., self.deadline - time.monotonic()),
-                    inputs=max(0, self.limits['max_inputs'] - counts['inputs']),
-                    requests=max(0, self.limits['max_requests'] - counts['requests']),
-                    frames=max(0, self.limits['max_frames'] - counts['frames']),
-                    frame_bytes=max(0, self.limits['max_bytes'] - counts['frame_bytes']))
+            return self._actors.get(actor_id)
 
     def status(self) -> dict[str, Any]:
         with self._custody:
-            actors = [dict(actor_id=k, stage=v['stage']) for k, v in self._actors.items()]
-        return dict(schema='computer-status/2', session=self.session, target=self.channel.target(),
-                    stop=self.channel.stop_status(), remaining=self.remaining(), actors=actors,
-                    last_operation=copy.deepcopy(self._last), latest_source=copy.deepcopy(self._latest_source),
-                    native_returncode=self.process.poll())
+            actors = [dict(actor_id=identity, stage=stage) for identity, stage in self._actors.items()]
+        last = copy.deepcopy(self._last)
+        latest = self._source_availability(self._latest_source)
+        if last is not None:
+            last['source'] = self._source_availability(last['source'])
+        return dict(schema=STATUS_SCHEMA, session=self.session, target=self.channel.target(),
+                    stop=self.channel.stop_status(), actors=actors, last_operation=last, latest_source=latest,
+                    seq=last['seq'] if last else 0, settled_through=self.store.settled_through(),
+                    storage=dict(self._storage, wal_bytes=self.store.wal_bytes()), native_returncode=self.process.poll())
+
+    def ready(self, port: int) -> dict[str, Any]:
+        """Current ready artifact for the launch owner to publish."""
+        target = self.channel.target()
+        if target is None or target['window_id'] == 0 or not self.lease_healthy():
+            raise ControlError('Owned mechanical target is not ready')
+        return dict(schema=READY_SCHEMA, session=self.session, pid=self.process.pid,
+                    viewer_url=f'http://127.0.0.1:{port}/', ready_wall=time.time(),
+                    seq=self._last['seq'] if self._last else 0, settled_through=self.store.settled_through(),
+                    storage=dict(self._storage, wal_bytes=self.store.wal_bytes()))
 
     def _guard(self, actor_id: str) -> None:
         if self.actor_stage(actor_id) != 'active':
             raise ControlError('Actor is not the active writer')
         if self.channel.stopped.is_set() or self.channel.fault is not None:
             raise ControlError('Input fenced; original collection only')
-        if time.monotonic() >= self.deadline:
-            self.stop('Original custodian deadline exhausted')
-            raise ControlError('Original custodian deadline exhausted')
         if self.process.poll() is not None:
             self.stop('Owned native child exited')
             raise ControlError('Owned native child exited')
@@ -143,52 +155,68 @@ class ComputerRuntime:
         # waits for the executor, application or database lock to request Stop.
         with self._custody:
             actor_id=self.authorize(token)
-            if self._actors[actor_id]['stage'] not in ('active','sealed'):
+            if self._actors[actor_id] not in ('active','sealed'):
                 raise ControlError('Retired actor cannot stop a successor')
             return self.stop(reason)
 
-    def source(self, source_id: str) -> tuple[dict[str, Any], bytes]:
-        if not isinstance(source_id, str) or not self.store.has_source(source_id):
-            raise ControlError('Unknown retained source')
+    def _source_availability(self, metadata: dict[str, Any] | None) -> dict[str, Any] | None:
+        if metadata is None:
+            return None
+        status = self.store.source_status(metadata['source_id'])
+        state = status['state']
+        path = status['path']
+        if path is not None and not path.is_file():
+            state = ('evicted' if self.store.source_status(metadata['source_id'])['state'] == 'evicted'
+                     else 'missing')
+        return dict(metadata, state=state)
+
+    def source(self, source_id: str) -> tuple[dict[str, Any], bytes | None]:
         try:
-            return self.store.read_source(source_id)
+            state, metadata, png = self.store.read_source_bytes(source_id)
         except (OSError, ValueError):
             self.stop('Retained current source integrity/storage failed')
             raise
+        if metadata is None:
+            return dict(source_id=source_id, state='missing'), None
+        if state == 'missing':
+            self.stop('Retained current source pixels are missing')
+        return dict(metadata, state=state), png
 
-    def _capture(self, frame: dict[str, Any], png: bytes, actor_id: str, received_wall: float | None) -> dict[str, Any]:
+    def _capture(self, frame: dict[str, Any], png: bytes, operation: dict[str, Any],
+                 received_wall: float | None) -> dict[str, Any]:
         if received_wall is None:
             raise ControlError('Original native receipt time is unavailable')
         metadata = dict(schema='computer-source/1', source_id=f"{self.session}-{frame['capture_id']}",
             session=self.session, capture_id=frame['capture_id'], sha256=hashlib.sha256(png).hexdigest(),
             media_type='image/png', presented_ms=frame['presented_ms'], received_wall=received_wall,
             **{k:frame[k] for k in GEOMETRY_KEYS})
-        metadata = self.store.put_source(metadata, png, actor_id)
-        self._counts = self.store.counts()
+        # Reserve room for a new PNG, its staging footprint and operation metadata.
+        needed = 0 if self.store.has_source(metadata['source_id']) else 2 * len(png) + MAX_HEADER_BYTES
+        self._storage = self.store.evict_oldest_unpinned(needed_bytes=needed, free_bytes_fn=self._free_bytes_fn)
+        metadata = self.store.put_source(metadata, png, operation['actor_id'], operation['seq'])
         if self._latest_source is None or metadata['capture_id'] >= self._latest_source['capture_id']:
             self._latest_source = copy.deepcopy(metadata)
         return metadata
 
     def _native(self, operation: dict[str, Any], kind: str, value: dict[str, Any] | None,
                 deadline: float) -> tuple[dict[str, Any], dict[str, Any] | None, bytes | None]:
-        identity = uuid.uuid4().hex
+        identity = self.channel.allocate_id()
         self.store.native_intent(operation['operation_id'], identity)
         try:
-            reply, png = self.channel.request(kind, value, deadline, identity)
+            reply, png = self.channel.send_prepared(identity, kind, value, deadline)
         except NoDispatch as exc:
-            self.stop('Native channel refused publication; collect original pending input')
             reply, png = dict(schema='computer-local/1', id=identity, session=self.session,
                 disposition='rejected', emitted_events=0, reason=str(exc), frame=None), None
-        # Preserve each known/unknown original receipt BEFORE another basic input.
         operation['receipts'].append(reply)
-        timing=self.channel.timing(identity)
-        self.store.native_result(identity, reply, None,timing)
+        timing = self.channel.timing(identity)
         metadata = None
         if reply.get('frame') is not None and png is not None:
-            metadata = self._capture(reply['frame'], png, operation['actor_id'],timing.get('receipt_received_wall'))
-            self.store.link_native_source(identity, metadata['source_id'])
+            metadata = self._capture(reply['frame'], png, operation, timing.get('receipt_received_wall'))
+        self.store.native_result(identity, reply, metadata['source_id'] if metadata else None, timing)
         if reply['schema'] == 'computer-receipt/2':
             self.channel.release(identity)
+        if metadata is not None and metadata['state'] != 'retained':
+            png = None
         return reply, metadata, png
 
     def _wait(self, actor_id: str, seconds: float, deadline: float) -> None:
@@ -223,10 +251,10 @@ class ComputerRuntime:
                  kind: str, supplied_id: str | None, deadline: float | None
                  ) -> tuple[dict[str, Any], bytes | None]:
         identity = request_identity(supplied_id)
-        if deadline is not None and (type(deadline) not in (int, float) or not math.isfinite(deadline)):
+        if deadline is not None and (type(deadline) not in (int, float) or not -math.inf < deadline < math.inf):
             raise ControlError('Operation deadline must be finite')
         started = time.monotonic()
-        original = min(self.deadline, started + 15., deadline if deadline is not None else math.inf)
+        original = min(started + 15., deadline if deadline is not None else math.inf)
         with self.serial:
             # Queueing never restarts the caller's original operation horizon.
             try:
@@ -240,31 +268,31 @@ class ComputerRuntime:
             # here, before intent is stored, rather than fence inside the loop.
             if time.monotonic() >= original - COLLECTION_MARGIN_SECONDS:
                 raise OperationExpired('Original operation deadline expired before dispatch')
-            if (self._counts['frames'] >= self.limits['max_frames']
-                    or self._counts['frame_bytes'] + MAX_FRAME_BYTES > self.limits['max_bytes']):
-                self.stop('Original capture reservation exhausted')
-                raise ControlError('Original capture reservation exhausted before input')
             geometry = None
             if any(a['type'] == 'click' for a in actions):
                 if source_id is None or not self.store.has_source(source_id, actor_id):
                     raise ControlError('Pointer requires a source issued to this actor')
-                metadata,_ = self.source(source_id)
+                metadata, pixels = self.source(source_id)
+                if pixels is None:
+                    raise ControlError(f"Pointer source pixels are {metadata['state']}")
                 geometry = {k:metadata[k] for k in GEOMETRY_KEYS}
                 for a in actions:
                     if a['type'] == 'click' and (a['x'] >= geometry['width'] or a['y'] >= geometry['height']):
                         raise ControlError('Pointer exceeds original full-image coordinates')
-            result = dict(schema='computer-operation/1', operation_id=identity, session=self.session,
+            result = dict(schema=OPERATION_SCHEMA, operation_id=identity, session=self.session,
                 actor_id=actor_id, kind=kind, status='pending', created_wall=time.time(),
-                deadline_monotonic=original, receipts=[], source=None, remaining=self.remaining(),
+                receipts=[], source=None, storage=self._storage.copy(),
                 reason='Original operation in progress', handoff=None)
             count = sum(a['type'] != 'wait' for a in actions)
             try:
-                if not self.store.begin(result, actions, count):
+                seq = self.store.begin(result, actions, count, deadline=original,
+                                       source_id=source_id if geometry is not None else None)
+                if seq is None:
                     return self.result(actor_id, identity)
+                result['seq'] = seq
             except (OSError,sqlite3.Error) as exc:
                 self.stop('Cannot retain original intent; no input submitted')
                 raise NoDispatch('Original intent storage failed before input') from exc
-            self._counts = self.store.counts()
             png = None
             try:
                 for action in actions:
@@ -301,13 +329,7 @@ class ComputerRuntime:
                 if not isinstance(exc, Exception):
                     raise
             finally:
-                result['remaining'] = self.remaining()
-                self._last = copy.deepcopy(result)
-                try:
-                    self.store.finish(result)
-                except BaseException:
-                    self.stop('Original terminal storage failed; no new input')
-                    raise
+                self._finish(result)
             return result, png
 
     def result(self, actor_id: str, identity: str) -> tuple[dict[str, Any], bytes | None]:
@@ -317,21 +339,36 @@ class ComputerRuntime:
     def _result(self, actor_id: str, identity: str) -> tuple[dict[str, Any], bytes | None]:
         request_identity(identity)
         value = self.store.operation(identity, actor_id)
-        for native_id,prior in self.store.native_records(identity):
-            collected = self.channel.collect(native_id)
-            if collected is not None:
-                reply, png = collected
-                metadata = self._capture(reply['frame'], png, actor_id,self.channel.timing(native_id).get('receipt_received_wall')) if reply['frame'] is not None and png is not None else None
-                if prior is None:
-                    self.store.native_result(native_id,reply,metadata['source_id'] if metadata else None,self.channel.timing(native_id))
-                elif prior['schema'] == 'computer-transport/2':
-                    self.store.add_collection(native_id, reply, metadata['source_id'] if metadata else None)
-                elif metadata:
-                    self.store.link_native_source(native_id,metadata['source_id'])
-                self.channel.release(native_id)
+        self._collect_native(value)
         value = self.store.operation(identity, actor_id)
-        png = self.source(value['source']['source_id'])[1] if value['source'] else None
+        if value['source'] is None:
+            return value, None
+        value['source'], png = self.source(value['source']['source_id'])
         return value, png
+
+    def _collect_native(self, value: dict[str, Any]) -> None:
+        identity = value['operation_id']
+        for native_id, prior in self.store.native_records(identity):
+            collected = self.channel.collect(native_id)
+            if collected is None:
+                continue
+            if prior is None:
+                reply, png = collected
+                timing = self.channel.timing(native_id)
+                metadata = (self._capture(reply['frame'], png, value, timing.get('receipt_received_wall'))
+                            if reply['frame'] is not None and png is not None else None)
+                self.store.record_collection(native_id, reply, metadata['source_id'] if metadata else None, timing)
+            self.channel.release(native_id)
+
+    def _finish(self, result: dict[str, Any], *, seal_actor: bool = False) -> None:
+        result['storage'] = self._storage.copy()
+        try:
+            result['settled_through'] = self.store.finish(result, seal_actor=seal_actor)
+            self.store.checkpoint_wal()
+        except BaseException:
+            self.stop('Original terminal storage failed; no new input')
+            raise
+        self._last = copy.deepcopy(result)
 
     def seal_actor(self, actor_id: str, identity: str, context_id: str, context_sha256: str) -> dict[str, Any]:
         request_identity(identity)
@@ -340,25 +377,24 @@ class ComputerRuntime:
             raise ControlError('Handoff context requires its original SHA256')
         with self.serial:
             self._guard(actor_id)
-            if self._last is not None and self._last['status'] in ('pending', 'partial', 'unknown'):
+            if not self.store.deliveries_settled():
                 raise ControlError('Unsettled input cannot become a handoff')
             now = time.time()
             issuance = dict(schema='player-handoff/1', operation_id=identity, session=self.session,
                 actor_id=actor_id, context_id=context_id, context_sha256=context_sha256,
                 sealed_wall=now, grants_authority=False)
-            result = dict(schema='computer-operation/1', operation_id=identity, session=self.session,
+            result = dict(schema=OPERATION_SCHEMA, operation_id=identity, session=self.session,
                 actor_id=actor_id, kind='handoff', status='sealed', created_wall=now,
-                deadline_monotonic=self.deadline, receipts=[], source=None, remaining=self.remaining(),
+                receipts=[], source=None, storage=self._storage.copy(),
                 reason='Actor sealed; successor requires actual host/MCP quiescence', handoff=issuance)
-            if not self.store.begin(result, None, 0):
+            seq = self.store.begin(result, None, 0, deadline=time.monotonic())
+            if seq is None:
                 return self.store.operation(identity, actor_id)
-            self._counts = self.store.counts()
-            result['remaining'] = self.remaining()
-            self.store.finish(result, seal_actor=True)
+            result['seq'] = seq
+            self._finish(result, seal_actor=True)
             with self._custody:
-                self._actors[actor_id]['stage'] = 'sealed'
-                self._handoffs[actor_id] = issuance
-            self._last = copy.deepcopy(result)
+                self._actors[actor_id] = 'sealed'
+                self._handoff_id = identity
             return result
 
     def confirm_quiescent(self, actor_id: str, identity: str, *, host_quiescent: bool) -> None:
@@ -366,17 +402,19 @@ class ComputerRuntime:
         with self.serial:
             if (not host_quiescent or not self.lease_healthy()
                     or self.actor_stage(actor_id) != 'sealed'
-                    or self._handoffs.get(actor_id, {}).get('operation_id') != identity):
+                    or self._handoff_id != identity):
                 raise ControlError('Original handoff/host quiescence does not permit succession')
             self.store.set_actor_stage(actor_id, 'quiescent')
             with self._custody:
-                if not self.lease_healthy() or self._actors[actor_id]['stage'] != 'sealed':
+                if not self.lease_healthy() or self._actors[actor_id] != 'sealed':
                     raise ControlError('Cancellation during quiescence prevents succession')
-                self._actors[actor_id]['stage'] = 'quiescent'
+                self._actors[actor_id] = 'quiescent'
 
-    def close(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
+    def close(self) -> dict[str, Any]:
         self.channel.close()
-        self.store.close()
+        with self.serial:
+            if not self._closed and self._last is not None:
+                self._collect_native(self._last)
+            seal = self.store.seal_and_close()
+            self._closed = True
+            return seal
