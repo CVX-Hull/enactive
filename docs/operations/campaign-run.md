@@ -518,9 +518,11 @@ unknown entry records native-channel EOF, none is partial, and native exited wit
 code 0 and no signals. The lock-captured userdir inventory must be nonempty and
 bound to the sealed custodian receipt.
 
-Create the first head from a retained predecessor, or use the same offline
-[conversion procedure](migration.md#convert-a-lineage-checkpoint) to upgrade
-its supporting contracts:
+Create the first head from a retained current-format predecessor, or relocate a
+current head after moving sealed roots
+([lineage checkpoint procedure](migration.md#convert-a-lineage-checkpoint); the
+command's existing old-format `campaign-run/15` conversion path is a non-conforming
+legacy cleanup gap under [S-MIGRATION](../standards/migration.md)):
 
 ```sh
 python -m tools.lineage_head convert --run .runtime/computer-sessions/PREDECESSOR \
