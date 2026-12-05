@@ -181,7 +181,10 @@ diagnostics are null on success.
 
 Explicit history calls use the [closed telemetry redaction](player-host-telemetry.md#telemetry)
 in the curator journal as well. Offline readers select any archived manifest
-through its exact indexed tuple. Live curator staging uses current evidence.
+through its exact indexed tuple. Live curator staging uses current evidence, though
+`harness/trace/projection.py` currently still consults `data/evaluation/archive-sessions.json`
+while validating manifests (including for current runs), so live curation is not yet
+isolated from the historical archive index under [S-MIGRATION](../standards/migration.md).
 
 The [curator window](../../harness/curator/window.py) exposes the directory name,
 world, lineage, admission and both diagnostics by sealed session ID through
