@@ -69,6 +69,7 @@ class World:
         self.reads: list[dict] = []
         self.clock = Clock()
         self.during = None
+        self.change_pages = 0  # committed amendment pages the reader has still to read, one per snapshot
 
     def play(self, actor: int, count: int) -> None:
         self.operations += [actor] * count
@@ -87,8 +88,9 @@ class World:
             run.append(op(seq, self.operations[seq - 1]))
         actor = int(run[0]['actor_id'][6:]) if run else None
         ended = bool(run) and (closed or actor in self.ended or any(a > actor for a in self.operations))
+        self.change_pages = max(0, self.change_pages - 1)
         return Reading(settled, settled, op(settled, self.operations[-1]) if settled else None, tuple(run), ended,
-                       .01, .005, .05)
+                       .01, .005, .05, changes_exhausted=self.change_pages == 0)
 
     def publish(self, window: Window, *, stamp: dict | None = None) -> str:
         version = f'v{len(self.tags)}'
@@ -651,6 +653,41 @@ def test_a_drain_reads_the_closed_store_through_the_settled_prefix_and_ends_drai
     assert set(drain) == {'state', 'target_settled_through', 'target_last_operation', 'deadline_wall', 'examined_ops',
                           'confirmed_covered_ops'}
     assert [r for r in world.reads if r['closed']][0]['upto'] == 70
+
+
+def test_a_drain_waits_for_the_change_cursor_after_the_op_cursor_reaches_its_target(world):
+    """Pass 4 R2 #10: the examined cursor reaching the target is not enough while committed amendment pages
+    remain; the runner keeps reading, one bounded page per poll, and ends `drained` only once they are read."""
+    world.play(1, 5)
+    run = world.directory.parent/'live'
+    run.mkdir()
+    runner = world.runner(run=run, drain_session='a' * 32)
+    world.outcomes = ['accepted']
+    write_request(world, 5, op(5))
+    assert runner.poll() and runner.cursor == 5          # the one window; the operations are all examined
+    world.change_pages = 3
+    for _ in range(2):
+        assert runner.poll() and runner.state != 'ended' and status(world)['drain']['state'] != 'drained'
+    assert not runner.poll() and runner.reason == 'drained'
+    assert len([r for r in world.reads if r['closed']]) == 4
+
+
+def test_a_live_reader_page_states_whether_its_change_cursor_reached_the_last_amendment(tmp_path):
+    from tests.test_trace_stores import Run
+
+    run = Run(tmp_path)
+    frames = [run.settle(frame=True)[2] for _ in range(3)]
+    for frame in frames:
+        run.evict(frame)
+    (tmp_path/'runner').mkdir()
+    reader = LiveReader(run.directory, tmp_path/'runner', Settings(trigger_steps=20, ceiling_steps=40, poll_seconds=15,
+                                                                    watch_seconds=60, change_page_limit=1))
+    try:
+        exhausted = [reader(0, 10).changes_exhausted for _ in range(4)]
+    finally:
+        reader.model.close()
+        run.store.connection.close()
+    assert exhausted == [False, False, True, True]
 
 
 def test_a_drain_at_a_thousand_actors_is_one_constant_size_request_and_a_bounded_run(world):

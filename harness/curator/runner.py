@@ -84,7 +84,8 @@ at or below `target_version` was confirmed (versions between that target and the
 **Drain** (`curator-drain-request/2`). A planned stop writes one settled prefix,
 `{settled_through, last_operation, drain_deadline_wall}`, whatever the number of actors; the runner reads
 the closed store page by page up to it (the read model must hold exactly that last operation), examines
-every operation through `settled_through`, and ends `drained`, or `deadline-reached`.
+every operation through `settled_through` and reads every committed amendment of that prefix (its change
+cursor exhausts the closed store's changes), and ends `drained`, or `deadline-reached`.
 """
 from __future__ import annotations
 
@@ -216,6 +217,9 @@ class Reading:
     staging_seconds: float = 0.0
     directory: Path | None = None
     verified_last: int | None = None
+    #: The reader's change cursor has caught up with every committed amendment of the settled prefix; a drain
+    #: ends only once this holds as well as the examined cursor reaching its target.
+    changes_exhausted: bool = True
 
 
 @dataclass(frozen=True)
@@ -264,7 +268,7 @@ class LiveReader:
         run = tuple(self.model.next_run(after, limit, upto))
         ended = bool(run) and self.model.actor_ended(run[0]['actor_id'])
         return Reading(position.settled_through, position.op_cursor, position.last_operation, run, ended,
-                       hold, transaction, time.monotonic() - started)
+                       hold, transaction, time.monotonic() - started, changes_exhausted=page.changes_exhausted)
 
     def stage(self, reading: Reading, window: Window, parent: Path) -> Reading:
         began = time.monotonic()
@@ -792,7 +796,9 @@ class Runner:
             shutil.rmtree(parent, ignore_errors=True)  # a staged window is never kept past its poll
 
     def _drained(self) -> bool:
-        return self.drain is not None and self.cursor >= self.drain['target']['settled_through']
+        """The drain target is examined and the closed-store read has every committed amendment of it."""
+        return (self.drain is not None and self.cursor >= self.drain['target']['settled_through']
+                and self.last is not None and self.last.changes_exhausted)
 
     def _poll(self, parent: Path) -> bool:
         began = self.clock.time()

@@ -6,17 +6,19 @@ contract, not any game reader.
 """
 from __future__ import annotations
 
+from contextlib import closing
 from functools import partial
 import json
 import hashlib
 from pathlib import Path
+import sqlite3
 import time
 
 import pytest
 from starlette.testclient import TestClient as StarletteTestClient
 
 from harness.evaluation.core.pipeline import evaluate
-from harness.evaluation.core.records import CORE_VERSION, open_readonly, read_metadata
+from harness.evaluation.core.records import CORE_VERSION, EvaluationError, open_readonly, read_metadata
 from harness.evaluation.core.sources import MANIFEST_SCHEMA, MAX_JSON_FILE_BYTES, RECEIPT_SCHEMA
 from harness.player.contracts import PlayerError
 from harness.player.knowledge import Knowledge
@@ -339,6 +341,74 @@ def test_steps_state_typed_frame_availability_and_amend_a_frame_evicted_after_it
     for bad in ('after=-1', 'limit=0'):
         assert client.get(f'{url}/frame-amendments?{bad}').status_code == 400
     run.store.close()
+
+
+class _AmendDuringRead:
+    """A record connection that commits one eviction amendment, through a separate writer, right after the read
+    whose SQL contains `trigger`: the moment a live pass may commit between two reads of one page."""
+
+    def __init__(self, connection, path, source_id, trigger):
+        self.connection, self.path, self.source_id, self.trigger, self.fired = connection, path, source_id, trigger, False
+        self.statements = []
+
+    def execute(self, sql, *args):
+        self.statements.append(sql)
+        cursor = self.connection.execute(sql, *args)
+        if self.trigger in sql and not self.fired:
+            self.fired = True
+            rows = cursor.fetchall()
+            from harness.evaluation.core.records import RecordWriter
+            with RecordWriter.open(self.path) as writer, writer.transaction():
+                assert writer.amend_evicted([self.source_id]) == 1
+            return _Rows(rows)
+        return cursor
+
+    def __getattr__(self, name):
+        return getattr(self.connection, name)
+
+
+class _Rows:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def fetchall(self):
+        return self.rows
+
+    def fetchone(self):
+        return self.rows[0] if self.rows else None
+
+
+@pytest.mark.parametrize('route', ['steps', 'frame-amendments'])
+def test_a_page_and_its_amendment_cursor_come_from_one_snapshot_of_the_record(tmp_path, route):
+    """Pass 4 R2 #6: an eviction committed between a page's rows and its `amended_through` would be marked as read
+    by the page that never saw it, and missed for good. Both are read in one transaction: the page states the cursor
+    its own rows hold, and the next `frame-amendments` read delivers the eviction."""
+    from harness.viewer import views
+    from tests.test_evaluation_core import long_live_run
+    run, _ = long_live_run(tmp_path / 'runs' / 'live', 6)
+    root = tmp_path / 'root'
+    path = evaluate(run.directory, FakeBinding(), root, created_wall=1.0, state='live')
+    catalog = Catalog(root, (tmp_path / 'runs',), data_dir=data_directory(tmp_path))
+    info = catalog.find(SESSION)
+    connection = catalog.connect(info)
+    try:
+        first = views.steps(connection, 0, 100)['items'][0]
+        trigger = 'FROM steps s' if route == 'steps' else 'SELECT frame_amended FROM steps'
+        racing = _AmendDuringRead(connection, path, first['source_id'], trigger)
+        page = views.steps(racing, 0, 100) if route == 'steps' else views.frame_amendments(racing, 0, 100)
+        assert racing.fired and page['amended_through'] == 0          # the page's own state, not the later commit
+        if route == 'steps':
+            assert page['items'][0]['frame_availability'] == 'retained' and page['total'] == 6
+            # Pass 4 R2 #9: the extent is the record's metadata, never a count or scan of the steps table.
+            assert (page['first_seq'], page['last_seq']) == (1, 6)
+            assert not any('COUNT(' in sql or 'MIN(seq)' in sql or 'MAX(seq)' in sql for sql in racing.statements)
+        else:
+            assert page['items'] == [] and page['next'] is None
+        later = views.frame_amendments(connection, page['amended_through'], 100)
+        assert later['items'] == [dict(amended=1, seq=first['seq'], source_id=first['source_id'], frame_availability='evicted')]
+    finally:
+        connection.close()
+        run.store.close()
 
 
 def test_limits_and_cursors_are_validated_and_paging_is_complete(archive):
@@ -780,6 +850,81 @@ def test_the_live_loop_never_overwrites_a_final_store_an_operator_wrote(tmp_path
     meta = read_metadata(connection)
     connection.close()
     assert meta['state'] == 'final' and meta['inputs']
+
+
+def test_a_transient_failure_after_an_eviction_keeps_the_live_record_and_retries_from_its_cursors(tmp_path, monkeypatch):
+    """Pass 4 R2 #2: a live pass that fails to read its sources just now (here a timeout) leaves the live record
+    as it was. The readings of a frame evicted since it was recorded live only in that record; the next tick
+    continues from both committed cursors and never rebuilds it."""
+    from harness.evaluation.core import pipeline
+    from harness.evaluation.core.records import read_steps
+    from tests.test_evaluation_core import long_live_run
+
+    run, _ = long_live_run(tmp_path / 'run', 6)
+    root = tmp_path / 'root'
+    evaluator = LiveEvaluator(run.directory, root, FakeBinding())
+    evaluator.tick()
+    path = evaluator.record()
+
+    def recorded():
+        connection = open_readonly(path)
+        try:
+            steps = read_steps(connection)
+            return ({s.seq: s.source_id for s in steps}, read_metadata(connection))
+        finally:
+            connection.close()
+
+    before, meta = recorded()
+    assert evaluator.status['last_seq'] == 6 and len(before) == 6
+    free = iter([0])
+    assert run.store.evict_oldest_unpinned(BASE + 10**6, needed_bytes=1, max_batch=1,
+                                           free_bytes_fn=lambda _path: next(free, 10**12))['evicted_count'] == 1
+    real = pipeline.read_run
+    failures = iter([EvaluationError('the store did not answer within its read timeout')])
+
+    def flaky(*args, **kwargs):
+        failure = next(failures, None)
+        if failure is not None:
+            raise failure
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(pipeline, 'read_run', flaky)
+    evaluator.tick()
+    assert 'read timeout' in evaluator.status['error'] and evaluator.status['passes'] == 1
+    after, kept = recorded()
+    assert after == before and (kept['last_seq'], kept['change_cursor']) == (meta['last_seq'], meta['change_cursor'])
+    assert kept['created_wall'] == meta['created_wall']                    # the same record, never a rebuilt one
+    evaluator.tick()
+    assert evaluator.status['error'] is None and evaluator.status['passes'] == 2
+    final, advanced = recorded()
+    assert final == before and advanced['change_cursor'] > meta['change_cursor'] and advanced['created_wall'] == meta['created_wall']
+    run.store.close()
+
+
+def test_an_incompatible_live_record_is_rebuilt_but_a_locked_one_is_kept(tmp_path):
+    from harness.evaluation.core.records import RecordIncompatible
+    run_dir = pause_run(tmp_path / 'run', 'clear')
+    evaluator = LiveEvaluator(run_dir, tmp_path / 'root', FakeBinding())
+    evaluator.tick()
+    path = evaluator.record()
+    with closing(sqlite3.connect(path)) as db:
+        db.execute('PRAGMA user_version=99')
+        db.commit()
+    with pytest.raises(RecordIncompatible):
+        open_readonly(path)
+    evaluator.tick()
+    with closing(open_readonly(path)) as rebuilt:
+        assert evaluator.status['error'] is None and rebuilt.execute('PRAGMA user_version').fetchone()[0] != 99
+    before = path.read_bytes()
+    locker = sqlite3.connect(path, isolation_level=None)
+    locker.execute('PRAGMA locking_mode=EXCLUSIVE')
+    locker.execute('BEGIN EXCLUSIVE')
+    try:
+        evaluator.tick()
+    finally:
+        locker.execute('ROLLBACK')
+        locker.close()
+    assert evaluator.status['error'] is not None and path.read_bytes() == before
 
 
 def test_a_failed_pass_is_reported_and_retried(tmp_path):
@@ -1228,17 +1373,25 @@ def mission_version(number: int) -> dict:
     return delivered_document(f'v{number}', articles, facts, frame_clocks=clocks)
 
 
+def host_summary(session_id: str, amount: str | None, **extra) -> dict:
+    """A session summary of the shape the current curator host writes when a session ends (`runtime.run_one`): its
+    request count, the host-reported cost of its completed requests and the host's recorded end."""
+    return dict(dict(schema='curator-shadow/2', kind='session', session_id=session_id, session_kind='admission', run_state='completed',
+        session_state='sealed', started_wall=BASE + 2, wall_seconds=3.5, requested_service_tier='flex', applied_service_tiers=['flex'],
+        requests=2, tokens=dict(prompt=100, completion=10, cached=0, cache_write=0, reasoning=0),
+        host_reported_cost_usd=amount, tool_calls=dict(count=1, failed=0, by_name={'search': 1}, bytes=10),
+        host_end=dict(reason='completed', ok=True), broker_refusals=[], model_status=[200], verdicts=[],
+        drafts=dict(created=[], renewed=[], refused=[])), **extra)
+
+
 def curator_files(directory: Path) -> Path:
     root = directory / 'curator-runner'
     sessions = root / 'sessions' / 'admission-a'
-    close = dict(schema='curator-proxy-close/1', settled=True, unsettled_requests=0, pending_reserved_usd='0', spent_snapshot_usd='0.12685395',
-        revoked=False, breaches=0, receipt_error=None)
-    ledger = [dict(charged='0.0058805', status=200), dict(charged='0.03876075', status=200)]
-    for name, document, rows in (('w1', close, ledger), ('w2', dict(close, spent_snapshot_usd='1.5'), []), ('w3', None, ledger)):
+    # Two ended sessions as `tools/curator_host/runtime.py` writes them, and one whose host has not yet written its summary.
+    for name, amount in (('w1', '0.12685395'), ('w2', '1.5'), ('w3', None)):
         (sessions / name).mkdir(parents=True)
-        if document is not None:
-            (sessions / name / 'proxy-close.json').write_text(json.dumps(document))
-        (sessions / name / 'proxy-ledger.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
+        if amount is not None:
+            (sessions / name / 'summary.json').write_text(json.dumps(host_summary(f'session-{name}', amount)))
     delivered = root / 'delivered'
     delivered.mkdir()
     for number in (2, 10, 1):
@@ -1510,12 +1663,10 @@ def test_symlinked_knowledge_and_curator_files_are_never_followed(mission, tmp_p
     relinked(root / 'delivered', tmp_path / 'delivered')
     assert versions() == {'initial': 'unreadable'}
     sessions = root / 'sessions' / 'admission-a'
-    relinked(sessions / 'w2' / 'proxy-close.json', tmp_path / 'close')
-    assert (spend()['sessions_settled'], spend()['spent_usd'], spend()['spend_complete']) == (1, '0.1714952', False)
-    relinked(sessions / 'w3' / 'proxy-ledger.jsonl', tmp_path / 'ledger')
-    assert spend()['spent_usd'] == '0.12685395'
+    relinked(sessions / 'w2' / 'summary.json', tmp_path / 'summary')
+    assert (spend()['sessions_settled'], spend()['spent_usd'], spend()['spend_complete']) == (1, '0.12685395', False)
     relinked(sessions / 'w1', tmp_path / 'w1')          # a session the viewer cannot look into is still one of them
-    assert (spend()['sessions_total'], spend()['sessions_settled'], spend()['spent_usd']) == (3, 0, '0')
+    assert (spend()['sessions_total'], spend()['sessions_settled'], spend()['spent_usd']) == (3, 0, None)
     relinked(sessions, tmp_path / 'group')
     assert spend() is None
 
@@ -1546,40 +1697,60 @@ def test_a_trace_states_no_price_or_endpoint_it_does_not_record(archive):
 def test_curator_spend_is_exact_and_complete_only_when_every_session_settled(mission):
     client, _, root, _ = mission
     get = lambda: client.get('/api/view/run/mission/summary').json()['curator_spend']
-    assert get() == dict(ingestion_usd=None, hygiene_usd=None, hygiene_share=None, ingestion_sessions=0, hygiene_sessions=0, hygiene_failed=0, applied_tiers={}, deferrals=None, deferrals_complete=False, sessions_total=3, sessions_settled=2, sessions_unsettled=1, spent_usd='1.6714952', unsettled_requests=0, spend_complete=False)
+    base = dict(ingestion_usd='1.62685395', hygiene_usd=None, hygiene_share=None, ingestion_sessions=2, hygiene_sessions=0, hygiene_failed=0,
+                applied_tiers={'flex': 2}, deferrals=0, deferrals_complete=False, sessions_total=3, sessions_settled=2, sessions_unsettled=1,
+                spent_usd='1.62685395', spend_complete=False)
+    assert get() == base                    # w3's host has not written its summary, so its spend is not yet known
     session = root / 'sessions' / 'admission-a' / 'w3'
-    with (session / 'proxy-ledger.jsonl').open('a') as stream:
-        stream.write(json.dumps(dict(charged=None, usage_missing=True)) + '\n{"charged":"9')     # an unpriced row, and one being written
-    assert (get()['spent_usd'], get()['unsettled_requests']) == ('1.6714952', 1)
-    close = json.loads((session.parent / 'w2' / 'proxy-close.json').read_text())
-    for damage in (dict(close, schema='curator-proxy-close/2'), dict(close, spent_snapshot_usd=-1), dict(close, settled='yes'), dict(close, unsettled_requests=-1), []):
-        (session / 'proxy-close.json').write_text(json.dumps(damage))
-        assert get()['sessions_settled'] == 2 and get()['spent_usd'] == '1.6714952', damage
-    (session / 'proxy-close.json').write_text(json.dumps(dict(close, settled=False, unsettled_requests=2, spent_snapshot_usd='0.25')))
-    assert get() == dict(ingestion_usd=None, hygiene_usd=None, hygiene_share=None, ingestion_sessions=0, hygiene_sessions=0, hygiene_failed=0, applied_tiers={}, deferrals=None, deferrals_complete=False, sessions_total=3, sessions_settled=2, sessions_unsettled=1, spent_usd='1.87685395', unsettled_requests=2, spend_complete=False)
-    (session / 'proxy-close.json').write_text(json.dumps(dict(close, spent_snapshot_usd='0')))
-    assert get() == dict(ingestion_usd=None, hygiene_usd=None, hygiene_share=None, ingestion_sessions=0, hygiene_sessions=0, hygiene_failed=0, applied_tiers={}, deferrals=None, deferrals_complete=False, sessions_total=3, sessions_settled=3, sessions_unsettled=0, spent_usd='1.62685395', unsettled_requests=0, spend_complete=True)
+    for retired in ('proxy-close.json', 'proxy-ledger.jsonl', 'proxy-start.json'):     # files no current writer produces
+        (session / retired).write_text(json.dumps(dict(schema='curator-proxy-close/1', settled=True, unsettled_requests=0,
+                                                       spent_snapshot_usd='9', charged='9', cap_usd='9')) + '\n')
+    assert get() == base
+    for damage in (dict(host_end=None), dict(host_reported_cost_usd=None), dict(host_reported_cost_usd='-1'), dict(host_reported_cost_usd='NaN')):
+        (session / 'summary.json').write_text(json.dumps(host_summary('session-w3', '0.25', **damage)))
+        assert get()['sessions_settled'] == 2 and get()['spend_complete'] is False, damage
+    (session / 'summary.json').write_text(json.dumps(host_summary('session-w3', None, requests=0, host_end=None)))
+    assert (get()['sessions_settled'], get()['spent_usd'], get()['spend_complete']) == (3, '1.62685395', True)   # started nothing: a measured zero
+    (session / 'summary.json').write_text(json.dumps(host_summary('session-w3', '0.25')))
+    assert get() == dict(base, ingestion_usd='1.87685395', ingestion_sessions=3, applied_tiers={'flex': 3}, deferrals=0, deferrals_complete=True, hygiene_share=0.0,
+                         sessions_settled=3, sessions_unsettled=0, spent_usd='1.87685395', spend_complete=True)
+
+
+def test_curator_spend_reads_the_current_host_summary_not_the_retired_proxy_close(mission):
+    """Pass 2 R2 #5: a session summary as `tools/curator_host/runtime.py` writes it states its spend in
+    `host_reported_cost_usd` and has no `proxy-close.json`; the viewer counts it as `$0.01`, settled."""
+    client, _, root, _ = mission
+    group = root / 'sessions' / 'admission-a'
+    for name in ('w1', 'w2', 'w3'):
+        for path in (group / name).iterdir():
+            path.unlink()
+        (group / name).rmdir()
+    session = group / '001-1-2-0123abcd'
+    session.mkdir()
+    (session / 'summary.json').write_text(json.dumps(host_summary('session-current', '0.01')))
+    url = '/api/view/run/mission'
+    [row] = client.get(f'{url}/curator').json()['sessions']
+    assert (row['cost_usd'], row['settled'], row['summary_present']) == ('0.01', True, True)
+    spend = client.get(f'{url}/summary').json()['curator_spend']
+    assert (spend['spent_usd'], spend['sessions_settled'], spend['spend_complete']) == ('0.01', 1, True)
+    detail = client.get(f'{url}/curator/session/session-current').json()
+    assert set(detail) == {'schema', 'session'} and detail['session']['broker_refusals'] == []
+    assert not {'proxy', 'cap_usd', 'unsettled_requests'} & set(detail['session'])
 
 
 def test_curator_spend_is_unknown_and_never_zero_where_nothing_can_be_read(mission):
     client, _, root, _ = mission
     get = lambda: client.get('/api/view/run/mission/summary').json()['curator_spend']
     sessions = root / 'sessions' / 'admission-a'
-    ledger = sessions / 'w3' / 'proxy-ledger.jsonl'
-    ledger.unlink()
-    ledger.mkdir()                                           # not a regular file
-    assert (get()['spent_usd'], get()['spend_complete']) == ('1.62685395', False)      # what the other two state
-    ledger.rmdir()                                           # and a ledger that is not there states nothing either
-    assert (get()['spent_usd'], get()['spend_complete']) == ('1.62685395', False)
-    for name in ('w1', 'w2'):
-        for path in (sessions / name).iterdir():
-            path.unlink()
-    assert get() == dict(ingestion_usd=None, hygiene_usd=None, hygiene_share=None, ingestion_sessions=0, hygiene_sessions=0, hygiene_failed=0, applied_tiers={}, deferrals=None, deferrals_complete=False, sessions_total=3, sessions_settled=0, sessions_unsettled=3, spent_usd=None, unsettled_requests=0, spend_complete=False)
+    summary = sessions / 'w1' / 'summary.json'
+    summary.unlink()
+    summary.mkdir()                                          # not a regular file
+    assert (get()['spent_usd'], get()['sessions_settled'], get()['spend_complete']) == ('1.5', 1, False)      # what the other states
+    summary.rmdir()
+    (sessions / 'w2' / 'summary.json').unlink()
+    assert get() == dict(ingestion_usd=None, hygiene_usd=None, hygiene_share=None, ingestion_sessions=0, hygiene_sessions=0, hygiene_failed=0, applied_tiers={}, deferrals=None, deferrals_complete=False, sessions_total=3, sessions_settled=0, sessions_unsettled=3, spent_usd=None, spend_complete=False)
     spend = client.get('/api/view/run/mission/telemetry').json()['spend']
     assert spend['curator_spent_usd'] is None and spend['curator_spend_complete'] is False
-    ledger.touch()                                           # an empty ledger is a measured zero
-    assert get()['spent_usd'] == '0'
-    ledger.unlink()
     for name in ('w1', 'w2', 'w3'):
         (sessions / name).rmdir()
     assert get() is None                                     # no session directory: no curator figure at all
@@ -1927,7 +2098,7 @@ def test_telemetry_series_marks_cuts_at_their_requests_and_keeps_both_costs(miss
     assert [(c['outcome'], c['request_id'], c['index'], c['seq']) for c in body['cuts']] == [('held_back', 'request-2', 1, 1), ('applied', 'request-3', 2, 2)]
     assert body['response_by_endpoint'] == {'Endpoint A': 3, 'Endpoint B': 1}
     assert body['spend'] == dict(player_reported_usd='0.0082000005', player_estimated_usd=pytest.approx(0.0082000005), spend_complete=True,
-        missing_usage=0, curator_spent_usd='1.6714952', curator_spend_complete=False, curator_sessions_settled=2,
+        missing_usage=0, curator_spent_usd='1.62685395', curator_spend_complete=False, curator_sessions_settled=2,
         curator_sessions_total=3, player_reported_cost_usd='0.0082000005', reflection_reported_cost_usd=None)
 
 
@@ -2347,7 +2518,7 @@ def test_context_and_knowledge_routes_reject_symlinked_host_trace(mission, tmp_p
     assert kb_resp.status_code == 404 and kb_resp.json()['error'] == 'host_unavailable'
 
 
-def test_malformed_only_curator_ledger_is_unavailable_not_zero(mission):
+def test_malformed_only_curator_summary_is_unavailable_not_zero(mission):
     import shutil
     client, directory, _, _ = mission
     sessions = directory / 'curator-runner' / 'sessions' / 'admission-a'
@@ -2355,9 +2526,9 @@ def test_malformed_only_curator_ledger_is_unavailable_not_zero(mission):
         shutil.rmtree(existing)
     bad = sessions / '001-1-2-bad'
     bad.mkdir()
-    (bad / 'proxy-ledger.jsonl').write_text('{not valid json\n')
+    (bad / 'summary.json').write_text('{not valid json\n')
     cs = client.get('/api/view/run/mission/summary').json()['curator_spend']
-    assert cs is not None and cs['spent_usd'] is None and cs['unsettled_requests'] == 1 and cs['spend_complete'] is False
+    assert cs is not None and cs['spent_usd'] is None and cs['sessions_settled'] == 0 and cs['spend_complete'] is False
 
 
 def test_a_settled_actor_whose_request_has_no_usage_marks_the_spend_incomplete(mission):
@@ -2849,16 +3020,14 @@ def test_v4_run_curator_filters_lineage_and_withholds_unlisted_session_fields(mi
     hidden = '/Users/private/record.json'
     summary = dict(schema='curator-shadow/2', kind='session', session_id='session-a', session_kind='admission',
         record=hidden, run_state=f'error: {hidden}', started_wall=BASE + 2, wall_seconds=1, session_state='sealed',
-        applied_service_tiers=['priority'], cap_usd='2.50', tokens=dict(prompt=100), tool_calls=dict(count=2),
+        applied_service_tiers=['priority'], tokens=dict(prompt=100), tool_calls=dict(count=2),
         sandbox=dict(stopped=None, returncode=0), errors=[hidden, 'visible-error'], refused=['safe refusal'],
-        verdicts=[dict(status='published', diagnostics=[hidden, 'safe verdict'])],
-        drafts=dict(created=['draft-own']), proxy=dict(settled=True, private=hidden))
+        verdicts=[dict(status='published', diagnostics=[hidden, 'safe verdict'])], requests=1,
+        host_reported_cost_usd='0.12685395', host_end=dict(reason='completed', ok=True), broker_refusals=[hidden, 'concurrency-limit'],
+        drafts=dict(created=['draft-own']))
     (first / 'summary.json').write_text(json.dumps(summary))
     (hygiene / 'summary.json').write_text(json.dumps(dict(summary, session_kind='hygiene', session_id='session-hygiene',
-        started_wall=BASE + 4, deferrals=2, applied_service_tiers=['flex'])))
-    ledger = dict(ts=BASE, model=hidden, status=200, charged='0.01', applied_service_tier='priority', record=hidden,
-                  tokens=dict(prompt=4, internal=hidden))
-    (first / 'proxy-ledger.jsonl').write_text((json.dumps(ledger) + '\n') * (LIST_LIMIT + 3) + '{partial')
+        started_wall=BASE + 4, deferrals=2, applied_service_tiers=['flex'], host_reported_cost_usd='1.5')))
     (root / 'status.json').write_text(json.dumps(runner_status(session='mission', state='in-session',
         hygiene=dict(state='running', last_version=1, pending_count=0), rate_breaker=dict(state='half_open', failures=1, open_until_wall=None))))
     gate = tmp_path / 'gate.jsonl'
@@ -2916,8 +3085,7 @@ def test_v4_run_curator_filters_lineage_and_withholds_unlisted_session_fields(mi
         assert hidden not in response.text and '"record"' not in response.text
         assert detail['session']['tokens']['prompt'] == 100 and detail['session']['errors'] == ['visible-error']
         assert detail['session']['verdicts'][0]['diagnostics'] == ['safe verdict']
-        assert (detail['ledger_total'], detail['ledger_omitted'], len(detail['ledger'])) == (LIST_LIMIT + 3, 3, LIST_LIMIT)
-        assert detail['ledger'][0]['tokens']['prompt'] == 4 and detail['ledger'][0]['model'] is None
+        assert detail['session']['broker_refusals'] == ['concurrency-limit'] and 'ledger' not in detail
     for value in ('bad%2Fname', 'bad%5Cname', 'x' * (ID_LIMIT + 1)):
         assert client.get(f'{url}/curator/session/{value}').json()['error'] == 'bad_session_id'
     assert client.get(f'{url}/curator/session/no-such').json()['error'] == 'unknown_curator_session'
@@ -2927,27 +3095,21 @@ def test_v4_run_curator_filters_lineage_and_withholds_unlisted_session_fields(mi
     empty = client.get(f'{url}/curator').json()
     assert empty['gate_verdicts']['items'] == empty['drafts']['items'] == []
     assert empty['gate_verdicts']['total_lineage'] == empty['drafts']['total_lineage'] == 3
-    relinked(first / 'proxy-ledger.jsonl', directory / 'outside-ledger')
-    assert client.get(f'{url}/curator/session/w1').json()['ledger_total'] == 0
+    (first / 'summary.json').write_text(json.dumps(summary))
+    relinked(first / 'summary.json', directory / 'outside-summary')
+    assert client.get(f'{url}/curator/session/w1').json()['session']['summary_present'] is False
 
 
-def test_curator_projects_escalated_tiers_and_the_sse_release_receipt(mission):
+def test_curator_projects_escalated_tiers_and_the_recorded_flex_error(mission):
     client, _, root, _ = mission
     window = root/'sessions'/'admission-a'/'w1'
-    (window/'summary.json').write_text(json.dumps(dict(
-        session_id='escalated-window', session_kind='admission', requested_service_tier='default',
-        applied_service_tiers=['default'], escalation_reason='consecutive-flex-deferrals',
-        cost_usd='0', proxy=dict(settled=True))))
+    (window/'summary.json').write_text(json.dumps(host_summary('escalated-window', '0', requested_service_tier='default',
+        applied_service_tiers=['default'], escalation_reason='consecutive-flex-deferrals')))
     deferred = root/'sessions'/'admission-a'/'w2'
-    (deferred/'summary.json').write_text(json.dumps(dict(
-        session_id='flex-window', session_kind='admission', requested_service_tier='flex',
+    error = dict(error=dict(code=429, metadata=dict(error_type='rate_limit_exceeded'), message='private diagnostic'))
+    (deferred/'summary.json').write_text(json.dumps(host_summary('flex-window', None, requested_service_tier='flex',
         applied_service_tiers=[], escalation_reason=None, host_end=dict(reason='flex-capacity-deferred', ok=False),
-        cost_usd='0', proxy=dict(settled=True))))
-    (deferred/'proxy-ledger.jsonl').write_text(json.dumps(dict(
-        status=200, reserved='0.125', charged='0', requested_service_tier='flex', applied_service_tier=None,
-        usage_missing=True, provider_refused=True, breach=False,
-        response_error=dict(kind='provider-error-event', error_code=429, error_type='rate_limit_exceeded',
-                            message='private diagnostic'))) + '\n')
+        requests=0, errors=[error], model_status=[429])))
     url = '/api/view/run/mission/curator'
     sessions = {row['id']: row for row in client.get(url).json()['sessions']}
     expected = dict(requested_service_tier='default', applied_service_tiers=['default'],
@@ -2960,27 +3122,19 @@ def test_curator_projects_escalated_tiers_and_the_sse_release_receipt(mission):
     assert response.status_code == 200 and 'private diagnostic' not in response.text
     assert data['session']['requested_service_tier'] == 'flex' and data['session']['escalation_reason'] is None
     assert data['session']['applied_service_tiers'] == [] and data['session']['flex_deferred'] is True
-    assert data['session']['proxy']['http_responses'] == {'200': 1}
-    assert data['session']['proxy']['charged_usd'] == '0'
-    [row] = data['ledger']
-    assert row['status'] == 200 and row['charged'] == '0' and row['reserved'] == '0.125'
-    assert row['provider_refused'] and row['usage_missing'] and row['service_tier'] == 'flex'
-    assert row['response_error'] == dict(code=429, type='rate_limit_exceeded')
+    assert (data['session']['cost_usd'], data['session']['settled'], data['session']['model_status']) == ('0', True, [429])
+    assert data['session']['response_errors'] == [dict(code=429, type='rate_limit_exceeded')]
 
 
-def test_session_summaries_and_ledger_survive_missing_curator_status_and_operator_sources(mission):
+def test_session_summaries_survive_missing_curator_status_and_operator_sources(mission):
     client, _, root, _ = mission
     group = root / 'sessions' / 'admission-a'
     window = group / 'w1'
-    (window / 'summary.json').write_text(json.dumps(dict(schema='curator-shadow/2', session_kind='admission',
+    (window / 'summary.json').write_text(json.dumps(host_summary('session-w1', '0.01',
         published_after='v2', verdicts=[dict(operation='submission', status='published', version='v2', submission='passage')],
-        drafts=dict(created=['draft-passage']), proxy=dict(settled=True, pending_reserved_usd='0'))))
+        drafts=dict(created=['draft-passage']))))
     interrupted = group / '002-166-205-0123abcd'
     interrupted.mkdir()
-    (interrupted / 'proxy-ledger.jsonl').write_text(''.join(json.dumps(dict(time=BASE + i, model='fixture/curator-model',
-        status=200, charged='0.005', requested_service_tier='flex', applied_service_tier='flex')) + '\n' for i in range(8)))
-    (interrupted / 'proxy-close.json').write_text(json.dumps(dict(schema='curator-proxy-close/1',
-        spent_snapshot_usd='0.04', settled=False, unsettled_requests=1, pending_reserved_usd='0')))
     url = '/api/view/run/mission/curator'
     body = client.get(url).json()
     assert body['session_verdicts'] == 1 and body['session_drafts'] == dict(created=1, renewed=0, refused=0)
@@ -2988,15 +3142,11 @@ def test_session_summaries_and_ledger_survive_missing_curator_status_and_operato
     assert body['spend']['hygiene_sessions'] == 0 and body['spend']['hygiene_share'] is None
     detail = client.get(f'{url}/session/{interrupted.name}').json()
     session = detail['session']
-    assert session['session_kind'] == 'admission' and session['model_status'] == [200]
-    assert session['proxy']['http_responses'] == {'200': 8} and session['proxy']['entries'] == 8
-    assert session['proxy']['charged_usd'] == '0.04' and session['proxy']['pending_reserved_usd'] == '0'
-    assert session['unsettled_requests'] == 1 and session['settled'] is False
-    assert detail['ledger_total'] == 8
-    assert all(r['model'] == 'fixture/curator-model' and r['status'] == 200 and r['latency_ms'] is None for r in detail['ledger'])
+    assert session['session_kind'] == 'admission' and session['model_status'] == [] and session['summary_present'] is False
+    assert session['cost_usd'] is None and session['settled'] is False
     published = client.get(f'{url}/session/w1').json()['session']
     assert published['verdicts'][0]['version'] == published['published_after'] == 'v2'
-    assert published['drafts']['created'] == ['draft-passage'] and published['proxy']['pending_reserved_usd'] == '0'
+    assert published['drafts']['created'] == ['draft-passage'] and (published['cost_usd'], published['settled']) == ('0.01', True)
     interrupted.rename(group / 'hygiene-0123abcd')
     updated = client.get(url).json()
     assert updated['spend']['hygiene_sessions'] == 1
@@ -3058,13 +3208,6 @@ def test_curator_deferral_is_not_a_hygiene_failure_and_stream_error_is_visible(m
     (first / 'summary.json').write_text(json.dumps(dict(deferred, errors=[sse, {'error': error}])))
     (second / 'summary.json').write_text(json.dumps(dict(deferred, sandbox={}, host_end=dict(reason='provider-error', ok=False))))
     (third / 'summary.json').write_text(json.dumps(dict(deferred, verdicts=[dict(status='unknown')])))
-    records = [
-        dict(status=200, response_error=dict(kind='provider-error-event', error_code=429, error_type='rate_limit_exceeded')),
-        dict(status=200, error={'error': error}),
-        dict(status=200, error=sse),
-        dict(status=200, response_error=dict(error_code=True, error_type='/private/path')),
-    ]
-    (first / 'proxy-ledger.jsonl').write_text(''.join(json.dumps(record) + '\n' for record in records))
     (root / 'status.json').write_text(json.dumps(runner_status(session='mission', state='stopped', unexamined_ops=2 * (LIST_LIMIT + 1),
         rate_breaker=dict(state='open', failures=3, open_until_wall=BASE + 99))))
     base = '/api/view/run/mission/curator'
@@ -3081,8 +3224,6 @@ def test_curator_deferral_is_not_a_hygiene_failure_and_stream_error_is_visible(m
     data = detail.json()
     classification = dict(code=429, type='rate_limit_exceeded')
     assert data['session']['errors'] == [] and data['session']['response_errors'] == [classification, classification]
-    assert [row['status'] for row in data['ledger']] == [200] * 4
-    assert [row['response_error'] for row in data['ledger']] == [classification] * 3 + [None]
 
 
 def test_v4_primary_review_regressions_retry_join_settled_wait_and_foreign_status(tmp_path):
@@ -3576,6 +3717,21 @@ def test_live_board_commit_response_stays_far_below_the_gateway_cap_and_pages_wi
     assert client.get('/api/view/run/long/working-state?commit_limit=0').status_code == 400
     assert client.get('/api/view/run/long/working-state?commit_after=-1').status_code == 400
     assert client.get('/api/view/run/long/working-state?actor_limit=x').status_code == 400
+    # Pass 4 R2 #9: the page at a playhead outside page 0 ends at its last commit, from the index built once (never
+    # sorted again per request), and reads only that page's bytes.
+    ordered = []
+    monkeypatch.setattr(working_state, '_mark_order', lambda mark: ordered.append(mark) or (mark.wall, mark.line))
+    verified.clear()
+    at = client.get(f'/api/view/run/long/working-state?before_wall={BASE + 10 + 50 / 100}').json()
+    assert [row['version'] for row in at['commits']['statuses']] == list(range(27, 51)) and verified == list(range(27, 51))
+    assert [row['commit']['version'] for row in at['snapshots'] if row['source'] == 'commit'][-1] == 50
+    assert (at['commits']['previous'], at['commits']['next']) == (2, 50) and ordered == []
+    early = client.get(f'/api/view/run/long/working-state?before_wall={BASE + 10 + 3 / 100}').json()
+    assert [row['version'] for row in early['commits']['statuses']] == [1, 2, 3]
+    before_any = client.get('/api/view/run/long/working-state?before_wall=1').json()['commits']
+    assert (before_any['statuses'], before_any['total']) == ([], total)       # a playhead before every commit shows none
+    for bad in ('x', '-1', 'nan', 'inf'):
+        assert client.get(f'/api/view/run/long/working-state?before_wall={bad}').status_code == 400
 
 
 def test_working_state_response_is_trimmed_by_serialized_bytes(tmp_path, monkeypatch):

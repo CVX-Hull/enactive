@@ -369,7 +369,7 @@ def test_record_follows_the_contract_tables(tmp_path):
     assert tables['host_traces'] == ['directory', 'actor', 'offset', 'line', 'count', 'closed']
     assert tables['host_events'] == ['actor', 'offset', 'line', 'type', 'wall', 'monotonic_ms', 'fields']
     assert tables['host_purposes'] == ['directory', 'request_id', 'purpose']
-    assert connection.execute('PRAGMA user_version').fetchone()[0] == STORAGE_VERSION == 3
+    assert connection.execute('PRAGMA user_version').fetchone()[0] == STORAGE_VERSION == 4
     assert tables['readings'] == ['seq', 'reader', 'reader_version', 'value', 'confidence', 'abstain']
     assert tables['events'] == ['id', 'seq_start', 'seq_end', 'kind', 'source', 'confidence', 'payload']
     assert tables['metrics'] == ['name', 'key', 'version', 'value', 'count', 'denominator', 'missing']
@@ -1819,6 +1819,55 @@ def test_a_confirmed_identity_change_starts_a_new_episode(tmp_path):
     lone = evaluate(identity_run(tmp_path / 'b', [(3600, 1), (3660, 2), (3720, 1), (3780, 1)]), FakeBinding(),
         tmp_path / 'e2', created_wall=1.0)
     assert events_of(lone, 'episode') == []
+
+
+def test_a_long_tentative_identity_branch_settles_a_bounded_part_per_live_pass(tmp_path, monkeypatch):
+    """Pass 4 R2 #8: an identity seen once at the end of a page stays tentative while illegible frames follow it
+    for several pages, each saving an alternative clock. When it is confirmed, its accumulated rows settle at most
+    one page per live pass (idle passes included) instead of in one history-sized pass, and the record then agrees
+    with a full pass."""
+    from harness.evaluation.core import live_rows
+    from harness.evaluation.core.live_timeline import RECONCILE_ROWS
+    branch = 600
+    run = Run(tmp_path / 'run')
+    a = run.actor()
+    for index in range(3):
+        run.step(a, 'input', [key('j')], F('in_play', 50000 + 60 * index, identity=1, fill=index % 3))
+    run.step(a, 'input', [key('j')], F('in_play', 3600, identity=2, fill=0))     # seen once, last of its page
+    run.finish(close=False)
+    root = tmp_path / 'root'
+    path = evaluate(run.directory, FakeBinding(), root, created_wall=1.0, state='live')
+    for index in range(1, branch + 1):
+        run.step(a, 'input', [key('j')], F('in_play', 3600 + 60 * index, identity=0, fill=index % 3))
+    run.step(a, 'input', [key('j')], F('in_play', 3600 + 60 * (branch + 1), identity=2, fill=1))   # confirmed
+    run.finish(close=False)
+    amended, real = [], live_rows.LiveRows.clock
+
+    def counted(self, seq, value, abstain, version, *, amend=False):
+        if amend:
+            amended[-1] += 1
+        return real(self, seq, value, abstain, version, amend=amend)
+
+    monkeypatch.setattr(live_rows.LiveRows, 'clock', counted)
+    for _ in range(10):
+        amended.append(0)
+        evaluate(run.directory, FakeBinding(), root, after_seq=dump(path)['meta']['last_seq'], created_wall=1.0, state='live')
+        connection = open_readonly(path)
+        try:
+            queued = connection.execute('SELECT COUNT(*) FROM live_clock_alternatives').fetchone()[0]
+        finally:
+            connection.close()
+        if dump(path)['meta']['last_seq'] == branch + 5 and not queued:
+            break
+    assert max(amended) <= RECONCILE_ROWS < sum(amended) and sum(amended) >= branch
+    assert len([n for n in amended if n]) >= 3                            # settled over several passes, idle ones too
+    live = dump(path)
+    full = dump(evaluate(run.directory, FakeBinding(), tmp_path / 'full', created_wall=1.0))
+    for part in ('steps', 'readings'):
+        assert live[part] == full[part], part
+    unnumbered = lambda events: sorted((json.dumps({k: v for k, v in e.items() if k != 'id'}, sort_keys=True) for e in events))
+    assert unnumbered(live['events']) == unnumbered(full['events'])     # the same events, whatever order they were written
+    run.store.close()
 
 
 def write_terminal(directory: Path, outcome: str, *, reason: str | None = None, receipt: bool = True,

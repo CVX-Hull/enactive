@@ -231,3 +231,20 @@ def test_sealed_probe_episodes_and_benchmark_projections_are_read_only_historica
         for path in (live / package).rglob('*.py'):
             text = path.read_text()
             assert 'harness.historical' not in text.replace('`python -m harness.historical.probes', ''), path
+
+
+def test_probes_module_entry_point_runs_as_a_script(tmp_path):
+    """Pass 4 R2 #13: `python -m harness.historical.probes` defines its readers before its entry point runs, so the
+    command writes the decoded sealed lineages instead of failing on a name defined below the guard."""
+    import subprocess
+    import sys
+
+    from harness.historical import probes
+    from harness.viewer.frame import read_sealed_episodes
+
+    out = tmp_path / 'sealed.json'
+    root = Path(__file__).resolve().parents[1]
+    done = subprocess.run([sys.executable, '-m', 'harness.historical.probes', '--out', str(out)], cwd=root,
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert read_sealed_episodes(out) == probes.sealed_documents()

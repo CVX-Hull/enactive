@@ -57,8 +57,8 @@ function RunnerCard({runner}) {
 function SpendCard({spend}) {
   const tiers = spend ? Object.entries(spend.applied_tiers || {}) : [];
   return html`<section class="kpi panel interp" id="cur-spend" aria-label="Spend and tier"><h3>Spend & tier</h3>
-    <div class="big num">${spend ? usd2(spend.spent_usd) : '—'}</div><div class="sub">${spend ? `proxy-accounted · ${spend.sessions_settled}/${spend.sessions_total} settled` : 'no curator session recorded'}</div>
-    ${spend ? html`<div class="chips">${spend.spend_complete ? html`<${Pv} source="recorded" detail="proxy" />` : html`<span class="state watch">incomplete</span>`}</div>
+    <div class="big num">${spend ? usd2(spend.spent_usd) : '—'}</div><div class="sub">${spend ? `host-reported · ${spend.sessions_settled}/${spend.sessions_total} settled` : 'no curator session recorded'}</div>
+    ${spend ? html`<div class="chips">${spend.spend_complete ? html`<${Pv} source="recorded" detail="session summaries" />` : html`<span class="state watch">incomplete</span>`}</div>
     <dl class="kv"><dt>Ingestion</dt><dd>${usd2(spend.ingestion_usd)} · ${plural(spend.ingestion_sessions, 'session')}</dd>
       <dt>Interleaved hygiene</dt><dd>${usd2(spend.hygiene_usd)} · ${plural(spend.hygiene_sessions, 'session')}</dd>
       <dt>Hygiene share</dt><dd id="cur-hygiene-share">${spend.hygiene_share == null
@@ -115,30 +115,9 @@ function SessionsTable({sessions, selected, open, omitted, awaitSummary}) {
     ${omitted ? html`<p class="note">${count(omitted)} earlier sessions are not listed.</p>` : null}`;
 }
 
-const PROXY_COUNTS = [['entries', 'Ledger rows'], ['forwarded', 'Forwarded'], ['refusals', 'Refusals'],
-  ['usage_missing', 'Missing usage'], ['unsettled_requests', 'Unsettled requests'], ['breaches', 'Cap breaches']];
-const PROXY_AMOUNTS = [['charged_usd', 'Charged'], ['max_reserved_usd', 'Largest reservation'], ['pending_reserved_usd', 'Pending reservation']];
-const PROXY_FLAGS = [['cap_refused', 'Cap refusal'], ['settled', 'Settled'], ['revoked', 'Revoked']];
-
-function ProxyDetail({proxy}) {
-  const http = Object.entries(proxy.http_responses || {});
-  const figures = [...PROXY_COUNTS.map(([key, name]) => [key, name, count]),
-    ...PROXY_AMOUNTS.map(([key, name]) => [key, name, usd2]),
-    ...PROXY_FLAGS.map(([key, name]) => [key, name, value => value ? 'yes' : 'no'])]
-    .filter(([key]) => proxy[key] != null);
-  if (!http.length && !figures.length && !proxy.receipt_error && !proxy.refusal_reasons?.length) {
-    return html`<p class="note">No proxy accounting recorded.</p>`;
-  }
-  return html`<dl class="kv wide">
-    ${http.length ? html`<dt>HTTP responses</dt><dd>${http.map(([code, n]) => `${count(n)} × HTTP ${code}`).join(' · ')}</dd>` : null}
-    ${figures.map(([key, name, format]) => html`<dt>${name}</dt><dd>${format(proxy[key])}</dd>`)}
-    ${proxy.receipt_error ? html`<dt>Receipt error</dt><dd>${label(proxy.receipt_error)}</dd>` : null}
-    ${proxy.refusal_reasons?.length ? html`<dt>Refusal reasons</dt><dd>${proxy.refusal_reasons.map(label).join(' · ')}</dd>` : null}</dl>`;
-}
-
 const DRAFT_ACTIONS = ['created', 'renewed', 'refused'];
 
-/** One session's recorded figures and its bounded proxy ledger, fetched when it is opened. */
+/** One session's recorded figures from its curator-host summary, fetched when it is opened. */
 function SessionDrawer({run, id, close, awaitSummary}) {
   const box = useRef(null);
   // Polled only while the run and curator runner can still write updates for this session; a stopped run or settled
@@ -163,7 +142,7 @@ function SessionDrawer({run, id, close, awaitSummary}) {
     <div class="drawerbody">${!s ? html`<${Waiting} store=${store} what="the session" error=${error} />` : html`
       <section><h3>Session <${Pv} source="recorded" /></h3><dl class="kv wide"><dt>Session ID</dt><dd class="mono wrapany">${s.session_id || '—'}</dd>
         <dt>Kind</dt><dd>${KINDS[s.session_kind] || 'not recorded'}</dd><dt>Window</dt><dd>${windowText(s, awaitSummary)}</dd><dt>Started</dt><dd>${wall(s.started_wall)}</dd><dt>Duration</dt><dd>${secs(s.wall_seconds)}</dd>
-        <dt>Cost</dt><dd>${usd2(s.cost_usd)}${s.cap_usd ? ` of a ${usd2(s.cap_usd)} cap` : ''}</dd><dt>Settled</dt><dd>${s.settled ? 'yes' : `no · ${s.unsettled_requests} open`}</dd>
+        <dt>Cost</dt><dd>${usd2(s.cost_usd)}</dd><dt>Settled</dt><dd>${s.settled ? 'yes' : 'no'}</dd>
         ${s.requested_service_tier ? html`<dt>Requested tier</dt><dd>${s.requested_service_tier}</dd>` : null}
         ${s.applied_service_tiers?.length ? html`<dt>Applied tiers</dt><dd>${s.applied_service_tiers.join(', ')}</dd>` : null}
         ${s.escalation_reason ? html`<dt>Escalation reason</dt><dd>${escalationText(s.escalation_reason)}</dd>` : null}
@@ -180,14 +159,9 @@ function SessionDrawer({run, id, close, awaitSummary}) {
         ? html`<ul class="plain">${DRAFT_ACTIONS.flatMap(k => (s.drafts[k] || []).map(d => html`<li class="wrapany"><b>${label(k)}</b>
           ${` · ${typeof d === 'string' ? d : d?.id || d?.draft_id || 'Draft ID not recorded'}`}${d?.reason ? ` · ${label(d.reason)}` : ''}</li>`))}</ul>`
         : html`<p class="note">No draft activity recorded.</p>`}</section>
-      <section id="cur-proxy"><h3>Proxy</h3><${ProxyDetail} proxy=${s.proxy} /></section>
-      ${s.response_errors?.length ? html`<section><h3>Response errors</h3><ul class="plain">${s.response_errors.map(error => html`<li class="wrapany">${responseErrorText(error)}</li>`)}</ul></section>` : null}
-      <section id="cur-ledger"><h3>Proxy ledger <${Pv} source="recorded" detail="proxy-ledger.jsonl" /></h3>
-        <${Table} columns=${[{title: 'Model', render: r => r.model || 'not recorded'}, {title: 'HTTP', num: true, render: r => r.status ?? '—'},
-          {title: 'Response error', wrap: true, render: r => r.response_error ? responseErrorText(r.response_error) : '—'},
-          {title: 'Charged', num: true, render: r => r.status === 200 && r.provider_refused ? `${usd2(r.charged)} · released` : usd2(r.charged)},
-          {title: 'Tier', render: r => r.applied_service_tier || r.service_tier || '—'}, {title: 'Latency (ms)', num: true, render: r => (isNumber(r.latency_ms) ? Math.round(r.latency_ms) : 'not recorded')}]} rows=${data.ledger} empty="No ledger rows recorded." />
-        <p class="note">${count(data.ledger_total)} rows${data.ledger_omitted ? `, ${count(data.ledger_omitted)} not shown` : ''}.</p></section>`}</div></aside>`;
+      <section id="cur-broker"><h3>Broker refusals</h3>${s.broker_refusals?.length
+        ? html`<p class="wrapany">${s.broker_refusals.map(label).join(' · ')}</p>` : html`<p class="note">No broker refusal recorded.</p>`}</section>
+      ${s.response_errors?.length ? html`<section><h3>Response errors</h3><ul class="plain">${s.response_errors.map(error => html`<li class="wrapany">${responseErrorText(error)}</li>`)}</ul></section>` : null}`}</div></aside>`;
 }
 
 const responseErrorText = error => [error.code, error.type].filter(value => value != null).join(' / ');
@@ -226,7 +200,7 @@ export function CuratorTab({csess}) {
   return html`<section class="grid" data-view="curator" aria-label="Curator">
     ${empty ? html`<${Panel} title="Curator" span="s12"><div class="insuf" id="curator-empty" role="status">No curator data for this run.</div><span hidden data-runner-status>${runner.source_status}</span><//>` : html`
     <div class="kpis three s12"><${RunnerCard} runner=${runner} /><${SpendCard} spend=${data.spend} /><${HygieneCard} spend=${data.spend} sessions=${data.sessions} runner=${runner} /></div>
-    <${Panel} title="Sessions" note=${`${plural(data.sessions.length, 'session')} · window and hygiene · open one for its ledger`} span="s12" className="sessions">
+    <${Panel} title="Sessions" note=${`${plural(data.sessions.length, 'session')} · window and hygiene · open one for its detail`} span="s12" className="sessions">
       <div class="sessionswrap"><${SessionsTable} sessions=${data.sessions} selected=${csess} open=${open} omitted=${data.sessions_omitted} awaitSummary=${awaitSummary} />
         ${csess ? html`<${SessionDrawer} run=${run} id=${csess} close=${close} awaitSummary=${awaitSummary} key=${csess} />` : null}</div><//>`}
     <${Disclosure} id="cur-wal" title="Runner status" note="the curator runner's bounded status, read without a lock">${() => html`<${Panel} span="s12">

@@ -7,6 +7,7 @@ packages and labels are read only under `harness/historical/` and are tested the
 """
 from __future__ import annotations
 
+from contextlib import closing
 import hashlib
 import io
 import json
@@ -854,6 +855,72 @@ def test_operational_notes_never_reach_the_projected_trace_or_the_received_promp
         assert (out/'s1'/directory/'received.txt').read_text() == f'Play the game as {directory}.'
     assert 'operational-notes.json' in manifest['never_projected']
     assert {p.name for p in (out/'s1'/'actor-1').iterdir()} == {'steps.jsonl', 'tools.jsonl', 'received.txt', 'final.txt'}
+
+
+SHORT_NOTE = 'Turn left'
+
+
+def short_note_session(tmp_path: Path) -> Path:
+    """A session whose private Notes hold one short instruction the player then typed, wrote and queried."""
+    session = make_long_session(tmp_path, steps=3, actors=('actor-1',))
+    notes = json.dumps(dict(schema='operational-notes/2', records=[dict(guidance=SHORT_NOTE, anchor='lineage-a')]))
+    (session/'actors'/'actor-1'/'operational-notes.json').write_text(notes)
+    typed = [dict(type='type', text=f'{SHORT_NOTE}!'), dict(type='key', key='RIGHT', modifiers=[])]
+    with closing(sqlite3.connect(session/'session.sqlite3')) as db:
+        db.execute("UPDATE operations SET input_json=? WHERE id='op-1'", (json.dumps(typed),))
+        db.commit()
+    events = [
+        dict(type='tool-start', tool_call_id='short-1', tool='computer_input', arguments=dict(
+            actions=[dict(type='type', text=SHORT_NOTE)], source_id=frame_id(1), intent=dict(text=f'so: {SHORT_NOTE}'))),
+        dict(type='tool-result', tool_call_id='short-1', tool='computer_input', wall_time='t',
+             result=dict(isError=False, content=[dict(type='text', text=json.dumps(dict(
+                 schema='player-computer-result/1', operation_id='op-1', status='completed')))])),
+        dict(type='tool-start', tool_call_id='short-2', tool='player_knowledge_query', arguments=dict(query=SHORT_NOTE.lower())),
+        dict(type='tool-result', tool_call_id='short-2', tool='player_knowledge_query', wall_time='t',
+             result=dict(isError=False, content=[])),
+    ]
+    with (session/'actors'/'actor-1'/'host.jsonl').open('a') as stream:
+        stream.write('\n' + '\n'.join(json.dumps(e) for e in events))
+    return session
+
+
+def test_short_private_notes_are_redacted_from_every_nested_prose_field(tmp_path):
+    """Pass 4 R2 #1: a private Note shorter than twelve characters is removed wherever prose carries it: a nested
+    `computer_input.arguments.actions[].text`, a projected step action, a nested intent and the journal, while public
+    identifiers stay as recorded and words that merely contain the Note are kept."""
+    session = short_note_session(tmp_path)
+    journal = tmp_path/'journal.sqlite3'
+    make_journal(journal)
+    with closing(sqlite3.connect(journal)) as db:
+        args = dict(text=f'{SHORT_NOTE}, then wait', source_ids=['s1'], intent='remember', cites=[])
+        db.execute('INSERT INTO calls VALUES(?,?,?,?)', ('h2', 'actor', 'player_hint', json.dumps(args)))
+        db.execute('INSERT INTO hints VALUES(?,?)', ('h2', json.dumps(dict(schema='player-hint/1', id='h2', actor_id='actor',
+                   created_wall=2, text=args['text'], source_ids=['s1'], intent=SHORT_NOTE, cites=[]))))
+        db.commit()
+    out = tmp_path/'trace'
+    project([session], out, journal=journal)
+    assert SHORT_NOTE.encode() not in all_bytes(out)
+    calls = [json.loads(line) for line in (out/'s1'/'actor-1'/'tools.jsonl').read_text().splitlines()]
+    typed = next(call for call in calls if call['arguments'].get('source_id') == frame_id(1))
+    assert typed['arguments'] == dict(actions=[dict(type='type', text='[private Notes text removed]')], source_id=frame_id(1),
+                                      intent=dict(text='[private Notes text removed]'))
+    query = next(call for call in calls if call['tool'] == 'player_knowledge_query')
+    assert query['arguments']['query'] == 'turn left'       # matching is exact text, so another casing is the player's own
+    step = steps_of(out, 's1', 'actor-1')[0]
+    assert step['actions'] == [dict(type='type', text='[private Notes text removed]'), dict(type='key', key='RIGHT', modifiers=[])]
+    document = json.loads((out/'journal.json').read_text())
+    hint = next(row for row in document['hints'] if row['id'] == 'h2')
+    assert (hint['text'], hint['intent'], hint['source_ids']) == ('[private Notes text removed]', '[private Notes text removed]', ['s1'])
+    assert document['hints'][0]['text'] == 'out-of-window journal sentinel'
+
+
+def test_the_guard_fails_closed_if_a_short_note_reaches_unredacted_prose(tmp_path):
+    session = short_note_session(tmp_path)
+    (session/'contexts'/'ctx.json').write_text(json.dumps(dict(schema='player-handoff-context/1', context_id='ctx',
+        summary='carry on', knowledge=dict(text=f'{SHORT_NOTE} at the fork'))))   # handoff knowledge is copied, not redacted
+    with pytest.raises(ProjectionError, match='private Notes text'):
+        project([session], tmp_path/'trace')
+    assert no_output(tmp_path)
 
 
 def test_the_guard_fails_closed_if_the_notes_text_reaches_a_copied_public_file(tmp_path):

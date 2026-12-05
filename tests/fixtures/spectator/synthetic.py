@@ -387,7 +387,7 @@ CORE4_METRICS = [
 
 
 def curator_spend() -> dict:
-    return dict(sessions_total=5, sessions_settled=4, sessions_unsettled=1, spent_usd='1.23456789', unsettled_requests=0, spend_complete=False,
+    return dict(sessions_total=5, sessions_settled=4, sessions_unsettled=1, spent_usd='1.23456789', spend_complete=False,
         ingestion_usd='0.98', hygiene_usd='0.25456789', hygiene_share=0.2062, ingestion_sessions=3, hygiene_sessions=2,
         hygiene_failed=0, applied_tiers={'flex': 4, 'default': 1}, deferrals=1)
 
@@ -489,7 +489,7 @@ def curator_sessions(steps: list[dict]) -> list[dict]:
             window=dict(session='fixture-run', actor='001' if window and window[1] <= HANDOFF else '002', first=window[0], last=window[1]) if window else None,
             coverage=dict(session='s01', actor='001', last_step=window[1]) if window else None, started_wall=step['wall'], wall_seconds=42.5 + seq / 10,
             run_state='live', session_state='failed' if end else 'ended', stopped_by_cap=False, requested_service_tier='flex', requests=len(statuses) * 3,
-            published_before=None, published_after=None, cost_usd=usd, cap_usd='1', settled=settled, unsettled_requests=0 if settled else 2,
+            published_before=None, published_after=None, cost_usd=usd, settled=settled,
             applied_service_tiers=['flex'] if deferrals == 0 else ['default'], deferrals=deferrals, flex_deferred=end is not None, model_status=statuses,
             verdicts_summary=dict(published=1 if kind == 'admission' else 0, rejected=0, unchanged=0 if kind == 'admission' else 1, total=1),
             drafts_summary=dict(created=1 if kind == 'admission' else 0, renewed=0, refused=0), host_end=end, _seq=seq))
@@ -529,13 +529,12 @@ QA_SESSION = '002-166-205-0123abcd'
 
 
 def interrupted_session() -> dict:
-    ledger = [dict(model='fixture/curator-model', status=200, charged='0.005', applied_service_tier='flex', latency_ms=None)] * 8
+    """A session whose host has not yet written its summary: no cost is known and nothing has settled."""
     session = dict(id=f'fixture:{QA_SESSION}', key=f'fixture:{QA_SESSION}', summary_present=False, label=QA_SESSION, session_id=None, session_kind='admission',
-        model_status=[200], cost_usd='0.04', settled=False, unsettled_requests=1,
+        model_status=[], cost_usd=None, settled=False,
         verdicts_summary=dict(total=0, published=0, unchanged=0, rejected=0), drafts_summary=dict(created=0, renewed=0, refused=0))
-    detail = dict(session, tokens={}, tool_calls={}, sandbox={}, verdicts=[], drafts={},
-        proxy=dict(entries=8, http_responses={'200': 8}, charged_usd='0.04', pending_reserved_usd='0', unsettled_requests=1, settled=False))
-    return dict(schema=API, session=detail, ledger=ledger, ledger_total=8, ledger_omitted=0)
+    detail = dict(session, tokens={}, tool_calls={}, sandbox={}, verdicts=[], drafts={}, broker_refusals=[])
+    return dict(schema=API, session=detail)
 
 
 def run_curator(steps: list[dict], live: bool, archived: bool) -> dict:
@@ -563,22 +562,16 @@ def curator_session(steps: list[dict], wanted: str) -> dict | None:
     row = next((r for r in curator_sessions(steps) if wanted in (r['id'], r['session_id'], r['label'])), None)
     if row is None:
         return None
-    ledger = [dict(ts=None, wall=row['started_wall'] + i, model='curator-model', status=code, reserved='0.05', charged=None if code == 429 else '0.04',
-        refused=code == 429, usage_missing=False, service_tier='flex', applied_service_tier=None if code == 429 else 'flex', latency_ms=800 + i * 40,
-        response_error=dict(code=429, type='rate_limit_exceeded') if row['flex_deferred'] and code == 200 else None,
-        tokens=dict(prompt=12000, completion=300, cached=9000, cache_write=0, reasoning=0, prompt_tokens=None, completion_tokens=None, total_tokens=None))
-        for i, code in enumerate(row['model_status'] * 3)]
     detail = dict(public_session(row), tokens=dict(prompt=36000, completion=900, cached=27000, cache_write=1200, reasoning=0),
         tool_calls=dict(count=14, failed=1, bytes=48000, by_name={'knowledge_query': 6, 'draft_write': 5, 'gate_submit': 3}),
         sandbox=dict(stopped='flex-capacity-deferred' if row['host_end'] else 'completed', seconds=row['wall_seconds'], peak_memory_bytes=180_000_000,
             returncode=0, survivors=[]), errors=[], refused=[],
+        response_errors=[dict(code=429, type='rate_limit_exceeded')] if row['flex_deferred'] else [],
         verdicts=[dict(operation='submission', status='published' if row['session_kind'] == 'admission' else 'unchanged', submission='draft-1',
             version='v2' if row['session_kind'] == 'admission' else None, diagnostics=[])],
         drafts=dict(created=[dict(id='draft-water', draft_id=None, reason=None)] if row['session_kind'] == 'admission' else [], renewed=[], refused=[]),
-        proxy=dict(entries=len(ledger), charged_usd=row['cost_usd'], max_reserved_usd='0.05', refusals=sum(r['refused'] for r in ledger), forwarded=len(ledger),
-            cap_refused=False, usage_missing=0, settled=row['settled'], unsettled_requests=row['unsettled_requests'], pending_reserved_usd='0', revoked=False,
-            breaches=0, receipt_error=None, refusal_reasons=['flex-capacity'] if row['deferrals'] else []))
-    return dict(schema=API, session=detail, ledger=ledger[:4], ledger_total=len(ledger), ledger_omitted=max(0, len(ledger) - 4))
+        broker_refusals=['rate-breaker-open'] if row['deferrals'] else [])
+    return dict(schema=API, session=detail)
 
 
 # Delivered knowledge ----------------------------------------------------------------------------------------------

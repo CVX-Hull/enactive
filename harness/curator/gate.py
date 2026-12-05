@@ -17,7 +17,7 @@ from harness.watch_terminal import MAX_SAFE_INT
 
 from . import check, temporal
 from .check import DRAFT_ID, FACT as FACT, SUBMISSION as SUBMISSION, VERSION as _VERSION, current as current
-from .knowledge import SCHEMA, KnowledgeError, Repository, _knowledge_metadata
+from .knowledge import SCHEMA, KnowledgeError, Repository, _git, _knowledge_metadata
 
 VERDICT = 'curator-gate/3'
 COVERAGE = 'curator-coverage/2'
@@ -111,6 +111,38 @@ def tagged_restore(message: bytes) -> tuple[str | None, dict | None]:
     if target is None and record is not None:
         raise KnowledgeError('tagged restore metadata has no target')
     return target, record
+
+
+def _recovered_journal(repo: Repository) -> list[dict]:
+    """The journal, with the newest tag's restore row appended first when a writer stopped between tagging that
+    restore and appending its row. Called under the writer lock before every append, so at most the newest tag can
+    lack its row, and its recorded `seq`, the position it was allocated, is still the next journal position; any
+    other gap is incompatible state. The next restore therefore never reuses a tagged sequence."""
+    rows = journal(repo)
+    if not (repo.path / '.git').exists():
+        return rows
+    current = _git(repo.path, 'for-each-ref', '--sort=-v:refname', '--count=1', '--format=%(refname:strip=2)',
+                   'refs/tags/v*').decode().strip()
+    if not _VERSION.fullmatch(current):
+        return rows
+    message = _git(repo.path, 'show', '-s', '--format=%B', f'refs/tags/{current}')
+    target, record = tagged_restore(message)
+    if target is None or any(row['operation'] == 'restore' and row['version'] == current for row in rows):
+        return rows
+    if record['seq'] != len(rows) + 1:
+        raise KnowledgeError(f'{current}: tagged restore sequence {record["seq"]} has no place in the gate journal; '
+                             'use fresh state')
+    fields = dict(line.split(': ', 1) for line in message.decode().splitlines() if ': ' in line)
+    row = dict(schema=VERDICT, operation='restore', operation_id=fields.get('operation'), status='published',
+               base_version=fields.get('base'), restored_from=target, version=current, submission=None, session=None,
+               from_drafts=[], diagnostics=['recovered from the tagged restore commit'], restore=record)
+    try:
+        _validate_verdict(row, record['seq'])
+    except ValueError as error:
+        raise KnowledgeError(f'{current}: tagged restore commit cannot be recovered') from error
+    with (repo.state / 'gate.jsonl').open('a', encoding='utf-8') as handle:
+        handle.write(json.dumps(row, ensure_ascii=False) + '\n')
+    return [*rows, row]
 
 
 def _text(value: object) -> bool:
@@ -234,7 +266,8 @@ def gate(repo: Repository, submission_dir: Path, *, session_id: str,
         raise KnowledgeError('unknown session kind')
     if session_labels is None:
         session_labels = getattr(window_frames, 'sessions', {})
-    journal(repo)
+    repo.state.mkdir(parents=True, exist_ok=True)
+    _recovered_journal(repo)
     submission_dir = Path(submission_dir)
     data, diagnostics, _ = check.read_submission(submission_dir)
     base = data.get('base_version') if isinstance(data, dict) else None
@@ -297,7 +330,7 @@ def restore(repo: Repository, *, expected_base: str, target: str) -> dict:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise KnowledgeError('Another curator session holds this repository') from error
-        position = len(journal(repo)) + 1
+        position = len(_recovered_journal(repo)) + 1
         result = dict(schema=VERDICT, operation='restore', operation_id=uuid.uuid4().hex,
                       status='rejected', base_version=expected_base, restored_from=target, version=None,
                       submission=None, session=None, from_drafts=[], diagnostics=[], restore=None)

@@ -68,6 +68,10 @@ PACKAGE_LABELS = ('world', 'lineage')
 PUBLIC_ACTOR_FILES = (('prompt.txt', 'received.txt'), ('context.txt', 'guide.txt'), ('player-final.txt', 'final.txt'))
 NOTES_FILES = ('operational-notes.json',)
 NOTES_GUARD = 'private-notes-guard.json'  # guard input in the private staging directory only
+#: Fields whose values are free prose a player wrote, at any depth (a tool call's or hint's `text` and `intent`, a
+#: knowledge `query` or title, and the typed `text` of an input action).
+PROSE_FIELDS = frozenset(('text', 'intent', 'query', 'id_or_title'))
+NOTES_REDACTED = '[private Notes text removed]'
 NOTES_TEXT_FIELDS = frozenset(('statement', 'condition', 'text', 'rationale', 'title', 'notes',
                                'precondition', 'guidance', 'root_cause', 'predicted_vs_observed', 'detail'))
 HANDOFF_FIELDS = ('schema', 'context_id', 'session', 'actor_id', 'knowledge', 'created_wall',
@@ -342,15 +346,49 @@ def _notes_guard(session: Path) -> set[str]:
     return found
 
 
-def redact_notes(value, private: set[str]):
-    """Remove exact Notes echoes while leaving structured identifiers intact."""
+def notes_pattern(private: set[str]) -> re.Pattern | None:
+    """One pattern that finds any private Notes text, whatever its length, as a whole phrase: not inside a longer
+    word, so a short Note such as `Turn left` is found in prose without matching identifiers that merely contain it."""
+    texts = sorted({text.strip() for text in private if text.strip()}, key=len, reverse=True)
+    if not texts:
+        return None
+    return re.compile(r'(?<!\w)(?:' + '|'.join(map(re.escape, texts)) + r')(?!\w)')
+
+
+def redact_notes(value, pattern: re.Pattern | None, *, prose: bool = False):
+    """Field-aware redaction: every string at any depth under a prose field (`PROSE_FIELDS`), such as the `text` of a
+    nested `actions[]` entry, is replaced when it carries private Notes text; identifiers outside prose fields
+    (`source_id`, `operation_id`, `session`, labels) are kept as recorded."""
+    if pattern is None:
+        return value
     if isinstance(value, dict):
-        return {key: redact_notes(item, private) for key, item in value.items()}
+        return {key: redact_notes(item, pattern, prose=prose or key in PROSE_FIELDS) for key, item in value.items()}
     if isinstance(value, list):
-        return [redact_notes(item, private) for item in value]
-    if isinstance(value, str) and (value in private or any(text in value for text in private if len(text) >= 12)):
-        return '[private Notes text removed]'
+        return [redact_notes(item, pattern, prose=prose) for item in value]
+    if prose and isinstance(value, str) and pattern.search(value):
+        return NOTES_REDACTED
     return value
+
+
+def _prose_leak(value, pattern: re.Pattern, *, prose: bool = False) -> bool:
+    if isinstance(value, dict):
+        return any(_prose_leak(item, pattern, prose=prose or key in PROSE_FIELDS) for key, item in value.items())
+    if isinstance(value, list):
+        return any(_prose_leak(item, pattern, prose=prose) for item in value)
+    return prose and isinstance(value, str) and pattern.search(value) is not None
+
+
+def notes_guard(out: Path, pattern: re.Pattern | None) -> None:
+    """Fail closed when any projected JSON document still carries private Notes text, of any length, in a prose
+    field. The byte guard covers long Notes text everywhere; this covers short Notes where prose is written."""
+    if pattern is None:
+        return
+    for path in sorted(p for p in out.rglob('*') if p.is_file() and p.suffix in ('.json', '.jsonl')):
+        text = path.read_text()
+        documents = [json.loads(line) for line in text.splitlines() if line.strip()] if path.suffix == '.jsonl' else [
+            json.loads(text)]
+        if any(_prose_leak(document, pattern) for document in documents):
+            raise ProjectionError(f'Secret guard: {path.relative_to(out)} carries private Notes text; nothing was projected')
 
 
 def _steps(session: Path, session_id: str) -> tuple[dict[str, list[dict]], dict[str, dict]]:
@@ -526,16 +564,16 @@ def _project_into(sessions: list[Path], out: Path, journal: Path | None, *, priv
                         if meta is None or meta['state'] == 'evicted' or path.is_symlink() or not path.is_file():
                             step['unverified_frame'] = True
                             break
-            _write_jsonl(target/'steps.jsonl', ({k: s[k] for k in ('seq', 'operation_id', 'kind', 'created_wall',
-                                                                    'actions', 'status', 'frame', 'frame_state',
-                                                                    'frame_source', 'unverified_frame') if k in s}
+            pattern = notes_pattern(private_notes[session])
+            _write_jsonl(target/'steps.jsonl', ({k: redact_notes(s[k], pattern) if k == 'actions' else s[k]
+                                                 for k in ('seq', 'operation_id', 'kind', 'created_wall',
+                                                           'actions', 'status', 'frame', 'frame_state',
+                                                           'frame_source', 'unverified_frame') if k in s}
                                                 for s in steps))
             record_file(target/'steps.jsonl')
             tools = _tools(directory/'host.jsonl', host, arguments)
             for call in tools:
-                for field in ('text', 'intent', 'query', 'id_or_title'):
-                    if field in call['arguments']:
-                        call['arguments'][field] = redact_notes(call['arguments'][field], private_notes[session])
+                call['arguments'] = redact_notes(call['arguments'], pattern)
             _write_jsonl(target/'tools.jsonl', tools)
             record_file(target/'tools.jsonl')
             for name, out_name in PUBLIC_ACTOR_FILES:
@@ -570,8 +608,10 @@ def _project_into(sessions: list[Path], out: Path, journal: Path | None, *, priv
         except ValueError as exc:
             raise ProjectionError(str(exc)) from exc
         store['calls'] = [call for call in store['calls'] if call['tool'] not in PRIVATE_TOOLS]
+        pattern = notes_pattern(set().union(*private_notes.values()))
         for call in store['calls']:
-            call['arguments'] = _arguments(call['tool'], call['arguments'])
+            call['arguments'] = redact_notes(_arguments(call['tool'], call['arguments']), pattern)
+        store['hints'] = [redact_notes(hint, pattern) for hint in store['hints']]
         (out/'journal.json').write_text(json.dumps(store, sort_keys=True, ensure_ascii=False, indent=1))
         record_file(out/'journal.json')
     manifest = dict(schema=SCHEMA, sessions=projected, files=hashes, never_projected=list(NEVER),
@@ -616,10 +656,12 @@ def _project(sessions, out, *, journal, package_contract, write_artifacts=None,
                                  write_artifacts=write_artifacts, read_steps=read_steps, read_actors=read_actors,
                                  read_labels=read_labels, read_journal=read_journal)
         secrets = set().union(*(_secrets(s) for s in sessions))
-        for text in set().union(*private_notes.values()):
+        every_note = set().union(*private_notes.values())
+        for text in every_note:
             if len(text) >= 12:
                 secrets.update((text.encode(), json.dumps(text, ensure_ascii=False)[1:-1].encode()))
         guard(partial, secrets)
+        notes_guard(partial, notes_pattern(every_note))
         partial.rename(out)
         return manifest
     except BaseException:

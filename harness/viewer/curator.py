@@ -13,6 +13,7 @@ import stat
 
 from harness.evaluation.core.sources import MAX_JSON_FILE_BYTES
 from harness.trace.sidecar import ManifestError, validate
+from harness.watch_terminal import MAX_SAFE_INT
 from .catalog import ID_LIMIT, LIST_LIMIT, TEXT_LIMIT, ViewError
 
 LABEL = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}')
@@ -24,13 +25,12 @@ KEYS = {'schema', 'operation', 'operation_id', 'status', 'base_version', 'restor
 RESTORE_KEYS = {'seq', 'wall', 'target_version'}
 
 
-def valid_restore(value, op, status):
-    """The gate's durable `{seq, wall, target_version}` of a restore that published or is unknown; null otherwise."""
-    if op != 'restore' or status not in ('published', 'unknown'):
-        return value is None
-    return (isinstance(value, dict) and set(value) == RESTORE_KEYS and type(value['seq']) is int and value['seq'] >= 1
-            and type(value['wall']) in (int, float) and math.isfinite(value['wall']) and value['wall'] > 0
-            and type(value['target_version']) is int and value['target_version'] >= 0)
+def restore_record(value) -> bool:
+    """The gate's durable `{seq, wall, target_version}` shape, with the gate's bounds."""
+    return (isinstance(value, dict) and set(value) == RESTORE_KEYS
+            and type(value['seq']) is int and 1 <= value['seq'] <= MAX_SAFE_INT
+            and type(value['wall']) in (int, float) and 0 < value['wall'] < math.inf
+            and type(value['target_version']) is int and 0 <= value['target_version'] <= MAX_SAFE_INT)
 
 
 def parse_sources(values: list[str], entry: str = 'LABEL=FILE') -> tuple[tuple[str, Path], ...]:
@@ -45,28 +45,34 @@ def parse_sources(values: list[str], entry: str = 'LABEL=FILE') -> tuple[tuple[s
     return tuple(sources)
 
 
-def valid(row):
+def valid(row, number: int | None) -> bool:
+    """One `curator-gate/3` row at 1-based journal position `number` (None for a session's own verdicts, which hold
+    no journal place and so no restore record), by exactly the gate's own rules
+    (`harness.curator.gate._validate_verdict`, which the viewer may not import; a test checks the two agree): a
+    restore record's `seq` is its row's position and its `target_version` is the number of `restored_from`."""
     if not isinstance(row, dict) or set(row) != KEYS or row['schema'] != 'curator-gate/3':
         return False
     op, status = row['operation'], row['status']
     text = lambda v: isinstance(v, str) and bool(v.strip())
-    if (op not in ('submission', 'restore') or status not in ('published', 'rejected', 'unchanged', 'unknown')
-            or not isinstance(row['operation_id'], str) or not re.fullmatch(r'[0-9a-f]{32}', row['operation_id'])
-            or not isinstance(row['diagnostics'], list) or not all(isinstance(d, str) for d in row['diagnostics'])
-            or not isinstance(row['from_drafts'], list)
-            or not all(isinstance(d, str) and DRAFT.fullmatch(d) for d in row['from_drafts'])
-            or any(v is not None and (not isinstance(v, str) or not VERSION.fullmatch(v))
-                   for v in (row['base_version'], row['restored_from'], row['version']))):
-        return False
-    if not valid_restore(row['restore'], op, status):
-        return False
-    return not ((op == 'restore' and (row['submission'] is not None or row['session'] is not None
-                    or row['from_drafts'] or row['base_version'] is None or row['restored_from'] is None))
-        or (op == 'submission' and (not text(row['submission']) or not text(row['session']) or row['restored_from'] is not None))
+    return not (op not in ('submission', 'restore') or status not in ('published', 'rejected', 'unchanged', 'unknown')
+        or not isinstance(row['operation_id'], str) or not re.fullmatch(r'[0-9a-f]{32}', row['operation_id'])
+        or not isinstance(row['diagnostics'], list) or not all(isinstance(d, str) for d in row['diagnostics'])
+        or not isinstance(row['from_drafts'], list)
+        or not all(isinstance(d, str) and DRAFT.fullmatch(d) for d in row['from_drafts'])
+        or any(v is not None and (not isinstance(v, str) or not VERSION.fullmatch(v))
+               for v in (row['base_version'], row['restored_from'], row['version']))
+        or (op == 'restore' and (row['submission'] is not None or row['session'] is not None
+                                 or row['from_drafts'] or row['base_version'] is None or row['restored_from'] is None))
+        or (op == 'submission' and (not text(row['submission']) or not text(row['session'])
+                                    or row['restored_from'] is not None))
         or (status == 'rejected' and row['version'] is not None)
         or (status in ('published', 'unchanged') and row['version'] is None)
         or (status == 'published' and row['base_version'] is None)
-        or (status == 'unchanged' and op != 'restore'))
+        or (status == 'unchanged' and op != 'restore')
+        or (row['restore'] is not None and (
+            op != 'restore' or status not in ('published', 'unknown') or not restore_record(row['restore'])
+            or row['restore']['seq'] != number or row['restore']['target_version'] != int(row['restored_from'][1:])))
+        or (op == 'restore' and status == 'published' and row['restore'] is None))
 
 
 def project(row, index):
@@ -200,7 +206,7 @@ def read(path):
         rows = [json.loads(line) for line in data.decode('utf-8').splitlines()]
     except (ValueError, UnicodeError, RecursionError):
         return 'malformed', snapshot, []
-    if not all(valid(row) for row in rows):
+    if not all(valid(row, number) for number, row in enumerate(rows, 1)):
         return 'unsupported', snapshot, []
     return 'available', snapshot, [project(row, i) for i, row in enumerate(rows)]
 
@@ -401,7 +407,7 @@ def session_projection(record: object) -> tuple[dict, dict | None, list]:
         raise ValueError('coverage')
     verdicts = record['verdicts']
     drafts = record['drafts']
-    if not isinstance(verdicts, list) or not all(valid(v) for v in verdicts):
+    if not isinstance(verdicts, list) or not all(valid(v, None) for v in verdicts):  # submissions: no journal place
         raise ValueError('verdicts')
     keys = ('created', 'renewed', 'aged', 'stale', 'abandoned', 'refused')
     if not isinstance(drafts, dict) or (drafts and (set(drafts) != set(keys) or not all(strings(drafts[k]) for k in keys[:-1]) or not isinstance(drafts['refused'], list) or not all(isinstance(v, dict) and set(v) == {'id', 'reason'} and all(string(v[k]) for k in ('id', 'reason')) for v in drafts['refused']))):

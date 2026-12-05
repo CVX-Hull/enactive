@@ -9,6 +9,9 @@ from .derive import (CORE_VERSION, READER_CLOCK, READER_FRAME, READER_INPUT, STA
 from .metrics import INSUFFICIENT, LOST_REASONS, _row, censor_reason
 from .records import EventRow, dumps, loads
 
+#: The most queued alternative-clock and episode rows one live pass settles: one operation page.
+RECONCILE_ROWS = 256
+
 
 def _successors(values):
     """The next legible observation at every page position, computed in one reverse pass."""
@@ -31,8 +34,16 @@ class LiveTimeline:
         self.handoff_rows = []
         self.new_handoff_actors = set()
         self.closed_stalls = set()
+        self.budget = RECONCILE_ROWS  # queued alternative rows this pass may still settle
+
+    @staticmethod
+    def reconciling(db) -> bool:
+        """A saved frontier still holds a queued alternative branch, so a pass must run even with nothing new."""
+        row = db.execute("SELECT value FROM live_state WHERE domain='timeline' AND key='frontier'").fetchone()
+        return bool(row and loads(row[0]).get('reconcile'))
 
     def advance(self, steps, readings, operation_events):
+        self.reconcile()  # a branch queued by an earlier pass settles before this page's steps
         frames, actions, changes, by_seq = page_readings(steps, readings)
         times = _successors([frame.game_time for frame in frames])
         names = _successors([frame.identity for frame in frames])
@@ -140,32 +151,7 @@ class LiveTimeline:
         before = pending['previous_clock']
         event.payload['previous_game_time'] = before['value'] if before else None
         self._adopt_pending_episode(pending)
-        candidate = sample['seq']
-        for seq, data in self.rows.db.execute(
-                'SELECT seq,delta FROM live_clock_alternatives WHERE candidate=? ORDER BY seq', (candidate,)):
-            revised = loads(data)
-            clock, abstain = revised['clock'], revised['abstain']
-            current = self.rows.db.execute('SELECT game_time FROM steps WHERE seq=?', (seq,)).fetchone()[0]
-            if current != clock or revised['abstain'] != revised['sample'].get('clock_abstain'):
-                self.rows.clock(seq, clock, abstain, CORE_VERSION, amend=True)
-                gain = int(clock is not None) - int(current is not None)
-                self.counts['clocks'] += gain
-                if revised['sample']['captured']:
-                    self.coverage[READER_CLOCK] += gain
-                if state.get('first_dead') == seq:
-                    self._death(seq, state['death_cause'], clock)
-                for rung in state['episode_rungs'].values():
-                    if rung['seq'] == seq:
-                        rung['game_time'] = clock
-            self._apply_clock_pair(seq, revised['sample'].get('pair'), -1)
-            self._apply_clock_pair(seq, revised['pair'], 1)
-        for seq, payload in self.rows.db.execute(
-                'SELECT seq,payload FROM live_episode_alternatives WHERE candidate=? ORDER BY seq', (candidate,)):
-            if payload is None:
-                self.rows.event(f'timeline:{seq}:episode', None)
-            else:
-                self._event(seq, 'episode', loads(payload), source='derived')
-        self._discard_alternative(pending)
+        self._queue_alternative(sample['seq'], apply=True)
         latest = alternative.get('last')
         if latest:
             state.update(clock=latest['value'], last_clock=latest, episode_clocks=alternative['count'],
@@ -178,9 +164,67 @@ class LiveTimeline:
         return event
 
     def _discard_alternative(self, pending):
-        candidate = pending['sample']['seq']
-        self.rows.db.execute('DELETE FROM live_clock_alternatives WHERE candidate=?', (candidate,))
-        self.rows.db.execute('DELETE FROM live_episode_alternatives WHERE candidate=?', (candidate,))
+        self._queue_alternative(pending['sample']['seq'], apply=False)
+
+    def _queue_alternative(self, candidate, *, apply):
+        """Settle a tentative identity's alternative branch, however long it grew, a bounded part per pass: a confirmed
+        branch (`apply`) amends the recorded clocks and episodes with its rows, a discarded one only drops them. The
+        queue is part of the saved frontier, so it carries on from the next pass (`reconcile`)."""
+        self.state.setdefault('reconcile', []).append([candidate, apply])
+        self.reconcile()  # what this pass's budget allows now, before any later step of the page
+
+    def reconcile(self):
+        """Apply or drop queued alternative rows from what is left of this pass's `RECONCILE_ROWS`, oldest branch first
+        and each branch in `seq` order, so every live pass does bounded reconciliation work whatever the length of the
+        branch; True while rows remain queued."""
+        queue, db, budget = self.state.get('reconcile') or [], self.rows.db, self.budget
+        while queue and budget > 0:
+            candidate, apply = queue[0]
+            clocks = db.execute('SELECT seq,delta FROM live_clock_alternatives WHERE candidate=? ORDER BY seq LIMIT ?',
+                                (candidate, budget)).fetchall()
+            for seq, data in clocks if apply else ():
+                self._amend_clock(seq, loads(data))
+            if clocks:
+                db.execute('DELETE FROM live_clock_alternatives WHERE candidate=? AND seq<=?', (candidate, clocks[-1][0]))
+            budget -= len(clocks)
+            if budget <= 0:
+                break
+            episodes = db.execute('SELECT seq,payload FROM live_episode_alternatives WHERE candidate=? ORDER BY seq '
+                                  'LIMIT ?', (candidate, budget)).fetchall()
+            for seq, payload in episodes if apply else ():
+                if payload is None:
+                    self.rows.event(f'timeline:{seq}:episode', None)
+                else:
+                    self._event(seq, 'episode', loads(payload), source='derived')
+            if episodes:
+                db.execute('DELETE FROM live_episode_alternatives WHERE candidate=? AND seq<=?', (candidate, episodes[-1][0]))
+            budget -= len(episodes)
+            if budget > 0:
+                queue.pop(0)  # both of this branch's tables are exhausted
+        self.budget = max(0, budget)
+        if queue:
+            self.state['reconcile'] = queue
+        else:
+            self.state.pop('reconcile', None)
+        return bool(queue)
+
+    def _amend_clock(self, seq, revised):
+        state = self.state
+        clock, abstain = revised['clock'], revised['abstain']
+        current = self.rows.db.execute('SELECT game_time FROM steps WHERE seq=?', (seq,)).fetchone()[0]
+        if current != clock or revised['abstain'] != revised['sample'].get('clock_abstain'):
+            self.rows.clock(seq, clock, abstain, CORE_VERSION, amend=True)
+            gain = int(clock is not None) - int(current is not None)
+            self.counts['clocks'] += gain
+            if revised['sample']['captured']:
+                self.coverage[READER_CLOCK] += gain
+            if state.get('first_dead') == seq:
+                self._death(seq, state['death_cause'], clock)
+            for rung in state.get('episode_rungs', {}).values():
+                if rung['seq'] == seq:
+                    rung['game_time'] = clock
+        self._apply_clock_pair(seq, revised['sample'].get('pair'), -1)
+        self._apply_clock_pair(seq, revised['pair'], 1)
 
     def _record_episode(self, event):
         self._event(event.seq_start, 'episode', event.payload, source='derived')

@@ -109,6 +109,7 @@ class Page:
     changes: tuple[dict, ...]
     hold_seconds: float
     transaction_seconds: float
+    changes_exhausted: bool  # `changes` reaches the last committed amendment of the settled prefix
 
     @property
     def next_op_cursor(self) -> int:
@@ -214,7 +215,7 @@ def _read_transaction(db: sqlite3.Connection, op_cursor: int, change_cursor: int
     if version != STORE_USER_VERSION or metadata.get('schema') != json.dumps(STORE_SCHEMA):
         # Another contract: never query it for this one's columns; the caller names it and refuses.
         return dict(version=version, metadata=metadata, state=dict(settled_through=0, sealed=0), operations=[],
-                    sources=[], actors=[], changes=[])
+                    sources=[], actors=[], changes=[], changes_exhausted=True)
     if not present >= set(REQUIRED_TABLES):
         return None
     state = _dicts(db, 'SELECT session, settled_through, sealed FROM session_state WHERE singleton=1')
@@ -254,10 +255,11 @@ def _read_transaction(db: sqlite3.Connection, op_cursor: int, change_cursor: int
                          tuple(chunk))
     newest = _dicts(db, 'SELECT id, ordinal, stage FROM actors ORDER BY ordinal DESC LIMIT 1')
     actors += [a for a in newest if a['id'] not in {x['id'] for x in actors}]
+    # One row past the page says whether the change cursor reaches every committed settled amendment.
     changes = _dicts(db, 'SELECT seq, kind, source_id, op_seq, changed_wall, detail_json FROM changes '
-                         'WHERE seq > ? AND op_seq <= ? ORDER BY seq ASC LIMIT ?', (change_cursor, settled, change_limit))
+                         'WHERE seq > ? AND op_seq <= ? ORDER BY seq ASC LIMIT ?', (change_cursor, settled, change_limit + 1))
     return dict(version=version, metadata=metadata, state=state[0], operations=operations, sources=sources,
-                actors=actors, changes=changes)
+                actors=actors, changes=changes[:change_limit], changes_exhausted=len(changes) <= change_limit)
 
 
 def _read(path: Path, deadline: float, op_cursor: int, change_cursor: int, op_limit: int,
@@ -335,7 +337,7 @@ def read_page(run: Path, op_cursor: int = 0, change_cursor: int = 0, *,
                             f'expected {STORE_SCHEMA}')
     return Page(session, rows['state']['settled_through'], bool(rows['state']['sealed']), op_cursor, change_cursor,
                 tuple(rows['operations']), tuple(rows['sources']), tuple(rows['actors']), tuple(rows['changes']),
-                hold, transaction)
+                hold, transaction, rows['changes_exhausted'])
 
 
 # ------------------------------------------------------------------------------------------ pixels
@@ -378,7 +380,8 @@ def read_frame(run: Path, source_id: str, *, expected_sha256: str | None = None)
 
 # --------------------------------------------------------------------------------------- read model
 
-_MODEL_SCHEMA = '''
+READ_MODEL_VERSION = 3
+_MODEL_SCHEMA = f'''
 CREATE TABLE cursors(singleton INTEGER PRIMARY KEY CHECK(singleton=1), session TEXT NOT NULL,
     op_cursor INTEGER NOT NULL, change_cursor INTEGER NOT NULL, settled_through INTEGER NOT NULL,
     sealed INTEGER NOT NULL);
@@ -391,11 +394,15 @@ CREATE TABLE sources(id TEXT PRIMARY KEY, op_seq INTEGER NOT NULL, created_wall 
 CREATE TABLE actors(id TEXT PRIMARY KEY, ordinal INTEGER NOT NULL UNIQUE, stage TEXT NOT NULL);
 CREATE TABLE host_offsets(actor TEXT PRIMARY KEY, offset INTEGER NOT NULL, header BLOB NOT NULL);
 CREATE TABLE host_answers(actor TEXT NOT NULL, op_seq INTEGER NOT NULL, offset INTEGER NOT NULL,
-    PRIMARY KEY(actor, op_seq));
+    terminal INTEGER NOT NULL CHECK(terminal IN (0, 1)), PRIMARY KEY(actor, op_seq));
 CREATE TABLE host_pending(actor TEXT NOT NULL, operation TEXT NOT NULL, offset INTEGER NOT NULL,
-    PRIMARY KEY(actor, operation));
-PRAGMA user_version=2;
+    terminal INTEGER NOT NULL CHECK(terminal IN (0, 1)), PRIMARY KEY(actor, operation));
+PRAGMA user_version={READ_MODEL_VERSION};
 '''
+#: An answer row settles its operation's window only at its terminal collection (any status but `pending`); an
+#: earlier `pending` collection is held until then and stays inside the staged window, before the terminal line.
+_UPSERT_ANSWER = ('INSERT INTO {table} VALUES(?,?,?,?) ON CONFLICT DO UPDATE SET offset=excluded.offset, terminal=1 '
+                  'WHERE {table}.terminal=0 AND excluded.terminal=1')
 
 
 @dataclass(frozen=True)
@@ -422,7 +429,7 @@ class ReadModel:
         self.db.execute('PRAGMA synchronous=FULL')
         if fresh:
             self.db.executescript(_MODEL_SCHEMA)
-        elif self.db.execute('PRAGMA user_version').fetchone()[0] != 2:
+        elif self.db.execute('PRAGMA user_version').fetchone()[0] != READ_MODEL_VERSION:
             self.db.close()
             raise SnapshotError(f'{self.path}: unsupported read model')
 
@@ -458,8 +465,10 @@ class ReadModel:
                 self.db.execute('INSERT OR REPLACE INTO operations VALUES(?,?,?,?,?,?,?,?,?,?)',
                                 (o['seq'], o['id'], o['actor'], o['kind'], o['created_wall'], o['deadline'],
                                  o['input_json'], o['final_json'], o['status'], json.dumps(o['frames'])))
-                self.db.execute('INSERT OR IGNORE INTO host_answers SELECT actor, ?, offset FROM host_pending '
-                                'WHERE actor=? AND operation=?', (o['seq'], o['actor'], o['id']))
+                held = self.db.execute('SELECT offset, terminal FROM host_pending WHERE actor=? AND operation=?',
+                                       (o['actor'], o['id'])).fetchone()
+                if held is not None:
+                    self.db.execute(_UPSERT_ANSWER.format(table='host_answers'), (o['actor'], o['seq'], *held))
                 self.db.execute('DELETE FROM host_pending WHERE actor=? AND operation=?', (o['actor'], o['id']))
             for s in page.sources:
                 # `evicted` is terminal-monotone: a replayed older read never revives a tombstoned source.
@@ -577,7 +586,7 @@ def _index_host(model: ReadModel, stream, path: Path, actor: str, last: int) -> 
     """Index complete lines through the requested answer once, without storing their private payloads."""
     db = model.db
     offset, header = db.execute('SELECT offset, header FROM host_offsets WHERE actor=?', (actor,)).fetchone() or (0, b'')
-    if db.execute('SELECT 1 FROM host_answers WHERE actor=? AND op_seq=?', (actor, last)).fetchone():
+    if db.execute('SELECT 1 FROM host_answers WHERE actor=? AND op_seq=? AND terminal=1', (actor, last)).fetchone():
         return header
     stream.seek(offset)
     db.execute('BEGIN IMMEDIATE')
@@ -597,16 +606,18 @@ def _index_host(model: ReadModel, stream, path: Path, actor: str, last: int) -> 
                 header += line
             if event.get('type') != 'tool-result':
                 continue
-            identity = _result(event.get('result')).get('operation_id')
+            outcome = _result(event.get('result'))
+            identity = outcome.get('operation_id')
             if not isinstance(identity, str):
                 continue
+            terminal = int(outcome.get('status') != 'pending')
             row = db.execute('SELECT seq FROM operations WHERE id=? AND actor=?', (identity, actor)).fetchone()
             if row is None:
                 # It may be a result beyond the page's watermark. Bind it when the operation is paged.
-                db.execute('INSERT OR IGNORE INTO host_pending VALUES(?,?,?)', (actor, identity, offset))
+                db.execute(_UPSERT_ANSWER.format(table='host_pending'), (actor, identity, offset, terminal))
                 continue
-            db.execute('INSERT OR IGNORE INTO host_answers VALUES(?,?,?)', (actor, row[0], offset))
-            if row[0] == last:
+            db.execute(_UPSERT_ANSWER.format(table='host_answers'), (actor, row[0], offset, terminal))
+            if row[0] == last and terminal:
                 break
         db.execute('INSERT OR REPLACE INTO host_offsets VALUES(?,?,?)', (actor, offset, header))
         db.execute('COMMIT')
@@ -687,20 +698,19 @@ def _scrub_log(lines):
 
 
 def _cut_log(operations: list[dict], lines: list[tuple[bytes, dict | None]]) -> list[bytes]:
-    """Keep answered calls from the selected operations and intervening public calls."""
+    """Keep answered calls from the selected operations and intervening public calls, through the last answer read
+    for a selected operation: its terminal collection, after any earlier `pending` one."""
     lines = list(_scrub_log(lines))
     wanted = {operation['id'] for operation in operations}
     rejected = set()
     end = -1
-    answered = set()
     for index, (_, event) in enumerate(lines):
         if event is not None and event.get('type') == 'tool-result':
             named = _result(event.get('result')).get('operation_id')
             if isinstance(named, str):
                 if named not in wanted:
                     rejected.add((event.get('request_id'), event.get('tool_call_id')))
-                elif named not in answered:
-                    answered.add(named)
+                else:
                     end = index
     kept = lines[:end + 1]
     closed = {(e.get('request_id'), e.get('tool_call_id')) for _, e in kept

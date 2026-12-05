@@ -72,9 +72,9 @@ function SpendCard({s}) {
       ${p.open ? html`<dt>${s.live ? 'Unpriced or in flight' : 'Unpriced attempts'}</dt><dd>${p.unpriced.player} player${p.reflectionRequests ? ` · ${p.unpriced.reflection} reflection` : ''}
         ${p.open > p.unpriced.player + p.unpriced.reflection ? ` · ${p.open - p.unpriced.player - p.unpriced.reflection} unattributed` : ''}</dd>` : null}
       ${reserve?.count > 0 ? html`<dt>Spend reserve</dt><dd>Reached ${plural(reserve.count, 'time')}${reserve.latest ? ` · latest ${usd2(reserve.latest.spent_usd)} spent of ${usd2(reserve.latest.spend_limit_usd)} · ${usd2(reserve.latest.finish_reserve_usd)} finish reserve` : ''}</dd>` : null}
-      <dt>Curator ingestion <small>proxy-accounted</small></dt><dd id="spend-ingestion">${curatorPart(p.ingestion, 'no window session')}</dd>
-      <dt>Interleaved hygiene <small>proxy-accounted</small></dt><dd id="spend-hygiene">${curatorPart(p.hygiene, 'no hygiene pass')}</dd>
-      <dt>Curator total</dt><dd title=${curated === null ? '' : `$${curated}; a charge is the reservation where the actual cost is unknown`} data-exact=${curated}>${!curator ? 'no session recorded' : `${curated === null ? 'Unavailable' : usd2(curated)} · ${curator.sessions_settled}/${curator.sessions_total} settled`}</dd>
+      <dt>Curator ingestion <small>host-reported</small></dt><dd id="spend-ingestion">${curatorPart(p.ingestion, 'no window session')}</dd>
+      <dt>Interleaved hygiene <small>host-reported</small></dt><dd id="spend-hygiene">${curatorPart(p.hygiene, 'no hygiene pass')}</dd>
+      <dt>Curator total</dt><dd title=${curated === null ? '' : `$${curated}; the host-reported cost of completed curator requests`} data-exact=${curated}>${!curator ? 'no session recorded' : `${curated === null ? 'Unavailable' : usd2(curated)} · ${curator.sessions_settled}/${curator.sessions_total} settled`}</dd>
       <dt>Sleep consolidation <small>not itemized</small></dt><dd id="spend-sleep">${slept}</dd>
       <dt>Configured-rate estimate</dt><dd>${fmtMoney(s.dollars)}</dd></dl><//>`;
 }

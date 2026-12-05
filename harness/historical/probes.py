@@ -39,10 +39,6 @@ def main(argv=None) -> int:
     return 0
 
 
-if __name__ == '__main__':
-    raise SystemExit(main())
-
-
 def _validate(anchor, where):
     if (not isinstance(anchor, dict) or not {'chunk', 'frame'} <= anchor.keys()
             or not set(anchor) <= {'chunk', 'frame', 'text'}
@@ -69,3 +65,7 @@ def read_episodes(path: Path) -> dict:
                 row[key] = dict(run=run, actor=actor, frame=anchor['frame'], text=anchor.get('text'))
         rows.append(row)
     return dict(document, episodes=rows)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

@@ -165,27 +165,32 @@ function bounded(steps, keepTail) {
   const start = Math.max(0, Math.min(steps.length - STEP_WINDOW, at - STEP_WINDOW / 2));
   return steps.slice(start, start + STEP_WINDOW);
 }
-/** Read the run's new steps into the window; returns the record's amendment number the page stated (or null). */
+/** A navigation intent (a move, a jump, following live, another run): it supersedes every window read already in
+ *  flight, which then drops its page instead of joining it to a window it was not read for. */
+const navigate = () => ++windowGen;
+/** Read the run's new steps into the window; returns the record's amendment number the page stated (or null). A poll
+ *  joins its page only to the window it started from: the same generation and the same first and last step. */
 async function pollSteps(run, token) {
-  const wg = windowGen;
+  const wg = windowGen, first = firstSeq(), last = lastSeq();
+  const current = () => token === generation && wg === windowGen && firstSeq() === first && lastSeq() === last;
   if (!store.steps.length) {
     // First read of a run: when it fits in one page, start at the beginning (`after=0`); otherwise jump to the newest page.
     const latest = store.summary && Number.isInteger(store.summary.latest_step_seq) ? store.summary.latest_step_seq : null;
     const body = await viewerGet(runPath(run, latest === null || latest <= LIMIT ? `steps?after=0&limit=${LIMIT}` : `steps?before=${latest + 1}&limit=${LIMIT}`));
-    if (token !== generation || wg !== windowGen) return null;
+    if (!current() || store.steps.length) return null;
     set({steps: bounded(body.items || [], true), stepsExtent: extentOf(body), amendedThrough: body.amended_through ?? 0});
     return null;
   }
   if (store.cursor !== null && !windowAtHead()) {
     // A window in history stays where the owner put it; only the run's extent is refreshed. A followed window catches
     // up with the run a few pages per poll.
-    const body = await viewerGet(runPath(run, `steps?after=${lastSeq()}&limit=1`));
-    if (token !== generation || wg !== windowGen) return null;
+    const body = await viewerGet(runPath(run, `steps?after=${last}&limit=1`));
+    if (!current()) return null;
     set({stepsExtent: extentOf(body)});
     return body.amended_through ?? null;
   }
-  const found = await pages(runPath(run, 'steps'), lastSeq(), token, Math.ceil(STEP_WINDOW / LIMIT));
-  if (!found || token !== generation || wg !== windowGen) return null;
+  const found = await pages(runPath(run, 'steps'), last, token, Math.ceil(STEP_WINDOW / LIMIT));
+  if (!found || !current()) return null;
   set({steps: found.items.length ? bounded(store.steps.concat(found.items), store.cursor === null) : store.steps, stepsExtent: extentOf(found.last)});
   return found.last ? found.last.amended_through ?? null : null;
 }
@@ -206,7 +211,7 @@ async function pollAmendments(run, token, target) {
 }
 /** Read the page before or after the window, keeping at most STEP_WINDOW steps. Returns whether any step was added. */
 export async function extendWindow(direction) {
-  const run = store.runId, token = generation, wg = ++windowGen;
+  const run = store.runId, token = generation, wg = navigate();
   if (!run || !store.steps.length) return false;
   const body = await viewerGet(runPath(run, direction < 0 ? `steps?before=${firstSeq()}&limit=${LIMIT}` : `steps?after=${lastSeq()}&limit=${LIMIT}`));
   if (token !== generation || wg !== windowGen || !(body.items || []).length) return false;
@@ -222,7 +227,7 @@ export async function extendWindow(direction) {
 async function ensureSeq(seq) {
   const run = store.runId, token = generation;
   if (!run || (store.steps.length && seq >= firstSeq() && seq <= lastSeq())) return;
-  const wg = ++windowGen;
+  const wg = navigate();
   const body = await viewerGet(runPath(run, `steps?after=${Math.max(0, seq - LIMIT / 2 - 1)}&limit=${LIMIT}`));
   if (token !== generation || wg !== windowGen || !(body.items || []).length) return;
   set({steps: body.items, stepsExtent: extentOf(body)});
@@ -232,7 +237,7 @@ export async function stepOfSource(sourceId) {
   const run = store.runId, token = generation;
   const held = store.steps.find(s => s.source_id === sourceId);
   if (held || !run) return held || null;
-  const wg = ++windowGen;
+  const wg = navigate();
   let body;
   try { body = await viewerGet(runPath(run, `steps?source=${encodeURIComponent(sourceId)}&limit=${LIMIT}`)); } catch (error) {
     if (error instanceof RouteError) return null;
@@ -282,6 +287,7 @@ export function selectRun(session) {
   ownerPicked = true;
   if (session === store.runId) return;
   generation++;
+  navigate();
   set({runId: session, ...EMPTY_RUN});
   announce();
   // The new run's data is wanted now, not at the next tick of the old run's poll.
@@ -370,6 +376,7 @@ export const cursorStep = () => store.steps[cursorIndex()] || null;
 export function setCursorIndex(index) {
   const steps = store.steps;
   if (!steps.length) return;
+  navigate();
   // Past an edge of the window: read the neighbouring page first, then move onto its nearest step.
   if (index < 0 && windowHasEarlier()) {
     const edge = steps[0].seq;
@@ -389,7 +396,7 @@ export function setCursorIndex(index) {
 }
 /** Put the playhead on a recorded step; unlike a move, this never falls back to following live. A step outside the
  *  window is read with the page around it. */
-export function setCursorSeq(seq) { set({cursor: seq}); announce(); void ensureSeq(seq).catch(() => {}); }
+export function setCursorSeq(seq) { navigate(); set({cursor: seq}); announce(); void ensureSeq(seq).catch(() => {}); }
 /** Open Watch at one step of the selected run. */
 export function jumpToSeq(seq) {
   setCursorSeq(seq);
@@ -397,6 +404,7 @@ export function jumpToSeq(seq) {
 }
 export function goLive() {
   // Following live needs the run's newest steps: a window left in history is replaced by the newest page.
+  navigate();
   set({cursor: null, ...(windowAtHead() ? {} : {steps: [], stepsExtent: null})});
   announce();
   if (!store.steps.length && !loopInFlight) { clearTimeout(runTimer); void loop(); }

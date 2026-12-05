@@ -282,3 +282,32 @@ def test_the_projection_store_cannot_be_read_as_a_live_computer_session(live):
         assert db.execute("SELECT value FROM metadata WHERE key='schema'").fetchone() == (json.dumps(STAGED_SCHEMA),)
     with pytest.raises(SnapshotError, match=r'unsupported store .*curator-window-store/1'):
         snapshot.read_page(staged.directory, closed_store=True)
+
+
+def test_a_pending_result_is_kept_and_the_later_terminal_collection_settles_the_window(live):
+    """Pass 4 R2 #5: an operation answered `pending` and then by a completed `computer_result` is indexed at the
+    terminal collection: the staged window ends after the completed result and keeps the earlier pending call."""
+    run, model, tmp_path = live
+    path = run.directory/'actors'/'actor-1'/'host.jsonl'
+    lines = path.read_text().splitlines(keepends=True)
+
+    def answer(tool, call, status):
+        return json.dumps(dict(type='tool-result', tool_call_id=call, tool=tool, wall_time='t', result=dict(
+            isError=False, content=[dict(type='text', text=json.dumps(dict(
+                schema='player-computer-result/1', operation_id='op-3', status=status)))]))) + '\n'
+
+    pending = lines.index(next(line for line in lines if 'op-3' in line and 'tool-result' in line))
+    lines[pending] = answer('computer_input', 'c3', 'pending')
+    collect = json.dumps(dict(type='tool-start', tool_call_id='r3', tool='computer_result',
+                              arguments=dict(operation_id='op-3'))) + '\n'
+    lines[pending + 1:pending + 1] = [collect, answer('computer_result', 'r3', 'completed')]
+    path.write_text(''.join(lines))
+    staged = stage(run, model, tmp_path, 1, 3)
+    log = (staged.directory/'actors'/'actor-1'/'host.jsonl').read_text()
+    assert '\\"pending\\"' in log and '"r3"' in log
+    assert log.endswith(answer('computer_result', 'r3', 'completed'))
+    assert model.db.execute('SELECT terminal FROM host_answers WHERE op_seq=3').fetchone() == (1,)
+    parent = tmp_path/'next'
+    parent.mkdir()
+    log = (stage_window(model, run.directory, parent, 'actor-1', 4, 6).directory/'actors'/'actor-1'/'host.jsonl').read_text()
+    assert '"r3"' not in log and 'op-4' in log      # the next window starts after the terminal collection

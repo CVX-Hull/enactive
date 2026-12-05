@@ -20,10 +20,13 @@ from typing import Any, Iterable, Sequence
 from harness.jsonio import canonical, strict_loads
 
 SCHEMA = 'evaluation-record/1'
-#: The SQLite layout of the current record: steps carry frame availability and its amendment, and a live record
-#: keeps each actor's decoded host-trace prefix (`host_traces`, `host_events`, `host_purposes`), so a live pass
-#: reads only appended trace bytes. A record of any other layout is refused, never migrated; it is re-scored.
-STORAGE_VERSION = 3
+#: The SQLite layout of the current record: steps carry frame availability and its amendment, the metadata keeps
+#: the steps' extent (`step_extent`), and a live record keeps each actor's decoded host-trace prefix (`host_traces`,
+#: `host_events`, `host_purposes`), so a live pass reads only appended trace bytes. A record of any other layout is
+#: refused, never migrated; it is re-scored.
+STORAGE_VERSION = 4
+#: The `step_extent` of a record without steps.
+EMPTY_EXTENT = dict(first_seq=None, last_seq=None, total=0)
 CORE_VERSION = 4
 EVENT_SOURCES = ('harness', 'reader', 'derived', 'player_claim', 'human')
 EVENT_KINDS = ('mode_change', 'long_activity', 'stall', 'ineffective_repeat', 'vital_change', 'threat_change',
@@ -35,6 +38,11 @@ PRESERVED = "source = 'human' OR kind = 'continuity'"
 
 class EvaluationError(Exception):
     """An input or record that cannot be read as the current contract; never guessed around."""
+
+
+class RecordIncompatible(EvaluationError):
+    """An existing record file that is not a current evaluation record (another version, or not one at all), so no
+    pass can continue it; unlike a failure to read it just now, which says nothing about its contents."""
 
 
 def dumps(value: object) -> str:
@@ -289,10 +297,19 @@ class RecordWriter:
         return {key: loads(value) for key, value in self.connection.execute('SELECT key,value FROM metadata')}
 
     def append_steps(self, steps: Iterable[StepRow], readings: Iterable[ReadingRow]) -> None:
+        """Insert steps and their readings, and advance the record's `step_extent` (`first_seq`, `last_seq`,
+        `total`) in the same transaction, so a page states the extent without counting the steps table."""
+        steps = list(steps)
         self.connection.executemany('INSERT INTO steps VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)', [
             (s.seq, s.operation_id, s.actor, s.kind, s.wall, s.decision, s.tokens, s.dollars, s.game_time, s.mode,
              s.source_id, s.frame_sha256, None if s.frame_changed is None else int(s.frame_changed), s.frame_state)
             for s in steps])
+        if steps:
+            extent = self.metadata_value('step_extent') or EMPTY_EXTENT
+            seqs = [s.seq for s in steps]
+            first = min(seqs) if extent['first_seq'] is None else min(extent['first_seq'], *seqs)
+            last = max(seqs) if extent['last_seq'] is None else max(extent['last_seq'], *seqs)
+            self.set_metadata(dict(step_extent=dict(first_seq=first, last_seq=last, total=extent['total'] + len(seqs))))
         self.connection.executemany('INSERT INTO readings VALUES(?,?,?,?,?,?)', [
             (r.seq, r.reader, r.reader_version, None if r.value is None else dumps(r.value), r.confidence, r.abstain)
             for r in readings])
@@ -323,11 +340,6 @@ class RecordWriter:
         where = 'WHERE source_id IS NOT NULL ' if with_frame else ''
         rows = read_steps(self.connection, f'{where}ORDER BY seq DESC LIMIT 1')
         return rows[0] if rows else None
-
-    def delete_from(self, seq: int) -> None:
-        """Remove steps and their readings from `seq` on, so they can be read again."""
-        self.connection.execute('DELETE FROM readings WHERE seq >= ?', (seq,))
-        self.connection.execute('DELETE FROM steps WHERE seq >= ?', (seq,))
 
     def replace_readings(self, reader: str, readings: Sequence[ReadingRow]) -> None:
         """Make `reader`'s rows exactly `readings`, writing only the rows that differ."""
@@ -537,18 +549,26 @@ def open_readonly(path: Path) -> sqlite3.Connection:
     return connection
 
 
+#: SQLite failures that say nothing about the file's contents: it is busy, locked or could not be read just now.
+TRANSIENT_SQLITE = ('SQLITE_BUSY', 'SQLITE_LOCKED', 'SQLITE_CANTOPEN', 'SQLITE_NOMEM', 'SQLITE_INTERRUPT', 'SQLITE_PROTOCOL')
+
+
 def _check_record(connection: sqlite3.Connection, path: Path) -> None:
-    """Close the connection and raise unless this is a current evaluation-record/1 file."""
+    """Close the connection and raise unless this is a current evaluation-record/1 file: `RecordIncompatible` when
+    the file is another schema version or not an evaluation record at all, a plain `EvaluationError` when it could
+    not be read just now (busy, locked or an I/O error)."""
     try:
         version = connection.execute('PRAGMA user_version').fetchone()[0]
         row = connection.execute("SELECT value FROM metadata WHERE key='schema'").fetchone()
     except sqlite3.Error as exc:
         connection.close()
-        raise EvaluationError(f'{path}: not an evaluation record ({exc})') from exc
+        name = getattr(exc, 'sqlite_errorname', '') or ''
+        transient = name in TRANSIENT_SQLITE or name.startswith('SQLITE_IOERR')
+        raise (EvaluationError if transient else RecordIncompatible)(f'{path}: not an evaluation record ({exc})') from exc
     found = loads(row[0]) if row else None
     if version != STORAGE_VERSION or found != SCHEMA:
         connection.close()
-        raise EvaluationError(f'{path}: unsupported evaluation record version {found!r} (user_version {version}); '
+        raise RecordIncompatible(f'{path}: unsupported evaluation record version {found!r} (user_version {version}); '
             f'current is {SCHEMA}')
 
 

@@ -757,7 +757,7 @@ test('a run without a trace is an honest blank in Memory and Curator, and its ba
   } finally { await page.close(); }
 });
 
-test('Curator identifies tier escalation and released reservations in the session drawer', {timeout: 30000}, async () => {
+test('Curator identifies tier escalation and recorded broker refusals in the session drawer', {timeout: 30000}, async () => {
   const page = await openPage(`${fx.url}#watch`, {width: 1440});
   try {
     await S.ready(page);
@@ -772,10 +772,6 @@ test('Curator identifies tier escalation and released reservations in the sessio
         escalation_reason: 'consecutive-flex-deferrals'});
       if (route.endsWith('/curator')) annotate(body.sessions.find(row => row.id === escalated));
       else if (body.session.id === escalated) annotate(body.session);
-      else if (body.session.id === deferred) {
-        const row = body.ledger.find(entry => entry.response_error?.code === 429);
-        Object.assign(row, {charged: '0', provider_refused: true});
-      }
       return request.respond({status: 200, contentType: 'application/json', body: JSON.stringify(body)});
     });
     await go(page, '#curator');
@@ -786,8 +782,10 @@ test('Curator identifies tier escalation and released reservations in the sessio
     await page.keyboard.press('Escape');
     await S.until(page, () => !document.querySelector('#cur-session-drawer'));
     await page.click(`[data-session="${deferred}"] button`);
-    await S.until(page, () => document.querySelector('#cur-ledger td'));
-    assert.match(await flat(page, '#cur-ledger'), /200 429 \/ rate_limit_exceeded \$0\.00 · released/);
+    await S.until(page, () => document.querySelector('#cur-broker p'));
+    assert.match(await flat(page, '#cur-broker'), /Broker refusals rate-breaker-open/);
+    assert.match(await flat(page, '#cur-session-drawer'), /Response errors 429 \/ rate_limit_exceeded/);
+    assert.equal(await page.$('#cur-ledger'), null, 'the retired proxy ledger is not shown');
     assert.deepEqual(page.problems, []);
   } finally { await page.close(); }
 });
@@ -814,7 +812,7 @@ test('Curator: operations, sessions with a detail drawer, honest limits and run-
     await S.until(page, () => document.querySelectorAll('#cur-sessions tbody tr').length === 5);
     assert.equal(await page.$eval('#app section[data-view]', n => n.getAttribute('aria-label')), 'Curator');
     assert.match(await flat(page, '#cur-runner'), /Coverage & runner stopped for the rest of the admission curator-runner-status\/3 Examined 160 operations Unexamined 20 operations Latest version v7 → Memory Publications 7 Rate breaker closed · 0 failures/);
-    assert.match(await flat(page, '#cur-spend'), /\$1\.23 proxy-accounted · 4\/5 settled incomplete Ingestion \$0\.98 · 3 sessions Interleaved hygiene \$0\.25 · 2 sessions Hygiene share 20\.6% Tiers applied flex 4 · default 1 Flex 429 deferrals 1/);
+    assert.match(await flat(page, '#cur-spend'), /\$1\.23 host-reported · 4\/5 settled incomplete Ingestion \$0\.98 · 3 sessions Interleaved hygiene \$0\.25 · 2 sessions Hygiene share 20\.6% Tiers applied flex 4 · default 1 Flex 429 deferrals 1/);
     assert.equal(await page.$('#cur-limits'), null, 'the retired per-run and per-session caps are not shown');
     assert.match(await flat(page, '#cur-hygiene'), /2 passes 0 consecutive failures · 0 failed in all State idle Last version 6 Windows pending 2 Rate breaker closed/);
     // The sessions table is above the fold.
@@ -822,12 +820,11 @@ test('Curator: operations, sessions with a detail drawer, honest limits and run-
     const deferred = await flat(page, '[data-session="session-h-002-1"]');
     assert.match(deferred, /h-002-1 Hygiene text only 56 s \$0\.13 default 1 deferral 429 · 200 1 unchanged none flex-capacity-deferred \(failed\)/);
     await page.click('[data-session="session-h-002-1"] button.link');
-    await S.until(page, () => /^#curator\?run=[0-9a-f]+&csess=session-h-002-1$/.test(location.hash) && document.querySelector('#cur-ledger table'));
+    await S.until(page, () => /^#curator\?run=[0-9a-f]+&csess=session-h-002-1$/.test(location.hash) && document.querySelector('#cur-broker'));
     const drawer = await flat(page, '#cur-session-drawer');
-    for (const pattern of [/Tokens prompt 36,000/, /Tool calls Calls 14 Failed 1/, /knowledge query 6/, /Sandbox Stopped flex-capacity-deferred/, /HTTP 429 · 200/, /Pending reservation \$0\.00/])
+    for (const pattern of [/Tokens prompt 36,000/, /Tool calls Calls 14 Failed 1/, /knowledge query 6/, /Sandbox Stopped flex-capacity-deferred/, /HTTP 429 · 200/,
+      /Broker refusals rate-breaker-open/, /Response errors 429 \/ rate_limit_exceeded/])
       assert.match(drawer, pattern);
-    assert.match(await flat(page, '#cur-ledger'), /200 429 \/ rate_limit_exceeded/);
-    assert.match(await flat(page, '#cur-ledger'), /6 rows, 2 not shown\./);
     assert.ok(await page.evaluate(() => document.getElementById('cur-session-drawer').getBoundingClientRect().top >= document.querySelector('header.ctl').getBoundingClientRect().bottom), 'below the bar');
     await page.keyboard.press('Escape');
     await S.until(page, () => /^#curator(\?run=[0-9a-f]+)?$/.test(location.hash) && !document.getElementById('cur-session-drawer'));
@@ -862,12 +859,11 @@ test('Curator: operations, sessions with a detail drawer, honest limits and run-
     await page.keyboard.press('Escape');
     await S.until(page, () => !document.querySelector('#cur-session-drawer'));
     await page.click('[data-session="fixture:002-166-205-0123abcd"] button');
-    await S.until(page, () => document.querySelector('#cur-proxy dd')?.innerText.includes('HTTP 200'));
+    await S.until(page, () => document.querySelector('#cur-broker'));
     assert.match(await flat(page, '[data-session="fixture:002-166-205-0123abcd"]'), /summary missing/, 'a stopped run without summary.json is not labelled window pending');
     assert.doesNotMatch(await flat(page, '[data-session="fixture:002-166-205-0123abcd"]'), /window pending/);
-    assert.match(await flat(page, '#cur-session-drawer'), /Kind Window Window summary missing.*Proxy HTTP responses 8 × HTTP 200.*Pending reservation \$0\.00/);
-    assert.match(await flat(page, '#cur-ledger'), /fixture\/curator-model 200 — \$0\.01 flex not recorded/);
-    assert.doesNotMatch(await flat(page, '#cur-session-drawer'), /0E-8|pending_reserved_usd|Proxy none/);
+    assert.match(await flat(page, '#cur-session-drawer'), /Kind Window Window summary missing.*Cost — Settled no.*No broker refusal recorded/);
+    assert.doesNotMatch(await flat(page, '#cur-session-drawer'), /0E-8|Proxy|ledger/i);
     assert.deepEqual(page.problems, []);
   } finally { await page.close(); }
 });
@@ -882,7 +878,7 @@ test('Diagnostics: four cards, honest spend parts, the context chart, costliest 
     const spend = await flat(page, '#kpi-spend');
     assert.match(spend, /^Loop spend \$\d\.\d\d player \+ reflection \+ curator partial recorded host trace host open curator incomplete unpriced Player \+ reflection subtotal provider-reported \$\d\.\d\d of \$5\.00/);
     assert.match(spend, /Player priced subtotal \$\d\.\d\d Reflection priced subtotal \$0\.02 Unpriced or in flight 0 player · 1 reflection/);
-    assert.match(spend, /Curator ingestion proxy-accounted \$0\.98 Interleaved hygiene proxy-accounted \$0\.25 Curator total \$1\.23 · 4\/5 settled Sleep consolidation not itemized no summary attached Configured-rate estimate \$3\.98/);
+    assert.match(spend, /Curator ingestion host-reported \$0\.98 Interleaved hygiene host-reported \$0\.25 Curator total \$1\.23 · 4\/5 settled Sleep consolidation not itemized no summary attached Configured-rate estimate \$3\.98/);
     assert.doesNotMatch(spend, /recall|\$0\.00/i, 'no recall row on a run that made no recall request, and no silent zero');
     assert.match(await page.$eval('#kpi-spend [data-exact]', n => n.dataset.exact), /^\d\.\d{4}$/, 'the exact provider text is kept');
     assert.match(await flat(page, '#kpi-context'), /32\.8k tok p50 prompt · max 49\.9k · latest 35\.0k .*Player cache hit share 93\.1% Reflection cache hit share 75\.0% Applied cuts 5 · 4 covered · 1 uncovered · 1 rescue Held back 2 Coverage waits 2 · longest \d+ s · peak 63\.2k tok · 1 holding now Tail notices 2 Knowledge deliveries 11 · head v6/);
@@ -949,7 +945,7 @@ test('Diagnostics: each part of the spend keeps its basis, and a combined figure
   const page = await openPage(`${fx.url}#diagnostics`, {width: 1440});
   const closedPlayer = {reported_cost_usd: '3.6427473', spent_usd: '3.6427473', spend_complete: true, reflection_requests: 0,
     unpriced_requests: 0, unpriced_player_requests: 0, unpriced_reflection_requests: 0};
-  const closedCurator = {sessions_total: 2, sessions_settled: 2, sessions_unsettled: 0, spent_usd: '1.5', unsettled_requests: 0, spend_complete: true,
+  const closedCurator = {sessions_total: 2, sessions_settled: 2, sessions_unsettled: 0, spent_usd: '1.5', spend_complete: true,
     ingestion_usd: '1.2', hygiene_usd: '0.3', hygiene_share: 0.2, ingestion_sessions: 1, hygiene_sessions: 1, applied_tiers: {flex: 2}, deferrals: 0};
   // A `sleep-consolidation/2` summary states no amount: Sleep charges the shared envelope and is never a part of this figure.
   const groomed = SLEEP_V2;
@@ -971,14 +967,14 @@ test('Diagnostics: each part of the spend keeps its basis, and a combined figure
       await S.until(page, ({big, partial, pattern}) => document.querySelector('#kpi-spend .big').textContent === big && !!document.getElementById('spend-partial') === partial
         && new RegExp(pattern, 'i').test(document.getElementById('kpi-spend').innerText.replace(/\s+/g, ' ')), want);
     };
-    await shows(closedPlayer, closedCurator, groomed, '$5.14', false, 'player \\+ curator .*Curator ingestion proxy-accounted \\$1\\.20 Interleaved hygiene proxy-accounted \\$0\\.30 .*Sleep consolidation not itemized published · 40 tokens · charged to the shared envelope');
+    await shows(closedPlayer, closedCurator, groomed, '$5.14', false, 'player \\+ curator .*Curator ingestion host-reported \\$1\\.20 Interleaved hygiene host-reported \\$0\\.30 .*Sleep consolidation not itemized published · 40 tokens · charged to the shared envelope');
     await shows(closedPlayer, closedCurator, absent, '$5.14', false, 'Sleep consolidation not itemized no summary attached');
     await shows(closedPlayer, closedCurator, {...absent, source_status: 'other_run'}, '$5.14', false, 'no summary attached');
     await shows(closedPlayer, closedCurator, {...absent, source_status: 'malformed'}, '$5.14', false, 'summary unreadable');
     await shows(closedPlayer, closedCurator, {...groomed, sleep_id: null, tokens: null, disposition: 'rejected', reason: 'claim_paused_terminal'}, '$5.14', false, 'Sleep consolidation not itemized rejected · charged to the shared envelope');
-    await shows(closedPlayer, {...closedCurator, spent_usd: null, ingestion_usd: null, hygiene_usd: null, spend_complete: false, sessions_settled: 0}, groomed, '$3.64', true, 'Curator ingestion proxy-accounted Unavailable .*Curator total Unavailable · 0/2 settled');
-    await shows(closedPlayer, {...closedCurator, hygiene_usd: null, hygiene_sessions: 0}, groomed, '$5.14', false, 'Interleaved hygiene proxy-accounted none · no hygiene pass');
-    await shows(closedPlayer, null, groomed, '$3.64', true, 'Curator ingestion proxy-accounted no session recorded');
+    await shows(closedPlayer, {...closedCurator, spent_usd: null, ingestion_usd: null, hygiene_usd: null, spend_complete: false, sessions_settled: 0}, groomed, '$3.64', true, 'Curator ingestion host-reported Unavailable .*Curator total Unavailable · 0/2 settled');
+    await shows(closedPlayer, {...closedCurator, hygiene_usd: null, hygiene_sessions: 0}, groomed, '$5.14', false, 'Interleaved hygiene host-reported none · no hygiene pass');
+    await shows(closedPlayer, null, groomed, '$3.64', true, 'Curator ingestion host-reported no session recorded');
     await shows({...closedPlayer, spend_complete: false, unpriced_requests: 1, unpriced_player_requests: 1}, closedCurator, groomed, '$5.14', true, 'player open .*Player subtotal provider-reported \\$3\\.64 .*Unpriced or in flight 1 player');
     await shows({...closedPlayer, reported_cost_usd: null}, closedCurator, groomed, '—', true, 'no combined figure .*Player provider-reported Unavailable .*\\$1\\.50');
     assert.doesNotMatch(await text(page, '#kpi-spend'), /\$0\.00/);
@@ -1682,6 +1678,59 @@ test('Watch Fit mode never crops a 960x640 canvas, keeps stage badge off canvas,
     await page.keyboard.press('Escape');
     await S.until(page, () => document.querySelector('details.src-details')?.open === false);
     assert.equal(await S.overflow(page), 0);
+    assert.deepEqual(page.problems, []);
+  } finally { await page.close(); }
+});
+
+test('A poll that starts while a jump is pending never joins its tail page to the jumped window (#1191)', {timeout: 60000}, async () => {
+  // Pass 4 R2 #7: the jump's page is held until a poll has started its tail read from the old window; the jump lands
+  // first and the tail page second. The tail page belongs to the window the poll started from, so it is dropped.
+  let total = 3000, holdJump = null, holdTail = null, releaseJump, releaseTail;
+  const page = await openPage(`${fx.url}#watch`, {width: 1440});
+  try {
+    await S.ready(page);
+    const session = await page.evaluate(async () => (await import('/app/data.js')).store.runId);
+    const step = seq => ({seq, decision: seq, wall: 1793940000 + seq, kind: 'input', mode: 'in_play', game_time: null, source_id: null,
+      frame_changed: null, dollars: 0, keys: ['key:j'], frame_availability: null});
+    await page.setRequestInterception(true);
+    page.on('request', async request => {
+      const url = new URL(request.url());
+      if (!url.pathname.startsWith(`/api/view/run/${session}/`)) return request.continue();
+      const tail = url.pathname.slice(`/api/view/run/${session}/`.length), q = url.searchParams;
+      if (tail === 'summary') {
+        const body = await (await fetch(request.url())).json();
+        return request.respond({status: 200, contentType: 'application/json', body: JSON.stringify({...body, latest_step_seq: total})});
+      }
+      if (tail !== 'steps') return request.continue();
+      const limit = Number(q.get('limit') || 100);
+      let first, last;
+      if (q.get('before')) { last = Math.min(total, Number(q.get('before')) - 1); first = Math.max(1, last - limit + 1); }
+      else { first = Number(q.get('after') || 0) + 1; last = Math.min(total, first + limit - 1); }
+      if (holdJump && !q.get('before') && first < 1000) await holdJump;          // the jump's page
+      if (holdTail && !q.get('before') && first > 3000) await holdTail;          // a poll's tail read from the old window
+      const items = [];
+      for (let seq = first; seq <= last; seq++) items.push(step(seq));
+      return request.respond({status: 200, contentType: 'application/json', body: JSON.stringify({schema: 'spectator-view/8', items, limit,
+        next: last < total && items.length ? last : null, previous: first > 1 && items.length ? first : null,
+        first_seq: 1, last_seq: total, total, amended_through: 0})});
+    });
+    await page.evaluate(async () => { const d = await import('/app/data.js'); d.set({steps: [], stepsExtent: null}); });
+    await S.until(page, async () => { const {store} = await import('/app/data.js'); return store.steps.at(-1)?.seq === 3000; });
+    holdJump = new Promise(resolve => { releaseJump = resolve; });
+    holdTail = new Promise(resolve => { releaseTail = resolve; });
+    total = 3100;
+    await page.evaluate(async () => { (await import('/app/data.js')).setCursorSeq(60); });
+    // Wait until a poll has asked for the tail of the old window, then let the jump land before the tail page.
+    await S.until(page, async () => (await import('/app/data.js')).store.cursor === 60);
+    await new Promise(resolve => setTimeout(resolve, 2500));
+    releaseJump();
+    await S.until(page, async () => { const {store} = await import('/app/data.js'); return store.steps[0]?.seq <= 60 && store.steps.at(-1)?.seq >= 60; });
+    releaseTail();
+    holdJump = holdTail = null;
+    await new Promise(resolve => setTimeout(resolve, 2500));
+    const seqs = await page.evaluate(async () => (await import('/app/data.js')).store.steps.map(s => s.seq));
+    assert.ok(seqs.includes(60) && seqs.every((seq, i) => i === 0 || seq === seqs[i - 1] + 1), `a contiguous window around 60: ${seqs.slice(0, 3)}…${seqs.slice(-3)}`);
+    assert.ok(seqs.at(-1) < 3000, `no tail page joined: ${seqs.at(-1)}`);
     assert.deepEqual(page.problems, []);
   } finally { await page.close(); }
 });

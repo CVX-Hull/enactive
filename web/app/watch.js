@@ -360,7 +360,11 @@ function WorkingStateDock({displayed}) {
     : paintedLive ? (liveStep ? {seq: liveStep.seq, wall: liveStep.wall} : liveWall !== null ? {seq: null, wall: liveWall} : null)
     : framed ? {seq: framed.seq, wall: framed.wall} : null;
   const seq = live ? null : frame?.seq ?? null;
-  const boardView = useView(runPath(store.runId, 'working-state'), store.summary?.live ? 5000 : 0);
+  // The Board page that ends at the focused commit, else at the painted frame's wall clock, so a verified Board is read
+  // wherever that is in the run; only the latest page is read while following live.
+  const boardWall = typeof store.boardFocus?.wall === 'number' ? store.boardFocus.wall : typeof frame?.wall === 'number' ? frame.wall : null;
+  const boardView = useView(runPath(store.runId, boardWall === null ? 'working-state' : `working-state?before_wall=${boardWall}`),
+    store.summary?.live ? 5000 : 0);
   const {state, change} = workingStateAt(seq, store.feed, store.summary, null, frame?.wall);
   const version = versionAt(seq, store.feed, frame?.wall);
   const changed = change && changedNodesText(change);

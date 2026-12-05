@@ -81,7 +81,6 @@ def build_big_store(directory: Path) -> Big:
             ((f'{seq:032x}', f'{seq:032x}', seq, canonical(dict(id=f'{seq:032x}', disposition='delivered')),
               f'{SESSION}-{seq}' if seq % FRAME_EVERY == 0 else None, '{}') for seq in frames))
         db.execute('UPDATE session_state SET settled_through=?', (OPERATIONS,))
-        db.execute('UPDATE resources SET requests=?, frames=?', (OPERATIONS, OPERATIONS // FRAME_EVERY // 2))
     db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
     return Big(directory, store, time.perf_counter() - began)
 
@@ -1034,6 +1033,114 @@ def test_scale_restart_drains_both_cursors_and_projects_the_brokered_sleep_summa
     finally:
         broker.shutdown()
         upstream.close()
+
+
+def test_the_72_hour_drain_waits_for_an_amendment_backlog_that_outlasts_the_operations(big, tmp_path):
+    """Pass 4 R2 #14: the 262,144-operation, 1,024-actor store with 1,200 frames evicted, read by the maintained curator
+    (`TagLook`, `LiveReader`, `Runner`) at one amendment a page, so the amendment backlog (1,200 pages) outlasts the
+    operation backlog (1,024 pages). The drain does not end when the examined cursor reaches the target: it ends
+    `drained` only once the change cursor has read the last amendment, each poll reading at most one page of each
+    cursor. The viewer then pages the same scale of evaluation record, its steps and amendments, at a cost that does
+    not grow from hour 0 to hour 72."""
+    from harness.curator.knowledge import Repository
+    from harness.curator.runner import TagLook
+    from tests.test_curator_gate import seeded
+
+    run_dir = tmp_path / 'run'
+    run_dir.mkdir()
+    source = sqlite3.connect((big.directory / 'session.sqlite3').resolve().as_uri() + '?mode=ro', uri=True)
+    copy = sqlite3.connect(run_dir / 'session.sqlite3')
+    try:
+        source.backup(copy)
+        frames = [row for row in copy.execute('SELECT id, op_seq FROM sources ORDER BY op_seq LIMIT 1200')]
+        with copy:
+            copy.executemany("UPDATE sources SET state='evicted' WHERE id=?", ((identity,) for identity, _ in frames))
+            copy.executemany("INSERT INTO changes(kind,source_id,op_seq,changed_wall,detail_json) VALUES('evict_source',?,?,?,'{}')",
+                             ((identity, seq, synthetic_wall(OPERATIONS) + n) for n, (identity, seq) in enumerate(frames)))
+        final_change = copy.execute('SELECT MAX(seq) FROM changes').fetchone()[0]
+    finally:
+        copy.close()
+        source.close()
+    assert len(frames) == 1200 and final_change == len(frames)
+    change_page = 1
+    assert final_change // change_page > OPERATIONS // PER_ACTOR      # amendment pages outlast operation pages
+
+    knowledge = tmp_path / 'knowledge'
+    knowledge.mkdir()
+    repo = seeded(knowledge)
+    look = TagLook(Repository(repo.path.parent, repo.game))
+    settings = Settings(trigger_steps=PER_ACTOR, ceiling_steps=PER_ACTOR, poll_seconds=15, watch_seconds=3600,
+                        op_page_limit=PER_ACTOR, change_page_limit=change_page)
+    directory = tmp_path / 'runner'
+    directory.mkdir()
+    reader = LiveReader(run_dir, directory, settings)
+    windows = []
+
+    def curate(read, window, label, **route):
+        windows.append(window)
+        return Outcome('sealed', (), session_id=label)
+
+    runner = Runner(directory, SESSION, snapshot=reader, session_call=curate, look=look, settings=settings, clock=Clock(),
+                    sleep=lambda seconds: None, run=run_dir, drain_session=SESSION)
+    write_drain_request(directory / 'drain-request.json', SESSION, OPERATIONS,
+                        dict(actor_id=f'actor-{ACTORS}', op_seq=OPERATIONS, operation=f'{OPERATIONS:032x}'), None)
+    reached, polls, poll_seconds = None, 0, []
+    while True:
+        previous = reader.model.cursors()
+        began = time.perf_counter()
+        more = runner.poll()
+        poll_seconds.append(time.perf_counter() - began)
+        current = reader.model.cursors()
+        polls += 1
+        assert 0 <= current[0] - previous[0] <= PER_ACTOR and 0 <= current[1] - previous[1] <= change_page
+        if reached is None and runner.cursor >= OPERATIONS:
+            reached = polls
+        if runner.cursor >= OPERATIONS and current[1] < final_change:
+            assert more and runner.state != 'ended', 'the drain ended with amendments still unread'
+        if not more:
+            break
+    assert runner.reason == 'drained' and runner.cursor == OPERATIONS and reader.model.cursors() == (OPERATIONS, final_change)
+    assert len(windows) == ACTORS and reached is not None and polls - reached >= final_change // change_page - reached - 1
+    assert reader.model.db.execute("SELECT COUNT(*) FROM sources WHERE state='evicted'").fetchone()[0] == len(frames)
+    first, last = statistics.median(poll_seconds[:100]), statistics.median(poll_seconds[-100:])
+    assert last <= 3 * first + 0.02                                    # an hour-72 poll costs what an hour-0 poll does
+    reader.model.close()
+    METRICS.update(amendment_drain_polls=polls, operations_examined_at_poll=reached)
+
+    # The viewer over an evaluation record of the same scale: one page of steps or amendments costs the same early and
+    # late, and reads the steps' extent from the record's metadata, never by counting the table.
+    from harness.evaluation.core.records import RecordWriter, StepRow, open_readonly
+    from harness.viewer import views
+    record = tmp_path / 'record.sqlite3'
+    base = dict(core_version=4, binding_id='fake', binding_version=3, game_time_unit='seconds', run='run',
+                run_dir=str(run_dir), session=SESSION, arm=None, memory_store=None, state='live', created_wall=WALL0,
+                last_seq=OPERATIONS, first_in_play_seq=None, inputs={})
+    with RecordWriter.create(record, base, replace=True) as writer, writer.transaction():
+        writer.append_steps((StepRow(seq, f'{seq:032x}', f'actor-{(seq - 1) // PER_ACTOR + 1}', 'observe', synthetic_wall(seq),
+                                     seq, None, None, None, 'in_play', f'{SESSION}-{seq}' if seq % FRAME_EVERY == 0 else None,
+                                     None, None, 'retained' if seq % FRAME_EVERY == 0 else None)
+                             for seq in range(1, OPERATIONS + 1)), [])
+        for batch in range(0, len(frames), 64):
+            writer.amend_evicted(identity for identity, _ in frames[batch:batch + 64])
+    connection = open_readonly(record)
+    try:
+        early = median_seconds(lambda: views.steps(connection, 0, 100))
+        late = median_seconds(lambda: views.steps(connection, 0, 100, before=OPERATIONS + 1))
+        assert late <= 3 * early + 0.005
+        page = views.steps(connection, 0, 100, before=OPERATIONS + 1)
+        assert (page['first_seq'], page['last_seq'], page['total']) == (1, OPERATIONS, OPERATIONS)
+        assert page['amended_through'] == -(-len(frames) // 64)
+        after, seen = 0, 0
+        while True:
+            amendments = views.frame_amendments(connection, after, 100)
+            assert len(amendments['items']) <= 128
+            seen += len(amendments['items'])
+            if amendments['next'] is None:
+                break
+            after = amendments['next']
+        assert seen == len(frames)
+    finally:
+        connection.close()
 
 
 def test_the_synthetic_72_hour_run_report():

@@ -1,7 +1,10 @@
 """Verified lifecycle snapshots and comparisons of the recorded Strategic Board."""
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 import hashlib
+import heapq
+from itertools import islice
 import json
 
 from harness.evaluation.core.sources import MANIFEST_SCHEMA
@@ -92,10 +95,11 @@ def _mark_order(mark):
 def board_index(host):
     """The Board's commit index of one host projection, built once when the projection is (a projection is rebuilt
     only when a trace grows): each actor's terminal mark and earliest wall, the first recorded commit digest of each
-    Board version, and each actor's distinct `cut`/`reflection` commit marks in recorded order. A Board page reads
-    only the shown actors' entries, so a poll costs the page, not the run's history."""
+    Board version, every distinct `cut`/`reflection` commit mark in recorded order (`ordered`, with its `walls`), and
+    each actor's positions in that order (`positions`, ascending). A Board page selects its marks from the shown
+    actors' positions without sorting them (`_union_page`), so a poll costs the page, not the run's history."""
     if host.board_index is None:
-        terminals, earliest, parents, commits, seen = {}, {}, {}, {}, set()
+        terminals, earliest, parents, ordered, seen = {}, {}, {}, [], set()
         for mark in host.working_state_events:
             if mark.wall is not None:
                 earliest[mark.actor] = min(mark.wall, earliest.get(mark.actor, mark.wall))
@@ -108,19 +112,45 @@ def board_index(host):
             key = (mark.actor, mark.fields['ordinal'], mark.fields['commit_sha256'])
             if mark.fields['cause'] in ('cut', 'reflection') and key not in seen:
                 seen.add(key)
-                commits.setdefault(mark.actor, []).append(mark)
-        for marks in commits.values():
-            marks.sort(key=_mark_order)
-        host.board_index = dict(terminals=terminals, earliest=earliest, parents=parents, commits=commits)
+                ordered.append(mark)
+        ordered.sort(key=_mark_order)
+        positions: dict[str, list[int]] = {}
+        for number, mark in enumerate(ordered):
+            positions.setdefault(mark.actor, []).append(number)
+        host.board_index = dict(terminals=terminals, earliest=earliest, parents=parents, ordered=ordered,
+                                positions=positions, walls=[mark.wall for mark in ordered if mark.wall is not None])
     return host.board_index
 
 
-def snapshots(info, *, commit_after=None, commit_limit=COMMIT_SNAPSHOT_LIMIT, actor_after=None, actor_limit=ACTOR_LIMIT):
+def _count_through(lists, value):
+    """How many positions of the sorted `lists` are at most `value`."""
+    return sum(bisect_right(positions, value) for positions in lists)
+
+
+def _union_page(lists, start, limit, size):
+    """Positions `start` to `start + limit` of the union of the ascending, disjoint position `lists` (each below `size`),
+    in order: the first is found by a binary search over position values (`O(len(lists) · log² size)`), then at most
+    `limit` positions are merged from there, so the cost never depends on `start`."""
+    lo, hi = 0, size
+    while lo < hi:  # the smallest position value with more than `start` positions at or below it
+        mid = (lo + hi) // 2
+        if _count_through(lists, mid) > start:
+            hi = mid
+        else:
+            lo = mid + 1
+    tails = [(positions[i] for i in range(bisect_left(positions, lo), len(positions))) for positions in lists]
+    return list(islice(heapq.merge(*tails), limit))
+
+
+def snapshots(info, *, commit_after=None, commit_limit=COMMIT_SNAPSHOT_LIMIT, actor_after=None, actor_limit=ACTOR_LIMIT,
+              before_wall=None):
     """The verified lifecycle snapshots and Board commits of one run, one page at a time.
 
     Actors are paged by ordinal (`actor_after`: the actors after that ordinal; omitted, the newest `actor_limit`) and
     commits by their position in the recorded order of those actors' commits (`commit_after`: from that position;
-    omitted, the newest `commit_limit`). Only the commits and Boards of the requested page are read and verified, so a
+    omitted, the newest `commit_limit`). `before_wall` instead selects the page that ends at the last commit recorded
+    at or before that wall clock, with the actors up to that commit's actor, so Watch reads the verified Board of its
+    playhead wherever it is in the run. Only the commits and Boards of the requested page are read and verified, so a
     poll costs the page, not the run's history; the recorded commit marks themselves are the bounded index."""
     result = dict(available=False, snapshots=[], snapshots_omitted=0, intermediate_commits_without_bytes=None,
         actors=dict(total=0, shown=0, previous=None, next=None),
@@ -143,6 +173,15 @@ def snapshots(info, *, commit_after=None, commit_limit=COMMIT_SNAPSHOT_LIMIT, ac
     index = board_index(host)
     terminals, earliest, parents = index['terminals'], index['earliest'], index['parents']
     ordered = [(directory, actor, actor_id_ordinal(directory)) for directory, actor in host.directories.items()]
+    target = None
+    if before_wall is not None:
+        # The last commit at or before the playhead (walls are ascending, and unrecorded walls sort last).
+        found = bisect_right(index['walls'], before_wall) - 1
+        target = index['ordered'][found] if found >= 0 else None
+        ordinal = next((row[2] for row in ordered if row[1] == target.actor), None) if target is not None else None
+        actor_after = None if ordinal is None else max(0, ordinal - actor_limit)
+        if ordinal is None:
+            actor_after = 0
     if actor_after is None:
         window = ordered[-actor_limit:]
     else:
@@ -153,11 +192,20 @@ def snapshots(info, *, commit_after=None, commit_limit=COMMIT_SNAPSHOT_LIMIT, ac
                       next=window[-1][2] if window and window[-1] is not ordered[-1] else None)
 
     # The recorded commit marks of the shown actors, in recorded order: read from the index, never by a walk of the run.
-    marks = sorted((mark for actor in shown_actors for mark in index['commits'].get(actor, ())), key=_mark_order)
-    start = max(0, len(marks) - commit_limit) if commit_after is None else min(commit_after, len(marks))
-    page = marks[start:start + commit_limit]
-    commit_page = dict(total=len(marks), previous=start - commit_limit if start > 0 and start - commit_limit >= 0 else (0 if start > 0 else None),
-                       next=start + len(page) if start + len(page) < len(marks) else None)
+    lists = [index['positions'][actor] for actor in shown_actors if actor in index['positions']]
+    total = sum(map(len, lists))
+    size = commit_limit
+    if before_wall is not None:
+        # The page ends at the playhead's commit: never one recorded after it.
+        through = -1 if target is None else bisect_right(index['walls'], before_wall) - 1
+        end = _count_through(lists, through) if target is not None else 0
+        start = max(0, end - commit_limit)
+        size = end - start
+    else:
+        start = max(0, total - commit_limit) if commit_after is None else min(commit_after, total)
+    page = [index['ordered'][position] for position in _union_page(lists, start, size, len(index['ordered']))]
+    commit_page = dict(total=total, previous=start - commit_limit if start > 0 and start - commit_limit >= 0 else (0 if start > 0 else None),
+                       next=start + len(page) if start + len(page) < total else None)
     by_actor: dict[str, list] = {}
     for mark in page:
         by_actor.setdefault(mark.actor, []).append(mark)

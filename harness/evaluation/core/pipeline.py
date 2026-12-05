@@ -171,13 +171,14 @@ def advance_host_traces(writer: RecordWriter, inputs: RunInputs) -> dict[str, tu
 
 def _advance_live(writer, inputs, binding, external, opening_knowledge, recorded):
     end = asdict(inputs.end)
-    if not inputs.operations and inputs.change_cursor != recorded.get('change_cursor', 0):
+    reconciling = LiveTimeline.reconciling(writer.connection)
+    if not inputs.operations and inputs.change_cursor != recorded.get('change_cursor', 0) and not reconciling:
         return dict(first_in_play_seq=recorded.get('first_in_play_seq'))
 
     host_delta = advance_host_traces(writer, inputs)
     human = writer.connection.execute("SELECT MAX(id) FROM events WHERE source='human' AND kind='milestone'").fetchone()[0]
     signature = dumps(dict(end=end, human=human, custody=external['custody']))
-    if not (inputs.operations or host_delta or recorded.get('derived_signature') != signature):
+    if not (inputs.operations or host_delta or reconciling or recorded.get('derived_signature') != signature):
         return dict(first_in_play_seq=recorded.get('first_in_play_seq'), derived_signature=signature)
 
     rows = LiveRows(writer)
@@ -192,6 +193,8 @@ def _advance_live(writer, inputs, binding, external, opening_knowledge, recorded
         if steps:
             rows.rebind_events(min(step.wall for step in steps), previous_wall)
         timeline.advance(steps, readings, operation_events(inputs.operations, inputs.end))
+    else:
+        timeline.reconcile()  # a pass with no new operation still settles its bounded part of a queued branch
     timeline.record_carry(host)
 
     host_open = host.state.get('opening')

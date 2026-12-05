@@ -320,6 +320,39 @@ def test_restore_exact_v0_and_reserves_historical_identity(tmp_path):
     assert again['status'] == 'rejected' and any('not new' in d for d in again['diagnostics'])
 
 
+@pytest.mark.parametrize('next_writer', ['restore', 'submission'])
+def test_a_crash_between_the_restore_tag_and_its_journal_row_never_reuses_the_sequence(tmp_path, next_writer):
+    """Pass 4 R2 #11: a writer that stops after tagging a restore and before appending its row leaves the tag's
+    sequence unrecorded; the next writer under the lock recovers that row at its own position first, so a later
+    restore takes the next sequence and every tagged restore keeps a distinct one."""
+    from harness.curator.gate import tagged_restore
+
+    repo = seeded(tmp_path)
+    journal_path = repo.state / 'gate.jsonl'
+    first = restore(repo, expected_base='v1', target='v0')
+    assert first['restore']['seq'] == len(gate_journal(repo))
+    rows = journal_path.read_text().splitlines(keepends=True)
+    journal_path.write_text(''.join(rows[:-1]))            # the tag is published; its row never reached the journal
+    if next_writer == 'submission':
+        published = run(repo, submission(tmp_path, [dict(op='add_fact', fact=fact('after-crash'))], name='after',
+                                         base_version='v2'))
+        assert published['status'] == 'published' and published['version'] == 'v3'
+        base = 'v3'
+    else:
+        base = 'v2'
+    second = restore(repo, expected_base=base, target='v1')
+    assert second['status'] == 'published'
+    recovered = gate_journal(repo)
+    restores = [row for row in recovered if row['operation'] == 'restore' and row['restore'] is not None]
+    assert [row['version'] for row in restores] == ['v2', second['version']]
+    assert restores[0]['restore'] == first['restore'] and restores[0]['operation_id'] == first['operation_id']
+    assert restores[0]['diagnostics'] == ['recovered from the tagged restore commit']
+    sequences = [tagged_restore(knowledge._git(repo.path, 'show', '-s', '--format=%B', f'refs/tags/{row["version"]}'))[1]['seq']
+                 for row in restores]
+    assert sequences == [row['restore']['seq'] for row in restores] and len(set(sequences)) == 2
+    assert all(row['restore']['seq'] == recovered.index(row) + 1 for row in restores)
+
+
 def test_repeated_restore_reserves_ids_and_slugs_from_both_discarded_histories(tmp_path):
     repo = make_repo(tmp_path)
     assert publish(repo, tmp_path, [change_fact(), change_article()])['version'] == 'v1'

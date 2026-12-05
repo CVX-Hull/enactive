@@ -354,6 +354,64 @@ def curator_row(**changes):
     return row
 
 
+def gate_rows():
+    """Valid and invalid `curator-gate/3` rows around every rule a restore record and a status carry."""
+    restore = dict(operation='restore', submission=None, session=None, restored_from='v0', base_version='v1')
+    record = dict(seq=2, wall=1500.5, target_version=0)
+    rows = [curator_row(), curator_row(status='rejected', version=None), curator_row(status='unknown', version=None),
+            curator_row(status='unchanged'), curator_row(restore=record), curator_row(session=' '),
+            curator_row(**restore, status='published', restore=record), curator_row(**restore, status='published'),
+            curator_row(**restore, status='unknown', restore=record), curator_row(**restore, status='unknown'),
+            curator_row(**restore, status='unchanged'), curator_row(**restore, status='unchanged', restore=record),
+            curator_row(**restore, status='rejected', version=None, restore=record),
+            curator_row(**restore, status='published', restore=dict(record, target_version=1)),
+            curator_row(**dict(restore, restored_from='v1'), status='published', restore=dict(record, target_version=1)),
+            curator_row(**restore, status='published', restore=dict(record, seq=0)),
+            curator_row(**restore, status='published', restore=dict(record, seq=2**53)),
+            curator_row(**restore, status='published', restore=dict(record, wall=0)),
+            curator_row(**restore, status='published', restore=dict(record, wall=True)),
+            curator_row(**restore, status='published', restore=dict(record, target_version=2**53)),
+            curator_row(**restore, status='published', restore=dict(record, extra=1)),
+            curator_row(operation_id='A' * 32), curator_row(from_drafts=['Bad Draft']), curator_row(version='v01'),
+            curator_row(**dict(restore, base_version=None), status='unchanged')]
+    return rows
+
+
+@pytest.mark.parametrize('number', [None, 1, 2, 3])
+def test_the_viewer_accepts_exactly_the_gate_journal_rows_the_gate_accepts(number):
+    """Pass 4 R2 #12: the viewer's `curator-gate/3` validator (which may not import the curator) agrees with the
+    gate's on every row and journal position, including a restore whose `seq` is not its position or whose
+    `target_version` is not the number of `restored_from`."""
+    from harness.curator.gate import _validate_verdict
+    from harness.viewer.curator import valid
+
+    for row in gate_rows():
+        try:
+            _validate_verdict(row, number)
+            accepted = True
+        except ValueError:
+            accepted = False
+        assert valid(row, number) is accepted, row
+    record = dict(seq=2, wall=1500.5, target_version=0)
+    mismatched = curator_row(operation='restore', submission=None, session=None, restored_from='v1', status='published',
+                             restore=record)
+    assert not valid(mismatched, 2)
+    assert not valid(curator_row(operation='restore', submission=None, session=None, restored_from='v0',
+                                 status='published', restore=record), 3)
+
+
+def test_a_gate_journal_whose_restore_sequence_is_not_its_line_is_unsupported(tmp_path):
+    path = tmp_path / 'gate.jsonl'
+    restored = curator_row(operation='restore', status='published', submission=None, session=None, restored_from='v0',
+                           restore=dict(seq=2, wall=1500.5, target_version=0))
+    client = TestClient(create_app(Catalog(tmp_path / 'root'), frame_sources=FrameSources(curator_results=(('alpha', path),))))
+    url = '/api/view/curator-sources/results?source=alpha'
+    path.write_text(json.dumps(curator_row()) + '\n' + json.dumps(restored) + '\n')
+    assert client.get(url).json()['source_status'] == 'available'
+    path.write_text(json.dumps(restored) + '\n' + json.dumps(curator_row()) + '\n')
+    assert client.get(url).json()['source_status'] == 'unsupported'
+
+
 def test_curator_sources_and_snapshot_pages(tmp_path):
     from harness.viewer.curator import parse_sources
     path = tmp_path / 'gate.jsonl'

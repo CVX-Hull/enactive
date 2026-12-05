@@ -1,12 +1,12 @@
 ---
 owner: lead
-status: superseded
+status: historical
 date: '2026-12-05'
 scope: 'Adopted target boundary contracts for the coordinated #1186 Phase B cap-free continuous-play cutover (#1188-#1191, #1197)'
 replacement: docs/architecture.md
 ---
 
-> **Superseded (implemented in `#1186` Phase B).** These boundary contracts are now live in code and owned by the active contract, component, and operations pages: [architecture](../architecture.md), [computer control](../contracts/computer-control.md), [player host](../contracts/player-host.md), [curator](../contracts/curator.md), [spectator view](../contracts/spectator-view.md), [campaign supervision](../operations/campaign-supervision.md), [campaign run](../operations/campaign-run.md), and [curator hosts](../operations/curator-hosts.md).
+> **Historical (implemented in `#1186` Phase B).** These boundary contracts are now live in code and owned by the active contract, component, and operations pages: [architecture](../architecture.md), [computer control](../contracts/computer-control.md), [player host](../contracts/player-host.md), [curator](../contracts/curator.md), [spectator view](../contracts/spectator-view.md), [campaign supervision](../operations/campaign-supervision.md), [campaign run](../operations/campaign-run.md), and [curator hosts](../operations/curator-hosts.md).
 
 # Cap-free continuous-play boundary contracts (`#1193`)
 
