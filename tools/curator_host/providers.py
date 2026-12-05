@@ -1,25 +1,17 @@
-"""The model providers a curator host can reach, as values for `harness.curator.proxy.ModelProxy`.
-
-The proxy is provider-neutral; each `Provider` here carries what is specific to one provider: its
-route, key header, request allowlists, extra refusals, forwarded headers and how a response's
-usage becomes dollars. Provider and model names belong in the host adapters (S-ARCH, ADR 010).
-
-Image reservation uses pixels after provider scaling. The Terra bound for 960x640 PNGs
-is route-specific. Other images retain the proxy's generic bound.
-"""
+"""Provider request rules, price estimates and response classifiers for the spend broker."""
 from __future__ import annotations
 
 import base64
-from decimal import Decimal
+from dataclasses import replace
+from decimal import Decimal, getcontext
 import json
 
-from harness.curator.proxy import IMAGE_TOKENS, Price, Provider, body_token_bound, canonical_bytes, inline_images, response_events, usage_events
+from harness.curator.proxy import IMAGE_TOKENS, Price, Provider, body_token_bound, inline_images, response_events, usage_events
 from harness.money import format_usd, parse_provider_usd
 
 PER = Decimal(1_000_000)
 
-# Headers the proxy has always passed for every provider: the API version and the beta flags (the
-# latter only from the proxy's frozen set).
+# The API version and the beta flags come from the broker's frozen allowlists.
 COMMON = dict(forward_headers=frozenset({'anthropic-version'}), beta_header='anthropic-beta')
 
 
@@ -30,26 +22,19 @@ def _anthropic_tool(tool: dict) -> str | None:
     return None
 
 
-def _checked_token_usage(usage: dict[str, int], body: bytes, required: tuple[str, ...], optional: tuple[str, ...] = ()) -> None:
-    if any(name not in usage for name in required):
-        raise ValueError('required token accounting is missing')
-    for found in usage_events(body):
-        for name in (*required, *optional):
-            if name in found and (not isinstance(found[name], int) or isinstance(found[name], bool) or found[name] < 0):
-                raise ValueError('invalid token accounting')
-        if 'cache_creation' in found and 'cache_creation_input_tokens' not in found:
-            nested = found['cache_creation']
-            if nested is not None and (not isinstance(nested, dict) or any(
-                    not isinstance(value, int) or isinstance(value, bool) or value < 0 for value in nested.values())):
-                raise ValueError('invalid cache token accounting')
-
-
-def _anthropic_cost(price: Price, usage: dict[str, int], body: bytes) -> Decimal:
-    _checked_token_usage(usage, body, ('input_tokens', 'output_tokens'),
-                         ('cache_creation_input_tokens', 'cache_read_input_tokens'))
-    return (usage.get('input_tokens', 0) * price.input + usage.get('output_tokens', 0) * price.output
+def _anthropic_estimate(price: Price, usage: dict[str, int]) -> Decimal | None:
+    if 'input_tokens' not in usage or 'output_tokens' not in usage:
+        return None
+    return (usage['input_tokens'] * price.input + usage['output_tokens'] * price.output
             + usage.get('cache_creation_input_tokens', 0) * price.cache_write
             + usage.get('cache_read_input_tokens', 0) * price.cache_read) / PER
+
+
+def _anthropic_error(body: bytes) -> dict | None:
+    for event in response_events(body, strict=True):
+        if event.get('type') == 'error' and isinstance(event.get('error'), dict):
+            return {'kind': 'provider-error-event'}
+    return None
 
 
 ANTHROPIC = Provider(
@@ -58,7 +43,7 @@ ANTHROPIC = Provider(
                'stop_sequences', 'thinking', 'output_config', 'cache_control', 'temperature', 'top_p', 'top_k',
                'context_management'}),
     frozenset({'text', 'image', 'tool_use', 'tool_result', 'thinking', 'redacted_thinking'}),
-    tool_refusal=_anthropic_tool, cost=_anthropic_cost, **COMMON)
+    tool_refusal=_anthropic_tool, estimate=_anthropic_estimate, response_error=_anthropic_error, **COMMON)
 
 
 # -- OpenRouter chat completions ---------------------------------------------------------------
@@ -96,14 +81,6 @@ def _openrouter_prompt_bound(model: str, body: bytes, request: object) -> int:
     if not isinstance(messages, list) or not isinstance(tools, list):
         return body_token_bound(model, body, request)
     return _terra_bound(body, messages, request) + 32 * len(tools)
-
-
-def suffix_prompt_bound(model: str, suffix_messages: list, request: object) -> int:
-    body = canonical_bytes(suffix_messages)
-    suffix_request = {'messages': suffix_messages}
-    if _pinned_terra(model, request):
-        return _terra_bound(body, suffix_messages, suffix_request)
-    return body_token_bound(model, body, suffix_request) + 256 + 32 * len(suffix_messages)
 
 
 def _terra_bound(body: bytes, messages: list, request: dict) -> int:
@@ -147,9 +124,12 @@ def _amount(value) -> Decimal | None:
     if not isinstance(value, (Decimal, int)):
         return None
     try:
-        return parse_provider_usd(value)
+        amount = parse_provider_usd(value)
     except ValueError:
         return None
+    # Reject exponents that cannot be represented in the ledger's Decimal arithmetic.
+    context = getcontext()
+    return amount if context.Etiny() <= amount.adjusted() <= context.Emax else None
 
 
 def reported_cost_usd(body: bytes) -> str | None:
@@ -159,44 +139,35 @@ def reported_cost_usd(body: bytes) -> str | None:
 
 
 def reported_cost(body: bytes) -> Decimal | None:
-    """The whole charge for a request (US dollars), or None when the provider reported none.
+    """The largest authoritative charge reported in the response."""
+    return max((cost for found in usage_events(body) if (cost := _openrouter_usage_cost(found)) is not None),
+               default=None)
 
-    OpenRouter's `usage.cost` is what it bills the account. On a bring-your-own-key route that is
-    only its fee: the provider bills `cost_details.upstream_inference_cost` to the operator's own
-    key. Both are counted, so the cap tracks the real spend on either route.
-    Null/absent amounts permit token fallback; malformed values or incomplete BYOK charges raise
-    ValueError so the proxy retains the reservation instead of silently treating them as zero.
-    """
-    charges = []
-    for found in usage_events(body):
-        cost = _amount(found.get('cost'))
-        if found.get('cost') is not None and cost is None:
-            raise ValueError('invalid reported cost')
-        details = found.get('cost_details')
-        if details is not None and not isinstance(details, dict):
-            raise ValueError('invalid cost details')
-        details = details or {}
-        upstream = _amount(details.get('upstream_inference_cost'))
-        if details.get('upstream_inference_cost') is not None and upstream is None:
-            raise ValueError('invalid upstream cost')
-        if found.get('is_byok') is not None and not isinstance(found['is_byok'], bool):
-            raise ValueError('invalid billing route indicator')
-        if found.get('is_byok') is True and (cost is None or upstream is None):
+
+def _openrouter_usage_cost(found: dict) -> Decimal | None:
+    """Decode a reported charge. BYOK accounts pay both the router and the provider."""
+    cost = _amount(found.get('cost'))
+    if found.get('cost') is not None and cost is None:
+        raise ValueError('invalid reported cost')
+    details = found.get('cost_details')
+    if details is not None and not isinstance(details, dict):
+        raise ValueError('invalid cost details')
+    details = details or {}
+    upstream = _amount(details.get('upstream_inference_cost'))
+    if details.get('upstream_inference_cost') is not None and upstream is None:
+        raise ValueError('invalid upstream cost')
+    if found.get('is_byok') is not None and not isinstance(found['is_byok'], bool):
+        raise ValueError('invalid billing route indicator')
+    if found.get('is_byok') is True:
+        if cost is None or upstream is None:
             raise ValueError('incomplete bring-your-own-key accounting')
-        if cost is None and upstream is None:
-            continue
-        charges.append((cost or Decimal(0)) + (upstream or Decimal(0)) if found.get('is_byok') is True
-                       else max(cost or Decimal(0), upstream or Decimal(0)))
-    return max(charges) if charges else None
+        return cost + upstream
+    return max((amount for amount in (cost, upstream) if amount is not None), default=None)
 
 
-def _openrouter_cost(price: Price, usage: dict[str, int], body: bytes) -> Decimal:
-    # The provider's reported charge is authoritative. Without it, all prompt tokens are
-    # charged at the highest input-side price, so cache writes are never undercounted.
-    reported = reported_cost(body)
-    if reported is not None:
-        return reported
-    _checked_token_usage(usage, body, ('prompt_tokens', 'completion_tokens'))
+def _openrouter_estimate(price: Price, usage: dict[str, int]) -> Decimal | None:
+    if 'prompt_tokens' not in usage or 'completion_tokens' not in usage:
+        return None
     prompt = usage['prompt_tokens']
     return price.at(prompt).charge(prompt, usage['completion_tokens'])
 
@@ -228,66 +199,18 @@ def _openrouter_error(body: bytes) -> dict | None:
                  if (details := _error_details(event)) is not None), None)
 
 
-def _zero_output_rate_limit(body: bytes) -> dict | None:
-    """Certify a complete first SSE error event with only an optional DONE after it."""
-    def checked_object(pairs):
-        obj = dict(pairs)
-        if (len(obj) != len(pairs) or obj.get('usage') is not None
-                or obj.keys() & {'choices', 'delta', 'content', 'tool_calls', 'applied_service_tier', 'service_tier'}):
-            raise ValueError('ambiguous or billable SSE event')
-        return obj
-
-    def invalid_constant(_value):
-        raise ValueError('invalid JSON constant')
-
-    text = body.decode('utf-8-sig').replace('\r\n', '\n').replace('\r', '\n')
-    details = None
-    done = False
-    frames = text.split('\n\n')
-    for index, frame in enumerate(frames):
-        data = []
-        for line in frame.split('\n'):
-            if not line or line.startswith(':'):
-                continue
-            field, _, value = line.partition(':')
-            if field == 'data':
-                data.append(value.removeprefix(' '))
-            elif field not in ('event', 'id', 'retry'):
-                return None
-        if not data:
-            continue
-        if done or index == len(frames) - 1:
-            return None  # no data after DONE or in a frame left unterminated at EOF
-        document = '\n'.join(data)
-        if document == '[DONE]':
-            done = True
-            continue
-        if details is not None:
-            return None
-        try:
-            event = json.loads(document, object_pairs_hook=checked_object, parse_constant=invalid_constant)
-        except json.JSONDecodeError:
-            return None
-        details = _error_details(event)
-        if details is None or (details['error_code'] != 429 and details['error_type'] != 'rate_limit_exceeded'):
-            return None
-    return details
-
-
 OPENROUTER = Provider(
     'openrouter', frozenset({'/api/v1/chat/completions'}), 'authorization', 'max_completion_tokens',
     frozenset({'model', 'messages', 'stream', 'stream_options', 'max_completion_tokens', 'temperature', 'top_p',
                'tools', 'tool_choice', 'reasoning', 'provider', 'store', 'service_tier'}),
     frozenset({'text', 'image_url', 'function', 'reasoning.text', 'reasoning.summary', 'reasoning.encrypted'}),
-    tool_refusal=_openrouter_tool, cost=_openrouter_cost, request_refusal=_openrouter_request,
-    affinity_header='x-session-id', response_error=_openrouter_error, prompt_bound=_openrouter_prompt_bound,
-    suffix_bound=suffix_prompt_bound, zero_output_rate_limit=_zero_output_rate_limit, **COMMON)
+    tool_refusal=_openrouter_tool, estimate=_openrouter_estimate, usage_cost=_openrouter_usage_cost,
+    request_refusal=_openrouter_request,
+    affinity_header='x-session-id', response_error=_openrouter_error, prompt_bound=_openrouter_prompt_bound, **COMMON)
 
 
 def player_provider_spec(model: dict) -> tuple[Provider, str, str, dict | None]:
     """Return `(provider, key_env_name, upstream_origin, routing)` for one player route model."""
-    from dataclasses import replace
-
     routing = model.get('compat', {}).get('openRouterRouting')
     if model['provider'] == 'openrouter':
         return OPENROUTER, 'OPENROUTER_API_KEY', 'https://openrouter.ai', routing
@@ -301,6 +224,5 @@ def player_provider_spec(model: dict) -> tuple[Provider, str, str, dict | None]:
     provider = replace(
         OPENROUTER, name='openai-completions', routes=frozenset({'/chat/completions'}),
         output_field=output_field, fields=(OPENROUTER.fields - {'provider'}) | {output_field, 'reasoning_effort'},
-        request_refusal=direct_request, affinity_header=None, response_error=lambda _body: None,
-        zero_output_rate_limit=None)
+        request_refusal=direct_request, affinity_header=None)
     return provider, 'OPENAI_API_KEY', model['baseUrl'], routing

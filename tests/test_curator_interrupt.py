@@ -89,7 +89,7 @@ def test_capability_file_is_removed_without_closing_the_shared_broker(tmp_path, 
     def run_session(repo, traces, config, **kwargs):
         path = next(directory.glob('curator-host-*/host.json'))
         seen.append(json.loads(path.read_text()))
-        assert config.proxy is None and config.proxy_port == broker.port
+        assert config.proxy_port == broker.port
         if phase == 'interrupt':
             raise KeyboardInterrupt('operator cancelled')
         return session.run_session(repo, traces, config, **kwargs)

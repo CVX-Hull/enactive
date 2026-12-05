@@ -63,7 +63,7 @@ CREATE INDEX holds_broker_state ON holds (broker_instance_id, state);
 CREATE TABLE rate_breakers (
     route_key TEXT PRIMARY KEY, failure_walls_json TEXT NOT NULL,
     open_until_wall REAL NOT NULL DEFAULT 0, consecutive_opens INTEGER NOT NULL DEFAULT 0,
-    half_open_in_flight INTEGER NOT NULL DEFAULT 0, updated_wall REAL NOT NULL
+    probe_attempt_id TEXT, probe_expires_wall REAL, probe_broker_instance_id TEXT
 );
 """
 
@@ -90,6 +90,12 @@ class HoldDecision:
     hold_id: str | None = None
     code: str | None = None
     message: str | None = None
+
+
+class DispatchRefused(ValueError):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
 
 
 def breaker_cooldown(consecutive_opens: int) -> float:
@@ -209,7 +215,6 @@ class Ledger:
     def place_hold(self, envelope_id: str, session: str, lane: str, hold_usd: str, broker_instance_id: str,
                    expires_wall: float, *, actor_id: str | None = None, request_id: str | None = None,
                    finish_up: bool = False, now: float | None = None) -> HoldDecision:
-        now = time.time() if now is None else now
         amount = parse_usd(hold_usd)
         if lane not in LANES:
             raise ValueError(f'Unsupported spend lane {lane!r}')
@@ -222,6 +227,7 @@ class Ledger:
             raise ValueError('Invalid hold expiry')
         with self._transaction() as db:
             envelope = self._envelope(db, envelope_id)
+            now = time.time() if now is None else now
             refused = self._refusal(db, envelope, session, lane, amount, finish_up, now)
             if refused is not None:
                 return HoldDecision(False, None, *refused)
@@ -234,10 +240,8 @@ class Ledger:
             return HoldDecision(True, hold_id)
 
     def _refusal(self, db, envelope, session, lane, amount, finish_up, now) -> tuple[str, str] | None:
-        if envelope['revoked']:
-            return 'envelope-revoked', 'The spend envelope is revoked'
-        if now >= envelope['expires_wall']:
-            return 'envelope-expired', 'The spend envelope has expired'
+        if refused := self._dispatch_refusal(envelope, now):
+            return refused
         if finish_up and lane != 'player':
             return 'finish-up-foreground-only', 'Only the foreground player may draw the finish-up reserve'
         if lane in PLAYER_SIDE_LANES:
@@ -255,7 +259,8 @@ class Ledger:
             return None
         if committed + max(Decimal(0), reserve - finishing) > limit:
             if finishing < reserve:
-                return 'spend-reserve-reached', 'Ordinary spend reached the protected finish-up reserve'
+                code = 'spend-reserve-reached' if lane == 'player' else 'reserve-protected'
+                return code, 'Ordinary spend reached the protected finish-up reserve'
             return 'envelope-exhausted', 'The spend envelope is exhausted'
         return None
 
@@ -266,30 +271,53 @@ class Ledger:
             raise ValueError('Unknown spend hold')
         return row
 
-    def mark_dispatched(self, hold_id: str, *, now: float | None = None) -> None:
-        now = time.time() if now is None else now
+    @staticmethod
+    def _dispatch_refusal(envelope, now):
+        if envelope['revoked']:
+            return 'envelope-revoked', 'The spend envelope is revoked'
+        if now >= envelope['expires_wall']:
+            return 'envelope-expired', 'The spend envelope has expired'
+        return None
+
+    def mark_dispatched(self, hold_id: str, *, now: float | None = None) -> float:
+        """Authorize dispatch and return the envelope deadline for the first upstream write."""
         with self._transaction() as db:
             row = self._hold(db, hold_id)
             if row['state'] != 'held':
                 raise ValueError(f"Spend hold is {row['state']}, not held")
-            db.execute("UPDATE holds SET state = 'dispatched', updated_wall = ? WHERE hold_id = ?", (now, hold_id))
+            envelope = self._envelope(db, row['envelope_id'])
+            now = time.time() if now is None else now
+            refused = self._dispatch_refusal(envelope, now)
+            if refused:
+                self._set_terminal(db, hold_id, 'released', Decimal(0), dict(release=refused[0]), now)
+            else:
+                db.execute("UPDATE holds SET state = 'dispatched', updated_wall = ? WHERE hold_id = ?", (now, hold_id))
+        if refused:
+            raise DispatchRefused(*refused)
+        return envelope['expires_wall']
 
-    def _finish(self, hold_id, state, settled, diagnostic, now) -> dict:
+    def _set_terminal(self, db, hold_id, state, settled, diagnostic, now):
+        db.execute('UPDATE holds SET state = ?, settled_usd = ?, updated_wall = ?, diagnostic_json = ? WHERE hold_id = ?',
+                   (state, format_usd(settled), now, canonical(diagnostic, sort_keys=True) if diagnostic else None,
+                    hold_id))
+        return dict(self._hold(db, hold_id))
+
+    def _finish(self, hold_id, state, settled, diagnostic, now, *, unsent=False) -> dict:
         with self._transaction() as db:
             row = self._hold(db, hold_id)
             if row['state'] not in LIVE_STATES:
-                return dict(row)  # already terminal (settled, or recovered after a broker crash)
-            db.execute('UPDATE holds SET state = ?, settled_usd = ?, updated_wall = ?, diagnostic_json = ? WHERE hold_id = ?',
-                       (state, format_usd(settled), now, canonical(diagnostic, sort_keys=True) if diagnostic else None,
-                        hold_id))
-            return dict(self._hold(db, hold_id))
+                return dict(row)
+            if state == 'released' and row['state'] == 'dispatched' and not unsent:
+                raise ValueError('A dispatched hold cannot be released as a pre-dispatch abort')
+            return self._set_terminal(db, hold_id, state, settled, diagnostic, now)
 
     def release_pre_dispatch(self, hold_id: str, *, reason: str = 'pre-dispatch-abort', now: float | None = None) -> dict:
         now = time.time() if now is None else now
-        with self._transaction() as db:
-            if self._hold(db, hold_id)['state'] == 'dispatched':
-                raise ValueError('A dispatched hold cannot be released as a pre-dispatch abort')
         return self._finish(hold_id, 'released', Decimal(0), dict(release=reason), now)
+
+    def release_unsent(self, hold_id: str, *, reason: str) -> dict:
+        """The dispatch owner verified it did not write any request bytes after marking the hold."""
+        return self._finish(hold_id, 'released', Decimal(0), dict(release=reason), time.time(), unsent=True)
 
     def settle_hold(self, hold_id: str, actual_usd: Decimal | None = None, *, estimated_usd: Decimal | None = None,
                     diagnostic: dict | None = None, now: float | None = None) -> dict:
@@ -318,6 +346,12 @@ class Ledger:
                 db.execute("UPDATE holds SET state = 'missing_usage', settled_usd = '0', updated_wall = ?, diagnostic_json = ?"
                            ' WHERE hold_id = ?', (now, canonical(diagnostic, sort_keys=True), row['hold_id']))
                 recovered.append(dict(self._hold(db, row['hold_id'])))
+            for state in db.execute('SELECT route_key, probe_attempt_id, probe_broker_instance_id, probe_expires_wall'
+                                    ' FROM rate_breakers WHERE probe_attempt_id IS NOT NULL').fetchall():
+                owner = state['probe_broker_instance_id']
+                foreign = active_broker_instance_id is not None and owner != active_broker_instance_id
+                if foreign or owner in dead or state['probe_expires_wall'] <= now:
+                    self._clear_probe(db, state['route_key'], state['probe_attempt_id'])
         return recovered
 
     def revoke(self) -> None:
@@ -330,82 +364,80 @@ class Ledger:
         row = db.execute('SELECT * FROM rate_breakers WHERE route_key = ?', (route_key,)).fetchone()
         if row is None:
             return dict(route_key=route_key, failures=[], open_until_wall=0.0, consecutive_opens=0,
-                        half_open_in_flight=0, updated_wall=now)
-        failures = [wall for wall in strict_loads(row['failure_walls_json']) if now - wall < BREAKER_WINDOW_SECONDS]
-        return dict(route_key=route_key, failures=failures, open_until_wall=row['open_until_wall'],
-                    consecutive_opens=row['consecutive_opens'], half_open_in_flight=row['half_open_in_flight'],
-                    updated_wall=row['updated_wall'])
+                        probe_attempt_id=None, probe_expires_wall=None, probe_broker_instance_id=None)
+        state = dict(row)
+        state['failures'] = [wall for wall in strict_loads(state.pop('failure_walls_json'))
+                             if now - wall < BREAKER_WINDOW_SECONDS]
+        return state
 
     @staticmethod
-    def _store_breaker(db, state, now):
-        db.execute('INSERT INTO rate_breakers (route_key, failure_walls_json, open_until_wall, consecutive_opens,'
-                   ' half_open_in_flight, updated_wall) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(route_key) DO UPDATE SET'
+    def _store_breaker(db, state):
+        db.execute('INSERT INTO rate_breakers VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(route_key) DO UPDATE SET'
                    ' failure_walls_json = excluded.failure_walls_json, open_until_wall = excluded.open_until_wall,'
-                   ' consecutive_opens = excluded.consecutive_opens, half_open_in_flight = excluded.half_open_in_flight,'
-                   ' updated_wall = excluded.updated_wall',
+                   ' consecutive_opens = excluded.consecutive_opens, probe_attempt_id = excluded.probe_attempt_id,'
+                   ' probe_expires_wall = excluded.probe_expires_wall,'
+                   ' probe_broker_instance_id = excluded.probe_broker_instance_id',
                    (state['route_key'], json.dumps(state['failures']), state['open_until_wall'],
-                    state['consecutive_opens'], state['half_open_in_flight'], now))
+                    state['consecutive_opens'], state['probe_attempt_id'], state['probe_expires_wall'],
+                    state['probe_broker_instance_id']))
 
     @staticmethod
-    def _breaker_state(state, now) -> str:
+    def _breaker_status(state, now) -> dict:
+        label = 'closed'
         if state['open_until_wall'] > now:
-            return 'open'
-        return 'half_open' if state['consecutive_opens'] > 0 else 'closed'
+            label = 'open'
+        elif state['consecutive_opens']:
+            label = 'half_open'
+        return dict(state=label, failures=len(state['failures']),
+                    open_until_wall=state['open_until_wall'] if state['consecutive_opens'] else None)
 
     def rate_breaker_status(self, route_key: str, now: float | None = None) -> dict:
         now = time.time() if now is None else now
         with self._transaction() as db:
-            state = self._breaker_row(db, route_key, now)
-        label = self._breaker_state(state, now)
-        return dict(state=label, failures=len(state['failures']),
-                    open_until_wall=state['open_until_wall'] if state['consecutive_opens'] else None)
+            return self._breaker_status(self._breaker_row(db, route_key, now), now)
 
-    def rate_breaker_admit(self, route_key: str, now: float | None = None) -> bool:
-        """Closed admits; open refuses; half-open admits one probe until it reports an outcome."""
-        now = time.time() if now is None else now
+    def rate_breaker_admit(self, route_key: str, attempt_id: str, expires_wall: float,
+                           broker_instance_id: str, *, now: float | None = None) -> bool:
+        """A half-open probe owns its slot through its deadline or explicit completion."""
         with self._transaction() as db:
+            now = time.time() if now is None else now
             state = self._breaker_row(db, route_key, now)
-            label = self._breaker_state(state, now)
+            label = self._breaker_status(state, now)['state']
             if label == 'closed':
                 return True
-            if label == 'open':
+            if label == 'open' or (state['probe_attempt_id'] and state['probe_expires_wall'] > now):
                 return False
-            if state['half_open_in_flight'] and now - state['updated_wall'] < BREAKER_MAX_COOLDOWN_SECONDS:
-                return False
-            state['half_open_in_flight'] = 1
-            self._store_breaker(db, state, now)
+            state.update(probe_attempt_id=attempt_id, probe_expires_wall=expires_wall,
+                         probe_broker_instance_id=broker_instance_id)
+            self._store_breaker(db, state)
             return True
 
-    def rate_breaker_cancel_probe(self, route_key: str, now: float | None = None) -> None:
-        now = time.time() if now is None else now
-        with self._transaction() as db:
-            state = self._breaker_row(db, route_key, now)
-            if state['half_open_in_flight']:
-                state['half_open_in_flight'] = 0
-                self._store_breaker(db, state, now)
+    @staticmethod
+    def _clear_probe(db, route_key, attempt_id):
+        db.execute('UPDATE rate_breakers SET probe_attempt_id = NULL, probe_expires_wall = NULL,'
+                   ' probe_broker_instance_id = NULL WHERE route_key = ? AND probe_attempt_id = ?',
+                   (route_key, attempt_id))
 
-    def rate_breaker_record(self, route_key: str, success: bool, now: float | None = None) -> dict:
-        now = time.time() if now is None else now
+    def rate_breaker_finish(self, route_key: str, attempt_id: str) -> None:
         with self._transaction() as db:
+            self._clear_probe(db, route_key, attempt_id)
+
+    def rate_breaker_record(self, route_key: str, attempt_id: str, success: bool, *, now: float | None = None) -> dict:
+        with self._transaction() as db:
+            now = time.time() if now is None else now
             state = self._breaker_row(db, route_key, now)
-            probing = self._breaker_state(state, now) == 'half_open'
+            # A timed-out probe can record failure if its slot has not been reclaimed.
+            probing = state['probe_attempt_id'] == attempt_id
             if success:
-                if probing or not state['consecutive_opens']:
+                if probing:
                     state.update(failures=[], open_until_wall=0.0, consecutive_opens=0)
-                state['half_open_in_flight'] = 0
             else:
                 state['failures'].append(now)
-                if probing:
+                if probing or (not state['consecutive_opens'] and len(state['failures']) >= BREAKER_FAILURES):
                     state['consecutive_opens'] += 1
                     state['open_until_wall'] = now + breaker_cooldown(state['consecutive_opens'])
-                elif len(state['failures']) >= BREAKER_FAILURES and state['open_until_wall'] <= now:
-                    state['consecutive_opens'] = 1
-                    state['open_until_wall'] = now + breaker_cooldown(1)
-                state['half_open_in_flight'] = 0
-            self._store_breaker(db, state, now)
-        label = self._breaker_state(state, now)
-        return dict(state=label, failures=len(state['failures']),
-                    open_until_wall=state['open_until_wall'] if state['consecutive_opens'] else None)
+            self._store_breaker(db, state)
+            return self._breaker_status(state, now)
 
 
 def main(argv=None):

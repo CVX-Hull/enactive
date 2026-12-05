@@ -1,6 +1,7 @@
 """Fault suite for the unified spend broker, using loopback HTTP/TLS stand-in upstreams only."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import http.client
@@ -160,7 +161,7 @@ def stack(tmp_path):
                               **{**dict(header_timeout=5, semantic_idle_timeout=5, absolute_timeout=20, retry_backoff=0.02),
                                  **(route_kwargs or {})})
         if ledger is None:
-            stamp = (datetime.now(timezone.utc) + timedelta(seconds=expires)).strftime('%Y-%m-%dT%H:%M:%SZ')
+            stamp = (datetime.now(timezone.utc) + timedelta(seconds=expires)).isoformat()
             ledger = Ledger.create('lineage-1', limit or format_usd(unit_hold(route) * units), reserve, stamp,
                                    path=tmp_path / f'ledger-{len(made)}' / 'ledger.sqlite3')
         broker = SpendBroker(ledger, route, **broker_kwargs)
@@ -220,14 +221,16 @@ def test_hosts_see_neither_the_key_nor_the_upstream_and_cannot_choose_either(sta
     assert len(upstream.seen) == 1
 
 
-def test_pinned_provider_routing_is_enforced_by_the_broker(stack):
+def test_a_sleep_capability_uses_frozen_routing_if_the_host_omits_it(stack):
     upstream = Upstream()
-    ledger, broker, route = stack(upstream)
     pinned = dict(only=['example'], order=['example'])
-    object.__setattr__(route, 'routing', pinned)
-    capability = broker.issue_token('curator', 'curator-session')
-    assert post(broker, capability, request_body(provider=dict(only=['other'])))[0] == 400
-    assert post(broker, capability, request_body(provider=pinned))[0] == 200
+    _, broker, _ = stack(upstream, route_kwargs=dict(routing=pinned))
+    capability = broker.issue_token('sleep', 'sleep-session')
+    for request in (request_body(), request_body(provider=None), request_body(provider=pinned)):
+        assert post(broker, capability, request)[0] == 200
+    status, headers, data = post(broker, capability, request_body(provider=dict(only=['other'])))
+    assert status == 400 and refusal_code(headers, data) == 'request-not-allowed'
+    assert [record['body']['provider'] for record in upstream.seen] == [pinned] * 3
 
 
 # -- accounting ------------------------------------------------------------------------------------
@@ -282,7 +285,7 @@ def test_foreground_reaching_the_reserve_requests_finish_up_and_unlocks_it_only_
         assert post(broker, background['curator'])[0] == 200
     for lane, capability in background.items():
         status, headers, data = post(broker, capability)
-        assert status == 402 and refusal_code(headers, data) == 'spend-reserve-reached', lane
+        assert status == 402 and refusal_code(headers, data) == 'reserve-protected', lane
     assert not (directory / FINISH_UP_REQUEST).exists()
     assert ledger.status()['finish_spent_or_held'] == '0'
     calls = len(upstream.seen)
@@ -319,27 +322,43 @@ def test_missing_usage_settles_diagnostically_and_never_wedges_the_envelope(stac
     assert json.loads(holds(ledger)[0]['diagnostic_json'])['missing_usage'] == 'no-usage'
 
 
-def test_a_cut_stream_with_partial_usage_is_estimated_from_tokens(stack):
+@pytest.mark.parametrize(('usage', 'state', 'settled', 'missing'), [
+    (dict(cost=0.0042), 'settled', '0.0042', None),
+    (dict(prompt_tokens=10, completion_tokens=5), 'missing_usage', '0.0015', 'estimated-from-tokens'),
+])
+def test_json_cost_and_token_accounting_are_independent(stack, usage, state, settled, missing):
+    def reply(handler, _number):
+        Upstream.reply(handler, json.dumps(dict(usage=usage)).encode(), content_type='application/json')
+
+    ledger, broker, _ = stack(Upstream(reply))
+    assert post(broker, broker.issue_token('curator', 'c-session'))[0] == 200
+    (row,) = holds(ledger)
+    assert (row['state'], row['settled_usd']) == (state, settled)
+    assert json.loads(row['diagnostic_json']).get('missing_usage') == missing
+
+
+@pytest.mark.parametrize(('usage', 'state', 'settled'), [
+    (b'{"prompt_tokens":1000000,"completion_tokens":1000000}', 'missing_usage', '200'),
+    (b'{"cost":0.0042}', 'settled', '0.0042'),
+])
+def test_a_cut_stream_settles_the_usage_already_received(stack, usage, state, settled):
     def cut(handler, _number):
         handler.send_response(200)
         handler.send_header('content-type', 'text/event-stream')
         handler.send_header('transfer-encoding', 'chunked')
         handler.end_headers()
-        data = EVENT + b'data: {"choices":[],"usage":{"prompt_tokens":1000000,"completion_tokens":1000000}}\n\n'
+        data = EVENT + b'data: {"choices":[],"usage":' + usage + b'}\n\n'
         handler.wfile.write(b'%x\r\n%s\r\n' % (len(data), data) + b'100\r\ntrunc')
         handler.close_connection = True
 
-    upstream = Upstream(cut)
-    ledger, broker, _ = stack(upstream, limit='1000')
-    post_result = None
-    try:
-        post_result = post(broker, broker.issue_token('curator', 'c-session'))
-    except (http.client.IncompleteRead, http.client.HTTPException):
-        pass
-    row = wait_for(lambda: next((r for r in holds(ledger) if r['state'] != 'dispatched'), None))
-    assert post_result is None or post_result[0] == 200
-    assert (row['state'], row['settled_usd']) == ('missing_usage', '200')
-    assert json.loads(row['diagnostic_json'])['transport'] == 'IncompleteRead'
+    ledger, broker, _ = stack(Upstream(cut), limit='1000')
+    with pytest.raises(http.client.IncompleteRead):
+        post(broker, broker.issue_token('curator', 'c-session'))
+    (row,) = holds(ledger)
+    assert (row['state'], row['settled_usd']) == (state, settled)
+    diagnostic = json.loads(row['diagnostic_json'])
+    assert diagnostic['transport'] == 'IncompleteRead'
+    assert diagnostic.get('missing_usage') == ('estimated-from-tokens' if state == 'missing_usage' else None)
     assert not ledger.status()['revoked']
 
 
@@ -356,7 +375,7 @@ def test_a_provider_error_without_usage_costs_nothing_and_forwards_its_headers(s
     assert (headers['request-id'], headers['x-request-id'], headers['retry-after'], headers['retry-after-ms'],
             headers['x-should-retry'], headers['content-type']) == ('req_up', 'xreq_up', '7', '6500', 'true', 'application/json')
     assert 'set-cookie' not in headers and 'x-internal' not in headers and 'x-enactive-broker-refusal' not in headers
-    assert [(row['state'], row['settled_usd']) for row in holds(ledger)] == [('settled', '0')]
+    assert [(row['state'], row['settled_usd']) for row in holds(ledger)] == [('missing_usage', '0')]
 
 
 def test_player_session_affinity_is_stable_across_successor_actors_and_never_random(stack):
@@ -418,42 +437,86 @@ def raw_client(broker, capability, body=None, **headers):
     return sock
 
 
-def test_a_client_that_leaves_before_dispatch_releases_its_hold_without_dialing(stack):
+def test_a_client_that_leaves_before_dispatch_releases_its_hold_without_dialing(stack, monkeypatch):
     upstream = Upstream()
     ledger, broker, _ = stack(upstream)
     capability = broker.issue_token('player', SESSION)
-    sock = raw_client(broker, capability)
+    held, release = threading.Event(), threading.Event()
     original = ledger.place_hold
 
-    def place_then_leave(*args, **kwargs):
+    def place_then_wait(*args, **kwargs):
         decision = original(*args, **kwargs)
-        sock.close()
-        time.sleep(0.3)
+        held.set()
+        assert release.wait(5)
         return decision
 
-    ledger.place_hold = place_then_leave
+    monkeypatch.setattr(ledger, 'place_hold', place_then_wait)
+    with raw_client(broker, capability) as sock:
+        assert held.wait(5)
+        sock.shutdown(socket.SHUT_WR)
+    release.set()
     row = wait_for(lambda: next((r for r in holds(ledger) if r['state'] == 'released'), None))
     assert row['settled_usd'] == '0' and json.loads(row['diagnostic_json'])['release'] == 'client-closed-before-dispatch'
     assert upstream.connections == 0 and upstream.seen == []
 
 
-def test_a_client_that_leaves_after_dispatch_closes_the_upstream_at_once(stack):
-    upstream = Upstream()
-    upstream.script = upstream.stream
+def test_client_eof_closes_the_upstream_before_blocked_settlement(stack, monkeypatch):
+    def stream(handler, _number):
+        handler.send_response(200)
+        handler.send_header('content-type', 'text/event-stream')
+        handler.send_header('transfer-encoding', 'chunked')
+        handler.end_headers()
+        handler.wfile.write(b'%x\r\n%s\r\n' % (len(EVENT), EVENT))
+        handler.connection.settimeout(5)
+        if handler.connection.recv(1) == b'':
+            upstream.disconnected.set()
+
+    upstream = Upstream(stream)
     ledger, broker, _ = stack(upstream)
-    connection = http.client.HTTPConnection('127.0.0.1', broker.port, timeout=10)
     capability = broker.issue_token('curator', 'c-session')
-    connection.request('POST', capability['base_url'].split(str(broker.port), 1)[1] + ROUTE_PATH,
-                       body=json.dumps(request_body()).encode(),
-                       headers={'x-enactive-request-id': 'req-1', 'x-enactive-actor-id': 'actor-1'})
-    response = connection.getresponse()
-    assert response.read1(64).startswith(b'data:')
-    response.close()  # `connection: close` handed the socket to the response
-    connection.close()
-    assert upstream.disconnected.wait(5), 'the upstream kept generating after the client left'
+    settling, release = threading.Event(), threading.Event()
+    original = ledger.settle_hold
+
+    def blocked_settlement(*args, **kwargs):
+        settling.set()
+        assert release.wait(5)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(ledger, 'settle_hold', blocked_settlement)
+    try:
+        with raw_client(broker, capability) as sock, http.client.HTTPResponse(sock) as response:
+            response.begin()
+            assert response.read1(64).startswith(b'data:')
+            sock.shutdown(socket.SHUT_WR)
+        assert settling.wait(2)
+        assert upstream.disconnected.wait(1), 'upstream did not see EOF while settlement was blocked'
+        assert holds(ledger)[0]['state'] == 'dispatched'
+    finally:
+        release.set()
     row = wait_for(lambda: next((r for r in holds(ledger) if r['state'] == 'missing_usage'), None))
     assert json.loads(row['diagnostic_json'])['aborted'] == 'client-disconnect'
-    assert ledger.status()['active_holds'] == '0'
+
+
+@pytest.mark.parametrize('after_mark', [False, True], ids=['before-dispatch', 'at-send-boundary'])
+def test_expiry_after_holding_releases_at_zero_without_upstream_request(stack, monkeypatch, after_mark):
+    upstream = Upstream()
+    ledger, broker, _ = stack(upstream, expires=0.75)
+    original = ledger.mark_dispatched
+    deadline = ledger.expires_wall()
+
+    def wait_for_expiry(*args, **kwargs):
+        if after_mark:
+            expires = original(*args, **kwargs)
+        wait_for(lambda: time.time() >= deadline)
+        return expires if after_mark else original(*args, **kwargs)
+
+    monkeypatch.setattr(ledger, 'mark_dispatched', wait_for_expiry)
+    status, headers, data = post(broker, broker.issue_token('curator', 'c-session'))
+    assert status == 402 and refusal_code(headers, data) == 'envelope-expired'
+    assert upstream.seen == []
+    (row,) = holds(ledger)
+    assert (row['state'], row['settled_usd']) == ('released', '0')
+    assert json.loads(row['diagnostic_json'])['release'] == 'envelope-expired'
 
 
 # -- Pause races -------------------------------------------------------------------------------------
@@ -466,7 +529,7 @@ def test_pause_between_the_last_check_and_the_dial_prevents_dialing(stack):
     assert upstream.connections == 0
     (row,) = holds(ledger)
     assert (row['state'], row['settled_usd']) == ('released', '0')
-    assert json.loads(row['diagnostic_json'])['release'] == 'revoked-before-dial'
+    assert json.loads(row['diagnostic_json'])['release'] == 'revoked-before-dispatch'
     assert post(broker, broker.issue_token('player', SESSION))[0] in (401, 402)
 
 
@@ -480,6 +543,44 @@ def test_pause_during_the_tls_handshake_cancels_it_and_releases_the_hold(stack, 
     (row,) = holds(ledger)
     assert (row['state'], row['settled_usd']) == ('released', '0')
     assert upstream.seen == []
+
+
+def test_pause_cannot_miss_the_socket_while_tls_takes_ownership(stack, tls_material):
+    upstream = Upstream(tls=tls_material)
+    context = ssl.create_default_context(cafile=str(tls_material[0]))
+    wrapped, release, pausing, paused = (threading.Event() for _ in range(4))
+    sockets = []
+
+    class PausedWrap:
+        def wrap_socket(self, raw, **kwargs):
+            assert kwargs['do_handshake_on_connect'] is False
+            sockets.append(context.wrap_socket(raw, **kwargs))
+            wrapped.set()
+            assert release.wait(5)
+            return sockets[-1]
+
+    ledger, broker, _ = stack(upstream, route_kwargs=dict(ssl_context=PausedWrap()))
+
+    def pause():
+        pausing.set()
+        broker.revoke_all()
+        paused.set()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        request = pool.submit(post, broker, broker.issue_token('player', SESSION))
+        try:
+            assert wrapped.wait(5)
+            pause_task = pool.submit(pause)
+            assert pausing.wait(5)
+            assert not paused.wait(0.15)
+        finally:
+            release.set()
+        pause_task.result(timeout=5)
+        assert sockets[0].fileno() == -1
+        status, headers, data = request.result(timeout=5)
+    assert status == 402 and refusal_code(headers, data) == 'broker-revoked'
+    assert upstream.seen == []
+    assert [(row['state'], row['settled_usd']) for row in holds(ledger)] == [('released', '0')]
 
 
 def test_tls_requests_complete_end_to_end(stack, tls_material):
@@ -531,16 +632,17 @@ def test_revoking_one_token_leaves_the_others_running(stack):
 
 
 # -- stalls, retry and the breaker ------------------------------------------------------------------
-def keepalive_only(upstream):
+def keepalive_only(upstream, event=b': ping\n\n'):
     def script(handler, _number):
-        upstream.stream(handler, _number, event=b': ping\n\n', interval=0.05, count=200)
+        upstream.stream(handler, _number, event=event, interval=0.05, count=200)
 
     return script
 
 
-def test_keepalives_do_not_reset_the_idle_timer_and_a_second_stall_fails_after_one_retry(stack):
+@pytest.mark.parametrize('event', [b': ping\n\n', b'id: keep-alive\n\n'])
+def test_keepalives_and_metadata_do_not_reset_idle_budget(stack, event):
     upstream = Upstream()
-    upstream.script = keepalive_only(upstream)
+    upstream.script = keepalive_only(upstream, event)
     ledger, broker, _ = stack(upstream, route_kwargs=dict(semantic_idle_timeout=0.4))
     started = time.monotonic()
     status, headers, data = post(broker, broker.issue_token('curator', 'c'))
@@ -550,7 +652,7 @@ def test_keepalives_do_not_reset_the_idle_timer_and_a_second_stall_fails_after_o
     assert ledger.rate_breaker_status('router:curator')['failures'] == 2
 
 
-def test_a_pre_output_stall_is_retried_once_and_can_succeed(stack):
+def test_a_pre_output_stall_settles_before_retry_with_room_for_one_hold(stack, tmp_path):
     def script(handler, number):
         if number == 1:
             time.sleep(2)  # never sends headers within the broker's header deadline
@@ -558,13 +660,60 @@ def test_a_pre_output_stall_is_retried_once_and_can_succeed(stack):
         Upstream.reply(handler, sse_with_cost(Decimal('0.0001')))
 
     upstream = Upstream(script)
-    ledger, broker, _ = stack(upstream, route_kwargs=dict(header_timeout=0.3))
-    status, _, data = post(broker, broker.issue_token('player', SESSION))
+    reserve = format_usd(unit_hold(OPENROUTER_ROUTE(upstream)))
+    ledger, broker, _ = stack(upstream, units=2, reserve=reserve, route_kwargs=dict(header_timeout=0.3))
+    status, _, data = post(broker, broker.issue_token('player', SESSION, session_dir=tmp_path))
+    assert not (tmp_path / FINISH_UP_REQUEST).exists()
     assert status == 200 and b'[DONE]' in data and len(upstream.seen) == 2
     assert sorted((row['state'], row['settled_usd']) for row in holds(ledger)) == [
         ('missing_usage', '0'), ('settled', '0.0001')]
     assert any(event['event'] == 'upstream-stall' and event['retry'] for event in broker.events)
-    assert ledger.rate_breaker_status('router:player')['failures'] == 0  # the recovered retry ends the failure loop
+    assert ledger.rate_breaker_status('router:player')['failures'] == 1
+
+
+@pytest.mark.parametrize('backoff', [0.05, 1.0])
+def test_retry_and_backoff_share_the_original_absolute_deadline(stack, backoff):
+    def script(handler, number):
+        if number == 1:
+            time.sleep(0.6)
+        else:
+            time.sleep(0.18)
+            try:
+                Upstream.reply(handler, sse_with_cost(Decimal('0.0001')))
+            except OSError:
+                pass
+
+    upstream = Upstream(script)
+    ledger, broker, _ = stack(upstream, route_kwargs=dict(
+        header_timeout=0.22, absolute_timeout=0.4, retry_backoff=backoff))
+    start = time.monotonic()
+    status, headers, data = post(broker, broker.issue_token('curator', 'c-session'))
+    assert status == 504 and refusal_code(headers, data) == 'upstream-stall'
+    assert time.monotonic() - start < 0.8
+    assert len(upstream.seen) == (2 if backoff < 1 else 1)
+    assert ledger.status()['active_holds'] == '0'
+
+
+def test_a_blocked_dns_lookup_cannot_run_past_the_request_deadline(stack, monkeypatch):
+    upstream = Upstream()
+    ledger, broker, _ = stack(upstream, route_kwargs=dict(absolute_timeout=0.25))
+    resolver = socket.getaddrinfo
+    unblock, resolving = threading.Event(), threading.Event()
+
+    def blocked(host, port, *args, **kwargs):
+        if port == upstream.server.server_port:
+            resolving.set()
+            assert unblock.wait(5)
+        return resolver(host, port, *args, **kwargs)
+
+    monkeypatch.setattr(socket, 'getaddrinfo', blocked)
+    try:
+        status, headers, data = post(broker, broker.issue_token('sleep', 's'), timeout=2)
+        assert resolving.is_set()
+        assert status == 504 and refusal_code(headers, data) == 'upstream-stall'
+        assert upstream.connections == 0 and ledger.status()['active_holds'] == '0'
+    finally:
+        unblock.set()
 
 
 def test_a_stall_after_output_began_is_not_retried(stack):
@@ -621,6 +770,82 @@ def test_the_persisted_breaker_opens_probes_and_survives_a_broker_restart(stack)
         assert ledger.rate_breaker_status('router:curator') == dict(state='closed', failures=0, open_until_wall=None)
     finally:
         restarted.shutdown()
+
+
+def end_cooldown(ledger):
+    with sqlite3.connect(ledger.path) as db:
+        db.execute('UPDATE rate_breakers SET open_until_wall = ?', (time.time() - 1,))
+
+
+@pytest.mark.parametrize('status', [200, 429, 503])
+def test_breaker_counts_http_and_sse_errors_once_even_when_the_client_leaves(stack, status):
+    error = (b'event: error\ndata: {"error":{"code":429,"metadata":'
+             b'{"error_type":"rate_limit_exceeded"}}}\n\n')
+
+    def script(handler, _number):
+        handler.send_response(status)
+        handler.send_header('content-type', 'text/event-stream' if status == 200 else 'application/json')
+        handler.send_header('transfer-encoding', 'chunked')
+        handler.end_headers()
+        if status == 200:
+            handler.wfile.write(b'%x\r\n%s\r\n' % (len(error), error))
+        handler.connection.settimeout(5)
+        assert handler.connection.recv(1) == b''
+
+    upstream = Upstream(script)
+    ledger, broker, _ = stack(upstream)
+    capability = broker.issue_token('curator', 'c')
+    for number in range(4):
+        if number == 3:
+            denied, headers, body = post(broker, capability)
+            assert denied == 402 and refusal_code(headers, body) == 'rate-breaker-open'
+            end_cooldown(ledger)
+        with raw_client(broker, capability) as sock, http.client.HTTPResponse(sock) as response:
+            response.begin()
+            assert response.status == status
+            if status == 200:
+                assert response.read1(1024) == error
+            assert ledger.rate_breaker_status('router:curator')['failures'] == number + 1
+            sock.shutdown(socket.SHUT_WR)
+        wait_for(lambda: ledger.status()['active_holds'] == '0')
+    assert ledger.rate_breaker_status('router:curator')['state'] == 'open'
+    assert ledger.rate_breaker_status('router:curator')['failures'] == 4
+    denied, headers, body = post(broker, capability)
+    assert denied == 402 and refusal_code(headers, body) == 'rate-breaker-open'
+    assert len(upstream.seen) == 4
+
+
+def test_a_slow_half_open_probe_excludes_concurrent_probes_for_its_own_deadline(stack, monkeypatch):
+    waiting, release = threading.Event(), threading.Event()
+
+    def script(handler, _number):
+        waiting.set()
+        assert release.wait(5)
+        Upstream.reply(handler, sse_with_cost(Decimal('0.0001')))
+
+    upstream = Upstream(script)
+    ledger, broker, _ = stack(upstream, route_kwargs=dict(absolute_timeout=960))
+    key = 'router:curator'
+    now = time.time()
+    for n in range(3):
+        ledger.rate_breaker_record(key, f'failure-{n}', False, now=now - 1)
+    end_cooldown(ledger)
+    capability = broker.issue_token('curator', 'c')
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        probe = pool.submit(post, broker, capability)
+        try:
+            assert waiting.wait(5)
+            with monkeypatch.context() as patch:
+                admit = ledger.rate_breaker_admit
+                patch.setattr(ledger, 'rate_breaker_admit',
+                              lambda *args, **kwargs: admit(*args, **kwargs, now=now + 301))
+                status, headers, body = post(broker, capability)
+            assert status == 402 and refusal_code(headers, body) == 'rate-breaker-open'
+            assert len(upstream.seen) == 1
+        finally:
+            release.set()
+        assert probe.result(timeout=5)[0] == 200
+    assert ledger.rate_breaker_status(key)['state'] == 'closed'
 
 
 def test_other_routes_are_unaffected_by_an_open_breaker(stack):

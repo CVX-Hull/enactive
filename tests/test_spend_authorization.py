@@ -91,8 +91,8 @@ def test_ordinary_requests_leave_the_protected_reserve_intact(tmp_path):
     assert hold(ledger, 'curator', '8').admitted
     refused = hold(ledger, 'player', '0.5')
     assert (refused.admitted, refused.code) == (False, 'spend-reserve-reached')
-    background = hold(ledger, 'sleep', '0.5', session='other')
-    assert background.code == 'spend-reserve-reached'
+    for lane in ('reflection', 'curator', 'sleep'):
+        assert hold(ledger, lane, '0.5', session='other').code == 'reserve-protected'
     assert totals(ledger)['finish_spent_or_held'] == '0'
 
 
@@ -132,12 +132,21 @@ def test_player_side_holds_are_limited_to_three_per_session(tmp_path):
     assert hold(ledger, 'player', '1').admitted
 
 
-def test_expiry_and_revocation_refuse_every_dispatch(tmp_path):
-    ledger = make(tmp_path, expires_at=expiry(120))
-    assert hold(ledger, now=time.time() + 119).admitted
-    assert hold(ledger, now=time.time() + 121).code == 'envelope-expired'
-    ledger.revoke()
-    assert hold(ledger).code == 'envelope-revoked'
+@pytest.mark.parametrize('code', ['envelope-expired', 'envelope-revoked'])
+def test_expiry_and_revocation_release_a_preexisting_hold_at_dispatch(tmp_path, code):
+    ledger = make(tmp_path)
+    deadline = ledger.expires_wall()
+    held = hold(ledger, now=deadline - 1)
+    if code == 'envelope-revoked':
+        ledger.revoke()
+    now = deadline if code == 'envelope-expired' else deadline - 1
+    assert hold(ledger, now=now).code == code
+    with pytest.raises(spend.DispatchRefused) as refused:
+        ledger.mark_dispatched(held.hold_id, now=now)
+    assert refused.value.code == code
+    (row,) = ledger.status()['holds']
+    assert (row['state'], row['settled_usd']) == ('released', '0')
+    assert json.loads(row['diagnostic_json'])['release'] == code
 
 
 def test_settlement_is_exact_estimated_or_missing_and_never_wedges(tmp_path):
@@ -205,55 +214,90 @@ def test_concurrent_holds_never_overcommit_the_envelope(tmp_path):
     assert totals(ledger)['active_holds'] == '5'
 
 
-def test_the_breaker_opens_after_three_failures_in_five_minutes(tmp_path):
+def record(ledger, key, wall, *, success=False, attempt=None):
+    return ledger.rate_breaker_record(key, attempt or f'attempt-{wall}', success, now=wall)
+
+
+def admit(ledger, key, wall, attempt='probe', *, broker=BROKER):
+    return ledger.rate_breaker_admit(key, attempt, wall + 960, broker, now=wall)
+
+
+def test_the_breaker_opens_after_three_failures_even_with_interleaved_successes(tmp_path):
     ledger = make(tmp_path)
-    key, start = 'route:player', 1_000.0
+    key, start = 'openrouter:curator', 1_000.0
     assert ledger.rate_breaker_status(key, start) == dict(state='closed', failures=0, open_until_wall=None)
-    ledger.rate_breaker_record(key, False, start)
-    ledger.rate_breaker_record(key, False, start + 100)
-    assert ledger.rate_breaker_status(key, start + 101)['state'] == 'closed'
-    ledger.rate_breaker_record(key, False, start + 299)
-    status = ledger.rate_breaker_status(key, start + 299)
-    assert status == dict(state='open', failures=3, open_until_wall=start + 299 + 60)
-    assert not ledger.rate_breaker_admit(key, start + 299)
+    record(ledger, key, start)
+    record(ledger, key, start + 50, success=True)
+    record(ledger, key, start + 100)
+    record(ledger, key, start + 101, success=True)
+    assert ledger.rate_breaker_status(key, start + 102)['failures'] == 2
+    status = record(ledger, key, start + 299)
+    assert status == dict(state='open', failures=3, open_until_wall=start + 359)
+    assert not admit(ledger, key, start + 299)
 
 
 def test_failures_outside_the_window_do_not_open_the_breaker(tmp_path):
     ledger = make(tmp_path)
-    for wall in (0.0, 100.0, 400.0):
-        ledger.rate_breaker_record('k', False, wall)
+    for wall in (100.0, 250.0, 401.0):
+        record(ledger, 'k', wall)
     assert ledger.rate_breaker_status('k', 401.0)['state'] == 'closed'
-    ledger.rate_breaker_record('k', True, 402.0)
-    assert ledger.rate_breaker_status('k', 403.0)['failures'] == 0
+    record(ledger, 'k', 402.0, success=True)
+    assert ledger.rate_breaker_status('k', 403.0)['failures'] == 2
 
 
 def test_half_open_admits_one_probe_and_backoff_doubles_to_a_five_minute_cap(tmp_path):
-    ledger = make(tmp_path)
-    key, now = 'k', 10_000.0
-    for _ in range(3):
-        ledger.rate_breaker_record(key, False, now)
-    assert not ledger.rate_breaker_admit(key, now + 59)
+    ledger, key, now = make(tmp_path), 'openrouter:curator', 1_000.0
+    for n in (1, 2, 3):
+        record(ledger, key, now, attempt=f'failure-{n}')
+    assert not admit(ledger, key, now + 59)
     now += 60
-    for cooldown in (120.0, 240.0, 300.0, 300.0):
+    for delay in (120, 240, 300, 300):
         assert ledger.rate_breaker_status(key, now)['state'] == 'half_open'
-        assert ledger.rate_breaker_admit(key, now)
-        assert not ledger.rate_breaker_admit(key, now + 1)  # one probe at a time
-        status = ledger.rate_breaker_record(key, False, now)
-        assert status['state'] == 'open' and status['open_until_wall'] == pytest.approx(now + cooldown)
-        now += cooldown
-    now = status['open_until_wall'] + 1
-    assert ledger.rate_breaker_admit(key, now)
-    assert ledger.rate_breaker_record(key, True, now + 1) == dict(state='closed', failures=0, open_until_wall=None)
-    assert ledger.rate_breaker_admit(key, now + 2)
+        assert admit(ledger, key, now)
+        assert not admit(ledger, key, now + 1, 'other')
+        status = record(ledger, key, now, attempt='probe')
+        assert status['open_until_wall'] == now + delay and status['state'] == 'open'
+        assert not admit(ledger, key, now + delay, 'other')  # early result, stream still in flight
+        ledger.rate_breaker_finish(key, 'probe')
+        now += delay
+    assert admit(ledger, key, now)
+    assert record(ledger, key, now + 1, success=True, attempt='probe') == dict(
+        state='closed', failures=0, open_until_wall=None)
+    ledger.rate_breaker_finish(key, 'probe')
+    assert admit(ledger, key, now + 2)
+
+
+def test_only_the_probe_owner_can_complete_a_slot_until_its_deadline_or_recovery(tmp_path):
+    ledger, key = make(tmp_path), 'router:curator'
+    for wall in (1_000, 1_001, 1_002):
+        record(ledger, key, wall)
+    assert admit(ledger, key, 1_062, 'first')
+    assert record(ledger, key, 1_063, success=True, attempt='old-ordinary')['state'] == 'half_open'
+    ledger.rate_breaker_finish(key, 'old-ordinary')
+    assert not admit(ledger, key, 2_021, 'second')
+    assert admit(ledger, key, 2_022, 'second', broker='replacement')
+    ledger.rate_breaker_finish(key, 'first')
+    assert not admit(ledger, key, 2_023, 'third')
+    ledger.recover_orphaned_holds(ledger.envelope_id, dead_broker_instance_ids=['replacement'], now=2_024)
+    assert admit(ledger, key, 2_024, 'third')
+    assert record(ledger, key, 2_025, success=True, attempt='second')['state'] == 'half_open'
+
+
+def test_a_probe_that_hits_its_deadline_reopens_the_breaker_if_it_still_owns_the_slot(tmp_path):
+    ledger, key = make(tmp_path), 'router:curator'
+    for wall in (1_000, 1_001, 1_002):
+        record(ledger, key, wall)
+    assert admit(ledger, key, 1_062)
+    status = record(ledger, key, 2_022, attempt='probe')
+    assert status == dict(state='open', failures=1, open_until_wall=2_142)
 
 
 def test_breaker_state_survives_reopening_the_ledger(tmp_path):
     ledger = make(tmp_path)
-    for _ in range(3):
-        ledger.rate_breaker_record('route:curator', False, 5_000.0)
+    for wall in (4_998, 4_999, 5_000):
+        record(ledger, 'route:curator', wall)
     reopened = Ledger(ledger.path)
     assert reopened.rate_breaker_status('route:curator', 5_001.0)['state'] == 'open'
-    reopened.rate_breaker_cancel_probe('route:curator')
 
 
 def test_cli_creates_reports_revokes_and_recovers(tmp_path, capsys):

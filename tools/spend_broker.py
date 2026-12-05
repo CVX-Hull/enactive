@@ -5,7 +5,7 @@ It holds the upstream provider credential and pins the upstream origin and routi
 scoped capability URLs (`http://127.0.0.1:<port>/cap/<token>`). Every request takes a hold from the
 single rolling envelope (`tools/spend_authorization.py`), is forwarded over a revocable nonblocking
 transport and settles best-effort: exact provider cost when reported, a token estimate when the
-stream was cut, otherwise a diagnosed `missing_usage` row. Nothing here ever wedges or revokes the
+provider did not report dollars, otherwise a diagnosed `missing_usage` row. Nothing here ever wedges or revokes the
 envelope because usage was missing.
 
 Request order, which Emergency Pause (`revoke_all`) can interrupt at every step without a race:
@@ -17,6 +17,7 @@ on `(socket, cancel pipe, client)`, so Pause or a client disconnect closes the u
 from __future__ import annotations
 
 from collections import deque
+from concurrent.futures import Future
 from dataclasses import dataclass, field
 from decimal import Decimal, DecimalException
 import errno
@@ -37,10 +38,11 @@ import time
 from urllib.parse import urlsplit
 
 from harness.curator.proxy import (FORWARD_HEADERS, MAX_BODY, MAX_RESPONSE, READ_TIMEOUT, Price, Provider,
-                                   ResponseTooLarge, body_token_bound, is_sse_semantic_event, refusal, usage_of)
+                                   ResponseTooLarge, body_token_bound, is_sse_semantic_event, refusal,
+                                   token_usage, usage_events)
 from harness.finish_up import CAUSE_SPEND_RESERVE, read_finish_up_request, request_finish_up
 from harness.money import format_usd
-from tools.spend_authorization import Ledger
+from tools.spend_authorization import DispatchRefused, Ledger
 
 REFUSAL_HEADER = 'X-Enactive-Broker-Refusal'
 ACTOR_HEADER = 'X-Enactive-Actor-Id'
@@ -160,16 +162,29 @@ class _Request:
     actor_id: str | None
     request_id: str
     headers: dict
-    route_key: str = ''
-    is_sse: bool = field(default=False)
+    route_key: str
+    deadline: float
+
+
+@dataclass
+class _Attempt:
+    id: str
+    hold_id: str
+    dispatched: bool = False
+    request_started: bool = False
+    sent_headers: bool = False
+    recorded: bool = False
+    received: bytearray = field(default_factory=bytearray)
+    status: int | None = None
+    provider_error: dict | None = None
 
 
 class _Io:
     """Multiplexes one upstream socket with its cancel pipe and the client connection."""
 
-    def __init__(self, handle: _UpstreamHandle, client: socket.socket):
+    def __init__(self, handle: _UpstreamHandle, client: socket.socket, deadline: float):
         self.handle, self.client, self.monitor_client = handle, client, True
-        self.deadline = time.monotonic() + 60
+        self.deadline = deadline
 
     def client_gone(self) -> bool:
         if not self.monitor_client:
@@ -186,6 +201,14 @@ class _Io:
             return True
         self.monitor_client = False  # pipelined bytes; stop polling a permanently readable socket
         return False
+
+    def check(self) -> None:
+        if self.handle.cancelled:
+            raise _Cancelled
+        if self.client_gone():
+            raise _ClientGone
+        if time.monotonic() >= self.deadline:
+            raise TimeoutError
 
     def wait(self, write: bool = False) -> None:
         """Block until the upstream is ready, `deadline` passes (TimeoutError), or a cancel/EOF arrives."""
@@ -210,6 +233,7 @@ class _Io:
             if self.client in ready[0] and self.client_gone():
                 raise _ClientGone
             if handle.sock in ready[0] or handle.sock in ready[1]:
+                self.check()
                 return
 
     def connect_done(self) -> None:
@@ -218,25 +242,37 @@ class _Io:
         if error:
             raise OSError(error, os.strerror(error))
 
-    def send_all(self, data: bytes) -> None:
+    def send_all(self, data: bytes, expires_wall: float, attempt: _Attempt) -> None:
         view = memoryview(data)
         while view:
+            self.check()
+            if len(view) == len(data) and time.time() >= expires_wall:
+                raise DispatchRefused('envelope-expired', 'The spend envelope has expired')
             try:
                 sent = self.handle.sock.send(view)
-            except (BlockingIOError, ssl.SSLWantWriteError):
+            except ssl.SSLWantWriteError:
+                attempt.request_started = True  # TLS may have written part of a record.
+                self.wait(write=True)
+                continue
+            except BlockingIOError:
                 self.wait(write=True)
                 continue
             except ssl.SSLWantReadError:
+                attempt.request_started = True
                 self.wait()
                 continue
             except (OSError, ValueError):
                 if self.handle.cancelled:
                     raise _Cancelled from None
                 raise
+            if not sent:
+                raise OSError('Upstream socket closed during request write')
+            attempt.request_started = True
             view = view[sent:]
 
     def handshake(self) -> None:
         while True:
+            self.check()
             try:
                 self.handle.sock.do_handshake()
                 return
@@ -258,6 +294,7 @@ class _Io:
 
             def readinto(self, buffer):
                 while True:
+                    outer.check()
                     try:
                         return outer.handle.sock.recv_into(buffer)
                     except (BlockingIOError, ssl.SSLWantReadError):
@@ -298,6 +335,8 @@ class SpendBroker:
         self._revoked_tokens: set[str] = set()
         self._revoke_lock = threading.Lock()
         self._active_upstreams: set[_UpstreamHandle] = set()
+        self._resolve_lock = threading.Lock()
+        self._resolutions: dict[tuple[str, int], Future] = {}
         self._stopping = threading.Event()
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
@@ -386,6 +425,7 @@ class SpendBroker:
 
     # -- one request ---------------------------------------------------------------------------
     def serve_request(self, handler: '_Handler') -> None:
+        start = time.monotonic()
         refuse = handler.refuse
         match = re.fullmatch(r'/cap/([0-9a-f]{64})(/.*)', handler.path.split('?', 1)[0])
         capability = self._tokens.get(match.group(1)) if match else None
@@ -394,6 +434,7 @@ class SpendBroker:
         if self._is_revoked(capability.token):
             return refuse(402, 'broker-revoked', 'This broker capability is revoked')
         route = self.routes[capability.route]
+        deadline = start + route.absolute_timeout
         path = match.group(2)
         if path not in route.provider.routes:
             return refuse(404, 'route-not-allowed', 'Route not allowed')
@@ -412,14 +453,29 @@ class SpendBroker:
             length = -1
         if not 0 <= length <= MAX_BODY:
             return refuse(413, 'body-size', 'Body length missing or too large')
-        body = handler.rfile.read(length)
+        body = bytearray()
+        while len(body) < length:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return refuse(504, 'upstream-stall', 'Request deadline expired')
+            handler.connection.settimeout(min(READ_TIMEOUT, remaining))
+            try:
+                chunk = handler.rfile.read1(length - len(body))
+            except TimeoutError:
+                return refuse(504, 'upstream-stall', 'Request deadline expired')
+            if not chunk:
+                break
+            body.extend(chunk)
         if len(body) != length:
             return refuse(400, 'incomplete-body', 'Incomplete body')
         try:
             request = json.loads(body)
+            if isinstance(request, dict) and route.routing is not None:
+                if request.get('provider') is None:
+                    request['provider'] = route.routing
+                elif request['provider'] != route.routing:
+                    return refuse(400, 'request-not-allowed', 'provider routing must be the pinned routing')
             reason = refusal(route.provider, request)
-            if reason is None and route.routing is not None and request.get('provider') != route.routing:
-                reason = 'provider routing must be the pinned routing'
             body = json.dumps(request, separators=(',', ':')).encode()
         except (ValueError, TypeError, RecursionError):
             return refuse(400, 'malformed-body', 'Body must be well-formed JSON')
@@ -446,24 +502,38 @@ class SpendBroker:
         if provider.affinity_header:
             headers[provider.affinity_header] = session_affinity(capability.session, capability.lane)
         job = _Request(capability, route, path, body, request, model, format_usd(price.reservation(tokens, limit)),
-                       actor_id, request_id, headers, route_key=f'{route.name}:{capability.lane}')
-        stalled: list[str] = []
+                       actor_id, request_id, headers, f'{route.name}:{capability.lane}', deadline)
         try:
-            for attempt in (0, 1):
-                if attempt and (self._stopping.wait(route.retry_backoff) or self._is_revoked(capability.token)):
-                    break
-                if self._attempt(handler, job, stalled, final=attempt == 1) != 'retry':
-                    break
-        finally:
-            self._settle_stalled(stalled)
+            if self._attempt(handler, job, final=False):
+                retry_at = min(deadline, time.monotonic() + route.retry_backoff)
+                while (remaining := retry_at - time.monotonic()) > 0:
+                    self._check_pending(handler, job)
+                    self._stopping.wait(min(remaining, 0.05))
+                self._check_pending(handler, job)
+                self._attempt(handler, job, final=True)
+        except _ClientGone:
+            handler.close_connection = True
+        except _Cancelled:
+            self._refuse(handler, job, 402, 'broker-revoked', 'The broker is revoked')
+        except TimeoutError:
+            handler.refuse(504, 'upstream-stall', 'Request deadline expired')
 
-    def _attempt(self, handler: '_Handler', job: _Request, stalled: list[str], *, final: bool) -> str:
-        ledger, capability, route = self.ledger, job.capability, job.route
-        now = time.time()
-        if not ledger.rate_breaker_admit(job.route_key, now):
+    def _check_pending(self, handler, job):
+        if self._is_revoked(job.capability.token):
+            raise _Cancelled
+        if _peer_closed(handler.connection):
+            raise _ClientGone
+        if time.monotonic() >= job.deadline:
+            raise TimeoutError
+
+    def _attempt(self, handler: '_Handler', job: _Request, *, final: bool) -> bool:
+        ledger, capability = self.ledger, job.capability
+        self._check_pending(handler, job)
+        expires_wall = time.time() + (job.deadline - time.monotonic())
+        attempt_id = secrets.token_hex(16)
+        if not ledger.rate_breaker_admit(job.route_key, attempt_id, expires_wall, self.instance_id):
             self._refuse(handler, job, 402, 'rate-breaker-open', 'The route failure-loop breaker is open')
-            return 'done'
-        outcome = None
+            return False
         try:
             finish_up = False
             if capability.lane == 'player' and capability.session_dir is not None:
@@ -473,169 +543,184 @@ class SpendBroker:
                     finish_up = False
             decision = ledger.place_hold(
                 ledger.envelope_id, capability.session, capability.lane, job.hold_usd, self.instance_id,
-                now + route.absolute_timeout + 60, actor_id=job.actor_id, request_id=job.request_id,
-                finish_up=finish_up, now=now)
+                expires_wall, actor_id=job.actor_id, request_id=job.request_id, finish_up=finish_up)
             if not decision.admitted:
-                if decision.code == 'spend-reserve-reached' and capability.lane == 'player' \
-                        and capability.session_dir is not None:
+                if decision.code == 'spend-reserve-reached' and capability.session_dir is not None:
                     try:
+                        now = time.time()
                         request_finish_up(capability.session_dir, capability.session, CAUSE_SPEND_RESERVE, now,
                                           max(ledger.expires_wall(), now),
                                           reason='Foreground spend reached protected finish-up reserve')
                     except (OSError, ValueError) as exc:
                         self._event('finish-up-request-failed', error=type(exc).__name__, session=capability.session)
                 self._refuse(handler, job, 402, decision.code, decision.message)
-                return 'done'
-            hold_id = decision.hold_id
-            self._settle_stalled(stalled)  # the retry's hold exists now; the stalled attempt is closed upstream
-            if _peer_closed(handler.connection):
-                ledger.release_pre_dispatch(hold_id, reason='client-closed-before-dispatch')
-                handler.close_connection = True
-                return 'done'
-            result, outcome = self._dispatch(handler, job, hold_id, final)
-            if result == 'retry':
-                stalled.append(hold_id)
-            return result
+                return False
+            return self._dispatch(handler, job, _Attempt(attempt_id, decision.hold_id), final)
         finally:
-            if outcome == 'recorded':
-                pass
-            elif outcome is None:
-                ledger.rate_breaker_cancel_probe(job.route_key)
-            else:
-                ledger.rate_breaker_record(job.route_key, outcome)
-
-    def _settle_stalled(self, stalled: list[str]) -> None:
-        while stalled:
-            self.ledger.settle_hold(stalled.pop(), None, diagnostic=dict(stall='no-output-before-deadline'))
+            ledger.rate_breaker_finish(job.route_key, attempt_id)
 
     def _refuse(self, handler, job, status, code, message):
         self._event('broker-refusal', code=code, lane=job.capability.lane, session=job.capability.session,
                     actor_id=job.actor_id, request_id=job.request_id)
         handler.refuse(status, code, message)
 
-    def _dispatch(self, handler, job: _Request, hold_id: str, final: bool) -> tuple[str, bool | None]:
-        """Returns (`done` | `retry`, breaker outcome: True success, False failure, None neither)."""
-        ledger, route, capability = self.ledger, job.route, job.capability
-        try:
-            info = socket.getaddrinfo(route.host, route.port, type=socket.SOCK_STREAM)[0]
-            family, address = info[0], info[4]
-        except OSError as exc:
-            ledger.release_pre_dispatch(hold_id, reason='resolve-failed')
-            ledger.rate_breaker_record(job.route_key, False)
-            handler.refuse(502, 'upstream-unreachable', type(exc).__name__)
-            return 'done', 'recorded'
+    def _resolve(self, handler, job, deadline):
+        """Share one pending OS lookup per origin and bound each request's wait."""
+        route = job.route
+        key = route.host, route.port
+        with self._resolve_lock:
+            future = self._resolutions.get(key)
+            if future is None or future.done():
+                future = self._resolutions[key] = Future()
+
+                def resolve():
+                    try:
+                        future.set_result(socket.getaddrinfo(*key, type=socket.SOCK_STREAM)[0])
+                    except (OSError, IndexError, UnicodeError) as exc:
+                        future.set_exception(exc)
+
+                threading.Thread(target=resolve, daemon=True).start()
+        while not future.done():
+            self._check_pending(handler, job)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError
+            try:
+                future.result(timeout=min(remaining, 0.05))
+            except TimeoutError:
+                continue
+        self._check_pending(handler, job)
+        if time.monotonic() >= deadline:
+            raise TimeoutError
+        return future.result()
+
+    def _connect(self, handler, job, deadline):
+        info = self._resolve(handler, job, deadline)
         if self._before_connect_lock_hook is not None:
             self._before_connect_lock_hook()
-        handle = None
-        connect_error = 0
+        self._check_pending(handler, job)
         with self._revoke_lock:
-            if not self._is_revoked(capability.token):
-                sock = socket.socket(family, socket.SOCK_STREAM)
-                sock.setblocking(False)
+            if self._is_revoked(job.capability.token):
+                raise _Cancelled
+            if time.monotonic() >= deadline:
+                raise TimeoutError
+            sock = socket.socket(info[0], socket.SOCK_STREAM)
+            try:
                 cancel_r, cancel_w = os.pipe()
+            except OSError:
+                sock.close()
+                raise
+            handle = _UpstreamHandle(False, sock, cancel_r, cancel_w, job.capability.token)
+            try:
+                sock.setblocking(False)
                 os.set_blocking(cancel_r, False)
                 os.set_blocking(cancel_w, False)
-                handle = _UpstreamHandle(False, sock, cancel_r, cancel_w, capability.token)
-                self._active_upstreams.add(handle)
-                connect_error = sock.connect_ex(address)
-        if handle is None:
-            ledger.release_pre_dispatch(hold_id, reason='revoked-before-dial')
-            self._refuse(handler, job, 402, 'broker-revoked', 'The broker is revoked')
-            return 'done', None
-        io_ = _Io(handle, handler.connection)
-        state = dict(dispatched=False, sent=False, received=bytearray(), status=None)
+                error = sock.connect_ex(info[4])
+                if error not in _PENDING_CONNECT:
+                    raise OSError(error, os.strerror(error))
+            except OSError:
+                sock.close()
+                os.close(cancel_r)
+                os.close(cancel_w)
+                raise
+            self._active_upstreams.add(handle)
+            return handle
+
+    def _close_upstream(self, handle):
+        with self._revoke_lock:
+            self._active_upstreams.discard(handle)
+            handle.sock.close()
+            os.close(handle.cancel_r)
+            os.close(handle.cancel_w)
+
+    def _exchange(self, handler, job, attempt):
+        route = job.route
+        connect_deadline = min(time.monotonic() + route.connect_timeout, job.deadline)
+        handle = self._connect(handler, job, connect_deadline)
+        io_ = _Io(handle, handler.connection, connect_deadline)
         try:
-            if connect_error not in _PENDING_CONNECT:
-                raise OSError(connect_error, os.strerror(connect_error))
-            io_.deadline = time.monotonic() + route.connect_timeout
             io_.connect_done()
             if route.tls:
                 self._tls(handle, route, io_)
-            if handle.cancelled:
-                raise _Cancelled
-            if io_.client_gone():
-                raise _ClientGone
-            ledger.mark_dispatched(hold_id)
-            state['dispatched'] = True
-            start = time.monotonic()
-            absolute = start + route.absolute_timeout
-            io_.deadline = min(start + route.connect_timeout + 5, absolute)
-            io_.send_all(self._http_request(job))
-            io_.deadline = min(time.monotonic() + route.header_timeout, absolute)
-            response = http.client.HTTPResponse(_Shim(io_.raw()), method='POST')
-            response.begin()
-            state['status'] = response.status
-            return self._stream(handler, job, hold_id, response, io_, state, absolute, final)
-        except TimeoutError:
-            if not state['sent'] and not final:
-                self._event('upstream-stall', hold_id=hold_id, request_id=job.request_id, retry=True)
-                return 'retry', False
-            self._settle(hold_id, job, state, complete=False, diagnostic=dict(stall='deadline'))
-            ledger.rate_breaker_record(job.route_key, False)
-            if not state['sent']:
-                handler.refuse(504, 'upstream-stall', 'Upstream produced no output before its deadline')
-            handler.close_connection = True
-            return 'done', 'recorded'
-        except _Cancelled:
-            return self._aborted(handler, job, hold_id, state, 'revoked'), None
-        except _ClientGone:
-            return self._aborted(handler, job, hold_id, state, 'client-disconnect'), None
-        except (OSError, ssl.SSLError, http.client.HTTPException, ResponseTooLarge, ValueError) as exc:
-            if handle.cancelled:
-                return self._aborted(handler, job, hold_id, state, 'revoked'), None
-            if not state['dispatched']:
-                ledger.release_pre_dispatch(hold_id, reason='connect-failed')
-            else:
-                self._settle(hold_id, job, state, complete=False, diagnostic=dict(transport=type(exc).__name__))
-            ledger.rate_breaker_record(job.route_key, False)
-            if not state['sent']:
-                handler.refuse(502, 'upstream-failed', type(exc).__name__)
-            handler.close_connection = True
-            return 'done', 'recorded'
-        finally:
-            with self._revoke_lock:
-                self._active_upstreams.discard(handle)
-                for descriptor in (handle.cancel_r, handle.cancel_w):
-                    try:
-                        os.close(descriptor)
-                    except OSError:
-                        pass
-                try:
-                    if handle.sock is not None:
-                        handle.sock.close()
-                except OSError:
-                    pass
+            io_.check()
+            payload = self._http_request(job)
+            expires_wall = self.ledger.mark_dispatched(attempt.hold_id)
+            attempt.dispatched = True
+            io_.deadline = min(time.monotonic() + route.connect_timeout + 5, job.deadline)
 
-    def _aborted(self, handler, job, hold_id, state, reason) -> str:
-        if state['dispatched']:
-            self._settle(hold_id, job, state, complete=False, diagnostic=dict(aborted=reason))
-        else:
-            self.ledger.release_pre_dispatch(hold_id, reason=reason)
-        self._event('upstream-aborted', reason=reason, dispatched=state['dispatched'], request_id=job.request_id)
-        if reason == 'revoked' and not state['sent']:
-            self._refuse(handler, job, 402, 'broker-revoked', 'The broker is revoked')
-        handler.close_connection = True
-        return 'done'
-
-    def _tls(self, handle: _UpstreamHandle, route: ProviderRoute, io_: _Io) -> None:
-        context = route.ssl_context or ssl.create_default_context()
-        raw = handle.sock
-        try:
-            wrapped = context.wrap_socket(raw, server_hostname=route.host, do_handshake_on_connect=False)
+            io_.send_all(payload, expires_wall, attempt)
+            io_.deadline = min(time.monotonic() + route.header_timeout, job.deadline)
+            with http.client.HTTPResponse(_Shim(io_.raw()), method='POST') as response:
+                response.begin()
+                attempt.status = response.status
+                if response.status == 429 or response.status >= 500:
+                    self._record_outcome(job, attempt, False)
+                self._stream(handler, job, attempt, response, io_)
         except (OSError, ValueError):
             if handle.cancelled:
                 raise _Cancelled from None
             raise
+        finally:
+            # Upstream is closed before any terminal accounting, including client EOF/write errors.
+            self._close_upstream(handle)
+
+    def _dispatch(self, handler, job: _Request, attempt: _Attempt, final: bool) -> bool:
+        try:
+            self._exchange(handler, job, attempt)
+        except DispatchRefused as exc:
+            if attempt.dispatched:
+                self._finish_attempt(job, attempt, dict(aborted=exc.code), release=exc.code)
+            self._refuse(handler, job, 402, exc.code, str(exc))
+        except (_Cancelled, _ClientGone) as exc:
+            reason = 'revoked' if isinstance(exc, _Cancelled) else 'client-disconnect'
+            release = {'revoked': 'revoked-before-dispatch',
+                       'client-disconnect': 'client-closed-before-dispatch'}[reason]
+            self._finish_attempt(job, attempt, dict(aborted=reason), release=release)
+            self._event('upstream-aborted', reason=reason, dispatched=attempt.request_started, request_id=job.request_id)
+            if reason == 'revoked' and not attempt.sent_headers:
+                self._refuse(handler, job, 402, 'broker-revoked', 'The broker is revoked')
+        except TimeoutError:
+            retry = not attempt.sent_headers and not final and time.monotonic() < job.deadline
+            self._finish_attempt(job, attempt, dict(stall='deadline'), release='deadline-before-dispatch')
+            self._record_outcome(job, attempt, False)
+            if retry:
+                self._event('upstream-stall', hold_id=attempt.hold_id, request_id=job.request_id, retry=True)
+                return True
+            if not attempt.sent_headers:
+                handler.refuse(504, 'upstream-stall', 'Upstream produced no output before its deadline')
+        except (OSError, http.client.HTTPException, ValueError, IndexError) as exc:
+            self._finish_attempt(job, attempt, dict(transport=type(exc).__name__), release='connect-failed')
+            self._record_outcome(job, attempt, False)
+            if not attempt.sent_headers:
+                handler.refuse(502, 'upstream-failed', type(exc).__name__)
+        else:
+            self._settle(job, attempt)
+            self._record_outcome(job, attempt, True)
+            handler.end_chunks()
+        handler.close_connection = True
+        return False
+
+    def _record_outcome(self, job, attempt, success):
+        if not attempt.recorded:
+            self.ledger.rate_breaker_record(job.route_key, attempt.id, success)
+            attempt.recorded = True
+
+    def _finish_attempt(self, job, attempt, diagnostic, *, release):
+        if attempt.request_started:
+            self._settle(job, attempt, diagnostic)
+        elif attempt.dispatched:
+            self.ledger.release_unsent(attempt.hold_id, reason=release)
+        else:
+            self.ledger.release_pre_dispatch(attempt.hold_id, reason=release)
+
+    def _tls(self, handle: _UpstreamHandle, route: ProviderRoute, io_: _Io) -> None:
+        context = route.ssl_context or ssl.create_default_context()
         with self._revoke_lock:
-            if handle.cancelled:
-                wrapped.close()
+            if self._is_revoked(handle.token) or handle.cancelled:
                 raise _Cancelled
-            handle.sock = wrapped
-            if handle.cancelled:  # defensive: the flag only changes under the lock
-                raise _Cancelled
+            handle.sock = context.wrap_socket(handle.sock, server_hostname=route.host, do_handshake_on_connect=False)
         if self._during_tls_handshake_hook is not None:
             self._during_tls_handshake_hook()
-        io_.deadline = time.monotonic() + route.connect_timeout
         io_.handshake()
 
     @staticmethod
@@ -647,85 +732,103 @@ class SpendBroker:
         head = f'POST {route.path(job.path)} HTTP/1.1\r\n' + ''.join(f'{k}: {v}\r\n' for k, v in headers.items())
         return head.encode('latin-1') + b'\r\n' + job.body
 
-    def _stream(self, handler, job, hold_id, response, io_: _Io, state, absolute, final):
+    def _stream(self, handler, job, attempt, response, io_: _Io):
         route = job.route
-        sse = (response.headers.get_content_type() == 'text/event-stream')
-        encoding = (response.getheader('content-encoding') or 'identity').lower()
-        received = state['received']
+        sse = response.headers.get_content_type() == 'text/event-stream'
+        identity = (response.getheader('content-encoding') or 'identity').lower() == 'identity'
+        if not identity:
+            raise ValueError('Upstream returned an unsupported content encoding')
         pending = bytearray()
-        line = b''
+        partial = bytearray()
+        frame = bytearray()
         last = time.monotonic()
-        sent = False
+        if attempt.recorded:  # HTTP failure already persisted. Expose its headers even if the body stalls.
+            self._begin_response(handler, job, attempt, response)
         while True:
-            io_.deadline = min(last + route.semantic_idle_timeout, absolute)
-            if time.monotonic() >= io_.deadline:
-                raise TimeoutError  # keepalive bytes keep arriving but no semantic progress
+            io_.deadline = min(last + route.semantic_idle_timeout, job.deadline)
+            io_.check()
             chunk = response.read1(65536)
             if not chunk:
                 break
-            if len(received) + len(chunk) > MAX_RESPONSE:
+            if len(attempt.received) + len(chunk) > MAX_RESPONSE:
                 raise ResponseTooLarge('upstream response exceeded its byte limit')
-            received += chunk
+            attempt.received += chunk
             progress = not sse
             if sse:
-                line += chunk
-                *lines, line = line.split(b'\n')
-                progress = any(is_sse_semantic_event(item) for item in lines)
+                *lines, tail = chunk.split(b'\n')
+                if lines and partial:
+                    partial.extend(lines[0])
+                    lines[0] = partial
+                    partial = bytearray()
+                partial.extend(tail)
+                for item in lines:
+                    progress |= is_sse_semantic_event(item)
+                    if response.status == 200 and not attempt.recorded:
+                        if item.rstrip(b'\r'):
+                            frame.extend(item + b'\n')
+                        elif frame:
+                            self._observe_sse_error(job, attempt, frame)
+                            frame.clear()
             if progress:
                 last = time.monotonic()
             pending += chunk
-            if progress or sent:
-                if not sent:
-                    handler.begin_response(response)
-                    sent = state['sent'] = True
-                handler.write_chunk(bytes(pending))
+            if progress or attempt.sent_headers:
+                if not attempt.sent_headers:
+                    self._begin_response(handler, job, attempt, response)
+                self._write_chunk(handler, job, pending)
                 pending.clear()
+        if sse and response.status == 200 and not attempt.recorded and (frame or partial):
+            self._observe_sse_error(job, attempt, frame + partial)
         if response.length:
             raise http.client.IncompleteRead(b'', response.length)
-        failure = response.status >= 500 or response.status == 429
-        self._settle(hold_id, job, state, complete=encoding == 'identity', clean_status=response.status)
-        self.ledger.rate_breaker_record(job.route_key, not failure)
-        if not sent:
-            handler.begin_response(response)
-            sent = state['sent'] = True
-            handler.write_chunk(bytes(pending))
-        handler.end_chunks()
-        return 'done', 'recorded'
+        if not attempt.sent_headers:
+            self._begin_response(handler, job, attempt, response)
+            self._write_chunk(handler, job, pending)
 
-    def _settle(self, hold_id, job: _Request, state, *, complete: bool, diagnostic: dict | None = None,
-                clean_status: int | None = None) -> None:
-        route, received = job.route, bytes(state['received'])
-        price = route.prices[job.model]
-        diagnostic = dict(diagnostic or {})
-        diagnostic.update(request_id=job.request_id, actor_id=job.actor_id, status=state['status'])
-        usage = usage_of(received) if received else None
+    def _observe_sse_error(self, job, attempt, frame):
+        error = job.route.provider.response_error(frame)
+        if error is not None:
+            attempt.provider_error = error
+            self._record_outcome(job, attempt, False)
+
+    @staticmethod
+    def _limit_client_write(handler, job):
+        remaining = job.deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        handler.connection.settimeout(min(READ_TIMEOUT, remaining))
+
+    def _begin_response(self, handler, job, attempt, response):
+        self._limit_client_write(handler, job)
+        attempt.sent_headers = True
+        handler.begin_response(response)
+
+    def _write_chunk(self, handler, job, pending):
+        self._limit_client_write(handler, job)
+        handler.write_chunk(bytes(pending))
+
+    def _settle(self, job: _Request, attempt: _Attempt, diagnostic: dict | None = None) -> None:
+        route = job.route
+        diagnostic = dict(diagnostic or {}, request_id=job.request_id, actor_id=job.actor_id, status=attempt.status)
+        if attempt.provider_error is not None:
+            diagnostic['response_error'] = attempt.provider_error
+        records = list(usage_events(attempt.received))
         cost = None
-        if usage is not None:
-            try:
-                cost = route.provider.cost(price, usage, received)
-            except (ValueError, TypeError, AttributeError, KeyError, DecimalException, RecursionError):
-                cost = _token_estimate(price, usage)
-            if cost is not None and (not cost.is_finite() or cost < 0):
-                cost = None
-        elif clean_status is not None and clean_status >= 400 and complete:
-            cost = Decimal(0)  # an error status without usage was refused before generation
-        if cost is not None and cost > Decimal(job.hold_usd):
+        if route.provider.usage_cost is not None:
+            for record in records:
+                try:
+                    reported = route.provider.usage_cost(record)
+                    if reported is not None:
+                        cost = reported if cost is None else max(cost, reported)
+                except (ValueError, DecimalException) as exc:
+                    diagnostic['accounting_error'] = type(exc).__name__
+        estimate = None
+        if cost is None:
+            estimate = route.provider.estimate(route.prices[job.model], token_usage(records))
+        amount = cost if cost is not None else estimate
+        if amount is not None and amount > Decimal(job.hold_usd):
             diagnostic['above_hold'] = True
-        if cost is not None and complete:
-            self.ledger.settle_hold(hold_id, cost, diagnostic=diagnostic)
-        else:
-            self.ledger.settle_hold(hold_id, None, estimated_usd=cost, diagnostic=diagnostic)
-
-
-def _token_estimate(price: Price, usage: dict) -> Decimal | None:
-    prompt = usage.get('prompt_tokens')
-    if prompt is None:
-        prompt = sum(usage.get(name, 0) for name in ('input_tokens', 'cache_creation_input_tokens',
-                                                     'cache_read_input_tokens'))
-    output = usage.get('completion_tokens', usage.get('output_tokens'))
-    if not isinstance(prompt, int) or not isinstance(output, int) or prompt < 0 or output < 0:
-        return None
-    return price.at(prompt).charge(prompt, output)
+        self.ledger.settle_hold(attempt.hold_id, cost, estimated_usd=estimate, diagnostic=diagnostic)
 
 
 def _peer_closed(connection: socket.socket) -> bool:

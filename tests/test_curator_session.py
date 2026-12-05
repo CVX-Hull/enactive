@@ -77,6 +77,7 @@ def test_a_scripted_session_submits_a_fact_and_leaves_a_draft(tmp_path, world):
     repo, trace = world
     record = run_session(repo, trace, host(tmp_path, 'both', SUBMIT + DRAFT))
     assert record['manifest']['lifecycle']['state'] == 'sealed'
+    assert set(record['manifest']['budgets']) == {'wall_seconds', 'memory_bytes', 'disk_bytes'}
     assert [v['status'] for v in record['verdicts']] == ['published'] and record['published_after'] == 'v1'
     assert [f['text'] for f in repo.facts('v1')] == ['the cupboard holds bottles']
     assert record['drafts']['created'] == ['plan']

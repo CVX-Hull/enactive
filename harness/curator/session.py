@@ -54,7 +54,6 @@ class SessionConfig:
     tools: tuple[Path, ...] = ()
     grooming_brief: Path | None = None
     limits: sandbox.Limits = field(default_factory=lambda: sandbox.Limits(wall_seconds=600))
-    proxy: object | None = None  # a started harness.curator.proxy.ModelProxy, or None for scripted hosts
     proxy_port: int | None = None
     extra_env: dict[str, str] = field(default_factory=dict)
     host: dict = field(default_factory=dict)  # recorded identity: name, version, model
@@ -443,8 +442,7 @@ def _run(repo: Repository, trace_sessions: list[Path], config: SessionConfig, pr
             pinned=dict(knowledge_version=version, trace_manifest_sha256=_sha(workspace/'trace'/'manifest.json'),
                         brief_sha256=_sha(workspace/'brief.md'), host=config.host),
             budgets=dict(wall_seconds=config.limits.wall_seconds, memory_bytes=config.limits.memory_bytes,
-                         disk_bytes=config.limits.disk_bytes,
-                         cap_usd=str(getattr(config.proxy, 'cap', None)) if config.proxy else None),
+                         disk_bytes=config.limits.disk_bytes),
             lifecycle=dict(state='active', started_wall=time.time()),
             provenance=dict(repository=str(repo.path)), retention=dict(policy='session record kept; workspace deleted'))
         if session_kind == 'hygiene':
@@ -461,7 +459,7 @@ def _run(repo: Repository, trace_sessions: list[Path], config: SessionConfig, pr
         env['CURATOR_KNOWLEDGE_BACKING'] = str(backing)
         with (record_dir/'host-output.log').open('wb') as output:
             result = sandbox.run(list(config.argv), layout, proxy_port=config.proxy_port,
-                                 token=getattr(config.proxy, 'token', None), limits=config.limits,
+                                 limits=config.limits,
                                  extra_env=env, stdout=output, stderr=output)
     except KeyboardInterrupt as interrupt:
         # sandbox.run's finally has attempted owned process cleanup. Without its Result, exit and

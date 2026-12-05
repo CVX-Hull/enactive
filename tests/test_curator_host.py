@@ -23,7 +23,7 @@ import pytest
 
 from harness.curator import sandbox
 from harness.curator.knowledge import Repository
-from harness.curator.proxy import ModelProxy
+from harness.curator.proxy import body_token_bound
 from harness.curator.session import SessionConfig, run_session
 from harness.curator.window import FULL, Window, restrict
 from harness.historical import archive_sessions, project_historical
@@ -466,24 +466,20 @@ def test_the_reservation_bounds_reachable_tiers_without_mixing_prices(tmp_path):
     assert price.reservation(700000, 100) == price.at(700000).charge(700000, 100)
 
 
-def test_long_prompt_prices_bound_reservation_and_fallback_without_repricing_reported_cost(tmp_path):
+def test_long_prompt_prices_bound_reservation_and_fallback_without_repricing_reported_cost():
     model = 'openai/gpt-6.1-terra'
     price = PRICES[model]
     usage = dict(prompt_tokens=280000, completion_tokens=16384)
-    response = json.dumps(dict(usage=usage)).encode()
-    fallback = OPENROUTER.cost(price, usage, response)
+    fallback = OPENROUTER.estimate(price, usage)
     standard_long_charge = (280000 * Decimal(2) + 16384 * Decimal('7.5')) / Decimal(1000000)
     assert fallback == Decimal('0.82288') >= standard_long_charge == Decimal('0.68288')
     for prompt, expected in [(271999, '0.42191875'), (272000, '0.80288')]:
         use = dict(usage, prompt_tokens=prompt)
-        assert OPENROUTER.cost(price, use, json.dumps(dict(usage=use)).encode()) == Decimal(expected)
+        assert OPENROUTER.estimate(price, use) == Decimal(expected)
         assert price.reservation(prompt, 16384) == Decimal(expected)
-    proxy = ModelProxy(provider=OPENROUTER, upstream='http://127.0.0.1:1', key=KEY, prices=PRICES,
-                       cap_usd=Decimal(2), ledger=tmp_path/'ledger.jsonl', max_output_tokens=16384)
-    request = json.dumps(dict(messages=[dict(role='user', content='x' * 280000)])).encode()
-    assert proxy._reserve(model, request, 16384) >= fallback
-    # Reported actual fees remain authoritative, even for a base-tier response.
-    assert OPENROUTER.cost(price, usage, json.dumps(dict(usage=dict(usage, cost=0.01))).encode()) == Decimal('0.01')
+    request = dict(messages=[dict(role='user', content='x' * 280000)])
+    assert price.reservation(body_token_bound(model, json.dumps(request).encode(), request), 16384) >= fallback
+    assert OPENROUTER.usage_cost(dict(usage, cost=Decimal('0.01'))) == Decimal('0.01')
 
 
 def test_both_arms_configure_a_host_the_proxy_allows():
