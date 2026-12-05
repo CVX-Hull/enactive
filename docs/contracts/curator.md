@@ -512,7 +512,7 @@ coverage-gated cuts for the run ([player-host coverage updates](player-host.md#a
 - **Live hygiene authority.** Text-only live `hygiene` rejects `narrow_fact` on a world-bound
   parent and rejects world-bound, keyed or anchored children. The operation-specific limits
   on supersession, active world fact retirement and world-article edits also apply.
-  Boundary `grooming` retains evidence-backed link repair.
+  A `grooming` session retains evidence-backed link repair.
 
 #### Hygiene worklist
 
