@@ -183,7 +183,7 @@ def evaluate(run_dir: Path, binding: Binding, root: Path, memory_store: Path | N
 
 
 def _evaluate_inputs(inputs, binding, root, memory_store, replace, after_seq, *, arm, external,
-                     created_wall, state, opening_knowledge, labels=None, build_host_facts=host_facts,
+                     created_wall, state, opening_knowledge, build_host_facts=host_facts,
                      extra_event_deriver=None, extend_metrics=None, extend_facts=None):
     run_dir = inputs.run_dir
     incremental = after_seq is not None
@@ -191,7 +191,7 @@ def _evaluate_inputs(inputs, binding, root, memory_store, replace, after_seq, *,
     facts = build_host_facts(inputs.actors, inputs.host)
     base = dict(core_version=CORE_VERSION, binding_id=binding.binding_id, binding_version=binding.binding_version,
         game_time_unit=binding.game_time_unit, run=run_name(run_dir), run_dir=str(run_dir.resolve()),
-        session=inputs.session, arm=arm or (labels or {}).get('arm') or (inputs.manifest.get('labels') or {}).get('arm'),
+        session=inputs.session, arm=arm or (inputs.manifest.get('labels') or {}).get('arm'),
         memory_store=str(memory_store) if memory_store else None, state=state)
     if state == 'live' and existing_state(final) == 'final':
         raise EvaluationError(f'{final}: a final evaluation record for these versions exists; a live pass never touches it')

@@ -506,8 +506,8 @@ def evaluate_historical(run_dir, binding, root, memory_store=None, replace=False
     inputs, entry = _read_historical_inputs(run_dir, index=index, memory_path=memory_store)
     if labels is None:
         labels = entry.labels if entry.labels is not None else (dict(arm=arm) if arm is not None else None)
-    return _evaluate_inputs(inputs, binding, root, memory_store, replace, None, arm=arm, external=external,
-        created_wall=created_wall, state='final', labels=labels,
+    return _evaluate_inputs(inputs, binding, root, memory_store, replace, None, arm=arm or (labels or {}).get('arm'),
+        external=external, created_wall=created_wall, state='final',
         opening_knowledge=_opening_knowledge(run_dir, inputs.manifest, entry),
         build_host_facts=historical_host_facts, extra_event_deriver=partial(_retired_tool_events, memory=inputs.memory),
         extend_metrics=partial(_extend_metrics, inputs=inputs),

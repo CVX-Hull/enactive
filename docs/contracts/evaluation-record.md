@@ -142,6 +142,8 @@ Mechanical (from host traces and the session store):
 - `context_eviction` (images omitted or blocked);
 - `custody_stop`.
 
+Records written by the isolated historical reader (`harness/historical/`) may also carry `memory_write`, `program_save` and `program_run` events from retired tools.
+
 Derived from readings:
 - `mode_change`;
 - `long_activity`: consecutive clock readings advancing at least the binding threshold;
