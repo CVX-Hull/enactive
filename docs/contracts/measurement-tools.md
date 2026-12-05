@@ -160,17 +160,21 @@ and one entry per session. Each entry has a unique directory `name` and unique
 sealed `session_id`, actor and handoff lists, and nullable `world`, `lineage`
 and `admission` labels.
 
-The projector reads the run's `manifest.json` and `watch-start.json` directly.
-It checks both session IDs against the store and the manifest bytes against the
-SHA-256 in the `campaign-watch-start/4` record. A verified current `campaign-run/16`
-manifest supplies `world`, `lineage`, `admission` and `context`. For older manifests,
-the projector checks the session's indexed `versions.manifest` entry rather than a full
-archive tuple: indexed `campaign-run/14` (offline-archive mode only) and indexed
-`campaign-run/13` supply `world`, `lineage`, `admission` and `context`; indexed
-`campaign-run/12` supplies `world`, `lineage` and `admission` (empty `context`); and
-unindexed or matching-indexed `campaign-run/10` supplies `lineage` and `admission` and
-leaves `world` null (empty `context`). Any other manifest version (including indexed
-`campaign-run/15`) fails with `manifest-schema` and leaves all labels null. A save path
+Before label validation, default (non-archive) projection raises `ProjectionError`
+for any `campaign-run/<N>` manifest older than `campaign-run/16` and for any session ID
+listed in `data/evaluation/archive-sessions.json`. For sessions that pass admission
+(current runs in default mode, or sealed runs in explicit offline-archive mode),
+the projector reads `manifest.json` and `watch-start.json` directly, checks both session
+IDs against the store and the manifest bytes against the SHA-256 in the
+`campaign-watch-start/4` record, and checks the session's indexed `versions.manifest`
+entry rather than a full archive tuple. A verified current `campaign-run/16` manifest
+supplies `world`, `lineage`, `admission` and `context`. In offline-archive mode,
+indexed `campaign-run/14` and indexed `campaign-run/13` supply `world`, `lineage`,
+`admission` and `context`; indexed `campaign-run/12` supplies `world`, `lineage` and
+`admission` (empty `context`); and unindexed or matching-indexed `campaign-run/10`
+supplies `lineage` and `admission` and leaves `world` null (empty `context`). Any other
+manifest version that reaches label validation (including indexed `campaign-run/15` in
+offline-archive mode) fails with `manifest-schema` and leaves all labels null. A save path
 supplies no world label. Missing or invalid evidence leaves all labels null. `label_check`
 is `manifest-schema` for a package file, schema or label error,
 `manifest-session` for a package session mismatch, or `supervisor-digest` for a
