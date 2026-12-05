@@ -152,8 +152,9 @@ part of the ending reserve. Dispatch rechecks expiry and revocation.
   broker's hold and settlement records.
 
 The broker settles any usable authoritative provider cost, including cost-only
-usage and a cost received before a cutoff. On OpenRouter, each usage record
-contributes the larger of `cost` and `cost_details.upstream_inference_cost`.
+usage and a cost received before a cutoff. On providers that report itemized
+usage costs, each usage record contributes the larger of `cost` and
+`cost_details.upstream_inference_cost`.
 An own-key record (`is_byok: true`) requires both amounts and contributes their sum.
 The largest usable charge across the response counts. Missing authoritative cost
 produces a diagnosed `missing_usage` settlement, with a token estimate when

@@ -129,6 +129,7 @@ export function useView(path, every = 5000, schema = API, refresh = 0) {
 
 /* ---------------------------------------------------------------- run polling */
 let generation = 0;
+let windowGen = 0;
 /** Pages of a list route (`items`, `next`), continuing from the known cursor until it ends. */
 async function pages(path, after, token, most = 40) {
   let items = [], last = null, next = after, done = false;
@@ -166,11 +167,12 @@ function bounded(steps, keepTail) {
 }
 /** Read the run's new steps into the window; returns the record's amendment number the page stated (or null). */
 async function pollSteps(run, token) {
+  const wg = windowGen;
   if (!store.steps.length) {
     // First read of a run: when it fits in one page, start at the beginning (`after=0`); otherwise jump to the newest page.
     const latest = store.summary && Number.isInteger(store.summary.latest_step_seq) ? store.summary.latest_step_seq : null;
     const body = await viewerGet(runPath(run, latest === null || latest <= LIMIT ? `steps?after=0&limit=${LIMIT}` : `steps?before=${latest + 1}&limit=${LIMIT}`));
-    if (token !== generation) return null;
+    if (token !== generation || wg !== windowGen) return null;
     set({steps: bounded(body.items || [], true), stepsExtent: extentOf(body), amendedThrough: body.amended_through ?? 0});
     return null;
   }
@@ -178,12 +180,12 @@ async function pollSteps(run, token) {
     // A window in history stays where the owner put it; only the run's extent is refreshed. A followed window catches
     // up with the run a few pages per poll.
     const body = await viewerGet(runPath(run, `steps?after=${lastSeq()}&limit=1`));
-    if (token !== generation) return null;
+    if (token !== generation || wg !== windowGen) return null;
     set({stepsExtent: extentOf(body)});
     return body.amended_through ?? null;
   }
   const found = await pages(runPath(run, 'steps'), lastSeq(), token, Math.ceil(STEP_WINDOW / LIMIT));
-  if (!found || token !== generation) return null;
+  if (!found || token !== generation || wg !== windowGen) return null;
   set({steps: found.items.length ? bounded(store.steps.concat(found.items), store.cursor === null) : store.steps, stepsExtent: extentOf(found.last)});
   return found.last ? found.last.amended_through ?? null : null;
 }
@@ -204,10 +206,10 @@ async function pollAmendments(run, token, target) {
 }
 /** Read the page before or after the window, keeping at most STEP_WINDOW steps. Returns whether any step was added. */
 export async function extendWindow(direction) {
-  const run = store.runId, token = generation;
+  const run = store.runId, token = generation, wg = ++windowGen;
   if (!run || !store.steps.length) return false;
   const body = await viewerGet(runPath(run, direction < 0 ? `steps?before=${firstSeq()}&limit=${LIMIT}` : `steps?after=${lastSeq()}&limit=${LIMIT}`));
-  if (token !== generation || !(body.items || []).length) return false;
+  if (token !== generation || wg !== windowGen || !(body.items || []).length) return false;
   const known = new Set(store.steps.map(s => s.seq));
   const fresh = body.items.filter(s => !known.has(s.seq));
   if (!fresh.length) return false;
@@ -220,8 +222,9 @@ export async function extendWindow(direction) {
 async function ensureSeq(seq) {
   const run = store.runId, token = generation;
   if (!run || (store.steps.length && seq >= firstSeq() && seq <= lastSeq())) return;
+  const wg = ++windowGen;
   const body = await viewerGet(runPath(run, `steps?after=${Math.max(0, seq - LIMIT / 2 - 1)}&limit=${LIMIT}`));
-  if (token !== generation || !(body.items || []).length) return;
+  if (token !== generation || wg !== windowGen || !(body.items || []).length) return;
   set({steps: body.items, stepsExtent: extentOf(body)});
 }
 /** Make the window hold the step that recorded `sourceId`, and return that step (null when the record has none). */
@@ -229,12 +232,13 @@ export async function stepOfSource(sourceId) {
   const run = store.runId, token = generation;
   const held = store.steps.find(s => s.source_id === sourceId);
   if (held || !run) return held || null;
+  const wg = ++windowGen;
   let body;
   try { body = await viewerGet(runPath(run, `steps?source=${encodeURIComponent(sourceId)}&limit=${LIMIT}`)); } catch (error) {
     if (error instanceof RouteError) return null;
     throw error;
   }
-  if (token !== generation || !(body.items || []).length) return null;
+  if (token !== generation || wg !== windowGen || !(body.items || []).length) return null;
   set({steps: body.items, stepsExtent: extentOf(body)});
   return body.items.find(s => s.source_id === sourceId) || null;
 }
