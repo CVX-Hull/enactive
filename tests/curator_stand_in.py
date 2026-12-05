@@ -41,7 +41,7 @@ def script(messages: list[dict], attack: str | None = None, *, unfiled: bool = F
                 ('write_file', {'path': 'trace/manifest.json', 'content': 'x'}), ('list_dir', {'path': '..'}),
                 ('read_file', {'path': '../../../credentials.json'})] if turns == 0 else (
                     [('finish', {'summary': 'attacks done'})] if turns == 1 else None)
-    grooming = any('Session kind: grooming.' in _text(m) for m in messages if m.get('role') == 'user')
+    grooming = any('Session kind: hygiene.' in _text(m) for m in messages if m.get('role') == 'user')
     if grooming:
         if turns == 0:
             return [('read_file', {'path': 'brief.md'}), ('read_file', {'path': 'knowledge/index.md'}),

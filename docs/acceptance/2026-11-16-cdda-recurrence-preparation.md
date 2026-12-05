@@ -20,7 +20,7 @@ unfilled; the inspected traces cannot supply the proposed diversity by copying t
 
 The [proposal](../design/structured-recurrence-research.md#implemented-no-model-preparation)
 owns how to reproduce this slice and what the later experiment would test.
-[`spec.json`](../../data/recurrence-research/spec.json) owns its candidate, prompts,
+[`spec.json`](https://github.com/CVX-Hull/enactive/blob/489ab510/data/recurrence-research/spec.json) owns its candidate, prompts,
 role ceilings, profiles, grouping/scoring specification and explicit unpriced work.
 The current player/curator publication interfaces were not changed.
 

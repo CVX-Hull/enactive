@@ -14,7 +14,7 @@ from harness.curator.knowledge import Repository
 from harness.curator.proxy import ModelProxy
 from tests.test_curator_host import KEY, PRICES, host_config, synthetic_evidence
 from tests.test_trace_projection import make_session
-from tools.curator_host import shadow
+from tools.curator_host import runtime as host_runtime, shadow
 
 
 def test_workspace_cleanup_does_not_require_a_fileflags_api(tmp_path, monkeypatch):
@@ -102,18 +102,18 @@ def test_proxy_listener_is_closed_after_preparation_failure_or_interruption(tmp_
     def fail(*args, **kwargs):
         raise OSError('configuration write failed')
 
-    monkeypatch.setattr(shadow, 'ModelProxy', proxy)
-    monkeypatch.setattr(shadow, 'host_argv', lambda *args: ('never-run',))
-    monkeypatch.setattr(shadow, 'host_identity', fail if phase == 'configure' else lambda *args: {'name': 'fixture'})
-    monkeypatch.setattr(shadow, 'run_session', session.run_session if phase == 'success' else stop)
+    monkeypatch.setattr(host_runtime, 'ModelProxy', proxy)
+    monkeypatch.setattr(host_runtime, 'host_argv', lambda *args: ('never-run',))
+    monkeypatch.setattr(host_runtime, 'host_identity', fail if phase == 'configure' else lambda *args: {'name': 'fixture'})
+    monkeypatch.setattr(host_runtime, 'run_session', session.run_session if phase == 'success' else stop)
     if phase == 'success':
         monkeypatch.setattr(session.sandbox, 'run', lambda *args, **kw: session.sandbox.Result(0, None, 0, 0, 0., []))
     if phase == 'prepare':
-        monkeypatch.setattr(shadow, '_write', fail)
+        monkeypatch.setattr(host_runtime, '_write', fail)
     try:
         def run():
             return shadow.run_one(arm_name='terra', lineage='syn', name='one', trace=trace, repo=repo,
-                                  memory=None, memory_note='fixture', host={'roots': (), 'env': {}},
+                                  host={'roots': (), 'env': {}},
                                   config_path=config, config_dir=directory, model_config=model, prices=PRICES,
                                   key=KEY, upstream='http://127.0.0.1:9', cap=Decimal(1), out=tmp_path/'out',
                                   wall_seconds=10, max_output_tokens=4096)

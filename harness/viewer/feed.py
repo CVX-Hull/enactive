@@ -170,7 +170,7 @@ def from_host(host: HostProjection, steps: Steps, keys: dict[int, list[str]]) ->
             anchors.append((call.wall, anchor))
     anchors.sort()
     attached: dict[int, int] = {}
-    for step in steps.rows:  # a step no tool call names: a program's child operation, or one before the first call
+    for step in steps.rows:  # a step no tool call names: for example, one before the first call
         if step.seq in shown:
             continue
         anchor = anchor_at(anchors, step.wall)
@@ -208,9 +208,6 @@ def from_host(host: HostProjection, steps: Steps, keys: dict[int, list[str]]) ->
         wall = wait['start_wall']
         items.append(dict(wait, order=entry_id(trace_anchor(wait['actor_index'], wait['line'])), entry_kind='coverage_wait',
             **placed(None, steps.nearest(wall), wall, None)))
-    for mark in host.agenda_events:
-        items.append(dict(id=entry_id(trace_anchor(mark.actor_index, mark.line)), entry_kind='agenda_change',
-            **placed(None, steps.nearest(mark.wall), mark.wall, None), actor=mark.actor, **mark.fields))
     for mark in host.working_state_events:
         items.append(dict(id=entry_id(trace_anchor(mark.actor_index, mark.line)), entry_kind='working_state',
             **placed(None, steps.nearest(mark.wall), mark.wall, None), actor=mark.actor, **mark.fields))
@@ -299,7 +296,7 @@ def feed(info: RunInfo, connection: sqlite3.Connection, after: int, limit: int) 
     previous = -1
     for item in items:
         item['order'] = previous = max(item['order'], previous + 1)
-    counts = {kind: 0 for kind in ('step', 'context_cut', 'coverage_wait', 'knowledge_delivery', 'agenda_change', 'working_state', 'finding')}
+    counts = {kind: 0 for kind in ('step', 'context_cut', 'coverage_wait', 'knowledge_delivery', 'working_state', 'finding')}
     for item in items:
         counts[item['entry_kind']] += 1
     rows, size = [], 0

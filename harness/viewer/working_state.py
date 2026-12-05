@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import stat
 
-from harness.evaluation.core.sources import BOARD_MANIFEST_SCHEMAS, MANIFEST_SCHEMA, archive_sessions
+from harness.evaluation.core.sources import MANIFEST_SCHEMA
 from harness.trace.projection import valid_context
 
 from .catalog import API, public
@@ -66,10 +66,7 @@ def snapshots(info):
     run_dir = info.run_dir
     _, manifest = _document(read_rooted(run_dir, 'manifest.json'))
     if (not isinstance(manifest, dict) or manifest.get('session') != info.session
-            or manifest.get('schema') not in BOARD_MANIFEST_SCHEMAS
-            or (manifest['schema'] != MANIFEST_SCHEMA
-                and ((entry := archive_sessions().get(info.session)) is None
-                     or entry.combination.versions['manifest'] != manifest['schema']))
+            or manifest.get('schema') != MANIFEST_SCHEMA
             or not valid_context(manifest.get('context'))):
         return result
     opening = working_state_input(run_dir, (), manifest.get('files'))

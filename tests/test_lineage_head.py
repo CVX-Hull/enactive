@@ -13,17 +13,10 @@ from tests.test_source_index import PNG_1X1, _make_closed_run
 from tests.test_spend_authorization import envelope
 
 
-@pytest.mark.parametrize('schema', ['campaign-run/15', 'campaign-run/16'])
-def test_converter_pins_current_contracts_and_preserves_original_save(tmp_path, clean_admission, schema):
+def test_converter_pins_current_contracts_and_preserves_original_save(tmp_path, clean_admission):
     args, profile, receipt, userdir, _ = clean_admission
+    assert profile['schema'] == 'campaign-run/16'
     before = (userdir / 'checkpoint').read_bytes()
-    if schema != profile['schema']:
-        profile['schema'] = schema
-        receipt['schema'] = 'campaign-receipt/7'
-        receipt['driver']['schema'] = 'player-driver/7'
-        put(args.run / 'manifest.json', profile)
-        update_manifest_pin(args.run)
-        rebind(args.run, receipt, userdir, root=tmp_path)
     head = convert(args, tmp_path)
     lineage = heads.Lineage(tmp_path / '.runtime', head['lineage_key'])
     actual, digest = lineage.read()
@@ -44,6 +37,19 @@ def test_converter_refuses_run_before_the_strategic_board(tmp_path, clean_admiss
         convert(args, tmp_path)
 
 
+def test_converter_refuses_retired_campaign_run_15_and_its_supporting_contracts(tmp_path, clean_admission):
+    args, profile, receipt, userdir, _ = clean_admission
+    profile['schema'] = 'campaign-run/15'
+    receipt['schema'] = 'campaign-receipt/7'
+    receipt['driver']['schema'] = 'player-driver/7'
+    put(args.run / 'manifest.json', profile)
+    update_manifest_pin(args.run)
+    rebind(args.run, receipt, userdir, root=tmp_path)
+    with pytest.raises(ValueError, match='Unsupported predecessor campaign schema'):
+        convert(args, tmp_path)
+    assert not (tmp_path / '.runtime/lineages').exists() or not list((tmp_path / '.runtime/lineages').rglob('head.json'))
+
+
 def seal_run(root, run, name):
     store = root / '.runtime/evidence'
     entry = evidence.seal(name, [('run', run, run.relative_to(root).as_posix())], ['docs/architecture.md'],
@@ -54,7 +60,7 @@ def seal_run(root, run, name):
 
 
 @pytest.mark.parametrize('damage', [None, 'seal', 'image'])
-def test_convert_run15_resolves_deleted_ancestor_and_verifies_original_image(tmp_path, clean_admission, damage):
+def test_convert_resolves_deleted_ancestor_and_verifies_original_image(tmp_path, clean_admission, damage):
     args, profile, receipt, userdir, _ = clean_admission
     session = 'd' * 32
     source_id = session + '-1'
@@ -66,10 +72,7 @@ def test_convert_run15_resolves_deleted_ancestor_and_verifies_original_image(tmp
     sidecar = args.run / 'source-index.json'
     put(sidecar, index)
     profile['files'][sidecar.name] = file_sha256(sidecar)
-    profile['schema'] = 'campaign-run/15'
     profile['labels']['admission'] = 2
-    receipt['schema'] = 'campaign-receipt/7'
-    receipt['driver']['schema'] = 'player-driver/7'
     put(args.run / 'manifest.json', profile)
     update_manifest_pin(args.run)
     rebind(args.run, receipt, userdir, root=tmp_path)

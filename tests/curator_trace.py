@@ -51,7 +51,7 @@ def record_package(session: Path, *, labels: dict, schema: str = 'campaign-run/1
     current = dict(live_knowledge_updates=live) if schema in ('campaign-run/12', 'campaign-run/13', 'campaign-run/14', 'campaign-run/16') else {}
     if schema == 'campaign-run/16':
         current['reflection'] = None
-    if schema in ('campaign-run/13', 'campaign-run/14', 'campaign-run/16'):
+    if schema in ('campaign-run/13', 'campaign-run/14', 'campaign-run/15', 'campaign-run/16'):
         current['context'] = {} if context is None else context
     package = json.dumps(dict(schema=schema, session=session_id, source_commit=source_commit, **current,
                               labels=labels, private_files={'private-note': 'raw package sentinel'})).encode()
@@ -83,7 +83,7 @@ def make_long_session(root: Path, name: str = 's1', steps: int = 12, actors: tup
         (actor_dir/'frozen.json').write_text(json.dumps(dict(actor_id=actor_id)))
         (actor_dir/'prompt.txt').write_text(f'Play the game as actor {directory}.')
         (actor_dir/'player-final.txt').write_text(f'Actor {directory} report: everything, including the end.')
-        events = []
+        events = [dict(type='host-start', schema='player-host/14', telemetry_version=14)]
         for step in range(1, steps + 1):
             sid, op = frame_id(number, step, session_id), f'op-{number}-{step}'
             data = png((step * 7 % 256, number * 40, 90))
@@ -108,6 +108,18 @@ def make_long_session(root: Path, name: str = 's1', steps: int = 12, actors: tup
     db.close()
     (session/'contexts'/'ctx.json').write_text(json.dumps(dict(
         schema='player-handoff-context/1', context_id='ctx', summary='carry on', knowledge={})))
+    return session
+
+
+def archive_package(session: Path, entry) -> Path:
+    """Give a synthetic trace the manifest and host headers of one indexed session."""
+    versions = entry.combination.versions
+    record_package(session, schema=versions['manifest'], session_id=entry.session,
+                   labels=dict(world=None, lineage=None, admission=None))
+    for path in session.glob('actors/*/host.jsonl'):
+        _, _, events = path.read_text().partition('\n')
+        header = dict(type='host-start', schema=versions['host'], telemetry_version=versions['host_telemetry'])
+        path.write_text(json.dumps(header) + '\n' + events)
     return session
 
 

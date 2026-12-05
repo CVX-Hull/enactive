@@ -81,7 +81,7 @@ from harness.evaluation.core.sources import MANIFEST_SCHEMA  # noqa: E402
 from harness.trace.projection import valid_context  # noqa: E402
 from tools import knowledge_export, lineage_head, spend_authorization  # noqa: E402
 from tools.campaign_package import DELIVERED_DIRECTORY, RUNNER_DIRECTORY  # noqa: E402
-from tools.curator_host import shadow  # noqa: E402
+from tools.curator_host import runtime as host_runtime  # noqa: E402
 
 CONFIG_SCHEMA = 'curator-runner-config/3'
 REQUIRED = {'schema', 'knowledge_root', 'arm', 'cap_usd'}
@@ -145,7 +145,7 @@ def _hygiene_settings(raw: object) -> HygieneSettings:
         raise ConfigError(str(exc)) from exc
 
 
-def _escalation_settings(raw: object, tier: str, provider: str | None, arm: shadow.Arm) -> FlexEscalation | None:
+def _escalation_settings(raw: object, tier: str, provider: str | None, arm: host_runtime.Arm) -> FlexEscalation | None:
     if raw is None:
         return None
     if not isinstance(raw, dict) or raw.keys() - set(ESCALATION_FIELDS):
@@ -171,12 +171,12 @@ def read_config(path: Path, runtime: Path) -> dict:
     knowledge = _path(data['knowledge_root'], 'knowledge_root')
     if Path(runtime).resolve()/'knowledge' not in knowledge.parents:
         raise ConfigError(f'knowledge_root must be inside {Path(runtime).resolve()/"knowledge"}')
-    if data['arm'] not in shadow.ARMS:
-        raise ConfigError(f'unknown arm {data["arm"]!r}; choose one of {", ".join(sorted(shadow.ARMS))}')
-    arm = shadow.ARMS[data['arm']]
+    if data['arm'] not in host_runtime.ARMS:
+        raise ConfigError(f'unknown arm {data["arm"]!r}; choose one of {", ".join(sorted(host_runtime.ARMS))}')
+    arm = host_runtime.ARMS[data['arm']]
     service_tier = data.get('service_tier', 'flex' if arm.flex_provider else 'default')
-    if not isinstance(service_tier, str) or service_tier not in shadow.SERVICE_TIERS:
-        raise ConfigError(f'service_tier must be one of {", ".join(shadow.SERVICE_TIERS)}')
+    if not isinstance(service_tier, str) or service_tier not in host_runtime.SERVICE_TIERS:
+        raise ConfigError(f'service_tier must be one of {", ".join(host_runtime.SERVICE_TIERS)}')
     provider = data.get('provider')
     if provider is not None and (not isinstance(provider, str) or not provider.strip()):
         raise ConfigError('provider must be a non-empty string')
@@ -184,8 +184,8 @@ def read_config(path: Path, runtime: Path) -> dict:
     host_raw = data.get('host', {})
     if not isinstance(host_raw, dict) or host_raw.keys() - set(HOST):
         raise ConfigError(f'host may have {list(HOST)}')
-    defaults = shadow.parser()
-    host = {name: host_raw.get(name, defaults.get_default(name)) for name in HOST}
+    defaults = host_runtime.HOST_DEFAULTS
+    host = {name: host_raw.get(name, defaults[name]) for name in HOST}
     if service_tier == 'flex' and 'request_timeout_seconds' not in host_raw:
         host['request_timeout_seconds'] = max(host['request_timeout_seconds'], FLEX_DEFAULT_TIMEOUT_SECONDS)
     for name in HOST[1:]:
@@ -200,13 +200,13 @@ def read_config(path: Path, runtime: Path) -> dict:
     hygiene = _hygiene_settings(data.get('hygiene'))
     try:
         settings = Settings(**{name: data[name] for name in SETTINGS if name in data})
-        upstream = shadow.checked_upstream(data.get('upstream', shadow.OPENROUTER_ORIGIN))
+        upstream = host_runtime.checked_upstream(data.get('upstream', host_runtime.OPENROUTER_ORIGIN))
     except (ValueError, TypeError) as exc:
         raise ConfigError(str(exc)) from exc
     return dict(knowledge_root=knowledge, arm=data['arm'], cap=_usd(data['cap_usd'], 'cap_usd'),
                 session_cap=_usd(data['session_cap_usd'], 'session_cap_usd') if 'session_cap_usd' in data else None,
                 service_tier=service_tier, provider=provider, flex_escalation=escalation, hygiene=hygiene, upstream=upstream,
-                prices=_path(data['prices'], 'prices') if 'prices' in data else shadow.DEFAULT_PRICES,
+                prices=_path(data['prices'], 'prices') if 'prices' in data else host_runtime.DEFAULT_PRICES,
                 settings=settings, host=host)
 
 
@@ -234,7 +234,7 @@ def _session_spend(session: Path) -> Decimal:
     start = session/'proxy-start.json'
     if start.is_file():
         return _usd(json.loads(start.read_text())['cap_usd'], 'recorded session cap')
-    return Decimal(shadow._ledger(session/'proxy-ledger.jsonl')['charged_usd'])
+    return Decimal(host_runtime._ledger(session/'proxy-ledger.jsonl')['charged_usd'])
 
 
 def counted_spend(out: Path, *, lineage: str | None = None) -> Decimal:
@@ -265,11 +265,11 @@ def session_host_configuration(config: dict, prices: dict, cap: Decimal, *,
                                text_only: bool = False, max_requests: int | None = None,
                                wall_seconds: int | None = None, max_output_tokens: int | None = None,
                                escalation_reason: str | None = None) -> dict:
-    """Freeze host settings from a runner configuration for admission, hygiene or boundary grooming."""
+    """Freeze host settings from a runner configuration for admission or hygiene."""
     host = config['host']
-    arm = shadow.ARMS[config['arm']]
+    arm = host_runtime.ARMS[config['arm']]
     effective_wall = wall_seconds if wall_seconds is not None else host['wall_seconds']
-    return shadow.host_configuration(
+    return host_runtime.host_configuration(
         arm, prices, effort=host['effort'] or arm.effort,
         max_requests=max_requests if max_requests is not None else host['max_requests'],
         max_output_tokens=max_output_tokens if max_output_tokens is not None else host['max_output_tokens'],
@@ -290,7 +290,7 @@ def _host_ran(summary: dict) -> bool:
 def _min_session_headroom(prices: dict, arm_name: str, max_output_tokens: int,
                           prompt_tokens: int = PREFLIGHT_MIN_PROMPT_TOKENS) -> Decimal:
     """Worst-case reservation floor for a single request of `prompt_tokens` on the configured arm."""
-    return prices[shadow.ARMS[arm_name].model].reservation(prompt_tokens, max_output_tokens)
+    return prices[host_runtime.ARMS[arm_name].model].reservation(prompt_tokens, max_output_tokens)
 
 
 def _flex_deferred(summary: dict) -> bool:
@@ -307,7 +307,7 @@ def _session_details(summary: dict, path: Path) -> dict:
 
 def budgeted_proxy(spend, *, session_call=None, **kwargs):
     """Register a bounded proxy before dispatch and retain verified close-out for its admission."""
-    call = shadow.run_one if session_call is None else session_call
+    call = host_runtime.run_one if session_call is None else session_call
     if spend is None:
         return call(**kwargs)
     ledger, key = spend
@@ -360,25 +360,25 @@ def runner_spend(run, directory, config_path, config, runtime, authorization_id,
 
 
 class Sessions:
-    """The session call: one `shadow.run_one` per window, each through its own proxy under what remains of the cap."""
+    """The session call: one `host_runtime.run_one` per window, each through its own proxy under what remains of the cap."""
 
     def __init__(self, directory: Path, config: dict, repo: Repository, key: str, *, spend=None):
         self.out, self.config, self.repo, self.key = directory/'sessions', config, repo, key
         self.spend = spend
         self.config_dir = directory/'host-config'
-        self.prices = shadow.load_prices(config['prices'])
-        if shadow.ARMS[config['arm']].model not in self.prices:
-            raise ConfigError(f'{shadow.ARMS[config["arm"]].model} has no frozen price')
+        self.prices = host_runtime.load_prices(config['prices'])
+        if host_runtime.ARMS[config['arm']].model not in self.prices:
+            raise ConfigError(f'{host_runtime.ARMS[config["arm"]].model} has no frozen price')
         self.tools = self.model_config = self.config_path = None
         # Spend counted by earlier runs of this runner for the same admission counts against the cap.
         self.spent = counted_spend(self.out)
         self.sse_release_budget = SseReleaseBudget(_prior_sse_releases(self.out))
 
     def _host(self) -> None:
-        self.tools = shadow.host_tools()
+        self.tools = host_runtime.host_tools()
         self.model_config = session_host_configuration(self.config, self.prices, self.config['cap'])
         self.config_dir.mkdir(parents=True, exist_ok=True)
-        self.config_path = shadow._write(self.config_dir/f'{self.config["arm"]}.json', self.model_config)
+        self.config_path = host_runtime._write(self.config_dir/f'{self.config["arm"]}.json', self.model_config)
 
     def min_headroom(self) -> Decimal:
         return _min_session_headroom(self.prices, self.config['arm'], self.config['host']['max_output_tokens'])
@@ -394,7 +394,7 @@ class Sessions:
         if self.tools is None:
             try:
                 self._host()
-            except (shadow.ShadowError, OSError, subprocess.CalledProcessError) as exc:
+            except (host_runtime.CuratorHostError, OSError, subprocess.CalledProcessError) as exc:
                 return Outcome(state=None, stop=f'host-unavailable: {exc}')
         try:
             model_config = (session_host_configuration(self.config, self.prices, cap, escalation_reason=escalation_reason)
@@ -406,7 +406,7 @@ class Sessions:
                     return Outcome(state=None, stop='deadline-reached')
             summary = budgeted_proxy(self.spend,
                 arm_name=self.config['arm'], lineage=read.directory.name, name=label, trace=read.directory,
-                repo=self.repo, memory=None, memory_note='a window never reads the sealed memory store',
+                repo=self.repo,
                 host=self.tools, config_path=self.config_path, config_dir=self.config_dir,
                 model_config=model_config, prices=self.prices, key=self.key, upstream=self.config['upstream'],
                 cap=cap, out=self.out, live_ingestion=True, escalation_reason=escalation_reason,
@@ -456,14 +456,14 @@ class HygieneSessions:
         self.sessions = sessions
         self.sse_release_budget = (sessions.sse_release_budget if sessions is not None
                                    else SseReleaseBudget(_prior_sse_releases(self.out)))
-        self.prices = sessions.prices if sessions is not None else shadow.load_prices(config['prices'])
+        self.prices = sessions.prices if sessions is not None else host_runtime.load_prices(config['prices'])
         self.tools = self.model_config = self.config_path = None
 
     def _host(self) -> None:
-        self.tools = self.sessions.tools if (self.sessions is not None and self.sessions.tools is not None) else shadow.host_tools()
+        self.tools = self.sessions.tools if (self.sessions is not None and self.sessions.tools is not None) else host_runtime.host_tools()
         self.model_config = self._configuration(self.config['hygiene'].pass_cap_usd)
         self.config_dir.mkdir(parents=True, exist_ok=True)
-        self.config_path = shadow._write(self.config_dir/f'{self.config["arm"]}-hygiene.json', self.model_config)
+        self.config_path = host_runtime._write(self.config_dir/f'{self.config["arm"]}-hygiene.json', self.model_config)
 
     def _configuration(self, cap: Decimal, *, escalation_reason: str | None = None) -> dict:
         hs: HygieneSettings = self.config['hygiene']
@@ -504,14 +504,14 @@ class HygieneSessions:
         if self.tools is None:
             try:
                 self._host()
-            except (shadow.ShadowError, OSError, subprocess.CalledProcessError) as exc:
+            except (host_runtime.CuratorHostError, OSError, subprocess.CalledProcessError) as exc:
                 return Outcome(state=None, stop=f'host-unavailable: {exc}')
         try:
             model_config = (self._configuration(pass_cap, escalation_reason=escalation_reason)
                             if escalation_reason else self.model_config)
             summary = budgeted_proxy(self.sessions.spend if self.sessions is not None else None,
                 arm_name=self.config['arm'], lineage=self.LINEAGE, name=label, trace=read.directory,
-                repo=self.repo, memory=None, memory_note='hygiene is text-only over published records',
+                repo=self.repo,
                 host=self.tools, config_path=self.config_path, config_dir=self.config_dir,
                 model_config=model_config, prices=self.prices, key=self.key, upstream=self.config['upstream'],
                 cap=pass_cap, out=self.out, wall_seconds=hs.wall_seconds,
@@ -728,12 +728,12 @@ def main(argv: list[str] | None = None) -> int:
         try:
             run = args.run.resolve(strict=True)
             config = read_config(args.config, args.runtime_root)
-            repo = Repository(config['knowledge_root'], shadow.GAME)
+            repo = Repository(config['knowledge_root'], host_runtime.GAME)
             journal(repo)
             repo.ensure()
-            key = shadow.route_key(config['upstream'], args.runtime_root)
+            key = host_runtime.route_key(config['upstream'], args.runtime_root)
             if not key:
-                raise ConfigError(f'{shadow.KEY_VARIABLE} is not set and not mapped to a keychain item (docs/setup.md)')
+                raise ConfigError(f'{host_runtime.KEY_VARIABLE} is not set and not mapped to a keychain item (docs/setup.md)')
             directory = args.directory.resolve()
             deliver = None
             drain_session = None
@@ -762,7 +762,7 @@ def main(argv: list[str] | None = None) -> int:
                 hygiene_check=hygiene_check,
                 hygiene_settings=config['hygiene'], flex_escalation=config['flex_escalation'], limits=limits(config),
                 look=TagLook(repo), settings=config['settings'], run=run, deliver=deliver, drain_session=drain_session)
-        except (ConfigError, RunnerError, KnowledgeError, shadow.ShadowError, OSError, ValueError, sqlite3.Error, KeyError, TypeError) as error:
+        except (ConfigError, RunnerError, KnowledgeError, host_runtime.CuratorHostError, OSError, ValueError, sqlite3.Error, KeyError, TypeError) as error:
             print(f'curator_runner: {error}', file=sys.stderr)
             return FAILED
         try:

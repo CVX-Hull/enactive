@@ -347,8 +347,9 @@ def test_live_hygiene_cannot_narrow_game_wide_parent_into_world_child(tmp_path, 
     rejected = _submit(repo, tmp_path, [operation], name='live-narrow', session_kind='hygiene')
     assert rejected['status'] == 'rejected' and 'narrow_fact children' in rejected['diagnostics'][0]
     assert repo.published() == seeded['version']
-    boundary = _submit(repo, tmp_path, [operation], name='boundary-narrow', session_kind='grooming')
-    assert boundary['status'] == 'published', boundary
+    with pytest.raises(Exception, match='session kind'):
+        _submit(repo, tmp_path, [operation], name='boundary-narrow', session_kind='grooming')
+    assert repo.published() == seeded['version']
 
 
 def test_live_runner_hygiene_check_pins_records_and_provenance(tmp_path, monkeypatch):
@@ -385,7 +386,7 @@ def test_live_runner_hygiene_check_pins_records_and_provenance(tmp_path, monkeyp
     monkeypatch.setattr(live_runner, 'read_config', lambda *_: config)
     monkeypatch.setattr(live_runner, 'Repository', lambda *_: repo)
     monkeypatch.setattr(live_runner, 'journal', lambda *_: None)
-    monkeypatch.setattr(live_runner.shadow, 'route_key', lambda *_: 'stand-in-key')
+    monkeypatch.setattr(live_runner.host_runtime, 'route_key', lambda *_: 'stand-in-key')
     monkeypatch.setattr(live_runner, 'delivery_target', lambda *_, **__: (False, None, None, None, None))
     for name in ('Sessions', 'HygieneSessions', 'staged', 'limits', 'TagLook'):
         monkeypatch.setattr(live_runner, name, lambda *_, **__: None)

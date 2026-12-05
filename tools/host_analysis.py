@@ -18,8 +18,8 @@ import numpy as np
 from harness.computer.protocol import ControlError, read_json
 from harness.evaluation.core.metrics import nearest_rank
 from harness.evaluation.core.records import EvaluationError
-from harness.evaluation.core.sources import (DRIVER_SCHEMA, MANIFEST_SCHEMA, RECEIPT_SCHEMA, ArchiveSession,
-    HostTraceUnsupported, accepted_versions, attempt_purpose, iter_host, run_archive_entry)
+from harness.evaluation.core.sources import (DRIVER_SCHEMA, MANIFEST_SCHEMA, RECEIPT_SCHEMA,
+    HostTraceUnsupported, attempt_purpose, iter_host)
 
 MAX_REQUESTS = 200_000
 #: Prompt-size bands in tokens, lower bound inclusive and upper bound exclusive: exactly 20,000 tokens is in the
@@ -385,31 +385,34 @@ DRIVER_KEYS = ("schema", "outcome", "host_seconds_used", "configured_estimate_us
 DRIVER_SPEND_KEYS = ("reported_usd", "unpriced_requests", "unpriced_request_usd", "unpriced_recall_requests", "unpriced_recall_request_usd", "spent_usd", "spend_complete")
 
 
-def campaign_evidence(path: Path, entry: ArchiveSession | None = None) -> dict:
+def campaign_evidence(path: Path, entry=None) -> dict:
     """The run's sidecars in their current versions, or in the versions the archive index lists for its session
     (`entry`); host completion is never goal acceptance."""
     root = run_root(path)
     result = {"metadata_coverage": {}}
+    versions = entry.combination.versions if entry is not None else {
+        "manifest": MANIFEST_SCHEMA, "receipt": RECEIPT_SCHEMA, "driver": DRIVER_SCHEMA,
+    }
     fields = {
-        "manifest.json": (accepted_versions(entry, "manifest", MANIFEST_SCHEMA), ("session", "source_commit")),
-        "receipt.json": (accepted_versions(entry, "receipt", RECEIPT_SCHEMA), ("session", "source_commit", "outcome",
+        "manifest.json": (versions["manifest"], ("session", "source_commit")),
+        "receipt.json": (versions["receipt"], ("session", "source_commit", "outcome",
             "normal_save_claimed_by_harness", "native_absence_verified", "normal_native_exit_zero",
             "deciding_hosts_quiescent", "input_authority_revoked")),
     }
-    for relative, (schemas, keys) in fields.items():
+    for relative, (schema, keys) in fields.items():
         artifact = root / relative
         coverage = "missing"
         if artifact.exists():
             try:
                 value = read_json(artifact, 1024 * 1024)
-                if not isinstance(value, dict) or value.get("schema") not in schemas:
+                if not isinstance(value, dict) or value.get("schema") != schema:
                     coverage = "unsupported_version"
                 else:
                     result[relative] = {key: value.get(key) for key in keys}
                     coverage = "recorded"
                     if relative == "receipt.json" and value.get("driver") is not None:
                         driver = value["driver"]
-                        if not isinstance(driver, dict) or driver.get("schema") not in accepted_versions(entry, "driver", DRIVER_SCHEMA):
+                        if not isinstance(driver, dict) or driver.get("schema") != versions["driver"]:
                             coverage = "unsupported_driver_version"
                         else:
                             result[relative]["driver"] = {key: driver.get(key) for key in
@@ -432,7 +435,7 @@ def progress_metadata(value: dict | None) -> dict:
     return {key: value.get(key) if number(value.get(key)) else None for key in PROGRESS_NUMBERS} if value else {}
 
 
-def analyze_trace(path: Path, tokenizers=None) -> dict:
+def analyze_trace(path: Path, tokenizers=None, *, historical=False) -> dict:
     """`tokenizers` is `resolve_tokenizers`' result, used only for the optional tokenizer check of `prompt_composition`."""
     if path.is_symlink() or not path.is_file():
         raise ControlError("Select a bounded regular trace file")
@@ -456,8 +459,12 @@ def analyze_trace(path: Path, tokenizers=None) -> dict:
     abort = None
     # An older trace is read only inside the run directory of a session the closed archive index lists.
     try:
-        archived = run_archive_entry(run_root(path))
-        for parsed in iter_host(path, path.parent.name, entry=archived):
+        archived = None
+        if historical:
+            from harness.historical import iter_historical_host, run_archive_entry
+            archived = run_archive_entry(run_root(path))
+        events = iter_historical_host(path, path.parent.name, archived) if archived else iter_host(path, path.parent.name)
+        for parsed in events:
             event, line_number = parsed.fields, parsed.line
             kind, at = parsed.type, event.get("monotonic_ms")
             counts[kind] += 1
@@ -473,7 +480,6 @@ def analyze_trace(path: Path, tokenizers=None) -> dict:
             if number(at):
                 previous = at
             if kind == "host-start":
-                telemetry_version = event.get("telemetry_version")
                 host_count += 1
                 if host_count > 1:
                     raise ControlError(f"Multiple hosts in one trace; split at original host boundaries: {path}")
@@ -517,7 +523,7 @@ def analyze_trace(path: Path, tokenizers=None) -> dict:
                 identity = event.get("request_id")
                 if not isinstance(identity, str) or not identity or identity in rows or len(rows) >= MAX_REQUESTS:
                     raise ControlError(f"Invalid/duplicate request identity or request bound: {path}:{line_number}")
-                rows[identity] = {"request_id": identity, "purpose": attempt_purpose(event, telemetry_version), "start_ms": at, "reported_provider": None,
+                rows[identity] = {"request_id": identity, "purpose": parsed.purpose or attempt_purpose(event), "start_ms": at, "reported_provider": None,
                     **{key: event.get(key) for key in ("logical_request_id", "payload_bytes", "text_bytes", "image_parts",
                         "image_bytes", "host_inspection_ms", "sdk_after_payload_ms")}}
             elif kind in ("request-fetch-start", "response-headers", "response-first-chunk", "response-complete", "provider-refusal"):
@@ -681,14 +687,14 @@ def analyze_trace(path: Path, tokenizers=None) -> dict:
         "event_output": output_sink, "campaign_evidence": campaign_evidence(path, archived), "requests": list(rows.values())}
 
 
-def host_summary(paths: list[Path], tokenizers=None) -> dict:
+def host_summary(paths: list[Path], tokenizers=None, *, historical=False) -> dict:
     """`tokenizers` maps a route (a host's `model`, or `None` for all) to an encoding name or counting function, for the
     optional tokenizer check; without it the report reads only the provider's usage and the trace's sizes."""
     resolved = resolve_tokenizers(tokenizers)
     reports = []
     for path in discover(paths):
         try:
-            reports.append(analyze_trace(path, resolved))
+            reports.append(analyze_trace(path, resolved, historical=historical))
         except (ControlError, EvaluationError, OSError, ValueError, UnicodeError, RecursionError) as exc:
             reports.append({"path": str(path), "coverage": "invalid", "error": str(exc)})
     hosts = [r for r in reports if r["coverage"] == "player_host"]
@@ -835,9 +841,10 @@ def main(argv=None) -> int:
     parser.add_argument("--tokenizer", action="append", default=[], type=parse_tokenizer, metavar="[ROUTE=]ENCODING",
         help="check this tiktoken encoding against the recorded usage; needs the optional tiktoken package")
     parser.add_argument("--json", action="store_true", help="print the composition of the selection as JSON")
+    parser.add_argument("--historical", action="store_true", help="Read indexed sealed historical runs")
     arguments = parser.parse_args(argv)
     try:
-        report = host_summary(arguments.paths, dict(arguments.tokenizer))
+        report = host_summary(arguments.paths, dict(arguments.tokenizer), historical=arguments.historical)
     except (ControlError, OSError, ValueError, UnicodeError, RecursionError) as exc:
         print(f"Trace analysis failed: {exc}", file=sys.stderr)
         return 1

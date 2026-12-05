@@ -79,19 +79,19 @@ actor uses the covered prefix.
 | Part | Owned data and consequence |
 | --- | --- |
 | [Trace projection](../../harness/trace/projection.py) | `trace-projection/3`: an allowlisted, secret-guarded copy of sealed sessions (frames, steps, received text, handoffs) for a curator workspace. [Projection and evidence readers](#projection-and-evidence-readers) |
-| [Sealed readers](../../harness/trace/stores.py), [memory reader](../../harness/trace/memory_reader.py) | Immutable SQLite opens that refuse a non-empty write-ahead log; a read-only current journal reader and explicit data-only historical readers |
+| [Sealed readers](../../harness/trace/stores.py), [memory reader](../../harness/historical/memory_reader.py) | Immutable SQLite opens that refuse a non-empty write-ahead log; a read-only current journal reader and explicit data-only historical readers |
 | [Workbench](../../harness/trace/workbench.py), [images](../../harness/trace/images.py) | Read-only JSON lines from the [workbench commands](#workbench-and-sidecars) |
 | [Sidecars](../../harness/trace/sidecar.py) | `container-manifest/1` and `container-index/1` beside sealed evidence (`data/containers/`), which is never rewritten |
 | [Sandbox](../../harness/curator/sandbox.py) | Default-deny Seatbelt profile and polling supervisor: writes only in the workspace's writable directories, one loopback port, and bounded memory, processes, time and size of the session's own files. It does not watch or protect the rest of the disk ([what is bounded](../operations/curator-hosts.md#what-the-sandbox-bounds)). [Research and residual risks](../research-curator-sandbox.md) |
 | [Model proxy](../../harness/curator/proxy.py) | Holds the provider key and allowlists requests through a provider-neutral `Provider` value. Reserves the worst case, settles at reported usage, and revokes on any surprise |
 | [Providers](../../tools/curator_host/providers.py) (an adapter) | Model service adapters define routes, key and forwarding headers, request validation and conversion of reported usage to dollars. Provider and model identities stay in the curator host's adapters; the proxy receives them from its caller. |
 | [Knowledge repository](../../harness/curator/knowledge.py), [gate](../../harness/curator/gate.py), [check](../../harness/curator/check.py) | One Git repository per game. Pure checks validate submissions before and at the gate ([checks](../contracts/curator.md#gate-and-pre-validation)), and the gate handles [operator restore](../contracts/curator.md#operator-restore). |
-| [Windows](../../harness/curator/window.py) | A range of one actor's steps as the whole of a session's trace, and the coverage stamp the gate publishes with each version. Windowed admission and grooming projections remove the journal JSON. Only retained tool calls can carry hints. [Window rules](../contracts/curator.md#windows-of-decisions) and [coverage stamp](../contracts/curator.md#coverage-stamp-curator-coverage2) |
+| [Windows](../../harness/curator/window.py) | A range of one actor's steps as the whole of a session's trace, and the coverage stamp the gate publishes with each version. Windowed admission and hygiene projections remove the journal JSON. Only retained tool calls can carry hints. [Window rules](../contracts/curator.md#windows-of-decisions) and [coverage stamp](../contracts/curator.md#coverage-stamp-curator-coverage2) |
 | [Drafts](../../harness/curator/containers.py), [sessions](../../harness/curator/session.py) | Draft lifecycle (open, stale, abandoned, promoted) and ephemeral sandboxed sessions whose close-out never follows a link. [Drafts](../contracts/curator.md#drafts) and [close-out](../contracts/curator.md#session-close-out) |
 | [Curator host](../../tools/curator_host) (an adapter) | Workspace-only tools (`validate_submission`, atomic writes), budget phases and a frozen prompt with no game knowledge. [Operations](../operations/curator-hosts.md) |
-| [Shadow runner](../../tools/curator_host/shadow.py) | Replays the seven-day development lineage (#397) and the development-loop sample (#372) under a dollar cap. The runner refuses the held-out lineages (#382, #522) by name. The lead knows #382's from operating them and reviewing admission summaries. The [curator memory study](../design/curator-memory-study-protocol-revised.md#limitations) records that exposure. |
+| [Shadow runner](../../tools/curator_host/shadow.py) | Replays sealed traces offline from the seven-day development lineage (#397) and the development-loop sample (#372) under a dollar cap. The runner refuses the held-out lineages (#382, #522) by name. The lead knows #382's from operating them and reviewing admission summaries. The [curator memory study](../design/curator-memory-study-protocol-revised.md#limitations) records that exposure. |
 | [Curator runner](../../harness/curator/runner.py) | Window triggers, the durable record of examined ranges, publication watching, covered prefix and lag, stops, and status. [Runner windows](#runner-windows) |
-| [Runner process](../../tools/curator_host/live_runner.py) (an adapter) | The process the guardian starts with `--curator-runner`: its `curator-runner-config/3` file (defaulting `flex`-capable arms to `service_tier: "flex"` on their pinned non-real-time endpoint), sessions through the shadow runner's proxy under the runner's cap (including tier-configurable routing and bounded interleaved hygiene passes), its own knowledge repository, signal handling and [delivery to a running actor](#delivery-to-a-running-actor) |
+| [Runner process](../../tools/curator_host/live_runner.py) (an adapter) | The process the guardian starts with `--curator-runner`: its `curator-runner-config/3` file (defaulting `flex`-capable arms to `service_tier: "flex"` on their pinned non-real-time endpoint), sessions through the [shared session runtime](../../tools/curator_host/runtime.py) under the runner's cap (including tier-configurable routing and bounded interleaved hygiene passes), its own knowledge repository, signal handling and [delivery to a running actor](#delivery-to-a-running-actor) |
 | [Sleep consolidation](../../tools/curator_host/sleep.py) (an adapter) | Consolidates a closed non-overlapping Wake range into lineage-pinned `operational-notes/1` under frozen-manifest, `<5%` RSI Tax, and deterministic/paired regression gates, charging `spend-authorization/1` (`lane='sleep'`). Writes a `sleep-consolidation/1` receipt (`sleep-summary.json`). |
 
 ## Projection and evidence readers
@@ -117,9 +117,9 @@ Public session and actor IDs remain available for citations. Only a completed
 projection that passes the scan is renamed into place. The [design rationale](../design/trace-workbench.md)
 explains the choice of projection and read-only tools.
 
-The [historical memory reader](../../harness/trace/memory_reader.py) reads sealed
+The [historical memory reader](../../harness/historical/memory_reader.py) reads sealed
 `player-memory/2` records with supports and sources, programs and source metadata.
-The projection can instead include the current public journal without image bytes.
+Live projection can include the current public journal without image bytes.
 The [sealed reader](../../harness/trace/stores.py) refuses a nonempty write-ahead log
 because immutable mode would ignore it. [Reader evidence](../acceptance/2026-11-09-moved-results.md#trace-workbench-evidence-reader)
 
@@ -261,11 +261,12 @@ adoption by the driver and the host.
 - **CI coverage:** Linux CI runs the portable tests. The Seatbelt-lane tests, sandbox
   and real-host sessions, run only on macOS.
 
-## Facts, articles and grooming
+<a id="facts-articles-and-grooming"></a>
+
+## Facts, articles and hygiene
 
 The curator records durable claims as facts that cite frames, and groups them into
-articles an actor can read (including world-bound articles). A grooming session
-merges, narrows, retags, retires and refiles them between admissions. The
+articles an actor can read (including world-bound articles). Hygiene sessions merge, narrow, retag, retire and refile published records under the gate’s hygiene rules. The
 [curator contract](../contracts/curator.md) owns the record and submission shapes,
 validation, the gate, sessions, drafts and restore; the
 [frozen instructions](../../tools/curator_host/prompt.md#submission-contract-curator-submission3) restate the
@@ -281,7 +282,7 @@ slot-based contradiction witnesses, direct alias candidates, grouped review find
 changed-reading cues. Its literal-reading parser and direct-identity matcher use English-only
 patterns. The live runner uses its digest of actionable text work to schedule bounded hygiene
 passes. The gate restricts live narrowing to keep world-bound, keyed or anchored facts out of the operation
-and keeps evidence-backed link repair available at the boundary. [Hygiene worklist and session authority](../contracts/curator.md#admission-and-grooming)
+and permits evidence-backed link repair of unkeyed game-wide facts. [Hygiene worklist and session authority](../contracts/curator.md#admission-and-hygiene)
 
 A curator variant is scored on sealed development admissions by comparing its published
 facts with later visible actions and re-observations

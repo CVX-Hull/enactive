@@ -20,7 +20,7 @@ from harness.jsonio import canonical, strict_loads
 SCHEMA = 'spend-authorization/1'
 REF_SCHEMA = 'spend-authorization-ref/1'
 KEY_FIELDS = ('player_reservation_key', 'reflection_reservation_key', 'curator_reservation_key')
-LANES = frozenset(('player', 'reflection', 'curator', 'grooming', 'sleep'))
+LANES = frozenset(('player', 'reflection', 'curator', 'sleep'))
 EXACT = Context(prec=4000)
 EXACT.traps[Inexact] = True
 
@@ -196,7 +196,10 @@ class Ledger:
             result[name] = strict_loads(result[name]) if result[name] is not None else None
         for name in ('closed', 'breached'):
             result[name] = bool(result[name])
-        rows = db.execute('SELECT amount, charge, status FROM reservation').fetchall()
+        rows = db.execute('SELECT lane, amount, charge, status FROM reservation').fetchall()
+        for reservation in rows:
+            if reservation['lane'] not in LANES:
+                raise ValueError(f"Unsupported spend authorization lane {reservation['lane']!r}")
         result['settled_usd'] = dollars(total(row['charge'] for row in rows if row['status'] == 'settled'))
         result['pending_conservative_usd'] = dollars(total(row['amount'] for row in rows if row['status'] == 'reserved'))
         return result
@@ -419,15 +422,15 @@ class Ledger:
             self._settle(db, charges)
 
     def start_proxy(self, key, path: Path, cap, *, wall_seconds=0):
-        """Register one proxy before dispatch against a started curator/grooming reservation."""
+        """Register one proxy before dispatch against a started curator reservation."""
         amount = money(cap)
         if path != path.resolve() or amount <= 0:
             raise ValueError('Invalid bounded proxy path or cap')
         with self._transaction() as db:
             envelope = self._envelope(db)
             row = self._row(db, key)
-            if row is None or row['lane'] not in ('curator', 'grooming', 'sleep') or not row['started'] or row['status'] != 'reserved':
-                raise ValueError('Proxy requires a started, reserved curator or grooming slice')
+            if row is None or row['lane'] not in ('curator', 'sleep') or not row['started'] or row['status'] != 'reserved':
+                raise ValueError('Proxy requires a started, reserved curator or Sleep slice')
             self._admit(envelope, row['lineage'], wall_seconds)
             metadata = strict_loads(row['metadata'])
             if not path.is_relative_to(Path(metadata['proxy_root'])):
@@ -436,7 +439,7 @@ class Ledger:
                 raise ValueError('The curator spend slice has already closed')
             prior = db.execute('SELECT cap, charge FROM proxy_session WHERE reservation_key = ?', (key,)).fetchall()
             if total([amount, *(item['charge'] if item['charge'] is not None else item['cap'] for item in prior)]) > money(row['amount']):
-                raise ValueError('Proxy cap exceeds remaining curator or grooming reservation')
+                raise ValueError('Proxy cap exceeds remaining curator or Sleep reservation')
             db.execute('INSERT INTO proxy_session (reservation_key, path, cap) VALUES (?, ?, ?)',
                        (key, str(path), dollars(amount)))
 
@@ -462,6 +465,7 @@ class Ledger:
 
     def record_proxy_close(self, key, path: Path):
         with self._transaction() as db:
+            self._envelope(db)
             session = db.execute('SELECT * FROM proxy_session WHERE reservation_key = ? AND path = ?',
                                  (key, str(path))).fetchone()
             if session is None:
@@ -502,11 +506,11 @@ class Ledger:
         self._release_unstarted(db, row, kind='abandoned-unstarted', evidence=manifest_hash)
 
     def settle(self, key):
-        """Reconcile a curator, grooming or Sleep reservation from its close-out evidence."""
+        """Reconcile a curator or Sleep reservation from its close-out evidence."""
         with self._transaction() as db:
             row = self._row(db, key)
-            if row is None or row['lane'] not in ('curator', 'grooming', 'sleep'):
-                raise ValueError('Expected a curator or grooming reservation')
+            if row is None or row['lane'] not in ('curator', 'sleep'):
+                raise ValueError('Expected a curator or Sleep reservation')
             sessions = db.execute('SELECT * FROM proxy_session WHERE reservation_key = ? ORDER BY path', (key,)).fetchall()
             runner_digest = None
             if row['lane'] == 'curator':

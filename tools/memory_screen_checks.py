@@ -41,9 +41,10 @@ from typing import Sequence
 import zlib
 
 from harness.curator.runner import POLL_SCHEMA, POLLS, STATUS, STATUS_SCHEMA, UNKNOWN
-from harness.evaluation.core.host import CREATING_TOOLS, LARGE_REWRITE_CACHE_TOKENS, HostFacts, frame_source, host_facts, memory_reads
+from harness.evaluation.core.host import LARGE_REWRITE_CACHE_TOKENS, HostFacts, frame_source, host_facts
 from harness.evaluation.core.metrics import nearest_rank
-from harness.evaluation.core.sources import read_carry, read_host, run_archive_entry
+from harness.evaluation.core.sources import read_carry
+from harness.historical import CREATING_TOOLS, memory_reads, read_historical_carry, read_historical_host, run_archive_entry
 from tools.memory_reads import game_clock, run_dirs
 
 LAGS = (10, 20, 47, 94)
@@ -87,10 +88,10 @@ def read_lineage(runs: Sequence[Path]) -> tuple[list[Run], list[Actor]]:
         entry = run_archive_entry(run)
         host, names = {}, {}
         for directory in actor_directories(run):
-            actor, events = read_host(directory / 'host.jsonl', directory.name, entry)
+            actor, events = read_historical_host(directory / 'host.jsonl', directory.name, entry)
             host[actor], names[actor] = events, directory.name
         facts = host_facts(tuple(host), host)
-        lineage.append(Run(run.name, facts, read_carry(run, historical=entry is not None), offset,
+        lineage.append(Run(run.name, facts, (read_historical_carry(run) if entry else read_carry(run)), offset,
             tuple(names[actor] for actor in host)))
         spans: dict[str, list] = {}
         for request in facts.requests:

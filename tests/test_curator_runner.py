@@ -19,7 +19,7 @@ import pytest
 
 from harness.curator import runner as live
 from harness.curator import sandbox
-from harness.curator.gate import COVERAGE, current, gate, journal as gate_journal
+from harness.curator.gate import COVERAGE, VERDICT, current, gate, journal as gate_journal
 from harness.curator.knowledge import Repository
 from harness.curator.runner import ActorSteps, Outcome, Reading, Runner, Settings, TagLook, choose, covered
 from harness.curator.session import SessionConfig, SessionError, run_session
@@ -28,7 +28,7 @@ from harness.trace.snapshot import BoundExceeded, ReadRefused, SnapshotError
 from harness.trace.stores import CURATOR_READ_LOCK, sealed
 from tests.curator_stand_in import StandIn
 from tests.curator_trace import SESSION_ID, LiveWriter, _Writer, make_long_session, record_package
-from tools.curator_host import live_runner, shadow
+from tools.curator_host import live_runner, runtime as host_runtime, shadow
 
 RUN = 'run'
 SETTINGS = Settings(trigger_steps=20, ceiling_steps=40, poll_seconds=15, watch_seconds=60)
@@ -1240,7 +1240,7 @@ def fake_sessions(tmp_path: Path, monkeypatch, behave) -> live_runner.Sessions:
         directory.mkdir(parents=True)
         return behave(directory, kwargs)
 
-    monkeypatch.setattr(shadow, 'run_one', run_one)
+    monkeypatch.setattr(host_runtime, 'run_one', run_one)
     sessions = live_runner.Sessions(tmp_path/'runner', config, repo, shadow.LOOPBACK_KEY)
     sessions.tools = {}  # as if the host tools were resolved
     return sessions
@@ -1367,7 +1367,7 @@ def test_live_sessions_detect_flex_capacity_deferral_and_hygiene_subcaps(tmp_pat
         directory.mkdir(parents=True)
         return behave(directory, kwargs)
 
-    monkeypatch.setattr(shadow, 'run_one', run_one)
+    monkeypatch.setattr(host_runtime, 'run_one', run_one)
     sessions = live_runner.Sessions(tmp_path/'runner', config, repo, shadow.LOOPBACK_KEY)
     sessions.tools = {}
     outcome = sessions(Reading(tmp_path/RUN, (), 0., 0., 0.), Window(RUN, '001', 1, 20), 'flex-win')
@@ -1414,8 +1414,8 @@ def test_escalation_is_frozen_at_boundaries_inherited_by_hygiene_and_then_reprob
         tmp_path/'runtime')
     repo = Repository(config['knowledge_root'], shadow.GAME)
     repo.ensure()
-    monkeypatch.setattr(shadow, 'host_tools', lambda: dict(roots=(), env={}, python='offline', node='offline'))
-    monkeypatch.setattr(shadow, 'host_identity', lambda *_: {})
+    monkeypatch.setattr(host_runtime, 'host_tools', lambda: dict(roots=(), env={}, python='offline', node='offline'))
+    monkeypatch.setattr(host_runtime, 'host_identity', lambda *_: {})
     seen = []
 
     def run_session_fixture(repository, _traces, options, *, window, session_id, session_kind, **_):
@@ -1435,13 +1435,13 @@ def test_escalation_is_frozen_at_boundaries_inherited_by_hygiene_and_then_reprob
         version = 'v0'
         if not deferred and session_kind != 'hygiene':
             version = world.publish(window)
-            verdicts.append(dict(schema=shadow.VERDICT, operation='submission', status='published', version=version))
+            verdicts.append(dict(schema=VERDICT, operation='submission', status='published', version=version))
         return dict(manifest=dict(id=session_id, inputs={}, provenance={},
                                   lifecycle=dict(state='sealed', survivors=[],
                                                  returncode=live_runner.FLEX_DEFERRED_EXIT_CODE if deferred else 0)),
                     verdicts=verdicts, drafts={}, published_after=version)
 
-    monkeypatch.setattr(shadow, 'run_session', run_session_fixture)
+    monkeypatch.setattr(host_runtime, 'run_session', run_session_fixture)
     sessions = live_runner.Sessions(world.directory, config, repo, shadow.LOOPBACK_KEY)
     hygiene = live_runner.HygieneSessions(world.directory, config, repo, shadow.LOOPBACK_KEY, sessions=sessions)
     assert sessions.sse_release_budget is hygiene.sse_release_budget
@@ -1534,7 +1534,7 @@ def test_a_host_that_cannot_be_resolved_is_reported_by_the_process(tmp_path, mon
     def missing():
         raise shadow.ShadowError('Node.js is required for the curator host')
 
-    monkeypatch.setattr(shadow, 'host_tools', missing)
+    monkeypatch.setattr(host_runtime, 'host_tools', missing)
     outcome = sessions(Reading(tmp_path/RUN, (), 0., 0., 0.), Window(RUN, '001', 1, 20), 'one')
     assert outcome.stop.startswith('host-unavailable: ') and live.classify(outcome) == ('host-unavailable', False, False)
 
@@ -2037,7 +2037,7 @@ def test_attached_live_runner_charges_registered_proxy_and_settles_admission(tmp
         proxy_records(path, kwargs['cap'], '0.07')
         return {'settled': True}
 
-    monkeypatch.setattr(shadow, 'run_one', stand_in)
+    monkeypatch.setattr(host_runtime, 'run_one', stand_in)
     assert live_runner.budgeted_proxy(spend[:2], out=directory / 'sessions', lineage='window',
                                       name='first', cap=Decimal('0.2'), wall_seconds=60)['settled']
     assert live_runner.finish_runner_spend(directory, spend)

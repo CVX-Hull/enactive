@@ -73,7 +73,6 @@ def main(argv=None) -> int:
     context = get(args.live, f"{live}/context/{last['request_id']}?actor={last['actor']}")
     context['parts'] = context['parts'][:60]
     write('context.json', context)
-    write('memory.json', get(args.live, f'/api/view/archive/run/{args.live_id}/memory'))
     write('handoffs.json', get(args.live, f'{live}/handoffs'))
 
     write('improve-changes.json', get(args.archive, '/api/view/improve/changes'))

@@ -1,4 +1,4 @@
-"""Synthetic `spectator-view/6` projections for the page tests, built around the captured steps and requests.
+"""Synthetic `spectator-view/7` projections for the page tests, built around the captured steps and requests.
 
 The captured fixture run predates the trace fields these routes show, so nothing here is a real response: intents, costs,
 endpoints, cuts, coverage waits, knowledge deliveries, the player's working state, its source reads, the handoff and every
@@ -19,7 +19,7 @@ import hashlib
 import json
 from pathlib import Path
 
-API = 'spectator-view/6'
+API = 'spectator-view/7'
 HERE = Path(__file__).parent
 ACTOR = '79e9a7e05352477e8820bc94874b23de'       # actor 001
 ACTOR2 = '4a3a47da83ed45d08f527576f8cc40f4'      # actor 002, after the handoff
@@ -165,7 +165,7 @@ def board_history(steps):
 
 
 def board_snapshots(steps=None):
-    """The contracted `spectator-view/6` working-state body's snapshots: the opening, each actor's opening, verified
+    """The contracted `spectator-view/7` working-state body's snapshots: the opening, each actor's opening, verified
     intermediate commits (v1 at step 20, v3 at step 90), the handoff board and the final board, stamped with wall times."""
     return working_state_body(steps)['snapshots']
 
@@ -232,8 +232,6 @@ def reflection_context(request_id, actor):
             rejection_code='wire_shape' if discarded else None, reserved_usd='0.02',
             reported_cost_usd=None if discarded else '0.02', estimated_dollars=0.0199 if discarded else 0.001,
             prompt_tokens=400, input_tokens=100, cache_read=300, cache_write=0, output_tokens=10))
-# This fixture server also serves historical captures, whose handoff field is named carried_agenda.
-CARRIED = None
 
 
 def waits(steps: list[dict]) -> list[dict]:
@@ -350,8 +348,8 @@ def host_telemetry(steps: list[dict]) -> dict:
     total = f'{float(spent(steps)) + .02:.4f}'
     return dict(telemetry_version=14, reflection_requests=2, reported_cost_usd=total, spent_usd=total,
         player_reported_cost_usd=spent(steps), reflection_reported_cost_usd='0.0200',
-        player_requests=last, recall_requests=0, unpriced_requests=1, unpriced_player_requests=0, unpriced_reflection_requests=1,
-        unpriced_recall_requests=0, spend_complete=False, response_by_endpoint={'endpoint-a': last - 4, 'endpoint-b': 4},
+        player_requests=last, unpriced_requests=1, unpriced_player_requests=0, unpriced_reflection_requests=1,
+        spend_complete=False, response_by_endpoint={'endpoint-a': last - 4, 'endpoint-b': 4},
         latest_provider='endpoint-b',     # the last to answer is not the most frequent
         reflection_route=dict(endpoint='reflection-endpoint', provider='fixture-router', model='fixture/reflection-model'),
         context_cuts=dict(applied=len(applied), held_back=2, latest=dict(cut_fields(latest, BRIEFINGS.get(latest), None), wall_time=steps[-1]['wall']),
@@ -368,10 +366,6 @@ def host_telemetry(steps: list[dict]) -> dict:
             latest_player_tier=tier(last)),
         token_summary=dict(latest_prompt_tokens=34983, p50_prompt_tokens=32766, max_prompt_tokens=49902, cache_hit_share=0.9308,
             player_cache_hit_share=0.931, reflection_cache_hit_share=0.75))
-
-
-def agenda_summary() -> None:
-    return None
 
 
 def working_state_summary() -> dict:
@@ -431,7 +425,7 @@ def telemetry(steps: list[dict], summary: dict, recorded: bool) -> dict:
         rows.append(dict(index=index, request_id=entry['request_id'], actor=entry['actor'], seq=step['seq'], wall=step['wall'],
             prompt_tokens=entry['prompt_tokens'], cache_read=entry['cache_read'], cache_write=entry['cache_write'], output_tokens=41,
             reported_provider=entry['reported_provider'], reported_cost_usd=entry['reported_cost_usd'], estimated_dollars=0.0125,
-            purpose='player', is_recall=False, applied_service_tier=entry['applied_service_tier']))
+            purpose='player', applied_service_tier=entry['applied_service_tier']))
     position = {r['request_id']: r['index'] for r in rows}
     cuts, found, handoffs = [], [], []
     if not recorded:
@@ -452,7 +446,7 @@ def telemetry(steps: list[dict], summary: dict, recorded: bool) -> dict:
             rows.append(dict(index=len(rows), request_id=f'reflection-{seq}', actor=actor_at(seq), seq=None,
                 wall=steps[seq - 1]['wall'], prompt_tokens=400, cache_read=300, cache_write=0, output_tokens=10,
                 reported_provider='endpoint-a', reported_cost_usd=price, estimated_dollars=0.0199 if price is None else 0.001,
-                purpose='reflection', is_recall=False, applied_service_tier='flex'))
+                purpose='reflection', applied_service_tier='flex'))
     def price(r):
         return float(r['reported_cost_usd']) if r['reported_cost_usd'] is not None else r['estimated_dollars']
     top = sorted(rows, key=price, reverse=True)[:15]
@@ -470,7 +464,7 @@ def telemetry(steps: list[dict], summary: dict, recorded: bool) -> dict:
         working_state_events_omitted=0,
         spend=dict(player_reported_usd=host.get('reported_cost_usd'), player_estimated_usd=summary['dollars'],
             spend_limit_usd=summary['facts'].get('spend_allowance_usd'), spend_complete=host.get('spend_complete'),
-            unpriced_requests=host.get('unpriced_requests'), unpriced_recall_requests=host.get('unpriced_recall_requests'),
+            unpriced_requests=host.get('unpriced_requests'),
             unpriced_player_requests=host.get('unpriced_player_requests'), unpriced_reflection_requests=host.get('unpriced_reflection_requests'),
             player_reported_cost_usd=host.get('player_reported_cost_usd'), reflection_reported_cost_usd=host.get('reflection_reported_cost_usd'),
             curator_spent_usd=curator.get('spent_usd'), curator_spend_complete=curator.get('spend_complete'),
@@ -507,7 +501,7 @@ def public_session(row: dict) -> dict:
 
 
 def runner_status(available: bool, archived: bool = False, now: float = 1700000003) -> dict:
-    """The `runner` part of `/curator`: `curator-runner-status/2` for the live run, an archived `/1` with no limits, or none."""
+    """The `runner` part of `/curator`: `curator-runner-status/2` for attached and recorded runs."""
     base = dict(read_wall=now)
     if not available:
         return dict(base, source_status='missing', snapshot=None, status=None)
@@ -531,7 +525,7 @@ def runner_status(available: bool, archived: bool = False, now: float = 17000000
             session_id='session-w-001-1-40', outcome='accepted', advanced=True, started_wall=1699999990, ended_wall=1700000000)], total=1, omitted=0),
         unexamined=dict(items=[dict(actor='002', first=161, last=180)], total=1, omitted=0), unexamined_steps=20, unconfirmed=0)
     if archived:
-        status.update(status_schema='curator-runner-status/1', limits=None, settings='unknown', snapshot='unknown', state='ended',
+        status.update(limits=None, settings='unknown', snapshot='unknown', state='ended',
             failures=dict(sessions=0, snapshots=0, hygiene=None, flex_deferrals=None),
             stop_reason=None, look_error=None, unexamined=dict(items=[], total=0, omitted=0), unexamined_steps=0)
     return dict(base, source_status='available', snapshot=dict(sha256='a' * 64, bytes=900), status=status)

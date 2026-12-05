@@ -49,7 +49,7 @@ export function contextOption(requests, cuts, waits = [], handoffs = []) {
   const C = palette();
   const known = requests.filter(r => r.prompt_tokens !== null);   // one category per request: stacking needs a category axis
   const at = new Map(known.map((r, i) => [r.index, i]));
-  // A wait or handoff may begin at a request drawn on no category (a recall, or one without usage): the next one drawn.
+  // A wait or handoff may begin at a request drawn on no category (one without usage): the next one drawn.
   const nearest = index => {
     if (index === null || index === undefined) return null;
     if (at.has(index)) return at.get(index);

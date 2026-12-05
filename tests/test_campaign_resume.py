@@ -21,7 +21,7 @@ from harness.curator.knowledge import Repository
 from harness.jsonio import file_sha256
 from tests.test_campaign_run import git, package
 from tools import campaign_package, campaign_resume as resume, campaign_run, lineage_head, spend_authorization
-from tools.curator_host import shadow
+from tools.curator_host import runtime as host_runtime
 from tools.player_working_state import empty_working_state, serialize_working_state
 
 
@@ -134,11 +134,11 @@ def clean_admission(tmp_path, monkeypatch, request):
     receipt = close_record(run, session, reason=getattr(request, 'param', 'external_stop_complete'))
     rebind(run, receipt, userdir, root=tmp_path)
     knowledge_root = tmp_path / '.runtime/knowledge/test'
-    repo = Repository(knowledge_root, shadow.GAME)
+    repo = Repository(knowledge_root, host_runtime.GAME)
     repo.ensure()
     args = Namespace(run=run, out=run.with_name('next'), persistence_mode='native-exit-zero',
                      knowledge_root=knowledge_root, curator_config=None, curator_cap_usd=None,
-                     world='Wilderness', lineage='Survivor', template=None, spend_authorization='study',
+                     world='Wilderness', lineage='Survivor', spend_authorization='study',
                      spend_limit_usd='0.5', max_actors=None, wall_seconds=None)
     from tests.test_spend_authorization import deadline
     spend_authorization.Ledger.create(tmp_path / '.runtime', args.spend_authorization, '3', '0.1',

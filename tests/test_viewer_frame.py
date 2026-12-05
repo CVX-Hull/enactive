@@ -1,4 +1,4 @@
-"""The spectator's frame (`spectator-view/6`, ADR 009's spectator direction) over synthetic runs, container indexes and episodes.
+"""The spectator's frame (`spectator-view/7`, ADR 009's spectator direction) over synthetic runs, container indexes and episodes.
 
 No sealed evidence is read: one synthetic run stands in for an actor session, a synthetic index describes it and a
 synthetic `probe-episodes/1` document anchors episodes in its frames. The tracked #397 index and episodes are
@@ -23,8 +23,8 @@ from tests.test_viewer_api import TestClient, data_directory, snapshot
 
 SESSION = 'a' * 32
 ABSENT = 'e' * 32
-FRAME = 'spectator-view/6'
-ROUTES = ['/api/view/archive/containers', '/api/view/archive/episodes', '/api/view/archive/run/base1/memory']
+FRAME = 'spectator-view/7'
+ROUTES = ['/api/view/archive/containers', '/api/view/archive/episodes']
 
 
 def manifest(name: str, session: str, state: str = 'sealed') -> dict:
@@ -140,12 +140,12 @@ def test_the_runner_status_of_a_selected_run_is_its_own(frame):
     """A configured status file belongs to the live run: a recorded run shows its own runner's file or none."""
     _, catalog, sources, tmp_path = frame
     configured = tmp_path / 'live-status.json'
-    configured.write_text(json.dumps(dict(schema='curator-runner-status/1', state='polling', lag=1)))
+    configured.write_text(json.dumps(dict(schema='curator-runner-status/2', state='polling', lag=1)))
     client = TestClient(create_app(catalog, frame_sources=FrameSources(sources.containers, sources.probes, curator_runner_status=configured)))
     assert client.get(RUNNER_STATUS).json()['runner']['source_status'] == 'missing'
     own = tmp_path / 'runs' / 'base1' / 'curator-runner' / 'status.json'
     own.parent.mkdir()
-    own.write_text(json.dumps(dict(schema='curator-runner-status/1', state='ended', lag=7)))
+    own.write_text(json.dumps(dict(schema='curator-runner-status/2', state='ended', lag=7)))
     assert client.get(RUNNER_STATUS).json()['runner']['status']['lag'] == 7
     assert client.get('/api/view/run/nope/curator').status_code == 404
 
@@ -156,7 +156,7 @@ def test_the_runner_status_never_leaves_the_run_package_through_a_symlink(frame,
     run = tmp_path / 'runs' / 'base1'
     own = run / 'curator-runner' / 'status.json'
     own.parent.mkdir()
-    own.write_text(json.dumps(dict(schema='curator-runner-status/1', state='ended', lag=7)))
+    own.write_text(json.dumps(dict(schema='curator-runner-status/2', state='ended', lag=7)))
     client = TestClient(create_app(catalog, frame_sources=FrameSources(sources.containers, sources.probes, curator_runner_status=own)))
     assert client.get(RUNNER_STATUS).json()['runner']['status']['lag'] == 7
     (run / component).rename(tmp_path / 'aside')
@@ -474,11 +474,11 @@ def test_curator_session_reads_actual_minimal_close_out(tmp_path):
     assert client.get('/api/view/curator-sources/session?source=abort').json()['source_status'] == 'unsupported'
 
 
-def test_curator_session_grooming_metadata_validation_and_bounds(tmp_path):
+def test_curator_session_hygiene_metadata_validation_and_bounds(tmp_path):
     from harness.evaluation.core.sources import MAX_JSON_FILE_BYTES
     path = tmp_path / 'receipt'
     manifest = dict(schema='container-manifest/1', id='groom', kind='curator-session', owner_role='curator',
-                    inputs=dict(session_kind='grooming', trace_sessions=['s'], window_frames=0, window={},
+                    inputs=dict(session_kind='hygiene', trace_sessions=['s'], window_frames=0, window={},
                                 coverage=dict(schema='curator-coverage/2', session='s', actor=None, last_step=None), drafts=[]),
                     pinned=dict(knowledge_version='v1', trace_manifest_sha256='a'*64, brief_sha256='b'*64, grooming_sha256='c'*64),
                     budgets=dict(wall_seconds=60, memory_bytes=100, disk_bytes=200, cap_usd='1E+2'),
@@ -585,7 +585,7 @@ def test_a_missing_partly_written_or_foreign_status_file_is_shown_as_such_never_
     get = lambda: curator_runner.status(path, 2000.0)
     assert get() == dict(source_status='missing', snapshot=None, read_wall=2000.0, status=None)
     path.parent.mkdir()
-    whole = json.dumps(dict(schema='curator-runner-status/1', state='polling', lag=0, backlog=0))
+    whole = json.dumps(dict(schema='curator-runner-status/2', state='polling', lag=0, backlog=0))
     path.write_text(whole[:len(whole) // 2])  # a status read while partly written
     partial = get()
     assert partial['source_status'] == 'malformed' and partial['status'] is None and partial['snapshot']['bytes']
@@ -601,15 +601,15 @@ def test_a_missing_partly_written_or_foreign_status_file_is_shown_as_such_never_
 
 def test_an_absent_or_unknown_runner_value_is_unknown_and_a_path_is_withheld(tmp_path):
     path = tmp_path / 'status.json'
-    path.write_text(json.dumps(dict(schema='curator-runner-status/1', state='polling', position='unknown',
+    path.write_text(json.dumps(dict(schema='curator-runner-status/2', state='polling', position='unknown',
         lag='unknown', backlog=-1, covered_prefix=dict(end=None, restore=dict(version='v3', restored_from='unknown',
         counted_through='v2')), last_confirmed=None, stop_reason='host-unavailable: /Users/someone/private',
         examined=[dict(label=f'l{n}', window=dict(session='s', actor='a', first=n, last=n)) for n in range(150)])))
     status = curator_runner.status(path, 2000.0)['status']
     assert status['position'] == status['as_of'] == status['lag'] == status['backlog'] == 'unknown'
     assert status['stamp_distance'] == status['latest_version'] == 'unknown'
-    assert status['failures'] == dict(sessions='unknown', snapshots='unknown', hygiene=None, flex_deferrals=None)
-    assert status['limits'] is None and status['status_schema'] == 'curator-runner-status/1'
+    assert status['failures'] == dict(sessions='unknown', snapshots='unknown', hygiene='unknown', flex_deferrals='unknown')
+    assert status['limits'] is None and status['status_schema'] == 'curator-runner-status/2'
     assert status['after_last_read'] == status['unconfirmed'] == status['session'] == 'unknown'
     assert status['covered_prefix']['restore'] == dict(version='v3', restored_from='unknown', counted_through='v2')
     assert status['last_confirmed'] is None
@@ -624,7 +624,7 @@ def test_an_absent_or_unknown_runner_value_is_unknown_and_a_path_is_withheld(tmp
 def test_invalid_runner_values_never_break_the_projection(tmp_path):
     path = tmp_path / 'status.json'
     window = dict(session='s', actor='a', first=1, last=2)
-    path.write_text(json.dumps(dict(schema='curator-runner-status/1', after_last_read=7, updated_wall=1e20,
+    path.write_text(json.dumps(dict(schema='curator-runner-status/2', after_last_read=7, updated_wall=1e20,
         examined=[None, 'row', 3, dict(label='l', window=window, started_wall=1e20, ended_wall=-1)],
         unexamined=[], latest_version=dict(version='v0', coverage=None),
         versions=[dict(version='v0', baseline=True, coverage=None)])))

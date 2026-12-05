@@ -168,7 +168,7 @@ def brief(repo: Repository, version: str, trace_manifest: dict, drafts: list[dic
         if opening:
             lines += ['', 'Inspect these opening frames in order before spending the image budget on later steps:',
                       *(f"- Step {position['step']}: `{frame}`" for frame, position in opening)]
-    if session_kind in ('grooming', 'hygiene'):
+    if session_kind == 'hygiene':
         lines += ['', 'Read `grooming.md` for this session. The trace contains the last admission\'s cited '
                   'frames and the first and last framed operations of each actor.']
     lines += ['', 'Read `knowledge/index.md` and targeted `knowledge/records/<id>.json` files. '
@@ -189,7 +189,7 @@ def brief(repo: Repository, version: str, trace_manifest: dict, drafts: list[dic
               'Check their source evidence before proposing knowledge. No additional operator hints.']
     records = repo.records(version)
     lines += ['', *_axes_section(trace_manifest, records), '', *type_usage.section(records)]
-    if session_kind in ('grooming', 'hygiene'):
+    if session_kind == 'hygiene':
         lines += ['', *_grooming_worklist(records), '',
                   *hygiene.worklist_section(records, provenance=repo.provenance(version), version=version, history=history)]
     lines += ['', '## Close-out', '',
@@ -306,10 +306,11 @@ def _stage_workbench(workspace: Path) -> None:
 
 
 def run_session(repo: Repository, trace_sessions: list[Path], config: SessionConfig, *, window: Window = FULL,
-                memory: Path | None = None, journal: Path | None = None, session_id: str | None = None, session_kind: str = 'admission') -> dict:
+                journal: Path | None = None, session_id: str | None = None,
+                session_kind: str = 'admission', projector=None) -> dict:
     if session_kind not in check.SESSION_KINDS:
         raise SessionError('unknown session kind')
-    if session_kind in ('grooming', 'hygiene') and not window.full:
+    if session_kind == 'hygiene' and not window.full:
         raise SessionError(f'{session_kind} takes the last admission citations, not a window')
     session_id = session_id or uuid.uuid4().hex[:16]
     repo.state.mkdir(parents=True, exist_ok=True)
@@ -324,7 +325,10 @@ def run_session(repo: Repository, trace_sessions: list[Path], config: SessionCon
     try:
         gate_journal(repo)
         record_dir.mkdir(parents=True)
-        return _run(repo, trace_sessions, config, memory, journal, window, session_id, record_dir, session_kind)
+        if projector is None:
+            def projector(sessions, out):
+                return project(sessions, out, journal=journal)
+        return _run(repo, trace_sessions, config, projector, window, session_id, record_dir, session_kind)
     finally:
         for name in (session_id, f'{session_id}.home', f'{session_id}.backing'):
             target = repo.state/'workspaces'/name
@@ -343,7 +347,7 @@ def run_session(repo: Repository, trace_sessions: list[Path], config: SessionCon
             lock.close()
 
 
-def _run(repo: Repository, trace_sessions: list[Path], config: SessionConfig, memory: Path | None, journal: Path | None, window: Window,
+def _run(repo: Repository, trace_sessions: list[Path], config: SessionConfig, projector, window: Window,
          session_id: str, record_dir: Path, session_kind: str) -> dict:
     """Prepare, run and close out one session. Any failure seals the record `aborted` with its error."""
     manifest: dict | None = None
@@ -366,9 +370,9 @@ def _run(repo: Repository, trace_sessions: list[Path], config: SessionConfig, me
         records = repo.records(version)
         backing = (repo.state/'workspaces'/f'{session_id}.backing').resolve()
         repo.export(version, backing)
-        trace_manifest = restrict(workspace/'trace', project(trace_sessions, workspace/'trace', memory=memory, journal=journal), window)
+        trace_manifest = restrict(workspace/'trace', projector(trace_sessions, workspace/'trace'), window)
         provenance = repo.provenance()
-        if session_kind in ('grooming', 'hygiene'):
+        if session_kind == 'hygiene':
             last = provenance.get('last_admission')
             if last is None:
                 raise SessionError(f'{session_kind} needs a published admission')
@@ -410,7 +414,7 @@ def _run(repo: Repository, trace_sessions: list[Path], config: SessionConfig, me
         visible = [record for record in records
                    if check.current(record) or check.ended_still_alive(record, active_labels, timeline, by_id)]
         _stage_knowledge(workspace / 'knowledge', backing, visible, active_labels.get('world'))
-        if session_kind in ('grooming', 'hygiene'):
+        if session_kind == 'hygiene':
             _stage_origins(workspace / 'knowledge', records, timeline, version, history, active_labels)
         for name in WRITABLE:
             (workspace/name).mkdir()
@@ -419,7 +423,7 @@ def _run(repo: Repository, trace_sessions: list[Path], config: SessionConfig, me
         open_drafts = drafts.list()
         (workspace/'brief.md').write_text(brief(repo, version, trace_manifest, open_drafts, session_kind,
                                                 history=history, window_frames=window_frames))
-        if session_kind in ('grooming', 'hygiene'):
+        if session_kind == 'hygiene':
             if config.grooming_brief is None:
                 raise SessionError(f'{session_kind} needs a configured grooming brief')
             shutil.copyfile(config.grooming_brief, workspace/'grooming.md')
@@ -442,7 +446,7 @@ def _run(repo: Repository, trace_sessions: list[Path], config: SessionConfig, me
                          cap_usd=str(getattr(config.proxy, 'cap', None)) if config.proxy else None),
             lifecycle=dict(state='active', started_wall=time.time()),
             provenance=dict(repository=str(repo.path)), retention=dict(policy='session record kept; workspace deleted'))
-        if session_kind in ('grooming', 'hygiene'):
+        if session_kind == 'hygiene':
             manifest['pinned']['grooming_sha256'] = _sha(workspace/'grooming.md')
             shutil.copyfile(workspace/'grooming.md', record_dir/'grooming.md')
         validate(manifest)

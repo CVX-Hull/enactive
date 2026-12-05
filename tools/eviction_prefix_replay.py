@@ -19,8 +19,9 @@ if __package__ in (None, ''):
 from harness.evaluation.core.context import replay_manifests  # noqa: E402
 from harness.evaluation.core.records import EvaluationError  # noqa: E402
 from harness.evaluation.core.sources import (  # noqa: E402
-    HostEvent, attempt_purpose, iter_host, read_json_file, run_archive_entry, run_name,
+    HostEvent, attempt_purpose, read_json_file, run_name,
 )
+from harness.historical import iter_historical_host, run_archive_entry  # noqa: E402
 from tools.player_host_replay_benchmark import IMAGE_CHARS, chars, tokens  # noqa: E402
 
 MILLION = Decimal(1_000_000)
@@ -382,7 +383,7 @@ def calibrate_billing(actors):
                               break_reads.count(floor), append_samples, append_matches)
 
 
-def response_accounting(events, starts, telemetry, settled):
+def response_accounting(events, starts, settled):
     """Use counted charges and reconcile each response's cumulative settlement."""
     spend = Counter()
     large_reflections = Counter()
@@ -391,7 +392,7 @@ def response_accounting(events, starts, telemetry, settled):
         if event.type != 'response-complete':
             continue
         row = event.fields
-        start = starts[row['request_id']].fields
+        start = starts[row['request_id']]
         counted_text = row['counted_cost_usd']
         if counted_text != row['reported_cost_usd']:
             raise ValueError(f'line {event.line}: counted and reported response costs differ')
@@ -399,7 +400,7 @@ def response_accounting(events, starts, telemetry, settled):
         running += counted
         if running != Decimal(row['spent_usd']):
             raise ValueError(f'line {event.line}: response spend does not reconcile')
-        purpose = attempt_purpose(start, telemetry)
+        purpose = start.purpose or attempt_purpose(start.fields)
         spend[purpose] += counted
         spend['unpriced'] += row['reported_cost_usd'] is None
         usage = row['usage'] if row.get('usage_available') else None
@@ -429,7 +430,7 @@ def transition_cost(usage, rates, warm):
 
 
 def read_actor(path, route, archive):
-    events = tuple(iter_host(path, path.parent.name, entry=archive))
+    events = tuple(iter_historical_host(path, path.parent.name, archive))
     host = events[0].fields
     if events[-1].type != 'settled':
         raise ValueError('expected a settled host trace')
@@ -441,7 +442,7 @@ def read_actor(path, route, archive):
         raise ValueError(f'unsupported manifest replay from telemetry {telemetry}')
     manifests = replay_manifests(events)
     starts = indexed(events, 'request-start')
-    expected = {key for key, event in starts.items() if attempt_purpose(event.fields, telemetry) == 'player'}
+    expected = {key for key, event in starts.items() if (event.purpose or attempt_purpose(event.fields)) == 'player'}
     if not expected or expected != manifests.keys():
         raise ValueError('foreground request starts and exact manifests differ')
     return ActorTrace(events, route, manifests, indexed(events, 'response-complete'))
@@ -454,7 +455,7 @@ def analyze_actor(actor, calibration):
     estimates = indexed(events, 'context-estimate')
     cuts = indexed(events, 'context-cut')
     telemetry = events[0].fields['telemetry_version']
-    spend, observed_totals = response_accounting(events, starts, telemetry, events[-1].fields)
+    spend, observed_totals = response_accounting(events, starts, events[-1].fields)
 
     policies = new_policies(route)
     content = defaultdict(list)
@@ -481,7 +482,8 @@ def analyze_actor(actor, calibration):
         elif event.type == 'working-state-commit' and row.get('cause') == 'reflection':
             reflection_commits.append(request_id)
         elif event.type in ('request-start', 'response-complete') and request_id not in manifests:
-            if attempt_purpose(starts[request_id].fields, telemetry) == 'reflection':
+            start = starts[request_id]
+            if (start.purpose or attempt_purpose(start.fields)) == 'reflection':
                 reflections.add(request_id)
                 if event.type == 'request-start':
                     reflection_in_flight.add(request_id)

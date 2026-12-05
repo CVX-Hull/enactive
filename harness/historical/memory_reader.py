@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 import sqlite3
 
-from .stores import SealedStoreError, sealed
+from harness.trace.stores import SealedStoreError, sealed
 
 SCHEMA = 'player-memory/2'
 

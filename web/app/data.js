@@ -4,7 +4,7 @@
 // strip or Pause (those live in control.js).
 import {useState, useEffect} from './ui.js';
 
-export const API = 'spectator-view/6';
+export const API = 'spectator-view/7';
 export const recordedPage = location.pathname === '/recorded/';
 const VIEW_TIMEOUT_MS = 4000;
 export const SUMMARY_MS = 2000;

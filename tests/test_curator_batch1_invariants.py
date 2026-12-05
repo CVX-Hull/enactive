@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from harness.curator import check, hygiene
 from harness.curator.gate import gate, restore
 from harness.curator.knowledge import Repository
@@ -262,7 +264,7 @@ def test_hygiene_session_boundaries_safe_merge_invariants_and_worklist(tmp_path)
     assert hygiene.worklist(uni_recs)['duplicate_candidates'][0]['left'] == 'u1'
 
 
-def test_live_hygiene_rejects_world_bound_narrowing_available_at_boundary(tmp_path):
+def test_live_hygiene_rejects_world_bound_narrowing_and_grooming_kind_is_retired(tmp_path):
     repo = _repo(tmp_path)
     seeded = _submit(repo, tmp_path, [
         dict(op='add_fact', fact=_fact('world-parent', binds=['world'])),
@@ -275,8 +277,9 @@ def test_live_hygiene_rejects_world_bound_narrowing_available_at_boundary(tmp_pa
     rejected = _submit(repo, tmp_path, [operation], name='live-narrow', session_kind='hygiene')
     assert rejected['status'] == 'rejected' and 'cannot narrow world-bound facts' in rejected['diagnostics'][0]
     assert repo.published() == seeded['version']
-    boundary = _submit(repo, tmp_path, [operation], name='boundary-narrow', session_kind='grooming')
-    assert boundary['status'] == 'published', boundary
+    with pytest.raises(Exception, match='session kind'):
+        _submit(repo, tmp_path, [operation], name='boundary-narrow', session_kind='grooming')
+    assert repo.published() == seeded['version']
 
 
 def test_b1_fork_changed_and_restore_keyed_uniqueness(tmp_path):

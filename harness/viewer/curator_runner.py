@@ -1,4 +1,4 @@
-"""Read-only, bounded projection of the curator runner's status file (current /2 and archived /1).
+"""Read-only, bounded projection of the curator runner's status file.
 
 The runner (`harness/curator/runner.py`) owns the file and its format and replaces it whole at each poll and
 at each session's start and end. This reader opens it for reading at request time, with no lock, and writes
@@ -21,7 +21,6 @@ from .curator import read_file, read_rooted
 from .telemetry import usd
 
 SCHEMA = 'curator-runner-status/2'
-ARCHIVED_SCHEMA = 'curator-runner-status/1'
 OWN = ('curator-runner', 'status.json')  # where the runner writes it in a run package
 UNKNOWN = 'unknown'
 STATES = ('polling', 'in-session', 'stopped', 'ended')
@@ -48,12 +47,16 @@ def _state(value):
     return value if value in STATES else UNKNOWN
 
 
+def _session_kind(value):
+    return value if value in ('admission', 'hygiene') else UNKNOWN
+
+
 WALLS = {'began': _number, 'ended': _number}
 PLACE = {'actor': _text, 'step': _count, 'operation': _text, 'ordinal': _count}
 POSITION = {**PLACE, 'read_wall': WALLS}
 WINDOW = {'session': _text, 'actor': _text, 'first': _count, 'last': _count}
 STAMP = {'session': _text, 'actor': _text, 'last_step': _count}  # a `curator-coverage/2` stamp
-EXAMINED = {'session_kind': _text, 'label': _text, 'window': WINDOW, 'session_id': _text, 'outcome': _text, 'advanced': _flag,
+EXAMINED = {'session_kind': _session_kind, 'label': _text, 'window': WINDOW, 'session_id': _text, 'outcome': _text, 'advanced': _flag,
             'started_wall': _number, 'ended_wall': _number}
 RANGE = {'actor': _text, 'first': _count, 'last': _count}
 STATUS = {
@@ -62,7 +65,7 @@ STATUS = {
     'position': POSITION, 'as_of': POSITION,
     'snapshot': {'hold_seconds': _number, 'transaction_seconds': _number, 'staging_seconds': _number,
                  'read_wall': WALLS},
-    'current': {'session_kind': _text, 'label': _text, 'window': WINDOW, 'started_wall': _number},
+    'current': {'session_kind': _session_kind, 'label': _text, 'window': WINDOW, 'started_wall': _number},
     'covered_prefix': {'end': PLACE, 'restore': {'version': _text, 'restored_from': _text, 'counted_through': _text}},
     'lag': _count, 'stamp_distance': _count, 'backlog': _count,
     'last_confirmed': {'version': _text, 'label': _text, 'window': WINDOW, 'coverage': STAMP},
@@ -152,15 +155,12 @@ def _unexamined_steps(value):
 
 
 def projection(document: dict) -> dict:
-    current = document['schema'] == SCHEMA
     shape = dict(STATUS, failures=dict(STATUS['failures'], hygiene=_count, flex_deferrals=_count))
     out = _project(document, shape)
     out['status_schema'] = document['schema']
-    out['limits'] = _project(document.get('limits'), LIMITS) if current else None
+    out['limits'] = _project(document.get('limits'), LIMITS)
     if not isinstance(out['failures'], dict):
         out['failures'] = dict.fromkeys(shape['failures'], out['failures'])
-    if not current:
-        out['failures'].update(hygiene=None, flex_deferrals=None)
     # The runner writes only `unknown` here: steps finished after its last read are never known to it.
     out['after_last_read'] = UNKNOWN
     baselines = _baselines(document)
@@ -202,7 +202,7 @@ def payload(state: str, snapshot: dict | None, data: bytes | None, now: float, *
         document = json.loads(data.decode('utf-8'))
     except (ValueError, UnicodeError, RecursionError):
         return dict(source_status='malformed', snapshot=snapshot, read_wall=now, status=None)
-    if not isinstance(document, dict) or document.get('schema') not in (SCHEMA, ARCHIVED_SCHEMA):
+    if not isinstance(document, dict) or document.get('schema') != SCHEMA:
         return dict(source_status='unsupported', snapshot=snapshot, read_wall=now, status=None)
     session = document.get('session')
     if expected_sessions is not None and not (isinstance(session, str) and session in expected_sessions):

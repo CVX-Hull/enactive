@@ -90,7 +90,7 @@ def validate_ref(value, *, world, lineage):
         raise ValueError('Invalid lineage persistence mode')
 
 
-def validate_head(value, *, current=True):
+def validate_head(value):
     _closed(value, {'schema', 'world', 'lineage', 'lineage_key', 'generation', 'sequence', 'previous_sha256',
                     'admission', 'last_clean_session', 'checkpoint', 'board', 'source_roots', 'knowledge',
                     'operational_notes', 'contracts', 'spend_authorization'})
@@ -138,11 +138,8 @@ def validate_head(value, *, current=True):
     if value['operational_notes'] is not None:
         _digest(value['operational_notes'])
     _closed(value['contracts'], set(CONTRACTS))
-    if any(not isinstance(version, str) or re.fullmatch(r'[a-z0-9-]+/[1-9][0-9]*', version) is None
-           for version in value['contracts'].values()):
-        raise ValueError('Invalid lineage contract version')
-    if current and value['contracts'] != CONTRACTS:
-        raise ValueError('Lineage contracts need explicit offline conversion')
+    if value['contracts'] != CONTRACTS:
+        raise ValueError('Lineage head uses retired contracts; only current contracts are supported')
     if value['spend_authorization'] is not None:
         spend_authorization.identifier(value['spend_authorization'])
     return value
@@ -196,9 +193,9 @@ class Lineage:
     def _snapshot(self, sequence):
         return self.path / 'heads' / f'{sequence}.json'
 
-    def read(self, *, current=True):
+    def read(self):
         raw = boundary._bytes(self.path / 'head.json', 64 * 1024 * 1024)
-        value = validate_head(strict_loads(raw), current=current)
+        value = validate_head(strict_loads(raw))
         sequence = value['sequence']
         if value['lineage_key'] != self.key or boundary._bytes(self._snapshot(sequence), 64 * 1024 * 1024) != raw:
             raise ValueError('Lineage head differs from its immutable snapshot')
@@ -215,7 +212,7 @@ class Lineage:
         """Recover an uncommitted next snapshot while the current sequence still owns the CAS."""
         validate_head(value)
         try:
-            current, digest = self.read(current=False)
+            current, digest = self.read()
         except FileNotFoundError:
             if boundary._present(self.path / 'head.json'):
                 raise
@@ -400,7 +397,7 @@ def verify_checkpoint(head, path, userdir, *, root, frozen_sha256=None):
 def _knowledge_pin(knowledge_root, root, run, session, operations):
     from harness.curator.gate import published_history
     from tools import knowledge_export
-    from tools.curator_host.shadow import GAME
+    from tools.curator_host.runtime import GAME
 
     if knowledge_root is None:
         return None
@@ -459,11 +456,9 @@ def _convert_locked(lineage, run, root, raw, profile, mode, knowledge_root, adva
     manifest_digest = hashlib.sha256(raw).hexdigest()
     if raw != boundary._bytes(run / 'manifest.json') or mode not in MODES:
         raise ValueError('Predecessor manifest changed or selected persistence mode is invalid')
-    versions = {MANIFEST_SCHEMA: (RECEIPT_SCHEMA, DRIVER_SCHEMA),
-                'campaign-run/15': ('campaign-receipt/7', 'player-driver/7')}
-    if profile['schema'] not in versions:
-        raise ValueError('Unsupported predecessor campaign schema for offline conversion')
-    receipt_schema, driver_schema = versions[profile['schema']]
+    if profile['schema'] != MANIFEST_SCHEMA:
+        raise ValueError(f'Unsupported predecessor campaign schema {profile["schema"]!r}; only {MANIFEST_SCHEMA} is supported')
+    receipt_schema, driver_schema = RECEIPT_SCHEMA, DRIVER_SCHEMA
     seal, seal_digest = source_index.evidence_seal(run, root)
     if seal is not None:
         for name in ('manifest.json', 'receipt.json', 'watch-terminal.json', 'source-index.json', 'session.sqlite3',
@@ -472,7 +467,7 @@ def _convert_locked(lineage, run, root, raw, profile, mode, knowledge_root, adva
     receipt = boundary._object(run / 'receipt.json', receipt_schema)
     if receipt.get('session') != session or not boundary._positive_wall(receipt.get('ended_wall')):
         raise ValueError('Predecessor receipt does not establish closure for the session')
-    if profile['schema'] == MANIFEST_SCHEMA and (receipt.get('lineage_head') != profile.get('lineage_head')
+    if (receipt.get('lineage_head') != profile.get('lineage_head')
             or receipt.get('spend_authorization') != profile.get('spend_authorization')):
         raise ValueError('Close-out receipt differs from the frozen lineage or spend reference')
     attached = profile.get('spend_authorization')
@@ -485,12 +480,12 @@ def _convert_locked(lineage, run, root, raw, profile, mode, knowledge_root, adva
     if mode == 'native-exit-zero' and not normal_exit:
         raise ValueError('Lineage checkpoint requires normal native exit zero or explicit save-to-title')
     try:
-        current, previous = lineage.read(current=False)
+        current, previous = lineage.read()
     except FileNotFoundError:
         if boundary._present(lineage.path / 'head.json'):
             raise
         current, previous = None, None
-    if relocate and (advancing or current is None or current['contracts'] != CONTRACTS):
+    if relocate and (advancing or current is None):
         raise ValueError('Relocation requires an existing current head for the same checkpoint')
     notes = current['operational_notes'] if current else None
     if notes is not None:
@@ -511,7 +506,7 @@ def _convert_locked(lineage, run, root, raw, profile, mode, knowledge_root, adva
             lineage.assert_unclaimed(previous)
             if current['last_clean_session']['session'] != session or current['admission'] != admission:
                 raise ValueError('Offline conversion cannot replace another clean lineage checkpoint')
-            if current['contracts'] == CONTRACTS and not relocate:
+            if not relocate:
                 raise ValueError('Lineage already has a current checkpoint')
     elif profile.get('lineage_head') is not None:
         raise ValueError('A claimed successor needs its existing lineage head')

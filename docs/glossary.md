@@ -32,7 +32,7 @@ adopted; its link is the current proposal or, where there is none, the
 | Envelope | A dollar amount the owner sets for one study; the lead admits runs only inside it. Also: a route envelope is a host's frozen route settings, and a result or error envelope is a message wrapper. | [Budget delegation](operator-permissions.md#finite-gameplay-budget-delegation) |
 | Evaluator | Code that scores a run from its recorded frames and traces. Its values never reach the player and accept nothing. | [Evaluation contract](contracts/evaluation-record.md) |
 | Finish-up (orderly stop) | An optional, bounded request for the player to wrap up. It never delays Pause or a hard limit. | [External control](contracts/player-host.md#external-control) |
-| Grooming | A kind of curator session that reorganizes the published store between admissions. | [Curator contract](contracts/curator.md#admission-and-grooming) |
+| Hygiene | A curator session that maintains published knowledge under restricted gate rules. | [Curator contract](contracts/curator.md#admission-and-hygiene) |
 | Handoff | An actor's transfer to a fresh successor within one run. The actor saves a bounded context and is sealed; the driver verifies this before a successor starts. | [Architecture](architecture.md#run-ownership-and-operator-takeover) |
 | Held-out lineage | A lineage kept out of design and tuning so that it can test a claim. | [S-EVIDENCE](standards/evidence.md) |
 | Knowledge repository (knowledge store) | The curator's Git repository of scoped facts and articles, one per game. It is separate from the public player journal of calls, hints and referenced sources. | [Curator](components/curator.md) |

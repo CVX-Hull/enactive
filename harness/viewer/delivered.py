@@ -22,8 +22,8 @@ import threading
 from .catalog import ID_LIMIT, Catalog, RunInfo, ViewError
 from .curator import read_rooted, rooted_entries, rooted_status
 from .knowledge import (
-    TYPED_DELIVERY_SCHEMAS, SOURCE, STATE_KEY, add_fact_fields, add_ids, citations, delivered_shape, fields, frame_clocks, history,
-    marker, record, scope_class, snapshot_schemas,
+    CURRENT_SNAPSHOT, SOURCE, STATE_KEY, add_fact_fields, add_ids, citations, delivered_shape, fields, frame_clocks, history,
+    marker, record, scope_class,
 )
 from .telemetry import HostProjection, Steps, identifier, read, run_manifest
 from . import frame
@@ -165,14 +165,12 @@ def article_text(article: dict) -> list:
             *(p.get('text') for p in body if isinstance(p, dict))]
 
 
-def fact_text(fact: dict, current: bool) -> list:
-    common = [fact.get('id'), fact.get('subject'), fact.get('text'), *tags_of(fact)]
-    if current:
-        return [*common, fact.get('statement_kind'), fact.get('anchor_display'), fact.get('when')]
-    return [*common, fact.get('claim_kind')]
+def fact_text(fact: dict) -> list:
+    return [fact.get('id'), fact.get('subject'), fact.get('text'), *tags_of(fact),
+            fact.get('statement_kind'), fact.get('anchor_display'), fact.get('when')]
 
 
-def article_row(article: dict, anchors: Anchors, current: bool) -> dict:
+def article_row(article: dict, anchors: Anchors) -> dict:
     out = dict(dict.fromkeys(('id', 'revision', 'title', 'lead')), **fields(article, ('id', 'revision', 'title', 'lead')))
     body = article.get('body') if isinstance(article.get('body'), list) else []
     out['body'] = []
@@ -182,22 +180,22 @@ def article_row(article: dict, anchors: Anchors, current: bool) -> dict:
             add_ids(row, 'facts', part.get('facts'))
             out['body'].append(row)
     out['body_omitted'] = len(body) - len(out['body'])
-    record(out, article, legacy=not current)
-    out['last_confirmed'] = marker(article.get('last_confirmed'), blinded=True, clocks=current)
+    record(out, article)
+    out['last_confirmed'] = marker(article.get('last_confirmed'), blinded=True, clocks=True)
     out['anchor'] = anchors.article(article)
     return out
 
 
-def fact_row(fact: dict, anchors: Anchors, current: bool) -> dict:
+def fact_row(fact: dict, anchors: Anchors) -> dict:
     names = ('id', 'subject', 'text')
     out = dict(dict.fromkeys(names), **fields(fact, names))
-    record(out, fact, legacy=not current)
-    add_fact_fields(out, fact, current)
+    record(out, fact)
+    add_fact_fields(out, fact)
     add_ids(out, 'cited_by_articles', fact.get('cited_by_articles'))
     add_ids(out, 'citation_source_ids', fact.get('citation_source_ids'), pattern=SOURCE)
     out['citation_anchors'] = [anchors.step(s) for s in out['citation_source_ids']]
-    out['seen'] = marker(fact.get('seen'), blinded=True, clocks=current)
-    out['frame_anchor' if current else 'anchor'] = anchors.latest(citations(fact.get('citation_source_ids'), None))
+    out['seen'] = marker(fact.get('seen'), blinded=True, clocks=True)
+    out['frame_anchor'] = anchors.latest(citations(fact.get('citation_source_ids'), None))
     return out
 
 
@@ -408,10 +406,10 @@ def browse(catalog: Catalog, info: RunInfo, connection: sqlite3.Connection, vers
             raise ViewError(404, 'unknown_version')
         return empty
     manifest = run_manifest(info)
-    _, knowledge_schema = snapshot_schemas(manifest['schema'] if manifest else None)
+    knowledge_schema = CURRENT_SNAPSHOT[1] if manifest is not None else None
     bindings = manifest.get('files') if manifest else None
     expected_digest = bindings.get(STARTING[-1]) if isinstance(bindings, dict) else None
-    if knowledge_schema in TYPED_DELIVERY_SCHEMAS and not isinstance(expected_digest, str):
+    if knowledge_schema is not None and not isinstance(expected_digest, str):
         expected_digest = ''
     rows = [version_row(name, info.run_dir, parts, knowledge_schema, expected_digest if parts == STARTING else None)
             for name, parts in files]
@@ -439,12 +437,11 @@ def browse(catalog: Catalog, info: RunInfo, connection: sqlite3.Connection, vers
         return dict(empty, versions=rows, version_chain=chain, selected_version=selected,
                     recorded_version=chosen.get('recorded_version'), coverage=chosen.get('coverage'), delivery=delivery)
     anchors = Anchors(catalog, info, connection, document['facts'])
-    current = document['schema'] in TYPED_DELIVERY_SCHEMAS
-    kind_field = 'statement_kind' if current else 'claim_kind'
+    kind_field = 'statement_kind'
     needle = (query or '').strip().casefold()
     articles = [a for a in document['articles'] if isinstance(a, dict) and contains(needle, *article_text(a))]
     facts = [f for f in document['facts'] if isinstance(f, dict) and
-             (contains(needle, *fact_text(f, current)) or (current and needle == f.get('state_key')))]
+             (contains(needle, *fact_text(f)) or needle == f.get('state_key'))]
     if needs_review:
         articles = [row for row in articles if row.get('needs_review') is True]
         facts = [row for row in facts if row.get('needs_review') is True]
@@ -454,10 +451,10 @@ def browse(catalog: Catalog, info: RunInfo, connection: sqlite3.Connection, vers
     if scope != 'all':
         wanted = None if scope == 'unrecorded' else scope
         facts = [f for f in facts if scope_class(f.get('scope')) == wanted]
-    if current and needle:
+    if needle:
         facts.sort(key=lambda f: (f.get('id') != needle, f.get('state_key') != needle))
-    shown, omitted = bounded([article_row(a, anchors, current) for a in articles[:MAX_ARTICLES]])
-    window, _ = bounded([fact_row(f, anchors, current) for f in facts[after:after + limit]])
+    shown, omitted = bounded([article_row(a, anchors) for a in articles[:MAX_ARTICLES]])
+    window, _ = bounded([fact_row(f, anchors) for f in facts[after:after + limit]])
     end = after + len(window)
     tags, tags_omitted, kinds = summary(document, kind_field)
     result = dict(source_status='available', versions=rows, version_chain=chain, selected_version=selected, recorded_version=chosen['recorded_version'],
@@ -468,10 +465,9 @@ def browse(catalog: Catalog, info: RunInfo, connection: sqlite3.Connection, vers
         tag_counts=tags, tag_counts_omitted=tags_omitted,
         facts=dict(items=window, total=len(facts), next=end if window and end < len(facts) else None, limit=limit))
     result[f'{kind_field}_counts'] = kinds
-    if current:
-        shown_sources = (source for row in window for source in row['citation_source_ids'])
-        article_sources = (row['anchor']['source_id'] for row in shown if row['anchor'])
-        result['frame_clocks'] = frame_clocks(document, (*shown_sources, *article_sources))
-        result['history'] = history(document)
-        result['state_groups'], result['anchor_groups'] = _groups(facts, window, (result['history'] or {}).get('replaced', {}))
+    shown_sources = (source for row in window for source in row['citation_source_ids'])
+    article_sources = (row['anchor']['source_id'] for row in shown if row['anchor'])
+    result['frame_clocks'] = frame_clocks(document, (*shown_sources, *article_sources))
+    result['history'] = history(document)
+    result['state_groups'], result['anchor_groups'] = _groups(facts, window, (result['history'] or {}).get('replaced', {}))
     return result

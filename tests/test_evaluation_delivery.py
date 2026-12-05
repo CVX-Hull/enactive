@@ -25,7 +25,7 @@ def delivered_fixture(fact_ids, articles):
 def test_recall_has_no_player_decision_and_never_charges_a_successor_briefing_to_its_predecessor():
     from harness.evaluation.core.sources import HostEvent
     def request(actor,key,cost):
-        return [HostEvent(actor,1,'request-start',1,0,dict(request_id=key)),
+        return [HostEvent(actor,1,'request-start',1,0,dict(request_id=key), purpose='recall' if key.startswith('recall-') else 'player'),
                 HostEvent(actor,2,'response-complete',2,1,dict(request_id=key,stop_reason='stop',usage_available=True,
                     usage=dict(input=1,output=0,cacheRead=0,cacheWrite=0,cost=dict(total=cost))))]
     facts=host_facts(['a','b','c'],{'a':request('a','request-1',.1),
@@ -119,7 +119,7 @@ def test_facts_builder_refuses_a_run_that_delivered_versions_outside_its_frozen_
 
 def test_the_newly_archived_spend_limit_run_retains_its_recorded_spend(tmp_path):
     from tools.host_analysis import campaign_evidence
-    from harness.evaluation.core.sources import run_archive_entry
+    from harness.historical import run_archive_entry
     run=tmp_path/'spend-limit-run-555';actor=run/'actors/001';actor.mkdir(parents=True)
     (run/'manifest.json').write_text(json.dumps(dict(schema='campaign-run/6',session='c60d96bb52bd296f4da71210b1113b3a')))
     (run/'receipt.json').write_text(json.dumps(dict(schema='campaign-receipt/4',driver=dict(schema='player-driver/4',
@@ -189,13 +189,12 @@ def test_player_host_12_undelivered_exposures_compact_query_hits_and_filtered_re
     from harness.evaluation.core.host import record_ids
     from harness.evaluation.core.sources import HostEvent, is_delivered_exposure
 
-    assert is_delivered_exposure(dict(kind='briefing', outcome='delivered'), 12) is True
-    assert is_delivered_exposure(dict(kind='briefing', outcome='undelivered'), 12) is False
-    assert is_delivered_exposure(dict(kind='briefing'), 12) is False
-    assert is_delivered_exposure(dict(kind='briefing'), 11) is True
-    assert is_delivered_exposure(dict(kind='reminder'), 9) is True
-    assert is_delivered_exposure(dict(kind='update', outcome='delivered'), 11) is True
-    assert is_delivered_exposure(dict(kind='update'), 11) is False
+    assert is_delivered_exposure(dict(kind='briefing', outcome='delivered')) is True
+    assert is_delivered_exposure(dict(kind='briefing', outcome='undelivered')) is False
+    assert is_delivered_exposure(dict(kind='briefing')) is False
+    assert is_delivered_exposure(dict(kind='reminder')) is False
+    assert is_delivered_exposure(dict(kind='update', outcome='delivered')) is True
+    assert is_delivered_exposure(dict(kind='update')) is False
 
     package = tmp_path / 'admission'
     actor = package / 'actors/001'
@@ -264,6 +263,6 @@ def test_player_host_12_undelivered_exposures_compact_query_hits_and_filtered_re
     # Historical `/11` trace without `outcome` still records briefing exposure in `host_facts`.
     hist_events = (
         HostEvent('a1', 1, 'host-start', 1.0, 0.0, dict(type='host-start', schema='player-host/11', telemetry_version=11, actor_id='a1')),
-        HostEvent('a1', 2, 'knowledge-delivery', 2.0, 1.0, dict(type='knowledge-delivery',delivered_knowledge_schema='delivered-knowledge/5', kind='briefing', text='legacy', receiving_player_request_id='request-1')),
+        HostEvent('a1', 2, 'knowledge-delivery', 2.0, 1.0, dict(type='knowledge-delivery',delivered_knowledge_schema='delivered-knowledge/5', kind='briefing', text='legacy', receiving_player_request_id='request-1'), exposed=True),
     )
     assert len(host_facts(['a1'], {'a1': hist_events}).deliveries) == 1

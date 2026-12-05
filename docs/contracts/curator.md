@@ -486,33 +486,35 @@ verified prefix or restore invalidation into a `coverage-update-entry/1` record 
 player host's `--knowledge-updates` list, where `restored: true` withholds further
 coverage-gated cuts for the run ([player-host coverage updates](player-host.md#a-newer-version-during-play)).
 
-### Admission and grooming
+<a id="admission-and-grooming"></a>
 
-| Rule | Admission session | Grooming session |
+### Admission and hygiene
+
+| Rule | Admission session | Hygiene session |
 | --- | --- | --- |
 | Trace | The supplied sessions or one window | Last admission's cited frames, steps, tool calls and actor boundary operations |
-| Store | `knowledge/index.md`, `knowledge/records/<id>.json`, and `run_workbench(["knowledge", "search"|"get", ...])` | Same targeted store surface (`hygiene` passes are text-only with `view_frame` omitted) |
+| Store | `knowledge/index.md`, `knowledge/records/<id>.json`, and `run_workbench(["knowledge", "search"|"get", ...])` | Same targeted store surface, with text-only access |
 | Instructions | Brief and [shared instructions](../../tools/curator_host/prompt.md) | Also [`grooming.md`](../../tools/curator_host/grooming.md) |
 | Window | Full or restricted | Full only |
 | `retag` | Refused | Allowed (at most once per submission) |
 | Filing | May leave unbound facts unfiled | Files every current unbound fact |
 | Coverage stamp | From its own window | The last admission's stamp, retained |
 
-- **Grooming inputs.** The host passes `SessionConfig.grooming_brief`; the session
+- **Hygiene inputs.** The host passes `SessionConfig.grooming_brief`; the session
   copies it into the workspace and records its contents and SHA-256. A missing path, a
   restricted window, a trace other than the last published admission, or a retained
   citation absent from that trace stops the session before the host starts.
-- **Inherited citations.** A grooming replacement may cite the union of the superseded
+- **Inherited citations.** A hygiene replacement may cite the union of the superseded
   facts' citations and the session's frames. A world fact retirement may cite that
   fact's recorded citations and session frames from its own world. Citations of unrelated
   facts do not qualify. Software takes inherited positions from recorded provenance.
-- **Growth.** Grooming addresses the store's growth, and the store has no hard cap
+- **Growth.** Hygiene addresses the store's growth, and the store has no hard cap
   ([decision](../decisions/owner-decisions.md#groom-the-store-between-admissions)).
   Submission and host resource limits still apply.
 - **Live hygiene authority.** Text-only live `hygiene` rejects `narrow_fact` on a world-bound
   parent and rejects world-bound, keyed or anchored children. The operation-specific limits
   on supersession, active world fact retirement and world-article edits also apply.
-  A `grooming` session retains evidence-backed link repair.
+  Evidence-backed link repair of unkeyed game-wide facts remains available under these limits.
 
 #### Hygiene worklist
 
@@ -648,14 +650,12 @@ non-authoritative block in actor `prompt.txt` (surviving every `context_cut` whi
 ### Sleep consolidation (`sleep-consolidation/1`)
 
 [Sleep consolidation](../operations/curator-hosts.md#inter-session-sleep-consolidation)
-replaces retired `curator-boundary-grooming/2` (`tools/curator_host/groom.py`) and
-`shadow.py --groom`/`--groom-only`, while `session_kind: "grooming"` readability and
-interleaved `hygiene` remain intact for `curator-knowledge/6` history and live play.
-Sleep runs over a pinned closed non-overlapping Wake range, charges `spend-authorization/1`
-(`lane: "sleep"`), writes `sleep-summary.json` (`sleep-consolidation/1`), and enforces
-(note: `tools/curator_host/sleep.py` currently still accepts `campaign-run/15` and
-`campaign-receipt/7` inputs alongside current formats, so Sleep is not yet isolated from
-older run formats under [S-MIGRATION](../standards/migration.md)):
+replaces retired `curator-boundary-grooming/2` (`tools/curator_host/groom.py`),
+`shadow.py --groom`/`--groom-only`, and live `session_kind: "grooming"` (live curator
+sessions accept `admission` and `hygiene` only).
+Sleep runs over a pinned closed non-overlapping current-format (`campaign-run/16`,
+`campaign-receipt/8`) Wake range, charges `spend-authorization/1`
+(`lane: "sleep"`), writes `sleep-summary.json` (`sleep-consolidation/1`), and enforces:
 
 - **Frozen manifest hash equality:** computes SHA-256 over frozen custody, safety,
   protocol, notes-fencing, gate and Wake instruction files before consolidation and again
@@ -810,9 +810,9 @@ A change to a format here migrates its readers and writers in the same change
 | `harness/curator/window.py`, `harness/trace/projection.py` | Session labels, `context`, frame positions and coverage stamps, from `trace-projection/3` |
 | `harness/curator/runner.py`, `tools/curator_host/live_runner.py` | Version tags, `last_admission` stamp, `provider-error` outcomes and gate results |
 | `tools/curator_host/host.mjs`, `run.mjs`, `workspace-tools.mjs` | Curator host tool set (`validate_submission`), atomic writes and `provider-error` exit `75` |
-| `tools/curator_host/shadow.py`, `sleep.py`, `sleep_gate.py`, `sleep_model.py`, `wake_metrics.py`, `harness/curator/operational_notes.py` | Gate results, `operational-notes/1`, `sleep-consolidation/1` summaries and offline Wake error-token density |
+| `tools/curator_host/runtime.py`, `shadow.py`, `sleep.py`, `sleep_gate.py`, `sleep_model.py`, `wake_metrics.py`, `harness/curator/operational_notes.py` | Gate results, `operational-notes/1`, `sleep-consolidation/1` summaries and offline Wake error-token density |
 | `tools/curator_host/prompt.md`, `grooming.md` | Restate the `curator-submission/4` and `curator-fact/7` shapes to the curator (including interleaved `hygiene`) |
 | `tools/knowledge_export.py`, `tools/campaign_package.py`, `tools/lineage_head.py`, `tools/campaign_player.py` | Scoped selection, public history, archive, blinding aliases, `delivered-knowledge/5`, `campaign-run/16`, `lineage-head/1` `operational_notes` pins and Wake-boundary fenced prompt rendering |
 | `harness/player/`, `tools/player_host/` | Delivered `delivered-knowledge/5` validation, `player-knowledge/5` reads and compact query hits, ranking and projections |
 | `tools/memory_screen_checks.py` | Fact and article records of every version |
-| `harness/viewer/`, `tools/campaign_watch.py` | Gate results, close-out receipts, coverage stamps, `sleep-consolidation/1` (`spectator-view/6`) and delivered snapshots |
+| `harness/viewer/`, `tools/campaign_watch.py` | Gate results, close-out receipts, coverage stamps, `sleep-consolidation/1` (`spectator-view/7`) and delivered snapshots |

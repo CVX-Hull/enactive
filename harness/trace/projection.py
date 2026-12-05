@@ -8,8 +8,8 @@ Identities that grant nothing (session, actor and operation IDs) are kept, becau
 how frames and steps are cited. Frames are copied byte for byte after their SHA-256 matches
 the sealed source metadata.
 
-Some channels are free text the actor or a service wrote: its report, handoff summaries and
-knowledge, memory records, and error reasons. An allowlist cannot vet free text, so every
+Some channels are free text the actor or a service wrote: its report, handoff knowledge,
+journal records and error reasons. An allowlist cannot vet free text, so every
 projection ends with a **fail-closed secret guard**: the written bytes are scanned for every
 value of the sessions' custody and route files and for key-like patterns. On any hit,
 nothing is published. The projection is built in a sibling directory and renamed into place
@@ -23,15 +23,13 @@ Layout written under `out`:
   <session>/<actor>/received.txt         the actor's prompt
   <session>/<actor>/guide.txt            the working guide it was given
   <session>/<actor>/final.txt            its final report, when one exists
-  <session>/handoffs/<context_id>.json   sealed handoff packets: summary and knowledge
-  memory.json                            historical sealed player-memory/2 evidence
+  <session>/handoffs/<context_id>.json   sealed handoff packets
   journal.json                           sealed player-journal/1 public data, without image bytes
 
 The manifest records which optional journal was included and what the projection drops.
 """
 from __future__ import annotations
 
-from functools import cache
 import hashlib
 import json
 from pathlib import Path
@@ -43,26 +41,21 @@ import uuid
 
 from harness.jsonio import strict_loads
 
-from . import journal_reader, memory_reader
+from . import journal_reader
 from .manifest import ProjectionError, SCHEMA
 from .stores import SealedStoreError, sealed
 
 LIVE_PACKAGE_SCHEMA = 'campaign-run/16'
+LIVE_HOST = ('player-host/14', 14)
 HISTORY_MODES = ('history_id', 'history_key', 'history_topic')
 PRIVATE_TOOLS = ('player_agenda', 'working_state_reflection')
 PRIVATE_EVENTS = ('player-agenda', 'working-state-commit', 'working-state-reflection',
                   'working-state-reflection-diagnostic', 'tail-notice')
 
-# Label fields supplied by each supported sealed run package version.
-PACKAGE_LABELS = {
-    LIVE_PACKAGE_SCHEMA: ('world', 'lineage', 'admission'),
-    'campaign-run/14': ('world', 'lineage', 'admission'),
-    'campaign-run/13': ('world', 'lineage', 'admission'),
-    'campaign-run/12': ('world', 'lineage', 'admission'),
-    'campaign-run/10': ('lineage', 'admission'),
-}
+PACKAGE_LABELS = ('world', 'lineage', 'admission')
+HANDOFF_FIELDS = ('schema', 'context_id', 'session', 'actor_id', 'knowledge', 'created_wall',
+                  'grants_authority', 'summary_is_hint')
 ACTION_FIELDS = ('type', 'key', 'modifiers', 'text', 'seconds', 'x', 'y', 'button')
-RECORD_FIELDS = ('kind', 'text', 'data', 'sources', 'supports', 'supersedes', 'applicability', 'program_id')
 TOOL_ARGUMENTS = {
     'computer_input': ('actions', 'source_id'),
     'computer_observe': (),
@@ -71,16 +64,9 @@ TOOL_ARGUMENTS = {
     'player_source': ('source_id',),
     'player_hint': ('text', 'source_ids'),
     'player_result': ('operation_id',),
-    'player_handoff': ('ids', 'summary'),
-    'player_memory_append': ('record',),
+    'player_handoff': ('ids',),
     'player_knowledge_read': ('id_or_title', 'by'),
     'player_knowledge_query': ('query',),
-    'player_memory_read': ('record_id',),
-    'player_memory_query': ('kind', 'limit', 'include_superseded'),
-    'player_memory_context': ('ids', 'max_bytes'),
-    'player_program_read': ('program_id',),
-    'player_program_run': ('program_id', 'initial_state', 'interpretation', 'selection', 'max_steps', 'max_seconds'),
-    'player_program_save': ('program',),
 }
 RESULT_FIELDS = ('schema', 'operation_id', 'kind', 'status', 'reason', 'id', 'error', 'submission')
 NEVER = ('actor.json', 'route.json', 'mcp.json', 'mcp-template.json', 'host-process.json', 'frozen.json',
@@ -89,8 +75,8 @@ NEVER = ('actor.json', 'route.json', 'mcp.json', 'mcp-template.json', 'host-proc
          'driver-receipt.json', 'host-stderr.log', 'host.jsonl (raw)', 'custodian-*', 'native-*', 'viewer-*',
          'watch-*', 'receipt.json', 'started.json', 'ready.json', 'target.json', 'orderly-stop.json',
          'session.sqlite3 (raw)', 'manifest.json (raw run package)')
-DROPPED = ('host request and response telemetry', 'contents returned by memory queries and player_result '
-           '(the records themselves are in memory.json)', 'receipts and timing of native intents')
+DROPPED = ('host request and response telemetry', 'contents returned by player_result',
+           'receipts and timing of native intents')
 KEY_PATTERN = re.compile(rb'sk-[A-Za-z0-9_-]{16,}|Bearer [A-Za-z0-9._-]{16,}')
 SECRET_FILES = ('actor.json', 'route.json', 'mcp.json', 'mcp-template.json', 'host-process.json')
 GRANTS_NOTHING = ('actor_id', 'session', 'schema')
@@ -140,10 +126,6 @@ def _arguments(tool: str, arguments) -> dict:
     kept = _pick(arguments, (*TOOL_ARGUMENTS.get(tool, ()), 'intent', 'cites') if tool in TOOL_ARGUMENTS else ())
     if 'actions' in kept:
         kept['actions'] = [a for a in map(_action, kept['actions'] or []) if a is not None]
-    if 'record' in kept and isinstance(kept['record'], dict):
-        kept['record'] = _pick(kept['record'], RECORD_FIELDS)
-    if 'program' in kept and isinstance(kept['program'], dict):
-        kept['program'] = _pick(kept['program'], ('code', 'reason', 'parent_id', 'record_ids', 'source_ids'))
     return kept
 
 
@@ -208,23 +190,6 @@ def _label_evidence(path: Path, limit: int, check: _LabelCheck) -> tuple[bytes, 
         raise _LabelEvidenceError(check, f'{path.name} has invalid JSON') from exc
 
 
-ARCHIVE_INDEX = Path(__file__).resolve().parents[2] / 'data' / 'evaluation' / 'archive-sessions.json'
-
-
-@cache
-def _archived_manifests() -> dict[str, str]:
-    """Closed archive session -> manifest schema map, read directly to preserve trace/evaluation isolation."""
-    if not ARCHIVE_INDEX.is_file():
-        return {}
-    data = strict_loads(ARCHIVE_INDEX.read_bytes())
-    sessions = data.get('sessions') if isinstance(data, dict) else None
-    if not isinstance(sessions, dict):
-        return {}
-    return {sid: row['versions']['manifest'] for sid, row in sessions.items()
-            if isinstance(row, dict) and isinstance(row.get('versions'), dict)
-            and isinstance(row['versions'].get('manifest'), str)}
-
-
 def valid_context(value: object) -> bool:
     """A run's declared curator axes, shared by the package readers and exporter."""
     return (isinstance(value, dict) and len(value) <= 8
@@ -233,19 +198,13 @@ def valid_context(value: object) -> bool:
                     and re.fullmatch(r'[ -~]{1,64}', text) for key, text in value.items()))
 
 
-def _verified_labels(session: Path, session_id: str, *, offline_archive=False) -> dict:
+def _verified_labels(session: Path, session_id: str, *, package_schema=LIVE_PACKAGE_SCHEMA, fields=PACKAGE_LABELS, context_required=True) -> dict:
     data, package = _label_evidence(session/'manifest.json', 1048576, 'manifest-schema')
     schema = package.get('schema') if isinstance(package, dict) else None
-    if not isinstance(schema, str) or schema not in PACKAGE_LABELS:
+    if schema != package_schema:
         raise _LabelEvidenceError('manifest-schema', 'unsupported run package manifest schema')
     if package.get('session') != session_id:
         raise _LabelEvidenceError('manifest-session', 'manifest session differs from sealed session')
-    indexed = _archived_manifests().get(session_id)
-    if (schema == 'campaign-run/14' and not offline_archive
-            or (schema != LIVE_PACKAGE_SCHEMA and schema != 'campaign-run/10' or indexed is not None)
-            and indexed != schema):
-        raise _LabelEvidenceError('manifest-schema', 'unsupported run package manifest schema')
-
     _, opening = _label_evidence(session/'watch-start.json', 65536, 'supervisor-digest')
     if not isinstance(opening, dict) or opening.get('schema') != 'campaign-watch-start/4':
         raise _LabelEvidenceError('supervisor-digest', 'unsupported supervisor launch record schema')
@@ -254,7 +213,6 @@ def _verified_labels(session: Path, session_id: str, *, offline_archive=False) -
     if opening.get('manifest_sha256') != hashlib.sha256(data).hexdigest():
         raise _LabelEvidenceError('supervisor-digest', 'manifest SHA-256 differs from supervisor launch record')
 
-    fields = PACKAGE_LABELS[schema]
     labels = package.get('labels')
     if not isinstance(labels, dict) or not all(field in labels for field in fields):
         raise _LabelEvidenceError('manifest-schema', 'run package manifest lacks its required labels')
@@ -268,20 +226,19 @@ def _verified_labels(session: Path, session_id: str, *, offline_archive=False) -
         raise _LabelEvidenceError('manifest-schema', 'run package manifest has an invalid admission position')
     if (selected['lineage'] is None) != (admission is None):
         raise _LabelEvidenceError('manifest-schema', 'run package manifest must label lineage and admission together')
-    # Sealed /10 sessions retain their verified lineage with no world.
     if 'world' in fields and selected['lineage'] is not None and selected['world'] is None:
         raise _LabelEvidenceError('manifest-schema', 'run package manifest must label the world of a lineage')
-    context = package.get('context') if schema in (LIVE_PACKAGE_SCHEMA, 'campaign-run/14', 'campaign-run/13') else {}
+    context = package.get('context') if context_required else {}
     if not valid_context(context):
         raise _LabelEvidenceError('manifest-schema', 'run package manifest has invalid context axes')
     return dict(selected, context=context)
 
 
-def _session_labels(session: Path, session_id: str, *, offline_archive=False) -> dict:
+def _session_labels(session: Path, session_id: str, *, package_schema=LIVE_PACKAGE_SCHEMA, fields=PACKAGE_LABELS, context_required=True) -> dict:
     """Read only the label fields bound to this sealed session at launch."""
     labels = dict(world=None, lineage=None, admission=None, context={}, label_check=None, label_error=None)
     try:
-        labels.update(_verified_labels(session, session_id, offline_archive=offline_archive))
+        labels.update(_verified_labels(session, session_id, package_schema=package_schema, fields=fields, context_required=context_required))
     except _LabelEvidenceError as exc:
         labels.update(label_check=exc.check, label_error=str(exc))
     return labels
@@ -389,13 +346,13 @@ def _private_event(event: dict, private_calls: set[tuple[object, object]], refle
     return False
 
 
-def _tools(host: Path) -> list[dict]:
+def _tools(host: Path, expected=LIVE_HOST, arguments=_arguments) -> list[dict]:
     if not host.is_file():
         return []
     if host.is_symlink():
         raise ProjectionError(f'{host}: symbolic link in sealed evidence')
     starts, calls, private_calls, reflections = {}, [], set(), set()
-    current = False
+    header_read = False
     for number, line in enumerate(host.read_text().splitlines(), 1):
         if not line.strip():
             continue
@@ -403,8 +360,15 @@ def _tools(host: Path) -> list[dict]:
             event = json.loads(line)
         except ValueError as exc:
             raise ProjectionError(f'{host}:{number}: unreadable event') from exc
-        if event.get('type') == 'host-start':
-            current = event.get('telemetry_version') == 14
+        if not isinstance(event, dict):
+            raise ProjectionError(f'{host}:{number}: expected an event object')
+        if not header_read or event.get('type') == 'host-start':
+            if header_read or event.get('type') != 'host-start':
+                raise ProjectionError(f'{host}:{number}: expected a single leading host-start event')
+            found = event.get('schema'), event.get('telemetry_version')
+            if type(found[1]) is not int or found != expected:
+                raise ProjectionError(f'{host}:{number}: unsupported host trace version {found!r}; expected {expected!r}')
+            header_read = True
         if (event.get('type') == 'request-start' and event.get('purpose') == 'reflection'
                 and isinstance(event.get('request_id'), str)):
             reflections.add(event['request_id'])
@@ -412,8 +376,6 @@ def _tools(host: Path) -> list[dict]:
             continue
         kind = event.get('type')
         if kind == 'tool-start':
-            if current and event.get('tool') == 'player_handoff' and isinstance(event.get('arguments'), dict):
-                event['arguments'].pop('summary', None)
             starts[event.get('tool_call_id')] = event
         elif kind in ('tool-result', 'tool-refused'):
             start = starts.pop(event.get('tool_call_id'), {})
@@ -423,15 +385,15 @@ def _tools(host: Path) -> list[dict]:
             if by := history_mode(tool, start.get('arguments')):
                 outcome = history_summary(event.get('result'), by)
             calls.append(dict(tool=tool, wall_time=event.get('wall_time'),
-                              arguments=_arguments(tool, start.get('arguments')), outcome=outcome))
+                              arguments=arguments(tool, start.get('arguments')), outcome=outcome))
     for start in starts.values():  # started but never answered
         calls.append(dict(tool=start.get('tool'), wall_time=start.get('wall_time'),
-                          arguments=_arguments(start.get('tool'), start.get('arguments')),
+                          arguments=arguments(start.get('tool'), start.get('arguments')),
                           outcome=dict(unfinished=True)))
     return calls
 
 
-def _project_into(sessions: list[Path], out: Path, memory: Path | None, journal: Path | None, *, offline_archive: bool) -> dict:
+def _project_into(sessions: list[Path], out: Path, journal: Path | None, *, package_contract, write_artifacts) -> dict:
     (out/'frames').mkdir(parents=True)
     hashes: dict[str, str] = {}
 
@@ -441,7 +403,7 @@ def _project_into(sessions: list[Path], out: Path, memory: Path | None, journal:
     if len({s.name for s in sessions}) != len(sessions):
         raise ProjectionError('Two sessions share a name')
     projected = []
-    session_ids, current_actors = set(), set()
+    session_ids = set()
     for session in sessions:
         try:
             with sealed(session/'session.sqlite3') as db:
@@ -456,12 +418,7 @@ def _project_into(sessions: list[Path], out: Path, memory: Path | None, journal:
         except _LabelEvidenceError:
             package = None
         schema = package.get('schema') if isinstance(package, dict) else None
-        version = re.fullmatch(r'campaign-run/([0-9]{1,4})', schema) if isinstance(schema, str) else None
-        if not offline_archive and version and int(version[1]) < int(LIVE_PACKAGE_SCHEMA.partition('/')[2]):
-            raise ProjectionError(f'{session / "manifest.json"}: obsolete {schema}; expected {LIVE_PACKAGE_SCHEMA}')
-        if not offline_archive and session_id in _archived_manifests():
-            raise ProjectionError(f'{session}: sealed session {session_id} requires explicit offline archive projection')
-        current = schema == LIVE_PACKAGE_SCHEMA
+        fields, context_required, host, arguments, handoff_fields = package_contract(session, session_id, package)
         per_actor, sources = _steps(session, session_id)
         actors = []
         for directory in sorted(p for p in (session/'actors').iterdir() if p.is_dir() and not p.is_symlink()):
@@ -488,7 +445,7 @@ def _project_into(sessions: list[Path], out: Path, memory: Path | None, journal:
             _write_jsonl(target/'steps.jsonl', ({k: s[k] for k in ('seq', 'operation_id', 'kind', 'created_wall',
                                                                     'actions', 'status', 'frame')} for s in steps))
             record_file(target/'steps.jsonl')
-            tools = _tools(directory/'host.jsonl')
+            tools = _tools(directory/'host.jsonl', host, arguments)
             _write_jsonl(target/'tools.jsonl', tools)
             record_file(target/'tools.jsonl')
             for name, out_name in (('prompt.txt', 'received.txt'), ('context.txt', 'guide.txt'),
@@ -498,15 +455,12 @@ def _project_into(sessions: list[Path], out: Path, memory: Path | None, journal:
                     record_file(target/out_name)
             actors.append(dict(directory=directory.name, actor_id=actor_id, steps=len(steps), frames=frames,
                                tool_calls=len(tools)))
-        labels = _session_labels(session, session_id, offline_archive=offline_archive)
-        if current:
-            current_actors.update(actor['actor_id'] for actor in actors)
+        labels = _session_labels(session, session_id,
+            package_schema=schema if schema is not None else LIVE_PACKAGE_SCHEMA, fields=fields,
+            context_required=context_required)
         handoffs = []
         for path in sorted((session/'contexts').glob('*.json')) if (session/'contexts').is_dir() else []:
-            kept = _pick(_json(path), ('schema', 'context_id', 'session', 'actor_id', 'summary', 'knowledge',
-                                       'created_wall', 'grants_authority', 'summary_is_hint'))
-            if current:
-                kept.pop('summary', None)
+            kept = _pick(_json(path), handoff_fields)
             target = out/session.name/'handoffs'/f'{path.stem}.json'
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(json.dumps(kept, sort_keys=True, ensure_ascii=False, indent=1))
@@ -514,13 +468,9 @@ def _project_into(sessions: list[Path], out: Path, memory: Path | None, journal:
             handoffs.append(path.stem)
         projected.append(dict(name=session.name, session_id=session_id, actors=actors, handoffs=handoffs,
                               **labels))
-    if memory is not None:
-        try:
-            store = memory_reader.read(memory)
-        except memory_reader.StoreError as exc:
-            raise ProjectionError(str(exc)) from exc
-        (out/'memory.json').write_text(json.dumps(store, sort_keys=True, ensure_ascii=False, indent=1))
-        record_file(out/'memory.json')
+    if write_artifacts is not None:
+        for path in write_artifacts(out):
+            record_file(path)
     if journal is not None:
         try:
             store = journal_reader.read(journal)
@@ -529,8 +479,6 @@ def _project_into(sessions: list[Path], out: Path, memory: Path | None, journal:
         store['calls'] = [call for call in store['calls'] if call['tool'] not in PRIVATE_TOOLS]
         for call in store['calls']:
             call['arguments'] = _arguments(call['tool'], call['arguments'])
-            if call['tool'] == 'player_handoff' and call['actor_id'] in current_actors:
-                call['arguments'].pop('summary', None)
         (out/'journal.json').write_text(json.dumps(store, sort_keys=True, ensure_ascii=False, indent=1))
         record_file(out/'journal.json')
     manifest = dict(schema=SCHEMA, sessions=projected, files=hashes, never_projected=list(NEVER),
@@ -550,16 +498,25 @@ def guard(out: Path, secrets: set[bytes]) -> None:
                                   'nothing was projected')
 
 
-def project(sessions: list[Path], out: Path, *, memory: Path | None = None, journal: Path | None = None,
-            offline_archive: bool = False) -> dict:
-    """Project sealed sessions into `out` (which must not exist). Returns the manifest."""
-    if memory is not None and journal is not None:
-        raise ProjectionError('select either historical memory or current journal')
+def _live_package_contract(session, session_id, package):
+    schema = package.get('schema') if isinstance(package, dict) else None
+    if schema is not None and schema != LIVE_PACKAGE_SCHEMA:
+        raise ProjectionError(f'{session / "manifest.json"}: unsupported {schema}; expected {LIVE_PACKAGE_SCHEMA}')
+    return PACKAGE_LABELS, True, LIVE_HOST, _arguments, HANDOFF_FIELDS
+
+
+def project(sessions: list[Path], out: Path, *, journal: Path | None = None) -> dict:
+    """Project sealed current sessions into a new directory."""
+    return _project(sessions, out, journal=journal, package_contract=_live_package_contract)
+
+
+def _project(sessions, out, *, journal, package_contract, write_artifacts=None) -> dict:
     if out.exists():
         raise ProjectionError(f'{out}: projection target must not exist')
     partial = out.with_name(f'.{out.name}.partial-{uuid.uuid4().hex[:8]}')
     try:
-        manifest = _project_into(sessions, partial, memory, journal, offline_archive=offline_archive)
+        manifest = _project_into(sessions, partial, journal, package_contract=package_contract,
+                                 write_artifacts=write_artifacts)
         guard(partial, set().union(*(_secrets(s) for s in sessions)) if sessions else set())
         partial.rename(out)
         return manifest

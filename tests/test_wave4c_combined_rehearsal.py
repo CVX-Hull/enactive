@@ -38,7 +38,7 @@ from tests.curator_trace import SESSION_ID, LiveWriter, record_package
 from tests.test_campaign_resume import clean_admission  # noqa: F401 - pytest fixture
 from tests.test_viewer_api import FakeBinding, data_directory
 from tools import host_analysis, knowledge_export
-from tools.curator_host import live_runner, shadow, sleep
+from tools.curator_host import live_runner, runtime as curator_runtime, sleep
 
 
 def _stale_records(repo: Repository, version: str) -> int:
@@ -51,7 +51,7 @@ CURATOR_HOST_READY = (
     platform.system() == 'Darwin'
     and Path(sandbox.SANDBOX_EXEC).exists()
     and shutil.which('node') is not None
-    and (shadow.HOST_DIR / 'node_modules').is_dir()
+    and (curator_runtime.HOST_DIR / 'node_modules').is_dir()
 )
 ACTOR_ID = '3' * 32
 
@@ -83,7 +83,7 @@ def test_wave2_gate_host_evaluator_and_spectator_rehearsal(tmp_path, monkeypatch
     #    `add_fact`, `add_article`, `edit_article`, `remap_citations`, `retire_fact`.
     frames = [f'{SESSION_ID}-{1000 + i}' for i in range(1, 5)]
 
-    repo = Repository(tmp_path / 'knowledge', shadow.GAME)
+    repo = Repository(tmp_path / 'knowledge', curator_runtime.GAME)
     repo.ensure()
     sub_work = tmp_path / 'submissions'
 
@@ -121,7 +121,7 @@ def test_wave2_gate_host_evaluator_and_spectator_rehearsal(tmp_path, monkeypatch
     ])
     assert repo.published() == 'v2'
 
-    # A later correction leaves a stale article citation for grooming to repair.
+    # A later correction leaves a stale article citation for hygiene to repair.
     _submit(repo, sub_work, 'sub-v3', frames, [
         dict(op='supersede_fact', ids=['fact-boil-old'], reason_kind='restated', fact=dict(
             schema='curator-fact/7', record='fact', id='fact-boil-new', statement_kind='observation',
@@ -131,19 +131,19 @@ def test_wave2_gate_host_evaluator_and_spectator_rehearsal(tmp_path, monkeypatch
     assert repo.published() == 'v3'
     assert _stale_records(repo, 'v3') == 1
 
-    # Grooming submission clears stale citations via `remap_citations` + `edit_article`.
+    # Hygiene submission clears stale citations via `remap_citations` + `edit_article`.
     _submit(repo, sub_work, 'sub-v4-groom', frames, [
         dict(op='remap_citations', **{'from': ['fact-boil-old'], 'to': 'fact-boil-new', 'in': ['water-purification']}),
         dict(op='edit_article', slug='water-purification',
              set_lead='Boil dirty river water over fire for five minutes before drinking.',
              add_claims=[dict(text='Keep purified water inside sealed jugs.', facts=['fact-clean-water'])]),
-    ], session_kind='grooming')
+    ], session_kind='hygiene')
     assert repo.published() == 'v4'
     assert _stale_records(repo, 'v4') == 0
 
     # Verify `#918` proxy reservation bounds against frozen terra prices.
-    prices = shadow.load_prices(shadow.DEFAULT_PRICES)
-    terra_price = prices[shadow.ARMS['terra'].model]
+    prices = curator_runtime.load_prices(curator_runtime.DEFAULT_PRICES)
+    terra_price = prices[curator_runtime.ARMS['terra'].model]
     assert isinstance(terra_price, Price)
     reservation = terra_price.reservation(120_000, 16_384)
     assert Decimal('0') < reservation < Decimal('5.00')
@@ -204,7 +204,7 @@ def test_wave2_gate_host_evaluator_and_spectator_rehearsal(tmp_path, monkeypatch
     assert [u.get('outcome') for u in rehearsal['actor2_updates']] == ['undelivered'], rehearsal['actor2_updates']
 
     # 4. Complete `campaign-run/16` run directory with real `player-host-inputs/6` frozen manifests
-    #    so evaluator, `spectator-view/6`, and `host_analysis` verify snapshots and inspect both actors.
+    #    so evaluator, `spectator-view/7`, and `host_analysis` verify snapshots and inspect both actors.
     manifest = dict(
         schema='campaign-run/16', session=SESSION_ID, source_commit='c' * 40,
         labels=dict(arm='rehearsal', start='S1', scenario='Wilderness / Campground / Survivor',
@@ -280,7 +280,7 @@ def test_wave2_gate_host_evaluator_and_spectator_rehearsal(tmp_path, monkeypatch
         started_wall=1.0, ended_wall=2.0,
     )))
 
-    # 6. Evaluate and verify `spectator-view/6` (`#464` + `#957` + `"undelivered"` + `#1178`) and `tools.host_analysis`.
+    # 6. Evaluate and verify `spectator-view/7` (`#464` + `#957` + `"undelivered"` + `#1178`) and `tools.host_analysis`.
     eval_root = tmp_path / 'evaluations'
     evaluate(run_dir, FakeBinding(), eval_root, created_wall=1.0)
     frames_cfg = FrameSources(
@@ -297,7 +297,7 @@ def test_wave2_gate_host_evaluator_and_spectator_rehearsal(tmp_path, monkeypatch
     summary_resp = client.get(f'/api/view/run/{SESSION_ID}/summary')
     assert summary_resp.status_code == 200
     summary_body = summary_resp.json()
-    assert summary_body['schema'] == 'spectator-view/6'
+    assert summary_body['schema'] == 'spectator-view/7'
     host = summary_body['host_telemetry']
     assert host['context_cuts']['applied'] >= 1
     assert host['context_cuts']['by_result']['best_effort'] >= 1
@@ -331,19 +331,19 @@ def test_wave2_gate_host_evaluator_and_spectator_rehearsal(tmp_path, monkeypatch
 
     # `#464` curator draft & gate views + API-scoped JSON 404/405 envelopes.
     draft_sources = client.get('/api/view/curator-sources/draft-sources').json()
-    assert draft_sources['schema'] == 'spectator-view/6'
+    assert draft_sources['schema'] == 'spectator-view/7'
     assert [i['label'] for i in draft_sources['items']] == ['rehearsal-drafts']
     drafts_body = client.get('/api/view/curator-sources/drafts', params=dict(source='rehearsal-drafts')).json()
-    assert drafts_body['schema'] == 'spectator-view/6' and drafts_body['source_status'] == 'available'
+    assert drafts_body['schema'] == 'spectator-view/7' and drafts_body['source_status'] == 'available'
     assert [d['id'] for d in drafts_body['items']] == ['draft-water-01']
     gate_results = client.get('/api/view/curator-sources/results', params=dict(source='rehearsal-gate')).json()
-    assert gate_results['schema'] == 'spectator-view/6' and gate_results['source_status'] == 'available'
+    assert gate_results['schema'] == 'spectator-view/7' and gate_results['source_status'] == 'available'
     assert any('draft-water-01' in (r.get('from_drafts') or ()) for r in gate_results['items'])
 
     r404 = client.get('/api/view/does-not-exist')
-    assert r404.status_code == 404 and r404.json()['schema'] == 'spectator-view/6' and r404.json()['error'] == 'not_found'
+    assert r404.status_code == 404 and r404.json()['schema'] == 'spectator-view/7' and r404.json()['error'] == 'not_found'
     r405 = client.post('/api/view/runs')
-    assert r405.status_code == 405 and r405.json()['schema'] == 'spectator-view/6' and r405.json()['error'] == 'method_not_allowed'
+    assert r405.status_code == 405 and r405.json()['schema'] == 'spectator-view/7' and r405.json()['error'] == 'method_not_allowed'
 
     # `#957` `tools.host_analysis` roll-up on the real `player-host/14` trace, plus `#1026` zero curator leakage.
     from harness.trace import projection
@@ -374,7 +374,7 @@ def test_wave2_gate_host_evaluator_and_spectator_rehearsal(tmp_path, monkeypatch
 @pytest.mark.skipif(not CURATOR_HOST_READY, reason='requires macOS Seatbelt and tools/curator_host/node_modules')
 def test_combined_live_curator_and_sleep_consolidation_with_seatbelt_stand_in(tmp_path, monkeypatch, clean_admission):
     """Run real Seatbelt live curator windows (Flex + prefix-suffix) and `tools.curator_host.sleep`
-    (`sleep-consolidation/1`) end-to-end, feeding the real `sleep-summary.json` directly into `spectator-view/6`."""
+    (`sleep-consolidation/1`) end-to-end, feeding the real `sleep-summary.json` directly into `spectator-view/7`."""
     from tests.test_campaign_resume import convert, put
     from tests.test_operational_notes import record
     from tests.test_sleep_consolidation import manifest, response, retain_wake_source, start, trace, usage
@@ -420,10 +420,10 @@ def test_combined_live_curator_and_sleep_consolidation_with_seatbelt_stand_in(tm
         )))
         config = live_runner.read_config(config_path, runtime)
         assert config['service_tier'] == 'flex' and config['host']['request_timeout_seconds'] == 960
-        repo = Repository(config['knowledge_root'], shadow.GAME)
+        repo = Repository(config['knowledge_root'], curator_runtime.GAME)
         repo.ensure()
-        sessions = live_runner.Sessions(tmp_path / 'runner', config, repo, shadow.LOOPBACK_KEY)
-        hygiene_sessions = live_runner.HygieneSessions(tmp_path / 'runner', config, repo, shadow.LOOPBACK_KEY, sessions=sessions)
+        sessions = live_runner.Sessions(tmp_path / 'runner', config, repo, curator_runtime.LOOPBACK_KEY)
+        hygiene_sessions = live_runner.HygieneSessions(tmp_path / 'runner', config, repo, curator_runtime.LOOPBACK_KEY, sessions=sessions)
         with LiveWriter(run) as writer:
             record_package(run, labels=dict(world='rehearsal-world', lineage='rehearsal-lineage', admission=1),
                            context=dict(ruleset='standard'), live=True)
@@ -458,7 +458,7 @@ def test_combined_live_curator_and_sleep_consolidation_with_seatbelt_stand_in(tm
         )
 
     # Run real `tools.curator_host.sleep` (`sleep-consolidation/1`) over a closed lineage Wake run and feed
-    # its real `sleep-summary.json` directly into `spectator-view/6`.
+    # its real `sleep-summary.json` directly into `spectator-view/7`.
     from harness.curator import operational_notes as notes
     args, profile, _, _, _ = clean_admission
     wake_root = args.run.parents[2]
@@ -496,14 +496,14 @@ def test_combined_live_curator_and_sleep_consolidation_with_seatbelt_stand_in(tm
         frame_sources=FrameSources(sleep_consolidation=sleep_out / 'sleep-summary.json'),
     ))
     viewer_summary = client.get(f'/api/view/run/{wake_session}/summary').json()
-    assert viewer_summary['schema'] == 'spectator-view/6'
+    assert viewer_summary['schema'] == 'spectator-view/7'
     assert viewer_summary['sleep_consolidation']['source_status'] == 'available'
     assert viewer_summary['sleep_consolidation']['disposition'] == 'published'
     assert summary['tokens']['wake_curator_usage_complete'] and summary['tokens']['wake_reflection_usage_complete']
     assert viewer_summary['sleep_consolidation']['tokens'] == summary['tokens']
     assert viewer_summary['sleep_consolidation']['provenance']['operational_notes_after_sha256'] == summary['provenance']['operational_notes_after_sha256']
     viewer_curator = client.get(f'/api/view/run/{wake_session}/curator').json()
-    assert viewer_curator['schema'] == 'spectator-view/6'
+    assert viewer_curator['schema'] == 'spectator-view/7'
     assert viewer_curator['sleep_consolidation']['source_status'] == 'available'
     assert viewer_curator['sleep_consolidation']['disposition'] == 'published'
 
@@ -524,12 +524,13 @@ def test_wave2_provider_replay_exercises_cas_lifecycle_collection_and_reserves()
 
 def test_six_sealed_wave1_admissions_read_at_their_original_versions(tmp_path):
     from harness.evaluation.core import sources
-    from harness.evaluation.core.pipeline import _read_opening_knowledge
+    from harness import historical
+    from harness.historical.evaluation import _opening_knowledge
     from harness.jsonio import file_sha256
     from tools.evidence import default_store, read_index, read_manifest
     from tools.campaign_package import preflight
 
-    archives = {session: entry for session, entry in sources.archive_sessions().items()
+    archives = {session: entry for session, entry in historical.archive_sessions().items()
                 if entry.combination.versions['manifest'] == 'campaign-run/14'}
     assert {entry.run for entry in archives.values()} == {
         'continuous-memory-1060-admission-01',
@@ -554,17 +555,17 @@ def test_six_sealed_wave1_admissions_read_at_their_original_versions(tmp_path):
             paths.extend([trace, trace.with_name('frozen.json')])
         for path in paths:
             assert hashes[path.relative_to(run.parent).as_posix()] == file_sha256(path)
-        manifest = sources.read_manifest(run)
-        assert sources.archive_entry(manifest) == entry
-        assert _read_opening_knowledge(run, manifest)[1] == manifest['files']['delivered-knowledge.json']
-        assert sources.read_end_facts(run, manifest).outcome == json.loads((run / 'receipt.json').read_bytes())['outcome']
+        manifest = historical.read_historical_manifest(run)
+        assert historical.archive_entry(manifest) == entry
+        assert _opening_knowledge(run, manifest, entry)[1] == manifest['files']['delivered-knowledge.json']
+        assert historical.read_historical_end_facts(run, manifest).outcome == json.loads((run / 'receipt.json').read_bytes())['outcome']
         for trace in traces:
             with pytest.raises(sources.HostTraceUnsupported):
                 sources.read_host(trace, trace.parent.name)
-            _, events = sources.read_host(trace, trace.parent.name, entry, session=session)
+            _, events = historical.read_historical_host(trace, trace.parent.name, entry, session=session)
             assert events[0].fields['schema'] == 'player-host/13' and events[0].fields['telemetry_version'] == 13
         with pytest.raises(sources.EvaluationError):
-            sources.archive_entry(dict(manifest, schema='campaign-run/16'))
+            historical.archive_entry(dict(manifest, schema='campaign-run/16'))
 
     # Same bytes are refused by the live package reader at its entry point.
     from unittest.mock import patch

@@ -75,7 +75,8 @@ import numpy as np
 from harness.evaluation.core import judge
 from harness.evaluation.core.host import frame_source
 from harness.evaluation.core.records import EvaluationError, dumps, loads
-from harness.evaluation.core.sources import BOARD_ARCHIVE_MANIFEST_SCHEMA, MANIFEST_SCHEMA
+from harness.evaluation.core.sources import MANIFEST_SCHEMA, read_manifest
+from harness.historical import BOARD_ARCHIVE_MANIFEST_SCHEMA, delivery_exposed, read_historical_host, read_historical_manifest, run_archive_entry
 from harness.jsonio import file_sha256
 from harness.trace import images
 from harness.trace.projection import ACTION_FIELDS
@@ -632,13 +633,15 @@ DELIVERY_VERSIONS = f'{MANIFEST_SCHEMA} or indexed historical /15, /14, /13, /10
 
 def build_facts(run: Path, runs: Sequence[Path]) -> dict:
     """Build judged-facts from delivered data and the order of actual player exposures."""
-    from harness.evaluation.core.host import host_facts, returned_records
-    from harness.evaluation.core.sources import archive_entry, background_requests, is_delivered_exposure, read_host, read_manifest
+    from harness.evaluation.core.host import host_facts
+    from harness.historical import returned_records
+    from harness.evaluation.core.sources import background_requests
     from harness.player.knowledge import SCHEMA
     from tools.knowledge_export import units, selection_matches
     admissions, recall_events = {}, []
     for directory in runs:
-        manifest = read_manifest(directory)
+        archive = run_archive_entry(directory)
+        manifest = read_historical_manifest(directory) if archive else read_manifest(directory)
         schema = manifest['schema']
         knowledge_schema = SCHEMA if schema == MANIFEST_SCHEMA else ARCHIVED_DELIVERY_SCHEMAS.get(schema)
         if knowledge_schema is None:
@@ -673,13 +676,11 @@ def build_facts(run: Path, runs: Sequence[Path]) -> dict:
         host, names = {}, {}
         for actor_dir in sorted((directory/'actors').iterdir()):
             if not (actor_dir/'host.jsonl').is_file():continue
-            actor, events = read_host(actor_dir/'host.jsonl', actor_dir.name, archive_entry(manifest), session=manifest.get('session'))
+            actor, events = read_historical_host(actor_dir/'host.jsonl', actor_dir.name, archive, session=manifest.get('session'))
             host[actor], names[actor] = events, actor_dir.name
         facts = host_facts(tuple(host), host)
         entries = {}
         for actor, events in host.items():
-            host_telemetry = (events[0].fields.get('telemetry_version')
-                if events and events[0].type == 'host-start' and type(events[0].fields.get('telemetry_version')) is int else None)
             entry = {route:[] for route in ROUTES}
             entry.update(briefing='', reminders=[])
             exposed, last = {}, 0
@@ -689,7 +690,7 @@ def build_facts(run: Path, runs: Sequence[Path]) -> dict:
             for event in events:
                 fields = event.fields
                 if event.type == 'knowledge-delivery':
-                    if not is_delivered_exposure(fields, host_telemetry, background):
+                    if not delivery_exposed(event, background):
                         continue
                     kind = fields['kind']
                     delivered_facts = sorted(set(fields.get('fact_ids', ())) & available)
@@ -1408,9 +1409,9 @@ def pilot_units(package: Path, *, independent: bool = True) -> dict:
     """Read a frozen draw; blocked study records require the study path."""
     if HELD_OUT in package.resolve().parts:
         raise MeasureError(f'{package}: the held-out lineage is not read for the memory measure')
-    from harness.evaluation.core.sources import EvaluationError, read_manifest
+    from harness.evaluation.core.sources import EvaluationError
     try:
-        manifest = read_manifest(package)
+        manifest = read_historical_manifest(package) if run_archive_entry(package) else read_manifest(package)
     except EvaluationError as exc:
         raise MeasureError(f'{package}: pilot requires {DELIVERY_VERSIONS} ({exc})') from exc
     if manifest['schema'] not in DELIVERY_MANIFESTS:

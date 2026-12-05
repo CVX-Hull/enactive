@@ -24,7 +24,7 @@ FACT = 'curator-fact/7'
 MAX_BYTES = 256 * 1024
 VERSION = re.compile(r'v(0|[1-9][0-9]*)')
 DRAFT_ID = re.compile(r'[a-z0-9][a-z0-9-]{0,63}')
-SESSION_KINDS = frozenset(('admission', 'grooming', 'hygiene'))
+SESSION_KINDS = frozenset(('admission', 'hygiene'))
 _AXIS = re.compile(r'[a-z][a-z0-9_]{0,31}')
 _LABEL = re.compile(r'[ -~]{1,40}')
 _FRAME_ID = re.compile(r'[0-9a-f]{32}-[1-9][0-9]*')
@@ -474,7 +474,7 @@ def _validate_origin_publications(provenance: dict, version: str) -> None:
     for tag, entry in entries.items():
         if (not VERSION.fullmatch(tag) or not 0 < int(tag[1:]) <= int(version[1:])
                 or not isinstance(entry, dict) or set(entry) != {'session', 'trace_session', 'kind'}
-                or entry['kind'] not in ('grooming', 'hygiene') or not isinstance(entry['session'], str)
+                or entry['kind'] != 'hygiene' or not isinstance(entry['session'], str)
                 or entry['trace_session'] not in provenance['sessions']):
             raise ValueError('invalid origin publication provenance')
 
@@ -914,8 +914,8 @@ class _Batch:
         if temporal.origin_link(submitted) is None:
             self.make_fact(submitted)
             return
-        if self.session_kind not in ('grooming', 'hygiene'):
-            raise ValueError('derived_from_history requires grooming or hygiene')
+        if self.session_kind != 'hygiene':
+            raise ValueError('derived_from_history requires a hygiene session')
         labels = self.session_labels
         lineages = {label.get('lineage') for label in labels.values()}
         if len(lineages) != 1 or None in lineages:
@@ -989,7 +989,7 @@ class _Batch:
                 }
                 if not required_contradicts <= new_links:
                     raise ValueError('restated supersession must preserve outgoing depends_on and contradicts links')
-                if self.session_kind in ('grooming', 'hygiene') and any_same_statement:
+                if self.session_kind == 'hygiene' and any_same_statement:
                     added = set(fact['citations']).difference(origins)
                     if not added and _content(target) == _content(fact):
                         raise ValueError('restated supersession changes nothing: it needs a changed field, link or new frame')
@@ -997,7 +997,7 @@ class _Batch:
                         raise ValueError('a link-only restated repair must keep the citations unchanged')
             if self.session_kind == 'hygiene' and any('state_key' in t or 'world' in t['scope'] for t in targets):
                 raise ValueError('hygiene session cannot merge or alter keyed or world-bound facts')
-            if self.session_kind in ('grooming', 'hygiene') and len(targets) > 1:
+            if self.session_kind == 'hygiene' and len(targets) > 1:
                 if 'world' in scope or any('state_key' in t for t in targets):
                     raise ValueError('autonomous N->1 merge is limited to unkeyed game-wide facts')
                 pinned = {pin for tid in target_ids for pin in self.base_inbound_fact_pins.get(tid, ())}
@@ -1380,8 +1380,8 @@ def evaluate(data: dict, *, base_records: list[dict], base_provenance: dict, gam
                 continue
             try:
                 if op == 'retag':
-                    if session_kind not in ('grooming', 'hygiene'):
-                        raise ValueError('retag requires a grooming or hygiene session')
+                    if session_kind != 'hygiene':
+                        raise ValueError('retag requires a hygiene session')
                     batch.retag(change)
                 else:
                     batch.article_change(change)
@@ -1396,7 +1396,7 @@ def evaluate(data: dict, *, base_records: list[dict], base_provenance: dict, gam
         batch.check_fact_post_conditions(support)
         validate_snapshot(candidate.records, provenance, game, version, history=history,
                           base_view=base_view, coverage=coverage)
-        if session_kind in ('grooming', 'hygiene'):
+        if session_kind == 'hygiene':
             added = _stale_pairs(candidate.records) - _stale_pairs(base_records)
             if added:
                 raise ValueError(f'{session_kind} introduces stale citations {sorted(added)!r}')

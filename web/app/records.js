@@ -1,13 +1,13 @@
 // Recorded sources: what one request selected and received and the player's public reports (Memory's Usage & Claims),
-// handoffs, and the archive behind All runs: forgetting episodes, the container inventory, an archived run's pre-journal
-// memory and the operator's configured curator sources for the whole lineage.
+// handoffs, and the archive behind All runs: forgetting episodes, the container inventory, and
+// the operator's configured curator sources for the whole lineage.
 // Read-only: every value comes from the viewer's routes; anchors open Watch or the original frame.
 import {html, useState, useEffect, Panel, Pv, Waiting, Table, Insufficient, Callout, Disclosure, SubNav, bytes, fmtMoney, pct, shortId, trim, label, plural, clockTime} from './ui.js';
 import {store, set, framePath, runPath, selectRun, sessionOf, setCursorSeq, useStore, useView, API} from './data.js';
 import {sourceReadText, toolLabel, workingStateLabel, changedNodesText, hasWorkingState} from './continuity.js';
 
 const CURATOR_SOURCES = [['curator-drafts', 'Curator drafts'], ['results', 'Gate results'], ['sessions', 'Curator sessions']];
-const ARCHIVE_SOURCES = [['episodes', 'Forgetting episodes'], ['containers', 'Containers'], ['player', 'Archived player memory']];
+const ARCHIVE_SOURCES = [['episodes', 'Forgetting episodes'], ['containers', 'Containers']];
 
 /* A slower poll for files the operator configures; the same outage marking and timeouts as every viewer read. */
 export const useFrame = (path, every = 15000, refresh = 0) => useView(path, every, API, refresh);
@@ -21,56 +21,9 @@ export function Archive({section}) {
   const operator = CURATOR_SOURCES.filter(([id]) => configured[id]?.total > 0);
   const tabs = [...ARCHIVE_SOURCES, ...operator];
   const current = tabs.some(([id]) => id === section) ? section : 'episodes';
-  const body = {episodes: Episodes, containers: Containers, player: PlayerRecords, 'curator-drafts': CuratorDrafts, results: Curator, sessions: CuratorSession}[current];
+  const body = {episodes: Episodes, containers: Containers, 'curator-drafts': CuratorDrafts, results: Curator, sessions: CuratorSession}[current];
   return html`<div class="s12"><${SubNav} id="archive-nav" tabs=${tabs} base="runs/archive" current=${current} label="Archive and operator sources" /></div>
     ${operator.length ? html`<p class="note s12 curator-records">Operator curator sources cover the whole lineage, not one run.</p>` : null}<${body} />`;
-}
-
-/* ---------------------------------------------------------------- the player's own records */
-const verdictText = labels => (labels.length ? labels.map(l => `${l.verdict}: ${label(l.code)}`).join('; ') : 'unchecked');
-function PlayerRecords() {
-  const {runId: run} = useStore();
-  if (!run) return html`<${Panel} title="Archived player memory" span="s12"><${Insufficient}>Select a run to inspect its records.<//><//>`;
-  return html`<${Memory} run=${run} key=${`memory-${run}`} />`;
-}
-
-function Hints({data}) {
-  const hints = data.hints || [];
-  return html`<${Panel} title="Public player hints" span="s12">
-    <p class="note">Player-authored memory records are unavailable. These hints are unverified player reports, separate from curated knowledge.</p>
-    ${hints.length ? hints.map(h => html`<article><h3>${shortId(h.id)} · actor ${shortId(h.actor_id)}</h3>
-      <div><${Pv} source="player_claim" detail="unverified hint" /></div><p class="prewrap">${h.text}</p>
-      <dl class="kv"><dt>Intent</dt><dd>${h.intent}</dd><dt>Cites</dt><dd>${(h.cites || []).join(', ') || 'none stated'}</dd>
-        <dt>Source IDs</dt><dd>${(h.source_ids || []).join(', ') || 'none stated'}</dd></dl></article>`)
-      : html`<${Insufficient}>No public hints recorded.<//>`}
-    ${data.hints_omitted ? html`<p class="note">${data.hints_omitted} additional hints are omitted from this bounded view.</p>` : null}<//>`;
-}
-
-function Memory({run}) {
-  const {data, error} = useView(`archive/${runPath(run, 'memory')}`, 0);
-  const [sel, setSel] = useState(0);
-  const [frame, setFrame] = useState(null);
-  if (!data) return html`<${Panel} title="Player records" span="s12"><${Waiting} store=${store} what="player records" error=${error} /><//>`;
-  if (!data.available && data.store_schema === 'player-journal/1') return html`<${Panel} title="Public player hints" span="s12"><${Insufficient}>Public player reports are unavailable for this run.<//><//>`;
-  if (!data.available) return html`<${Panel} title="Player records" span="s12"><${Insufficient}>This run's player memory store is not available to the viewer.<//><//>`;
-  if (data.store_schema === 'player-journal/1') return html`<${Hints} data=${data} />`;
-  const records = data.records || [];
-  const r = records[Math.min(sel, records.length - 1)];
-  const reads = records.reduce((a, x) => a + (x.reads || []).length, 0);
-  return html`<${Panel} title="Records" note=${`${records.length} written · read back ${reads} times`} span="s5">
-      <${Table} columns=${[{title: 'Record', render: x => html`${shortId(x.id)}${x.supersedes ? ` ← ${shortId(x.supersedes)}` : ''}`}, {title: 'Kind', key: 'kind'}, {title: 'Read back', render: x => ((x.reads || []).length ? `${x.reads.length}×` : 'never')},
-        {title: 'Carried', render: x => ((x.carried_by || []).length ? 'yes' : 'no')}, {title: 'Audit', render: x => html`${(x.labels || []).length ? x.labels[0].verdict : 'unchecked'} ${(x.labels || []).length ? html`<${Pv} source="human" />` : null}`}]}
-        rows=${records} onPick=${i => { setSel(i); setFrame(null); }} selected=${sel} empty="No memory records." /><//>
-    ${r ? html`<${Panel} title=${`${r.kind} ${shortId(r.id)}`} note=${`actor ${shortId(r.actor_id)}`} span="s7"><div><${Pv} source=${data.provenance || 'player_claim'} detail="fallible" /></div>
-      <p class="prewrap">${r.text}</p>
-      ${r.data && Object.keys(r.data).length ? html`<details><summary class="note">Structured data</summary><pre>${JSON.stringify(r.data, null, 1)}</pre></details>` : null}
-      <dl class="kv"><dt>Supports</dt><dd>${(r.supports || []).map(shortId).join(', ') || 'none'}</dd><dt>Replaces</dt><dd>${r.supersedes ? shortId(r.supersedes) : 'nothing'}</dd><dt>Older versions</dt><dd>${(r.chain || []).length}</dd>
-        <dt>Carried in a handoff</dt><dd>${(r.carried_by || []).length ? 'yes' : 'no'}</dd><dt>Audit</dt><dd>${verdictText(r.labels || [])}</dd></dl>
-      ${(r.labels || []).filter(l => l.note).map(l => html`<${Callout}>${l.note} <${Pv} source="human" detail=${l.author} /><//>`)}
-      <h3>Cited frames</h3>
-      ${(r.sources || []).length ? html`<div class="chips">${r.sources.map(id => html`<button type="button" class="btn" aria-pressed=${frame === id} onClick=${() => setFrame(id)}>${id.split('-').pop()}</button>`)}</div>` : html`<p class="note">No cited frames.</p>`}
-      ${frame ? html`<div class="frame small"><img src=${framePath(run, frame)} alt=${`Cited frame ${frame}`} /><span class="src">${frame.split('-').pop()} · viewer frame</span></div>` : null}
-      <p class="note">Each cited frame opens beside the claim, so it can be checked against what the screen showed.</p><//>` : null}`;
 }
 
 const boardSource = board => ({
@@ -274,22 +227,15 @@ export function Handoffs({run}) {
   if (!list.length) return html`<${Panel} title="Handoffs" span="s12"><${Insufficient}>No handoffs in this run.<//>
     ${current ? html`<${BoardReader} run=${run} key=${run} />` : null}<//>`;
   const h = list[Math.min(sel, list.length - 1)];
-  const threads = h.carried_agenda ? h.carried_agenda.threads : [];
   return html`<${Panel} title=${`${list.length} handoff${list.length === 1 ? '' : 's'} in this run`} note="how much carried over and how fast the next actor resumed" span="s7">
       <${Table} columns=${[{title: 'At step', num: true, render: x => `#${x.seq}`}, {title: 'Actor', render: x => shortId(x.actor)}, {title: 'Decisions to resume', num: true, render: x => x.decisions_to_resume ?? '—'},
         {title: 'Carry ratio', num: true, render: x => (x.carry_ratio === null || x.carry_ratio === undefined ? '—' : pct(x.carry_ratio, 1))}, {title: 'Carry', num: true, render: x => bytes(x.carry_bytes)},
-        {title: 'Working state', render: x => x.working_state_sha256 ? x.working_state_sha256.slice(0, 12) : x.carried_agenda ? `${x.carried_agenda.thread_count} threads` : '—'},
-        {title: 'Identity check', render: x => (x.identity_check.checked ? 'error confirmed' : 'none recorded')}]}
+        {title: 'Working state', render: x => x.working_state_sha256 ? x.working_state_sha256.slice(0, 12) : '—'}]}
         rows=${list} onPick=${i => setSel(i)} selected=${sel} /><//>
     <${Panel} title=${`Handoff at step ${h.seq}`} span="s5" className="handoff-detail">
-      ${h.carry_text || !h.working_state_sha256 ? html`<h3>Carry to the next actor <${Pv} source="recorded" detail="context file" /></h3><pre>${h.carry_text || '(none recorded)'}</pre>` : null}
-      <p class="note">${(h.carried_ids || []).length} records carried · context ${shortId(h.context_id)}</p>
       ${h.working_state_sha256 ? html`<h3>Sealed working state <${Pv} source="recorded" detail="host trace" /></h3>
-        <p class="mono wrapany" data-carried-working-state>${h.working_state_sha256}</p>` : h.carried_agenda ? html`
-        <h3>Carried agenda <${Pv} source="player_claim" detail="player_agenda" /></h3>
-        <ul class="threads compact" data-carried-agenda>${threads.map(t => html`<li data-status=${t.status}><span class="tstat">${t.status}</span><b>${t.title}</b></li>`)}</ul>` : null}
-      ${current ? html`<${BoardReader} run=${run} handoff=${h} key=${`${run}/${h.index}`} />` : null}
-      ${h.identity_check.errors.length ? h.identity_check.errors.map(e => html`<${Callout}>Identity check <${Pv} source="human" detail=${e.author} />: ${e.verdict} ${label(e.code)}. ${e.note}<//>`) : html`<p class="note">No identity or world error was labelled for this handoff.</p>`}<//>`;
+        <p class="mono wrapany" data-carried-working-state>${h.working_state_sha256}</p>` : null}
+      ${current ? html`<${BoardReader} run=${run} handoff=${h} key=${`${run}/${h.index}`} />` : null}<//>`;
 }
 
 /* ---------------------------------------------------------------- configured curator sources */
@@ -322,14 +268,14 @@ function Metadata({title, data, labels}) {
 
 /* ---------------------------------------------------------------- the curator runner's status
    What the curator has done since the version the player started with: the selected run's status file
-   (curator-runner-status/2, or an archived /1), read by the viewer at each request. Delivered versions are Memory's; the two
+   (curator-runner-status/2), read by the viewer at each request. Delivered versions are Memory's; the two
    are not merged. */
 export const RUNNER_STATUS = {available:'read.', not_configured:'no curator runner status file is known for this run.',
   other_run:'belongs to another run: not used for this run.',
   missing:'missing: the runner has not written it, or no runner was started.', unreadable:'unreadable: it cannot be read as a regular file.',
   too_large:'unreadable: it exceeds the 16 MiB input limit.', empty:'unreadable: the file is empty.',
   malformed:'unreadable: it is not complete JSON (partly written); the next read tries again.',
-  unsupported:'unreadable: it is not curator-runner-status/2 or an archived /1.'};
+  unsupported:'unreadable: it is not curator-runner-status/2.'};
 export const RUNNER_STATES = {polling:'polling', 'in-session':'in a session', stopped:'stopped for the rest of the admission', ended:'ended'};
 
 /* An absent or `unknown` value is unknown, never zero; a recorded null is none; a withheld string says so. */
@@ -606,9 +552,7 @@ export function clockText(position) {
 }
 
 export function conditionText(when) {
-  if (typeof when === 'string') return when;
-  if (!when) return '';
-  return [when.note, ...Object.entries(when.requires || {}).map(([k, v]) => `${label(k)}: ${v}`)].filter(Boolean).join(' · ');
+  return typeof when === 'string' ? when : '';
 }
 
 export const replacementText = row => `${label(row.reason || 'replaced')}${row.premise ? ` · premise ${row.premise}` : ''}`;
@@ -630,12 +574,11 @@ function RecordedOutcome({value}) {
   return html`<span>Elapsed game time: ${hours} · death reading: ${death} · ending: ${label(value.outcome || 'unavailable')} · censor reason: ${label(value.censor_reason || 'unavailable')} · infrastructure loss: ${value.lost === true ? 'yes' : value.lost === false ? 'no' : 'unavailable'}</span>`;
 }
 
-/** A snapshot entry's delivered state: kind, evidence, scope class, lifecycle, flags, tags and links. An archived
- *  entry names plain link IDs; a current one types each link. */
+// Fields recorded on the delivered entry.
 function EntryState({item, choose}) {
   const link = (l, end) => (typeof l === 'string' ? l : `${l.rel} ${l[end]}`);
-  const flags = ['needs_review', 'unverified_branch', 'condition_unverified'].filter(name => item[name]);
-  return html`<p class="wrapany" data-entry-state>Kind: ${label(item.statement_kind || item.claim_kind || item.type || item.kind)}${item.evidence_basis ? ` · evidence: ${item.evidence_basis}` : ''} · scope: ${item.scope || 'unrecorded'}${Object.entries(item.scope_axes || {}).map(([k, v]) => ` (${k}: ${v})`).join('')} · state: ${item.lifecycle_state || 'unrecorded'}${flags.length ? ` · ${flags.map(label).join(', ')}` : ''} · tags: ${(item.tags || []).join(', ') || 'none'}</p>
+  const flags = ['needs_review', 'unverified_branch'].filter(name => item[name]);
+  return html`<p class="wrapany" data-entry-state>Kind: ${label(item.statement_kind || item.kind)} · scope: ${item.scope || 'unrecorded'}${Object.entries(item.scope_axes || {}).map(([k, v]) => ` (${k}: ${v})`).join('')} · state: ${item.lifecycle_state || 'unrecorded'}${flags.length ? ` · ${flags.map(label).join(', ')}` : ''} · tags: ${(item.tags || []).join(', ') || 'none'}</p>
     <${FactDetails} item=${item} choose=${choose} showDepiction=${!item.anchors?.some(anchor => anchor.source_id === item.depiction_source_id)} />
     <p class="wrapany">Links: ${(item.links || []).map(l => link(l, 'target')).join(', ') || 'none'}${(item.backlinks || []).length ? ` · linked from: ${item.backlinks.map(l => link(l, 'source')).join(', ')}` : ''} · cited frames: ${(item.citation_source_ids || []).join(', ') || 'none recorded'}</p>`;
 }
@@ -654,7 +597,7 @@ function EntryButtons({ids, choose}) {
 
 function QueryHits({hits, choose}) {
   return html`<ul class="query-hits">${hits.map(h => {
-    const metadata = [h.kind, h.title || h.subject, label(h.statement_kind || h.claim_kind || ''), h.via, ...(h.status || []).map(label)].filter(Boolean);
+    const metadata = [h.kind, h.title || h.subject, label(h.statement_kind || ''), h.via, ...(h.status || []).map(label)].filter(Boolean);
     return html`<li class="wrapany">${h.id ? html`<button type="button" class="wrapany" onClick=${() => choose(h.id)}>${h.id}</button>` : 'ID unavailable'}
       ${metadata.length ? ` · ${metadata.join(' · ')}` : ''}${h.snippet ? html`<p>${h.snippet}</p>` : null}
       <${FactDetails} item=${h} choose=${choose} showDepiction=${true} />
@@ -696,7 +639,7 @@ export function RecordedKnowledge() {
     <${Omissions} value=${{actors_omitted:data.actors_omitted,requests_omitted:data.requests_omitted}} />
     ${actor ? html`<p class="note">Context: ${data.context ? (data.context.exact ? 'recorded manifest' : 'reconstructed or unavailable') : 'select a request'}.</p>
       <h3>Selection and delivery</h3>${data.events.length ? data.events.map(e => html`<details><summary>${e.type} · ${e.kind || 'unknown'} · ${e.status || e.outcome || 'recorded'} · line ${e.line}</summary>
-        <p class="wrapany">Recall request: ${e.recall_request_id || e.request_id || 'unavailable'} · receiving request: ${e.receiving_player_request_id || 'unavailable'} · version: ${e.version || 'unavailable'}</p>
+        <p class="wrapany">Request: ${e.request_id || 'unavailable'} · receiving request: ${e.receiving_player_request_id || 'unavailable'} · version: ${e.version || 'unavailable'}</p>
         ${e.kind === 'update' ? html`<p class="wrapany">Newer version during play · previous version: ${e.previous_version || 'none'} · coverage: <${RecordedMarker} value=${e.coverage} />${e.reason ? ` · reason: ${e.reason}` : ''}</p>` : null}
         ${e.delivery_text_unavailable ? html`<p>Delivered text unavailable.</p>` : null}
         <${BriefingText} delivery=${e} />

@@ -5,12 +5,12 @@ It imitates only the parts of the supervised gateway that the page depends on:
 - sends the gateway's Content-Security-Policy on every response;
 - answers the control path: GET /api/status (computer-status/2), GET /api/source/<id>
   (PNG), POST /api/pause with a reason;
-- answers `/api/view/*` (`spectator-view/6`) from the JSON files beside this script (real viewer responses for one run
+- answers `/api/view/*` (`spectator-view/7`) from the JSON files beside this script (real viewer responses for one run
   and the cross-run routes, trimmed; `refresh.py` regenerates them), or `503 {"viewer": "unavailable"}` while the viewer
   is switched off. The `archive-*.json` files and everything in `synthetic.py` (the story feed, request telemetry,
-  delivered knowledge, the agenda, host telemetry and every curator figure of the live run) are invented, not captured,
+  delivered knowledge, host telemetry and every curator figure of the live run) are invented, not captured,
   so `refresh.py` does not touch them. Every other run has no host trace, delivered knowledge or curator, which is how an
-  older run looks; `ceil08`, an earlier admission of the live run's lineage, has an archived curator status (`/1`, no
+  older run looks; `ceil08`, an earlier admission of the live run's lineage, has a recorded curator status (`/2`, no
   limits). The operator's curator sources (`/curator-sources/*`) are not configured: a test that needs them answers
   them itself.
 
@@ -97,7 +97,7 @@ class State:
 
 
 def summary_of(state: State, run: str, session: str, shown: list[dict], traced: bool) -> dict:
-    """One run's summary: the captured live summary, with the `spectator-view/6` fields and this run's own facts."""
+    """One run's summary: the captured live summary, with the `spectator-view/7` fields and this run's own facts."""
     body = load('summary.json')
     row = state.runs[run]
     body.update(run=run, session=session, labels=row['labels'])
@@ -113,7 +113,6 @@ def summary_of(state: State, run: str, session: str, shown: list[dict], traced: 
     body['metrics'] = body['metrics'] + synthetic.CORE4_METRICS
     body['host_telemetry'] = synthetic.host_telemetry(shown) if traced else None
     body['published_knowledge_head'] = 'v8' if traced else 'v0' if run == 'ceil07' else None
-    body['agenda'] = synthetic.agenda_summary() if traced else dict(initial=None, latest=None, final=None, tool_calls=0, events_count=0, reconstructed=False)
     body['working_state'] = synthetic.working_state_summary() if traced else None
     body['curator_spend'] = synthetic.curator_spend() if traced else None
     body['sleep_consolidation'] = synthetic.sleep_consolidation()
@@ -242,20 +241,14 @@ def make_handler(state: State):
                 self.json(200, load('compare-start.json' if first('group') == 'start' else 'compare-arm.json')); return
             if route == 'explore':
                 self.json(200, load('explore.json')); return
-            match = re.fullmatch(r'(archive/)?run/([^/]+)/(.+)', route)
+            match = re.fullmatch(r'run/([^/]+)/(.+)', route)
             if not match:
                 self.error(404, 'not_found', 'route not found'); return
-            archive, run, sub = match.groups()
+            run, sub = match.groups()
             run = state.sessions.get(run, run)     # a run by session, or by its name, as the viewer resolves one
             session = next((s for s, name in state.sessions.items() if name == run), None)
             if session is None:
                 self.error(404, 'unknown_run', run); return
-            if archive:
-                if sub == 'memory':
-                    self.json(200, load('memory.json'))
-                else:
-                    self.error(404, 'not_found', 'route not found')
-                return
             if sub.startswith('frame/'):
                 self.reply(200, state.png, 'image/png'); return
             traced = run == LIVE_RUN
@@ -300,12 +293,12 @@ def make_handler(state: State):
                         normal_native_exit_zero=True, native_absence_verified=True,
                         deciding_hosts_quiescent=None, input_authority_revoked=False,
                         accounting=dict(reported_usd='1.64493095', spent_usd='1.64493095',
-                                        unpriced_requests=1, unpriced_recall_requests=1))
+                                        unpriced_requests=1))
                 if run in ('aidA3', 'aidA4'):
                     body['custodian_receipt'] = dict(outcome='incomplete', accounting=None)
                 if run == 'aidA3':
                     body['custodian_receipt']['accounting'] = dict(reported_usd='0', spent_usd='0',
-                        unpriced_requests=0, unpriced_recall_requests=0)
+                        unpriced_requests=0)
                 body['decisions'] = state.steps[visible - 1]['decision']
                 body['findings'] = [f for f in body['findings'] if f['seq_start'] <= state.steps[visible - 1]['seq']]
                 self.json(200, body); return
@@ -374,8 +367,6 @@ def make_handler(state: State):
                 body = load('handoffs.json')
                 if traced:
                     for h in body['handoffs']:
-                        h['carried_agenda'] = synthetic.CARRIED
-                        h['carry_text'] = None
                         h['working_state_sha256'] = next(b for b in synthetic.board_snapshots() if b['source'] == 'actor-final' and b['sealed_at'] == 'handoff')['working_state_sha256']
                 else:
                     body['handoffs'] = []

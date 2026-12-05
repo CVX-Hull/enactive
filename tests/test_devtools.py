@@ -25,8 +25,8 @@ class DevToolTests(unittest.TestCase):
         shutil.copyfile(ROOT / "pyproject.toml", self.root / "pyproject.toml")
         (self.root / "harness").mkdir()
         self.write("__init__.py", "")
-        for package in ("computer", "player", "evaluation", "evaluation/core", "evaluation/cdda", "viewer", "curator",
-                        "trace"):
+        for package in ("computer", "player", "evaluation", "evaluation/core", "evaluation/cdda", "historical",
+                        "viewer", "curator", "trace"):
             (self.root / "harness" / package).mkdir()
             self.write(f"{package}/__init__.py", "")
         for module in ("computer/protocol", "computer/ports", "computer/runtime", "computer/channel", "computer/store", "computer/launch", "player/memory", "application", "player_client", "player_tools", "player_mcp", "server", "__main__"):
@@ -68,6 +68,12 @@ class DevToolTests(unittest.TestCase):
     def test_evaluation_core_cannot_import_a_binding(self):
         self.write("evaluation/core/__init__.py", "from harness.evaluation import cdda\n")
         self.assert_broken(self.lint_imports(), "harness.evaluation.cdda")
+
+    def test_live_packages_cannot_import_historical_readers(self):
+        for source in ("evaluation/core/__init__.py", "trace/__init__.py", "viewer/__init__.py", "curator/__init__.py", "computer/runtime.py"):
+            self.write(source, "import harness.historical\n")
+            self.assert_broken(self.lint_imports(), "harness.historical")
+            self.write(source, "")
 
     def test_player_adapters_cannot_acquire_executor_directly_or_indirectly(self):
         for source in ("player_client", "player_tools", "player_mcp"):

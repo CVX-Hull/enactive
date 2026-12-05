@@ -138,9 +138,6 @@ def request_context(run_dir: Path, actor: str, events: Sequence[HostEvent], requ
     if purpose == 'reflection':
         return dict(exact=False, actor=actor, request_id=request_id, parts=[], part_count=0,
                     omitted_image_indexes=[], missing=['reflection_context_not_recorded'], purpose=purpose)
-    if purpose == 'recall':
-        return dict(exact=False, actor=actor, request_id=request_id, parts=[], part_count=0,
-                    omitted_image_indexes=[], missing=['recall_context_not_recorded'], request_role='recall')
     manifests = replay_manifests(events)
     if request_id in manifests:
         value = manifests[request_id]

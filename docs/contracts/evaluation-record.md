@@ -133,17 +133,16 @@ Its `metadata.state` is `live` or `final`.
 - `payload` is JSON. Core field names never contain game words; game detail lives in
   `payload.binding`.
 
-**Core event kinds.** Legacy memory and program events are historical evidence;
-the current journal supplies public calls and hints, with authored-memory and
-program views unavailable for current runs.
+**Core event kinds.**
 
 Mechanical (from host traces and the session store):
 - `handoff`;
-- `memory_write`, `memory_read` (with the returned record or compact `player-knowledge/5` hit IDs);
-- `program_save`, `program_run`;
+- `memory_read` (current knowledge reads and queries, with returned record or compact hit IDs);
 - `tool_refused`;
 - `context_eviction` (images omitted or blocked);
 - `custody_stop`.
+
+Records written by the isolated historical reader (`harness/historical/`) may also carry `memory_write`, `program_save` and `program_run` events from retired tools.
 
 Derived from readings:
 - `mode_change`;
@@ -259,19 +258,15 @@ size or layout changes (this follows the custom-code table in
 
 ## Metrics, version 1
 
-Core 4 uses the journal branch for a `player-journal/1` store or a
-`campaign-run/10` or later manifest, including current `campaign-run/16`. It emits
-`knowledge.reads` in place of `memory.reads` on that branch and omits
-`memory.writes`, `memory.records`, `memory.retrieved_beyond_carry`,
-`memory.late_write_share` and `programs.*`. Archived pre-journal inputs, a legacy
-store, or recorded legacy writes or program events select the legacy
-`memory.*` and `programs.*` metrics, preserving the metric names historical
-`changes.json` records reference. Both branches emit the knowledge delivery,
-context and source metrics using the recorded host facts. Working-state lifecycle
-metadata applies to current traces; agenda metrics apply to admitted archives.
-Lineage stitching emits `lineage.knowledge_carry` in place of
-`lineage.memory_reuse`.
+Core 4 reports current journal activity with `knowledge.reads`,
+`knowledge.deliveries`, `context.uncovered_cuts` and `source.ancestor_reads`.
+Lineage stitching reports knowledge carry as `lineage.knowledge_carry`.
 
+The [historical evaluator](../../harness/historical/evaluation.py) derives
+`agenda.calls` and the historical `player-memory/2` memory and program metrics
+from indexed archives. It preserves metric keys referenced by historical change
+records, including the per-kind key for `memory.records` and the per-status key
+for `programs.outcomes`.
 
 A **decision** is one completed `computer_input` operation; operations before the first
 one (decision 0, such as the opening observe) belong to no decision, so a run without
@@ -296,16 +291,10 @@ its `count` and `denominator`, and the viewer shows an insufficient sample as su
 | `custody.uncertain_receipts` | Partial or unknown receipts ÷ receipts; a run end or custody stop never counts here | receipts | No receipts: null (`no_receipts`) |
 | `custody.stopped` | Boolean: whether the run has a `custody_stop` event | — | — |
 | `tools.calls` | Calls per tool, with refusals and error results per tool | calls | — |
-| `knowledge.reads` | Recorded `player_knowledge_read` and `player_knowledge_query` read events | — | No host trace: `no_host` |
+| `knowledge.reads` | Recorded `player_knowledge_read` and `player_knowledge_query` read events | — | No host trace: `no_host_trace` |
 | `knowledge.deliveries` | Recorded deliveries plus empty suppressions, with keyed rows for recorded outcomes | Delivery events | No host trace: `no_host` |
 | `context.uncovered_cuts` | Applied cuts with positive recorded `uncovered_turns` | Applied cuts recording `uncovered_turns` | `no_host`, `no_cuts` or `unrecorded_uncovered_turns` |
-| `agenda.calls` (archive) | Recorded `player_agenda` calls excluding refusals | — | No host trace: `no_host` |
 | `source.ancestor_reads` | `player-source-read/2` results whose recorded `origin.admission` names an ancestor admission (not `current`) | `player_source` calls | `no_host` or `no_source_reads` |
-| `memory.records` (legacy) | Writes by record kind | Writes | `no_host` or `no_writes` |
-| `memory.writes` / `memory.reads` (legacy) | Append calls; query, read and context calls | — | — |
-| `memory.retrieved_beyond_carry` (legacy) | Distinct record IDs returned by any read that were not in the reading actor's handoff context ÷ distinct records written (capped at 1) | records written | No writes: null |
-| `memory.late_write_share` (legacy) | Writes within an actor's last six tool calls ÷ writes | writes | — |
-| `programs.saved` / `programs.runs` / `programs.reused` / `programs.outcomes` | Saves; runs; runs by an actor or run other than the author; runs per status | — | — |
 | `handoff.decisions_to_resume` | Decisions after a handoff until the first input operation with three or more actions and a changed capture | handoffs | — |
 | `handoff.carry_ratio` | Handoff context file bytes ÷ the predecessor's last request text bytes | handoffs | — |
 | `host.dollars_per_decision` | Configured-rate dollars ÷ decisions | decisions | Requests without usage: counted and excluded |
@@ -438,9 +427,12 @@ final native EOF into an earlier provider failure.
   `campaign-receipt/7`, `player-driver/7`, `player-host/14` (telemetry 14) and
   `campaign-watch-terminal/4`, with `player-host-inputs/6`, `delivered-knowledge/5`
   and `player-knowledge/5`. Mixed tuples are refused and absent fields remain
-  unavailable. The index is intended for read-only historical offline inspection only;
-  live evaluation currently still consults it while validating current manifests, and
-  live curator staging also reaches it through the [trace projection](measurement-tools.md#trace-projection).
+  unavailable. All historical archive decoding and reads of
+  `data/evaluation/archive-sessions.json` are isolated behind the explicit read-only
+  `harness/historical/` entry point (`tools/evaluate.py --historical`); live evaluation,
+  trace projection, curation, Sleep, and viewer paths never import `harness.historical`
+  or read `archive-sessions.json` (enforced by Import Linter contracts in
+  `pyproject.toml` under [S-MIGRATION](../standards/migration.md)).
   The index also includes `spend-limit-run-555` under the
   [“Add it to the index” decision](../decisions/owner-decisions-archive.md#index-the-spend-limit-check). The
   indexed session `522-held-out/computer-sessions/lh4a1` evaluates from its sealed copy,
@@ -455,9 +447,7 @@ final native EOF into an earlier provider failure.
 - **Long-form metric keys:**
   - `reader.coverage` per reader;
   - `host.latency` with keys `response.p50`, `response.p95`, `first_chunk.p50` and `first_chunk.p95`;
-  - `programs.outcomes` per status;
   - `tools.calls` per tool, plus `player_source+zoom`;
-  - `memory.records` per kind;
   - `handoff.*` as one summary row plus one row per handoff.
 - **Run-loss metrics.** `run.infrastructure_loss` covers `infrastructure` or `custody`
   loss; `run.provider_loss` covers every run classified as `infrastructure`.

@@ -273,7 +273,7 @@ def run_supervised(directory: Path, *, runs: Path | None = None, popen=subproces
         runner_config = Path(curator_runner).resolve(strict=True)
         if not runner_config.is_file():
             raise ValueError('The curator runner configuration must be a regular file')
-        from tools.curator_host import live_runner
+        from tools.curator_host import live_runner, runtime as curator_runtime
 
         try:
             config = live_runner.read_config(runner_config, ROOT/'.runtime')
@@ -297,7 +297,7 @@ def run_supervised(directory: Path, *, runs: Path | None = None, popen=subproces
             row = spend_authorization.curator_request(directory, directory / RUNNER_DIRECTORY, profile, config, lineage)
             ledger.verify([row], deadline=spend['deadline_utc'], wall_seconds=profile['wall_seconds'])
         # The lineage's gate state directory; the gate creates it lazily after launch, so it need not exist yet.
-        state = Repository(config['knowledge_root'], live_runner.shadow.GAME).state
+        state = Repository(config['knowledge_root'], curator_runtime.GAME).state
         if not any(value.startswith('live=') for value in curator_drafts):
             curator_drafts = (*curator_drafts, f'live={state}')
         if not any(value.startswith('live=') for value in curator_results):

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import math
 import statistics
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from .binding import Binding
 from .derive import (READER_FRAME, READER_INPUT, STALL_DECISIONS, Timeline, out_of_play_streaks, receipt_uncertain,
@@ -105,48 +105,6 @@ def survival(timeline: Timeline, events: Sequence[EventRow], binding: Binding, f
         episodes=len(timeline.episodes)), len(readable), None), hours, reason
 
 
-def _legacy_memory_metrics(events: Sequence[EventRow], reads: Sequence[EventRow], facts: HostFacts,
-                           carry: Mapping[str, frozenset[str]], no_host: str | None) -> list[MetricRow]:
-    rows: list[MetricRow] = []
-    writes = [e for e in events if e.kind == 'memory_write']
-    rows.append(_row('memory.writes', len(writes) if facts.present else None, len(writes), None, no_host))
-    rows.append(_row('memory.reads', len(reads) if facts.present else None, len(reads), None, no_host))
-    previous_actor = {actor: facts.actors[i - 1] for i, actor in enumerate(facts.actors) if i > 0}
-    beyond: set[str] = set()  # distinct record IDs read that the reading actor's handoff context did not carry
-    for actor in facts.actors:
-        returned_ids = {r for e in reads if e.payload['actor'] == actor for r in e.payload['record_ids']}
-        beyond |= returned_ids - carry.get(previous_actor.get(actor, ''), frozenset())
-    written = {e.payload['record_id'] for e in writes}
-    rows.append(_row('memory.retrieved_beyond_carry', min(1.0, len(beyond) / len(written)) if written else None, len(beyond),
-        len(written), None if written else ('no_writes' if facts.present else no_host)))
-    calls = {actor: sum(1 for c in facts.calls if c.actor == actor and not c.refused) for actor in facts.actors}
-    late = sum(1 for e in writes if e.payload['call'] >= calls[e.payload['actor']] - 6)
-    rows.append(_row('memory.late_write_share', late / len(writes) if writes else None, late, len(writes),
-        None if writes else ('no_writes' if facts.present else no_host)))
-    saves = [e for e in events if e.kind == 'program_save']
-    runs = [e for e in events if e.kind == 'program_run']
-    outcomes: dict[str, int] = {}
-    for e in runs:
-        outcomes[str(e.payload['status'])] = outcomes.get(str(e.payload['status']), 0) + 1
-    rows.append(_row('programs.saved', len(saves) if facts.present else None, len(saves), None, no_host))
-    rows.append(_row('programs.runs', len(runs) if facts.present else None, len(runs), None, no_host))
-    reused = sum(1 for e in runs if e.payload['reused'])
-    rows.append(_row('programs.reused', reused if facts.present else None, reused, None, no_host))
-    if not facts.present or not outcomes:
-        rows.append(_row('programs.outcomes', None if not facts.present else 0, len(runs), None,
-            no_host or 'no_program_runs'))
-    for status in sorted(outcomes):
-        rows.append(_row('programs.outcomes', outcomes[status], outcomes[status], len(runs), key=status))
-    kinds: dict[str, int] = {}
-    for e in writes:
-        kinds[str(e.payload['record_kind'])] = kinds.get(str(e.payload['record_kind']), 0) + 1
-    if not kinds:
-        rows.append(_row('memory.records', None if not facts.present else 0, 0, 0, no_host or 'no_writes'))
-    for kind in sorted(kinds):
-        rows.append(_row('memory.records', kinds[kind], kinds[kind], len(writes), key=kind))
-    return rows
-
-
 def _knowledge_context_metrics(facts: HostFacts) -> list[MetricRow]:
     no_host = None if facts.present else 'no_host'
     deliveries = len(facts.deliveries) + facts.knowledge_delivery_outcomes['empty-suppressed']
@@ -160,8 +118,6 @@ def _knowledge_context_metrics(facts: HostFacts) -> list[MetricRow]:
         else None)
     rows.append(_row('context.uncovered_cuts', uncovered_value, facts.uncovered_cuts,
         facts.cuts_with_uncovered_field, uncovered_missing))
-    agenda_calls = sum(1 for call in facts.calls if call.tool == 'player_agenda' and not call.refused)
-    rows.append(_row('agenda.calls', agenda_calls if facts.present else None, agenda_calls, None, no_host))
     source_calls = [call for call in facts.calls if call.tool == 'player_source']
     ancestor_reads = sum(1 for call in source_calls if isinstance(call.result, dict)
         and call.result.get('schema') == 'player-source-read/2'
@@ -174,10 +130,10 @@ def _knowledge_context_metrics(facts: HostFacts) -> list[MetricRow]:
 
 
 def compute_metrics(timeline: Timeline, operations: Sequence[Operation], events: Sequence[EventRow],
-                    facts: HostFacts, binding: Binding, carry: Mapping[str, frozenset[str]],
+                    facts: HostFacts, binding: Binding,
                     human_rungs: frozenset[str] = frozenset(), external: Mapping[str, Any] | None = None,
-                    end: EndFacts | None = None, *, manifest_schema: str,
-                    memory_schema: str | None = None) -> list[MetricRow]:
+                    end: EndFacts | None = None, *,
+                    extend_metrics: Callable[[list[MetricRow], Sequence[EventRow], HostFacts], None] | None = None) -> list[MetricRow]:
     """All metric rows for one run. `external` carries plain numbers computed elsewhere from the
     existing host and control summaries: `response_ms` and `first_chunk_ms` (lists) and
     `custody` (`{"receipts": n, "uncertain": n}`). Multi-valued metrics (per reader, percentile, status,
@@ -266,17 +222,9 @@ def compute_metrics(timeline: Timeline, operations: Sequence[Operation], events:
     stopped = any(e.kind == 'custody_stop' for e in events)
     rows.append(_row('custody.stopped', stopped, int(stopped), None))
 
-    reads = [e for e in events if e.kind == 'memory_read']
-    package, _, version = manifest_schema.partition('/')
-    journal_run = memory_schema == 'player-journal/1' or (
-        package == 'campaign-run' and version.isdecimal() and int(version) >= 10)
-    legacy_store = memory_schema is not None and memory_schema != 'player-journal/1'
-    legacy_writes = any(e.kind in ('memory_write', 'program_save', 'program_run') for e in events)
-    if not journal_run or legacy_store or legacy_writes:
-        rows.extend(_legacy_memory_metrics(events, reads, facts, carry, no_host))
-    else:
-        knowledge_reads = sum(1 for e in reads if e.payload['tool'] in ('player_knowledge_read', 'player_knowledge_query'))
-        rows.append(_row('knowledge.reads', knowledge_reads if facts.present else None, knowledge_reads, None, no_host))
+    knowledge_reads = sum(e.kind == 'memory_read'
+        and e.payload['tool'] in ('player_knowledge_read', 'player_knowledge_query') for e in events)
+    rows.append(_row('knowledge.reads', knowledge_reads if facts.present else None, knowledge_reads, None, no_host))
     rows.extend(_knowledge_context_metrics(facts))
 
     # handoff.*
@@ -394,4 +342,6 @@ def compute_metrics(timeline: Timeline, operations: Sequence[Operation], events:
         no_host, key='player_source+zoom'))
     if not per_tool:
         rows.append(_row('tools.calls', None, 0, 0, no_host or 'no_calls'))
+    if extend_metrics is not None:
+        extend_metrics(rows, events, facts)
     return rows

@@ -818,3 +818,18 @@ def test_sleep_lane_uses_real_budgeted_loopback_proxy_and_settles(wake, status, 
 
 def test_boundary_grooming_entry_point_was_removed():
     assert not (Path(sleep.__file__).parent / 'groom.py').exists()
+
+
+@pytest.mark.parametrize('retired', ['manifest', 'receipt'])
+def test_wake_refuses_retired_campaign_run_15_and_receipt_7(wake, retired):
+    run, runtime, _, _ = wake
+    if retired == 'manifest':
+        path = run / 'manifest.json'
+        put(path, dict(read(path), schema='campaign-run/15'))
+        match = 'unsupported Wake campaign schema'
+    else:
+        path = run / 'receipt.json'
+        put(path, dict(read(path), schema='campaign-receipt/7'))
+        match = 'campaign-receipt/8'
+    with pytest.raises(ValueError, match=match):
+        sleep.read_wake_range([run], runtime)

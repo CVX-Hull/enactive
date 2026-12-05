@@ -7,7 +7,7 @@ import {findingText, vitalBadges} from './supervise.js';
 import {Inspector} from './inspector.js';
 import {BoardHistory, BoardReader, BriefingText, ReflectionDetails, snapshotAt} from './records.js';
 import {isAlertEntry, isReadTool, isKnowledgeTool, toolLabel, cutTone, uncoveredCut, deliveryWord, deliveryTone, deltaChips,
-  agendaAt, agendaDiffs, versionAt, cutsUpTo, actorNumbers, sourceReadText, hasWorkingState, workingStateAt, workingStateText,
+  versionAt, actorNumbers, sourceReadText, hasWorkingState, workingStateAt, workingStateText,
   workingStateLabel, changedNodesText, reflectionsText} from './continuity.js';
 
 export {isAlertEntry};
@@ -228,7 +228,7 @@ function useMarks(steps, feed, summary) {
       else if (e.entry_kind === 'knowledge_delivery') {
         if (e.outcome === 'delivered') out.brief.push(i);
         else if (e.delivery_kind === 'empty_suppressed') out.quiet.push(i);
-      } else if (e.entry_kind === 'step' && (isReadTool(e.tool) || e.tool === 'player_agenda')) out.reads.push(i);
+      } else if (e.entry_kind === 'step' && (isReadTool(e.tool))) out.reads.push(i);
       if (isAlertEntry(e)) out.alerts.push(i);
     }
     const reserve = summary && summary.host_telemetry && summary.host_telemetry.spend_reserve_reached;
@@ -312,30 +312,6 @@ function Timeline() {
 }
 
 /* ---------------------------------------------------------------- working state */
-const STATUS_ORDER = {active: 0, paused: 1, done: 2, dropped: 3};
-/** The player's committed `player_agenda` as of the playhead, the knowledge version it held then, and what a handoff carried. */
-function AgendaDock({handoffs}) {
-  const s = store.summary;
-  const step = store.steps[cursorIndex()];
-  const seq = step ? step.seq : null;
-  const {state, change, carried} = agendaAt(seq, store.feed, s, handoffs);
-  const version = versionAt(seq, store.feed);
-  const numbers = actorNumbers(store.feed, handoffs);
-  const threads = state ? [...state.threads].sort((a, b) => (STATUS_ORDER[a.status] ?? 9) - (STATUS_ORDER[b.status] ?? 9)) : [];
-  const unused = s && s.agenda && !s.agenda.tool_calls && !s.agenda.events_count;
-  const cuts = state ? state.cut_count : cutsUpTo(seq, store.feed);
-  const previous = carried ? numbers.get(carried.actor) : null;
-  const from = previous ? `${previous} → ${actorNumber(Number(previous))}` : '';
-  return html`<section class="dock panel interp" id="agenda-dock" aria-label="Working state">
-    <header><h2>Working state</h2><span class="note num">player_agenda${seq === null ? '' : ` as of step ${seq}`}${change && change.seq !== null ? ` · last change #${change.seq}` : ''}</span>
-      <span class="gap"></span>
-      ${carried ? html`<span class="tag carry" id="dock-carried" title="The next actor started from what this handoff carried">carried at handoff #${carried.seq} · ${from}</span>` : null}
-      ${version ? html`<a class="spill head" id="dock-version" href=${memoryHref(version)}>${version} → Memory</a>` : null}</header>
-    ${threads.length ? html`<ul class="threads" id="agenda-threads">${threads.map(t => html`<li data-status=${t.status}><span class="tstat">${t.status}</span><b>${t.title}</b>
-        ${carried ? html`<span class="tag carry">carried</span>` : null}${t.notes || t.summary ? html`<span class="note">${t.notes || t.summary}</span>` : null}</li>`)}</ul>`
-      : html`<p class="note" id="agenda-empty">Agenda empty (0 threads · ${plural(cuts, 'cut')})${unused ? ' — player_agenda unused' : ''}</p>`}</section>`;
-}
-
 function WorkingStateDock({displayed}) {
   const stepAt = store.steps[cursorIndex()];
   const liveRun = selectedRun()?.state === 'live';
@@ -392,14 +368,14 @@ function WorkingStateCard({entry}) {
 }
 
 /* ---------------------------------------------------------------- story feed */
-const isContinuity = e => ['agenda_change', 'working_state'].includes(e.entry_kind) || (e.entry_kind === 'finding' && e.finding_kind === 'handoff')
-  || (e.entry_kind === 'step' && (isReadTool(e.tool) || e.tool === 'player_agenda' || e.tool === 'player_handoff'));
+const isContinuity = e => e.entry_kind === 'working_state' || (e.entry_kind === 'finding' && e.finding_kind === 'handoff')
+  || (e.entry_kind === 'step' && (isReadTool(e.tool) || e.tool === 'player_handoff'));
 const FILTERS = [['all', 'All', () => true], ['cuts', 'Cuts & Waits', e => e.entry_kind === 'context_cut' || e.entry_kind === 'coverage_wait'],
-  ['memory', 'Memory', e => e.entry_kind === 'knowledge_delivery'], ['agenda', 'Agenda & Reads', isContinuity], ['alerts', 'Alerts', isAlertEntry]];
+  ['memory', 'Memory', e => e.entry_kind === 'knowledge_delivery'], ['working-state', 'Working State & Reads', isContinuity], ['alerts', 'Alerts', isAlertEntry]];
 const WINDOW = 60, MORE = 120;
 
 const searchText = e => [e.intent, e.tool, e.tool && toolLabel(e.tool), e.summary, e.knowledge_version, e.reason, e.cut_result, e.cut_result && label(e.cut_result),
-  e.delivery_kind && deliveryWord(e.delivery_kind), e.op, e.agenda && e.agenda.threads.map(t => t.title).join(' '),
+  e.delivery_kind && deliveryWord(e.delivery_kind), e.op,
   e.entry_kind === 'working_state' && workingStateLabel(e), e.code, e.entry_kind === 'coverage_wait' && 'coverage wait', e.entry_kind === 'context_cut' && 'context cut',
   e.finding_kind && findingText({kind: e.finding_kind, payload: e.payload}), (e.keys || []).map(keyText).join(' '),
   e.seq === null ? '' : `#${e.seq}`].filter(Boolean).join(' ').toLowerCase();
@@ -410,7 +386,7 @@ function StepCard({entry}) {
   const read = entry.source_read;
   const meta = [entry.seq === null ? null : `#${entry.seq}${entry.exact_step ? '' : ' (on screen)'}`, entry.latency_ms === null ? null : `${Math.round(entry.latency_ms)} ms`,
     entry.reported_provider, entry.applied_service_tier && entry.applied_service_tier !== 'default' ? entry.applied_service_tier : null, usd(entry.reported_cost_usd)].filter(Boolean).join(' · ');
-  const kind = isKnowledgeTool(entry.tool) ? 'knowledge' : entry.tool === 'player_source' ? 'source' : entry.tool === 'player_agenda' ? 'agenda' : entry.tool === 'player_handoff' ? 'handoff' : null;
+  const kind = isKnowledgeTool(entry.tool) ? 'knowledge' : entry.tool === 'player_source' ? 'source' : entry.tool === 'player_handoff' ? 'handoff' : null;
   return html`${entry.intent ? html`<span class="intent">${entry.intent}</span>` : html`<span class="intent plain">${toolLabel(entry.tool)}${keys ? '' : ' · no input'}</span>`}
     <span class="cardrow">${entry.intent ? html`<${Pv} source="player_claim" />` : null}${kind ? html`<span class=${`toolchip ${kind}`}>${toolLabel(entry.tool)}</span>` : null}
       <span class="tool">${kind ? '' : toolLabel(entry.tool)}${keys ? html`${kind ? '' : ' · '}<b class="keys-sent">${keys}</b>` : null}</span>
@@ -459,21 +435,15 @@ function DeliveryCard({entry}) {
     <span class="meta num">${entry.covered_step !== null && entry.covered_step !== undefined ? `covers through step ${entry.covered_step}` : 'coverage unrecorded'}</span>`;
 }
 const OPS = {upsert: 'Threads updated', set_status: 'Status changed', clear_completed: 'Completed threads cleared'};
-function AgendaCard({entry, diff}) {
-  const changed = diff || [];
-  return html`<span class="mtitle">Agenda · ${OPS[entry.op] || label(entry.op || 'change')}</span>
-    <span class="num">${plural(entry.thread_count, 'thread')} · ${entry.active_count} active</span>
-    ${changed.length ? html`<span class="meta">${changed.slice(0, 3).map(t => `${t.title} (${t.change})`).join(' · ')}${changed.length > 3 ? ` · +${changed.length - 3}` : ''}</span>` : null}`;
-}
 function FindingCard({entry, numbers}) {
   const handoff = entry.finding_kind === 'handoff';
   return html`<span class="mtitle">${handoff && numbers ? `Handoff ${numbers.get(entry.payload && entry.payload.actor) || ''} → next actor` : findingText({kind: entry.finding_kind, payload: entry.payload})}</span>
     <span class="cardrow"><${Pv} source=${entry.source} /><span class="meta num">${entry.seq === null ? '' : `#${entry.seq}`}</span></span>`;
 }
-const CARDS = {step: StepCard, context_cut: CutCard, coverage_wait: WaitCard, knowledge_delivery: DeliveryCard, agenda_change: AgendaCard, working_state: WorkingStateCard, finding: FindingCard};
-const KLASS = e => (e.entry_kind === 'step' ? `step${isAlertEntry(e) ? ' bad' : ''}${isReadTool(e.tool) || e.tool === 'player_agenda' ? ' read' : ''}`
+const CARDS = {step: StepCard, context_cut: CutCard, coverage_wait: WaitCard, knowledge_delivery: DeliveryCard, working_state: WorkingStateCard, finding: FindingCard};
+const KLASS = e => (e.entry_kind === 'step' ? `step${isAlertEntry(e) ? ' bad' : ''}${isReadTool(e.tool) ? ' read' : ''}`
   : e.entry_kind === 'context_cut' ? `cut ${cutTone(e)}` : e.entry_kind === 'coverage_wait' ? `wait${e.active ? ' active' : ''}`
-  : e.entry_kind === 'knowledge_delivery' ? `memory ${deliveryTone(e.delivery_kind)}` : ['agenda_change', 'working_state'].includes(e.entry_kind) ? 'agenda'
+  : e.entry_kind === 'knowledge_delivery' ? `memory ${deliveryTone(e.delivery_kind)}` : e.entry_kind === 'working_state' ? 'board'
   : e.finding_kind === 'handoff' ? 'handoff' : `alert ${e.finding_kind === 'death' || e.finding_kind === 'custody_stop' ? 'severe' : ''}`);
 
 function StoryFeed() {
@@ -487,7 +457,6 @@ function StoryFeed() {
   const seq = step ? step.seq : null;
   const needle = query.trim().toLowerCase();
   const counts = useMemo(() => Object.fromEntries(FILTERS.map(([key, , match]) => [key, store.feed.filter(match).length])), [store.feed]);
-  const diffs = useMemo(() => agendaDiffs(store.feed, store.summary), [store.feed, store.summary && store.summary.agenda]);
   const numbers = useMemo(() => actorNumbers(store.feed), [store.feed]);
   const rows = useMemo(() => {   // newest first
     const match = FILTERS.find(([key]) => key === filter)[2];
@@ -514,7 +483,7 @@ function StoryFeed() {
   return html`<section class="story panel interp" ref=${storyBox} aria-label="Story feed" aria-hidden=${inspectorOpen ? 'true' : null}>
     <header class="storyhead"><h2>Continuity</h2><span class="note num" id="story-count">${needle ? `${count(rows.length)} found` : `${count(rows.length)} shown`}</span>
       <${Segmented} label="Story filter" className="chipset" value=${filter} onChange=${v => reset(() => setFilter(v))}
-        options=${FILTERS.map(([value, text]) => ({value, text: value === 'agenda' && !store.summary?.agenda ? 'Working State & Reads' : text, id: `story-${value}`, count: counts[value]}))} />
+        options=${FILTERS.map(([value, text]) => ({value, text, id: `story-${value}`, count: counts[value]}))} />
       <input type="search" id="story-search" placeholder="Search the story" aria-label="Search the story" value=${query} onInput=${e => { const v = e.currentTarget.value; reset(() => setQuery(v)); }} /></header>
     ${!store.feedMeta ? html`<${Waiting} store=${store} what="the story" />` : html`
       ${store.feedMeta.source === 'host_trace' ? null : html`<p class="note" id="story-source">No host trace is available for this run, so the story has no intents, costs, context cuts or memory deliveries.</p>`}
@@ -527,7 +496,7 @@ function StoryFeed() {
           const canReadBriefing = entry.entry_kind === 'context_cut' && entry.briefing?.request_id && entry.briefing?.delivery_line != null;
           const expanded = canReadBriefing && briefing === entry.id;
           return html`<li key=${entry.id} class="card ${KLASS(entry)} ${here ? 'here' : ''}" aria-current=${here ? 'true' : null} data-entry=${entry.id} data-kind=${entry.entry_kind}>
-            <button type="button" class="cardmain" data-jump=${entry.seq} disabled=${entry.seq === null} onClick=${() => setCursorSeq(entry.seq)}><${Card} entry=${entry} diff=${diffs.get(entry.id)} numbers=${numbers} /></button>
+            <button type="button" class="cardmain" data-jump=${entry.seq} disabled=${entry.seq === null} onClick=${() => setCursorSeq(entry.seq)}><${Card} entry=${entry} numbers=${numbers} /></button>
             <div class="acts">${entry.entry_kind === 'step' ? html`<button type="button" class="inspect" aria-label=${`Inspect step ${entry.seq ?? ''}`} onClick=${() => { if (entry.seq !== null) setCursorSeq(entry.seq); set({inspect: entry.id}); }}>Inspect</button>` : null}
               ${canReadBriefing ? html`<button type="button" class="inspect" data-briefing=${entry.briefing.delivery_id} aria-expanded=${expanded}
                 aria-controls=${expanded ? `briefing-${entry.id}` : null} onClick=${() => setBriefing(expanded ? null : entry.id)}>Briefing</button>` : null}
@@ -548,11 +517,9 @@ export function Watch() {
   const s = store.summary, run = store.runId;
   const [shown, setShown] = useState(null);
   useEffect(() => { setShown(null); }, [run]);
-  const handoffs = useView(run ? runPath(run, 'handoffs') : null, s && s.live ? 10000 : 0);
   if (!s) return html`<section class="watchgrid" data-view="watch" aria-label="Watch"><${Panel} title="Watch" span="s12"><${Waiting} store=${store} what="the run" /><//></section>`;
   const step = store.steps[cursorIndex()];
-  const list = handoffs.data ? handoffs.data.handoffs : [];
   return html`<section class="watchgrid" data-view="watch" data-wide=${store.feedWide ? 'yes' : 'no'} aria-label="Watch">
-    <div class="watchleft"><${FeedPlayer} key=${run} run=${run} step=${step} onShown=${setShown} /><${Timeline} />${hasWorkingState(store.summary) ? html`<${WorkingStateDock} displayed=${shown} />` : store.summary?.agenda ? html`<${AgendaDock} handoffs=${list} />` : null}</div>
-    <div class="watchright"><${StoryFeed} /><${Inspector} handoffs=${list} /></div></section>`;
+    <div class="watchleft"><${FeedPlayer} key=${run} run=${run} step=${step} onShown=${setShown} /><${Timeline} />${hasWorkingState(store.summary) ? html`<${WorkingStateDock} displayed=${shown} />` : null}</div>
+    <div class="watchright"><${StoryFeed} /><${Inspector} /></div></section>`;
 }

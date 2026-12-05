@@ -8,18 +8,17 @@ evaluator still accepts no run or claim. Acceptance stays with frames, receipts,
 and the issue's decision rule.
 
 host-summary selects current player-host/14 (telemetry version 14) files, actor directories or campaign
-folders (4096 files / 8 GiB; 64 MiB per line; two million lines per trace); an older trace is read only inside
-the run directory of a session the closed archive index lists.
+folders (4096 files / 8 GiB; 64 MiB per line; two million lines per trace).
+Use tools.host_analysis --historical for indexed sealed traces.
 control-summary selects 1..32 computer-session/1 databases/directories (512 MiB
 per database including SQLite sidecars; 200000 rows per selected table).
 evaluate-run reads one run directory read-only and writes an evaluation-record/1 store
 under --root with the named game binding; it reuses the host and control summaries for
 latency and delivery counts. evaluate-runs does the same for every run directory (one that
 holds a manifest.json) below one directory, taking each run's memory store from --memory-dir
-(player-memory-<run>.sqlite3) or its manifest, and the operator labels of an archived
-campaign-run/4 run from the closed archive index data/evaluation/archive-sessions.json (keyed by session).
-This index also admits exact historical tuples, including the sealed campaign-run/14 runs. Unlisted sessions
-require campaign-run/16. evaluate-lineage takes one lineage's admission run
+(player-memory-<run>.sqlite3) or its manifest. The default reads current runs.
+Pass --historical to inspect only sessions in the closed archive index.
+evaluate-lineage takes one lineage's admission run
 directories in order, scores any without a record as evaluate-run does, and writes the lineage's
 continuity rows into each record. evaluate-compare reads evaluation
 records and prints Kaplan-Meier curves, restricted mean survival to --horizon hours, bootstrap
@@ -57,13 +56,13 @@ def load_binding(name: str) -> Any:
     return getattr(importlib.import_module(module), attribute)()
 
 
-def run_external(run_dir: Path) -> dict:
+def run_external(run_dir: Path, *, historical=False) -> dict:
     """Plain numbers from the existing host and control summaries, passed into the core."""
     from tools.control_analysis import control_summary
     from tools.host_analysis import delta, host_summary
     external: dict = {}
     if any((run_dir / 'actors').glob('*/host.jsonl')):
-        report = host_summary([run_dir])
+        report = host_summary([run_dir], historical=historical)
         traces = report['traces']
         if traces and all(trace['coverage'] == 'player_host' for trace in traces):
             requests = [row for trace in traces for row in trace['requests']]
@@ -79,9 +78,16 @@ def run_external(run_dir: Path) -> dict:
 
 def evaluate_one(run: Path, binding: Any, arguments: argparse.Namespace, memory: Path | None, label: str | None = None) -> Path:
     from harness.evaluation.core.pipeline import evaluate
-    # An archived campaign-run/4 run takes its labels from the archive reader, keyed by session ID.
+    from harness.evaluation.core.sources import read_manifest
+    historical = getattr(arguments, 'historical', False)
+    if historical:
+        from harness.historical import evaluate_historical, read_historical_manifest
+        read_historical_manifest(run)
+        evaluate = evaluate_historical
+    else:
+        read_manifest(run)
     return evaluate(run, binding, arguments.root, memory_store=memory, replace=arguments.replace,
-        arm=label, external=run_external(run))
+        arm=label, external=run_external(run, historical=historical))
 
 
 def evaluate_run(arguments: argparse.Namespace, binding: Any) -> dict:
@@ -118,8 +124,11 @@ def evaluate_lineage(arguments: argparse.Namespace, binding: Any) -> dict:
     """Score each admission like evaluate-run (an existing final record is kept unless --replace), then stitch them."""
     from harness.evaluation.core.lineage import stitch
     from harness.evaluation.core.records import record_path
-    from harness.evaluation.core.sources import read_operations
+    from harness.evaluation.core.sources import read_manifest, read_operations
+    if getattr(arguments, 'historical', False):
+        from harness.historical import read_historical_manifest as read_manifest
     for run in arguments.paths:
+        read_manifest(run)
         session, _ = read_operations(run, settled_only=True)
         if arguments.replace or not record_path(arguments.root, session, binding.binding_id, binding.binding_version).exists():
             evaluate_one(run, binding, arguments, None)
@@ -302,6 +311,7 @@ def main(argv: Sequence[str] | None = None, *, binding: Any = None,
     parser.add_argument('--format', choices=('json', 'markdown'), default='json')
     parser.add_argument('--binding', help='evaluate-run, evaluate-runs, evaluate-lineage: game binding name')
     parser.add_argument('--root', type=Path, help='evaluate-run, evaluate-runs, evaluate-lineage: evaluation record root, e.g. .runtime/evaluations')
+    parser.add_argument('--historical', action='store_true', help='Read an indexed sealed historical run')
     parser.add_argument('--memory', type=Path, help='evaluate-run: current player-journal/1 store if the manifest does not name it')
     parser.add_argument('--memory-dir', type=Path, help='evaluate-runs: directory of player-memory-<run>.sqlite3 stores')
     parser.add_argument('--replace', action='store_true', help='evaluate-run, evaluate-runs, evaluate-lineage: rewrite an existing record for these versions')
@@ -333,6 +343,8 @@ def main(argv: Sequence[str] | None = None, *, binding: Any = None,
             parser.error('evaluate-lineage requires admission run directories in order, --root and --binding')
         if arguments.arm is not None or arguments.memory is not None:
             parser.error('evaluate-lineage takes no --arm or --memory; each admission names its memory store and labels')
+    if arguments.historical and arguments.command not in ('evaluate-run', 'evaluate-runs', 'evaluate-lineage'):
+        parser.error('--historical is supported for evaluate-run, evaluate-runs and evaluate-lineage only')
     if arguments.command != 'evaluate-runs' and arguments.memory_dir is not None:
         parser.error('--memory-dir is supported for evaluate-runs only')
     if arguments.command == 'evaluate-compare' and (arguments.horizon is None or not arguments.horizon > 0):
