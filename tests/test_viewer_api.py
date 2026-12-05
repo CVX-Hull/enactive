@@ -268,6 +268,38 @@ def test_curator_drafts_refuse_symlinks_and_non_directories(tmp_path):
     unreadable()
 
 
+@pytest.mark.parametrize('case', ['duplicate key', 'line separators in a diagnostic', 'blank and CRLF rows'])
+def test_the_viewer_and_the_gate_decode_the_same_journal_bytes_alike(tmp_path, case):
+    """Pass 4 R3 #12: the viewer reads `gate.jsonl` exactly as the gate does: rows end at `\\n` only, blank rows are
+    skipped, and each row is strict JSON. A duplicate key is refused by both; U+2028 and U+2029 inside a diagnostic
+    are text to both, never row ends."""
+    from types import SimpleNamespace
+
+    from harness.curator.gate import journal_since
+    from harness.curator.knowledge import KnowledgeError
+    from harness.viewer import curator
+
+    row = dict(schema='curator-gate/3', operation='submission', operation_id='a' * 32, status='rejected',
+               base_version='v1', restored_from=None, version=None, submission='submission', session='receipt',
+               from_drafts=[], diagnostics=['first second third'], restore=None)
+    encoded = json.dumps(row, ensure_ascii=False).encode()
+    plain = json.dumps(dict(row, diagnostics=['plain'])).encode()
+    data = {'duplicate key': plain.replace(b'{', b'{"status":"rejected",', 1) + b'\n',
+            'line separators in a diagnostic': encoded + b'\n' + encoded + b'\n',
+            'blank and CRLF rows': encoded + b'\r\n\n  \n' + encoded + b'\n'}[case]
+    (tmp_path / 'gate.jsonl').write_bytes(data)
+    status, _, items = curator.read(tmp_path / 'gate.jsonl')
+    if case == 'duplicate key':
+        with pytest.raises(KnowledgeError):
+            journal_since(SimpleNamespace(state=tmp_path), 0, 0)
+        assert (status, items) == ('malformed', [])
+        return
+    _, number, rows = journal_since(SimpleNamespace(state=tmp_path), 0, 0)
+    assert (number, rows) == (2, [row, row])
+    assert status == 'available' and [item['index'] for item in items] == [0, 1]
+    assert [item['diagnostics'] for item in items] == [[row['diagnostics'][0]]] * 2
+
+
 def test_gate_results_and_session_verdicts_project_bounded_draft_ids(tmp_path):
     result = dict(schema='curator-gate/3', operation='submission', operation_id='a' * 32, status='published',
                   base_version='v1', restored_from=None, version='v2', submission='submission', session='receipt',
@@ -3856,7 +3888,7 @@ def test_working_state_lifecycle_snapshots_respect_response_byte_budget(tmp_path
     for pos, item in enumerate(body['snapshots']):
         if item['diff_from_previous'] is not None:
             assert 0 <= item['diff_from_previous']['from_index'] < pos
-    assert body['actors'] == dict(total=48, shown=48, previous=None, next=None)
+    assert body['actors'] == dict(total=48, shown=48, omitted=0, previous=None, next=None)
     # Actors page by ordinal: a page reads only its own actors' Boards, and names the cursors before and after it.
     from harness.viewer import working_state
     reads = []
@@ -3867,10 +3899,80 @@ def test_working_state_lifecycle_snapshots_respect_response_byte_budget(tmp_path
         assert reads == [f'actor-{n}' for n in range(41, 46)]
     finally:
         working_state.actor_board_input = original
-    assert page['actors'] == dict(total=48, shown=5, previous=40, next=45)
+    assert page['actors'] == dict(total=48, shown=5, omitted=40, previous=40, next=45)
     assert {row['actor_index'] for row in page['snapshots'] if row['actor_index'] is not None} == {41, 42, 43, 44, 45}
     newest = client.get('/api/view/run/many/working-state?actor_limit=3').json()['actors']
-    assert newest == dict(total=48, shown=3, previous=45, next=None)
+    assert newest == dict(total=48, shown=3, omitted=45, previous=45, next=None)
+
+
+def test_the_union_page_reads_each_actors_positions_from_its_own_list():
+    """Pass 4 R3 #9: each merged tail reads its own actor's positions, never the last list's."""
+    from harness.viewer.working_state import _union_page
+
+    assert _union_page([[0], [1]], 0, 2, 2) == [0, 1]
+    assert _union_page([[0, 1], [2]], 0, 3, 3) == [0, 1, 2]
+    assert _union_page([[2], [0, 1], [3, 5], [4]], 1, 4, 6) == [1, 2, 3, 4]
+
+
+def _multi_actor_board_run(tmp_path):
+    """Three actors in order: the first records Board commits v1 and v2, the second v3, the newest none yet."""
+    from tools.player_working_state import empty_working_state, serialize_working_state
+
+    directory, root = tmp_path / 'multi' / 'runs' / 'multi', tmp_path / 'multi' / 'root'
+    opening = serialize_working_state(empty_working_state())
+    start_sha = hashlib.sha256(opening).hexdigest()
+    run = Run(directory)
+    records, actors, parent, ordinal = {}, [], None, 0
+    for idx, count in enumerate((2, 1, 0), start=1):
+        actor = run.actor()
+        actors.append(actor)
+        run.step(actor, 'input', [key('j')], F('in_play', 3600 + idx, fill=idx))
+        for _ in range(count):
+            ordinal += 1
+            records[ordinal], fields = commit_record(actor, ordinal, _live_board(ordinal), parent=parent,
+                                                     request=f'request-{ordinal}')
+            parent = fields['commit_sha256']
+            run.host[actor].append(run.event(actor, 'working-state-commit', BASE + 10 * idx + ordinal, **fields))
+    run.finish(files={'working-state.json': start_sha})
+    (directory / 'working-state.json').write_bytes(opening)
+    for idx, actor in enumerate(actors, start=1):
+        target = directory / 'actors' / f'actor-{idx}'
+        (target / 'working-state.json').write_bytes(opening)
+        (target / 'frozen.json').write_text(json.dumps(dict(schema='player-host-inputs/7', actor_id=actor, session=SESSION,
+            files={'working-state.json': start_sha})))
+    (directory / 'working-state-commits').mkdir()
+    for version, record in records.items():
+        (directory / 'working-state-commits' / f'v{version}.json').write_bytes(record)
+    evaluate(directory, FakeBinding(), root, created_wall=1.0)
+    return TestClient(create_app(Catalog(root, (directory.parent,), data_dir=data_directory(tmp_path / 'multi')))), actors
+
+
+def test_board_commit_pages_span_several_actors_in_recorded_order(tmp_path):
+    """Pass 4 R3 #9: a commit page whose positions belong to more than one actor lists each actor's own commits."""
+    client, actors = _multi_actor_board_run(tmp_path)
+    url = '/api/view/run/multi/working-state'
+    every = client.get(url).json()['commits']
+    assert [(row['actor'], row['version'], row['status']) for row in every['statuses']] == [
+        (actors[0], 1, 'verified'), (actors[0], 2, 'verified'), (actors[1], 3, 'verified')]
+    spanning = client.get(f'{url}?commit_after=1&commit_limit=2').json()
+    assert [(row['actor'], row['version']) for row in spanning['commits']['statuses']] == [(actors[0], 2), (actors[1], 3)]
+    assert [row['commit']['version'] for row in spanning['snapshots'] if row['source'] == 'commit'] == [2, 3]
+    assert (spanning['commits']['previous'], spanning['commits']['next']) == (0, None)
+
+
+def test_a_page_that_omits_earlier_actors_says_so_and_the_playheads_board_is_found_before_it(tmp_path):
+    """Pass 4 R3 #9: when actor paging leaves out the earlier actors that recorded the commits, the newest page shows
+    no commit and omits none of its own, so it states the omitted actors; `before_wall` then reaches the Board."""
+    client, actors = _multi_actor_board_run(tmp_path)
+    url = '/api/view/run/multi/working-state'
+    newest = client.get(f'{url}?actor_limit=1').json()
+    assert newest['actors'] == dict(total=3, shown=1, omitted=2, previous=2, next=None)
+    assert (newest['commits']['total'], newest['commits']['omitted']) == (0, 0)
+    assert not [row for row in newest['snapshots'] if row['source'] == 'commit']
+    at = client.get(f'{url}?before_wall={BASE + 12.5}&actor_limit=1').json()
+    assert at['actors']['omitted'] == 0
+    assert [row['commit']['version'] for row in at['snapshots'] if row['source'] == 'commit'][-1] == 2
+    assert {row['actor'] for row in at['commits']['statuses']} == {actors[0]}
 
 
 def test_working_state_successor_opening_uses_recorded_actor_start_after_recovery(tmp_path):

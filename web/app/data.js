@@ -209,19 +209,42 @@ async function pollAmendments(run, token, target) {
     if (body.next === null || body.next === undefined) return;
   }
 }
+/** A navigation page read before amendments the window has already applied would show an evicted frame as retained
+ *  again, though eviction is terminal. Bring the page's steps up to the window's amendment number before they are
+ *  installed: the amendments after the page's own `amended_through` are read and applied to it, until it has caught up
+ *  with the window (which a poll may advance meanwhile). `install(items)` then runs in the same turn as that last check,
+ *  unless the navigation was superseded (`wg`) or the run changed meanwhile; returns whether it ran. */
+async function installAmended(run, token, wg, body, install) {
+  let items = body.items || [], after = Number.isInteger(body.amended_through) ? body.amended_through : 0;
+  while (after < store.amendedThrough) {
+    const amendments = await viewerGet(runPath(run, `frame-amendments?after=${after}&limit=${LIMIT}`));
+    if (token !== generation || wg !== windowGen) return false;
+    const changed = new Map((amendments.items || []).map(item => [item.seq, item.frame_availability]));
+    if (changed.size) items = items.map(s => (changed.has(s.seq) ? {...s, frame_availability: changed.get(s.seq)} : s));
+    const next = amendments.next ?? amendments.amended_through ?? after;
+    if (!(next > after)) break;
+    after = next;
+  }
+  install(items);
+  return true;
+}
 /** Read the page before or after the window, keeping at most STEP_WINDOW steps. Returns whether any step was added. */
 export async function extendWindow(direction) {
   const run = store.runId, token = generation, wg = navigate();
   if (!run || !store.steps.length) return false;
   const body = await viewerGet(runPath(run, direction < 0 ? `steps?before=${firstSeq()}&limit=${LIMIT}` : `steps?after=${lastSeq()}&limit=${LIMIT}`));
   if (token !== generation || wg !== windowGen || !(body.items || []).length) return false;
-  const known = new Set(store.steps.map(s => s.seq));
-  const fresh = body.items.filter(s => !known.has(s.seq));
-  if (!fresh.length) return false;
-  const joined = direction < 0 ? fresh.concat(store.steps) : store.steps.concat(fresh);
-  const trimmed = joined.length <= STEP_WINDOW ? joined : direction < 0 ? joined.slice(0, STEP_WINDOW) : joined.slice(joined.length - STEP_WINDOW);
-  set({steps: trimmed, stepsExtent: extentOf(body)});
-  return true;
+  let added = false;
+  await installAmended(run, token, wg, body, items => {
+    const known = new Set(store.steps.map(s => s.seq));
+    const fresh = items.filter(s => !known.has(s.seq));
+    if (!fresh.length) return;
+    const joined = direction < 0 ? fresh.concat(store.steps) : store.steps.concat(fresh);
+    const trimmed = joined.length <= STEP_WINDOW ? joined : direction < 0 ? joined.slice(0, STEP_WINDOW) : joined.slice(joined.length - STEP_WINDOW);
+    set({steps: trimmed, stepsExtent: extentOf(body)});
+    added = true;
+  });
+  return added;
 }
 /** Make the window hold `seq` (a jump into history), reading the page around it when it is outside. */
 async function ensureSeq(seq) {
@@ -230,7 +253,7 @@ async function ensureSeq(seq) {
   const wg = navigate();
   const body = await viewerGet(runPath(run, `steps?after=${Math.max(0, seq - LIMIT / 2 - 1)}&limit=${LIMIT}`));
   if (token !== generation || wg !== windowGen || !(body.items || []).length) return;
-  set({steps: body.items, stepsExtent: extentOf(body)});
+  await installAmended(run, token, wg, body, items => set({steps: items, stepsExtent: extentOf(body)}));
 }
 /** Make the window hold the step that recorded `sourceId`, and return that step (null when the record has none). */
 export async function stepOfSource(sourceId) {
@@ -244,8 +267,9 @@ export async function stepOfSource(sourceId) {
     throw error;
   }
   if (token !== generation || wg !== windowGen || !(body.items || []).length) return null;
-  set({steps: body.items, stepsExtent: extentOf(body)});
-  return body.items.find(s => s.source_id === sourceId) || null;
+  let installed = null;
+  if (!await installAmended(run, token, wg, body, items => { installed = items; set({steps: items, stepsExtent: extentOf(body)}); })) return null;
+  return installed.find(s => s.source_id === sourceId) || null;
 }
 
 async function pollRunOnce(run, token) {

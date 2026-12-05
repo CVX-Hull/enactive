@@ -537,6 +537,51 @@ def test_post_tag_lookup_failure_keeps_an_unresolved_result(tmp_path, monkeypatc
     assert git(repo, 'rev-parse', 'HEAD').strip() == git(repo, 'rev-parse', 'v2').strip()
 
 
+@pytest.mark.parametrize('next_writer', ['restore', 'submission'])
+def test_an_unknown_restore_row_holding_its_tagged_sequence_lets_later_writers_publish(tmp_path, monkeypatch, next_writer):
+    """Pass 4 R3 #11: a restore whose tag lookup failed after tagging journals `unknown` with `version: null` at its
+    allocated sequence. That row is the tag's own row: recovery matches it at its recorded `seq` and appends
+    nothing, so the next publication and the next restore are accepted and every sequence stays distinct."""
+    from harness.curator.gate import tagged_restore
+
+    repo = seeded(tmp_path)
+    original = knowledge._git
+    tagged = False
+
+    def uncertain_tag(path, *args):
+        nonlocal tagged
+        if tagged and args == ('tag', '--list', 'v*'):
+            raise KnowledgeError('temporarily unavailable tag lookup')
+        value = original(path, *args)
+        if args == ('tag', 'v2'):
+            tagged = True
+            raise KnowledgeError('tag command reported late failure')
+        return value
+
+    monkeypatch.setattr(knowledge, '_git', uncertain_tag)
+    first = restore(repo, expected_base='v1', target='v0')
+    monkeypatch.undo()
+    assert first['status'] == 'unknown' and first['version'] is None and repo.published() == 'v2'
+    unknown = gate_journal(repo)[-1]
+    assert unknown['status'] == 'unknown' and unknown['version'] is None and unknown['restore'] == first['restore']
+    assert tagged_restore(knowledge._git(repo.path, 'show', '-s', '--format=%B', 'refs/tags/v2'))[1] == first['restore']
+    if next_writer == 'submission':
+        published = run(repo, submission(tmp_path, [dict(op='add_fact', fact=fact('after-unknown'))], name='after',
+                                         base_version='v2'))
+        assert published['status'] == 'published' and published['version'] == 'v3'
+        base = 'v3'
+    else:
+        base = 'v2'
+    second = restore(repo, expected_base=base, target='v1')
+    assert second['status'] == 'published'
+    rows = gate_journal(repo)
+    assert not any(row['diagnostics'] == ['recovered from the tagged restore commit'] for row in rows)
+    restores = [row for row in rows if row['operation'] == 'restore' and row['restore'] is not None]
+    assert [row['status'] for row in restores] == ['unknown', 'published']
+    assert [row['restore']['seq'] for row in restores] == [rows.index(row) + 1 for row in restores]
+    assert restores[0]['restore']['seq'] < second['restore']['seq']
+
+
 def test_restore_refuses_a_record_absent_from_its_claimed_publication(tmp_path):
     repo = seeded(tmp_path)
     record = dict(repo.records()[0], published_in='v0')

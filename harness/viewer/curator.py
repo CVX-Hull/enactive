@@ -12,6 +12,7 @@ import re
 import stat
 
 from harness.evaluation.core.sources import MAX_JSON_FILE_BYTES
+from harness.jsonio import strict_loads
 from harness.trace.sidecar import ManifestError, validate
 from harness.watch_terminal import MAX_SAFE_INT
 from .catalog import ID_LIMIT, LIST_LIMIT, TEXT_LIMIT, ViewError
@@ -203,7 +204,9 @@ def read(path):
     if not data.endswith(b'\n'):
         return 'malformed', snapshot, []
     try:
-        rows = [json.loads(line) for line in data.decode('utf-8').splitlines()]
+        # The gate's own decoding (`harness.curator.gate.journal_since`): rows end at `\n` only, blank rows are
+        # skipped, and each row is strict JSON, so a duplicate key is refused and U+2028 inside a string is text.
+        rows = [strict_loads(line) for line in data.split(b'\n') if line.strip()]
     except (ValueError, UnicodeError, RecursionError):
         return 'malformed', snapshot, []
     if not all(valid(row, number) for number, row in enumerate(rows, 1)):

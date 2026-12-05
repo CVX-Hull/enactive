@@ -1871,6 +1871,54 @@ def test_a_long_tentative_identity_branch_settles_a_bounded_part_per_live_pass(t
     run.store.close()
 
 
+def test_idle_reconciliation_passes_keep_the_counts_and_coverage_they_amend(tmp_path):
+    """Pass 4 R3 #8: an idle live pass that settles part of a queued branch amends clocks, so the clock count and
+    the clock reader's coverage change. It saves them with its frontier, so the next pass reloads them and the
+    settled record's metrics equal a full sealed pass's."""
+    branch = 600                       # settles over one advancing pass and at least two idle ones
+    run = Run(tmp_path / 'run')
+    a = run.actor()
+    for index in range(3):
+        run.step(a, 'input', [key('j')], F('in_play', 50000 + 60 * index, identity=1, fill=index % 3))
+    run.step(a, 'input', [key('j')], F('in_play', 3600, identity=2, fill=0))     # seen once, last of its page
+    run.finish(close=False)
+    root = tmp_path / 'root'
+    path = evaluate(run.directory, FakeBinding(), root, created_wall=1.0, state='live')
+    for index in range(1, branch + 1):
+        run.step(a, 'input', [key('j')], F('in_play', 3600 + 60 * index, identity=0, fill=index % 3))
+    run.step(a, 'input', [key('j')], F('in_play', 3600 + 60 * (branch + 1), identity=2, fill=1))   # confirmed
+    run.finish(close=False)
+    idle = 0
+    for _ in range(10):
+        before = dump(path)['meta']['last_seq']
+        evaluate(run.directory, FakeBinding(), root, after_seq=before, created_wall=1.0, state='live')
+        idle += dump(path)['meta']['last_seq'] == before
+        connection = open_readonly(path)
+        try:
+            queued = connection.execute('SELECT COUNT(*) FROM live_clock_alternatives').fetchone()[0]
+        finally:
+            connection.close()
+        if dump(path)['meta']['last_seq'] == branch + 5 and not queued:
+            break
+    assert idle >= 2
+    live = dump(path)
+    full = dump(evaluate(run.directory, FakeBinding(), tmp_path / 'full', created_wall=1.0))
+
+    def rounded(value):   # running sums and a full pass's sums differ in the last float bits only
+        if isinstance(value, float):
+            return round(value, 9)
+        if isinstance(value, dict):
+            return {k: rounded(v) for k, v in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [rounded(v) for v in value]
+        return value
+
+    metrics = lambda record: {key: rounded(dataclasses.asdict(row)) for key, row in record['metrics'].items()}
+    assert metrics(live) == metrics(full)
+    assert ('reader.coverage', 'core.game_time') in live['metrics']
+    run.store.close()
+
+
 def write_terminal(directory: Path, outcome: str, *, reason: str | None = None, receipt: bool = True,
                    session: str = SESSION) -> None:
     """The supervisor's `campaign-watch-terminal/5` and the `campaign-receipt/9` it binds."""

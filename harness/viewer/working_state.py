@@ -127,6 +127,12 @@ def _count_through(lists, value):
     return sum(bisect_right(positions, value) for positions in lists)
 
 
+def _tail(positions, first):
+    """The positions of one ascending list from index `first` on, read lazily from that list alone."""
+    for index in range(first, len(positions)):
+        yield positions[index]
+
+
 def _union_page(lists, start, limit, size):
     """Positions `start` to `start + limit` of the union of the ascending, disjoint position `lists` (each below `size`),
     in order: the first is found by a binary search over position values (`O(len(lists) · log² size)`), then at most
@@ -138,8 +144,7 @@ def _union_page(lists, start, limit, size):
             hi = mid
         else:
             lo = mid + 1
-    tails = [(positions[i] for i in range(bisect_left(positions, lo), len(positions))) for positions in lists]
-    return list(islice(heapq.merge(*tails), limit))
+    return list(islice(heapq.merge(*(_tail(positions, bisect_left(positions, lo)) for positions in lists)), limit))
 
 
 def snapshots(info, *, commit_after=None, commit_limit=COMMIT_SNAPSHOT_LIMIT, actor_after=None, actor_limit=ACTOR_LIMIT,
@@ -153,7 +158,7 @@ def snapshots(info, *, commit_after=None, commit_limit=COMMIT_SNAPSHOT_LIMIT, ac
     playhead wherever it is in the run. Only the commits and Boards of the requested page are read and verified, so a
     poll costs the page, not the run's history; the recorded commit marks themselves are the bounded index."""
     result = dict(available=False, snapshots=[], snapshots_omitted=0, intermediate_commits_without_bytes=None,
-        actors=dict(total=0, shown=0, previous=None, next=None),
+        actors=dict(total=0, shown=0, omitted=0, previous=None, next=None),
         commits=dict(total=0, shown=0, omitted=0, statuses=[], statuses_omitted=0, previous=None, next=None))
     if info.run_dir is None:
         return result
@@ -183,11 +188,13 @@ def snapshots(info, *, commit_after=None, commit_limit=COMMIT_SNAPSHOT_LIMIT, ac
         if ordinal is None:
             actor_after = 0
     if actor_after is None:
-        window = ordered[-actor_limit:]
+        first = max(0, len(ordered) - actor_limit)
     else:
-        window = [row for row in ordered if row[2] > actor_after][:actor_limit]
+        first = next((number for number, row in enumerate(ordered) if row[2] > actor_after), len(ordered))
+    window = ordered[first:first + actor_limit]
     shown_actors = {actor for _, actor, _ in window}
-    actor_page = dict(total=len(ordered), shown=len(window),
+    # `omitted`: the earlier actors this page leaves out, whose commits and Boards precede every shown one.
+    actor_page = dict(total=len(ordered), shown=len(window), omitted=first,
                       previous=None if not window or window[0] is ordered[0] else window[0][2] - 1,
                       next=window[-1][2] if window and window[-1] is not ordered[-1] else None)
 

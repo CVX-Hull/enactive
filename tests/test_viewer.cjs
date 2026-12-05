@@ -510,6 +510,45 @@ test('a scrubbed frame shows the Board recorded at or before it, and a frame bef
   } finally { await zeroSnapshotsPage.close(); }
 });
 
+test('a scrubbed frame reads the Board from an earlier page when the newest page left the earlier actors out', {timeout: 45000}, async () => {
+  // Pass 4 R3 #9: the newest Board page shows only the newest actor, whose opening is untimed and who has no commit, so
+  // it omits no commit of its own; it states the earlier actors it left out. A scrubbed frame then reads the
+  // `before_wall` page, whose snapshots carry `wall_time`, and shows the commit recorded at or before it.
+  const page = await openPage(`${fx.url}#watch`);
+  const earlier = [];
+  try {
+    const board = (fields) => ({schema: 'player-working-state/1', cut_count: 0, nodes: [], tombstones: [], diff_from_previous: null,
+      sealed_at: null, commit: null, ...fields});
+    await page.setRequestInterception(true);
+    page.on('request', req => {
+      const url = new URL(req.url());
+      if (!url.pathname.endsWith('/working-state')) return req.continue();
+      const before = url.searchParams.get('before_wall');
+      if (before !== null) earlier.push(Number(before));
+      const sha = (before === null ? 'c' : 'd').repeat(64);
+      const snapshots = before === null
+        ? [board({source: 'actor-opening', actor: 'a3', actor_index: 3, wall_time: null, version: 7, situation: 'Newest actor opening.',
+          working_state_sha256: sha})]
+        : [board({source: 'commit', actor: 'a1', actor_index: 1, sealed_at: 'cut', wall_time: 1, version: 2, cut_count: 1,
+          situation: 'Earlier actor Board.', working_state_sha256: sha,
+          commit: {version: 2, cause: 'cut', digest: sha, verification: 'verified', wall_time: 1}})];
+      return req.respond({status: 200, contentType: 'application/json', body: JSON.stringify({
+        schema: 'spectator-view/8', available: true, snapshots, snapshots_omitted: 0, intermediate_commits_without_bytes: 0,
+        actors: before === null ? {total: 3, shown: 1, omitted: 2, previous: 2, next: null} : {total: 3, shown: 1, omitted: 0, previous: null, next: 1},
+        commits: {total: before === null ? 0 : 2, shown: before === null ? 0 : 1, omitted: 0, statuses: [], statuses_omitted: 0,
+          previous: null, next: null}})});
+    });
+    await page.reload();
+    await S.ready(page);
+    await scrub(page, 25);
+    await click(page, '#working-state-dock > .disclosure > summary');
+    await S.until(page, () => /Earlier actor Board\./.test(document.querySelector('.board-situation')?.innerText || ''));
+    assert.ok(earlier.length > 0, 'the earlier page was read');
+    assert.equal(await page.$eval('[data-board-source]', node => node.getAttribute('data-board-source')), 'commit');
+    assert.deepEqual(page.problems, []);
+  } finally { await page.close(); }
+});
+
 test('Strategic Board snapshots, reflection details and closed request context work on a phone', {timeout: 45000}, async () => {
   const page = await openPage(`${fx.url}#watch`, {width: 390, height: 800, mobile: true});
   const checkOverflow = async () => assert.equal(await S.overflow(page), 0);
@@ -1826,6 +1865,69 @@ test('Watch holds a bounded step window of a long run, pages across its edges, a
     await scrub(page, 60);
     await S.until(page, () => document.getElementById('feed-unavailable')?.dataset.availability === 'evicted');
     assert.ok(!frames.slice(before).includes(`${session}-60`), 'the evicted frame was not requested after its amendment');
+    assert.deepEqual(page.problems, []);
+  } finally { await page.close(); }
+});
+
+test('A delayed jump page read before an applied eviction never shows that frame as retained again (#1191)', {timeout: 60000}, async () => {
+  // Pass 4 R3 #7: the jump's page is read while step 60's frame is retained and held; meanwhile the frame is evicted
+  // and a poll applies that amendment to the window. The page then lands stating the older `amended_through`: it is
+  // brought up to the window's amendment number before it is installed, so step 60 stays evicted.
+  const png = fs.readFileSync(path.join(__dirname, 'fixtures/spectator/frame.png'));
+  const total = 3000;
+  let amended = 0, evictedSeq = null, holdJump = null, releaseJump, jumpRead = false;
+  const page = await openPage(`${fx.url}#watch`, {width: 1440});
+  try {
+    await S.ready(page);
+    const session = await page.evaluate(async () => (await import('/app/data.js')).store.runId);
+    const step = seq => ({seq, decision: seq, wall: 1793940000 + seq, kind: 'input', mode: 'in_play', game_time: null, source_id: `${session}-${seq}`,
+      frame_changed: true, dollars: 0, keys: ['key:j'], frame_availability: seq === evictedSeq ? 'evicted' : 'retained'});
+    await page.setRequestInterception(true);
+    page.on('request', async request => {
+      const url = new URL(request.url());
+      if (!url.pathname.startsWith(`/api/view/run/${session}/`)) return request.continue();
+      const tail = url.pathname.slice(`/api/view/run/${session}/`.length), q = url.searchParams;
+      const reply = body => request.respond({status: 200, contentType: 'application/json', body: JSON.stringify({schema: 'spectator-view/8', ...body})});
+      if (tail === 'summary') {
+        const body = await (await fetch(request.url())).json();
+        return request.respond({status: 200, contentType: 'application/json', body: JSON.stringify({...body, latest_step_seq: total, started_wall: 1793940001})});
+      }
+      if (tail === 'steps') {
+        const limit = Number(q.get('limit') || 100);
+        let first, last;
+        if (q.get('before')) { last = Math.min(total, Number(q.get('before')) - 1); first = Math.max(1, last - limit + 1); }
+        else { first = Number(q.get('after') || 0) + 1; last = Math.min(total, first + limit - 1); }
+        const items = [];
+        for (let seq = first; seq <= last; seq++) items.push(step(seq));
+        const body = {items, limit, next: last < total && items.length ? last : null, previous: first > 1 && items.length ? first : null,
+          first_seq: 1, last_seq: total, total, amended_through: amended};        // read now, answered later when held
+        if (holdJump && !q.get('before') && first < 1000) { jumpRead = true; await holdJump; }
+        return reply(body);
+      }
+      if (tail.startsWith('frame-amendments')) {
+        const after = Number(q.get('after') || 0);
+        return reply({items: amended > after ? [{amended, seq: evictedSeq, source_id: `${session}-${evictedSeq}`, frame_availability: 'evicted'}] : [],
+          limit: 500, amended_through: amended, next: null});
+      }
+      if (/^frame\//.test(tail)) return request.respond({status: 200, contentType: 'image/png', body: png});
+      return request.continue();
+    });
+    await page.evaluate(async () => { const d = await import('/app/data.js'); d.set({steps: [], stepsExtent: null}); });
+    await S.until(page, async () => { const {store} = await import('/app/data.js'); return store.steps.at(-1)?.seq === 3000; });
+    holdJump = new Promise(resolve => { releaseJump = resolve; });
+    await page.evaluate(async () => { (await import('/app/data.js')).setCursorSeq(60); });
+    for (let wait = 0; !jumpRead && wait < 100; wait++) await new Promise(resolve => setTimeout(resolve, 50));
+    assert.ok(jumpRead, 'the jump page was read before the eviction');
+    evictedSeq = 60; amended = 1;
+    await S.until(page, async () => (await import('/app/data.js')).store.amendedThrough === 1, null, 15000);
+    releaseJump();
+    holdJump = null;
+    await S.until(page, async () => { const {store} = await import('/app/data.js'); return store.steps[0]?.seq <= 60 && store.steps.at(-1)?.seq >= 60; });
+    const availability = () => page.evaluate(async () => (await import('/app/data.js')).store.steps.find(s => s.seq === 60)?.frame_availability);
+    assert.equal(await availability(), 'evicted');
+    await S.until(page, () => document.getElementById('feed-unavailable')?.dataset.availability === 'evicted', null, 15000);
+    await new Promise(resolve => setTimeout(resolve, 2500));         // later polls keep it evicted
+    assert.equal(await availability(), 'evicted');
     assert.deepEqual(page.problems, []);
   } finally { await page.close(); }
 });

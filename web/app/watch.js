@@ -361,14 +361,17 @@ function WorkingStateDock({displayed}) {
     : framed ? {seq: framed.seq, wall: framed.wall} : null;
   const seq = live ? null : frame?.seq ?? null;
   // Keep the latest Board page mounted so scrubbing never collapses the dock; fetch an older `before_wall` page only
-  // when the focused commit or painted frame falls earlier than the loaded snapshots (or commits were omitted).
+  // when the Board at the focused commit or painted frame may lie before the loaded page: commits of the shown actors
+  // were omitted, or no timed loaded snapshot is at or before it while earlier actors were left out of the page or a
+  // timed snapshot exists at all (untimed opening snapshots place nothing in time).
   const latestBoard = useView(runPath(store.runId, 'working-state'), store.summary?.live ? 5000 : 0);
   const wantWall = typeof store.boardFocus?.wall === 'number' ? store.boardFocus.wall
     : !live && typeof frame?.wall === 'number' ? frame.wall : null;
   const latestSnaps = latestBoard.data?.snapshots || [];
+  const timed = latestSnaps.filter(s => typeof s.wall_time === 'number');
   const needEarlier = wantWall !== null && !!latestBoard.data?.available && (
     (latestBoard.data.commits?.omitted || 0) > 0
-    || (latestSnaps.length > 0 && latestSnaps.every(s => typeof s.wall === 'number' && s.wall > wantWall)));
+    || (!timed.some(s => s.wall_time <= wantWall) && ((latestBoard.data.actors?.omitted || 0) > 0 || timed.length > 0)));
   const earlierBoard = useView(needEarlier ? runPath(store.runId, `working-state?before_wall=${wantWall}`) : null, 0);
   const boardView = needEarlier && earlierBoard.data ? earlierBoard : latestBoard;
   const {state, change} = workingStateAt(seq, store.feed, store.summary, null, frame?.wall);

@@ -116,8 +116,11 @@ def tagged_restore(message: bytes) -> tuple[str | None, dict | None]:
 def _recovered_journal(repo: Repository) -> list[dict]:
     """The journal, with the newest tag's restore row appended first when a writer stopped between tagging that
     restore and appending its row. Called under the writer lock before every append, so at most the newest tag can
-    lack its row, and its recorded `seq`, the position it was allocated, is still the next journal position; any
-    other gap is incompatible state. The next restore therefore never reuses a tagged sequence."""
+    lack its row. The tag's recorded `seq` is the position its restore was allocated: when a row already holds
+    that position it must be this restore's own row (same operation and restore record, `published`, or
+    `unknown` when the writer could not confirm the tag), and when the position is vacant it is the next journal
+    position and the recovered row is appended there; any other state is incompatible. The next restore therefore
+    never reuses a tagged sequence."""
     rows = journal(repo)
     if not (repo.path / '.git').exists():
         return rows
@@ -127,12 +130,19 @@ def _recovered_journal(repo: Repository) -> list[dict]:
         return rows
     message = _git(repo.path, 'show', '-s', '--format=%B', f'refs/tags/{current}')
     target, record = tagged_restore(message)
-    if target is None or any(row['operation'] == 'restore' and row['version'] == current for row in rows):
+    if target is None:
         return rows
-    if record['seq'] != len(rows) + 1:
-        raise KnowledgeError(f'{current}: tagged restore sequence {record["seq"]} has no place in the gate journal; '
-                             'use fresh state')
     fields = dict(line.split(': ', 1) for line in message.decode().splitlines() if ': ' in line)
+    seq = record['seq']
+    if seq <= len(rows):
+        held = rows[seq - 1]
+        if (held['operation'] == 'restore' and held['status'] in ('published', 'unknown')
+                and held['operation_id'] == fields.get('operation') and held['restore'] == record
+                and held['version'] in (None, current)):
+            return rows
+    if seq != len(rows) + 1:
+        raise KnowledgeError(f'{current}: tagged restore sequence {seq} has no place in the gate journal; '
+                             'use fresh state')
     row = dict(schema=VERDICT, operation='restore', operation_id=fields.get('operation'), status='published',
                base_version=fields.get('base'), restored_from=target, version=current, submission=None, session=None,
                from_drafts=[], diagnostics=['recovered from the tagged restore commit'], restore=record)

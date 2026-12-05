@@ -82,8 +82,12 @@ class LiveTimeline:
                 self._alternative_clock(pending, sample, frame.game_time, following)
             self._milestones(sample, frame)
         self._preview_stall()
-        state['counts'] = dict(self.counts)
-        state['coverage'] = dict(self.coverage)
+        self._persist_aggregates()
+
+    def _persist_aggregates(self):
+        """Write the running counts and reader coverage into the frontier saved by this pass."""
+        self.state['counts'] = dict(self.counts)
+        self.state['coverage'] = dict(self.coverage)
 
     def _event(self, seq, kind, payload, *, end=None, source='reader', confidence=None, key=None):
         self.rows.event(key or f'timeline:{seq}:{kind}',
@@ -206,6 +210,7 @@ class LiveTimeline:
             self.state['reconcile'] = queue
         else:
             self.state.pop('reconcile', None)
+        self._persist_aggregates()  # an idle pass's amended clocks change the counts and coverage it saves
         return bool(queue)
 
     def _amend_clock(self, seq, revised):

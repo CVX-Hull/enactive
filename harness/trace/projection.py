@@ -32,6 +32,9 @@ The manifest records which optional journal was included and what the projection
 `received.txt`, `context.txt` as `guide.txt`, `player-final.txt` as `final.txt`). The private
 `operational-notes.json`, its rendered parts and every other manifest entry are never copied, and the
 guard also scans the output for the notes' own text, so a copy through any other channel fails closed.
+Private Notes phrases of any length are redacted from player-written prose (tool arguments, step input
+text, hints and the final report `final.txt`); the received prompt and guide are copied verbatim, and
+Notes text in them fails the guard.
 
 **Ordering and identity.** Operations are read and numbered by the store's canonical `operations.seq`
 (never a wall clock; a step's `seq` is that number), actors are the numeric `actor-<N>` directories,
@@ -66,6 +69,9 @@ PRIVATE_EVENTS = ('player-agenda', 'working-state-commit', 'working-state-reflec
 
 PACKAGE_LABELS = ('world', 'lineage')
 PUBLIC_ACTOR_FILES = (('prompt.txt', 'received.txt'), ('context.txt', 'guide.txt'), ('player-final.txt', 'final.txt'))
+#: Public actor files the player wrote: free prose, so private Notes phrases in them are redacted like any other
+#: prose. The other public files are inputs the harness gave the actor; Notes text there fails the guard closed.
+PLAYER_PROSE_FILES = frozenset(('final.txt',))
 NOTES_FILES = ('operational-notes.json',)
 NOTES_GUARD = 'private-notes-guard.json'  # guard input in the private staging directory only
 #: Fields whose values are free prose a player wrote, at any depth (a tool call's or hint's `text` and `intent`, a
@@ -378,13 +384,26 @@ def _prose_leak(value, pattern: re.Pattern, *, prose: bool = False) -> bool:
     return prose and isinstance(value, str) and pattern.search(value) is not None
 
 
+def _copy_prose(source: Path, dest: Path, pattern: re.Pattern | None) -> None:
+    """Copy a player-written plain-text file with every private Notes phrase, of any length, replaced in place."""
+    if source.is_symlink():
+        raise ProjectionError(f'{source}: symbolic link in sealed evidence')
+    text = source.read_text()
+    dest.write_text(text if pattern is None else pattern.sub(NOTES_REDACTED, text))
+
+
 def notes_guard(out: Path, pattern: re.Pattern | None) -> None:
     """Fail closed when any projected JSON document still carries private Notes text, of any length, in a prose
-    field. The byte guard covers long Notes text everywhere; this covers short Notes where prose is written."""
+    field, or any projected plain-text file (all prose) carries it anywhere. The byte guard covers long Notes text
+    everywhere; this covers short Notes where prose is written."""
     if pattern is None:
         return
-    for path in sorted(p for p in out.rglob('*') if p.is_file() and p.suffix in ('.json', '.jsonl')):
+    for path in sorted(p for p in out.rglob('*') if p.is_file() and p.suffix in ('.json', '.jsonl', '.txt')):
         text = path.read_text()
+        if path.suffix == '.txt':
+            if pattern.search(text):
+                raise ProjectionError(f'Secret guard: {path.relative_to(out)} carries private Notes text; nothing was projected')
+            continue
         documents = [json.loads(line) for line in text.splitlines() if line.strip()] if path.suffix == '.jsonl' else [
             json.loads(text)]
         if any(_prose_leak(document, pattern) for document in documents):
@@ -578,7 +597,10 @@ def _project_into(sessions: list[Path], out: Path, journal: Path | None, *, priv
             record_file(target/'tools.jsonl')
             for name, out_name in PUBLIC_ACTOR_FILES:
                 if (directory/name).is_file() or (directory/name).is_symlink():
-                    _copy(directory/name, target/out_name)
+                    if out_name in PLAYER_PROSE_FILES:
+                        _copy_prose(directory/name, target/out_name, pattern)
+                    else:
+                        _copy(directory/name, target/out_name)
                     record_file(target/out_name)
             actors.append(dict(directory=projected_name, actor_id=actor_id, steps=len(steps), frames=frames,
                                tool_calls=len(tools)))

@@ -923,6 +923,27 @@ def test_the_guard_fails_closed_if_a_short_note_reaches_unredacted_prose(tmp_pat
     assert no_output(tmp_path)
 
 
+def test_a_short_private_note_in_the_final_report_is_redacted_from_the_projected_text(tmp_path):
+    """Pass 4 R3 #1: plain-text public files are prose too. A short Note repeated in the player's final report is
+    redacted phrase by phrase, while public identifiers stay."""
+    session = short_note_session(tmp_path)
+    (session/'actors'/'actor-1'/'player-final.txt').write_text(
+        f'{SHORT_NOTE}. Then {SHORT_NOTE} again at {frame_id(1)}.\n')
+    out = tmp_path/'trace'
+    project([session], out)
+    assert SHORT_NOTE.encode() not in all_bytes(out)
+    assert (out/'s1'/'actor-1'/'final.txt').read_text() == (
+        f'[private Notes text removed]. Then [private Notes text removed] again at {frame_id(1)}.\n')
+
+
+def test_a_short_private_note_in_a_received_input_file_fails_closed(tmp_path):
+    session = short_note_session(tmp_path)
+    (session/'actors'/'actor-1'/'prompt.txt').write_text(f'Play. {SHORT_NOTE}.')   # harness inputs never carry Notes
+    with pytest.raises(ProjectionError, match='received.txt carries private Notes text'):
+        project([session], tmp_path/'trace')
+    assert no_output(tmp_path)
+
+
 def test_the_guard_fails_closed_if_the_notes_text_reaches_a_copied_public_file(tmp_path):
     session = make_long_session(tmp_path, steps=1, actors=('actor-1',))
     notes = json.dumps(dict(schema='operational-notes/2', records=[dict(guidance=NOTES_SENTINEL)]))

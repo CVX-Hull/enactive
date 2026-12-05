@@ -83,7 +83,7 @@ use the viewer JSON error envelope and the viewer's `no-store` and
 | `/api/view/run/<run>/working-state/events?after=&limit=` | Paginated commits and reflection outcomes and diagnostics in actor and trace order |
 | `/api/view/run/<run>/delivered-knowledge?version=&q=&scope=&kind=&needs_review=&after=&limit=` | The [knowledge versions exported for the player](#delivered-knowledge) and one version's articles and facts |
 | `/api/view/run/<run>/steps?after=&before=&source=&limit=` | Steps: `seq`, `decision`, `wall`, `kind`, `mode`, `game_time`, `source_id`, `frame_changed`, `dollars`, `keys`, `frame_availability`; the page also states the record's extent (`first_seq`, `last_seq`, `total`, kept in the record's metadata, never counted per page), `previous` and `amended_through`, all read in one read transaction of the record |
-| `/api/view/run/<run>/frame-amendments?after=&limit=` | Steps whose frame an eviction amended after amendment `after`, with `next` and `amended_through`, read in one read transaction of the record |
+| `/api/view/run/<run>/frame-amendments?after=&limit=` | Steps whose frame an eviction amended after amendment `after`, with `next` and `amended_through`, read in one read transaction of the record. Watch brings a step page whose `amended_through` is older than the amendments it has applied up to them before showing it, so an evicted frame never reads as retained again |
 | `/api/view/run/<run>/frame/<source_id>` | The [verified original PNG](#recorded-frames) (`image/png`) |
 | `/api/view/run/<run>/tools` | Per-tool aggregates (calls, p50 and p95 latency, refused, errors, result bytes) and transitions `[from, to, n]` |
 | `/api/view/run/<run>/calls?tool=&status=&after=&limit=` | Tool-call rows, each with the step it produced (and its frame) where one exists |
@@ -180,12 +180,18 @@ carries, or is null without a trace.
 The route reads one page: actors by ordinal (`actor_after`, `actor_limit`; by default
 the newest 64) and the commits of those actors in recorded order (`commit_after`,
 `commit_limit`; by default the newest 24), with `actors` and `commits` stating
-`previous` and `next` cursors. `before_wall` instead selects the page that ends at the
-last commit recorded at or before that wall clock, with the actors up to that commit's
-actor, so Watch reads the verified Board at its playhead, or at a focused commit,
-anywhere in the run; a wall before every commit selects no commit. The commit index is
-built once per host projection, and a page selects its commits from it without sorting
-the run's history. An invalid cursor or wall is `400`.
+`previous` and `next` cursors. `actors` also states `total`, `shown` and `omitted`, the
+earlier actors the page leaves out; their commits precede every shown one, so a page
+can omit no commit of its own while earlier Boards exist. `before_wall` instead selects
+the page that ends at the last commit recorded at or before that wall clock, with the
+actors up to that commit's actor, so Watch reads the verified Board at its playhead, or
+at a focused commit, anywhere in the run; a wall before every commit selects no commit.
+Watch reads that page whenever the Board it needs may precede the newest page: commits
+were omitted, or no loaded snapshot with a `wall_time` is at or before the wanted wall
+while earlier actors were left out or any loaded snapshot is timed (untimed opening
+snapshots place nothing in time). The commit index is built once per host projection,
+and a page selects its commits from it without sorting the run's history. An invalid
+cursor or wall is `400`.
 
 The full event history uses offset paging and exposes `items`, `next` and
 `total`. A reflection outcome or diagnostic keeps its own event row. When
@@ -286,18 +292,24 @@ packages, so the viewer reads only the file that `--sleep-consolidation FILE`
 `curator-boundary-grooming/2` receipts are rejected as `unsupported`. The receipt is
 shown only when the run's session ID equals `wake_segment.session`. `source_status`
 is `not_configured`, `available`, `other_run`, or why the file cannot be used
-(`missing`, `unreadable`, `too_large`, `empty`, `malformed` or `unsupported`). Only
-`available` carries bounded `sleep_id`, `disposition` (`published`, `abstained`,
-`rejected`, `failed`), `reason`, closed `wake_segment` identity, `provenance` digests
-(including `frozen_manifest_unchanged`), `tokens` (separate Wake foreground, reflection
-and curator totals with independent completeness flags `wake_usage_complete`,
-`wake_reflection_usage_complete` and `wake_curator_usage_complete`, Sleep
-attempt/retry/rejection totals, `sleep_usage_complete` and `RSI Tax`), offline
-`wake_error_density` (with `compaction_trigger_fired` suppressed
-whenever `complete` is false), and `spend` settlement state (`authorization_id`,
-`reservation_key`, `lane: "sleep"`, `settlement_state`, `spent_usd`, `spend_complete`).
-No filesystem path from the receipt is served, and ADR 008 read-only isolation and the
-4 MiB response cap apply.
+(`missing`, `unreadable`, `too_large`, `empty`, `malformed` or `unsupported`). The
+object always has the same fields: `source_status`, `sleep_id`, `disposition`,
+`reason`, `wake_segment`, `notes`, `pinned_inputs_sha256`, `tokens`, `started_wall`
+and `ended_wall`; every field but `source_status` is null unless it is `available`.
+When `available`, `disposition` is `published`, `abstained`, `rejected` or `failed`,
+`reason` is a bounded identifier or null, and `wake_segment` is the closed segment
+`{segment_id, session, op_seq_range, attempt_range}` (inclusive ranges; the attempt
+range may be empty). `notes` is `{base_sha256, cursor_before, published_sha256}`, and
+`pinned_inputs_sha256` is a digest or null. `tokens` holds the Wake foreground count
+`wake_foreground_tokens` with its flag `wake_usage_complete`, the Sleep counts
+`sleep_tokens`, `sleep_attempts`, `sleep_retries` and `sleep_rejections` with their
+flag `sleep_usage_complete`, and the RSI Tax bound `rsi_tax_budget_tokens` and
+`rsi_tax_limit_ratio`. `started_wall` and `ended_wall` are wall clocks, the end not
+before the start. A receipt refused before Sleep began (its launch claim was superseded
+or fenced) is `rejected` with a null `sleep_id`, null `tokens` and a null
+`notes.cursor_before`; every other receipt carries all three. A receipt that breaks
+any of these rules is `unsupported`. No filesystem path from the receipt is served,
+and ADR 008 read-only isolation and the 4 MiB response cap apply.
 
 ### Story feed
 

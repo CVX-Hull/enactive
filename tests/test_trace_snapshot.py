@@ -311,3 +311,56 @@ def test_a_pending_result_is_kept_and_the_later_terminal_collection_settles_the_
     parent.mkdir()
     log = (stage_window(model, run.directory, parent, 'actor-1', 4, 6).directory/'actors'/'actor-1'/'host.jsonl').read_text()
     assert '"r3"' not in log and 'op-4' in log      # the next window starts after the terminal collection
+
+
+def result_line(call: str, tool: str, operation: str, status: str) -> str:
+    return json.dumps(dict(type='tool-result', tool_call_id=call, tool=tool, wall_time='t', result=dict(
+        isError=False, content=[dict(type='text', text=json.dumps(dict(
+            schema='player-computer-result/1', operation_id=operation, status=status)))]))) + '\n'
+
+
+def answer_pending(run: Run, number: int) -> Path:
+    """The host has logged only a `pending` answer for `op-<number>`, though the custodian settled it."""
+    path = run.directory/'actors'/'actor-1'/'host.jsonl'
+    lines = path.read_text().splitlines(keepends=True)
+    index = lines.index(next(line for line in lines if f'"op-{number}' in line and 'tool-result' in line))
+    lines[index] = result_line(f'c{number}', 'computer_input', f'op-{number}', 'pending')
+    path.write_text(''.join(lines))
+    return path
+
+
+def collect(path: Path, number: int) -> None:
+    with path.open('a') as stream:
+        stream.write(json.dumps(dict(type='tool-start', tool_call_id=f'r{number}', tool='computer_result',
+                                     arguments=dict(operation_id=f'op-{number}'))) + '\n')
+        stream.write(result_line(f'r{number}', 'computer_result', f'op-{number}', 'completed'))
+
+
+def test_a_live_actors_run_stops_before_an_operation_answered_only_pending_until_its_terminal_collection(live):
+    """Pass 4 R3 #5: the custodian settled `op-4` before the host logged its terminal collection. A live actor's
+    run, so its window and the examined cursor, stops before `op-4`; once the terminal collection is logged (here
+    after the later operations' answers) the run reaches it and its window carries the terminal result."""
+    run, model, tmp_path = live
+    path = answer_pending(run, 4)
+    assert not model.actor_ended('actor-1')
+    assert [o['op_seq'] for o in model.next_run(0, 10)] == [1, 2, 3]
+    assert [o['op_seq'] for o in model.next_run(0, 10)] == [1, 2, 3]   # still pending: still deferred
+    collect(path, 4)
+    assert [o['op_seq'] for o in model.next_run(0, 10)] == [1, 2, 3, 4, 5, 6]
+    log = (stage(run, model, tmp_path, 1, 6).directory/'actors'/'actor-1'/'host.jsonl').read_text()
+    assert log.endswith(result_line('r4', 'computer_result', 'op-4', 'completed'))
+
+
+def test_an_ended_actors_pending_answer_is_the_final_evidence_its_window_includes(live):
+    """Pass 4 R3 #5: once the store is sealed the actor's log is complete, so an operation whose only answer is
+    `pending` is included, with that pending answer as its final available evidence."""
+    run, model, tmp_path = live
+    answer_pending(run, 6)
+    assert [o['op_seq'] for o in model.next_run(0, 10)] == [1, 2, 3, 4, 5]
+    run.store.seal_and_close()
+    poll(run.directory, model, closed_store=True)
+    assert model.actor_ended('actor-1')
+    assert [o['op_seq'] for o in model.next_run(0, 10)] == [1, 2, 3, 4, 5, 6]
+    log = (stage(run, model, tmp_path, 1, 6).directory/'actors'/'actor-1'/'host.jsonl').read_text()
+    assert log.endswith(result_line('c6', 'computer_input', 'op-6', 'pending'))
+    assert model.db.execute("SELECT terminal FROM host_answers WHERE actor='actor-1' AND op_seq=6").fetchone() == (0,)
