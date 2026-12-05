@@ -77,8 +77,6 @@ class NativeChannel:
             self._id_counter += 1
             return f'{self._id_counter:032x}'
 
-    next_native_id = allocate_id
-
     def _write(self, data: bytes, deadline: float, *, pause: bool = False) -> None:
         """Write one frame while holding the sender lock."""
         offset = 0

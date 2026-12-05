@@ -40,7 +40,7 @@ def begin(store, n, *, created=100):
     operation = dict(schema=OPERATION_SCHEMA, operation_id=f'{n:032x}', session=SESSION,
                      actor_id=ACTOR, kind='observe', created_wall=created, receipts=[], source=None,
                      storage=store.storage, reason='', handoff=None)
-    operation['seq'] = store.begin(operation, [], 0, deadline=500.)
+    operation['seq'] = store.begin(operation, [], deadline=500.)
     return operation
 
 
@@ -228,10 +228,10 @@ def test_retention_uses_sequence_and_protects_recent_unsettled_and_all_active_pi
 
     def measured(_):
         path = store.directory / 'sources' / (older_seq + '.png')
-        return store.wal_bytes() + (0 if path.exists() else 1)
+        return store.wal_bytes() + (0 if path.exists() else 2)
 
     report = store.evict_oldest_unpinned(200, free_bytes_fn=measured)
-    assert report['available_bytes'] == 1 and report['evicted_count'] == 1
+    assert report['available_bytes'] == 2 and report['evicted_count'] == 1 and report['finish_up_id'] is None
     assert store.source_status(older_seq)['state'] == 'evicted'
     assert store.source_status(older_wall)['state'] == 'retained'
     report = store.evict_oldest_unpinned(200, free_bytes_fn=lambda _: 0)
@@ -241,6 +241,30 @@ def test_retention_uses_sequence_and_protects_recent_unsettled_and_all_active_pi
     request = read_finish_up_request(store.directory, SESSION)
     assert request['schema'] == FINISH_UP_SCHEMA and request['cause'] == CAUSE_DISK_PRESSURE
     assert request['finish_up_id'] == report['finish_up_id']
+
+
+def test_pressure_between_floor_and_finish_evicts_before_requesting_finish_up(make_store):
+    store = make_store(floor_bytes=1, finish_bytes=len(PNG) + 1000)
+    operation = begin(store, 1)
+    identity = capture(store, operation, 1)
+    store.finish(dict(operation, status='completed'))
+    store.release_pin('latest_view', ACTOR)
+    path = store.source_status(identity)['path']
+
+    def measured(_):
+        return store.wal_bytes() + 10 + (0 if path.exists() else 10**9)
+
+    report = store.evict_oldest_unpinned(200, free_bytes_fn=measured)
+    assert report['evicted_count'] == 1 and report['finish_up_id'] is None
+    assert store.source_status(identity)['state'] == 'evicted'
+    assert read_finish_up_request(store.directory, SESSION) is None
+
+
+def test_exhausted_eviction_requests_finish_up_once_and_reuses_it(make_store):
+    store = make_store(floor_bytes=1, finish_bytes=100)
+    first = store.evict_oldest_unpinned(200, free_bytes_fn=lambda _: 50)['finish_up_id']
+    assert first == read_finish_up_request(store.directory, SESSION)['finish_up_id']
+    assert store.evict_oldest_unpinned(201, free_bytes_fn=lambda _: 50)['finish_up_id'] == first
 
 
 def test_study_flag_pins_pixels_permanently(make_store):

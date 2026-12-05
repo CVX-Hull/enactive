@@ -68,8 +68,10 @@ and normal application execution continue under backpressure.
 A busy response prevents further synthetic command events, while the bridge still
 consumes Pause and EOF. A new normal request waits until the prior receipt is fully
 handed to the socket. A duplicate ID permanently pauses without redispatch or a
-relabelled receipt. The bridge remembers up to 65,536 IDs and stops when that set
-cannot accept a new ID.
+relabelled receipt. IDs are canonical 32-lowercase-hex strings that must strictly
+increase (a 128-bit unsigned order). The bridge keeps only the highest ID seen, in
+constant space, so no capacity cap exists; a non-increasing ID is a protocol fault
+that permanently pauses.
 
 | Value | Closed fields |
 | --- | --- |
@@ -94,7 +96,8 @@ If the continuation bound expires after an event, the bridge latches Pause,
 neutralizes owned presses and ends with a partial result. The custodian ends both
 bounds at least 250 ms before its operation deadline and publishes nothing within
 that margin, including a post-input capture. Native emission ends before receipt
-collection does. The parent operation and run keep independent monotonic deadlines.
+collection does. The parent operation keeps its own monotonic deadline; no run
+deadline exists.
 Delivery confirms SDL event handoff. Application consumption and success require
 separate evidence. An emitted event cannot be reported as an undelivered rejection.
 Capture is the last actual default-renderer present, with original time/geometry.
@@ -126,16 +129,17 @@ Public input is 1..32 key/text/click/wait actions. Keys are printable ASCII or t
 named keys in the [shared schema](../../harness/computer/protocol.py).
 Uppercase ASCII letters and shifted US-ANSI punctuation imply Shift in addition
 to any listed modifiers. Text is 1..31 UTF-8 bytes without controls. Waits are
-0..2 s each and at most 15 s combined; one operation is at most 15 s and never
-exceeds the run deadline.
+0..2 s each and at most 15 s combined; one operation is at most 15 s.
 Wait delays the caller in wall time without sending an SDL input event; it is
 not an application command or settlement guarantee. Clicks use a source actually
 returned to that actor; keys/text need no source.
 Validate the complete sequence before its first effect. Partial/unknown delivery
 permanently stops new input; collection retains the original IDs, never repeats it.
 
-`computer-operation/2` has `schema,operation_id,session,actor_id,kind,status,
-created_wall,deadline_monotonic,receipts,source,remaining,reason,handoff`.
+`computer-operation/2` has `schema,operation_id,session,actor_id,kind,status,seq,
+settled_through,created_wall,receipts,source,storage,reason,handoff`. `seq` is the
+store insertion sequence; `settled_through` is the contiguous settled prefix when the
+operation finished; `storage` is the current storage report.
 Kinds: observe/input/handoff. Status: pending/completed/refused/partial/unknown/sealed.
 Client assigns the ID before HTTP submission; duplicates collect or refuse, never
 dispatch. Source/handoff are null unless present. MCP cancellation first requests
@@ -146,7 +150,33 @@ media_type,presented_ms,received_wall,width,height,window_width,window_height,vi
 Source ID is `<session>-<capture_id>`; media is image/png. `received_wall` is the
 original receipt time. Per-read time is separate. Verify original bytes on source
 consumption. Full PNG remains available; derived player views disclose omissions.
-Custodian remaining seconds and host HTTP/time budgets are distinctly labelled.
+Host HTTP/time budgets are labelled separately from any custodian value.
+
+### Session store (`computer-session/2`)
+
+One SQLite store (`user_version` 2, WAL, `synchronous=FULL`) per session holds
+`operations(seq)`, a settled-only `changes(seq)` amendment log, `native_intents`,
+`sources(..., state)` with `retained` or `evicted`, `frame_pins` and
+`session_state(settled_through, sealed)`. The writer is serialized and takes
+`BEGIN IMMEDIATE` for every pin or tombstone change.
+
+Storage policy is `floor_bytes`, `finish_bytes`, `recent_frame_seconds` and
+`pin_all_frames`. After each capture the store evicts the oldest settled, unpinned
+frames older than `recent_frame_seconds` in bounded batches while available space
+(free disk minus WAL) is below `finish_bytes`. It requests finish-up
+(`disk-pressure`) only once no eligible frame remains and space is still below
+`finish_bytes`; a request already published is reused. `floor_bytes` is the
+configured lower bound reported with the policy. `pin_all_frames` pins every frame.
+
+An evicted source keeps its metadata and digest and commits the tombstone before the
+PNG is unlinked; reads then report `evicted`, meaning retention policy. `missing`
+means no such row or lost bytes and is a fault, not retention.
+
+WAL hygiene: `journal_size_limit` is 64 MiB. Only the executor tries an opportunistic
+`wal_checkpoint(TRUNCATE)` with busy timeout 0, then restores its busy budget.
+Close-out writes `store-closing.json`, takes `store-read.lock` exclusively (live
+readers hold it shared and close their connection when the marker appears), sets
+`sealed`, truncates the WAL, closes the writer and removes the marker.
 
 The loopback service binds 127.0.0.1, accepts bounded JSON and per-actor bearer
 capabilities, with no CORS/public exposure. Browser routes are passive status/source

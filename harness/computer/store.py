@@ -14,7 +14,7 @@ import threading
 import time
 from typing import Any
 
-from harness.finish_up import CAUSE_DISK_PRESSURE, request_finish_up, sync_directory
+from harness.finish_up import CAUSE_DISK_PRESSURE, read_finish_up_request, request_finish_up, sync_directory
 
 from .protocol import (
     DEFAULT_STORAGE_POLICY, MAX_FRAME_BYTES, OPERATION_SCHEMA, SESSION_SCHEMA, ControlError,
@@ -57,10 +57,6 @@ class SessionStore:
             CREATE TABLE session_state(singleton INTEGER PRIMARY KEY CHECK(singleton=1),
                 session TEXT NOT NULL, settled_through INTEGER NOT NULL DEFAULT 0,
                 sealed INTEGER NOT NULL DEFAULT 0);
-            CREATE TABLE resources(id INTEGER PRIMARY KEY CHECK(id=1),
-                inputs INTEGER NOT NULL DEFAULT 0, requests INTEGER NOT NULL DEFAULT 0,
-                frames INTEGER NOT NULL DEFAULT 0, bytes INTEGER NOT NULL DEFAULT 0);
-            INSERT INTO resources(id) VALUES(1);
             CREATE TABLE actors(id TEXT PRIMARY KEY,ordinal INTEGER NOT NULL UNIQUE,
                 token_hash TEXT NOT NULL UNIQUE,
                 stage TEXT NOT NULL CHECK(stage IN ('active','sealed','quiescent')));
@@ -76,6 +72,7 @@ class SessionStore:
                 state TEXT NOT NULL DEFAULT 'retained' CHECK(state IN ('retained','evicted')));
             CREATE INDEX idx_sources_op_seq ON sources(op_seq);
             CREATE INDEX idx_sources_eviction ON sources(state,created_wall,op_seq);
+            CREATE INDEX idx_sources_state_op_seq ON sources(state,op_seq);
             CREATE TABLE native_intents(id TEXT PRIMARY KEY,operation TEXT NOT NULL REFERENCES operations(id),
                 op_seq INTEGER NOT NULL REFERENCES operations(seq),
                 receipt TEXT,source TEXT REFERENCES sources(id),timing TEXT NOT NULL);
@@ -164,11 +161,6 @@ class SessionStore:
     def close(self) -> dict[str, Any]:
         return self.seal_and_close()
 
-    def counts(self) -> dict[str, int]:
-        with self.lock:
-            row = self.connection.execute('SELECT inputs,requests,frames,bytes FROM resources WHERE id=1').fetchone()
-            return dict(zip(('inputs', 'requests', 'frames', 'frame_bytes'), row, strict=True))
-
     def add_actor(self, identity: str, token_hash: str) -> None:
         with self.lock, self.connection:
             self.connection.execute('INSERT INTO actors VALUES(?,?,?,?)',
@@ -193,7 +185,7 @@ class SessionStore:
             return self.connection.execute(
                 'SELECT 1 FROM operations WHERE settled=0 AND actor=? LIMIT 1', (actor_id,)).fetchone() is None
 
-    def begin(self, operation: dict[str, Any], actions: object, input_count: int, *, deadline: float,
+    def begin(self, operation: dict[str, Any], actions: object, *, deadline: float,
               source_id: str | None = None) -> int | None:
         """Return the insertion sequence, or None for a duplicate (collect only)."""
         with self._immediate():
@@ -203,7 +195,6 @@ class SessionStore:
                 'INSERT INTO operations(id,actor,kind,created_wall,deadline,input_json) VALUES(?,?,?,?,?,?)',
                 (operation['operation_id'], operation['actor_id'], operation['kind'],
                  operation['created_wall'], deadline, canonical(actions)))
-            self.connection.execute('UPDATE resources SET inputs=inputs+?,requests=requests+1 WHERE id=1', (input_count,))
             if source_id is not None:
                 row = self.connection.execute('SELECT state FROM sources WHERE id=?', (source_id,)).fetchone()
                 if row != ('retained',):
@@ -437,7 +428,6 @@ class SessionStore:
                     self.connection.execute(
                         'INSERT INTO sources(id,op_seq,created_wall,metadata,bytes) VALUES(?,?,?,?,?)',
                         (identity, op_seq, metadata['received_wall'], canonical(metadata), len(png)))
-                    self.connection.execute('UPDATE resources SET frames=frames+1,bytes=bytes+? WHERE id=1', (len(png),))
                     if self.storage['pin_all_frames']:
                         self._pin('study_pin_all', 'session', identity)
                 elif self.connection.execute('SELECT state FROM sources WHERE id=?', (identity,)).fetchone() == ('evicted',):
@@ -491,7 +481,7 @@ class SessionStore:
         if type(max_batch) is not int or max_batch < 1 or type(needed_bytes) is not int or needed_bytes < 0:
             raise ControlError('Eviction batch and byte reservation must be non-negative integers, with a positive batch')
         cutoff = now - self.storage['recent_frame_seconds']
-        floor = self.storage['floor_bytes']
+        target = self.storage['finish_bytes']
         eligible = '''state='retained'
             AND op_seq <= (SELECT settled_through FROM session_state WHERE singleton=1)
             AND created_wall < ?
@@ -503,7 +493,7 @@ class SessionStore:
             self._retry_unlinks()
             wal = self.wal_bytes()
             available = measure(self.directory) - wal - needed_bytes
-            while available < floor:
+            while available < target:
                 batch = []
                 projected = available
                 with self._immediate():
@@ -520,7 +510,7 @@ class SessionStore:
                             ''', (identity, seq, now, canonical(dict(bytes=size))))
                             batch.append(identity)
                             projected += size
-                            if projected >= floor:
+                            if projected >= target:
                                 break
                 if not batch:
                     break
@@ -530,8 +520,11 @@ class SessionStore:
                 wal = self.wal_bytes()
                 available = measure(self.directory) - wal - needed_bytes
             finish_id = None
-            if available < self.storage['finish_bytes']:
-                finish_id = request_finish_up(self.directory, self.session, CAUSE_DISK_PRESSURE, now, None,
-                                              reason='Available disk space below storage finish threshold')
+            if available < target:
+                # Eviction has exhausted every eligible frame; ask for finish-up once.
+                existing = read_finish_up_request(self.directory, self.session)
+                finish_id = existing['finish_up_id'] if existing is not None else request_finish_up(
+                    self.directory, self.session, CAUSE_DISK_PRESSURE, now, None,
+                    reason='Available disk space below storage finish threshold')
             return dict(self.storage, available_bytes=available, wal_bytes=wal, evicted_count=evicted,
                         finish_up_id=finish_id)

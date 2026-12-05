@@ -1,6 +1,7 @@
 """SQLite/control integration fixtures; these are not game/native qualification."""
 import hashlib
 import io
+import json
 import threading
 import time
 from unittest.mock import patch
@@ -89,6 +90,16 @@ class Channel:
         self.stop('closed')
 
 
+def counts(store):
+    """Derive request, input and frame totals from the durable rows."""
+    with store.lock:
+        rows = store.connection.execute('SELECT input_json FROM operations').fetchall()
+        frames = store.connection.execute('SELECT COUNT(*) FROM sources').fetchone()[0]
+    actions = [json.loads(row[0]) or [] for row in rows]
+    return dict(requests=len(rows), frames=frames,
+                inputs=sum(a['type'] != 'wait' for batch in actions for a in batch))
+
+
 def make_runtime(tmp_path, **kwargs):
     channel = Channel()
     runtime = ComputerRuntime(tmp_path, 'a'*32, channel, Process(), **kwargs)
@@ -132,11 +143,11 @@ def test_original_id_duplicate_collects_without_charging_or_redispatch(tmp_path)
         first, png = runtime.input(actor['actor_id'], [key()], operation_id=identity)
         assert first['status'] == 'completed' and png == channel.png
         count = len(channel.calls)
-        input_count = runtime.store.counts()['inputs']
+        input_count = counts(runtime.store)['inputs']
         second, png2 = runtime.input(actor['actor_id'], [key('z')], operation_id=identity)
         assert second == first and png2 == png
         assert len(channel.calls) == count
-        assert runtime.store.counts()['inputs'] == input_count
+        assert counts(runtime.store)['inputs'] == input_count
         assert runtime.store.connection.execute('PRAGMA foreign_keys').fetchone()[0] == 1
     finally:
         runtime.close()
@@ -153,7 +164,7 @@ def test_each_receipt_precedes_next_input_and_unchanged_images_do_not_veto_keys(
         second, _ = runtime.input(actor['actor_id'], [key(), key('y')])
         assert first['source']['source_id'] == second['source']['source_id']
         assert len([r for r in channel.calls if r[0] == 'input']) == 2
-        assert runtime.store.counts()['frames'] == 1
+        assert counts(runtime.store)['frames'] == 1
     finally:
         runtime.close()
 
@@ -164,12 +175,12 @@ def test_complete_validation_precedes_all_events_with_no_session_caps(tmp_path):
         with pytest.raises(ControlError):
             runtime.input(actor['actor_id'], [key(), {'type':'key','key':'bad'}])
         assert channel.calls == []
-        assert runtime.store.counts()['inputs'] == 0
+        assert counts(runtime.store)['inputs'] == 0
         for _ in range(35):
             operation, png = runtime.input(actor['actor_id'], [key()])
             assert operation['schema'] == 'computer-operation/2'
             assert operation['status'] == 'completed' and png == channel.png
-        assert runtime.store.counts()['inputs'] == 35
+        assert counts(runtime.store)['inputs'] == 35
         assert operation['seq'] == operation['settled_through'] == 35
         assert 'remaining' not in operation and 'deadline_monotonic' not in operation
     finally:
@@ -196,7 +207,7 @@ def test_unknown_is_charged_late_collection_cannot_replay_or_restore(tmp_path):
     try:
         channel.unknown = True
         result, _ = runtime.input(actor['actor_id'], [key()])
-        assert result['status'] == 'unknown' and runtime.store.counts()['inputs'] == 1
+        assert result['status'] == 'unknown' and counts(runtime.store)['inputs'] == 1
         identity = result['receipts'][0]['id']
         channel.late[identity] = (dict(schema='computer-receipt/2', id=identity, session='a'*32,
             disposition='delivered', emitted_events=2, reason='late original', frame=None), None)
@@ -214,7 +225,7 @@ def test_handoff_changes_only_custody_and_keeps_original_resources(tmp_path):
     runtime, channel, actor = make_runtime(tmp_path)
     try:
         first, _ = runtime.observe(actor['actor_id'])
-        count = runtime.store.counts()['requests']
+        count = counts(runtime.store)['requests']
         sealed = runtime.seal_actor(actor['actor_id'], 'b'*32, 'c'*32, 'd'*64)
         assert sealed['handoff']['grants_authority'] is False
         assert runtime.authorize(actor['token']) == actor['actor_id']
@@ -224,7 +235,7 @@ def test_handoff_changes_only_custody_and_keeps_original_resources(tmp_path):
             runtime.add_actor()
         runtime.confirm_quiescent(actor['actor_id'], sealed['operation_id'], host_quiescent=True)
         successor = runtime.add_actor()
-        assert runtime.store.counts()['requests'] == count + 1
+        assert counts(runtime.store)['requests'] == count + 1
         assert successor['actor_id'] == 'actor-2' and not channel.stopped.is_set()
         assert runtime.result(actor['actor_id'], first['operation_id'])[0] == dict(first, settled_through=2)
         with pytest.raises(ControlError):
@@ -336,7 +347,7 @@ def test_deadline_already_passed_refuses_without_dispatch(tmp_path, clock):
         with pytest.raises(NoDispatch, match='deadline expired before dispatch'):
             runtime.input(actor['actor_id'], [key()], deadline_monotonic=clock.now - 1)
         assert channel.calls == []
-        assert runtime.store.counts()['inputs'] == 0
+        assert counts(runtime.store)['inputs'] == 0
         assert runtime.status()['last_operation'] is None
         assert not channel.stopped.is_set()
     finally:

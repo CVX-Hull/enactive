@@ -299,7 +299,7 @@ def test_prepared_id_is_consumed_when_pause_overtakes_it():
         assert confirmations[0]['native_pause_confirmed']
         with pytest.raises(NoDispatch):
             channel.send_prepared(identity, 'input', {}, time.monotonic() + 1)
-        assert channel.next_native_id() == f'{3:032x}'
+        assert channel.allocate_id() == f'{3:032x}'
         right.settimeout(.02)
         with pytest.raises(TimeoutError):
             right.recv(1)
