@@ -162,8 +162,7 @@ and `admission` labels.
 
 Before label validation, default (non-archive) projection raises `ProjectionError`
 for any `campaign-run/<N>` manifest older than `campaign-run/16` and for any session ID
-listed in `data/evaluation/archive-sessions.json`. For sessions that pass admission
-(current runs in default mode, or sealed runs in explicit offline-archive mode),
+listed in `data/evaluation/archive-sessions.json`. For sessions that pass admission,
 the projector reads `manifest.json` and `watch-start.json` directly, checks both session
 IDs against the store and the manifest bytes against the SHA-256 in the
 `campaign-watch-start/4` record, and checks the session's indexed `versions.manifest`

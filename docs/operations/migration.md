@@ -44,8 +44,8 @@ accept only individually indexed sessions with their exact version tuples, inclu
 the six pre-Wave 2 `campaign-run/14` sessions and the nine `campaign-run/15` sessions
 (seven Wave 2, one Wave 4, one Wave 6); [trace projection](../contracts/measurement-tools.md#trace-projection)
 has its own admission and manifest-version rules. Live Resume, ancestor discovery and
-curator ingestion require the current formats. Use the original source and
-readers for preserved evidence outside the index. Native wire, canonical
+curator ingestion require the current formats. For evaluator and spectator reads of
+preserved evidence outside the index, use the original source and readers. Native wire, canonical
 `computer-operation/1`, `computer-source/1` and computer-session storage keep
 their independent versions.
 
