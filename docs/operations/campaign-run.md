@@ -521,9 +521,7 @@ bound to the sealed custodian receipt.
 Create the first head from a retained current-format predecessor (to relocate an
 existing current head after removing live roots whose sealed copies are indexed,
 use the separate `convert --relocate`
-[lineage checkpoint procedure](migration.md#convert-a-lineage-checkpoint); the
-command's existing old-format `campaign-run/15` conversion and relocation path is a
-non-conforming legacy cleanup gap under [S-MIGRATION](../standards/migration.md)):
+[lineage checkpoint procedure](migration.md#convert-a-lineage-checkpoint)):
 
 ```sh
 python -m tools.lineage_head convert --run .runtime/computer-sessions/PREDECESSOR \
