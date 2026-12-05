@@ -4,33 +4,36 @@
 appends the raw rows, and rewrites the derived rows (guarded game time, events, metrics)
 from the whole record. A full pass is deterministic: the same run, binding and
 `created_wall` give the same record. An incremental pass (`after_seq`, the record's
-`last_seq`) continues a record for a live run. An operation whose terminal state
-was not yet written is recorded as a step without a frame and listed in `pending_seqs`; when
-it settles, the pass rebuilds the record from that step on (its frame, and the change versus
-it, were not known before).
+`last_seq`) continues a record for a live run. Only operations at or below the store's
+`settled_through` watermark are read, so an operation whose terminal receipt or captured
+source is not yet durable (and every later operation) waits for a later pass; nothing is
+recorded for it and no earlier row is ever rewritten.
 
 A binding that returns a reader name the core uses itself is refused; the core's own
 readers are `frame` (the normalised frame reading), `input`, `game_time` and `map_change`.
 """
 from __future__ import annotations
 
+from dataclasses import replace as replace_row
 import hashlib
 import os
 from pathlib import Path
 import time
 from typing import Any, Mapping
 
+from harness.trace.snapshot import committed_source_state
+
 from .binding import Binding
 from .derive import (CORE_READERS, CORE_VERSION, NO_FRAME, READER_CLOCK, READER_FRAME, READER_INPUT, READER_MAP,
     build_timeline, clock_readings, core_events, describe_actions, frame_summary, map_change_fraction,
-    operation_events)
+    operation_events, receipt_uncertain)
 from .facts import run_facts
 from .host import HostFacts, host_events, host_facts, seq_resolver
 from .metrics import compute_metrics
 from .lineage import DAY_METRIC, ELAPSED_METRIC, KNOWLEDGE_METRIC, METRIC as LINEAGE_METRIC
 LINEAGE_METRICS = (LINEAGE_METRIC, ELAPSED_METRIC, DAY_METRIC, KNOWLEDGE_METRIC)
-from .records import EvaluationError, MetricRow, ReadingRow, RecordWriter, StepRow, record_path
-from .sources import CURRENT_INPUTS, RunInputs, read_bound_knowledge, read_run, run_name
+from .records import EvaluationError, EventRow, MetricRow, ReadingRow, RecordWriter, StepRow, record_path
+from .sources import CURRENT_INPUTS, RunInputs, read_bound_knowledge, read_manifest, read_run, run_name
 
 
 def _frame_matches(png: Path, sha256: str | None) -> bool:
@@ -51,16 +54,22 @@ def _read_new_steps(inputs: RunInputs, binding: Binding, known: list[StepRow], f
         frame, frame_abstain = None, None
         if op.source_id is None:
             frame_abstain = 'no_frame'
+        elif op.source_id in inputs.evicted or op.frame_state == 'evicted':
+            frame_abstain = 'evicted'
         elif op.png is None:
-            frame_abstain = 'frame_unavailable'
-        elif not _frame_matches(op.png, op.sha256):
-            frame_abstain = 'frame_integrity'
+            frame_abstain = 'missing'
         else:
             try:
-                frame = binding.read_frame(op.png)
-            except Exception as exc:  # the binding contract is to abstain, never raise
+                if _frame_matches(op.png, op.sha256):
+                    frame = binding.read_frame(op.png)
+                else:
+                    frame_abstain = 'frame_integrity'
+            except FileNotFoundError:
+                frame_abstain = ('evicted' if committed_source_state(inputs.run_dir, op.source_id) == 'evicted'
+                                else 'missing')
+            except Exception as exc:
                 raise EvaluationError(f'{op.png}: binding {binding.binding_id} raised {type(exc).__name__}: {exc}') from exc
-            for reading in frame.readings:
+            for reading in frame.readings if frame else ():
                 if reading.reader in CORE_READERS:
                     raise EvaluationError(f'binding {binding.binding_id} uses the core reader name {reading.reader!r}')
         _, tokens, dollars = facts.accounting(op)
@@ -118,7 +127,7 @@ def _knowledge_versions(inputs: RunInputs, facts: HostFacts, *, digests: bool, o
 
 def _derive(writer: RecordWriter, inputs: RunInputs, binding: Binding, facts: HostFacts, external: Mapping[str, Any] | None,
             *, digests: bool, opening_knowledge: tuple[str | None, str | None],
-            extra_event_deriver=None, extend_metrics=None, extend_facts=None) -> dict:
+            extra_event_deriver=None, extend_metrics=None, extend_facts=None, previous_operations=()) -> dict:
     knowledge_versions = _knowledge_versions(inputs, facts, digests=digests, opening_knowledge=opening_knowledge)
     steps = writer.steps()
     timeline = build_timeline(steps, writer.readings(), binding)
@@ -126,11 +135,14 @@ def _derive(writer: RecordWriter, inputs: RunInputs, binding: Binding, facts: Ho
     for row in clock:  # the guarded clock is a reader of its own, replacing any earlier pass's rows
         timeline.readings.setdefault(row.seq, {})[READER_CLOCK] = row
     resolve = seq_resolver([(s.seq, s.wall) for s in steps])
-    events = [*core_events(timeline, binding), *operation_events(inputs.operations, inputs.end),
+    events = [*core_events(timeline, binding), *previous_operations, *operation_events(inputs.operations, inputs.end),
         *host_events(facts, resolve, extra_event_deriver=extra_event_deriver)]
     human = frozenset(e['payload'].get('rung') for e in writer.events() if e['source'] == 'human' and e['kind'] == 'milestone')
     metrics = compute_metrics(timeline, inputs.operations, events, facts, binding, human, external,
         inputs.end, extend_metrics=extend_metrics)
+    if inputs.terminal_only:
+        metrics = [row if row.name.startswith('run.') else
+                   replace_row(row, value=None, count=None, denominator=None, missing='no_store') for row in metrics]
     run = run_facts(inputs.manifest, inputs.host, inputs.actors)
     if extend_facts is not None:
         extend_facts(run)
@@ -176,15 +188,26 @@ def evaluate(run_dir: Path, binding: Binding, root: Path, memory_store: Path | N
     """
     if state not in ('live', 'final'):
         raise ValueError(f'state must be live or final, not {state!r}')
-    inputs = read_run(Path(run_dir), memory_path=memory_store, digests=state == 'final')
+    change_cursor = 0
+    if state == 'live' and after_seq is not None:
+        from .records import open_readonly, read_metadata
+        manifest = read_manifest(run_dir)
+        record = record_path(root, manifest['session'], binding.binding_id, binding.binding_version)
+        connection = open_readonly(record)
+        try:
+            change_cursor = read_metadata(connection).get('change_cursor', 0)
+        finally:
+            connection.close()
+    inputs = read_run(Path(run_dir), memory_path=memory_store, digests=state == 'final',
+                      after_seq=after_seq, change_cursor=change_cursor, one_page=state == 'live')
     return _evaluate_inputs(inputs, binding, root, memory_store, replace, after_seq, arm=arm,
         external=external, created_wall=created_wall, state=state,
-        opening_knowledge=_read_opening_knowledge(inputs.run_dir, inputs.manifest))
+        opening_knowledge=_read_opening_knowledge(inputs.run_dir, inputs.manifest), change_cursor=change_cursor)
 
 
 def _evaluate_inputs(inputs, binding, root, memory_store, replace, after_seq, *, arm, external,
                      created_wall, state, opening_knowledge, build_host_facts=host_facts,
-                     extra_event_deriver=None, extend_metrics=None, extend_facts=None):
+                     extra_event_deriver=None, extend_metrics=None, extend_facts=None, change_cursor=0):
     run_dir = inputs.run_dir
     incremental = after_seq is not None
     final = record_path(Path(root), inputs.session, binding.binding_id, binding.binding_version)
@@ -214,20 +237,29 @@ def _evaluate_inputs(inputs, binding, root, memory_store, replace, after_seq, *,
             last_seq=0, first_in_play_seq=None, inputs=inputs.digests if state == 'final' else {}), replace=True)
     try:
         with writer.transaction():
-            # An operation recorded while its terminal state was unwritten is re-read once it settles.
-            # Its frame and everything compared with it change, so the record is rebuilt from there.
-            pending = set(writer.metadata().get('pending_seqs') or ()) if incremental else set()
-            settled = [op.seq for op in inputs.operations if op.seq in pending and op.status != 'pending']
-            if settled:
-                writer.delete_from(min(settled))
+            if incremental and recorded.get('change_cursor', 0) != change_cursor:
+                raise EvaluationError(f'{final}: concurrent evaluation pass advanced the change cursor')
+            previous = [EventRow(row['seq_start'], row['seq_end'], row['kind'], row['source'], row['confidence'],
+                                 row['payload']) for row in writer.events()
+                        if row['payload'].get('operation_id') and row['kind'] in ('handoff', 'custody_stop')]
+            custody = dict(recorded.get('custody') or {}) if incremental else {}
+            receipts = [r for op in inputs.operations for r in op.receipts]
+            custody['receipts'] = custody.get('receipts', 0) + len(receipts)
+            custody['uncertain'] = custody.get('uncertain', 0) + sum(map(receipt_uncertain, receipts))
+            external = {'custody': custody, **(external or {})}
+            if inputs.evicted:
+                writer.mark_evicted(inputs.evicted)
             known = writer.steps()
             steps, readings = _read_new_steps(inputs, binding, known, facts)
             writer.append_steps(steps, readings)
             derived = _derive(writer, inputs, binding, facts, external, digests=state == 'final',
                               opening_knowledge=opening_knowledge, extra_event_deriver=extra_event_deriver,
-                              extend_metrics=extend_metrics, extend_facts=extend_facts)
-            writer.set_metadata(dict(last_seq=inputs.last_seq or 0, inputs=inputs.digests if state == 'final' else {},
-                pending_seqs=[op.seq for op in inputs.operations if op.status == 'pending'], **derived))
+                              extend_metrics=extend_metrics, extend_facts=extend_facts, previous_operations=previous)
+            writer.set_metadata(dict(last_seq=inputs.last_seq or after_seq or 0,
+                op_cursor=inputs.last_seq or after_seq or 0, change_cursor=inputs.change_cursor,
+                settled_through=inputs.settled_through, terminal_only=inputs.terminal_only,
+                outcome=inputs.end.outcome, finish_up=inputs.end.finish_up, custody=custody,
+                inputs=inputs.digests if state == 'final' else {}, **derived))
     except BaseException:
         writer.close()
         if not incremental:

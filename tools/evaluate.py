@@ -7,7 +7,7 @@ docs/contracts/evaluation-record.md): each value carries its source and confiden
 evaluator still accepts no run or claim. Acceptance stays with frames, receipts, review
 and the issue's decision rule.
 
-host-summary selects current player-host/14 (telemetry version 14) files, actor directories or campaign
+host-summary selects current player-host/15 (telemetry version 15) files, actor directories or campaign
 folders (4096 files / 8 GiB; 64 MiB per line; two million lines per trace).
 Use tools.host_analysis --historical for indexed sealed traces.
 control-summary selects 1..32 computer-session/1 databases/directories (512 MiB
@@ -24,10 +24,10 @@ continuity rows into each record. evaluate-compare reads evaluation
 records and prints Kaplan-Meier curves, restricted mean survival to --horizon hours, bootstrap
 intervals and pairwise log-rank tests by arm (the record's arm metadata, or --arm RECORD=LABEL).
 evaluate-table prints a Markdown table of headline metrics from evaluation records (files, or
-roots holding <session>/<versions>.sqlite3) or run-metrics/1 snapshots (.jsonl) for the development-run
+roots holding <session>/<versions>.sqlite3) or run-metrics/2 snapshots (.jsonl) for the development-run
 log. --snapshot merges the selected records into the tracked data/evaluation/run-metrics.jsonl;
 --write and --check regenerate or verify the `<!-- evaluate-table study=N [lineage=L] core=C
-binding=ID:V -->` blocks in documents from that snapshot joined to the dev-run/3 ledger on session.
+binding=ID:V -->` blocks in documents from that snapshot joined to the dev-run/4 ledger on session.
 It never edits a record or a hand-scored table.
 Unsupported historical formats remain inert evidence, available in Git history.
 """
@@ -56,38 +56,21 @@ def load_binding(name: str) -> Any:
     return getattr(importlib.import_module(module), attribute)()
 
 
-def run_external(run_dir: Path, *, historical=False) -> dict:
-    """Plain numbers from the existing host and control summaries, passed into the core."""
-    from tools.control_analysis import control_summary
-    from tools.host_analysis import delta, host_summary
-    external: dict = {}
-    if any((run_dir / 'actors').glob('*/host.jsonl')):
-        report = host_summary([run_dir], historical=historical)
-        traces = report['traces']
-        if traces and all(trace['coverage'] == 'player_host' for trace in traces):
-            requests = [row for trace in traces for row in trace['requests']]
-            external['response_ms'] = [row['observed_ms'] for row in requests
-                if not row['censored'] and row['observed_ms'] is not None]
-            external['first_chunk_ms'] = [value for row in requests
-                if (value := delta(row.get('first_body_ms'), row.get('fetch_ms'))) is not None]
-    control = control_summary([run_dir])['sessions'][0]['original_native_dispositions']
-    external['custody'] = dict(receipts=sum(control.values()),
-        uncertain=sum(control.get(key, 0) for key in ('partial', 'unknown', 'transport_unknown')))
-    return external
-
-
 def evaluate_one(run: Path, binding: Any, arguments: argparse.Namespace, memory: Path | None, label: str | None = None) -> Path:
     from harness.evaluation.core.pipeline import evaluate
-    from harness.evaluation.core.sources import read_manifest
+    from harness.evaluation.core.sources import is_pre_store_terminal, read_manifest, read_terminal
     historical = getattr(arguments, 'historical', False)
     if historical:
         from harness.historical import evaluate_historical, read_historical_manifest
         read_historical_manifest(run)
         evaluate = evaluate_historical
     else:
-        read_manifest(run)
+        manifest = read_manifest(run)
+        terminal, _ = read_terminal(run, manifest)
+        if is_pre_store_terminal(run, terminal):
+            return evaluate(run, binding, arguments.root, replace=arguments.replace, arm=label)
     return evaluate(run, binding, arguments.root, memory_store=memory, replace=arguments.replace,
-        arm=label, external=run_external(run, historical=historical))
+        arm=label)
 
 
 def evaluate_run(arguments: argparse.Namespace, binding: Any) -> dict:
@@ -124,15 +107,14 @@ def evaluate_lineage(arguments: argparse.Namespace, binding: Any) -> dict:
     """Score each admission like evaluate-run (an existing final record is kept unless --replace), then stitch them."""
     from harness.evaluation.core.lineage import stitch
     from harness.evaluation.core.records import record_path
-    from harness.evaluation.core.sources import read_manifest, read_operations
+    from harness.evaluation.core.sources import read_manifest
     if getattr(arguments, 'historical', False):
         from harness.historical import read_historical_manifest as read_manifest
     for run in arguments.paths:
-        read_manifest(run)
-        session, _ = read_operations(run, settled_only=True)
+        session = read_manifest(run)['session']
         if arguments.replace or not record_path(arguments.root, session, binding.binding_id, binding.binding_version).exists():
             evaluate_one(run, binding, arguments, None)
-    return stitch(arguments.paths, binding, arguments.root)
+    return stitch(arguments.paths, binding, arguments.root, manifest_reader=read_manifest)
 
 
 def evaluate_compare(arguments: argparse.Namespace) -> dict:
@@ -156,7 +138,7 @@ TABLE_COLUMNS = ('Run', 'Arm', 'Start', 'End', 'Game h', 'Decisions', 'Setup', '
 SPLIT_COLUMNS = ('UI', 'Interruptions')
 
 
-#: The metrics the table shows, copied verbatim into a run-metrics/1 snapshot row.
+#: The metrics the table shows, copied verbatim into a run-metrics/2 snapshot row.
 HEADLINE_METRICS = ('survival.game_hours', 'mode.out_of_play_share', 'mode.ui_share', 'mode.interruption_share',
                     'pace.routine_seconds_per_decision', 'pace.long_activities', 'stall.longest',
                     'host.dollars_per_decision', 'host.large_rewrite_share')
@@ -173,12 +155,12 @@ def has_blocks(text: str) -> bool:
 
 
 def headline(path: Path) -> dict:
-    """One run-metrics/1 row from an evaluation record: its key, labels and headline metric values."""
+    """One run-metrics/2 row from an evaluation record: its key, labels and headline metric values."""
     from harness.evaluation.core.records import open_readonly, read_metadata, read_metrics
     connection = open_readonly(path)
     meta, metrics = read_metadata(connection), read_metrics(connection)
     labels = meta.get('labels') or {}
-    return dict(schema='run-metrics/1', session=meta['session'], run=meta.get('run', ''),
+    return dict(schema='run-metrics/2', session=meta['session'], run=meta.get('run', ''),
         core_version=int(meta['core_version']), binding_id=meta['binding_id'], binding_version=int(meta['binding_version']),
         arm=labels.get('arm', meta.get('arm', '')) or '', start=labels.get('start', ''),
         decisions=connection.execute('SELECT COALESCE(MAX(decision), 0) FROM steps').fetchone()[0],
@@ -186,19 +168,19 @@ def headline(path: Path) -> dict:
 
 
 def snapshot_errors(row: object) -> list[str]:
-    """Schema violations of one run-metrics/1 row (schemas/run-metrics.schema.json)."""
+    """Schema violations of one run-metrics/2 row (schemas/run-metrics.schema.json)."""
     from jsonschema import Draft202012Validator
     schema = json.loads((SNAPSHOT.parents[2] / 'schemas' / 'run-metrics.schema.json').read_text())
     return [f'{e.json_path}: {e.message}' for e in Draft202012Validator(schema).iter_errors(row)]
 
 
 def read_snapshot(path: Path) -> list[dict]:
-    """Every run-metrics/1 row, schema-validated; any other row is an error naming the line."""
+    """Every run-metrics/2 row, schema-validated; any other row is an error naming the line."""
     rows = []
     for number, line in enumerate(path.read_text().splitlines(), 1):
         row = json.loads(line)
-        if not isinstance(row, dict) or row.get('schema') != 'run-metrics/1':
-            raise ValueError(f'{path.name}:{number}: not a run-metrics/1 row')
+        if not isinstance(row, dict) or row.get('schema') != 'run-metrics/2':
+            raise ValueError(f'{path.name}:{number}: not a run-metrics/2 row')
         errors = snapshot_errors(row)
         if errors:
             raise ValueError(f'{path.name}:{number}: {errors[0]}')
@@ -207,7 +189,7 @@ def read_snapshot(path: Path) -> list[dict]:
 
 
 def table(rows: list[dict]) -> str:
-    """The Markdown table of headline metrics, one row per run-metrics/1 row."""
+    """The Markdown table of headline metrics, one row per run-metrics/2 row."""
     split = any('mode.ui_share' in row['metrics'] for row in rows)
     columns = (*TABLE_COLUMNS[:10], *SPLIT_COLUMNS, *TABLE_COLUMNS[10:]) if split else TABLE_COLUMNS
     lines = []
@@ -276,6 +258,16 @@ def evaluate_table(arguments: argparse.Namespace) -> str:
     or regenerate or check the marked blocks in documents from the tracked snapshot and ledger.
 
     Generated from records only; it never edits hand-scored tables (ADR008)."""
+    if getattr(arguments, 'historical', False):
+        from harness.historical.ledger import LEDGER, read_pair, read_snapshot as read_archive
+
+        if arguments.check:
+            ledger, rows = read_pair(arguments.ledger or LEDGER, tuple(arguments.paths))
+            if stale := write_blocks(arguments.check, rows, ledger, check=True):
+                raise ValueError(f'generated historical run tables are stale in {", ".join(stale)}')
+            return 'Generated run tables: current.'
+        return table([row for path in arguments.paths for row in read_archive(path)])
+
     rows: list[dict] = []
     for path in arguments.paths:
         if path.suffix == '.jsonl':
@@ -312,24 +304,24 @@ def main(argv: Sequence[str] | None = None, *, binding: Any = None,
     parser.add_argument('--binding', help='evaluate-run, evaluate-runs, evaluate-lineage: game binding name')
     parser.add_argument('--root', type=Path, help='evaluate-run, evaluate-runs, evaluate-lineage: evaluation record root, e.g. .runtime/evaluations')
     parser.add_argument('--historical', action='store_true', help='Read an indexed sealed historical run')
-    parser.add_argument('--memory', type=Path, help='evaluate-run: current player-journal/1 store if the manifest does not name it')
+    parser.add_argument('--memory', type=Path, help='evaluate-run: current player-journal/2 store if the manifest does not name it')
     parser.add_argument('--memory-dir', type=Path, help='evaluate-runs: directory of player-memory-<run>.sqlite3 stores')
     parser.add_argument('--replace', action='store_true', help='evaluate-run, evaluate-runs, evaluate-lineage: rewrite an existing record for these versions')
     parser.add_argument('--horizon', type=float, help='evaluate-compare: restricted mean horizon in game hours')
     parser.add_argument('--arm', action='append',
         help='evaluate-run: arm label stored in the record; evaluate-compare: RECORD=LABEL (repeatable)')
     table_output = parser.add_mutually_exclusive_group()
-    table_output.add_argument('--snapshot', type=Path, help='evaluate-table: merge the selected records into this run-metrics/1 file')
+    table_output.add_argument('--snapshot', type=Path, help='evaluate-table: merge the selected records into this run-metrics/2 file')
     table_output.add_argument('--write', type=Path, nargs='+', help='evaluate-table: regenerate the marked blocks in these documents')
     table_output.add_argument('--check', type=Path, nargs='+', help='evaluate-table: fail if the marked blocks in these documents are stale')
-    parser.add_argument('--ledger', type=Path, help='evaluate-table --write/--check: the dev-run/3 ledger (default data/evaluation/runs.jsonl)')
+    parser.add_argument('--ledger', type=Path, help='evaluate-table --write/--check: the dev-run/4 ledger (default data/evaluation/runs.jsonl)')
     arguments = parser.parse_args(argv)
     if arguments.command != 'evaluate-table' and any(
             value is not None for value in (arguments.snapshot, arguments.write, arguments.check, arguments.ledger)):
         parser.error('--snapshot, --write, --check and --ledger are supported for evaluate-table only')
     if arguments.ledger is not None and not (arguments.write or arguments.check):
         parser.error('--ledger is used with --write or --check only')
-    if arguments.ledger is None:
+    if arguments.ledger is None and not arguments.historical:
         from tools.run_ledger import LEDGER
         arguments.ledger = LEDGER
     evaluating = arguments.command in EVALUATION_COMMANDS
@@ -343,8 +335,10 @@ def main(argv: Sequence[str] | None = None, *, binding: Any = None,
             parser.error('evaluate-lineage requires admission run directories in order, --root and --binding')
         if arguments.arm is not None or arguments.memory is not None:
             parser.error('evaluate-lineage takes no --arm or --memory; each admission names its memory store and labels')
-    if arguments.historical and arguments.command not in ('evaluate-run', 'evaluate-runs', 'evaluate-lineage'):
-        parser.error('--historical is supported for evaluate-run, evaluate-runs and evaluate-lineage only')
+    if arguments.historical and arguments.command not in ('evaluate-run', 'evaluate-runs', 'evaluate-lineage', 'evaluate-table'):
+        parser.error('--historical is supported for evaluate-run, evaluate-runs, evaluate-lineage and evaluate-table only')
+    if arguments.historical and (arguments.write or arguments.snapshot):
+        parser.error('--historical supports read-only table inspection and --check')
     if arguments.command != 'evaluate-runs' and arguments.memory_dir is not None:
         parser.error('--memory-dir is supported for evaluate-runs only')
     if arguments.command == 'evaluate-compare' and (arguments.horizon is None or not arguments.horizon > 0):

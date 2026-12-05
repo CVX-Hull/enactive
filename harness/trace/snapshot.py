@@ -64,7 +64,7 @@ from .stores import (READ_HOLD_BOUND_SECONDS, STORE_CLOSING_MARKER, STORE_READ_L
 TRANSACTION_BOUND_SECONDS = 1.5  # the read transaction is cancelled here, from the lock's taking
 STORE = 'session.sqlite3'
 READ_MODEL = 'read-model.sqlite3'
-FROZEN_SCHEMA = 'player-host-inputs/6'
+FROZEN_SCHEMA = 'player-host-inputs/7'
 FROZEN_INPUTS = ('prompt.txt', 'context.txt')
 PRIVATE_FROZEN_INPUT = 'working-state.json'
 RUN_FILES = ('manifest.json', 'watch-start.json')
@@ -205,7 +205,7 @@ def _read_transaction(db: sqlite3.Connection, op_cursor: int, change_cursor: int
     """Everything one page needs, read inside the caller's one transaction; None while the store's
     tables are still being created."""
     present = {name for (name,) in _query(db, "SELECT name FROM sqlite_master WHERE type='table'")[1]}
-    if not present >= set(REQUIRED_TABLES):
+    if 'metadata' not in present:
         return None
     version = _query(db, 'PRAGMA user_version')[1][0][0]
     metadata = {k: v for k, v in _query(db, 'SELECT key, value FROM metadata')[1]}
@@ -215,6 +215,8 @@ def _read_transaction(db: sqlite3.Connection, op_cursor: int, change_cursor: int
         # Another contract: never query it for this one's columns; the caller names it and refuses.
         return dict(version=version, metadata=metadata, state=dict(settled_through=0, sealed=0), operations=[],
                     sources=[], actors=[], changes=[])
+    if not present >= set(REQUIRED_TABLES):
+        return None
     state = _dicts(db, 'SELECT session, settled_through, sealed FROM session_state WHERE singleton=1')
     if not state:
         return None
@@ -224,15 +226,18 @@ def _read_transaction(db: sqlite3.Connection, op_cursor: int, change_cursor: int
             'FROM operations WHERE seq > ? AND seq <= ? ORDER BY seq ASC LIMIT ?', (op_cursor, settled, op_limit))
     for operation in operations:
         operation['frames'] = []
+        operation['receipts'] = []
     by_seq = {o['seq']: o for o in operations}
     sources: list[dict] = []
     if operations:
         low, high = operations[0]['seq'], operations[-1]['seq']
         named: dict[str, int] = {}
-        for seq, frame in _query(
-                db, 'SELECT n.op_seq, COALESCE(c.source, n.source) FROM native_intents n '
+        for seq, frame, receipt in _query(
+                db, 'SELECT n.op_seq, COALESCE(c.source, n.source), n.receipt FROM native_intents n '
                     'LEFT JOIN collections c ON c.native_id = n.id WHERE n.op_seq BETWEEN ? AND ? '
                     'ORDER BY n.op_seq, n.id', (low, high))[1]:
+            if receipt is not None and seq in by_seq:
+                by_seq[seq]['receipts'].append(receipt)
             if frame is not None and seq in by_seq and frame not in by_seq[seq]['frames']:
                 by_seq[seq]['frames'].append(frame)
                 named[frame] = seq
@@ -262,8 +267,17 @@ def _read(path: Path, deadline: float, op_cursor: int, change_cursor: int, op_li
     if remaining <= 0:
         raise BoundExceeded(f'{path}: the read bound passed before the connection opened')
     raised: list[BaseException] = []
+    target = path.resolve()
+    uri = target.as_uri() + '?mode=ro'
+    if not (os.access(target, os.W_OK) and os.access(target.parent, os.W_OK)):
+        # A sealed store cannot create the shared memory a write-ahead-log reader needs: read it as immutable,
+        # which ignores the log, so one sealed with an un-checkpointed log is refused, never read incomplete.
+        wal = target.with_name(target.name + '-wal')
+        if wal.is_file() and wal.stat().st_size > 0:
+            raise SnapshotError(f'{path}: sealed store with an un-checkpointed write-ahead log; it would read incomplete')
+        uri += '&immutable=1'
     try:
-        db = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=remaining, isolation_level=None)
+        db = sqlite3.connect(uri, uri=True, timeout=remaining, isolation_level=None)
         try:
             raised = _bounded(db, deadline)
             began = time.monotonic()

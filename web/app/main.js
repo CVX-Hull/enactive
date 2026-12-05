@@ -145,7 +145,7 @@ function HeadPill({s, run, live}) {
   const curator = useView(version && run ? runPath(run, 'curator') : null, live ? 10000 : 0);
   if (!version) return null;
   const status = curator.data && curator.data.runner && curator.data.runner.status;
-  const lag = status && typeof status.lag === 'number' ? status.lag : null;
+  const lag = status && typeof status.unexamined_ops === 'number' ? status.unexamined_ops : null;
   return html`<a class="spill" id="pill-curator" href=${memoryHref(version, run)} title=${`Head knowledge version the player holds: ${version}${lag === null ? '' : `; curator coverage lags play by ${plural(lag, 'operation')}`}`}>
     <span class="sub">Head</span><b class="num">${version}</b>${lag ? html`<span class="sub num">lag ${lag}</span>` : null}</a>`;
 }

@@ -127,7 +127,24 @@ def create_app(catalog: Catalog, evaluator: LiveEvaluator | None = None, now: Ca
         return reply(telemetry.telemetry(info, connection))
 
     def board_snapshots(request: Request, info: RunInfo, connection) -> Response:
-        return reply(working_state.snapshots(info))
+        query = request.query_params
+
+        def cursor(name: str, low: int, high: int | None) -> int | None:
+            raw = query.get(name)
+            if raw is None or raw == '':
+                return None
+            try:
+                value = int(raw)
+            except ValueError:
+                raise ViewError(400, f'bad_{name}', f'{name} must be an integer') from None
+            if value < low or (high is not None and value > high):
+                raise ViewError(400, f'bad_{name}', f'{name} must be {low}..{high if high is not None else "any"}')
+            return value
+        return reply(working_state.snapshots(
+            info, commit_after=cursor('commit_after', 0, None),
+            commit_limit=cursor('commit_limit', 1, working_state.COMMIT_SNAPSHOT_LIMIT) or working_state.COMMIT_SNAPSHOT_LIMIT,
+            actor_after=cursor('actor_after', 0, None),
+            actor_limit=cursor('actor_limit', 1, working_state.ACTOR_LIMIT) or working_state.ACTOR_LIMIT))
 
     def board_history(request: Request, info: RunInfo, connection) -> Response:
         after, limit = paging(request)

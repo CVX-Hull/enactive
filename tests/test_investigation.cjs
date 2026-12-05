@@ -93,7 +93,7 @@ test('a hidden page that becomes visible again never starts a second chain of po
 test('a route that has nothing for one panel says so there, and greys nothing else', async () => {
   await page.setRequestInterception(true);
   page.on('request', request => {
-    if (new URL(request.url()).pathname.endsWith('/telemetry')) return request.respond({status: 409, contentType: 'application/json', body: JSON.stringify({schema: 'spectator-view/7', error: 'telemetry_unavailable'})});
+    if (new URL(request.url()).pathname.endsWith('/telemetry')) return request.respond({status: 409, contentType: 'application/json', body: JSON.stringify({schema: 'spectator-view/8', error: 'telemetry_unavailable'})});
     request.continue();
   });
   await go('#diagnostics');

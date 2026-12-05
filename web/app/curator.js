@@ -1,19 +1,18 @@
-// Curator: what the live curator did for this run. Its runner's cadence and coverage, what it spent by kind of session
+// Curator: what the live curator did for this run. Its runner's coverage, what it spent by kind of session
 // and tier, the health of its interleaved hygiene, every session it ran with a drawer for one, and the run's own gate
-// verdicts and drafts. Limits are shown where the runner recorded them.
+// verdicts and drafts.
 import {html, useEffect, useRef, useState, Panel, Pv, Waiting, Insufficient, Disclosure, Table, count, label, plural, pct, secs, usd2, bytes} from './ui.js';
 import {store, runPath, useView} from './data.js';
 import {RunnerDetail, RUNNER_STATES, RUNNER_STATUS, known} from './records.js';
 
 const KINDS = {admission: 'Window', hygiene: 'Hygiene'};
 const isNumber = v => typeof v === 'number' && Number.isFinite(v);
-const ms = v => (isNumber(v) ? `${Math.round(v * 1000)} ms` : known({v}, 'v'));
-const wall = v => (isNumber(v) ? new Date(v * 1000).toISOString().replace('.000Z', 'Z') : 'unknown');
 /** Links name their run, so one opened from another run's page or a pasted URL shows the run it describes. */
 const runQuery = () => (store.runId ? `run=${encodeURIComponent(store.runId)}&` : '');
 const versionLink = v => (v && v !== 'unknown' ? html`<a href=${`#memory?${runQuery()}version=${encodeURIComponent(v)}`}>${v} → Memory</a>` : html`<span>${v === null ? 'none' : 'unknown'}</span>`);
 
 const digest = v => (v ? html`<span title=${v}>${v.slice(0, 12)}…</span>` : 'none');
+const wall = v => (isNumber(v) ? new Date(v * 1000).toISOString().replace('.000Z', 'Z') : 'unknown');
 const ratio = v => (isNumber(v) ? `${(v * 100).toFixed(2)}%` : 'none');
 
 /** One Sleep consolidation receipt, read-only: the closed Wake range, its disposition, provenance, token totals, Wake error density and spend settlement. */
@@ -39,25 +38,21 @@ function Stat({name, children, id}) {
   return html`<div class="stat" id=${id}><span class="name">${name}</span><span class="val num">${children}</span></div>`;
 }
 
-/** Card 1: the runner's state and cadence, how far its coverage lags play, and the versions it has confirmed. */
+/** Card 1: the runner's state, how far its coverage trails the settled prefix, and the versions it has published. */
 function RunnerCard({runner}) {
   const s = runner.status;
   if (!s) return html`<section class="kpi panel interp" id="cur-runner" aria-label="Coverage and runner"><h3>Coverage & runner</h3><div class="big">—</div>
     <p class="note" data-runner-status>Status file: ${RUNNER_STATUS[runner.source_status] || 'state unknown.'}</p></section>`;
-  const set = s.settings && s.settings !== 'unknown' ? s.settings : {};
-  const latest = s.latest_version && s.latest_version !== 'unknown' ? s.latest_version.version : s.latest_version;
-  const confirmed = s.last_confirmed === null ? null : s.last_confirmed && s.last_confirmed !== 'unknown' ? s.last_confirmed.version : 'unknown';
+  const latest = typeof s.latest_version === 'number' ? `v${s.latest_version}` : s.latest_version;
   return html`<section class="kpi panel interp" id="cur-runner" aria-label="Coverage and runner"><h3>Coverage & runner</h3>
-    <div class="big">${RUNNER_STATES[s.state] || 'state unknown'}</div><div class="sub">${s.current && s.current !== 'unknown' ? (KINDS[s.current.session_kind] ? `in a ${KINDS[s.current.session_kind].toLowerCase()} session` : 'in a session') : s.status_schema}</div>
-    <dl class="kv"><dt>Cadence</dt><dd>${known(set, 'trigger_steps')} / ${known(set, 'ceiling_steps')} steps</dd>
-      <dt>Lag</dt><dd>${known(s, 'lag')} operations</dd><dt>Backlog</dt><dd>${known(s, 'backlog')} steps</dd>
-      <dt>Latest version</dt><dd>${versionLink(latest)}</dd><dt>Confirmed</dt><dd>${versionLink(confirmed)}</dd>
+    <div class="big">${RUNNER_STATES[s.state] || 'state unknown'}</div><div class="sub">${s.status_schema}</div>
+    <dl class="kv"><dt>Examined</dt><dd>${known(s, 'examined_ops')} operations</dd><dt>Unexamined</dt><dd>${known(s, 'unexamined_ops')} operations</dd>
+      <dt>Latest version</dt><dd>${versionLink(latest)}</dd><dt>Publications</dt><dd>${known(s, 'publication_count')}</dd>
       <${RunnerDetail} data=${runner} compact /></dl></section>`;
 }
 
 /** Card 2: ingestion against interleaved hygiene, the tiers sessions ran at, and flex deferrals; limits when recorded. */
-function SpendCard({spend, runner}) {
-  const limits = runner.status ? runner.status.limits : null;
+function SpendCard({spend}) {
   const tiers = spend ? Object.entries(spend.applied_tiers || {}) : [];
   return html`<section class="kpi panel interp" id="cur-spend" aria-label="Spend and tier"><h3>Spend & tier</h3>
     <div class="big num">${spend ? usd2(spend.spent_usd) : '—'}</div><div class="sub">${spend ? `proxy-accounted · ${spend.sessions_settled}/${spend.sessions_total} settled` : 'no curator session recorded'}</div>
@@ -68,12 +63,7 @@ function SpendCard({spend, runner}) {
         ? `${count(spend.hygiene_sessions)} / ${count(spend.sessions_total)} recorded sessions` : pct(spend.hygiene_share, 1)}</dd>
       <dt>Tiers applied</dt><dd>${tiers.length ? tiers.map(([t, n]) => `${t} ${n}`).join(' · ') : 'none recorded'}</dd>
       <dt>Flex 429 deferrals</dt><dd>${spend.deferrals === null || spend.deferrals === undefined ? 'unknown' : `${count(spend.deferrals)}${spend.deferrals_complete === false ? ' (partial)' : ''}`}</dd></dl>` : null}
-    ${runner.status ? html`<dl class="kv" id="cur-flex"><dt>Runner Flex deferrals</dt><dd>${runner.status.failures && runner.status.failures !== 'unknown' ? known(runner.status.failures, 'flex_deferrals') : 'unknown'}</dd>
-      <dt>Escalation and cooldown policy</dt><dd>not recorded</dd></dl>` : null}
-    ${limits && limits !== 'unknown' ? html`<dl class="kv limits" id="cur-limits"><dt>Run cap</dt><dd>${usd2(limits.cap_usd)}</dd><dt>Session cap</dt><dd>${usd2(limits.session_cap_usd)}</dd>
-      <dt>Service tier</dt><dd>${known(limits, 'service_tier')}</dd>
-      ${limits.hygiene && limits.hygiene !== 'unknown' ? html`<dt>Hygiene share cap</dt><dd>${isNumber(Number(limits.hygiene.max_spend_share)) ? pct(Number(limits.hygiene.max_spend_share)) : 'unknown'}</dd>` : null}</dl>`
-      : html`<p class="note" id="cur-limits-none">No configured limits recorded${runner.status ? ` (${runner.status.status_schema})` : ''}.</p>`}</section>`;
+  </section>`;
 }
 
 /** Card 3: interleaved hygiene passes, their failures, and their per-pass watch where the runner recorded one. */
@@ -83,14 +73,14 @@ function HygieneCard({spend, sessions, runner}) {
   const failed = spend && typeof spend.hygiene_failed === 'number'
     ? spend.hygiene_failed
     : passes.filter(r => !r.flex_deferred && (r.host_end?.ok === false || r.session_state === 'failed')).length;
-  const hygiene = s && s.limits && s.limits !== 'unknown' && s.limits.hygiene && s.limits.hygiene !== 'unknown' ? s.limits.hygiene : null;
-  const failures = s && s.failures && s.failures !== 'unknown' ? s.failures : null;
+  const hygiene = s && s.hygiene && s.hygiene !== 'unknown' ? s.hygiene : null;
+  const breaker = s && s.rate_breaker && s.rate_breaker !== 'unknown' ? s.rate_breaker : null;
   return html`<section class="kpi panel interp" id="cur-hygiene" aria-label="Hygiene health"><h3>Hygiene health</h3>
     <div class="big num" id="cur-hygiene-passes">${(n => `${count(n)} ${n === 1 ? 'pass' : 'passes'}`)(spend ? spend.hygiene_sessions : passes.length)}</div>
-    <div class="sub">${failures && failures.hygiene !== null ? `${known(failures, 'hygiene')} consecutive failures` : 'consecutive failures not recorded'} · ${failed} failed in all</div>
-    <dl class="kv">${hygiene ? html`<dt>Enabled</dt><dd>${hygiene.enabled === true ? 'yes' : hygiene.enabled === false ? 'no' : 'unknown'}</dd><dt>Host wall watch</dt><dd>${isNumber(hygiene.host_wall_seconds) ? secs(hygiene.host_wall_seconds) : 'unknown'}</dd>
-        <dt>Pass cap</dt><dd>${usd2(hygiene.pass_cap_usd)}</dd><dt>Failure limit</dt><dd>${known(hygiene, 'max_consecutive_failures')}</dd>` : html`<dt>Watch</dt><dd>not recorded</dd>`}
-      <dt>Session failures</dt><dd>${failures ? known(failures, 'sessions') : 'unknown'}</dd><dt>Snapshot failures</dt><dd>${failures ? known(failures, 'snapshots') : 'unknown'}</dd></dl></section>`;
+    <div class="sub">${breaker ? `${known(breaker, 'failures')} consecutive failures` : 'consecutive failures not recorded'} · ${failed} failed in all</div>
+    <dl class="kv">${hygiene ? html`<dt>State</dt><dd>${known(hygiene, 'state')}</dd><dt>Last version</dt><dd>${hygiene.last_version === null ? 'none' : known(hygiene, 'last_version')}</dd>
+        <dt>Windows pending</dt><dd>${known(hygiene, 'pending_count')}</dd>` : html`<dt>Watch</dt><dd>not recorded</dd>`}
+      <dt>Rate breaker</dt><dd>${breaker ? known(breaker, 'state') : 'unknown'}</dd></dl></section>`;
 }
 
 // A missing summary can still arrive only while the run is live and the curator runner has not stopped or ended.
@@ -225,8 +215,6 @@ export function CuratorTab({csess}) {
   const runner = data.runner, status = runner.status;
   const awaitSummary = canAwaitSummary(live, runner);
   const empty = !data.sessions.length && !status;
-  const snapshot = status && status.snapshot && status.snapshot !== 'unknown' ? status.snapshot : null;
-  const unexamined = status && status.unexamined && Array.isArray(status.unexamined.items) ? status.unexamined.items : null;
   const gates = data.gate_verdicts, drafts = data.drafts;
   const sessionVerdicts = data.session_verdicts;
   const sessionDrafts = data.session_drafts;
@@ -235,14 +223,11 @@ export function CuratorTab({csess}) {
   const draftNote = drafts.source_status === 'not_configured' ? `${plural(sessionDrafts.created, 'draft')} created in sessions` : `${plural(drafts.total, 'draft')} from configured sources`;
   return html`<section class="grid" data-view="curator" aria-label="Curator">
     ${empty ? html`<${Panel} title="Curator" span="s12"><div class="insuf" id="curator-empty" role="status">No curator data for this run.</div><span hidden data-runner-status>${runner.source_status}</span><//>` : html`
-    <div class="kpis three s12"><${RunnerCard} runner=${runner} /><${SpendCard} spend=${data.spend} runner=${runner} /><${HygieneCard} spend=${data.spend} sessions=${data.sessions} runner=${runner} /></div>
+    <div class="kpis three s12"><${RunnerCard} runner=${runner} /><${SpendCard} spend=${data.spend} /><${HygieneCard} spend=${data.spend} sessions=${data.sessions} runner=${runner} /></div>
     <${Panel} title="Sessions" note=${`${plural(data.sessions.length, 'session')} · window and hygiene · open one for its ledger`} span="s12" className="sessions">
       <div class="sessionswrap"><${SessionsTable} sessions=${data.sessions} selected=${csess} open=${open} omitted=${data.sessions_omitted} awaitSummary=${awaitSummary} />
         ${csess ? html`<${SessionDrawer} run=${run} id=${csess} close=${close} awaitSummary=${awaitSummary} key=${csess} />` : null}</div><//>`}
-    <${Disclosure} id="cur-wal" title="Snapshot timings and unexamined ranges" note="how long each WAL snapshot held the store">${() => html`<${Panel} span="s12">
-      ${snapshot ? html`<dl class="kv snapshot-timings"><dt>Hold</dt><dd>${ms(snapshot.hold_seconds)}</dd><dt>Transaction</dt><dd>${ms(snapshot.transaction_seconds)}</dd><dt>Staging</dt><dd>${ms(snapshot.staging_seconds)}</dd>
-        <dt>Read</dt><dd>${snapshot.read_wall && snapshot.read_wall !== 'unknown' ? wall(snapshot.read_wall.ended) : 'unknown'}</dd></dl>` : html`<p class="note">No snapshot timings recorded.</p>`}
-      <h3>Left unexamined</h3>${unexamined === null ? html`<p class="note">Written only once the runner stops or ends.</p>` : unexamined.length ? html`<ul class="plain">${unexamined.map(r => html`<li>actor ${known(r, 'actor')} · steps ${known(r, 'first')}–${known(r, 'last')}</li>`)}</ul>` : html`<p class="note">None.</p>`}
+    <${Disclosure} id="cur-wal" title="Runner status" note="the curator runner's bounded status, read without a lock">${() => html`<${Panel} span="s12">
       <details class="runnerbox"><summary>Every runner status figure</summary><${RunnerDetail} data=${runner} /></details><//>`}<//>
     <${Disclosure} id="cur-sleep" title="Sleep consolidation" note="after the Wake range closes, outside its packages">${() => html`<${Panel} span="s12"><${SleepReceipt} sleep=${data.sleep_consolidation} /><//>`}<//>
     <${Disclosure} id="cur-gates" title="Gate verdicts and drafts" note=${`${gateNote} · ${draftNote}`}>${() => html`<${GateRows} gates=${gates} drafts=${drafts} sessionVerdicts=${sessionVerdicts} sessionDrafts=${sessionDrafts} />`}<//></section>`;

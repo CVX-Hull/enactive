@@ -373,11 +373,11 @@ def _filtered(sources, ids, *, drafts):
 def run_curator(info: RunInfo, sources: FrameSources, now: float, is_live: bool) -> dict:
     found = index(info)
     ids = {r['session_id'] for r in found.rows if r['session_id'] is not None}
-    runner = (curator_runner.run_status(info.run_dir, now, examined_ids=ids) if info.run_dir is not None else
+    runner = (curator_runner.run_status(info.run_dir, now) if info.run_dir is not None else
               dict(source_status='missing', snapshot=None, read_wall=now, status=None))
     if is_live and runner['source_status'] == 'missing':
         expected = {info.session, info.run, *found.groups}
-        runner = curator_runner.status(sources.curator_runner_status, now, examined_ids=ids, expected_sessions=expected)
+        runner = curator_runner.status(sources.curator_runner_status, now, expected_sessions=expected)
     return dict(runner=runner, spend=found.spend, sessions=found.rows[-MAX_SESSIONS:],
                 sessions_omitted=max(0, len(found.rows) - MAX_SESSIONS),
                 sleep_consolidation=telemetry.sleep_consolidation(info, sources.sleep_consolidation),

@@ -15,7 +15,7 @@ from bisect import bisect_right
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from decimal import Context, Decimal, InvalidOperation
+from decimal import Context, Decimal
 import io
 import json
 import math
@@ -34,6 +34,8 @@ from harness.evaluation.core.records import EvaluationError
 from harness.evaluation.core.sources import (CURRENT_INPUTS, MANIFEST_SCHEMA, HOST_TELEMETRY, HostEvent,
     attempt_purpose, background_requests, is_delivered_exposure, read_host, read_manifest)
 from harness.jsonio import canonical, strict_loads
+from harness.money import format_usd, is_canonical_usd, parse_usd
+from harness.watch_terminal import actor_id_ordinal
 
 from .catalog import ID_LIMIT, LIST_LIMIT, RunInfo
 from .curator import read_file, read_rooted, rooted_entries, rooted_status
@@ -76,16 +78,11 @@ def model_id(value: object) -> str | None:
 
 
 def usd(value: object) -> Decimal | None:
-    """A finite, non-negative decimal written as text, as the host and the proxy write it."""
-    if not isinstance(value, str) or len(value) > 128:
+    """Canonical decimal USD, bounded before conversion."""
+    if not isinstance(value, str) or len(value) > 128 or not is_canonical_usd(value):
         return None
-    try:
-        amount = Decimal(value)
-    except InvalidOperation:
-        return None
-    if not (amount.is_finite() and amount >= 0 and abs(amount.adjusted()) < 60):
-        return None
-    return Decimal(0) if amount == 0 else amount
+    amount = parse_usd(value)
+    return amount if abs(amount.adjusted()) < 60 else None
 
 
 def usd_sum(amounts: Iterable[Decimal]) -> Decimal:
@@ -96,9 +93,7 @@ def usd_sum(amounts: Iterable[Decimal]) -> Decimal:
 
 
 def usd_text(amount: Decimal) -> str:
-    """Plain decimal digits without an exponent or trailing zeros (`0E-7` is `0`)."""
-    text = format(amount, 'f')
-    return text.rstrip('0').rstrip('.') if '.' in text else text
+    return format_usd(amount)
 
 
 @dataclass(frozen=True)
@@ -293,7 +288,7 @@ def delivery_fields(f, *, applied_requests, delivered, undelivered, logical_requ
 
     def entries(name, ids_field, prose_field):
         ids = f.get(ids_field)
-        if f.get('delivered_knowledge_schema') == 'delivered-knowledge/5' and f.get('kind') == 'briefing' and delta:
+        if f.get('delivered_knowledge_schema') == CURRENT_INPUTS[1] and f.get('kind') == 'briefing' and delta:
             return len(briefing_rows(delta, ids if name == 'leads' else f.get('article_ids'), name))
         if world_rows and isinstance(ids, list):
             # Membership includes ID-only pins. Filed facts have no entry in index_ids.
@@ -398,10 +393,11 @@ def working_state_event(kind, f):
     common = dict(event=kind, request_id=identifier(f.get('request_id')))
     if kind == 'working-state-commit':
         cause = f.get('cause')
-        sha = digest(f.get('working_state_sha256'))
-        counts = {key: count(f.get(key)) for key in BOARD_COUNTS}
-        if cause in BOARD_CAUSES and sha is not None and None not in counts.values():
-            return dict(common, cause=cause, **counts, working_state_sha256=sha,
+        sha, commit = digest(f.get('state_sha256')), digest(f.get('commit_sha256'))
+        ordinal = f.get('ordinal')
+        if cause in BOARD_CAUSES and sha is not None and commit is not None and type(ordinal) is int and ordinal >= 1:
+            return dict(common, cause=cause, ordinal=ordinal, version=ordinal,
+                        working_state_sha256=sha, commit_sha256=commit,
                         tool_call_id=identifier(f.get('tool_call_id')))
     elif kind == 'working-state-reflection':
         outcome, reason = f.get('outcome'), f.get('reason')
@@ -426,7 +422,7 @@ def working_state_event(kind, f):
     return None
 
 
-HOST_DIAGNOSTIC_EVENTS = ('provider-refusal', 'context-cut-overflow')
+HOST_DIAGNOSTIC_EVENTS = ('broker-refusal', 'provider-refusal', 'context-cut-overflow')
 REFUSAL_CLASSES = ('credits-or-limit', 'moderation', 'auth', 'upstream-provider', 'unknown')
 
 
@@ -435,6 +431,9 @@ def host_diagnostic(kind, f):
     request = identifier(f.get('request_id'))
     if request is None:
         return None
+    if kind == 'broker-refusal':
+        return dict(event=kind, request_id=request, status=count(f.get('status')),
+                    reason=identifier(f.get('code')), purpose=identifier(f.get('purpose')))
     if kind == 'provider-refusal':
         refusal = f.get('refusal_class')
         return dict(event=kind, request_id=request, status=count(f.get('status')), body_read=f.get('body_read') is True,
@@ -686,7 +685,7 @@ def project(actors: list[tuple[str, str, tuple[HostEvent, ...]]], untraced: tupl
                     out.refusals[(actor, identifier(f.get('request_id')), identifier(f.get('tool_call_id')))] = reason
             elif event.type == 'settled':
                 out.settled[actor] = {key: f.get(key) for key in
-                    ('requests', 'player_requests', 'spent_usd', 'unpriced_requests')}
+                    ('requests', 'player_requests', 'spent_usd')}
         for mark in board_events:
             if mark.fields['event'] in REFLECTION_EVENTS:
                 mark.fields.update(reflections.get(mark.fields['request_id'], {}))
@@ -722,7 +721,9 @@ class Captured:
 
 def _actor_directories(run_dir: Path) -> list[str]:
     """Every actor directory. A symlink counts as one, so that it is read, and refused, rather than passed over."""
-    return [name for name, status in rooted_entries(run_dir, 'actors') if stat.S_ISDIR(status.st_mode) or stat.S_ISLNK(status.st_mode)]
+    names = [name for name, status in rooted_entries(run_dir, 'actors')
+             if stat.S_ISDIR(status.st_mode) or stat.S_ISLNK(status.st_mode)]
+    return sorted(names, key=lambda name: actor_id_ordinal(name, error=EvaluationError))
 
 
 def _state(status: Any) -> tuple | None:
@@ -744,7 +745,7 @@ def _project_run(info: RunInfo, run_dir: Path, directories: list[str]) -> HostPr
         captured: Any = Captured(f'actors/{name}/host.jsonl', data)
         actor, events = read_host(captured, name)
         session = events[0].fields.get('session')
-        if session is not None and session != info.session:
+        if actor != name or session != info.session:
             raise EvaluationError(f'{captured}: the trace belongs to another session')
         actors.append((name, actor, events))
     if len({actor for _, actor, _ in actors}) != len(actors):
@@ -848,55 +849,24 @@ def reflection_route(host: HostProjection) -> dict | None:
 
 
 def spend(host: HostProjection) -> dict:
-    """Provider-reported spend of player and reflection requests. `spend_complete` is true only when every actor
-    directory has a trace, every actor has settled, its settlement agrees with the events read here, and every request
-    started has a priced response. A settlement that claims fewer unpriced requests than the events show is not
-    believed: the larger count stands. A trace that records no provider cost has unknown (null) completeness and
-    unpriced counts."""
+    """Exact reported subtotals and observed usage gaps from the current telemetry."""
     reported = {purpose: [] for purpose in ('player', 'reflection')}
     for response in host.responses:
         if response.reported_usd is not None:
             reported[response.purpose].append(response.reported_usd)
-    spent: list[Decimal] = []
-    totals: dict[str, Any] = dict(player_requests=0, unpriced_requests=0)
-    reflection_requests = unpriced_player = unpriced_reflection = 0
-    complete = not host.untraced
-    for actor in host.actors:
-        mine = [r for r in host.responses if r.actor == actor]
-        settled = host.settled.get(actor)
-        observed = dict(player_requests=host.starts[actor]['player'], unpriced_requests=sum(host.unpriced[actor].values()))
-        unpriced_player += host.unpriced[actor]['player']
-        reflection_requests += host.starts[actor]['reflection']
-        unpriced_reflection += host.unpriced[actor]['reflection']
-        total = None if settled is None else usd(settled['spent_usd'])
-        stated = {} if settled is None else {key: count(settled[key]) for key in totals}
-        if (settled is not None and settled['spent_usd'] is None and not any(host.starts[actor].values())
-                and not mine and not any(v for v in stated.values() if v)):
-            continue  # a host that settled before it started made no request and states no totals
-        own = usd_sum(r.reported_usd for r in mine if r.reported_usd is not None)
-        for key in totals:
-            value = stated.get(key)
-            if value is None or (key.startswith('unpriced') and value < observed[key]):
-                value = observed[key]
-            totals[key] += value
-        if (settled is None or total != own or any(stated[key] != observed[key] for key in totals)
-                or any(host.unpriced[actor].values()) or host.unmatched[actor]
-                or settled.get('requests') != sum(host.starts[actor].values())):
-            complete = False
-        if total is None:
-            total = next((r.spent_usd for r in reversed(mine) if r.spent_usd is not None), None)
-        if total is not None:
-            spent.append(total)
-    if not host.prices_recorded:
-        totals.update(unpriced_requests=None)
+    starts = sum((value for value in host.starts.values()), Counter())
+    gaps = sum(sum(value.values()) for value in host.unpriced.values())
+    settled = [usd(row.get('spent_usd')) for row in host.settled.values()]
+    settled = [amount for amount in settled if amount is not None]
+    complete = (not host.untraced and not gaps and not any(host.unmatched.values())
+                and all(actor in host.settled for actor in host.actors))
     return dict(reported_cost_usd=usd_text(usd_sum(amount for prices in reported.values() for amount in prices))
         if any(reported.values()) else None,
         **{f'{purpose}_reported_cost_usd': usd_text(usd_sum(reported[purpose])) if reported[purpose] else None
            for purpose in ('player', 'reflection')},
-        spent_usd=usd_text(usd_sum(spent)) if spent else None, **totals,
-        reflection_requests=reflection_requests, unpriced_player_requests=unpriced_player if host.prices_recorded else None,
-        unpriced_reflection_requests=unpriced_reflection if host.prices_recorded else None,
-        spend_complete=complete if host.prices_recorded else None)
+        spent_usd=usd_text(usd_sum(settled)) if settled else None,
+        player_requests=starts['player'], reflection_requests=starts['reflection'],
+        missing_usage=gaps, spend_complete=complete if host.prices_recorded else None)
 
 
 def token_summary(host: HostProjection) -> dict:
@@ -1058,10 +1028,7 @@ def telemetry(info: RunInfo, connection: sqlite3.Connection) -> dict:
         host_diagnostics_omitted=max(0, len(host.host_diagnostics) - MAX_CUTS) if host else 0,
         working_state_events_omitted=max(0, working_state_total - LIST_LIMIT),
         spend=dict(player_reported_usd=money.get('reported_cost_usd'), player_estimated_usd=info.dollars,
-            spend_limit_usd=info.facts.get('spend_allowance_usd'), spend_complete=money.get('spend_complete'),
-            unpriced_requests=money.get('unpriced_requests'),
-            unpriced_player_requests=money.get('unpriced_player_requests'),
-            unpriced_reflection_requests=money.get('unpriced_reflection_requests'),
+            spend_complete=money.get('spend_complete'), missing_usage=money.get('missing_usage'),
             player_reported_cost_usd=money.get('player_reported_cost_usd'),
             reflection_reported_cost_usd=money.get('reflection_reported_cost_usd'),
             curator_spent_usd=curator.get('spent_usd'), curator_spend_complete=curator.get('spend_complete'),

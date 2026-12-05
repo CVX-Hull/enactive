@@ -59,7 +59,7 @@ def conditions(connection: sqlite3.Connection, facts: dict, now: float) -> dict:
     spend = sum(d or 0.0 for _, d in requests)
     rate = dollars_per_minute(requests)
     projected = spend + rate * 60
-    ceiling = facts.get('spend_allowance_usd')
+    ceiling = None  # the rolling envelope is enforced by the spend broker; the evaluation record declares no limit
     stops = connection.execute("SELECT COUNT(*) FROM events WHERE kind='custody_stop'").fetchone()[0]
     uncertain = connection.execute(
         "SELECT COUNT(*) FROM events WHERE kind='custody_stop' AND json_extract(payload,'$.cause') IN ('partial','unknown')"
@@ -75,7 +75,7 @@ def conditions(connection: sqlite3.Connection, facts: dict, now: float) -> dict:
         row('feed_alive', 'Feed alive', None if silent is None else round(silent, 1), f'met after {FEED_SECONDS} s with no new operation',
             silent is not None and silent >= FEED_SECONDS, 'seconds since the last operation'),
         row('custody_healthy', 'Custody healthy', dict(uncertain_receipts=uncertain, custody_stops=stops),
-            'met at any partial or unknown receipt, or a custody stop', stops > 0),
+            'met at any partial receipt, or a custody stop', stops > 0),
         row('not_looping', 'Not looping', dict(decisions_out_of_play=streak, game_time_advancing=advanced),
             f'met at {LOOP_DECISIONS} or more decisions without play while game time does not advance',
             streak >= LOOP_DECISIONS and not advanced),
@@ -83,7 +83,7 @@ def conditions(connection: sqlite3.Connection, facts: dict, now: float) -> dict:
             ceiling=ceiling), "met when the configured-rate estimate of spend, or its one-hour projection, exceeds the run's "
             'declared limit; the limit itself is enforced on provider-reported cost, not on this estimate',
             ceiling is not None and (spend > ceiling or projected > ceiling),
-            '' if ceiling is not None else 'the manifest declares no spend limit'),
+            'the shared envelope is enforced by the spend broker; the record declares no limit to compare'),
         row('not_dead_and_spending', 'Not dead and still spending', dict(died=death is not None, requests_after_death=after_death),
             'met at a death followed by further requests', death is not None and after_death > 0)]
     met = [c['name'] for c in result if c['met']]

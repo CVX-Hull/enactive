@@ -234,7 +234,7 @@ def record(target, value):
 def source_anchor(catalog, runs, source_id, *, location=False):
     owner = next((r for r in runs if r.session == source_id.rpartition('-')[0]), None)
     found = frame.source_location(catalog, runs, owner, source_id)
-    return found if location else {k: found[k] for k in ('run', 'source_id', 'available', 'reason')}
+    return found if location else {k: found[k] for k in ('run', 'source_id', 'available', 'availability', 'reason')}
 
 
 def source_read(call):
@@ -450,7 +450,7 @@ def projection(catalog, info, connection, actor, request_id, after, limit, entry
         c = context.request_context(directory, actor, events, request_id)
         selected_context = dict(exact=c['exact'], part_count=c['part_count'], missing=c.get('missing', []))
     store = views.memory_store(catalog, info)
-    source_hints = [h for h in (store.hints if store and store.schema == 'player-journal/1' else ()) if h.get('actor_id') == actor]
+    source_hints = [h for h in (store.hints if store and store.schema == 'player-journal/2' else ()) if h.get('actor_id') == actor]
     hints = []
     for h in source_hints[:100]:
         item = fields(h, ('id', 'actor_id', 'text', 'intent'))
@@ -474,6 +474,6 @@ def projection(catalog, info, connection, actor, request_id, after, limit, entry
     return dict(actors=actors, actors_omitted=actor_omitted, actor=actor, request_id=request_id,
                 initial_working_state=working_state,
         requests=visible_requests, requests_omitted=requests_omitted, events=matching[:100], events_omitted=max(0,len(matching)-100),
-        snapshot=snapshot, snapshot_status=snapshot_status, calls=calls, calls_omitted=max(0,len(selected_calls)-100), journal_available=store is not None and store.schema == 'player-journal/1',
+        snapshot=snapshot, snapshot_status=snapshot_status, calls=calls, calls_omitted=max(0,len(selected_calls)-100), journal_available=store is not None and store.schema == 'player-journal/2',
         hints=hints, hints_omitted=max(0,len(source_hints)-100), context=selected_context,
         finishes=finishes, finishes_omitted=max(0,len(facts.finishes)-100), outcome=views.run_row(info, None).get('outcome'))

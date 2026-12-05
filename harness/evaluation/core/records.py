@@ -161,6 +161,7 @@ CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE steps(seq INTEGER PRIMARY KEY, operation_id TEXT NOT NULL UNIQUE, actor TEXT NOT NULL,
     kind TEXT NOT NULL, wall REAL NOT NULL, decision INTEGER, tokens INTEGER, dollars REAL, game_time INTEGER,
     mode TEXT NOT NULL, source_id TEXT, frame_sha256 TEXT, frame_changed INTEGER);
+CREATE INDEX steps_source ON steps(source_id);
 CREATE TABLE readings(seq INTEGER NOT NULL REFERENCES steps(seq), reader TEXT NOT NULL,
     reader_version INTEGER NOT NULL, value TEXT, confidence REAL, abstain TEXT,
     PRIMARY KEY(seq, reader), CHECK(abstain IS NULL OR value IS NULL));
@@ -254,6 +255,13 @@ class RecordWriter:
         self.connection.executemany('INSERT INTO readings VALUES(?,?,?,?,?,?)', [
             (r.seq, r.reader, r.reader_version, None if r.value is None else dumps(r.value), r.confidence, r.abstain)
             for r in readings])
+
+    def mark_evicted(self, sources: Iterable[str]) -> None:
+        for source in sources:
+            self.connection.execute(
+                "UPDATE readings SET value=NULL, confidence=NULL, abstain='evicted' "
+                "WHERE seq IN (SELECT seq FROM steps WHERE source_id=?) AND reader != 'core.input'", (source,))
+            self.connection.execute("UPDATE steps SET mode='unknown' WHERE source_id=?", (source,))
 
     def delete_from(self, seq: int) -> None:
         """Remove steps and their readings from `seq` on, so they can be read again."""

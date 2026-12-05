@@ -1,43 +1,55 @@
-"""The tracked development-run ledger (dev-run/3), the run-metrics/1 snapshot and the generated run tables."""
+"""The tracked development-run ledger (dev-run/4), the run-metrics/2 snapshot and the generated run tables.
+
+The 192 sealed `dev-run/3` rows and their `run-metrics/1` snapshot are read only through `harness.historical`."""
 from __future__ import annotations
 
+import hashlib
 import json
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
-from harness.player.knowledge import empty
 from tools import run_ledger
 from tools.evaluate import has_blocks, main as evaluate_main, read_snapshot, table
 from tools.run_ledger import LedgerError, main, read_ledger, totals
 
 SESSION = 'a' * 32
 COMMIT = 'b' * 40
+CLAIM = 'e' * 32
+STARTED, ENDED = 1794038718.5, 1794038818.1
 
 
-def package(root: Path, name: str = 'lh9a1', *, receipt: bool = True, **accounting) -> Path:
-    """A finished package with $1.0 reported and one unknown-cost attempt."""
+def package(root: Path, name: str = 'lh9a1', *, receipt: bool = True, outcome: str = 'orderly_stop',
+            session: str = SESSION, spend: dict | None = None, **receipt_fields) -> Path:
+    """A finished package: its manifest, the supervisor's terminal and the receipt it binds."""
     directory = root / name
     directory.mkdir(parents=True)
-    (directory / 'manifest.json').write_text(json.dumps(dict(schema='campaign-run/16', context={}, session=SESSION, live_knowledge_updates=False,
-        source_commit=COMMIT, labels=dict(arm='long-horizon', start='S1', scenario='Evacuee', lineage='L9', admission=1))))
-    (directory/'delivered-knowledge.json').write_text(json.dumps(empty()))
+    manifest = json.dumps(dict(schema='campaign-run/17', context={}, session=session, source_commit=COMMIT,
+        labels=dict(arm='long-horizon', start='S1', scenario='Evacuee', lineage='L9'),
+        lineage=dict(key='k' * 8, config_sha256='d' * 64, parent_checkpoint_sha256=None, claim_id=CLAIM))).encode()
+    (directory / 'manifest.json').write_bytes(manifest)
+    digest = hashlib.sha256(manifest).hexdigest()
+    sha = None
     if receipt:
-        (directory / 'receipt.json').write_text(json.dumps(dict(schema='campaign-receipt/8', session=SESSION,
-            source_commit=COMMIT, outcome='player_cannot_continue_unassessed', ended_wall=1794038818.1,
-            elapsed_seconds=99.6, accounting=dict(unpriced_recall_requests=0,unpriced_recall_request_usd='0',spend_limit_usd='5', reported_usd='1.0', unpriced_requests=1,
-                unpriced_request_usd='0.4096', spent_usd='1.0', observed_attempts=10,
-                spend_complete=True) | accounting)))
+        body = json.dumps(dict(schema='campaign-receipt/9', session=session, manifest_sha256=digest,
+            started_at=STARTED, ended_at=ENDED, outcome='player_cannot_continue_unassessed',
+            spend=dict(observed_attempts=10, spent_usd='1', reported_usd='1') | (spend or {}),
+            **receipt_fields)).encode()
+        (directory / 'receipt.json').write_bytes(body)
+        sha = hashlib.sha256(body).hexdigest()
+    (directory / 'watch-terminal.json').write_text(json.dumps(dict(
+        schema='campaign-watch-terminal/5', session=session, claim_id=CLAIM, manifest_sha256=digest, outcome=outcome,
+        ended_at=ENDED + 1, receipt_sha256=sha, receipt_ref='receipt.json' if receipt else None,
+        pause_requested=outcome == 'paused', reason='operator' if outcome == 'paused' else None)))
     return directory
 
 
 def row(**changes) -> dict:
-    base = dict(schema='dev-run/3', study=999, run='lh9a1', label='lh9a1', arm='long-horizon', start='S1',
-        lineage='L9', admission=1, session=SESSION, source_commit=COMMIT, ended='2026-11-07T08:06:58Z',
-        outcome='player_cannot_continue_unassessed', attempts=10, wall_seconds=100, spend_usd='1.0',
-        provider_usd='1.0', unpriced_attempts=1, unpriced_attempt_usd=None,unpriced_recall_attempts=0,unpriced_recall_attempt_usd=None,
-        accounting_basis='provider-reported',spend_upper_bound_usd=None)
+    base = dict(schema='dev-run/4', study=999, run='lh9a1', label='lh9a1', arm='long-horizon', start='S1',
+        lineage='L9', session=SESSION, source_commit=COMMIT, ended='2026-11-07T08:06:59Z',
+        outcome='player_cannot_continue_unassessed', attempts=10, wall_seconds=100, spend_usd='1',
+        provider_usd='1', accounting_basis='broker')
     return base | changes
 
 
@@ -46,93 +58,67 @@ def write(path: Path, *rows: dict) -> Path:
     return path
 
 
-def test_unknown_player_and_recall_costs_leave_spend_unchanged_and_old_rows_are_refused(tmp_path):
-    from tools.run_ledger import package_row
-    directory=package(tmp_path/'packages',unpriced_requests=2,unpriced_request_usd='0.4',
-        unpriced_recall_requests=1,unpriced_recall_request_usd='0.2',reported_usd='0',spent_usd='0')
-    value=package_row(directory,study=999,label='unknown-charges')
-    assert value['unpriced_attempts']==2 and value['unpriced_recall_attempts']==1
-    assert value['unpriced_attempt_usd'] is None and value['unpriced_recall_attempt_usd'] is None
-    assert value['provider_usd']==value['spend_usd']=='0'
-    assert totals([value],999,Decimal('0.3'))['headroom_usd']=='0.3'
-    assert read_ledger(write(tmp_path/'current.jsonl',value))==[value]
-    with pytest.raises(LedgerError,match='unsupported row version'):
-        read_ledger(write(tmp_path/'old.jsonl',dict(value,schema='dev-run/2')))
-    with pytest.raises(LedgerError,match='more unpriced attempts'):
-        read_ledger(write(tmp_path/'too-many.jsonl',dict(value,attempts=2)))
+def test_the_live_ledger_and_snapshot_start_empty_and_read_as_current():
+    assert read_ledger() == [] and read_snapshot(run_ledger.ROOT / 'data/evaluation/run-metrics.jsonl') == []
+    assert main(['check']) == 0
 
 
-def test_record_derives_a_row_from_the_package_and_refuses_repeats_and_missing_receipts(tmp_path, capsys):
+def test_a_row_is_derived_from_the_verified_terminal_and_the_receipt_it_binds(tmp_path):
+    value = run_ledger.package_row(package(tmp_path / 'packages'), study=999, label='lh9a1')
+    # Rounded wall time, the UTC terminal time and the broker's amounts come from the bound files.
+    assert value == row()
+    assert totals([value], 999, Decimal('0.3'))['headroom_usd'] == '-2.7'
+    assert read_ledger(write(tmp_path / 'current.jsonl', value)) == [value]
+    with pytest.raises(LedgerError, match='unsupported row version'):
+        read_ledger(write(tmp_path / 'old.jsonl', dict(value, schema='dev-run/3')))
+    with pytest.raises(LedgerError, match='is not valid|unexpected|additional'):
+        read_ledger(write(tmp_path / 'extra.jsonl', dict(value, admission=1)))
+
+
+def test_a_pre_store_terminal_records_a_terminal_only_row(tmp_path):
+    value = run_ledger.package_row(package(tmp_path / 'packages', receipt=False, outcome='failed_pre_actor'),
+                                   study=999, label='x')
+    assert (value['accounting_basis'], value['attempts'], value['wall_seconds'], value['spend_usd'],
+            value['provider_usd'], value['outcome']) == ('terminal-only', None, None, None, None, 'failed_pre_actor')
+    assert read_ledger(write(tmp_path / 'ledger.jsonl', value)) == [value]
+    assert totals([value], 999, None)['spend_usd'] == '0'
+
+
+def test_record_derives_a_row_and_refuses_repeats_and_unverified_packages(tmp_path, capsys):
     ledger = write(tmp_path / 'runs.jsonl')
     directory = package(tmp_path / 'packages')
     arguments = ['--ledger', str(ledger), 'record', str(directory), '--study', '999', '--label', 'lh9a1']
     assert main(arguments) == 0
-    recorded = read_ledger(ledger)
-    # Rounded wall time, UTC end, provider subtotal and unknown attempt count are derived from the receipt.
-    assert recorded == [row()]
+    assert read_ledger(ledger) == [row()]
     assert main(arguments) == 1 and 'already recorded' in capsys.readouterr().err
-    assert main(['--ledger', str(ledger), 'record', str(package(tmp_path / 'other', receipt=False)), '--study', '999']) == 1
-    assert 'no receipt.json' in capsys.readouterr().err
-    for name, accounting, message in (('lh9a4', dict(spent_usd='1.5'), 'must equal provider_usd'),
-                                      ('lh9a5', dict(reported_usd=1.0), 'derived row is invalid')):
-        assert main(['--ledger', str(ledger), 'record', str(package(tmp_path / name, name, **accounting)), '--study', '999']) == 1
-        assert message in capsys.readouterr().err
+    unfinished = tmp_path / 'unfinished'
+    package(unfinished, 'lh9a2', session='c' * 32)
+    (unfinished / 'lh9a2' / 'watch-terminal.json').unlink()
+    assert main(['--ledger', str(ledger), 'record', str(unfinished / 'lh9a2'), '--study', '999']) == 1
+    assert 'a verified terminal and its receipt are required' in capsys.readouterr().err
+    tampered = package(tmp_path / 'tampered', 'lh9a3', session='d' * 32)
+    (tampered / 'receipt.json').write_text(json.dumps(dict(schema='campaign-receipt/9', session='d' * 32)))
+    assert main(['--ledger', str(ledger), 'record', str(tampered), '--study', '999']) == 1
+    assert 'receipt_sha256' in capsys.readouterr().err
+    # The amounts are canonical USD strings, never typed in and never a float.
+    for name, spend, session in (('lh9a4', dict(spent_usd='1.50'), 'e1' * 16), ('lh9a5', dict(reported_usd=1.0), 'e2' * 16)):
+        assert main(['--ledger', str(ledger), 'record', str(package(tmp_path / name, name, spend=spend, session=session)),
+                     '--study', '999']) == 1
+        assert capsys.readouterr().err.startswith('Run ledger:')
     with pytest.raises(SystemExit):  # the figures are never typed in
         main([*arguments, '--provider-usd', '1.0'])
     capsys.readouterr()
     assert len(read_ledger(ledger)) == 1
 
 
-@pytest.mark.parametrize(('reported', 'bound'), [('0.3', '5.4096'), ('5.45', '5.8596')])
-def test_an_incomplete_receipt_preserves_observed_cost_beside_the_explicit_upper_bound(tmp_path, capsys, reported, bound):
-    """The flag retains the observed provider subtotal and records the separate admission bound."""
-    ledger = write(tmp_path / 'runs.jsonl')
-    incomplete = package(tmp_path / 'packages', spend_complete=False, reported_usd=reported, unpriced_requests=0,
-                         spent_usd=reported, observed_attempts=40)
-    arguments = ['--ledger', str(ledger), 'record', str(incomplete), '--study', '999']
-    assert main(arguments) == 1
-    assert 'spend as incomplete' in capsys.readouterr().err and read_ledger(ledger) == []
-    assert main([*arguments, '--record-upper-bound']) == 0
-    recorded = read_ledger(ledger)
-    assert recorded == [row(attempts=40, provider_usd=reported, unpriced_attempts=0, spend_usd=reported,
-                            accounting_basis='incomplete-trace',spend_upper_bound_usd=bound)]
-    accounting = totals(recorded, 999, None)
-    assert accounting['provider_usd'] == reported
-    assert accounting['admission_usd'] == bound
-    complete = package(tmp_path / 'more', name='lh9a2')
-    assert main(['--ledger', str(ledger), 'record', str(complete), '--study', '999', '--record-upper-bound']) == 1
-    assert 'spend as complete' in capsys.readouterr().err and len(read_ledger(ledger)) == 1
-
-
-@pytest.mark.parametrize('attempts',[0,1,2])
-@pytest.mark.parametrize('has_units',[False,True])
-@pytest.mark.parametrize('live',[False,True])
-def test_upper_bound_covers_possible_inflight_attempts_even_when_none_observed(tmp_path,attempts,has_units,live):
-    from tools.run_ledger import package_row
-    directory=package(tmp_path/'packages',spend_complete=False,observed_attempts=attempts,unpriced_requests=0,unpriced_recall_request_usd='0.2')
-    if has_units:
-        from tests.test_knowledge_export import delivered_fixture
-        (directory/'delivered-knowledge.json').write_text(json.dumps(delivered_fixture(['fact'])))
-    if live:
-        path=directory/'manifest.json'
-        path.write_text(json.dumps(dict(json.loads(path.read_text()),live_knowledge_updates=True)))
-    value=package_row(directory,study=999,label='upper-bound',upper_bound=True)
-    assert value['unpriced_attempts']==value['unpriced_recall_attempts']==0
-    assert value['provider_usd']==value['spend_usd']=='1.0'
-    expected=Decimal('5.4096')
-    assert value['attempts']==attempts
-    assert Decimal(value['spend_upper_bound_usd'])==expected
-    assert read_ledger(write(tmp_path/'ledger.jsonl',value))==[value]
-
-
 def test_record_defaults_the_label_and_refuses_earlier_package_versions(tmp_path, capsys):
     ledger = write(tmp_path / 'runs.jsonl')
-    directory = package(tmp_path / 'packages', reported_usd='0', unpriced_requests=0, spent_usd='0')
+    directory = package(tmp_path / 'packages', spend=dict(spent_usd='0', reported_usd='0'))
     assert main(['--ledger', str(ledger), 'record', str(directory), '--study', '999']) == 0
-    assert read_ledger(ledger)[0] == row(spend_usd='0', provider_usd='0', unpriced_attempts=0)
-    for name, file, schema, message in (('lh9a2', 'manifest.json', 'campaign-run/5', "campaign-run/5 is read only"),
-                                        ('lh9a3', 'receipt.json', 'campaign-receipt/3', "unsupported receipt 'campaign-receipt/3'")):
-        other = package(tmp_path / name, name=name)
+    assert read_ledger(ledger)[0] == row(spend_usd='0', provider_usd='0')
+    for name, file, schema, message in (('lh9a2', 'manifest.json', 'campaign-run/16', 'campaign-run/16 is read only'),
+                                        ('lh9a3', 'receipt.json', 'campaign-receipt/8', 'receipt_sha256')):
+        other = package(tmp_path / name, name=name, session='f0' * 16)
         (other / file).write_text(json.dumps(json.loads((other / file).read_text()) | dict(schema=schema)))
         assert main(['--ledger', str(ledger), 'record', str(other), '--study', '999']) == 1
         assert message in capsys.readouterr().err
@@ -140,12 +126,11 @@ def test_record_defaults_the_label_and_refuses_earlier_package_versions(tmp_path
 
 @pytest.mark.parametrize('bad, message', [
     (dict(schema='dev-run/0'), 'unsupported row version'),
-    (dict(spend_usd='2'), 'must equal provider_usd'),
-    (dict(provider_usd=None), 'must equal provider_usd'),
+    (dict(spend_usd='0.5'), 'provider subtotal exceeds recorded spend'),
+    (dict(spend_usd=None), 'provider subtotal requires recorded spend'),
+    (dict(spend_usd='1.0'), 'does not match'),
     (dict(attempts=-1), 'attempts'),
-    (dict(unpriced_attempts=11), 'more unpriced attempts'),
-    (dict(unpriced_attempt_usd='0.4096'), 'without assigned charges'),
-    (dict(spend_upper_bound_usd='5'), 'only an incomplete trace'),
+    (dict(accounting_basis='historical'), 'accounting_basis'),
     (dict(label=None), 'label'),
     (dict(start='S0'), 'S0'),
     (dict(start='S01'), 'S01'),
@@ -173,47 +158,68 @@ def test_a_repeated_run_is_rejected(tmp_path):
 
 
 def test_totals_apply_the_actual_spend_admission_rule():
-    rows = [row(run='a', accounting_basis='historical', spend_usd='5', provider_usd=None, unpriced_attempts=None, unpriced_attempt_usd=None,unpriced_recall_attempts=None,unpriced_recall_attempt_usd=None),
-            row(run='b', accounting_basis='historical', spend_usd='7', provider_usd=None, unpriced_attempts=None, unpriced_attempt_usd=None,unpriced_recall_attempts=None,unpriced_recall_attempt_usd=None)]
+    rows = [row(run='a', spend_usd='5', provider_usd=None), row(run='b', spend_usd='7', provider_usd=None)]
     result = totals(rows, 999, Decimal('30'))
-    assert (result['admission_usd'], result['largest_admission_usd'], result['headroom_usd'], result['admit']) == ('12', '7', '4', True)
+    assert (result['spend_usd'], result['largest_run_usd'], result['headroom_usd'], result['admit']) == ('12', '7', '4', True)
     assert result['provider_usd'] == '0'
     assert result['admissions_without_provider_subtotal'] == 2
     assert totals(rows, 999, Decimal('25'))['admit'] is False
     assert totals(rows, 1, None) == dict(study=1, admissions=0, attempts=0, wall_seconds=0, provider_usd='0',
-                                        admissions_without_provider_subtotal=0, admission_usd='0', largest_admission_usd='0')
+                                        admissions_without_provider_subtotal=0, spend_usd='0', largest_run_usd='0')
     first = totals([], 1, Decimal('150'), Decimal('6.50'))  # #382's forecast before any admission completes
-    assert (first['largest_admission_usd'], first['headroom_usd']) == ('6.50', '137.00')
-    assert totals(rows, 999, Decimal('30'), Decimal('100'))['largest_admission_usd'] == '7'
+    assert (first['largest_run_usd'], first['headroom_usd']) == ('6.5', '137.00')
+    assert totals(rows, 999, Decimal('30'), Decimal('100'))['largest_run_usd'] == '7'
 
 
-def test_tracked_ledger_snapshot_and_generated_tables_are_consistent():
-    rows = read_ledger()
+def archived_total(rows: list[dict], study: int) -> Decimal:
+    """The admission amount the sealed `dev-run/3` rows carried: the upper bound where one was recorded."""
+    amounts = [Decimal(r['spend_upper_bound_usd'] or r['spend_usd']) for r in rows if r['study'] == study]
+    return sum(amounts, Decimal(0))
+
+
+def test_the_sealed_historical_ledger_and_snapshot_are_the_archived_pair():
+    from harness.historical.ledger import LEDGER, SNAPSHOT, read_ledger as read_archive, read_pair
+    rows, metrics = read_pair()
+    assert LEDGER.name == 'runs-historical-v3.jsonl' and SNAPSHOT.name == 'run-metrics-historical-v1.jsonl'
+    assert len(rows) == len(metrics) == 192 and rows == read_archive()
+    assert {r['schema'] for r in rows} == {'dev-run/3'} and {r['schema'] for r in metrics} == {'run-metrics/1'}
     historical_studies = {372, 382, 397, 522, 635, 642, 619, 651}
     historical_rows = [r for r in rows if r['study'] in historical_studies]
     assert len(historical_rows) == 123
     assert {r['study'] for r in historical_rows} == historical_studies
-    assert totals(rows, 651, None)['admission_usd'] == '86.38254135'     # the full withholding study, replaced attempts included
+    assert archived_total(rows, 651) == Decimal('86.38254135')     # the full withholding study, replaced attempts included
     assert sum(r['study'] == 651 for r in rows) == 63
-    assert totals(rows, 635, None)['admission_usd'] == '1.57054305'      # the delivery development start
-    assert totals(rows, 642, None)['admission_usd'] == '1.5896732'       # the delivery check start of the recall fix
-    assert totals(rows, 619, None)['admission_usd'] == '8.85651610'      # the withholding pilot's six starts
+    assert archived_total(rows, 635) == Decimal('1.57054305')      # the delivery development start
+    assert archived_total(rows, 642) == Decimal('1.5896732')       # the delivery check start of the recall fix
+    assert archived_total(rows, 619) == Decimal('8.85651610')
     assert {r['start'] for r in rows if r['study'] == 619} == {'S1', 'S2', 'S3', 'S4', 'S5', 'S6'}
-    assert totals(rows, 382, None)['admission_usd'] == '30.46049960'
-    assert totals(rows, 397, None)['admission_usd'] == '38.39958335'
-    assert totals(rows, 522, None)['admission_usd'] == '30.11036530'     # the lost lh4a1 ($1.2343105) included
+    assert archived_total(rows, 382) == Decimal('30.4604996')
+    assert archived_total(rows, 397) == Decimal('38.39958335')
+    assert archived_total(rows, 522) == Decimal('30.1103653')      # the lost lh4a1 ($1.2343105) included
     screen = [r for r in rows if r['study'] == 441]
     assert {r['accounting_basis'] for r in screen} == {'historical'}
-    assert totals(screen, 441, None)['provider_usd'] == '0.11674225'
-    assert totals(screen, 441, None)['admission_usd'] == '0.93594225'
-    snapshot = read_snapshot(run_ledger.ROOT / 'data/evaluation/run-metrics.jsonl')
-    assert {r['session'] for r in rows} == {r['session'] for r in snapshot}
-    text = ''.join(Path(p).read_text() for p in (run_ledger.LEDGER, run_ledger.ROOT / 'data/evaluation/run-metrics.jsonl'))
+    assert archived_total(screen, 441) == Decimal('0.93594225')
+    assert sum(Decimal(r['provider_usd']) for r in screen if r['provider_usd'] is not None) == Decimal('0.11674225')
+    text = ''.join(path.read_text() for path in (LEDGER, SNAPSHOT))
     assert '/Users/' not in text and 'localhost' not in text and '127.0.0.1' not in text
 
 
+def test_the_historical_pair_is_read_only_through_the_historical_check(capsys):
+    from tools.evaluate import main as evaluate_cli
+    documents = sorted(str(p) for p in (run_ledger.ROOT / 'docs').rglob('*.md') if has_blocks(p.read_text()))
+    assert documents
+    archived = str(run_ledger.ROOT / 'data/evaluation/run-metrics-historical-v1.jsonl')
+    assert evaluate_cli(['evaluate-table', archived, '--historical', '--check', *documents]) == 0
+    assert 'current' in capsys.readouterr().out
+    # The historical selection is read-only: it never writes, and it never merges into the live snapshot.
+    for flag in ('--write', '--snapshot'):
+        with pytest.raises(SystemExit):
+            evaluate_cli(['evaluate-table', archived, '--historical', flag, documents[0]])
+    capsys.readouterr()
+
+
 def test_generated_blocks_are_written_checked_and_select_by_study_and_lineage(tmp_path, capsys):
-    snapshot = write(tmp_path / 'run-metrics.jsonl', dict(schema='run-metrics/1', session=SESSION, run='lh9a1',
+    snapshot = write(tmp_path / 'run-metrics.jsonl', dict(schema='run-metrics/2', session=SESSION, run='lh9a1',
         core_version=2, binding_id='cdda', binding_version=2, arm='long-horizon', start='S1', decisions=5,
         metrics={'survival.game_hours': dict(censor_reason='player_stop', hours=1.5)}))
     ledger = write(tmp_path / 'runs.jsonl', row())
@@ -248,7 +254,7 @@ def test_generated_blocks_are_written_checked_and_select_by_study_and_lineage(tm
     '<!-- evaluate-table study=999 core=2 binding=cdda:2 --> \nstale\n<!-- /evaluate-table -->\n',  # trailing space
 ])
 def test_malformed_markers_fail_before_anything_is_written(tmp_path, capsys, broken):
-    snapshot = write(tmp_path / 'run-metrics.jsonl', dict(schema='run-metrics/1', session=SESSION, run='lh9a1',
+    snapshot = write(tmp_path / 'run-metrics.jsonl', dict(schema='run-metrics/2', session=SESSION, run='lh9a1',
         core_version=2, binding_id='cdda', binding_version=2, arm='long-horizon', start='S1', decisions=5, metrics={}))
     ledger = write(tmp_path / 'runs.jsonl', row())
     document = tmp_path / 'doc.md'
@@ -266,7 +272,7 @@ def test_malformed_markers_fail_before_anything_is_written(tmp_path, capsys, bro
 
 
 def test_a_snapshot_row_violating_its_schema_is_rejected(tmp_path, capsys):
-    good = dict(schema='run-metrics/1', session=SESSION, run='lh9a1', core_version=2, binding_id='cdda',
+    good = dict(schema='run-metrics/2', session=SESSION, run='lh9a1', core_version=2, binding_id='cdda',
                 binding_version=2, arm='long-horizon', start='S1', decisions=5, metrics={})
     for bad in (good | dict(extra=1), good | dict(metrics={'unknown.metric': 1}), {k: v for k, v in good.items() if k != 'run'}):
         assert evaluate_main(['evaluate-table', str(write(tmp_path / 'run-metrics.jsonl', bad))]) == 1
@@ -274,9 +280,9 @@ def test_a_snapshot_row_violating_its_schema_is_rejected(tmp_path, capsys):
 
 
 def test_a_snapshot_row_of_another_version_is_rejected(tmp_path, capsys):
-    snapshot = write(tmp_path / 'run-metrics.jsonl', dict(schema='run-metrics/0', metrics={}))
+    snapshot = write(tmp_path / 'run-metrics.jsonl', dict(schema='run-metrics/1', metrics={}))
     assert evaluate_main(['evaluate-table', str(snapshot)]) == 1
-    assert 'not a run-metrics/1 row' in capsys.readouterr().err
+    assert 'not a run-metrics/2 row' in capsys.readouterr().err
 
 
 def test_sealed_bundle_run_directories_take_their_bundle_name(tmp_path, capsys):
@@ -295,7 +301,7 @@ def test_sealed_bundle_run_directories_take_their_bundle_name(tmp_path, capsys):
 
 
 def test_the_table_adds_split_columns_only_for_rows_that_carry_them():
-    base = dict(schema='run-metrics/1', session=SESSION, run='lh9a1', binding_id='cdda', arm='long-horizon', start='S1',
+    base = dict(schema='run-metrics/2', session=SESSION, run='lh9a1', binding_id='cdda', arm='long-horizon', start='S1',
                 decisions=5)
     share = lambda value: dict(value=value, excluded=0, setup_decisions=1)  # noqa: E731
     old = table([base | dict(core_version=2, binding_version=2, metrics={'mode.out_of_play_share': share(0.75)})])

@@ -268,14 +268,14 @@ function Metadata({title, data, labels}) {
 
 /* ---------------------------------------------------------------- the curator runner's status
    What the curator has done since the version the player started with: the selected run's status file
-   (curator-runner-status/2), read by the viewer at each request. Delivered versions are Memory's; the two
+   (curator-runner-status/3), read by the viewer at each request. Delivered versions are Memory's; the two
    are not merged. */
 export const RUNNER_STATUS = {available:'read.', not_configured:'no curator runner status file is known for this run.',
   other_run:'belongs to another run: not used for this run.',
   missing:'missing: the runner has not written it, or no runner was started.', unreadable:'unreadable: it cannot be read as a regular file.',
   too_large:'unreadable: it exceeds the 16 MiB input limit.', empty:'unreadable: the file is empty.',
   malformed:'unreadable: it is not complete JSON (partly written); the next read tries again.',
-  unsupported:'unreadable: it is not curator-runner-status/2.'};
+  unsupported:'unreadable: it is not curator-runner-status/3.'};
 export const RUNNER_STATES = {polling:'polling', 'in-session':'in a session', stopped:'stopped for the rest of the admission', ended:'ended'};
 
 /* An absent or `unknown` value is unknown, never zero; a recorded null is none; a withheld string says so. */
@@ -293,67 +293,53 @@ function wallText(value) {
   const date = new Date(value * 1000);
   return Number.isNaN(date.getTime()) ? 'unknown' : date.toISOString().replace('.000Z', 'Z');
 }
-function placeText(place, none = 'none') {
-  if (place === null) return none;
-  if (!place || place === 'unknown') return 'unknown';
-  if (place.step === 0) return 'no finished step yet';
-  return `actor ${known(place, 'actor')} · step ${known(place, 'step')} · operation ${known(place, 'operation')} · finished operation ${known(place, 'ordinal')} of the admission`;
+/* One operation of the settled prefix, `{actor_id, op_seq, operation}`. */
+function operationText(operation, none = 'none') {
+  if (operation === null) return none;
+  if (!operation || operation === 'unknown') return 'unknown';
+  return `${known(operation, 'actor_id')} · operation ${known(operation, 'op_seq')} (${known(operation, 'operation')})`;
 }
-const stampText = stamp => stamp === null ? 'no stamp' : !stamp || stamp === 'unknown' ? 'unknown'
-  : `session ${known(stamp, 'session')} · actor ${known(stamp, 'actor')} · last step ${known(stamp, 'last_step')}`;
-/* A version, its coverage stamp and the runner's own `baseline` flag for it, each as recorded. */
-const versionText = v => `${known(v, 'version')} · stamp: ${stampText(v.coverage)} · baseline: ${v.baseline === true ? 'yes' : v.baseline === false ? 'no' : 'unknown'}`;
-const windowText = w => !w || w === 'unknown' ? 'unknown' : `actor ${known(w, 'actor')} · steps ${known(w, 'first')}–${known(w, 'last')}`;
+const versionNumber = value => (typeof value === 'number' ? `v${value}` : value === null || value === undefined ? 'none' : String(value));
 
-/* The recorded end of the covered prefix and, after a restore, that the prefix is unknown past it. */
+/* The recorded end of the covered prefix and, after a restore, the restore the gate recorded. */
 function prefixText(prefix) {
   if (!prefix || prefix === 'unknown') return 'unknown';
-  const end = placeText(prefix.end, 'no step covered yet');
+  const end = `${operationText(prefix.end, 'no operation covered yet')} of ${known(prefix, 'settled_through')} settled`;
   if (prefix.restore === 'unknown') return `${end} · whether a restore applies is unknown`;
   if (!prefix.restore) return end;
-  return `${end} · unknown past the restore of ${known(prefix.restore, 'version')} to ${known(prefix.restore, 'restored_from')} (versions counted through ${known(prefix.restore, 'counted_through')})`;
+  return `${end} · restore ${known(prefix.restore, 'seq')} to ${versionNumber(prefix.restore.target_version)} at ${wallText(prefix.restore.wall)}`;
+}
+
+function drainText(drain) {
+  if (drain === null) return 'none requested';
+  if (!drain || drain === 'unknown') return 'unknown';
+  return `${known(drain, 'state')} · target ${known(drain, 'target_settled_through')} settled · ${known(drain, 'confirmed_covered_ops')} confirmed covered of ${known(drain, 'examined_ops')} examined`;
 }
 
 function RunnerSignals({status}) {
-  const steps = status.unexamined_steps;
-  return html`<dt>Stop reason</dt><dd class="wrapany">${known(status, 'stop_reason')}</dd>
-    <dt>Last read error</dt><dd class="wrapany">${known(status, 'look_error')}</dd>
-    <dt>Consecutive Flex deferrals</dt><dd>${known(status.failures, 'flex_deferrals', 'not recorded')}</dd>
-    <dt>Unexamined tail</dt><dd>${typeof steps === 'number' ? `${plural(steps, 'step')} as of the last read`
-      : steps === null ? 'recorded at stop' : 'unknown'}</dd>`;
+  const hygiene = status.hygiene, breaker = status.rate_breaker;
+  return html`<dt>Rate breaker</dt><dd>${known(breaker, 'state')} · ${known(breaker, 'failures')} failures</dd>
+    <dt>Hygiene</dt><dd>${known(hygiene, 'state')} · ${known(hygiene, 'pending_count')} windows pending</dd>
+    <dt>Drain</dt><dd class="wrapany">${drainText(status.drain)}</dd>`;
 }
 
 /** The status highlights in the card, and the full status below the snapshot timings. */
 export function RunnerDetail({data, error, compact = false}) {
   const s = data?.status;
   if (compact) return s ? html`<${RunnerSignals} status=${s} />` : null;
-  const confirmed = s && s.last_confirmed;
-  const latest = s && s.latest_version;
-  const failures = s && s.failures;
-  const examined = s && s.examined;
-  const rows = examined && Array.isArray(examined.items) ? examined.items : [];
-  const unexamined = s && s.unexamined;
   return html`<div class="runner-detail">
-    <p class="note">What the curator has done during this run. Read from the curator runner's status file at each request, without a lock; nothing is sent to the curator. Lag, backlog and unexamined steps count only what the runner's last successful read saw (as of); steps finished after it are unknown.</p>
+    <p class="note">What the curator has done during this run. Read from the curator runner's status file at each request, without a lock; nothing is sent to the curator. Every figure is a count of operations as of the runner's last successful read; operations settled after it are unknown.</p>
     ${!data ? html`<${Waiting} store=${store} what="the curator runner status" error=${error} />` : html`<p data-runner-status>Status file: ${RUNNER_STATUS[data.source_status] || 'state unknown.'}</p>
       ${s ? html`<dl class="kv wide" data-runner-facts>
         <dt>Runner</dt><dd>${RUNNER_STATES[s.state] || 'unknown'}</dd>
-        <dt>Play has reached</dt><dd class="wrapany">${placeText(s.position)}</dd>
-        <dt>As of</dt><dd class="wrapany">${s.as_of && s.as_of !== 'unknown' ? `the read that ended ${wallText(s.as_of.read_wall?.ended)}` : 'unknown'}</dd>
-        <dt>After the last read</dt><dd>${known(s, 'after_last_read')}</dd>
         <dt>Covered prefix ends at</dt><dd class="wrapany">${prefixText(s.covered_prefix)}</dd>
-        <dt>Lag (finished operations after the covered prefix)</dt><dd>${known(s, 'lag')}</dd>
-        <dt>Distance from the latest stamp</dt><dd>${known(s, 'stamp_distance')}</dd>
-        <dt>Backlog (finished steps beyond the curator's cursor)</dt><dd>${known(s, 'backlog')}</dd>
-        <dt>Last confirmed version</dt><dd class="wrapany">${confirmed === null ? 'none confirmed yet' : !confirmed || confirmed === 'unknown' ? 'unknown' : versionText(confirmed)}</dd>
-        <dt>Latest version seen</dt><dd class="wrapany">${!latest || latest === 'unknown' ? 'unknown' : versionText(latest)}</dd>
-        <dt>Unconfirmed publications</dt><dd>${known(s, 'unconfirmed')}</dd>
-        <dt>Session in flight</dt><dd class="wrapany">${s.current === null ? 'none' : !s.current || s.current === 'unknown' ? 'unknown' : `${windowText(s.current.window)} · started ${wallText(s.current.started_wall)}`}</dd>
-        <dt>Consecutive failures</dt><dd>${!failures || failures === 'unknown' ? 'unknown' : `${known(failures, 'sessions')} sessions · ${known(failures, 'snapshots')} snapshots`}</dd>
+        <dt>Examined operations</dt><dd>${known(s, 'examined_ops')}</dd>
+        <dt>Unconfirmed operations</dt><dd>${known(s, 'unconfirmed_ops')}</dd>
+        <dt>Unexamined operations</dt><dd>${known(s, 'unexamined_ops')}</dd>
+        <dt>Latest version</dt><dd>${s.latest_version === 'unknown' ? 'unknown' : versionNumber(s.latest_version)} · ${known(s, 'publication_count')} publications</dd>
+        <dt>Baseline published</dt><dd>${s.baseline_published === true ? 'yes' : s.baseline_published === false ? 'no' : 'unknown'}</dd>
         <${RunnerSignals} status=${s} />
         <dt>Status written</dt><dd>${wallText(s.updated_wall)} · read by the viewer ${wallText(data.read_wall)}</dd></dl>
-      <h3>Examined ranges</h3>${!examined || examined.items === 'unknown' ? html`<p>Examined ranges unknown.</p>` : examined.items === null ? html`<p>No examined ranges recorded.</p>` : html`<${Table} columns=${[{title:'Range', render:r => windowText(r.window)}, {title:'Outcome', render:r => known(r, 'outcome')}, {title:'Cursor advanced', render:r => r.advanced === true ? 'yes' : r.advanced === false ? 'no' : 'unknown'}, {title:'Started', render:r => wallText(r.started_wall)}, {title:'Ended', render:r => wallText(r.ended_wall)}]} rows=${rows} empty="No range examined yet." />${examined.omitted ? html`<p class="note">The ${examined.omitted} earliest of ${examined.total} ranges are not shown.</p>` : null}`}
-      ${unexamined && unexamined.items === 'unknown' ? html`<h3>Left unexamined</h3><p>Unknown.</p>` : unexamined && Array.isArray(unexamined.items) ? html`<h3>Left unexamined</h3>${unexamined.items.length ? unexamined.items.map(r => html`<p class="wrapany">actor ${known(r, 'actor')} · steps ${known(r, 'first')}–${known(r, 'last')}</p>`) : html`<p>None as of the last read.</p>`}` : null}
       <${Omissions} value=${s} />` : null}`}</div>`;
 }
 
@@ -457,7 +443,7 @@ function Curator() {
 }
 
 /* ---------------------------------------------------------------- actor: the forgetting episodes */
-const REASONS = {no_frame: 'no frame: stated in the actor\'s own text', run_not_in_catalog: 'its run is not in this viewer\'s catalog',
+const REASONS = {frame_evicted: 'Frame pixels were evicted',no_frame: 'no frame: stated in the actor\'s own text', run_not_in_catalog: 'its run is not in this viewer\'s catalog',
   unknown_frame: 'the run has no such frame', frame_unavailable: 'the frame file is missing', frame_digest_mismatch: 'the frame file fails its SHA-256 check',
   run_directory_unavailable: 'the run directory is not available', record_unavailable: 'the run\'s evaluation store cannot be read',
   ambiguous_run: 'two catalog runs share this run name; open it from the run list'};
@@ -494,7 +480,7 @@ export function openAnchor(anchor, setBusy, setFailed) {
 
 function Anchor({name, anchor, busy, setBusy, failed, setFailed}) {
   if (!anchor) return html`<div class="anchor"><b>${name}</b><span class="note">not recorded for this episode</span></div>`;
-  const where = `${anchor.chunk}${anchor.run ? ` · run ${anchor.run}` : ''} · actor ${anchor.actor}`;
+  const where = `${anchor.run || 'Unknown run'} · ${anchor.actor}`;
   return html`<div class="anchor" data-anchor=${name.toLowerCase()}><b>${name}</b><span class="mono wrapany">${where}</span>
     ${anchor.available ? html`<span class="acts">
         <button type="button" class="btn" disabled=${busy !== null} onClick=${() => openAnchor(anchor, setBusy, setFailed)}>${busy === anchor.source_id ? 'Opening…' : 'Open in Watch'}</button>

@@ -1,16 +1,7 @@
-"""Read-only access to one run directory (docs/contracts/evaluation-record.md, Inputs).
-
-Opens `session.sqlite3` read-only with a one-second busy timeout (`mode=ro`, or `immutable=1`
-for a sealed read-only run directory whose write-ahead log is empty; see records.connect_readonly), reads
-`actors/NNN/host.jsonl`, `manifest.json`, the handoff contexts and the run's
-public journal. A live run may grow while it is read: `after_seq` returns only
-newer operations and `settled_only` stops at the first operation whose terminal state is
-not yet recorded, so an incremental pass never skips a later-settled operation.
-A missing or unsupported input names its file and version; nothing is guessed.
-"""
+"""Read current campaign artifacts and their bounded, settled computer-store pages."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 import hashlib
 import os
@@ -19,21 +10,29 @@ import sqlite3
 import stat
 from typing import Iterator
 
-from harness.jsonio import canonical, file_sha256
+from harness.finish_up import read_finish_up_request
+from harness.jsonio import file_sha256
+from harness.money import is_canonical_usd
+from harness.trace import snapshot
+from harness.watch_terminal import (WATCH_START_SCHEMA as WATCH_START_SCHEMA, is_hex32, list_actor_dirs,
+                                    verify_watch_terminal_on_disk)
 
 from .records import EvaluationError, connect_readonly, loads
 
-SESSION_SCHEMA = 'computer-session/1'
-OPERATION_SCHEMA = 'computer-operation/1'
+SESSION_SCHEMA = 'computer-session/2'
+OPERATION_SCHEMA = 'computer-operation/2'
 #: The current campaign input versions.
-HOST_SCHEMA = 'player-host/14'
-HOST_TELEMETRY = 14
-MANIFEST_SCHEMA = 'campaign-run/16'
-CURRENT_INPUTS = ('player-host-inputs/6', 'delivered-knowledge/5', 'player-knowledge/5')
-RECEIPT_SCHEMA = 'campaign-receipt/8'
-DRIVER_SCHEMA = 'player-driver/8'
-WATCH_TERMINAL_SCHEMA = 'campaign-watch-terminal/4'
+HOST_SCHEMA = 'player-host/15'
+HOST_TELEMETRY = 15
+MANIFEST_SCHEMA = 'campaign-run/17'
+CURRENT_INPUTS = ('player-host-inputs/7', 'delivered-knowledge/6', 'player-knowledge/5')
+RECEIPT_SCHEMA = 'campaign-receipt/9'
+DRIVER_SCHEMA = 'player-driver/9'
+WATCH_TERMINAL_SCHEMA = 'campaign-watch-terminal/5'
 CONTEXT_SCHEMA = 'player-handoff-context/2'
+JOURNAL_SCHEMA = 'player-journal/2'
+DEV_RUN_SCHEMA = 'dev-run/4'
+RUN_METRICS_SCHEMA = 'run-metrics/2'
 BUSY_TIMEOUT_SECONDS = 1.0
 #: Bounds of one JSON file and of one host trace (4096 traces and 8 GiB are `host-summary`'s selection bounds).
 MAX_JSON_FILE_BYTES = 16 * 1024 * 1024
@@ -55,6 +54,7 @@ class Operation:
     png: Path | None
     receipts: tuple[dict, ...]
     handoff: dict | None
+    frame_state: str | None = None
 
 
 @dataclass(frozen=True)
@@ -73,7 +73,6 @@ class HostEvent:
 class MemoryFacts:
     path: Path
     records: dict[str, dict]
-    programs: dict[str, dict]
     schema: str
     hints: tuple[dict, ...] = ()
     calls: tuple[dict, ...] = ()
@@ -93,6 +92,8 @@ class EndFacts:
     normal_native_exit_zero: bool = False
     host_finish_failed: bool = False
     final_settled: dict | None = None
+    finish_up: dict | None = None
+    custody_failed: bool = False
 
 
 @dataclass(frozen=True)
@@ -108,6 +109,10 @@ class RunInputs:
     memory: MemoryFacts | None
     digests: dict[str, str] = field(default_factory=dict)
     end: EndFacts = field(default_factory=EndFacts)
+    settled_through: int | None = None
+    change_cursor: int = 0
+    evicted: frozenset[str] = frozenset()
+    terminal_only: bool = False
 
 
 def read_json_file(path: Path, maximum: int = MAX_JSON_FILE_BYTES) -> object:
@@ -195,6 +200,8 @@ def read_manifest(run_dir: Path) -> dict:
 
     path, value = _manifest_document(run_dir)
     _require_current_manifest(path, value)
+    if not is_hex32(value.get('session')):
+        raise EvaluationError(f'{path}: missing or invalid session')
     if not valid_context(value.get('context')):
         raise EvaluationError(f'{path}: missing or invalid context axes')
     return value
@@ -218,64 +225,53 @@ def _connect_readonly(path: Path) -> sqlite3.Connection:
     return connect_readonly(path, BUSY_TIMEOUT_SECONDS)
 
 
-def _session_connection(path: Path) -> tuple[sqlite3.Connection, str]:
-    connection = _connect_readonly(path)
-    try:
-        version = connection.execute('PRAGMA user_version').fetchone()[0]
-        rows = dict(connection.execute("SELECT key,value FROM metadata WHERE key IN ('schema','session')"))
-    except sqlite3.Error as exc:
-        connection.close()
-        raise EvaluationError(f'{path}: cannot read {SESSION_SCHEMA} ({exc})') from exc
-    schema = loads(rows['schema'], str(path)) if 'schema' in rows else None
-    if version != 1 or schema != SESSION_SCHEMA:
-        connection.close()
-        raise EvaluationError(f'{path}: unsupported session version {schema!r} (user_version {version}); expected {SESSION_SCHEMA}')
-    session = loads(rows.get('session', 'null'), str(path))
-    if not isinstance(session, str) or not session:
-        connection.close()
-        raise EvaluationError(f'{path}: missing session identity')
-    return connection, session
+def _operation(run_dir: Path, row: dict, sources: dict) -> Operation:
+    identity = row['id']
+    where = f'{run_dir}/session.sqlite3:{identity}'
+    final = loads(row['final_json'], where)
+    if (not isinstance(final, dict) or final.get('schema') != OPERATION_SCHEMA
+            or final.get('operation_id') != identity):
+        raise EvaluationError(f'{where}: expected a settled {OPERATION_SCHEMA} operation')
+    source = final.get('source')
+    source_id = source.get('source_id') if isinstance(source, dict) else None
+    if source_id is None and row['frames']:
+        source_id = row['frames'][-1]
+    indexed = sources.get(source_id)
+    metadata = loads(indexed['metadata'], where) if indexed else {}
+    digest = metadata.get('sha256')
+    state = indexed['state'] if indexed else 'missing' if source_id else None
+    png = run_dir / 'sources' / f'{source_id}.png' if state == 'retained' else None
+    actions = loads(row['input_json'], where)
+    return Operation(row['seq'], identity, row['actor'], row['kind'], float(row['created_wall']),
+                     final['status'], final.get('reason'), tuple(actions) if isinstance(actions, list) else None,
+                     source_id, digest, png, tuple(loads(r, where) for r in row['receipts']),
+                     final.get('handoff') if isinstance(final.get('handoff'), dict) else None, state)
 
 
-def read_operations(run_dir: Path, *, after_seq: int | None = None, settled_only: bool = False) -> tuple[str, list[Operation]]:
-    """Operations in created order; `seq` is the store's insertion row number."""
-    path = run_dir / 'session.sqlite3'
-    connection, session = _session_connection(path)
-    try:
-        sources = {identity: loads(encoded, f'{path}:sources') for identity, encoded in connection.execute(
-            'SELECT id,metadata FROM sources')}
-        receipts: dict[str, list[dict]] = {}
-        for operation, encoded in connection.execute(
-                'SELECT operation,receipt FROM native_intents WHERE receipt IS NOT NULL ORDER BY rowid'):
-            receipts.setdefault(operation, []).append(loads(encoded, f'{path}:native_intents'))
-        operations = []
-        rows = connection.execute('SELECT rowid,id,actor,kind,created_wall,input_json,final_json FROM operations '
-            'WHERE rowid > ? ORDER BY rowid', (after_seq or 0,)).fetchall()
-    except sqlite3.Error as exc:
-        raise EvaluationError(f'{path}: cannot read {SESSION_SCHEMA} operations ({exc})') from exc
-    finally:
-        connection.close()
-    for seq, identity, actor, kind, created, encoded_input, encoded_final in rows:
-        final = loads(encoded_final, f'{path}:{identity}')
-        if encoded_final is None and settled_only:
-            break
-        if final is not None and (not isinstance(final, dict) or final.get('schema') != OPERATION_SCHEMA
-                or final.get('operation_id') != identity):
-            found = final.get('schema') if isinstance(final, dict) else None
-            raise EvaluationError(f'{path}: operation {identity} has unsupported version {found!r}; expected {OPERATION_SCHEMA}')
-        final = final or {}
-        source = final.get('source')
-        source_id = source.get('source_id') if isinstance(source, dict) else None
-        sha = None
-        if source_id is not None:
-            indexed = sources.get(source_id)
-            sha = (indexed or source).get('sha256')
-        png = run_dir / 'sources' / f'{source_id}.png' if source_id is not None else None
-        actions = loads(encoded_input, f'{path}:{identity}')
-        operations.append(Operation(seq, identity, actor, kind, float(created), final.get('status', 'pending'),
-            final.get('reason'), tuple(actions) if isinstance(actions, list) else None, source_id, sha,
-            png if png is not None and png.is_file() else None, tuple(receipts.get(identity, ())),
-            final.get('handoff') if isinstance(final.get('handoff'), dict) else None))
+def _operation_pages(run_dir: Path, *, op_cursor: int, change_cursor: int, one_page: bool):
+    operations = []
+    evicted = set()
+    target = None
+    while True:
+        try:
+            page = snapshot.read_page(run_dir, op_cursor, change_cursor)
+        except (snapshot.SnapshotError, snapshot.ReadRefused) as exc:
+            raise EvaluationError(str(exc)) from exc
+        if target is None:
+            target = page.settled_through
+        sources = {r['id']: r for r in page.sources}
+        operations.extend(_operation(run_dir, row, sources) for row in page.operations if row['seq'] <= target)
+        evicted.update(r['source_id'] for r in page.changes if r['kind'] == 'evict_source')
+        op_cursor, change_cursor = page.next_op_cursor, page.next_change_cursor
+        if one_page or ((op_cursor >= target or not page.operations) and len(page.changes) < snapshot.DEFAULT_CHANGE_PAGE_LIMIT):
+            return page.session, operations, page.settled_through if one_page else target, change_cursor, frozenset(evicted)
+
+
+def read_operations(run_dir: Path, *, after_seq: int | None = None,
+                    settled_only: bool = True) -> tuple[str, list[Operation]]:
+    """Return the committed settled prefix in canonical insertion order."""
+    session, operations, _, _, _ = _operation_pages(Path(run_dir), op_cursor=after_seq or 0,
+                                                    change_cursor=0, one_page=False)
     return session, operations
 
 
@@ -335,16 +331,18 @@ def iter_host(path: Path, actor_hint: str, *, partial_tail: bool = False,
               session: str | None = None) -> Iterator[HostEvent]:
     """Stream one current player host trace."""
     return _iter_host(path, actor_hint, partial_tail=partial_tail, session=session,
-                      expected=(HOST_SCHEMA, HOST_TELEMETRY), inputs=CURRENT_INPUTS)
+                      expected=(HOST_SCHEMA, HOST_TELEMETRY), inputs=CURRENT_INPUTS, purpose_contract='explicit_reflection')
 
 
-def _iter_host(path, actor_hint, *, partial_tail, session, expected, inputs) -> Iterator[HostEvent]:
+def _iter_host(path, actor_hint, *, partial_tail, session, expected, inputs, purpose_contract) -> Iterator[HostEvent]:
     """Decode a trace under the caller's exact host header and output contract.
 
     Bounded: a line over `MAX_HOST_LINE_BYTES`, or more than `MAX_HOST_EVENTS` lines, is an error. A blank line is
     skipped. A duplicate key, a non-finite number or an event without a string `type` is an error. An unterminated
     final line that does not parse is an error too, unless `partial_tail` (a trace may still be appending) ignores
     it. A newline-terminated malformed line is always an error."""
+    if purpose_contract not in ('legacy_implicit', 'explicit_reflection'):
+        raise ValueError(f'unknown attempt purpose contract {purpose_contract!r}')
     actor = actor_hint
     count = 0
     purposes = {}
@@ -380,7 +378,7 @@ def _iter_host(path, actor_hint, *, partial_tail, session, expected, inputs) -> 
                     actor = event['actor_id']
             elif not isinstance(event.get('type'), str):
                 raise EvaluationError(f'{path}:{number}: expected an event with a type')
-            if expected[1] == HOST_TELEMETRY and event['type'] in ('request-start', 'response-complete'):
+            if purpose_contract == 'explicit_reflection' and event['type'] in ('request-start', 'response-complete'):
                 purpose = event.get('purpose')
                 key = event.get('request_id')
                 if (purpose not in ('player', 'reflection') or 'request_role' in event
@@ -390,6 +388,10 @@ def _iter_host(path, actor_hint, *, partial_tail, session, expected, inputs) -> 
                     purposes[key] = purpose
                 elif key in purposes and purposes[key] != purpose:
                     raise EvaluationError(f'{path}:{number}: response purpose does not match its request')
+            if expected == (HOST_SCHEMA, HOST_TELEMETRY) and event['type'] == 'response-complete':
+                amount = event.get('reported_cost_usd')
+                if amount is not None and not is_canonical_usd(amount):
+                    raise EvaluationError(f'{path}:{number}: invalid canonical USD')
             if inputs is not None and event['type'] in ('knowledge-delivery', 'knowledge-undelivered'):
                 declared = event.get('delivered_knowledge_schema')
                 exposed = event['type'] == 'knowledge-delivery' and is_delivered_exposure(event)
@@ -423,10 +425,10 @@ def read_player_store(path: Path) -> MemoryFacts:
     try:
         data = read_connection(connection, path)
     except (sqlite3.Error, StoreError) as exc:
-        raise EvaluationError(f'{path}: cannot read player-journal/1 ({exc})') from exc
+        raise EvaluationError(f'{path}: cannot read player-journal/2 ({exc})') from exc
     finally:
         connection.close()
-    return MemoryFacts(path, {}, {}, data['schema'], hints=tuple(data['hints']), calls=tuple(data['calls']))
+    return MemoryFacts(path, {}, data['schema'], hints=tuple(data['hints']), calls=tuple(data['calls']))
 
 
 def read_carry(run_dir: Path) -> dict[str, frozenset[str]]:
@@ -454,78 +456,68 @@ def _optional_json(path: Path, schemas: tuple[str, ...]) -> dict | None:
     return value
 
 
+def read_terminal(run_dir: Path, manifest: dict) -> tuple[dict | None, dict | None]:
+    """Verify a durable terminal and its bound receipt before opening the store."""
+    if not os.path.lexists(run_dir / 'watch-terminal.json'):
+        return None, None
+    lineage = manifest.get('lineage')
+    try:
+        return verify_watch_terminal_on_disk(run_dir, expected_session=manifest['session'],
+            expected_claim_id=lineage.get('claim_id') if isinstance(lineage, dict) else None)
+    except (ValueError, OSError, KeyError) as exc:
+        raise EvaluationError(f'{run_dir / "watch-terminal.json"}: {exc}') from exc
+
+
+def is_pre_store_terminal(run_dir: Path, terminal: dict | None) -> bool:
+    return (terminal is not None and terminal['outcome'] in ('cancelled_starting', 'failed_pre_actor', 'paused')
+            and terminal['receipt_ref'] is None and not os.path.lexists(run_dir / 'session.sqlite3'))
+
+
 def read_end_facts(run_dir: Path, manifest: dict) -> EndFacts:
-    """Read campaign-receipt/8, its player-driver/8 record and campaign-watch-terminal/4."""
+    """How a current run ended: the supervisor's `campaign-watch-terminal/5`, verified against the
+    `campaign-receipt/9` it binds (whose `driver_ref` names the `player-driver/9` summary), and the first
+    `finish-up-request/1`. A run with no terminal has not ended."""
     _require_current_manifest(run_dir / 'manifest.json', manifest)
-    receipt_path = run_dir / 'receipt.json'
-    watch_path = run_dir / 'watch-terminal.json'
-    receipt = _optional_json(receipt_path, (RECEIPT_SCHEMA,)) or {}
-    watch = _optional_json(watch_path, (WATCH_TERMINAL_SCHEMA,)) or {}
-    session = manifest.get('session')
-    if receipt:
-        if not isinstance(session, str) or not session:
-            raise EvaluationError(f'{run_dir / "manifest.json"}: expected a non-empty session for receipt.json')
-        if receipt.get('session') != session:
-            raise EvaluationError(f'{receipt_path}: session differs from the manifest session {session!r}')
-    if watch:
-        if watch.get('session') != session:
-            raise EvaluationError(f'{watch_path}: {WATCH_TERMINAL_SCHEMA} session '
-                f'{watch.get("session")!r} differs from the manifest session {session!r}')
-        if not receipt or canonical(watch.get('custodian_receipt'), sort_keys=True) != canonical(receipt, sort_keys=True):
-            raise EvaluationError(f'{watch_path}: custodian receipt differs from receipt.json')
-    driver = receipt.get('driver') if isinstance(receipt.get('driver'), dict) else {}
-    if driver and driver.get('schema') != DRIVER_SCHEMA:
-        raise EvaluationError(f'{receipt_path}: unsupported driver record version '
-            f'{driver.get("schema")!r}; expected {DRIVER_SCHEMA}')
-    if receipt:
-        for field in ('lineage_head', 'spend_authorization'):
-            if receipt.get(field) != manifest.get(field) or (driver and driver.get(field) != manifest.get(field)):
-                raise EvaluationError(f'{receipt_path}: {field} differs from the frozen campaign package')
-    return _ending(receipt, watch, driver)
+    watch, receipt = read_terminal(run_dir, manifest)
+    return _live_ending(run_dir, manifest, watch, receipt)
 
 
-def _ending(receipt: dict, watch: dict, driver: dict) -> EndFacts:
-    actors = [a for a in driver.get('actors') or () if isinstance(a, dict)]
-    ending = driver.get('ending_request') if isinstance(driver.get('ending_request'), dict) else {}
-    reason = watch.get('pause_reason')
-    cleanup = receipt.get('cleanup')
-    native = cleanup.get('native') if isinstance(cleanup, dict) else None
-    normal_exit = (receipt.get('normal_native_exit_zero') is True and isinstance(native, dict)
-        and native.get('signals') == [] and native.get('returncode') == 0)
-    final_actor = actors[-1] if actors else {}
-    host_cleanup = final_actor.get('cleanup')
-    host_cleanup = host_cleanup if isinstance(host_cleanup, dict) else {}
-    host_failed = (final_actor.get('accounting_complete') is False or final_actor.get('orchestration_error') is not None
-        or any(a.get('receipt_error') is not None or a.get('interruption') is not None for a in actors)
-        or ('outcome' in driver and driver['outcome'] != receipt.get('outcome'))
-        or host_cleanup.get('returncode', 0) != 0 or bool(host_cleanup.get('signals'))
-        or host_cleanup.get('process_absent') is False or host_cleanup.get('group_absent') is False)
-    return EndFacts(receipt.get('outcome') if isinstance(receipt.get('outcome'), str) else None,
-        ending.get('trigger') if isinstance(ending.get('trigger'), str) else None,
-        tuple(a['settled'] for a in actors if isinstance(a.get('settled'), dict)),
-        tuple((a.get('player_finish') or {}).get('disposition') for a in actors),
-        watch.get('reason') == 'operator_pause',
-        reason if isinstance(reason, str) else None,
-        normal_native_exit_zero=normal_exit, host_finish_failed=host_failed,
-        final_settled=final_actor.get('settled') if isinstance(final_actor.get('settled'), dict) else None)
+def _live_ending(run_dir, manifest, terminal, receipt):
+    finish = read_finish_up_request(run_dir, manifest['session'])
+    if terminal is None:
+        return EndFacts(ending_trigger=finish['cause'] if finish else None, finish_up=finish)
+    outcome = terminal['outcome']
+    return EndFacts(outcome=outcome, ending_trigger=finish['cause'] if finish else None,
+                    paused=outcome == 'paused', pause_reason=terminal['reason'] if outcome == 'paused' else None,
+                    normal_native_exit_zero=outcome in ('completed', 'orderly_stop'), finish_up=finish,
+                    custody_failed=outcome == 'failed_post_actor')
 
 
-def read_run(run_dir: Path, *, after_seq: int | None = None, settled_only: bool = False,
-             memory_path: Path | None = None, digests: bool = True) -> RunInputs:
-    """`digests=False` skips the SHA-256 of every input, which only a final record keeps."""
+def read_run(run_dir: Path, *, after_seq: int | None = None, settled_only: bool = True,
+             memory_path: Path | None = None, digests: bool = True, change_cursor: int = 0,
+             one_page: bool = False) -> RunInputs:
     run_dir = Path(run_dir)
     if not run_dir.is_dir():
         raise EvaluationError(f'{run_dir}: not a run directory')
     manifest = read_manifest(run_dir)
-    return _read_run(run_dir, manifest, after_seq=after_seq, settled_only=settled_only,
-                     memory_path=memory_path, digests=digests, host_reader=read_host,
-                     end_reader=lambda actors: read_end_facts(run_dir, manifest),
-                     carry_reader=read_carry, memory_reader=read_player_store)
+    terminal, receipt = read_terminal(run_dir, manifest)
+    end = _live_ending(run_dir, manifest, terminal, receipt)
+    if is_pre_store_terminal(run_dir, terminal):
+        found = {name: file_sha256(run_dir / name) for name in ('manifest.json', 'watch-terminal.json')} if digests else {}
+        return RunInputs(run_dir, manifest['session'], manifest, (), None, (), {}, {}, None, found, end,
+                         terminal_only=True)
+
+    session, operations, watermark, change_cursor, evicted = _operation_pages(
+        run_dir, op_cursor=after_seq or 0, change_cursor=change_cursor, one_page=one_page)
+    inputs = _read_run(run_dir, manifest, memory_path=memory_path, digests=digests, host_reader=read_host,
+                       end_reader=lambda actors: end, carry_reader=read_carry, memory_reader=read_player_store,
+                       operations_reader=lambda *_args, **_kwargs: (session, operations), actor_directories=list_actor_dirs)
+    return replace(inputs, settled_through=watermark, change_cursor=change_cursor, evicted=evicted)
 
 
 def _read_run(run_dir, manifest, *, host_reader, end_reader, carry_reader, memory_reader,
-              after_seq=None, settled_only=False, memory_path=None, digests=True, actor_inputs=None):
-    session, operations = read_operations(run_dir, after_seq=after_seq, settled_only=settled_only)
+              operations_reader, actor_directories, after_seq=None, settled_only=False, memory_path=None, digests=True, actor_inputs=None):
+    session, operations = operations_reader(run_dir, after_seq=after_seq, settled_only=settled_only)
     if manifest.get('session') not in (None, session):
         raise EvaluationError(f'{run_dir / "manifest.json"}: session {manifest.get("session")!r} differs from the session database')
     def digest(path: Path) -> str:
@@ -537,13 +529,16 @@ def _read_run(run_dir, manifest, *, host_reader, end_reader, carry_reader, memor
     host: dict[str, tuple[HostEvent, ...]] = {}
     actors: list[str] = []
     actor_root = run_dir / 'actors'
-    for directory in sorted(p for p in actor_root.iterdir() if p.is_dir()) if actor_root.is_dir() else ():
+    for name in actor_directories(run_dir):
+        directory = actor_root / name
         trace = directory / 'host.jsonl'
         if not trace.is_file():
             if actor_inputs is not None:
                 raise EvaluationError(f'{trace}: missing host trace for pinned actor inputs')
             continue
         actor, events = host_reader(trace, directory.name, session=manifest.get('session'))
+        if host_reader is read_host and actor != directory.name:
+            raise EvaluationError(f'{trace}: actor differs from its directory')
         if actor_inputs is not None:
             for name, sha256 in actor_inputs(directory, actor=actor).items():
                 found[f'actors/{directory.name}/{name}'] = sha256 if digests else ''

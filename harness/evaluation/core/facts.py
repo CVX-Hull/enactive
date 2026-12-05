@@ -1,45 +1,18 @@
-"""The `run_facts` table: what the run was configured to do (docs/contracts/evaluation-record.md).
-
-Run facts describe operator labels, spend allowance and host configuration from the campaign manifest
-and the first host-start event.
-"""
-from __future__ import annotations
-
-from decimal import Decimal, InvalidOperation
+"""Run facts from the frozen package and the opening host event."""
+from .sources import HostEvent
 from typing import Mapping, Sequence
 
-from .sources import HostEvent
-
-LABEL_KEYS = ('arm', 'start', 'scenario', 'lineage', 'admission', 'world')
-
-
-def _usd(value: object) -> Decimal | None:
-    try:
-        return Decimal(str(value))
-    except (InvalidOperation, ValueError):
-        return None
+LABEL_KEYS = ('arm', 'start', 'scenario', 'lineage', 'world')
 
 
 def run_facts(manifest: dict, host: Mapping[str, Sequence[HostEvent]], actors: Sequence[str]) -> dict:
-    labels = manifest.get('labels')
-    labels = labels if isinstance(labels, dict) else {}
-    files = manifest.get('files') if isinstance(manifest.get('files'), dict) else {}
+    labels = manifest.get('labels') or {}
+    files = manifest.get('files') or {}
     start = host[actors[0]][0].fields if actors and host.get(actors[0]) else {}
-    accounting = manifest.get('accounting') if isinstance(manifest.get('accounting'), dict) else {}
-    ceiling, prior = _usd(accounting.get('ceiling_usd')), _usd(accounting.get('prior_reserved_usd'))
-    allowance = _usd(manifest['spend_limit_usd']) if 'spend_limit_usd' in manifest else (
-        None if ceiling is None or prior is None else ceiling - prior)
-    return dict(
-        labels={key: labels.get(key) for key in LABEL_KEYS},
-        manifest_schema=manifest.get('schema'),
-        source_commit=manifest.get('source_commit'),
-        model=start.get('model'), provider=start.get('provider'), effort=manifest.get('effort', start.get('effort')),
-        route=start.get('provider_routing'),
-        guide_sha256=files.get('context.txt'), assignment_sha256=files.get('prompt.txt'),
-        limits=manifest.get('limits'), ending_reserve=manifest.get('ending_reserve'),
-        wall_seconds=manifest.get('wall_seconds'), host_seconds=manifest.get('host_seconds'),
-        max_hosts=manifest.get('max_hosts'),
-        **({'max_actors': manifest['max_actors']} if 'max_actors' in manifest else {}),
-        declared_ceiling_usd=None if ceiling is None else float(ceiling),
-        prior_reserved_usd=None if prior is None else float(prior),
-        spend_allowance_usd=None if allowance is None else float(allowance))
+    return dict(labels={key: labels.get(key) for key in LABEL_KEYS}, manifest_schema=manifest.get('schema'),
+                source_commit=manifest.get('source_commit'), model=start.get('model'), provider=start.get('provider'),
+                effort=manifest.get('effort', start.get('effort')), route=start.get('provider_routing'),
+                guide_sha256=files.get('context.txt'), assignment_sha256=files.get('prompt.txt'),
+                lineage=manifest.get('lineage'), authorization=manifest.get('authorization'),
+                operation_bounds=manifest.get('operation_bounds'), storage=manifest.get('storage'),
+                recovery=manifest.get('recovery'), finish_up=manifest.get('finish_up'))

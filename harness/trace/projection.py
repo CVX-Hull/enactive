@@ -425,7 +425,7 @@ def _tools(host: Path, expected=LIVE_HOST, arguments=_arguments) -> list[dict]:
     return calls
 
 
-def _project_into(sessions: list[Path], out: Path, journal: Path | None, *, package_contract, write_artifacts) -> dict:
+def _project_into(sessions: list[Path], out: Path, journal: Path | None, *, package_contract, write_artifacts, read_steps, read_actors, read_labels, read_journal) -> dict:
     (out/'frames').mkdir(parents=True)
     hashes: dict[str, str] = {}
 
@@ -451,10 +451,10 @@ def _project_into(sessions: list[Path], out: Path, journal: Path | None, *, pack
             package = None
         schema = package.get('schema') if isinstance(package, dict) else None
         fields, context_required, host, arguments, handoff_fields = package_contract(session, session_id, package)
-        per_actor, sources = _steps(session, session_id)
+        per_actor, sources = read_steps(session, session_id)
         actors = []
         try:
-            actor_names = list_actor_dirs(session)
+            actor_names = read_actors(session)
         except ValueError as exc:
             raise ProjectionError(f'{session}: {exc}') from exc
         for directory in (session/'actors'/name for name in actor_names):
@@ -497,7 +497,7 @@ def _project_into(sessions: list[Path], out: Path, journal: Path | None, *, pack
                     record_file(target/out_name)
             actors.append(dict(directory=directory.name, actor_id=actor_id, steps=len(steps), frames=frames,
                                tool_calls=len(tools)))
-        labels = _session_labels(session, session_id,
+        labels = read_labels(session, session_id,
             package_schema=schema if schema is not None else LIVE_PACKAGE_SCHEMA, fields=fields,
             context_required=context_required)
         handoffs = []
@@ -519,8 +519,8 @@ def _project_into(sessions: list[Path], out: Path, journal: Path | None, *, pack
             record_file(path)
     if journal is not None:
         try:
-            store = journal_reader.read(journal)
-        except journal_reader.StoreError as exc:
+            store = read_journal(journal)
+        except ValueError as exc:
             raise ProjectionError(str(exc)) from exc
         store['calls'] = [call for call in store['calls'] if call['tool'] not in PRIVATE_TOOLS]
         for call in store['calls']:
@@ -556,13 +556,16 @@ def project(sessions: list[Path], out: Path, *, journal: Path | None = None) -> 
     return _project(sessions, out, journal=journal, package_contract=_live_package_contract)
 
 
-def _project(sessions, out, *, journal, package_contract, write_artifacts=None) -> dict:
+def _project(sessions, out, *, journal, package_contract, write_artifacts=None,
+             read_steps=_steps, read_actors=list_actor_dirs, read_labels=_session_labels,
+             read_journal=journal_reader.read) -> dict:
     if out.exists():
         raise ProjectionError(f'{out}: projection target must not exist')
     partial = out.with_name(f'.{out.name}.partial-{uuid.uuid4().hex[:8]}')
     try:
         manifest = _project_into(sessions, partial, journal, package_contract=package_contract,
-                                 write_artifacts=write_artifacts)
+                                 write_artifacts=write_artifacts, read_steps=read_steps, read_actors=read_actors,
+                                 read_labels=read_labels, read_journal=read_journal)
         guard(partial, set().union(*(_secrets(s) for s in sessions)) if sessions else set())
         partial.rename(out)
         return manifest

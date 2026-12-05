@@ -646,14 +646,14 @@ def test_current_public_arguments_are_allowlisted():
 def make_journal(path):
     db = sqlite3.connect(path)
     db.executescript("""
-        PRAGMA user_version=1;
+        PRAGMA user_version=2;
         CREATE TABLE metadata(schema TEXT NOT NULL);
-        CREATE TABLE sources(id TEXT PRIMARY KEY, metadata TEXT NOT NULL, png BLOB);
+        CREATE TABLE sources(source_id TEXT PRIMARY KEY, sha256 TEXT NOT NULL);
         CREATE TABLE calls(id TEXT PRIMARY KEY, actor TEXT NOT NULL, tool TEXT NOT NULL, args TEXT NOT NULL);
         CREATE TABLE hints(id TEXT PRIMARY KEY REFERENCES calls(id), document TEXT NOT NULL);
-        INSERT INTO metadata VALUES ('player-journal/1');
+        INSERT INTO metadata VALUES ('player-journal/2');
     """)
-    db.execute('INSERT INTO sources VALUES(?,?,?)', ('s1', json.dumps({'source_id': 's1'}), b'private png'))
+    db.execute('INSERT INTO sources VALUES(?,?)', ('s1', hashlib.sha256(b'private png').hexdigest()))
     args = dict(text='out-of-window journal sentinel', source_ids=['s1'], intent='remember', cites=[], reasoning='private')
     db.execute('INSERT INTO calls VALUES(?,?,?,?)', ('h1', 'actor', 'player_hint', json.dumps(args)))
     hint = dict(schema='player-hint/1', id='h1', actor_id='actor', created_wall=1, text=args['text'],
@@ -684,7 +684,7 @@ def test_bad_journal_fails_without_partial_output(tmp_path):
     journal = tmp_path/'journal.sqlite3'
     make_journal(journal)
     db = sqlite3.connect(journal)
-    db.execute('PRAGMA user_version=2')
+    db.execute('PRAGMA user_version=1')
     db.close()
     with pytest.raises(ProjectionError, match='user_version'):
         project([session], tmp_path/'trace', journal=journal)

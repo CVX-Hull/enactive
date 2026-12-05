@@ -1,6 +1,7 @@
 """Read and evaluate indexed evidence using its registered record versions."""
 from __future__ import annotations
 
+from decimal import Decimal, InvalidOperation
 from dataclasses import dataclass, replace as replace_event
 from functools import partial
 import hashlib
@@ -11,7 +12,6 @@ import sqlite3
 from typing import Callable, Iterator, Mapping, Sequence
 
 from harness.evaluation.core import sources
-from harness.evaluation.core.facts import LABEL_KEYS
 from harness.evaluation.core.host import (
     CREATING_TOOLS as CURRENT_CREATING_TOOLS, HostFacts, ToolCall, host_facts, returned_hits,
     returned_records as knowledge_records, typed_text,
@@ -20,9 +20,9 @@ from harness.evaluation.core.metrics import _row
 from harness.evaluation.core.pipeline import _evaluate_inputs
 from harness.evaluation.core.records import EvaluationError, EventRow, MetricRow, loads
 from harness.evaluation.core.sources import (
-    DRIVER_SCHEMA, MANIFEST_SCHEMA, MAX_JSON_FILE_BYTES, RECEIPT_SCHEMA, WATCH_TERMINAL_SCHEMA,
-    HostEvent, MemoryFacts, RunInputs,
-    _bound_knowledge, _connect_readonly, _ending, _iter_host, _manifest_document,
+    MANIFEST_SCHEMA, MAX_JSON_FILE_BYTES,
+    EndFacts, HostEvent, MemoryFacts, RunInputs,
+    _bound_knowledge, _connect_readonly, _iter_host, _manifest_document,
     _optional_json, _read_frozen_bytes, _read_run, read_json_file,
 )
 from harness.jsonio import canonical
@@ -34,6 +34,30 @@ from .archive import (
     ArchiveSession, accepted_versions, archive_entry,
 )
 from .knowledge import valid_archive_delivery
+from .journal import read_connection as read_journal_connection, StoreError
+from .store import read_operations
+
+DRIVER_SCHEMA = 'player-driver/8'
+RECEIPT_SCHEMA = 'campaign-receipt/8'
+WATCH_TERMINAL_SCHEMA = 'campaign-watch-terminal/4'
+LABEL_KEYS = ('arm', 'start', 'scenario', 'lineage', 'admission', 'world')
+
+
+@dataclass(frozen=True)
+class HistoricalMemoryFacts(MemoryFacts):
+    programs: dict[str, dict] | None = None
+
+
+def read_historical_journal(path: Path) -> MemoryFacts:
+    connection = _connect_readonly(path)
+    try:
+        data = read_journal_connection(connection, path)
+    except (sqlite3.Error, StoreError) as exc:
+        raise EvaluationError(f'{path}: cannot read player-journal/1 ({exc})') from exc
+    finally:
+        connection.close()
+    return MemoryFacts(path, {}, data['schema'], hints=tuple(data['hints']), calls=tuple(data['calls']))
+
 
 MEMORY_SCHEMA = 'player-memory/2'
 
@@ -43,7 +67,13 @@ MEMORY_READ_TOOLS = (*RETIRED_MEMORY_READ_TOOLS, 'player_knowledge_read', 'playe
 
 
 def historical_host_facts(actors: Sequence[str], host: dict[str, Sequence[HostEvent]]) -> HostFacts:
-    return host_facts(actors, host, creating_tools=CREATING_TOOLS)
+    def cost(fields):
+        usage = fields.get('usage')
+        parts = usage.get('cost') if isinstance(usage, dict) else None
+        total = parts.get('total') if isinstance(parts, dict) else None
+        return float(total) if type(total) in (int, float) and total >= 0 else None
+
+    return host_facts(actors, host, creating_tools=CREATING_TOOLS, response_cost=cost)
 
 
 def returned_records(call: ToolCall) -> list[dict]:
@@ -211,13 +241,14 @@ def iter_historical_host(path: Path, actor_hint: str, entry: ArchiveSession | No
     telemetry = versions['host_telemetry']
     events = _iter_host(path, actor_hint, partial_tail=partial_tail, session=entry.session,
                         expected=(versions['host'], telemetry),
-                        inputs=entry.combination.inputs if telemetry >= 13 else None)
+                        inputs=entry.combination.inputs if telemetry >= 13 else None,
+                        purpose_contract='explicit_reflection' if telemetry == 14 else 'legacy_implicit')
     return (_interpret_host(event, telemetry) for event in events)
 
 
 def _interpret_host(event: HostEvent, telemetry: int) -> HostEvent:
     fields = event.fields
-    if event.type in ('request-start', 'response-complete') and telemetry < sources.HOST_TELEMETRY:
+    if event.type in ('request-start', 'response-complete') and telemetry <= 13:
         key = fields.get('request_id')
         purpose = 'recall' if fields.get('request_role') == 'recall' or (
             isinstance(key, str) and key.startswith('recall-')) else 'player'
@@ -285,7 +316,7 @@ def read_historical_memory(path: Path) -> MemoryFacts:
         raise EvaluationError(f'{path}: cannot read {MEMORY_SCHEMA} ({exc})') from exc
     finally:
         connection.close()
-    return MemoryFacts(path, records, programs, MEMORY_SCHEMA)
+    return HistoricalMemoryFacts(path, records, MEMORY_SCHEMA, programs=programs)
 
 
 def read_historical_carry(run_dir: Path) -> dict[str, frozenset[str]]:
@@ -305,6 +336,32 @@ def read_historical_carry(run_dir: Path) -> dict[str, frozenset[str]]:
     return carry
 
 
+def _ending(receipt: dict, watch: dict, driver: dict) -> EndFacts:
+    actors = [a for a in driver.get('actors') or () if isinstance(a, dict)]
+    ending = driver.get('ending_request') if isinstance(driver.get('ending_request'), dict) else {}
+    reason = watch.get('pause_reason')
+    cleanup = receipt.get('cleanup')
+    native = cleanup.get('native') if isinstance(cleanup, dict) else None
+    normal_exit = (receipt.get('normal_native_exit_zero') is True and isinstance(native, dict)
+        and native.get('signals') == [] and native.get('returncode') == 0)
+    final_actor = actors[-1] if actors else {}
+    host_cleanup = final_actor.get('cleanup')
+    host_cleanup = host_cleanup if isinstance(host_cleanup, dict) else {}
+    host_failed = (final_actor.get('accounting_complete') is False or final_actor.get('orchestration_error') is not None
+        or any(a.get('receipt_error') is not None or a.get('interruption') is not None for a in actors)
+        or ('outcome' in driver and driver['outcome'] != receipt.get('outcome'))
+        or host_cleanup.get('returncode', 0) != 0 or bool(host_cleanup.get('signals'))
+        or host_cleanup.get('process_absent') is False or host_cleanup.get('group_absent') is False)
+    return EndFacts(receipt.get('outcome') if isinstance(receipt.get('outcome'), str) else None,
+        ending.get('trigger') if isinstance(ending.get('trigger'), str) else None,
+        tuple(a['settled'] for a in actors if isinstance(a.get('settled'), dict)),
+        tuple((a.get('player_finish') or {}).get('disposition') for a in actors),
+        watch.get('reason') == 'operator_pause',
+        reason if isinstance(reason, str) else None,
+        normal_native_exit_zero=normal_exit, host_finish_failed=host_failed,
+        final_settled=final_actor.get('settled') if isinstance(final_actor.get('settled'), dict) else None)
+
+
 def read_historical_end_facts(run_dir, manifest, *, entry=None, archived_actors=None):
     entry = entry if entry is not None else archive_entry(manifest)
     if entry is None:
@@ -320,7 +377,7 @@ def read_historical_end_facts(run_dir, manifest, *, entry=None, archived_actors=
         if receipt.get('session') != session:
             raise EvaluationError(f'{receipt_path}: session differs from the manifest session {session!r}')
     if watch:
-        fields = () if watch['schema'] == WATCH_TERMINAL_SCHEMA else entry.combination.fields['run_ending']
+        fields = entry.combination.fields.get('run_ending', ())
         if (watch['schema'] == WATCH_TERMINAL_SCHEMA or 'session' in fields) and watch.get('session') != session:
             raise EvaluationError(f'{watch_path}: {watch["schema"]} session '
                 f'{watch.get("session")!r} differs from the manifest session {session!r}')
@@ -360,7 +417,10 @@ def _read_historical_inputs(run_dir, *, index, **kwargs):
         end_reader=lambda actors: read_historical_end_facts(run_dir, manifest, entry=entry,
                                                            archived_actors=actors if pinned else None),
         carry_reader=sources.read_carry if journal else read_historical_carry,
-        memory_reader=sources.read_player_store if journal else read_historical_memory,
+        memory_reader=read_historical_journal if journal else read_historical_memory,
+        operations_reader=read_operations,
+        actor_directories=lambda directory: sorted(p.name for p in (directory/'actors').iterdir() if p.is_dir())
+            if (directory/'actors').is_dir() else (),
         actor_inputs=partial(_archive_actor_inputs, entry=entry) if pinned else None,
         **kwargs), entry
 
@@ -423,7 +483,7 @@ def _retired_tool_events(facts: HostFacts, resolve: Callable[[float | None], int
         value = call.result if isinstance(call.result, dict) else {}
         program_id = value.get('program_id') or call.arguments.get('program_id')
         author = saved_by.get(program_id)
-        if author is None and memory is not None and program_id in memory.programs:
+        if author is None and isinstance(memory, HistoricalMemoryFacts) and program_id in (memory.programs or {}):
             author = memory.programs[program_id].get('actor_id')
         events.append(EventRow(seq, seq, 'program_run', 'harness', None, dict(actor=call.actor, program_id=program_id,
             status=value.get('status'), run_id=value.get('run_id'), author=author,
@@ -488,7 +548,41 @@ def _extend_metrics(rows: list[MetricRow], events: Sequence[EventRow], facts: Ho
                                           None if facts.present else 'no_host_trace'))
 
 
-def _extend_facts(run: dict, manifest: dict, labels: Mapping[str, object] | None) -> None:
+def _usd(value: object) -> Decimal | None:
+    try:
+        return Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        return None
+
+
+def _archived_facts(manifest: dict, host: Mapping[str, Sequence[HostEvent]], actors: Sequence[str]) -> dict:
+    labels = manifest.get('labels')
+    labels = labels if isinstance(labels, dict) else {}
+    files = manifest.get('files') if isinstance(manifest.get('files'), dict) else {}
+    start = host[actors[0]][0].fields if actors and host.get(actors[0]) else {}
+    accounting = manifest.get('accounting') if isinstance(manifest.get('accounting'), dict) else {}
+    ceiling, prior = _usd(accounting.get('ceiling_usd')), _usd(accounting.get('prior_reserved_usd'))
+    allowance = _usd(manifest['spend_limit_usd']) if 'spend_limit_usd' in manifest else (
+        None if ceiling is None or prior is None else ceiling - prior)
+    return dict(
+        labels={key: labels.get(key) for key in LABEL_KEYS},
+        manifest_schema=manifest.get('schema'),
+        source_commit=manifest.get('source_commit'),
+        model=start.get('model'), provider=start.get('provider'), effort=manifest.get('effort', start.get('effort')),
+        route=start.get('provider_routing'),
+        guide_sha256=files.get('context.txt'), assignment_sha256=files.get('prompt.txt'),
+        limits=manifest.get('limits'), ending_reserve=manifest.get('ending_reserve'),
+        wall_seconds=manifest.get('wall_seconds'), host_seconds=manifest.get('host_seconds'),
+        max_hosts=manifest.get('max_hosts'),
+        **({'max_actors': manifest['max_actors']} if 'max_actors' in manifest else {}),
+        declared_ceiling_usd=None if ceiling is None else float(ceiling),
+        prior_reserved_usd=None if prior is None else float(prior),
+        spend_allowance_usd=None if allowance is None else float(allowance))
+
+
+def _extend_facts(run: dict, manifest: dict, labels: Mapping[str, object] | None, inputs: RunInputs) -> None:
+    run.clear()
+    run.update(_archived_facts(manifest, inputs.host, inputs.actors))
     if not isinstance(manifest.get('labels'), dict) and labels is not None:
         run['labels'] = {key: labels.get(key) if key != 'world' else None for key in LABEL_KEYS}
     if manifest['schema'] not in (*BOARD_MANIFEST_SCHEMAS, AGENDA_MANIFEST_SCHEMA, 'campaign-run/13', 'campaign-run/12'):
@@ -511,4 +605,4 @@ def evaluate_historical(run_dir, binding, root, memory_store=None, replace=False
         opening_knowledge=_opening_knowledge(run_dir, inputs.manifest, entry),
         build_host_facts=historical_host_facts, extra_event_deriver=partial(_retired_tool_events, memory=inputs.memory),
         extend_metrics=partial(_extend_metrics, inputs=inputs),
-        extend_facts=partial(_extend_facts, manifest=inputs.manifest, labels=labels))
+        extend_facts=partial(_extend_facts, manifest=inputs.manifest, labels=labels, inputs=inputs))

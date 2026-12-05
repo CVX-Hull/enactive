@@ -42,10 +42,12 @@ def _lineage(probes: Path, name: str, adjudicated: bool = False) -> Lineage:
 
 
 def _hours() -> dict[str, float]:
-    rows = [json.loads(line) for line in (ROOT/'data'/'evaluation'/'run-metrics.jsonl').read_text().splitlines()]
-    # A run that never reached play (an infrastructure loss) has no game hours.
-    return {row['run']: row['metrics']['survival.game_hours']['hours'] for row in rows
-            if row['metrics'].get('survival.game_hours')}
+    from harness.historical.ledger import read_pair
+
+    ledger, rows = read_pair()
+    hours = {row['session']: row['metrics']['survival.game_hours']['hours'] for row in rows
+             if row['metrics'].get('survival.game_hours')}
+    return {row['run']: hours[row['session']] for row in ledger if row['session'] in hours}
 
 
 def _costs(probes: Path) -> dict[str, dict]:

@@ -227,16 +227,16 @@ def apply(records: Sequence[Path], items: Sequence[dict], extra: Sequence[Metric
 
 
 def stitch(run_dirs: Sequence[Path], binding: Binding, root: Path, *, memory_stores: Mapping[str, Path] | None = None,
-           replace: bool = False) -> dict:
+           replace: bool = False, manifest_reader=None) -> dict:
     """Evaluate each run (an existing record is reused unless `replace`), then write the lineage."""
     from .pipeline import evaluate
     from .records import record_path
-    from .sources import read_operations
+    from .sources import read_manifest
     if len(run_dirs) < 1:
         raise EvaluationError('A lineage needs at least one run')
     paths = []
     for run_dir in run_dirs:
-        session, _ = read_operations(Path(run_dir), settled_only=True)
+        session = (manifest_reader or read_manifest)(Path(run_dir))['session']
         existing = record_path(root, session, binding.binding_id, binding.binding_version)
         if existing.exists() and not replace:
             paths.append(existing)

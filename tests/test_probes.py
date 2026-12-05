@@ -98,18 +98,60 @@ def test_the_tracked_baseline_reproduces_from_the_tracked_annotations(tmp_path):
     assert json.loads((tmp_path/'baseline.json').read_text()) == json.loads((tracked/'baseline.json').read_text())
 
 
-def test_the_tracked_episodes_validate_and_malformed_ones_are_refused():
+def test_the_tracked_sealed_episodes_decode_to_structured_anchors_and_malformed_ones_are_refused(tmp_path):
     from pathlib import Path
     import json
     from harness.evaluation.core.probes import episodes
+    from harness.historical.probes import read_episodes
     from tools import probe_baseline
-    tracked = json.loads((Path(probe_baseline.ROOT)/'data'/'evaluation'/'probes'/'397'/'episodes.json').read_text())
-    assert [e['id'] for e in episodes(tracked)] == ['batteries', 'fishing-rod', 'rations', 'roof-tank']
+    path = Path(probe_baseline.ROOT)/'data'/'evaluation'/'probes'/'397'/'episodes.json'
+    tracked = json.loads(path.read_text())
+    assert tracked['schema'] == 'probe-episodes/1'
+    # The live validator refuses the sealed version; only the historical reader decodes it, verbatim.
+    with pytest.raises(ProbeError, match='expected probe-episodes/2'):
+        episodes(tracked)
+    decoded = read_episodes(path)
+    assert [e['id'] for e in decoded['episodes']] == ['batteries', 'fishing-rod', 'rations', 'roof-tank']
+    for raw, row in zip(tracked['episodes'], decoded['episodes'], strict=True):
+        for key in ('observed', 'needed', 'acted_without'):
+            if raw[key] is None:
+                assert row[key] is None
+                continue
+            run, actor = raw[key]['chunk'].rsplit('-', 1)
+            assert row[key] == dict(run=run, actor=actor, frame=raw[key]['frame'], text=raw[key].get('text'))
+    # Both versions feed one viewer shape: `{run, actor, frame, text}`, the sealed directory name kept as the actor.
+    assert all(set(row[key]) == {'run', 'actor', 'frame', 'text'} for row in decoded['episodes']
+               for key in ('observed', 'needed', 'acted_without') if row[key] is not None)
+    # Only the tracked sealed document is decoded: another copy, or an altered one, is refused.
+    other = tmp_path/'397'
+    other.mkdir()
+    (other/'episodes.json').write_text(json.dumps(tracked))
+    altered = dict(tracked, note='changed')
+    (other/'episodes.json').write_text(json.dumps(altered))
+    with pytest.raises(ProbeError, match='not a sealed probe episode document'):
+        read_episodes(other/'episodes.json')
     for broken in ({**tracked, 'schema': 'probe-episodes/2'}, {**tracked, 'episodes': []},
                    {**tracked, 'episodes': [{**tracked['episodes'][0], 'extra': 1}]},
                    {**tracked, 'episodes': [{**tracked['episodes'][0], 'needed': {'chunk': 'x', 'frame': None}}]}):
         with pytest.raises(ProbeError):
             episodes(broken)
+
+
+def test_live_probe_episodes_require_structured_run_actor_frame_and_text_anchors():
+    from harness.evaluation.core.probes import episodes
+    anchor = dict(run='run-a', actor='actor-2', frame='f-1', text=None)
+    episode = dict(id='x', title='t', fact='F1', record='r', observed=anchor, lost_at='a>b',
+                   probe=dict(boundary='a>b', failing=True, costly=True, annotation='adjudicated'),
+                   needed=dict(anchor, frame='f-2'), acted_without=None)
+    document = dict(schema='probe-episodes/2', lineage='x', study='s', episodes=[episode])
+    assert [e['id'] for e in episodes(document)] == ['x']
+    for broken in (dict(anchor, actor='001'), dict(anchor, actor='actor-0'), dict(anchor, frame=3),
+                   {key: value for key, value in anchor.items() if key != 'text'}, dict(anchor, chunk='run-a-001'),
+                   dict(anchor, run='')):
+        with pytest.raises(ProbeError):
+            episodes(dict(document, episodes=[dict(episode, observed=broken)]))
+    assert episodes(dict(document, episodes=[dict(episode, needed=dict(anchor, frame='f-2', text='seen')),
+                                              dict(episode, id='y', observed=dict(anchor, frame=None))]))[1]['observed']['frame'] is None
 
 
 def test_adjudication_rows_must_name_a_chunk_of_the_lineage(tmp_path, monkeypatch):

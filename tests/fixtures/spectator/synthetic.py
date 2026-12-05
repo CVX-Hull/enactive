@@ -1,4 +1,4 @@
-"""Synthetic `spectator-view/7` projections for the page tests, built around the captured steps and requests.
+"""Synthetic `spectator-view/8` projections for the page tests, built around the captured steps and requests.
 
 The captured fixture run predates the trace fields these routes show, so nothing here is a real response: intents, costs,
 endpoints, cuts, coverage waits, knowledge deliveries, the player's working state, its source reads, the handoff and every
@@ -19,7 +19,7 @@ import hashlib
 import json
 from pathlib import Path
 
-API = 'spectator-view/7'
+API = 'spectator-view/8'
 HERE = Path(__file__).parent
 ACTOR = '79e9a7e05352477e8820bc94874b23de'       # actor 001
 ACTOR2 = '4a3a47da83ed45d08f527576f8cc40f4'      # actor 002, after the handoff
@@ -165,7 +165,7 @@ def board_history(steps):
 
 
 def board_snapshots(steps=None):
-    """The contracted `spectator-view/7` working-state body's snapshots: the opening, each actor's opening, verified
+    """The contracted `spectator-view/8` working-state body's snapshots: the opening, each actor's opening, verified
     intermediate commits (v1 at step 20, v3 at step 90), the handoff board and the final board, stamped with wall times."""
     return working_state_body(steps)['snapshots']
 
@@ -501,33 +501,18 @@ def public_session(row: dict) -> dict:
 
 
 def runner_status(available: bool, archived: bool = False, now: float = 1700000003) -> dict:
-    """The `runner` part of `/curator`: `curator-runner-status/2` for attached and recorded runs."""
+    """The `runner` part of `/curator`: `curator-runner-status/3` for attached and recorded runs."""
     base = dict(read_wall=now)
     if not available:
         return dict(base, source_status='missing', snapshot=None, status=None)
-    place = dict(actor='001', step=180, operation='op-180', ordinal=180)
-    walls = dict(began=1700000000, ended=1700000001)
-    stamp = dict(session='fixture-run', actor='001', last_step=160)
-    status = dict(session='fixture-run', state='stopped', updated_wall=1700000002,
-        stop_reason='flex-capacity-deferred', look_error='SnapshotError: read timed out',
-        settings=dict(trigger_steps=20, ceiling_steps=60, poll_seconds=5, watch_seconds=600),
-        position=dict(place, read_wall=walls), as_of=dict(place, read_wall=walls),
-        snapshot=dict(hold_seconds=0.012, transaction_seconds=0.034, staging_seconds=0.21, read_wall=walls),
-        current=None, covered_prefix=dict(end=dict(place, step=160, ordinal=160), restore=None), lag=20, stamp_distance=20, backlog=20,
-        last_confirmed=dict(version='v6', label='w-002-76-160', window=dict(session='fixture-run', actor='002', first=76, last=160), coverage=stamp, baseline=False),
-        latest_version=dict(version='v7', coverage=stamp, baseline=False),
-        failures=dict(sessions=0, snapshots=0, hygiene=0, flex_deferrals=3), status_schema='curator-runner-status/2',
-        limits=dict(cap_usd='5', session_cap_usd='1', service_tier='flex', flex_deferral_limit=3,
-            hygiene=dict(enabled=True, min_windows=2, max_unexamined_steps=200, pass_cap_usd='0.2', max_spend_share='0.4', max_requests=40,
-                wall_seconds=300, host_wall_seconds=420, max_consecutive_failures=2)),
-        after_last_read='unknown',
-        examined=dict(items=[dict(session_kind='admission', label='w-001-1-40', window=dict(session='fixture-run', actor='001', first=1, last=40),
-            session_id='session-w-001-1-40', outcome='accepted', advanced=True, started_wall=1699999990, ended_wall=1700000000)], total=1, omitted=0),
-        unexamined=dict(items=[dict(actor='002', first=161, last=180)], total=1, omitted=0), unexamined_steps=20, unconfirmed=0)
+    status = dict(session='fixture-run', state='ended' if archived else 'stopped', updated_wall=1700000002,
+        covered_prefix=dict(settled_through=180, end=dict(actor_id='actor-1', op_seq=160, operation='op-160'), restore=None),
+        examined_ops=160, unconfirmed_ops=0, unexamined_ops=20, latest_version=7, publication_count=7,
+        baseline_published=False, drain=None,
+        hygiene=dict(state='idle', last_version=6, pending_count=2),
+        rate_breaker=dict(state='closed', failures=0, open_until_wall=None), status_schema='curator-runner-status/3')
     if archived:
-        status.update(limits=None, settings='unknown', snapshot='unknown', state='ended',
-            failures=dict(sessions=0, snapshots=0, hygiene=None, flex_deferrals=None),
-            stop_reason=None, look_error=None, unexamined=dict(items=[], total=0, omitted=0), unexamined_steps=0)
+        status.update(unexamined_ops=0, hygiene=dict(state='disabled', last_version=None, pending_count=0))
     return dict(base, source_status='available', snapshot=dict(sha256='a' * 64, bytes=900), status=status)
 
 

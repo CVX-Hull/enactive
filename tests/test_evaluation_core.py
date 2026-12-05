@@ -19,6 +19,7 @@ from PIL import Image
 import pytest
 
 from harness.computer.store import SessionStore
+from harness.finish_up import request_finish_up
 from harness.evaluation.core.binding import FrameReading, Reading, Rung, Vital
 from harness.evaluation.core.derive import guard_clock
 from harness.evaluation.core.lineage import stitch
@@ -27,7 +28,7 @@ from harness.evaluation.core.records import (CORE_VERSION, EvaluationError, Reco
     read_metrics, read_readings, read_requests, read_run_facts, read_steps, read_tool_calls, record_path)
 from harness.evaluation.core.survival import (Observation, bootstrap_rmst, compare, kaplan_meier, logrank,
     restricted_mean, rmst)
-from tests.legacy_player_store import write_memory
+from tests.legacy_player_store import LegacySessionStore, rewrite_session_as_v1, write_memory
 from tests.test_historical_isolation import legacy_player_archive
 from harness import historical
 from harness.historical import evaluate_historical, read_historical_end_facts, read_historical_host, read_historical_manifest, read_historical_run
@@ -39,6 +40,10 @@ BASE = 1_700_000_000.0
 MODES = ['loading', 'menu', 'in_play', 'prompt', 'dead', 'unknown', 'ui']
 THREATS = [None, 'none', 'low', 'high', 'lethal']
 LIMITS = dict(max_inputs=10**6, max_requests=10**6, max_frames=10**6, max_bytes=10**9)
+AUTHORIZATION = dict(id='9' * 32, policy_sha256='8' * 64)
+STORAGE = dict(floor_bytes=0, finish_bytes=0, recent_frame_seconds=10, pin_all_frames=False)
+RECOVERY = dict(consecutive_failures=3, backoff_seconds=5)
+CLAIM = dict(key='fixture', config_sha256='d' * 64, parent_checkpoint_sha256=None, claim_id='e' * 32)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -135,7 +140,8 @@ class Run:
         self.directory, self.session, self.base, self.hosts = directory, session, base, hosts
         self.historical = historical
         directory.mkdir(parents=True, exist_ok=True)
-        self.store = SessionStore(directory, session, LIMITS, 1e9)
+        self.store = (LegacySessionStore(directory, session) if historical else SessionStore(
+            directory, session, dict(floor_bytes=0, finish_bytes=0, recent_frame_seconds=10, pin_all_frames=False)))
         self.actors: list[str] = []
         self.host: dict[str, list[dict]] = {}
         self.count = 0
@@ -148,10 +154,10 @@ class Run:
     def actor(self, name: str | None = None) -> str:
         if self.actors:
             self.store.set_actor_stage(self.actors[-1], 'sealed')
-        actor = name or f'{len(self.actors) + 1:032x}'
+        actor = f'actor-{int(name, 16) if name and not name.startswith("actor-") else len(self.actors) + 1}'
         self.store.add_actor(actor, hashlib.sha256(actor.encode()).hexdigest())
         self.actors.append(actor)
-        self.host[actor] = [self.event(actor, 'host-start', schema='player-host/5' if self.historical else 'player-host/14', telemetry_version=5 if self.historical else 14, actor_id=actor,
+        self.host[actor] = [self.event(actor, 'host-start', schema='player-host/5' if self.historical else 'player-host/15', telemetry_version=5 if self.historical else 15, actor_id=actor,
             session=self.session)]
         return actor
 
@@ -162,7 +168,13 @@ class Run:
         if not self.historical and event_type in ('request-start', 'response-complete'):
             fields.setdefault('purpose', 'player')
         if not self.historical and event_type == 'knowledge-delivery':
-            fields.setdefault('delivered_knowledge_schema', 'delivered-knowledge/5')
+            fields.setdefault('delivered_knowledge_schema', 'delivered-knowledge/6')
+        if not self.historical and event_type == 'response-complete':
+            from decimal import Decimal
+            from harness.money import format_usd
+            amount = ((fields.get('usage') or {}).get('cost') or {}).get('total')
+            if amount is not None:
+                fields.setdefault('reported_cost_usd', format_usd(Decimal(str(amount))))
         self.monotonic += 1
         value = dict(type=event_type, monotonic_ms=self.monotonic, **fields)
         if wall is not None:
@@ -217,11 +229,11 @@ class Run:
             self.request(actor, usage)
             tool = dict(input='computer_input', observe='computer_observe', handoff='player_handoff')[kind]
             self.call(actor, tool, dict(actions=actions or []), dict(operation_id=operation), wall=wall - 1)
-        record = dict(schema='computer-operation/1', operation_id=operation, session=self.session, actor_id=actor,
+        record = dict(schema='computer-operation/1' if self.historical else 'computer-operation/2', operation_id=operation, session=self.session, actor_id=actor,
             kind=kind, status=status, created_wall=wall, deadline_monotonic=1e9, receipts=[], source=None,
             remaining={}, reason=reason, handoff=handoff)
-        self.store.begin(record, actions if kind == 'input' else None, len(actions or []))
-        native = f'native-{self.count}'
+        seq = self.store.begin(record, actions if kind == 'input' else None, len(actions or []), deadline=1e9)
+        native = f'{self.count:032x}'
         if kind != 'handoff':
             self.store.native_intent(operation, native)
             metadata = None
@@ -232,10 +244,10 @@ class Run:
                     session=self.session, capture_id=self.captures, sha256=hashlib.sha256(png).hexdigest(),
                     media_type='image/png', presented_ms=self.captures, received_wall=wall, width=16, height=16,
                     window_width=16, window_height=16, viewport=[0, 0, 16, 16])
-                self.store.put_source(metadata, png, actor)
+                self.store.put_source(metadata, png, actor, seq)
                 record['source'] = metadata
             self.store.native_result(native, dict(schema='computer-receipt/2', id=native, session=self.session,
-                disposition=receipt, emitted_events=0 if receipt == 'rejected' else 1, reason=receipt_reason, frame=None),
+                disposition=receipt, emitted_events=0 if receipt == 'rejected' else 1, reason=receipt_reason, frame=metadata),
                 metadata['source_id'] if metadata else None)
         self.records[operation] = record
         if not pending:
@@ -251,7 +263,7 @@ class Run:
         if close:
             self.store.close()
         for index, actor in enumerate(self.actors, 1):
-            directory = self.directory / 'actors' / f'{index:03d}'
+            directory = self.directory / 'actors' / (f'{index:03d}' if self.historical else actor)
             directory.mkdir(parents=True, exist_ok=True)
             fields = dict(ok=True, reason='task_complete')
             if settled is not None and actor == self.actors[-1]:
@@ -262,8 +274,8 @@ class Run:
             (directory / 'actor.json').write_text(json.dumps(dict(schema='player-adapter/1' if self.historical else 'player-adapter/2', actor_id=actor)))
             (directory / 'context.txt').write_text('GUIDE')
             (directory / 'prompt.txt').write_text(f'ASSIGNMENT {index}')
-        self.manifest = dict(schema='campaign-run/7' if self.historical else 'campaign-run/16', session=self.session,
-                             source_commit='fixture', **({} if self.historical else {'context': {}}), **manifest)
+        self.manifest = dict(schema='campaign-run/7' if self.historical else 'campaign-run/17', session=self.session,
+                             source_commit='fixture', **({} if self.historical else {'context': {}, 'lineage': CLAIM}), **manifest)
         if memory is not None:
             self.manifest['player_store'] = str(memory)
         (self.directory / 'manifest.json').write_text(json.dumps(self.manifest))
@@ -354,11 +366,11 @@ def test_record_follows_the_contract_tables(tmp_path):
     assert [r[1] for r in connection.execute("PRAGMA table_info(metrics)") if r[5]] == ['name', 'key']
     meta = read_metadata(connection)
     assert meta['state'] == 'final' and meta['labels'] == dict(
-        arm=None, start=None, scenario=None, lineage=None, admission=None, world=None)
+        arm=None, start=None, scenario=None, lineage=None, world=None)
     assert (meta['schema'], meta['core_version'], meta['binding_id'], meta['binding_version'], meta['session']) == (
         'evaluation-record/1', CORE_VERSION, 'fake', 3, SESSION)
     assert meta['last_seq'] == 14 and meta['first_in_play_seq'] == 3 and meta['created_wall'] == 1.0
-    assert set(meta['inputs']) == {'manifest.json', 'session.sqlite3', 'actors/001/host.jsonl'}
+    assert set(meta['inputs']) == {'manifest.json', 'session.sqlite3', 'actors/actor-1/host.jsonl'}
     steps = read_steps(connection)
     assert [s.seq for s in steps] == list(range(1, 15))
     # a decision is a completed input operation: the observe has none yet, the first input is decision 1
@@ -446,7 +458,7 @@ def test_incremental_append_equals_a_full_pass_over_the_grown_run(tmp_path):
     evaluate(run_dir, FakeBinding(), root, after_seq=7, created_wall=1.0, state='live')
     assert dump(path) == incremental
     run.store.close()
-    with pytest.raises(EvaluationError, match='no evaluation record'):
+    with pytest.raises(EvaluationError, match='missing evaluation record'):
         evaluate(run_dir, FakeBinding(), tmp_path / 'nowhere', after_seq=7, state='live')
 
 
@@ -479,7 +491,7 @@ def test_a_final_record_is_never_continued_or_overwritten_by_a_live_pass(tmp_pat
     run.store.close()
 
 
-def test_sources_report_unsettled_operations_and_resume_after_a_sequence(tmp_path):
+def test_sources_read_only_the_settled_prefix_and_resume_after_a_sequence(tmp_path):
     from harness.evaluation.core.sources import read_run
     run_dir = tmp_path / 'live'
     run, a, sequence = growing_run(run_dir)
@@ -488,20 +500,23 @@ def test_sources_report_unsettled_operations_and_resume_after_a_sequence(tmp_pat
     pending = run.step(a, *sequence[2], pending=True)
     run.step(a, *sequence[3])
     run.finish(close=False)
-    assert [op.seq for op in read_run(run_dir, settled_only=True).operations] == [1, 2]
-    assert [op.seq for op in read_run(run_dir).operations] == [1, 2, 3, 4]
-    assert [op.seq for op in read_run(run_dir, after_seq=2).operations] == [3, 4]
-    third = read_run(run_dir).operations[2]
-    assert third.operation_id == pending and third.status == 'pending' and third.source_id is None
-    # A full pass over a finished run records the pending operation as a step without a frame.
+    # An unsettled operation, and every operation after it, stays out of the settled prefix.
+    inputs = read_run(run_dir)
+    assert [op.seq for op in inputs.operations] == [1, 2] and inputs.settled_through == 2
+    assert [op.seq for op in read_run(run_dir, after_seq=1).operations] == [2]
     full = evaluate(run_dir, FakeBinding(), tmp_path / 'full', created_wall=1.0)
     connection = open_readonly(full)
-    assert read_steps(connection)[2].source_id is None and read_steps(connection)[2].mode == 'unknown'
+    assert [s.seq for s in read_steps(connection)] == [1, 2]
     connection.close()
+    run.settle(pending)
+    run.finish(close=False)
+    assert [op.seq for op in read_run(run_dir).operations] == [1, 2, 3, 4]
+    assert [op.seq for op in read_run(run_dir, after_seq=2).operations] == [3, 4]
+    assert read_run(run_dir).operations[2].operation_id == pending
     run.store.close()
 
 
-def test_an_unsettled_operation_is_reread_once_it_settles(tmp_path):
+def test_an_unsettled_operation_is_read_once_it_settles(tmp_path):
     run_dir = tmp_path / 'live'
     run, a, sequence = growing_run(run_dir)
     for item in sequence[:2]:
@@ -515,14 +530,13 @@ def test_an_unsettled_operation_is_reread_once_it_settles(tmp_path):
     run.finish(close=False)
     evaluate(run_dir, FakeBinding(), root, after_seq=2, created_wall=1.0, state='live')
     waiting = dump(path)
-    assert waiting['meta']['last_seq'] == 4 and waiting['meta']['pending_seqs'] == [3]
-    assert [s.source_id is not None for s in waiting['steps']] == [True, True, False, True]
-    assert [s.decision for s in waiting['steps']] == [0, 1, 1, 2]  # the unsettled input is no decision yet
+    assert waiting['meta']['last_seq'] == 2 and waiting['meta']['settled_through'] == 2
+    assert [s.seq for s in waiting['steps']] == [1, 2]
     run.settle(pending)
     run.finish(close=False)
-    evaluate(run_dir, FakeBinding(), root, after_seq=4, created_wall=1.0, state='live')
+    evaluate(run_dir, FakeBinding(), root, after_seq=2, created_wall=1.0, state='live')
     caught_up = dump(path)
-    assert caught_up['meta']['pending_seqs'] == [] and [s.source_id is not None for s in caught_up['steps']] == [True] * 4
+    assert caught_up['meta']['last_seq'] == 4 and [s.source_id is not None for s in caught_up['steps']] == [True] * 4
     assert [s.decision for s in caught_up['steps']] == [0, 1, 2, 3]
     full = dump(evaluate(run_dir, FakeBinding(), tmp_path / 'full', created_wall=1.0))
     for part in ('steps', 'readings', 'events', 'metrics', 'run_facts', 'tool_calls', 'requests'):
@@ -647,7 +661,7 @@ def test_custody_stop_handoff_and_host_events(tmp_path):
         run = Run(directory)
         a = run.actor()
         run.step(a, 'input', [key('j')], F('in_play', 3600, fill=1))
-        run.step(a, 'input', [key('j')], F('in_play', 3660, fill=2), status='unknown', receipt='unknown')
+        run.step(a, 'input', [key('j')], F('in_play', 3660, fill=2), receipt='partial')
         context = run.context(a, [])
         run.step(a, 'handoff', None, None, status='sealed', handoff=dict(schema='player-handoff/1', operation_id='x',
             session=SESSION, actor_id=a, context_id=context, context_sha256='b' * 64, sealed_wall=BASE, grants_authority=False))
@@ -662,8 +676,9 @@ def test_custody_stop_handoff_and_host_events(tmp_path):
         return directory
     path = run_and_evaluate(tmp_path, build)
     stops = events_of(path, 'custody_stop')
-    # An accepted orderly stop is a run_end, never a custody stop; only partial or unknown delivery is.
-    assert [(e['payload']['cause'], e['source'], e['confidence']) for e in stops] == [('unknown', 'harness', None)]
+    # An accepted orderly stop is a run_end, never a custody stop; only a settled partial delivery is
+    # (an unknown delivery never settles, so it is never read).
+    assert [(e['payload']['cause'], e['source'], e['confidence']) for e in stops] == [('partial', 'harness', None)]
     assert stops[0]['seq_start'] == 2
     ends = events_of(path, 'run_end')
     assert [(e['payload']['reason'], e['payload']['orderly_stop'], e['source']) for e in ends] == [('orderly_stop', True, 'harness')]
@@ -994,7 +1009,7 @@ def test_reflection_counts_cost_without_entering_player_latency_retries_or_conte
     assert retry.denominator == 1 and retry.value == dict(value=0, retries=0, aborts=0, non_tool_stops=0)
     spend = metrics['host.dollars_per_decision']
     assert (spend.count, spend.denominator, spend.value['value']) == (2, 1, pytest.approx(0.51))
-    _, events = read_host(run.directory/'actors'/'001'/'host.jsonl', '001')
+    _, events = read_host(run.directory/'actors'/'actor-1'/'host.jsonl', '001')
     assert reflection not in replay_manifests(events)
     value = request_context(run.directory, actor, events, reflection)
     assert value['purpose'] == 'reflection' and not value['parts']
@@ -1042,7 +1057,7 @@ def test_abstentions_and_missing_captures_are_excluded_and_counted(tmp_path):
         run.step(a, 'input', [key('j')], F('unknown', fill=2))             # no legible mode: abstains
         run.step(a, 'input', [key('j')], F('in_play', 3660, fill=3))
         run.step(a, 'input', [key('j')], F('in_play', 3720, fill=3), usage={})  # same fill but time differs: still changed
-        run.step(a, 'input', [key('j')], None, status='unknown', receipt='partial')  # no capture
+        run.step(a, 'input', [key('j')], None, receipt='partial')  # no capture
         run.step(a, 'input', [key('j')], F('in_play', 3720, fill=3))
         run.step(a, 'input', [key('j')], F('in_play', 3720, fill=3))       # byte-identical capture: unchanged
         run.finish()
@@ -1262,11 +1277,11 @@ def test_lineage_uses_recorded_versions_for_mismatched_and_missing_boundaries(tm
     one, two = day_lineage(tmp_path, 'ab')
     three = lineage_run(tmp_path / 'third', '9' * 32, [3600, 3660], 1, BASE + 2000)
     # Admission two retains only the frozen opening version and has no delivered closing version.
-    trace = two / 'actors' / '001' / 'host.jsonl'
+    trace = two / 'actors' / 'actor-1' / 'host.jsonl'
     trace.write_text(''.join(line + '\n' for line in trace.read_text().splitlines()
         if json.loads(line)['type'] != 'knowledge-delivery'))
     snapshot = two / 'delivered-knowledge.json'
-    snapshot.write_text(json.dumps(dict(schema='delivered-knowledge/5', version='v9')))
+    snapshot.write_text(json.dumps(dict(schema='delivered-knowledge/6', version='v9')))
     manifest_path = two / 'manifest.json'
     manifest = json.loads(manifest_path.read_bytes())
     manifest.setdefault('files', {})[snapshot.name] = hashlib.sha256(snapshot.read_bytes()).hexdigest()
@@ -1278,7 +1293,7 @@ def test_lineage_uses_recorded_versions_for_mismatched_and_missing_boundaries(tm
                 run = read_run_facts(connection)
                 assert (run['opening_knowledge_version'], run['closing_knowledge_version']) == ('v9', None)
                 assert read_metadata(connection)['inputs'][snapshot.name] == hashlib.sha256(snapshot.read_bytes()).hexdigest()
-        (directory / 'actors' / '001' / 'host.jsonl').unlink()
+        (directory / 'actors' / 'actor-1' / 'host.jsonl').unlink()
     snapshot.unlink()
     result = stitch([one, two, three], binding, root)
     carry = metrics_of(Path(result['records'][0]))['lineage.knowledge_carry']
@@ -1336,8 +1351,7 @@ def test_lineage_day_check_rewind_lag_start_and_episodes(tmp_path):
     assert [change['run'] for change in episode['episode_changes']] == ['d8-0']
 
 
-def test_lineage_reports_identity_and_rewound_game_time(tmp_path, capsys, monkeypatch):
-    monkeypatch.setattr("tools.evaluate.run_external", lambda run, **kwargs: dict(custody=dict(receipts=7, uncertain=0)))
+def test_lineage_reports_identity_and_rewound_game_time(tmp_path, capsys):
     first = lineage_run(tmp_path / 'one', '1' * 32, [3600, 3660, 3720], 1, BASE)
     second = lineage_run(tmp_path / 'two', '2' * 32, [3780, 3840], 1, BASE + 1000)       # continues
     third = lineage_run(tmp_path / 'three', '3' * 32, [3000, 3060], 1, BASE + 2000)      # rewound by 840 s
@@ -1366,7 +1380,7 @@ def test_lineage_reports_identity_and_rewound_game_time(tmp_path, capsys, monkey
     assert main(['evaluate-lineage', *map(str, admissions), '--binding', 'fake', '--root', str(tmp_path / 'evals')],
         binding=FakeBinding()) == 0
     assert json.loads(capsys.readouterr().out)['boundaries'] == boundaries
-    assert metrics_of(paths[3])['custody.uncertain_receipts'].denominator == 7    # the external numbers were used
+    assert metrics_of(paths[3])['custody.uncertain_receipts'].denominator == 2    # the run's settled receipts
     with pytest.raises(SystemExit):
         main(['evaluate-lineage', str(first), '--root', str(tmp_path / 'evals')])  # needs --binding
     capsys.readouterr()
@@ -1387,28 +1401,28 @@ def test_unsupported_input_versions_are_errors(tmp_path):
         evaluate(directory, FakeBinding(), tmp_path / 'e1')
     # The versions the dollar limit replaced are refused like any other old version: this session is not archived.
     (directory / 'manifest.json').write_text(json.dumps(dict(schema='campaign-run/5', session=SESSION)))
-    with pytest.raises(EvaluationError, match=r'manifest\.json.*campaign-run/5.*expected campaign-run/16'):
+    with pytest.raises(EvaluationError, match=r'manifest\.json.*campaign-run/5.*expected campaign-run/17'):
         evaluate(directory, FakeBinding(), tmp_path / 'e1')
     # The manifest version before delivery of a newer knowledge version to a running actor is refused too.
     (directory / 'manifest.json').write_text(json.dumps(dict(schema='campaign-run/11', session=SESSION)))
     with pytest.raises(EvaluationError, match=r"manifest\.json.*unsupported manifest version 'campaign-run/11'"):
         evaluate(directory, FakeBinding(), tmp_path / 'e1')
-    (directory / 'manifest.json').write_text(json.dumps(dict(schema='campaign-run/16', context={}, session=SESSION)))
-    host = directory / 'actors' / '001' / 'host.jsonl'
+    (directory / 'manifest.json').write_text(json.dumps(dict(schema='campaign-run/17', context={}, session=SESSION)))
+    host = directory / 'actors' / 'actor-1' / 'host.jsonl'
     original = host.read_text()
     # An older trace, the immediately previous version included, is not read for a session the index does not list.
-    for telemetry in (3, 8, 9, 10, 11, 12):
+    for telemetry in (3, 8, 9, 10, 11, 12, 13, 14):
         schema = f'player-host/{telemetry}'
-        host.write_text(original.replace('"schema": "player-host/14", "telemetry_version": 14', f'"schema": "{schema}", "telemetry_version": {telemetry}'))
+        host.write_text(original.replace('"schema": "player-host/15", "telemetry_version": 15', f'"schema": "{schema}", "telemetry_version": {telemetry}'))
         assert host.read_text() != original
         with pytest.raises(EvaluationError, match=rf'host\.jsonl.*{schema}'):
             evaluate(directory, FakeBinding(), tmp_path / 'e2')
     host.write_text(original)
     connection = sqlite3.connect(directory / 'session.sqlite3')
-    connection.execute("UPDATE metadata SET value='\"computer-session/2\"' WHERE key='schema'")
+    connection.execute("UPDATE metadata SET value='\"computer-session/1\"' WHERE key='schema'")
     connection.commit()
     connection.close()
-    with pytest.raises(EvaluationError, match=r'session\.sqlite3.*computer-session/2'):
+    with pytest.raises(EvaluationError, match=r'session\.sqlite3.*computer-session/1'):
         evaluate(directory, FakeBinding(), tmp_path / 'e3')
 
 
@@ -1421,7 +1435,7 @@ def test_unsupported_memory_and_record_versions_are_errors(tmp_path):
     connection.commit()
     connection.close()
     directory = main_scenario(tmp_path / 'run')
-    with pytest.raises(EvaluationError, match=r'old-memory\.sqlite3.*player-journal/1'):
+    with pytest.raises(EvaluationError, match=r'old-memory\.sqlite3.*player-journal/2'):
         evaluate(directory, FakeBinding(), tmp_path / 'e', memory_store=memory)
     path = run_and_evaluate(tmp_path / 'ok')
     connection = sqlite3.connect(path)
@@ -1482,15 +1496,11 @@ def test_evaluate_run_and_compare_commands(tmp_path, capsys):
     record = Path(out['record'])
     assert record == record_path(root, SESSION, 'fake', 3) and out['last_seq'] == 14
     assert 'survival.game_hours' in out['metrics']
-    # Host and custody figures come from the existing summaries.
+    # Host and custody figures come from the run's own settled receipts and host trace.
     metrics = metrics_of(record)
     assert metrics['host.latency', 'response.p50'].value == pytest.approx(200)
-    assert metrics['custody.uncertain_receipts'].denominator == 14  # the control summary counts native receipts
-    from tools.evaluate import run_external
-    external = run_external(directory)
-    assert external['custody'] == dict(receipts=14, uncertain=0)
-    assert len(external['response_ms']) == 14 and external['response_ms'][0] == pytest.approx(200)
-    assert external['first_chunk_ms'][0] == pytest.approx(100)
+    assert metrics['host.latency', 'first_chunk.p50'].value == pytest.approx(100)
+    assert metrics['custody.uncertain_receipts'].denominator == 14  # every settled operation's native receipt
     assert read_metadata(open_readonly(record))['arm'] == 'treatment'
     assert main(['evaluate-run', str(directory), '--binding', 'fake', '--root', str(root)], binding=FakeBinding()) == 1
     assert 'exists' in capsys.readouterr().err
@@ -1522,23 +1532,12 @@ def test_evaluate_run_and_compare_commands(tmp_path, capsys):
     assert sorted((p.name, p.read_bytes()) for p in root.rglob('*.sqlite3')) == before  # the stores are unchanged
 
 
-def test_evaluate_options_are_refused_for_other_commands_and_externals_are_used(tmp_path, capsys, monkeypatch):
+def test_evaluate_options_are_refused_for_other_commands(tmp_path, capsys):
     with pytest.raises(SystemExit):
         main(['host-summary', str(tmp_path), '--horizon', '1'])
     with pytest.raises(SystemExit):
         main(['evaluate-run', str(tmp_path)])  # needs --root and --binding
     capsys.readouterr()
-    # Numbers the host and control summaries produce are what the core stores, not re-derived ones.
-    directory = main_scenario(tmp_path / 'run')
-    monkeypatch.setattr('tools.evaluate.run_external', lambda run, **kwargs: dict(response_ms=[10, 20, 30], first_chunk_ms=[1, 2],
-        custody=dict(receipts=7, uncertain=2)))
-    assert main(['evaluate-run', str(directory), '--binding', 'fake', '--root', str(tmp_path / 'evals')],
-        binding=FakeBinding()) == 0
-    metrics = metrics_of(Path(json.loads(capsys.readouterr().out)['record']))
-    assert [metrics['host.latency', k].value for k in ('response.p50', 'response.p95', 'first_chunk.p50', 'first_chunk.p95')] == [20, 30, 1, 2]
-    assert (metrics['host.latency', 'response.p50'].count, metrics['host.latency', 'first_chunk.p50'].count) == (3, 2)
-    uncertain = metrics['custody.uncertain_receipts']
-    assert (uncertain.value, uncertain.denominator, uncertain.count) == (pytest.approx(2 / 7), 7, 2)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1602,14 +1601,32 @@ def test_a_confirmed_identity_change_starts_a_new_episode(tmp_path):
     assert events_of(lone, 'episode') == []
 
 
+def write_terminal(directory: Path, outcome: str, *, reason: str | None = None, receipt: bool = True,
+                   session: str = SESSION) -> None:
+    """The supervisor's `campaign-watch-terminal/5` and the `campaign-receipt/9` it binds."""
+    manifest = hashlib.sha256((directory / 'manifest.json').read_bytes()).hexdigest()
+    sha = None
+    if receipt:
+        (directory / 'receipt.json').write_text(json.dumps(dict(schema='campaign-receipt/9', session=session,
+                                                                manifest_sha256=manifest)))
+        sha = hashlib.sha256((directory / 'receipt.json').read_bytes()).hexdigest()
+    (directory / 'watch-terminal.json').write_text(json.dumps(dict(
+        schema='campaign-watch-terminal/5', session=session, claim_id=CLAIM['claim_id'], manifest_sha256=manifest,
+        outcome=outcome, ended_at=BASE + 100, receipt_sha256=sha, receipt_ref='receipt.json' if receipt else None,
+        pause_requested=outcome == 'paused', reason=reason)))
+
+
 def ended_run(directory: Path, *, finish: list[dict] = (), controls: list[dict] = (), settled: dict | None = None,
               status: str = 'completed', receipt: str = 'delivered', files: dict | None = None, hosts: bool = True,
-              dead: bool = False, session: str = SESSION, labels=None) -> Path:
+              dead: bool = False, session: str = SESSION, labels=None, terminal: dict | None = None,
+              finish_up: str | None = None) -> Path:
+    """`terminal` (`outcome`, `reason`, `receipt`) and `finish_up` (a cause) write the current ending files;
+    `files` writes raw ones, for the sealed historical versions."""
     run = Run(directory, hosts=hosts, session=session)
     a = run.actor()
     for index, t in enumerate((3600, 3660, 3720)):
         run.step(a, 'input', [key('j')], F('in_play', t, identity=1, fill=index))
-    if status != 'completed':
+    if status != 'completed' or receipt != 'delivered':
         run.step(a, 'input', [key('j')], F('in_play', 3780, identity=1, fill=9), status=status, receipt=receipt)
     if dead:
         run.step(a, 'input', [key('j')], F('dead', 3840, death=True, identity=1, fill=10))
@@ -1621,13 +1638,17 @@ def ended_run(directory: Path, *, finish: list[dict] = (), controls: list[dict] 
     files = dict(files or {})
     watch = files.get('watch-terminal.json')
     if watch and watch['schema'] == 'campaign-watch-terminal/4':
-        receipt_record = dict(files.get('receipt.json', {'schema': 'campaign-receipt/8'}), session=session)
+        receipt_record = dict(files.get('receipt.json', {'schema': 'campaign-receipt/7'}), session=session)
         files['receipt.json'] = receipt_record
         files['watch-terminal.json'] = dict(watch, session=session, custodian_receipt=receipt_record)
     elif 'receipt.json' in files:
         files['receipt.json'] = dict(files['receipt.json'], session=session)
     for name, value in files.items():
         (directory / name).write_text(json.dumps(value))
+    if terminal is not None:
+        write_terminal(directory, session=session, **terminal)
+    if finish_up is not None:
+        request_finish_up(directory, session, finish_up, observed_at=BASE + 60)
     return directory
 
 
@@ -1644,28 +1665,20 @@ def ended_run(directory: Path, *, finish: list[dict] = (), controls: list[dict] 
     ('infra', dict(settled=dict(ok=False, reason='provider-error')), 'infrastructure'),
     ('spend-limit-died', dict(dead=True, settled=dict(ok=False, reason='spend-limit')), 'died'),
     ('spend-limit-pause', dict(settled=dict(ok=False, reason='spend-limit'),
-        files={'watch-terminal.json': dict(schema='campaign-watch-terminal/4', reason='operator_pause',
-            pause_reason='spend')}), 'owner_pause'),
-    ('spend-reserve-timeout-custody', dict(status='unknown', receipt='unknown',
-        settled=dict(ok=False, reason='spend-reserve-timeout')), 'custody'),
-    ('custody', dict(status='unknown', receipt='unknown'), 'custody'),
-    ('pause', dict(files={'watch-terminal.json': dict(schema='campaign-watch-terminal/4', reason='operator_pause',
-        pause_reason='spend')}), 'owner_pause'),
-    ('not-paused', dict(files={'watch-terminal.json': dict(schema='campaign-watch-terminal/4', reason='custodian_terminal',
-        pause_reason=None)}), None),
-    ('receipt', dict(files={'receipt.json': dict(schema='campaign-receipt/8', outcome='incomplete',
-        driver=dict(schema='player-driver/8', ending_request=dict(trigger='spend')))}), 'budget'),
-    ('operator-finish', dict(files={'receipt.json': dict(schema='campaign-receipt/8',
-        driver=dict(schema='player-driver/8', ending_request=dict(trigger='operator')))}), 'operator_stop'),
-    ('operator-finish-custody', dict(status='unknown', receipt='unknown',
-        files={'receipt.json': dict(schema='campaign-receipt/8',
-        driver=dict(schema='player-driver/8', ending_request=dict(trigger='operator')))}), 'custody'),
+        terminal=dict(outcome='paused', reason='spend')), 'owner_pause'),
+    ('receiptless-pause', dict(terminal=dict(outcome='paused', reason='operator', receipt=False)), 'owner_pause'),
+    ('spend-reserve-timeout-custody', dict(settled=dict(ok=False, reason='spend-reserve-timeout'),
+        terminal=dict(outcome='failed_post_actor')), 'custody'),
+    ('custody', dict(terminal=dict(outcome='failed_post_actor')), 'custody'),
+    ('partial-delivery', dict(receipt='partial'), 'custody'),
+    ('not-paused', dict(terminal=dict(outcome='completed')), None),
+    ('orderly-stop', dict(terminal=dict(outcome='orderly_stop'), finish_up='spend-reserve-reached'), 'budget'),
+    ('operator-finish', dict(terminal=dict(outcome='orderly_stop'), finish_up='operator'), 'operator_stop'),
+    ('operator-finish-custody', dict(terminal=dict(outcome='failed_post_actor'), finish_up='operator'), 'custody'),
     ('operator-finish-player-stop', dict(finish=[dict(disposition='task_complete', control_id=None)],
-        files={'receipt.json': dict(schema='campaign-receipt/8',
-        driver=dict(schema='player-driver/8', ending_request=dict(trigger='operator')))}), 'player_stop'),
+        terminal=dict(outcome='completed'), finish_up='operator'), 'player_stop'),
     ('operator-finish-provider-error', dict(settled=dict(ok=False, reason='provider-error'),
-        files={'receipt.json': dict(schema='campaign-receipt/8',
-        driver=dict(schema='player-driver/8', ending_request=dict(trigger='operator')))}), 'infrastructure'),
+        terminal=dict(outcome='completed'), finish_up='operator'), 'infrastructure'),
     ('live', dict(hosts=False), None)])
 def test_censor_reasons(tmp_path, name, options, reason):
     path = evaluate(ended_run(tmp_path / name, **options), FakeBinding(), tmp_path / 'evals', created_wall=1.0)
@@ -1680,30 +1693,14 @@ def test_censor_reasons(tmp_path, name, options, reason):
     ('task_complete', False, 'player_stop'),
     ('external_stop_complete', False, 'budget'),
     ('cannot_continue', False, 'player_stop'),
-    ('interrupted_outcome', True, 'custody'),
-    ('missing_returncode', True, 'custody'),
-    ('nonzero', True, 'custody'),
-    ('crash', True, 'custody'),
-    ('signalled', True, 'custody'),
-    ('missing_flag', True, 'custody'),
-    ('invalid_flag', True, 'custody'),
-    ('provider_error', True, 'custody'),
-    ('missing_finish', True, 'custody'),
-    ('host_nonzero', True, 'custody'),
-    ('receipt_error', True, 'custody'),
-    ('interruption', True, 'custody'),
-    ('mismatched_driver_outcome', True, 'custody'),
-    ('mismatched_finish_outcome', True, 'custody'),
-    ('mismatched_settlement', True, 'custody'),
-    ('wrong_reason', True, 'custody'),
-    ('wrong_receipt_reason', True, 'custody'),
-    ('final_partial', True, 'custody'),
-    ('mid_run', True, 'custody'),
+    ('unknown_delivery_fails_the_run', True, 'custody'),
+    ('unknown_delivery_after_a_finish', True, 'custody'),
+    ('provider_error', False, 'infrastructure'),
     ('mid_run_partial', True, 'custody'),
     ('operator_pause', True, 'owner_pause'),
 ])
-def test_terminal_native_eof_classifies_custody_without_rewriting_delivery(tmp_path, scenario, expected_stop, expected_censor):
-    from harness.evaluation.core.derive import operation_events
+def test_an_unknown_delivery_never_settles_and_the_supervisor_terminal_classifies_the_end(
+        tmp_path, scenario, expected_stop, expected_censor):
     from harness.evaluation.core.sources import read_run
 
     directory = tmp_path / 'run'
@@ -1712,144 +1709,138 @@ def test_terminal_native_eof_classifies_custody_without_rewriting_delivery(tmp_p
     run.step(actor, 'input', [key('j')], F('in_play', 3600))
     run.step(actor, 'input', [key('s')], F('menu'))
     eof = 'Native receive failed: Native channel EOF'
-    bad_header = 'Native receive failed: Bad header'
-    reason = bad_header if scenario == 'wrong_reason' else eof
-    receipt_reason = bad_header if scenario == 'wrong_receipt_reason' else reason
-    delivery = 'partial' if scenario == 'mid_run_partial' else 'unknown'
-    quit_op = run.step(actor, 'input', [key('y'), dict(type='wait', seconds=2)], status=delivery, receipt=delivery,
-                       reason=reason, receipt_reason=receipt_reason)
-    if scenario == 'final_partial':
-        native = 'quit-partial'
-        run.store.native_intent(quit_op, native)
-        run.store.native_result(native, dict(schema='computer-receipt/2', id=native, session=SESSION,
-            disposition='partial', emitted_events=1, reason='fixture', frame=None), None)
-    if scenario in ('mid_run', 'mid_run_partial'):
+    unknown = scenario in ('unknown_delivery_fails_the_run', 'unknown_delivery_after_a_finish')
+    delivery = 'unknown' if unknown else 'partial' if scenario == 'mid_run_partial' else 'delivered'
+    quit_op = run.step(actor, 'input', [key('y'), dict(type='wait', seconds=2)],
+                       status=delivery if unknown else 'completed', receipt=delivery, reason=eof, receipt_reason=eof)
+    if scenario == 'mid_run_partial':
         run.step(actor, 'observe', frame=F('menu'))
 
     disposition = scenario if scenario in ('external_stop_complete', 'task_complete') else 'cannot_continue'
     control_id = 'c' * 32 if disposition == 'external_stop_complete' else None
-    finish = dict(disposition=disposition, control_id=control_id)
-    if scenario in ('provider_error', 'missing_finish'):
-        finish = None
+    finish = None if scenario in ('provider_error', 'unknown_delivery_fails_the_run') else dict(
+        disposition=disposition, control_id=control_id)
     if finish:
         run.host[actor].append(run.event(actor, 'player-finish', iso(BASE + 50), report='fixture', **finish))
-    settled_reason = {'provider_error': 'provider-error', 'mismatched_settlement': 'task_complete'}.get(scenario, disposition)
-    settled = dict(ok=scenario != 'provider_error', reason=settled_reason,
-        control_id=control_id)
+    settled = dict(ok=scenario != 'provider_error', reason='provider-error' if scenario == 'provider_error' else disposition,
+                   control_id=control_id)
     run.finish(settled=settled)
-
-    host = dict(settled=settled, player_finish=finish)
-    if scenario == 'host_nonzero':
-        host['cleanup'] = dict(returncode=1, signals=[])
-    if scenario == 'receipt_error':
-        host['receipt_error'] = 'OSError'
-    if scenario == 'interruption':
-        host['interruption'] = dict(reason='Input permanently fenced outside accepted host cleanup')
-    driver = dict(schema='player-driver/8', actors=[host], ending_request=dict(trigger='spend') if control_id else None)
-    native_signals = ['SIGTERM'] if scenario == 'signalled' else []
-    returncode = {'nonzero': 1, 'crash': -11}.get(scenario, 0)
-    native_cleanup = dict(signals=native_signals) if scenario == 'missing_returncode' else dict(returncode=returncode, signals=native_signals)
-    outcome = {'interrupted_outcome': 'interrupted', 'mismatched_finish_outcome': 'player_task_complete_unassessed'}.get(
-        scenario, f'player_{disposition}_unassessed')
-    if scenario != 'task_complete':  # Keep one minimal driver fixture without an outcome.
-        driver['outcome'] = 'interrupted' if scenario == 'mismatched_driver_outcome' else outcome
-    receipt = dict(schema='campaign-receipt/8', session=SESSION, outcome=outcome, driver=driver,
-        cleanup=dict(native=native_cleanup))
-    if scenario != 'missing_flag':
-        receipt['normal_native_exit_zero'] = 1 if scenario == 'invalid_flag' else returncode == 0 and not native_signals
-    (directory / 'receipt.json').write_text(json.dumps(receipt))
-    if scenario == 'operator_pause':
-        (directory / 'watch-terminal.json').write_text(json.dumps(dict(schema='campaign-watch-terminal/4',
-            session=SESSION, reason='operator_pause', custodian_receipt=receipt)))
+    outcome = ('failed_post_actor' if unknown else 'paused' if scenario == 'operator_pause' else 'orderly_stop'
+               if control_id else 'completed')
+    write_terminal(directory, outcome, reason='operator' if outcome == 'paused' else None)
+    if control_id:
+        request_finish_up(directory, SESSION, 'spend-reserve-reached', observed_at=BASE + 45)
 
     path = evaluate(directory, FakeBinding(), tmp_path / 'evals', created_wall=1.0)
     inputs = read_run(directory)
-    # The old operation-only call has no verified ending facts.
-    assert [event.payload['operation_id'] for event in operation_events(inputs.operations)] == [quit_op]
+    # An unknown delivery never settles, so the reader never sees it or anything after it.
+    assert (quit_op in [op.operation_id for op in inputs.operations]) is (not unknown)
+    assert [op.seq for op in inputs.operations] == list(range(1, len(inputs.operations) + 1))
     stops = events_of(path, 'custody_stop')
-    assert [event['payload']['operation_id'] for event in stops] == ([quit_op] if expected_stop else [])
+    assert [event['payload']['operation_id'] for event in stops] == ([quit_op] if scenario == 'mid_run_partial' else [])
     assert survival_of(path)['censor_reason'] == expected_censor
     metrics = metrics_of(path)
-    assert metrics['run.infrastructure_loss'].value == int(expected_censor == 'custody')
-    assert metrics['custody.stopped'].value is expected_stop
+    assert metrics['run.infrastructure_loss'].value == int(expected_censor in ('custody', 'infrastructure'))
+    assert metrics['custody.stopped'].value is (expected_stop and scenario != 'operator_pause')
     uncertain = metrics['custody.uncertain_receipts']
-    extra_receipt = int(scenario == 'final_partial')
-    assert (uncertain.count, uncertain.denominator) == (1 + extra_receipt, len(inputs.operations) + extra_receipt)
-    assert uncertain.value == pytest.approx((1 + extra_receipt) / (len(inputs.operations) + extra_receipt))
+    assert (uncertain.count, uncertain.denominator) == (int(scenario == 'mid_run_partial'), len(inputs.operations))
     if finish:
         assert [event['payload']['reason'] for event in events_of(path, 'run_end')] == [disposition]
 
 
-def test_end_facts_read_only_the_supported_receipt_and_terminal_versions(tmp_path, monkeypatch):
+def test_live_end_facts_read_the_verified_terminal_and_the_finish_up_request(tmp_path):
     from harness.evaluation.core.sources import read_end_facts
+    session = 'f' * 32
+    current = dict(schema='campaign-run/17', context={}, session=session, lineage=CLAIM)
+    directory = tmp_path / 'end'
+    directory.mkdir()
+    (directory / 'manifest.json').write_text(json.dumps(current))
+    assert read_end_facts(directory, current).outcome is None
+    # An ordinary clean terminal binds its receipt and carries no Pause.
+    write_terminal(directory, 'orderly_stop', session=session)
+    facts = read_end_facts(directory, current)
+    assert (facts.outcome, facts.paused, facts.custody_failed, facts.normal_native_exit_zero) == (
+        'orderly_stop', False, False, True)
+    # A Pause keeps the operator's reason, with or without a receipt.
+    (directory / 'receipt.json').unlink()
+    write_terminal(directory, 'paused', reason='loop', receipt=False, session=session)
+    facts = read_end_facts(directory, current)
+    assert facts.paused is True and facts.pause_reason == 'loop'
+    write_terminal(directory, 'failed_post_actor', session=session)
+    assert read_end_facts(directory, current).custody_failed is True
+    # The first finish-up cause is the ending trigger.
+    request_finish_up(directory, session, 'disk-pressure', observed_at=BASE)
+    assert read_end_facts(directory, current).ending_trigger == 'disk-pressure'
+    # Every other terminal or receipt shape is refused with the file named.
+    terminal = directory / 'watch-terminal.json'
+    written = json.loads(terminal.read_text())
+    for damage, message in ((dict(schema='campaign-watch-terminal/4'), 'campaign-watch-terminal/5'),
+                            (dict(session='a' * 32), 'session mismatch'),
+                            (dict(claim_id='b' * 32), 'claim_id mismatch'),
+                            (dict(pause_requested=True), 'requires pause_requested=False'),
+                            (dict(receipt_ref=None), 'strictly paired')):
+        terminal.write_text(json.dumps(dict(written, **damage)))
+        with pytest.raises(EvaluationError, match=rf'watch-terminal\.json.*{message}'):
+            read_end_facts(directory, current)
+    terminal.write_text(json.dumps(written))
+    receipt = directory / 'receipt.json'
+    receipt.write_text(json.dumps(dict(schema='campaign-receipt/8', session=session)))
+    with pytest.raises(EvaluationError, match=r'watch-terminal\.json.*receipt\.json does not match|receipt_sha256'):
+        read_end_facts(directory, current)
+    receipt.unlink()
+    with pytest.raises(EvaluationError, match=r'watch-terminal\.json.*receipt\.json but file is missing'):
+        read_end_facts(directory, current)
+    # A terminal beside a retired manifest is refused before any file is read.
+    with pytest.raises(EvaluationError, match='campaign-run/16.*expected campaign-run/17'):
+        read_end_facts(directory, dict(current, schema='campaign-run/16'))
+
+
+def test_historical_end_facts_read_only_the_indexed_receipt_and_terminal_versions(tmp_path, monkeypatch):
     archive_of(tmp_path, monkeypatch, {SESSION: dict(run='old01')})
-    current = dict(schema='campaign-run/16', context={}, session='f' * 32)
     archived = dict(schema='campaign-run/4', session=SESSION)
     directory = tmp_path / 'end'
     directory.mkdir()
     terminal = directory / 'watch-terminal.json'
     receipt = directory / 'receipt.json'
-    bound_receipt = dict(schema='campaign-receipt/8', session=current['session'])
-    receipt.write_text(json.dumps(bound_receipt))
-    bound_terminal = dict(schema='campaign-watch-terminal/4', session=current['session'], custodian_receipt=bound_receipt)
-    terminal.write_text(json.dumps(dict(bound_terminal, reason='operator_pause', pause_reason='loop')))
-    facts = read_end_facts(directory, current)
-    assert facts.paused is True and facts.pause_reason == 'loop'
     # The archived /2 terminal is read for the Pause only, and only for an archived session; it has no reason of its own.
-    receipt.unlink()
     terminal.write_text(json.dumps(dict(schema='campaign-watch-terminal/2', reason='operator_pause', pause_reason='loop')))
     facts = read_historical_end_facts(directory, archived)
     assert facts.paused is True and facts.pause_reason is None
-    for manifest in (current, dict(archived, session='f' * 32)):
-        with pytest.raises(EvaluationError, match=r'watch-terminal\.json.*campaign-watch-terminal/2|not listed'):
-            (read_end_facts if manifest['schema'] == 'campaign-run/16' else read_historical_end_facts)(directory, manifest)
-    # No other shape counts as a Pause: not the old nested field, nor a forwarded reply on its own.
-    receipt.write_text(json.dumps(bound_receipt))
-    terminal.write_text(json.dumps(dict(bound_terminal, reason='custodian_terminal',
-        pause=dict(reason='loop'), pause_reply_forwarded=True, pause_reason=None)))
-    assert read_end_facts(directory, current).paused is False
-    receipt.unlink()
-    for found in ('campaign-watch-terminal/1', 'campaign-watch-terminal/3', 'campaign-watch-terminal/5', None):
+    with pytest.raises(EvaluationError, match=r'not listed'):
+        read_historical_end_facts(directory, dict(archived, session='f' * 32))
+    for found in ('campaign-watch-terminal/1', 'campaign-watch-terminal/3', 'campaign-watch-terminal/4',
+                  'campaign-watch-terminal/5', None):
         terminal.write_text(json.dumps(dict(schema=found, reason='operator_pause')))
-        for manifest in (current, archived):
-            with pytest.raises(EvaluationError, match=rf'watch-terminal\.json.*{found}'):
-                (read_end_facts if manifest['schema'] == 'campaign-run/16' else read_historical_end_facts)(directory, manifest)
+        with pytest.raises(EvaluationError, match=rf'watch-terminal\.json.*{found}'):
+            read_historical_end_facts(directory, archived)
     terminal.unlink()
     actor = dict(settled=dict(ok=True, reason='task_complete'), player_finish=dict(disposition='task_complete'))
-    driver = dict(schema='player-driver/8', actors=[actor], ending_request=dict(trigger='spend'), spent_usd='0.012')
-    receipt.write_text(json.dumps(dict(bound_receipt, outcome='complete', driver=driver)))
-    facts = read_end_facts(directory, current)
-    assert (facts.outcome, facts.ending_trigger, facts.settled, facts.finishes) == (
-        'complete', 'spend', (actor['settled'],), ('task_complete',))
-    # The receipt and driver versions the dollar limit replaced are read for an archived session, and only the
-    # fields its combination lists; every other version, and that one for any other session, is an error.
-    old_driver = dict(driver, schema='player-driver/3', ending_request=dict(trigger='http_attempts'))
-    old_receipt = dict(schema='campaign-receipt/3', session=SESSION, outcome='complete', driver=old_driver)
+    driver = dict(schema='player-driver/3', actors=[actor], ending_request=dict(trigger='http_attempts'))
+    old_receipt = dict(schema='campaign-receipt/3', session=SESSION, outcome='complete', driver=driver)
     receipt.write_text(json.dumps(old_receipt))
     facts = read_historical_end_facts(directory, archived)
-    assert (facts.outcome, facts.ending_trigger, facts.finishes) == ('complete', 'http_attempts', ('task_complete',))
-    for manifest in (current, dict(archived, session='f' * 32)):
-        with pytest.raises(EvaluationError, match=r'receipt\.json.*campaign-receipt/3|not listed'):
-            (read_end_facts if manifest['schema'] == 'campaign-run/16' else read_historical_end_facts)(directory, manifest)
+    assert (facts.outcome, facts.ending_trigger, facts.settled, facts.finishes) == (
+        'complete', 'http_attempts', (actor['settled'],), ('task_complete',))
+    # Only the exact receipt and driver versions the index lists for the session are read.
+    with pytest.raises(EvaluationError, match=r'not listed'):
+        read_historical_end_facts(directory, dict(archived, session='f' * 32))
     for found in ('player-driver/2', 'player-driver/4', None):
-        receipt.write_text(json.dumps(dict(old_receipt, driver=dict(old_driver, schema=found))))
+        receipt.write_text(json.dumps(dict(old_receipt, driver=dict(driver, schema=found))))
         with pytest.raises(EvaluationError, match=rf'receipt\.json: unsupported driver record version.*{found}'):
             read_historical_end_facts(directory, archived)
-    receipt.write_text(json.dumps(dict(bound_receipt, outcome='complete', driver=old_driver)))
-    with pytest.raises(EvaluationError, match=r'receipt\.json: unsupported driver record version.*player-driver/3'):
-        read_end_facts(directory, current)
-    for found in ('campaign-receipt/2', 'campaign-receipt/4', None):
+    for found in ('campaign-receipt/2', 'campaign-receipt/4', 'campaign-receipt/9', None):
         receipt.write_text(json.dumps(dict(schema=found, outcome='complete')))
-        for manifest in (current, archived):
-            with pytest.raises(EvaluationError, match=rf'receipt\.json.*{found}'):
-                (read_end_facts if manifest['schema'] == 'campaign-run/16' else read_historical_end_facts)(directory, manifest)
+        with pytest.raises(EvaluationError, match=rf'receipt\.json.*{found}'):
+            read_historical_end_facts(directory, archived)
 
 
-def test_a_run_with_an_unsupported_terminal_or_receipt_version_is_an_error(tmp_path):
-    for name, schema in (('watch-terminal.json', 'campaign-watch-terminal/1'), ('receipt.json', 'campaign-receipt/3')):
-        directory = ended_run(tmp_path / name[:5], files={name: dict(schema=schema)})
-        with pytest.raises(EvaluationError, match=rf'{name.replace(".", chr(92) + ".")}.*{schema}'):
-            evaluate(directory, FakeBinding(), tmp_path / 'evals')
+def test_a_run_with_an_unsupported_terminal_is_an_error_and_an_unbound_receipt_is_not_read(tmp_path):
+    directory = ended_run(tmp_path / 'watch', files={'watch-terminal.json': dict(schema='campaign-watch-terminal/1')})
+    with pytest.raises(EvaluationError, match=r'watch-terminal\.json.*Invalid campaign-watch-terminal/5 fields'):
+        evaluate(directory, FakeBinding(), tmp_path / 'evals')
+    # A receipt is read only through the supervisor's terminal that binds it, so a stray one beside none is not.
+    directory = ended_run(tmp_path / 'receipt', files={'receipt.json': dict(schema='campaign-receipt/3')})
+    assert evaluate(directory, FakeBinding(), tmp_path / 'evals').is_file()
 
 
 def test_a_listed_sealed_session_reads_its_v3_terminal_and_no_other_session_does(tmp_path, monkeypatch):
@@ -1890,7 +1881,7 @@ def test_a_listed_sealed_session_reads_its_v3_terminal_and_no_other_session_does
     run = as_archived(ended_run(tmp_path / 'sealed', files=files), OLD_TERMINAL)
     path = evaluate_historical(run, FakeBinding(), tmp_path / 'evals', created_wall=1.0)
     assert survival_of(path)['censor_reason'] == 'owner_pause'
-    with pytest.raises(EvaluationError, match=r'watch-terminal\.json.*unsupported version.*campaign-watch-terminal/3'):
+    with pytest.raises(EvaluationError, match=r'watch-terminal\.json.*campaign-watch-terminal/5'):
         evaluate(ended_run(tmp_path / 'current', session='f' * 32, files=files), FakeBinding(), tmp_path / 'current-evals')
     archive_of(tmp_path, monkeypatch, {})
     with pytest.raises(EvaluationError, match=r'manifest\.json.*campaign-run/5.*not listed'):
@@ -1956,6 +1947,7 @@ def as_archived(directory: Path, versions: tuple, *, receipt: bool = False) -> P
     the manifest and every host trace, and with `receipt` a receipt whose driver record ended the run on its
     request reserve."""
     manifest_schema, receipt_schema, driver_schema, host_schema, telemetry, _ = versions
+    rewrite_session_as_v1(directory)
     path = directory / 'manifest.json'
     manifest = json.loads(path.read_text())
     manifest.pop('context', None)
@@ -2015,11 +2007,13 @@ def test_the_shipped_archive_index_preserves_exact_approved_sessions():
         OLD_MANIFEST: 30, OLD_TERMINAL: 22, CURRENT_TERMINAL: 2, spend_limit: 1, memory_adoption: 80, pre_world: 12,
         PRE_CONTEXT_CUT: 2, SEVEN_DAY_896: 11, MULTI_DAY_ARCHIVE: 5, agenda_archive: 6, board_archive: 9}
     # A combination names the fields read from exactly the records the reader takes in an old version.
-    current = dict(manifest=sources.MANIFEST_SCHEMA, receipt=sources.RECEIPT_SCHEMA, driver=sources.DRIVER_SCHEMA,
-                   host=sources.HOST_SCHEMA, run_ending=sources.WATCH_TERMINAL_SCHEMA)
+    # The frozen reader decodes the last pre-cutover versions in full, so only older records name their fields.
+    from harness.historical import evaluation as frozen
+    last = dict(manifest='campaign-run/16', receipt=frozen.RECEIPT_SCHEMA, driver=frozen.DRIVER_SCHEMA,
+                host='player-host/14', run_ending=frozen.WATCH_TERMINAL_SCHEMA)
     for combination in historical_index.ARCHIVE_COMBINATIONS:
-        assert set(combination.fields) == {key for key, value in current.items() if combination.versions[key] != value}
-        assert (combination.versions['host_telemetry'] != sources.HOST_TELEMETRY) == ('host' in combination.fields)
+        assert set(combination.fields) == {key for key, value in last.items() if combination.versions[key] != value}
+        assert (combination.versions['host_telemetry'] != 14) == ('host' in combination.fields)
     combinations = historical_index.ARCHIVE_COMBINATIONS
     assert combinations[6].fields['manifest'] == (*combinations[5].fields['manifest'], 'live_knowledge_updates')
     assert combinations[7].fields == combinations[6].fields
@@ -2029,7 +2023,7 @@ def test_the_shipped_archive_index_preserves_exact_approved_sessions():
             if item.combination.versions['manifest'] == 'campaign-run/13'} == {
                 key: (name, name) for key, name in MULTI_DAY_SESSIONS.items()}
     assert historical_index.MANIFEST_SCHEMAS == ('campaign-run/4', 'campaign-run/5', 'campaign-run/6', 'campaign-run/7',
-                                       'campaign-run/10', 'campaign-run/12', 'campaign-run/13', 'campaign-run/14', 'campaign-run/15', 'campaign-run/16')
+                                       'campaign-run/10', 'campaign-run/12', 'campaign-run/13', 'campaign-run/14', 'campaign-run/15')
     assert [c.fields.get('run_ending') for c in historical_index.ARCHIVE_COMBINATIONS] == [
         ('reason',), ('session', 'reason', 'pause_reason'), None, None, None, None, None, None, None, None, None]
     assert ['labels' in c.fields.get('manifest', ()) for c in historical_index.ARCHIVE_COMBINATIONS] == [False] + [True] * 10
@@ -2060,7 +2054,7 @@ def test_only_the_listed_sessions_can_read_pre_context_cut_host_traces(tmp_path)
     from harness.evaluation.core.sources import HostTraceUnsupported, read_host
     from harness.historical import run_archive_entry, read_historical_host
 
-    trace = tmp_path/'actors'/'001'/'host.jsonl'
+    trace = tmp_path/'actors'/'actor-1'/'host.jsonl'
     trace.parent.mkdir(parents=True)
     session = 'a02d8069d0434813a41acc7009217da6'
     start = dict(type='host-start', schema='player-host/9', telemetry_version=9, session=session, actor_id='b'*32)
@@ -2121,7 +2115,7 @@ def recorded_versions(directory: Path) -> dict:
                     reason='sealed evidence store not on this checkout')
 def test_the_archive_index_matches_the_sealed_store():
     import harness.evaluation.core.sources as sources
-    from tools.run_ledger import read_ledger
+    from harness.historical.ledger import read_ledger
     store, sessions = sealed_store(), historical_index.archive_sessions()
     ledger = {row['session']: row for row in read_ledger()}
     listed = set()
@@ -2201,14 +2195,9 @@ def test_the_archive_index_matches_the_sealed_store():
         if path.parent in listed or not isinstance(found, dict) or not str(found.get('schema')).startswith('campaign-run/'):
             continue
         assert found.get('session') not in sessions, path
-        try:
-            inputs = sources.read_run(path.parent, digests=False)
-        except EvaluationError:
-            refused.add(path.parent.name)
-            continue
-        terminal = path.parent / 'watch-terminal.json'
-        assert inputs.manifest['schema'] == sources.MANIFEST_SCHEMA, path
-        assert not terminal.is_file() or json.loads(terminal.read_text())['schema'] == sources.WATCH_TERMINAL_SCHEMA, path
+        with pytest.raises(EvaluationError):
+            sources.read_run(path.parent, digests=False)  # a sealed older run is never read as current
+        refused.add(path.parent.name)
     assert refused >= {'terra164-development', 'alex164-ongoing', 'alex164-replacement', 'terra164-next', 'lh0a2',
                        'lh1a1-build1'}
 
@@ -2269,10 +2258,11 @@ def archived_run(directory: Path, session: str = SESSION) -> Path:
     for index, t in enumerate((3600, 3660, 3720)):
         run.step(a, 'input', [key('j')], F('in_play', t, identity=1, fill=index))
     run.finish()
+    rewrite_session_as_v1(directory)
     manifest = json.loads((directory / 'manifest.json').read_text())
     manifest.update(schema='campaign-run/4', max_http_attempts=250)
     (directory / 'manifest.json').write_text(json.dumps(manifest))
-    trace = directory/'actors'/'001'/'host.jsonl'
+    trace = directory/'actors'/'actor-1'/'host.jsonl'
     events = [json.loads(line) for line in trace.read_text().splitlines()]
     events[0].update(schema='player-host/3', telemetry_version=3)
     trace.write_text(''.join(json.dumps(e) + '\n' for e in events))
@@ -2321,8 +2311,8 @@ def test_a_current_run_with_a_v2_terminal_is_an_error(tmp_path, monkeypatch):
     archive_of(tmp_path, monkeypatch, {SESSION: dict(run='old01')})
     directory = ended_run(tmp_path / 'current', files={'watch-terminal.json': dict(
         schema='campaign-watch-terminal/2', reason='operator_pause')})
-    assert json.loads((directory / 'manifest.json').read_text())['schema'] == 'campaign-run/16'
-    with pytest.raises(EvaluationError, match='unsupported version'):
+    assert json.loads((directory / 'manifest.json').read_text())['schema'] == 'campaign-run/17'
+    with pytest.raises(EvaluationError, match='watch-terminal.json.*campaign-watch-terminal/5'):
         evaluate(directory, FakeBinding(), tmp_path / 'evals')
 
 
@@ -2370,7 +2360,7 @@ def test_an_archived_session_of_each_combination_is_read_in_the_versions_the_ind
     # names another session.
     with pytest.raises(EvaluationError, match=rf'manifest\.json.*{versions[0]}.*not listed'):
         read_historical_run(build(tmp_path / 'other', session='f' * 32))
-    trace = directory / 'actors' / '001' / 'host.jsonl'
+    trace = directory / 'actors' / 'actor-1' / 'host.jsonl'
     lines = trace.read_text().splitlines()
     trace.write_text(''.join(line + '\n' for line in [json.dumps(json.loads(lines[0]) | dict(session='f' * 32)), *lines[1:]]))
     with pytest.raises(EvaluationError, match=r'host\.jsonl: unsupported host trace version.*player-host/3'):
@@ -2402,19 +2392,22 @@ def test_run_facts_labels_and_host_rows(tmp_path):
         run.host[a].append(run.event(a, 'provider-retry', iso(BASE + 21), stage='eligible', request_id='request-1',
             retry_class='stream-start-error'))
         run.host[a].append(run.event(a, 'context-image-projection', iso(BASE + 22), request_id='request-1', omitted_images=2))
-        run.finish(labels=dict(arm='X', start='S1', scenario='s', lineage=None, admission=None, world='farm'),
+        run.finish(labels=dict(arm='X', start='S1', scenario='s', lineage=None, world='farm'),
             effort='medium', files={'context.txt': 'g' * 64, 'prompt.txt': 'p' * 64},
-            spend_limit_usd='15.5', limits=LIMITS)
+            authorization=AUTHORIZATION, operation_bounds=LIMITS, storage=STORAGE, recovery=RECOVERY,
+            finish_up=dict(grace_seconds=60))
         return directory
     path = run_and_evaluate(tmp_path, build)
     connection = open_readonly(path)
     facts = read_run_facts(connection)
-    assert facts['labels'] == dict(arm='X', start='S1', scenario='s', lineage=None, admission=None, world='farm')
+    assert facts['labels'] == dict(arm='X', start='S1', scenario='s', lineage=None, world='farm')
     assert (facts['model'], facts['provider'], facts['route'], facts['effort']) == ('m/x', 'p', dict(only=['p']), 'medium')
     assert (facts['guide_sha256'], facts['assignment_sha256']) == ('g' * 64, 'p' * 64)
-    # A current run's allowance is its declared dollar limit; it has no ceiling and no earlier reservation.
-    assert (facts['manifest_schema'], facts['spend_allowance_usd'], facts['limits']) == ('campaign-run/16', 15.5, LIMITS)
-    assert (facts['declared_ceiling_usd'], facts['prior_reserved_usd']) == (None, None)
+    # A current run records the frozen bindings that replaced the per-package limits.
+    assert (facts['manifest_schema'], facts['lineage'], facts['authorization'], facts['operation_bounds']) == (
+        'campaign-run/17', CLAIM, AUTHORIZATION, LIMITS)
+    assert (facts['storage'], facts['recovery'], facts['finish_up']) == (STORAGE, RECOVERY, dict(grace_seconds=60))
+    assert not {'limits', 'spend_allowance_usd', 'declared_ceiling_usd', 'prior_reserved_usd'} & set(facts)
     assert read_metadata(connection)['labels'] == facts['labels'] and read_metadata(connection)['arm'] == 'X'
     calls = read_tool_calls(connection)
     by_status = {c.status: c for c in calls}
@@ -2541,7 +2534,7 @@ def test_input_digests_are_the_sha256_of_each_file(tmp_path):
 
 def test_the_host_parser_reads_z_times_and_names_unsupported_traces(tmp_path):
     from harness.evaluation.core.sources import HostTraceUnsupported, read_host
-    start = dict(type='host-start', schema='player-host/14', telemetry_version=14, actor_id='actor-1', monotonic_ms=0,
+    start = dict(type='host-start', schema='player-host/15', telemetry_version=15, actor_id='actor-1', monotonic_ms=0,
         wall_time='2026-11-07T01:02:03.500Z')
     path = tmp_path / 'host.jsonl'
     path.write_text(json.dumps(start) + '\n' + json.dumps(dict(type='settled', monotonic_ms=1, wall_time='not a time')) + '\n')
@@ -2552,7 +2545,8 @@ def test_the_host_parser_reads_z_times_and_names_unsupported_traces(tmp_path):
             ([dict(start, schema='player-host/3', telemetry_version=3)], 'version'), ([dict(start, schema='player-host/3')], 'version'),
             ([dict(start, schema='player-host/8', telemetry_version=8)], 'version'),
             ([dict(start, schema='player-host/11', telemetry_version=11)], 'version'),
-            ([dict(start, telemetry_version=3)], 'version'), ([dict(start, telemetry_version=14.0)], 'version')):
+            ([dict(start, schema='player-host/14', telemetry_version=14)], 'version'),
+            ([dict(start, telemetry_version=3)], 'version'), ([dict(start, telemetry_version=15.0)], 'version')):
         path.write_text(''.join(json.dumps(line) + '\n' for line in lines))
         with pytest.raises(HostTraceUnsupported) as error:
             read_host(path, 'hint')
@@ -2876,6 +2870,9 @@ def two_actor_agenda_archive(tmp_path):
     payload = json.dumps(agenda_delivery()).encode()
     digest = hashlib.sha256(payload).hexdigest()
     directory = run.finish(files={'delivered-knowledge.json': digest})
+    rewrite_session_as_v1(directory)
+    for ordinal, actor in enumerate(run.actors, 1):  # sealed actor directories are numbered, not named
+        (directory / 'actors' / actor).rename(directory / 'actors' / f'{ordinal:03d}')
     (directory / 'manifest.json').write_text(json.dumps(dict(run.manifest, schema='campaign-run/14')))
     receipt = dict(schema='campaign-receipt/7', session=session,
                    driver=dict(schema='player-driver/7', actors=[dict(actor_id=actor) for actor in run.actors]))
@@ -2929,15 +2926,12 @@ def test_agenda_archive_rejects_a_missing_actor_directory(tmp_path, two_actor_ag
         read_historical_run(directory)
 
 
-@pytest.mark.parametrize('schema', ['campaign-run/14', 'campaign-run/16'])
-def test_terminal_and_receipt_must_belong_to_the_manifest_session(tmp_path, schema):
-    from harness.evaluation.core.sources import read_end_facts
-
-    reader = read_historical_end_facts if schema == 'campaign-run/14' else read_end_facts
+def test_terminal_and_receipt_must_belong_to_the_manifest_session(tmp_path):
+    reader = read_historical_end_facts
     first, second = list(AGENDA_SESSIONS)[:2]
-    session = first if schema == 'campaign-run/14' else SESSION
-    manifest = dict(schema=schema, session=session)
-    receipt = dict(schema='campaign-receipt/7' if schema == 'campaign-run/14' else 'campaign-receipt/8', session=session)
+    session = first
+    manifest = dict(schema='campaign-run/14', session=session)
+    receipt = dict(schema='campaign-receipt/7', session=session)
     terminal = dict(schema='campaign-watch-terminal/4', session=session, custodian_receipt=receipt)
     receipt_path = tmp_path / 'receipt.json'
     terminal_path = tmp_path / 'watch-terminal.json'
@@ -2988,9 +2982,10 @@ def test_receipt_requires_a_manifest_session_even_without_a_terminal(tmp_path):
     directory = run.finish()
     run.manifest.pop('session')
     (directory / 'manifest.json').write_text(json.dumps(run.manifest))
-    (directory / 'receipt.json').write_text(json.dumps(dict(schema='campaign-receipt/8', outcome='complete')))
+    (directory / 'receipt.json').write_text(json.dumps(dict(schema='campaign-receipt/9', outcome='complete')))
 
-    with pytest.raises(EvaluationError, match=r'manifest\.json: expected a non-empty session for receipt\.json'):
+    # The retired session-less manifest is refused as a current one, before any receipt is read.
+    with pytest.raises(EvaluationError, match=r'manifest\.json: (missing|invalid).*session'):
         read_run(directory)
 
 

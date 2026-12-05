@@ -1,15 +1,19 @@
 """Verified lifecycle snapshots and comparisons of the recorded Strategic Board."""
 from __future__ import annotations
 
+import hashlib
 import json
 import stat
 
 from harness.evaluation.core.sources import MANIFEST_SCHEMA
+from harness.jsonio import canonical, strict_loads
 from harness.trace.projection import valid_context
+from harness.watch_terminal import actor_id_ordinal
 
 from .catalog import API, public
 from .curator import read_rooted, rooted_entries
-from .telemetry import _document, actor_board_input, bound_working_state, read, working_state_input
+from .telemetry import (BOARD_VALIDATOR, MAX_BOARD_BYTES, _document, _ordered_board_fields, actor_board_input,
+                        bound_working_state, digest, read, working_state_input)
 
 
 def _node(node):
@@ -37,9 +41,13 @@ def _diff(before, after):
         removed=[named(node) for key, node in old.items() if key not in new], changed=changed)
 
 
-COMMIT_SNAPSHOT_LIMIT = 24
+COMMIT_SNAPSHOT_LIMIT = 24  # the default page of commit marks, and the most commit bodies one response keeps
+ACTOR_LIMIT = 64  # the default page of actors, newest last
 COMMIT_STATUS_LIMIT = 400
 RESPONSE_BYTE_BUDGET = 3_600_000  # the serialized response, kept well below the gateway's 4 MiB cap
+MAX_COMMIT_BYTES = 2 * MAX_BOARD_BYTES + 4096
+COMMIT_FIELDS = frozenset(('session', 'actor', 'ordinal', 'parent_sha256', 'cause', 'request_id', 'tool_call_id',
+                           'state_sha256', 'state'))
 
 
 def _intermediate_files(run_dir, directory):
@@ -58,9 +66,48 @@ def _serialized_size(payload):
     return len(json.dumps(public(dict(payload, schema=API)), separators=(',', ':'), allow_nan=False, default=str).encode())
 
 
-def snapshots(info):
+def bound_commit(run_dir, directory, mark, session, parents):
+    """The Board of one `board-commit` record, or None. The record's own bytes must match the host's `commit_sha256`;
+    it must name this session, actor, ordinal and cause; its state must be a canonical, schema-valid Board whose digest is
+    the recorded `state_sha256`; and its parent must be the same actor's previous recorded commit, when one was recorded."""
+    fields = mark.fields
+    name = f"v{fields['ordinal']}.json"
+    state, snapshot, data = read_rooted(run_dir, 'actors', directory, 'working-state-commits', name, maximum=MAX_COMMIT_BYTES)
+    if state != 'available' or snapshot['sha256'] != fields['commit_sha256']:
+        return None
+    try:
+        record = strict_loads(data)
+        board = record['state'] if isinstance(record, dict) else None
+        if (not isinstance(record, dict) or set(record) != COMMIT_FIELDS or record['session'] != session
+                or record['actor'] != mark.actor or record['ordinal'] != fields['ordinal'] or record['cause'] != fields['cause']
+                or record['state_sha256'] != fields['working_state_sha256']
+                or (record['request_id'], record['tool_call_id']) != (fields.get('request_id'), fields.get('tool_call_id'))):
+            return None
+        previous = parents.get((mark.actor, fields['ordinal'] - 1))
+        if previous is not None and record['parent_sha256'] != previous:
+            return None
+        if previous is None and record['parent_sha256'] is not None and digest(record['parent_sha256']) is None:
+            return None
+        encoded = canonical(board).encode('utf-8')
+        if (len(encoded) <= MAX_BOARD_BYTES and hashlib.sha256(encoded).hexdigest() == record['state_sha256']
+                and BOARD_VALIDATOR.is_valid(board) and _ordered_board_fields(board) and board['version'] == fields['ordinal']
+                and board['cut_count'] <= board['version'] and len(board['situation'].encode()) <= 2048):
+            return dict(board, working_state_sha256=record['state_sha256'])
+    except (ValueError, RecursionError, KeyError, TypeError):
+        pass
+    return None
+
+
+def snapshots(info, *, commit_after=None, commit_limit=COMMIT_SNAPSHOT_LIMIT, actor_after=None, actor_limit=ACTOR_LIMIT):
+    """The verified lifecycle snapshots and Board commits of one run, one page at a time.
+
+    Actors are paged by ordinal (`actor_after`: the actors after that ordinal; omitted, the newest `actor_limit`) and
+    commits by their position in the recorded order of those actors' commits (`commit_after`: from that position;
+    omitted, the newest `commit_limit`). Only the commits and Boards of the requested page are read and verified, so a
+    poll costs the page, not the run's history; the recorded commit marks themselves are the bounded index."""
     result = dict(available=False, snapshots=[], snapshots_omitted=0, intermediate_commits_without_bytes=None,
-        commits=dict(total=0, shown=0, omitted=0, statuses=[], statuses_omitted=0))
+        actors=dict(total=0, shown=0, previous=None, next=None),
+        commits=dict(total=0, shown=0, omitted=0, statuses=[], statuses_omitted=0, previous=None, next=None))
     if info.run_dir is None:
         return result
     run_dir = info.run_dir
@@ -78,55 +125,78 @@ def snapshots(info):
 
     terminals = {mark.actor: mark for mark in host.working_state_events if mark.fields['event'] in ('handoff', 'player-finish')}
     _, provenance = _document(read_rooted(run_dir, 'working-state-provenance.json', maximum=4096))
-    commit_marks = {}
-    for mark in host.working_state_events:
-        if mark.fields['event'] == 'working-state-commit' and mark.fields['cause'] in ('cut', 'reflection'):
-            commit_marks.setdefault(mark.actor, []).append(mark)
-    order = {id(mark): n for n, mark in enumerate(sorted(
-        (mark for marks in commit_marks.values() for mark in marks), key=lambda m: (m.wall is None, m.wall or 0, m.actor_index, m.line)))}
+    ordered = [(directory, actor, actor_id_ordinal(directory)) for directory, actor in host.directories.items()]
+    if actor_after is None:
+        window = ordered[-actor_limit:]
+    else:
+        window = [row for row in ordered if row[2] > actor_after][:actor_limit]
+    shown_actors = {actor for _, actor, _ in window}
+    actor_page = dict(total=len(ordered), shown=len(window),
+                      previous=None if not window or window[0] is ordered[0] else window[0][2] - 1,
+                      next=window[-1][2] if window and window[-1] is not ordered[-1] else None)
 
-    # Pass one: read and verify every byte source once; nothing here depends on which bodies the response keeps.
-    actors, statuses, bodies, verified, lifecycle_digests = [], [], {}, set(), set()
+    # The recorded commit marks of the shown actors, in recorded order, each distinct (actor, ordinal, commit) once.
+    seen_marks, marks = set(), []
+    parents: dict[tuple[str, int], str] = {}
+    for mark in host.working_state_events:
+        if mark.fields['event'] != 'working-state-commit':
+            continue
+        parents.setdefault((mark.actor, mark.fields['ordinal']), mark.fields['commit_sha256'])
+        if mark.fields['cause'] not in ('cut', 'reflection') or mark.actor not in shown_actors:
+            continue
+        key = (mark.actor, mark.fields['ordinal'], mark.fields['commit_sha256'])
+        if key not in seen_marks:
+            seen_marks.add(key)
+            marks.append(mark)
+    marks.sort(key=lambda m: (m.wall is None, m.wall or 0, m.actor_index, m.line))
+    start = max(0, len(marks) - commit_limit) if commit_after is None else min(commit_after, len(marks))
+    page = marks[start:start + commit_limit]
+    commit_page = dict(total=len(marks), previous=start - commit_limit if start > 0 and start - commit_limit >= 0 else (0 if start > 0 else None),
+                       next=start + len(page) if start + len(page) < len(marks) else None)
+    by_actor: dict[str, list] = {}
+    for mark in page:
+        by_actor.setdefault(mark.actor, []).append(mark)
+    order = {id(mark): n for n, mark in enumerate(page)}
+
+    # Pass one: read and verify the page's byte sources once; nothing here depends on which bodies the response keeps.
+    actors, rows, bodies, verified, lifecycle_digests = [], {}, {}, set(), set()
     if opening is not None:
         lifecycle_digests.add(opening['working_state_sha256'])
-    previous_wall = None
+    walls = {actor: terminals[actor].wall for actor in terminals}
+    shown = {directory for directory, _, _ in window}
+    previous_actor = None
     for directory, actor in host.directories.items():
-        if not directory.isascii() or not directory.isdecimal() or len(directory) != 3:
-            continue
-        index = int(directory)
+        index = actor_id_ordinal(directory)
         own_walls = [mark.wall for mark in host.working_state_events if mark.actor == actor and mark.wall is not None]
         started = host.actor_started.get(actor)
+        previous_wall = walls.get(previous_actor) if previous_actor is not None else None
         begun = (previous_wall if previous_wall is not None else started if started is not None
-                 else min(own_walls) if own_walls else None) if actors else None
+                 else min(own_walls) if own_walls else None) if previous_actor is not None else None
+        previous_actor = actor
+        if directory not in shown:
+            continue
         actor_open = actor_board_input(run_dir, directory, actor, info.session, manifest['schema'])
         if actor_open is not None:
             lifecycle_digests.add(actor_open['working_state_sha256'])
         entry = dict(actor=actor, index=index, begun=begun, opening=actor_open, commits=[], final=None)
         present = _intermediate_files(run_dir, directory)
-        # Collapse identical (version, digest) repeats; conflicting digests for the same version are each checked against the
-        # file so a bad mark cannot hide a matching verified commit and the conflict stays visible in `commits.statuses`.
-        seen = set()
-        for mark in sorted(commit_marks.get(actor, ()), key=lambda m: (m.fields['version'], m.line)):
+        for mark in by_actor.get(actor, ()):
             fields = mark.fields
-            pair = (fields['version'], fields['working_state_sha256'])
-            if pair in seen:
-                continue
-            seen.add(pair)
-            name = f"v{fields['version']}.json"
+            name = f"v{fields['ordinal']}.json"
             board = None
             if present is None:
                 status = 'rejected'
             elif name not in present:
                 status = 'absent'
             else:
-                board = bound_working_state(run_dir, ('actors', directory, 'working-state-commits', name), fields['working_state_sha256'])
-                status = 'verified' if board is not None and board['version'] == fields['version'] else 'rejected'
-                board = board if status == 'verified' else None
+                board = bound_commit(run_dir, directory, mark, info.session, parents)
+                status = 'verified' if board is not None else 'rejected'
             if status == 'verified':
                 verified.add(fields['working_state_sha256'])
-            row = dict(actor=actor, actor_index=index, version=fields['version'], cause=fields['cause'],
-                working_state_sha256=fields['working_state_sha256'], wall_time=mark.wall, status=status, included=False)
-            statuses.append(row)
+            row = dict(actor=actor, actor_index=index, version=fields['ordinal'], cause=fields['cause'],
+                working_state_sha256=fields['working_state_sha256'], commit_sha256=fields['commit_sha256'],
+                wall_time=mark.wall, status=status, included=False)
+            rows[id(mark)] = row
             if board is not None:
                 bodies[id(row)] = (row, board, mark)
                 entry['commits'].append(row)
@@ -145,10 +215,8 @@ def snapshots(info):
                 if admission is not None:
                     lifecycle_digests.add(admission['working_state_sha256'])
             entry['admission'] = admission
-            previous_wall = terminal.wall
-        else:
-            previous_wall = None
         actors.append(entry)
+    statuses = [rows[id(mark)] for mark in page if id(mark) in rows]
 
     # The newest verified commits keep their bodies; only verified candidates count toward the limit.
     candidates = sorted(bodies.values(), key=lambda item: order[id(item[2])])
@@ -198,11 +266,12 @@ def snapshots(info):
                 _append(items, board, source, **kwargs)
         for row in statuses:
             row['included'] = id(row) in kept_ids
-        return dict(result, snapshots=items, snapshots_omitted=drop_lifecycle, available=True,
+        return dict(result, snapshots=items, snapshots_omitted=drop_lifecycle, available=True, actors=actor_page,
             intermediate_commits_without_bytes=sum(row['status'] != 'verified' and row['working_state_sha256'] not in covered for row in statuses),
-            commits=dict(total=len(statuses), shown=sum(row['included'] for row in statuses),
-                omitted=sum(row['status'] == 'verified' and not row['included'] for row in statuses),
-                statuses=statuses[-COMMIT_STATUS_LIMIT:], statuses_omitted=max(0, len(statuses) - COMMIT_STATUS_LIMIT)))
+            commits=dict(total=commit_page['total'], shown=sum(row['included'] for row in statuses),
+                omitted=sum(row['status'] == 'verified' and not row['included'] for row in statuses) + commit_page['total'] - len(statuses),
+                statuses=statuses[-COMMIT_STATUS_LIMIT:], statuses_omitted=max(0, len(statuses) - COMMIT_STATUS_LIMIT),
+                previous=commit_page['previous'], next=commit_page['next']))
 
     payload = build(keep)
     while keep and _serialized_size(payload) > RESPONSE_BYTE_BUDGET:

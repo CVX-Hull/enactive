@@ -20,7 +20,17 @@ VERSION = re.compile(r'v(0|[1-9][0-9]*)')
 DRAFT = re.compile(r'[a-z0-9][a-z0-9-]{0,63}')
 SESSION_KINDS = ('admission', 'hygiene')
 KEYS = {'schema', 'operation', 'operation_id', 'status', 'base_version', 'restored_from',
-        'version', 'submission', 'session', 'from_drafts', 'diagnostics'}
+        'version', 'submission', 'session', 'from_drafts', 'diagnostics', 'restore'}
+RESTORE_KEYS = {'seq', 'wall', 'target_version'}
+
+
+def valid_restore(value, op, status):
+    """The gate's durable `{seq, wall, target_version}` of a restore that published or is unknown; null otherwise."""
+    if op != 'restore' or status not in ('published', 'unknown'):
+        return value is None
+    return (isinstance(value, dict) and set(value) == RESTORE_KEYS and type(value['seq']) is int and value['seq'] >= 1
+            and type(value['wall']) in (int, float) and math.isfinite(value['wall']) and value['wall'] > 0
+            and type(value['target_version']) is int and value['target_version'] >= 0)
 
 
 def parse_sources(values: list[str], entry: str = 'LABEL=FILE') -> tuple[tuple[str, Path], ...]:
@@ -48,6 +58,8 @@ def valid(row):
             or any(v is not None and (not isinstance(v, str) or not VERSION.fullmatch(v))
                    for v in (row['base_version'], row['restored_from'], row['version']))):
         return False
+    if not valid_restore(row['restore'], op, status):
+        return False
     return not ((op == 'restore' and (row['submission'] is not None or row['session'] is not None
                     or row['from_drafts'] or row['base_version'] is None or row['restored_from'] is None))
         or (op == 'submission' and (not text(row['submission']) or not text(row['session']) or row['restored_from'] is not None))
@@ -71,6 +83,7 @@ def project(row, index):
             omitted[key] = len(value)
             value = None
         item[key] = value
+    item['restore'] = row['restore']
     if row['from_drafts']:
         item['from_drafts'] = row['from_drafts'][:LIST_LIMIT]
         if len(row['from_drafts']) > LIST_LIMIT:

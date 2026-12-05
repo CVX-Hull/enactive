@@ -1,5 +1,6 @@
 """The live and historical readers have independent inputs."""
 import json
+from pathlib import Path
 
 import pytest
 
@@ -26,13 +27,13 @@ def test_live_readers_never_open_the_historical_index(tmp_path, monkeypatch, mal
     from harness.evaluation.core.pipeline import evaluate
     from harness.evaluation.core.sources import read_manifest, read_run
     from harness.trace.projection import project
-    from harness.trace.snapshot import stage
+    from harness.trace.snapshot import poll, stage_window
     from harness.viewer import telemetry, working_state
     from harness.viewer.app import create_app
     from harness.viewer.catalog import Catalog
-    from tests.curator_trace import record_package
     from tests.test_evaluation_core import F, FakeBinding, Run
-    from tests.test_trace_snapshot import LiveWriter
+    from tests.test_trace_snapshot import prepare_actor
+    from tests.test_trace_stores import Run as StoreRun
     from tests.test_viewer_api import TestClient, data_directory
 
     index = tmp_path / historical.ARCHIVE_INDEX.name
@@ -51,7 +52,7 @@ def test_live_readers_never_open_the_historical_index(tmp_path, monkeypatch, mal
     actor = run.actor()
     run.step(actor, 'observe', [], F('in_play', 3600))
     directory = run.finish()
-    assert read_manifest(directory)['schema'] == 'campaign-run/16'
+    assert read_manifest(directory)['schema'] == 'campaign-run/17'
     assert read_run(directory).actors == (actor,)
     root = tmp_path / 'evaluation'
     assert evaluate(directory, FakeBinding(), root).is_file()
@@ -63,28 +64,33 @@ def test_live_readers_never_open_the_historical_index(tmp_path, monkeypatch, mal
         for route in ('summary', 'feed', 'working-state', 'telemetry'):
             assert client.get(f'/api/view/run/{info.session}/{route}').status_code == 200
 
-    with LiveWriter(tmp_path / 'attached') as writer:
-        record_package(writer.run, labels=dict(world=None, lineage=None, admission=None))
-        writer(op='new_actor', frozen=True)
-        writer(op='step')
-        parent = tmp_path / 'snapshot'
-        parent.mkdir()
-        snapshot = stage(writer.run, parent)
-        session, = project([snapshot.directory], tmp_path / 'projection')['sessions']
-        projected_actor, = session['actors']
-        assert projected_actor['frames'] == 1
+    attached = tmp_path / 'attached'
+    attached.mkdir()
+    live = StoreRun(attached)
+    for _ in range(2):
+        live.settle(frame=True)
+    prepare_actor(live, operations=2)
+    model = live.model()
+    poll(live.directory, model)
+    parent = tmp_path / 'snapshot'
+    parent.mkdir()
+    staged = stage_window(model, live.directory, parent, 'actor-1', 1, 2)
+    session, = project([staged.directory], tmp_path / 'projection')['sessions']
+    projected_actor, = session['actors']
+    assert projected_actor['frames'] == 2
+    live.store.connection.close()
 
 
-@pytest.mark.parametrize('schema', ['campaign-run/15', 'campaign-run/14', 'campaign-run/10'])
+@pytest.mark.parametrize('schema', ['campaign-run/16', 'campaign-run/15', 'campaign-run/14', 'campaign-run/10'])
 def test_live_evaluation_and_projection_reject_old_manifests(tmp_path, schema):
     from harness.evaluation.core.pipeline import evaluate
     from harness.evaluation.core.sources import EvaluationError, read_manifest, read_run
     from harness.trace.projection import ProjectionError, project
-    from tests.curator_trace import make_long_session, record_package
     from tests.test_evaluation_core import FakeBinding
+    from tests.test_trace_projection import make_long_session, record_package
 
-    run = make_long_session(tmp_path, steps=1, actors=('001',))
-    record_package(run, schema=schema, labels=dict(world=None, lineage=None, admission=None))
+    run = make_long_session(tmp_path, steps=1, actors=('actor-1',))
+    record_package(run, schema=schema, labels=dict(world=None, lineage=None))
     for reader in (read_manifest, read_run):
         with pytest.raises(EvaluationError, match=schema):
             reader(run)
@@ -94,11 +100,29 @@ def test_live_evaluation_and_projection_reject_old_manifests(tmp_path, schema):
         project([run], tmp_path / 'projection')
 
 
+def archive_package(session: Path, entry, *, schema=None, session_id=None, labels=None) -> Path:
+    """The manifest, `campaign-watch-start/4` launch record and host headers of one indexed session."""
+    from tests.test_trace_projection import record_package
+
+    versions = entry.combination.versions
+    record_package(session, schema=schema or versions['manifest'], session_id=session_id or entry.session,
+                   labels=labels or dict(world=None, lineage=None, admission=None))
+    launch = json.loads((session / 'watch-start.json').read_text())
+    launch.pop('claim_id')
+    (session / 'watch-start.json').write_text(json.dumps(dict(launch, schema='campaign-watch-start/4')))
+    for path in session.glob('actors/*/host.jsonl'):
+        _, _, events = path.read_text().partition('\n')
+        header = dict(type='host-start', schema=versions['host'], telemetry_version=versions['host_telemetry'])
+        path.write_text(json.dumps(header) + '\n' + events)
+    return session
+
+
 def test_historical_entry_points_require_the_indexed_manifest(tmp_path):
     from harness import historical
     from harness.evaluation.core.sources import EvaluationError
     from harness.trace.projection import ProjectionError
-    from tests.curator_trace import archive_package, make_long_session, record_package
+    from tests.legacy_player_store import rewrite_session_as_v1
+    from tests.test_trace_projection import make_long_session
 
     sessions = historical.archive_sessions()
     assert len(sessions) == 180
@@ -106,21 +130,33 @@ def test_historical_entry_points_require_the_indexed_manifest(tmp_path):
         name: entry.combination.versions['manifest'] for name, entry in sessions.items()
     }
     session = 'f92b35a8c21d725d3a456da073f92b2b'
-    run = make_long_session(tmp_path, steps=1, actors=('001',), session_id=session)
-    archive_package(run, sessions[session])
-    labels = dict(world='farm', lineage=None, admission=None)
-    record_package(run, schema='campaign-run/14', session_id=session, labels=labels)
+    run = make_long_session(tmp_path, steps=1, actors=('actor-1',), session_id=session)
+    rewrite_session_as_v1(run)
+    archive_package(run, sessions[session], labels=dict(world='farm', lineage=None, admission=None))
     assert historical.archive_entry(historical.read_historical_manifest(run)) == sessions[session]
     row, = historical.project_historical([run], tmp_path / 'derived')['sessions']
-    assert row['world'] == 'farm'
+    assert row['world'] == 'farm' and row['label_check'] is None
 
     for bad_session, schema, error in (('f' * 32, 'campaign-run/14', 'not listed'),
                                        (session, 'campaign-run/15', 'requires manifest')):
-        record_package(run, schema=schema, session_id=bad_session, labels=labels)
+        archive_package(run, sessions[session], schema=schema, session_id=bad_session,
+                        labels=dict(world='farm', lineage=None, admission=None))
         with pytest.raises(EvaluationError, match=error):
             historical.read_historical_manifest(run)
         with pytest.raises(ProjectionError, match='historical manifest'):
             historical.project_historical([run], tmp_path / 'refused')
+
+
+def test_historical_projection_reads_only_computer_session_1_stores(tmp_path):
+    from harness import historical
+    from harness.trace.projection import ProjectionError
+    from tests.test_trace_projection import make_long_session
+
+    session = 'f92b35a8c21d725d3a456da073f92b2b'
+    run = make_long_session(tmp_path, steps=1, actors=('actor-1',), session_id=session)  # a current /2 store
+    archive_package(run, historical.archive_sessions()[session])
+    with pytest.raises(ProjectionError, match='computer-session/1'):
+        historical.project_historical([run], tmp_path / 'derived')
 
 
 def test_evaluate_cli_requires_historical_selection(tmp_path, monkeypatch, capsys):
@@ -133,7 +169,7 @@ def test_evaluate_cli_requires_historical_selection(tmp_path, monkeypatch, capsy
     root = tmp_path / 'evals'
     arguments = ['evaluate-run', str(run), '--root', str(root)]
     assert main(arguments, binding=FakeBinding()) == 1
-    assert 'expected campaign-run/16' in capsys.readouterr().err
+    assert 'expected campaign-run/17' in capsys.readouterr().err
     assert main([*arguments, '--historical'], binding=FakeBinding()) == 0
     record = json.loads(capsys.readouterr().out)
     assert record['session'] == SESSION

@@ -1,4 +1,4 @@
-"""Payload builders for the per-run `spectator-view/7` routes. Pure reads over one evaluation store.
+"""Payload builders for the per-run `spectator-view/8` routes. Pure reads over one evaluation store.
 
 Each builder takes the catalog, the run's `RunInfo` and an open read-only connection and returns a plain
 JSON-able dict (the app adds the schema field and bounds the size). Values keep their provenance:
@@ -7,7 +7,7 @@ JSON-able dict (the app adds the schema field and bounds the size). Values keep 
 from __future__ import annotations
 
 from collections import OrderedDict
-from decimal import Decimal
+from harness.money import is_canonical_usd
 from pathlib import Path
 import re
 import sqlite3
@@ -96,46 +96,34 @@ RECEIPT_OUTCOMES = ('incomplete', 'interrupted', 'player_task_complete_unassesse
 RECEIPT_FLAGS = ('normal_native_exit_zero', 'native_absence_verified', 'deciding_hosts_quiescent',
     'input_authority_revoked')
 RECEIPT_AMOUNTS = ('reported_usd', 'spent_usd')
-RECEIPT_UNPRICED = ('unpriced_requests',)
-USD_TEXT = re.compile(r'(0|[1-9][0-9]*)(\.[0-9]+)?')
 
 
 def receipt_accounting(value: object) -> dict | None:
-    """Read complete receipt accounting without rounding or substituting budget bounds for cost."""
-    if not isinstance(value, dict) or value.get('spend_complete') is not True:
+    if not isinstance(value, dict):
         return None
     amounts = {key: value.get(key) for key in RECEIPT_AMOUNTS}
-    unpriced = {key: value.get(key) for key in RECEIPT_UNPRICED}
-    if any(not isinstance(text, str) or not USD_TEXT.fullmatch(text) for text in amounts.values()):
-        return None
-    if any(type(count) is not int or count < 0 for count in unpriced.values()):
-        return None
-    reported, counted = map(Decimal, amounts.values())
-    if counted != reported:
-        return None
-    return {**amounts, **unpriced}
+    return amounts if all(map(is_canonical_usd, amounts.values())) else None
 
 
 def custodian_receipt(info: RunInfo) -> dict | None:
-    """Current-format ending facts from the package belonging to this evaluation store."""
-    commit = info.facts.get('source_commit')
-    if info.run_dir is None or not isinstance(commit, str) or not commit:
+    """Project the receipt bound by the durable terminal and frozen package."""
+    from harness.evaluation.core.sources import read_terminal
+
+    if info.run_dir is None:
         return None
     try:
         manifest = read_manifest(info.run_dir)
-        if (manifest.get('session'), manifest.get('source_commit')) != (info.session, commit):
+        if manifest.get('session') != info.session:
             return None
-        state, _, data = read_rooted(info.run_dir, 'receipt.json')
-        receipt = loads(data) if state == 'available' else None
+        terminal, receipt = read_terminal(info.run_dir, manifest)
     except (OSError, EvaluationError):
         return None
-    if not isinstance(receipt, dict) or (receipt.get('schema'), receipt.get('session'), receipt.get('source_commit')) != (
-            RECEIPT_SCHEMA, info.session, commit):
+    if terminal is None:
         return None
-    disposition = receipt.get('outcome')
-    return dict(outcome=disposition if disposition in RECEIPT_OUTCOMES else None,
-        accounting=receipt_accounting(receipt.get('accounting')),
-        **{key: receipt[key] if type(receipt.get(key)) is bool else None for key in RECEIPT_FLAGS})
+    receipt = receipt or {}
+    return dict(outcome=terminal['outcome'], reason=terminal['reason'], pause_requested=terminal['pause_requested'],
+                accounting=receipt_accounting(receipt.get('spend')),
+                **{key: receipt[key] if type(receipt.get(key)) is bool else None for key in RECEIPT_FLAGS})
 
 
 def headline(info: RunInfo) -> dict:
@@ -251,7 +239,9 @@ def summary(catalog: Catalog, info: RunInfo, connection: sqlite3.Connection, liv
         started_wall=started, routine_findings=dict(context_eviction=routine), outcome=outcome(info), decisions=info.decisions, dollars=info.dollars, versions=versions(info), live=live,
         evaluator=evaluator, evaluator_freshness=None if evaluator is None else {
             key: evaluator.get(key) for key in ('running', 'passes', 'last_seq', 'last_pass_wall', 'error', 'finished')},
-        latest_step_seq=connection.execute('SELECT MAX(seq) FROM steps').fetchone()[0], custodian_receipt=custodian_receipt(info),
+        latest_step_seq=connection.execute('SELECT MAX(seq) FROM steps').fetchone()[0],
+        settled_through=info.meta.get('settled_through'), finish_up=info.meta.get('finish_up'),
+        custodian_receipt=custodian_receipt(info),
         pause=pause.conditions(connection, info.facts, time.time() if now is None else now) if live else None,
         game_state=game_state(connection, validation), findings=findings(connection), ladder=ladder,
         metrics=[metric_json(row, validation) for _, row in sorted(info.metrics.items())],
@@ -286,7 +276,8 @@ def frame_digest(connection: sqlite3.Connection, source_id: str) -> str:
 def checked_frame(run_dir: Path, source_id: str, digest: str) -> bytes:
     state, snapshot, data = read_rooted(run_dir, 'sources', f'{source_id}.png')
     if state != 'available':
-        raise ViewError(404, 'frame_unavailable', source_id)
+        from .frame import frame_absence
+        raise ViewError(404, frame_absence(run_dir, source_id), source_id)
     if snapshot['sha256'] != digest:
         raise ViewError(409, 'frame_digest_mismatch', source_id)
     if len(data) > MAX_RESPONSE_BYTES:
@@ -313,7 +304,8 @@ def frame_available(catalog: Catalog, info: RunInfo, connection: sqlite3.Connect
     parts = ('sources', f'{source_id}.png')
     status = rooted_status(run_dir, *parts)
     if status is None or not stat.S_ISREG(status.st_mode):
-        return 'frame_unavailable'
+        from .frame import frame_absence
+        return frame_absence(run_dir, source_id)
     stamp = _frame_stamp(status)
     key = (run_dir, source_id, stamp, digest)
     with _frame_lock:

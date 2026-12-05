@@ -33,7 +33,7 @@ def prepare_actor(run: Run, actor_id: str = 'actor-1', *, operations: int = 6, f
     (directory/'working-state.json').write_text(json.dumps(dict(private='working state thread')))
     names = ('actor.json', 'route.json', 'context.txt', 'prompt.txt', 'working-state.json')
     (directory/'frozen.json').write_text(json.dumps(dict(
-        schema='player-host-inputs/6', actor_id=actor_id, session=run.session,
+        schema='player-host-inputs/7', actor_id=actor_id, session=run.session,
         files={n: hashlib.sha256((directory/n).read_bytes()).hexdigest() for n in names})))
     events = [dict(type='host-start', schema='player-host/15', telemetry_version=15, actor_id=actor_id)]
     for number in range(1, operations + 1):

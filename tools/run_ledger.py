@@ -1,12 +1,5 @@
 #!/usr/bin/env python3
-"""The tracked development-run ledger, data/evaluation/runs.jsonl (dev-run/3); see docs/contracts/run-ledger.md.
-
-record appends the provider subtotal and unknown-cost counts from a current receipt. An incomplete trace
-requires --record-upper-bound, which records the separate study admission bound. Historical rows retain
-their original recorded basis and numbers. totals uses the row's admission amount against the envelope.
-check validates every row. The ledger is the one numeric record of a run: a dated record presents
-numbers through the generated run tables (tools/evaluate.py evaluate-table) or by citing the ledger.
-"""
+"""Read and record current development runs in data/evaluation/runs.jsonl."""
 from __future__ import annotations
 
 import argparse
@@ -16,11 +9,13 @@ import json
 from pathlib import Path
 import sys
 
+from harness.money import format_usd, parse_usd
+
 #: Dollar arithmetic never rounds: it runs in this context, which raises instead of dropping a digit.
 EXACT = Context(prec=4000, traps=[Inexact, InvalidOperation, DivisionByZero, Overflow])
 ROOT = Path(__file__).resolve().parents[1]
 LEDGER = ROOT / 'data' / 'evaluation' / 'runs.jsonl'
-SCHEMA = 'dev-run/3'
+SCHEMA = 'dev-run/4'
 
 
 class LedgerError(ValueError):
@@ -65,101 +60,52 @@ def read_ledger(path: Path = LEDGER) -> list[dict]:
     return rows
 
 
-def _json(path: Path) -> dict:
-    data = json.loads(path.read_text())
-    if not isinstance(data, dict):
-        raise LedgerError(f'{path}: not a JSON object')
-    return data
-
-
-def spend_of(provider_usd: str, unpriced_attempts: int, unpriced_attempt_usd: str, unpriced_recall_attempts: int = 0, unpriced_recall_attempt_usd: str = "0") -> Decimal:
-    """The legacy counted amount or the explicit incomplete-trace bound."""
-    return EXACT.add(EXACT.add(Decimal(provider_usd), EXACT.multiply(Decimal(unpriced_attempts), Decimal(unpriced_attempt_usd))),
-                     EXACT.multiply(Decimal(unpriced_recall_attempts), Decimal(unpriced_recall_attempt_usd)))
-
-
 def validate_accounting(row: dict) -> None:
-    basis = row['accounting_basis']
-    spent = Decimal(row['spend_usd'])
-    reported = row['provider_usd']
-    player, recall = row['unpriced_attempts'], row['unpriced_recall_attempts']
-    player_bound, recall_bound = row['unpriced_attempt_usd'], row['unpriced_recall_attempt_usd']
-    upper = row['spend_upper_bound_usd']
-    if basis == 'historical':
-        parts = (reported, player, player_bound, recall, recall_bound)
-        if all(part is not None for part in parts):
-            if spend_of(*parts) != spent:
-                raise LedgerError('historical spend_usd differs from the recorded provider and bound components')
-        elif any(part is not None for part in parts):
-            raise LedgerError('historical provider and unpriced components are recorded together or not at all')
-    elif reported is None or player is None or recall is None or spent != Decimal(reported) or player_bound is not None or recall_bound is not None:
-        raise LedgerError('current spend_usd must equal provider_usd and retain unknown counts without assigned charges')
-    if (upper is not None) != (basis == 'incomplete-trace') or (upper is not None and Decimal(upper) < spent):
-        raise LedgerError('only an incomplete trace has a separate upper bound at least as large as the observed subtotal')
-    if player is not None and player + recall > row['attempts']:
-        raise LedgerError('more unpriced attempts than recorded attempts')
+    reported, spent = row['provider_usd'], row['spend_usd']
+    if spent is not None:
+        amount = parse_usd(spent, error=LedgerError)
+        if reported is not None and parse_usd(reported, error=LedgerError) > amount:
+            raise LedgerError('provider subtotal exceeds recorded spend')
+    elif reported is not None:
+        raise LedgerError('provider subtotal requires recorded spend')
 
 
-def plain(amount: Decimal) -> str:
-    text = format(amount, 'f')
-    return (text.rstrip('0').rstrip('.') or '0') if '.' in text else text
+def _timestamp(value: object) -> datetime:
+    if isinstance(value, str):
+        date = datetime.fromisoformat(value)
+        if date.tzinfo is not None:
+            return date.astimezone(timezone.utc)
+    elif type(value) in (int, float):
+        return datetime.fromtimestamp(value, timezone.utc)
+    raise LedgerError('terminal timestamp must carry a UTC offset')
 
 
-def package_row(package: Path, *, study: int, label: str, upper_bound: bool = False) -> dict:
-    """Derive observed cost and unknown attempts from a current, owned campaign receipt."""
-    from harness.evaluation.core.sources import MANIFEST_SCHEMA, RECEIPT_SCHEMA, EvaluationError, read_manifest, run_name
+def package_row(package: Path, *, study: int, label: str) -> dict:
+    """Derive a ledger row from the validated terminal and its bound receipt."""
+    from harness.evaluation.core.sources import EvaluationError, is_pre_store_terminal, read_manifest, read_terminal, run_name
     name = run_name(package)
     try:
         manifest = read_manifest(package)
+        terminal, receipt = read_terminal(package, manifest)
     except EvaluationError as exc:
         raise LedgerError(str(exc)) from exc
-    if manifest['schema'] != MANIFEST_SCHEMA:
-        raise LedgerError(f'{name}: archived manifests cannot produce new ledger rows')
-    receipt_path = package / 'receipt.json'
-    if not receipt_path.is_file():
-        raise LedgerError(f'{name}: no receipt.json; reconcile the admission before recording it')
-    receipt = _json(receipt_path)
-    if receipt.get('schema') != RECEIPT_SCHEMA:
-        raise LedgerError(f'{name}: unsupported receipt {receipt.get("schema")!r}')
-    labels = manifest['labels']
-    if receipt['session'] != manifest['session'] or receipt['source_commit'] != manifest['source_commit']:
-        raise LedgerError(f'{name}: receipt and manifest disagree on session or source')
-    spend = receipt['accounting']
-    if spend['spend_complete'] is not True and not upper_bound:
-        raise LedgerError(f'{name}: the receipt records its spend as incomplete; the lead records it with '
-            '--record-upper-bound (docs/operations/campaign-run.md) before any further run of the study is admitted')
-    if spend['spend_complete'] is True and upper_bound:
-        raise LedgerError(f'{name}: the receipt records its spend as complete; --record-upper-bound is only for '
-            'a receipt whose spend is incomplete')
-    bound = None
-    if upper_bound:
-        # A lost trace can hide the pending player attempt, even with no observed starts.
-        observed_or_limit = max(Decimal(spend['reported_usd']), Decimal(spend['spend_limit_usd']))
-        bound = plain(spend_of(str(observed_or_limit), 1, spend['unpriced_request_usd']))
-    ended = datetime.fromtimestamp(receipt['ended_wall'], timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
-    return dict(schema=SCHEMA, study=study, run=name, label=label, arm=labels['arm'], start=labels['start'],
-        lineage=labels.get('lineage'), admission=labels.get('admission'), session=receipt['session'],
-        source_commit=receipt['source_commit'], ended=ended, outcome=receipt['outcome'],
-        attempts=spend['observed_attempts'], wall_seconds=round(receipt['elapsed_seconds']),
-        accounting_basis='incomplete-trace' if upper_bound else 'provider-reported', spend_upper_bound_usd=bound,
-        spend_usd=spend['spent_usd'], provider_usd=spend['reported_usd'], unpriced_attempts=spend['unpriced_requests'],
-        unpriced_attempt_usd=None, unpriced_recall_attempts=spend.get('unpriced_recall_requests', 0), unpriced_recall_attempt_usd=None)
-
-
-def decimal_text(value: str, name: str) -> str:
-    try:
-        number = Decimal(value)
-    except InvalidOperation:
-        raise LedgerError(f'{name} must be a decimal, got {value!r}') from None
-    if not number.is_finite() or number < 0:
-        raise LedgerError(f'{name} must be a non-negative decimal, got {value!r}')
-    return value
+    if terminal is None or (receipt is None and not is_pre_store_terminal(package, terminal)):
+        raise LedgerError(f'{name}: a verified terminal and its receipt are required')
+    ended = _timestamp(terminal['ended_at'])
+    labels = manifest.get('labels') or {}
+    spend = receipt['spend'] if receipt else {}
+    elapsed = round((_timestamp(receipt['ended_at']) - _timestamp(receipt['started_at'])).total_seconds()) if receipt else None
+    return dict(schema=SCHEMA, study=study, run=name, label=label, arm=labels.get('arm'), start=labels.get('start'),
+        lineage=labels.get('lineage'), session=manifest['session'], source_commit=manifest['source_commit'],
+        ended=ended.strftime('%Y-%m-%dT%H:%M:%SZ'), outcome=receipt['outcome'] if receipt else terminal['outcome'],
+        attempts=spend.get('observed_attempts'), wall_seconds=elapsed,
+        accounting_basis='broker' if receipt else 'terminal-only',
+        spend_usd=spend.get('spent_usd'), provider_usd=spend.get('reported_usd'))
 
 
 def record(arguments: argparse.Namespace) -> dict:
     from harness.evaluation.core.sources import run_name
-    row = package_row(arguments.package, study=arguments.study, label=arguments.label or run_name(arguments.package),
-        upper_bound=arguments.record_upper_bound)
+    row = package_row(arguments.package, study=arguments.study, label=arguments.label or run_name(arguments.package))
     rows = read_ledger(arguments.ledger)
     if any((r['study'], r['run']) == (row['study'], row['run']) for r in rows):
         raise LedgerError(f'{row["run"]} is already recorded for study {row["study"]}')
@@ -181,16 +127,16 @@ def record(arguments: argparse.Namespace) -> dict:
 def totals(rows: list[dict], study: int, envelope: Decimal | None, forecast: Decimal | None = None) -> dict:
     """Provider subtotal and separately the amounts used to calculate study headroom."""
     chosen = [r for r in rows if r['study'] == study]
-    amounts = [Decimal(r['spend_upper_bound_usd'] or r['spend_usd']) for r in chosen]
+    amounts = [Decimal(r['spend_usd']) for r in chosen if r['spend_usd'] is not None]
     reported = [Decimal(r['provider_usd']) for r in chosen if r['provider_usd'] is not None]
     with localcontext(EXACT):
         admission_total = sum(amounts, Decimal(0))
         provider_subtotal = sum(reported, Decimal(0))
     largest = max(amounts, default=forecast or Decimal(0))
-    result = dict(study=study, admissions=len(chosen), attempts=sum(r['attempts'] for r in chosen),
-                  wall_seconds=sum(r['wall_seconds'] for r in chosen), provider_usd=str(provider_subtotal),
+    result = dict(study=study, admissions=len(chosen), attempts=sum(r['attempts'] or 0 for r in chosen),
+                  wall_seconds=sum(r['wall_seconds'] or 0 for r in chosen), provider_usd=format_usd(provider_subtotal),
                   admissions_without_provider_subtotal=len(chosen)-len(reported),
-                  admission_usd=str(admission_total), largest_admission_usd=str(largest))
+                  spend_usd=format_usd(admission_total), largest_run_usd=format_usd(largest))
     if envelope is not None:
         with localcontext(EXACT):
             headroom = envelope - admission_total - 2 * largest
@@ -206,8 +152,6 @@ def main(argv: list[str] | None = None) -> int:
     add.add_argument('package', type=Path)
     add.add_argument('--study', type=int, required=True)
     add.add_argument('--label', help="the run's short name in its study's dated record (default: the run name: the package directory name, or its bundle name for a sealed <bundle>/run)")
-    add.add_argument('--record-upper-bound', action='store_true', help='for a receipt whose spend is incomplete only: '
-                     'record an admission amount based on the limit, observed charges and possible in-flight attempts')
     total = commands.add_parser('totals', help="a study's provider subtotal and admission amounts, optionally against an envelope")
     total.add_argument('--study', type=int, required=True)
     total.add_argument('--envelope', help='decimal envelope in dollars')
@@ -218,8 +162,8 @@ def main(argv: list[str] | None = None) -> int:
         if arguments.command == 'record':
             print(json.dumps(record(arguments), sort_keys=True))
         elif arguments.command == 'totals':
-            envelope = Decimal(decimal_text(arguments.envelope, '--envelope')) if arguments.envelope else None
-            forecast = (Decimal(decimal_text(arguments.forecast_largest, '--forecast-largest'))
+            envelope = parse_usd(arguments.envelope, error=LedgerError) if arguments.envelope else None
+            forecast = (parse_usd(arguments.forecast_largest, error=LedgerError)
                         if arguments.forecast_largest else None)
             print(json.dumps(totals(read_ledger(arguments.ledger), arguments.study, envelope, forecast), sort_keys=True))
         else:
