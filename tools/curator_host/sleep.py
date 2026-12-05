@@ -218,10 +218,13 @@ def read_closed_range(run: Path, start: int, *, session: str, limit: int = MAX_S
 
 
 class Sleep:
-    """One session's rolling Sleep worker."""
+    """One session's rolling Sleep worker.
+
+    `frontier_attempt(end_seq)` is the host's foreground attempt frontier for a segment closing at `end_seq`: the
+    first foreground attempt that segment does not close. `traces()` names each actor's `host.jsonl`."""
 
     def __init__(self, lineage: lineage_head.Lineage, run: Path, *, session: str, world: str, label: str,
-                 traces: Callable[[], dict[str, Path]], frontier_attempt: Callable[[], int],
+                 traces: Callable[[], dict[str, Path]], frontier_attempt: Callable[[int], int],
                  broker_url: str | None = None, settings: sleep_model.ModelSettings | None = None,
                  pin_inputs: Callable[[Binding], str] = pinned_inputs,
                  evidence: Callable[[dict], dict] | None = None):
@@ -245,7 +248,7 @@ class Sleep:
             if end <= start:
                 return None
             before = state['wake']['attempts']
-            wake_metrics.advance(state['wake'], self.traces(), below_attempt=self.frontier_attempt())
+            wake_metrics.advance(state['wake'], self.traces(), below_attempt=self.frontier_attempt(end))
             identity = uuid4().hex
             row = dict(state='open', op_seq_range=[start + 1, end],
                        attempt_range=[before + 1, state['wake']['attempts']],
@@ -415,7 +418,7 @@ def main(argv=None):
         settings = sleep_model.ModelSettings(args.model, args.service_tier) if args.model else None
         worker = Sleep(lineage, args.run, session=args.session, world=args.world, label=args.lineage,
                        traces=lambda: {path.parent.name: path for path in args.traces},
-                       frontier_attempt=lambda: args.frontier_attempt, broker_url=args.broker_url, settings=settings)
+                       frontier_attempt=lambda end: args.frontier_attempt, broker_url=args.broker_url, settings=settings)
         segment = worker.claim_segment()
         if segment is None:
             print('sleep: no closed Wake segment')

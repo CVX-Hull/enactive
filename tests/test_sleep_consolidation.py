@@ -74,7 +74,7 @@ class Fixture:
         kwargs.setdefault('pin_inputs', lambda binding: hashlib.sha256(
             (self.pins[0] + binding.claim_id).encode()).hexdigest())
         return sleep.Sleep(self.lineage, self.run.directory, session=self.session, world=WORLD, label=LABEL,
-                           traces=lambda: {'actor-1': self.trace}, frontier_attempt=lambda: self.frontier, **kwargs)
+                           traces=lambda: {'actor-1': self.trace}, frontier_attempt=lambda end: self.frontier, **kwargs)
 
     def settle(self, count=1):
         for _ in range(count):
@@ -193,7 +193,7 @@ def test_a_released_segment_is_claimed_again_exactly(fx):
 def test_sleep_requires_the_actively_claimed_session_and_matching_labels(fx, tmp_path):
     with pytest.raises(ValueError, match='labels differ'):
         sleep.Sleep(fx.lineage, fx.run.directory, session=fx.session, world=WORLD, label='Other',
-                    traces=dict, frontier_attempt=lambda: 1)
+                    traces=dict, frontier_attempt=lambda end: 1)
     (tmp_path / 'other').mkdir()
     other = Fixture(tmp_path / 'other', with_claim=False)
     with pytest.raises(ValueError, match='claim in state'):
