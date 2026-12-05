@@ -29,7 +29,7 @@ test('terminal HTTP 403 classes win over provider attribution and disclose no fr
     ['auth', {metadata:{raw:'{"error":{"type":"forbidden"}}'}}, true],
     ['auth', {metadata:{raw:'Account suspended'}}, true],
     ['auth', {message:'No permission to access this resource'}, false],
-    ['unknown', {metadata:{provider_name:'fixture-key'}}, true],
+    ['unknown', {metadata:{provider_name:'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'}}, true],
     ['unknown', {metadata:{provider_name:'<untrusted provider>'}}, false],
     ['unknown', {metadata:{provider_name:privateMessage, reason:privateRaw}}, true],
     ['unknown', {metadata:{provider_name:privateExcerpt}}, true],
@@ -46,7 +46,7 @@ test('terminal HTTP 403 classes win over provider attribution and disclose no fr
     assert.equal(result.reason, 'provider-error');
     assert.equal(result.requests, 1);
     assert.deepEqual(ofType(events, 'provider-retry'), []);
-    for (const value of ['fixture-key', privateMessage, privateRaw, privateExcerpt, oversizedLabel, error.message]) {
+    for (const value of ['aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', privateMessage, privateRaw, privateExcerpt, oversizedLabel, error.message]) {
       assert.ok(!JSON.stringify({result, events}).includes(value));
     }
   }
@@ -64,31 +64,30 @@ test('OpenRouter moderation with provider attribution stops after one attempt', 
 });
 
 test('secret-bearing diagnostic fields are null even when surrounded by identifier characters', async t => {
-  const {events} = await scenario(t, [response({type:'type-fixture-key', code:'prefix-fixture-key-suffix',
-    message:`Invalid key fixture-key. ${privateMessage}`, metadata:{provider_name:'Endpoint fixture-key',
-      provider_code:'error-fixture-key', limit_source:'fixture-key', reason:'reason-fixture-key', raw:privateRaw}})]);
+  const {events} = await scenario(t, [response({type:'type-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', code:'prefix-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-suffix',
+    message:`Invalid key aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa. ${privateMessage}`, metadata:{provider_name:'Endpoint aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      provider_code:'error-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', limit_source:'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', reason:'reason-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', raw:privateRaw}})]);
   const [diagnostic] = ofType(events, 'provider-refusal');
   assert.equal(diagnostic.refusal_class, 'auth');
   for (const field of ['provider_name', 'error_type', 'error_code', 'provider_error_code', 'limit_source', 'reason']) {
     assert.equal(diagnostic[field], null, field);
   }
-  assert.ok(!JSON.stringify(events).includes('fixture-key'));
+  assert.ok(!JSON.stringify(events).includes('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'));
 });
 
-test('an upstream HTTP 403 retries with the identical body, one notice and separate cost records', async t => {
-  const configuration = {...route(), spend_limit_usd:'0.5',unpriced_request_usd:'0.05'};
-  const {result, events, bodies} = await scenario(t, [response(upstream(), {usage:{cost:0.03}}), reply()],
-    {configuration, finishReserveUsd:'0.4'});
+test('an upstream HTTP 403 retries with the identical body and separate cost records', async t => {
+  const configuration = route();
+  const {result, events, bodies} = await scenario(t, [response(upstream(), {usage:{cost:'0.03'}}), reply()],
+    {configuration});
   assert.equal(result.ok, true);
   assert.equal(result.requests, 2);
   assert.equal(bodies[1], bodies[0]);
-  assert.deepEqual(ofType(events, 'tail-notice').map(event => [event.request_id, event.kinds]), [['request-1', ['spend-reserve-reached']]]);
   const [refusal] = ofType(events, 'provider-refusal');
   assert.deepEqual([refusal.refusal_class, refusal.provider_name, refusal.error_code, refusal.provider_error_code],
     ['upstream-provider', 'Fixture Endpoint', '403', 'endpoint_refused']);
   assert.deepEqual(ofType(events, 'provider-retry').map(event => [event.stage, event.request_id, event.retry_class ?? event.previous_request_id]),
     [['eligible', 'request-1', 'provider-403-failover'], ['started', 'request-2', 'request-1']]);
-  assert.deepEqual(ofType(events, 'response-complete').map(event => event.counted_cost_usd), ['0.03', '0.000038']);
+  assert.deepEqual(ofType(events, 'response-complete').map(event => event.reported_cost_usd), ['0.03', '0.000038']);
   for (const value of [privateMessage, privateRaw]) assert.ok(!JSON.stringify(events).includes(value));
 });
 
@@ -106,11 +105,10 @@ test('the HTTP 403 retry shares the attempt budget with other refusals', async t
   }
 });
 
-test('HTTP 403 failover respects retry suppression, spend and the refusal body bound', async t => {
-  const configuration = {...route(), spend_limit_usd:'0.3'};
+test('HTTP 403 failover respects retry suppression and the refusal body bound', async t => {
+  const configuration = route();
   for (const [failure, reason] of [
     [response(upstream(), {headers:{'x-should-retry':'false'}}), 'provider-error'],
-    [response(upstream(), {usage:{cost:0.3}}), 'spend-limit'],
     [response({...upstream(), message:'x'.repeat(17_000)}), 'provider-error'],
     [new Response(`Unrecognized ${privateRaw}`, {status:403}), 'provider-error'],
   ]) {

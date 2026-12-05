@@ -35,7 +35,7 @@ test('only this host pending or uncertain handoff can settle through collection'
     assert.deepEqual(forwardedHandoffs,[{summary:handoffArgs.summary,intent:`Fixture handoff mode: ${mode}`}]);
     const commit = events.find(e=>e.type==='working-state-commit');
     assert.equal(commit.request_id,'request-1');
-    assert.equal(commit.working_state_sha256,workingStateSha256(result.workingState));
+    assert.equal(commit.state_sha256,workingStateSha256(result.workingState));
   });
 });
 const lifecycleBoards = {
@@ -71,7 +71,7 @@ for (const [choice, lifecycleBoard] of Object.entries(lifecycleBoards)) {
     assert.deepEqual(persisted, [result.workingState]);
     const compacted = advanceWorkingStateCut(initial).state;
     const cutCommit = events.find(event => event.type === 'working-state-commit' && event.cause === 'cut');
-    assert.equal(cutCommit?.working_state_sha256, workingStateSha256(compacted));
+    assert.equal(cutCommit?.state_sha256, workingStateSha256(compacted));
     assert.deepEqual(compacted.nodes.map(node => node.id), ['b2']);
     if (choice === 'reopen') {
       assert.deepEqual(result.workingState.nodes.map(node => node.id), ['b1', 'b2']);

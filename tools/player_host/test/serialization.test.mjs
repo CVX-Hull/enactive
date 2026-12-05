@@ -9,19 +9,19 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PassThrough } from 'node:stream';
-import { runHost, projectImageContext, wallWarningMs, sessionAffinityId } from '../host.mjs';
+import { runHost, projectImageContext, sessionAffinityId } from '../host.mjs';
 import { emptyKnowledge } from './host-scenario.mjs';
 
 const python = process.env.ENACTIVE_TEST_PYTHON;
-const fixture = fileURLToPath(new URL('../../../tests/fixtures/player_host_mcp.py', import.meta.url));
+const fixture = fileURLToPath(new URL('./lifecycle-mcp.py', import.meta.url));
 const tools = ['observe', 'mutate', 'integer', 'observe_source', 'player_handoff'];
 const openRouterModel = { id: 'vendor/fixture', name: 'OpenRouter fixture', api: 'openai-completions', provider: 'openrouter',
   baseUrl: 'https://openrouter.ai/api/v1', reasoning: false, input: ['text', 'image'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   contextWindow: 100000, maxTokens: 1024,
   compat: { supportsDeveloperRole: false, supportsStore: false, supportsUsageInStreaming: true,
     openRouterRouting: { only: ['fixture-backend'], order: ['fixture-backend'], allow_fallbacks: false, require_parameters: true } } };
-const route = (overrides = {}) => ({ schema:'player-host/14',reflection:null,endpoint_costs:null,context_cut:null, context_reserve_tokens: 4096, service_tier: 'default', model: structuredClone(openRouterModel),
-  api_key_env: 'OFFLINE_TEST_KEY', spend_limit_usd: '100', unpriced_request_usd: '0.25', max_context_images: 4, context_image_block: 2, request_timeout_seconds: 5, ...overrides });
+const route = (overrides = {}) => ({ schema:'player-host/15',reflection:null,endpoint_costs:null,context_cut:null, context_reserve_tokens: 4096, service_tier: 'default', model: structuredClone(openRouterModel),
+  broker_url: 'http://127.0.0.1:12345/cap/' + 'a'.repeat(64), max_context_images: 4, context_image_block: 2, request_timeout_seconds: 5, ...overrides });
 
 function reply(content, calls = [], prefix = 'call') {
   const message = { role: 'assistant', ...(calls.length ? { tool_calls: calls.map(([name, args], index) => ({ index, id: `${prefix}-${index}`, type: 'function',
@@ -38,8 +38,8 @@ const rateLimit = () => new Response(JSON.stringify({ error: { type: 'rate_limit
   { status: 429, headers: { 'content-type': 'application/json', 'retry-after-ms': '0' } });
 
 /** One host run against the offline MCP fixture; every fetch is captured with its headers. */
-async function host(t, replies, { session = '2'.repeat(32), actorId = '3'.repeat(32), configuration = route(), context = 'Frozen player guide',
-  prompt = 'Offline mission', enabledTools = tools, timeoutSeconds = 20 } = {}) {
+async function host(t, replies, { session = '2'.repeat(32), actorId = 'actor-3', configuration = route(), context = 'Frozen player guide',
+  prompt = 'Offline mission', enabledTools = tools } = {}) {
   assert.ok(python, 'Set ENACTIVE_TEST_PYTHON to a Python with the official mcp package');
   const dir = await mkdtemp(join(tmpdir(), 'pi-serialization-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -52,8 +52,8 @@ async function host(t, replies, { session = '2'.repeat(32), actorId = '3'.repeat
   };
   const mcpConfig = { command: resolve(python), args: [fixture, join(dir, 'calls.jsonl'), join(dir, 'pid')], cwd: dir, enabled: true, required: true,
     enabled_tools: enabledTools, startup_timeout_sec: 5, tool_timeout_sec: 2, default_tools_approval_mode: 'never', tools: {} };
-  const result = await runHost({knowledge:emptyKnowledge(),finishReserveUsd:'0', session, actorId, pendingControlId: null, control: new PassThrough(), configuration, mcpConfig, context, prompt,
-    model: configuration.model.id, effort: 'off', timeoutSeconds, env: { OFFLINE_TEST_KEY: 'fixture-key' }, fetch, onEvent: event => events.push(event) });
+  const result = await runHost({knowledge:emptyKnowledge(),session, actorId, pendingControlId: null, control: new PassThrough(), configuration, mcpConfig, context, prompt,
+    model: configuration.model.id, effort: 'off', fetch, onEvent: event => events.push(event) });
   return { result, captured, events, payloads: captured.map(item => item.payload) };
 }
 
@@ -136,7 +136,7 @@ test('first request, appends, eviction and a retried request keep a byte-identic
   assert.equal(new Set(captured.map(item => item.headers.get('x-session-id'))).size, 1);
 });
 
-test('budget-led continuations preserve the prefix through ten requests', async t => {
+test('ordinary continuations preserve the prefix through ten requests', async t => {
   const { result, payloads, events } = await host(t, [...Array.from({ length: 9 }, (_, turn) => look(turn + 1)), finish()]);
   assert.equal(result.reason, 'task_complete');
   assert.equal(payloads.length, 10);
@@ -165,46 +165,18 @@ test('the context notice persists on every request once passed and warns before 
   assert.ok(estimates.at(-1) + 1024 >= 24000, 'the stop is the capacity rule');
 });
 
-test('host-timeout notice offers an inside-admission handoff and preserves the prefix', async t => {
-  assert.equal(wallWarningMs(100_000), 50_000);
-  assert.equal(wallWarningMs(3_600_000), 360_000);
-  // Reach the threshold independently of actual MCP startup and runner load.
-  // Host deadline enforcement has its own controlled-timer assertions.
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  let elapsed = 0;
-  t.mock.method(performance, 'now', () => elapsed);
-  const reachWarning = () => { elapsed = 2_703_400; return look(2); };
-  const { result, payloads, events } = await host(t, [look(1), reachWarning, look(3), finish()], { timeoutSeconds: 3000 });
-  assert.equal(result.ok, true);
-  assert.equal(payloads.length, 4);
-  const noticed = payloads.map(payload => isNotice(payload.messages.at(-1)) && /^Actor host hard deadline:/.test(text(payload.messages.at(-1))));
-  assert.equal(noticed[0], false);
-  assert.deepEqual(noticed, [false, false, true, false]);
-  const notice = text(payloads[2].messages.at(-1));
-  assert.match(notice, /driver issues an earlier orderly stop/);
-  assert.match(notice, /This actor's allowance is ending\. A successor actor may still be available in this admission/);
-  assert.match(notice, /player_handoff to continue with fresh context without saving or quitting/);
-  assert.match(notice, /player_finish to end automation if the handoff reports no successor, play is complete, or you cannot continue/);
-  const handoff = payloads[2].tools.find(tool => tool.function.name === 'player_handoff');
-  const boardGuidance = /after.*blocked.*stop_when.*recheck_when.*state_key.*existence\/value.*fact_id/;
-  assert.match(handoff.function.description, boardGuidance);
-  assert.match(notice, boardGuidance);
-  assert.ok(events.some(event => event.type === 'tail-notice' && event.kinds.includes('host-timeout')));
-  assertStablePrefixes(payloads);
-});
-
 test('actors of one package share a byte-identical system prompt and tool table, across handoff and admissions', async t => {
   const runs = [];
   // Actor 1 hands off; the successor, then a new admission's first actor, run the same package.
   const handoff = await host(t, [look(1), reply(null, [['player_handoff', { intent:'Hand off the fixture task', summary: 'carry on' }]])]);
   assert.equal(handoff.result.reason, 'handoff');
   runs.push(handoff);
-  runs.push(await host(t, [look(1), finish()], { actorId: '4'.repeat(32), prompt: `Offline mission\n\nCurrent mechanical session=${'2'.repeat(32)}; your actor=${'4'.repeat(32)}; these audit IDs grant no authority.\n\nhandoff` }));
-  runs.push(await host(t, [look(1), finish()], { session: '5'.repeat(32), actorId: '6'.repeat(32), prompt: `Offline mission\n\nCurrent mechanical session=${'5'.repeat(32)}; your actor=${'6'.repeat(32)}; these audit IDs grant no authority.` }));
+  runs.push(await host(t, [look(1), finish()], { actorId: 'actor-4', prompt: `Offline mission\n\nCurrent mechanical session=${'2'.repeat(32)}; your actor=${'actor-4'}; these audit IDs grant no authority.\n\nhandoff` }));
+  runs.push(await host(t, [look(1), finish()], { session: '5'.repeat(32), actorId: 'actor-6', prompt: `Offline mission\n\nCurrent mechanical session=${'5'.repeat(32)}; your actor=${'actor-6'}; these audit IDs grant no authority.` }));
   for (const run of runs) assert.ok(run.result.ok);
   const systems = runs.map(run => JSON.stringify(run.payloads[0].messages[0]));
   assert.equal(new Set(systems).size, 1, 'one system prompt for every actor');
-  assert.ok(!systems[0].includes('2'.repeat(32)) && !systems[0].includes('3'.repeat(32)), 'no per-actor identity in the system prompt');
+  assert.ok(!systems[0].includes('2'.repeat(32)) && !systems[0].includes('actor-3'), 'no per-actor identity in the system prompt');
   const tables = runs.map(run => JSON.stringify(run.payloads[0].tools));
   assert.equal(new Set(tables).size, 1, 'one tool table for every actor');
   assert.ok(JSON.parse(tables[0]).some(tool => tool.function.name === 'player_handoff'), 'the table keeps player_handoff');
@@ -219,7 +191,7 @@ test('actors of one package share a byte-identical system prompt and tool table,
   assert.equal(values[0], values[1], 'one value across actors of a session');
   assert.notEqual(values[0], values[2], 'a new session gets a new value');
   // The first user message is where an actor meets its own IDs.
-  assert.ok(text(runs[2].payloads[0].messages[1]).includes(`your actor=${'6'.repeat(32)}`));
+  assert.ok(text(runs[2].payloads[0].messages[1]).includes(`your actor=${'actor-6'}`));
 });
 
 test('image markers name the source of the frame and are a function of the frame alone', () => {

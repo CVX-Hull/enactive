@@ -75,7 +75,7 @@ test('a listed newer version reaches the next request as its own delimited messa
   assert.deepEqual([update.type,update.outcome,update.version,update.previous_version,update.receiving_player_request_id],
     ['knowledge-delivery','delivered','v3','v2','request-2']);
   assert.deepEqual(update.coverage,value.coverage);
-  assert.deepEqual([update.delivered_knowledge_schema,update.grants_authority],['delivered-knowledge/5',false]);
+  assert.deepEqual([update.delivered_knowledge_schema,update.grants_authority],['delivered-knowledge/6',false]);
   const [header, json, footer] = update.text.split('\n');
   assert.match(header, /^BEGIN FALLIBLE KNOWLEDGE UPDATE \(v3\)/);
   assert.equal(footer, 'END FALLIBLE KNOWLEDGE UPDATE (v3)');
@@ -116,7 +116,7 @@ test('a list line over the input bound is consumed through its newline, so its t
   // R-REGRESSION (#946): the refresh skipped only the first bound's bytes of an oversized line, so the rest of
   // that line was read as a fresh line and a valid-looking entry at its end was adopted.
   const dir = await directory(t), smuggled = newer(), later = newer({version:'v4'});
-  const list = join(dir,'actors/001/knowledge-updates.jsonl');
+  const list = join(dir,'actors/actor-1/knowledge-updates.jsonl');
   const {result,events} = await deliveryScenario(dir,{knowledgeUpdates:true,
     // Each wait stays inside the route's request deadline while the refresh polls the list more than once.
     playerFetch:play({
@@ -192,7 +192,7 @@ test('a malformed newer candidate is refused on its own and an older valid unrea
 });
 
 test('a stalled read of the update list never holds up a request or the actor\'s end',async t => {
-  const dir = await directory(t), list = join(dir,'actors/001/knowledge-updates.jsonl');
+  const dir = await directory(t), list = join(dir,'actors/actor-1/knowledge-updates.jsonl');
   await mkdir(dirname(list),{recursive:true});
   // A FIFO with no writer: opening it to read blocks until one appears, as a hung disk read would.
   execFileSync('mkfifo',[list]);
@@ -215,22 +215,9 @@ test('a stalled read of the update list never holds up a request or the actor\'s
 
 test('a line still being appended is read once it is whole',async t => {
   const dir = await directory(t);
-  const {result,events} = await deliveryScenario(dir,{knowledgeUpdates:true,playerFetch:play({1:() => listUpdate(dir,newer(),{partial:true}),2:() => appendFile(dir+'/actors/001/knowledge-updates.jsonl','\n')},4)});
+  const {result,events} = await deliveryScenario(dir,{knowledgeUpdates:true,playerFetch:play({1:() => listUpdate(dir,newer(),{partial:true}),2:() => appendFile(dir+'/actors/actor-1/knowledge-updates.jsonl','\n')},4)});
   assert.equal(result.ok,true);
   assert.deepEqual(updates(events).map(e => [e.outcome,e.receiving_player_request_id]),[['delivered','request-3']]);
-});
-
-test('an adopted version with no later request is recorded as undelivered',async t => {
-  const dir = await directory(t);
-  // The first response's reported cost reaches the dollar limit, so the host stops before a second fetch.
-  const {result,events} = await deliveryScenario(dir,{knowledge:empty(),knowledgeUpdates:true,configuration:{spend_limit_usd:'0.00003',unpriced_request_usd:'0.00001'},
-    finishReserveUsd:'0',playerFetch:play({1:() => listUpdate(dir,newer())},3)});
-  assert.deepEqual([result.ok,result.reason],[false,'spend-limit']);
-  const [update,...others] = updates(events);
-  assert.deepEqual(others,[]);
-  assert.deepEqual([update.type,update.version,update.previous_version,update.reason,'outcome' in update,'receiving_player_request_id' in update],
-    ['knowledge-undelivered','v3',null,'actor-ended',false,false]);
-  assert.equal(events.filter(e => e.type === 'request-start').length,1);
 });
 
 test('an oversized lead stays bounded and the newest verified candidate is adopted',async t => {
@@ -246,7 +233,7 @@ test('an oversized lead stays bounded and the newest verified candidate is adopt
 test('a stalled older version file times out and restarts the reader so later updates still deliver',async t => {
   const dir = await directory(t), v3 = newer({version:'v3'}), v4 = newer({version:'v4'}), v5 = newer({version:'v5'});
   v5.articles[0].lead = 'New evidence after the reader resumes.';
-  const stalled = join(dir,'actors/001/knowledge/v3.json');
+  const stalled = join(dir,'actors/actor-1/knowledge/v3.json');
   await mkdir(dirname(stalled),{recursive:true});
   execFileSync('mkfifo',[stalled]);
   t.after(async () => { try { await (await open(stalled,constants.O_WRONLY | constants.O_NONBLOCK)).close(); } catch {} });
@@ -284,7 +271,7 @@ test('without the update list a host never looks for one',async t => {
   assert.deepEqual(updates(events),[]);
 });
 
-test('delivered-knowledge/5 names its commit and repository, and the entry and message forms are closed',() => {
+test('delivered-knowledge/6 names its commit and repository, and the entry and message forms are closed',() => {
   const value = knowledge();
   assert.equal(validateKnowledge(value),value);
   assert.equal(validateKnowledge(empty()).version,null);

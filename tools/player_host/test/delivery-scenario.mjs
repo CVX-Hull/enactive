@@ -7,7 +7,7 @@ import { runHost } from '../host.mjs';
 import { model, route, reply, article, fact, position } from './host-scenario.mjs';
 
 /** The scenario's store as version `version`; its articles are revised at that version, never later than it. */
-export const knowledge = (version = 'v2') => ({schema:'delivered-knowledge/5',version,commit:'c'.repeat(40),repository_id:'d'.repeat(40),
+export const knowledge = (version = 'v2') => ({schema:'delivered-knowledge/6',version,commit:'c'.repeat(40),repository_id:'d'.repeat(40),
   coverage:{schema:'curator-coverage/2',session:'s01',actor:null,last_step:4},
   frame_clocks:{},
   articles:[
@@ -47,7 +47,7 @@ async function prepareUpdate(actor, value, change) {
  * whole `knowledge-update-entry/1` line. `change` makes the faults a test needs: other `data` in the file, no file
  * (`skipFile`), other `entry` fields, a raw `line`, or a line still without its newline (`partial`). */
 export async function listUpdate(directory, value, change = {}) {
-  const actor = `${directory}/actors/${change.actorDir ?? '001'}`;
+  const actor = `${directory}/actors/${change.actorDir ?? 'actor-1'}`;
   const entry = await prepareUpdate(actor,value,change);
   await appendFile(actor+'/knowledge-updates.jsonl',(change.line ?? JSON.stringify(entry))+(change.partial ? '' : '\n'));
   return entry;
@@ -55,7 +55,7 @@ export async function listUpdate(directory, value, change = {}) {
 
 /** Publish the fixture actor's initial list with all version files and lines in place. */
 export async function publishUpdateBatch(directory, values) {
-  const actor = `${directory}/actors/001`;
+  const actor = `${directory}/actors/actor-1`;
   const list = actor+'/knowledge-updates.jsonl';
   const lines = [];
   for (const value of values) lines.push(JSON.stringify(await prepareUpdate(actor,value,{}))+'\n');
@@ -65,8 +65,8 @@ export async function publishUpdateBatch(directory, values) {
 
 export async function deliveryScenario(directory, overrides = {}) {
   const value = overrides.knowledge ?? knowledge();
-  const actorDir = overrides.actorDir ?? '001';
-  const actorId = overrides.actorId ?? '3'.repeat(32);
+  const actorDir = overrides.actorDir ?? 'actor-1';
+  const actorId = overrides.actorId ?? 'actor-1';
   const actor = `${directory}/actors/${actorDir}`;
   await mkdir(actor,{recursive:true});
   const path = directory+'/delivered-knowledge.json';
@@ -80,12 +80,10 @@ export async function deliveryScenario(directory, overrides = {}) {
   try {
     const result = await runHost({configuration,knowledge:value,workingState:overrides.workingState,
       knowledgeUpdates:overrides.knowledgeUpdates ? actor+'/knowledge-updates.jsonl' : null,
-      updateReadTimeoutMs:overrides.updateReadTimeoutMs,spendReserveWaitMs:overrides.spendReserveWaitMs,finishReserveUsd:overrides.finishReserveUsd ?? '0.5',
+      updateReadTimeoutMs:overrides.updateReadTimeoutMs,
       session:'a'.repeat(32),actorId,pendingControlId:overrides.pendingControlId ?? null,control,
-      context:'Frozen stand-in guide',prompt:'Inspect the receiver stand-in.',model:model.id,effort:'off',timeoutSeconds:10,
-      env:{OFFLINE_TEST_KEY:'stand-in-only'},
-      mcpConfig:{command:process.env.ENACTIVE_TEST_PYTHON,
-        args:[fileURLToPath(new URL('./delivery-mcp.py',import.meta.url)),path,'--stdio','--workspace',workspace,'--actor-id',actorId],
+      context:'Frozen stand-in guide',prompt:'Inspect the receiver stand-in.',model:model.id,effort:'off',mcpConfig:{command:process.env.ENACTIVE_TEST_PYTHON,
+        args:[fileURLToPath(new URL('./delivery-mcp.py',import.meta.url)),path,'--stdio','--workspace',workspace],
         cwd:fileURLToPath(new URL('../../../',import.meta.url)),enabled:true,required:true,
         enabled_tools:overrides.enabledTools ?? ['computer_input','player_knowledge_read','player_knowledge_query'],startup_timeout_sec:5,tool_timeout_sec:2},
       fetch:async (_url,init) => {

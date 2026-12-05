@@ -17,7 +17,7 @@ import { realDelay, route, reply, scenario, usageRecord } from './host-scenario.
 
 const REQUEST_DEADLINE_SECONDS = 60;
 const REFUSAL_AT_MS = 34_000;
-const stopCommand = {schema:'player-control/1',id:'a'.repeat(32),session:'2'.repeat(32),actor_id:'3'.repeat(32),type:'orderly_stop'};
+const stopCommand = {schema:'player-control/1',id:'a'.repeat(32),session:'2'.repeat(32),actor_id:'actor-3',type:'orderly_stop'};
 
 function badGateway(retryAfterSeconds) {
   return new Response(JSON.stringify({error:{code:502,message:'fixture-key upstream unavailable'}}),
@@ -138,7 +138,7 @@ test('a 60-second delay requested 34 seconds into a 60-second request is cut off
     init => { fetchStarted = true; return after(REFUSAL_AT_MS, () => badGateway(60))(init); },
     // Were it ever reached, this reply would dispatch a tool call.
     () => { secondFetchAtMs = clock.ms; return reply(null,[['mutate',{mode:'ok'}]]); },
-  ],{configuration,timeoutSeconds:3600,expectedAbort:'request-timeout',advanceCleanupTimers:()=>t.mock.timers.tick(1000),
+  ],{configuration,expectedAbort:'request-timeout',advanceCleanupTimers:()=>t.mock.timers.tick(1000),
     onEvent:watch(clock,state),
     synchronize:releaseOnFailure(t,async()=>{
       await until(() => fetchStarted, 'first fetch');
@@ -169,8 +169,8 @@ test('a 60-second delay requested 34 seconds into a 60-second request is cut off
   const {settled,completions,tools} = summary(events);
   assert.equal(tools.length,0,'no tool call was dispatched');
   assert.equal(events.find(e=>e.type==='response-headers').requested_retry_delay_ms,60_000);
-  assert.deepEqual(completions.map(e=>[e.request_id,e.stop_reason,e.http_status,e.cost_counted_as]),[['request-1','error',502,'unpriced']]);
-  assert.equal(settled.unpriced_requests,1);assert.equal(settled.player_requests,1);
+  assert.deepEqual(completions.map(e=>[e.request_id,e.stop_reason,e.http_status,e.reported_cost_usd]),[['request-1','error',502,null]]);
+  assert.equal(settled.player_requests,1);
   assert.equal(events.filter(e=>e.type==='provider-retry'&&e.stage==='started').length,0);
   // Controlled-clock timeline of this run, in ms: request 0, refusal 34000, deadline 60000.
   assert.deepEqual(clock.stamps,[
@@ -189,7 +189,7 @@ test('an accepted orderly stop wakes the backoff and sends a fresh logical reque
   const {result,payloads,calls,events} = await scenario(t,[
     init => { fetchStarted = true; return after(REFUSAL_AT_MS, () => badGateway(60))(init); },
     () => reply(null,[['player_finish',{disposition:'external_stop_complete',report:'Finished',source_ids:[],control_id:stopCommand.id}]]),
-  ],{configuration,timeoutSeconds:3600,advanceCleanupTimers:()=>t.mock.timers.tick(1000),
+  ],{configuration,advanceCleanupTimers:()=>t.mock.timers.tick(1000),
     controlReady:stream=>{control=stream;},onEvent:watch(clock,state),
     synchronize:releaseOnFailure(t,async()=>{
       await until(() => fetchStarted, 'first fetch');
@@ -207,7 +207,7 @@ test('an accepted orderly stop wakes the backoff and sends a fresh logical reque
   assert.equal(payloads.length,2);assert.equal(calls.length,0);
   assert.match(JSON.stringify(payloads[1].messages), new RegExp(`control_id: ${stopCommand.id}`));
   assert.deepEqual(events.filter(e=>e.type==='request-start').map(e=>e.logical_request_id),['request-1','request-2']);
-  assert.equal(summary(events).settled.unpriced_requests,1);
+
   const notice = events.find(event=>event.type==='tail-notice' && event.kinds.includes('orderly_stop'));
   assert.equal(notice.request_id,'request-2');
   assert.equal(notice.working_state_version,0);
@@ -216,33 +216,6 @@ test('an accepted orderly stop wakes the backoff and sends a fresh logical reque
     .every(event=>event.purpose==='player'));
 });
 
-test('when the host allowance ends before the request timer, the actor limit cuts the backoff',async t=>{
-  // The driver gives the host the smaller of the actor allowance and the custody
-  // deadline less 30 s as --timeout-seconds, so one 50-second host allowance stands
-  // for either limit. Work stops 1 s before it (cleanup budget): at 49 s.
-  const clock = controlledClock(t), state = {};
-  const configuration = route(); configuration.request_timeout_seconds = REQUEST_DEADLINE_SECONDS;
-  let fetchStarted = false;
-  const {result,payloads,calls,events} = await scenario(t,[
-    init => { fetchStarted = true; return after(REFUSAL_AT_MS, () => badGateway(60))(init); },
-    () => reply(null,[['mutate',{mode:'ok'}]]),
-  ],{configuration,timeoutSeconds:50,expectedAbort:'host-timeout',advanceCleanupTimers:()=>t.mock.timers.tick(1000),
-    onEvent:watch(clock,state),
-    synchronize:releaseOnFailure(t,async()=>{
-      await until(() => fetchStarted, 'first fetch');
-      clock.advance(REFUSAL_AT_MS); await until(() => state.eligible, 'eligible refusal');
-      clock.advance(49_000 - REFUSAL_AT_MS - 1); await settleMicrotasks();
-      assert.equal(state.aborted,undefined);
-      clock.advance(1); await until(() => state.aborted, 'host work timer');
-      assert.equal(clock.at('abort'),49_000);
-    }),
-  });
-  assert.equal(result.reason,'host-timeout');assert.equal(payloads.length,1);assert.equal(calls.length,0);
-  assert.equal(events.filter(e=>e.type==='provider-retry'&&e.stage==='started').length,0);
-  assert.equal(summary(events).settled.unpriced_requests,1);
-});
-
-// An instant reply would also complete under a renewed timer; the next test tells the two apart.
 test('a 20-second delay fits: the second attempt starts at 54 s with the identical body and completes before 60 s',async t=>{
   const clock = controlledClock(t), state = {};
   const configuration = route(); configuration.request_timeout_seconds = REQUEST_DEADLINE_SECONDS;
@@ -250,7 +223,7 @@ test('a 20-second delay fits: the second attempt starts at 54 s with the identic
   const {result,payloads,bodies,events} = await scenario(t,[
     init => { fetchStarted = true; return after(REFUSAL_AT_MS, () => badGateway(20))(init); },
     () => { secondFetchAtMs = clock.ms; return reply(); },
-  ],{configuration,timeoutSeconds:3600,advanceCleanupTimers:()=>t.mock.timers.tick(1000),onEvent:watch(clock,state),
+  ],{configuration,advanceCleanupTimers:()=>t.mock.timers.tick(1000),onEvent:watch(clock,state),
     synchronize:releaseOnFailure(t,async()=>{
       await until(() => fetchStarted, 'first fetch');
       clock.advance(REFUSAL_AT_MS); await until(() => state.eligible, 'eligible refusal');
@@ -262,8 +235,8 @@ test('a 20-second delay fits: the second attempt starts at 54 s with the identic
   assert.equal(secondFetchAtMs,54_000);
   assert.equal(result.ok,true);assert.equal(result.requests,2);assert.equal(bodies[0],bodies[1]);assert.deepEqual(payloads[0],payloads[1]);
   const {settled,completions} = summary(events);
-  assert.deepEqual(completions.map(e=>e.cost_counted_as),['unpriced','provider-reported']);
-  assert.equal(settled.unpriced_requests,1);assert.equal(settled.player_requests,2);
+  assert.deepEqual(completions.map(e=>e.reported_cost_usd),[null,'0.000038']);
+  assert.equal(settled.player_requests,2);
   assert.equal(settled.spent_usd,String(usageRecord.cost).replace(/^0\./,'0.').padEnd(8,'0'));
   assert.equal(clock.at('request-start','request-2'),54_000);
 });
@@ -276,7 +249,7 @@ test('a 20-second delay that fits still leaves the second attempt only the remai
     init => { fetchStarted = true; return after(REFUSAL_AT_MS, () => badGateway(20))(init); },
     // The second response would arrive 10 s after its dispatch, at 64 s: after the deadline.
     init => { secondFetchAtMs = clock.ms; return after(10_000, () => reply(null,[['mutate',{mode:'ok'}]]))(init); },
-  ],{configuration,timeoutSeconds:3600,expectedAbort:'request-timeout',advanceCleanupTimers:()=>t.mock.timers.tick(1000),
+  ],{configuration,expectedAbort:'request-timeout',advanceCleanupTimers:()=>t.mock.timers.tick(1000),
     onEvent:watch(clock,state),
     synchronize:releaseOnFailure(t,async()=>{
       await until(() => fetchStarted, 'first fetch');
@@ -293,6 +266,6 @@ test('a 20-second delay that fits still leaves the second attempt only the remai
   assert.equal(bodies[0],bodies[1]);assert.deepEqual(payloads[0],payloads[1]);assert.equal(calls.length,0);
   const {settled,completions,tools} = summary(events);
   assert.equal(tools.length,0);
-  assert.deepEqual(completions.map(e=>[e.request_id,e.cost_counted_as]),[['request-1','unpriced'],['request-2','unpriced']]);
-  assert.equal(settled.unpriced_requests,2);
+  assert.deepEqual(completions.map(e=>[e.request_id,e.reported_cost_usd]),[['request-1',null],['request-2',null]]);
+
 });

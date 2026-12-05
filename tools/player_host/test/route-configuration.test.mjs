@@ -11,18 +11,8 @@ test('route is closed, graphical, finite and model/effort exact', ()=>{
   assert.throws(()=>validateConfiguration(route(),'other','off'));
   assert.throws(()=>validateConfiguration(route(),model.id,'low'));
   for (const old of ['pi-player-host/1','pi-player-host/2','pi-player-host/3','pi-player-host/6',
-    ...Array.from({length:12}, (_, version) => 'player-host/' + version)])
+    ...Array.from({length:14}, (_, index) => 'player-host/' + (index + 1))])
     assert.throws(()=>validateConfiguration({...route(),schema:old},model.id,'off'));
-  // The dollar limit and the bound for a request with no cost record are plain decimal text; a number,
-  // an exponent, a sign, a non-finite word or a limit of zero is refused, and so is leaving either out.
-  for (const value of [undefined,null,1,0.5,'','0','0.0','-1','+1','1e3','1.','.5','01','NaN','Infinity','1,000',' 1']) {
-    assert.throws(()=>validateConfiguration({...route(),spend_limit_usd:value},model.id,'off'),undefined,`limit ${value}`);
-  }
-  // The bound is above zero too: a zero bound would count a failed request as free.
-  for (const value of [undefined,null,0,0.25,'','0','0.000','-0.25','1e-3','NaN','Infinity']) {
-    assert.throws(()=>validateConfiguration({...route(),unpriced_request_usd:value},model.id,'off'),undefined,`bound ${value}`);
-  }
-  assert.doesNotThrow(()=>validateConfiguration({...route(),spend_limit_usd:'0.01',unpriced_request_usd:'0.000000000000000001'},model.id,'off'));
   for (const service_tier of [undefined,null,true,1,'flex','auto','',{},[]]) {
     assert.throws(()=>validateConfiguration({...route(),service_tier},model.id,'off'));
   }
@@ -182,7 +172,7 @@ test('frozen serving tier uses the SDK payload hook and reports only observed st
   }
 });
 
-test('only player-host/14 is accepted and recall is outside its closed route', () => {
+test('only player-host/15 is accepted and recall is outside its closed route', () => {
   for (const change of [{schema:'player-host/13'}, {reflection:undefined}, {recall:null}, {recall:{}}]) {
     assert.throws(() => validateConfiguration({...route(), ...change}, model.id, 'off'), /invalid-configuration/);
   }

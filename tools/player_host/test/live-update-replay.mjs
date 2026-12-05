@@ -1,6 +1,6 @@
 // Offline replay of one actor's live knowledge updates through the real host, with a scripted provider and
 // the real application over MCP. It reads the driver's files as a host does and writes only the supplied owned
-// directory, which holds `delivered-knowledge.json` (the actor's frozen version) and `actors/001/` with the
+// directory, which holds `delivered-knowledge.json` (the actor's frozen version) and `actors/actor-1/` with the
 // actor's `knowledge-updates.jsonl` and `knowledge/`. Prints one JSON line: how the host settled and every
 // update and cut event it recorded. Used by tests/live_curator_stand_in_run.py; not a `node --test` file.
 import { readFile } from 'node:fs/promises';

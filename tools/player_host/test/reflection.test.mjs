@@ -1,5 +1,7 @@
+import { migrateFixture } from './migrate-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { reflectionBrokerUrl } from './host-scenario.mjs';
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,13 +14,13 @@ import { advanceWorkingStateCut, applyReflectionBatch, boardEvidence, serializeW
 
 const lock = (id,rev) => ({id,rev});
 const configs = (fields = {}, reflection = {}) => ({...route(), ...fields,
-  reflection:{every_decisions:1,max_requests:2,spend_cap_usd:'1',timeout_seconds:5,...reflection}});
+  reflection_broker_url:reflectionBrokerUrl,
+  reflection:{every_decisions:1,max_requests:2,timeout_seconds:5,...reflection}});
 // Same limits and maximum rates as #1128; every response below is local.
 const waveTwoRates = {input:1, cacheRead:0.05, cacheWrite:1.25, output:5};
 const waveTwoRoute = {model:{...route().model, contextWindow:262_144, maxTokens:16_384,
   cost:waveTwoRates, compat:{...route().model.compat,maxTokensField:'max_tokens'}},
-  context_reserve_tokens:16_384, unpriced_request_usd:'0.4096'};
-const waveTwoBound = '0.34816';
+  context_reserve_tokens:16_384};
 const batch = (ops, base_revs = [], base_version = 0, situation = null) =>
   ({schema:'player-working-state-reflection/1',base_version,base_revs,ops,situation});
 const background = (value, usage = true, {raw = false, stop = 'stop', delta = {}, message, error} = {}) => {
@@ -28,12 +30,12 @@ const background = (value, usage = true, {raw = false, stop = 'stop', delta = {}
       delta:{role:'assistant',content:text,...delta},finish_reason:null}]},
     error ? {error} : {id:'reflection-fixture',model:'fixture-backend',
       choices:[{index:0,delta:{},message,finish_reason:stop}],
-      ...(usage ? {usage:usage === true ? {prompt_tokens:1,completion_tokens:2,cost:0.03} : usage} : {})},
+      ...(usage ? {usage:usage === true ? {prompt_tokens:1,completion_tokens:2,cost:'0.03'} : usage} : {})},
   ];
   return new Response(parts.map(chunk=>'data: '+JSON.stringify(chunk)+'\n\n').join('')+'data: [DONE]\n\n',
     {headers:{'content-type':'text/event-stream'}});
 };
-const look = (tokens = 16) => reply(null,[['mutate',{mode:'ok'}]],{prompt_tokens:tokens-4,completion_tokens:4,cost:0});
+const look = (tokens = 16) => reply(null,[['mutate',{mode:'ok'}]],{prompt_tokens:tokens-4,completion_tokens:4,cost:'0'});
 const eventOf = (events,type) => events.filter(event=>event.type===type);
 const isFork = payload => payload.tool_choice === 'none';
 function expectReferenceEligibility(knowledge, index) {
@@ -373,12 +375,12 @@ test('each rejected fork is charged once and discards its whole batch with one b
     assert.deepEqual(rest,[]);
     assert.deepEqual([row.outcome,row.reason],['discarded',reason]);
     assert.deepEqual(Object.keys(row).sort(),[
-      'actor_id','base_version','monotonic_ms','outcome','reason','request_id','reserved_usd','triggers','type','wall_time',
+      'actor_id','base_version','monotonic_ms','outcome','reason','request_id','triggers','type','wall_time',
     ]);
     expectDiagnostic(events,row,code);
     assert.doesNotMatch(JSON.stringify(events),/private-reflection-sentinel|private-call|duplicate JSON key|board-reference-unknown|board-cycle/);
     const [completion] = eventOf(events,'response-complete').filter(row=>row.purpose === 'reflection');
-    assert.deepEqual([completion.reported_cost_usd,completion.counted_cost_usd],['0.03','0.03']);
+    assert.equal(completion.reported_cost_usd,'0.03');
     expectClosed(events);
   });
 });
@@ -485,152 +487,15 @@ test('a cut starts a fresh decision interval, while a cut skipped at max_request
     assert.deepEqual(cadence,exhaust ? [['request-9',8],['cut_pending',13],['decision_interval',16]]
       : [['request-7',6],['request-18',16]]);
     assert.deepEqual(outcomes.map(({triggers,outcome,reason})=>[triggers,outcome,reason]),exhaust
-      ? [[['decision_interval'],'unchanged',null],[['cut_pending'],'skipped','budget'],[['decision_interval'],'skipped','budget']]
+      ? [[['decision_interval'],'unchanged',null],[['cut_pending'],'skipped','request-limit'],[['decision_interval'],'skipped','request-limit']]
       : [[['cut_pending'],'unchanged',null],[['decision_interval'],'unchanged',null]]);
     expectClosed(events);
   }
 });
 
-test('the shared budget declines an exact equality including the next foreground request and ending reserve', async t => {
-  const {result,events} = await scenario(t,(_init,payload)=>{
-    assert.equal(isFork(payload),false);
-    return reply('Done',[],{prompt_tokens:11,completion_tokens:5,cost:0});
-  },{configuration:configs({...waveTwoRoute,spend_limit_usd:'1.00776'},{spend_cap_usd:'0.75'}),finishReserveUsd:'0.25'});
-  assert.equal(result.ok,true);
-  assert.deepEqual(eventOf(events,'working-state-reflection').map(({outcome,reason,request_id,reserved_usd})=>
-    [outcome,reason,request_id,reserved_usd]),[['skipped','budget',null,'0']]);
-});
+const fixtures = new URL('../../../tests/fixtures/', import.meta.url);
+const fromFixture = async path => migrateFixture(JSON.parse(await readFile(new URL(path, fixtures))));
 
-test('a $0.75 reflection cap admits twelve calls at the #1128 A02 mean charge', async t => {
-  let settledForks = 0, sent = 0, player = 0;
-  const {result,events} = await scenario(t,async (_init,payload)=>{
-    if (isFork(payload)) {
-      sent++;
-      assert.equal(payload.max_tokens,4096);
-      return background(batch([]),{prompt_tokens:28_000,completion_tokens:180,
-        prompt_tokens_details:{cache_write_tokens:28_000},cost:0.0359});
-    }
-    assert.equal(payload.max_tokens,16_384);
-    const previous = player++;
-    if (previous >= 2) await waitFor(()=>settledForks === Math.floor(previous / 2));
-    return previous === 24 ? reply('Done',[],{prompt_tokens:11,completion_tokens:5,cost:0}) : look();
-  },{configuration:configs({...waveTwoRoute,spend_limit_usd:'5.50'},
-    {every_decisions:2,max_requests:12,spend_cap_usd:'0.75'}),finishReserveUsd:'1.25',enabledTools:['mutate'],
-    onEvent:event=>{if(event.type==='working-state-reflection') settledForks++;}});
-  assert.equal(result.ok,true);
-  assert.equal(sent,12);
-  const outcomes = eventOf(events,'working-state-reflection');
-  assert.equal(outcomes.length,12);
-  assert.ok(outcomes.every(row=>row.outcome==='unchanged' && row.reserved_usd===waveTwoBound));
-  const completions = eventOf(events,'response-complete').filter(row=>row.purpose==='reflection');
-  assert.deepEqual(completions.map(row=>row.request_id),outcomes.map(row=>row.request_id));
-  assert.ok(completions.every(row=>row.counted_cost_usd==='0.0359' && row.cost_counted_as==='provider-reported'));
-  assert.deepEqual([events.at(-1).spent_usd,events.at(-1).unpriced_requests],['0.4308',0]);
-  expectClosed(events);
-});
-
-test('unpriced and worst-case reflections consume the reservation under both budget limits', async t => {
-  for (const [limit,maximum] of [['2',2],['1.1',1]]) {
-    let player = 0, outcomes = 0, forks = 0;
-    const {result,events} = await scenario(t,async (_init,payload)=>{
-      if (isFork(payload)) {
-        assert.equal(payload.max_tokens,4096);
-        const usage = forks++ === 0 ? false : {prompt_tokens:262_144,completion_tokens:4096,
-          prompt_tokens_details:{cache_write_tokens:262_144},cost:Number(waveTwoBound)};
-        return background(batch([]),usage);
-      }
-      if (player > 0) await waitFor(()=>outcomes === player);
-      return ++player === 4 ? reply('Done',[],{prompt_tokens:11,completion_tokens:5,cost:0}) : look();
-    },{configuration:configs({...waveTwoRoute,spend_limit_usd:limit},{spend_cap_usd:'0.75',max_requests:4}),
-      finishReserveUsd:'0.25',onEvent:event=>{if(event.type==='working-state-reflection') outcomes++;}});
-    assert.equal(result.ok,true);
-    assert.equal(forks,maximum);
-    const rows = eventOf(events,'working-state-reflection');
-    assert.deepEqual(rows.map(({outcome,reason,reserved_usd})=>[outcome,reason,reserved_usd]),[
-      ...Array.from({length:maximum},()=>['unchanged',null,waveTwoBound]),
-      ...Array.from({length:4-maximum},()=>['skipped','budget','0']),
-    ]);
-    assert.equal(events.at(-1).unpriced_requests,1);
-    assert.equal(events.at(-1).spent_usd,maximum === 1 ? '0' : waveTwoBound);
-    expectClosed(events);
-  }
-});
-
-// R-OVERSPEND: one local fork per case tests that fallback exposure fits both limits.
-test('reflections on zero-rate and mismatched-rate routes reserve the configured unpriced bound', async t => {
-  const zeroRateModel = {...waveTwoRoute.model,cost:route().model.cost};
-  const mismatchedModel = {...waveTwoRoute.model,cost:{...waveTwoRates,input:10}};
-  for (const [name,model,limit,subcap,priced] of [
-    ['zero rates at the reflection sub-cap',zeroRateModel,'2','0.25',false],
-    ['zero rates at the shared limit',zeroRateModel,'1','0.75',false],
-    ['rates above the configured bound',mismatchedModel,'1','0.25',true],
-  ]) {
-    await t.test(name,async t=>{
-      let player = 0, outcomes = 0;
-      const {result,events,payloads} = await scenario(t,async (_init,payload)=>{
-        if (isFork(payload)) return background(batch([]),priced && {prompt_tokens:1,completion_tokens:2,cost:0.25});
-        if (player > 0) await waitFor(()=>outcomes === player);
-        return ++player === 3 ? reply('Done',[],{prompt_tokens:11,completion_tokens:5,cost:0}) : look();
-      },{configuration:configs({...waveTwoRoute,model,unpriced_request_usd:'0.25',spend_limit_usd:limit},
-        {spend_cap_usd:subcap,max_requests:4}),finishReserveUsd:'0.25',
-        onEvent:event=>{if(event.type==='working-state-reflection') outcomes++;}});
-      assert.equal(result.ok,true);
-      assert.equal(payloads.filter(isFork).length,1);
-      const rows = eventOf(events,'working-state-reflection');
-      assert.deepEqual(rows.map(({outcome,reason,reserved_usd})=>[outcome,reason,reserved_usd]),[
-        ['unchanged',null,'0.25'],['skipped','budget','0'],['skipped','budget','0'],
-      ]);
-      assert.ok(rows[0].request_id);
-      assert.deepEqual([events.at(-1).spent_usd,events.at(-1).unpriced_requests],priced ? ['0.25',0] : ['0',1]);
-      expectClosed(events);
-    });
-  }
-});
-
-test('a fenced HTTP attempt closes unpriced before settlement, with one foreground slot preserved for succession', async t => {
-  let player=0, reflectionStarted=false, cancelled=false, released;
-  const parked = new Promise(resolve=>{released=resolve;});
-  const limit=1.069239;
-  const {result,events}=await scenario(t,async (init,payload)=>{
-    if (isFork(payload)) {
-      reflectionStarted=true;
-      init.signal.addEventListener('abort',()=>{cancelled=true;},{once:true});
-      return parked;
-    }
-    if (++player===1) return look();
-    await waitFor(()=>reflectionStarted);
-    return reply(null,[['player_handoff',handoffArgs]]);
-  },{configuration:configs({...waveTwoRoute,spend_limit_usd:String(limit)},{spend_cap_usd:'0.75'}),
-    enabledTools:handoffTools,finishReserveUsd:'0.25'});
-  assert.equal(result.reason,'handoff');
-  assert.equal(cancelled,true);
-  const length=events.length;
-  released(background(batch([add('t1',{title:'Late result'})])));
-  await realDelay(10);
-  assert.equal(events.length,length,'a late transport does not emit events after settled');
-  const reflection=eventOf(events,'response-complete').find(row=>row.purpose==='reflection');
-  assert.deepEqual([reflection.cost_counted_as,reflection.reported_cost_usd,reflection.counted_cost_usd],['unpriced',null,null]);
-  const rows = eventOf(events,'working-state-reflection');
-  assert.deepEqual(rows.map(({reason,outcome})=>[reason,outcome]),[['fenced','discarded']]);
-  expectDiagnostic(events,rows[0],'fenced');
-  assert.ok(!eventOf(events,'working-state-commit').some(row=>row.cause==='reflection'));
-  assert.ok(!result.workingState.nodes.some(row=>row.title==='Late result'));
-  const settled=events.at(-1);
-  assert.equal(rows[0].reserved_usd,waveTwoBound);
-  const successorAllowance=limit-0.4096*settled.unpriced_requests-Number(settled.spent_usd);
-  const next=await scenario(t,[reply(null,[['player_finish',{board:{mode:'confirm',base_version:result.workingState.version},
-    disposition:'task_complete',report:'Successor finished',source_ids:[],control_id:null}]])], {
-    configuration:{...route(),...waveTwoRoute,spend_limit_usd:successorAllowance.toFixed(6)},
-    workingState:result.workingState,finishReserveUsd:'0.25',
-  });
-  assert.equal(next.result.ok,true);
-  expectClosed(events);
-  expectClosed(next.events);
-});
-
-const fixtures=new URL('../../../tests/fixtures/',import.meta.url);
-const fromFixture=async path=>JSON.parse(await readFile(new URL(path,fixtures)));
-// R-REGRESSION: one fixture checks the index against Board pins across revisions and readings.
 test('the reflection index mirrors Board reference eligibility for the full graph and history', async () => {
   const knowledge = validateKnowledge(await fromFixture('delivered-knowledge-5/valid/full-graph-and-history.json'));
   const index = reflectionKnowledgeIndex(knowledge);
@@ -666,7 +531,7 @@ test('all explicit and ordinary Wave 2 read vectors and the public result golden
 test('history body and arguments reach only the foreground and are excluded from fork input and telemetry', async t => {
   const directory=await mkdtemp(join(tmpdir(),'wave-two-history-'));
   t.after(()=>rm(directory,{recursive:true,force:true}));
-  await mkdir(join(directory,'actors','001'),{recursive:true});
+  await mkdir(join(directory,'actors','actor-1'),{recursive:true});
   const knowledge=await fromFixture('delivered-knowledge-5/valid/wave2-full-delivery.json');
   const privateBody='The portable tank held two litres.';
   const privateIntent='Archive history safety check only';
