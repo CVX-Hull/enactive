@@ -497,7 +497,9 @@ class SpendBroker:
                 stalled.append(hold_id)
             return result
         finally:
-            if outcome is None:
+            if outcome == 'recorded':
+                pass
+            elif outcome is None:
                 ledger.rate_breaker_cancel_probe(job.route_key)
             else:
                 ledger.rate_breaker_record(job.route_key, outcome)
@@ -519,8 +521,9 @@ class SpendBroker:
             family, address = info[0], info[4]
         except OSError as exc:
             ledger.release_pre_dispatch(hold_id, reason='resolve-failed')
+            ledger.rate_breaker_record(job.route_key, False)
             handler.refuse(502, 'upstream-unreachable', type(exc).__name__)
-            return 'done', False
+            return 'done', 'recorded'
         if self._before_connect_lock_hook is not None:
             self._before_connect_lock_hook()
         handle = None
@@ -568,10 +571,11 @@ class SpendBroker:
                 self._event('upstream-stall', hold_id=hold_id, request_id=job.request_id, retry=True)
                 return 'retry', False
             self._settle(hold_id, job, state, complete=False, diagnostic=dict(stall='deadline'))
+            ledger.rate_breaker_record(job.route_key, False)
             if not state['sent']:
                 handler.refuse(504, 'upstream-stall', 'Upstream produced no output before its deadline')
             handler.close_connection = True
-            return 'done', False
+            return 'done', 'recorded'
         except _Cancelled:
             return self._aborted(handler, job, hold_id, state, 'revoked'), None
         except _ClientGone:
@@ -583,10 +587,11 @@ class SpendBroker:
                 ledger.release_pre_dispatch(hold_id, reason='connect-failed')
             else:
                 self._settle(hold_id, job, state, complete=False, diagnostic=dict(transport=type(exc).__name__))
+            ledger.rate_breaker_record(job.route_key, False)
             if not state['sent']:
                 handler.refuse(502, 'upstream-failed', type(exc).__name__)
             handler.close_connection = True
-            return 'done', False
+            return 'done', 'recorded'
         finally:
             with self._revoke_lock:
                 self._active_upstreams.discard(handle)
@@ -679,12 +684,13 @@ class SpendBroker:
             raise http.client.IncompleteRead(b'', response.length)
         failure = response.status >= 500 or response.status == 429
         self._settle(hold_id, job, state, complete=encoding == 'identity', clean_status=response.status)
+        self.ledger.rate_breaker_record(job.route_key, not failure)
         if not sent:
             handler.begin_response(response)
             sent = state['sent'] = True
             handler.write_chunk(bytes(pending))
         handler.end_chunks()
-        return 'done', not failure
+        return 'done', 'recorded'
 
     def _settle(self, hold_id, job: _Request, state, *, complete: bool, diagnostic: dict | None = None,
                 clean_status: int | None = None) -> None:
