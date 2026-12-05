@@ -840,8 +840,12 @@ class SpendBroker:
             if semantic_output or attempt.failure_write is not None:
                 forward()
         if response.length:
+            if attempt.failure_write is not None:
+                attempt.failure_write.result()
+                io_.on_poll = None
+                forward()
             raise http.client.IncompleteRead(b'', response.length)
-        if sse and response.status == 200 and not semantic_output:
+        if sse and response.status == 200 and not semantic_output and not any(usage_events(attempt.received)):
             raise TimeoutError
         return forward
 

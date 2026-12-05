@@ -360,11 +360,17 @@ function WorkingStateDock({displayed}) {
     : paintedLive ? (liveStep ? {seq: liveStep.seq, wall: liveStep.wall} : liveWall !== null ? {seq: null, wall: liveWall} : null)
     : framed ? {seq: framed.seq, wall: framed.wall} : null;
   const seq = live ? null : frame?.seq ?? null;
-  // The Board page that ends at the focused commit, else at the painted frame's wall clock, so a verified Board is read
-  // wherever that is in the run; only the latest page is read while following live.
-  const boardWall = typeof store.boardFocus?.wall === 'number' ? store.boardFocus.wall : typeof frame?.wall === 'number' ? frame.wall : null;
-  const boardView = useView(runPath(store.runId, boardWall === null ? 'working-state' : `working-state?before_wall=${boardWall}`),
-    store.summary?.live ? 5000 : 0);
+  // Keep the latest Board page mounted so scrubbing never collapses the dock; fetch an older `before_wall` page only
+  // when the focused commit or painted frame falls earlier than the loaded snapshots (or commits were omitted).
+  const latestBoard = useView(runPath(store.runId, 'working-state'), store.summary?.live ? 5000 : 0);
+  const wantWall = typeof store.boardFocus?.wall === 'number' ? store.boardFocus.wall
+    : !live && typeof frame?.wall === 'number' ? frame.wall : null;
+  const latestSnaps = latestBoard.data?.snapshots || [];
+  const needEarlier = wantWall !== null && !!latestBoard.data?.available && (
+    (latestBoard.data.commits?.omitted || 0) > 0
+    || (latestSnaps.length > 0 && latestSnaps.every(s => typeof s.wall === 'number' && s.wall > wantWall)));
+  const earlierBoard = useView(needEarlier ? runPath(store.runId, `working-state?before_wall=${wantWall}`) : null, 0);
+  const boardView = needEarlier && earlierBoard.data ? earlierBoard : latestBoard;
   const {state, change} = workingStateAt(seq, store.feed, store.summary, null, frame?.wall);
   const version = versionAt(seq, store.feed, frame?.wall);
   const changed = change && changedNodesText(change);

@@ -235,7 +235,8 @@ class Run:
         record = dict(schema='computer-operation/1' if self.historical else 'computer-operation/2', operation_id=operation, session=self.session, actor_id=actor,
             kind=kind, status=status, created_wall=wall, deadline_monotonic=1e9, receipts=[], source=None,
             remaining={}, reason=reason, handoff=handoff)
-        seq = self.store.begin(record, actions if kind == 'input' else None, deadline=1e9)
+        seq = (self.store.begin(record, actions if kind == 'input' else None, len(actions or []), deadline=1e9)
+               if self.historical else self.store.begin(record, actions if kind == 'input' else None, deadline=1e9))
         native = f'{self.count:032x}'
         if kind != 'handoff':
             self.store.native_intent(operation, native)
