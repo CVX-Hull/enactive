@@ -146,40 +146,41 @@ run format. `available` indicates a supported run manifest. `snapshots` lists
 only readable, schema-valid states whose bytes match the recorded SHA-256. For
 the admission opening and actor openings, the binding is the run manifest or
 that actor's frozen inputs. An actor-final snapshot matches that actor's
-handoff or finish event. An admission-final snapshot matches the final actor's
-finish and the admission's working-state provenance. The reads are rooted,
-bounded to 16 KiB plus an optional newline and reject symlinks.
+handoff or finish event. State reads are rooted, bounded to 16 KiB plus an
+optional newline and reject symlinks.
 
-Each snapshot has `source` (`opening`, `actor-opening`, `commit`, `actor-final` or
-`admission-final`), the actor and its ordinal when applicable, `sealed_at`, a
+Each snapshot has `source` (`opening`, `actor-opening`, `commit` or `actor-final`),
+the actor and its ordinal when applicable, `sealed_at`, a
 `wall_time` when the trace recorded one, `commit` (null except for a `commit`
 snapshot), `schema`, `revision`, `cut_count`, `situation`, flat `items`, `recent_closed` and the
 `working_state_sha256` of the original bytes. Each item has `id`, `text`, `status`
 (`active` or `parked`), `recheck_when`, optional `stop_when` and its typed `refs`,
 each with the premise status evaluated against the knowledge the actor held at that
-time. Free text passes through the
+time. Cut commits use the applied cut event's `knowledge_version`. Actor openings
+use the actor's digest-bound frozen `delivered-knowledge.json`. Free text passes through the
 viewer's host-path withholding. `diff_from_previous` identifies the earlier
 snapshot with different bytes by `from_index` and lists added, removed (with
 `closed_as`) and changed items with the changed fields, plus newly closed rows.
 `situation_changed` indicates a situation text change. Copies with the same digest keep their individual source
 labels. The comparison never reconstructs content: it compares persisted bytes only.
 
-A `commit` snapshot is one persisted `actors/<NNN>/working-state-commits/v<N>.json`
-for a recorded `working-state-commit` event with cause `update_plan` or `cut`. It
-is read with the same rooted, bounded, digest-bound verification and carries
-`commit` = `{ordinal, cause, digest, verification: "verified", wall_time}`. The list is in
+A `commit` snapshot reads a session-level `working-state-commits/v<N>.json`
+for a recorded `working-state-commit` event with cause `update_plan`, `cut`,
+`handoff` or `finish`. The bounded, rooted read verifies both the commit and
+its state against recorded digests. The snapshot carries
+`commit` = `{revision, cause, digest, verification: "verified", wall_time}`. The list is in
 story order: `opening`, then for each actor its `actor-opening`, its verified commits
-by revision, its `actor-final`, and a final `admission-final`. Commit snapshots
+by revision, and its `actor-final`. Commit snapshots
 appear before any terminal event exists, so a live run shows its plan as it changes.
 
-`commits` reports every recorded `update_plan` and `cut` commit: `total`, `shown`,
+`commits` reports recorded plan commits with `total`, `shown`,
 `omitted` (verified commits whose body is withheld to bound the response; at most the
 newest 24 carry a body, and the serialized response stays within its byte budget below
-the gateway's 4 MiB cap), and `statuses`, each row `{actor, actor_index, ordinal, cause,
-working_state_sha256, wall_time, status, included}` with `status` `verified`, `absent`
+the gateway's 4 MiB cap), and `statuses`, each row `{actor, actor_index, revision, cause,
+working_state_sha256, commit_sha256, wall_time, status, included}` with `status` `verified`, `absent`
 (no file) or `rejected` (a symlink, a digest mismatch or non-canonical or invalid bytes),
-capped at 400 rows with `statuses_omitted`. Identical `(version, working_state_sha256)`
-repeats collapse to one row; conflicting digests for the same actor and version are each
+capped at 400 rows with `statuses_omitted`. Identical `(actor, revision, commit_sha256)`
+repeats collapse to one row. Conflicting digests for the same actor and revision are each
 checked against the file so a bad mark cannot hide verified bytes and the conflict stays
 visible. When lifecycle snapshots alone still exceed the response byte budget, the oldest
 lifecycle snapshots are omitted first, `snapshots_omitted` counts them, and diffs are

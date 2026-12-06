@@ -17,7 +17,7 @@ import time
 import pytest
 from starlette.testclient import TestClient as StarletteTestClient
 
-from harness.contracts import CAMPAIGN_RECEIPT, CAMPAIGN_RUN, PLAYER_HOST_INPUTS, SPECTATOR_VIEW
+from harness.contracts import CAMPAIGN_RECEIPT, CAMPAIGN_RUN, PLAYER_HOST_INPUTS, PLAYER_WORKING_STATE, SPECTATOR_VIEW
 from harness.evaluation.core.pipeline import evaluate
 from harness.evaluation.core.records import CORE_VERSION, EvaluationError, open_readonly, read_metadata
 from harness.evaluation.core.sources import MANIFEST_SCHEMA, MAX_JSON_FILE_BYTES, RECEIPT_SCHEMA
@@ -3533,7 +3533,7 @@ def test_working_state_metadata_uses_bound_inputs_and_retires_reflection(mission
     about = summary.json()
     assert 'agenda' not in about and 'reflection' not in summary.text
     plan = about['working_state']
-    assert plan['schema'] == 'player-working-state/2'
+    assert plan['schema'] == PLAYER_WORKING_STATE
     assert plan['initial'] == dict(revision=0, cut_count=0, item_count=2, active_count=1, parked_count=1,
                                    recent_closed_count=0, working_state_sha256=digest)
     assert plan['latest']['ordinal'] == plan['latest']['revision'] == 1 and plan['latest']['cause'] == 'update_plan'
@@ -3578,6 +3578,7 @@ def test_persisted_plan_snapshots_are_bound_to_opening_handoff_and_finish_with_p
     scout = plan_item(2, 'Scout the trail')
     route = plan_item(3, 'Plan a route back')
     start = plan_bytes(0, 'At the trailhead.')
+    cut = plan_bytes(1, 'Water is west of the trail.', items=[water, scout], cut_count=1)
     middle = plan_bytes(2, 'Water is west of the trail.', items=[water, scout], cut_count=1)
     end = plan_bytes(4, 'The west trail is clear. <img src=x onerror=window.planExecuted=true> See /Users/private/plan-note.',
                      items=[dict(water, text='Find drinking water downstream'), route],
@@ -3587,17 +3588,22 @@ def test_persisted_plan_snapshots_are_bound_to_opening_handoff_and_finish_with_p
     a = run.actor()
     run.step(a, 'input', [key('j')], F('in_play', 3600, fill=1))
     request = 'request-1'
-    run.host[a].append(run.event(a, 'working-state-commit', BASE + 12, request_id=request, cause='cut', ordinal=1,
-        state_sha256='a'*64, commit_sha256='d'*64, tool_call_id=None))
+    commit, mark = commit_record(a, 1, cut, cause='cut')
+    commits = directory / 'working-state-commits'
+    commits.mkdir()
+    (commits / 'v1.json').write_bytes(commit)
+    run.host[a].append(run.event(a, 'working-state-commit', BASE + 12, **mark))
+    run.host[a].append(run.event(a, 'context-cut', BASE + 13, request_id='request-2', outcome='cut',
+                                 knowledge_version='v2', working_state_revision=1, working_state_cut_count=1))
     context = run.context(a, [])
     run.step(a, 'handoff', None, None, status='sealed', handoff=dict(schema='player-handoff/1', operation_id='x',
         session=SESSION, actor_id=a, context_id=context, context_sha256='b' * 64, sealed_wall=BASE, grants_authority=False))
     run.host[a].append(run.event(a, 'handoff', BASE + 20, request_id=request, context_id=context, working_state_sha256=middle_sha))
     b = run.actor()
     run.step(b, 'input', [key('j')], F('in_play', 3660, fill=2))
-    # The successor adopts v2, in which the water fact is contested, before it finishes.
-    run.host[b].append(run.event(b, 'knowledge-delivery', BASE + 25, kind='update', outcome='delivered', version='v2',
-        previous_version='v1', receiving_player_request_id='request-2', article_ids=[], fact_ids=['fact-water']))
+    # At the playhead the successor opens at the predecessor's seal time, before its briefing is logged.
+    run.host[b].append(run.event(b, 'knowledge-delivery', BASE + 25, kind='briefing', outcome='delivered', version='v2',
+        receiving_player_request_id='request-2', article_ids=[], fact_ids=['fact-water']))
     run.host[b].append(run.event(b, 'player-finish', BASE + 31, request_id='request-3', working_state_sha256=end_sha))
     run.finish(files={'working-state.json': start_sha})
     bind_opening_delivery(directory, delivered_document('v1', facts=[fact_record('fact-water', [source])]))
@@ -3609,8 +3615,11 @@ def test_persisted_plan_snapshots_are_bound_to_opening_handoff_and_finish_with_p
         target = directory / 'actors' / f'actor-{index}'
         (target / 'working-state.json').write_bytes(initial)
         (target / 'working-state-final.json').write_bytes(terminal)
+        knowledge_bytes = (directory / 'delivered-knowledge.json' if index == 1 else exported).read_bytes()
+        (target / 'delivered-knowledge.json').write_bytes(knowledge_bytes)
         (target / 'frozen.json').write_text(json.dumps(dict(schema=PLAYER_HOST_INPUTS, actor_id=actor,
-            session=SESSION, files={'working-state.json': digest})))
+            session=SESSION, files={'working-state.json': digest,
+                                    'delivered-knowledge.json': hashlib.sha256(knowledge_bytes).hexdigest()})))
     evaluate(directory, FakeBinding(), root, created_wall=1.0)
     client = TestClient(create_app(Catalog(root, (directory.parent,), data_dir=data_directory(tmp_path))))
     url = '/api/view/run/plans'
@@ -3622,12 +3631,13 @@ def test_persisted_plan_snapshots_are_bound_to_opening_handoff_and_finish_with_p
 
     body = snapshots()
     plans = body['snapshots']
-    assert body['schema'] == API and body['intermediate_commits_without_bytes'] == 1
+    assert body['schema'] == API and body['intermediate_commits_without_bytes'] == 0
     assert [(row['source'], row['revision'], row['working_state_sha256']) for row in plans] == [
-        ('opening', 0, start_sha), ('actor-opening', 0, start_sha), ('actor-final', 2, middle_sha),
+        ('opening', 0, start_sha), ('actor-opening', 0, start_sha), ('commit', 1, hashlib.sha256(cut).hexdigest()),
+        ('actor-final', 2, middle_sha),
         ('actor-opening', 2, middle_sha), ('actor-final', 4, end_sha)]
     # The successor's opening is stamped with the predecessor's handoff time, so it never reads as earlier than that.
-    assert plans[3]['wall_time'] == BASE + 20 and plans[1]['wall_time'] is None
+    assert plans[4]['wall_time'] == BASE + 20 and plans[1]['wall_time'] is None
     assert '[path withheld]' in plans[-1]['situation'] and '<img' in plans[-1]['situation']
     assert not {'nodes', 'tombstones', 'version'} & set(plans[-1])
     parked, active = plans[-1]['items']
@@ -3638,24 +3648,31 @@ def test_persisted_plan_snapshots_are_bound_to_opening_handoff_and_finish_with_p
     # Each reference's premise is the host's rule over the knowledge adopted when the snapshot was recorded; a source pin
     # records provenance only.
     premises = lambda plan: [(ref['kind'], ref['premise']) for item in plan['items'] for ref in item['refs']]
-    assert premises(plans[2]) == [('fact_id', 'ok'), ('source_id', None)] and plans[2]['premise_knowledge_version'] == 'v1'
+    assert plans[1]['premise_knowledge_version'] == 'v1'
+    assert premises(plans[2]) == [('fact_id', 'uncertain'), ('source_id', None)] and plans[2]['premise_knowledge_version'] == 'v2'
+    assert premises(plans[3]) == [('fact_id', 'ok'), ('source_id', None)] and plans[3]['premise_knowledge_version'] == 'v1'
     assert premises(plans[-1]) == [('fact_id', 'uncertain'), ('source_id', None)] and plans[-1]['premise_knowledge_version'] == 'v2'
     diff = plans[-1]['diff_from_previous']
-    assert diff['from_index'] == 3 and diff['situation_changed']
+    assert diff['from_index'] == 4 and diff['situation_changed']
     assert diff['added'] == [dict(id='p3', text='Plan a route back')]
     assert diff['removed'] == [dict(id='p2', text='Scout the trail', closed_as='done')]
     assert diff['changed'] == [dict(id='p1', text='Find drinking water downstream', fields=['text'])]
     assert diff['closed'] == [dict(id='p2', text='Scout the trail', closed_as='done', cut_age=0)]
-    # The successor's opening, recorded before it adopted v2, is evaluated against v1.
-    assert premises(plans[3]) == [('fact_id', 'ok'), ('source_id', None)] and plans[3]['premise_knowledge_version'] == 'v1'
+    assert premises(plans[4]) == [('fact_id', 'uncertain'), ('source_id', None)] and plans[4]['premise_knowledge_version'] == 'v2'
+    assert snapshots(f'?before_wall={BASE + 15}')['snapshots'] == plans[:3]
+    assert snapshots(f'?before_wall={BASE + 28}')['snapshots'] == plans[:-1]
     [receipt] = client.get(f'{url}/handoffs').json()['handoffs']
-    assert receipt['working_state_sha256'] == plans[2]['working_state_sha256'] and receipt['actor'] == plans[2]['actor']
+    assert receipt['working_state_sha256'] == plans[3]['working_state_sha256'] and receipt['actor'] == plans[3]['actor']
     events = client.get(f'{url}/working-state/events').json()['items']
     assert [(e['event'], e['cause'], e['revision']) for e in events] == [('working-state-commit', 'cut', 1)]
     # An unreadable adopted version is stated, never guessed: its references carry no premise.
     exported.write_text('{')
     unreadable = snapshots()['snapshots'][-1]
     assert unreadable['premise_knowledge_version'] is None and premises(unreadable) == [('fact_id', None), ('source_id', None)]
+    frozen_knowledge = directory / 'actors' / 'actor-2' / 'delivered-knowledge.json'
+    assert snapshots()['snapshots'][4]['premise_knowledge_version'] == 'v2'
+    frozen_knowledge.write_bytes(frozen_knowledge.read_bytes() + b'\n')
+    assert snapshots()['snapshots'][4]['premise_knowledge_version'] is None
 
     # Correct bytes behind a symlink and mismatched bytes each withhold their snapshot.
     actor_final = directory / 'actors/actor-1/working-state-final.json'
@@ -3673,8 +3690,11 @@ def test_persisted_plan_snapshots_are_bound_to_opening_handoff_and_finish_with_p
     two_active = middle.replace(b'"status":"parked","recheck_when":"The water level falls.","stop_when":"The crossing is unsafe."',
                                 b'"status":"active","recheck_when":null,"stop_when":null')
     assert two_active != middle
+    fact_ref = b'{"kind":"fact_id","id":"fact-water"}'
+    duplicate_fact = middle.replace(fact_ref, fact_ref + b',' + fact_ref)
+    assert duplicate_fact != middle
     for malformed in (start + b' ', start.replace(b'"cut_count":0', b'"cut_count":3'), b'x' * 16_390, two_active,
-                      middle.replace(b'"next_id":3', b'"next_id":2')):
+                      middle.replace(b'"next_id":3', b'"next_id":2'), duplicate_fact):
         (directory / 'working-state.json').write_bytes(malformed)
         manifest.write_text(json.dumps(dict(run.manifest, files={'working-state.json': hashlib.sha256(malformed).hexdigest()})))
         assert not any(row['source'] == 'opening' for row in snapshots()['snapshots'])

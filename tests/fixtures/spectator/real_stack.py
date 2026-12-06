@@ -211,8 +211,6 @@ class LiveRun:
         plan = directory / 'working-state.json'
         plan.write_bytes(active)
         (self.trace.parent / plan.name).write_bytes(active)
-        atomic_sidecar(self.trace.parent / 'frozen.json', dict(schema=PLAYER_HOST_INPUTS, actor_id=ACTOR,
-                       session=SESSION, files={plan.name: digest(plan)}))
         (self.trace.parent / 'context.txt').write_text('Fixture guide. Survey the trail.')
         (self.trace.parent / 'prompt.txt').write_text('Record a water source.')
         run_labels = labels('live')
@@ -222,6 +220,10 @@ class LiveRun:
                              files={plan.name: digest(plan)})
         atomic_sidecar(directory / 'manifest.json', self.manifest)
         opening = opening_delivery(directory, SESSION)
+        delivery = directory / 'delivered-knowledge.json'
+        (self.trace.parent / delivery.name).write_bytes(delivery.read_bytes())
+        atomic_sidecar(self.trace.parent / 'frozen.json', dict(schema=PLAYER_HOST_INPUTS, actor_id=ACTOR,
+                       session=SESSION, files={plan.name: digest(plan), delivery.name: digest(delivery)}))
         latest = directory / 'curator-runner' / 'delivered' / 'v2.json'
         latest.parent.mkdir(parents=True)
         atomic_sidecar(latest, dict(opening, version='v2'))
@@ -240,17 +242,17 @@ class LiveRun:
         commits.mkdir()
         (commits / 'v1.json').write_bytes(commit)
         self.emit('working-state-commit', **event)
-        self.emit('knowledge-delivery', delivered_knowledge_schema=DELIVERED_KNOWLEDGE,
-                  kind='update', outcome='delivered', version='v2', previous_version='v1',
-                  receiving_player_request_id='request-3', article_ids=['article-water'], fact_ids=['fact-water'])
         cut = plan_bytes(2, 'Water is east of the trail.', items=items, cut_count=1,
                          recent_closed=[dict(id='p1', text='Reach the trailhead.', closed_as='done', cut_age=1)])
         commit, event = commit_record(ACTOR, 2, cut, cause='cut', parent=event['commit_sha256'])
         (commits / 'v2.json').write_bytes(commit)
         self.emit('working-state-commit', **event)
         self.emit('context-cut', request_id='request-3', triggers=['high_mark'], outcome='cut', cut_result='target',
-                  removed_turns=1, tokens_before=2000, tokens_after=1000, knowledge_version='v1', uncovered_turns=0,
+                  removed_turns=1, tokens_before=2000, tokens_after=1000, knowledge_version='v2', uncovered_turns=0,
                   working_state_revision=2, working_state_cut_count=1)
+        self.emit('knowledge-delivery', delivered_knowledge_schema=DELIVERED_KNOWLEDGE,
+                  kind='update', outcome='delivered', version='v2', previous_version='v1',
+                  receiving_player_request_id='request-3', article_ids=['article-water'], fact_ids=['fact-water'])
         self.emit('tail-notice', request_id='request-3', kinds=['parked-recheck'], tokens=40)
         self.advance(2)
 

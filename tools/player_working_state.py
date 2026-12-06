@@ -55,6 +55,7 @@ def _semantics(state):
     ids = [row['id'] for row in (*items, *recent)]
     if (len(ids) != len(set(ids)) or any(_ordinal(identity) >= state['next_id'] for identity in ids)
             or state['cut_count'] > state['revision'] or _byte_length(state['situation']) > SITUATION_MAX_BYTES
+            or any(older['cut_age'] < newer['cut_age'] for newer, older in zip(recent, recent[1:]))
             or sum(item['status'] == 'active' for item in items) > 1
             or any(not _bounded_text(row['text']) for row in (*items, *recent))):
         raise ValueError('invalid-working-state')
@@ -81,7 +82,6 @@ def validate_working_state(value: object) -> dict:
     state = _ordered(value, _DEFS['state'])
     _semantics(state)
     state['items'].sort(key=lambda item: _ordinal(item['id']))
-    state['recent_closed'].sort(key=lambda row: (row['cut_age'], -_ordinal(row['id'])))
     for item in state['items']:
         item['refs'].sort(key=lambda ref: (ref['kind'], ref['id']))
         for ref in item['refs']:

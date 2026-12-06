@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { McpClient } from '@earendil-works/pi-mcp';
 import { PLAN_STALE_DECISIONS, runHost } from '../host.mjs';
 import { rankOverflowEntries } from '../knowledge.mjs';
 import {
   advanceWorkingStateCut, applyUpdatePlan, boardEvidence, boardSeeds, diffPremiseEvaluations, emptyWorkingState,
-  evaluateWorkingState, workingStateSchema,
+  evaluateWorkingState, serializeWorkingState, workingStateSchema,
 } from '../working-state.mjs';
 import { listUpdate } from './delivery-scenario.mjs';
 import { actorId, emptyKnowledge, fact, model, realDelay, reply, route, sessionId, usageRecord } from './host-scenario.mjs';
@@ -47,7 +49,7 @@ function operation(kind, n, sha256 = 'a'.repeat(64)) {
 }
 
 async function replay(t, responses, {workingState, knowledge = emptyKnowledge(), toolResult, cut = null,
-  images = 6, publish = false, initialControl, handoffResult} = {}) {
+  images = 6, publish = false, initialControl, handoffResult, persistCommit} = {}) {
   const dir = await mkdtemp(`${tmpdir()}/enactive-update-plan-`);
   t.after(() => rm(dir,{recursive:true, force:true}));
   t.mock.method(McpClient.prototype, 'connect', async () => {});
@@ -73,7 +75,7 @@ async function replay(t, responses, {workingState, knowledge = emptyKnowledge(),
   const configuration = {...route(), context_cut:cut, max_context_images:images};
   const result = await runHost({configuration, knowledge, workingState, session:sessionId, actorId,
     pendingControlId:initialControl?.id ?? null, control, context:'Frozen fixture guide', prompt:'Inspect the passage',
-    persistWorkingStateCommit:(ordinal, bytes) => commits.push({ordinal, record:JSON.parse(bytes)}),
+    persistWorkingStateCommit:persistCommit ?? ((ordinal, bytes) => commits.push({ordinal, record:JSON.parse(bytes)})),
     knowledgeUpdates:publish ? `${dir}/actors/actor-1/knowledge-updates.jsonl` : null,
     model:model.id, effort:'off', mcpConfig:{command:process.execPath,args:[],cwd:dir,enabled:true,required:true,
       enabled_tools:['computer_input','computer_observe','player_knowledge_read','player_handoff'],
@@ -86,7 +88,8 @@ async function replay(t, responses, {workingState, knowledge = emptyKnowledge(),
       assert.ok(response, `Unexpected request ${payloads.length}`);
       return typeof response === 'function' ? response(dir, payload) : response;
     }});
-  assert.ok(result.ok, JSON.stringify(events.filter(event => ['abort','tool-refused','settled'].includes(event.type))));
+  assert.equal(result.ok, persistCommit === undefined,
+    JSON.stringify(events.filter(event => ['abort','tool-refused','settled'].includes(event.type))));
   return {result, calls, payloads, events, commits};
 }
 
@@ -137,6 +140,43 @@ test('the canonical state cap applies even when every individual row fits', () =
   const refs = keys.map(id => ({kind:'state_key', id, track:'value'}));
   assert.throws(() => applyUpdatePlan(initial,args(Array.from({length:6},() => parked({refs}))),
     boardEvidence(delivery('v1',facts))), /working-state-capacity/);
+});
+
+test('successive closures evict the oldest rows regardless of plan ID', () => {
+  const keep = (...ids) => ids.map(n => parked({id:`p${n}`}));
+  const drop = (...ids) => ids.map(n => ({id:`p${n}`, status:'dropped'}));
+  const replace = (state, items, closed = []) => applyUpdatePlan(state, args(items, {closed}), evidence).state;
+  const first = replace(initial, Array.from({length:6}, () => parked()));
+  const second = replace(first, [...keep(1, 2), parked(), parked(), parked()], drop(3, 4, 5, 6));
+  const third = replace(second, keep(7, 8, 9), drop(1, 2));
+  assert.deepEqual(third.recent_closed.map(row => row.id), ['p2', 'p1', 'p6', 'p5', 'p4', 'p3']);
+  const fourth = replace(third, keep(9), drop(7, 8));
+  assert.deepEqual(fourth.recent_closed.map(row => row.id), ['p8', 'p7', 'p2', 'p1', 'p6', 'p5']);
+  const canonical = serializeWorkingState(fourth);
+  const python = execFileSync(process.env.ENACTIVE_TEST_PYTHON, ['-c', `
+import json, sys
+from tools.player_working_state import serialize_working_state
+sys.stdout.buffer.write(serialize_working_state(json.load(sys.stdin)))
+`], {cwd:fileURLToPath(new URL('../../..', import.meta.url)), input:canonical, encoding:'utf8'});
+  assert.equal(python, canonical);
+});
+
+test('parked existence and fact pins recheck on status changes, while value pins also track readings', () => {
+  const opening = boardEvidence(delivery('v1', [reading('Door closed'), fact('fixed')]));
+  const existence = {...valueRef, track:'existence'};
+  const state = applyUpdatePlan(initial, args([
+    parked({refs:[existence, factRef('fixed')]}), parked({refs:[valueRef]}),
+  ]), opening).state;
+  const first = evaluateWorkingState(state, opening);
+  const changed = boardEvidence(delivery('v2', [
+    {...reading('Door open'), id:'reading-new'}, fact('fixed', {text:'Updated wording'}),
+  ]));
+  const second = evaluateWorkingState(state, changed);
+  assert.equal(second[0].status, 'ok');
+  assert.deepEqual(diffPremiseEvaluations(first, second).map(row => [row.kind, row.ref.track]),
+    [['parked-recheck', 'value']]);
+  assert.deepEqual(diffPremiseEvaluations(second, evaluateWorkingState(state, evidence)).map(row => row.ref.track ?? row.ref.kind),
+    ['fact_id', 'existence', 'value']);
 });
 
 test('retention preserves value stamps and degradation even when a parked row becomes active', () => {
@@ -326,7 +366,29 @@ test('paired actions report the barrier even when both calls have invalid argume
   assert.equal(events.find(event => event.type === 'tool-refused' && event.tool_call_id === 'invalid-0').reason,
     'plan-update-barrier');
   assert.match(resultText(payloads[1].messages.find(message => message.tool_call_id === 'invalid-0')), /cannot be paired/);
-  assert.match(resultText(payloads[1].messages.find(message => message.tool_call_id === 'invalid-1')), /Validation failed/);
+  assert.match(resultText(payloads[1].messages.find(message => message.tool_call_id === 'invalid-1')), /"diagnostic":"invalid-arguments"/);
+});
+
+test('update_plan refusals provide bounded diagnostics from argument and transition validation', async t => {
+  const {payloads} = await replay(t, [
+    reply(null, [update({situation:'é'.repeat(601)}), ['update_plan', args([parked({recheck_when:''})])],
+      ['update_plan', args([active({id:'p99'})])], ['update_plan', args([active({refs:[factRef('hidden')]})])]],
+    true, undefined, 'diagnostic'),
+    reply(null, [finish]),
+  ]);
+  for (const [index, diagnostic] of ['situation-too-long', 'missing-recheck-when', 'unknown-id', 'unearned-ref'].entries()) {
+    const message = payloads[1].messages.find(row => row.tool_call_id === `diagnostic-${index}`);
+    assert.equal(JSON.parse(resultText(message)).diagnostic, diagnostic);
+  }
+});
+
+test('a failed plan commit takes precedence over the paired input barrier', async t => {
+  const {calls, events, result} = await replay(t, [reply(null, [update(), input], true, undefined, 'failed')],
+    {persistCommit() { throw new Error('Disk write failed'); }});
+  assert.deepEqual(calls, []);
+  assert.equal(result.reason, 'working-state-persist-failed');
+  assert.ok(events.some(event => event.type === 'tool-refused' && event.reason === result.reason));
+  assert.ok(!events.some(event => event.reason === 'plan-update-barrier'));
 });
 
 test('handoff and finish carry summary with both empty and populated plans', async t => {

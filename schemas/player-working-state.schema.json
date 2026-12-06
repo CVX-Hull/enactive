@@ -683,40 +683,6 @@
           "pattern": "^[^\\r\\n\\v\\f\\u001c-\\u001e\\u0085\\u2028\\u2029]+(?![\\s\\S])"
         }
       }
-    },
-    "provenance": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "schema",
-        "session",
-        "actor_id",
-        "actor_index",
-        "kind",
-        "working_state_sha256"
-      ],
-      "properties": {
-        "schema": {
-          "const": "player-working-state-provenance/1"
-        },
-        "session": {
-          "$ref": "#/$defs/hex32"
-        },
-        "actor_id": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128
-        },
-        "actor_index": {
-          "$ref": "#/$defs/posuint"
-        },
-        "kind": {
-          "const": "finish"
-        },
-        "working_state_sha256": {
-          "$ref": "#/$defs/hex64"
-        }
-      }
     }
   }
 }

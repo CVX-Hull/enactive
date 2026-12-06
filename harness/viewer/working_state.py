@@ -21,8 +21,8 @@ from .catalog import API, public
 from .curator import read_rooted
 from .delivered import EXPORTS, STARTING, VERSION, load as load_delivered
 from .knowledge import CURRENT_SNAPSHOT
-from .telemetry import (COMMIT_CAUSES, MAX_STATE_BYTES, _document, actor_state_input, bound_working_state, digest, read,
-                        valid_state, working_state_input)
+from .telemetry import (COMMIT_CAUSES, MAX_STATE_BYTES, _document, actor_input_bindings, actor_state_input,
+                        bound_working_state, digest, read, valid_state, working_state_input)
 
 PREMISES = ('ok', 'uncertain', 'stale')
 ITEM_FIELDS = ('id', 'text', 'status', 'recheck_when', 'stop_when', 'refs')
@@ -174,6 +174,7 @@ class AdoptedKnowledge:
         self.run_dir, self.starting_digest = run_dir, starting_digest
         self.walls, self.versions = [wall for wall, _ in adopted], [version for _, version in adopted]
         self.cache: dict[str | None, tuple] = {}
+        self.openings: dict[str, tuple] = {}
 
     def at(self, wall):
         """(the version evaluated against, its `Premises`), or (the version, None) when its document is unreadable."""
@@ -183,17 +184,41 @@ class AdoptedKnowledge:
             self.cache[version] = self._read(version)
         return self.cache[version]
 
+    def opening(self, directory, actor, session, manifest_schema):
+        if actor not in self.openings:
+            bindings = actor_input_bindings(self.run_dir, directory, actor, session, manifest_schema) or {}
+            expected = digest(bindings.get(STARTING[0]))
+            self.openings[actor] = (self._snapshot(('actors', directory, *STARTING), expected)
+                                    if expected is not None else (None, None))
+        return self.openings[actor]
+
+    def cut(self, mark, actor_opening):
+        if mark is None:
+            return None, None
+        version = mark.fields['knowledge_version']
+        if actor_opening[0] == version and actor_opening[1] is not None:
+            return actor_opening
+        if version not in self.cache:
+            self.cache[version] = self._read(version)
+        adopted = self.cache[version]
+        return adopted if adopted[0] == version else (version, None)
+
+    def _snapshot(self, parts, expected=None):
+        _, document = load_delivered(self.run_dir, parts, CURRENT_SNAPSHOT[1], expected)
+        if document is None:
+            return None, None
+        recorded = document.get('version')
+        if recorded is not None and not (isinstance(recorded, str) and VERSION.fullmatch(recorded)):
+            return None, None
+        return recorded, Premises(document)
+
     def _read(self, version):
-        schema = CURRENT_SNAPSHOT[1]
         if version is not None and VERSION.fullmatch(version):
-            _, document = load_delivered(self.run_dir, (*EXPORTS, f'{version}.json'), schema)
-            if document is not None:
-                return version, Premises(document)
-        _, document = load_delivered(self.run_dir, STARTING, schema, self.starting_digest)
-        if document is not None and (version is None or document.get('version') == version):
-            recorded = document.get('version')
-            return (recorded if isinstance(recorded, str) and VERSION.fullmatch(recorded) else None), Premises(document)
-        return version, None
+            adopted = self._snapshot((*EXPORTS, f'{version}.json'))
+            if adopted[0] == version:
+                return adopted
+        starting = self._snapshot(STARTING, self.starting_digest)
+        return starting if version is None or starting[0] == version else (version, None)
 
 
 def _serialized_size(payload):
@@ -244,6 +269,8 @@ def commit_index(host):
     marks from the shown actors' positions without sorting them (`_union_page`), so a poll costs the page, not the
     run's history."""
     if host.commit_index is None:
+        cuts = {(mark.actor, mark.fields['working_state_revision']): mark for mark in host.cuts
+                if mark.fields.get('working_state_revision') is not None and mark.fields['outcome'] == 'applied'}
         terminals, earliest, parents, ordered, seen = {}, {}, {}, [], set()
         for mark in host.working_state_events:
             if mark.wall is not None:
@@ -269,7 +296,7 @@ def commit_index(host):
             begun = (previous_end if previous_end is not None else started) if lifecycle else None
             lifecycle.append((directory, actor, actor_id_ordinal(directory), begun))
             previous_end = terminals[actor].wall if actor in terminals else None
-        host.commit_index = dict(terminals=terminals, lifecycle=lifecycle, parents=parents, ordered=ordered,
+        host.commit_index = dict(terminals=terminals, lifecycle=lifecycle, parents=parents, ordered=ordered, cuts=cuts,
                                  positions=positions, walls=[mark.wall for mark in ordered if mark.wall is not None])
     return host.commit_index
 
@@ -323,9 +350,10 @@ def snapshots(info, *, commit_after=None, commit_limit=COMMIT_SNAPSHOT_LIMIT, ac
     host = read(info)
     files = manifest.get('files') if isinstance(manifest.get('files'), dict) else {}
     knowledge = AdoptedKnowledge(run_dir, host, digest(files.get(STARTING[0])))
+    starting_knowledge = knowledge.at(None)
     if host is None:
         items = []
-        _append(items, opening, 'opening', knowledge=knowledge)
+        _append(items, opening, 'opening', adopted=starting_knowledge)
         return dict(result, snapshots=items, available=True)
 
     index = commit_index(host)
@@ -377,6 +405,8 @@ def snapshots(info, *, commit_after=None, commit_limit=COMMIT_SNAPSHOT_LIMIT, ac
         if actor_open is not None:
             lifecycle_digests.add(actor_open['working_state_sha256'])
         entry = dict(actor=actor, index=actor_index, begun=begun, opening=actor_open, commits=[], final=None)
+        opening_knowledge = knowledge.opening(directory, actor, info.session, manifest['schema'])
+        entry['opening_knowledge'] = opening_knowledge
         for mark in by_actor.get(actor, ()):
             fields = mark.fields
             plan = bound_commit(run_dir, mark, info.session, parents)
@@ -393,10 +423,13 @@ def snapshots(info, *, commit_after=None, commit_limit=COMMIT_SNAPSHOT_LIMIT, ac
                 wall_time=mark.wall, status=status, included=False)
             rows[id(mark)] = row
             if plan is not None:
-                bodies[id(row)] = (row, plan, mark)
+                cut = index['cuts'].get((actor, row['revision']))
+                adopted = (knowledge.cut(cut if cut is not None and cut.line > mark.line else None, opening_knowledge)
+                           if row['cause'] == 'cut' else knowledge.at(mark.wall))
+                bodies[id(row)] = (row, plan, mark, adopted)
                 entry['commits'].append(row)
         terminal = terminals.get(actor)
-        if terminal is not None:
+        if terminal is not None and (before_wall is None or terminal.wall is not None and terminal.wall <= before_wall):
             expected, event = terminal.fields['working_state_sha256'], terminal.fields['event']
             final_state = bound_working_state(run_dir, ('actors', directory, 'working-state-final.json'), expected)
             if final_state is not None:
@@ -413,16 +446,18 @@ def snapshots(info, *, commit_after=None, commit_limit=COMMIT_SNAPSHOT_LIMIT, ac
     def lifecycle_records():
         records = []
         if opening is not None:
-            records.append((opening, 'opening', {}))
+            records.append((opening, 'opening', dict(adopted=starting_knowledge)))
         for entry in actors:
             if entry['opening'] is not None:
                 records.append((entry['opening'], 'actor-opening',
-                                dict(actor=entry['actor'], actor_index=entry['index'], wall_time=entry['begun'])))
+                                dict(actor=entry['actor'], actor_index=entry['index'], wall_time=entry['begun'],
+                                     adopted=entry['opening_knowledge'])))
             if entry['final'] is not None:
                 plan, event, wall = entry['final']
                 if plan is not None:
                     records.append((plan, 'actor-final',
-                                    dict(actor=entry['actor'], actor_index=entry['index'], sealed_at=event, wall_time=wall)))
+                                    dict(actor=entry['actor'], actor_index=entry['index'], sealed_at=event, wall_time=wall,
+                                         adopted=knowledge.at(wall))))
         return records
 
     lifecycle = lifecycle_records()
@@ -431,23 +466,24 @@ def snapshots(info, *, commit_after=None, commit_limit=COMMIT_SNAPSHOT_LIMIT, ac
         kept_ids = {id(row) for row in kept}
         items = []
         if drop_lifecycle == 0:
-            _append(items, opening, 'opening', knowledge=knowledge)
+            _append(items, opening, 'opening', adopted=starting_knowledge)
             for entry in actors:
                 _append(items, entry['opening'], 'actor-opening', actor=entry['actor'], actor_index=entry['index'],
-                        wall_time=entry['begun'], knowledge=knowledge)
+                        wall_time=entry['begun'], adopted=entry['opening_knowledge'])
                 for row in entry['commits']:
                     if id(row) in kept_ids:
-                        _append(items, bodies[id(row)][1], 'commit', actor=entry['actor'], actor_index=entry['index'], sealed_at=row['cause'],
-                            wall_time=row['wall_time'], knowledge=knowledge,
+                        _, plan, _, adopted = bodies[id(row)]
+                        _append(items, plan, 'commit', actor=entry['actor'], actor_index=entry['index'], sealed_at=row['cause'],
+                            wall_time=row['wall_time'], adopted=adopted,
                             commit=dict(revision=row['revision'], cause=row['cause'], digest=row['working_state_sha256'],
                                         verification='verified', wall_time=row['wall_time']))
                 if entry['final'] is not None:
                     plan, event, wall = entry['final']
                     _append(items, plan, 'actor-final', actor=entry['actor'], actor_index=entry['index'], sealed_at=event,
-                            wall_time=wall, knowledge=knowledge)
+                            wall_time=wall, adopted=knowledge.at(wall))
         else:
             for plan, source, kwargs in lifecycle[drop_lifecycle:]:
-                _append(items, plan, source, knowledge=knowledge, **kwargs)
+                _append(items, plan, source, **kwargs)
         for row in statuses:
             row['included'] = id(row) in kept_ids
         return dict(result, snapshots=items, snapshots_omitted=drop_lifecycle, available=True, actors=actor_page,
@@ -473,10 +509,10 @@ def snapshots(info, *, commit_after=None, commit_limit=COMMIT_SNAPSHOT_LIMIT, ac
     return payload
 
 
-def _append(items, state, source, *, knowledge, actor=None, actor_index=None, sealed_at=None, commit=None, wall_time=None):
+def _append(items, state, source, *, adopted, actor=None, actor_index=None, sealed_at=None, commit=None, wall_time=None):
     if state is None:
         return
-    version, premises = knowledge.at(wall_time)
+    version, premises = adopted
     item = dict(source=source, actor=actor, actor_index=actor_index, sealed_at=sealed_at, commit=commit, wall_time=wall_time,
         **{key: state[key] for key in ('schema', 'revision', 'cut_count', 'situation', 'working_state_sha256')},
         items=[_item(row, premises) for row in state['items']],

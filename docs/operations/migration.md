@@ -32,7 +32,7 @@ lineage. Preserve the previous stores and draws as sealed evidence. Build new ex
 | --- | --- |
 | Admission and host | `campaign-run/18`, `player-host/16` with telemetry 16, `player-host-inputs/8` |
 | Lineage, spend and finish-up | `lineage-head/3`, `lineage-config/2`, `operational-notes-head/1`, `spend-authorization/3` (rolling envelope held by the supervisor-owned `tools/spend_broker.py`), `finish-up-request/1` |
-| Working state and Resume | `player-working-state/2`, `player-working-state-provenance/2` |
+| Working state and Resume | `player-working-state/2` |
 | Curator store and submissions | `curator-knowledge/7`, `curator-fact/8`, `curator-submission/5`, `curator-gate/3`, `operational-notes/2`, `sleep-consolidation/2` |
 | Curator host and runner | `curator-window-store/1`, `curator-host/3`, `curator-drain-request/2`, `curator-runner-status/3`, `curator-runner-poll/2` |
 | Delivery and reads | `delivered-knowledge/6`, `player-knowledge/5`, `player-source-index/2`, `player-source-read/2`, `knowledge-update-entry/1`, `coverage-update-entry/1` |

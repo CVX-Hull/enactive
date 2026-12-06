@@ -591,7 +591,7 @@ def poll(run: Path, model: ReadModel, **kwargs) -> Position:
 
 # --------------------------------------------------------------------------------------- windowing
 
-PRIVATE_FIELDS = frozenset(('working_state', 'working_state_version', 'working_state_cut_count',
+PRIVATE_FIELDS = frozenset(('working_state', 'working_state_revision', 'working_state_cut_count',
                             'working_state_sha256', 'board_tip'))
 
 _STAGED_SCHEMA = f'''

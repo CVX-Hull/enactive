@@ -16,7 +16,7 @@ import { parseDeliveredKnowledgeJson, validateKnowledge, updateDelivery, updateE
 import { advanceWorkingStateCut, applyUpdatePlan, boardEvidence, boardSeeds, classifySourcePins,
   diffPremiseEvaluations, emptyWorkingState, evaluateWorkingState, planProjection, prepareLifecycleWorkingState,
   resumeDegradedNotices, serializeWorkingStateCommit, SITUATION_MAX_BYTES, validIntent, validateWorkingState,
-  validateWorkingStatePayload, WorkingStateError, workingStateSchema, workingStateSha256 } from './working-state.mjs';
+  validateUpdatePlanArguments, validateWorkingStatePayload, WorkingStateError, workingStateSchema, workingStateSha256 } from './working-state.mjs';
 
 export const INPUT_LIMIT_BYTES = 1_048_576;
 export const CONTROL_LIMIT_BYTES = 4096;
@@ -1317,7 +1317,13 @@ export async function runHost(options) {
     const localToolError = (tool, tool_call_id, error) => {
       const reason = error instanceof WorkingStateError || error instanceof HostError ? error.reason : 'working-state-persist-failed';
       emit('tool-refused', {request_id:requestId, tool_call_id, tool, reason, dispatched:false});
-      return {content:[{type:'text', text:JSON.stringify({error:reason})}], isError:true};
+      const diagnostic = tool === 'update_plan' && error instanceof WorkingStateError
+        ? error.diagnostic ?? ({
+          'working-state-reference-unearned':'unearned-ref',
+          'invalid-plan-reaffirmation':'invalid-reaffirmation',
+          'working-state-capacity':'state-too-large',
+        })[reason] ?? 'invalid-arguments' : undefined;
+      return {content:[{type:'text', text:JSON.stringify({error:reason, diagnostic})}], isError:true};
     };
     const stageLifecycle = async (name, toolCallId, args) => {
       requireThat(!fatal && !handoff && !finish, 'host-already-stopped');
@@ -1371,6 +1377,7 @@ export async function runHost(options) {
       // Pi validates arguments before beforeToolCall. Even a malformed call in a barred
       // batch must explain the barrier, rather than inviting an in-batch repair.
       const {toolCallId, toolName} = startingTool;
+      if (fatal) throw new HostError(reportBatchRefusal(toolCallId, toolName, [fatal, fatal]));
       const refused = planBatchRefusal(settledAssistant, toolCallId, toolName);
       if (refused) throw new Error(reportBatchRefusal(toolCallId, toolName, refused));
       return args;
@@ -1508,8 +1515,16 @@ export async function runHost(options) {
         }
       }});
     tools.push({name:'update_plan', label:'update_plan',
-      description:'Replace your fallible working plan. Keep existing IDs, omit IDs for new items, and explicitly close completed or dropped goals. Parked items need an observable recheck condition. Use reaffirm_refs to acknowledge changed evidence after reviewing it. Call before dependent input, handoff, or finish.',
+      description:'Replace your fallible working plan. Situation is limited to 1,200 UTF-8 bytes. Keep existing IDs, omit IDs for new items, and explicitly close completed or dropped goals. Parked items need an observable recheck condition. Use reaffirm_refs to acknowledge changed evidence after reviewing it. Call before dependent input, handoff, or finish.',
       parameters:Type.Unsafe(workingStateSchema('update_plan_arguments')),
+      prepareArguments(args) {
+        if (fatal) throw new HostError(fatal);
+        try { return validateUpdatePlanArguments(args); }
+        catch (error) {
+          const refusal = localToolError('update_plan', startingTool.toolCallId, error);
+          throw new Error(refusal.content[0].text);
+        }
+      },
       async execute(toolCallId, args) {
         try {
           const currentEvidence = evidence();

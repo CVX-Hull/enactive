@@ -304,10 +304,24 @@ def test_campaign_rehearsal_uses_private_notes_and_bounded_actor_settlements(tmp
     assert driver['last_actor'] == index[-1]
     if scenario == 'recover':
         assert json.loads((run / index[0]['ref']).read_bytes())['recovery']['successor_index'] == 2
-        assert driver['board_tip'] is None
     else:
-        assert driver['board_tip']['ordinal'] == compiled['actors'] - 1
         assert driver['operation_tail']['op_seq'] == driver['settled_through'] == compiled['actors'] - 1
+    tip = driver['board_tip']
+    ordinal = compiled['actors'] - len(compiled['failActors'])
+    final_actor = run / 'actors' / index[-1]['actor_id']
+    final_state = final_actor / 'working-state-final.json'
+    commit = run / 'working-state-commits' / f'v{ordinal}.json'
+    finish_commit = json.loads(commit.read_bytes())
+    events = [json.loads(line) for line in (final_actor / 'host.jsonl').read_bytes().splitlines()]
+    [finish] = [event for event in events if event['type'] == 'player-finish']
+    [commit_event] = [event for event in events if event['type'] == 'working-state-commit']
+    assert tip == dict(ordinal=ordinal, state_sha256=file_sha256(final_state), commit_sha256=file_sha256(commit))
+    assert finish_commit['ordinal'] == finish_commit['state']['revision'] == commit_event['ordinal'] == ordinal
+    assert finish_commit['cause'] == commit_event['cause'] == 'finish'
+    assert (finish_commit['state_sha256'] == commit_event['state_sha256']
+            == finish['working_state_sha256'] == tip['state_sha256'])
+    assert finish_commit['state'] == json.loads(final_state.read_bytes())
+    assert finish_commit['state']['situation'] == f"Continue from synthetic actor {compiled['actors']}"
     if scenario == 'finish-up':
         control = [json.loads((run / 'actors' / row['actor_id'] / 'control.json').read_bytes()) for row in index]
         assert {row['id'] for row in control} == {driver['finish_up']['finish_up_id']}

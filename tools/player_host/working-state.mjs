@@ -20,9 +20,13 @@ const boundedText = text => nonblank(text) && Buffer.byteLength(text) <= 160;
 const unique = list => new Set(list).size === list.length;
 const has = (object, key) => Object.hasOwn(object, key);
 const refKey = ref => `${ref.kind}:${ref.id}`;
-const fail = (reason = 'invalid-working-state') => { throw new WorkingStateError(reason); };
+const fail = (reason = 'invalid-working-state', diagnostic) => { throw new WorkingStateError(reason, diagnostic); };
 export class WorkingStateError extends Error {
-  constructor(reason) { super(reason); this.reason = reason; }
+  constructor(reason, diagnostic) {
+    super(reason);
+    this.reason = reason;
+    this.diagnostic = diagnostic;
+  }
 }
 
 /** The frozen schema uses this bounded subset of JSON Schema. Keep it as the source of wire field names. */
@@ -101,9 +105,9 @@ export function validateWorkingState(value) {
   const rows = [...state.items, ...state.recent_closed];
   if (!unique(rows.map(row => row.id)) || rows.some(row => ordinal(row.id) >= state.next_id || !boundedText(row.text))
       || state.cut_count > state.revision || Buffer.byteLength(state.situation) > SITUATION_MAX_BYTES
+      || state.recent_closed.some((row, index) => index && row.cut_age < state.recent_closed[index - 1].cut_age)
       || state.items.filter(item => item.status === 'active').length > 1) fail();
   state.items.sort(byOrdinal);
-  state.recent_closed.sort((a, b) => a.cut_age - b.cut_age || byOrdinal(b, a));
   for (const item of state.items) {
     if ([item.recheck_when, item.stop_when].some(value => value !== null && !boundedText(value))
         || !unique(item.refs.map(refKey))) fail();
@@ -310,7 +314,7 @@ export function diffPremiseEvaluations(previous, next) {
     if (!prior) return [];
     const degraded = PREMISES.indexOf(current.status) > PREMISES.indexOf(prior.status);
     const parkedChanged = item.item_status === 'parked' && current.ref.kind !== 'source_id'
-      && (current.status !== prior.status || current.witness_key !== prior.witness_key);
+      && (current.status !== prior.status || (current.ref.track === 'value' && current.witness_key !== prior.witness_key));
     const kind = item.item_status === 'active' && degraded ? 'premise-degraded'
       : parkedChanged ? 'parked-recheck' : null;
     if (!kind) return [];
@@ -324,14 +328,42 @@ export function resumeDegradedNotices(state, evidence) {
     .filter(ref => ref.status !== 'ok').map(ref => ({kind:'resume-degraded', ...ref})));
 }
 
+export function validateUpdatePlanArguments(args) {
+  if (!plainObject(args)) fail('invalid-working-state', 'invalid-arguments');
+  if (!validIntent(args.intent)) fail('invalid-intent', 'invalid-intent');
+  if (typeof args.situation === 'string' && Buffer.byteLength(args.situation) > SITUATION_MAX_BYTES) {
+    fail('invalid-working-state', 'situation-too-long');
+  }
+  if (Array.isArray(args.items)) {
+    if (args.items.length > 6) fail('invalid-working-state', 'too-many-items');
+    if (args.items.filter(item => item?.status === 'active').length > 1) fail('invalid-working-state', 'too-many-active');
+    for (const item of args.items) {
+      if (item?.status === 'parked' && (typeof item.recheck_when !== 'string' || !nonblank(item.recheck_when))) {
+        fail('invalid-working-state', 'missing-recheck-when');
+      }
+      for (const text of [item?.text, item?.recheck_when, item?.stop_when]) {
+        if (typeof text !== 'string') continue;
+        if (!nonblank(text)) fail('invalid-working-state', 'blank-text');
+        if (Buffer.byteLength(text) > 160) fail('invalid-working-state', 'text-too-long');
+      }
+      if (Array.isArray(item?.refs)) {
+        if (item.refs.length > 6) fail('invalid-working-state', 'too-many-refs');
+        if (!unique(item.refs.filter(plainObject).map(refKey))) fail('invalid-working-state', 'duplicate-ref');
+      }
+    }
+  }
+  if (!shape(defs.update_plan_arguments, args)) fail('invalid-working-state', 'invalid-arguments');
+  return args;
+}
+
 export function applyUpdatePlan(current, args, evidence) {
-  validateWorkingStatePayload('update_plan_arguments', args);
-  if (!validIntent(args.intent)) fail('invalid-intent');
+  validateUpdatePlanArguments(args);
   const priorById = new Map(current.items.map(item => [item.id, item]));
   const kept = args.items.flatMap(item => item.id === undefined ? [] : [item.id]);
   const closures = args.closed ?? [];
   const classified = [...kept, ...closures.map(row => row.id)];
-  if (!unique(classified) || classified.some(id => !priorById.has(id))) fail('invalid-plan-item-id');
+  if (!unique(classified)) fail('invalid-plan-item-id', 'duplicate-id');
+  if (classified.some(id => !priorById.has(id))) fail('invalid-plan-item-id', 'unknown-id');
 
   const reaffirmed = (args.reaffirm_refs ?? []).map(ref => `${ref.item_id}:${refKey(ref)}`);
   if (!unique(reaffirmed)) fail('invalid-plan-reaffirmation');

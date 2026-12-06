@@ -22,6 +22,13 @@ from tests.test_trace_projection import record_package
 from tests.test_trace_stores import Run
 
 
+def test_scrub_log_withholds_current_cut_plan_revision():
+    public = dict(type='context-cut', outcome='cut', knowledge_version='v2')
+    event = dict(public, working_state_revision=7, working_state_cut_count=2)
+    [(line, cleaned)] = snapshot._scrub_log([(json.dumps(event) + '\n', event)])
+    assert cleaned == json.loads(line) == public
+
+
 def prepare_actor(run: Run, actor_id: str = 'actor-1', *, operations: int = 6, frames: bool = True) -> Path:
     """The driver's files for one actor, and the host's log naming each operation's result."""
     directory = run.directory/'actors'/actor_id

@@ -130,6 +130,17 @@ if (flags['--pending-control-id'] !== 'none') {
   }
   rl.close();
 }
+function commitLifecycle(cause) {
+  state = prepareLifecycleWorkingState(state, summary);
+  const record = {session, actor, ordinal:state.revision, parent_sha256:tip?.commit_sha256 ?? null,
+    cause, request_id:'request-1', tool_call_id:`fixture-${cause}`,
+    state_sha256:workingStateSha256(state), state};
+  const bytes = serializeWorkingStateCommit(record);
+  persistWorkingStateCommit(commits, state.revision, bytes);
+  tip = {ordinal:state.revision, state_sha256:record.state_sha256, commit_sha256:sha(bytes)};
+  emit('working-state-commit', {cause, request_id:record.request_id, tool_call_id:record.tool_call_id, ...tip});
+}
+
 if (handoff) {
   const op = randomUUID().replaceAll('-', '');
   const response = await fetch(custody.base_url + '/api/tool', {
@@ -140,22 +151,16 @@ if (handoff) {
   const result = await response.json();
   assert.equal(response.status, 200, JSON.stringify(result));
   assert.equal(result.value.operation_id, op);
-  // The lean handoff's summary becomes the carried situation, as the host's lifecycle commit records it.
-  state = prepareLifecycleWorkingState(state, summary);
-  const record = {session, actor, ordinal:state.revision, parent_sha256:tip?.commit_sha256 ?? null,
-    cause:'handoff', request_id:'request-1', tool_call_id:'fixture-handoff',
-    state_sha256:workingStateSha256(state), state};
-  const bytes = serializeWorkingStateCommit(record);
-  persistWorkingStateCommit(commits, state.revision, bytes);
-  tip = {ordinal:state.revision, state_sha256:record.state_sha256, commit_sha256:sha(bytes)};
-  emit('working-state-commit', {cause:record.cause, request_id:record.request_id, tool_call_id:record.tool_call_id, ...tip});
-  emit('handoff', {...result.value.handoff, handoff_id:op, working_state_sha256:record.state_sha256, grants_authority:false});
+  commitLifecycle('handoff');
+  emit('handoff', {...result.value.handoff, handoff_id:op, working_state_sha256:tip.state_sha256, grants_authority:false});
+} else {
+  commitLifecycle('finish');
 }
 await writeFile(flags['--working-state-out'], serializeWorkingState(state));
 const disposition = controlId ? 'external_stop_complete' : 'task_complete';
 if (!handoff) {
-  emit('player-finish', {disposition, control_id:controlId, report:'Synthetic completion',
-    working_state_sha256:workingStateSha256(state)});
+  emit('player-finish', {request_id:'request-1', tool_call_id:'fixture-finish', disposition, control_id:controlId,
+    report:'Synthetic completion', working_state_sha256:tip.state_sha256});
 }
 emit('settled', {ok:true, reason:handoff ? 'handoff' : disposition, requests:1, player_requests:1,
   spent_usd:'0', board_tip:tip, control_id:controlId});

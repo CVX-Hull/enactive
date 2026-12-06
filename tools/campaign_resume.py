@@ -33,8 +33,6 @@ ROOT = Path(__file__).resolve().parents[1]
 SESSIONS = Path('.runtime/computer-sessions')
 FINGERPRINT = 'userdir-fingerprint.json'
 EXPECTED_FINGERPRINT = 'expected-userdir-fingerprint.json'
-WORKING_STATE_PROVENANCE = 'working-state-provenance.json'
-WORKING_STATE_PROVENANCE_SCHEMA = 'player-working-state-provenance/2'
 RETIRED_REFLECTION_FIELDS = frozenset({
     'reflection_requests_used', 'reflection_reported_usd', 'reflection_unpriced_requests',
 })

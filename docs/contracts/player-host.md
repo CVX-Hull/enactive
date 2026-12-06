@@ -182,7 +182,7 @@ admits no successor. The observed subtotal still records only provider charges.
 Every `campaign-run/18` package carries `delivered-knowledge.json` (`delivered-knowledge/6`),
 `source-index.json` (`player-source-index/2`) and `working-state.json` (`player-working-state/2`),
 including empty files of those formats when no prior knowledge, ancestor frames or plan exist.
-`private_files` is a closed manifest map of `knowledge-full.json` and `units.json` hashes; neither private file is given to the host or application. The application requires the delivered file; every caller supplies it, including an explicit empty file when there is no knowledge. The driver copies the exact bytes of `delivered-knowledge.json` and `working-state.json` into the actor's frozen inputs (`player-host-inputs/7`).
+`private_files` is a closed manifest map of `knowledge-full.json` and `units.json` hashes; neither private file is given to the host or application. The application requires the delivered file; every caller supplies it, including an explicit empty file when there is no knowledge. The driver copies the exact bytes of `delivered-knowledge.json` and `working-state.json` into the actor's frozen inputs (`player-host-inputs/8`).
 
 `delivered-knowledge/6` has exactly `schema`, `version`, `commit`, `repository_id`,
 `coverage`, `frame_clocks`, `articles`, `facts`, `history` and `archive`. `commit` is the 40-hexadecimal commit of

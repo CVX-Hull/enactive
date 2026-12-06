@@ -383,22 +383,35 @@ def _ordered_state_fields(value):
 
 
 def _ordinal(identity):
-    return int(identity[1:])
+    suffix = identity[1:]
+    return int(suffix) if len(suffix) <= 16 else MAX_SAFE_INT + 1
+
+
+def _strictly_increasing(values):
+    return all(left < right for left, right in zip(values, values[1:]))
 
 
 def valid_state(state):
-    """A schema-valid `player-working-state/2` in canonical field order that also keeps the bounds the schema states
-    only in characters: UTF-8 byte limits, one active item, distinct allocated IDs and `cut_count <= revision`."""
+    """The persisted host state's canonical field and array order, uniqueness and semantic bounds."""
     if not (STATE_VALIDATOR.is_valid(state) and _ordered_state_fields(state)):
         return False
     rows = (*state['items'], *state['recent_closed'])
     ids = [row['id'] for row in rows]
     texts = [row['text'] for row in rows] + [text for item in state['items'] for text in (item['recheck_when'], item['stop_when'])
                                               if text is not None]
-    return (len(ids) == len(set(ids)) and all(_ordinal(identity) < state['next_id'] for identity in ids)
+    if not (len(ids) == len(set(ids)) and all(_ordinal(identity) < state['next_id'] for identity in ids)
             and state['cut_count'] <= state['revision'] and len(state['situation'].encode()) <= SITUATION_MAX_BYTES
             and sum(item['status'] == 'active' for item in state['items']) <= 1
-            and all(text.strip() and len(text.encode()) <= ITEM_TEXT_MAX_BYTES for text in texts))
+            and all(text.strip() and len(text.encode()) <= ITEM_TEXT_MAX_BYTES for text in texts)):
+        return False
+    if (not _strictly_increasing([_ordinal(item['id']) for item in state['items']])
+            or any(left['cut_age'] > right['cut_age'] for left, right in zip(state['recent_closed'], state['recent_closed'][1:]))):
+        return False
+    return all(
+        _strictly_increasing([(ref['kind'], ref['id']) for ref in item['refs']])
+        and all(_strictly_increasing([reading['id'] for reading in ref['stamp']['readings']])
+                for ref in item['refs'] if 'stamp' in ref)
+        for item in state['items'])
 
 
 def digest(value):
@@ -498,15 +511,21 @@ def state_metadata(state):
         recent_closed_count=len(state['recent_closed']), working_state_sha256=state['working_state_sha256'])
 
 
-def actor_state_input(run_dir, directory, actor, session, manifest_schema):
+def actor_input_bindings(run_dir, directory, actor, session, manifest_schema):
     if manifest_schema != MANIFEST_SCHEMA:
         return None
     parts = ('actors', directory)
     _, frozen = _document(read_rooted(run_dir, *parts, 'frozen.json'))
     if (isinstance(frozen, dict) and (frozen.get('schema'), frozen.get('actor_id'), frozen.get('session'))
             == (CURRENT_INPUTS[0], actor, session)):
-        return working_state_input(run_dir, parts, frozen.get('files'))
+        files = frozen.get('files')
+        return files if isinstance(files, dict) else None
     return None
+
+
+def actor_state_input(run_dir, directory, actor, session, manifest_schema):
+    bindings = actor_input_bindings(run_dir, directory, actor, session, manifest_schema)
+    return working_state_input(run_dir, ('actors', directory), bindings)
 
 
 def actor_working_state(run_dir, directory, actor, session, manifest_schema):
