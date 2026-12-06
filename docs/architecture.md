@@ -16,14 +16,14 @@ versions and failure behavior.
 ```mermaid
 flowchart TB
   accTitle: Current player and mechanical computer custody
-  accDescr: Logical responsibilities, not separate required models. The player keeps the user's ongoing objective, interprets images and chooses basic controls. Hints and knowledge reads go through the composition and MCP tools. Beside play the curator reads bounded snapshots, publishes through a gate and leaves delivered versions and covered prefixes, which the driver hands to the host as live updates and cut coverage. Curated knowledge and player hints are fallible. The test controller and driver keep quotas outside player context and can request bounded finish-up. The supervised gateway carries status, frame and Pause, and an unsupervised viewer only reads. User Pause and hard limits stop input without a model reply. The game determines effects, and no knowledge or claim grants custody.
+  accDescr: Logical responsibilities, not separate required models. The player keeps the user's ongoing objective, interprets images and chooses basic controls. Hints and knowledge reads go through the composition and MCP tools. Beside play the curator reads bounded snapshots, publishes through a gate and leaves delivered versions and covered prefixes, which the driver hands to the host as live updates and cut coverage. Curated knowledge and player hints are fallible. The test controller and driver keep the spend envelope and storage bounds outside player context and can request bounded finish-up. The supervised gateway carries status, frame and Pause, and an unsupervised viewer only reads. User Pause and finish-up stop input without a model reply. The game determines effects, and no knowledge or claim grants custody.
   U["User<br/>Objective and independent Pause"] -->|"Ongoing objective"| P["Designated player in selected host<br/>Interpret pixels and choose actions"]
   U -->|"Watch, Pause with a reason"| Y["Supervised gateway<br/>Status, frame and Pause"]
-  T["Finite test controller and driver<br/>Operator quotas and ending reserves"] -->|"Optional finish-up, live updates,<br/>coverage for context cuts"| P
-  T -->|"Hard limits and owned cleanup"| C
+  T["Test controller and driver<br/>Spend envelope, finish-up and storage bounds"] -->|"Optional finish-up, live updates,<br/>coverage for context cuts"| P
+  T -->|"Finish-up grace and owned cleanup"| C
   P <-->|"Input, player_hint and reads<br/>Results without global countdowns"| A["Composition and MCP tools"]
   P -->|"Direct player_finish claim"| T
-  A <-->|"Same computer port<br/>Original evidence and uncertainty"| C["One mechanical custodian<br/>Original limits and actor capabilities"]
+  A <-->|"Same computer port<br/>Original evidence and uncertainty"| C["One mechanical custodian<br/>Serialized writer and actor capabilities"]
   A -->|"Fallible hints and calls"| J["Public player journal"]
   Y -->|"Permanent stop, independent of writer<br/>Passive reads"| C
   Y -->|"Bounded view reads"| V["Unsupervised read-only viewer<br/>Evaluator and curator views"]
@@ -51,11 +51,11 @@ The text equivalent is below.
 | Responsibility | Owned state and authority | Component |
 | --- | --- | --- |
 | Deciding player / player host | Ongoing user objective, visual interpretation, game choices and fallible claims; direct finish reports, explicit provider/context/tools; the host adopts knowledge updates and applies coverage-gated context cuts between requests | [Player interface](components/player-interface.md) |
-| Finite test controller / driver | Operator-only quotas and ending reserves, external finish-up request, verified succession, adoption of delivered versions and exact owned process cleanup; no game-save guarantee | [Campaign procedure](operations/campaign-run.md) |
+| Test controller / driver | Operator-only spend envelope and finish-up triggers, external finish-up request, verified succession, adoption of delivered versions and exact owned process cleanup; no game-save guarantee | [Campaign procedure](operations/campaign-run.md) |
 | Strategic Board | Host-owned `player-working-state/1` for goal and situation continuity, with bounded optional reflection | [Host contract](contracts/player-host.md#strategic-board) |
 | Player journal and knowledge | Public calls, hints, source provenance and curated delivery; no custody | [Memory and learning](components/player-interface.md#journal-and-knowledge) |
 | Composition service | Connects player proposals to the computer port; retains service requests and context snapshots | [Execution](components/execution.md) |
-| Computer custodian | Exact child/socket/lock handles, serialized operations, original resources and actor capabilities | [Native control](components/native-control.md) |
+| Computer custodian | Exact child/socket/lock handles, serialized operations, the session store and actor capabilities | [Native control](components/native-control.md) |
 | Observer / operator | Supervised control path (status, frame, independent permanent Pause with a recorded reason) and an unsupervised read-only viewer of interpretive evaluation | [Spectator](components/spectator.md) |
 | Historical inspection | Read-only readers in [`harness/historical/`](../harness/historical) use exact indexed versions for sealed-run evaluation and trace projection | [Measurement tools](contracts/measurement-tools.md#trace-projection) |
 | Run evaluator | Interpretive records and metrics from retained evidence with a game binding; never player-visible, gates nothing | [Evaluation contract](contracts/evaluation-record.md) |
@@ -64,7 +64,7 @@ The text equivalent is below.
 
 ## Runtime and state
 
-`tools/campaign_run.py` is the sole finite custodian. It validates a fresh frozen
+`tools/campaign_run.py` is the sole custodian. It validates a fresh frozen
 run package and reserves exclusion before launch. `OwnedTarget` keeps
 exact subprocess handles and passes an inherited shared-lock descriptor and a
 nonblocking Unix socket to the SDL adapter. Native retains the shared lock for
@@ -96,20 +96,20 @@ survives actor turnover and gates a successor before MCP/fetch. Player-facing
 MCP projection excludes global deadline/remaining fields while canonical
 operator records retain them. No game-specific save or Quit step gates stopping.
 
-An optional [finite-test supervisor](operations/campaign-supervision.md) wraps
-the custodian. Nobody is required to watch: run limits and the operator's Pause
-stop a run. Its independent
-guardian owns the custody clock and exact newly launched child groups; a separate gateway
-forwards spectator reads and receiver-verified Pause. It adds no player input
+An optional [test supervisor](operations/campaign-supervision.md) wraps
+the custodian. Nobody is required to watch: an orderly finish-up or the operator's Pause
+stop a run. It owns the loopback spend broker, the lineage launch claim and exact newly
+launched child groups; a separate gateway
+forwards spectator reads and the Pause request. It adds no player input
 producer or native custody. Supervision, host settlement and game outcomes stay
 separate; source fixtures do not qualify actual play or human attention.
 The [process diagram](operations/campaign-supervision.md#process-ownership-and-credentials)
 shows each process group and which processes hold a key.
 
-With `--curator-runner` the guardian also starts an unsupervised
+When the lineage configuration names a curator, the supervisor also starts an unsupervised
 [curator runner](components/curator.md#runner-windows). It reads the live store in one
 bounded transaction under a shared lock, runs sandboxed window sessions and publishes
-through the gate. When the package sets
+through the gate. When the lineage configuration sets
 [`live_knowledge_updates`](operations/campaign-run.md#live-knowledge-updates), on each
 poll the driver adopts the highest newer confirmed version it can verify and publish for
 the application and any successor, and forwards version and coverage lines to the host.
@@ -140,7 +140,7 @@ See [clean-stop Resume](operations/campaign-run.md#clean-stop-resume) and
 ### What happens when the agent acts?
 
 The client assigns an operation ID before HTTP submission. The custodian validates
-the entire basic sequence, reserves original resources and serializes dispatch.
+the entire basic sequence, reserves storage for its capture and serializes dispatch.
 The adapter reports exact delivery and captures actual presented pixels. Keys and
 text have no image-age, equality or game-phase predicate. Pointer actions bind
 mechanical geometry and a source actually issued to that actor. Delivered input
@@ -149,13 +149,13 @@ is not game success.
 ```mermaid
 sequenceDiagram
   accTitle: Current basic input and original collection
-  accDescr: The client assigns an original ID before HTTP submission. One writer validates the complete basic sequence and reserves original capacities. The adapter hands SDL events to the game and captures actual pixels. Delivery is not game success. Unknown or partial input permanently stops further input; collection preserves original IDs without replay. Pause bypasses the writer.
+  accDescr: The client assigns an original ID before HTTP submission. One writer validates the complete basic sequence and reserves storage for its capture. The adapter hands SDL events to the game and captures actual pixels. Delivery is not game success. Unknown or partial input permanently stops further input; collection preserves original IDs without replay. Pause bypasses the writer.
   participant P as Player and client
   participant C as Mechanical custodian
   participant N as SDL adapter
   participant G as Windowed game
   P->>C: Original ID and basic actions
-  C->>C: Validate sequence and reserve original capacities
+  C->>C: Validate sequence and reserve storage
   C->>N: Original native IDs and expiry
   Note over C,N: Keys and text have no image or game-phase gate<br/>Pointer binds issued-source geometry
   N->>G: Bounded SDL event handoff
@@ -182,8 +182,9 @@ the fields.
 
 An optional orderly-stop request offers bounded player-chosen finish-up. Only a
 direct `player_finish` tool invocation settles its report; ordinary narration
-does not. The finite controller forecasts ending capacity before admission and
-retains the admission's stop request across handoff. This opportunity is separate
+does not. The controller retains the session's finish-up request across handoff;
+the first of disk pressure, envelope expiry, the spend reserve, a broker crash, an
+operator request or an experiment stop rule wins durably. This opportunity is separate
 from the immediate mechanical fence below. Neither a report nor stopped input
 certifies persistence, a paused game or normal native exit.
 
@@ -243,7 +244,7 @@ lifecycle transitions. [Host contract](contracts/player-host.md#settlement-and-h
 Handoff persists a canonical bounded context, then seals the actor. A sealed token
 can collect originals and read retained knowledge, but cannot capture anew or
 mutate. Only the driver, after canonical issuance/context verification and actual
-old host/MCP group quiescence, can mint a successor under original limits. It
+old host/MCP group quiescence, can mint a successor under the same lease. It
 requires no save, menu or identity check. [Run procedure](operations/campaign-run.md).
 
 ```mermaid

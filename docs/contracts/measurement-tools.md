@@ -161,15 +161,17 @@ replayed only over a run of its own kind. FILE lies outside RUN.
 The [projector](../../harness/trace/projection.py) writes `trace-projection/4`.
 The manifest lists SHA-256 digests of the projected payload files, the exclusions
 and one entry per session. Each entry has a unique directory `name` and unique
-sealed `session_id`, actor and handoff lists, and nullable `world`, `lineage`
-and `admission` labels.
+sealed `session_id`, actor and handoff lists, nullable `world` and `lineage`
+labels, the `parent_checkpoint_sha256` of the lineage binding, the run-wide `context` axes and
+the `label_check` and `label_error` diagnostics.
 
 Live trace projection (`harness/trace/projection.py`) accepts only current
 `campaign-run/17` manifests and never reads `data/evaluation/archive-sessions.json`.
 It reads `manifest.json` and `watch-start.json` directly, checks both session
 IDs against the store and the manifest bytes against the SHA-256 in the
-`campaign-watch-start/5` record, and supplies `world`, `lineage`, `admission`
-and `context`. A retired manifest or a host trace whose header differs from
+`campaign-watch-start/5` record (which carries no labels of its own), and supplies `world`,
+`lineage`, the parent checkpoint digest and `context` from the manifest's closed
+`labels` (`world`, `lineage`). A retired manifest or a host trace whose header differs from
 `player-host/15` with telemetry version 15 raises `ProjectionError`. The live
 projector accepts only the current journal as an optional store and projects it
 to `journal.json`.
@@ -192,13 +194,15 @@ diagnostics are null on success.
 | Actor inputs and outputs | Prompt, working guide and final report when present, plus allowlisted sealed handoff fields. |
 | Optional store | `journal.json` contains the [public player journal](../components/curator.md#projection-and-evidence-readers). |
 
+A step whose frame the store evicted or lost carries `frame: null` and a `frame_state` of `evicted` or `missing`; its `frame_source` still names the source. Only the public actor files are copied (`prompt.txt` as `received.txt`, `context.txt` as `guide.txt`, `player-final.txt` as `final.txt`). Private Operational Notes text is redacted from player-written prose and fails the guard if it appears in the received prompt, the guide or any other projected plain-text file, and a hit on any custody or route value or key-like string publishes nothing.
+
 Explicit history calls use the [closed telemetry redaction](player-host-telemetry.md#telemetry)
 in the curator journal as well. Live curator staging uses current `campaign-run/17`
 evidence only and is strictly isolated from `harness/historical/` and
 `data/evaluation/archive-sessions.json` under [S-MIGRATION](../standards/migration.md).
 
 The [curator window](../../harness/curator/window.py) exposes the directory name,
-world, lineage, admission and both diagnostics by sealed session ID through
+world, lineage, parent checkpoint, context and both diagnostics by sealed session ID through
 `positions(...).sessions` or `session_labels(manifest)`. A frame position has
 `session`, `actor`, `step` and `order`.
 

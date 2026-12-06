@@ -1,7 +1,7 @@
 ---
 owner: lead
 status: active
-review_trigger: A coding-agent host update, a change to the curator sandbox or proxy, or a new curator host
+review_trigger: A coding-agent host update, a change to the curator sandbox or the spend broker's curator route, or a new curator host
 ---
 
 # Curator hosts under the sandbox
@@ -19,8 +19,9 @@ Run a shadow session with the [shadow-run procedure](curator-shadow-run.md).
 - **Bare mode.** `--bare` skips hooks, plugins, auto-memory, keychain reads and
   CLAUDE.md discovery, and takes its key only from `ANTHROPIC_API_KEY`. Sources: the
   local `--help` and the [headless docs](https://code.claude.com/docs/en/headless).
-- **Proxy.** `ANTHROPIC_BASE_URL` points it at the proxy; the session token goes in
-  `ANTHROPIC_API_KEY` ([gateway docs](https://code.claude.com/docs/en/llm-gateway-connect)).
+- **Broker.** `ANTHROPIC_BASE_URL` points it at a scoped capability URL of the supervisor's loopback
+  [spend broker](../../tools/spend_broker.py), and the capability token goes in
+  `ANTHROPIC_API_KEY`; the broker holds the real key ([gateway docs](https://code.claude.com/docs/en/llm-gateway-connect)).
 - **Memory and network switches.** `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` and
   `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` are documented
   ([memory docs](https://code.claude.com/docs/en/memory)). Under the profile, network
@@ -31,10 +32,10 @@ Run a shadow session with the [shadow-run procedure](curator-shadow-run.md).
 
 **Probe under the profile (no spend).** The manual probe
 [`tests/curator_host_probe.py`](../../tests/curator_host_probe.py) runs the host against a
-local stand-in that answers in the Messages streaming shape. The token counts and price are
-synthetic.
-- **One turn.** It sends one upstream `/v1/messages` streaming request, and the proxy swaps
-  in the key.
+local stand-in that answers in the Messages streaming shape, reached through a real spend broker
+on a scratch envelope. The token counts and price are synthetic.
+- **One turn.** It sends one upstream `/v1/messages` streaming request, and the broker
+  swaps in the key.
 - **Bash tool turn.** The stand-in asks for a command that writes `scratch/`, reads
   `.runtime/credentials.json` and lists `~/../..`; only the write may succeed.
 - **Footprint.** A run leaves no surviving process.
@@ -42,13 +43,13 @@ synthetic.
 The home contents, tool result, time and memory the probe observed are in
 the [one-turn and shell-tool probes](../research-curator-sandbox.md#local-observations).
 
-**What the host sends.** Five beta flags, all dropped by the proxy unless frozen:
+**What the host sends.** Five beta flags, all dropped by the broker unless frozen:
 `claude-code-20250219`, `context-management-2025-06-27`, `effort-2025-11-24`,
 `interleaved-thinking-2025-05-14` and `thinking-token-count-2026-05-13`. It also sends
-a clearing `context_management` field, which the proxy allows.
+a clearing `context_management` field, which the broker allows.
 
 **Allowlist check.** Check a beta flag against the real API before adding it to
-the proxy's frozen allowlist. The check has no recorded run for this host.
+the broker's frozen allowlist. The check has no recorded run for this host.
 
 **Run the probe:**
 
@@ -66,7 +67,7 @@ the proxy's frozen allowlist. The check has no recorded run for this host.
   defines a custom `model_providers.<id>.base_url` and the `memories.*` switches.
 - **Unverified.** Whether `project_doc_max_bytes=0` disables instruction files.
 
-**Status.** It has not been run under the profile, and the proxy has no provider for its
+**Status.** It has not been run under the profile, and the broker has no provider route for its
 model API. Before any spend, a provider for that API is added to
 [`tools/curator_host/providers.py`](../../tools/curator_host/providers.py) with its request
 allowlist checked against a dated source, and the same probe runs with a stand-in of its shape.
@@ -99,22 +100,19 @@ Node tests: `cd tools/curator_host && npm test`.
   and refuses retired `--groom`/`--groom-only` flags; live runs use the
   [live curator runner](campaign-run.md#live-knowledge-updates), and inter-session
   consolidation uses the Sleep runner below.
-- The frozen configuration is `curator-host/2`: model, effort, `service_tier` (`default` or `flex`),
+- The frozen configuration is `curator-host/3`: model, effort, `service_tier` (`default` or `flex`),
   optional `text_only` mode (for interleaved hygiene passes, omitting `view_frame` and using zero
   retries), request and wall limits, and image cap (`max_context_images`, up to `16`, with zero
-  mid-session image eviction). It names no endpoint and holds no key.
+  mid-session image eviction). Its `broker_url` is the loopback capability URL it uses as its only
+  endpoint, and it holds no key.
 - An interleaved hygiene pass clamps its request output limit to
-  `min(host.max_output_tokens, 8,192)`. Its preflight floor is one text-only request at a
-  `32,768`-token prompt bound and that output limit (for example, `$0.08192` on
-  `openai/gpt-6.1-terra` under the frozen `openrouter-prices-2026-11-08.json` rate card at
-  `8,192` output tokens). Its proxy cap is the smallest of `hygiene.pass_cap_usd`, the
-  hygiene share `cap_usd × hygiene.max_spend_share` less hygiene spend so far, the
-  configured `session_cap_usd` when set, and what remains of `cap_usd`. Configurable
-  `hygiene` defaults in `curator-runner-config/4` are
-  `min_windows: 3`, `max_unexamined_steps: 25`, `max_requests: 8`, `wall_seconds: 150`
-  (`120 s` host wall), `pass_cap_usd: "0.30"`, and `max_spend_share: "0.10"`.
-- The host reads `CURATOR_PROXY_URL` (must be `http://127.0.0.1:<port>`) and presents
-  `CURATOR_PROXY_TOKEN` as its API key. Anything else is refused at start.
+  `min(host.max_output_tokens, 8,192)`. It sets no dollar cap: its spend is drawn from the shared
+  rolling `spend-authorization/2` envelope, which the broker holds and settles. Configurable
+  `hygiene` fields in `curator-runner-config/4` are `enabled`, `min_windows: 3`,
+  `max_unexamined_steps: 25`, `max_requests: 8`, `wall_seconds: 150` (`120 s` host wall) and
+  `max_consecutive_failures: 2`, the defaults of `HygieneSettings` in `harness/curator/runner.py`.
+- The host reads its `broker_url` (must be `http://127.0.0.1:<port>/cap/<64 hex>`) from its frozen
+  configuration and an `actor_id`. Anything else is refused at start, and telemetry never carries the URL.
 - The tools are `list_dir`, `read_file`, `view_frame`, `write_file` (only `submissions/`,
   `drafts/`, `scratch/`; no `..`, absolute path or link), `run_workbench` and `finish`.
   The sandbox enforces the same limits, so the host's refusals are a courtesy to the model.
@@ -123,9 +121,10 @@ Node tests: `cd tools/curator_host && npm test`.
 - A pre-header transport failure or HTTP 502/503/504 gets at most one retry after one
   second. HTTP 429 gets that same single retry only with a valid `Retry-After` of at
   most 60 seconds (seconds or a canonical HTTP date), unless `x-should-retry: false` suppresses
-  it. A proxy budget refusal without that header stays terminal. The pinned SDK owns
-  the cancellable wait; both attempts and backoff share the original request, wall
-  and proxy ceilings. No resources are renewed. OpenRouter documents the
+  it. A broker refusal (`X-Enactive-Broker-Refusal`) is classified before any retry, emitted as
+  `broker-refusal` telemetry and never retried. The pinned SDK owns
+  the cancellable wait; both attempts and backoff share the original request and wall
+  limits. No resources are renewed. OpenRouter documents the
   [server retry instruction](https://openrouter.ai/docs/api_reference/errors-and-debugging#retry-after-header).
 - Telemetry is JSON lines on stdout: `host-start`, `request-start`, `request-end` (tokens, cached,
   reasoning and the provider's reported `cost`), `tool-call` (name, ok, duration, bytes) and
@@ -139,53 +138,37 @@ Node tests: `cd tools/curator_host && npm test`.
   76 if capacity is still unavailable. Live ingestion may retry one HTTP 200 Flex SSE
   rate limit per session when it is the first data event and precedes any model output.
   The live launcher enables this through `CURATOR_LIVE_INGESTION`. The retry replays
-  the same body after a cancellable 5–10 second jittered wait, with the original wall,
-  request and proxy limits. An upstream `x-should-retry: false`, a local spend refusal,
+  the same body after a cancellable 5–10 second jittered wait, with the original wall
+  and request limits. An upstream `x-should-retry: false`, a local spend refusal,
   or insufficient time or request headroom precludes retry. Text-only hygiene retains
-  zero retries. The proxy records only an allowlisted OpenRouter `error_type` and
-  integer error code in the ledger, when available ([documented envelope](https://github.com/OpenRouterTeam/docs/blob/main/api_reference/errors-and-debugging.mdx)).
+  zero retries. The broker records only a safe, allowlisted OpenRouter `error_type` and
+  integer error code in the hold's diagnostic, when available ([documented envelope](https://github.com/OpenRouterTeam/docs/blob/main/api_reference/errors-and-debugging.mdx)).
   The first bounded `gen-` reference in streamed metadata is retained once per request as
   `provider-generation` for [read-only billing lookup](https://openrouter.ai/docs/api/api-reference/generations/get-generation),
   even if usage is lost later. The reference is private run metadata, not reported cost or
   proof of billing settlement; a failure before it arrives can still lack a lookup reference.
   Telemetry never carries the token or a header.
 
-**Proxy accounting.**
-- **Shutdown and uncertain accounting.** Preparation precedes listener startup; a `finally`
-  closes the proxy after execution or interruption. Closing admission is distinct from
-  an incident revocation. Shutdown waits at most five seconds for admitted requests to
-  settle **and append their ledger receipts**, then writes `proxy-close.json`
-  (`curator-proxy-close/1`) beside the session summary, including on an execution interrupt.
-  It records `settled`, outstanding request count/reserved dollars, a spent snapshot,
-  real revocation/breaches and any receipt failure. A missing receipt cannot certify settlement.
-  The runner stops on incomplete accounting even after a clean host exit. The real session
-  manifest is not rewritten to manufacture an abort. `cost_usd` is nonfinal when `settled`
-  is false; reconcile the original ledger and explicit reserved exposure before another
-  owner decision. Later settlement never renews the stopped run. Older frozen records
-  have their original assurance; missing shutdown metadata is not retroactive success.
-- **Refused requests.** An HTTP error response read to completion without usage,
-  with clean transport and accounting, is trusted to be unbilled and releases its
-  reservation. The ledger row has `provider_refused` true and `charged` zero. An error
-  status with readable usage is charged what it reports. An HTTP 200 without usage
-  keeps its reservation and revokes the session unless the response qualifies for
-  release under the capped Flex rate-limit conditions in **SSE capacity settlement**
-  below. An HTTP 200 with invalid usage or cost, a cut stream, a timeout and a transport
-  failure keep the whole reservation.
-- **Malformed and oversized responses.** Invalid containers, numeric parsing or unrepresentable
-  charges retain a conservative reservation and fail closed. Accounting arithmetic is
-  validated before a reservation is released. Token fallback requires complete nonnegative
-  integer counts; a present malformed charge cannot silently become absent or zero. BYOK
-  charges require both the provider component and the routing fee. Ledger serialization
-  uses a separate lock so a blocked disk write cannot hold admission open or defeat the
-  accounting shutdown timeout. An interrupted upstream HTTP 200 keeps its
-  actual status. The response accounting buffer is capped at 32 MiB; exceeding it aborts
-  reading and keeps the reservation. A bounded shutdown does not cancel remote billing or
-  prove every upstream handler finished. Hard termination or failed disk writes can still
-  leave unknown exposure; preserve it rather than infer a final invoice.
-- **Client disconnects.** A reset on an idle keep-alive connection ends that handler quietly.
-  Active request/accounting errors remain visible. If response headers cannot reach a client
-  that has gone, the proxy still drains upstream within its existing limits and settles usage;
-  it does not replace available usage with a reservation merely because header delivery failed.
+**Broker accounting.** The supervisor-owned broker is the only place a curator request is held and
+settled, and its accounting lives in the envelope ledger, not in a per-session shutdown record.
+- **Hold and settle.** Every request takes a hold from the shared envelope first and settles it
+  best-effort: the provider's exact reported cost, else a token estimate (`missing_usage` with
+  `estimated-from-tokens`), else a zero `missing_usage` row with a `no-usage` diagnostic. A request
+  without usage never revokes the envelope or blocks later requests. A hold that never settles
+  (a crashed broker or dropped stream) is freed by `tools.spend_authorization recover`, which leaves
+  the envelope in force.
+- **Refusals.** A broker refusal returns an `X-Enactive-Broker-Refusal` code (for example
+  `reserve-protected`, `spend-reserve-reached`, `broker-revoked`, `rate-breaker-open` or `concurrency-limit`). The host stops on
+  a terminal refusal and the runner treats `rate-breaker-open` and `concurrency-limit` as transient.
+  A persisted route/lane breaker opens after three failures in five minutes.
+- **Bounds.** A request body is at most 8 MiB (`MAX_BODY`), the response accounting buffer is capped
+  at 32 MiB (`MAX_RESPONSE`), and the broker's output-token and upstream deadlines apply. Exceeding
+  the response buffer aborts the request.
+- **Client disconnects.** A client disconnect or Pause closes the upstream immediately and settles
+  from the usage received. A bounded shutdown does not cancel remote billing or prove every upstream
+  handler finished, so unknown exposure is preserved in the ledger rather than inferred from an invoice.
+- **Runner stop.** The live runner's hard stop reasons keep their earlier names (`proxy-revoked`,
+  `spend-reservation-refused`, `proxy-unsettled`, `cleanup-unconfirmed`); its status file records the one that fired.
 
 **Two arms; each session pins one provider route with no fallback.**
 
@@ -200,7 +183,7 @@ Default reservation and fallback prices are in [`data/curator/openrouter-prices-
 The `terra` (`flex`) rates listed above come from OpenRouter's public
 [`openai/gpt-6.1-terra` endpoints card](https://openrouter.ai/api/v1/models/openai/gpt-6.1-terra/endpoints)
 (queried 27 November 2026). The loader validates finite, nonnegative decimal-string rates and keeps
-the base rates and any recorded `long_prompt` tier separately. The proxy reserves conservatively at
+the base rates and any recorded `long_prompt` tier separately. The broker reserves conservatively at
 the `default` price file's highest tier reachable by the request's prompt-token bound (on Terra:
 `$1 / $5 / $0.05 / $1.25` per MTok below `272,000` tokens, and `$2 / $7.50 / $0.10 / $2.50` per
 MTok at or above `272,000` tokens), and missing-cost fallback uses the tier matching the response's
@@ -219,11 +202,11 @@ appended messages. A tool result can therefore push one request beyond that pres
 that tier; the preset is not a hard pre-request token limit. The price file's `long_prompt_note`
 states the same beside the rates.
 
-**What differs from the actor's route.** The proxy forwards a fixed field list, so the curator's
-route sets `maxTokensField: max_completion_tokens` (the actor uses `max_tokens`); the curator proxy
+**What differs from the actor's route.** The broker forwards a fixed field list, so the curator's
+route sets `maxTokensField: max_completion_tokens` (the actor uses `max_tokens`); the curator route
 refuses `max_tokens`. The curator explicitly requests its configured `service_tier` (`default` or
 `flex`) via the pinned SDK's `onPayload` hook, records `requested_service_tier` at host start and
-`applied_service_tier` per response, and its proxy refuses an omitted or unlisted tier (default
+`applied_service_tier` per response, and the broker refuses an omitted or unlisted tier (default
 upstream timeout `>= 960 s` accommodates `flex` queueing; upstream `flex` `429` capacity responses
 yield exit code `76` for runner backoff). OpenRouter can fill an omitted tier from a
 [workspace default](https://openrouter.ai/docs/guides/features/service-tiers#workspace-default-service-tier),
@@ -231,7 +214,7 @@ so a request that omitted the tier does not establish its applied tier. Requests
 recorded without the explicit tier retain their original provenance
 ([recovery amendment of the curator memory study](../design/curator-memory-study-protocol-revised.md#owner-gated-robustness-recovery-amendment)),
 and scientific use requires an approved runtime freeze that includes the explicit tier.
-Nothing else Pi sends may be refused: the proxy allowlist and the ledger's refusal count are the check
+Nothing else Pi sends may be refused: the broker allowlist and the ledger's refusal records are the check
 (the [#454 record](../acceptance/2026-11-08-curator-shadow-454.md#isolation) holds the runs' result).
 
 **Live route escalation.** A fresh session uses `curator-runner-config/4`, with
@@ -243,20 +226,12 @@ default and maximum 2 and 600). Each escalated session freezes the arm's
 `default` route. This includes eligible interleaved hygiene.
 [Live runner configuration](../contracts/curator.md#live-runner-configuration)
 
-**SSE capacity settlement.** The proxy releases a reservation only for an
-identity-encoded HTTP 200 SSE response that reaches EOF with clean accounting
-and transport, has no breach or non-null usage, and answers a `flex` request.
-The first and only JSON data event must be a typed rate limit. It can carry an
-integer code `429` or `metadata.error_type: "rate_limit_exceeded"`. The event
-must have no `choices`, `delta`, `content`, `tool_calls` or applied or response
-tier fields. Any other data event besides the optional `[DONE]` prevents
-release. The ledger records `provider_refused: true`, `charged: "0"` and
-`usage_missing: true` on release. An existing revocation stays latched.
-At most two such responses release per proxy session and 12 per live admission
-across ingestion and hygiene. On restart, the runner recovers the count from
-complete ledgers and counts both possible releases for an uncertain session.
-Missing any precondition or exhausting either allowance retains the full
-reservation, with any larger known charge still counted as a breach
+**Flex capacity deferral.** The host, not the broker, recognizes a Flex capacity limit: an HTTP 200 SSE
+response whose first and only data event is a typed rate limit (integer code `429` or
+`metadata.error_type: "rate_limit_exceeded"`) with no choices, delta, content or tool calls ends the
+session with `flex-capacity-deferred` and exit code `76`. The broker settles that response like any
+other, by its reported usage or a diagnosed `missing_usage` row; there is no reservation release, no
+per-session or per-admission release allowance and no ledger-recovered count
 ([R-OVERSPEND](../risks.md#operating-risks)).
 
 **Tool roots.** Node is a Homebrew build linked against about twenty kegs through
@@ -269,7 +244,7 @@ report, providers and any `__pycache__` beside them are not readable by the cura
 is the only Python file the sandbox's own argv runs. Two facts about running node under the
 profile:
 - **`OPENSSL_CONF=/dev/null`.** Node reads `/opt/homebrew/etc/openssl@4/openssl.cnf` at start and
-  aborts when the profile refuses it. The host speaks plain http to the loopback proxy, so no
+  aborts when the profile refuses it. The host speaks plain http to the loopback broker, so no
   configuration is needed.
 - **`launch.py`.** Node aborts at start when its standard output is a file the profile does not
   let it read (it calls `fstat` on descriptors 0 to 2, and the session record's `host-output.log`
@@ -282,12 +257,12 @@ is recorded; it leaves no surviving process. The check is the escape suite
 (`tests/curator_adversary.py` through `tests/test_curator_sandbox.py`) run with these roots in
 the layout; the [#454 record](../acceptance/2026-11-08-curator-shadow-454.md#isolation) holds its last result.
 
-**Image cap, byte budget and cache stability.** The proxy counts each inline image as a bounded
+**Image cap, byte budget and cache stability.** The broker counts each inline image as a bounded
 number of input tokens (`IMAGE_TOKENS`), not its base64 bytes, at the arm's highest reachable input
 price, and uses strict prefix-suffix reservation whenever request headers and prior messages match
 the last settled request byte for byte (falling back to the full bound on any precondition miss).
 The host enforces a hard per-session cap of `--max-context-images` (default `16`) and a pre-append
-serialized request-body guard (`REQUEST_BODY_BUDGET_BYTES = 7,500,000`, below the proxy's 8 MiB
+serialized request-body guard (`REQUEST_BODY_BUDGET_BYTES = 7,500,000`, below the broker's 8 MiB
 `MAX_BODY`), plus exact pixel-hash duplicate short-circuiting. Mid-session image eviction is
 removed: once the image or byte cap is reached, additional `view_frame` requests return text-only
 pointers so earlier images and the prompt-cache prefix stay byte-for-byte intact.
@@ -300,13 +275,13 @@ pointers so earlier images and the prompt-cache prefix stay byte-for-byte intact
 - **Body size.** The largest of the 1,932 frames in the sealed `397-seven-day` study (the
   [#397 lineage](../acceptance/2026-11-07-seven-day-397.md)) is 322,175 bytes, or 429,568 as
   base64, a design input. Sixteen such frames stay under the `7,500,000`-byte pre-append guard and
-  the proxy's 8 MiB request limit (`MAX_BODY`).
+  the broker's 8 MiB request limit (`MAX_BODY`).
 
 **Cache stability.** A prompt cache only helps when each request extends the last
 byte for byte, so:
-- **Affinity.** The proxy generates one affinity value per proxy, that is per session, and sets it
-  as `x-session-id` on every OpenRouter request. It is independent of the session token, the host's
-  own header is never forwarded, and the ledger holds only a short SHA-256 of it (`affinity_sha256`).
+- **Affinity.** The broker derives one affinity value per session and lane (`session_affinity` in
+  `tools/spend_broker.py`) and sets it on every request to a provider that has an affinity header. It is
+  independent of the capability token, and the host's own header is never forwarded.
 - **Budget note.** Each request ends with a new budget note.
   - **Kept in place.** Earlier notes stay in the history, unchanged, where they were first sent. A
     retry resends the same body below the note step, so it adds no note. Each request therefore
@@ -321,7 +296,7 @@ byte for byte, so:
 - **Proof.** All checks run with no provider call.
   - **Host tests.** The request-serialization tests in `tools/curator_host/test/host.test.mjs` check
     the prefix (notes included), the latest note and eviction.
-  - **Proxy test.** `tests/test_curator_openrouter.py` checks the affinity header the proxy sets.
+  - **Broker test.** `tests/test_curator_openrouter.py` checks the affinity header the broker sets.
 - **Note size.** Each note is about 40–80 tokens, so 120 requests add up to about 10k tokens,
   about 4% of the window, most of it read from the cache
   ([#489 record](../acceptance/2026-11-08-context-stability-489.md)).
@@ -441,7 +416,7 @@ budget boundaries, offline Wake Error Token Density unique joins and incomplete-
 suppression, deterministic paired probes (including Wave 6 step-153), bounded rejection
 ledgers, and loopback `lane: "sleep"` spend settlement at `$0`.
 `tests/test_curator_host.py`, `tests/test_curator_runner.py`, and
-`tests/test_wave4c_combined_rehearsal.py` cover the real Node host, proxy, gate, live
+`tests/test_wave4c_combined_rehearsal.py` cover the real Node host, broker, gate, live
 interleaved `hygiene`, Seatbelt sandbox, and `sleep-consolidation/2` → `spectator-view/8`
 projection using loopback fixtures and no real credentials. Native host unit tests run
 with `npm test` in `tools/curator_host`. No paid run or store-size measurement is implied.
