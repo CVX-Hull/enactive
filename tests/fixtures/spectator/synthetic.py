@@ -346,7 +346,7 @@ def host_telemetry(steps: list[dict]) -> dict:
     latest = applied[-1]
     delivered = [v for seq, v in ((2, 'v1'), (60, 'v2'), (170, 'v6')) if seq <= last]
     total = f'{float(spent(steps)) + .02:.4f}'
-    return dict(telemetry_version=14, reflection_requests=2, reported_cost_usd=total, spent_usd=total,
+    return dict(telemetry_version=15, reflection_requests=2, reported_cost_usd=total, spent_usd=total,
         player_reported_cost_usd=spent(steps), reflection_reported_cost_usd='0.0200',
         player_requests=last, unpriced_requests=1, unpriced_player_requests=0, unpriced_reflection_requests=1,
         spend_complete=False, response_by_endpoint={'endpoint-a': last - 4, 'endpoint-b': 4},

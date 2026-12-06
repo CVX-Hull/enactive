@@ -1111,6 +1111,101 @@ test('recorded viewer opens Watch and follows findings without a control path', 
   } finally { await page.close(); await fx.viewer('up'); }
 });
 
+test('Watch and the Step Inspector recognize working-state telemetry without a summary board', {timeout: 30000}, async () => {
+  const page = await openPage('about:blank', {width: 1440});
+  try {
+    await page.setRequestInterception(true);
+    page.on('request', async request => {
+      if (new URL(request.url()).pathname !== `/api/view/run/${S.SESSIONS.ceil09}/summary`) return request.continue();
+      const body = await (await fetch(request.url())).json();
+      body.working_state = null;
+      body.host_telemetry.telemetry_version = 15;
+      return request.respond({status: 200, contentType: 'application/json', body: JSON.stringify(body)});
+    });
+    await page.goto(`${fx.url}#watch?run=ceil09`, {waitUntil: 'load'});
+    await S.ready(page);
+    await click(page, '#story .card.step .inspect');
+    await S.until(page, () => document.querySelector('#inspector h2'));
+    const supported = await page.evaluate(async () => {
+      const {hasWorkingState} = await import('/app/continuity.js');
+      return [15, 14, 13, undefined, '15'].map(telemetry_version => hasWorkingState({host_telemetry: {telemetry_version}}));
+    });
+    assert.deepEqual(supported, [true, false, false, false, false]);
+    assert.ok(await page.$('#working-state-dock'));
+    assert.ok(await page.$('#inspect-working-state'));
+    assert.deepEqual(page.problems, []);
+  } finally { await page.close(); }
+});
+
+test('All runs: current lineages group by world and lineage without fabricated order', {timeout: 30000}, async () => {
+  const page = await openPage('about:blank', {width: 1440});
+  try {
+    const catalog = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures/spectator/runs.json'), 'utf8'));
+    const c9 = catalog.items.find(r => r.run === 'ceil09');
+    const c7 = catalog.items.find(r => r.run === 'ceil07');
+    const c8 = catalog.items.find(r => r.run === 'ceil08');
+    const a1 = catalog.items.find(r => r.run === 'aidC1');
+    const a2 = catalog.items.find(r => r.run === 'aidC2');
+    catalog.items = [
+      {...c9, run: 'canal', labels: {world: 'world-alpha', lineage: 'shared-line'}, versions: {...c9.versions, created_wall: 100}},
+      {...c7, run: 'bridge', labels: {world: 'world-alpha', lineage: 'shared-line'}, versions: {...c7.versions, created_wall: 300}},
+      {...c8, run: 'market', labels: {world: 'world-beta', lineage: 'shared-line'}, versions: {...c8.versions, created_wall: 200}},
+      {...a1, run: 'ridge', labels: {world: 'north-east', lineage: 'two'}, versions: {...a1.versions, created_wall: 400}},
+      {...a2, run: 'shore', labels: {world: 'north', lineage: 'east-two'}, versions: {...a2.versions, created_wall: 500}},
+    ];
+    await page.setRequestInterception(true);
+    page.on('request', request => new URL(request.url()).pathname === '/api/view/runs'
+      ? request.respond({status: 200, contentType: 'application/json', body: JSON.stringify(catalog)}) : request.continue());
+    await page.goto(`${fx.url}#runs/lineage`, {waitUntil: 'load'});
+    const alpha = '[data-lineage="shared-line"][data-world="world-alpha"]';
+    const beta = '[data-lineage="shared-line"][data-world="world-beta"]';
+    const northEast = '[data-lineage="two"][data-world="north-east"]';
+    const north = '[data-lineage="east-two"][data-world="north"]';
+    await S.until(page, selector => document.querySelector(selector), alpha);
+    assert.ok(await page.$(beta), 'separate worlds with the same lineage name render separately');
+    assert.ok(await page.$(northEast) && await page.$(north), 'hyphen-ambiguous world/lineage pairs render separately');
+    const ids = await page.$$eval('.lineage details[id]', nodes => nodes.map(n => n.id));
+    assert.equal(new Set(ids).size, 4, 'every distinct (world, lineage) group renders a unique disclosure ID');
+    assert.equal(await flat(page, alpha), 'bridge canal');
+    assert.equal(await flat(page, beta), 'market');
+    assert.equal(await page.$$eval(`${alpha} .arrow`, arrows => arrows.length), 0);
+    assert.match(await flat(page, `.lineage:has(${alpha})`), /Lineage shared-line world-alpha · 2 runs · one live .*Cumulative game hours 2\.72/);
+    assert.match(await flat(page, `.lineage:has(${beta})`), /Lineage shared-line world-beta · 1 run/);
+    const details = `.lineage:has(${alpha}) details`;
+    await click(page, `${details} > summary`);
+    await S.until(page, selector => document.querySelectorAll(`${selector} tbody button.link`).length === 2, details);
+    assert.equal(await text(page, `${details} thead th:first-child`), 'Run');
+    assert.deepEqual(await page.$$eval(`${details} tbody button.link`, buttons => buttons.map(b => b.textContent)),
+      ['bridge', 'canal']);
+    assert.deepEqual(await page.$$eval(`${details} tbody tr td:nth-child(4)`, cells => cells.map(c => c.textContent)),
+      ['—', '—']);
+    const mixedOrder = await page.evaluate(async () => {
+      const {compareLineageRuns, disclosureId} = await import('/app/allruns.js');
+      const a = {run: 'a', session: 's1', labels: {admission: 2}, versions: {created_wall: 100}};
+      const b = {run: 'b', session: 's2', labels: {}, versions: {created_wall: 200}};
+      const c = {run: 'c', session: 's3', labels: {admission: 1}, versions: {created_wall: 300}};
+      const tieRuns = [
+        {run: 'same', session: 's2', labels: {}, versions: {created_wall: 1}},
+        {run: 'same', session: 's1', labels: {}, versions: {created_wall: 3}},
+        {run: 'alpha', session: 's9', labels: {}, versions: {created_wall: 2}},
+      ];
+      const collidingIds = [
+        disclosureId('north-east', 'two'), disclosureId('north', 'east-two'),
+        disclosureId(null, 'w--north--east_2d_two'), disclosureId('a.b', 'c'), disclosureId('a_b', 'c'),
+      ];
+      return {
+        orders: [[c, b, a], [a, c, b], [b, a, c]].map(list => [...list].sort(compareLineageRuns).map(r => r.run)),
+        ties: [...tieRuns].sort(compareLineageRuns).map(r => `${r.run}:${r.session}`),
+        uniqueIds: new Set(collidingIds).size === collidingIds.length,
+      };
+    });
+    assert.deepEqual(mixedOrder.orders, [['c', 'a', 'b'], ['c', 'a', 'b'], ['c', 'a', 'b']]);
+    assert.deepEqual(mixedOrder.ties, ['alpha:s9', 'same:s1', 'same:s2']);
+    assert.equal(mixedOrder.uniqueIds, true);
+    assert.deepEqual(page.problems, []);
+  } finally { await page.close(); }
+});
+
 test('All runs: the lineage, its admissions read on request, and the stores the viewer skipped', {timeout: 45000}, async () => {
   const page = await openPage(`${fx.url}#runs/lineage`, {width: 1440});
   try {
