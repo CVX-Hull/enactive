@@ -551,7 +551,7 @@ def analyze_trace(path: Path, tokenizers=None, *, historical=False) -> dict:
                 if isinstance(identity, str):
                     notices.add(identity)
                     if isinstance(kinds, list):
-                        tail_notices[identity] = [kind for kind in kinds if kind in ("context-capacity", "host-timeout", "spend-limit")]
+                        tail_notices[identity] = [kind for kind in kinds if kind in ("context-capacity", "spend-limit")]
             elif kind == "context-cut":
                 outcome = event.get("outcome")
                 if outcome == "cut":

@@ -2196,7 +2196,7 @@ def test_current_cut_reserve_and_tail_notice_telemetry(tmp_path, monkeypatch):
     run.host[next_actor].append(run.event(next_actor, 'broker-refusal', wall + 1,
         actor_id=next_actor, code='spend-reserve-reached', purpose='player', request_id='request-2', status=402))
     run.host[next_actor].append(run.event(next_actor, 'tail-notice', wall + 1, request_id='request-2',
-        kinds=['host-timeout', 'spend-limit'], tokens=22))
+        kinds=['context-capacity', 'spend-limit'], tokens=22))
     run.finish()
     evaluate(directory, FakeBinding(), tmp_path / 'root', created_wall=1.0)
     client = TestClient(create_app(Catalog(tmp_path / 'root', (directory.parent,), data_dir=data_directory(tmp_path))))
@@ -2207,7 +2207,7 @@ def test_current_cut_reserve_and_tail_notice_telemetry(tmp_path, monkeypatch):
     assert tuple(cuts['latest'][field] for field in fields) == expected[-1]
     latest = dict(actor=next_actor, actor_id=next_actor, request_id='request-2', status=402)
     assert host['spend_reserve_reached'] == dict(count=2, latest=dict(latest, wall_time=wall + 1))
-    notices = dict(count=2, by_kind={'context-capacity': 2, 'host-timeout': 1, 'spend-limit': 2, 'orderly_stop': 0})
+    notices = dict(count=2, by_kind={'context-capacity': 3, 'spend-limit': 2, 'orderly_stop': 0})
     assert host['tail_notices'] == notices
 
     feed = [row for row in client.get(f'{url}/feed').json()['items'] if row['entry_kind'] == 'context_cut']
@@ -2233,7 +2233,7 @@ def test_telemetry_without_a_trace_or_curator_is_the_record_alone(archive):
     body = client.get('/api/view/run/base2/telemetry').json()
     assert body['source'] == 'evaluation_record' and body['requests'] and body['cuts'] == [] and body['response_by_endpoint'] == {}
     assert body['spend_reserve_reached'] == [] and body['spend_reserve_reached_omitted'] == 0
-    assert body['tail_notices'] == dict(count=0, by_kind={'context-capacity': 0, 'host-timeout': 0, 'spend-limit': 0, 'orderly_stop': 0})
+    assert body['tail_notices'] == dict(count=0, by_kind={'context-capacity': 0, 'spend-limit': 0, 'orderly_stop': 0})
     assert all(r['reported_cost_usd'] is None and r['reported_provider'] is None for r in body['requests'])
     assert body['spend']['player_reported_usd'] is None and body['spend']['spend_complete'] is None and body['spend']['curator_spent_usd'] is None
 

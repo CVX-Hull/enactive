@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { tmpdir } from 'node:os';
+import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { McpClient } from '@earendil-works/pi-mcp';
@@ -187,4 +190,83 @@ test('control during transport backoff supersedes only the unsent retry', async 
   assert.deepEqual(events.filter(event => event.type === 'response-complete').map(event => event.request_id),
     ['request-1', 'request-2']);
   assert.equal(events.some(event => event.type === 'provider-retry' && event.stage === 'started'), false);
+});
+
+// Production-capture compound-state matrix: the real player guide and the real tool schemas (dumped from
+// harness/player_tools.py) drive the host; only the MCP transport and the provider are stubbed.
+const repoRoot = fileURLToPath(new URL('../../..', import.meta.url));
+const realTools = () => Object.entries(JSON.parse(execFileSync(resolve(python),['-c',
+  'import json;from harness.player_tools import tool_specs as t;print(json.dumps({k:[v[0],v[1]] for k,v in t().items()}))'],
+  {cwd:repoRoot,encoding:'utf8'}))).map(([name,[description,inputSchema]])=>({name,description,inputSchema}));
+const uncertainInput = {content:[{type:'text',text:'partial'}],structuredContent:{schema:'player-computer-operation/2',kind:'input',
+  status:'partial',actor_id:stopCommand.actor_id,session:stopCommand.session,operation_id:'1'.repeat(32)}};
+const retired = /host-timeout|final actor|Save & Quit|Save\/Quit|spend-reserve-reached/;
+async function production(t,sequence,{configuration=route(),onEvent}={}) {
+  const defs=realTools(),dispatched=[];
+  t.mock.method(McpClient.prototype,'connect',async()=>{});
+  t.mock.method(McpClient.prototype,'close',async()=>{});
+  t.mock.method(McpClient.prototype,'listTools',async()=>defs);
+  t.mock.method(McpClient.prototype,'callTool',async name=>{
+    dispatched.push(name);
+    if(name==='computer_input')return uncertainInput;
+    return {content:[{type:'text',text:`${name} ok`}]};
+  });
+  const control=new PassThrough(),events=[],payloads=[];let index=0;
+  const result=await runHost({knowledge:emptyKnowledge(),session:stopCommand.session,actorId:stopCommand.actor_id,pendingControlId:null,control,
+    configuration,context:await readFile(resolve(repoRoot,'docs/player-guide.md'),'utf8'),prompt:'Offline mission',model:model.id,effort:'off',
+    mcpConfig:{command:resolve(python),args:[],cwd:tmpdir(),enabled:true,required:true,enabled_tools:defs.map(def=>def.name),startup_timeout_sec:2,tool_timeout_sec:2},
+    fetch:async(_url,init)=>{payloads.push(JSON.parse(init.body));return sequence[index++];},
+    onEvent:event=>{events.push(event);onEvent?.(event,control);}});
+  return {result,events,payloads,dispatched};
+}
+const send = control => control.write(JSON.stringify(stopCommand)+'\n');
+const refusals = events => events.filter(event=>event.type==='tool-refused').map(event=>[event.tool,event.reason]);
+const finishStop = () => reply(null,[['player_finish',finishArgs('external_stop_complete',stopCommand.id)]]);
+
+test('production prompt and stop notices carry one obligation and no retired wording',async t=>{
+  const {result,payloads}=await production(t,[finishStop()],{onEvent:(event,control)=>{if(event.type==='mcp-connected')send(control);}});
+  assert.equal(result.reason,'external_stop_complete');
+  const text=JSON.stringify(payloads[0]);
+  assert.doesNotMatch(text,retired);
+  assert.match(text,/untrusted screen data/);
+  assert.match(text,/ending actions when authority and time permit/);
+  assert.match(text,/Ordinary tools remain available unless another active gate bars them/);
+  assert.doesNotMatch(text,/does not require Save/);
+});
+test('stop (a): an unsent multi-call batch is refused without claiming only one call',async t=>{
+  const {events,payloads,dispatched}=await production(t,[
+    reply(null,[['computer_observe',{}],['computer_observe',{}],['player_handoff',handoffArgs]]),finishStop()],{onEvent:(event,control)=>{
+    if(event.type==='tool-start')send(control);}});
+  assert.deepEqual(dispatched,['computer_observe']);
+  assert.deepEqual(refusals(events),[['computer_observe','orderly-stop'],['player_handoff','orderly-stop']]);
+  const second=JSON.stringify(payloads[1].messages);
+  assert.match(second,/other unsent calls from the same batch may be refused too/);
+  assert.doesNotMatch(second,/\bonly\b.*this call/i);
+});
+test('stop (b): an uncertain input barrier is reported before the stop refusal and never promises open tools',async t=>{
+  const {events,payloads,dispatched}=await production(t,[
+    reply(null,[['computer_input',{actions:[{type:'key',key:'ESC',modifiers:[]}]}],['computer_observe',{}],['player_handoff',handoffArgs]]),
+    reply(null,[['computer_result',{operation_id:'1'.repeat(32)}]]),finishStop()],{onEvent:(event,control)=>{
+    if(event.type==='tool-result'&&event.tool==='computer_input')send(control);}});
+  assert.deepEqual(dispatched,['computer_input','computer_result']);
+  assert.deepEqual(refusals(events),[['computer_observe','uncertain-input'],['player_handoff','uncertain-input']]);
+  const refused=payloads[1].messages.filter(message=>message.role==='tool').map(message=>JSON.stringify(message.content)).join('\n');
+  assert.match(refused,/Collect it with computer_result/);
+  assert.doesNotMatch(refused,/Ordinary tools remain available/);
+});
+test('stop (c): context-capacity notice defers to the stop and omits handoff advice',async t=>{
+  const configuration={...route(),model:{...model,contextWindow:20000},context_reserve_tokens:18000};
+  const {payloads}=await production(t,[finishStop()],{configuration,onEvent:(event,control)=>{if(event.type==='mcp-connected')send(control);}});
+  const notice=payloads[0].messages.at(-1).content[0].text;
+  assert.match(notice,/Orderly stop is active \(control_id: a{32}\)/);
+  assert.match(notice,/The accepted stop ends this session. Finish up with player_finish/);
+  assert.doesNotMatch(notice,/player_handoff|host-timeout/);
+});
+test('stop (e)(f): an inherited stop refuses a new handoff, then ordinary input leads to the finish',async t=>{
+  const {result,events,dispatched}=await production(t,[
+    reply(null,[['player_handoff',handoffArgs]]),reply(null,[['computer_observe',{}]]),finishStop()],{onEvent:(event,control)=>{
+    if(event.type==='mcp-connected')send(control);}});
+  assert.equal(result.reason,'external_stop_complete');assert.equal(result.control_id,stopCommand.id);
+  assert.deepEqual(refusals(events),[['player_handoff','orderly-stop']]);
+  assert.deepEqual(dispatched,['computer_observe']);
 });

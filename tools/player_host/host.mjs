@@ -23,7 +23,10 @@ export const CONTROL_LIMIT_BYTES = 4096;
 const identity = value => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
 export const validActorId = value => typeof value === 'string' && /^actor-[1-9][0-9]*$/.test(value)
   && Number.isSafeInteger(Number(value.slice(6)));
-const STOP_TEXT = 'Automation control: orderly stop requested. Finish up and stop. Use player_finish with disposition external_stop_complete and the control_id below when finished. The player chooses ordinary actions; this control does not certify game persistence or native exit.';
+// The one authoritative orderly-stop obligation; the control message, tail notice, refusals and player_finish derive from it.
+const STOP_OBLIGATION = 'Follow your frozen assignment\'s ending actions when authority and time permit, then finish with player_finish using disposition external_stop_complete and the control_id. Ordinary tools remain available unless another active gate bars them, such as an uncertain input awaiting computer_result. No new handoff is admitted. This control does not certify game persistence or native exit.';
+const STOP_TEXT = `Automation control: orderly stop requested. ${STOP_OBLIGATION}`;
+const STOP_REFUSAL = `Undelivered: the accepted automation stop supersedes this unsent call, and other unsent calls from the same batch may be refused too. ${STOP_OBLIGATION}`;
 const BOARD_EDIT_GUIDANCE = 'Split goals and order subgoals with after, mark verified dead ends blocked with stop_when and recheck_when, and pin earned state_key (existence/value) or fact_id refs on active nodes.';
 // openai@7.19.0 client.mjs reads these despite Pi's scoped env option.
 // Their values can alter request headers or enable raw SDK logging.
@@ -1500,7 +1503,7 @@ export async function runHost(options) {
       }};
     });
     tools.push({name:'player_finish', label:'player_finish',
-      description:`End automation when the task is complete, cannot continue, or an accepted stop is complete. Confirm or edit the displayed Strategic Board. Summary becomes the situation. A finish claim does not verify game persistence or native exit. ${BOARD_EDIT_GUIDANCE}`,
+      description:`End automation when the task is complete, cannot continue, or an accepted stop is complete (echo its control_id). Confirm or edit the displayed Strategic Board. Summary becomes the situation. A finish claim does not verify game persistence or native exit. ${BOARD_EDIT_GUIDANCE}`,
       parameters:Type.Unsafe(workingStateSchema('finish_arguments')),
       async execute(toolCallId, args) {
         fenceReflection('fenced', false);
@@ -1780,7 +1783,7 @@ export async function runHost(options) {
         kinds.push(kind);
         steps[kind] = step;
       };
-      add('orderly_stop', Number(Boolean(control)), () => 'Orderly stop is active. Follow the accepted control ID and finish obligation.');
+      add('orderly_stop', Number(Boolean(control)), () => `Orderly stop is active (control_id: ${control.id}). ${STOP_OBLIGATION}`);
       add('context-capacity', halvingStep(room, configuration.context_reserve_tokens - model.maxTokens), first => {
         if (!first) return `Host context capacity: about ${room} tokens of room remain before the host must stop.`;
         const support = configuration.context_cut !== null
@@ -2075,13 +2078,13 @@ export async function runHost(options) {
           emit('tool-refused', {request_id:requestId, tool_call_id:toolCall.id, tool:toolCall.name, reason:handoff ? 'handoff' : 'player-finish', dispatched:false});
           return {block:true, reason:'Host ended after completed handoff; no further tool dispatch.', terminate:true};
         }
-        if (control && (assistantControls.get(assistantMessage) !== control.id || toolCall.name === 'player_handoff')) {
-          emit('tool-refused', {request_id:requestId, tool_call_id:toolCall.id, tool:toolCall.name, reason:'orderly-stop', dispatched:false, delivery:'undelivered'});
-          return {block:true, reason:'Undelivered: automation stop supersedes this unsent call. Follow the labelled control message; no new handoff is admitted.'};
-        }
         if (uncertainTurn === assistantMessage && !AFTER_UNCERTAIN_INPUT.has(toolCall.name)) {
           emit('tool-refused', {request_id:requestId, tool_call_id:toolCall.id, tool:toolCall.name, reason:'uncertain-input', dispatched:false});
           return {block:true, reason:'Not sent: an earlier computer_input in this turn has a partial or unknown delivery. Collect it with computer_result and decide again; input is never replayed.'};
+        }
+        if (control && (assistantControls.get(assistantMessage) !== control.id || toolCall.name === 'player_handoff')) {
+          emit('tool-refused', {request_id:requestId, tool_call_id:toolCall.id, tool:toolCall.name, reason:'orderly-stop', dispatched:false, delivery:'undelivered'});
+          return {block:true, reason:STOP_REFUSAL};
         }
         if (!isDeepStrictEqual(toolCall.arguments, args)) {
           emit('tool-refused', {request_id:requestId, tool_call_id:toolCall.id, tool:toolCall.name, reason:'tool-arguments-changed', dispatched:false});

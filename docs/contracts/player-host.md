@@ -112,10 +112,8 @@ actor tool results.
 
 The current adapter reuses its maintained context estimate, reported usage and a text/image
 heuristic floor to warn before capacity becomes critical. With `player_handoff`
-enabled and no accepted orderly stop, context and time notices
-report this actor's allowance or hard deadline (noting that the driver issues an
-earlier orderly stop if an admission reserve is reached sooner) and offer a handoff
-within the admission for fresh context without a save or quit. They direct the
+enabled and no accepted orderly stop, the context-capacity notice
+offers a handoff within the admission for fresh context without a save or quit. They direct the
 player to `player_finish` if the handoff reports no successor, play is complete, or
 the player cannot continue.
 An accepted orderly stop or disabled handoff produces ending
@@ -560,9 +558,9 @@ before the cut boundary are dropped when represented by the replacement briefing
 `changes_since`, and any unrepresented notice survives at most one cut before being
 retired on the following cut; `tail-notice` messages before the cut boundary
 and all `context-capacity` notice lines and step tracking reset on a cut (while
-the `host-timeout` step tracker and any such notices at or after the
+`orderly_stop` notices at or after the
 cut boundary stay intact), the token estimate disregards pre-cut provider usage, and
-capacity and time warnings are re-evaluated against the new request.
+capacity warnings are re-evaluated against the new request.
 [Cut telemetry](player-host-telemetry.md#context-cut) records the decision.
 
 ```mermaid
@@ -579,7 +577,7 @@ flowchart TB
   U -->|"Yes"| K
   U -->|"No (when armed)"| H["Held back (edge-reported)<br/>History unchanged, reason recorded"]
   H --> V
-  K --> V["Image-block eviction &amp; tail notices<br/>(context-capacity, host-timeout)"]
+  K --> V["Image-block eviction &amp; tail notices<br/>(context-capacity)"]
   V --> P{"Projected estimate leaves room<br/>for the reply?"}
   P -->|"No"| X["Host stops<br/>No further model call"]
   P -->|"Yes"| D{"Broker admits the hold?"}
@@ -649,20 +647,23 @@ handoff successor and a new admission's first actor, with no provider call:
   has one) and name `player_source` as the way to read it again.
 - **Notices** go at the end of the request in which they are first sent, and then stay
   in the retained history there unchanged. A retry resends the same body below the notice step,
-  so it adds no notice. Each notice kind (`context-capacity`, `host-timeout`)
+  so it adds no notice. Each notice kind (`context-capacity`)
   is emitted only when remaining room crosses fixed halving steps (`100%`, `50%`, `25%`,
   `12.5%`) of its warning threshold, combining simultaneous crossings into one user
-  message and emitting no further notice below `12.5%`. The first context and time
-  notices explain how to wrap up. Later step crossings state the remaining figures.
+  message and emitting no further notice below `12.5%`. The first context
+  notice explains how to wrap up. Later step crossings state the remaining figures.
   The context threshold is `context_reserve_tokens` before the hard
   stop, and a cut resets the context step tracker and re-evaluates against the post-cut
-  projection. The time threshold is one tenth of the work allowance, at least a minute
-  and at most half. `orderly_stop` and `spend-reserve-reached` carry admission-ending
-  guidance, distinct from actor `host-timeout`. A lifecycle tail adds the latest
+  projection. `orderly_stop` carries admission-ending
+  guidance. A lifecycle tail adds the latest
   Board version and editable revisions with the same edit guidance as the handoff
   and finish tool descriptions, and fences reflection before exposure.
-  The accepted control carries its ID and finish obligation. Save & Quit remains
-  an ordinary player-controlled action.
+  The accepted control carries its ID and one finish obligation, defined once in the host:
+  follow the frozen assignment's ending actions when authority and time permit, then finish
+  with `player_finish` (`external_stop_complete`, echoing `control_id`). Ordinary tools remain
+  available unless another active gate bars them, such as an uncertain input; a refusal for
+  an uncertain input takes precedence over the stop refusal. The control never certifies
+  persistence or native exit.
 
 ## External control
 
@@ -675,8 +676,8 @@ fail and close owned MCP safely. The driver retains command intent before writin
 
 The host acknowledges valid control in operator telemetry and queues a fixed
 labelled finish-up-and-stop message through its model loop. It includes command identity but
-no experiment countdown, game target, Save/Quit mandate or tactic. Unsent calls
-from a pre-control assistant turn are explicitly withheld; dispatched input is
+no experiment countdown, game target or tactic. Unsent calls
+from a pre-control assistant turn (several of a batch may be refused) are explicitly withheld; dispatched input is
 not canceled/replayed merely to deliver text. New handoff is refused before
 sealing once stop is pending.
 

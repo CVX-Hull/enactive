@@ -49,6 +49,9 @@ class ComputerProtocolTests(unittest.TestCase):
         self.assertEqual(validate_actions([{'type': 'click', 'x': 0, 'y': 1, 'button': 'left'}])[0]['x'], 0)
         with self.assertRaises(ControlError):
             validate_actions([{'type': 'click', 'x': 0, 'y': 1, 'button': 'left', 'geometry': {}}])
+        self.assertEqual(len(validate_actions([{'type': 'wait', 'seconds': 2}] * 6)), 6)
+        with self.assertRaises(ControlError):
+            validate_actions([{'type': 'wait', 'seconds': 2}] * 6 + [{'type': 'wait', 'seconds': 0.5}])
         with self.assertRaises(ControlError):
             validate_actions([{'type': 'wait', 'seconds': 2}] * 8)
 
