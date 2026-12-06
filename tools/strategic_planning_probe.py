@@ -500,9 +500,12 @@ def main(argv: list[str] | None = None) -> int:
         command.add_argument('--preregistration', type=Path, help='frozen JSON settings for the held-out run')
     score.add_argument('--responses', type=Path, required=True)
     args = parser.parse_args(argv)
-    windows = json.loads(args.windows.read_text())
     try:
-        frozen = json.loads(args.preregistration.read_text()) if args.preregistration else None
+        try:
+            windows = json.loads(args.windows.read_text())
+            frozen = json.loads(args.preregistration.read_text()) if args.preregistration else None
+        except (OSError, json.JSONDecodeError) as error:
+            raise ProbeError(f'unreadable JSON input: {error}') from error
         if args.preregistration and frozen is None:
             raise ProbeError('expected complete frozen preregistration settings')
         held_out = not args.allow_development
@@ -514,7 +517,11 @@ def main(argv: list[str] | None = None) -> int:
             out: Any = dict(schema=SCHEMA, preregistration=settings, calibration_status=_calibration_status(frozen, held_out),
                             lineages=lineage_count(windows), trials=plan_trials(windows, settings))
         else:
-            runner = FixtureRunner(json.loads(args.responses.read_text()))
+            try:
+                raw_responses = json.loads(args.responses.read_text())
+            except (OSError, json.JSONDecodeError) as error:
+                raise ProbeError(f'unreadable responses JSON: {error}') from error
+            runner = FixtureRunner(raw_responses)
             out = run_probe(windows, runner, frozen, held_out=held_out)
     except ProbeError as error:
         print(f'strategic planning probe: {error}', file=sys.stderr)
