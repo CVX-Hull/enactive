@@ -528,7 +528,7 @@ def test_sleep_budget_scales_with_the_existing_seed(fx, monkeypatch, room):
     seed = worker._seed(initial, published['notes_sha256'])
     floor = completion_floor(seed)
     assert floor > completion_floor(worker._seed(None, None))
-    assert floor + 137 < settings.max_output_tokens
+    assert floor + 137 < sleep_model.DEFAULT_MAX_OUTPUT_TOKENS
     fx.settle(2)
     segment = worker.claim_segment()
     prompt_tokens = 900
@@ -1021,21 +1021,55 @@ def test_joined_observe_only_intent_supports_a_hypothesis_but_not_verified_notes
     assert worker.consolidate(segment, candidate=hypothesis)['disposition'] == 'published'
 
 
-@pytest.mark.parametrize('pin', ['missing-file', 'mismatched-file', 'null', 'no-manifest'])
-def test_wake_notes_filter_requires_the_declared_frozen_digest(fx, pin):
+@pytest.mark.parametrize('pin', ['missing-file', 'mismatched-file', 'symlink-manifest', 'symlink-notes', 'null', 'no-manifest'])
+def test_wake_notes_filter_requires_the_declared_frozen_digest(fx, pin, tmp_path):
     write_production_trace(fx)
     actor_dir = fx.run.directory/'actors'/'actor-1'
-    if pin != 'no-manifest':
+    target = tmp_path/'external-target.json'
+    target.write_bytes(notes.encoded(document()))
+    if pin == 'symlink-manifest':
+        (actor_dir/'frozen.json').symlink_to(target)
+    elif pin != 'no-manifest':
         digest = None if pin == 'null' else 'a' * 64
         (actor_dir/'frozen.json').write_text(json.dumps(dict(operational_notes_sha256=digest)))
     if pin == 'mismatched-file':
         (actor_dir/'operational-notes.json').write_bytes(notes.encoded(document()))
+    elif pin == 'symlink-notes':
+        (actor_dir/'operational-notes.json').symlink_to(target)
     worker = sleep.Sleep(fx.lineage, fx.run.directory, session=fx.session, world=WORLD, label=LABEL)
-    if pin in ('missing-file', 'mismatched-file'):
+    if pin == 'symlink-manifest':
+        with pytest.raises(ValueError, match='regular Wake evidence file'):
+            worker.claim_segment()
+    elif pin in ('missing-file', 'mismatched-file', 'symlink-notes'):
         with pytest.raises(ValueError, match='frozen actor digest'):
             worker.claim_segment()
     else:
         assert worker.claim_segment().observations
+
+
+def test_default_output_cap_fits_a_full_64_entry_rejection_ledger_and_deduplicates_bad_envelopes():
+    ledger = [dict(fingerprint=f'{i:064x}', reason_code='invalid_operational_notes', detail='x' * 240,
+                   sleep_id=f'sleep-{i}', recorded_wall=1000.0 + i) for i in range(notes.MAX_REJECTIONS)]
+    seed = dict(document(records=[]), rejection_ledger=ledger)
+    seed['token_count'] = notes.estimate_tokens(seed)
+    observation = sleep_gate.Observation('a' * 32, 1, 'b' * 64, 1000.0, verified_evidence=('input settled as completed',),
+                                         mechanically_grounded=True)
+    prepared = sleep_model.prepare(sleep_model.ModelSettings('model'), seed=seed,
+                                   observations={'src-1': observation}, transitions=(), token_budget=200_000)
+    assert prepared is not None
+    _, max_tokens = prepared
+    assert max_tokens > 2048
+    bad = {'notes': seed}
+    _, disp1, reason1, _, gate1 = sleep_gate.evaluate(
+        bad, current=seed, digest='c' * 64, world=WORLD, lineage=LABEL, lineage_key=seed['lineage_key'],
+        observations={'src-1': observation})
+    assert (disp1, reason1) == ('rejected', 'invalid_operational_notes')
+    with_bad = dict(seed, rejection_ledger=[*seed['rejection_ledger'][:-1], dict(
+        fingerprint=gate1['candidate_fingerprint'], reason_code=reason1, detail='bad', sleep_id='s', recorded_wall=2000.0)])
+    _, disp2, reason2, _, _ = sleep_gate.evaluate(
+        bad, current=with_bad, digest='c' * 64, world=WORLD, lineage=LABEL, lineage_key=seed['lineage_key'],
+        observations={'src-1': observation})
+    assert (disp2, reason2) == ('rejected', 'duplicate_rejected_fingerprint')
 
 
 def test_handoff_without_its_own_frame_preserves_the_distinction_between_settlement_and_report(tmp_path):

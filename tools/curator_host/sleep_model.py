@@ -22,6 +22,7 @@ from tools.spend_broker import ACTOR_HEADER, REFUSAL_HEADER, REQUEST_HEADER, STA
 
 PATH = '/api/v1/chat/completions'
 MIN_COMPLETION_TOKENS = 256
+DEFAULT_MAX_OUTPUT_TOKENS = 2048
 MAX_PROMPT_OBSERVATIONS = 32
 SYSTEM = (
     'Return only JSON with exactly three keys: {"notes": <full operational-notes/2>, '
@@ -54,7 +55,7 @@ class ModelSettings:
     model: str
     service_tier: str = 'default'
     routing: dict | None = None
-    max_output_tokens: int = 2048
+    max_output_tokens: int | None = None
     timeout_seconds: float = 120.0
 
 
@@ -116,7 +117,9 @@ def request_body(settings: ModelSettings, seed, observations, transitions, token
     """Pack closed evidence and reserve a viable completion inside the RSI allowance."""
     envelope = canonical(dict(notes=seed, prunes=[], evidence_resolved=True))
     min_completion = math.ceil(len(envelope.encode('utf-8')) / 4) + MIN_COMPLETION_TOKENS
-    ceiling = min(settings.max_output_tokens, token_budget)
+    configured_cap = (settings.max_output_tokens if settings.max_output_tokens is not None
+                      else max(DEFAULT_MAX_OUTPUT_TOKENS, min_completion))
+    ceiling = min(configured_cap, token_budget)
     if ceiling < min_completion:
         return None
     body = dict(model=settings.model, stream=False, max_completion_tokens=min_completion,

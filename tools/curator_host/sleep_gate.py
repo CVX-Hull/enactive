@@ -206,14 +206,18 @@ def evaluate(candidate, *, current, digest, world, lineage, lineage_key, observa
     """Return the proposal, disposition, reason, detail and exact gate counters."""
     gate = dict(passed=False, probes_run=0, probes_passed=0, reason_codes=[],
                 rejection_ledger_size=len(current['rejection_ledger']) if current else 0, candidate_fingerprint=None)
-    if not isinstance(candidate, dict) or candidate.keys() != {'notes', 'prunes', 'evidence_resolved'}:
-        reason = 'invalid_operational_notes'
-        gate['candidate_fingerprint'] = _fingerprint(dict(candidate=candidate))
-        gate['reason_codes'].append(reason)
-        return None, 'rejected', reason, 'Expected the closed Sleep proposal envelope', gate
     old = {record['id']: record for record in current['records']} if current else {}
     history = current['rejection_ledger'] if current else []
     revision = current['revision'] + 1 if current else 1
+    if not isinstance(candidate, dict) or candidate.keys() != {'notes', 'prunes', 'evidence_resolved'}:
+        fingerprint = _fingerprint(dict(candidate=candidate))
+        gate['candidate_fingerprint'] = fingerprint
+        if any(entry['fingerprint'] == fingerprint for entry in history):
+            reason, detail = 'duplicate_rejected_fingerprint', 'The candidate delta already failed a Sleep gate'
+        else:
+            reason, detail = 'invalid_operational_notes', 'Expected the closed Sleep proposal envelope'
+        gate['reason_codes'].append(reason)
+        return None, 'rejected', reason, detail, gate
     document, prunes, resolved = candidate['notes'], candidate['prunes'], candidate['evidence_resolved']
     records = document.get('records') if isinstance(document, dict) else None
     delta = dict(candidate=candidate)
