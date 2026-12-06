@@ -9,8 +9,10 @@ from decimal import Decimal, InvalidOperation
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import re
+import stat
 import sys
 
 import numpy as np
@@ -428,28 +430,38 @@ def campaign_evidence(path: Path, entry=None) -> dict:
                                     coverage = "invalid"
                                 else:
                                     driver_path = root / "driver.json"
-                                    if not driver_path.is_file() or driver_path.is_symlink() or driver_path.stat().st_size > 1024 * 1024:
+                                    driver_limit = 1024 * 1024
+                                    try:
+                                        fd = os.open(driver_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+                                        try:
+                                            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                                                driver_bytes = None
+                                            else:
+                                                with os.fdopen(fd, "rb", closefd=False) as stream:
+                                                    driver_bytes = stream.read(driver_limit + 1)
+                                        finally:
+                                            os.close(fd)
+                                    except OSError:
+                                        driver_bytes = None
+                                    if (driver_bytes is None or len(driver_bytes) > driver_limit
+                                            or hashlib.sha256(driver_bytes).hexdigest() != driver_ref["sha256"]):
                                         coverage = "invalid"
                                     else:
-                                        driver_bytes = driver_path.read_bytes()
-                                        if len(driver_bytes) > 1024 * 1024 or hashlib.sha256(driver_bytes).hexdigest() != driver_ref["sha256"]:
+                                        driver = strict_loads(driver_bytes.decode("utf-8"))
+                                        if not isinstance(driver, dict) or driver.get("schema") != versions["driver"]:
+                                            coverage = "unsupported_driver_version"
+                                        elif (driver.get("session") != value.get("session")
+                                                or driver.get("outcome") != value.get("outcome")
+                                                or type(driver.get("actor_count")) is not int
+                                                or type(driver_ref.get("actor_count")) is not int
+                                                or driver["actor_count"] != driver_ref["actor_count"]):
                                             coverage = "invalid"
                                         else:
-                                            driver = strict_loads(driver_bytes.decode("utf-8"))
-                                            if not isinstance(driver, dict) or driver.get("schema") != versions["driver"]:
-                                                coverage = "unsupported_driver_version"
-                                            elif (driver.get("session") != value.get("session")
-                                                    or driver.get("outcome") != value.get("outcome")
-                                                    or type(driver.get("actor_count")) is not int
-                                                    or type(driver_ref.get("actor_count")) is not int
-                                                    or driver["actor_count"] != driver_ref["actor_count"]):
-                                                coverage = "invalid"
-                                            else:
-                                                result[relative]["driver"] = {
-                                                    key: driver.get(key) for key in (
-                                                        "schema", "outcome", "actor_count", "settled_through",
-                                                        "operation_tail", "terminal_unacknowledged_input")
-                                                }
+                                            result[relative]["driver"] = {
+                                                key: driver.get(key) for key in (
+                                                    "schema", "outcome", "actor_count", "settled_through",
+                                                    "operation_tail", "terminal_unacknowledged_input")
+                                            }
                         elif value.get("driver") is not None:
                             driver = value["driver"]
                             if not isinstance(driver, dict) or driver.get("schema") != versions["driver"]:

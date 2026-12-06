@@ -138,6 +138,22 @@ def _verify_save_manifest(directory: Path, receipt: dict) -> None:
         raise ValueError('Bound save manifest is missing or differs from the verified receipt')
 
 
+def _read_bounded_regular(path: Path, limit: int) -> bytes:
+    """Open a regular non-symlink file once and read at most `limit` bytes (rejecting overflow)."""
+    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)
+    fd = os.open(path, flags)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError(f'{path.name} must be a regular file')
+        with os.fdopen(fd, 'rb', closefd=False) as stream:
+            raw = stream.read(limit + 1)
+    finally:
+        os.close(fd)
+    if len(raw) > limit:
+        raise ValueError(f'{path.name} exceeds the {limit}-byte limit')
+    return raw
+
+
 def read_closeout_driver(directory: Path, receipt: dict, *, expected_outcome: str | None = None,
                          verify_save: bool = False) -> dict:
     """Read the `player-driver/10` summary a clean receipt binds and verify its settled tail and sealed store."""
@@ -151,11 +167,15 @@ def read_closeout_driver(directory: Path, receipt: dict, *, expected_outcome: st
     if not isinstance(driver_ref, dict) or driver_ref.get('ref') != DRIVER_FILE:
         raise ValueError('Receipt does not bind the driver record')
     path, index = directory / DRIVER_FILE, directory / ACTOR_INDEX
-    if any(item.is_symlink() or not item.is_file() for item in (path, index)):
+    if index.is_symlink() or not index.is_file():
         raise ValueError('Driver record and actor index must be regular files')
-    if file_sha256(path) != driver_ref.get('sha256'):
+    try:
+        driver_bytes = _read_bounded_regular(path, 262144)
+    except OSError as exc:
+        raise ValueError('Driver record and actor index must be regular files') from exc
+    if hashlib.sha256(driver_bytes).hexdigest() != driver_ref.get('sha256'):
         raise ValueError('Driver record does not match the verified receipt')
-    driver = read_json(path, 262144)
+    driver = strict_loads(driver_bytes.decode('utf-8'))
     if (not isinstance(driver, dict) or driver.get('schema') != DRIVER_SCHEMA or driver.get('session') != receipt.get('session')
             or driver.get('outcome') != receipt.get('outcome') or driver.get('actor_count') != driver_ref.get('actor_count')
             or file_sha256(index) != driver.get('actor_index_sha256')):
