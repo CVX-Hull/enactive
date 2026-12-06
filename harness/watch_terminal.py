@@ -16,7 +16,7 @@ import stat
 from typing import Any
 
 from harness.finish_up import sync_directory
-from harness.contracts import CAMPAIGN_RECEIPT as RECEIPT_SCHEMA
+from harness.contracts import CAMPAIGN_RECEIPT as RECEIPT_SCHEMA, PLAYER_DRIVER as DRIVER_SCHEMA
 from harness.jsonio import canonical, file_sha256, strict_loads
 
 WATCH_START_FILE = 'watch-start.json'
