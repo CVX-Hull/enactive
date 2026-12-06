@@ -26,7 +26,8 @@ from harness.finish_up import read_finish_up_request
 from harness.jsonio import file_sha256
 from harness.money import is_canonical_usd
 from harness.trace import snapshot
-from harness.watch_terminal import (WATCH_START_SCHEMA as WATCH_START_SCHEMA, is_hex32, list_actor_dirs,
+from harness.watch_terminal import (DRIVER_SCHEMA as DRIVER_SCHEMA, RECEIPT_SCHEMA as RECEIPT_SCHEMA,
+                                    WATCH_START_SCHEMA as WATCH_START_SCHEMA, is_hex32, list_actor_dirs,
                                     verify_watch_terminal_on_disk)
 
 from .records import EvaluationError, connect_readonly, loads
@@ -575,7 +576,7 @@ def is_pre_store_terminal(run_dir: Path, terminal: dict | None) -> bool:
 
 def read_end_facts(run_dir: Path, manifest: dict) -> EndFacts:
     """How a current run ended: the supervisor's `campaign-watch-terminal/5`, verified against the
-    `campaign-receipt/9` it binds (whose `driver_ref` names the `player-driver/9` summary), and the first
+    `campaign-receipt/10` it binds (whose `driver_ref` names the `player-driver/10` summary), and the first
     `finish-up-request/1`. A run with no terminal has not ended."""
     _require_current_manifest(run_dir / 'manifest.json', manifest)
     watch, receipt = read_terminal(run_dir, manifest)

@@ -302,3 +302,77 @@ def test_a_stalled_list_replace_does_not_block_end_or_begin(tmp_path,kind):
     assert json.loads(successor)['version']=='v2' and not application.set_knowledge.called
     assert listed()==[] and (actor/'knowledge-updates.jsonl').read_bytes()==b''
     assert live.current_coverage is None and live.actor_coverage is None
+
+
+@pytest.mark.parametrize('acknowledged', [False, True], ids=['unacknowledged-quit', 'lost-observation'])
+def test_quit_input_cut_off_by_game_exit_is_the_sole_unsettled_tail(tmp_path, acknowledged):
+    """The real runtime and channel: the game exits while handling the Quit, before its next receipt."""
+    import socket
+
+    from harness.computer.channel import NativeChannel
+    from harness.computer.protocol import encode_packet
+    from harness.computer.runtime import ComputerRuntime
+    from tests.test_computer_channel import native_receipt, receive_packet
+    from tools.campaign_player import settled_tail
+    from tools.campaign_run import _terminal_input
+
+    session = 'a' * 32
+    left, right = socket.socketpair()
+    right.settimeout(2)
+    channel = NativeChannel(left, session, 123)
+    runtime = ComputerRuntime(tmp_path, session, channel, SimpleNamespace(pid=123, poll=lambda: None))
+    results = []
+    worker = None
+    try:
+        right.sendall(encode_packet('state', dict(schema='computer-target/2', session=session, pid=123, window_id=1,
+            paused=False, takeover_generation=0, latest_frame=None, error='')))
+        end = time.monotonic() + 2
+        while channel.target() is None and time.monotonic() < end:
+            time.sleep(.001)
+        actor = runtime.add_actor()['actor_id']
+        worker = threading.Thread(target=lambda: results.append(
+            runtime.input(actor, [dict(type='key', key='y', modifiers=[])])))
+        worker.start()
+        header, _ = receive_packet(right)
+        assert header['value']['kind'] == 'input'
+        if acknowledged:
+            right.sendall(encode_packet('receipt', native_receipt(header['value']['id'])))
+            header, _ = receive_packet(right)
+            assert header['value']['kind'] == 'observe'
+        right.close()
+        worker.join(5)
+        operation = results[0][0]
+        assert (operation['kind'], operation['status'], operation['reason']) == ('input', 'unknown', NATIVE_EOF_REASON)
+        assert channel.stop_origin()['reason'] == NATIVE_EOF_REASON
+        # Only a verified normal exit excuses the EOF fence; nothing replays the input.
+        assert finish_interruption(channel, native_exit_zero=lambda: True) is None
+        assert finish_interruption(channel, native_exit_zero=lambda: False) is not None
+        tail, settled = settled_tail(runtime.store), runtime.store.settled_through()
+        assert tail == dict(actor_id=actor, op_seq=operation['seq'], operation=operation['operation_id'])
+        assert settled == operation['seq'] - 1
+    finally:
+        right.close()
+        if worker is not None:
+            worker.join(5)
+        seal = runtime.close()
+    assert seal['settled_through'] == settled
+    driver = dict(session=session, operation_tail=tail, last_actor=dict(actor_id=actor))
+    assert _terminal_input(tmp_path, driver, settled) == dict(
+        tail, kind='input', status='unknown', reason=NATIVE_EOF_REASON, native_exit_zero=True)
+    assert _terminal_input(tmp_path, dict(driver, last_actor=dict(actor_id='actor-2')), settled) is None
+
+
+def test_spoofed_native_eof_reason_string_cannot_impersonate_real_channel_eof():
+    import socket
+    from harness.computer.channel import NATIVE_EOF_REASON, NativeChannel
+    from tools.campaign_player import finish_interruption
+    left, right = socket.socketpair()
+    channel = NativeChannel(left, 'a' * 32, 123)
+    try:
+        channel.stop(NATIVE_EOF_REASON)
+        assert channel.stop_origin()['reason'] == NATIVE_EOF_REASON
+        assert channel.stopped_by_native_eof is False
+        assert finish_interruption(channel, native_exit_zero=lambda: True) is not None
+    finally:
+        channel.close()
+        right.close()

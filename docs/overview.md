@@ -14,7 +14,7 @@ visible computer observations while a user watches and can stop automation. The
 operator-initiated pause and resume carrying over game knowledge and prior goals)
 and the non-blocking latency constraints. Emergency Pause permanently fences automation
 and terminates the supervised admission; it is strictly terminal and never resumes. CLI Request
-finish-up (`finish-up-request/1`) asks the deciding player to wrap up. Clean-stop CLI Resume verifies the predecessor against the
+finish-up (`finish-up-request/1`) asks the deciding player to wrap up. Clean-stop CLI Resume verifies the predecessor (either a fully settled tail or a verified Quit-EOF closeout whose sole unsettled operation is the final actor's terminal input cut off by a normal status-0 exit, never fabricating receipts and distinct from Emergency Pause) against the
 lineage's atomic-CAS head under `.runtime/lineages/<key>/` (`lineage-head/2` beside its
 `lineage-config/1`) and prints the proposed lineage binding for packaging a fresh run (with
 verified checkpoint bytes, published knowledge, pinned operational notes and a receipt-bound

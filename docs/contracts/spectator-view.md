@@ -489,13 +489,17 @@ native captures and Pause. See the [recorded viewer procedure](../operations/sta
 
 ### Recorded custodian receipt
 
-`custodian_receipt` projects the current `campaign-receipt/9` when the
-catalogued directory's current manifest and receipt agree with the summary's session
-and source commit. A missing, unreadable, unsupported or mismatched source yields
-`null`. The projection contains `outcome` (the custodian's disposition) and the
-booleans `normal_native_exit_zero`, `native_absence_verified`,
-`deciding_hosts_quiescent` and `input_authority_revoked`. Unavailable individual
-facts are `null`. The evaluator's outcome and Pause conditions use their existing
+`custodian_receipt` projects the verified `campaign-watch-terminal/5` and, when
+present, its bound `campaign-receipt/10` when the catalogued directory's current
+manifest and terminal agree with the summary's session and source commit (a
+verified terminal with no bound receipt still projects its outcome, reason and
+`pause_requested`, with custody booleans and `accounting` set to `null`). A
+missing, unreadable, unsupported or mismatched source yields `null`. The
+projection contains `outcome` (the terminal lifecycle outcome: `completed`,
+`orderly_stop`, `paused`, `cancelled_starting`, `failed_pre_actor` or
+`failed_post_actor`), `reason`, `pause_requested`, and the custody booleans `normal_native_exit_zero`,
+`native_absence_verified`, `deciding_hosts_quiescent` and
+`input_authority_revoked`. Unavailable individual facts are `null`. The evaluator's outcome and Pause conditions use their existing
 sources. Input acknowledgement, save persistence and wrapper cleanup each require
 their own evidence.
 

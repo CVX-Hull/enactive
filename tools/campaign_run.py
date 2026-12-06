@@ -12,6 +12,7 @@ import threading
 import time
 
 from harness.application import Application
+from harness.computer.channel import NATIVE_EOF_REASON
 from harness.computer.launch import OwnedTarget
 from harness.computer.runtime import ComputerRuntime
 from harness.finish_up import sync_directory
@@ -26,7 +27,10 @@ from tools.campaign_package import (
     DELIVERED_DIRECTORY, EXPECTED_SAVE_MANIFEST, ROOT, RUNNER_DIRECTORY, SAVE_MANIFEST, preflight, read_lineage_config,
 )
 from tools.campaign_player import run_hosts
-from tools.campaign_resume import _userdir_entries, atomic_sidecar, prepared_userdir
+from tools.campaign_resume import (
+    CLEAN_CUSTODY, _userdir_entries, atomic_sidecar, prepared_userdir, settled_closeout,
+    verify_terminal_input_in_store,
+)
 from tools.lineage_head import Lineage
 from tools.source_index import board_source_pins, read_board
 from tools.spend_broker import validate_broker_url
@@ -110,6 +114,11 @@ def _drain(directory, session, watermark, deadline):
     last = dict(zip(('actor_id', 'op_seq', 'operation'), row, strict=True)) if row is not None else None
     atomic_sidecar(directory / RUNNER_DIRECTORY / DRAIN_REQUEST,
                    drain_request(session, watermark, last, deadline), durable=True)
+
+
+def _terminal_input(directory, driver, settled_through):
+    """Delegate to the shared sealed-store terminal Quit-EOF predicate."""
+    return verify_terminal_input_in_store(directory, driver, settled_through)
 
 
 def run_campaign(directory: Path, *, capabilities: dict, fence_token: str | None = None,
@@ -225,12 +234,21 @@ def run_campaign(directory: Path, *, capabilities: dict, fence_token: str | None
                 attempt('player_store_close', memory.close)
             if stopped.is_set():
                 outcome = 'interrupted'
+            closeout = dict(custody=custody, pause=stopped.is_set(), store_seal=store_seal, save_evidence_ref=save_ref)
             if driver is not None and store_seal is not None:
                 driver['settled_through'] = store_seal['settled_through']
+                tail = driver['operation_tail']
+                # Only a normal game exit after the first fence came from the channel EOF can
+                # leave the final actor's last input without its receipt; it stays unsettled.
+                if (outcome in ADVANCE_ELIGIBLE_OUTCOMES and save_ref and not stopped.is_set()
+                        and all(custody[key] is True for key in CLEAN_CUSTODY)
+                        and tail is not None and tail['op_seq'] != driver['settled_through']
+                        and owner.channel.stopped_by_native_eof):
+                    driver['terminal_unacknowledged_input'] = attempt(
+                        'terminal_input', lambda: _terminal_input(directory, driver, store_seal['settled_through']))
             if outcome in ADVANCE_ELIGIBLE_OUTCOMES and not (store_seal and save_ref and driver
                     and custody['deciding_hosts_quiescent'] and custody['normal_native_exit_zero']
-                    and (driver['operation_tail'] is None
-                         or driver['operation_tail']['op_seq'] == driver['settled_through'])):
+                    and settled_closeout(driver, closeout)):
                 outcome = 'incomplete'
             if driver is not None:
                 driver['outcome'] = outcome

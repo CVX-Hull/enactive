@@ -8,19 +8,22 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import socket
+import sqlite3
 import stat
 import tempfile
 import time
 
 from harness.contracts import CAMPAIGN_RUN as MANIFEST_SCHEMA
+from harness.computer.channel import NATIVE_EOF_REASON
 from harness.computer.protocol import START_SCHEMA, read_json
+from harness.trace.stores import STORE_SCHEMA, STORE_USER_VERSION, SealedStoreError, sealed
 from harness.finish_up import (
     CAUSE_OPERATOR, FINISH_UP_REQUEST as FINISH_UP_REQUEST, FINISH_UP_SCHEMA as FINISH_UP_SCHEMA,
     finish_up_requested as finish_up_requested, read_finish_up_request, request_finish_up,
     sync_directory as sync_directory,
 )
 from harness.watch_terminal import (
-    ADVANCE_ELIGIBLE_OUTCOMES, PAUSE_REQUESTED_FILE, RECEIPT_FILE, WATCH_TERMINAL_FILE,
+    ADVANCE_ELIGIBLE_OUTCOMES, DRIVER_SCHEMA, PAUSE_REQUESTED_FILE, RECEIPT_FILE, WATCH_TERMINAL_FILE,
     WATCH_START_FILE, read_watch_start, verify_watch_terminal_on_disk,
 )
 from harness.jsonio import canonical, file_sha256, strict_loads
@@ -37,6 +40,133 @@ _FINGERPRINT_FIELDS = {
     'schema', 'session', 'captured_wall', 'captured_under_lock', 'userdir_relpath',
     'entries', 'entries_sha256', 'file_count', 'total_bytes', 'receipt_sha256',
 }
+DRIVER_FILE = 'driver.json'
+ACTOR_INDEX = 'actors.jsonl'
+#: Custody facts every clean receipt reports as true.
+CLEAN_CUSTODY = ('deciding_hosts_quiescent', 'native_absence_verified', 'input_authority_revoked',
+                 'normal_native_exit_zero')
+#: The closed `player-driver/10` record of a terminal input cut off by normal native exit.
+TERMINAL_INPUT_FIELDS = frozenset({'actor_id', 'op_seq', 'operation', 'kind', 'status', 'reason',
+                                   'native_exit_zero'})
+
+
+def terminal_input_record(tail: dict) -> dict:
+    """The only `terminal_unacknowledged_input` value a sealed operation tail admits."""
+    return dict(tail, kind='input', status='unknown', reason=NATIVE_EOF_REASON, native_exit_zero=True)
+
+
+def verify_terminal_input_in_store(directory: Path, driver: dict, settled_through: int) -> dict | None:
+    """Verify against the sealed `session.sqlite3` that the sole unsettled operation is the final actor's
+    unreceipted terminal input closed by native EOF (never fabricating receipts or advancing `settled_through`)."""
+    store_path = directory / 'session.sqlite3'
+    if store_path.is_symlink() or not store_path.is_file():
+        return None
+    try:
+        with sealed(store_path) as db:
+            if db.execute('PRAGMA user_version').fetchone()[0] != STORE_USER_VERSION:
+                return None
+            meta = dict(db.execute('SELECT key, value FROM metadata').fetchall())
+            if (strict_loads(meta.get('schema', 'null')) != STORE_SCHEMA
+                    or strict_loads(meta.get('session', 'null')) != driver.get('session')):
+                return None
+            state = db.execute('SELECT session, sealed, settled_through FROM session_state WHERE singleton=1').fetchone()
+            unsettled = db.execute('SELECT seq, id, actor, kind, status, final_json FROM operations '
+                                   'WHERE settled=0 ORDER BY seq LIMIT 2').fetchall()
+            latest = db.execute('SELECT MAX(seq) FROM operations').fetchone()[0]
+            # No DISTINCT: two unreceipted native intents on the tail operation must fail the single-intent rule.
+            unreceipted = db.execute('SELECT op_seq, operation FROM native_intents WHERE receipt IS NULL '
+                                     'ORDER BY op_seq LIMIT 2').fetchall()
+    except (OSError, ValueError, SealedStoreError, sqlite3.Error):
+        return None
+    if state != (driver.get('session'), 1, settled_through) or len(unsettled) != 1:
+        return None
+    seq, identity, actor, kind, status, final = unsettled[0]
+    tail = dict(actor_id=actor, op_seq=seq, operation=identity)
+    last = driver.get('last_actor')
+    if (seq != settled_through + 1 or latest != seq or unreceipted != [(seq, identity)] or final is None
+            or driver.get('operation_tail') != tail or not isinstance(last, dict) or last.get('actor_id') != actor):
+        return None
+    record = terminal_input_record(tail)
+    try:
+        final_obj = strict_loads(final)
+    except ValueError:
+        return None
+    if not isinstance(final_obj, dict) or (kind, status, final_obj.get('reason')) != (
+            record['kind'], record['status'], record['reason']):
+        return None
+    return record
+
+
+def settled_closeout(driver: dict, receipt: dict) -> bool:
+    """Whether a driver's operation tail permits clean advancement under its receipt.
+
+    Either every operation through the tail is settled, or the sole unsettled operation is the
+    final actor's input whose native delivery a normal game exit (status 0) cut off before its
+    receipt. That input stays unsettled: `settled_through` never covers it and nothing replays it.
+    A Pause, abnormal exit, earlier gap or any other unsettled kind never qualifies.
+    """
+    seal = receipt.get('store_seal')
+    if not isinstance(seal, dict) or seal.get('sealed') is not True:
+        return False
+    settled = seal.get('settled_through')
+    if type(settled) is not int or settled < 0 or type(driver.get('settled_through')) is not int or driver['settled_through'] != settled:
+        return False
+    tail, terminal = driver.get('operation_tail'), driver.get('terminal_unacknowledged_input')
+    if terminal is None:
+        if tail is None:
+            return settled == 0
+        return (isinstance(tail, dict) and set(tail) == {'actor_id', 'op_seq', 'operation'}
+                and type(tail.get('op_seq')) is int and tail['op_seq'] == settled)
+    custody, last = receipt.get('custody'), driver.get('last_actor')
+    return (type(terminal) is dict and set(terminal) == TERMINAL_INPUT_FIELDS
+            and type(terminal.get('op_seq')) is int
+            and type(terminal.get('native_exit_zero')) is bool and terminal['native_exit_zero'] is True
+            and isinstance(custody, dict) and all(custody.get(key) is True for key in CLEAN_CUSTODY)
+            and receipt.get('pause') is False and receipt.get('save_evidence_ref') is not None
+            and isinstance(tail, dict) and set(tail) == {'actor_id', 'op_seq', 'operation'}
+            and type(tail['op_seq']) is int and tail['op_seq'] == settled + 1
+            and isinstance(last, dict) and tail['actor_id'] == last.get('actor_id')
+            and terminal == terminal_input_record(tail))
+
+
+def _verify_save_manifest(directory: Path, receipt: dict) -> None:
+    save = receipt.get('save_evidence_ref')
+    if not isinstance(save, dict) or save.get('ref') != 'save-manifest.jsonl' or not _hex(save.get('sha256'), 64):
+        raise ValueError('Receipt does not bind a valid save manifest')
+    path = directory / save['ref']
+    if path.is_symlink() or not path.is_file() or file_sha256(path) != save['sha256']:
+        raise ValueError('Bound save manifest is missing or differs from the verified receipt')
+
+
+def read_closeout_driver(directory: Path, receipt: dict, *, expected_outcome: str | None = None,
+                         verify_save: bool = False) -> dict:
+    """Read the `player-driver/10` summary a clean receipt binds and verify its settled tail and sealed store."""
+    if expected_outcome is not None and receipt.get('outcome') != expected_outcome:
+        raise ValueError(f'Receipt outcome {receipt.get("outcome")!r} disagrees with terminal {expected_outcome!r}')
+    if receipt.get('outcome') not in ADVANCE_ELIGIBLE_OUTCOMES:
+        raise ValueError(f'Receipt outcome {receipt.get("outcome")!r} does not permit clean advancement')
+    if verify_save:
+        _verify_save_manifest(directory, receipt)
+    driver_ref = receipt.get('driver_ref')
+    if not isinstance(driver_ref, dict) or driver_ref.get('ref') != DRIVER_FILE:
+        raise ValueError('Receipt does not bind the driver record')
+    path, index = directory / DRIVER_FILE, directory / ACTOR_INDEX
+    if any(item.is_symlink() or not item.is_file() for item in (path, index)):
+        raise ValueError('Driver record and actor index must be regular files')
+    if file_sha256(path) != driver_ref.get('sha256'):
+        raise ValueError('Driver record does not match the verified receipt')
+    driver = read_json(path, 262144)
+    if (not isinstance(driver, dict) or driver.get('schema') != DRIVER_SCHEMA or driver.get('session') != receipt.get('session')
+            or driver.get('outcome') != receipt.get('outcome') or driver.get('actor_count') != driver_ref.get('actor_count')
+            or file_sha256(index) != driver.get('actor_index_sha256')):
+        raise ValueError(f'Driver record is not the {DRIVER_SCHEMA} summary of this receipt')
+    if not settled_closeout(driver, receipt):
+        raise ValueError('Driver operation tail does not permit clean advancement')
+    if driver.get('terminal_unacknowledged_input') is not None:
+        verified = verify_terminal_input_in_store(directory, driver, driver['settled_through'])
+        if verified != driver['terminal_unacknowledged_input']:
+            raise ValueError('Sealed store does not verify terminal_unacknowledged_input')
+    return driver
 
 
 def _hex(value, length: int) -> bool:
@@ -247,16 +377,19 @@ def prepare_resume(run: Path, *, root: Path = ROOT) -> dict:
             raise ValueError('Emergency Pause permanently fenced this lineage (paused_terminal)')
         binding = dict(expected_session=profile['session'], expected_claim_id=profile['lineage']['claim_id'],
                        expected_manifest_sha256=manifest_sha256)
-        terminal, _ = verify_watch_terminal_on_disk(run, **binding)
+        terminal, receipt = verify_watch_terminal_on_disk(run, **binding)
         if terminal['outcome'] == 'paused':
             raise ValueError('Emergency Pause permanently fenced this session (paused)')
-        if terminal['outcome'] not in ADVANCE_ELIGIBLE_OUTCOMES:
+        if terminal['outcome'] not in ADVANCE_ELIGIBLE_OUTCOMES or receipt is None:
             raise ValueError(f'Cannot resume from {terminal["outcome"]} terminal')
+        read_closeout_driver(run, receipt, expected_outcome=terminal['outcome'], verify_save=True)
         read_watch_start(run, **binding)
         if claim is not None:
             raise ValueError('Lineage already has a launch claim')
         checkpoint = head['checkpoint']
+        terminal_sha256 = file_sha256(run / WATCH_TERMINAL_FILE)
         if (checkpoint is None or checkpoint['session'] != profile['session']
+                or checkpoint['closeout_sha256'] != terminal_sha256
                 or checkpoint['parent_checkpoint_sha256'] != profile['lineage']['parent_checkpoint_sha256']
                 or head['config_sha256'] != profile['lineage']['config_sha256']):
             raise ValueError('Verified predecessor does not match the current checkpoint')
@@ -345,20 +478,19 @@ def advance_deferred_cli(run: Path, *, root: Path = ROOT) -> dict:
                    expected_manifest_sha256=digest)
     with lineage.game_locked():
         terminal, receipt = verify_watch_terminal_on_disk(run, **binding, fsync_dir=True)
+        terminal_sha256 = file_sha256(run / WATCH_TERMINAL_FILE)
         head, _ = lineage.read()
         checkpoint = head['checkpoint']
         if head['claim'] is None and checkpoint is not None and checkpoint['session'] == profile['session']:
+            if checkpoint['closeout_sha256'] != terminal_sha256:
+                raise ValueError('Verified terminal digest disagrees with committed lineage checkpoint')
             return dict(action='already_advanced', checkpoint_sha256=head['checkpoint_sha256'])
         if terminal['outcome'] not in ADVANCE_ELIGIBLE_OUTCOMES or receipt is None:
             raise ValueError(f'Cannot advance from {terminal["outcome"]} terminal')
-        driver_path = run / 'driver.json'
-        driver_ref = receipt.get('driver_ref')
-        if not isinstance(driver_ref, dict) or file_sha256(driver_path) != driver_ref.get('sha256'):
-            raise ValueError('Driver record does not match the verified receipt')
-        driver = read_json(driver_path, 262144)
+        driver = read_closeout_driver(run, receipt, expected_outcome=terminal['outcome'], verify_save=True)
         board_commit = checkpoint_board(lineage, run, profile['session'], driver)
         head = lineage.advance_on_closeout(
-            run, closeout_sha256=file_sha256(run / WATCH_TERMINAL_FILE),
+            run, closeout_sha256=terminal_sha256,
             save_manifest_sha256=receipt['save_evidence_ref']['sha256'], board_commit=board_commit)
         return dict(action='advanced', checkpoint_sha256=head['checkpoint_sha256'])
 

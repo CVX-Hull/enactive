@@ -420,7 +420,7 @@ for or adopts unrelated processes. Normal native exit zero is sampled before
 forced cleanup. Save-to-menu, player save/success claims, native exit and absence
 are separate evidence.
 
-`receipt.json` (`campaign-receipt/9`) reports the outcome, custody (driver quiescence, native
+`receipt.json` (`campaign-receipt/10`) reports the outcome, custody (driver quiescence, native
 absence, input revocation, normal native exit), the `driver_ref`, `store_seal` and
 `save_evidence_ref` bindings, whether Pause was requested, and the run's spend. Its `spend`
 block is closed:
@@ -444,10 +444,25 @@ fence remains `interrupted` through adapter closure.
 Generic stop control can succeed without a normal native exit. Apply any separately
 frozen game-persistence or exit criterion to its own evidence lane, using
 [the settlement contract](../contracts/player-host.md#settlement-and-handoff).
-The separately persisted `driver.json` summary (`player-driver/9`, bound by `receipt.json`'s
+The separately persisted `driver.json` summary (`player-driver/10`, bound by `receipt.json`'s
 `driver_ref`) is a bounded root summary
 (`session`, `outcome`, `finish_up`, `actor_count`, `last_actor`, `actor_index_sha256`,
-`board_tip`, `operation_tail`, `settled_through`). `actors.jsonl` indexes each actor's ID, receipt path, and digest (bound by `actor_index_sha256`),
+`board_tip`, `operation_tail`, `settled_through`, `terminal_unacknowledged_input`).
+A `completed` or `orderly_stop` closeout normally requires `operation_tail` to be settled
+(`operation_tail.op_seq == settled_through`). The one exception is a game that exits normally
+while handling the final actor's last input, such as Quit: the channel EOF arrives before that
+input's native receipt, or before the receipt of the observation that follows it. The custodian
+then reads the sealed store and records `terminal_unacknowledged_input`
+(`{actor_id, op_seq, operation, kind: "input", status: "unknown", reason, native_exit_zero: true}`,
+with `reason` the channel EOF reason) only if all of these hold: no Pause or cancellation; the
+first input fence was the channel EOF; custody reports normal native exit zero, native absence,
+quiescent hosts and revoked input; the store is sealed and the save evidence is bound; and that
+input, belonging to `last_actor`, is the newest operation, the only unsettled one, at
+`settled_through + 1`, with an unreceipted native delivery. Otherwise the field is `null` and an
+unsettled tail downgrades the outcome to `incomplete`. The input stays unsettled: no receipt is
+created, nothing replays it, and `settled_through`, the store seal and the curator drain stop
+before it. Supervision, deferred advancement and Resume apply the same check to the bound
+`driver.json` before using the closeout. `actors.jsonl` indexes each actor's ID, receipt path, and digest (bound by `actor_index_sha256`),
 while each full per-actor record lives in `actors/actor-<N>/driver-receipt.json`, so the receipt stays within the
 supervisor's read bound however many actors the run uses. No receipt alone accepts gameplay.
 Preserve failures and unrun lanes.

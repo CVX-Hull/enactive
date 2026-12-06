@@ -574,10 +574,10 @@ def test_summary_carries_game_state_findings_ladder_metrics_and_validation(archi
 
 
 def bind_receipt(directory: Path, session: str, outcome: str = 'orderly_stop', *, reason=None, **fields) -> Path:
-    """The supervisor's `campaign-watch-terminal/5` and, unless `receipt=None`, the `campaign-receipt/9` it binds."""
+    """The supervisor's `campaign-watch-terminal/5` and, unless `receipt=None`, the `campaign-receipt/10` it binds."""
     manifest = hashlib.sha256((directory / 'manifest.json').read_bytes()).hexdigest()
     sha = ref = None
-    receipt = fields.pop('receipt', dict(schema='campaign-receipt/9', session=session, manifest_sha256=manifest, **fields))
+    receipt = fields.pop('receipt', dict(schema='campaign-receipt/10', session=session, manifest_sha256=manifest, **fields))
     if receipt is not None:
         (directory / 'receipt.json').write_text(json.dumps(receipt))
         sha, ref = hashlib.sha256((directory / 'receipt.json').read_bytes()).hexdigest(), 'receipt.json'
@@ -613,7 +613,7 @@ def test_summary_projects_only_the_receipt_the_verified_terminal_binds(archive):
     path.write_text(json.dumps(dict(json.loads(path.read_text()), reason='private fixture')))
     assert client.get(route).json()['custodian_receipt'] is None
     for change in (dict(session='c' * 32), dict(manifest_sha256='f' * 64), dict(schema='campaign-receipt/8')):
-        bind_receipt(directory, session, receipt=dict(dict(schema='campaign-receipt/9', session=session,
+        bind_receipt(directory, session, receipt=dict(dict(schema='campaign-receipt/10', session=session,
             manifest_sha256=hashlib.sha256((directory / 'manifest.json').read_bytes()).hexdigest(), spend=spend), **change))
         assert client.get(route).json()['custodian_receipt'] is None
     bind_receipt(directory, session, spend=spend, custody=flags)

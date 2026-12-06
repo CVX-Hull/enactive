@@ -10,6 +10,7 @@ from pathlib import Path
 import sys
 
 from harness.money import format_usd, parse_usd
+from harness.watch_terminal import RECEIPT_SCHEMA
 
 #: Dollar arithmetic never rounds: it runs in this context, which raises instead of dropping a digit.
 EXACT = Context(prec=4000, traps=[Inexact, InvalidOperation, DivisionByZero, Overflow])
@@ -64,11 +65,11 @@ RECEIPT_SPEND_FIELDS = frozenset({'reported_usd', 'observed_attempts', 'unreport
 
 
 def _validate_receipt_spend(name: str, raw_spend: object) -> dict | None:
-    """Validate the closed `campaign-receipt/9` spend block before projecting a ledger row."""
+    """Validate the closed `campaign-receipt/10` spend block before projecting a ledger row."""
     if raw_spend is None:
         return None
     if type(raw_spend) is not dict or set(raw_spend) != RECEIPT_SPEND_FIELDS:
-        raise LedgerError(f'{name}: receipt spend must be a closed campaign-receipt/9 spend object or null')
+        raise LedgerError(f'{name}: receipt spend must be a closed {RECEIPT_SCHEMA} spend object or null')
     parse_usd(raw_spend['reported_usd'], error=LedgerError)
     observed, unreported, complete = (
         raw_spend['observed_attempts'], raw_spend['unreported_attempts'], raw_spend['complete'],
@@ -158,7 +159,8 @@ def package_row(package: Path, *, study: int, label: str) -> dict:
     elapsed = round((_timestamp(receipt['ended_at']) - _timestamp(receipt['started_at'])).total_seconds()) if receipt else None
     return dict(schema=SCHEMA, study=study, run=name, label=label, arm=arm, start=start,
         lineage=labels.get('lineage'), session=manifest['session'], source_commit=manifest['source_commit'],
-        ended=ended.strftime('%Y-%m-%dT%H:%M:%SZ'), outcome=receipt['outcome'] if receipt else terminal['outcome'],
+        ended=ended.strftime('%Y-%m-%dT%H:%M:%SZ'),
+        outcome=terminal['outcome'],
         attempts=attempts, unreported_attempts=unreported, spend_complete=complete, wall_seconds=elapsed,
         accounting_basis=basis, spend_usd=reported if verified else None, provider_usd=reported)
 

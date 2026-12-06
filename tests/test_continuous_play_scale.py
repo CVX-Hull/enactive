@@ -675,7 +675,7 @@ def test_scale_terminal_rename_and_a_losing_pause_keep_one_bounded_disposition(t
 
     run, profile = package(tmp_path)
     digest = file_sha256(run / 'manifest.json')
-    receipt = dict(schema='campaign-receipt/9', session=SESSION, manifest_sha256=digest,
+    receipt = dict(schema='campaign-receipt/10', session=SESSION, manifest_sha256=digest,
         started_at=WALL0, ended_at=synthetic_wall(OPERATIONS), outcome='orderly_stop',
         custody=dict(deciding_hosts_quiescent=True), pause=False,
         driver_ref=dict(ref='driver.json', sha256='a' * 64, actor_count=ACTORS),

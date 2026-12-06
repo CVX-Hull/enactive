@@ -61,14 +61,14 @@ def writer(run: Path, actors: int, steps: int, pace: float, port: int) -> int:
         seal = source.store.seal_and_close()
         tail = dict(actor_id=operation[0], op_seq=end, operation=operation[1]) if operation is not None else None
         driver = run / 'driver.json'
-        atomic_sidecar(driver, dict(schema='player-driver/9', session=session, outcome='orderly_stop', finish_up=None,
+        atomic_sidecar(driver, dict(schema='player-driver/10', session=session, outcome='orderly_stop', finish_up=None,
             actor_count=actors, last_actor=last, actor_index_sha256=digest.hexdigest(), board_tip=None,
-            operation_tail=tail, settled_through=end), durable=True)
+            operation_tail=tail, settled_through=end, terminal_unacknowledged_input=None), durable=True)
         _drain(run, session, end, time.time() + 45)
         prepared = run / 'synthetic-saves'
         prepared.mkdir()
         save_ref = _save_evidence(run, prepared)
-        atomic_sidecar(run / 'receipt.json', dict(schema='campaign-receipt/9', session=session,
+        atomic_sidecar(run / 'receipt.json', dict(schema='campaign-receipt/10', session=session,
             manifest_sha256=file_sha256(run / 'manifest.json'), started_at=started, ended_at=time.time(),
             outcome='orderly_stop', pause=False, custody=dict(native_absence_verified=True, normal_native_exit_zero=True,
                 deciding_hosts_quiescent=True, input_authority_revoked=True),

@@ -28,7 +28,7 @@ from harness.computer.protocol import ControlError,canonical,read_json
 from harness.curator.operational_notes import validate as validate_operational_notes
 from harness.finish_up import finish_up_requested, read_finish_up_request, sync_directory
 from harness.money import format_usd, parse_usd
-from harness.watch_terminal import actor_id_ordinal
+from harness.watch_terminal import DRIVER_SCHEMA, actor_id_ordinal
 from harness.jsonio import file_sha256,strict_loads
 from harness.player.knowledge import Knowledge,version_number
 from tools.campaign_resume import atomic_sidecar
@@ -500,7 +500,7 @@ def finish_interruption(channel, *, accepted_finish: bool=True, native_exit_zero
     if not channel.stopped.is_set():return None
     origin=channel.stop_origin()
     if accepted_finish:
-        if origin['reason']==NATIVE_EOF_REASON and native_exit_zero is not None and native_exit_zero():return None
+        if getattr(channel, 'stopped_by_native_eof', False) and native_exit_zero is not None and native_exit_zero():return None
     return dict(reason='Input permanently fenced outside accepted host cleanup',stop=origin)
 
 
@@ -832,4 +832,5 @@ def run_hosts(directory: Path, profile: dict, route: dict, application, capabili
     return dict(schema=DRIVER_SCHEMA, session=session, outcome='interrupted' if stopped.is_set() else outcome,
                 finish_up=poll_finish(), actor_count=actor_count, last_actor=last_actor,
                 actor_index_sha256=index_digest.hexdigest(), board_tip=board_tip,
-                operation_tail=settled_tail(runtime.store), settled_through=runtime.store.settled_through())
+                operation_tail=settled_tail(runtime.store), settled_through=runtime.store.settled_through(),
+                terminal_unacknowledged_input=None)
