@@ -297,3 +297,37 @@ for (const [width, mobile] of [[1440, false], [1160, false], [390, true]]) {
     await S.until(page, () => document.documentElement.dataset.theme === 'light');
   });
 }
+
+test('chart tooltips escape hostile names and every web/app module is reachable without inline styles', async () => {
+  await open();
+  const escaped = await page.evaluate(async () => {
+    const {transitionsOption, dotsOption} = await import('/app/charts.js');
+    const evil = '<img src=x onerror=alert(1)>';
+    const trans = transitionsOption([{tool: evil, calls: 5}], [[evil, evil, 5]], x => x);
+    const transHtml = trans.tooltip.formatter({value: [0, 0, 5]});
+    const dots = dotsOption([{arm: 'a', runs: [{run: evil, target: 1.5}]}], null, 'hours');
+    const dotsHtml = dots.tooltip.formatter({name: evil, value: [1.5, 0]});
+    return {transHtml, dotsHtml};
+  });
+  assert.doesNotMatch(escaped.transHtml, /<img\b/i);
+  assert.match(escaped.transHtml, /&lt;img/);
+  assert.doesNotMatch(escaped.dotsHtml, /<img\b/i);
+  assert.match(escaped.dotsHtml, /&lt;img/);
+
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const appDir = path.join(__dirname, '..', 'web', 'app');
+  const all = new Set(fs.readdirSync(appDir).filter(f => f.endsWith('.js')));
+  const seen = new Set();
+  const walk = file => {
+    if (seen.has(file) || !all.has(file)) return;
+    seen.add(file);
+    const src = fs.readFileSync(path.join(appDir, file), 'utf8');
+    assert.doesNotMatch(src, /\bstyle\s*=\s*["'`$]/, `${file} writes an inline style attribute`);
+    for (const match of src.matchAll(/from\s+['"]\.\/([^'"]+\.js)['"]/g)) walk(match[1]);
+  };
+  const html = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  for (const match of html.matchAll(/\/app\/([^"'?]+\.js)/g)) walk(match[1]);
+  assert.deepEqual([...all].filter(f => !seen.has(f)), [], 'unreachable web/app modules');
+  assert.deepEqual(page.problems, []);
+});

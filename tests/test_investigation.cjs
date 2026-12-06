@@ -208,3 +208,30 @@ test('an unfinished store is labelled and stops polling, then the live run seals
   assert.equal((await fx.view('live', 'summary')).custodian_receipt.outcome, 'orderly_stop');
   assert.deepEqual(page.problems, []);
 });
+
+test('visibilitychange bursts never start a second poll chain on a live run', async () => {
+  const fresh = await S.startFixture();
+  const p = await S.open(browser, fresh.url);
+  try {
+    await S.ready(p);
+    const key = `GET /api/view/run/${fresh.sessions.live}/summary`;
+    const reads = async () => (await fresh.state()).requests[key] ?? 0;
+    await p.evaluate(async () => {
+      Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => 'visible'});
+      for (let i = 0; i < 8; i++) {
+        document.dispatchEvent(new Event('visibilitychange'));
+        await new Promise(r => setTimeout(r, 30));
+      }
+    });
+    const before = await reads();
+    await new Promise(r => setTimeout(r, 4200));
+    const delta = await reads() - before;
+    // One 2 s poll chain produces 1-3 requests over 4.2 s; duplicated chains would multiply this.
+    assert.ok(delta >= 1 && delta <= 3, `unexpected summary poll count ${delta}`);
+    assert.equal(await p.evaluate(async () => typeof (await import('/app/data.js')).pollState().inFlight), 'boolean');
+    assert.deepEqual(p.problems, []);
+  } finally {
+    await p.close();
+    await fresh.stop();
+  }
+});

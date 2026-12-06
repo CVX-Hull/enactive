@@ -138,9 +138,9 @@ changes keep proportionate rendered review; a synthetic DOM cannot qualify them.
 from the root lockfile. In full and viewer profiles the browser jobs install Puppeteer
 from that lockfile and the hash-pinned Python dependencies into `.venv` for the real
 spectator fixture. Each job uses sandboxed Chrome with an executable-specific AppArmor
-profile on the disposable runner. The Python lanes cache their virtual environment and
-pip downloads by Python version and lockfile. The browser jobs cache pip downloads by
-OS and lockfile. npm and Chrome caches use the applicable package lockfiles.
+profile on the disposable runner. The Python and browser lanes cache their
+virtual environment and pip downloads by Python version and lockfile. npm and
+Chrome caches use the applicable package lockfiles.
 
 **Scale tests.** A pull request touching `harness/computer/store.py`,
 `harness/trace/snapshot.py` or `harness/curator/runner.py` enables the 72-hour

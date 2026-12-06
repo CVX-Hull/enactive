@@ -481,8 +481,9 @@ def _strip_js_comments(text: str) -> str:
 def check_contract_literals(root: Path) -> list[str]:
     """Catch duplicated schemas and intercepted responses at the spectator boundary (R-TECH-DEBT)."""
     browser_tests = set((root / 'tests').glob('*.cjs'))
-    spectator_suites = {root / 'tests' / f'{suite}.cjs' for suite in BROWSER_SUITES}
-    files = {*browser_tests, *(root / 'web/app').glob('*.js'), *(root / 'harness/viewer').rglob('*.py')}
+    support_files = set((root / 'tests/fixtures/spectator').glob('*.cjs'))
+    spectator_suites = {*(root / 'tests' / f'{suite}.cjs' for suite in BROWSER_SUITES), *support_files}
+    files = {*browser_tests, *support_files, *(root / 'web/app').glob('*.js'), *(root / 'harness/viewer').rglob('*.py')}
     current = set(CONTRACTS.values())
     errors = []
     for path in sorted(files - {root / GENERATED_PATH}):

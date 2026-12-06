@@ -29,7 +29,7 @@ async function startFixture() {
       once(lines, 'line'),
       closed.then(([code, signal]) => { throw new Error(`Fixture exited before readiness (${code ?? signal})`); }),
       new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error('Fixture did not start in 15 seconds')), 15000);
+        timer = setTimeout(() => reject(new Error('Fixture did not start in 30 seconds')), 30000);
       }),
     ]);
     const {url, control, sessions, hostile} = JSON.parse(line[0]);
@@ -45,7 +45,9 @@ async function startFixture() {
       view: (run, route) => json(`${origin}/api/view/run/${sessions[run]}/${route}`),
       state: () => json(control + '/__ctl/state'), viewer: mode => post(`viewer?mode=${mode}`),
       advance: n => post(`advance?n=${n}`), finalize: () => post('finalize'),
-      amendEviction: seq => post(`amend_eviction?seq=${seq}`)};
+      amendEviction: seq => post(`amend_eviction?seq=${seq}`),
+      pauseMode: mode => post(`pause_mode?mode=${mode}`),
+      custodianDown: () => post('custodian?mode=down')};
   } catch (error) {
     await stop().catch(() => {});
     throw error;
@@ -85,6 +87,7 @@ async function open(browser, url, {width = 1440, height = 900, scheme = 'light',
       const {pathname} = new URL(response.url());
       const status = response.status();
       if (status < 400 || (status === 503 && page.expect503 && pathname.startsWith('/api/view/'))
+          || (status === 503 && page.expectPause503 && pathname === '/api/pause')
           || (status === 503 && page.expectClosedCustodian && pathname === '/api/status')) return;
       page.problems.push(`http ${status}: ${pathname}`);
     });

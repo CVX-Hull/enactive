@@ -63,7 +63,9 @@ test('pointer hold opens Pause around 800 ms, and Escape or Keep running cancels
   await page.mouse.down();
   await delay(130);  // A real pointer press deliberately shorter than the hold threshold.
   await page.mouse.up();
-  await closed();
+  // Wait past the 800 ms hold threshold after release to prove the timer was cancelled.
+  await delay(900);
+  assert.equal(await page.$eval('#sheet', n => n.hidden), true);
   const started = performance.now();
   await page.mouse.down();
   await opened();
@@ -73,12 +75,57 @@ test('pointer hold opens Pause around 800 ms, and Escape or Keep running cancels
   assert.match(await text('#sheetfacts'), /^Session aaaaaaaa…\. Decision \d+, \$0\.01 spent \(provider-reported\)/);
   await page.keyboard.press('Escape');
   await closed();
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'pause');
   await enterPause();
   await page.click('#sheetcancel');
   await closed();
   const state = await fx.state();
   assert.equal(state.requests['POST /api/pause'] ?? 0, 0);
   assert.deepEqual([state.paused, state.reason, state.channel_stopped], [false, null, false]);
+});
+
+test('first load while the viewer is down keeps the control strip complete and reports viewer unavailable', async () => {
+  page.expect503 = true;
+  await fx.viewer('down');
+  const downPage = await S.open(browser, fx.url, {expect503: true});
+  try {
+    await S.until(downPage, () => document.querySelector('#connection[data-state="ok"]')
+      && document.querySelector('#frame:not([hidden])')?.naturalWidth === 640
+      && /viewer unavailable/i.test(document.getElementById('viewer')?.textContent || ''));
+    assert.equal(await downPage.$eval('#pause', b => b.disabled), false);
+    assert.deepEqual(downPage.problems, []);
+  } finally {
+    await downPage.close();
+    await fx.viewer('up');
+  }
+  await S.until(page, () => document.documentElement.dataset.watchStage === 'ok'
+    && !document.querySelector('#app .banner.down'));
+  page.expect503 = false;
+});
+
+test('a Pause that the control path rejects leaves the sheet open with an error and Pause available', async () => {
+  page.expectPause503 = true;
+  await fx.pauseMode('reject');
+  try {
+    await enterPause();
+    assert.equal(await page.evaluate(() => document.activeElement?.name), 'why');
+    await page.keyboard.press('ArrowDown');
+    const refused = page.waitForResponse(r => r.url() === fx.origin + '/api/pause' && r.request().method() === 'POST');
+    await page.keyboard.press('Enter');
+    assert.equal((await refused).status(), 503);
+    await S.visible(page, '#sheet-error');
+    assert.equal(await page.$eval('#sheet', n => n.hidden), false);
+    await page.click('#sheetcancel');
+    await closed();
+    assert.equal(await page.$eval('#pause', b => b.disabled), false);
+    const state = await fx.state();
+    assert.equal(state.paused, false);
+    assert.equal(state.channel_stopped, false);
+    assert.deepEqual(page.problems, []);
+  } finally {
+    await fx.pauseMode('normal');
+    page.expectPause503 = false;
+  }
 });
 
 test('stopping and restarting the viewer greys only interpretation while the custodian keeps serving', async () => {
@@ -115,26 +162,51 @@ test('stopping and restarting the viewer greys only interpretation while the cus
 });
 
 test('keyboard-confirmed Pause sends the reason through the gateway to the arbiter and private native fence', async () => {
+  const beforePauseCount = (await fx.state()).requests['POST /api/pause'] ?? 0;
   await enterPause();
-  await page.click('#sheetsubmit');
+  assert.equal(await page.evaluate(() => document.activeElement?.name), 'why');
+  await page.keyboard.press('Enter');
   await S.visible(page, '#sheet-error');
-  assert.equal((await fx.state()).requests['POST /api/pause'] ?? 0, 0);
+  assert.equal((await fx.state()).requests['POST /api/pause'] ?? 0, beforePauseCount);
   // Leave the viewer offline during the actual stop.
   page.expect503 = true;
   await fx.viewer('down');
   const response = page.waitForResponse(r => r.url() === fx.origin + '/api/pause' && r.request().method() === 'POST');
-  await page.click('input[value="fault"]');
-  await page.click('#sheetsubmit');
+  await page.focus('input[name="why"][value="loop"]');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await page.evaluate(() => document.querySelector('input[name="why"]:checked')?.value), 'fault');
+  await page.keyboard.press('Enter');
   const paused = await response;
   assert.equal(paused.status(), 200);
   assert.deepEqual(await paused.json(), {schema: COMPUTER_PAUSE, session: fx.sessions.live, stop: {stop_requested: true}});
   await closed();
+  assert.match(await text('#pause-result'), /Pause requested/);
   await S.waitFor(async () => (await fx.state()).channel_stopped, 'native receiver heard Pause');
   const state = await fx.state();
-  assert.equal(state.requests['POST /api/pause'], 1);
+  assert.equal(state.requests['POST /api/pause'], beforePauseCount + 1);
   assert.deepEqual([state.paused, state.reason, state.channel_stopped], [true, 'fault', true]);
   const status = await fx.get('/api/status');
   assert.equal(status.stop.stop_requested, true);
   await S.until(page, () => document.getElementById('pause').disabled);
   assert.deepEqual(page.problems, []);
+});
+
+test('control status failing shows the error line and keeps Pause available', async () => {
+  const fresh = await S.startFixture();
+  const p = await S.open(browser, fresh.url);
+  try {
+    await S.ready(p);
+    p.expectClosedCustodian = true;
+    await fresh.custodianDown();
+    await S.until(p, () => document.querySelector('#connection[data-state="error"]')
+      && !document.getElementById('status-error').hidden);
+    assert.equal(await p.$eval('#pause', b => b.disabled), false);
+    await p.focus('#pause');
+    await p.keyboard.press('Enter');
+    await S.visible(p, '#sheet');
+    assert.deepEqual(p.problems, []);
+  } finally {
+    await p.close();
+    await fresh.stop();
+  }
 });

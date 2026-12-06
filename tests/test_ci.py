@@ -411,7 +411,7 @@ class WorkflowPolicyTests(unittest.TestCase):
             steps = self.jobs[lane]["steps"]
             caches = [step for step in steps if step.get("uses", "").startswith("actions/cache@")]
             paths = {path: step for step in caches for path in step["with"]["path"].split()}
-            expected = {".cache/npm", ".cache/puppeteer"} if lane == "browser" else {".venv", ".cache/pip", ".cache/npm"}
+            expected = {".venv", ".cache/pip", ".cache/npm", ".cache/puppeteer"} if lane == "browser" else {".venv", ".cache/pip", ".cache/npm"}
             self.assertEqual(set(paths), expected)
             for step in caches:
                 self.assertRegex(step["uses"], r"^actions/cache@[0-9a-f]{40}$")

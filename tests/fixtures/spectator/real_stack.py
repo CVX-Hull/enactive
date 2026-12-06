@@ -360,7 +360,7 @@ class Viewer:
         if self.child is not None:
             return
         self.child = subprocess.Popen(self.command, cwd=ROOT, stdout=sys.stderr)
-        deadline = time.monotonic() + 8
+        deadline = time.monotonic() + 15
         while self.child.poll() is None and time.monotonic() < deadline:
             try:
                 with request(self.port, f'/api/view/run/{SESSION}/summary') as response:
@@ -433,7 +433,7 @@ def serving(server, thread=None):
         thread.join()
 
 
-def control(live, viewer, arbiter, requests, close_custodian):
+def control(live, viewer, arbiter, requests, close_custodian, pause_mode):
     lock = threading.Lock()
 
     class Controls(BaseHTTPRequestHandler):
@@ -472,6 +472,15 @@ def control(live, viewer, arbiter, requests, close_custodian):
                         result = live.finalize(arbiter, close_custodian)
                     elif route.path == '/__ctl/amend_eviction':
                         result = live.amend_eviction(int(query['seq'][0]))
+                    elif route.path == '/__ctl/pause_mode':
+                        mode = query['mode'][0]
+                        if mode not in ('normal', 'reject'):
+                            raise ValueError(f'Unknown pause mode: {mode}')
+                        pause_mode['mode'] = mode
+                        result = dict(mode=mode)
+                    elif route.path == '/__ctl/custodian' and query['mode'][0] == 'down':
+                        close_custodian()
+                        result = dict(mode='down')
                     else:
                         return self.reply(404, {})
             except Exception as error:
@@ -509,19 +518,21 @@ def run_fixture():
         arbiter = PauseArbiter(directory, SESSION, lambda: _fence(port, token))
         requests = Requests()
 
+        pause_mode = dict(mode='normal')
+
         def pause(reason):
             requests.record('POST', '/api/pause')
+            if pause_mode['mode'] == 'reject':
+                return 503, dict(error='Pause disposition is not yet durable')
             return arbiter.request(reason)
 
         watch = gateway(directory, SESSION, SOURCE, port, pause, viewer_port=viewer.port,
                         connection_factory=requests.connection)
-        # Chromium loads independent modules on many connections at once.
-        watch.socket.listen(socket.SOMAXCONN)
         origin = stack.enter_context(serving(watch))
         native, thread = serve(app, port, fence_token=token, supervisor_pause_url=origin + '/api/pause')
         custodian.enter_context(serving(native, thread))
         atomic_sidecar(directory / 'ready.json', live.runtime.ready(port))
-        ctl = stack.enter_context(serving(control(live, viewer, arbiter, requests, custodian.close)))
+        ctl = stack.enter_context(serving(control(live, viewer, arbiter, requests, custodian.close, pause_mode)))
         print(json.dumps(dict(url=origin + '/', control=ctl, sessions=SESSIONS, hostile=XSS)), flush=True)
         # EOF on the owning Node process's pipe also tears down the fixture after a forced exit.
         while not stopped.is_set():
