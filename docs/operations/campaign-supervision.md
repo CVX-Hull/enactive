@@ -160,6 +160,15 @@ and viewer hold no key. The sections below own [launch](#freeze-launch-and-inspe
    the page shows **viewer unavailable**, play, the frame and Pause are unaffected, and
    the cause is in the run directory's `viewer-stderr.txt`. Its exit is never a stop.
    See [viewer procedures](start-observe.md#viewer-procedures) for run navigation.
+
+   Readiness and isolation are separate. Before Actor 1 is admitted, supervised launch
+   requires the viewer and any configured curator to pass a bounded startup check, and a
+   startup failure ends as `failed_pre_actor` at `$0`
+   ([#1211](https://github.com/CVX-Hull/enactive/issues/1211) implements the handshake;
+   [#1209](https://github.com/CVX-Hull/enactive/issues/1209) wires live
+   `--sleep-consolidation` attachment). Once play is live,
+   [ADR 008](../decisions/008-evaluation-and-spectator.md)'s mid-run fail-isolation
+   applies as described above. Until those issues land, the code does not yet perform the check.
 5. Use the page's **Pause** for immediate control and choose its reason (loop,
    fault, spend or other). The page asks for a reason, but the gateway never refuses a
    stop over one: it stops first, then records the reason as given, or `unspecified`
