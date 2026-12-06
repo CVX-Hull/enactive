@@ -298,7 +298,7 @@ def _stage_workbench(workspace: Path) -> None:
     (curator / '__init__.py').write_text('')
     for name in ('check.py', 'validate.py', 'hygiene.py', 'search.py', 'temporal.py'):
         shutil.copyfile(Path(__file__).with_name(name), curator / name)
-    for name in ('jsonio.py', 'watch_terminal.py', 'finish_up.py'):  # `check` validates sighting order with the shared module
+    for name in ('contracts.py', 'jsonio.py', 'watch_terminal.py', 'finish_up.py'):  # `check` validates sighting order with the shared module
         shutil.copyfile(Path(__file__).resolve().parents[1] / name, harness / name)
     schemas = workbench / 'schemas'
     schemas.mkdir()
