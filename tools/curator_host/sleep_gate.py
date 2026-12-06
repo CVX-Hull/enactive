@@ -202,8 +202,12 @@ def _fingerprint_record(record, old, revision):
             if key not in expected or type(value) is not int or value != expected[key]}
 
 
-def evaluate(candidate, *, current, digest, world, lineage, lineage_key, observations, transitions=()):
-    """Return the proposal, disposition, reason, detail and exact gate counters."""
+def evaluate(candidate, *, current, digest, world, lineage, lineage_key, observations, transitions=(), supplied=None):
+    """Return the proposal, disposition, reason, detail and exact gate counters.
+
+    Record and prune citations must come from `supplied`, the observations a model was shown (default: all
+    closed `observations`); the temporal probe still reads every closed observation."""
+    citable = observations if supplied is None else supplied
     gate = dict(passed=False, probes_run=0, probes_passed=0, reason_codes=[],
                 rejection_ledger_size=len(current['rejection_ledger']) if current else 0, candidate_fingerprint=None)
     old = {record['id']: record for record in current['records']} if current else {}
@@ -245,7 +249,7 @@ def evaluate(candidate, *, current, digest, world, lineage, lineage_key, observa
         if type(resolved) is not bool or not isinstance(prunes, list):
             raise Refusal('invalid_operational_notes', 'Invalid Sleep proposal metadata')
         try:
-            notes.validate(document, world=world, lineage=lineage, lineage_key=lineage_key)
+            notes.validate(document, world=world, lineage=lineage, lineage_key=lineage_key, check_size=False)
             if (document['parent_sha256'], document['revision'], document['rejection_ledger']) != (digest, revision, history):
                 raise ValueError('Proposal must extend the pinned revision and carry its rejection ledger verbatim')
         except ValueError as exc:
@@ -253,13 +257,19 @@ def evaluate(candidate, *, current, digest, world, lineage, lineage_key, observa
         active = {record['id']: record for record in document['records']}
         changes = _changed_records(old, active, revision)
         if not resolved:
+            if changes or old.keys() != active.keys() or prunes:
+                raise Refusal('invalid_operational_notes', 'Unresolved Sleep proposal must not propose edits or prunes')
             return None, 'abstained', 'noisy_or_unresolved_evidence', '', gate
         if not changes and old.keys() == active.keys() and not prunes:
             return None, 'abstained', 'no_op_unchanged', '', gate
+        try:
+            notes.encoded(document)
+        except ValueError as exc:
+            raise Refusal('invalid_operational_notes', str(exc)) from exc
 
         gate['probes_run'] += 1
         for record in changes:
-            _matches(record, observations)
+            _matches(record, citable)
         gate['probes_passed'] += 1
 
         gate['probes_run'] += 1
@@ -267,7 +277,7 @@ def evaluate(candidate, *, current, digest, world, lineage, lineage_key, observa
         gate['probes_passed'] += 1
 
         gate['probes_run'] += 1
-        _check_prunes(old, active, prunes, observations)
+        _check_prunes(old, active, prunes, citable)
         gate['probes_passed'] += 1
     except Refusal as exc:
         gate['candidate_fingerprint'] = _fingerprint(delta)
@@ -278,4 +288,4 @@ def evaluate(candidate, *, current, digest, world, lineage, lineage_key, observa
 
 
 def _fingerprint(delta):
-    return hashlib.sha256(canonical(delta, sort_keys=True).encode()).hexdigest()
+    return hashlib.sha256(canonical(delta, sort_keys=True).encode('utf-8', errors='surrogatepass')).hexdigest()

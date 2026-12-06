@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
 import { HostError } from './host.mjs';
 
+// Canonical persisted bytes of one revision, mirroring `MAX_PERSISTED_BYTES` in the Python publisher.
+const MAX_BYTES = 262_144;
+
 const hex = (value, length) => typeof value === 'string' && value.length === length && !/[^0-9a-f]/.test(value);
 const positiveInteger = value => Number.isSafeInteger(value) && value > 0;
 const wall = value => Number.isFinite(value) && value > 0;
@@ -52,6 +55,7 @@ export async function readOperationalNotes(args, read) {
   if (!path) return null;
   const bytes = await read(path);
   if (digest(bytes) !== expected) throw new HostError('operational-notes-sha256-mismatch');
+  if (bytes.length > MAX_BYTES) throw new HostError('invalid-operational-notes');
   try { return renderNotes(decode(bytes, noteNumber), expected); }
   catch { throw new HostError('invalid-operational-notes'); }
 }

@@ -25,7 +25,7 @@ from harness.contracts import (
     PLAYER_HOST_INPUTS,
 )
 from harness.computer.protocol import ControlError,canonical,read_json
-from harness.curator.operational_notes import validate as validate_operational_notes
+from harness.curator.operational_notes import MAX_PERSISTED_BYTES, validate as validate_operational_notes
 from harness.finish_up import finish_up_requested, read_finish_up_request, sync_directory
 from harness.money import format_usd, parse_usd, verified_pre_dispatch_refusal
 from harness.watch_terminal import actor_id_ordinal
@@ -556,8 +556,8 @@ def _notes_for_actor(lineage: Lineage, profile: dict, *, standalone=False) -> tu
     if path.is_symlink() or path.parent.is_symlink():
         raise ControlError('Operational Notes revision must be a regular lineage file')
     with path.open('rb') as stream:
-        raw = stream.read(4 * 1024 * 1024 + 1)
-    if len(raw) > 4 * 1024 * 1024 or hashlib.sha256(raw).hexdigest() != digest:
+        raw = stream.read(MAX_PERSISTED_BYTES + 1)
+    if len(raw) > MAX_PERSISTED_BYTES or hashlib.sha256(raw).hexdigest() != digest:
         raise ControlError('Operational Notes revision differs from its digest')
     labels = profile['labels']
     validate_operational_notes(strict_loads(raw), lineage_key=lineage.key, world=labels['world'], lineage=labels['lineage'])

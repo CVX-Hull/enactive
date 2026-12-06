@@ -249,7 +249,7 @@ def test_runner_polls_status_bytes_and_construction_time_stay_constant_across_a_
 def test_a_thousand_actor_drain_succeeds_with_a_live_brokered_curator_request_after_custodian_exit(big, tmp_path):
     from tests.test_sleep_consolidation import stand_in  # noqa: PLC0415
     from tools.curator_host import sleep_model  # noqa: PLC0415
-    upstream, broker, _ = stand_in(tmp_path, content=dict(notes=None, prunes=[], evidence_resolved=False), limit='100')
+    upstream, broker, _ = stand_in(tmp_path, content=dict(evidence_resolved=False, upserts=[], prunes=[]), limit='100')
     url = None
     requests = []
     exited = {'custodian': False}
@@ -505,7 +505,7 @@ def test_recent_unpinned_frames_that_prevent_headroom_trigger_finish_up_instead_
 def test_pause_revokes_the_sleep_lane_like_every_other_and_sleep_reports_the_refusal_without_retrying(tmp_path):
     from tests.test_sleep_consolidation import stand_in  # noqa: PLC0415
     from tools.curator_host import sleep_model  # noqa: PLC0415
-    upstream, broker, url = stand_in(tmp_path, content=dict(notes=None, prunes=[], evidence_resolved=False))
+    upstream, broker, url = stand_in(tmp_path, content=dict(evidence_resolved=False, upserts=[], prunes=[]))
     body = json.dumps(dict(model='vendor/sleep-model', stream=False, max_completion_tokens=8, service_tier='default',
                            messages=[dict(role='user', content='hi')])).encode()
     assert sleep_model.call(url, body, request_id='sleep-live').failure is None
@@ -951,10 +951,12 @@ def test_scale_restart_drains_both_cursors_and_projects_the_brokered_sleep_summa
     metadata = json.loads(read_page(run.directory, total - 1, final_change).sources[0]['metadata'])
     note = record(identity='last-settled-frame', revision=1, session=SESSION, op_seq=total, source_id=source,
                   source_sha256=metadata['sha256'], wall=run.wall())
-    proposal = dict(schema=NOTES_SCHEMA, lineage_key=lineage.key, world=WORLD, lineage=LABEL, revision=1,
-                    parent_sha256=None, max_tokens=MAX_TOKENS, records=[note], rejection_ledger=[])
-    proposal['token_count'] = estimate_tokens(proposal)
-    upstream, broker, url = stand_in(tmp_path, content=dict(notes=proposal, prunes=[], evidence_resolved=True))
+    upsert = dict(
+        id=note['id'], polarity=note['polarity'], authority_tier=note['authority_tier'],
+        precondition=note['precondition'], guidance=note['guidance'], source_id=source,
+        provenance={name: note['provenance'][name] for name in ('root_cause', 'rationale', 'predicted_vs_observed')},
+    )
+    upstream, broker, url = stand_in(tmp_path, content=dict(evidence_resolved=True, upserts=[upsert], prunes=[]))
     try:
         out = tmp_path / 'out'
         result = sleep_worker.main(['--runtime-root', str(lineage.runtime), '--world', WORLD, '--lineage', LABEL,
