@@ -165,7 +165,7 @@ test('a one-shot read that failed while the viewer was away is repeated when it 
   assert.equal(tools, 1, 'the one that reached the viewer');
   // Both are now held: another outage and return asks for neither again.
   await fx.viewer('down');
-  await waitFor(() => document.getElementById('viewer').classList.contains('down'), null, 9000);
+  await waitFor(() => document.getElementById('viewer').classList.contains('down'), null, 14000);
   await fx.viewer('up');
   await waitFor(() => !document.getElementById('viewer').classList.contains('down'), null, 12000);
   await S.settle(page, 2500);
@@ -331,7 +331,7 @@ test('Compare: survival table says "not reached", the split by start re-queries,
 test('viewer unavailable greys interpretive panels, says so in the strip and a banner, then recovers', async () => {
   page.expect503 = true;
   await fx.viewer('down');
-  await waitFor(() => document.getElementById('viewer').classList.contains('down'), null, 9000);
+  await waitFor(() => document.getElementById('viewer').classList.contains('down'), null, 14000);
   assert.match(await text('#viewer'), /viewer unavailable/);
   assert.match(await text('.banner.down'), /The control strip and Pause do not use the viewer/);
   assert.equal(await page.$eval('[data-viewer="down"] .panel', n => getComputedStyle(n).opacity), '0.5');

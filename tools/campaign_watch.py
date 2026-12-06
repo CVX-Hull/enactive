@@ -26,7 +26,7 @@ VIEW_TIMEOUT = 2.
 VIEW_MEDIA = {'application/json', 'image/png'}
 VIEW_STATUSES = {200, 400, 404, 405, 409, 413}  # The viewer contract's pass-through statuses.
 VIEW_SLOTS = 8
-VIEW_PATH = re.compile(r'/api/view/[A-Za-z0-9_./=&?%,|:+~-]*')
+VIEW_PATH = re.compile(r"/api/view/[A-Za-z0-9_./=&?%,|:+~!'()*-]*")
 
 
 class ViewerRefused(Exception):

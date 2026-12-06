@@ -1,6 +1,6 @@
 // Generated from harness/contracts.py — run: python -m harness.contracts --write
 export const CONTRACTS = Object.freeze({
-  "SPECTATOR_VIEW": "spectator-view/8",
+  "SPECTATOR_VIEW": "spectator-view/9",
   "COMPUTER_STATUS": "computer-status/3",
   "COMPUTER_SOURCE": "computer-source/1",
   "COMPUTER_PAUSE": "computer-pause/1",

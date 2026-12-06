@@ -832,12 +832,13 @@ test('Curator identifies tier escalation and recorded broker refusals in the ses
   } finally { await page.close(); }
 });
 
-/** An attached `sleep-consolidation/2` projection (`spectator-view/8`), as the viewer serves one for its own session. */
+/** An attached `sleep-consolidation/2` projection (`spectator-view/9`), as the viewer serves one for its own session. */
 const SLEEP_V2 = {source_status: 'available', sleep_id: 'c'.repeat(32), disposition: 'published', reason: null,
   wake_segment: {segment_id: 'e'.repeat(32), session: 'a'.repeat(32), op_seq_range: [1, 11], attempt_range: [1, 12]},
   notes: {base_sha256: null, cursor_before: 0, published_sha256: '4'.repeat(64)}, pinned_inputs_sha256: '5'.repeat(64),
   tokens: {wake_foreground_tokens: 1000, wake_usage_complete: true, sleep_tokens: 40, sleep_attempts: 2, sleep_retries: 1, sleep_rejections: 0,
-    sleep_usage_complete: true, rsi_tax_budget_tokens: 49, rsi_tax_limit_ratio: 0.05}, started_wall: 1, ended_wall: 2};
+    sleep_usage_complete: true, rsi_tax_budget_tokens: 49, rsi_tax_limit_ratio: 0.05, rsi_tax_ratio: 0.04, rsi_tax_within_budget: true},
+  spend_usd: '0.02', started_wall: 1, ended_wall: 2};
 
 test('Curator: operations, sessions with a detail drawer, honest limits and run-filtered verdicts', {timeout: 45000}, async () => {
   const page = await openPage(`${fx.url}#curator`, {width: 1440});
@@ -889,7 +890,7 @@ test('Curator: operations, sessions with a detail drawer, honest limits and run-
     assert.equal(await page.$('#cur-limits'), null);
     assert.match(await flat(page, '#cur-hygiene'), /State disabled Last version none Windows pending 0 Rate breaker closed/);
     await page.click('#cur-sleep > summary');
-    await S.until(page, () => /Disposition published Wake segment operations 1–11 · attempts 1–12 Operational notes none → 444444444444… · cursor 0 .*Sleep tokens 40 · 2 attempts · 1 retry · 0 rejections RSI Tax budget 49 tokens of a 5\.00% limit/.test(document.getElementById('cur-sleep')?.innerText.replace(/\s+/g, ' ') || ''));
+    await S.until(page, () => /Disposition published Wake segment operations 1–11 · attempts 1–12 Operational notes none → 444444444444… · cursor 0 .*Sleep tokens 40 · 2 attempts · 1 retry · 0 rejections RSI Tax observed 4\.00% of a 5\.00% limit · budget 49 tokens · within budget Sleep spend host-reported, shared envelope \$0\.02/.test(document.getElementById('cur-sleep')?.innerText.replace(/\s+/g, ' ') || ''));
     assert.equal(await flat(page, '#cur-hygiene-share'), '0 / 2 recorded sessions');
     assert.match(await flat(page, '#cur-gates > summary'), /1 verdict in session summaries · 1 draft created in sessions/);
     if (!(await page.$eval('#cur-gates', d => d.open))) await page.click('#cur-gates > summary');
@@ -920,7 +921,7 @@ test('Diagnostics: four cards, honest spend parts, the context chart, costliest 
     const spend = await flat(page, '#kpi-spend');
     assert.match(spend, /^Loop spend \$\d\.\d\d player \+ reflection \+ curator partial recorded host trace host open curator incomplete unpriced Player \+ reflection subtotal provider-reported \$\d\.\d\d of \$5\.00/);
     assert.match(spend, /Player priced subtotal \$\d\.\d\d Reflection priced subtotal \$0\.02 Unpriced or in flight 0 player · 1 reflection/);
-    assert.match(spend, /Curator ingestion host-reported \$0\.98 Interleaved hygiene host-reported \$0\.25 Curator total \$1\.23 · 4\/5 settled Sleep consolidation not itemized no summary attached Configured-rate estimate \$3\.98/);
+    assert.match(spend, /Curator ingestion host-reported \$0\.98 Interleaved hygiene host-reported \$0\.25 Curator total \$1\.23 · 4\/5 settled Sleep consolidation host-reported · separate no summary attached Configured-rate estimate not provider-reported \$3\.98/);
     assert.doesNotMatch(spend, /recall|\$0\.00/i, 'no recall row on a run that made no recall request, and no silent zero');
     assert.match(await page.$eval('#kpi-spend [data-exact]', n => n.dataset.exact), /^\d\.\d{4}$/, 'the exact provider text is kept');
     assert.match(await flat(page, '#kpi-context'), /32\.8k tok p50 prompt · max 49\.9k · latest 35\.0k .*Player cache hit share 93\.1% Reflection cache hit share 75\.0% Applied cuts 5 · 4 covered · 1 uncovered · 1 rescue Held back 2 Coverage waits 2 · longest \d+ s · peak 63\.2k tok · 1 holding now Tail notices 2 Knowledge deliveries 11 · head v6/);
@@ -989,10 +990,10 @@ test('Diagnostics: each part of the spend keeps its basis, and a combined figure
     unpriced_requests: 0, unpriced_player_requests: 0, unpriced_reflection_requests: 0};
   const closedCurator = {sessions_total: 2, sessions_settled: 2, sessions_unsettled: 0, spent_usd: '1.5', spend_complete: true,
     ingestion_usd: '1.2', hygiene_usd: '0.3', hygiene_share: 0.2, ingestion_sessions: 1, hygiene_sessions: 1, applied_tiers: {flex: 2}, deferrals: 0};
-  // A `sleep-consolidation/2` summary states no amount: Sleep charges the shared envelope and is never a part of this figure.
+  // A `sleep-consolidation/2` summary states its own host-reported amount: Sleep charges the shared envelope and is never a part of this figure.
   const groomed = SLEEP_V2;
   const absent = {source_status: 'not_configured', sleep_id: null, disposition: null, reason: null, wake_segment: null, notes: null,
-    pinned_inputs_sha256: null, tokens: null, started_wall: null, ended_wall: null};
+    pinned_inputs_sha256: null, tokens: null, spend_usd: null, started_wall: null, ended_wall: null};
   let player, curator, sleep;
   try {
     await S.ready(page);
@@ -1009,11 +1010,11 @@ test('Diagnostics: each part of the spend keeps its basis, and a combined figure
       await S.until(page, ({big, partial, pattern}) => document.querySelector('#kpi-spend .big').textContent === big && !!document.getElementById('spend-partial') === partial
         && new RegExp(pattern, 'i').test(document.getElementById('kpi-spend').innerText.replace(/\s+/g, ' ')), want);
     };
-    await shows(closedPlayer, closedCurator, groomed, '$5.14', false, 'player \\+ curator .*Curator ingestion host-reported \\$1\\.20 Interleaved hygiene host-reported \\$0\\.30 .*Sleep consolidation not itemized published · 40 tokens · charged to the shared envelope');
-    await shows(closedPlayer, closedCurator, absent, '$5.14', false, 'Sleep consolidation not itemized no summary attached');
+    await shows(closedPlayer, closedCurator, groomed, '$5.14', false, 'player \\+ curator .*Curator ingestion host-reported \\$1\\.20 Interleaved hygiene host-reported \\$0\\.30 .*Sleep consolidation host-reported · separate published · 40 tokens · \\$0\\.02 host-reported · RSI tax 4\\.0% within budget · shared envelope, not in the subtotal');
+    await shows(closedPlayer, closedCurator, absent, '$5.14', false, 'Sleep consolidation host-reported · separate no summary attached');
     await shows(closedPlayer, closedCurator, {...absent, source_status: 'other_run'}, '$5.14', false, 'no summary attached');
     await shows(closedPlayer, closedCurator, {...absent, source_status: 'malformed'}, '$5.14', false, 'summary unreadable');
-    await shows(closedPlayer, closedCurator, {...groomed, sleep_id: null, tokens: null, disposition: 'rejected', reason: 'claim_paused_terminal'}, '$5.14', false, 'Sleep consolidation not itemized rejected · charged to the shared envelope');
+    await shows(closedPlayer, closedCurator, {...groomed, sleep_id: null, tokens: null, disposition: 'rejected', reason: 'claim_paused_terminal'}, '$5.14', false, 'Sleep consolidation host-reported · separate rejected · \\$0\\.02 host-reported · shared envelope, not in the subtotal');
     await shows(closedPlayer, {...closedCurator, spent_usd: null, ingestion_usd: null, hygiene_usd: null, spend_complete: false, sessions_settled: 0}, groomed, '$3.64', true, 'Curator ingestion host-reported Unavailable .*Curator total Unavailable · 0/2 settled');
     await shows(closedPlayer, {...closedCurator, hygiene_usd: null, hygiene_sessions: 0}, groomed, '$5.14', false, 'Interleaved hygiene host-reported none · no hygiene pass');
     await shows(closedPlayer, null, groomed, '$3.64', true, 'Curator ingestion host-reported no session recorded');
@@ -1905,7 +1906,7 @@ test('A poll that starts while a jump is pending never joins its tail page to th
 });
 
 test('Watch holds a bounded step window of a long run, pages across its edges, and shows an evicted frame as evicted (#1191)', {timeout: 60000}, async () => {
-  // A run of TOTAL steps (more than the window), served by sequence with the `spectator-view/8` step page: `after` or
+  // A run of TOTAL steps (more than the window), served by sequence with the `spectator-view/9` step page: `after` or
   // `before`, the run's extent and `amended_through`. A frame evicted after its step loaded arrives as an amendment.
   const TOTAL = 9000, png = fs.readFileSync(path.join(__dirname, 'fixtures/spectator/frame.png'));
   let total = TOTAL, amended = 0, evictedSeq = null;

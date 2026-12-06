@@ -45,6 +45,8 @@ test('the control strip shows the session, status freshness, source details and 
     return {
       session: read('current-session-full').textContent.trim(),
       freshness: read('control-freshness').textContent,
+      statusSub: read('statussub').textContent,
+      allowances: read('allowance-list').textContent,
       details: read('source-details').textContent,
       connection: read('connection').dataset.state,
       errorHidden: read('status-error').hidden,
@@ -58,6 +60,10 @@ test('the control strip shows the session, status freshness, source details and 
   });
   assert.equal(facts.session, SESSION);
   assert.match(facts.freshness, /^Last status received (\S+);/);
+  assert.match(facts.statusSub, /seq 91 · settled through 91/);
+  assert.match(facts.statusSub, /2 frames evicted · 4 MB log/);
+  assert.doesNotMatch(facts.allowances, /unreported/);
+  assert.match(facts.allowances, /Sequence91 · settled through 91Frames evicted2Free disk12\.0 GBLog size4 MBFinish-upnot requested/);
   assert.match(facts.details, /^Session: (\S+)\nSource: (\S+)\nCapture: \S+\nSHA-256: ([a-f0-9]{64})\n/);
   assert.equal(facts.details.match(/^Session: (\S+)/)[1], facts.session);
   assert.equal(facts.connection, 'ok');

@@ -538,3 +538,24 @@ def test_publish_clean_aborts_if_cancellation_arrives_during_staging_fsync(tmp_p
     assert committed is False
     assert arbiter.won() is True
     assert not (run / 'watch-terminal.json').exists()
+
+
+def test_supervised_viewer_attaches_the_session_sleep_summary(tmp_path, monkeypatch):
+    run, profile = package(tmp_path)
+    lineage = Lineage(tmp_path / '.runtime', profile['lineage']['key'])
+    broker = SimpleNamespace(revoke_all=Mock(), shutdown=Mock(), _thread=SimpleNamespace(is_alive=lambda: True),
+                             ledger=SimpleNamespace(status=lambda timeout=None: dict(holds=[])))
+    monkeypatch.setattr(guard, 'ROOT', tmp_path)
+    monkeypatch.setattr(guard, 'read_lineage_config', lambda _: lineage.read_config())
+    monkeypatch.setattr(guard, 'preflight', lambda _: (profile, {}, {}))
+    monkeypatch.setattr(guard, '_broker', lambda *_: (broker, CAPS | {'sleep': CAPS['player']}, time.time() + 1000))
+    seen = []
+
+    def spawn(argv, **_kwargs):
+        seen.append(list(argv))
+        return subprocess.Popen([sys.executable, '-c', 'pass'], start_new_session=True)
+
+    guard.run_supervised(run, popen=spawn, viewer_port=lambda: 12345)
+    [viewer] = [argv for argv in seen if 'harness.viewer' in argv]
+    expected = str(lineage.path / 'sleep' / profile['session'] / 'sleep-summary.json')
+    assert viewer[viewer.index('--sleep-consolidation') + 1] == expected

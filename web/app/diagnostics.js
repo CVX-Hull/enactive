@@ -28,11 +28,17 @@ const SLEEP = {not_configured: 'no summary attached', other_run: 'no summary att
 export function spendParts(s) {
   const host = s.host_telemetry, curator = s.curator_spend, receipt = s.custodian_receipt && s.custodian_receipt.accounting;
   const traced = !!host && host.reported_cost_usd !== null;
-  const counted = host && host.unpriced_requests !== null ? host : receipt;
-  const unpriced = {player: counted?.unpriced_player_requests ?? counted?.unpriced_requests ?? 0,
-    reflection: host?.unpriced_reflection_requests ?? 0};
-  const open = (counted?.unpriced_requests ?? 0);
-  const settled = host && host.spend_complete !== null ? host.spend_complete : receipt ? true : null;
+  const hostOpen = host && host.unpriced_requests != null ? host.unpriced_requests : null;
+  const receiptOpen = receipt && receipt.unreported_attempts != null ? receipt.unreported_attempts : null;
+  const open = Math.max(hostOpen ?? 0, receiptOpen ?? 0);
+  const unpriced = {
+    player: hostOpen != null ? (host.unpriced_player_requests ?? hostOpen) : open,
+    reflection: host?.unpriced_reflection_requests ?? 0,
+  };
+  const receiptComplete = receipt ? receipt.complete === true : null;
+  const settled = host && host.spend_complete !== null
+    ? (host.spend_complete && receiptComplete !== false)
+    : receiptComplete;
   const reflectionRequests = host?.reflection_requests ?? 0;
   const player = {usd: traced ? host.reported_cost_usd : receipt ? receipt.reported_usd : null, closed: settled === true && !open};
   const live = {usd: curator ? curator.spent_usd : null, closed: !!curator && curator.spend_complete};
@@ -55,7 +61,7 @@ function SpendCard({s}) {
   const reported = p.player.usd, curated = p.live.usd;
   const included = [reported !== null && p.playerName.toLowerCase(), curated !== null && 'curator'].filter(Boolean).join(' + ');
   const slept = sleep && sleep.source_status === 'available'
-    ? `${sleep.disposition}${sleep.tokens ? ` · ${count(sleep.tokens.sleep_tokens)} tokens` : ''} · charged to the shared envelope`
+    ? `${sleep.disposition}${sleep.tokens ? ` · ${count(sleep.tokens.sleep_tokens)} tokens` : ''} · ${sleep.spend_usd == null ? 'spend unavailable' : `${usd2(sleep.spend_usd)} host-reported`}${sleep.tokens && sleep.tokens.rsi_tax_ratio != null ? ` · RSI tax ${pct(sleep.tokens.rsi_tax_ratio, 1)} ${sleep.tokens.rsi_tax_within_budget ? 'within' : 'over'} budget` : ''} · shared envelope, not in the subtotal`
     : SLEEP[sleep ? sleep.source_status : 'not_configured'] || 'unavailable';
   const curatorPart = (part, name) => (!curator ? 'no session recorded' : part.usd === null ? (curated === null ? 'Unavailable' : `none · ${name}`) : usd2(part.usd));
   return html`<${Card} id="kpi-spend" title="Loop spend" big=${p.sum === null ? '—' : `$${p.sum.toFixed(2)}`} sub=${p.sum === null ? 'no provider-reported cost, so no combined figure' : included}
@@ -71,12 +77,12 @@ function SpendCard({s}) {
         <dt>Reflection priced subtotal</dt><dd>${usd2(host.reflection_reported_cost_usd)}</dd>` : null}
       ${p.open ? html`<dt>${s.live ? 'Unpriced or in flight' : 'Unpriced attempts'}</dt><dd>${p.unpriced.player} player${p.reflectionRequests ? ` · ${p.unpriced.reflection} reflection` : ''}
         ${p.open > p.unpriced.player + p.unpriced.reflection ? ` · ${p.open - p.unpriced.player - p.unpriced.reflection} unattributed` : ''}</dd>` : null}
-      ${reserve?.count > 0 ? html`<dt>Spend reserve</dt><dd>Reached ${plural(reserve.count, 'time')}${reserve.latest ? ` · latest ${usd2(reserve.latest.spent_usd)} spent of ${usd2(reserve.latest.spend_limit_usd)} · ${usd2(reserve.latest.finish_reserve_usd)} finish reserve` : ''}</dd>` : null}
+      ${reserve?.count > 0 ? html`<dt>Spend reserve</dt><dd>Reached ${plural(reserve.count, 'time')}${reserve.latest ? ` · latest refused request ${reserve.latest.request_id ?? 'unrecorded'}${reserve.latest.status == null ? '' : ` (status ${reserve.latest.status})`}${['spent_usd', 'spend_limit_usd', 'finish_reserve_usd'].every(k => reserve.latest[k] != null) ? ` · ${usd2(reserve.latest.spent_usd)} spent of ${usd2(reserve.latest.spend_limit_usd)} · ${usd2(reserve.latest.finish_reserve_usd)} finish reserve` : ''}` : ''}</dd>` : null}
       <dt>Curator ingestion <small>host-reported</small></dt><dd id="spend-ingestion">${curatorPart(p.ingestion, 'no window session')}</dd>
       <dt>Interleaved hygiene <small>host-reported</small></dt><dd id="spend-hygiene">${curatorPart(p.hygiene, 'no hygiene pass')}</dd>
       <dt>Curator total</dt><dd title=${curated === null ? '' : `$${curated}; the host-reported cost of completed curator requests`} data-exact=${curated}>${!curator ? 'no session recorded' : `${curated === null ? 'Unavailable' : usd2(curated)} · ${curator.sessions_settled}/${curator.sessions_total} settled`}</dd>
-      <dt>Sleep consolidation <small>not itemized</small></dt><dd id="spend-sleep">${slept}</dd>
-      <dt>Configured-rate estimate</dt><dd>${fmtMoney(s.dollars)}</dd></dl><//>`;
+      <dt>Sleep consolidation <small>host-reported · separate</small></dt><dd id="spend-sleep">${slept}</dd>
+      <dt>Configured-rate estimate <small>not provider-reported</small></dt><dd>${fmtMoney(s.dollars)}</dd></dl><//>`;
 }
 
 function ContextCard({s}) {
@@ -291,13 +297,14 @@ function Calls({run, tools}) {
 /** The costliest requests, ranked by the viewer over every request before any thinning for the charts. */
 function Requests({run, data}) {
   const [sel, setSel] = useState(null);
-  const cost = r => (r.reported_cost_usd !== null ? Number(r.reported_cost_usd) : r.estimated_dollars);
+  const cost = r => (r.reported_cost_usd != null ? Number(r.reported_cost_usd) : r.estimated_dollars);
+  const costText = r => { const c = cost(r); return c == null || !Number.isFinite(c) ? '—' : `$${c.toFixed(4)}`; };
   const top = data.top_costliest || [];
   const row = top.find(r => r.index === sel) || top[0];
   if (!row) return html`<${Panel} title="Top costliest requests" span="s12"><${Insufficient}>No priced request recorded.<//><//>`;
   return html`<${Panel} title="Top costliest requests" note=${`ranked over all ${count(data.requests_total)} requests · select one to inspect its context`} span="s6">
       <div id="top-costliest"><${Table} columns=${[{title: 'Request', render: r => r.request_id}, {title: 'Purpose', render: r => r.purpose ? label(r.purpose) : '—'}, {title: 'Step', num: true, render: r => (r.seq === null ? '—' : `#${r.seq}`)}, {title: 'Prompt', num: true, render: r => kilo(r.prompt_tokens)}, {title: 'Cache write', num: true, render: r => kilo(r.cache_write)},
-        {title: 'Cost', num: true, render: r => `$${cost(r).toFixed(4)}`}, {title: 'Basis', render: r => html`<${Pv} source="recorded" detail=${r.reported_cost_usd !== null ? 'provider' : 'configured rate'} />`}]}
+        {title: 'Cost', num: true, render: costText}, {title: 'Basis', render: r => html`<${Pv} source="recorded" detail=${r.reported_cost_usd != null ? 'provider' : cost(r) == null ? 'unpriced' : 'configured rate'} />`}]}
         rows=${top} onPick=${(i, r) => setSel(r.index)} selected=${top.findIndex(r => r.index === row.index)} /></div><//>
     <${Panel} title=${`Context of ${row.request_id}`} note=${`actor ${shortId(row.actor)}`} span="s6"><${RequestContext} key=${`${row.actor}-${row.request_id}`} run=${run} requestId=${row.request_id} actor=${row.actor} /><//>`;
 }

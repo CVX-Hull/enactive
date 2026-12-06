@@ -218,9 +218,10 @@ The custodian serves these loopback routes to the spectator and serves no page. 
 supervision the gateway ([spectator](../components/spectator.md))
 serves the page and relays them.
 
-`GET /api/status` is `computer-status/3`. When a host is present,
-`host.observed_attempts` reports observed HTTP starts across this admission.
-`GET /api/source/ID` verifies and
+`GET /api/status` is `computer-status/3`. It reports the target state, `stop`
+disposition, operation sequence (`seq`, `settled_through`), bounded `storage`
+counts and policy, `actors`, `last_operation`, `latest_source` and
+`native_returncode`. `GET /api/source/ID` verifies and
 serves this session's original retained PNG. A public read failure is unavailable
 observer evidence, not a stop request; actor-side source integrity, input validation
 and capture/publication fencing remain unchanged. The spectator creates no source
@@ -252,7 +253,7 @@ authority renewal follows. Pause reasons never reach the actor or native stop in
 
 ## Reuse and qualification limits
 
-The spectator view API ([contract](spectator-view.md#spectator-view-api-spectator-view8))
+The spectator view API ([contract](spectator-view.md#spectator-view-api-spectator-view9))
 is a separate read-only projection of recorded data. It has no actor/native effects,
 grants no authority, replaces no current status/source and cannot block independent
 Pause. No archive, collector or semantic control API is added to these runtime ports.

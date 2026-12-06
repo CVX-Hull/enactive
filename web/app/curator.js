@@ -17,7 +17,7 @@ const ratio = v => (isNumber(v) ? `${(v * 100).toFixed(2)}%` : 'none');
 
 /** One rolling Sleep summary (`sleep-consolidation/2`), read-only: the closed Wake segment it consolidated, its
  *  disposition, the operational-notes compare-and-swap and its token totals. A summary refused before Sleep began
- *  carries no Sleep identity and no token totals. Sleep spend is charged to the shared envelope, not itemized here. */
+ *  carries no Sleep identity and no token totals. Sleep spend is the host-reported amount, charged to the shared envelope and never part of a run's player + curator subtotal. */
 function SleepReceipt({sleep}) {
   if (sleep.source_status !== 'available') {
     return html`<p class="note" id="cur-sleep-none">${sleep.source_status === 'not_configured' || sleep.source_status === 'other_run' ? 'No summary for this run is attached: Sleep consolidation is recorded outside the run.' : `Summary ${label(sleep.source_status)}.`}</p>`;
@@ -31,8 +31,9 @@ function SleepReceipt({sleep}) {
     <dt>Pinned inputs</dt><dd>${digest(sleep.pinned_inputs_sha256)}</dd>
     ${tokens ? html`<dt>Wake tokens</dt><dd>foreground ${count(tokens.wake_foreground_tokens)}${tokens.wake_usage_complete ? '' : ' (incomplete)'}</dd>
     <dt>Sleep tokens</dt><dd>${count(tokens.sleep_tokens)} · ${plural(tokens.sleep_attempts, 'attempt')} · ${plural(tokens.sleep_retries, 'retry')} · ${plural(tokens.sleep_rejections, 'rejection')}${tokens.sleep_usage_complete ? '' : ' · incomplete'}</dd>
-    <dt>RSI Tax</dt><dd>budget ${count(tokens.rsi_tax_budget_tokens)} tokens of a ${ratio(tokens.rsi_tax_limit_ratio)} limit</dd>`
+    <dt>RSI Tax</dt><dd id="cur-sleep-tax">${tokens.rsi_tax_ratio === null || tokens.rsi_tax_ratio === undefined ? 'observed unavailable' : `observed ${ratio(tokens.rsi_tax_ratio)}`} of a ${ratio(tokens.rsi_tax_limit_ratio)} limit · budget ${count(tokens.rsi_tax_budget_tokens)} tokens · ${tokens.rsi_tax_within_budget ? 'within budget' : 'over budget'}</dd>`
       : html`<dt>Tokens</dt><dd>none: refused before Sleep began</dd>`}
+    <dt>Sleep spend <small>host-reported, shared envelope</small></dt><dd id="cur-sleep-spend" title=${sleep.spend_usd ?? ''}>${sleep.spend_usd == null ? 'unavailable' : usd2(sleep.spend_usd)}</dd>
     <dt>Ran</dt><dd>${wall(sleep.started_wall)} → ${wall(sleep.ended_wall)}</dd></dl>`;
 }
 

@@ -1,4 +1,4 @@
-"""The spectator's frame (`spectator-view/8`, ADR 009's spectator direction) over synthetic runs, container indexes and episodes.
+"""The spectator's frame (`spectator-view/9`, ADR 009's spectator direction) over synthetic runs, container indexes and episodes.
 
 No sealed evidence is read: one synthetic run stands in for an actor session, a synthetic index describes it and a
 synthetic `probe-episodes/2` document anchors episodes in its frames. The tracked #397 index and episodes are
@@ -25,7 +25,7 @@ from tools.curator_host.runtime import telemetry
 
 SESSION = 'a' * 32
 ABSENT = 'e' * 32
-FRAME = 'spectator-view/8'
+FRAME = 'spectator-view/9'
 ROUTES = ['/api/view/archive/containers', '/api/view/archive/episodes']
 
 

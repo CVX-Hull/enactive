@@ -166,6 +166,9 @@ const hasAdmission = r => r.labels?.admission !== null && r.labels?.admission !=
 // Only numbered historical admissions collapse to `<lineage> · aNN`; unnumbered lineage runs keep their full run name so runs stay distinct.
 const lineageInPicker = r => Boolean(r.labels?.lineage) && hasAdmission(r) && runName(r) !== r.run;
 
+// Widen the picker when a lineage-labelled run carries a long run or lineage identifier.
+const lineageLabelled = r => Boolean(r.labels?.lineage) && (r.run.length > 12 || r.labels.lineage.length > 12);
+
 function runOption(r) {
   const admission = hasAdmission(r) ? ` · a${String(r.labels.admission).padStart(2, '0')}` : '';
   const base = r.labels?.lineage && !hasAdmission(r) ? r.run : runName(r);
@@ -185,7 +188,7 @@ function RunPicker({runs}) {
   }
   const selected = selectedRun();
   const option = r => html`<option key=${r.session} value=${r.session} selected=${r.session === store.runId}>${runOption(r)}</option>`;
-  return html`<select class=${`runpick${selected && lineageInPicker(selected) ? ' lineage-label' : ''}`} id="runpick" aria-label="Run to show" title=${selected ? runOption(selected) : 'Run to show'} value=${store.runId || ''} disabled=${!runs.length} onChange=${e => selectRun(e.target.value)}>
+  return html`<select class=${`runpick${selected && lineageLabelled(selected) ? ' lineage-label' : ''}`} id="runpick" aria-label="Run to show" title=${selected ? runOption(selected) : 'Run to show'} value=${store.runId || ''} disabled=${!runs.length} onChange=${e => selectRun(e.target.value)}>
     ${runs.length ? groups.map(g => (g.name === null ? g.runs.map(option) : html`<optgroup label=${`Lineage ${g.name}`}>${g.runs.map(option)}</optgroup>`)) : html`<option>no runs</option>`}</select>`;
 }
 

@@ -27,12 +27,14 @@ flowchart LR
     V["Viewer, harness.viewer"]
     E["Evaluator records"]
     S["Run package files<br/>actors/*/host.jsonl, delivered knowledge,<br/>curator-runner"]
+    L["Lineage Sleep summary<br/>sleep/&lt;session&gt;/sleep-summary.json"]
   end
   G -->|"Relayed reads, verified empty POST /api/pause"| C
   G -->|"Pause datagram"| D
   G -->|"Bounded GET /api/view/*"| V
   V -->|"Reads"| E
   V -->|"Reads"| S
+  V -->|"Reads"| L
 ```
 
 This diagram answers “Why can the viewer fail without affecting Pause or the live
@@ -49,7 +51,7 @@ its exit leaves status, frames and Pause unchanged. The
 | [Server](../../harness/server.py) | Selected `127.0.0.1` host/origin checks, bounded JSON, passive `/api/status` and `/api/source/ID` routes, independent Pause and the actor tool routes. It serves no page and no derived view. |
 | [Gateway](../../tools/campaign_watch.py) | The page origin and static files, relayed status and source reads, Pause with a reason, and bounded forwarding of view reads. Its exit ends supervision, so it stays minimal. |
 | [Page](../../web/) | Source presentation, labels, resource status, Pause feedback and the viewer's views. Served by the gateway. |
-| Viewer (`harness/viewer`) | Read-only evaluator views, projections of the run package's host traces, delivered knowledge and curator runner files, and operator-selected curator and Sleep consolidation records ([contract](../contracts/spectator-view.md#spectator-view-api-spectator-view8)). |
+| Viewer (`harness/viewer`) | Read-only evaluator views, projections of the run package's host traces, delivered knowledge and curator runner files, and operator-selected curator and Sleep consolidation records ([contract](../contracts/spectator-view.md#spectator-view-api-spectator-view9)). |
 | [Supervisor](../../tools/campaign_supervision.py) | Starts and stops the custodian, gateway, keep-awake and viewer children; the guardian owns the custody deadline and the Pause receipt ([procedure](../operations/campaign-supervision.md)). |
 | [Custodian](../../tools/campaign_run.py) | Frozen admission validation, exact native target, store/server lifetime and final cleanup/accounting receipt. |
 | [Preparation](../../tools/prepare_game.py) | Project-local windowed options, normal mouse input, wrapper/userdir and shared exclusion before changes. |
@@ -57,7 +59,9 @@ its exit leaves status, frames and Pause unchanged. The
 
 ## Control path
 
-**Custodian routes.** `GET /api/status` is passive `computer-status/3`;
+**Custodian routes.** `GET /api/status` is passive `computer-status/3`; the status
+bar shows its `seq`, `settled_through`, `storage` (evicted frames, free disk, log size), active
+`actors` and `last_operation`, and no allowance fields (the custodian has none);
 `/api/source/ID` serves current session PNGs with retained identity/digest
 verification. A failed spectator image read reports unavailable without calling
 actor-side source-failure fencing, so it never affects actor capture or input integrity.
