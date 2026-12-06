@@ -161,10 +161,10 @@ def brief(repo: Repository, version: str, trace_manifest: dict, drafts: list[dic
         lines.append(f"- `{session['name']}`: {actors}")
     window = trace_manifest.get('window')
     if window:
-        lines += ['', f"This trace is a window: steps {window['first']} to {window['last']} of "
-                      f"actor `{window['actor']}`, which has {window['steps_available']} steps in all, and nothing else. "
+        lines += ['', f"This trace is a window of {window['steps_available']} supplied steps for actor `{window['actor']}` "
+                      f"(canonical `seq` {window['first']} to {window['last']}), and nothing else. "
                       'Frames outside it are not in the trace and cannot be cited. The step numbers are the store\'s '
-                      'canonical `seq` in `steps.jsonl`, not positions among this actor\'s steps.']
+                      'canonical `seq` in `steps.jsonl`.']
         opening = opening_frames(window_frames or {})
         if opening:
             lines += ['', 'Inspect these opening frames in order before spending the image budget on later steps:',
@@ -190,7 +190,7 @@ def brief(repo: Repository, version: str, trace_manifest: dict, drafts: list[dic
               'Player hints in the selected trace tool calls are fallible public reports, not published facts. '
               'Check their source evidence before proposing knowledge. No additional operator hints.']
     records = repo.records(version)
-    lines += ['', *_axes_section(trace_manifest, records), '', *type_usage.section(records, majority=session_kind != 'hygiene')]
+    lines += ['', *_axes_section(trace_manifest, records), '', *type_usage.section(records)]
     if session_kind == 'hygiene':
         lines += ['', *_grooming_worklist(records), '',
                   *hygiene.worklist_section(records, provenance=repo.provenance(version), version=version, history=history)]

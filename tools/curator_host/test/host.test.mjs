@@ -538,8 +538,9 @@ test('changing validated submission bytes without revalidation prevents clean fi
   assert.notEqual(events.find(event => event.type === 'submission-validated').prefix[0].sha256, await sha256(join(root, path)));
 });
 
-async function runHost(t, respond, args, config = configuration()) {
+async function runHost(t, respond, args, config = configuration(), prepare = undefined) {
   const root = await workspace(t);
+  await prepare?.(root);
   const server = createServer(async (request, response) => {
     for await (const _chunk of request) { /* drain */ }
     const reply = await respond();
@@ -574,6 +575,22 @@ test('run.mjs distinguishes Flex deferral, provider errors and other failures', 
   assert.deepEqual([invalid.code, invalid.end.reason], [1, 'invalid-arguments']);
   const finished = await runHost(t, () => sse([['finish', { summary: 'ok' }]]));
   assert.deepEqual([finished.code, finished.end.reason], [0, 'finished']);
+});
+
+test('a direct text-only launch fails closed on a missing or symlinked grooming.md before any provider request', async t => {
+  const hygiene = { ...configuration(), text_only: true, max_context_images: 0 };
+  let requested = 0;
+  const respond = () => { requested++; return sse([['finish', { summary: 'ok' }]]); };
+  const missing = await runHost(t, respond, undefined, hygiene);
+  assert.deepEqual([missing.code, missing.end.reason], [1, 'invalid-grooming']);
+  const symlinked = await runHost(t, respond, undefined, hygiene, async root => {
+    await writeNodeFile(join(root, 'real-grooming.md'), '# Hygiene instructions');
+    await symlink(join(root, 'real-grooming.md'), join(root, 'grooming.md'));
+  });
+  assert.deepEqual([symlinked.code, symlinked.end.reason], [1, 'invalid-grooming']);
+  const present = await runHost(t, respond, undefined, hygiene, root => writeNodeFile(join(root, 'grooming.md'), '# Hygiene instructions'));
+  assert.deepEqual([present.code, present.end.reason], [0, 'finished']);
+  assert.equal(requested, 1);
 });
 
 test('run.mjs defers only typed Flex rate limits carried by HTTP 200 SSE', async t => {
@@ -852,6 +869,19 @@ test('one retry follows a gateway error, counted as a request', async t => {
   assert.equal(result.ok, true);
   assert.equal(result.requests, 2);
   assert.equal(events.filter(event => event.type === 'request-end' && event.retry).length, 1);
+});
+
+test('a gateway error on the last request that may read is not retried into a note that would contradict the refusal', async t => {
+  const gateway = () => new Response('bad gateway', { status: 503 });
+  assert.equal(readingClosedAt(4, 6), false);
+  assert.equal(readingClosedAt(5, 6), true);
+  const list = sse([['list_dir', {}]]);
+  const { result, events, payloads } = await session(t, [() => sse([['list_dir', {}]]), () => sse([['list_dir', {}]]),
+    () => sse([['list_dir', {}]]), gateway, list]);
+  assert.deepEqual([result.ok, result.reason, result.requests], [false, 'provider-error', 4]);
+  assert.equal(payloads.length, 4);
+  assert.equal(events.filter(event => event.type === 'request-end' && event.retry).length, 0);
+  assert.doesNotMatch(JSON.stringify(payloads[3].body.messages.at(-1)), /refused/);
 });
 
 const rateLimit = headers => new Response(JSON.stringify({ error: { code: 429,

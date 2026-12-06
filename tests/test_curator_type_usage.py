@@ -33,8 +33,6 @@ def test_near_pairs_and_tag_list_have_size_limits(monkeypatch):
     assert 'No current tags.' in type_usage.section([])
 
 
-def test_majority_flags_can_be_left_to_the_hygiene_worklist():
+def test_majority_flags_mark_tags_and_subjects():
     records = [dict(record='fact', tags=['fire'], subject='Stove'), dict(record='fact', tags=['fire'], subject='Stove')]
-    flagged = '\n'.join(type_usage.section(records))
-    assert flagged.count('majority >N/2') == 2
-    assert 'majority' not in '\n'.join(type_usage.section(records, majority=False))
+    assert '\n'.join(type_usage.section(records)).count('majority >N/2') == 2

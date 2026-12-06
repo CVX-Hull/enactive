@@ -319,7 +319,7 @@ unexpected keys are refused.
 - **Historical correction.** A `wrong` retirement requires admitted citations and
   a reason directed at the original assertion. An original cited frame can establish
   the error. The curator judges the contradictory evidence.
-- **Origin extraction.** Grooming or hygiene may add a world-bound unkeyed observation
+- **Origin extraction.** Hygiene may add a world-bound unkeyed observation
   with exactly one `derived_from_history` link and no depiction. The source is an
   already-published world-bound fact with a surviving ordinary historical disposition.
   The new scope equals or narrows the source scope. Its citations are a nonempty
@@ -352,8 +352,8 @@ lists that stage's diagnostics:
    rules hold, `old_text`/`old_facts` guards match, and `retag` appears only in hygiene.
 4. **References, fixed point and filing.** Claims cite compatible current facts, links
    resolve to current records, titles and slugs are unique, and the lifecycle fixed point
-   converges cleanly. Grooming files every current unbound fact in at least one current
-   article (except facts narrowed out); an admission may leave facts unfiled.
+   converges cleanly. Filing is advisory in every session kind: the brief lists unfiled current facts, and a
+   submission may leave facts unfiled.
 
 `validate_submission` runs the same four stages inside the sandbox against the staged
 workspace, `validation-context.json` and the required pinned branch and restore prefixes, returning identical diagnostics and recording
@@ -470,7 +470,7 @@ projection in place; the full window changes nothing.
 - **Dropped.** Other actors, handoff packets, the memory and journal stores and the
   actor's final report, because each reports beyond the range.
 - **Recorded.** `trace/manifest.json` gains `window` (session, actor, first, last as
-  clamped, `steps_available` as the actor's whole step count; `first` and `last` are
+  clamped, `steps_available` as the number of rows in the supplied projection before restriction, not the actor's whole step count; `first` and `last` are
   canonical `seq` values, not positions among those steps) and what was dropped, and its hashes are of the narrowed
   trace. The session brief surfaces up to four opening frames in step order for
   checking continuity before sampling the rest of the window under the host image cap.
@@ -503,7 +503,7 @@ coverage-gated cuts for the run ([player-host coverage updates](player-host.md#a
 | Instructions | Brief and [shared instructions](../../tools/curator_host/prompt.md) | Also [`grooming.md`](../../tools/curator_host/grooming.md) |
 | Window | Full or restricted | Full only |
 | `retag` | Refused | Allowed (at most once per submission) |
-| Filing | May leave unbound facts unfiled | Files every current unbound fact |
+| Filing | May leave unbound facts unfiled | Advisory: the brief lists unfiled facts; may leave them unfiled |
 | Coverage stamp | From its own window | The last admission's stamp, retained |
 
 - **Hygiene inputs.** The host passes `SessionConfig.grooming_brief`; the session
@@ -747,7 +747,7 @@ and deletes the workspace.
   the curator host requires an all-passing validation prefix matching the submission paths
   and SHA-256 digests before a clean exit.
   On an eight-request text-only hygiene pass, reads are allowed through request 4
-  subject to the dollar budget. Writes, validation and finish use the remaining four
+  subject to the shared spend broker's rolling budget (the curator host has no dollar cap of its own). Writes, validation and finish use the remaining four
   requests, with correction and revalidation callable in the same reply.
 - **Provider-error exit (`exit_code == 75`).** When the curator host stops on a provider
   or transport failure (`stop_reason: "provider-error"`), close-out reads the

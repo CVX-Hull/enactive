@@ -382,7 +382,7 @@ export async function runCurator(options) {
     { name: 'write_file', label: 'write_file', description: 'Write a text file, replacing it whole, under submissions/, drafts/ or scratch/ only. Parent directories are created.',
       parameters: Type.Object({ path: Type.String({ maxLength: 512 }), content: Type.String({ maxLength: 524288 }) }),
       run: args => writeFile(root, args) },
-    { name: 'validate_submission', label: 'validate_submission', description: 'Check submissions/<submission>/submission.json against the gate without publishing. Every submission before it, in directory-name order, is checked too, from the published version. Returns each one\'s verdict, diagnostics and article scope changes. Allowed at any budget. Run it on the last submission in directory order after every write to a submission; finish is refused in a text-only session, or after any submission file was replaced, unless the last validation passed on the current bytes of every submission.',
+    { name: 'validate_submission', label: 'validate_submission', description: 'Check submissions/<submission>/submission.json against the gate without publishing. Every submission before it, in directory-name order, is checked too, from the published version. Returns each one\'s verdict, diagnostics and article scope changes. Allowed at any budget. Run it on the last submission in directory order after every write to a submission; in a text-only session, or after any submission file was replaced, finish is refused while any submission exists unless a validation passed on the final submission in directory order and no submission has changed since (it need not be your last call). With no submission files, finish needs no validation.',
       parameters: Type.Object({ submission: Type.String({ maxLength: 255 }) }),
       run: async args => {
         const { validation, ...result } = await validateSubmission(root, args,
@@ -399,7 +399,7 @@ export async function runCurator(options) {
     { name: 'run_workbench', label: 'run_workbench', description: 'Run trace analysis from workbench/ with these arguments. Use ["--help"] for trace commands, ["knowledge", "search", "<query>"] to find records, or ["knowledge", "get", "<id>"] to retrieve one.',
       parameters: Type.Object({ args: Type.Array(Type.String({ maxLength: 1000 }), { minItems: 1, maxItems: 40 }) }),
       run: args => runWorkbench(root, args, { python, env: workbenchEnv, timeoutSeconds: configuration.workbench_timeout_seconds }) },
-    { name: 'finish', label: 'finish', description: 'End the session. In a text-only session, or after any submission file was replaced, it is refused unless validate_submission last passed on the final submission in directory order with every submission unchanged since. Everything not written to submissions/ or drafts/ is discarded.',
+    { name: 'finish', label: 'finish', description: 'End the session. With no submission files it needs no validation. In a text-only session, or after any submission file was replaced, while any submission exists it is refused unless validate_submission passed on the final submission in directory order and no submission has changed since (it need not be the immediately preceding call). Everything not written to submissions/ or drafts/ is discarded.',
       parameters: Type.Object({ summary: Type.String({ maxLength: MAX_SUMMARY_CHARS }) }),
       run: async args => {
         await requireValidatedSubmissions();
@@ -494,6 +494,11 @@ export async function runCurator(options) {
             const actualFetch = options.fetch ?? globalThis.fetch;
             const observedFetch = (url, init) => {
               let attempt = 0;
+              // A retry resends the same body, whose note described the failed request's phase. When the
+              // next request is the first to refuse reading tools, that note would contradict the refusal,
+              // so the retry is skipped and the failure ends the request as a provider error.
+              const retryCrossesReadCutoff = () => !readingClosedAt(requests, configuration.max_requests, textOnly)
+                && readingClosedAt(requests + 1, configuration.max_requests, textOnly);
               const retry = (id, headers, failure = requestFailure({ stopReason: 'error' }, httpStatus, providerChunks, sawFinish, false)) => {
                 if (requests >= configuration.max_requests) { stop('request-limit'); throw new HostError(fatal); }
                 inFlight = false;
@@ -522,7 +527,7 @@ export async function runCurator(options) {
                 try { response = await fetchBroker(actualFetch, url, init, id); }
                 catch (error) {
                   httpStatus = null;
-                  if (attempt <= maxRetries && !signal.aborted && !fatal) {
+                  if (attempt <= maxRetries && !signal.aborted && !fatal && !retryCrossesReadCutoff()) {
                     retry(id, new Headers({ 'retry-after': '1' }));
                   }
                   throw error;
@@ -541,7 +546,7 @@ export async function runCurator(options) {
                   return response;
                 }
                 const flexCapacity = httpStatus === 429 && configuration.service_tier === 'flex';
-                if (httpStatus >= 400 && attempt <= maxRetries && !signal.aborted && !fatal
+                if (httpStatus >= 400 && attempt <= maxRetries && !signal.aborted && !fatal && !retryCrossesReadCutoff()
                     && (!flexCapacity || requests < configuration.max_requests)) {
                   const headers = retryHeaders(response, maxRetryDelayMs);
                   if (headers) {
@@ -553,7 +558,8 @@ export async function runCurator(options) {
                 if (httpStatus === 200 && configuration.service_tier === 'flex' && response.body
                     && /^text\/event-stream\s*(?:;|$)/i.test(response.headers.get('content-type') ?? '')) {
                   const canRetry = retryFlexSse && !usedFlexSseRetry && attempt <= maxRetries
-                    && requests < configuration.max_requests && response.headers.get('x-should-retry') !== 'false';
+                    && requests < configuration.max_requests && !retryCrossesReadCutoff()
+                    && response.headers.get('x-should-retry') !== 'false';
                   const observed = await observeFlexStream(response, position => { streamRateLimitAt = position; },
                     canRetry ? signal : undefined);
                   if (canRetry && observed.preOutputRateLimit && !signal.aborted && !fatal) {

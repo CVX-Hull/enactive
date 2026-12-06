@@ -35,8 +35,7 @@ try {
   ]);
   const grooming = configuration.text_only === true
     ? await readBounded('grooming.md', BRIEF_LIMIT_BYTES, 'invalid-grooming').catch(error => {
-      if (error?.code === 'ENOENT') return undefined;
-      throw error;
+      throw error instanceof HostError ? error : new HostError('invalid-grooming');
     }) : undefined;
   const result = await runCurator({ configuration, systemPrompt: instructionsFor({ prompt: systemPrompt, grooming, textOnly: configuration.text_only === true }), brief, cwd: process.cwd(), onEvent: emit, signal: controller.signal });
   if (result.ok) process.exitCode = 0;

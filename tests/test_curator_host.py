@@ -588,6 +588,31 @@ def test_a_window_run_goes_through_the_stand_in_one_window_after_another_on_one_
     assert repo.published() == 'v1' and [f['id'] for f in repo.facts()] == ['f1']
 
 
+@native
+def test_rolling_windows_then_a_short_tail_reach_the_provider_with_accurate_window_wording(tmp_path):
+    windows = [dict(session='sd1a1', actor='actor-1', first=1, last=4),
+               dict(session='sd1a1', actor='actor-1', first=5, last=8),
+               dict(session='sd1a1', actor='actor-1', first=9, last=10)]
+    with StandIn() as stand_in, fixture_broker(tmp_path, stand_in.url) as (_, url):
+        code, _, _ = run_windows(tmp_path, url, windows, steps=10)
+    assert code == 0
+    from tests import curator_stand_in
+    openings = [r['body']['messages'] for r in stand_in.requests
+                if not any(m.get('role') == 'assistant' for m in r['body']['messages'])]
+    assert len(openings) == 3
+    for messages, (first, last) in zip(openings, [(1, 4), (5, 8), (9, 10)], strict=True):
+        users = '\n'.join(curator_stand_in._text(m) for m in messages if m.get('role') == 'user')
+        # The shadow runner stages the whole trace, so the supplied count is the rows it was given, not the window's.
+        assert re.search(rf"This trace is a window of 10 supplied steps for actor `actor-1` "
+                         rf"\(canonical `seq` {first} to {last}\), and nothing else\.", users), users
+        assert 'in all' not in users and 'Session kind: admission.' in users
+        assert 'final.txt' not in users and 'trace/memory.json' not in users
+    # Instructions and briefs only: a tool result such as `--help` output is the workbench's own text.
+    bodies = json.dumps([m for r in stand_in.requests for m in r['body']['messages'] if m.get('role') in ('system', 'user')])
+    for retired in ('python -m harness.trace.workbench', '`grooming`', 'dollars', 'trace/memory.json'):
+        assert retired not in bodies, retired
+
+
 def test_windows_are_one_list_written_two_ways_and_selected_with_the_runners_refusals(tmp_path):
     from argparse import Namespace
     plan = Namespace(windows_file=None, window_plan=['sd1a1', 'actor-1', '1', '20', '10'], sessions=None)
@@ -845,14 +870,23 @@ def test_a_text_only_hygiene_pass_completes_within_eight_requests_and_publishes_
         turns = sum(1 for message in messages if message.get('role') == 'assistant')
         if turns == 0:
             return [('read_file', {'path': 'brief.md'}), ('read_file', {'path': 'knowledge/index.md'})]
-        if turns == 1:
-            tools = '\n'.join(curator_stand_in._text(m) for m in messages if m.get('role') == 'tool')
-            version = re.search(r'Published knowledge: `(v[0-9]+)`', tools).group(1)
-            submission = dict(schema='curator-submission/5', base_version=version, summary='stand-in hygiene',
-                              changes=[dict(op='retag', assignments={'f1': ['unfiled']})])
-            return [('write_file', {'path': 'submissions/hygiene/submission.json', 'content': json.dumps(submission)}),
+        if turns < 4:
+            return [('read_file', {'path': 'knowledge/index.md'})]
+        tools = '\n'.join(curator_stand_in._text(m) for m in messages if m.get('role') == 'tool')
+        version = re.search(r'Published knowledge: `(v[0-9]+)`', tools).group(1)
+
+        def submission(summary):
+            body = dict(schema='curator-submission/5', base_version=version, summary=summary,
+                        changes=[dict(op='retag', assignments={'f1': ['unfiled']})])
+            return ('write_file', {'path': 'submissions/hygiene/submission.json', 'content': json.dumps(body)})
+        if turns == 4:  # request 5: the read is refused, the write and validation are not
+            return [('read_file', {'path': 'knowledge/index.md'}), submission('stand-in hygiene'),
                     ('validate_submission', {'submission': 'hygiene'})]
-        return [('finish', {'summary': 'stand-in hygiene done'})] if turns == 2 else None
+        if turns == 5:  # replacing the validated submission makes the earlier validation stale
+            return [submission('stand-in hygiene, replaced'), ('finish', {'summary': 'too soon'})]
+        if turns == 6:
+            return [('validate_submission', {'submission': 'hygiene'})]
+        return [('finish', {'summary': 'stand-in hygiene done'})] if turns == 7 else None
 
     monkeypatch.setattr(curator_stand_in, 'script', script)
     repo = Repository(tmp_path/'knowledge', 'testgame')
@@ -867,6 +901,7 @@ def test_a_text_only_hygiene_pass_completes_within_eight_requests_and_publishes_
         finally:
             broker.shutdown()
         assert repo.facts('v1')[0]['scope']['ruleset'] == 'standard'
+        before = len(stand_in.requests)
         broker, config = session_config(tmp_path, stand_in.url, max_requests=8, max_context_images=0, text_only=True)
         try:
             config = replace(config, grooming_brief=shadow.HOST_DIR/'grooming.md')
@@ -877,7 +912,25 @@ def test_a_text_only_hygiene_pass_completes_within_eight_requests_and_publishes_
     assert hygiene['manifest']['lifecycle']['state'] == 'sealed', (hygiene, (log/'host-output.log').read_text())
     assert [v['status'] for v in hygiene['verdicts']] == ['published'] and hygiene['published_after'] == 'v2'
     requests = [r for r in events(log) if r['type'] == 'request-end']
-    assert 0 < len(requests) <= 8
+    assert len(requests) == 8
+    sent = [r['body'] for r in stand_in.requests[before:]]
+    assert len(sent) == 8
+    first = sent[0]
+    assert 'Hygiene instructions' in curator_stand_in._text(first['messages'][0])  # grooming.md is pre-loaded
+    assert 'view_frame' not in json.dumps(first)
+    assert sorted(t['function']['name'] for t in first['tools']) == [
+        'finish', 'list_dir', 'read_file', 'run_workbench', 'validate_submission', 'write_file']
+    assert 'Session kind: hygiene.' in '\n'.join(curator_stand_in._text(m) for m in first['messages'] if m.get('role') == 'user')
+    note = lambda index: curator_stand_in._text(sent[index]['messages'][-1])  # noqa: E731
+    for index in range(4):  # requests 1 to 4 may still read
+        assert note(index).startswith(f'Budget: {index} of 8 requests used') and 'Reading tools are now refused' not in note(index)
+    for index in range(4, 8):  # requests 5 to 8 may not
+        assert note(index).startswith(f'Budget: {index} of 8 requests used') and 'Reading tools are now refused' in note(index)
+    results = lambda index: [curator_stand_in._text(m) for m in sent[index]['messages'] if m.get('role') == 'tool']  # noqa: E731
+    assert not any('refused' in text for text in results(4))
+    assert any(text.startswith('refused: the budget is nearly spent') for text in results(5))
+    assert any(text.startswith('refused: submissions are new, changed or rejected') for text in results(6))
+    assert len(results(7)) == len(results(6)) + 1  # only the revalidation was added
     assert repo.facts('v2')[0]['tags'] == ['unfiled']
     assert repo.facts('v2')[0]['scope']['ruleset'] == 'standard'
 
