@@ -443,7 +443,7 @@ def test_a_clean_session_closes_the_breaker(world):
     assert status(world)['rate_breaker'] == dict(state='closed', failures=0, open_until_wall=None)
 
 
-@pytest.mark.parametrize('stop, reason', [('proxy-revoked', 'proxy-revoked'), ('cleanup-unconfirmed', 'cleanup-unconfirmed'),
+@pytest.mark.parametrize('stop, reason', [('broker-revoked', 'broker-revoked'), ('cleanup-unconfirmed', 'cleanup-unconfirmed'),
                                           ('host-unavailable: no host', 'host-unavailable: no host')])
 def test_a_sessions_own_hard_stop_stops_the_runner_for_the_rest_of_the_run(world, stop, reason):
     world.play(1, 20)
@@ -592,6 +592,22 @@ def test_a_large_backlog_defers_hygiene_to_ingestion(world):
     world.play(1, 15)
     runner.poll()
     assert hygiene.calls == [] and status(world)['hygiene']['state'] == 'backlog' and status(world)['unexamined_ops'] == 15
+
+
+@pytest.mark.parametrize('stop', ['broker-revoked', 'cleanup-unconfirmed'])
+def test_a_hygiene_hard_stop_immediately_stops_the_runner(world, stop):
+    hygiene = Hygiene([TRIGGER])
+
+    def stopped(reading, label, **route):
+        return Outcome(state=None, stop=stop)
+
+    runner = world.runner(hygiene_call=stopped, hygiene_check=hygiene.check,
+                          hygiene_settings=HygieneSettings(min_windows=1, max_unexamined_steps=10))
+    world.outcomes = ['accepted']
+    world.play(1, 20)
+    assert runner.poll()
+    assert runner.poll() is False
+    assert runner.reason == stop and status(world)['state'] == 'stopped'
 
 
 def test_two_consecutive_failed_hygiene_passes_disable_it_without_halting_ingestion(world):

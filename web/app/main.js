@@ -162,11 +162,14 @@ function ViewerStatus({s}) {
     : 'viewer unavailable'}</span>`;
 }
 
-const lineageInPicker = r => r.labels?.lineage && runName(r) !== r.run;
+const hasAdmission = r => r.labels?.admission !== null && r.labels?.admission !== undefined;
+// Only numbered historical admissions collapse to `<lineage> · aNN`; unnumbered lineage runs keep their full run name so runs stay distinct.
+const lineageInPicker = r => Boolean(r.labels?.lineage) && hasAdmission(r) && runName(r) !== r.run;
 
 function runOption(r) {
-  const admission = r.labels && r.labels.admission !== null && r.labels.admission !== undefined ? ` · a${String(r.labels.admission).padStart(2, '0')}` : '';
-  const name = lineageInPicker(r) ? r.labels.lineage : `${runName(r)} · ${r.labels.arm || 'no arm'}`;
+  const admission = hasAdmission(r) ? ` · a${String(r.labels.admission).padStart(2, '0')}` : '';
+  const base = r.labels?.lineage && !hasAdmission(r) ? r.run : runName(r);
+  const name = lineageInPicker(r) ? r.labels.lineage : `${base}${r.labels?.arm ? ` · ${r.labels.arm}` : ''}`;
   return `${name}${admission}${r.state === 'live' ? ' · live' : r.state === 'unfinished' ? ' · not finalized' : ''}${r.outcome.lost ? ' · lost' : ''}`;
 }
 /** Runs grouped by lineage, in the order the viewer lists them; runs of no lineage stand alone. */

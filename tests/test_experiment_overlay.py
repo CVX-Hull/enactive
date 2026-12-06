@@ -82,6 +82,14 @@ def test_frozen_overlay_refuses_live_delivery_with_withholding(frozen, tmp_path)
         overlay.validate_binding(dict(policy,withholding='c'*64), manifest, units, config)
 
 
+def test_frozen_overlay_requires_a_start_code(frozen, tmp_path):
+    run, manifest = frozen
+    policy = dict(manifest['experiment_overlay'], start=None)
+    config = Lineage(tmp_path / '.runtime', manifest['lineage']['key']).read_config()
+    with pytest.raises(ControlError, match='Invalid frozen experiment start code'):
+        overlay.validate_binding(policy, manifest, run / 'private/units.json', config)
+
+
 def test_mutated_experiment_plan_cannot_request_a_stop(frozen,tmp_path):
     run,manifest=frozen
     manifest['experiment_overlay']['plan_id']='changed-after-start'

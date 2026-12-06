@@ -45,7 +45,8 @@ def validate_binding(overlay: dict, manifest: dict, units: Path, config: dict) -
         if not isinstance(overlay[field], str) or not re.fullmatch(r'[ -~]{1,80}', overlay[field]):
             raise ControlError(f'Invalid frozen experiment {field} label')
     ledger = ledger_validator()
-    if not ledger.evolve(schema=ledger.schema['properties']['start']).is_valid(overlay['start']):
+    start = overlay['start']
+    if not isinstance(start, str) or not ledger.evolve(schema=ledger.schema['properties']['start']).is_valid(start):
         raise ControlError('Invalid frozen experiment start code')
     if overlay['lineage_key'] != manifest['lineage']['key'] or overlay['lineage_key'] != config['lineage_key']:
         raise ControlError('Experiment lineage differs from the frozen lineage')

@@ -93,14 +93,23 @@ def package_row(package: Path, *, study: int, label: str) -> dict:
         raise LedgerError(f'{name}: a verified terminal and its receipt are required')
     ended = _timestamp(terminal['ended_at'])
     labels = manifest.get('labels') or {}
-    spend = receipt['spend'] if receipt else {}
+    overlay = manifest.get('experiment_overlay')
+    arm = overlay.get('arm') if isinstance(overlay, dict) else None
+    start = overlay.get('start') if isinstance(overlay, dict) else None
+    raw_spend = receipt.get('spend') if receipt else None
+    if raw_spend is not None and not isinstance(raw_spend, dict):
+        raise LedgerError(f'{name}: receipt spend must be an object or null')
+    spend = raw_spend
+    if spend is not None and spend.get('reported_usd') is None:
+        raise LedgerError(f'{name}: receipt spend requires reported_usd')
+    reported = spend.get('reported_usd') if spend is not None else None
+    attempts = spend.get('observed_attempts') if spend is not None else None
     elapsed = round((_timestamp(receipt['ended_at']) - _timestamp(receipt['started_at'])).total_seconds()) if receipt else None
-    return dict(schema=SCHEMA, study=study, run=name, label=label, arm=labels.get('arm'), start=labels.get('start'),
+    return dict(schema=SCHEMA, study=study, run=name, label=label, arm=arm, start=start,
         lineage=labels.get('lineage'), session=manifest['session'], source_commit=manifest['source_commit'],
         ended=ended.strftime('%Y-%m-%dT%H:%M:%SZ'), outcome=receipt['outcome'] if receipt else terminal['outcome'],
-        attempts=spend.get('observed_attempts'), wall_seconds=elapsed,
-        accounting_basis='broker' if receipt else 'terminal-only',
-        spend_usd=spend.get('spent_usd'), provider_usd=spend.get('reported_usd'))
+        attempts=attempts, wall_seconds=elapsed, accounting_basis='receipt' if spend is not None else 'terminal-only',
+        spend_usd=reported, provider_usd=reported)
 
 
 def record(arguments: argparse.Namespace) -> dict:

@@ -18,24 +18,27 @@ SESSION = 'a' * 32
 COMMIT = 'b' * 40
 CLAIM = 'e' * 32
 STARTED, ENDED = 1794038718.5, 1794038818.1
+EXPERIMENT_OVERLAY = dict(schema='experiment-overlay/2', plan_id='pilot', arm='long-horizon', start='S1',
+    scenario='Evacuee', lineage_key='k' * 8, live_knowledge_updates=False, withholding=None, stop=None)
+RECEIPT_SPEND = dict(reported_usd='1', observed_attempts=10, unreported_attempts=0, complete=True)
 
 
 def package(root: Path, name: str = 'lh9a1', *, receipt: bool = True, outcome: str = 'orderly_stop',
-            session: str = SESSION, spend: dict | None = None, **receipt_fields) -> Path:
+            session: str = SESSION, spend: dict | None = RECEIPT_SPEND,
+            experiment_overlay: dict | None = EXPERIMENT_OVERLAY) -> Path:
     """A finished package: its manifest, the supervisor's terminal and the receipt it binds."""
     directory = root / name
     directory.mkdir(parents=True)
     manifest = json.dumps(dict(schema='campaign-run/17', context={}, session=session, source_commit=COMMIT,
-        labels=dict(arm='long-horizon', start='S1', scenario='Evacuee', lineage='L9'),
+        labels=dict(world='cdda-main', lineage='L9'), experiment_overlay=experiment_overlay,
         lineage=dict(key='k' * 8, config_sha256='d' * 64, parent_checkpoint_sha256=None, claim_id=CLAIM))).encode()
     (directory / 'manifest.json').write_bytes(manifest)
     digest = hashlib.sha256(manifest).hexdigest()
     sha = None
     if receipt:
+        receipt_outcome = 'incomplete' if outcome == 'failed_pre_actor' else 'player_cannot_continue_unassessed'
         body = json.dumps(dict(schema='campaign-receipt/9', session=session, manifest_sha256=digest,
-            started_at=STARTED, ended_at=ENDED, outcome='player_cannot_continue_unassessed',
-            spend=dict(observed_attempts=10, spent_usd='1', reported_usd='1') | (spend or {}),
-            **receipt_fields)).encode()
+            started_at=STARTED, ended_at=ENDED, outcome=receipt_outcome, spend=spend)).encode()
         (directory / 'receipt.json').write_bytes(body)
         sha = hashlib.sha256(body).hexdigest()
     (directory / 'watch-terminal.json').write_text(json.dumps(dict(
@@ -49,7 +52,7 @@ def row(**changes) -> dict:
     base = dict(schema='dev-run/4', study=999, run='lh9a1', label='lh9a1', arm='long-horizon', start='S1',
         lineage='L9', session=SESSION, source_commit=COMMIT, ended='2026-11-07T08:06:59Z',
         outcome='player_cannot_continue_unassessed', attempts=10, wall_seconds=100, spend_usd='1',
-        provider_usd='1', accounting_basis='broker')
+        provider_usd='1', accounting_basis='receipt')
     return base | changes
 
 
@@ -65,7 +68,7 @@ def test_the_live_ledger_and_snapshot_start_empty_and_read_as_current():
 
 def test_a_row_is_derived_from_the_verified_terminal_and_the_receipt_it_binds(tmp_path):
     value = run_ledger.package_row(package(tmp_path / 'packages'), study=999, label='lh9a1')
-    # Rounded wall time, the UTC terminal time and the broker's amounts come from the bound files.
+    # Experiment labels, rounded wall time, UTC terminal time and reported spend come from the bound files.
     assert value == row()
     assert totals([value], 999, Decimal('0.3'))['headroom_usd'] == '-2.7'
     assert read_ledger(write(tmp_path / 'current.jsonl', value)) == [value]
@@ -82,6 +85,21 @@ def test_a_pre_store_terminal_records_a_terminal_only_row(tmp_path):
             value['provider_usd'], value['outcome']) == ('terminal-only', None, None, None, None, 'failed_pre_actor')
     assert read_ledger(write(tmp_path / 'ledger.jsonl', value)) == [value]
     assert totals([value], 999, None)['spend_usd'] == '0'
+
+
+def test_ordinary_continuous_play_records_receipt_spend_without_experiment_labels(tmp_path):
+    ledger = write(tmp_path / 'runs.jsonl')
+    directory = package(tmp_path / 'packages', experiment_overlay=None)
+    assert main(['--ledger', str(ledger), 'record', str(directory), '--study', '999']) == 0
+    assert read_ledger(ledger) == [row(arm=None, start=None)]
+
+
+def test_a_bound_early_exit_receipt_without_spend_records_terminal_only_accounting(tmp_path):
+    ledger = write(tmp_path / 'runs.jsonl')
+    directory = package(tmp_path / 'packages', outcome='failed_pre_actor', spend=None, experiment_overlay=None)
+    assert main(['--ledger', str(ledger), 'record', str(directory), '--study', '999']) == 0
+    assert read_ledger(ledger) == [row(arm=None, start=None, outcome='incomplete', accounting_basis='terminal-only',
+                                      attempts=None, spend_usd=None, provider_usd=None)]
 
 
 def test_record_derives_a_row_and_refuses_repeats_and_unverified_packages(tmp_path, capsys):
@@ -101,7 +119,10 @@ def test_record_derives_a_row_and_refuses_repeats_and_unverified_packages(tmp_pa
     assert main(['--ledger', str(ledger), 'record', str(tampered), '--study', '999']) == 1
     assert 'receipt_sha256' in capsys.readouterr().err
     # The amounts are canonical USD strings, never typed in and never a float.
-    for name, spend, session in (('lh9a4', dict(spent_usd='1.50'), 'e1' * 16), ('lh9a5', dict(reported_usd=1.0), 'e2' * 16)):
+    for name, spend, session in (('lh9a4', RECEIPT_SPEND | dict(reported_usd='1.50'), 'e1' * 16),
+                                 ('lh9a5', RECEIPT_SPEND | dict(reported_usd=1.0), 'e2' * 16),
+                                 ('lh9a6', 'bad', 'e3' * 16),
+                                 ('lh9a7', dict(observed_attempts=1), 'e4' * 16)):
         assert main(['--ledger', str(ledger), 'record', str(package(tmp_path / name, name, spend=spend, session=session)),
                      '--study', '999']) == 1
         assert capsys.readouterr().err.startswith('Run ledger:')
@@ -113,7 +134,7 @@ def test_record_derives_a_row_and_refuses_repeats_and_unverified_packages(tmp_pa
 
 def test_record_defaults_the_label_and_refuses_earlier_package_versions(tmp_path, capsys):
     ledger = write(tmp_path / 'runs.jsonl')
-    directory = package(tmp_path / 'packages', spend=dict(spent_usd='0', reported_usd='0'))
+    directory = package(tmp_path / 'packages', spend=RECEIPT_SPEND | dict(reported_usd='0'))
     assert main(['--ledger', str(ledger), 'record', str(directory), '--study', '999']) == 0
     assert read_ledger(ledger)[0] == row(spend_usd='0', provider_usd='0')
     for name, file, schema, message in (('lh9a2', 'manifest.json', 'campaign-run/16', 'campaign-run/16 is read only'),
@@ -218,11 +239,12 @@ def test_the_historical_pair_is_read_only_through_the_historical_check(capsys):
     capsys.readouterr()
 
 
-def test_generated_blocks_are_written_checked_and_select_by_study_and_lineage(tmp_path, capsys):
+@pytest.mark.parametrize('arm, start', [('long-horizon', 'S1'), (None, None)], ids=['experiment', 'ordinary'])
+def test_generated_blocks_are_written_checked_and_select_by_study_and_lineage(tmp_path, capsys, arm, start):
     snapshot = write(tmp_path / 'run-metrics.jsonl', dict(schema='run-metrics/2', session=SESSION, run='lh9a1',
-        core_version=2, binding_id='cdda', binding_version=2, arm='long-horizon', start='S1', decisions=5,
+        core_version=2, binding_id='cdda', binding_version=2, arm=arm or '', start=start or '', decisions=5,
         metrics={'survival.game_hours': dict(censor_reason='player_stop', hours=1.5)}))
-    ledger = write(tmp_path / 'runs.jsonl', row())
+    ledger = write(tmp_path / 'runs.jsonl', row(arm=arm, start=start))
     document = tmp_path / 'doc.md'
     document.write_text('Intro\n\n<!-- evaluate-table study=999 lineage=L9 core=2 binding=cdda:2 -->\nstale\n'
                         '<!-- /evaluate-table -->\n\nHand rows stay.\n')
@@ -233,7 +255,7 @@ def test_generated_blocks_are_written_checked_and_select_by_study_and_lineage(tm
     expected = table(read_snapshot(snapshot))
     assert document.read_text() == (f'Intro\n\n<!-- evaluate-table study=999 lineage=L9 core=2 binding=cdda:2 -->\n'
                                      f'{expected}\n<!-- /evaluate-table -->\n\nHand rows stay.\n')
-    assert '| lh9a1 | long-horizon | S1 | player_stop | 1.50 | 5 |' in expected
+    assert f'| lh9a1 | {arm or "—"} | {start or "—"} | player_stop | 1.50 | 5 |' in expected
     assert evaluate_main([*common, '--check', str(document)]) == 0
     document.write_text(document.read_text().replace('core=2', 'core=3'))
     assert evaluate_main([*common, '--check', str(document)]) == 1

@@ -15,17 +15,20 @@ Development-run quantities live as data in git, and pages render them or cite th
 
 | File | Format | Written by |
 | --- | --- | --- |
-| `runs.jsonl` | One [`dev-run/4`](../../schemas/dev-run.schema.json) row per admission: study issue, run (the package directory's name, or for a sealed bundle's `<bundle>/run` the bundle's name, as in [evaluation records](evaluation-record.md#inputs)), label (the run's short name in its study's dated record; by default the run), arm, start, lineage, session, source commit, UTC end, receipt outcome, observed attempts for current runs, wall seconds, and spend as decimal strings | `tools/run_ledger.py record`, from the package's `campaign-run/17` manifest and `campaign-receipt/9` alone |
+| `runs.jsonl` | One [`dev-run/4`](../../schemas/dev-run.schema.json) row per admission with run identity, nullable experiment labels, outcome, wall seconds and receipt accounting when available | `tools/run_ledger.py record`, from the `campaign-run/17` manifest, verified terminal and any bound `campaign-receipt/9` |
 | `run-metrics.jsonl` | One [`run-metrics/2`](../../schemas/run-metrics.schema.json) row per session and evaluator core and binding version: the headline metric values, copied verbatim from the evaluation record | `tools/evaluate.py evaluate-table RECORDS --snapshot data/evaluation/run-metrics.jsonl` |
 
-- **Origin.** `record` accepts the current `campaign-run/17` and `campaign-receipt/9`
-  pair, or a verified terminal without a receipt. It copies the receipt's settled spend
-  (`spend_usd`), the provider-reported subtotal (`provider_usd`) and observed attempts, as
-  canonical decimal USD. `accounting_basis` is `broker` for a row with a receipt and
-  `terminal-only` for one without. A provider subtotal cannot exceed the recorded spend, and
-  one without recorded spend is an error. The row carries no admission label and no
-  planning or per-attempt unpriced amounts: the rolling envelope has no per-admission
-  slices. See the [campaign procedure](../operations/campaign-run.md#start-and-close).
+- **Origin.** The run name is the package directory's name, or the bundle's name for a
+  sealed `<bundle>/run`. The study's short label defaults to the run name.
+  `arm` and `start` come from the manifest's `experiment_overlay` (`experiment-overlay/2`).
+  Both are `null` for ordinary continuous-play runs. See [evaluation records](evaluation-record.md#inputs).
+- **Accounting.** When the bound `campaign-receipt/9` carries a `spend` object,
+  `accounting_basis` is `receipt`. Both `spend_usd` and `provider_usd` copy its
+  `reported_usd` as a canonical decimal string, and `attempts` copies its `observed_attempts`.
+  Otherwise the basis is `terminal-only` and all three values are `null`.
+  A provider subtotal requires recorded spend and cannot exceed it. Rolling multi-lane spend
+  accounting lives in `spend-authorization/2` and `tools/spend_broker.py`.
+  See the [campaign procedure](../operations/campaign-run.md#start-and-close).
 - **Historical rows.** The `192` rows recorded as `dev-run/3`, and their `run-metrics/1`
   rows, are kept untouched in `data/evaluation/runs-historical-v3.jsonl` and
   `data/evaluation/run-metrics-historical-v1.jsonl`, read only through

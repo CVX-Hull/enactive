@@ -42,12 +42,18 @@
       "minLength": 1
     },
     "arm": {
-      "type": "string",
+      "type": [
+        "string",
+        "null"
+      ],
       "minLength": 1
     },
     "start": {
-      "description": "The manifest's start label: S1 to S99.",
-      "type": "string",
+      "description": "The experiment overlay's start label (S1 to S99), or null for ordinary play.",
+      "type": [
+        "string",
+        "null"
+      ],
       "pattern": "^S[1-9][0-9]?$"
     },
     "lineage": {
@@ -106,7 +112,7 @@
     },
     "accounting_basis": {
       "enum": [
-        "broker",
+        "receipt",
         "terminal-only"
       ]
     }
