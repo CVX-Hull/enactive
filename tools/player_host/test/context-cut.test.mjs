@@ -1090,3 +1090,22 @@ test('the host ranks overflow from tool intents, read and query IDs, and the Boa
     assert.deepEqual(prefix(payloads[start]), prefix(payloads[later]));
   }
 });
+
+test('a high_mark-only best-effort cut compares heuristic scales when provider image usage is lower than heuristic', async t => {
+  const highMarkOnly = {high_mark:3_800, low_mark:500, min_free:1};
+  const {events} = await play(t, async (n, {publish}) => {
+    if (n <= 4) return observe(n, 1, 2_800 + n * 400);
+    if (n === 5) {
+      await publish(publication(1));
+      return observe(n, 1, 4_500);
+    }
+    return reply();
+  }, {contextCut:highMarkOnly, maxImages:12});
+  const cuts = cutEvents(events).filter(event => event.outcome === 'cut');
+  assert.equal(cuts.length, 1, JSON.stringify(cutEvents(events)));
+  assert.deepEqual(cuts[0].triggers, ['high_mark']);
+  assert.equal(cuts[0].cut_result, 'best_effort');
+  assert.equal(cuts[0].removed_turns, 1);
+  assert.ok(cuts[0].tokens_after > cuts[0].tokens_before,
+    'best-effort cut succeeds on like-for-like heuristic reduction even when post-cut heuristic exceeds pre-cut provider usage');
+});

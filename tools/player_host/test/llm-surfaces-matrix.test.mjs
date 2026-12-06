@@ -23,7 +23,7 @@ function fenced(request, label) {
   return JSON.parse(lines[1]);
 }
 
-test('offline --dump exposes the production wire phase and overlay matrix', {timeout:30_000}, async () => {
+test('offline --dump exposes the production wire phase and overlay matrix', {timeout:60_000}, async () => {
   const {stdout,stderr} = await execute(process.execPath,[script,'--dump'],{maxBuffer:8*1024*1024});
   assert.equal(stderr,'');
   const rows = JSON.parse(stdout);

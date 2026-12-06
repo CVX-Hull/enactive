@@ -184,13 +184,18 @@ test('known context overflow prevents fetch and capacity warning has no experime
   const second=await scenario(t,[reply()],{configuration:overflow,context:'x'.repeat(10000)});
   assert.equal(second.result.reason,'context-capacity');assert.equal(second.payloads.length,0);
 });
-test('missing provider token usage falls back to the heuristic before fetch',async t=>{
-  const configuration={...route(),model:{...model,contextWindow:9000},context_reserve_tokens:1024};
-  const {result,payloads,events}=await scenario(t,[reply(null,[['observe',{}]],{cost:0.000038}),reply()],{configuration});
-  assert.equal(result.reason,'context-capacity');assert.equal(payloads.length,1);
-  const estimate=events.filter(event=>event.type==='context-estimate').at(-1);
-  assert.equal(estimate.usage_tokens,0);
-  assert.equal(estimate.tokens,estimate.heuristic_tokens);assert.equal(estimate.exact,false);
+test('missing or completion-only provider token usage falls back to the heuristic before fetch',async t=>{
+  for (const [label, reported] of [
+    ['missing-usage', {cost:0.000038}],
+    ['completion-only', {prompt_tokens:0, completion_tokens:16, total_tokens:16, cost:0.000038}],
+  ]) await t.test(label, async sub => {
+    const configuration={...route(),model:{...model,contextWindow:9000},context_reserve_tokens:1024};
+    const {result,payloads,events}=await scenario(sub,[reply(null,[['observe',{}]],reported),reply()],{configuration});
+    assert.equal(result.reason,'context-capacity');assert.equal(payloads.length,1);
+    const estimate=events.filter(event=>event.type==='context-estimate').at(-1);
+    assert.equal(estimate.usage_tokens,0);
+    assert.equal(estimate.tokens,estimate.heuristic_tokens);assert.equal(estimate.exact,false);
+  });
 });
 
 // ---- context-manifest: exact ordered per-request parts as digests, delta-encoded ----

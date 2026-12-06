@@ -8,6 +8,7 @@ const defs = JSON.parse(readFileSync(new URL('../../schemas/player-working-state
 export const WORKING_STATE_SCHEMA = 'player-working-state/1';
 export const WORKING_STATE_MAX_BYTES = 32_768;
 export const WORKING_STATE_AUTHORED_BYTES = 32_000;
+export const SITUATION_MAX_BYTES = 2048;
 export const BANDS = ['critical', 'committed', 'opportunistic', 'deferred'];
 const PREMISES = ['ok', 'uncertain', 'stale'];
 const TERMINAL = ['done', 'dropped'];
@@ -633,7 +634,7 @@ export function applyReflectionBatch(current, base, batch, evidence) {
         && !unique(revisions.map(row => row.id))) fail('invalid-board', 'base_revs_footprint');
     fail('invalid-board', 'wire_shape');
   }
-  if (batch.situation && Buffer.byteLength(batch.situation.text) > 2048) fail('invalid-board', 'wire_shape');
+  if (batch.situation && Buffer.byteLength(batch.situation.text) > SITUATION_MAX_BYTES) fail('invalid-board', 'wire_shape');
   if (size(batch) > WORKING_STATE_MAX_BYTES) fail('invalid-board', 'oversized_output');
   if (batch.base_version !== base.version) fail('board-stale');
   if (!batch.ops.length && batch.base_revs.length) fail('board-stale', 'base_revs_footprint');

@@ -13,6 +13,7 @@ import pytest
 
 from harness.curator import check, knowledge, operational_notes, session
 from harness.player_tools import tool_specs
+from tools import memory_measure, process_measures
 from tools.curator_host import sleep, sleep_gate, sleep_model
 
 
@@ -90,6 +91,7 @@ def test_curator_prompts_and_briefs_follow_live_tools_and_window(tmp_path):
     for name, parameters in signatures.items():
         assert set(parameters.split(", ")) == live[name]["properties"].keys(), name
     assert live == tools_in(tail)
+    assert rolling["messages"][0] == tail["messages"][0]
     assert {name: schema for name, schema in live.items() if name != "view_frame"} == tools_in(hygiene)
     for source in [prompt, grooming, *briefs.values()]:
         assert RETIRED.search(source) is None
@@ -146,3 +148,17 @@ def test_sleep_grounding_and_frozen_notes_parity(player_wire):
     assert supplied["observations"][0]["source_id"] == source["source_id"]
     assert supplied["observations"][0]["verified_evidence"] == ["Observed fixture view"]
     assert supplied["observations"][0]["fallible_evidence"] == ["Actor's fallible interpretation"]
+
+
+def test_judge_instructions_are_populated_and_free_of_retired_symbols():
+    judge_texts = [
+        memory_measure.ANNOTATE_INSTRUCTIONS,
+        memory_measure.ANCHOR_INSTRUCTIONS,
+        *memory_measure.JUDGE_INSTRUCTIONS.values(),
+        process_measures.GOAL_INSTRUCTIONS,
+        process_measures.WINDOW_INSTRUCTIONS,
+        process_measures.MILESTONE_INSTRUCTIONS,
+    ]
+    for text in judge_texts:
+        assert text.strip()
+        assert RETIRED.search(text) is None
