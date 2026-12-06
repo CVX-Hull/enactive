@@ -27,7 +27,11 @@ they protected is finished. New names say what the thing is; no bare ordinals
 ## Migration
 
 <!-- S-MIGRATION: old and new contracts, migrated callers and data, removed paths and
-rejection tests; no compatibility path or alias. Write "not affected" with the reason otherwise. -->
+rejection tests; no compatibility path or alias. Write "not affected" with the reason otherwise.
+An upstream contract or schema change lists its audit and migration of (1) the control path
+(/api/status <-> web/app/control.js), (2) viewer projectors (harness/viewer/), (3) the browser
+UI (web/app/), (4) shared and spectator fixtures (no request-interception schema rewrites),
+and any deliberate change to an expected test assertion. -->
 
 ## Documentation and limitations
 

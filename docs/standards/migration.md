@@ -35,6 +35,16 @@ level, stop affected writers, preserve evidence, then deploy the coordinated set
 Unresolved actions remain unresolved; a change must never replay an input, fabricate
 missing authority or discard saves.
 
+**Downstream spectator and shared-fixture parity.** A change to an upstream producer
+contract (`computer-status/*`, `campaign-run/*`, `player-driver/*`, `campaign-receipt/*`,
+`player-host/*`, `delivered-knowledge/*`, `curator-runner-*`, `sleep-consolidation/*`,
+`evaluation-record`) audits and migrates `harness/viewer/`, `web/app/` and the spectator
+and shared test fixtures in the same coordinated change. Never mask a stale fixture with
+`page.setRequestInterception()` schema rewrites or synthetic legacy keys. Never rewrite a
+shared golden fixture or invert a regression assertion to match an unintended behaviour
+change; a deliberate change to expected behaviour is stated in the pull request's
+`## Migration` section with its contract and review disposition (`C-SPECTATOR`).
+
 **Historical-data readers.** A reader of older sealed data is read-only. It is
 isolated from the live runtime, curation, Sleep, evaluation admission and play paths,
 never admits or plays from the archive, never modifies it and only derives records for

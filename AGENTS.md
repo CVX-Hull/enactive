@@ -43,6 +43,10 @@ Explorers/reviewers never send game inputs.
   paths or non-git versioning. Judge every design and change on technical suitability,
   elegance and actual requirements—never legacy continuity or change size unless the
   owner explicitly asks for them (`S-MIGRATION`, `P-CHANGE`).
+- Live spectator parity on current schemas is a mandatory core invariant that ADR 008's
+  mid-run fail-isolation never weakens. A change to an upstream producer contract checks
+  `harness/viewer/` and `web/app/` alongside its own row in
+  [from code to its documents](docs/documentation.md#from-code-to-its-documents).
 - New dependencies, saves, caches and outputs stay project-local or in explicitly
   recorded owned temporary builds. No global installs/profiles/application changes.
 - Verify public commit identities and full messages, including co-author trailers,
