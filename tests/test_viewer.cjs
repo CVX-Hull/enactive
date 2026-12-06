@@ -1111,6 +1111,62 @@ test('recorded viewer opens Watch and follows findings without a control path', 
   } finally { await page.close(); await fx.viewer('up'); }
 });
 
+test('Watch and the Step Inspector recognize working-state telemetry without a summary board', {timeout: 30000}, async () => {
+  const page = await openPage('about:blank', {width: 1440});
+  try {
+    await page.setRequestInterception(true);
+    page.on('request', async request => {
+      if (new URL(request.url()).pathname !== `/api/view/run/${S.SESSIONS.ceil09}/summary`) return request.continue();
+      const body = await (await fetch(request.url())).json();
+      body.working_state = null;
+      body.host_telemetry.telemetry_version = 15;
+      return request.respond({status: 200, contentType: 'application/json', body: JSON.stringify(body)});
+    });
+    await page.goto(`${fx.url}#watch?run=ceil09`, {waitUntil: 'load'});
+    await S.ready(page);
+    await click(page, '#story .card.step .inspect');
+    await S.until(page, () => document.querySelector('#inspector h2'));
+    const supported = await page.evaluate(async () => {
+      const {hasWorkingState} = await import('/app/continuity.js');
+      return [15, 14, 13, undefined, '15'].map(telemetry_version => hasWorkingState({host_telemetry: {telemetry_version}}));
+    });
+    assert.deepEqual(supported, [true, true, false, false, false]);
+    assert.ok(await page.$('#working-state-dock'));
+    assert.ok(await page.$('#inspect-working-state'));
+    assert.deepEqual(page.problems, []);
+  } finally { await page.close(); }
+});
+
+test('All runs: current lineages use run names and creation order', {timeout: 30000}, async () => {
+  const page = await openPage('about:blank', {width: 1440});
+  try {
+    const catalog = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures/spectator/runs.json'), 'utf8'));
+    const fixtures = ['ceil09', 'ceil07', 'ceil08'];
+    const names = ['canal', 'market', 'bridge'];
+    const walls = [300, 100, 200];
+    catalog.items = fixtures.map((name, i) => {
+      const run = catalog.items.find(r => r.run === name);
+      return {...run, run: names[i], labels: {world: run.labels.world, lineage: 'current-line'},
+        versions: {...run.versions, created_wall: walls[i]}};
+    });
+    await page.setRequestInterception(true);
+    page.on('request', request => new URL(request.url()).pathname === '/api/view/runs'
+      ? request.respond({status: 200, contentType: 'application/json', body: JSON.stringify(catalog)}) : request.continue());
+    await page.goto(`${fx.url}#runs/lineage`, {waitUntil: 'load'});
+    const progression = '[data-lineage="current-line"]';
+    await S.until(page, selector => document.querySelector(selector), progression);
+    assert.equal(await flat(page, progression), 'market → bridge → canal');
+    assert.match(await flat(page, '.lineage'), /Lineage current-line 3 runs · one live/);
+    const details = '#lineage-current-line';
+    await click(page, `${details} > summary`);
+    await S.until(page, selector => document.querySelectorAll(`${selector} tbody button.link`).length === 3, details);
+    assert.equal(await text(page, `${details} thead th:first-child`), 'Run');
+    assert.deepEqual(await page.$$eval(`${details} tbody button.link`, buttons => buttons.map(b => b.textContent)),
+      ['market', 'bridge', 'canal']);
+    assert.deepEqual(page.problems, []);
+  } finally { await page.close(); }
+});
+
 test('All runs: the lineage, its admissions read on request, and the stores the viewer skipped', {timeout: 45000}, async () => {
   const page = await openPage(`${fx.url}#runs/lineage`, {width: 1440});
   try {
