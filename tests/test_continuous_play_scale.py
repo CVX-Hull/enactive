@@ -739,7 +739,7 @@ def test_rolling_sleep_claims_sixty_four_disjoint_closed_segments_below_settled_
             seed['records'] = [*seed['records'], record(
                 identity=f'note-{len(segments)}', revision=seed['revision'], session=SESSION,
                 op_seq=observation.op_seq, source_id=source, source_sha256=observation.source_sha256,
-                wall=observation.observed_wall)]
+                wall=observation.observed_wall, authority_tier='TENTATIVE_HYPOTHESIS')]
             seed['token_count'] = notes.estimate_tokens(seed)
             assert worker.consolidate(segment, candidate=seed)['disposition'] == 'published'
         else:
