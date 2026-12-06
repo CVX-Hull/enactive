@@ -63,8 +63,10 @@ def adversarial_document(case):
     try:
         value['token_count'] = notes.estimate_tokens(value)
     except UnicodeEncodeError:
-        # Validation rejects the surrogate before comparing token counts.
+        # Match Node's 3-byte lone-surrogate length so Node fails on isWellFormed(), not token_count.
         assert not case['accept']
+        rendered = notes._block(notes._records_text(value['records']), '0' * 64)
+        value['token_count'] = math.ceil(len(rendered.encode('utf-8', 'surrogatepass')) / 4)
     value.update(case.get('changes', {}))
     return value
 

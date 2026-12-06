@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+import sys
 import unicodedata
 
 from harness.jsonio import canonical
@@ -30,6 +31,13 @@ _BRACKET_MAP = str.maketrans({
     '\u2039': '<', '\u3008': '<', '\u27e8': '<', '\u2329': '<', '\u00ab': '<',
     '\u203a': '>', '\u3009': '>', '\u27e9': '>', '\u232a': '>', '\u00bb': '>',
 })
+# Shared default-ignorable code points stripped identically in Python and Node.
+_DEFAULT_IGNORABLE = re.compile(
+    '[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f'
+    '\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f'
+    '\ufeff\uffa0\ufff0-\ufff8\U0001bca0-\U0001bca3\U0001d173-\U0001d17a'
+    '\U000e0000-\U000e0fff]'
+)
 
 
 def is_hex(value, length):
@@ -48,11 +56,11 @@ def _text(value, limit=None, *, rendered=False, reserved=False):
     if rendered and any(ch in '[]' or unicodedata.category(ch) in ('Cc', 'Zl', 'Zp') for ch in value):
         raise ValueError('Operational Notes render on one scoped line per record')
     if rendered or reserved:
-        folded = unicodedata.normalize('NFKC', value).lower()
+        folded = _DEFAULT_IGNORABLE.sub('', unicodedata.normalize('NFKC', value).lower())
         compact = ''.join(
             ch for ch in folded if not ch.isspace() and unicodedata.category(ch) != 'Cf'
         ).translate(_BRACKET_MAP)
-        alnum = ''.join(ch for ch in folded if ch.isalnum())
+        alnum = re.sub(r'[^a-z0-9]', '', folded)
         if '<<<' in compact or '>>>' in compact or 'nonauthoritative' in alnum or 'operatorcontract' in alnum:
             raise ValueError('Operational Notes contain a reserved fence or authority marker')
 
@@ -63,7 +71,7 @@ def _integer(value, low, high=None):
 
 
 def _wall(value):
-    if type(value) not in (float, int) or not 0 < value < math.inf:
+    if type(value) not in (float, int) or not 0 < value <= sys.float_info.max:
         raise ValueError('Expected a finite positive Operational Notes wall time')
 
 

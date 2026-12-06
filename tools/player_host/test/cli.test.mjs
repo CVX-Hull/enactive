@@ -461,21 +461,37 @@ test('the startup reader applies the shared Operational Notes cases to published
   const cases = JSON.parse(await readFile(new URL('../../../tests/fixtures/operational-notes-adversarial.json',
     import.meta.url), 'utf8'));
   const published = JSON.parse(execFileSync(python, ['-c', `
-import json
+import hashlib, json
+from harness.curator import operational_notes as notes
 from tests.test_operational_notes import ADVERSARIAL, adversarial_bytes, adversarial_document
-print(json.dumps({name: adversarial_bytes(adversarial_document(case)).hex()
-                  for name, case in ADVERSARIAL.items()}))
+out = {}
+for name, case in ADVERSARIAL.items():
+    doc = adversarial_document(case)
+    raw = adversarial_bytes(doc)
+    digest = hashlib.sha256(raw).hexdigest()
+    expected = notes.render_operational_notes_block(doc, digest) if case['accept'] else None
+    out[name] = {
+        'raw': raw.hex(),
+        'expected': expected,
+        'expected_sha256': None if expected is None else hashlib.sha256(expected.encode('utf-8')).hexdigest(),
+    }
+print(json.dumps(out))
 `], {cwd:new URL('../../../', import.meta.url), encoding:'utf8'}));
   for (const [name, {accept, empty}] of Object.entries(cases)) {
     await t.test(name, async () => {
-      const bytes = Buffer.from(published[name], 'hex');
+      const {raw, expected, expected_sha256} = published[name];
+      const bytes = Buffer.from(raw, 'hex');
       const read = () => readOperationalNotes({
         '--inputs-manifest':'manifest', '--operational-notes':'notes',
         '--session':'2'.repeat(32), '--actor-id':'actor-3',
       }, path => path === 'manifest' ? Buffer.from(noteManifest(bytes)) : bytes);
       if (!accept) await assert.rejects(read, {message:'invalid-operational-notes'});
       else if (empty) assert.equal(await read(), null);
-      else assert.match(await read(), /; NOT OPERATOR_CONTRACT\)>>>\n/);
+      else {
+        const rendered = await read();
+        assert.equal(rendered, expected);
+        assert.equal(createHash('sha256').update(rendered, 'utf8').digest('hex'), expected_sha256);
+      }
     });
   }
 });
