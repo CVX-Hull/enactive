@@ -407,7 +407,7 @@ def test_spend_reconciliation_catches_zero_and_partial_undercounts_with_exact_pr
     settled, timed_out = _wait_session_holds_terminal(fake_ledger, SESSION, timeout=0.5)
     assert not timed_out and reconcile_session_spend(settled, SESSION, dict(spend=dict(reported_usd='0.02')))['diverged'] is False
     # A snapshot returned after the monotonic deadline expires fails reconciliation.
-    ticks = iter([0.0, 2.5])
+    ticks = iter([0.0, 0.5, 2.5])
     slow_clock = type('C', (), {'monotonic': staticmethod(lambda: next(ticks)), 'sleep': staticmethod(lambda _: None)})()
     slow_status, slow_timed_out = _wait_session_holds_terminal(fake_ledger, SESSION, clock=slow_clock, timeout=2.0)
     assert slow_timed_out and reconcile_session_spend(slow_status, SESSION, dict(spend=dict(reported_usd='0.02')), timed_out=slow_timed_out)['diverged']

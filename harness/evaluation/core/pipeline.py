@@ -286,7 +286,8 @@ def existing_state(path: Path) -> str | None:
     except EvaluationError:
         return None
     try:
-        return read_metadata(connection).get('state')
+        meta = read_metadata(connection)
+        return meta.get('state') if meta.get('core_version') == CORE_VERSION else None
     finally:
         connection.close()
 

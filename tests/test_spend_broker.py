@@ -395,8 +395,12 @@ def test_every_consumer_of_the_shared_usage_cost_records_still_reads_them():
     var = re.escape(loader_match.group(1))
     loop_match = re.search(rf'for\s*\(\s*const\s+\{{[^}}]*\busage\b[^}}]*\}}\s+of\s+{var}\.cases\)\s*\{{([\s\S]*?)\}}', node_code)
     assert loop_match
-    loop_no_strings = re.sub(r"'[^']*'|\"[^\"]*\"|`[^`]*`", '', loop_match.group(1))
+    loop_no_strings = re.sub(r"'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\"|`(?:\\.|[^`\\])*`", '', loop_match.group(1))
     assert re.search(r'\breportedCostUsd\(\s*\[\s*usage\s*\]\s*\)', loop_no_strings)
+    # Regression: escaped quotes inside a JS string literal must not spoof the parser call.
+    spoofed = re.sub(r"'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\"|`(?:\\.|[^`\\])*`", '',
+                     r"void 'before \' reportedCostUsd([usage]) after';")
+    assert not re.search(r'\breportedCostUsd\(\s*\[\s*usage\s*\]\s*\)', spoofed)
 
 
 @pytest.mark.parametrize('case', SHARED_COSTS, ids=[case['name'] for case in SHARED_COSTS])
