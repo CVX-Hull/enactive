@@ -3,7 +3,7 @@ import { link, lstat, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/pro
 import { constants } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
-import { parseWorkingState, persistBoardCommit, readBoardTip, serializeWorkingState, WORKING_STATE_MAX_BYTES } from './working-state.mjs';
+import { parseWorkingState, persistWorkingStateCommit, readBoardTip, serializeWorkingState, WORKING_STATE_MAX_BYTES } from './working-state.mjs';
 import { parseDeliveredKnowledgeJson } from './knowledge.mjs';
 import { readOperationalNotes } from './operational-notes.mjs';
 import { INPUT_LIMIT_BYTES, HostError, runHost, validateConfiguration, validateMcpConfiguration } from './host.mjs';
@@ -11,7 +11,7 @@ import { INPUT_LIMIT_BYTES, HostError, runHost, validateConfiguration, validateM
 const PNG_SIGNATURE = Buffer.from('89504e470d0a1a0a', 'hex');
 const SOURCE_IMAGE_LIMIT = 16 * 1024 * 1024;
 
-// player-host/15 modes: `run` hosts one actor, `validate` checks route and MCP
+// player-host/16 modes: `run` hosts one actor, `validate` checks route and MCP
 // table offline. Each required flag occurs exactly once and each optional flag at
 // most once; values are non-empty. The flag set is closed.
 function parseFlags(argv, required, optional = new Set()) {
@@ -68,18 +68,18 @@ async function stageWorkingState(path, state) {
 }
 
 async function pinSources(path, state, session, signal) {
-  const ids = new Set(state.nodes.flatMap(node => node.refs.filter(ref => ref.kind === 'source_id').map(ref => ref.id)));
+  const ids = new Set(state.items.flatMap(item => item.refs.filter(ref => ref.kind === 'source_id').map(ref => ref.id)));
   const indexed = new Set(), available = new Set();
   const actors = dirname(dirname(resolve(path)));
   if (!ids.size || basename(actors) !== 'actors') return {indexed, available};
   const admission = dirname(actors);
-  // The driver freezes the index. Check the indexed bytes for the Board badge.
+  // The driver freezes the index. Check the indexed bytes for the plan badge.
   let index = null, indexFile;
   try {
     indexFile = await open(join(admission, 'source-index.json'), constants.O_RDONLY | constants.O_NOFOLLOW);
     if ((await indexFile.stat()).isFile()) index = JSON.parse(await indexFile.readFile('utf8'));
   } catch {
-    // The pin remains in the Board with no current evidence of availability.
+    // The pin remains in the plan with no current evidence of availability.
   } finally {
     await indexFile?.close();
   }
@@ -148,7 +148,7 @@ try {
   const args = parseFlags(process.argv.slice(3), new Set(['--config', '--mcp-config', '--context', '--prompt',
     '--session', '--actor-id', '--pending-control-id', '--delivered-knowledge', '--model', '--effort',
     '--working-state', '--working-state-out', '-o']), new Set(['--knowledge-updates', '--inputs-manifest', '--operational-notes']));
-  const [route, mcp, context, prompt, knowledge, boardBytes, operationalNotes] = await Promise.all([
+  const [route, mcp, context, prompt, knowledge, stateBytes, operationalNotes] = await Promise.all([
     readBounded(args['--config'], controller.signal), readBounded(args['--mcp-config'], controller.signal),
     readBounded(args['--context'], controller.signal), readBounded(args['--prompt'], controller.signal),
     readFile(args['--delivered-knowledge'], {encoding:'utf8', signal:controller.signal}),
@@ -156,7 +156,7 @@ try {
     readOperationalNotes(args, path => readBounded(path, controller.signal, INPUT_LIMIT_BYTES, true)),
   ]);
   let workingState;
-  try { workingState = parseWorkingState(boardBytes); }
+  try { workingState = parseWorkingState(stateBytes); }
   catch { throw new HostError('invalid-working-state'); }
   const workingStateSources = await pinSources(args['--working-state'], workingState, args['--session'], controller.signal);
   const outputDir = dirname(resolve(args['--working-state-out']));
@@ -166,7 +166,7 @@ try {
   let settlement;
   const result = await runHost({configuration:JSON.parse(route), mcpConfig:JSON.parse(mcp), context, prompt,
     operationalNotes, workingState, workingStateSources, boardTip,
-    persistWorkingStateCommit:(ordinal, bytes) => persistBoardCommit(commitDir, ordinal, bytes),
+    persistWorkingStateCommit:(ordinal, bytes) => persistWorkingStateCommit(commitDir, ordinal, bytes),
     stageWorkingState:state => stageWorkingState(args['--working-state-out'], state),
     knowledge:parseDeliveredKnowledgeJson(knowledge), knowledgeUpdates:args['--knowledge-updates'] ?? null,
     session:args['--session'], actorId:args['--actor-id'],
@@ -183,7 +183,7 @@ try {
   output(settlement);
   process.exitCode = result.ok && !writeFailed ? 0 : 1;
 } catch (error) {
-  output({type:'settled', telemetry_version:15, wall_time:new Date().toISOString(), monotonic_ms:performance.now() - started, ok:false, reason:error instanceof HostError ? error.reason : error.message?.startsWith('invalid-delivered-knowledge') ? 'invalid-delivered-knowledge' : 'invalid-input-or-output', requests:0, player_requests:0,
+  output({type:'settled', telemetry_version:16, wall_time:new Date().toISOString(), monotonic_ms:performance.now() - started, ok:false, reason:error instanceof HostError ? error.reason : error.message?.startsWith('invalid-delivered-knowledge') ? 'invalid-delivered-knowledge' : 'invalid-input-or-output', requests:0, player_requests:0,
     spent_usd:'0', board_tip:null, native_cleanup_claimed:false});
   process.exitCode=1;
 } finally {

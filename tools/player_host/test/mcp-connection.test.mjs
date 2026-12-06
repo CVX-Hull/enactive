@@ -7,7 +7,7 @@ import { deliveryScenario } from './delivery-scenario.mjs';
 import { fileURLToPath } from 'node:url';
 import { PassThrough } from 'node:stream';
 import { createHash } from 'node:crypto';
-import { emptyWorkingState, workingStateSchema } from '../working-state.mjs';
+import { emptyWorkingState } from '../working-state.mjs';
 import { runHost, validateMcpConfiguration, INPUT_LIMIT_BYTES } from '../host.mjs';
 import { python, model, route, reply, scenario, assertRequestMetadata, emptyKnowledge } from './host-scenario.mjs';
 
@@ -48,14 +48,12 @@ test('real production MCP discovery forwards all exact current actor-only tool s
     fetch:async(_url,init)=>{bodies.push(init.body);payloads.push(JSON.parse(init.body));return reply();},onEvent:e=>events.push(e)});
   assert.equal(result.ok,true);
   assertRequestMetadata(events,bodies);
-  assert.deepEqual(payloads[0].tools.map(tool=>tool.function.name),[...chosen,'player_finish']);
-  for(const tool of payloads[0].tools.filter(tool=>!['player_finish','player_handoff'].includes(tool.function.name))) {
+  assert.deepEqual(payloads[0].tools.map(tool=>tool.function.name),[...chosen,'player_finish','update_plan']);
+  for(const tool of payloads[0].tools.filter(tool=>Object.hasOwn(expected,tool.function.name))) {
     assert.deepEqual(tool.function.parameters,expected[tool.function.name].schema);
-    assert.equal(tool.function.description,expected[tool.function.name].description);
+    if (tool.function.name !== 'player_handoff') assert.equal(tool.function.description,expected[tool.function.name].description);
     for(const key of ['actor_id','session','token']) assert.equal(Object.hasOwn(tool.function.parameters.properties,key),false);
   }
-  const handoff=payloads[0].tools.find(tool=>tool.function.name==='player_handoff').function;
-  assert.deepEqual(handoff.parameters,workingStateSchema('handoff_arguments'));
   assert.ok(chosen.includes('computer_result')&&chosen.includes('player_result'));
   assert.ok(chosen.every(name=>!name.startsWith('enactive_')));
   assert.ok(payloads[0].messages[0].content.includes('Only basic computer control is authoritative'));
@@ -152,7 +150,7 @@ test('production MCP sealed handoff settles after earlier ordinary tool without 
       bodies.push(init.body);payloads.push(JSON.parse(init.body));
       return reply(null,[['computer_observe',{}],['player_handoff',{summary:'synthetic unfinished work'}],['computer_observe',{}]]);
     },onEvent:e=>events.push(e)});
-  assert.deepEqual(result,{ok:true,reason:'handoff',requests:1,player_requests:1,finalText:'',control_id:null,workingState:{...emptyWorkingState(), version:1, situation_rev:1, situation:'synthetic unfinished work'}});
+  assert.deepEqual(result,{ok:true,reason:'handoff',requests:1,player_requests:1,finalText:'',control_id:null,workingState:{...emptyWorkingState(), revision:1, situation:'synthetic unfinished work'}});
   assertRequestMetadata(events,bodies);
   assert.deepEqual(events.filter(e=>e.type==='tool-start').map(e=>e.tool),['computer_observe','player_handoff']);
   const sealed=events.find(e=>e.type==='tool-result'&&e.tool==='player_handoff').result;

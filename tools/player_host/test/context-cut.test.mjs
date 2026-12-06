@@ -9,23 +9,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { McpClient } from '@earendil-works/pi-mcp';
-import { board, node, versionIn } from './board-fixture.mjs';
+import { plan, item } from './plan-fixture.mjs';
 import { contextTokens, runHost, validateConfiguration } from '../host.mjs';
-import { serializeWorkingState } from '../working-state.mjs';
+import { serializeWorkingState, workingStateSchema } from '../working-state.mjs';
 import { compactSourceIds, coverageEntry, cutBriefing, cutMarker, substantiveDelta, CUT_DELTA_CHARS, CUT_BRIEFING_ARTICLES, CUT_BRIEFING_CHARS,
   CUT_BRIEFING_FACTS, CUT_BRIEFING_SNIPPET_CHARS, validateKnowledge } from '../knowledge.mjs';
 import { contest, knowledge, listUpdate } from './delivery-scenario.mjs';
-import { actorId, article, fact, model, png, position, realDelay, reply as fixtureReply, route, scenario, sessionId, usageRecord } from './host-scenario.mjs';
+import { actorId, article, fact, model, png, position, realDelay, reply, route, scenario, sessionId, usageRecord } from './host-scenario.mjs';
 
-let visibleVersion = 0;
-function reply(content, calls, ...options) {
-  const selected = !calls?.length && content !== null
-    ? [['player_finish',{disposition:'task_complete',report:(content ?? 'finished').slice(0,8192),source_ids:[],control_id:null}]]
-    : calls;
-  return fixtureReply(content, selected?.map(([name,args]) => [name,
-    ['player_finish','player_handoff'].includes(name) ? {board:{mode:'confirm',base_version:visibleVersion},...args} : args]), ...options);
-}
-const boardIn = payload => JSON.parse(messageText(payload.messages[1]).split('BEGIN FALLIBLE KNOWLEDGE')[1].split('\n')[1]).strategic_board;
+const boardIn = payload => JSON.parse(messageText(payload.messages[1]).split('BEGIN FALLIBLE KNOWLEDGE')[1].split('\n')[1]).working_state;
 const tokenCut = {high_mark:60_000, low_mark:2_600, min_free:1};
 const imageCut = {high_mark:90_000, low_mark:80_000, min_free:1};
 const operationId = n => n.toString(16).padStart(32, '0');
@@ -123,7 +115,7 @@ test('strict fit reserves the entire completion budget when reasoning is enabled
     const configuration = {...route(),model:reasoningModel};
     const response = {...usageRecord, prompt_tokens:11_000,completion_tokens:500,total_tokens:11_500,
       completion_tokens_details:{reasoning_tokens:400}};
-    const {result,events,payloads} = await scenario(sub,[fixtureReply(null,[['mutate',{mode:'ok'}]],response),fixtureReply()],
+    const {result,events,payloads} = await scenario(sub,[reply(null,[['mutate',{mode:'ok'}]],response),reply()],
       {configuration,effort:'medium',enabledTools:['mutate']});
     const estimate = events.filter(event => event.type === 'context-estimate').at(-1);
     assert.equal(estimate.usage_tokens,11_500);
@@ -180,7 +172,6 @@ async function play(t, playerFetch, {contextCut = imageCut, maxImages = 2, block
   };
   const result = await runHost({configuration, workingState, knowledge:startingKnowledge, knowledgeUpdates:list,
     persistWorkingStateCommit:persistCommits ? (version, bytes) => {
-      assert.equal(JSON.parse(bytes).cause, 'cut');
       writeFileSync(join(commits, `v${version}.json`), bytes, {flag:'wx'});
     } : undefined,
     session:sessionId, actorId, pendingControlId:null, control, context:'Frozen player guide', prompt, model:model.id, effort:'off', mcpConfig:{command:process.execPath, args:[], cwd:dir,
@@ -188,7 +179,7 @@ async function play(t, playerFetch, {contextCut = imageCut, maxImages = 2, block
     fetch:async (_url, init) => {
       const payload = JSON.parse(init.body);
       payloads.push(payload);
-      visibleVersion = versionIn(payload);
+
       return playerFetch(payloads.length, {dir, publish, appendCoverage});
     }, onEvent:event => { events.push(event); onEvent?.(event, control); }});
   assert.equal(result.ok, true, JSON.stringify([result.reason,cutEvents(events)]));
@@ -196,10 +187,14 @@ async function play(t, playerFetch, {contextCut = imageCut, maxImages = 2, block
 }
 
 async function assertPersistedCut({commits, events, result}, cut) {
-  const bytes = await readFile(join(commits, `v${cut.working_state_version}.json`));
-  assert.deepEqual(JSON.parse(bytes).state, result.workingState);
+  const bytes = await readFile(join(commits, `v${cut.working_state_revision}.json`));
+  const state = JSON.parse(bytes).state;
+  assert.equal(state.revision, cut.working_state_revision);
+  assert.equal(state.cut_count, result.workingState.cut_count);
+  assert.deepEqual(state.items, result.workingState.items);
+  assert.deepEqual(state.recent_closed, result.workingState.recent_closed);
   const commit = events.find(event => event.type === 'working-state-commit' && event.cause === 'cut');
-  assert.equal(commit.ordinal, cut.working_state_version);
+  assert.equal(commit.ordinal, cut.working_state_revision);
   assert.equal(commit.commit_sha256, createHash('sha256').update(bytes).digest('hex'));
   assert.ok(events.indexOf(commit) < events.indexOf(cut));
 }
@@ -211,7 +206,7 @@ test('a high-mark cut delivers a bounded briefing, clears stale usage and warnin
     return observe(n, 1, [3, 4].includes(n) ? 95_000 : n === 5 ? 12_345 : 16);
   }, {contextCut:tokenCut, maxImages:12});
   const start = events.find(event => event.type === 'host-start');
-  assert.deepEqual([start.schema, start.telemetry_version, start.context_cut], ['player-host/15', 15, tokenCut]);
+  assert.deepEqual([start.schema, start.telemetry_version, start.context_cut], ['player-host/16', 16, tokenCut]);
   assert.ok(start.unsupported_features.includes('compaction'));
   const [held, cut] = cutEvents(events);
   assert.equal(cutEvents(events).length, 2);
@@ -244,8 +239,8 @@ test('a high-mark cut delivers a bounded briefing, clears stale usage and warnin
   const data = JSON.parse(briefing.text.split('\n')[1]);
   assert.deepEqual([data.leads.map(lead => lead.id), data.index, data.unlisted_entries],
     [['article-b', 'article-a'], [{id:'fact-alone', title:'Unfiled subject', index:'An unfiled claim'}], 0]);
-  assert.equal(boardIn(after).version, 1);
-  assert.equal(data.strategic_board, undefined, 'Board is only rendered for the player');
+  assert.equal(boardIn(after).revision, 1);
+  assert.equal(data.working_state, undefined, 'Board is only rendered for the player');
   assert.ok(events.filter(event => event.type === 'request-start').every(event => event.purpose === 'player'));
 
   const estimates = events.filter(event => event.type === 'context-estimate');
@@ -461,10 +456,9 @@ test('a clipped update can join a cut and use the verified coverage for the adop
 });
 
 test('cut markers diff from the previous briefing even after mid-segment delivery, and carry the committed Board', async t => {
-  const workingState = board([
-    node(1,{title:'Carry evidence',refs:[{kind:'fact_id',id:'fact-alone'}]}),
-    node(2,{title:'Earlier work',status:'done',terminal_cut:0}),
-  ], {tombstones:[{id:'b2',rev:1,title:'Earlier work',status:'done',terminal_cut:0}]});
+  const workingState = plan([
+    item(1,{text:'Carry evidence',refs:[{kind:'fact_id',id:'fact-alone'}]}),
+  ], {recent_closed:[{id:'p2',text:'Earlier work',closed_as:'done',cut_age:0}]});
   const v2 = knowledge('v2'), v3 = knowledge('v3');
   for (const value of [v2, v3]) {
     value.facts.pop();
@@ -483,19 +477,19 @@ test('cut markers diff from the previous briefing even after mid-segment deliver
   const second = JSON.parse(markerText(payloads[3]).split('\n')[1]);
   assert.deepEqual([first.changes_since.from_version, first.changes_since.to_version], ['v1', 'v2']);
   assert.deepEqual(first.changes_since.corrections, [{old_id:'fact-alone', reason:'ended', by:[], affects_board:true}]);
-  assert.deepEqual([boardIn(payloads[2]).cut_count, boardIn(payloads[2]).editable.length], [1, 2]);
+  assert.deepEqual([boardIn(payloads[2]).cut_count, boardIn(payloads[2]).recent_closed.length], [1, 1]);
   assert.deepEqual([second.changes_since.from_version, second.changes_since.to_version], ['v2', 'v3']);
   assert.equal(second.changes_since.claim_updates[0].text, 'Changed claim under the same lead.');
   assert.equal(second.changes_since.corrections, undefined);
-  assert.deepEqual([boardIn(payloads[3]).cut_count, boardIn(payloads[3]).editable.map(([id])=>id)], [2, ['b1']]);
-  assert.deepEqual(result.workingState.nodes.map(node=>node.id), ['b1']);
+  assert.deepEqual([boardIn(payloads[3]).cut_count, boardIn(payloads[3]).recent_closed], [2, []]);
+  assert.deepEqual(result.workingState.items.map(node=>node.id), ['p1']);
   assert.ok(!payloads[2].messages.some(message => messageText(message).startsWith('BEGIN FALLIBLE KNOWLEDGE UPDATE')));
   assert.deepEqual(cutEvents(events).map(event => event.uncovered_turns), [0, 0]);
   assert.equal(events.filter(event => event.type === 'context-cut-overflow').length, 0);
 });
 
 test('Board-linked changes survive cut delta overflow and sent cuts emit context-cut-overflow', async t => {
-  const workingState = board([node(1,{title:'Verify baseline and target',refs:[{kind:'fact_id',id:'fact-a'}]})]);
+  const workingState = plan([item(1,{text:'Verify baseline and target',refs:[{kind:'fact_id',id:'fact-a'}]})]);
   const v2 = knowledge('v2');
   for (let n = 0; n < 25; n++) v2.facts.push(fact(`extra-fact-${n}`, {text:'Extra material. '.repeat(64)}));
   const claim = 'Updated procedure for the working plan. '.repeat(25);
@@ -509,10 +503,10 @@ test('Board-linked changes survive cut delta overflow and sent cuts emit context
     if (n === 4) { await listUpdate(dir, v2); await publish(publication(3, 'v2')); }
     return n === 5 ? reply() : observe(n, 1, n === 4 ? 64_000 : 4000);
   }, {workingState,maxImages:1});
-  assert.equal(boardIn(payloads[0]).rows[0].title, 'Verify baseline and target');
+  assert.equal(boardIn(payloads[0]).items[0].text, 'Verify baseline and target');
   const marker = JSON.parse(markerText(payloads[4]).split('\n')[1]);
-  assert.equal(boardIn(payloads[4]).rows[0].title, 'Verify baseline and target');
-  assert.equal(result.workingState.nodes[0].id, 'b1');
+  assert.equal(boardIn(payloads[4]).items[0].text, 'Verify baseline and target');
+  assert.equal(result.workingState.items[0].id, 'p1');
   assert.deepEqual(marker.changes_since.claim_updates,
     [{id:'article-a', text:claim, supporting_statuses:[[]]}]);
   const cutBriefing = events.find(event => event.kind === 'briefing' && event.receiving_player_request_id === 'request-5');
@@ -527,11 +521,11 @@ test('Board-linked changes survive cut delta overflow and sent cuts emit context
   const overflows = events.filter(event => event.type === 'context-cut-overflow');
   assert.deepEqual(overflows.map(event => [event.request_id, event.overflow]),
     [['request-5', marker.changes_since.overflow]]);
-  assert.doesNotMatch(JSON.stringify([...cuts, ...overflows]), /Verify baseline and target|affects_board|"strategic_board":/);
+  assert.doesNotMatch(JSON.stringify([...cuts, ...overflows]), /Verify baseline and target|affects_board|"working_state":/);
 });
 
 test('cut leaves an earlier Board-related ending visible when the replacement omits it, then retires it on the next cut', async t => {
-  const workingState = board([node(1,{title:'Carry evidence',refs:[{kind:'fact_id',id:'fact-alone'}]})]);
+  const workingState = plan([item(1,{text:'Carry evidence',refs:[{kind:'fact_id',id:'fact-alone'}]})]);
   const v2 = knowledge('v2'), v3 = knowledge('v3'), v4 = knowledge('v4');
   v2.facts.pop();
   v2.history.ended = ['fact-alone'];
@@ -549,7 +543,7 @@ test('cut leaves an earlier Board-related ending visible when the replacement om
 });
 
 test('strict-fit rescue advances the Board cut clock at the hard context limit', async t => {
-  const workingState = board([node(1,{title:'Continue the bounded plan'})], {version:9,cut_count:9});
+  const workingState = plan([item(1,{text:'Continue the bounded plan'})], {revision:9,cut_count:9});
   const run = await play(t, async (n, {publish}) => {
     if (n === 2) await publish(publication(1));
     return n === 3 ? reply() : observe(n, 1, n === 2 ? 98_500 : 16);
@@ -620,7 +614,7 @@ test('an unknown player-transport/2 operation in a batch prevents cutting that b
     fetch:async (_url, init) => {
       const payload = JSON.parse(init.body);
       payloads.push(payload);
-      visibleVersion = versionIn(payload);
+
       const n = payloads.length;
       if (n === 2) { await appendFile(list, JSON.stringify(publication(1)) + '\n'); await realDelay(1200); }
       return n === 4 ? reply() : observe(n, n === 1 ? 2 : 1);
@@ -644,7 +638,7 @@ test('min_free 10 holds back 9 covered turns and cuts at 10 covered turns', asyn
   assert.deepEqual([marker12.source_id_prefix, marker12.source_ids], [`${sessionId}-`, ['1..10']]);
 });
 
-test('handoff succeeds after a cut with a fresh Board confirmation', async t => {
+test('handoff succeeds after a cut with a fresh situation summary', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'player-context-cut-handoff-'));
   t.after(() => rm(dir, {recursive:true, force:true}));
   const actor = join(dir, 'actors', 'actor-1'), list = join(actor, 'knowledge-updates.jsonl');
@@ -656,7 +650,7 @@ test('handoff succeeds after a cut with a fresh Board confirmation', async t => 
   t.mock.method(McpClient.prototype, 'close', async () => {});
   t.mock.method(McpClient.prototype, 'listTools', async () => [
     {name:'computer_observe', inputSchema:{type:'object', properties:{intent:{type:'string'}}, required:['intent'], additionalProperties:false}},
-    {name:'player_handoff', inputSchema:{type:'object', properties:{intent:{type:'string'}}, required:['intent'], additionalProperties:false}},
+    {name:'player_handoff', inputSchema:workingStateSchema('handoff_arguments')},
   ]);
   t.mock.method(McpClient.prototype, 'callTool', async name => {
     if (name === 'player_handoff') {
@@ -680,13 +674,14 @@ test('handoff succeeds after a cut with a fresh Board confirmation', async t => 
       const payload = JSON.parse(init.body);
       reqs++;
       if (reqs === 2) { await appendFile(list, JSON.stringify(publication(1)) + '\n'); await realDelay(1200); }
-      visibleVersion = versionIn(payload);
-      return reqs === 3 ? reply(null, [['player_handoff', {}]]) : observe(reqs, 1, 8000);
+
+      assert.ok(reqs <= 3);
+      return reqs === 3 ? reply(null, [['player_handoff', {summary:'Carry the latest view'}]]) : observe(reqs, 1, 8000);
     }, onEvent:event => events.push(event)});
   assert.deepEqual([result.ok, result.reason], [true, 'handoff']);
   assert.deepEqual(cutEvents(events).map(c => [c.request_id, c.outcome]), [['request-3', 'cut']]);
   assert.ok(events.some(e => e.type === 'handoff' && e.handoff_id === handoffOp));
-
+  assert.equal(result.workingState.situation, 'Carry the latest view');
 });
 
 test('strict-fit rescue cuts a covered turn below min_free and independent of high_mark', async t => {
@@ -734,7 +729,7 @@ test('cut markers accumulate distinct committed intents with the most recent occ
 
 test('tiered uncovered-cut fallback holds between high_mark and uncovered ceiling, cuts uncovered above ceiling, and heals when coverage catches up', async t => {
   // high_mark=20_000 -> uncoveredHighMark=ceil(20_000 * 5 / 3)=33_334.
-  const workingState = board([node(1,{title:'Keep playing',refs:[{kind:'fact_id',id:'fact-alone'}]})]);
+  const workingState = plan([item(1,{text:'Keep playing',refs:[{kind:'fact_id',id:'fact-alone'}]})]);
   const {events, payloads} = await play(t, async (n, {publish}) => {
     if (n === 6) await publish(publication(5));
     if (n === 7) return reply();
@@ -754,8 +749,8 @@ test('tiered uncovered-cut fallback holds between high_mark and uncovered ceilin
   assert.ok(uncovBanner[0].includes('(some not yet curator-covered)'));
   const uncovData = JSON.parse(uncovBanner[1]);
   assert.deepEqual([uncovData.removed_turns, uncovData.uncovered_turns, uncovData.covered_through_operation_id,
-    uncovData.source_id_prefix, uncovData.source_ids, uncovData.recent_intents, boardIn(payloads[4]).editable.map(([id])=>id)],
-    [2, 2, null, `${sessionId}-`, ['1..2'], ['step-1', 'step-2'], ['b1']]);
+    uncovData.source_id_prefix, uncovData.source_ids, uncovData.recent_intents, boardIn(payloads[4]).items.map(({id})=>id)],
+    [2, 2, null, `${sessionId}-`, ['1..2'], ['step-1', 'step-2'], ['p1']]);
   const healedBanner = markerText(payloads[6]).split('\n');
   assert.ok(healedBanner[0].includes('older curator-covered turns omitted'));
   assert.equal(JSON.parse(healedBanner[1]).uncovered_turns, 0);
@@ -900,7 +895,7 @@ test('unknown player-transport/2 op fences BOTH covered and uncovered cuts even 
       enabled:true, required:true, enabled_tools:['computer_observe'], startup_timeout_sec:2, tool_timeout_sec:2},
     fetch:async (_url, init) => {
       reqs++;
-      visibleVersion = versionIn(JSON.parse(init.body));
+
       // Even with verified coverage on turn 2 (op 2) AND tokens 60_000 > uncoveredHighMark (33_334),
       // turn 1 has an unknown transport op, so neither covered nor uncovered cuts may cross it.
       if (reqs === 2) { await appendFile(list, JSON.stringify(publication(2)) + '\n'); await realDelay(1200); }
@@ -938,7 +933,7 @@ test('repeated uncovered cuts track partial then full catch-up including read-on
       enabled:true, required:true, enabled_tools:['computer_observe', 'player_knowledge_read'], startup_timeout_sec:2, tool_timeout_sec:2},
     fetch:async (_url, init) => {
       reqs++;
-      visibleVersion = versionIn(JSON.parse(init.body));
+
       // Turn 1: op 1; Turn 2: read-only (no op); Turn 3: op 2 -> request-4 cuts 1 uncovered (uncovered_turns=1)
       // Turn 4: op 3 -> request-5 cuts 1 more uncovered (cumulative 2, uncovered_turns=2)
       // Coverage arrives for op 1 (turn 1 only) before request-6 -> request-6 cuts turn 3 (cumulative 3, uncovered_turns=2)
@@ -962,14 +957,14 @@ test('repeated uncovered cuts track partial then full catch-up including read-on
 
 test('uncovered best-effort retains the largest fitting reducing prefix even when a longer prefix grows tokens', async t => {
   // With maxImages=3, block=3, T1=1 img, T2=1 img, T3=2 imgs + unknown op (fencing allCuttable to [T1, T2]),
-  // T4=1 img (protected=1): at request-5, uncut (5 imgs) omits 3 -> 2 sent (> uncoveredHighMark 3,334);
+  // T4=1 img (protected=1): at request-5, uncut (5 imgs) omits 3 -> 2 sent (> uncoveredHighMark 4,350);
   // k=1 (4 imgs) omits 3 -> 1 sent (reduces!); k=2 (3 imgs, full prefix) omits 0 -> 3 sent (grows ~+1k!).
   // Uncovered best_effort must select k=1 instead of holding.
   const dir = await mkdtemp(join(tmpdir(), 'player-context-cut-nonmono-'));
   t.after(() => rm(dir, {recursive:true, force:true}));
   const actor = join(dir, 'actors', 'actor-1'), list = join(actor, 'knowledge-updates.jsonl');
   await mkdir(actor, {recursive:true});
-  const configuration = {...route(), context_cut:{high_mark:2_930, low_mark:1, min_free:1}, max_context_images:3, context_image_block:3};
+  const configuration = {...route(), context_cut:{high_mark:2_610, low_mark:1, min_free:1}, max_context_images:3, context_image_block:3};
   let calls = 0;
   t.mock.method(McpClient.prototype, 'connect', async () => {});
   t.mock.method(McpClient.prototype, 'close', async () => {});
@@ -991,7 +986,7 @@ test('uncovered best-effort retains the largest fitting reducing prefix even whe
       enabled:true, required:true, enabled_tools:['computer_observe'], startup_timeout_sec:2, tool_timeout_sec:2},
     fetch:async (_url, init) => {
       reqs++;
-      visibleVersion = versionIn(JSON.parse(init.body));
+
       if (reqs === 5) return reply();
       return observe(reqs, reqs === 3 ? 3 : 1);
     }, onEvent:event => events.push(event)});
@@ -1061,7 +1056,7 @@ test('the host ranks overflow from tool intents, read and query IDs, and the Boa
     }
     if (n === 3) return reply(null, [['player_knowledge_query', {query:'An unrelated search'}]], usage(4000), undefined, 'tail');
     return reply();
-  }, {workingState:board([node(1,{title:'Boardmagnet',refs:[{kind:'fact_id',id:'fact-a'}]})]), startingKnowledge, prompt, maxImages:1, toolResults:{
+  }, {workingState:plan([item(1,{text:'Boardmagnet',refs:[{kind:'fact_id',id:'fact-a'}]})]), startingKnowledge, prompt, maxImages:1, toolResults:{
     player_knowledge_read:({by}) => by === 'history_id'
       ? readResult({resolution:'history',identity:'old-rank',by,more:false,records:[old]})
       : readResult({records}),

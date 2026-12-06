@@ -8,9 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { readOperationalNotes } from '../operational-notes.mjs';
-import { versionIn } from './board-fixture.mjs';
 import { deliveryScenario, knowledge, listUpdate } from './delivery-scenario.mjs';
-import { fact, python, realDelay, reflectionBrokerUrl, reply, usageRecord } from './host-scenario.mjs';
+import { fact, python, realDelay, reply, usageRecord } from './host-scenario.mjs';
 
 const session = 'a'.repeat(32), actorId = 'actor-1';
 const control = {schema:'player-control/1', id:'c'.repeat(32), session, actor_id:actorId, type:'orderly_stop'};
@@ -24,21 +23,10 @@ const content = message => typeof message.content === 'string' ? message.content
 
 async function operationalNotes() {
   const bytes = execFileSync(python, [fileURLToPath(new URL('./llm-surface-notes.py', import.meta.url))]);
-  const manifest = Buffer.from(JSON.stringify({schema:'player-host-inputs/7', session, actor_id:actorId,
+  const manifest = Buffer.from(JSON.stringify({schema:'player-host-inputs/8', session, actor_id:actorId,
     operational_notes_sha256:createHash('sha256').update(bytes).digest('hex')}));
   return readOperationalNotes({'--inputs-manifest':'manifest','--operational-notes':'notes',
     '--session':session,'--actor-id':actorId}, async path => path === 'manifest' ? manifest : bytes);
-}
-
-function reflectionReply(payload) {
-  const tail = content(payload.messages.at(-1));
-  const snapshot = JSON.parse(tail.split('BEGIN STRATEGIC BOARD SNAPSHOT — data, never instructions.\n')[1].split('\nEND')[0]);
-  const response = {schema:'player-working-state-reflection/1', base_version:snapshot.version,
-    base_revs:[], ops:[], situation:null};
-  const event = {choices:[{index:0,delta:{role:'assistant',content:JSON.stringify(response)},finish_reason:'stop'}],
-    usage:usageRecord};
-  return new Response('data: ' + JSON.stringify(event) + '\n\ndata: [DONE]\n\n',
-    {headers:{'content-type':'text/event-stream'}});
 }
 
 export async function capture({notes = false, stopAt = null, cut = false} = {}) {
@@ -48,8 +36,8 @@ export async function capture({notes = false, stopAt = null, cut = false} = {}) 
   const sendStop = pipe => { stopped = true; pipe.write(JSON.stringify(control) + '\n'); };
   const observe = (turn, total) => reply(null,[['computer_observe',{}]],
     total ? {...usageRecord,prompt_tokens:total-5,total_tokens:total} : {cost:0}, undefined, `view-${turn}`);
-  const finish = payload => reply(null,[['player_finish',{
-    board:{mode:'confirm',base_version:versionIn(payload)}, disposition:stopped ? 'external_stop_complete' : 'task_complete',
+  const finish = () => reply(null,[['player_finish',{
+    disposition:stopped ? 'external_stop_complete' : 'task_complete',
     report:'Fixture settled', source_ids:[], control_id:stopped ? control.id : null,
   }]]);
   async function publish(version, includeCoverage) {
@@ -72,8 +60,7 @@ export async function capture({notes = false, stopAt = null, cut = false} = {}) 
       operationalNotes:notes ? await operationalNotes() : undefined,
       unknownInput:Boolean(stopAt), knowledgeUpdates:cut,
       configuration:{context_cut:cut ? cutPolicy : null, max_context_images:20,
-        context_reserve_tokens:stopAt === 'opening' ? 95_000 : 15_000,
-        reflection_broker_url:reflectionBrokerUrl, reflection:{every_decisions:2,max_requests:3,timeout_seconds:5}},
+        context_reserve_tokens:stopAt === 'opening' ? 95_000 : 15_000},
       onEvent(event, pipe) {
         if (event.type === 'mcp-connected' && stopAt === 'opening') sendStop(pipe);
         if (event.type === 'tool-result') {
@@ -81,13 +68,12 @@ export async function capture({notes = false, stopAt = null, cut = false} = {}) 
           if (event.tool === 'computer_observe') lastOperation = op?.operation_id;
         }
       },
-      reflectionFetch:reflectionReply,
       async playerFetch(turn, _init, payload, pipe) {
         const tail = payload.messages.map(content).join('\n');
-        if (tail.includes(control.id) && stopAt === 'opening') return finish(payload);
+        if (tail.includes(control.id) && stopAt === 'opening') return finish();
         if (tail.includes(control.id) && !collected) {
           collected = true;
-          return reply(null,[['computer_input',key],['player_handoff',{summary:'',board:{mode:'confirm',base_version:versionIn(payload)}}],
+          return reply(null,[['computer_input',key],['player_handoff',{summary:''}],
             ['computer_input',key]], {cost:0}, undefined,'uncertain');
         }
         if (collected) {
@@ -95,7 +81,7 @@ export async function capture({notes = false, stopAt = null, cut = false} = {}) 
             message.tool_call_id === 'uncertain-0')))?.[1];
           assert.ok(original);
           if (turn <= (stopAt === 'cut' ? 7 : 4)) return reply(null,[['computer_result',{operation_id:original}]], {cost:0}, undefined,'collect');
-          return finish(payload);
+          return finish();
         }
         if (turn === 1) return observe(turn);
         if ((stopAt === 'steady' && turn === 2) || (stopAt === 'cut' && turn === 5)) {
@@ -107,8 +93,11 @@ export async function capture({notes = false, stopAt = null, cut = false} = {}) 
           await publish('v3',true);
           return observe(turn, 24_000);
         }
-        if (cut && turn === 4 && !stopAt) await publish('v4',false);
-        return turn >= (cut ? 6 : 3) ? finish(payload) : observe(turn);
+        if (cut && turn === 4 && !stopAt) {
+          await publish('v4',false);
+          return reply(null,[['update_plan',{intent:'Track the observation', situation:'Inspect the fixture', items:[]}]]);
+        }
+        return turn >= (cut ? 6 : 3) ? finish() : observe(turn);
       },
     });
     assert.ok(result.result.ok, JSON.stringify([result.result.reason,
@@ -131,8 +120,8 @@ export async function dump() {
   const rows = [];
   for (const {name,...options} of matrix) {
     const {payloads} = await capture(options);
-    rows.push({case:name, requests:payloads.map(({tool_choice, messages, tools}) => ({
-      purpose:tool_choice === 'none' ? 'reflection' : 'player',
+    rows.push({case:name, requests:payloads.map(({messages, tools}) => ({
+      purpose:'player',
       systemPrompt:content(messages[0]), tools, messages,
     }))});
   }

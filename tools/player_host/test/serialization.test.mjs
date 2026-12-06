@@ -20,13 +20,13 @@ const openRouterModel = { id: 'vendor/fixture', name: 'OpenRouter fixture', api:
   contextWindow: 100000, maxTokens: 1024,
   compat: { supportsDeveloperRole: false, supportsStore: false, supportsUsageInStreaming: true,
     openRouterRouting: { only: ['fixture-backend'], order: ['fixture-backend'], allow_fallbacks: false, require_parameters: true } } };
-const route = (overrides = {}) => ({ schema:'player-host/15',reflection:null,endpoint_costs:null,context_cut:null, context_reserve_tokens: 4096, service_tier: 'default', model: structuredClone(openRouterModel),
+const route = (overrides = {}) => ({ schema:'player-host/16',endpoint_costs:null,context_cut:null, context_reserve_tokens: 4096, service_tier: 'default', model: structuredClone(openRouterModel),
   broker_url: 'http://127.0.0.1:12345/cap/' + 'a'.repeat(64), max_context_images: 4, context_image_block: 2, request_timeout_seconds: 5, ...overrides });
 
 function reply(content, calls = [], prefix = 'call', usage = { prompt_tokens: 11, completion_tokens: 5, total_tokens: 16, cost: 0.000038 }) {
   const message = { role: 'assistant', ...(calls.length ? { tool_calls: calls.map(([name, args], index) => ({ index, id: `${prefix}-${index}`, type: 'function',
     function: { name, arguments: JSON.stringify(['player_handoff','player_finish'].includes(name)
-      ? {summary:'',board:{mode:'confirm',base_version:0},...args} : args) } })) } : { content }) };
+      ? {summary:'',...args} : args) } })) } : { content }) };
   const chunks = [{ id: 'r', model: 'fixture-backend', choices: [{ index: 0, delta: message, finish_reason: null }] },
     { id: 'r', model: 'fixture-backend', choices: [{ index: 0, delta: {}, finish_reason: calls.length ? 'tool_calls' : 'stop' }],
       usage }];

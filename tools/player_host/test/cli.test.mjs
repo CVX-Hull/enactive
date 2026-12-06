@@ -8,10 +8,9 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { once } from 'node:events';
-import { createInterface } from 'node:readline';
 import { readOperationalNotes } from '../operational-notes.mjs';
 import { advanceWorkingStateCut, emptyWorkingState, serializeWorkingState, workingStateSha256 } from '../working-state.mjs';
-import { board, node } from './board-fixture.mjs';
+import { plan, item } from './plan-fixture.mjs';
 import { brokerRefusal, brokerUrl, emptyKnowledge, png, reply } from './host-scenario.mjs';
 
 const python=process.env.ENACTIVE_TEST_PYTHON;
@@ -29,7 +28,7 @@ async function cli(t, handle, extraEnv = {}, enabledTools = ['observe'], extraAr
   }); server.listen(0,'127.0.0.1'); await once(server,'listening');
   t.after(()=>{server.closeAllConnections();server.close();});
   const model={id:'fixture',name:'fixture',api:'openai-completions',provider:'fixture',baseUrl:`http://127.0.0.1:${server.address().port}/v1`,input:['text','image'],reasoning:false,cost:{input:0,output:0,cacheRead:0,cacheWrite:0},contextWindow:10000,maxTokens:100};
-  const route={schema:'player-host/15',reflection:null,endpoint_costs:null,context_cut:null,context_reserve_tokens:512,service_tier:'default',model,broker_url:`http://127.0.0.1:${server.address().port}/cap/${'a'.repeat(64)}`,max_context_images:4,context_image_block:1,request_timeout_seconds:5};
+  const route={schema:'player-host/16',endpoint_costs:null,context_cut:null,context_reserve_tokens:512,service_tier:'default',model,broker_url:`http://127.0.0.1:${server.address().port}/cap/${'a'.repeat(64)}`,max_context_images:4,context_image_block:1,request_timeout_seconds:5};
   const mcp={command:resolve(python),args:[fixture,join(dir,'log'),join(dir,'pid')],cwd:dir,enabled:true,required:true,enabled_tools:enabledTools,startup_timeout_sec:3,tool_timeout_sec:1};
   const paths={route:join(dir,'route.json'),mcp:join(dir,'mcp.json'),context:join(dir,'context.txt'),knowledge:join(dir,'delivered-knowledge.json'),prompt:join(dir,'prompt.txt'),final:join(dir,'final.txt'), boardIn:join(dir,'working-state.json'), boardOut:join(dir,'working-state-final.json')};
   await Promise.all([writeFile(paths.route,JSON.stringify(route)),writeFile(paths.mcp,JSON.stringify(mcp)),writeFile(paths.context,'Frozen player guide'),writeFile(paths.prompt,'Offline mission'),writeFile(paths.final,'reserved'),writeFile(paths.boardIn,serializeWorkingState(emptyWorkingState())),writeFile(paths.knowledge,JSON.stringify(emptyKnowledge()))]);
@@ -64,7 +63,7 @@ test('CLI provider API error exits nonzero and redacts response detail',async t=
   assert.equal(await readFile(run.paths.final,'utf8'),'reserved');
 });
 test('CLI writes the driver-reserved final path only after terminal success',async t=>{
-  const run=await cli(t,(_req,res)=>{res.writeHead(200,{'content-type':'text/event-stream'});res.end('data: '+JSON.stringify({id:'fixture',model:'fixture-backend',choices:[{index:0,delta:{role:'assistant',tool_calls:[{index:0,id:'finish',type:'function',function:{name:'player_finish',arguments:JSON.stringify({summary:'',board:{mode:'confirm',base_version:0},intent:'Report the fixture result',disposition:'task_complete',report:'final answer',source_ids:[],control_id:null})}}]},finish_reason:'tool_calls'}],usage:{prompt_tokens:11,completion_tokens:5,total_tokens:16,cost:0.000038}})+'\n\ndata: [DONE]\n\n');});
+  const run=await cli(t,(_req,res)=>{res.writeHead(200,{'content-type':'text/event-stream'});res.end('data: '+JSON.stringify({id:'fixture',model:'fixture-backend',choices:[{index:0,delta:{role:'assistant',tool_calls:[{index:0,id:'finish',type:'function',function:{name:'player_finish',arguments:JSON.stringify({summary:'',intent:'Report the fixture result',disposition:'task_complete',report:'final answer',source_ids:[],control_id:null})}}]},finish_reason:'tool_calls'}],usage:{prompt_tokens:11,completion_tokens:5,total_tokens:16,cost:0.000038}})+'\n\ndata: [DONE]\n\n');});
   const [code]=await run.finished;
   assert.equal(code,0);assert.equal(await readFile(run.paths.final,'utf8'),'final answer\n');
   const sink=run.read().events.at(-1).event_output;
@@ -73,7 +72,7 @@ test('CLI writes the driver-reserved final path only after terminal success',asy
 });
 
 test('CLI accepts the optional update list once, whether or not the file exists yet, and refuses it repeated or misnamed',async t=>{
-  const finish=(_req,res)=>{res.writeHead(200,{'content-type':'text/event-stream'});res.end('data: '+JSON.stringify({id:'fixture',model:'fixture-backend',choices:[{index:0,delta:{role:'assistant',tool_calls:[{index:0,id:'finish',type:'function',function:{name:'player_finish',arguments:JSON.stringify({summary:'',board:{mode:'confirm',base_version:0},intent:'Report the fixture result',disposition:'task_complete',report:'final answer',source_ids:[],control_id:null})}}]},finish_reason:'tool_calls'}],usage:{prompt_tokens:11,completion_tokens:5,total_tokens:16,cost:0.000038}})+'\n\ndata: [DONE]\n\n');};
+  const finish=(_req,res)=>{res.writeHead(200,{'content-type':'text/event-stream'});res.end('data: '+JSON.stringify({id:'fixture',model:'fixture-backend',choices:[{index:0,delta:{role:'assistant',tool_calls:[{index:0,id:'finish',type:'function',function:{name:'player_finish',arguments:JSON.stringify({summary:'',intent:'Report the fixture result',disposition:'task_complete',report:'final answer',source_ids:[],control_id:null})}}]},finish_reason:'tool_calls'}],usage:{prompt_tokens:11,completion_tokens:5,total_tokens:16,cost:0.000038}})+'\n\ndata: [DONE]\n\n');};
   const list=dir=>['--knowledge-updates',join(dir,'knowledge-updates.jsonl')];
   const accepted=await cli(t,finish,{},['observe'],list);
   assert.equal((await accepted.finished)[0],0);
@@ -97,7 +96,7 @@ for(const name of ['OPENAI_LOG','OPENAI_CUSTOM_HEADERS','OPENAI_ORG_ID','OPENAI_
 
 test('CLI completed handoff exits zero, leaves the reserved final path unchanged and sends no extra HTTP request',async t=>{
   let requests=0;
-  const args={summary:'Retain current context',intent:'Continue the fixture',board:{mode:'confirm',base_version:0}};
+  const args={summary:'Retain current context',intent:'Continue the fixture'};
   const run=await cli(t,(_req,res)=>{
     requests++;res.writeHead(200,{'content-type':'text/event-stream'});
     res.end('data: '+JSON.stringify({id:'fixture',model:'fixture-backend',choices:[{index:0,delta:{role:'assistant',tool_calls:[{index:0,id:'handoff-call',type:'function',function:{name:'player_handoff',arguments:JSON.stringify(args)}}]},finish_reason:'tool_calls'}],usage:{prompt_tokens:11,completion_tokens:5,total_tokens:16,cost:0.000038}})+'\n\ndata: [DONE]\n\n');
@@ -121,7 +120,7 @@ async function validateFiles(t, mutate = ()=>{}) {
   const dir=await mkdtemp(join(tmpdir(),'pi-host-validate-'));
   t.after(()=>rm(dir,{recursive:true,force:true}));
   const model={id:'fixture',name:'fixture',api:'openai-completions',provider:'fixture',baseUrl:'http://127.0.0.1:1/v1',input:['text','image'],reasoning:false,cost:{input:0,output:0,cacheRead:0,cacheWrite:0},contextWindow:10000,maxTokens:100};
-  const route={schema:'player-host/15',reflection:null,endpoint_costs:null,context_cut:null,context_reserve_tokens:512,service_tier:'default',model,broker_url:brokerUrl,max_context_images:4,context_image_block:1,request_timeout_seconds:5};
+  const route={schema:'player-host/16',endpoint_costs:null,context_cut:null,context_reserve_tokens:512,service_tier:'default',model,broker_url:brokerUrl,max_context_images:4,context_image_block:1,request_timeout_seconds:5};
   const mcp={command:resolve(python),args:[fixture],cwd:dir,enabled:true,required:true,enabled_tools:['observe'],startup_timeout_sec:3,tool_timeout_sec:1};
   mutate(route,mcp);
   const paths={route:join(dir,'route.json'),mcp:join(dir,'mcp.json')};
@@ -152,15 +151,14 @@ test('CLI requires a leading mode word and settles unsuccessfully without one',a
   }
 });
 
-test('CLI stages the Board privately and persists exact bytes before accepting finish', async t => {
-  const carried = board([node(1, {title:'Retained task'})], {version:4, cut_count:2});
+test('CLI stages the working state privately and persists exact bytes before accepting finish', async t => {
+  const carried = plan([item(1, {text:'Retained task'})], {revision:4, cut_count:2});
   const run = await cli(t, async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     assert.match(Buffer.concat(chunks).toString(), /Retained task/);
     const response = reply(null, [['player_finish', {
-      summary:'Next task', board:{mode:'edit', base_version:4, base_revs:[{id:'b1',rev:1}],
-        ops:[{op:'update',id:'b1',patch:{title:'Revised task'}}]},
+      summary:'Next task',
       disposition:'task_complete', report:'Done', source_ids:[], control_id:null,
     }]]);
     res.writeHead(200, {'content-type':'text/event-stream'});
@@ -171,7 +169,7 @@ test('CLI stages the Board privately and persists exact bytes before accepting f
   const savedBytes = await readFile(run.paths.boardOut, 'utf8');
   const saved = JSON.parse(savedBytes);
   assert.equal(savedBytes, serializeWorkingState(saved));
-  assert.deepEqual([saved.version,saved.situation,saved.nodes[0].rev,saved.nodes[0].title], [5,'Next task',2,'Revised task']);
+  assert.deepEqual([saved.revision,saved.situation,saved.items], [5,'Next task',carried.items]);
   assert.equal((await stat(run.paths.boardOut)).mode & 0o777, 0o600);
   const {events} = run.read();
   assert.equal(events.find(event => event.type === 'player-finish').working_state_sha256,workingStateSha256(saved));
@@ -179,14 +177,14 @@ test('CLI stages the Board privately and persists exact bytes before accepting f
   assert.equal(events.at(-1).type, 'settled');
 });
 
-const privateBoard = board([node(1, {title:'Private Board task – café'})]);
-const privateReflection = 'Private reflection – verify the route';
+const privatePlan = plan([item(1, {text:'Private plan task – café'})]);
+const privateSituation = 'Private situation – verify the route';
 const commitDir = dir => join(dir, 'working-state-commits');
 const firstCommit = dir => join(commitDir(dir), 'v1.json');
 const configureBoardRun = async (paths, settings) => {
   const route = JSON.parse(await readFile(paths.route, 'utf8'));
   await writeFile(paths.route, JSON.stringify({...route, ...settings, model:{...route.model, ...settings.model}}));
-  await writeFile(paths.boardIn, serializeWorkingState(privateBoard));
+  await writeFile(paths.boardIn, serializeWorkingState(privatePlan));
 };
 const cutRoute = {context_cut:{low_mark:7_000, high_mark:8_000, min_free:1}};
 
@@ -197,12 +195,12 @@ async function serveReply(res, response) {
 
 function assertPrivateTelemetry(run) {
   const {events, stderr} = run.read();
-  assert.doesNotMatch(JSON.stringify(events), /Private Board task|Private reflection/);
+  assert.doesNotMatch(JSON.stringify(events), /Private plan task|Private situation/);
   assert.equal(stderr, '');
   return events;
 }
 
-async function assertCommitFile(run, cause, expected) {
+async function assertCommitFile(run, cause, expected, {terminal = false} = {}) {
   const events = assertPrivateTelemetry(run);
   const commit = events.find(event => event.type === 'working-state-commit' && event.cause === cause);
   assert.equal(commit?.ordinal, 1);
@@ -211,9 +209,10 @@ async function assertCommitFile(run, cause, expected) {
     request_id:commit.request_id, tool_call_id:commit.tool_call_id, state_sha256:workingStateSha256(expected), state:expected});
   assert.equal(commit.commit_sha256, createHash('sha256').update(bytes).digest('hex'));
   assert.equal(commit.state_sha256, workingStateSha256(expected));
-  assert.deepEqual(events.at(-1).board_tip, {commit_sha256:commit.commit_sha256, ordinal:commit.ordinal, state_sha256:commit.state_sha256});
+  if (!terminal) assert.deepEqual(events.at(-1).board_tip,
+    {commit_sha256:commit.commit_sha256, ordinal:commit.ordinal, state_sha256:commit.state_sha256});
   assert.equal(Object.hasOwn(commit, 'state'), false);
-  assert.deepEqual(await readdir(commitDir(run.dir)), ['v1.json']);
+  assert.deepEqual((await readdir(commitDir(run.dir))).sort(), terminal ? ['v1.json','v2.json'] : ['v1.json']);
   assert.equal((await stat(commitDir(run.dir))).mode & 0o777, 0o700);
   assert.equal((await stat(firstCommit(run.dir))).mode & 0o777, 0o600);
   await assertNoCommitStaging(run);
@@ -242,7 +241,6 @@ async function cliWithCut(t, {terminal, held = false, refuseNext = false, obstru
     }
     assert.ok(terminal);
     await serveReply(res, reply(null, [[terminal, {
-      board:{mode:'confirm', base_version:held ? 0 : 1},
       ...(terminal === 'player_finish' ? {disposition:'task_complete',report:'Done',source_ids:[],control_id:null} : {}),
     }]]));
   }, {}, terminal === 'player_handoff' ? ['observe', terminal] : ['observe'], undefined, async (paths, dir) => {
@@ -256,17 +254,19 @@ async function cliWithCut(t, {terminal, held = false, refuseNext = false, obstru
 }
 
 for (const terminal of ['player_handoff', 'player_finish']) {
-  test(`CLI persists an applied cut before same-version ${terminal} confirmation`, async t => {
+  test(`CLI persists an applied cut before the ${terminal} commit`, async t => {
     const run = await cliWithCut(t, {terminal});
     assert.equal((await run.finished)[0], 0, JSON.stringify(run.read()));
-    const {events, commit} = await assertCommitFile(run, 'cut', advanceWorkingStateCut(privateBoard).state);
+    const {events, commit} = await assertCommitFile(run, 'cut', advanceWorkingStateCut(privatePlan), {terminal:true});
     const cut = events.find(event => event.type === 'context-cut' && event.outcome === 'cut');
     const confirmation = events.find(event => event.type === 'working-state-commit' && event.cause === terminal.slice(7));
-    assert.equal(cut.working_state_version, commit.ordinal);
+    assert.equal(cut.working_state_revision, commit.ordinal);
     assert.ok(['target', 'best_effort'].includes(cut.cut_result), cut.cut_result);
     assert.ok(events.indexOf(commit) < events.indexOf(cut));
-    assert.equal(confirmation, undefined);
-    assert.equal(await readFile(run.paths.boardOut, 'utf8'), serializeWorkingState(JSON.parse(await readFile(firstCommit(run.dir))).state));
+    assert.equal(confirmation.ordinal, 2);
+    const record = JSON.parse(await readFile(join(commitDir(run.dir), 'v2.json')));
+    assert.equal(record.parent_sha256, commit.commit_sha256);
+    assert.equal(await readFile(run.paths.boardOut, 'utf8'), serializeWorkingState(record.state));
   });
 }
 
@@ -275,59 +275,49 @@ test('CLI leaves no intermediate artifact for a held-back cut', async t => {
   assert.equal((await run.finished)[0], 0, JSON.stringify(run.read()));
   const events = assertPrivateTelemetry(run);
   assert.ok(events.some(event => event.type === 'context-cut' && event.outcome === 'held-back'));
-  await assert.rejects(stat(commitDir(run.dir)), {code:'ENOENT'});
+  assert.deepEqual(await readdir(commitDir(run.dir)), ['v1.json']);
+  assert.deepEqual(events.filter(event => event.type === 'working-state-commit').map(event => event.cause), ['finish']);
   await assertNoCommitStaging(run);
 });
 
 test('CLI retains an applied cut when the broker refuses the next request', async t => {
   const run = await cliWithCut(t, {refuseNext:true});
   assert.equal((await run.finished)[0], 1);
-  const {events, commit} = await assertCommitFile(run, 'cut', advanceWorkingStateCut(privateBoard).state);
+  const {events, commit} = await assertCommitFile(run, 'cut', advanceWorkingStateCut(privatePlan));
   const cut = events.find(event => event.type === 'context-cut' && event.outcome === 'cut');
-  assert.equal(cut.working_state_version, commit.ordinal);
+  assert.equal(cut.working_state_revision, commit.ordinal);
   assert.equal(events.at(-1).reason, 'envelope-exhausted');
   assert.equal(run.requestCount(), 3);
   assert.ok(events.some(event => event.type === 'broker-refusal' && event.request_id === cut.request_id));
 });
 
-async function cliWithReflection(t, obstruct = () => {}) {
+async function cliWithUpdatePlan(t, obstruct = () => {}) {
   let requests = 0;
-  return cli(t, async (req, res) => {
-    const chunks = [];
-    for await (const chunk of req) chunks.push(chunk);
-    if (JSON.parse(Buffer.concat(chunks)).tool_choice === 'none') {
-      const content = JSON.stringify({
-        schema:'player-working-state-reflection/1', base_version:0, base_revs:[], ops:[],
-        situation:{base_rev:0, text:privateReflection},
-      });
-      const response = {id:'reflection-fixture', model:'fixture-backend', choices:[
-        {index:0, delta:{role:'assistant', content}, finish_reason:'stop'},
-      ], usage:{prompt_tokens:11, completion_tokens:5, total_tokens:16, cost:0}};
-      await serveReply(res, new Response(`data: ${JSON.stringify(response)}\n\ndata: [DONE]\n\n`));
-    } else if (++requests === 1) await serveReply(res, reply(null, [['observe_source', {n:1}]]));
-    // Keep the foreground open so a tool or lifecycle fence cannot win the race.
-  }, {}, ['observe_source'], undefined, async (paths, dir) => {
-    await configureBoardRun(paths, {reflection:{every_decisions:1, max_requests:1, timeout_seconds:3},
-      reflection_broker_url:JSON.parse(await readFile(paths.route, 'utf8')).broker_url.replace(/a{64}$/, 'b'.repeat(64))});
+  return cli(t, async (_req, res) => {
+    if (++requests === 1) {
+      await serveReply(res, reply(null, [['update_plan', {
+        intent:'Record the current plan', situation:privateSituation,
+        items:[{id:'p1', text:privatePlan.items[0].text, status:'active'}],
+      }]]));
+    } else {
+      const refusal = brokerRefusal('envelope-exhausted');
+      res.writeHead(refusal.status, Object.fromEntries(refusal.headers));
+      res.end(await refusal.text());
+    }
+  }, {}, ['observe'], undefined, async (paths, dir) => {
+    await configureBoardRun(paths, {});
     await obstruct(paths, dir);
   });
 }
 
-test('CLI persists a reflection before emitting the applied outcome', async t => {
-  const run = await cliWithReflection(t);
-  const lines = createInterface({input:run.child.stdout});
-  for await (const line of lines) {
-    const event = JSON.parse(line);
-    if (event.type === 'working-state-reflection' && event.outcome === 'applied') {
-      run.child.kill('SIGTERM');
-      break;
-    }
-  }
+test('CLI persists an update before emitting the update_plan result', async t => {
+  const run = await cliWithUpdatePlan(t);
   assert.equal((await run.finished)[0], 1);
-  const {events, commit} = await assertCommitFile(run, 'reflection',
-    {...privateBoard, version:1, situation:privateReflection, situation_rev:1});
-  assert.equal(events.at(-1).reason, 'cancelled');
-  assert.ok(events.indexOf(commit) < events.findIndex(event => event.type === 'working-state-reflection'));
+  const state = {...privatePlan, revision:1, situation:privateSituation,
+    items:[{...privatePlan.items[0], status:'active', recheck_when:null}]};
+  const {events, commit} = await assertCommitFile(run, 'update_plan', state);
+  assert.equal(events.at(-1).reason, 'envelope-exhausted');
+  assert.ok(events.indexOf(commit) < events.findIndex(event => event.type === 'tool-result' && event.tool === 'update_plan'));
 });
 
 for (const [name, prepare, verify] of [
@@ -356,21 +346,18 @@ for (const [name, prepare, verify] of [
     await chmod(commitDir(dir), 0o700);
   }],
 ]) {
-  for (const cause of ['cut', 'reflection']) {
+  for (const cause of ['cut', 'update_plan']) {
     test(`CLI fails closed for a ${cause} blocked by ${name}`, {
       skip:name === 'nonwritable commit directory' && process.getuid() === 0,
     }, async t => {
-      const run = cause === 'cut' ? await cliWithCut(t, {obstruct:prepare}) : await cliWithReflection(t, prepare);
+      const run = cause === 'cut' ? await cliWithCut(t, {obstruct:prepare}) : await cliWithUpdatePlan(t, prepare);
       assert.equal((await run.finished)[0], 1);
       const events = assertPrivateTelemetry(run);
       assert.equal(events.at(-1).reason, 'working-state-persist-failed');
       assert.ok(!events.some(event => event.type === 'working-state-commit'
         || (event.type === 'context-cut' && event.outcome === 'cut')));
-      if (cause === 'reflection') {
-        const outcomes = events.filter(event => event.type === 'working-state-reflection');
-        assert.deepEqual(outcomes.map(event => [event.outcome, event.reason]), [['failed', null]]);
-        assert.ok(events.some(event => event.type === 'response-complete' && event.request_id === outcomes[0].request_id));
-      } else assert.equal(run.requestCount(), 2);
+      if (cause === 'cut') assert.equal(run.requestCount(), 2);
+      else assert.ok(!events.some(event => event.type === 'tool-result' && event.tool === 'update_plan'));
       await assert.rejects(stat(run.paths.boardOut), {code:'ENOENT'});
       await assertNoCommitStaging(run);
       await verify(run.dir);
@@ -396,7 +383,7 @@ test('CLI marks ancestor Board pins stale for invalid PNGs and symlinked directo
     const payload = JSON.parse(Buffer.concat(chunks));
     const content = payload.messages[1].content;
     const prompt = Array.isArray(content) ? content.map(part => part.text).join('') : content;
-    projected = JSON.parse(prompt.split('BEGIN FALLIBLE KNOWLEDGE')[1].split('\n')[1]).strategic_board;
+    projected = JSON.parse(prompt.split('BEGIN FALLIBLE KNOWLEDGE')[1].split('\n')[1]).working_state;
     res.writeHead(200, {'content-type':'text/event-stream'});
     res.end(await reply().text());
   }, {}, ['observe'], undefined, async (paths, dir) => {
@@ -408,7 +395,7 @@ test('CLI marks ancestor Board pins stale for invalid PNGs and symlinked directo
     await symlink('ancestor', join(dir, linked), 'dir');
     await symlink('sources', join(dir, origin, 'frames'), 'dir');
     paths.boardIn = join(actor, 'working-state.json');
-    const boardState = board(ids.map((id, i) => node(i + 1, {refs:[{kind:'source_id', id}]})));
+    const boardState = plan(ids.map((id, i) => item(i + 1, {refs:[{kind:'source_id', id}]})));
     const session_id = ids[0].split('-')[0];
     const index = {schema:'player-source-index/2', roots:{ancestor:{path:origin, session_id}, linked:{path:linked, session_id}},
       sources:Object.fromEntries(ids.map((id, i) => [id, {root:i === 3 ? 'linked' : 'ancestor',
@@ -420,7 +407,7 @@ test('CLI marks ancestor Board pins stale for invalid PNGs and symlinked directo
       ...ids.map((id, i) => writeFile(join(dir, origin, 'sources', `${id}.png`), images[i]))]);
   });
   assert.equal((await run.finished)[0], 0);
-  const badges = new Map(projected.rows.map(row => [row.refs[0].id, row.refs[0].premise]));
+  const badges = new Map(projected.items.map(row => [row.refs[0].id, row.refs[0].premise]));
   assert.deepEqual(ids.map(id => badges.get(id)), ['ok', 'stale', 'stale', 'stale', 'stale']);
 });
 
@@ -453,7 +440,7 @@ test('CLI refuses finish and preserves attempted spend when Board persistence fa
 
 const privateGuidance = 'Private Notes sentinel for the loopback model';
 const noteArgs = dir => ['--inputs-manifest', join(dir,'frozen.json'), '--operational-notes', join(dir,'operational-notes.json')];
-const noteManifest = data => JSON.stringify({schema:'player-host-inputs/7', session:'2'.repeat(32),
+const noteManifest = data => JSON.stringify({schema:'player-host-inputs/8', session:'2'.repeat(32),
   actor_id:'actor-3', knowledge_updates:null, files:{},
   operational_notes_sha256:createHash('sha256').update(data).digest('hex')});
 
@@ -529,7 +516,7 @@ test('the CLI delivers hash-bound private Notes as a separate part across a cont
     if (payloads.length <= 2) {
       await serveReply(res, reply(null, [['observe', {}]], {cost:0}));
     } else {
-      await serveReply(res, reply(null, [['player_finish', {board:{mode:'confirm', base_version:1},
+      await serveReply(res, reply(null, [['player_finish', {
         disposition:'task_complete', report:'Done', source_ids:[], control_id:null}]]));
     }
   }, {}, ['observe'], noteArgs, writeNotes);

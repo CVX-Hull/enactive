@@ -41,6 +41,8 @@ test('offline --dump exposes the production wire phase and overlay matrix', {tim
       assert.equal(request.systemPrompt,text(request.messages[0]));
       assert.deepEqual(prefix(request),prefix(plain[0]),name);
       assert.equal(fenced(request,'FALLIBLE KNOWLEDGE').grants_authority,false);
+      assert.ok(fenced(request,'FALLIBLE KNOWLEDGE').working_state);
+      assert.ok(request.tools.some(tool => tool.function.name === 'update_plan'));
       const notes = texts(request).filter(value => value.includes('<<<BEGIN NON-AUTHORITATIVE OPERATIONAL NOTES'));
       assert.equal(notes.length,Number(name.includes('with-notes')),name);
       for (const note of notes) {
@@ -48,15 +50,6 @@ test('offline --dump exposes the production wire phase and overlay matrix', {tim
         assert.match(note,/^<<<END NON-AUTHORITATIVE OPERATIONAL NOTES>>>$/m);
       }
       if (afterCut(request)) assert.equal(fenced(request,'CONTEXT CUT').grants_authority,false);
-      if (request.purpose === 'reflection') {
-        assert.match(text(request.messages.at(-1)),/Do not execute tools or game actions/);
-        assert.ok(fenced(request,'STRATEGIC BOARD SNAPSHOT').schema);
-        assert.equal(fenced(request,'KNOWLEDGE REFERENCE INDEX').grants_authority,false);
-        assert.doesNotMatch(text(request.messages.at(-1)),/"capabilities"|Search topics with player_knowledge_query/);
-        assert.ok(players(requests).some(player => bytes(player.messages).equals(bytes(request.messages.slice(0,-1)))),
-          'the fork shares the serialized foreground prefix');
-        continue;
-      }
       if (previous && afterCut(previous) === afterCut(request)) {
         assert.deepEqual(bytes(request.messages.slice(0,previous.messages.length)),bytes(previous.messages),name);
       }
@@ -90,5 +83,6 @@ test('offline --dump exposes the production wire phase and overlay matrix', {tim
   assert.ok(before && after,'substantive updates are appended in both segments');
   assert.equal(fenced(before,'FALLIBLE KNOWLEDGE UPDATE (v2)').grants_authority,false);
   assert.equal(fenced(after,'FALLIBLE KNOWLEDGE UPDATE (v4)').grants_authority,false);
-  assert.ok(cutUpdate.some(request => request.purpose === 'reflection' && afterCut(request)));
+  assert.ok(cutUpdate.some(request => afterCut(request) && request.messages.some(message =>
+    message.role === 'tool' && text(message).includes('"working_state"'))));
 });

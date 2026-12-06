@@ -1,7 +1,7 @@
 // R-REGRESSION: replay the live renderer with published and synthetic snapshots to detect lost
 // knowledge routes or a changed cache prefix offline, without provider requests.
 import assert from 'node:assert/strict';
-import { board, node } from './board-fixture.mjs';
+import { plan, item } from './plan-fixture.mjs';
 import { fact, article, position, emptyKnowledge } from './host-scenario.mjs';
 import { contest, knowledge } from './delivery-scenario.mjs';
 import { withPlacedNotices } from '../host.mjs';
@@ -134,7 +134,7 @@ function replay(schedule) {
     validateKnowledge(value);
     const pinId = value.facts.find(row => row.id === 'world-clock')?.id
       ?? value.facts.find(row => row.state_key)?.id;
-    const workingState = board(pinId ? [node(1,{title:'Check the current state',refs:[{kind:'fact_id',id:pinId}]})] : []);
+    const workingState = plan(pinId ? [item(1,{text:'Check the current state',refs:[{kind:'fact_id',id:pinId}]})] : []);
     const ranking = {workingState, recentIntents:['Check working gear and route'], recentReadIds:value.articles.slice(0, 2).map(row => row.id)};
     const {briefing, changesSince, reservedChars} = cutKnowledge(previous, value, ranking);
     const opening = openingBriefing(value, {workingState});

@@ -1,7 +1,6 @@
-"""Validate and serialize the player host's Strategic Board continuation."""
+"""Validate and serialize the player host's working state continuation."""
 from __future__ import annotations
 
-from collections import defaultdict, deque
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -9,16 +8,15 @@ from pathlib import Path
 from jsonschema import Draft202012Validator
 
 from harness.contracts import PLAYER_WORKING_STATE as SCHEMA
-MAX_BYTES = 32_768
-AUTHORED_BYTES = 32_000
-TERMINAL = ('done', 'dropped')
+MAX_BYTES = 16_384
+SITUATION_MAX_BYTES = 1200
 _SCHEMA = json.loads((Path(__file__).resolve().parents[1] / 'schemas/player-working-state.schema.json').read_bytes())
 _DEFS = _SCHEMA['$defs']
 _VALIDATOR = Draft202012Validator(_SCHEMA)
 
 
 def empty_working_state() -> dict:
-    return dict(schema=SCHEMA, cut_count=0, version=0, next_id=1, situation='', situation_rev=0, nodes=[], tombstones=[])
+    return dict(schema=SCHEMA, cut_count=0, revision=0, next_id=1, situation='', items=[], recent_closed=[])
 
 
 def _ordered(value, schema):
@@ -28,7 +26,7 @@ def _ordered(value, schema):
         for option in schema['oneOf']:
             if _VALIDATOR.evolve(schema={**option, '$defs': _DEFS}).is_valid(value):
                 return _ordered(value, option)
-        raise ValueError('invalid-board')
+        raise ValueError('invalid-working-state')
     if 'properties' in schema:
         return {key: _ordered(value[key], rule) for key, rule in schema['properties'].items() if key in value}
     if 'items' in schema:
@@ -41,95 +39,36 @@ def _ordinal(identity):
     return int(suffix) if len(suffix) <= 16 else 1 << 53
 
 
-def _topology(nodes):
-    following, incoming = defaultdict(list), {(identity, end): 0 for identity in nodes for end in (False, True)}
-    children = defaultdict(list)
+def _byte_length(text):
+    try:
+        return len(text.encode('utf-8'))
+    except UnicodeEncodeError as exc:
+        raise ValueError('invalid-working-state') from exc
 
-    def connect(source, target):
-        if source not in incoming or target not in incoming:
-            raise ValueError('invalid-board')
-        following[source].append(target)
-        incoming[target] += 1
 
-    for identity, node in nodes.items():
-        connect((identity, False), (identity, True))
-        if (parent := node['parent']) is not None:
-            children[parent].append(identity)
-            connect((parent, False), (identity, False))
-            connect((identity, True), (parent, True))
-        for previous in node['after']:
-            connect((previous, True), (identity, False))
-    queue = deque(key for key, degree in incoming.items() if degree == 0)
-    order = []
-    while queue:
-        vertex = queue.popleft()
-        order.append(vertex)
-        for target in following[vertex]:
-            incoming[target] -= 1
-            if incoming[target] == 0:
-                queue.append(target)
-    if len(order) != len(incoming):
-        raise ValueError('board-cycle')
-    return children, order
+def _bounded_text(text):
+    return bool(text.strip()) and _byte_length(text) <= 160
 
 
 def _semantics(state):
-    def allocated(identity):
-        return _ordinal(identity) < state['next_id']
-
-    nodes = {node['id']: node for node in state['nodes']}
-    if (len(nodes) != len(state['nodes']) or len(state['situation'].encode()) > 2048
-            or state['cut_count'] > state['version'] or state['situation_rev'] > state['version']):
-        raise ValueError('invalid-board')
-    children, order = _topology(nodes)
-    depth, status = {}, {}
-    for identity, completed in order:
-        node = nodes[identity]
-        if completed:
-            credits = [status[child] for child in children[identity]] + [edge['status'] for edge in node['retained_children']]
-            done = all(credit == 'done' for credit in credits) if node['join'] == 'and' else 'done' in credits
-            status[identity] = node['status'] or ('done' if done else 'open')
-            if status[identity] in TERMINAL:
-                if node['terminal_cut'] is None or node['terminal_cut'] > state['cut_count']:
-                    raise ValueError('invalid-board')
-            elif node['terminal_cut'] is not None:
-                raise ValueError('invalid-board')
-            if node['status'] == 'dropped' and any(status[child] not in TERMINAL for child in children[identity]):
-                raise ValueError('invalid-board')
-            continue
-        depth[identity] = depth.get(node['parent'], 0) + 1
-        branch, blocker = node['join'] is not None, node['blocker']
-        child_count = len(children[identity]) + len(node['retained_children'])
-        if (not allocated(identity) or depth[identity] > 3 or not node['title'].strip()
-                or (node['group'] is not None and (node['parent'] is not None or not node['group'].strip()))
-                or (node['status'] not in (None, 'dropped') if branch else node['status'] is None)
-                or branch != bool(child_count) or child_count > 24
-                or len(node['after']) + len(node['retained_after']) > 8
-                or (node['status'] == 'blocked' and blocker is None)
-                or (blocker is not None and (branch or node['status'] in TERMINAL or not all(s.strip() for s in blocker.values())))):
-            raise ValueError('invalid-board')
-        for edges in (node['retained_after'], node['retained_children']):
-            ids = {edge['id'] for edge in edges}
-            if len(ids) != len(edges) or any(not allocated(key) or key in nodes for key in ids):
-                raise ValueError('invalid-board')
-        refs = node['refs']
+    items, recent = state['items'], state['recent_closed']
+    ids = [row['id'] for row in (*items, *recent)]
+    if (len(ids) != len(set(ids)) or any(_ordinal(identity) >= state['next_id'] for identity in ids)
+            or state['cut_count'] > state['revision'] or _byte_length(state['situation']) > SITUATION_MAX_BYTES
+            or sum(item['status'] == 'active' for item in items) > 1
+            or any(not _bounded_text(row['text']) for row in (*items, *recent))):
+        raise ValueError('invalid-working-state')
+    for item in items:
+        if any(text is not None and not _bounded_text(text) for text in (item['recheck_when'], item['stop_when'])):
+            raise ValueError('invalid-working-state')
+        refs = item['refs']
         if len({(ref['kind'], ref['id']) for ref in refs}) != len(refs):
-            raise ValueError('invalid-board')
+            raise ValueError('invalid-working-state')
         for ref in refs:
             if 'stamp' in ref:
                 readings = ref['stamp']['readings']
                 if len({reading['id'] for reading in readings}) != len(readings):
-                    raise ValueError('invalid-board')
-    tombstones = state['tombstones']
-    if sum(s not in TERMINAL for s in status.values()) > 24 or len({row['id'] for row in tombstones}) != len(tombstones):
-        raise ValueError('invalid-board')
-    for row in tombstones:
-        identity = row['id']
-        node = nodes.get(identity)
-        if (not allocated(identity) or row['terminal_cut'] > state['cut_count'] or not row['title'].strip()
-                or (node is not None and (row['status'] != status[identity]
-                    or any(row[key] != node[key] for key in ('title', 'rev', 'terminal_cut'))))):
-            raise ValueError('invalid-board')
+                    raise ValueError('invalid-working-state')
 
 
 def _compact(value):
@@ -138,21 +77,18 @@ def _compact(value):
 
 def validate_working_state(value: object) -> dict:
     if not _VALIDATOR.is_valid(value):
-        raise ValueError('invalid-board')
+        raise ValueError('invalid-working-state')
     state = _ordered(value, _DEFS['state'])
-    state['nodes'].sort(key=lambda node: _ordinal(node['id']))
-    state['tombstones'].sort(key=lambda row: (-row['terminal_cut'], _ordinal(row['id'])))
-    for node in state['nodes']:
-        node['after'].sort(key=_ordinal)
-        for field in ('retained_after', 'retained_children'):
-            node[field].sort(key=lambda row: _ordinal(row['id']))
-        node['refs'].sort(key=lambda ref: (ref['kind'], ref['id']))
-        for ref in node['refs']:
+    _semantics(state)
+    state['items'].sort(key=lambda item: _ordinal(item['id']))
+    state['recent_closed'].sort(key=lambda row: (row['cut_age'], -_ordinal(row['id'])))
+    for item in state['items']:
+        item['refs'].sort(key=lambda ref: (ref['kind'], ref['id']))
+        for ref in item['refs']:
             if 'stamp' in ref:
                 ref['stamp']['readings'].sort(key=lambda reading: reading['id'])
-    _semantics(state)
     if len(_compact(state)) > MAX_BYTES:
-        raise ValueError('board-capacity')
+        raise ValueError('working-state-capacity')
     return state
 
 
@@ -162,11 +98,11 @@ def serialize_working_state(value: object) -> bytes:
 
 def parse_working_state(raw: bytes) -> dict:
     if len(raw) > MAX_BYTES + 1:
-        raise ValueError('board-capacity')
+        raise ValueError('working-state-capacity')
     state = validate_working_state(json.loads(raw.decode('utf-8')))
     canonical = _compact(state)
     if raw not in (canonical, canonical + b'\n'):
-        raise ValueError('invalid-board')
+        raise ValueError('invalid-working-state')
     return state
 
 
@@ -201,7 +137,7 @@ MAX_COMMIT_BYTES = MAX_BYTES + 4096
 
 
 def read_board_commit(path, *, session, tip, parent=None, event=None):
-    """Verify a fsynced Board record against its pointer and, when supplied, a host event."""
+    """Verify a fsynced working-state record against its pointer and, when supplied, a host event."""
     import os
     import stat
 
@@ -209,25 +145,27 @@ def read_board_commit(path, *, session, tip, parent=None, event=None):
     from harness.watch_terminal import actor_id_ordinal, is_hex64
 
     if not isinstance(tip, dict) or set(tip) != {'ordinal', 'commit_sha256', 'state_sha256'}:
-        raise ValueError('Invalid Board tip fields')
+        raise ValueError('Invalid working-state tip fields')
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
         if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-            raise ValueError('Board commit is not a regular file')
+            raise ValueError('working-state commit is not a regular file')
         raw = stream.read(MAX_COMMIT_BYTES + 1)
     if len(raw) > MAX_COMMIT_BYTES or sha256(raw).hexdigest() != tip['commit_sha256']:
-        raise ValueError('Board commit differs from its pointer')
+        raise ValueError('working-state commit differs from its pointer')
     record = strict_loads(raw)
+    if not _VALIDATOR.evolve(schema={**_DEFS['commit'], '$defs': _DEFS}).is_valid(record):
+        raise ValueError('Invalid working-state commit')
     if (not isinstance(record, dict) or set(record) != COMMIT_FIELDS or record['session'] != session
             or type(record['ordinal']) is not int or record['ordinal'] != tip['ordinal']
             or record['state_sha256'] != tip['state_sha256']
             or record['parent_sha256'] is not None and not is_hex64(record['parent_sha256'])):
-        raise ValueError('Invalid Board commit binding')
+        raise ValueError('Invalid working-state commit binding')
     actor_id_ordinal(record['actor'])
     if event is not None and (record['parent_sha256'] != parent
             or any(record[key] != event.get(key) for key in ('cause', 'request_id', 'tool_call_id'))
             or record['actor'] != event.get('actor_id')):
-        raise ValueError('Board commit differs from the host event or its parent')
+        raise ValueError('working-state commit differs from the host event or its parent')
     state = validate_working_state(record['state'])
-    if state['version'] != tip['ordinal'] or sha256(_compact(state)).hexdigest() != tip['state_sha256']:
-        raise ValueError('Board commit state differs from its pointer')
+    if state['revision'] != tip['ordinal'] or sha256(_compact(state)).hexdigest() != tip['state_sha256']:
+        raise ValueError('working-state commit state differs from its pointer')
     return state
