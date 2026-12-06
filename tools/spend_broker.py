@@ -666,6 +666,7 @@ class SpendBroker:
             with http.client.HTTPResponse(_Shim(io_.raw()), method='POST') as response:
                 response.begin()
                 attempt.status = response.status
+                sse_200 = response.status == 200 and response.headers.get_content_type() == 'text/event-stream'
                 forward, truncated = self._stream(handler, job, attempt, response, io_)
         except (OSError, ValueError):
             if handle.cancelled:
@@ -677,7 +678,7 @@ class SpendBroker:
             if attempt.failure_write is not None:
                 attempt.failure_write.result()
         self._check_pending(handler, job)
-        if truncated is not None and not attempt.sent_headers and attempt.failure_write is None:
+        if truncated is not None and not attempt.sent_headers and attempt.failure_write is None and sse_200:
             raise truncated
         forward()
         if truncated is not None:

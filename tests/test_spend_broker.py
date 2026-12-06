@@ -994,6 +994,38 @@ def test_a_slow_half_open_probe_excludes_concurrent_probes_for_its_own_deadline(
     assert ledger.rate_breaker_status(key)['state'] == 'closed'
 
 
+@pytest.mark.parametrize('framing', ['content-length', 'chunked'])
+def test_truncated_401_preserves_provider_status_and_request_id(stack, framing):
+    def script(handler, _number):
+        handler.send_response(401)
+        handler.send_header('Content-Type', 'application/json')
+        handler.send_header('X-Request-Id', 'req-auth-401')
+        if framing == 'content-length':
+            handler.send_header('Content-Length', '40')
+            handler.end_headers()
+            handler.wfile.write(b'{"error":"bad-key')
+        else:
+            handler.send_header('Transfer-Encoding', 'chunked')
+            handler.end_headers()
+            handler.wfile.write(b'11\r\n{"error":"bad-key\r\n9\r\n}')
+        handler.wfile.flush()
+        handler.close_connection = True
+
+    ledger, broker, _ = stack(Upstream(script))
+    capability = broker.issue_token('curator', 'c')
+    with raw_client(broker, capability) as sock:
+        sock.settimeout(2)
+        with http.client.HTTPResponse(sock) as response:
+            response.begin()
+            assert response.status == 401
+            assert response.getheader('x-request-id') == 'req-auth-401'
+            assert response.getheader('x-enactive-broker-refusal') is None
+            with pytest.raises(http.client.IncompleteRead) as cut:
+                response.read()
+            assert b'bad-key' in cut.value.partial
+    wait_for(lambda: ledger.status()['active_holds'] == '0')
+
+
 def test_other_routes_are_unaffected_by_an_open_breaker(stack):
     upstream = Upstream()
     upstream.script = keepalive_only(upstream)
