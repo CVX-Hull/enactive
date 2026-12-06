@@ -224,11 +224,11 @@ def _receipt(value):
     return f'{disposition} ({emitted} events)' if type(emitted) is int else disposition
 
 
-def _mechanical(operation, private, *, retained):
+def _mechanical(operation, private):
     kind, status = operation['kind'], operation['status']
     actions = strict_loads(operation['input_json'])
     final = strict_loads(operation['final_json'])
-    evidence = [f'{kind} settled as {status}']
+    evidence = []
     if actions:
         evidence.append('Actions: ' + ', '.join(map(_action, actions[:MAX_EVIDENCE_ITEMS])))
         if len(actions) > MAX_EVIDENCE_ITEMS:
@@ -238,10 +238,9 @@ def _mechanical(operation, private, *, retained):
     receipts = Counter(filter(None, map(_receipt, final.get('receipts', []))))
     if receipts:
         evidence.append('Receipts: ' + ', '.join(f'{count} × {receipt}' for receipt, count in sorted(receipts.items())))
-    frame = 'cited frame retained and digest checked' if retained else 'no retained frame verified for this operation'
-    evidence.append(f"{len(operation['frames'])} recorded frames, {frame}")
-    uncertain = any(not receipt.startswith('delivered') for receipt in receipts)
-    return tuple(evidence), bool(actions or kind != 'observe' or status != 'completed' or uncertain)
+    if evidence or kind != 'observe' or status != 'completed':
+        evidence.insert(0, f'{kind} settled as {status}')
+    return tuple(evidence)
 
 
 def _bounded_object(path, limit=65536):
@@ -379,7 +378,14 @@ def operation_evidence(run, operations, observations, evidence_dir, byte_range=N
     if byte_range is not None:
         actor = operations[0]['actor']
         actor_dir = evidence_dir/actor
-        _, delivered = _bounded_object(actor_dir/'operational-notes.json', 4 * 1024 * 1024)
+        frozen_path = actor_dir/'frozen.json'
+        frozen_raw, frozen = _bounded_object(frozen_path)
+        if not frozen_raw and (frozen_path.exists() or frozen_path.is_symlink()):
+            raise ValueError('Frozen actor inputs are not a regular Wake evidence file')
+        expected = frozen.get('operational_notes_sha256')
+        raw, delivered = _bounded_object(actor_dir/'operational-notes.json', 4 * 1024 * 1024)
+        if expected is not None and (not raw or hashlib.sha256(raw).hexdigest() != expected):
+            raise ValueError('Operational Notes are missing or differ from the frozen actor digest')
         private = notes_pattern(notes_text(delivered))
         fallible = _trace_evidence(run, actor_dir/'host.jsonl', byte_range, operations, retained, private)
     anchored = defaultdict(list)
@@ -392,20 +398,20 @@ def operation_evidence(run, operations, observations, evidence_dir, byte_range=N
         at = bisect_left(candidates, seq)
         if not candidates or (at < len(candidates) and candidates[at] == seq):
             continue
-        evidence, grounded = _mechanical(operation, private, retained=False)
-        if grounded:
+        evidence = _mechanical(operation, private)
+        if evidence:
             anchor = candidates[max(0, at - 1)]
             if len(nearby[anchor]) < MAX_EVIDENCE_ITEMS:
                 nearby[anchor].append(f'op_seq {seq}: ' + '. '.join(evidence))
     prior_frame = {}
     for source, item in sorted(retained.items(), key=lambda pair: (pair[1].op_seq, pair[1].observed_wall, pair[0])):
         operation = by_seq[item.op_seq]
-        verified, grounded = _mechanical(operation, private, retained=True)
+        verified = _mechanical(operation, private)
         actor = operation['actor']
         frame_changed = item.source_sha256 != prior_frame[actor] if actor in prior_frame else None
         prior_frame[actor] = item.source_sha256
         context = tuple(nearby.get(item.op_seq, ()))
-        joined[source] = replace(item, verified_evidence=verified, mechanically_grounded=grounded or bool(context),
+        joined[source] = replace(item, verified_evidence=verified, mechanically_grounded=bool(verified),
                                  fallible_evidence=tuple(fallible.get(item.op_seq, ())), frame_changed=frame_changed,
                                  nearby_operations=context)
     return joined

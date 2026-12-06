@@ -82,9 +82,10 @@ def _matches(record, observations):
     observation = observations.get(anchor['source_id'])
     if observation is None:
         raise Refusal('unverified_source', 'Source is outside the closed Wake observations')
-    if record['authority_tier'] == 'OBSERVED_VERIFIED' and not observation.verified_evidence:
-        raise Refusal('unverified_source', 'Source has no verified mechanical or frame evidence')
-    if not (observation.verified_evidence or observation.fallible_evidence):
+    verified = observation.mechanically_grounded and bool(observation.verified_evidence)
+    if record['authority_tier'] == 'OBSERVED_VERIFIED' and not verified:
+        raise Refusal('unverified_source', 'Source has no verified mechanical evidence')
+    if not (verified or observation.fallible_evidence):
         raise Refusal('unverified_source', 'Source has no Wake evidence')
     if (anchor['session'] != observation.session or anchor['op_seq'] != observation.op_seq
             or anchor['source_sha256'] != observation.source_sha256
@@ -205,14 +206,15 @@ def evaluate(candidate, *, current, digest, world, lineage, lineage_key, observa
     """Return the proposal, disposition, reason, detail and exact gate counters."""
     gate = dict(passed=False, probes_run=0, probes_passed=0, reason_codes=[],
                 rejection_ledger_size=len(current['rejection_ledger']) if current else 0, candidate_fingerprint=None)
+    if not isinstance(candidate, dict) or candidate.keys() != {'notes', 'prunes', 'evidence_resolved'}:
+        reason = 'invalid_operational_notes'
+        gate['candidate_fingerprint'] = _fingerprint(dict(candidate=candidate))
+        gate['reason_codes'].append(reason)
+        return None, 'rejected', reason, 'Expected the closed Sleep proposal envelope', gate
     old = {record['id']: record for record in current['records']} if current else {}
     history = current['rejection_ledger'] if current else []
     revision = current['revision'] + 1 if current else 1
-    document, prunes, resolved = candidate, [], True
-    if isinstance(candidate, dict) and 'notes' in candidate and set(candidate) <= {'notes', 'prunes', 'evidence_resolved'}:
-        document = candidate['notes']
-        prunes = candidate.get('prunes', [])
-        resolved = candidate.get('evidence_resolved', True)
+    document, prunes, resolved = candidate['notes'], candidate['prunes'], candidate['evidence_resolved']
     records = document.get('records') if isinstance(document, dict) else None
     delta = dict(candidate=candidate)
     if isinstance(records, list) and isinstance(prunes, list) and isinstance(document, dict):

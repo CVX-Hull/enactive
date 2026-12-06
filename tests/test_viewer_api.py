@@ -1808,13 +1808,13 @@ def test_curator_spend_is_unknown_and_never_zero_where_nothing_can_be_read(missi
 def real_sleep_summaries(tmp_path: Path) -> tuple[dict, dict]:
     """Two `sleep-consolidation/2` summaries written by the real `tools/curator_host/sleep.py` against a real store and
     lineage: one published, and one refused before Sleep began because its launch claim was superseded."""
-    from tests.test_sleep_consolidation import Fixture
+    from tests.test_sleep_consolidation import Fixture, notes_proposal
     (tmp_path / 'sleep').mkdir()
     fixture = Fixture(tmp_path / 'sleep')
     try:
         worker = fixture.worker()
         segment = worker.claim_segment()
-        published = worker.consolidate(segment, candidate=fixture.candidate(worker, segment))
+        published = worker.consolidate(segment, candidate=notes_proposal(fixture.candidate(worker, segment)))
         fixture.settle(2)
         later = worker.claim_segment()
         paused = fixture.tmp_path / '.runtime' / 'computer-sessions' / 'paused'

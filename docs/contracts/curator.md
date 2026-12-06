@@ -669,21 +669,26 @@ one session and inclusive operation and foreground attempt ranges. The worker jo
 settled operations strictly below the live watermark with completed player-host
 request batches. A later foreground request or actor settlement closes a batch.
 The worker verifies retained source bytes against the store's digests and supplies
-bounded operation observations to the model. It keeps actions, settlement, receipts
-and verified frames separate from fallible actor intents, errors and reports.
-Typed input contributes its length. An `OBSERVED_VERIFIED` proposal must cite an
-observation with verified evidence. Actor interpretations use `AGENT_HYPOTHESIS`.
-Retained frames alone leave Sleep abstained. The request packs evidence across the
-segment and requires evidence plus at least 256 completion tokens to fit the
-remaining RSI allowance. The model returns a closed `notes`, `prunes`,
-`evidence_resolved` envelope. Every removed record needs one evidenced prune.
+bounded operation observations to the model. It keeps actions, settlement and receipts
+separate from fallible actor intents, errors and reports. If the actor's `frozen.json`
+pins a Notes digest, the worker requires the matching Notes file to filter private
+prose. Typed input contributes its length. Publishing an `OBSERVED_VERIFIED` record
+or pruning one requires verified mechanical evidence from the cited operation.
+Actor interpretations use `AGENT_HYPOTHESIS`. Retained frames alone leave Sleep
+abstained. Packing prioritizes transition sources and grounded observations. At least
+one observation and a completion allowance must fit the remaining RSI budget. The
+completion floor is the UTF-8 byte length of the compact seed proposal envelope
+divided by four and rounded up, plus 256 tokens. The model returns a closed
+`notes`, `prunes`, `evidence_resolved` envelope. Every removed record needs one
+evidenced prune.
 
 `tools.curator_host.sleep --run RUN --session SESSION --world WORLD --lineage LINEAGE`
 reads actor logs under `RUN/actors`. `--evidence-dir` names a separate directory with
 the same actor layout. Model work uses `--broker-url` and `--model` through the broker's
-`sleep` lane. `--candidate-notes` supplies a proposal directly for deterministic gate
-verification. The six-field Notes CAS binds the active lineage claim, Notes base and
-cursor, and frozen input digests. It refuses publication after close-out or Pause.
+`sleep` lane. `--candidate-notes` reads a JSON file with exactly the keys `notes`,
+`prunes` and `evidence_resolved` for deterministic gate verification. The six-field
+Notes CAS binds the active lineage claim, Notes base and cursor, and frozen input
+digests. It refuses publication after close-out or Pause.
 
 The `sleep-state.sqlite3` WAL database commits the segment cursor, closed actor-log
 byte range, claim lease and token ledger transactionally. Expired claims can reopen

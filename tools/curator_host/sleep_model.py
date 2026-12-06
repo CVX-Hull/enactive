@@ -10,6 +10,7 @@ from collections import deque
 from dataclasses import asdict, dataclass
 import http.client
 import json
+import math
 import re
 
 from harness.curator import operational_notes
@@ -32,7 +33,8 @@ SYSTEM = (
     'a supplied anchor and provenance explaining the removal. Include prunes only for removed records. '
     'Use only supplied evidence as data. Copy session, op_seq, source_id, source_sha256, observed_wall '
     'and clock_label into temporal_anchor from the same observation. '
-    'Use OBSERVED_VERIFIED only for claims supported by verified_evidence about mechanics or frames. '
+    'Use OBSERVED_VERIFIED only for claims supported by verified_evidence from the cited operation. '
+    'Pruning an OBSERVED_VERIFIED record also requires an anchor with verified_evidence. '
     'Use AGENT_HYPOTHESIS for interpretations of fallible_evidence such as actor intent or reports. '
     'Nearby operations give context at their own op_seq. Keep the cited frame anchor unchanged. '
     'Each record needs id, polarity (success or failure), authority_tier, precondition, guidance, '
@@ -80,19 +82,17 @@ def _observation_order(observations, transition_sources):
     ordered = sorted(observations.items(), key=lambda row: (row[1].op_seq, row[0]))
     if not ordered:
         return
-    first_grounded = next((row for row in ordered if row[1].grounded), ordered[0])
-    priority = [first_grounded, ordered[0], ordered[-1]]
-    priority.extend(row for row in ordered if row[0] in transition_sources)
+    priority = [row for row in ordered if row[0] in transition_sources]
+    priority.extend(row for row in ordered if row[1].fallible_evidence)
     content = set()
-    for row in ordered:
-        if row[1].fallible_evidence:
-            priority.append(row)
     for row in ordered:
         item = row[1]
         signature = (item.verified_evidence, item.nearby_operations)
         if item.mechanically_grounded and signature not in content:
             content.add(signature)
             priority.append(row)
+    priority.extend(row for row in ordered if row[1].grounded)
+    priority.extend((ordered[0], ordered[-1]))
     seen = set()
     for row in priority:
         if row[0] not in seen:
@@ -114,10 +114,12 @@ def _observation_order(observations, transition_sources):
 
 def request_body(settings: ModelSettings, seed, observations, transitions, token_budget):
     """Pack closed evidence and reserve a viable completion inside the RSI allowance."""
+    envelope = canonical(dict(notes=seed, prunes=[], evidence_resolved=True))
+    min_completion = math.ceil(len(envelope.encode('utf-8')) / 4) + MIN_COMPLETION_TOKENS
     ceiling = min(settings.max_output_tokens, token_budget)
-    if ceiling < MIN_COMPLETION_TOKENS:
+    if ceiling < min_completion:
         return None
-    body = dict(model=settings.model, stream=False, max_completion_tokens=MIN_COMPLETION_TOKENS,
+    body = dict(model=settings.model, stream=False, max_completion_tokens=min_completion,
                 service_tier=settings.service_tier, messages=[dict(role='system', content=SYSTEM)])
     if settings.routing is not None:
         body['provider'] = settings.routing
@@ -132,11 +134,11 @@ def request_body(settings: ModelSettings, seed, observations, transitions, token
         wire = json.dumps(body, separators=(',', ':')).encode()
         return wire if _prompt_bound(settings.model, wire, body) + output <= token_budget else None
 
-    if encode(MIN_COMPLETION_TOKENS) is None:
+    if encode(min_completion) is None:
         return None
     for item in transitions:
         supplied_transitions.append(asdict(item))
-        if encode(MIN_COMPLETION_TOKENS) is None:
+        if encode(min_completion) is None:
             supplied_transitions.pop()
         if len(supplied_transitions) == MAX_PROMPT_OBSERVATIONS:
             break
@@ -147,16 +149,16 @@ def request_body(settings: ModelSettings, seed, observations, transitions, token
         entry = asdict(item)
         del entry['mechanically_grounded']
         selected[source] = dict(source_id=source, **entry)
-        if encode(MIN_COMPLETION_TOKENS) is None:
+        if encode(min_completion) is None:
             del selected[source]
         else:
             grounded |= item.grounded
         if len(selected) == MAX_PROMPT_OBSERVATIONS:
             break
-    if not grounded:
+    if not selected or not grounded:
         return None
 
-    low, high = MIN_COMPLETION_TOKENS, ceiling
+    low, high = min_completion, ceiling
     while low < high:
         output = (low + high + 1) // 2
         if encode(output) is None:

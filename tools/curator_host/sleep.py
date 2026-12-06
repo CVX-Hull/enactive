@@ -63,6 +63,7 @@ STATE_DIRECTORY = 'sleep'
 MAX_SEGMENT_OPS = 4096
 OP_PAGE_LIMIT = 256
 DISPOSITIONS = ('published', 'abstained', 'rejected', 'failed')
+_MODEL_PROPOSAL = object()
 ERRORS = (OSError, ValueError, TypeError, KeyError, sqlite3.Error, ArithmeticError, RecursionError,
           snapshot.SnapshotError, snapshot.ReadRefused)
 # Message fragments of `Lineage.publish_operational_notes` refusals, in matching order.
@@ -386,7 +387,7 @@ class Sleep:
             raise ValueError('Sleep segment lease expired or was replaced')
 
     # -- one segment, end to end ---------------------------------------------------------------
-    def consolidate(self, segment: Segment, *, candidate=None, transitions=()) -> dict:
+    def consolidate(self, segment: Segment, *, candidate=_MODEL_PROPOSAL, transitions=()) -> dict:
         """Gate and publish one proposal for `segment`; every failure leaves the notes head untouched."""
         summary = dict(schema=SCHEMA, session=self.session, lineage_key=self.lineage.key,
                        wake_segment=segment.row(), disposition=None, reason=None, notes_sha256=None,
@@ -439,7 +440,7 @@ class Sleep:
             observations = self.evidence(observations)
         summary['input_diagnostics']['observation_count'] = len(observations)
         attempt = None
-        if candidate is None:
+        if candidate is _MODEL_PROPOSAL:
             if self.broker_url is None or self.settings is None:
                 return 'abstained', 'no_model_configured', None
             if not segment.wake_complete or segment.wake_tokens <= 0:
@@ -588,7 +589,8 @@ def parser():
     command.add_argument('--broker-url')
     command.add_argument('--model')
     command.add_argument('--service-tier', default='default')
-    command.add_argument('--candidate-notes', type=Path)
+    command.add_argument('--candidate-notes', type=Path,
+                         help='JSON file with exactly notes, prunes and evidence_resolved')
     return command
 
 
@@ -604,7 +606,7 @@ def main(argv=None):
             print('sleep: no closed Wake segment')
             return 0
         candidate = (strict_loads(boundary._bytes(args.candidate_notes, 16 * 1024 * 1024))
-                     if args.candidate_notes else None)
+                     if args.candidate_notes else _MODEL_PROPOSAL)
         summary = worker.consolidate(segment, candidate=candidate)
         out = args.out or worker.state.directory
         path = out if out.suffix == '.json' else out/'sleep-summary.json'
