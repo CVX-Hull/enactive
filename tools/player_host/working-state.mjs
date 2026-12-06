@@ -8,6 +8,7 @@ const defs = JSON.parse(readFileSync(new URL('../../schemas/player-working-state
 export const WORKING_STATE_SCHEMA = 'player-working-state/1';
 export const WORKING_STATE_MAX_BYTES = 32_768;
 export const WORKING_STATE_AUTHORED_BYTES = 32_000;
+export const SITUATION_MAX_BYTES = 2048;
 export const BANDS = ['critical', 'committed', 'opportunistic', 'deferred'];
 const PREMISES = ['ok', 'uncertain', 'stale'];
 const TERMINAL = ['done', 'dropped'];
@@ -158,7 +159,7 @@ function rollup(state, graph, own = () => 0) {
 
 function validateSemantics(state, graph, roll) {
   const isAllocated = id => Number.isSafeInteger(ordinal(id)) && ordinal(id) < state.next_id;
-  if (Buffer.byteLength(state.situation) > 2048 || state.situation_rev > state.version || state.cut_count > state.version) fail();
+  if (Buffer.byteLength(state.situation) > SITUATION_MAX_BYTES || state.situation_rev > state.version || state.cut_count > state.version) fail();
   let active = 0;
   const depth = [];
   for (const event of graph.queue) {
@@ -633,7 +634,7 @@ export function applyReflectionBatch(current, base, batch, evidence) {
         && !unique(revisions.map(row => row.id))) fail('invalid-board', 'base_revs_footprint');
     fail('invalid-board', 'wire_shape');
   }
-  if (batch.situation && Buffer.byteLength(batch.situation.text) > 2048) fail('invalid-board', 'wire_shape');
+  if (batch.situation && Buffer.byteLength(batch.situation.text) > SITUATION_MAX_BYTES) fail('invalid-board', 'wire_shape');
   if (size(batch) > WORKING_STATE_MAX_BYTES) fail('invalid-board', 'oversized_output');
   if (batch.base_version !== base.version) fail('board-stale');
   if (!batch.ops.length && batch.base_revs.length) fail('board-stale', 'base_revs_footprint');
@@ -653,7 +654,7 @@ export function applyReflectionBatch(current, base, batch, evidence) {
 export function prepareLifecycleBoard(current, base, board, summary, evidence, reflectionCommits = []) {
   validateWorkingStatePayload('lifecycle', board);
   validateWorkingStatePayload('situation', summary);
-  if (Buffer.byteLength(summary) > 2048 || size(board) > WORKING_STATE_MAX_BYTES) fail();
+  if (Buffer.byteLength(summary) > SITUATION_MAX_BYTES || size(board) > WORKING_STATE_MAX_BYTES) fail();
   if (!base || board.base_version !== base.version) fail('board-stale');
   const edit = board.mode === 'confirm'
     ? {state:{...structuredClone(base), next_id:current.next_id}, authored:[], touches:[]}

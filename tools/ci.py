@@ -92,6 +92,9 @@ BROWSER_SUITES = ("test_viewer", "test_investigation", "test_investigation_sessi
 
 
 def editorial(path: str) -> bool:
+    if path == "docs/player-guide.md":
+        # The player host sends this page as its live system prompt.
+        return False
     if path == "docs/operations/model-routing.md":
         # Parsed by tests/test_coding_agent_attempts.py for ledger kinds and wrapper defaults.
         return False

@@ -147,6 +147,7 @@ test('briefing orients the player to automatic delivery and all on-demand tools,
     for (const word of ['changes_since', 'mid-segment', 'player_knowledge_query', 'player_knowledge_read', 'state_key',
       'player_source', 'depiction_source_id', 'player_hint', 'Strategic Board']) assert.ok(data.capabilities.includes(word), word);
   }
+  assert.equal(payloadOf(openingBriefing(value, {includeCapabilities:false})).capabilities, undefined);
 });
 
 test('coverage, tag, link and verified one-to-one fact restatement churn yield zero substantive delivery', () => {

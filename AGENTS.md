@@ -47,6 +47,9 @@ Explorers/reviewers never send game inputs.
   mid-run fail-isolation never weakens. A change to an upstream producer contract checks
   `harness/viewer/` and `web/app/` alongside its own row in
   [from code to its documents](docs/documentation.md#from-code-to-its-documents).
+- Apply the [LLM surface contract](docs/contracts/llm-surfaces.md) and
+  [C-LLM-SURFACES](docs/controls.md) when changing an LLM-visible prompt, tool
+  description or schema, trust fence, or wire projection.
 - New dependencies, saves, caches and outputs stay project-local or in explicitly
   recorded owned temporary builds. No global installs/profiles/application changes.
 - Verify public commit identities and full messages, including co-author trailers,

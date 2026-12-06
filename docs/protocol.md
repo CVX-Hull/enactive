@@ -21,6 +21,7 @@ version and state handling.
 | Operations, actor custody, original collection and handoff | [Computer operations and custody](contracts/computer-control.md#computer-operations-and-custody), [runtime](../harness/computer/runtime.py) |
 | Journal, hints, sources and handoff context | [Player journal](contracts/player-ports.md#player-journal), [player knowledge and executable proposals](contracts/player-ports.md#player-knowledge-and-executable-proposals), [player package](../harness/player/) |
 | MCP operation results and error envelopes | [MCP projection and envelopes](contracts/player-ports.md#mcp-projection-and-envelopes) |
+| LLM-visible prompts, tool schemas, trust fences and wire projections | [LLM surface contract](contracts/llm-surfaces.md) |
 | Tool arguments | [Current tool descriptions/schemas](../harness/player_tools.py); `.venv/bin/python -m tools.configure_player_tools --describe` |
 | Finite package and cleanup | [Campaign procedure](operations/campaign-run.md), [package validator](../tools/campaign_package.py) |
 | Host JSONL, recall events and context manifests | [Player host telemetry](contracts/player-host-telemetry.md) |

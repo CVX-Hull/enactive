@@ -23,13 +23,13 @@ const openRouterModel = { id: 'vendor/fixture', name: 'OpenRouter fixture', api:
 const route = (overrides = {}) => ({ schema:'player-host/15',reflection:null,endpoint_costs:null,context_cut:null, context_reserve_tokens: 4096, service_tier: 'default', model: structuredClone(openRouterModel),
   broker_url: 'http://127.0.0.1:12345/cap/' + 'a'.repeat(64), max_context_images: 4, context_image_block: 2, request_timeout_seconds: 5, ...overrides });
 
-function reply(content, calls = [], prefix = 'call') {
+function reply(content, calls = [], prefix = 'call', usage = { prompt_tokens: 11, completion_tokens: 5, total_tokens: 16, cost: 0.000038 }) {
   const message = { role: 'assistant', ...(calls.length ? { tool_calls: calls.map(([name, args], index) => ({ index, id: `${prefix}-${index}`, type: 'function',
     function: { name, arguments: JSON.stringify(['player_handoff','player_finish'].includes(name)
       ? {summary:'',board:{mode:'confirm',base_version:0},...args} : args) } })) } : { content }) };
   const chunks = [{ id: 'r', model: 'fixture-backend', choices: [{ index: 0, delta: message, finish_reason: null }] },
     { id: 'r', model: 'fixture-backend', choices: [{ index: 0, delta: {}, finish_reason: calls.length ? 'tool_calls' : 'stop' }],
-      usage: { prompt_tokens: 11, completion_tokens: 5, total_tokens: 16, cost: 0.000038 } }];
+      usage }];
   return new Response(chunks.map(chunk => 'data: ' + JSON.stringify(chunk) + '\n\n').join('') + 'data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } });
 }
 const finish = () => reply(null, [['player_finish', { intent: 'Report the fixture result', disposition: 'task_complete', report: 'done', source_ids: [], control_id: null }]]);
@@ -146,10 +146,12 @@ test('ordinary continuations preserve the prefix through ten requests', async t 
 
 test('the context notice persists on every request once passed and warns before the capacity stop', async t => {
   const configuration = route({ context_reserve_tokens: 6000, model: { ...structuredClone(openRouterModel), contextWindow: 24000, maxTokens: 1024 } });
-  // About 70,000 characters of guide is roughly 17,000 estimated tokens: under the warning line,
-  // then each look adds a little until the notice and finally the capacity stop.
+  // Grow the heuristic estimate from below the warning line to the hard stop
+  // while replies carry cost but no token counts.
   const context = 'guide '.repeat(9400);
-  const { result, payloads, events } = await host(t, Array.from({ length: 60 }, (_, turn) => look(turn + 1)), { configuration, context });
+  const responses = Array.from({ length: 60 }, (_, turn) =>
+    reply(null, [['observe_source', {n:turn + 1}]], `c${turn + 1}-`, {cost:0.000038}));
+  const { result, payloads, events } = await host(t, responses, { configuration, context });
   assert.equal(result.ok, false);
   assert.equal(result.reason, 'context-capacity');
   const warned = payloads.map(payload => isNotice(payload.messages.at(-1)) && /^Host context capacity/.test(text(payload.messages.at(-1))));

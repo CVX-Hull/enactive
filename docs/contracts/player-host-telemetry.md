@@ -110,9 +110,10 @@ A `context-cut` event carries the next `request_id`, the `triggers` in order
 eligible coverage), the adopted `knowledge_version`, `tokens_before` and
 `images_before`, `working_state_version` and `working_state_cut_count` (both null on a refused cut). The request may still stop before fetch. Token fields are
 approximate. `images_before` and `images_after` count images in the active
-history before ordinary image eviction, while `tokens_before` and
-`tokens_after` are estimated from the projected messages after ordinary image
-eviction and any new tail notice.
+history before ordinary image eviction, while `tokens_before` uses the pre-cut
+context estimate (provider-anchored when prompt usage is available) and
+`tokens_after` uses the post-cut heuristic estimate after ordinary image
+eviction and any new tail notice until the next response reports usage.
 
 - `outcome: "cut"` also reports `cut_result` (`target` when a prefix met both
   `low_mark` and the image target, `best_effort` when the full eligible or cuttable
