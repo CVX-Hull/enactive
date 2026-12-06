@@ -25,7 +25,7 @@ from harness.curator.proxy import Price
 from harness.curator.knowledge import Repository
 from harness.finish_up import CAUSE_BROKER_CRASH, CAUSE_ENVELOPE_EXPIRY, request_finish_up, sync_directory
 from harness.jsonio import canonical, file_sha256
-from harness.money import format_usd
+from harness.money import format_usd, parse_usd
 from harness.trace.stores import DRAIN_REQUEST, read_drain_request
 from harness.watch_terminal import (
     ADVANCE_ELIGIBLE_OUTCOMES, PAUSE_REQUESTED_FILE, RECEIPT_FILE, RECEIPT_SCHEMA, WATCH_START_FILE,
@@ -36,7 +36,7 @@ from tools.campaign_package import ROOT, RUNNER_DIRECTORY, SAVE_MANIFEST, prefli
 from tools.campaign_resume import atomic_sidecar, checkpoint_board
 from tools.campaign_watch import UNSPECIFIED, gateway as watch_gateway
 from tools.lineage_head import Lineage, hold_supervisor_live
-from tools.spend_authorization import Ledger
+from tools.spend_authorization import Ledger, _usd_context
 from tools.curator_host.providers import player_provider_spec
 from tools.spend_broker import ProviderRoute, SpendBroker
 
@@ -273,19 +273,53 @@ def _terminal(directory, profile, digest, receipt, outcome, reason, clock):
         pause_requested=outcome == 'paused', reason=reason))
 
 
-def reconcile_session_spend(ledger_status: dict, session: str, driver: dict) -> dict:
-    """Compare the broker's settled provider charges for the player lanes with the player driver's reported dollars.
+def _sum_usd(amounts) -> Decimal:
+    total = Decimal(0)
+    for amount in amounts:
+        total = _usd_context(total, amount).add(total, amount)
+    return total
 
-    The two read the same provider usage by separate parsers, so a driver that reports nothing while the broker
-    settled real charges means one parser dropped the provider's cost. `diverged` is that signature only."""
-    broker = sum((Decimal(hold['settled_usd']) for hold in ledger_status['holds']
-                  if hold['session'] == session and hold['lane'] in ('player', 'reflection') and hold['state'] == 'settled'),
-                 Decimal(0))
-    reported = Decimal(driver['spend']['reported_usd'])
-    diverged = broker > 0 and reported == 0
-    return dict(broker_actual_usd=format_usd(broker), driver_reported_usd=format_usd(reported), diverged=diverged,
-                reason=(f'Spend reconciliation failed: the broker settled {format_usd(broker)} USD of provider cost '
-                        'but the player driver reported 0') if diverged else None)
+
+def _short_usd(value: Decimal, limit: int = 48) -> str:
+    text = format_usd(value)
+    return text if len(text) <= limit else f'{text[:limit - 1]}…'
+
+
+def reconcile_session_spend(ledger_status: dict, session: str, receipt: dict) -> dict:
+    """Compare the broker's settled provider charges for the player lanes with the custodian receipt's reported USD.
+
+    The broker and player host read the same provider responses through separate parsers. Comparable settled
+    player/reflection holds (excluding holds where the broker recorded an `accounting_error` while retaining a valid
+    charge alongside a malformed usage record, which the host discards as unknown) must match the receipt's
+    `spend.reported_usd` exactly."""
+    comparable, error_holds = [], []
+    for hold in ledger_status['holds']:
+        if hold['session'] != session or hold['lane'] not in ('player', 'reflection') or hold['state'] != 'settled':
+            continue
+        raw_diag = hold.get('diagnostic_json')
+        diagnostic = json.loads(raw_diag) if isinstance(raw_diag, str) and raw_diag else (
+            raw_diag if isinstance(raw_diag, dict) else {})
+        amount = parse_usd(hold['settled_usd'])
+        (error_holds if 'accounting_error' in diagnostic else comparable).append(amount)
+    broker_comparable = _sum_usd(comparable)
+    broker_accounting_error = _sum_usd(error_holds)
+    broker_total = _sum_usd((broker_comparable, broker_accounting_error))
+    spend = receipt.get('spend')
+    if spend is None:
+        reported = Decimal(0)
+        diverged = broker_comparable > 0
+    else:
+        reported = parse_usd(spend['reported_usd'])
+        diverged = broker_comparable != reported
+    reason = None
+    if diverged:
+        reason = (f'Spend reconciliation failed: broker settled {_short_usd(broker_comparable)} USD '
+                  f'of comparable player charges vs receipt {_short_usd(reported)} USD')[:240]
+    return dict(broker_actual_usd=format_usd(broker_total),
+                broker_comparable_usd=format_usd(broker_comparable),
+                broker_accounting_error_usd=format_usd(broker_accounting_error),
+                receipt_reported_usd=format_usd(reported),
+                diverged=diverged, reason=reason)
 
 
 def _receipt(directory, profile, digest):
@@ -490,10 +524,12 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
         if not arbiter.won():
             planned = reason is None and _planned(receipt, child, directory)
             if planned and broker is not None:
-                spend = reconcile_session_spend(broker.ledger.status(), profile['session'],
-                                                read_json(directory / 'driver.json', 262144))
-                if spend['diverged']:
-                    planned, reason = False, spend['reason']
+                try:
+                    spend = reconcile_session_spend(broker.ledger.status(), profile['session'], receipt)
+                    if spend['diverged']:
+                        planned, reason = False, spend['reason']
+                except Exception as exc:
+                    planned, reason = False, f'Spend reconciliation error ({type(exc).__name__}): {str(exc)[:180]}'
             outcome = receipt['outcome'] if planned else (
                 'failed_post_actor' if list_actor_dirs(directory) else 'failed_pre_actor')
             terminal = _terminal(directory, profile, digest, receipt, outcome, reason, clock)

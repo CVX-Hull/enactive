@@ -239,7 +239,8 @@ def test_supervision_reaps_before_paused_terminal_and_binds_the_final_receipt(tm
     digest = file_sha256(run / 'manifest.json')
     lineage = Lineage(tmp_path / '.runtime', profile['lineage']['key'])
     caps = CAPS | {'curator': CAPS['player'], 'sleep': CAPS['player']}
-    broker = SimpleNamespace(revoke_all=Mock(), shutdown=Mock(), _thread=SimpleNamespace(is_alive=lambda: True))
+    broker = SimpleNamespace(revoke_all=Mock(), shutdown=Mock(), _thread=SimpleNamespace(is_alive=lambda: True),
+                             ledger=SimpleNamespace(status=lambda: dict(holds=[])))
     addr_ready, child_sealed, relay_failed = [threading.Event() for _ in range(3)]
     children = {}
     finishing = phase in ('clean', 'clean-fsync-failure', 'clean-game-lock-contention')
@@ -258,7 +259,8 @@ def test_supervision_reaps_before_paused_terminal_and_binds_the_final_receipt(tm
         save = run / 'save-manifest.jsonl'
         save.touch()
         receipt |= dict(driver_ref=dict(ref='driver.json', sha256=file_sha256(driver), actor_count=0),
-                        save_evidence_ref=dict(ref=save.name, sha256=file_sha256(save)))
+                        save_evidence_ref=dict(ref=save.name, sha256=file_sha256(save)),
+                        spend=dict(reported_usd='0', observed_attempts=0, unreported_attempts=0, spend_complete=True))
         (run / 'curator-runner').mkdir()
         atomic_sidecar(run / 'curator-runner' / 'drain-request.json',
             dict(schema='curator-drain-request/2', session=SESSION, settled_through=0,
@@ -439,7 +441,8 @@ time.sleep(float(sys.argv[2]))
 def test_unexpected_exception_still_cleans_up_and_releases_the_supervisor_lock(tmp_path, monkeypatch):
     run, profile = package(tmp_path)
     lineage = Lineage(tmp_path / '.runtime', profile['lineage']['key'])
-    broker = SimpleNamespace(revoke_all=Mock(), shutdown=Mock(), _thread=SimpleNamespace(is_alive=lambda: True))
+    broker = SimpleNamespace(revoke_all=Mock(), shutdown=Mock(), _thread=SimpleNamespace(is_alive=lambda: True),
+                             ledger=SimpleNamespace(status=lambda: dict(holds=[])))
     monkeypatch.setattr(guard, 'ROOT', tmp_path)
     monkeypatch.setattr(guard, 'read_lineage_config', lambda _: lineage.read_config())
     monkeypatch.setattr(guard, 'preflight', lambda _: (profile, {}, {}))
@@ -454,3 +457,43 @@ def test_unexpected_exception_still_cleans_up_and_releases_the_supervisor_lock(t
     broker.shutdown.assert_called_once()
     assert not supervisor_live(run)
     assert not (run / 'private' / 'sleep-broker-url').exists()
+
+
+def test_clean_closeout_refuses_advancement_when_broker_and_receipt_spend_diverge(tmp_path, monkeypatch):
+    run, profile = package(tmp_path)
+    digest = file_sha256(run / 'manifest.json')
+    lineage = Lineage(tmp_path / '.runtime', profile['lineage']['key'])
+    driver = run / 'driver.json'
+    index = run / 'actors.jsonl'
+    index.touch()
+    atomic_sidecar(driver, dict(schema='player-driver/9', session=SESSION, board_tip=None,
+        outcome='orderly_stop', actor_count=0, actor_index_sha256=file_sha256(index), settled_through=0))
+    save = run / 'save-manifest.jsonl'
+    save.touch()
+    receipt = dict(schema='campaign-receipt/9', session=SESSION, manifest_sha256=digest, outcome='orderly_stop',
+        custody=dict(native_absence_verified=True, normal_native_exit_zero=True, deciding_hosts_quiescent=True,
+                     input_authority_revoked=True), pause=False,
+        store_seal=dict(sealed=True, settled_through=0),
+        driver_ref=dict(ref='driver.json', sha256=file_sha256(driver), actor_count=0),
+        save_evidence_ref=dict(ref=save.name, sha256=file_sha256(save)),
+        spend=dict(reported_usd='0', observed_attempts=1, unreported_attempts=1, spend_complete=False))
+    holds = [dict(session=SESSION, lane='player', state='settled', settled_usd='0.05', diagnostic_json='{}')]
+    broker = SimpleNamespace(revoke_all=Mock(), shutdown=Mock(), _thread=SimpleNamespace(is_alive=lambda: True),
+                             ledger=SimpleNamespace(status=lambda: dict(holds=holds)))
+    monkeypatch.setattr(guard, 'ROOT', tmp_path)
+    monkeypatch.setattr(guard, 'read_lineage_config', lambda _: lineage.read_config())
+    monkeypatch.setattr(guard, 'preflight', lambda _: (profile, {}, {}))
+    monkeypatch.setattr(guard, '_broker', lambda *_: (broker, CAPS | {'sleep': CAPS['player']}, time.time() + 1000))
+
+    def spawn(argv, **_kwargs):
+        if 'tools.campaign_run' in argv:
+            atomic_sidecar(run / 'receipt.json', receipt)
+            return subprocess.Popen([sys.executable, '-c', 'pass'], start_new_session=True)
+        return subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True)
+
+    terminal = guard.run_supervised(run, popen=spawn, viewer_port=lambda: 12345)
+    assert terminal['outcome'] == 'failed_pre_actor'
+    assert 'Spend reconciliation failed' in terminal['reason']
+    assert lineage.read()[0]['claim']['state'] == 'active'  # not silently advanced
+    bound_terminal, _ = verify_watch_terminal_on_disk(run)
+    assert bound_terminal == terminal

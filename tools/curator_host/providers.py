@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import base64
 from dataclasses import replace
-from decimal import Decimal, getcontext
+from decimal import Context, Decimal, MAX_EMAX, MIN_EMIN, getcontext
 import json
 
 from harness.curator.proxy import IMAGE_TOKENS, Price, Provider, body_token_bound, inline_images, response_events, usage_events
@@ -161,7 +161,13 @@ def _openrouter_usage_cost(found: dict) -> Decimal | None:
     if found.get('is_byok') is True:
         if cost is None or upstream is None:
             raise ValueError('incomplete bring-your-own-key accounting')
-        return cost + upstream
+        highest = max(cost.adjusted(), upstream.adjusted())
+        lowest = min(cost.as_tuple().exponent, upstream.as_tuple().exponent)
+        total = Context(prec=highest - lowest + 2, Emin=MIN_EMIN, Emax=MAX_EMAX).add(cost, upstream)
+        context = getcontext()
+        if not (context.Etiny() <= total.adjusted() <= context.Emax):
+            raise ValueError('bring-your-own-key charge out of range')
+        return total
     return max((amount for amount in (cost, upstream) if amount is not None), default=None)
 
 

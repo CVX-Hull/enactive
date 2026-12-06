@@ -44,8 +44,10 @@ class SessionStore:
         # Only this writer tombstones rows. Track its interrupted unlinks so a
         # retention pass need not re-scan every historical eviction.
         self._pending_unlinks: set[str] = set()
-        self.connection = sqlite3.connect(self.path, timeout=BUSY_TIMEOUT_MS / 1000, check_same_thread=False)
+        # Publish the read lock before opening SQLite so a concurrent reader never observes
+        # session.sqlite3 without store-read.lock during startup (#1206).
         (directory / STORE_READ_LOCK).touch(mode=0o600, exist_ok=True)
+        self.connection = sqlite3.connect(self.path, timeout=BUSY_TIMEOUT_MS / 1000, check_same_thread=False)
         self.connection.execute('PRAGMA foreign_keys=ON')
         self.connection.execute('PRAGMA journal_mode=WAL')
         self.connection.execute('PRAGMA synchronous=FULL')

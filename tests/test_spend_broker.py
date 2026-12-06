@@ -346,9 +346,30 @@ SHARED_COST_CONSUMERS = ('tools/player_host/test/reported-cost.test.mjs', 'tests
 
 
 def test_every_consumer_of_the_shared_usage_cost_records_still_reads_them():
+    import ast
+    import re
     root = Path(__file__).parent.parent
-    for consumer in SHARED_COST_CONSUMERS:
-        assert 'provider-usage-cost.json' in (root/consumer).read_text(), consumer
+    expected_count = len(json.loads((root/'tests'/'fixtures'/'provider-usage-cost.json').read_text())['cases'])
+    assert expected_count >= 20 and len(SHARED_COSTS) == expected_count
+    # Python suites: AST must verify a module-level assignment loading provider-usage-cost.json
+    # and a test function parametrized over that loaded sequence (not a string inside a registry check).
+    for rel in ('tests/test_curator_openrouter.py', 'tests/test_spend_broker.py'):
+        tree = ast.parse((root/rel).read_text())
+        loaders = {
+            target.id for node in tree.body if isinstance(node, ast.Assign)
+            for target in node.targets if isinstance(target, ast.Name)
+            and 'provider-usage-cost.json' in ast.unparse(node.value)
+        }
+        assert loaders, f'{rel} does not load provider-usage-cost.json'
+        parametrized = [
+            fn.name for fn in tree.body if isinstance(fn, ast.FunctionDef) and fn.name.startswith('test_')
+            and any(name in ast.unparse(dec) for dec in fn.decorator_list for name in loaders)
+        ]
+        assert parametrized, f'{rel} has no test parametrized over its loaded shared usage records'
+    # Node suite: must read provider-usage-cost.json via readFile and loop over its cases calling reportedCostUsd.
+    node_text = (root/'tools'/'player_host'/'test'/'reported-cost.test.mjs').read_text()
+    assert re.search(r"readFile\([^)]*provider-usage-cost\.json", node_text)
+    assert re.search(r"for\s*\([^)]*\.cases\b", node_text) and 'reportedCostUsd' in node_text
 
 
 @pytest.mark.parametrize('case', SHARED_COSTS, ids=[case['name'] for case in SHARED_COSTS])

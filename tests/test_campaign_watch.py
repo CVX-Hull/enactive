@@ -379,23 +379,40 @@ def test_gateway_refuses_a_hash_bound_archive_manifest(tmp_path):
 
 
 def _ledger_status(*holds):
-    return dict(holds=[dict(session=SESSION, lane=lane, state=state, settled_usd=usd) for lane, state, usd in holds])
+    rows = []
+    for entry in holds:
+        lane, state, usd = entry[:3]
+        diag = entry[3] if len(entry) > 3 else {}
+        rows.append(dict(session=SESSION, lane=lane, state=state, settled_usd=usd,
+                         diagnostic_json=json.dumps(diag)))
+    return dict(holds=rows)
 
 
-def test_spend_reconciliation_flags_a_driver_that_reports_nothing_beside_settled_provider_charges():
+def test_spend_reconciliation_catches_zero_and_partial_undercounts_with_exact_precision_and_bounded_reason():
     from tools.campaign_supervision import reconcile_session_spend
     status = _ledger_status(('player', 'settled', '0.000038'), ('reflection', 'settled', '0.01'), ('curator', 'settled', '5'))
-    result = reconcile_session_spend(status, SESSION, dict(spend=dict(reported_usd='0')))
-    assert result['diverged'] and result['broker_actual_usd'] == '0.010038' and result['driver_reported_usd'] == '0'
-    assert 'driver reported 0' in result['reason']
+    zero = reconcile_session_spend(status, SESSION, dict(spend=dict(reported_usd='0')))
+    assert zero['diverged'] and zero['broker_comparable_usd'] == '0.010038' and zero['receipt_reported_usd'] == '0'
+    partial = reconcile_session_spend(status, SESSION, dict(spend=dict(reported_usd='0.01')))
+    assert partial['diverged'] and partial['broker_comparable_usd'] == '0.010038' and partial['receipt_reported_usd'] == '0.01'
+    exact = _ledger_status(('player', 'settled', '1'), ('player', 'settled', '0.000000000000000000000000000001'))
+    exact_res = reconcile_session_spend(exact, SESSION, dict(spend=dict(reported_usd='1')))
+    assert exact_res['diverged'] and exact_res['broker_comparable_usd'] == '1.000000000000000000000000000001'
+    huge = _ledger_status(('player', 'settled', '1' + '0' * 1000))
+    huge_res = reconcile_session_spend(huge, SESSION, dict(spend=dict(reported_usd='0')))
+    assert huge_res['diverged'] and len(huge_res['reason']) <= 240
 
 
-def test_spend_reconciliation_passes_matching_or_estimate_only_spend():
+def test_spend_reconciliation_passes_matching_estimate_only_and_accounting_error_holds():
     from tools.campaign_supervision import reconcile_session_spend
-    status = _ledger_status(('player', 'settled', '0.004'), ('player', 'settled', '0.006'))
+    status = _ledger_status(('player', 'settled', '0.004'), ('player', 'settled', '0.006'),
+                            ('player', 'settled', '0.02', {'accounting_error': 'ValueError'}))
     matching = reconcile_session_spend(status, SESSION, dict(spend=dict(reported_usd='0.01')))
-    assert not matching['diverged'] and matching['reason'] is None and matching['broker_actual_usd'] == '0.01'
+    assert not matching['diverged'] and matching['reason'] is None
+    assert matching['broker_comparable_usd'] == '0.01' and matching['broker_accounting_error_usd'] == '0.02'
+    assert matching['broker_actual_usd'] == '0.03'
     estimated = _ledger_status(('player', 'missing_usage', '0.5'), ('curator', 'settled', '2'))
     assert not reconcile_session_spend(estimated, SESSION, dict(spend=dict(reported_usd='0')))['diverged']
-    other = dict(holds=[dict(session='b' * 32, lane='player', state='settled', settled_usd='1')])
+    assert not reconcile_session_spend(estimated, SESSION, dict(spend=None))['diverged']
+    other = dict(holds=[dict(session='b' * 32, lane='player', state='settled', settled_usd='1', diagnostic_json='{}')])
     assert not reconcile_session_spend(other, SESSION, dict(spend=dict(reported_usd='0')))['diverged']

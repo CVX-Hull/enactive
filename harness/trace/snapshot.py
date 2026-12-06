@@ -144,7 +144,14 @@ def admitted(run: Path):
     except FileNotFoundError as exc:
         if not os.path.lexists(run/STORE):
             raise ReadRefused('no-store', f'{run}: no {STORE}, so play has not begun') from exc
-        raise ReadRefused('no-read-lock', f'{run}: no {STORE_READ_LOCK}, so no reader is configured') from exc
+        # Writer publishes store-read.lock before session.sqlite3; retry once if both appeared
+        # between our first open and the store existence check.
+        try:
+            descriptor = os.open(run/STORE_READ_LOCK, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        except FileNotFoundError as retry_exc:
+            raise ReadRefused('no-read-lock', f'{run}: no {STORE_READ_LOCK}, so no reader is configured') from retry_exc
+        except OSError as retry_exc:
+            raise SnapshotError(f'{run/STORE_READ_LOCK}: cannot open the read lock') from retry_exc
     except OSError as exc:
         raise SnapshotError(f'{run/STORE_READ_LOCK}: cannot open the read lock') from exc
     try:

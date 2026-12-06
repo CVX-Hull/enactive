@@ -292,7 +292,7 @@ def test_a_read_needs_the_configured_lock_and_yields_to_the_closing_marker_and_a
     assert refused.value.reason == 'no-read-lock'
 
 
-def test_a_run_without_a_store_is_a_retryable_startup_wait_and_a_store_without_the_lock_is_permanent(tmp_path):
+def test_a_run_without_a_store_is_a_retryable_startup_wait_and_a_store_without_the_lock_is_permanent(tmp_path, monkeypatch):
     empty = tmp_path/'empty-run'
     empty.mkdir()
     with pytest.raises(ReadRefused) as refused:
@@ -302,6 +302,44 @@ def test_a_run_without_a_store_is_a_retryable_startup_wait_and_a_store_without_t
     with pytest.raises(ReadRefused) as refused:
         read_page(empty)
     assert refused.value.reason == 'no-read-lock'
+
+    # Writer order: SessionStore publishes store-read.lock before sqlite3.connect creates session.sqlite3.
+    ordered = tmp_path/'ordered-run'
+    ordered.mkdir()
+    seen_lock_before_connect = []
+    real_connect = sqlite3.connect
+
+    def checking_connect(path, *args, **kwargs):
+        if Path(path) == ordered/snapshot.STORE:
+            seen_lock_before_connect.append((ordered/STORE_READ_LOCK).is_file())
+        return real_connect(path, *args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, 'connect', checking_connect)
+    store = SessionStore(ordered, SESSION)
+    try:
+        assert seen_lock_before_connect == [True]
+    finally:
+        store.connection.close()
+
+    # Reader TOCTOU: if lock and store both appear between the first open and lexists, admitted retries once.
+    import os
+    raced = tmp_path/'raced-run'
+    raced.mkdir()
+    real_open = os.open
+    first = True
+
+    def raced_open(path, flags, *args, **kwargs):
+        nonlocal first
+        if Path(path) == raced/STORE_READ_LOCK and first:
+            first = False
+            (raced/STORE_READ_LOCK).write_bytes(b'')
+            (raced/snapshot.STORE).write_bytes(b'')
+            raise FileNotFoundError(path)
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, 'open', raced_open)
+    with snapshot.admitted(raced):
+        pass
 
 
 def test_the_read_closes_its_connection_and_releases_the_lock_before_close_out_truncates_the_wal(run):

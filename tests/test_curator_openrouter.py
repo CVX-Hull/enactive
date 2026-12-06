@@ -246,6 +246,11 @@ def test_shared_usage_records_give_the_reported_cost_the_player_host_gives(case)
         assert case['player_host'] == case['curator']
 
 
+def test_byok_addition_retains_exact_precision_across_wide_exponents():
+    payload = b'data: {"usage":{"cost":1e25,"is_byok":true,"cost_details":{"upstream_inference_cost":1e-25}}}\n\n'
+    assert reported_cost(payload) == Decimal('10000000000000000000000000.0000000000000000000000001')
+
+
 def test_only_image_blocks_are_discounted_as_images():
     from harness.curator.proxy import inline_images
     big = 'A' * 600_000

@@ -527,9 +527,9 @@ def test_a_wire_usd_amount_is_the_same_canonical_string_in_python_and_node(tmp_p
     assert is_canonical_usd('0') and is_canonical_usd('0.025')
     found = run_node_with_dependencies(tmp_path, (
         "import {reportedCostUsd} from './tools/player_host/host.mjs';"
-        "console.log(JSON.stringify({bad: ['0\\n', '01', '1.0', '+1', '1e-3', 0.25].map(cost => reportedCostUsd([{cost}])),"
-        " good: reportedCostUsd([{cost: '0.025'}])}));"))
-    assert found['bad'] == [None] * 6 and found['good'] == '0.025'
+        "console.log(JSON.stringify({bad: ['0\\n', '01', '1.0', '+1', '1e-3', '0.025'].map(cost => reportedCostUsd([{cost}])),"
+        " good: [0.025, 0.25, 3.8e-5].map(cost => reportedCostUsd([{cost}]))}));"))
+    assert found['bad'] == [None] * 6 and found['good'] == ['0.025', '0.25', '0.000038']
 
 
 def run_node_with_dependencies(tmp_path: Path, script: str) -> dict:
