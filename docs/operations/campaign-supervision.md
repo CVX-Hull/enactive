@@ -219,9 +219,10 @@ itself raises or the final receipt read rejects an invalid receipt before public
 sidecar is published (though the `finally` block still persists `paused_terminal` if Pause won,
 permanently fencing the lineage; without a winning Pause, an `active` claim stays in place, and
 when no terminal sidecar exists `campaign_resume recover` refuses once `pause-requested.json`,
-`session.sqlite3`, `receipt.json`, or any `actors/` symlink or actor directory exists —
-`native-process.json` alone does not block it once `supervisor-live.lock`, gateway/viewer ports,
-and process checks are clear). Once closeout reaches terminal publication without Pause winning, any non-planned
+`session.sqlite3`, `receipt.json`, or any non-directory `actors` path or nonempty `actors/`
+directory — including actor directories, stray files, or symlinks — exists; `native-process.json`
+alone does not block recovery once the shared game lock, `supervisor-live.lock`, and loopback
+gateway/viewer port probes are clear). Once closeout reaches terminal publication without Pause winning, any non-planned
 outcome publishes `failed_pre_actor` (zero actor dirs) or `failed_post_actor`. The supervisor commits
 the planned terminal, checkpoints the Board and advances the lineage head under the game lock before
 its final cleanup reaps auxiliary processes (viewer and `caffeinate`); if reaping an owned auxiliary
