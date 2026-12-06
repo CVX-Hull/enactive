@@ -190,10 +190,13 @@ coverage and takes the same selection options. Then run
 `python -m tools.source_index --package DIR [--world WORLD --lineage LINEAGE] [--extra-run PRIOR_RUN ...] [--prior-working-state FILE]`
 to freeze `source-index.json` (`player-source-index/2`). The command also writes
 `working-state.json`: an empty `player-working-state/1` when `--prior-working-state` is
-omitted (a fresh lineage), or the exact verified predecessor Board bytes passed through
-`--prior-working-state` (read from the parent checkpoint's Board commit under
-`.runtime/lineages/KEY/board-commits/<board_commit>.json` or the predecessor's verified
-final `working-state-final.json`; see [Resume](#clean-stop-resume)). Current live ancestor
+omitted (a fresh lineage), or a bare `player-working-state/1` JSON file passed through
+`--prior-working-state` matching the parent checkpoint's verified Board state (verify the
+commit envelope under `.runtime/lineages/KEY/board-commits/<board_commit>.json` with
+`tools.player_working_state.read_board_commit` and serialize its `state` field, or pass the
+predecessor's actor-local `working-state-final.json` whose SHA-256 equals that commit's
+`state_sha256`; do not pass the commit envelope itself, which fails bare-Board validation;
+see [Resume](#clean-stop-resume)). Current live ancestor
 discovery accepts current packages only. Freeze all hashes in `files` and
 `private_files`. Preflight verifies private selection against `labels.world`,
 `labels.lineage`, `context` and the delivery digest. The
@@ -384,14 +387,15 @@ custody and audit. Verify host/MCP quiescence and persist `driver-receipt.json`
 before launching the successor. Receipt persistence failure marks the run
 incomplete and blocks succession.
 
-A verified direct finish likewise requires exact actor-final bytes and the
-terminal digest. The driver writes the accepted bytes to the admission's
-`working-state-final.json` and writes `working-state-provenance.json` as
-`player-working-state-provenance/1` with `session`, `actor_id`, `actor_index`,
-`kind:"finish"` and `working_state_sha256` alongside `schema`. The host writes
-compact state atomically with mode `0600`. Symlinks, nonregular files and files
-over 32,769 raw bytes refuse. An interrupted or incomplete finish supplies no
-verified fallback. Supervised Emergency Pause pre-empts final-report grace.
+A verified direct finish likewise requires exact actor-local `working-state-final.json`
+bytes matching the terminal digest. The driver persists verified Board commit envelopes
+under `working-state-commits/v<ordinal>.json` and records the latest `board_tip`
+(`ordinal`, `commit_sha256`, `state_sha256`) in `driver.json`; on clean closeout,
+`checkpoint_board` copies the verified commit envelope to
+`.runtime/lineages/KEY/board-commits/<commit_sha256>.json`. The host writes compact state
+atomically with mode `0600`. Symlinks, nonregular files and files over 32,769 raw bytes
+refuse. An interrupted or incomplete finish supplies no verified fallback. Supervised
+Emergency Pause pre-empts final-report grace.
 
 The spectator scopes status, activity, source and permanent-Pause facts to their
 actual sessions. A fresh admission establishes a new current target while a
@@ -526,9 +530,11 @@ wins; terminal or Pause evidence refuses it). Launch claims follow three distinc
    binding (`key`, `config_sha256`, `parent_checkpoint_sha256`, `claim_id`) as JSON without
    acquiring a claim. It refuses a `paused` terminal, a `paused_terminal` claim and an existing
    launch claim. For a resumed package, copy the predecessor's `save-manifest.jsonl` to
-   `expected-save-manifest.jsonl` (frozen in `initial_files`) and pass the verified parent Board
-   (from `.runtime/lineages/KEY/board-commits/<board_commit>.json` or the predecessor's verified
-   final Board file) to `tools.source_index --prior-working-state`.
+   `expected-save-manifest.jsonl` (frozen in `initial_files`), verify the parent checkpoint's
+   Board commit envelope at `.runtime/lineages/KEY/board-commits/<board_commit>.json` with
+   `tools.player_working_state.read_board_commit`, extract its canonical `state` JSON (a bare
+   `player-working-state/1` object; passing the commit envelope itself fails validation), and
+   pass that bare Board file to `tools.source_index --prior-working-state`.
 2. `tools/campaign_package.freeze_manifest` writes `manifest.json` (generating its own fresh
    `lineage.claim_id`) and `lineage-config/1` without acquiring a launch claim; multiple candidate
    packages may be prepared against the same parent checkpoint.
@@ -573,9 +579,9 @@ One rolling envelope (`limit_usd`, `finish_reserve_usd`, `expires_at`) serves th
 player, reflection, live curator and hygiene, and Sleep with no per-admission slices and no
 background sub-caps. The supervisor resolves the provider credential from the environment or
 the mapped keychain item and hands it only to its own loopback broker (`tools/spend_broker.py`),
-which injects it on each upstream request; hosts receive only scoped capability URLs. Every upstream request takes a
-transient hold first and settles best-effort (exact provider cost, a token estimate when the
-stream was cut, else a diagnosed `missing_usage` row). A hold that never settles is recovered
+which injects it on each upstream request; hosts receive only scoped capability URLs. Every upstream request takes a transient hold first and settles best-effort (exact provider
+cost when reported, otherwise a `missing_usage` settlement using a token-based estimate when
+usable token counts are available or `$0` when neither cost nor usage is available). A hold that never settles is recovered
 diagnostically and never wedges or revokes the envelope. Ordinary requests leave the finish-up
 reserve intact, and only the finishing foreground may draw it. Wire dollars are canonical decimal
 text and arithmetic is exact. `status`, `revoke` and `recover` inspect, stop and reconcile an

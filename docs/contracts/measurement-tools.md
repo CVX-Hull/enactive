@@ -169,9 +169,9 @@ Live trace projection (`harness/trace/projection.py`) accepts only current
 `campaign-run/17` manifests and never reads `data/evaluation/archive-sessions.json`.
 It reads `manifest.json` and `watch-start.json` directly, checks both session
 IDs against the store and the manifest bytes against the SHA-256 in the
-`campaign-watch-start/5` record (which carries no labels of its own), and supplies `world`,
-`lineage`, the parent checkpoint digest and `context` from the manifest's closed
-`labels` (`world`, `lineage`). A retired manifest or a host trace whose header differs from
+`campaign-watch-start/5` record (which carries no labels of its own), and supplies `world` and
+`lineage` from the manifest's closed `labels`, `parent_checkpoint_sha256` from top-level
+`lineage`, and run-wide axes from top-level `context`. A retired manifest or a host trace whose header differs from
 `player-host/15` with telemetry version 15 raises `ProjectionError`. The live
 projector accepts only the current journal as an optional store and projects it
 to `journal.json`.

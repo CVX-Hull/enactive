@@ -92,8 +92,9 @@ key, to four lanes:
   `/chat/completions`, which the broker rejects for Sleep's `/api/v1/chat/completions` path).
 
 Every request takes a hold from the one shared rolling `spend-authorization/2` envelope
-and settles best-effort against it: the exact provider cost when reported, a token
-estimate when a stream was cut, otherwise a diagnosed `missing_usage` row. The envelope
+and settles best-effort against it: the exact provider cost when reported, otherwise a
+`missing_usage` settlement using a token-based estimate when usable token counts are available
+or `$0` when neither cost nor usage is available. The envelope
 keeps the protected finish-up reserve. No process starts or settles a per-lane slice, and
 no package carries its own spend limit. Pause revokes every capability at once. A broker
 that stops, or an envelope within `finish_up.grace_seconds` of expiry, requests an orderly
@@ -207,8 +208,12 @@ helper acts only on groups created by those exact launches. Keep-awake is proces
 visible; arbitrary OS hangs, abrupt supervisor death and native application responsiveness remain limits.
 
 A planned terminal needs a clean custodian exit, a `completed` or `orderly_stop` receipt outcome, every
-custody flag true, a sealed store, a driver record that agrees with the receipt, and no pre-commit
-cleanup failure on the custodian/curator-drain path; anything else is `failed_pre_actor` or
+custody flag true (`deciding_hosts_quiescent`, `native_absence_verified`, `input_authority_revoked`,
+`normal_native_exit_zero`), `pause: false`, a sealed store, a matching `player-driver/9` record and
+verified `save-manifest.jsonl` + `actors.jsonl` hashes, timely spend-broker shutdown, and no
+pre-commit cleanup failure on the custodian/curator-drain path. If reaping the custodian itself raises
+before publication, no terminal is published and the claim stays unresolved for recovery; otherwise,
+any non-planned non-Pause outcome publishes `failed_pre_actor` (zero actor dirs) or
 `failed_post_actor`. The supervisor commits the planned terminal, checkpoints the Board and advances
 the lineage head under the game lock before its final cleanup reaps auxiliary processes (viewer and
 `caffeinate`); if reaping an owned auxiliary group later raises, the committed terminal and advanced

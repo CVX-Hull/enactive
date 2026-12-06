@@ -1130,7 +1130,7 @@ test('Watch and the Step Inspector recognize working-state telemetry without a s
       const {hasWorkingState} = await import('/app/continuity.js');
       return [15, 14, 13, undefined, '15'].map(telemetry_version => hasWorkingState({host_telemetry: {telemetry_version}}));
     });
-    assert.deepEqual(supported, [true, true, false, false, false]);
+    assert.deepEqual(supported, [true, false, false, false, false]);
     assert.ok(await page.$('#working-state-dock'));
     assert.ok(await page.$('#inspect-working-state'));
     assert.deepEqual(page.problems, []);
@@ -1184,16 +1184,23 @@ test('All runs: current lineages group by world and lineage without fabricated o
       const a = {run: 'a', session: 's1', labels: {admission: 2}, versions: {created_wall: 100}};
       const b = {run: 'b', session: 's2', labels: {}, versions: {created_wall: 200}};
       const c = {run: 'c', session: 's3', labels: {admission: 1}, versions: {created_wall: 300}};
+      const tieRuns = [
+        {run: 'same', session: 's2', labels: {}, versions: {created_wall: 1}},
+        {run: 'same', session: 's1', labels: {}, versions: {created_wall: 3}},
+        {run: 'alpha', session: 's9', labels: {}, versions: {created_wall: 2}},
+      ];
       const collidingIds = [
         disclosureId('north-east', 'two'), disclosureId('north', 'east-two'),
         disclosureId(null, 'w--north--east_2d_two'), disclosureId('a.b', 'c'), disclosureId('a_b', 'c'),
       ];
       return {
         orders: [[c, b, a], [a, c, b], [b, a, c]].map(list => [...list].sort(compareLineageRuns).map(r => r.run)),
+        ties: [...tieRuns].sort(compareLineageRuns).map(r => `${r.run}:${r.session}`),
         uniqueIds: new Set(collidingIds).size === collidingIds.length,
       };
     });
     assert.deepEqual(mixedOrder.orders, [['c', 'a', 'b'], ['c', 'a', 'b'], ['c', 'a', 'b']]);
+    assert.deepEqual(mixedOrder.ties, ['alpha:s9', 'same:s1', 'same:s2']);
     assert.equal(mixedOrder.uniqueIds, true);
     assert.deepEqual(page.problems, []);
   } finally { await page.close(); }

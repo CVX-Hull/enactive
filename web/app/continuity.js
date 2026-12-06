@@ -45,8 +45,7 @@ export function actorNumbers(feed, handoffs = []) {
 const before = (e, seq) => e.seq === null || e.seq === undefined || seq === null || e.seq <= seq;
 
 export function hasWorkingState(summary) {
-  const version = summary?.host_telemetry?.telemetry_version;
-  return !!summary?.working_state || version === 15 || version === 14;
+  return !!summary?.working_state || summary?.host_telemetry?.telemetry_version === 15;
 }
 
 /** Latest recorded commit up to the selected step or story entry; a frame's `wall` also excludes a commit recorded after

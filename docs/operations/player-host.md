@@ -198,6 +198,10 @@ in its own receipt, and the campaign records recovery and successor provenance.
 
 Recovery is bounded by the package's rolling `recovery` breakers (`consecutive_failures`,
 `failures_per_hour`, and `backoff_seconds`), with no per-admission dollar or wall-clock
-floor; a priced response resets the consecutive failure counter. The driver checks Pause
-and finish-up during backoff and again before launch. An already sealed handoff can carry
-a pending stop ID. Transport recovery ends if finish-up is pending.
+floor; a successful foreground response (`stop_reason` in `stop`, `toolUse`, or `length`,
+regardless of whether pricing was returned) or an accepted handoff resets the consecutive
+failure counter. If finish-up is already pending when the recovery decision is evaluated,
+recovery is refused and the driver ends; if finish-up arrives during the recovery backoff
+wait, the wait ends early and a successor actor may still launch for the remaining finish-up
+grace. The driver checks Pause during backoff and again before launch. An already sealed
+handoff can carry a pending stop ID.

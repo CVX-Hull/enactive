@@ -167,8 +167,13 @@ settled, and its accounting lives in the envelope ledger, not in a per-session s
 - **Client disconnects.** A client disconnect or Pause closes the upstream immediately and settles
   from the usage received. A bounded shutdown does not cancel remote billing or prove every upstream
   handler finished, so unknown exposure is preserved in the ledger rather than inferred from an invoice.
-- **Runner stop.** The live runner's hard stop reasons keep their earlier names (`proxy-revoked`,
-  `spend-reservation-refused`, `proxy-unsettled`, `cleanup-unconfirmed`); its status file records the one that fired.
+- **Runner stop.** On live broker sessions (`tools/curator_host/live_runner.py`), the adapter emits
+  `broker-revoked`, `spend-reservation-refused`, or `cleanup-unconfirmed` as stop reasons (plus
+  `flex-capacity-deferred` for non-real-time deferrals); the runner's status file records the reason
+  that fired. An ingestion session stops the runner on `broker-revoked`, `spend-reservation-refused`,
+  or `cleanup-unconfirmed`; a hygiene pass counts `spend-reservation-refused` as a failed hygiene pass
+  (contributing to the two-consecutive-hygiene-failures disablement) and stops the runner only on
+  `HARD_STOP_REASONS` (`cleanup-unconfirmed` from the live adapter).
 
 **Two arms; each session pins one provider route with no fallback.**
 
