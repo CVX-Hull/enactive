@@ -24,6 +24,30 @@ test('direct handoff settles without another model turn',async t=>{
   assert.equal(result.reason,'handoff');assert.equal(result.ok,true);assert.equal(result.requests,1);
   assert.deepEqual(calls.map(c=>c.tool),['player_handoff']);
 });
+test('oversized UTF-8 summaries and Board footprint diagnostics reach the actor as bounded errors', async t => {
+  const oversized = 'é'.repeat(1025);
+  const initial = board([node(1)],{version:1});
+  const confirm = {mode:'confirm',base_version:1};
+  const finish = {disposition:'task_complete',report:'Done',source_ids:[],control_id:null};
+  const {result,payloads,events,calls} = await scenario(t,[
+    reply(null,[['player_handoff',{summary:oversized,board:confirm}]],true,undefined,'long'),
+    reply(null,[['player_finish',{...finish,summary:oversized,board:confirm}]],true,undefined,'long-finish'),
+    reply(null,[['player_handoff',{summary:'',board:{mode:'edit',base_version:1,base_revs:[],
+      ops:[{op:'update',id:'b1',patch:{title:'Changed'}}]}}]],true,undefined,'footprint'),
+    reply(null,[['player_finish',{...finish,summary:'é'.repeat(1024),board:confirm}]]),
+  ],{enabledTools:handoffTools,workingState:initial});
+  assert.equal(result.ok,true);
+  assert.equal(Buffer.byteLength(result.workingState.situation),2048);
+  const refusals = events.filter(event => event.type === 'tool-refused');
+  assert.deepEqual(refusals.map(({reason,dispatched})=>[reason,dispatched]),
+    [['summary-too-long',false],['summary-too-long',false],['board-stale',false]]);
+  for (const [id,expected] of [['long-0',{error:'summary-too-long'}],['long-finish-0',{error:'summary-too-long'}],
+    ['footprint-0',{error:'board-stale',diagnostic:'base_revs_footprint'}]]) {
+    const {content} = payloads.at(-1).messages.find(message => message.tool_call_id === id);
+    assert.ok(content.includes(JSON.stringify(expected)),content);
+  }
+  assert.equal(calls.length,0);
+});
 test('only this host pending or uncertain handoff can settle through collection',async t=>{
   for(const mode of ['pending','transport-uncertain']) await t.test(mode,async sub=>{
     const {result,calls,forwardedHandoffs,events}=await scenario(sub,[

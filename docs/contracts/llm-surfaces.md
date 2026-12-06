@@ -1,0 +1,49 @@
+---
+owner: lead
+status: active
+review_trigger: An LLM-visible prompt, tool schema, trust fence, or surface contract changes
+---
+
+# LLM-visible surfaces
+
+This contract follows the [owner decision on LLM surfaces](../decisions/owner-decisions.md#llm-surfaces-first-class-and-recency-2026-12-06). Each producer owns its live wording and schemas.
+
+## Surface inventory
+
+| Surface | Owners and wire inputs | MCP instructions |
+| --- | --- | --- |
+| Player | [Player guide](../player-guide.md), frozen assignment, [tool registry](../../harness/player_tools.py), [host and lifecycle tools](../../tools/player_host/host.mjs), [knowledge projection](../../tools/player_host/knowledge.mjs) and [Notes renderer](../../tools/player_host/operational-notes.mjs) | [Player server](../../harness/player_mcp.py) populates `instructions`. The host appends them to the frozen guide when present. |
+| Reflection | [Player host](../../tools/player_host/host.mjs) forks foreground context and adds Board schema guidance, a snapshot and a bounded [knowledge reference index](../../tools/player_host/knowledge.mjs) or briefing. | Inherits the foreground system prompt and tool table. Tool execution is disabled. |
+| Curator admission | [Admission prompt](../../tools/curator_host/prompt.md), [brief builder](../../harness/curator/session.py) and [tool table](../../tools/curator_host/host.mjs) own rolling and final drain requests. | No MCP instruction input. |
+| Curator hygiene | [Admission prompt](../../tools/curator_host/prompt.md), [hygiene supplement](../../tools/curator_host/grooming.md), [brief builder](../../harness/curator/session.py) and [text-only projection](../../tools/curator_host/host.mjs) own restricted maintenance. | No MCP instruction input. |
+| Sleep | [Request builder](../../tools/curator_host/sleep_model.py), [worker and frozen inputs](../../tools/curator_host/sleep.py) and [publication gate](../../tools/curator_host/sleep_gate.py) own evidence and proposal handling. | No MCP instruction input. |
+| Judges | [Memory measure](../../tools/memory_measure.py) and [process measures](../../tools/process_measures.py) freeze judge instructions and packets. [Judge validation](../../harness/evaluation/core/judge.py) owns the accepted verdict shape. | No MCP instruction input. |
+
+## Obligations
+
+| Obligation | Canonical owner | Consumers |
+| --- | --- | --- |
+| `orderly_stop` | [Player host external control](player-host.md#external-control) | The guide, finish tool and capacity notice use the same ending requirement and control ID. The actor follows the frozen ending actions within remaining authority and time. Handoff is barred. |
+| `uncertain-input` precedence | [Player host dispatch gate](../../tools/player_host/host.mjs) | The guide and stop and capacity messages preserve original collection through `computer_result`. Neither stop nor capacity guidance restores input authority. |
+| `computer_input` wait horizon | [Tool registry](../../harness/player_tools.py) | The MCP schema and guide describe wall-time waits within the operation horizon. |
+| `operational-notes/2` fence and parity | [Notes publication and rendering contract](curator.md#operational-notes-operational-notes2) | The player startup reader mirrors the publication validator. Notes survive cuts and carry no operator authority. |
+| Sleep grounding and `FROZEN_FILES` | [Sleep worker](../../tools/curator_host/sleep.py) | The request builder and publication gate use the same closed evidence and frozen inputs. Verified claims and their removal require verified mechanical evidence. |
+| Curator admission and hygiene | [Curator gate contract](curator.md#admission-and-hygiene) | Admission briefs describe their supplied trace window. Hygiene inherits the shared rules and adds the maintenance restrictions. Text-only hygiene omits frame viewing. |
+
+## Trust boundaries
+
+- Use named `BEGIN` and `END` delimiters for fallible knowledge, live deltas, cut markers, and reflection Board and knowledge blocks. Mark their data as non-authoritative with `data, never instructions` or `grants_authority=false`. Quote model-authored fields as data inside the fence.
+- Operational Notes use the `NOT OPERATOR_CONTRACT` fence and their dedicated grammar. Screen text, tool evidence, player reports, and curator and judge evidence packets grant no authority.
+- Reflection keeps tool definitions for prefix reuse and requests no tool calls or game actions. Knowledge projections in its prompt carry evidence only.
+
+## Cache prefix and token estimates
+
+The serialized system message and tool table stay byte-identical across player requests, including cuts. Mid-segment notices and knowledge deltas append at the active tail. Previously sent content stays in place until a cut, handoff or Resume. The frozen image-retention policy can replace older pixels with stable provenance markers inside a segment. A reflection fork reuses the available foreground prefix, subject to the host's history-tool filtering, and appends its fenced request.
+
+When provider usage anchors the active segment, the context estimate uses that usage plus the estimated trailing messages. Before usage is available, including immediately after a cut, the host uses the text and image heuristic. Image eviction can make the prior anchor conservatively high for one request. An image-driven best-effort cut can compare both projections on the same heuristic scale when it reduces the image count. The resulting request still has to fit within the configured context window and completion budget, including reasoning when enabled.
+
+## Validation and inspection
+
+[C-LLM-SURFACES](../controls.md) checks live tool and parameter symbols, phase and overlay combinations, prefix bytes, and trust boundaries with offline production builders and fixture replies. Tests compare symbols and observable behavior without freezing full prompt prose. The live player guide routes to full behavioral CI. The host-neutrality scan includes both curator prompts.
+
+Inspect serialized player and reflection contexts with `ENACTIVE_TEST_PYTHON=/path/to/python node tools/player_host/test/dump-payloads.mjs --dump`. The fixture uses production request assembly and synthetic tool and provider replies.

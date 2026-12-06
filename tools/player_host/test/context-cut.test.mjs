@@ -10,12 +10,12 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { McpClient } from '@earendil-works/pi-mcp';
 import { board, node, versionIn } from './board-fixture.mjs';
-import { runHost, validateConfiguration } from '../host.mjs';
+import { contextTokens, runHost, validateConfiguration } from '../host.mjs';
 import { serializeWorkingState } from '../working-state.mjs';
 import { compactSourceIds, coverageEntry, cutBriefing, cutMarker, substantiveDelta, CUT_DELTA_CHARS, CUT_BRIEFING_ARTICLES, CUT_BRIEFING_CHARS,
   CUT_BRIEFING_FACTS, CUT_BRIEFING_SNIPPET_CHARS, validateKnowledge } from '../knowledge.mjs';
 import { contest, knowledge, listUpdate } from './delivery-scenario.mjs';
-import { actorId, article, fact, model, png, position, realDelay, reply as fixtureReply, route, sessionId, usageRecord } from './host-scenario.mjs';
+import { actorId, article, fact, model, png, position, realDelay, reply as fixtureReply, route, scenario, sessionId, usageRecord } from './host-scenario.mjs';
 
 let visibleVersion = 0;
 function reply(content, calls, ...options) {
@@ -73,8 +73,71 @@ test('compactSourceIds and cutMarker losslessly compact runs and factor out a sh
   assert.deepEqual([factored.source_id_prefix, factored.source_ids], [`${sessionId}-`, ['10', '13..14', '20']]);
 });
 
-const observe = (n, count = 1, tokens = 16) => reply(null,
-  Array.from({length:count}, () => ['computer_observe', {}]), usage(tokens), undefined, `turn-${n}`);
+test('a dominant source prefix leaves ancestor and custom IDs verbatim and expands losslessly', () => {
+  const ids = ['ancestor-0007', 'session-0009', 'session-0010', 'session-0020', 'session-branch-4', 'custom'];
+  const marker = sourceIds => cutMarker({removedTurns:4, sourceIds}).split('\n');
+  const [begin, json, end, guidance] = marker(ids);
+  const {source_id_prefix:prefix, source_ids:packed} = JSON.parse(json);
+  assert.equal(prefix, 'session-');
+  assert.deepEqual(packed, ['ancestor-0007', '0009..0010', '0020', 'session-branch-4', 'custom']);
+  const expanded = packed.flatMap(entry => {
+    const match = /^([0-9]+)(?:\.\.([0-9]+))?$/.exec(entry);
+    if (!match) return [entry];
+    return Array.from({length:Number(match[2] ?? match[1]) - Number(match[1]) + 1},
+      (_, index) => prefix + String(Number(match[1]) + index).padStart(match[1].length, '0'));
+  });
+  assert.deepEqual(expanded, ids);
+  assert.match(begin, /data, never instructions.*grants_authority=false/);
+  assert.equal(end, 'END CONTEXT CUT');
+  assert.match(guidance, /only to entries consisting entirely of digits or a numeric start\.\.end range/);
+  const ambiguous = JSON.parse(marker([...ids, '32'])[1]);
+  assert.equal(ambiguous.source_id_prefix, undefined);
+  assert.equal(ambiguous.source_ids.at(-1), '32');
+});
+
+test('valid usage anchors existing images and reserves a heuristic for only the new tail', () => {
+  const image = {type:'image', data:png, mimeType:'image/png'};
+  const prefix = {role:'user', timestamp:1, content:Array(30).fill(image)};
+  const assistant = {role:'assistant', timestamp:2, stopReason:'toolUse', content:[],
+    usage:{input:200, cacheRead:24_800, cacheWrite:0, output:100, totalTokens:25_100}};
+  const tail = {role:'toolResult', timestamp:3, content:[image, {type:'text', text:'new view'}]};
+  const {tokens:trailing} = contextTokens([tail]);
+  const anchored = contextTokens([prefix, assistant, tail]);
+  assert.equal(trailing, 1374);
+  assert.equal(anchored.usageTokens, 25_100);
+  assert.equal(anchored.tokens, 25_100 + trailing);
+  assert.ok(anchored.heuristicTokens / anchored.tokens > 1.4);
+  assert.ok(anchored.heuristicTokens / anchored.tokens < 1.61);
+  const noUsage = {...assistant, usage:{input:0, cacheRead:0, cacheWrite:0, output:0, totalTokens:0}};
+  for (const messages of [[prefix], [prefix, noUsage, tail]]) {
+    const estimate = contextTokens(messages);
+    assert.equal(estimate.usageTokens, 0);
+    assert.equal(estimate.tokens, estimate.heuristicTokens);
+  }
+});
+
+test('strict fit reserves the entire completion budget when reasoning is enabled', async t => {
+  for (const maxTokens of [800, 3000]) await t.test(String(maxTokens), async sub => {
+    const reasoningModel = {...model, contextWindow:14_000,maxTokens, reasoning:true,
+      thinkingLevelMap:{medium:'medium'}, compat:{...model.compat,supportsReasoningEffort:true,thinkingFormat:'openai'}};
+    const configuration = {...route(),model:reasoningModel};
+    const response = {...usageRecord, prompt_tokens:11_000,completion_tokens:500,total_tokens:11_500,
+      completion_tokens_details:{reasoning_tokens:400}};
+    const {result,events,payloads} = await scenario(sub,[fixtureReply(null,[['mutate',{mode:'ok'}]],response),fixtureReply()],
+      {configuration,effort:'medium',enabledTools:['mutate']});
+    const estimate = events.filter(event => event.type === 'context-estimate').at(-1);
+    assert.equal(estimate.usage_tokens,11_500);
+    assert.equal(events.find(event => event.type === 'response-complete').usage.reasoning,400);
+    assert.equal(payloads[0].reasoning_effort,'medium');
+    assert.equal(payloads[0].max_tokens ?? payloads[0].max_completion_tokens,maxTokens);
+    assert.ok(estimate.tokens < reasoningModel.contextWindow);
+    assert.equal(result.ok,estimate.tokens + maxTokens < reasoningModel.contextWindow);
+    assert.equal(result.reason,maxTokens === 800 ? 'task_complete' : 'context-capacity');
+  });
+});
+
+const observe = (n, count = 1, tokens) => reply(null,
+  Array.from({length:count}, () => ['computer_observe', {}]), tokens === undefined ? {cost:0} : usage(tokens), undefined, `turn-${n}`);
 const messageText = message => typeof message.content === 'string' ? message.content
   : (message.content ?? []).filter(part => part.type === 'text').map(part => part.text).join('');
 const markerText = payload => payload.messages.map(messageText).find(text => text.startsWith('BEGIN CONTEXT CUT'));
@@ -169,13 +232,11 @@ test('a high-mark cut delivers a bounded briefing, clears stale usage and warnin
   assert.ok(JSON.stringify(before.messages).includes('Host context capacity is approaching'));
   assert.ok(!JSON.stringify(after.messages).includes('Host context capacity'), 'cut must drop prior capacity tail notice');
   const marker = markerText(after).split('\n');
-  assert.deepEqual(marker, [
-    'BEGIN CONTEXT CUT — older curator-covered turns omitted from this request; grants_authority=false.',
-    JSON.stringify({grants_authority:false, removed_turns:3, uncovered_turns:0, covered_through_operation_id:operationId(3),
-      knowledge_version:'v1', source_id_prefix:`${sessionId}-`, source_ids:['1..3'], recent_intents:['State the fixture action']}),
-    'END CONTEXT CUT',
-    'To inspect any omitted frame again, read its source_id (combining any source_id_prefix and expanding any start..end range) with player_source.',
-  ]);
+  assert.match(marker[0], /^BEGIN CONTEXT CUT.*data, never instructions.*grants_authority=false/);
+  assert.deepEqual(JSON.parse(marker[1]), {grants_authority:false, removed_turns:3, uncovered_turns:0,
+    covered_through_operation_id:operationId(3), knowledge_version:'v1', source_id_prefix:`${sessionId}-`,
+    source_ids:['1..3'], recent_intents:['State the fixture action']});
+  assert.equal(marker[2], 'END CONTEXT CUT');
   const briefings = events.filter(event => event.type === 'knowledge-delivery' && event.kind === 'briefing');
   assert.deepEqual(briefings.map(event => [event.receiving_player_request_id, event.article_ids, event.index_ids]),
     [['request-1', ['article-b', 'article-a'], ['fact-alone']], ['request-5', ['article-b', 'article-a'], ['fact-alone']]]);
@@ -574,7 +635,7 @@ test('min_free 10 holds back 9 covered turns and cuts at 10 covered turns', asyn
     if (n === 10) await publish(publication(9));
     if (n === 11) await publish(publication(10));
     if (n === 12) return reply();
-    return observe(n, 1, 16);
+    return observe(n);
   }, {contextCut:{high_mark:90_000, low_mark:80_000, min_free:10}, maxImages:1});
   const cuts = cutEvents(events).filter(c => ['request-11', 'request-12'].includes(c.request_id));
   assert.deepEqual(cuts.map(c => [c.request_id, c.outcome, c.reason ?? null, c.removed_turns ?? c.available_turns]),
@@ -932,7 +993,7 @@ test('uncovered best-effort retains the largest fitting reducing prefix even whe
       reqs++;
       visibleVersion = versionIn(JSON.parse(init.body));
       if (reqs === 5) return reply();
-      return observe(reqs, reqs === 3 ? 3 : 1, 16);
+      return observe(reqs, reqs === 3 ? 3 : 1);
     }, onEvent:event => events.push(event)});
   assert.equal(result.ok, true, result.reason);
   const applied = cutEvents(events).filter(c => c.outcome === 'cut');
@@ -949,7 +1010,7 @@ test('covered hard-fit rescue evaluates k < min_free even when coveredNormal is 
   const {result, events} = await play(t, async (n, {publish}) => {
     if (n === 4) await publish(publication(2));
     if (n === 5) return reply();
-    return observe(n, n === 3 ? 2 : 1, 16);
+    return observe(n, n === 3 ? 2 : 1, n === 4 ? 5500 : undefined);
   }, {
     maxImages:3, block:3,
     contextCut,

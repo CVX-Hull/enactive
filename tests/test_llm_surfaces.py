@@ -1,0 +1,148 @@
+"""R-REGRESSION, R-STALE-DOCS, R-GAME-COUPLING: check the live model contracts offline."""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import subprocess
+import sys
+
+import pytest
+
+from harness.curator import check, knowledge, operational_notes, session
+from harness.player_tools import tool_specs
+from tools.curator_host import sleep, sleep_gate, sleep_model
+
+
+ROOT = Path(__file__).resolve().parents[1]
+HOST_TESTS = ROOT / "tools/player_host/test"
+CURATOR = ROOT / "tools/curator_host"
+RETIRED = re.compile(r"\b(?:host-timeout|spend-reserve-reached|trace/memory\.json|player_agenda|workbench\s+CLI)\b", re.I)
+
+
+def node_json(script, *args):
+    reply = subprocess.run(
+        ["node", HOST_TESTS / script, *args], cwd=ROOT,
+        env={**os.environ, "ENACTIVE_TEST_PYTHON": sys.executable}, check=True, capture_output=True, text=True,
+    )
+    return json.loads(reply.stdout)
+
+
+def tools_in(payload):
+    return {item["function"]["name"]: item["function"]["parameters"] for item in payload["tools"]}
+
+
+@pytest.fixture(scope="module")
+def player_wire():
+    return node_json("dump-payloads.mjs", "--dump")
+
+
+def test_player_guide_names_and_argument_keys_match_the_live_registry(player_wire):
+    opening = player_wire[0]["requests"][0]
+    wire = tools_in(opening)
+    registry = tool_specs()
+    guide = (ROOT / "docs/player-guide.md").read_text()
+    rows = dict(re.findall(r"^\| `((?:player|computer)_\w+)` \| ([^\n]+?) \|$", guide, re.M))
+    assert rows.keys() == wire.keys()
+    assert registry.keys() <= wire.keys()
+    for name, (_, schema) in registry.items():
+        assert schema["properties"].keys() <= wire[name]["properties"].keys(), name
+    # Only check names in the argument role; also quoted return fields and enum
+    # values may be mentioned in the same row.
+    for name, description in rows.items():
+        for key in re.findall(r"\b(?:required|with(?: required)?|and) `([a-z_]+)`", description):
+            if key in {"board", "summary"} or "with required" in description:
+                assert key in wire[name]["properties"], (name, key)
+    for name in ("player_handoff", "player_finish"):
+        assert set(re.findall(r"`(board|summary)`", rows[name])) == {"board", "summary"}
+        assert {"board", "summary", "intent"} <= set(wire[name]["required"])
+    assert set(re.findall(r"`((?:player|computer)_\w+)`", guide)) <= wire.keys()
+    assert set(re.findall(r"`by: \"(history_\w+)\"`", guide)) <= set(
+        wire["player_knowledge_read"]["properties"]["by"]["enum"]
+    )
+    assert RETIRED.search(guide) is None
+
+
+def test_curator_prompts_and_briefs_follow_live_tools_and_window(tmp_path):
+    repo = knowledge.Repository(tmp_path / "knowledge", "fixture")
+    version = repo.ensure()
+    source_id = "a" * 32 + "-1"
+
+    def window(first, last, kind):
+        manifest = dict(
+            sessions=[dict(name="fixture", actors=[dict(directory="actor-1", steps=last-first+1, frames=1)])],
+            window=dict(actor="actor-1", first=first, last=last, steps_available=last-first+1),
+        )
+        frames = {source_id: dict(session="fixture", actor="actor-1", step=first, order=[1, 1, first])}
+        return session.brief(repo, version, manifest, [], kind, window_frames=frames)
+
+    briefs = {"rolling": window(1, 4, "admission"), "tail": window(5, 6, "admission"),
+              "hygiene": window(1, 6, "hygiene")}
+    (tmp_path / "briefs.json").write_text(json.dumps(briefs))
+    captured = node_json("curator-surface-fixture.mjs", tmp_path)
+    prompt = (CURATOR / "prompt.md").read_text()
+    grooming = (CURATOR / "grooming.md").read_text()
+    rolling, tail, hygiene = (captured[name] for name in briefs)
+    live = tools_in(rolling)
+    signatures = dict(re.findall(r"^- `(\w+)\(([a-z_, ]*)\)`", prompt, re.M))
+    for name, parameters in signatures.items():
+        assert set(parameters.split(", ")) == live[name]["properties"].keys(), name
+    assert live == tools_in(tail)
+    assert {name: schema for name, schema in live.items() if name != "view_frame"} == tools_in(hygiene)
+    for source in [prompt, grooming, *briefs.values()]:
+        assert RETIRED.search(source) is None
+        assert set(re.findall(r"`([a-z_]+)\(", source)) <= live.keys() | {"supersede_fact"}
+    for symbol in (check.SUBMISSION, check.FACT, knowledge.SCHEMA):
+        assert symbol in prompt
+    assert "view_frame(" not in hygiene["messages"][0]["content"]
+    assert grooming.splitlines()[0] in hygiene["messages"][0]["content"]
+    assert "canonical `seq` 1 to 4" in briefs["rolling"]
+    assert "canonical `seq` 5 to 6" in briefs["tail"]
+    assert source_id in briefs["rolling"] and source_id in briefs["tail"]
+    assert "hygiene" in briefs["hygiene"] and "grooming.md" in briefs["hygiene"]
+    for mode, body in zip(briefs, (rolling, tail, hygiene), strict=True):
+        sections = [part["text"] for message in body["messages"]
+                    for part in ([{"text": message["content"]}] if isinstance(message["content"], str)
+                                 else message["content"]) if part.get("text")]
+        assert any(briefs[mode].strip() in section for section in sections)
+    assert [note["readingClosed"] for note in captured["budgets"]] == [False, True]
+
+
+def test_sleep_grounding_and_frozen_notes_parity(player_wire):
+    seed_builder = runpy.run_path(str(HOST_TESTS / "llm-surface-notes.py"))
+    notes = seed_builder["document"]()
+    digest = hashlib.sha256(operational_notes.encoded(notes)).hexdigest()
+    rendered = operational_notes.render_operational_notes_block(notes, digest)
+    assert rendered.startswith("<<<BEGIN NON-AUTHORITATIVE OPERATIONAL NOTES")
+    assert rendered.endswith("<<<END NON-AUTHORITATIVE OPERATIONAL NOTES>>>")
+    assert "NOT OPERATOR_CONTRACT" in rendered
+    wire = [row for case in player_wire if "with-notes" in case["case"] for row in case["requests"]]
+    for row in wire:
+        assert json.dumps(rendered, ensure_ascii=False) in json.dumps(row["messages"], ensure_ascii=False)
+
+    assert {"tools/curator_host/sleep_model.py", "tools/curator_host/sleep_gate.py",
+            "harness/curator/operational_notes.py", "tools/player_host/operational-notes.mjs",
+            "docs/player-guide.md"} <= set(sleep.FROZEN_FILES)
+    assert all((ROOT / name).is_file() for name in sleep.FROZEN_FILES)
+    source = notes["records"][0]["temporal_anchor"]
+    observation = sleep_gate.Observation(
+        session=source["session"], op_seq=source["op_seq"], source_sha256=source["source_sha256"],
+        observed_wall=source["observed_wall"], verified_evidence=("Observed fixture view",),
+        fallible_evidence=("Actor's fallible interpretation",), mechanically_grounded=True,
+    )
+    settings = sleep_model.ModelSettings("fixture/sleep", "default")
+    ungrounded = sleep_gate.Observation(
+        session=observation.session, op_seq=observation.op_seq,
+        source_sha256=observation.source_sha256, observed_wall=observation.observed_wall,
+    )
+    assert sleep_model.request_body(settings, notes, {source["source_id"]: ungrounded}, [], 16_000) is None
+    wire, _ = sleep_model.request_body(settings, notes, {source["source_id"]: observation}, [], 16_000)
+    messages = json.loads(wire)["messages"]
+    assert operational_notes.SCHEMA in messages[0]["content"]
+    supplied = json.loads(messages[1]["content"])
+    assert supplied["next_revision"] == notes
+    assert supplied["observations"][0]["source_id"] == source["source_id"]
+    assert supplied["observations"][0]["verified_evidence"] == ["Observed fixture view"]
+    assert supplied["observations"][0]["fallible_evidence"] == ["Actor's fallible interpretation"]

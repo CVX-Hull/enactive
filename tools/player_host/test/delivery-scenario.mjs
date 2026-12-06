@@ -82,15 +82,17 @@ export async function deliveryScenario(directory, overrides = {}) {
       knowledgeUpdates:overrides.knowledgeUpdates ? actor+'/knowledge-updates.jsonl' : null,
       updateReadTimeoutMs:overrides.updateReadTimeoutMs,
       session:'a'.repeat(32),actorId,pendingControlId:overrides.pendingControlId ?? null,control,
-      context:'Frozen stand-in guide',prompt:'Inspect the receiver stand-in.',model:model.id,effort:'off',mcpConfig:{command:process.env.ENACTIVE_TEST_PYTHON,
-        args:[fileURLToPath(new URL('./delivery-mcp.py',import.meta.url)),path,'--stdio','--workspace',workspace],
+      context:overrides.context ?? 'Frozen stand-in guide',operationalNotes:overrides.operationalNotes,
+      prompt:'Inspect the receiver stand-in.',model:model.id,effort:'off',mcpConfig:{command:process.env.ENACTIVE_TEST_PYTHON,
+        args:[fileURLToPath(new URL('./delivery-mcp.py',import.meta.url)),path,'--stdio','--workspace',workspace,
+          ...(overrides.unknownInput ? ['--unknown-input'] : [])],
         cwd:fileURLToPath(new URL('../../../',import.meta.url)),enabled:true,required:true,
         enabled_tools:overrides.enabledTools ?? ['computer_input','player_knowledge_read','player_knowledge_query'],startup_timeout_sec:5,tool_timeout_sec:2},
       fetch:async (_url,init) => {
         const payload = JSON.parse(init.body);payloads.push(payload);
         if (payload.tool_choice === 'none') return overrides.reflectionFetch(payload,init);
         player++;
-        if (overrides.playerFetch) return overrides.playerFetch(player,init);
+        if (overrides.playerFetch) return overrides.playerFetch(player,init,payload,control);
         if (player === 2) return reply(null,[['player_knowledge_read',{id_or_title:'article-b'}]]);
         if (player <= 4) return reply(null,[['computer_input',{actions:[{type:'key',key:'x',modifiers:[]}]}]]);
         return reply('Stand-in finished');

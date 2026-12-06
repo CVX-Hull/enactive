@@ -77,6 +77,11 @@ class ProfileTests(unittest.TestCase):
         plan = ci.choose(self.repository, "pull_request", self.pr(head=after), after)
         self.assertEqual(plan.profile, "full")
 
+    def test_player_guide_only_change_runs_behavioral_checks(self):
+        self.write("docs/player-guide.md", "Updated player instructions\n")
+        after = self.commit("player prompt")
+        self.assertEqual(ci.choose(self.repository, "pull_request", self.pr(head=after), after).profile, "full")
+
     def test_rename_delete_and_file_modes_preserve_both_sides(self):
         before = self.main
         (self.root / "docs").mkdir()
@@ -102,13 +107,13 @@ class ProfileTests(unittest.TestCase):
             ci.choose(self.repository, "push", self.event, self.parent)
 
     def test_document_scope_matches_checked_markdown_and_regular_assets(self):
-        for name in ("README.md", "AGENTS.md", "docs/player-guide.md", "docs/protocol.md",
+        for name in ("README.md", "AGENTS.md", "docs/protocol.md",
                      "docs/setup.md", "docs/runbook.md", "docs/engineering.md", "docs/project-management.md",
                      "docs/research-ci.md", "docs/acceptance/report.json", "docs/assets/example.png"):
             with self.subTest(name=name): self.assertTrue(ci.editorial(name))
         for name in (".github/pull_request_template.md", "elsewhere.md", "docs/diagrams/player.svg",
                      "docs/acceptance/run.py", "docs/assets/script.js",
-                     "docs/operations/model-routing.md",
+                     "docs/player-guide.md", "docs/operations/model-routing.md",
                      ".github/workflows/check.yml"):
             with self.subTest(name=name): self.assertFalse(ci.editorial(name))
 

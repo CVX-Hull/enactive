@@ -30,6 +30,7 @@ PROVIDER = re.compile(r"[Oo]pen[Rr]outer|OPENROUTER|[Aa]nthropic|ANTHROPIC|[Oo]p
                       r"|\b[Oo]pus\b|\b[Tt]erra\b|\bSonnet\b|\bHaiku\b")
 CITATIONS = re.compile(r"\[[^\]]*\]\(https?://[^)]*\)|\]\([^)]*\)|https?://\S+")
 SOURCE_ADAPTERS = ("tools/player_host/", "tools/curator_host/")
+CURATOR_PROMPTS = ("tools/curator_host/prompt.md", "tools/curator_host/grooming.md")
 SOURCE_SUFFIXES = {".py", ".mjs", ".js", ".cjs", ".md", ".json", ".mm", ".cpp", ".h", ".sh"}
 
 # Page vocabulary comes from the supported hosts and routes, model-routing guide and
@@ -416,11 +417,23 @@ def test_current_guidance_and_tooling_are_host_neutral():
     assert violations() == []
 
 
+def test_curator_prompts_are_host_neutral():
+    # These are executable model instructions. Page citation and source-path
+    # exceptions should not hide names, even inside Markdown literals or links.
+    found = [
+        f"{relative}:{number}: {line}"
+        for relative in CURATOR_PROMPTS
+        for number, line in enumerate((ROOT / relative).read_text(encoding="utf-8").splitlines(), 1)
+        if AGENT.search(line) or PROVIDER_OR_MODEL.search(line) or PLAYER_HOST.search(line)
+    ]
+    assert found == []
+
+
 def test_the_scan_covers_code_and_current_guidance():
     assert {"AGENTS.md", "docs/architecture.md", "docs/contracts/player-host.md",
             "docs/design/curator-memory-study-protocol-revised.md", "docs/setup.md",
             "docs/environment.md", "docs/operator-permissions.md", "docs/runbook.md",
-            PLAYER_ADAPTER} <= {relative for relative, _ in page_scope()}
+            PLAYER_ADAPTER, *CURATOR_PROMPTS} <= {relative for relative, _ in page_scope()}
     scanned = {relative for relative, _ in source_scope()}
     assert {"harness/player_tools.py", "tools/check.py"} <= scanned
     assert not any(relative.startswith(SOURCE_ADAPTERS) for relative in scanned)

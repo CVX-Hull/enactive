@@ -119,10 +119,11 @@ survives actor turnover; the supervisor owns finish-up and spending policy. The 
 operation record to label image omission markers. It sends the content defined
 by the [player result projection](../../docs/contracts/player-ports.md#mcp-projection-and-envelopes)
 to the model and keeps `structuredContent` in the trace.
-The host reuses Pi's `estimateContextTokens`, reported usage and a heuristic
-text/image floor to request the existing sealed handoff before critical context
-pressure. Known oversized context stops before fetch. A cut uses a fresh
-heuristic estimate until a response supplies usage for the new prefix.
+The host reuses Pi's `estimateContextTokens` anchored on reported provider usage plus
+trailing-message estimates, falling back to the full text/image heuristic before usage is
+available, to request the existing sealed handoff before critical context
+pressure. Known oversized context stops before fetch. A cut clears prior usage and uses a
+fresh heuristic estimate until a response supplies usage for the new prefix.
 
 Live agent messages retain the pixels needed by the provider. Original source
 images stay in the mechanical/player stores. Telemetry stores image references

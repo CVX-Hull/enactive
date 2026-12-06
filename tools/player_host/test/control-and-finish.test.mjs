@@ -313,7 +313,7 @@ test('stop (d): a demonstrably due context cut is fenced while the stop is visib
     const dir=await mkdtemp(join(tmpdir(),'player-stop-cut-'));t.after(()=>rm(dir,{recursive:true,force:true}));
     const list=join(dir,'knowledge-updates.jsonl');await mkdir(dir,{recursive:true});await appendFile(list,'');
     const publish=async n=>{await appendFile(list,JSON.stringify(coverage(n))+'\n');await realDelay(1200);};
-    const observe=()=>reply(null,[['computer_observe',{}]],{...usageRecord,prompt_tokens:2495,total_tokens:2500});
+    const observe=()=>reply(null,[['computer_observe',{}]],{cost:0});
     const sequence=[observe(),observe(),observe(),observe(),finishStop()];
     const configuration={...route(),context_cut:{high_mark:90_000,low_mark:80_000,min_free:1},max_context_images:1};
     return production(t,sequence,{configuration,observations:true,knowledgeUpdates:list,beforeFetch:n=>n===2||n===3?publish(n-1):undefined,

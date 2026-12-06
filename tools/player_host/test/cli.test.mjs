@@ -228,8 +228,8 @@ async function cliWithCut(t, {terminal, held = false, refuseNext = false, obstru
   let requests = 0;
   const run = await cli(t, async (_req, res) => {
     if (++requests <= 2) {
-      const usage = {prompt_tokens:11, completion_tokens:5, total_tokens:16,
-        cost:0};
+      // This test drives a heuristic cut. Report the charge without token counts.
+      const usage = {cost:0};
       await serveReply(res, reply(null, [['observe', {}]], usage, undefined, `look-${requests}`));
       return;
     }
@@ -527,7 +527,7 @@ test('the CLI delivers hash-bound private Notes as a separate part across a cont
     for await (const chunk of req) chunks.push(chunk);
     payloads.push(JSON.parse(Buffer.concat(chunks)));
     if (payloads.length <= 2) {
-      await serveReply(res, reply(null, [['observe', {}]], {prompt_tokens:11, completion_tokens:5, total_tokens:16, cost:0}));
+      await serveReply(res, reply(null, [['observe', {}]], {cost:0}));
     } else {
       await serveReply(res, reply(null, [['player_finish', {board:{mode:'confirm', base_version:1},
         disposition:'task_complete', report:'Done', source_ids:[], control_id:null}]]));

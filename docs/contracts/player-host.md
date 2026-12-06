@@ -110,8 +110,10 @@ and unknown 403 refusals stop after that attempt.
 These operator counts do not enter the assignment, repeated model messages or
 actor tool results.
 
-The current adapter reuses its maintained context estimate, reported usage and a text/image
-heuristic floor to warn before capacity becomes critical. With `player_handoff`
+The current adapter anchors its context estimate on the latest reported provider usage
+for the active prefix plus a heuristic delta for trailing messages, falling back to the
+full text/image heuristic before usage is available (including immediately after a cut),
+to warn before capacity becomes critical. With `player_handoff`
 enabled and no accepted orderly stop, the context-capacity notice
 offers a handoff within the admission for fresh context without a save or quit. They direct the
 player to `player_finish` if the handoff reports no successor, play is complete, or
@@ -548,8 +550,9 @@ as later curator coverage catches up),
 non-refused actor tool calls in removed turns, excluding `player_finish`, clipped to 160
 characters with the most recent occurrence at the tail),
 distinct `source_ids` in their original order across the removed turns (with
-contiguous same-prefix numeric runs losslessly compacted as `start..end` and a
-shared prefix factored into `source_id_prefix` when all entries share one stem),
+contiguous same-prefix numeric runs losslessly compacted as `start..end` and the
+dominant shared prefix (`>= 2` matching IDs) factored into `source_id_prefix` when no
+verbatim numeric ID would collide with stripped suffixes, leaving other IDs verbatim),
 optional `changes_since` (bounded substantive delta since the previous cut boundary `vB`,
 omitted when empty), and the bounded Board projection after cut aging and pruning.
 The marker directs the player to `player_source` for those frames. Both
