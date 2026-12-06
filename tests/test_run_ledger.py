@@ -146,6 +146,21 @@ def test_incomplete_receipt_preserves_lower_bound_and_withholds_admission(tmp_pa
                 False, 1, spend['reported_usd'], None, False)
 
 
+@pytest.mark.parametrize('dispatched', [False, True], ids=['verified-refusal', 'unknown-upstream-charge'])
+def test_ledger_verifies_zero_only_when_the_refusal_has_no_accounting_gap(tmp_path, dispatched):
+    ledger = write(tmp_path / 'runs.jsonl')
+    directory = package(tmp_path / 'packages', spend=dict(reported_usd='0', observed_attempts=1,
+                        unreported_attempts=int(dispatched), complete=not dispatched))
+    assert main(['--ledger', str(ledger), 'record', str(directory), '--study', '999']) == 0
+    recorded = read_ledger(ledger)
+    assert (recorded[0]['attempts'], recorded[0]['unreported_attempts'], recorded[0]['spend_usd']) == (
+        1, int(dispatched), None if dispatched else '0')
+    summary = totals(recorded, 999, Decimal('10'))
+    assert summary['provider_usd'] == '0'
+    assert summary['accounting_complete'] == (not dispatched)
+    assert summary['headroom_usd'] == (None if dispatched else '10')
+
+
 def test_record_derives_a_row_and_refuses_repeats_and_unverified_packages(tmp_path, capsys):
     ledger = write(tmp_path / 'runs.jsonl')
     directory = package(tmp_path / 'packages')

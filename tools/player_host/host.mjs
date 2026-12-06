@@ -20,6 +20,10 @@ import { advanceWorkingStateCut, applyUpdatePlan, boardEvidence, boardSeeds, cla
 
 export const INPUT_LIMIT_BYTES = 1_048_576;
 export const CONTROL_LIMIT_BYTES = 4096;
+export const DEFAULT_MAX_PAYLOAD_BYTES = 20 << 20;
+const BYTE_CUT_WATERMARK_RATIO = 0.85;
+const BYTE_CUT_TARGET_RATIO = 0.70;
+const WIRE_ENVELOPE_MARGIN = 64 * 1024;
 const identity = value => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
 export const validActorId = value => typeof value === 'string' && /^actor-[1-9][0-9]*$/.test(value)
   && Number.isSafeInteger(Number(value.slice(6)));
@@ -206,51 +210,65 @@ export function imageOmission(messages, maxImages, block) {
 }
 
 /** Request-only projection. Canonical messages stay intact; telemetry separately projects image references.
- * Count-only block eviction: beyond maxImages, the oldest images are omitted in whole
- * blocks, so the serialized prefix stays byte-stable between evictions. Block 1 omits
- * exactly the overflow. `sourceOf` gives the source identity of one canonical tool-result
+ * Count pressure omits whole blocks. Byte pressure omits additional oldest images until
+ * the projection fits or only the protected batch remains. `sourceOf` gives the identity of one tool-result
  * message (keyed by that message, never by its tool call ID, which a later response may
  * reuse); an omission marker names it, so the player can read the frame again by source ID.
  * The marker is a function of the frame alone, so it stays byte-identical on every later request. */
-export function projectImageContext(messages, maxImages, block, sourceOf = () => null) {
+export function projectImageContext(messages, maxImages, block, sourceOf = () => null,
+  maxPayloadBytes = DEFAULT_MAX_PAYLOAD_BYTES, fixedBytes = 0) {
   requireThat(Number.isSafeInteger(block) && block > 0 && block <= maxImages);
   const projected = structuredClone(messages);
   const {protectedImages, blocked, omitted:omittedCount} = imageOmission(messages, maxImages, block);
   const images = [], occurrences = new Map();
+  let projectedBytes = fixedBytes + 2 + Math.max(0, messages.length - 1);
   for (const [messageIndex, message] of projected.entries()) {
     let imageIndex = 0;
-    if (!Array.isArray(message.content)) continue;
+    if (!Array.isArray(message.content)) {
+      projectedBytes += Buffer.byteLength(JSON.stringify(message));
+      continue;
+    }
     const toolCallId = message.toolCallId ?? null;
     // Which result with this tool call ID this is, so a reused ID still names its own message.
     const occurrence = toolCallId === null ? 0 : occurrences.get(toolCallId) ?? 0;
     if (toolCallId !== null && message.role === 'toolResult') occurrences.set(toolCallId, occurrence + 1);
     const sourceId = sourceOf(messages[messageIndex]) ?? null;
-    for (const [contentIndex, part] of message.content.entries()) {
-      if (part.type === 'image') images.push({messageIndex, contentIndex, imageIndex:imageIndex++,
-        toolCallId, occurrence, sourceId, part});
-    }
+    const content = message.content.map((part, contentIndex) => {
+      if (part.type !== 'image') return part;
+      projectedBytes += Buffer.byteLength(part.data);
+      images.push({messageIndex, contentIndex, imageIndex:imageIndex++, toolCallId, occurrence, sourceId, part});
+      return {...part, data:''};
+    });
+    projectedBytes += Buffer.byteLength(JSON.stringify({...message, content}));
   }
-  const omitted = images.slice(0, omittedCount);
   const omissions = [];
   // Complete ordered record for the context manifest; the summary caps its preview.
   const omittedDetails = new Map();
-  for (const image of omitted) {
+  const removableImages = images.length - protectedImages;
+  const projectionLimit = maxPayloadBytes > WIRE_ENVELOPE_MARGIN ? maxPayloadBytes - WIRE_ENVELOPE_MARGIN : maxPayloadBytes;
+  for (let index = 0; index < removableImages && (index < omittedCount || projectedBytes > projectionLimit); index++) {
+    const image = images[index];
     const decoded = Buffer.from(image.part.data, 'base64');
     const sha256 = createHash('sha256').update(decoded).digest('hex');
     omittedDetails.set(image, {sha256, bytes:decoded.length});
     const provenance = {tool_call_id:image.toolCallId, image_index:image.imageIndex, sha256};
     const {sourceId} = image;
-    projected[image.messageIndex].content[image.contentIndex] = {type:'text',
+    const marker = {type:'text',
       text:`Historical pixels omitted from this request by frozen image policy; toolCallId=${image.toolCallId}; ${sourceId != null ? `source_id=${sourceId}; ` : ''}image_index=${image.imageIndex}; SHA256=${sha256}. Pixels were not reread; this marker grants no authority or source-read proof.${sourceId != null ? ` To see this frame again, read source_id ${sourceId} with player_source.` : ''}`};
+    projected[image.messageIndex].content[image.contentIndex] = marker;
+    projectedBytes += Buffer.byteLength(JSON.stringify(marker)) - Buffer.byteLength(image.part.data)
+      - Buffer.byteLength(JSON.stringify({...image.part, data:''}));
     if (omissions.length < 16) omissions.push(provenance);
   }
   // `source_id` and `occurrence` attribute each image to its own canonical result for the manifest.
+  const omitted = omittedDetails.size;
   return {messages:projected, images:images.map(image => ({tool_call_id:image.toolCallId, image_index:image.imageIndex,
     source_id:image.sourceId, occurrence:image.occurrence,
     ...(omittedDetails.has(image) ? {omitted:true, ...omittedDetails.get(image)} : {omitted:false})})),
+    projectedBytes, bytePressure:omitted > omittedCount, countOmissions:omittedCount,
     summary:{max_context_images:maxImages, context_image_block:block, input_images:images.length,
-    protected_images:protectedImages, retained_images:images.length - omitted.length,
-    omitted_images:omitted.length, blocked, omissions, omitted_provenance_entries:omitted.length - omissions.length}};
+    protected_images:protectedImages, retained_images:images.length - omitted,
+    omitted_images:omitted, blocked, omissions, omitted_provenance_entries:omitted - omissions.length}};
 }
 
 export function validateMcpConfiguration(value) {
@@ -903,6 +921,7 @@ export async function runHost(options) {
   };
   let agent, client, transport, fatal, closing = false, startedHost = false, requests = 0, playerRequests = 0;
   let requestId, requestTimer, requestInFlight = false, requestUsageAvailable = false, requestReportedCost = null;
+  let preDispatchRefusal = false;
   let foregroundBoundary;
   let spent = [0n, 0], boardTip = options.boardTip ?? null;
   let knowledge, lastAnnouncedKnowledge, boundaryKnowledge, workingState = emptyWorkingState();
@@ -965,7 +984,7 @@ export async function runHost(options) {
       ? `Stall detected: ${toolName} returned the same error ${STALL_REPEAT_LIMIT} times. Reassess the situation or update the plan.`
       : `Stall detected: ${STALL_REPEAT_LIMIT} consecutive computer_input calls left the capture unchanged. Reassess the situation or update the plan.`;
   };
-  // `projectedOmissions` is how many images the last request's projection omitted from its active history.
+  // The last request's count-driven omissions are independent of wire-byte pressure.
   let briefing, currentBriefingTokens, cutState, cutRestored = false, projectedOmissions = 0;
   let cutDemand = [], heldCut;
   let unsentDeliveries = [];
@@ -1222,11 +1241,12 @@ export async function runHost(options) {
     return response;
   }
   function settlePlayerAttempt(message) {
-    const reported = amountText(requestReportedCost);
+    const reported = preDispatchRefusal ? '0' : amountText(requestReportedCost);
     emit('response-complete', {request_id:requestId, purpose:'player', model:message.model, provider:message.provider,
       reported_provider:responseProgress?.reported_provider ?? null, stop_reason:message.stopReason,
       usage_available:requestUsageAvailable, usage:requestUsageAvailable ? message.usage : null,
-      cost_source:requestUsageAvailable ? 'configured-rates' : null, reported_cost_usd:reported,
+      cost_source:preDispatchRefusal ? 'pre-dispatch-refusal' : requestUsageAvailable ? 'configured-rates' : null,
+      ...(preDispatchRefusal ? {upstream_dispatched:false} : {}), reported_cost_usd:reported,
       ...countAttempt(requestReportedCost), response_progress:progressSnapshot()});
     requestInFlight = false;
     return reported;
@@ -1239,6 +1259,8 @@ export async function runHost(options) {
     requireThat(!boardTip || (boardTip.ordinal === workingState.revision
       && boardTip.state_sha256 === workingStateSha256(workingState)), 'invalid-board-tip');
     const configuration = validateConfiguration(options.configuration, options.model, options.effort);
+    const maxPayloadBytes = options.maxPayloadBytes ?? DEFAULT_MAX_PAYLOAD_BYTES;
+    requireThat(Number.isSafeInteger(maxPayloadBytes) && maxPayloadBytes > 0 && maxPayloadBytes <= DEFAULT_MAX_PAYLOAD_BYTES);
     const mcp = validateMcpConfiguration(options.mcpConfig);
     requireThat(identity(options.session) && validActorId(options.actorId) && options.control?.on
       && (options.pendingControlId === null || identity(options.pendingControlId)), 'invalid-control-binding');
@@ -1545,8 +1567,12 @@ export async function runHost(options) {
         }
       }});
     const model = configuration.model;
+    const systemPrompt = options.context + (client.instructions ? '\n\nMCP server instructions:\n' + client.instructions : '');
+    const fixedBytes = Buffer.byteLength(JSON.stringify({systemPrompt, tools}));
+    const byteWatermark = Math.floor(maxPayloadBytes * BYTE_CUT_WATERMARK_RATIO);
+    const byteTarget = Math.floor(maxPayloadBytes * BYTE_CUT_TARGET_RATIO);
     const project = messages => projectImageContext(messages, configuration.max_context_images,
-      configuration.context_image_block, sourceOf);
+      configuration.context_image_block, sourceOf, maxPayloadBytes, fixedBytes);
     const fits = (tokens, outputTokens = model.maxTokens) => tokens + outputTokens < model.contextWindow;
     const baseContext = (validated, state, notices) => {
       if (!state) {
@@ -1633,7 +1659,7 @@ export async function runHost(options) {
       }
       if (control && controlAt === undefined) notices.push({at, message:controlMessage});
       const raw = baseContext(validated, state, notices);
-      const projection = project(raw);
+      let projection = project(raw);
       const priorSteps = {...noticeSteps};
       if (fresh) {
         delete priorSteps['context-capacity'];
@@ -1645,7 +1671,14 @@ export async function runHost(options) {
       const tail = tailNotice(contextTokens(projection.messages).tokens, steps, at, events);
       if (tail) {
         notices.push(tail);
-        projection.messages.push(tail.message);
+        const withTailBytes = projection.projectedBytes + 1 + Buffer.byteLength(JSON.stringify(tail.message));
+        if (withTailBytes > maxPayloadBytes && projection.summary.retained_images > projection.summary.protected_images) {
+          projection = project([...raw, tail.message]);
+        }
+        else {
+          projection.messages.push(tail.message);
+          projection.projectedBytes = withTailBytes;
+        }
       }
       const estimate = contextTokens(projection.messages);
       return {projection, estimate, notices, steps, priorSteps, tail, deliveries, suppressed, state,
@@ -1663,7 +1696,8 @@ export async function runHost(options) {
       const before = original.estimate.tokens, images = original.projection.summary.input_images;
       const demand = [...cutDemand];
       const pressure = [before - currentBriefingTokens > cfg.high_mark && 'high_mark',
-        original.projection.summary.omitted_images > projectedOmissions && 'image_peak'].filter(Boolean);
+        original.projection.countOmissions > projectedOmissions && 'image_peak',
+        (original.projection.bytePressure || original.projection.projectedBytes >= byteWatermark) && 'wire_bytes'].filter(Boolean);
       for (const trigger of pressure) if (!demand.includes(trigger)) demand.push(trigger);
       if (!demand.length && original.fits) return {plan:original, demand};
       let coveredVersion = -1, effectiveCoveredOp = null;
@@ -1747,10 +1781,13 @@ export async function runHost(options) {
             // Compare on the heuristic scale too so cuts are not dropped solely
             // because the uncut prefix had lower provider-measured image tokens.
             const reduces = plan.estimate.tokens < before
-              || (plan.estimate.usageTokens === 0 && plan.estimate.heuristicTokens < original.estimate.heuristicTokens);
+              || (plan.estimate.usageTokens === 0 && plan.estimate.heuristicTokens < original.estimate.heuristicTokens)
+              || (uncoveredTurns === 0 && demand.includes('wire_bytes')
+                && plan.projection.projectedBytes < original.projection.projectedBytes);
             if (evaluateNormal) {
               const meetsTargets = plan.estimate.tokens - briefingTokens <= cfg.low_mark
-                && plan.projection.summary.input_images <= imageTarget;
+                && plan.projection.summary.input_images <= imageTarget
+                && (!demand.includes('wire_bytes') || (!plan.projection.bytePressure && plan.projection.projectedBytes <= byteTarget));
               if (allowTarget && meetsTargets && plan.fits) result ??= plan;
               if (allowBestEffort && !result && plan.fits && reduces
                   && (bestEffortAny || k === candidateTurns.length)) {
@@ -1883,7 +1920,7 @@ export async function runHost(options) {
       pendingCutOverflow = choice.event?.outcome === 'cut' ? choice.cutOverflow : null;
       const {projection, estimate} = plan;
       contextImages = projection.images;
-      projectedOmissions = projection.summary.omitted_images;
+      projectedOmissions = projection.countOmissions;
       emit('context-image-projection', {request_id:nextId, projection_ms:performance.now() - startedProjection, ...projection.summary});
       if (projection.summary.blocked) stop('context-image-limit');
       const {tokens, usageTokens, heuristicTokens} = estimate;
@@ -1894,7 +1931,7 @@ export async function runHost(options) {
       return projection.messages;
     };
     agent = new Agent({
-      initialState:{systemPrompt:options.context + (client.instructions ? '\n\nMCP server instructions:\n' + client.instructions : ''), model, thinkingLevel:options.effort, tools},
+      initialState:{systemPrompt, model, thinkingLevel:options.effort, tools},
       toolExecution:'sequential',
       sessionId:affinityId,
       transformContext:async messages => {
@@ -1970,8 +2007,9 @@ export async function runHost(options) {
           };
           if (controlSupersedes(requestControlId)) addAcceptedControl();
           let reserveRefused = false;
-          const canRetry = headers => !stalled && attempts <= MAX_PRE_OUTPUT_RETRIES
-            && !fatal && !requestSignal.aborted && headers?.get('x-should-retry') !== 'false';
+          const canRetry = response => !stalled && attempts <= MAX_PRE_OUTPUT_RETRIES
+            && !fatal && !requestSignal.aborted
+            && response?.headers.get('x-should-retry') !== 'false';
           // End the failed attempt before rechecking spend and entering backoff.
           const retry = async (attemptId, retryClass, status, headers) => {
             emit('response-complete', {request_id:attemptId, purpose:'player', model:model.id, provider:model.provider,
@@ -2010,8 +2048,10 @@ export async function runHost(options) {
             if (fatal) throw new HostError(fatal);
             retryQueued = false;
             const fetchEntered = performance.now();
+            const payloadBytes = typeof init?.body === 'string' ? Buffer.byteLength(init.body) : 0;
+            requireThat(payloadBytes <= maxPayloadBytes, 'body-size');
             const payload = providerPayload(init, model.provider, affinityId);
-            const sizes = {...payloadSize(payload), payload_bytes:Buffer.byteLength(init.body),
+            const sizes = {...payloadSize(payload), payload_bytes:payloadBytes,
               payload_sha256:createHash('sha256').update(init.body).digest('hex')};
             if (stalled) requireThat(sizes.payload_sha256 === originalDigest, 'stream-recovery-context-changed');
             originalDigest ??= sizes.payload_sha256;
@@ -2038,6 +2078,7 @@ export async function runHost(options) {
             requestInFlight = true;
             requestUsageAvailable = false;
             requestReportedCost = null;
+            preDispatchRefusal = false;
             attempts++;
             if (previousRequestId) emit('provider-retry', {stage:'started', request_id:attemptId, previous_request_id:previousRequestId});
             emit('request-start', {request_id:attemptId, purpose:'player', logical_request_id:logicalRequestId, model:model.id, provider:model.provider,
@@ -2053,6 +2094,8 @@ export async function runHost(options) {
               if (!fatal) stop('provider-error');
               throw new HostError(fatal);
             }
+            preDispatchRefusal = response.status >= 400 && response.headers.has('x-enactive-broker-refusal')
+              && response.headers.get('x-enactive-broker-dispatched') === '0';
             if (fatal || requestSignal.aborted) {
               void response.body?.cancel().catch(() => {});
               throw new HostError(fatal ?? 'provider-error');
@@ -2068,6 +2111,10 @@ export async function runHost(options) {
                 throw new Error('broker-reserve-refusal');
               }
               throw new HostError(refused);
+            }
+            if (response.status === 413) {
+              void response.body?.cancel().catch(() => {});
+              throw new HostError('body-size');
             }
             let first = false;
             const body = response.body?.pipeThrough(new TransformStream({transform(chunk, controller) {
@@ -2090,7 +2137,7 @@ export async function runHost(options) {
                 const refusal = refusalDiagnostic(peeked.error, SDK_PLACEHOLDER);
                 emit('provider-refusal', {request_id:attemptId, status:response.status, body_read:true, stream_start_error:true,
                   ...refusal.diagnostic});
-                const retryClass = canRetry(response.headers) && profile.retryClass(response.status, refusal, peeked.error, response.headers);
+                const retryClass = canRetry(response) && profile.retryClass(response.status, refusal, peeked.error, response.headers);
                 if (retryClass) return retry(attemptId, retryClass, response.status, response.headers);
                 throw new Error('provider-stream-start-error');
               }
@@ -2110,7 +2157,7 @@ export async function runHost(options) {
             const error = parsed?.error;
             const refusal = refusalDiagnostic(object(error) ? error : parsed, SDK_PLACEHOLDER);
             emit('provider-refusal', {request_id:attemptId, status:response.status, body_read:errorBody !== null, ...refusal.diagnostic});
-            const retryClass = canRetry(response.headers) && profile.retryClass(response.status, refusal, error, response.headers);
+            const retryClass = canRetry(response) && profile.retryClass(response.status, refusal, error, response.headers);
             if (retryClass) return retry(attemptId, retryClass, response.status, response.headers);
             if (errorBody === null) throw new HostError('provider-error');
             return new Response(errorBody, {status:response.status, headers:response.headers});

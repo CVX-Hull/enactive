@@ -38,7 +38,7 @@ account for, and observers project only known kinds.
 | `context-cut-overflow` | Emitted before that attempt's `request-start` on the first HTTP attempt carrying an applied cut whose `changes_since.overflow` is non-null: `request_id`, `from_version`, `to_version`, and `overflow` (exact `changes_since.overflow` `{omitted_count, read_ids}`). Omitted when the delta fit or if the cut stops before send; carries no working-state prose or flags. Added under a now-retired additive evidence-only exception; older sealed traces may omit the event or carry `overflow: null`. |
 | `context-manifest` | Exactly one per player HTTP attempt, retries included, after that attempt's `request-start` and before its `request-fetch-start`, with the same `request_id`. It is the exact ordered list of parts of the payload actually sent, as digests only, delta-encoded (below). For a sealed archive trace without this event, the evaluator reports the manifest as `absent`. |
 | `provider-refusal` | A bounded player refusal diagnostic with `request_id`, HTTP `status` and `body_read`. Every failed stream start, including a terminal attempt, emits this event with `stream_start_error:true` and `body_read:true`. Stream-start diagnostics use the parsed first error object when available. `refusal_class` is `credits-or-limit`, `moderation`, `auth`, `upstream-provider` or `unknown`. `provider_name` is a sanitized label from refusal metadata or null. `error_type`, `error_code`, `provider_error_code`, `limit_source` and `reason` are sanitized identifiers or null. The event excludes raw messages, refusal bodies and credentials. Older archived traces can omit `refusal_class` and `provider_name`. |
-| `response-complete` | One per HTTP attempt, a failed or aborted one included. It carries the start's `request_id` and `purpose`. Top-level `reported_provider` is the first usable, sanitized `provider` label in the response stream, or null when unavailable. Player events also retain it in `response_progress`. `usage_available` distinguishes unknown usage. `usage.cost` is an estimate from the route's configured rates, labelled `cost_source:"configured-rates"`; it is not counted. `reported_cost_usd` is the cost the provider itself reported for the response, as canonical decimal text in US dollars, or `null` when the response carried no usable cost; a missing or malformed cost stays unknown and is never estimated. `spent_usd` is the running provider subtotal, which is the counted spend. |
+| `response-complete` | One per HTTP attempt, a failed or aborted one included. It carries the start's `request_id` and `purpose`. Top-level `reported_provider` is the first usable, sanitized `provider` label in the response stream, or null when unavailable. Player events also retain it in `response_progress`. `usage_available` distinguishes unknown usage. `usage.cost` is the estimate from the route's configured rates, labelled `cost_source:"configured-rates"`. The counted `reported_cost_usd` carries canonical decimal provider cost, verified `"0"` for an unsent refusal, or `null` for an unknown charge. `spent_usd` is the running subtotal. |
 | `tool-result` | The MCP result as the host received it, with each image replaced by an `image_reference`. The operation payload follows the [tool server's result formats](player-ports.md#mcp-projection-and-envelopes). Readers take the full record from `structuredContent` when present and from JSON text otherwise, including for sealed traces with text-only records. |
 | `working-state-commit` | One per applied state change or accepted lifecycle confirmation. Fields: `actor_id`, `cause` (`update_plan`, `cut`, `handoff`, `finish`), `ordinal` (the plan revision), `state_sha256`, `commit_sha256`, nullable `request_id` and `tool_call_id`. Keep the originating lifecycle tool ID on a collected seal. |
 | `player-finish` | At most one accepted disposition/report/source references/control identity, mutually exclusive with accepted handoff. Includes `working_state_sha256`. |
@@ -82,7 +82,7 @@ Stop reasons the [host contract](player-host.md) adds to a failed settlement: `s
 ### Context cut
 
 A `context-cut` event carries the next `request_id`, the `triggers` in order
-(`high_mark`, `image_peak`), `covered_through_operation_id` (null without
+(`high_mark`, `image_peak`, `wire_bytes`), `covered_through_operation_id` (null without
 eligible coverage), the adopted `knowledge_version`, `tokens_before` and
 `images_before`, `working_state_revision` and `working_state_cut_count` (both null on a refused cut). The request may still stop before fetch. Token fields are
 approximate. `images_before` and `images_after` count images in the active
@@ -91,8 +91,8 @@ context estimate (provider-anchored when prompt usage is available) and
 `tokens_after` uses the post-cut heuristic estimate after ordinary image
 eviction and any new tail notice until the next response reports usage.
 
-- `outcome: "cut"` also reports `cut_result` (`target` when a prefix met both
-  `low_mark` and the image target, `best_effort` when the full eligible or cuttable
+- `outcome: "cut"` also reports `cut_result` (`target` when a prefix met the
+  configured cut targets, `best_effort` when the full eligible or cuttable
   fallback ran, or `rescue` when strict-fit hard-capacity rescue ran), `removed_turns`,
   `uncovered_turns` (exact non-negative integer count of omitted turns not yet covered by
   `covered_through_operation_id`; `0` on covered cuts and healing toward `0` as coverage
@@ -157,9 +157,18 @@ Privacy: a manifest holds indexes, roles, kinds, sizes, SHA-256 digests and tool
 call and source identities. It never holds text, reasoning, tool arguments, image
 bytes or data URLs, so the bodies stay unrecoverable from telemetry.
 
+### Accounting
+
 The CLI exits nonzero on a final report write failure. No event follows `settled`.
-Partial lines, absent/repeated terminal events, a cost record the driver cannot
-count or incomplete accounting charge the whole original host allocation, mark the
-run's spend incomplete and admit no successor. Telemetry retains
+On a broker refusal, `X-Enactive-Broker-Dispatched: 0` confirms that no upstream
+connect or hold dispatch started for the HTTP attempt, including internal retries.
+The host records `upstream_dispatched:false`, `cost_source:"pre-dispatch-refusal"`
+and `reported_cost_usd:"0"`. Readers require all three fields for verified zero.
+The refusal counts as an observed attempt and leaves the spend subtotal and usage
+gap count unchanged. An attempt with an unknown charge leaves spend accounting
+incomplete even when its host trace reconciles to settlement.
+
+Partial lines, absent or repeated terminal events, and cost records the driver
+cannot reconcile leave host settlement unresolved. Telemetry retains
 bounded public narration, claims and original references, never credentials,
 private reasoning or raw request/image histories.

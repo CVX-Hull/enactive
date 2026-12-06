@@ -159,11 +159,14 @@ def broker_routes(config: dict, credential) -> dict[str, ProviderRoute]:
     if config['flex_escalation'] is not None:
         selected['curator-default'] = 'flex-deferred'
     routes = {}
+    timeout = float(config['host']['request_timeout_seconds'])
     for name, escalation in selected.items():
-        model = session_host_configuration(config, prices, escalation_reason=escalation)['model']
+        host = session_host_configuration(config, prices, escalation_reason=escalation)
+        model = host['model']
         routes[name] = ProviderRoute(name, OPENROUTER, config['upstream'], key, {model['id']: prices[model['id']]},
             routing=model['compat']['openRouterRouting'], max_output_tokens=config['host']['max_output_tokens'],
-            absolute_timeout=config['host']['request_timeout_seconds'])
+            absolute_timeout=timeout,
+            **({'header_timeout': timeout} if host['service_tier'] == 'flex' else {}))
     return routes
 
 

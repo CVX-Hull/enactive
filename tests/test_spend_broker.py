@@ -22,7 +22,7 @@ from harness.finish_up import FINISH_UP_REQUEST, FINISH_UP_SCHEMA, read_finish_u
 from harness.money import format_usd, is_canonical_usd
 from tools.curator_host.providers import OPENROUTER
 from tools.spend_authorization import Ledger
-from tools.spend_broker import ProviderRoute, SpendBroker, session_affinity, validate_broker_url
+from tools.spend_broker import BROKER_MAX_BODY, DISPATCHED_HEADER, ProviderRoute, SpendBroker, session_affinity, validate_broker_url
 
 MODEL = 'vendor/model-a'
 PRICE = Price(Decimal(100), Decimal(100))
@@ -264,11 +264,51 @@ def test_correlation_headers_are_required_and_validated(stack):
     for headers in ({'x-enactive-request-id': 'bad id!'}, {'x-enactive-actor-id': ''}):
         status, received, data = post(broker, capability, headers=headers)
         assert status == 400 and refusal_code(received, data) == 'bad-correlation'
+        assert received[DISPATCHED_HEADER.lower()] == '0'
     connection = http.client.HTTPConnection('127.0.0.1', broker.port)
     connection.request('POST', '/cap/' + capability['token'] + ROUTE_PATH, body=b'{}', headers={'content-length': '2'})
     assert connection.getresponse().status == 400
     connection.close()
     assert holds(ledger) == []
+
+
+def test_broker_accepts_24_mib_and_flushes_a_refusal_above_it(stack):
+    upstream = Upstream()
+    ledger, broker, _ = stack(upstream, limit='10000')
+    player = broker.issue_token('player', SESSION)
+    path = '/cap/' + player['token'] + ROUTE_PATH
+    body = json.dumps(request_body()).encode()
+    connection = http.client.HTTPConnection('127.0.0.1', broker.port, timeout=10)
+    try:
+        connection.request('POST', path, body.ljust(BROKER_MAX_BODY, b' '),
+                           headers={'x-enactive-request-id': 'at-limit'})
+        response = connection.getresponse()
+        assert response.status == 200 and b'[DONE]' in response.read()
+        # Only send headers. A too-large body must get a complete refusal immediately.
+        connection.request('POST', path, headers={'content-length': str(BROKER_MAX_BODY + 1),
+                                                   'x-enactive-request-id': 'above-limit'})
+        response = connection.getresponse()
+        assert response.status == 413
+        assert response.getheader(DISPATCHED_HEADER) == '0'
+        assert response.getheader('x-should-retry') == 'false'
+        assert json.loads(response.read())['error']['code'] == 'body-size'
+    finally:
+        connection.close()
+    # Node may still be writing the upload when it receives the refusal.
+    checked = subprocess.run(['node', '--input-type=module', '-e', """
+        import assert from 'node:assert/strict';
+        const response = await fetch(process.argv[1], {
+          method:'POST', body:Buffer.alloc(Number(process.argv[2])),
+          headers:{'X-Enactive-Request-Id':'above-limit-upload'},
+        });
+        assert.equal(response.status, 413);
+        assert.equal(response.headers.get('X-Enactive-Broker-Dispatched'), '0');
+        assert.equal((await response.json()).error.code, 'body-size');
+        """, player['base_url'] + ROUTE_PATH, str(BROKER_MAX_BODY + 1)],
+        capture_output=True, text=True, timeout=10)
+    assert checked.returncode == 0, checked.stderr
+    assert BROKER_MAX_BODY == 24 * 1024 * 1024
+    assert upstream.connections == len(holds(ledger)) == 1
 
 
 def test_foreground_reaching_the_reserve_requests_finish_up_and_unlocks_it_only_for_itself(stack, tmp_path):
@@ -291,6 +331,7 @@ def test_foreground_reaching_the_reserve_requests_finish_up_and_unlocks_it_only_
     calls = len(upstream.seen)
     status, headers, data = post(broker, player)
     assert status == 402 and refusal_code(headers, data) == 'spend-reserve-reached'
+    assert headers[DISPATCHED_HEADER.lower()] == '0'
     request = read_finish_up_request(directory, SESSION)
     assert request['schema'] == FINISH_UP_SCHEMA and request['cause'] == 'spend-reserve-reached'
     assert len(upstream.seen) == calls
@@ -466,6 +507,7 @@ def test_a_cut_stream_with_only_a_heartbeat_returns_an_upstream_failure(stack, f
     ledger, broker, _ = stack(Upstream(cut))
     status, headers, data = post(broker, broker.issue_token('curator', 'c-session'))
     assert (status, refusal_code(headers, data)) == (502, 'upstream-failed')
+    assert headers[DISPATCHED_HEADER.lower()] == '1'
     assert json.loads(holds(ledger)[0]['diagnostic_json'])['transport'] == 'IncompleteRead'
 
 
@@ -634,6 +676,7 @@ def test_pause_between_the_last_check_and_the_dial_prevents_dialing(stack):
     broker._before_connect_lock_hook = broker.revoke_all
     status, headers, data = post(broker, broker.issue_token('player', SESSION))
     assert status == 402 and refusal_code(headers, data) == 'broker-revoked'
+    assert headers[DISPATCHED_HEADER.lower()] == '0'
     assert upstream.connections == 0
     (row,) = holds(ledger)
     assert (row['state'], row['settled_usd']) == ('released', '0')
@@ -648,6 +691,7 @@ def test_pause_during_the_tls_handshake_cancels_it_and_releases_the_hold(stack, 
     broker._during_tls_handshake_hook = broker.revoke_all
     status, headers, data = post(broker, broker.issue_token('player', SESSION))
     assert status == 402 and refusal_code(headers, data) == 'broker-revoked'
+    assert headers[DISPATCHED_HEADER.lower()] == '1'
     (row,) = holds(ledger)
     assert (row['state'], row['settled_usd']) == ('released', '0')
     assert upstream.seen == []
@@ -781,6 +825,7 @@ def test_a_stalled_sleep_call_takes_exactly_one_hold_and_upstream_attempt(stack)
     ledger, broker, _ = stack(upstream, route_kwargs=dict(semantic_idle_timeout=0.2))
     status, headers, data = post(broker, broker.issue_token('sleep', 's'))
     assert status == 504 and refusal_code(headers, data) == 'upstream-stall'
+    assert headers[DISPATCHED_HEADER.lower()] == '1'
     assert len(upstream.seen) == 1
     row, = holds(ledger)
     assert row['state'] == 'missing_usage'
@@ -824,6 +869,7 @@ def test_retry_and_backoff_share_the_original_absolute_deadline(stack, backoff):
     start = time.monotonic()
     status, headers, data = post(broker, broker.issue_token('curator', 'c-session'))
     assert status == 504 and refusal_code(headers, data) == 'upstream-stall'
+    assert headers[DISPATCHED_HEADER.lower()] == '1'
     assert time.monotonic() - start < 0.8
     assert len(upstream.seen) == (2 if backoff < 1 else 1)
     assert ledger.status()['active_holds'] == '0'

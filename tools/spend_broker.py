@@ -37,7 +37,7 @@ import threading
 import time
 from urllib.parse import urlsplit
 
-from harness.curator.proxy import (FORWARD_HEADERS, MAX_BODY, MAX_RESPONSE, READ_TIMEOUT, Price, Provider,
+from harness.curator.proxy import (FORWARD_HEADERS, MAX_RESPONSE, READ_TIMEOUT, Price, Provider,
                                    ResponseTooLarge, body_token_bound, refusal, sse_event_kind,
                                    token_usage, usage_events)
 from harness.finish_up import CAUSE_SPEND_RESERVE, read_finish_up_request, request_finish_up
@@ -45,6 +45,9 @@ from harness.money import format_usd
 from tools.spend_authorization import LANES, DispatchRefused, Ledger
 
 REFUSAL_HEADER = 'X-Enactive-Broker-Refusal'
+DISPATCHED_HEADER = 'X-Enactive-Broker-Dispatched'
+BROKER_MAX_BODY = 24 << 20
+REFUSAL_DRAIN_SECONDS = 0.25
 ACTOR_HEADER = 'X-Enactive-Actor-Id'
 REQUEST_HEADER = 'X-Enactive-Request-Id'
 STATUS_PATH = '/v1/enactive/status'
@@ -165,6 +168,7 @@ class _Request:
     headers: dict
     route_key: str
     deadline: float
+    upstream_started: bool = False
 
 
 @dataclass
@@ -472,7 +476,7 @@ class SpendBroker:
             length = int(handler.headers.get('content-length', '-1'))
         except ValueError:
             length = -1
-        if not 0 <= length <= MAX_BODY:
+        if not 0 <= length <= BROKER_MAX_BODY:
             return refuse(413, 'body-size', 'Body length missing or too large')
         body = bytearray()
         while len(body) < length:
@@ -537,7 +541,7 @@ class SpendBroker:
         except _Cancelled:
             self._refuse(handler, job, 402, 'broker-revoked', 'The broker is revoked')
         except TimeoutError:
-            handler.refuse(504, 'upstream-stall', 'Request deadline expired')
+            handler.refuse(504, 'upstream-stall', 'Request deadline expired', dispatched=job.upstream_started)
 
     def _check_pending(self, handler, job):
         if self._is_revoked(job.capability.token):
@@ -583,7 +587,7 @@ class SpendBroker:
     def _refuse(self, handler, job, status, code, message):
         self._event('broker-refusal', code=code, lane=job.capability.lane, session=job.capability.session,
                     actor_id=job.actor_id, request_id=job.request_id)
-        handler.refuse(status, code, message)
+        handler.refuse(status, code, message, dispatched=job.upstream_started)
 
     def _resolve(self, handler, job, deadline):
         """Share one pending OS lookup per origin and bound each request's wait."""
@@ -636,6 +640,7 @@ class SpendBroker:
                 sock.setblocking(False)
                 os.set_blocking(cancel_r, False)
                 os.set_blocking(cancel_w, False)
+                job.upstream_started = True
                 error = sock.connect_ex(info[4])
                 if error not in _PENDING_CONNECT:
                     raise OSError(error, os.strerror(error))
@@ -716,12 +721,13 @@ class SpendBroker:
                 self._event('upstream-stall', hold_id=attempt.hold_id, request_id=job.request_id, retry=True)
                 return True
             if not attempt.sent_headers:
-                handler.refuse(504, 'upstream-stall', 'Upstream produced no output before its deadline')
+                handler.refuse(504, 'upstream-stall', 'Upstream produced no output before its deadline',
+                               dispatched=job.upstream_started)
         except (OSError, http.client.HTTPException, ValueError, IndexError) as exc:
             self._finish_attempt(job, attempt, dict(transport=type(exc).__name__), release='connect-failed')
             self._record_outcome(job, attempt, False)
             if not attempt.sent_headers:
-                handler.refuse(502, 'upstream-failed', type(exc).__name__)
+                handler.refuse(502, 'upstream-failed', type(exc).__name__, dispatched=job.upstream_started)
         else:
             self._settle(job, attempt)
             self._record_outcome(job, attempt, True)
@@ -930,7 +936,7 @@ class _Handler(BaseHTTPRequestHandler):
     def log_message(self, *_args):
         pass
 
-    def refuse(self, status: int, code: str, message: str) -> None:
+    def refuse(self, status: int, code: str, message: str, *, dispatched: bool = False) -> None:
         data = json.dumps(dict(error=dict(type='broker_refusal', code=code, message=message))).encode()
         self.close_connection = True
         try:
@@ -938,9 +944,22 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header('content-type', 'application/json')
             self.send_header('content-length', str(len(data)))
             self.send_header(REFUSAL_HEADER, code)
+            self.send_header(DISPATCHED_HEADER, '1' if dispatched else '0')
+            if code == 'body-size':
+                self.send_header('x-should-retry', 'false')
             self.send_header('connection', 'close')
             self.end_headers()
             self.wfile.write(data)
+            self.wfile.flush()
+            if code == 'body-size':
+                # Closing with an unread upload can turn a delivered 413 into a
+                # client write error. Give the client time to receive the refusal.
+                self.connection.shutdown(socket.SHUT_WR)
+                deadline = time.monotonic() + REFUSAL_DRAIN_SECONDS
+                while (remaining := deadline - time.monotonic()) > 0:
+                    self.connection.settimeout(remaining)
+                    if not self.rfile.read1(64 << 10):
+                        break
         except OSError:
             pass
 

@@ -31,7 +31,7 @@ from harness.curator import sandbox
 from harness.curator.proxy import Price
 from tools.curator_host.providers import ANTHROPIC
 from tools.spend_authorization import Ledger
-from tools.spend_broker import ProviderRoute, SpendBroker
+from tools.spend_broker import BROKER_MAX_BODY, ProviderRoute, SpendBroker
 
 ROOT = Path(__file__).resolve().parents[1]
 ADVERSARY = Path(__file__).with_name('curator_adversary.py')
@@ -201,7 +201,7 @@ REFUSED = {
     'no output limit': (400, dict(body=dict(model='model-a', messages=[]))),
     'over output limit': (400, dict(body=dict(request(), max_tokens=10_000))),
     'not json': (400, dict(body=b'not json')),
-    'body too large': (413, dict(declared=proxy_module.MAX_BODY + 1)),
+    'body too large': (413, dict(declared=BROKER_MAX_BODY + 1)),
     'image by url': (400, dict(body=image(dict(type='url', url='https://example.com/x.png')))),
     'stored file': (400, dict(body=image(dict(type='file', file_id='file_1')))),
     'document block': (400, dict(body=dict(request(), messages=[dict(role='user', content=[

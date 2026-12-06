@@ -2626,6 +2626,36 @@ def test_a_settled_actor_whose_request_has_no_usage_marks_the_spend_incomplete(m
     assert ht is not None and ht['spend_complete'] is False and ht['unpriced_requests'] == 1
 
 
+@pytest.mark.parametrize('status, code, dispatched', [
+    (402, 'spend-reserve-reached', False), (413, 'body-size', False),
+    (502, 'upstream-failed', True), (504, 'upstream-stall', True),
+])
+def test_broker_refusal_preserves_spend_and_only_verified_refusals_close_accounting(mission, status, code, dispatched):
+    client, directory, _, _ = mission
+    route = '/api/view/run/mission/summary'
+    before = client.get(route).json()['host_telemetry']
+    actor = directory / 'actors' / 'actor-1' / 'host.jsonl'
+    rows = [json.loads(line) for line in actor.read_text().splitlines()]
+    settled = rows.pop()
+    assert settled['type'] == 'settled'
+    key = f"request-{settled['requests'] + 1}"
+    timing = dict(wall_time=iso(BASE + 60), monotonic_ms=60_000)
+    rows.extend([
+        dict(type='request-start', purpose='player', request_id=key, logical_request_id=key, **timing),
+        dict(type='broker-refusal', purpose='player', request_id=key, status=status, code=code, **timing),
+        dict(type='response-complete', purpose='player', request_id=key, usage_available=False,
+             reported_cost_usd=None if dispatched else '0', upstream_dispatched=dispatched,
+             cost_source=None if dispatched else 'pre-dispatch-refusal', **timing),
+        dict(settled, requests=settled['requests'] + 1, player_requests=settled['player_requests'] + 1),
+    ])
+    actor.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+    spend = client.get(route).json()['host_telemetry']
+    assert spend['reported_cost_usd'] == before['reported_cost_usd']
+    assert spend['player_requests'] == before['player_requests'] + 1
+    assert spend['unpriced_requests'] == int(dispatched)
+    assert spend['spend_complete'] == (not dispatched)
+
+
 def test_latest_provider_uses_chronologically_last_response_even_if_unlabelled(mission):
     client, directory, _, _ = mission
     trace = directory / 'actors' / 'actor-1' / 'host.jsonl'

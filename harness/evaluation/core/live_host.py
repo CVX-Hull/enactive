@@ -18,7 +18,8 @@ def _request_counts(request):
     cost = request.dollars or 0.0
     large = (request.cache_write_tokens or 0) > LARGE_REWRITE_CACHE_TOKENS and priced
     player = request.role == 'player'
-    return dict(requests=1, priced=int(priced), cost=cost, missing_usage=int(not request.usage_available),
+    return dict(requests=1, priced=int(priced), cost=cost,
+        missing_usage=int(not request.usage_available and not request.pre_dispatch_refusal),
         cache=request.cache_write_dollars or 0.0 if priced else 0.0,
         cache_requests=int(priced and bool(request.cache_write_dollars)), large=int(large),
         large_cost=cost if large else 0.0, players=int(player), retry=int(player and request.retry),

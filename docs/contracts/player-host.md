@@ -98,6 +98,7 @@ session and custody deadlines stay fixed. Missing charges remain unknown. The
 The original request deadline covers pre-output classification, backoff and all
 retries. The default waits use jittered exponential backoff with base delays of
 1, 2 and 4 seconds. Accepted orderly stop supersedes an unsent ordinary retry.
+HTTP 413 and broker `body-size` refusals end the request immediately.
 Actor time and custodian mechanical resources are separate.
 An HTTP 403 is eligible for retry only when its redacted diagnostic
 class is `upstream-provider` and the response permits retry. The
@@ -133,6 +134,9 @@ curator and Sleep hosts receive scoped loopback capability URLs.
 The broker applies its frozen routing when the request omits it and refuses requests
 that supply different routing. Pause revokes the capabilities and closes in-flight
 upstreams. A client disconnect closes its own upstream immediately.
+The broker accepts request bodies up to 24 MiB. A Flex curator route uses its
+configured request timeout for the header deadline, bounded by the broker's
+absolute request deadline.
 
 The broker uses one SQLite WAL `spend-authorization/3` envelope across its three
 lanes (`player`, `curator`, `sleep`). The envelope declares `limit_usd`, `finish_reserve_usd` and `expires_at`.
@@ -169,11 +173,12 @@ Sleep can account for every attempt in its token budget. The
 persisted route/lane breaker opens after three failures in five minutes and admits
 one probe when its cooldown ends.
 
-The driver reconciles each `request-start` with its cost record and sums returned
-charges. A trace is complete when every attempt has a cost record, including
-explicit unknowns, and settlement agrees on the subtotal and unpriced
-count. A lost terminal record or a mismatch marks the trace incomplete and
-admits no successor. The observed subtotal still records only provider charges.
+The driver reconciles each `request-start` with its cost record and checks
+the attempt counts and charge subtotal against the host's settlement. A lost
+terminal record or a mismatch leaves the trace unresolved and admits no successor.
+A reconciled trace can carry unknown charges, which leave spend accounting incomplete.
+The [telemetry contract](player-host-telemetry.md#accounting) defines how verified
+pre-dispatch refusals count.
 
 <a id="delivered-knowledge-and-player-working-state-agenda"></a>
 
@@ -279,6 +284,12 @@ no pins, retrieval seeds or automatic placements. Opening, cut
 and lifecycle notices expose the latest committed plan without replaying a notice
 during retry. Image limits, selection, projection, accounting, eviction and the
 provider image envelope follow the policy retained by [#1102](https://github.com/CVX-Hull/enactive/issues/1102).
+The player host also caps serialized request bodies at 20 MiB, leaving 4 MiB
+below the broker's ceiling for routing and re-encoding. Projection counts
+base64 image data and UTF-8 bytes for the remaining context. It omits the oldest
+eligible images until the projection fits, preserving the newest tool batch.
+The host checks the exact serialized byte count before fetch and stops with
+`body-size` if the body exceeds the ceiling.
 
 <a id="strategic-board"></a>
 
@@ -477,8 +488,10 @@ An accepted orderly stop also prevents any further cuts and sends its control
 instruction in the surviving request history.
 
 The host arms cut pressure when the post-image-projection token estimate above the
-current briefing exceeds `high_mark`, or when image block eviction would omit more images
-from the active history than it omitted from the previous request (`image_peak`). Holds
+current briefing exceeds `high_mark`, when image block eviction would omit more images
+from the active history than it omitted from the previous request (`image_peak`), or when
+the byte budget omits an image or the projection reaches 85% of the byte ceiling
+(`wire_bytes`). Holds
 are edge-reported once on entering each `(reason, coverage_frontier)` state while cut
 pressure remains armed, and re-evaluated when coverage, eligibility or adopted version
 changes. A turn is one assistant message and its contiguous tool results. The coverage
@@ -487,9 +500,11 @@ turn. Earlier complete turns are eligible, and the latest turn always survives. 
 pressure is armed and eligible covered turns `E >= min_free`, the host evaluates every
 prefix `k` from `min_free` through `E` and selects the smallest `k` satisfying `low_mark`
 above the fresh briefing, at most `max_context_images - context_image_block` images, and
-strict hard fit (`estimatedTokens + maxTokens < contextWindow`). If no `k` meets both
-targets, it applies the owner-approved best-effort fallback at `k = E` provided `R_E`
-satisfies strict hard fit and strictly reduces total estimated tokens
+strict hard fit (`estimatedTokens + maxTokens < contextWindow`). When `wire_bytes`
+is armed, the target also requires a projection below 85% with no byte-driven eviction.
+If no `k` meets the targets, it applies the owner-approved best-effort fallback at
+`k = E` provided `R_E` satisfies strict hard fit and reduces estimated tokens or
+relieves armed byte pressure by reducing projected bytes
 ([decision](../decisions/owner-decisions.md#context-cut-best-effort-fallback-949));
 otherwise it holds back with reason `insufficient-cover`. Under sustained curator lag
 ([decision](../decisions/owner-decisions.md#uncovered-cut-fallback-1037)), if no covered cut
