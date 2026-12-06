@@ -323,10 +323,11 @@ test('chart tooltips escape hostile names and every web/app module is reachable 
     if (seen.has(file) || !all.has(file)) return;
     seen.add(file);
     const src = fs.readFileSync(path.join(appDir, file), 'utf8');
-    assert.doesNotMatch(src, /\bstyle\s*=\s*["'`$]/, `${file} writes an inline style attribute`);
+    assert.doesNotMatch(src, /\sstyle=|setAttribute\(\s*['"]style/, `${file} writes an inline style attribute`);
     for (const match of src.matchAll(/from\s+['"]\.\/([^'"]+\.js)['"]/g)) walk(match[1]);
   };
   const html = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  assert.doesNotMatch(html, /\sstyle=/, 'web/index.html writes an inline style attribute');
   for (const match of html.matchAll(/\/app\/([^"'?]+\.js)/g)) walk(match[1]);
   assert.deepEqual([...all].filter(f => !seen.has(f)), [], 'unreachable web/app modules');
   assert.deepEqual(page.problems, []);
