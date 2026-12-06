@@ -15,6 +15,7 @@ from typing import Iterator
 from harness.computer.protocol import (
     OPERATION_SCHEMA, SESSION_SCHEMA, ControlError, closed, decode_json, receipt, source,
 )
+from harness.contracts import COMPUTER_RECEIPT
 from harness.computer.store import STORE_USER_VERSION
 from harness.evaluation.core.records import EvaluationError, connect_readonly
 from tools.host_analysis import delta, distribution, number
@@ -91,7 +92,7 @@ def native_disposition(encoded: str | None, identity: str, session: str) -> str:
     value = decode_json(encoded)
     if not isinstance(value, dict):
         raise ControlError('Expected native receipt metadata')
-    if value.get('schema') == 'computer-receipt/2':
+    if value.get('schema') == COMPUTER_RECEIPT:
         return receipt(value, identity=identity, session=session)['disposition']
     closed(value, {'schema', 'id', 'session', 'disposition', 'emitted_events', 'reason', 'frame'})
     if value.get('schema') == 'computer-transport/2':

@@ -3,7 +3,10 @@ import hashlib
 from pathlib import Path
 import re
 
-from harness.contracts import SEALED_PROBE_EPISODES as SEALED_EPISODES_SCHEMA
+from harness.contracts import (
+    SEALED_PROBE_EPISODES as SEALED_EPISODES_SCHEMA,
+    SEALED_PROBE_SOURCE,
+)
 from harness.evaluation.core.probes import ProbeError, _episode_rows
 from harness.evaluation.core.records import loads
 
@@ -51,8 +54,8 @@ def read_episodes(path: Path) -> dict:
     if hashlib.sha256(raw).hexdigest() != _DIGESTS.get(path.parent.name):
         raise ProbeError(f'{path}: not a sealed probe episode document')
     document = loads(raw, str(path))
-    if not isinstance(document, dict) or document.get('schema') != 'probe-episodes/1':
-        raise ProbeError(f'{path}: expected probe-episodes/1')
+    if not isinstance(document, dict) or document.get('schema') != SEALED_PROBE_SOURCE:
+        raise ProbeError(f'{path}: expected {SEALED_PROBE_SOURCE}')
     rows = []
     for episode in _episode_rows(document, _validate):
         row = dict(episode)

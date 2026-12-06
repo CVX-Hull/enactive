@@ -8,6 +8,7 @@ from __future__ import annotations
 import copy
 
 from .computer.protocol import OPERATION_SCHEMA as COMPUTER_OPERATION_SCHEMA, receipt, source
+from .contracts import COMPUTER_RECEIPT, PLAYER_HINT, PLAYER_SERVICE_RESULT, PLAYER_SOURCE_READ
 from .watch_terminal import MAX_SAFE_INT, actor_id_ordinal, is_hex32
 from .player.contracts import OPERATION_SCHEMA, PlayerError, common_arguments, operation_source, references
 from .player.knowledge import (
@@ -86,7 +87,7 @@ def actor_error(error=None):
 
 def _native(value):
     result = _fields(value, {'schema', 'id', 'session', 'disposition', 'emitted_events', 'reason', 'frame'})
-    if result['schema'] == 'computer-receipt/2':
+    if result['schema'] == COMPUTER_RECEIPT:
         receipt(result, identity=result['id'], session=result['session'])
         return result  # Actual native receipts, including reasons, retain integrity.
     if result['schema'] not in {'computer-local/1', 'computer-transport/2'}:
@@ -131,7 +132,7 @@ def _operation(value):
 
 def _hint(value):
     result = _fields(value, {'schema', 'id', 'actor_id', 'created_wall', 'text', 'source_ids', 'intent', 'cites'})
-    if result['schema'] != 'player-hint/1' or type(result['text']) is not str or not 1 <= len(result['text']) <= 8192:
+    if result['schema'] != PLAYER_HINT or type(result['text']) is not str or not 1 <= len(result['text']) <= 8192:
         raise UnsupportedResult('Unsupported hint')
     references(result['source_ids'])
     common_arguments({'intent': result['intent'], 'cites': result['cites']})
@@ -237,9 +238,9 @@ def _project(value):
         return _knowledge(value)
     if schema == COMPUTER_OPERATION_SCHEMA:
         return _operation(value)
-    if schema == 'player-service-result/2':
+    if schema == PLAYER_SERVICE_RESULT:
         return _service(value)
-    if schema == 'player-hint/1':
+    if schema == PLAYER_HINT:
         return _hint(value)
     if schema == 'player-transport/1':
         result = _fields(value, {'schema', 'operation_id', 'session', 'actor_id', 'kind', 'status', 'reason',
@@ -250,7 +251,7 @@ def _project(value):
         result = _fields(value, {'schema', 'error', 'reason', 'submission'}, {'operation_id'})
         result.update(schema='player-error/2', error='request_error', reason=_diagnostic(result['reason'], result['error']), input_replayed=False)
         return result
-    if schema == 'player-source-read/2':
+    if schema == PLAYER_SOURCE_READ:
         status = value.get('status')
         if status == 'available':
             result = _fields(value, {'schema', 'status', 'source_id', 'source', 'origin', 'clickable', 'read_wall'}, {'clock_label'})

@@ -12,11 +12,11 @@ import stat
 from typing import Any
 
 from harness.computer.protocol import ControlError, source as validate_computer_source
+from harness.contracts import PLAYER_SOURCE_READ as SOURCE_READ_SCHEMA
 from harness.jsonio import strict_loads
 from harness.watch_terminal import MAX_SAFE_INT, actor_id_ordinal
 
 SOURCE_INDEX_SCHEMA = 'player-source-index/2'
-SOURCE_READ_SCHEMA = 'player-source-read/2'
 
 IMAGE_LIMIT = 16 * 1024 * 1024
 

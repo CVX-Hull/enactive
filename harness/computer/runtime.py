@@ -14,7 +14,7 @@ import time
 from typing import Any
 import uuid
 
-from harness.contracts import COMPUTER_SOURCE
+from harness.contracts import COMPUTER_RECEIPT, COMPUTER_SOURCE
 
 from .channel import NativeChannel
 from .protocol import (
@@ -215,7 +215,7 @@ class ComputerRuntime:
         if reply.get('frame') is not None and png is not None:
             metadata = self._capture(reply['frame'], png, operation, timing.get('receipt_received_wall'))
         self.store.native_result(identity, reply, metadata['source_id'] if metadata else None, timing)
-        if reply['schema'] == 'computer-receipt/2':
+        if reply['schema'] == COMPUTER_RECEIPT:
             self.channel.release(identity)
         if metadata is not None and metadata['state'] != 'retained':
             png = None

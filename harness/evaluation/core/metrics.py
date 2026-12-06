@@ -14,6 +14,8 @@ import math
 import statistics
 from typing import Any, Callable, Mapping, Sequence
 
+from harness.contracts import PLAYER_SOURCE_READ
+
 from .binding import Binding
 from .derive import (READER_FRAME, READER_INPUT, STALL_DECISIONS, Timeline, out_of_play_streaks, receipt_uncertain,
     unit_seconds)
@@ -122,7 +124,7 @@ def _knowledge_context_metrics(facts: HostFacts) -> list[MetricRow]:
         facts.cuts_with_uncovered_field, uncovered_missing))
     source_calls = [call for call in facts.calls if call.tool == 'player_source']
     ancestor_reads = sum(1 for call in source_calls if isinstance(call.result, dict)
-        and call.result.get('schema') == 'player-source-read/2'
+        and call.result.get('schema') == PLAYER_SOURCE_READ
         and isinstance(call.result.get('origin'), dict)
         and isinstance(call.result['origin'].get('admission'), str)
         and call.result['origin']['admission'] not in ('', 'current'))

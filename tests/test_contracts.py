@@ -84,17 +84,27 @@ def test_delivered_reader_accepts_current_publications_and_rejects_version_one(t
 
 
 def test_every_contract_constant_is_imported_by_a_live_module():
+    import re
     root = Path(contracts.__file__).resolve().parents[1]
-    sources = [
-        p.read_text(encoding='utf-8')
-        for base in ('harness', 'tools', 'web/app')
-        for p in sorted((root / base).rglob('*'))
-        if p.is_file() and p.suffix in ('.py', '.js') and p.resolve() not in (
-            Path(contracts.__file__).resolve(), (root / contracts.GENERATED_PATH).resolve()
-        )
-    ]
-    joined = '\n'.join(sources)
-    unused = [name for name in contracts.CONTRACTS if name not in joined]
+    imported: set[str] = set()
+    for base in ('harness', 'tools'):
+        for path in sorted((root / base).rglob('*.py')):
+            if path.resolve() == Path(contracts.__file__).resolve():
+                continue
+            tree = ast.parse(path.read_text(encoding='utf-8'))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom) and (node.module == 'harness.contracts' or (node.level > 0 and node.module == 'contracts')):
+                    imported.update(alias.name for alias in node.names)
+    for path in sorted((root / 'web/app').rglob('*.js')):
+        if path.resolve() == (root / contracts.GENERATED_PATH).resolve():
+            continue
+        text = path.read_text(encoding='utf-8')
+        for match in re.finditer(r"import\s*\{([^}]+)\}\s*from\s*['\"]\.\/contracts\.js['\"]", text):
+            for part in match.group(1).split(','):
+                name = part.strip().split()[0] if part.strip() else ''
+                if name:
+                    imported.add(name)
+    unused = [name for name in contracts.CONTRACTS if name not in imported]
     assert unused == []
 
 
