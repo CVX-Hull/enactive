@@ -13,8 +13,8 @@ import time
 from typing import Any
 
 from harness.evaluation.core.pipeline import evaluate
-from harness.evaluation.core.records import (EvaluationError, RecordIncompatible, open_readonly, read_metadata,
-                                             record_path)
+from harness.evaluation.core.records import (CORE_VERSION, EvaluationError, RecordIncompatible, open_readonly,
+                                             read_metadata, record_path)
 from harness.evaluation.core.sources import read_manifest
 
 
@@ -51,6 +51,8 @@ class LiveEvaluator:
             metadata = read_metadata(connection)
         finally:
             connection.close()
+        if metadata.get('core_version') != CORE_VERSION:
+            return None, None
         state = metadata.get('state')
         return (state, metadata.get('last_seq')) if state in ('live', 'final') else (None, None)
 
