@@ -51,9 +51,11 @@ def labels(value) -> None:
             raise ControlError('World and lineage labels must be bounded printable text')
 
 
-def local_file(value: str) -> Path:
+def local_file(value: str, root: Path | None = None) -> Path:
+    """A canonical regular file under the selected project root."""
+    root = ROOT if root is None else root
     path=Path(value)
-    if not path.is_absolute() or path!=path.resolve() or not path.is_relative_to(ROOT) or path.is_symlink() or not path.is_file():
+    if not path.is_absolute() or path!=path.resolve() or not path.is_relative_to(root) or path.is_symlink() or not path.is_file():
         raise ControlError('Frozen artifact must be a canonical project-local regular file')
     return path
 
@@ -72,8 +74,9 @@ def host_argv(host) -> list[str]:
     return argv
 
 
-def preflight(directory: Path) -> tuple[dict,dict,dict]:
-    profile, route, target, _ = _preflight(directory)
+def preflight(directory: Path, *, root: Path | None = None) -> tuple[dict,dict,dict]:
+    """Validate a package; an explicit `root` (tests only) owns `.runtime` while source stays at `ROOT`."""
+    profile, route, target, _ = _preflight(directory, root=root)
     return profile, route, target
 
 
@@ -146,13 +149,14 @@ def _bounds(profile: dict) -> None:
     identifier(authorization['id'])
 
 
-def _preflight(directory: Path) -> tuple[dict, dict, dict, str]:
+def _preflight(directory: Path, *, root: Path | None = None) -> tuple[dict, dict, dict, str]:
+    base = ROOT if root is None else root.resolve(strict=True)
     directory=directory.resolve(strict=True)
-    if not directory.is_relative_to(ROOT/'.runtime/computer-sessions') or directory.is_symlink():
+    if not directory.is_relative_to(base/'.runtime/computer-sessions') or directory.is_symlink():
         raise ControlError('Select a fresh explicit project-local computer session package')
     if directory.name == 'run' or PACKAGE_NAME.fullmatch(directory.name) is None:
         raise ControlError('Package directory name must be a bounded identifier ([A-Za-z0-9][A-Za-z0-9._-]{0,79}) and not "run"')
-    manifest = local_file(str(directory/'manifest.json'))
+    manifest = local_file(str(directory/'manifest.json'), base)
     manifest_limit = 1048576
     with manifest.open('rb') as stream:
         manifest_bytes = stream.read(manifest_limit + 1)
@@ -162,23 +166,26 @@ def _preflight(directory: Path) -> tuple[dict, dict, dict, str]:
     closed(profile,FIELDS)
     labels(profile['labels'])
     _bounds(profile)
-    config = read_lineage_config(profile)
+    config = read_lineage_config(profile, root=root)
     if not valid_context(profile['context']):
         raise ControlError('Invalid package context axes')
     host_argv(profile['host'])
     if not isinstance(profile['session'],str) or re.fullmatch('[0-9a-f]{32}',profile['session']) is None:
         raise ControlError('Invalid fresh mechanical session')
     current=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
-    if profile['source_commit']!=current or subprocess.check_output(['git','status','--porcelain'],cwd=ROOT):
+    if root is None:
+        if profile['source_commit']!=current or subprocess.check_output(['git','status','--porcelain'],cwd=ROOT):
+            raise ControlError('Campaign requires its exact inspected clean source checkpoint')
+        # Clean status omits ignored files; tracked plus clean binds adapter bytes to the commit.
+        adapter={str(Path(entry).relative_to(ROOT)) for entry in profile['host']['argv'][1:]}
+        tracked=subprocess.check_output(['git','ls-files','-z','--',*sorted(adapter)],cwd=ROOT).split(b'\0') if adapter else []
+        if adapter-{name.decode() for name in tracked if name}:
+            raise ControlError('Player host adapter files must be tracked by the clean source commit')
+    elif profile['source_commit']!=current:
         raise ControlError('Campaign requires its exact inspected clean source checkpoint')
-    # Clean status omits ignored files; tracked plus clean binds adapter bytes to the commit.
-    adapter={str(Path(entry).relative_to(ROOT)) for entry in profile['host']['argv'][1:]}
-    tracked=subprocess.check_output(['git','ls-files','-z','--',*sorted(adapter)],cwd=ROOT).split(b'\0') if adapter else []
-    if adapter-{name.decode() for name in tracked if name}:
-        raise ControlError('Player host adapter files must be tracked by the clean source commit')
     if set(profile['files'])!=FILES:raise ControlError('Freeze every selected driver input')
     for name,sha in profile['files'].items():
-        path=local_file(str(directory/name))
+        path=local_file(str(directory/name), base)
         if ((name not in ('delivered-knowledge.json', 'working-state.json') and path.stat().st_size > 1048576)
                 or file_sha256(path) != sha):
             raise ControlError('Frozen driver input differs')
@@ -189,7 +196,7 @@ def _preflight(directory: Path) -> tuple[dict, dict, dict, str]:
     try:
         SourceIndex.from_file(
             directory/'source-index.json',
-            root_dir=ROOT,
+            root_dir=base,
             expected_world=profile['labels']['world'],
             expected_lineage=profile['labels']['lineage'],
             check_labels=True,
@@ -203,8 +210,8 @@ def _preflight(directory: Path) -> tuple[dict, dict, dict, str]:
     except (OSError, ValueError, RecursionError, SourceIndexError) as exc:
         raise ControlError(f'Invalid frozen source index or working state: {exc}') from exc
     closed(profile['private_files'],{'knowledge-full.json','units.json'})
-    full_bytes = local_file(str(directory/'private/knowledge-full.json')).read_bytes()
-    units_path = local_file(str(directory/'private/units.json'))
+    full_bytes = local_file(str(directory/'private/knowledge-full.json'), base).read_bytes()
+    units_path = local_file(str(directory/'private/units.json'), base)
     if (sha256(full_bytes).hexdigest() != profile['private_files']['knowledge-full.json']
             or file_sha256(units_path) != profile['private_files']['units.json']):
         raise ControlError('Frozen private knowledge differs')
@@ -240,7 +247,7 @@ def _preflight(directory: Path) -> tuple[dict, dict, dict, str]:
             raise ControlError('Study draw requires an experiment_overlay binding')
     for name in ('native','library'):
         closed(profile[name],{'path','sha256'})
-        if file_sha256(local_file(profile[name]['path']))!=profile[name]['sha256']:
+        if file_sha256(local_file(profile[name]['path'], base))!=profile[name]['sha256']:
             raise ControlError('Frozen target/adapter bytes differ')
     initial=profile['initial_files']
     if type(initial) is not dict or not 1<=len(initial)<=16:raise ControlError('Freeze bounded initial target files')
@@ -256,14 +263,14 @@ def _preflight(directory: Path) -> tuple[dict, dict, dict, str]:
                 or not math.isfinite(duration) or not 0 < duration <= 1800):
             raise ControlError('Curator runner or drain bound differs from the frozen lineage configuration')
     for name,sha in initial.items():
-        if file_sha256(local_file(name))!=sha:raise ControlError('Initial target configuration differs')
+        if file_sha256(local_file(name, base))!=sha:raise ControlError('Initial target configuration differs')
     if any((directory/name).exists() for name in ('started.json','session.sqlite3','native-process.json','actors','contexts')):
         raise ControlError('Selected package has prior/partial application; never reopen it')
     lock=Path(profile['shared_lock']);player=Path(profile['player_store'])
-    if lock!=game_lock_path(ROOT/'.runtime').resolve():
+    if lock!=game_lock_path(base/'.runtime').resolve():
         raise ControlError('Current game admission must share the exact preparation/userdir lock')
     for path in (lock,player):
-        if not path.is_absolute() or path!=path.resolve() or not path.is_relative_to(ROOT) or path.is_symlink():
+        if not path.is_absolute() or path!=path.resolve() or not path.is_relative_to(base) or path.is_symlink():
             raise ControlError('Selected mutable store/lock must be canonical and project-local')
     route=read_json(directory/'route.json',1048576)
     if type(route) is not dict or route.get('schema')!=HOST_SCHEMA:
@@ -277,7 +284,7 @@ def _preflight(directory: Path) -> tuple[dict, dict, dict, str]:
     if (type(target['argv']) is not list or not 1<=len(target['argv'])<=32
             or any(not isinstance(a,str) or not a or len(a)>8192 for a in target['argv'])
             or not Path(target['argv'][0]).is_absolute()):raise ControlError('Select explicit bounded target argv')
-    if not Path(target['cwd']).is_absolute() or Path(target['cwd']).resolve()!=Path(target['cwd']) or not Path(target['cwd']).is_relative_to(ROOT):
+    if not Path(target['cwd']).is_absolute() or Path(target['cwd']).resolve()!=Path(target['cwd']) or not Path(target['cwd']).is_relative_to(base):
         raise ControlError('Target working directory must be canonical and project-local')
     if type(target['env']) is not dict:raise ControlError('Select explicit target environment')
     for key,value in target['env'].items():

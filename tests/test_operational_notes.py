@@ -129,3 +129,119 @@ def test_retired_anchor_fields_and_a_record_level_source_id_are_refused(retired)
 def test_the_previous_schema_is_not_accepted():
     with pytest.raises(ValueError, match='schema'):
         notes.validate(dict(document(records=[record()]), schema='operational-notes/1'))
+
+
+@pytest.mark.parametrize('scenario', ['handoff-with-new-notes', 'turnover', 'recover', 'finish-up'])
+def test_campaign_rehearsal_uses_private_notes_and_bounded_actor_settlements(tmp_path, monkeypatch, scenario):
+    import json
+    from pathlib import Path
+    import shutil
+    import threading
+
+    from harness.application import Application
+    from harness.computer.runtime import ComputerRuntime
+    from harness.finish_up import CAUSE_OPERATOR, request_finish_up
+    from harness.jsonio import file_sha256
+    from harness.player.journal import Journal
+    from harness.server import serve
+    from harness.trace.projection import project
+    from tests.test_campaign_run import CAPS, CLAIM, COMMIT, SESSION, package, write_manifest
+    from tests.test_computer_runtime import Channel, Process
+    from tools.campaign_player import run_hosts
+    from tools.campaign_resume import atomic_sidecar
+    from tools.campaign_supervision import free_loopback_port
+    from tools.curator_host.sleep import pinned_inputs, read_binding, store_notes
+    from tools.lineage_head import Lineage
+
+    root = Path(__file__).resolve().parents[1]
+    node = shutil.which('node')
+    if node is None or not (root / 'tools/player_host/node_modules').is_dir():
+        pytest.skip('requires Node and the player-host dependencies')
+    replay = root / 'tests/fixtures/combined_rehearsal_replay.mjs'
+    run, profile = package(tmp_path, world='World', lineage='Active')
+    route = json.loads((run / 'route.json').read_bytes())
+    profile['host']['argv'] = [node, str(replay)]
+    compiled = dict(actors=13 if scenario == 'turnover' else 2, failActors=[1] if scenario == 'recover' else [])
+    atomic_sidecar(run / 'fixture-rehearsal.json', compiled)
+    profile['port'] = free_loopback_port()
+    write_manifest(run, profile)
+    lineage = Lineage(tmp_path / '.runtime', profile['lineage']['key'])
+    lineage.launch_start_two_phase(run, session=SESSION, manifest_sha256=file_sha256(run / 'manifest.json'),
+                                   viewer_port=12345, source_commit=COMMIT, claim_id=CLAIM)
+    runtime = ComputerRuntime(run, SESSION, Channel(), Process(), profile['storage'], free_bytes_fn=lambda _: 2**40)
+    memory = Journal(run / 'player.sqlite3')
+    app = Application(runtime, memory, run / 'contexts', knowledge=run / 'delivered-knowledge.json')
+    server, thread = serve(app, profile['port'])
+    labels = profile['labels']
+    first_text = 'Private initial notes sentinel.'
+    next_text = 'Private successor notes sentinel.'
+    first_doc = document(labels['world'], labels['lineage'], records=[record(guidance=first_text)])
+    initial = store_notes(lineage, first_doc)
+    binding, _ = read_binding(lineage, SESSION)
+    pin = pinned_inputs(binding)
+
+    def publish(digest, before, cursor):
+        return lineage.publish_operational_notes(session_id=SESSION, claim_id=CLAIM, parent_checkpoint_sha256=None,
+            notes_base=before, expected_cursor=cursor - 1, pinned_inputs_sha256=pin,
+            new_notes_sha256=digest, new_notes_cursor=cursor, expected_pinned_inputs_sha256=pin)
+    publish(initial, None, 1)
+    if scenario == 'handoff-with-new-notes':
+        successor = document(labels['world'], labels['lineage'], parent=initial, revision=2,
+                             records=[record(revision=2, guidance=next_text)])
+        updated = store_notes(lineage, successor)
+        confirm = runtime.confirm_quiescent
+
+        def handoff(*args, **kwargs):
+            confirm(*args, **kwargs)
+            publish(updated, initial, 2)
+
+        monkeypatch.setattr(runtime, 'confirm_quiescent', handoff)
+    else:
+        updated = initial
+    if scenario == 'finish-up':
+        request_finish_up(run, SESSION, CAUSE_OPERATOR, reason='Rehearsal finish-up')
+    diagnostic = {}
+    try:
+        driver = run_hosts(run, profile, route, app, CAPS, threading.Event(), lineage=lineage, diagnostics=diagnostic)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(2)
+        runtime.close()
+        memory.close()
+    assert driver['schema'] == 'player-driver/10' and driver['actor_count'] == compiled['actors']
+    assert driver['outcome'] == ('orderly_stop' if scenario == 'finish-up' else 'completed')
+    assert driver['actor_index_sha256'] == file_sha256(run / 'actors.jsonl')
+    assert diagnostic['deciding_hosts_quiescent'] is True
+    assert len(json.dumps(driver)) < 1500
+    index = [json.loads(line) for line in (run / 'actors.jsonl').read_bytes().splitlines()]
+    assert [row['actor_id'] for row in index] == [f'actor-{n}' for n in range(1, compiled['actors'] + 1)]
+    for row in index:
+        assert row['sha256'] == file_sha256(run / row['ref'])
+    assert driver['last_actor'] == index[-1]
+    if scenario == 'recover':
+        assert json.loads((run / index[0]['ref']).read_bytes())['recovery']['successor_index'] == 2
+        assert driver['board_tip'] is None
+    else:
+        assert driver['board_tip']['ordinal'] == compiled['actors'] - 1
+        assert driver['operation_tail']['op_seq'] == driver['settled_through'] == compiled['actors'] - 1
+    if scenario == 'finish-up':
+        control = [json.loads((run / 'actors' / row['actor_id'] / 'control.json').read_bytes()) for row in index]
+        assert {row['id'] for row in control} == {driver['finish_up']['finish_up_id']}
+    out = tmp_path / 'curator-projection'
+    project([run], out)
+    for actor, expected in [('actor-1', initial), ('actor-2', updated)]:
+        directory = run / 'actors' / actor
+        frozen = json.loads((directory / 'frozen.json').read_bytes())
+        assert frozen['schema'] == 'player-host-inputs/7' and frozen['operational_notes_sha256'] == expected
+        assert file_sha256(directory / 'operational-notes.json') == expected
+        proof = json.loads((directory / 'notes-proof.json').read_bytes())['rendered_sha256']
+        assert isinstance(proof, str) and len(proof) == 64
+        public_prompt = (directory / 'prompt.txt').read_bytes()
+        received = (out / run.name / actor / 'received.txt').read_bytes()
+        assert public_prompt == received
+        assert all(text.encode() not in received for text in (first_text, next_text))
+    for file in out.rglob('*'):
+        if file.is_file():
+            assert all(text.encode() not in file.read_bytes() for text in (first_text, next_text))
+    assert not list(out.rglob('operational-notes.json'))

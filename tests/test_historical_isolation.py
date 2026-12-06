@@ -248,3 +248,61 @@ def test_probes_module_entry_point_runs_as_a_script(tmp_path):
                           capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stderr
     assert read_sealed_episodes(out) == probes.sealed_documents()
+
+
+def test_six_sealed_wave1_admissions_read_at_their_original_versions(tmp_path):
+    import shutil
+    from unittest.mock import patch
+
+    from harness.evaluation.core import sources
+    from harness import historical
+    from harness.historical.evaluation import _opening_knowledge
+    from harness.jsonio import file_sha256
+    from tools import campaign_package
+    from tools.campaign_package import preflight
+    from tools.evidence import default_store, read_index, read_manifest
+
+    root = Path(__file__).resolve().parents[1]
+    archives = {session: entry for session, entry in historical.archive_sessions().items()
+                if entry.combination.versions['manifest'] == 'campaign-run/14'}
+    assert {entry.run for entry in archives.values()} == {
+        'continuous-memory-1060-admission-01',
+        *(f'continuous-memory-1060-lineage2-admission-0{i}' for i in (1, 2, 3)),
+        *(f'post-wave-s2-validation-1084-admission-0{i}' for i in (1, 2)),
+    }
+    evidence = default_store()
+    if not all((evidence / entry.run / 'run').is_dir() for entry in archives.values()):
+        pytest.skip('requires the six sealed #1060 and #1084 evidence bundles')
+    index = root / 'data/evidence'
+    rows = read_index(index)['studies']
+    for session, entry in archives.items():
+        assert entry.combination.inputs == ('player-host-inputs/5', 'delivered-knowledge/4', 'player-knowledge/4')
+        run = evidence / entry.run / 'run'
+        seal = index / f'{entry.run}.sha256'
+        assert file_sha256(seal) == rows[entry.run]['manifest_sha256']
+        hashes = read_manifest(seal)
+        paths = [run / name for name in ('manifest.json', 'receipt.json', 'watch-terminal.json',
+                                          'delivered-knowledge.json')]
+        traces = sorted(run.glob('actors/*/host.jsonl'))
+        for trace in traces:
+            paths.extend([trace, trace.with_name('frozen.json')])
+        for path in paths:
+            assert hashes[path.relative_to(run.parent).as_posix()] == file_sha256(path)
+        manifest = historical.read_historical_manifest(run)
+        assert historical.archive_entry(manifest) == entry
+        assert _opening_knowledge(run, manifest, entry)[1] == manifest['files']['delivered-knowledge.json']
+        assert historical.read_historical_end_facts(run, manifest).outcome == json.loads((run / 'receipt.json').read_bytes())['outcome']
+        for trace in traces:
+            with pytest.raises(sources.HostTraceUnsupported):
+                sources.read_host(trace, trace.parent.name)
+            _, events = historical.read_historical_host(trace, trace.parent.name, entry, session=session)
+            assert events[0].fields['schema'] == 'player-host/13' and events[0].fields['telemetry_version'] == 13
+        with pytest.raises(sources.EvaluationError):
+            historical.archive_entry(dict(manifest, schema='campaign-run/16'))
+
+    # Same bytes are refused by the live package reader at its entry point.
+    live = tmp_path / '.runtime/computer-sessions/current'
+    live.mkdir(parents=True)
+    shutil.copyfile(run / 'manifest.json', live / 'manifest.json')
+    with patch.object(campaign_package, 'ROOT', tmp_path), pytest.raises(ValueError, match='Unsupported campaign package'):
+        preflight(live)

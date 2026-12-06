@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import signal
+import threading
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -30,7 +31,7 @@ CAPS = {'player': 'http://127.0.0.1:12345/cap/' + '1' * 64}
 
 
 def package(root, *, world='fixture-world', lineage='fixture-lineage', context=None, knowledge=None,
-            live=False, seed=None, name='selected', curator=None):
+            live=False, seed=None, name='selected', curator=None, drain_seconds=30):
     directory = root / '.runtime/computer-sessions' / name
     directory.mkdir(parents=True)
     for artifact in ('native', 'library', 'options', 'interpreter', 'adapter'):
@@ -60,7 +61,7 @@ def package(root, *, world='fixture-world', lineage='fixture-lineage', context=N
     if curator is not None:
         path = directory / 'curator-runner-config.json'
         atomic_sidecar(path, curator)
-        curator_settings = dict(config_sha256=file_sha256(path), drain_seconds=30)
+        curator_settings = dict(config_sha256=file_sha256(path), drain_seconds=drain_seconds)
         initial[str(path)] = curator_settings['config_sha256']
     config = dict(schema='lineage-config/1', lineage_key=key, world=world, live_knowledge_updates=live,
                   reflection=None, curator=curator_settings, persistence={}, storage=storage, recovery=recovery,
@@ -204,7 +205,7 @@ def custodian(tmp_path, monkeypatch, *, operations=None, last_actor='actor-1024'
                                   viewer_port=12345, source_commit=COMMIT)
     monkeypatch.setattr(campaign_run, 'ROOT', tmp_path)
     monkeypatch.setattr(packages, 'ROOT', tmp_path)
-    monkeypatch.setattr(campaign_run, 'preflight', lambda _: (profile, route, target))
+    monkeypatch.setattr(campaign_run, 'preflight', lambda _, root: (profile, route, target))
 
     class Target:
         receipt = None
@@ -283,6 +284,25 @@ def test_custodian_seals_store_and_references_bounded_driver_and_drain(tmp_path,
     request = read_drain_request(directory / 'curator-runner' / DRAIN_REQUEST, SESSION)
     assert request['schema'] == 'curator-drain-request/2' and request['settled_through'] == 0
     assert request['last_operation'] is None and request['drain_deadline_wall'] > receipt['ended_at']
+
+
+def test_admission_waits_for_the_exact_release_and_yields_to_a_stop(tmp_path):
+    path = tmp_path / 'admission-release.json'
+    stopped = threading.Event()
+    other = tmp_path / 'other.json'
+    other.write_text(json.dumps(dict(session=SESSION, token='t')))
+    path.symlink_to(other)  # a symlink never releases, even with the right content
+    threading.Timer(.2, stopped.set).start()
+    with pytest.raises(ValueError, match='Cancelled before actor admission'):
+        campaign_run._await_admission(path, SESSION, 't', stopped)
+    path.unlink()
+    path.write_text(json.dumps(dict(session=SESSION, token='wrong')))
+    stopped.clear()
+    threading.Timer(.2, stopped.set).start()
+    with pytest.raises(ValueError, match='Cancelled'):
+        campaign_run._await_admission(path, SESSION, 't', stopped)
+    path.write_text(json.dumps(dict(session=SESSION, token='t')))
+    campaign_run._await_admission(path, SESSION, 't', threading.Event())
 
 
 def planned(directory, receipt):

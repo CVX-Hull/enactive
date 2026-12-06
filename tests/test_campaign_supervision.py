@@ -15,6 +15,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from harness.computer.launch import group_alive
 from harness.jsonio import file_sha256
 from harness.server import serve
 from harness.watch_terminal import (
@@ -48,6 +49,77 @@ def _pause_http(port, reason='fault', path='/api/pause', token=None):
         conn.close()
 
 
+# Readiness doubles for the supervisor's pre-admission handshake. They answer the same probes the real
+# viewer, custodian and curator runner answer; the supervisor under test is unchanged.
+VIEWER_DOUBLE = """import json, sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+    def do_GET(self):
+        body = json.dumps(dict(schema='spectator-view/9', items=[])).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), Handler).serve_forever()
+"""
+# Prepended to a custodian double: serve `computer-status/3`, then hold until the supervisor's release.
+CUSTODIAN_READY = """import json, os, pathlib, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+_session = os.environ['FIXTURE_SESSION']
+_release = pathlib.Path(os.environ['ENACTIVE_ADMISSION_RELEASE_FILE'])
+_expected = dict(session=_session, token=os.environ['ENACTIVE_ADMISSION_RELEASE_TOKEN'])
+class _Status(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+    def do_GET(self):
+        body = json.dumps(dict(schema='computer-status/3', session=_session)).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+if os.environ.get('FIXTURE_STATUS', '1') == '1':
+    _server = ThreadingHTTPServer(('127.0.0.1', int(os.environ['FIXTURE_PORT'])), _Status)
+    threading.Thread(target=_server.serve_forever, daemon=True).start()
+while not (_release.is_file() and json.loads(_release.read_bytes()) == _expected):
+    time.sleep(.01)
+pathlib.Path(os.environ['FIXTURE_RELEASED']).touch()
+"""
+RUNNER_POLLED = """import json, pathlib, sys
+_state = pathlib.Path(sys.argv[1]) / 'curator-runner'
+(_state / 'polls.jsonl').write_text(json.dumps(dict(schema='curator-runner-poll/2', outcome='read')) + '\\n')
+(_state / 'status.json').write_text(json.dumps(dict(schema='curator-runner-status/3', session=sys.argv[2],
+                                                    state='polling')))
+"""
+
+
+def viewer_double(argv, kwargs, code=VIEWER_DOUBLE):
+    return subprocess.Popen([sys.executable, '-c', code, argv[argv.index('--port') + 1]], **kwargs)
+
+
+def custodian_double(run, profile, code, args, kwargs, *, status=True):
+    env = kwargs['env'] | dict(FIXTURE_PORT=str(profile['port']), FIXTURE_SESSION=profile['session'],
+                               FIXTURE_STATUS='1' if status else '0', FIXTURE_RELEASED=str(run / 'released'))
+    return subprocess.Popen([sys.executable, '-c', CUSTODIAN_READY + code, *args], **dict(kwargs, env=env))
+
+
+def supervised(run, profile, lineage, broker, caps, monkeypatch, root):
+    """Bind the supervisor to a fixture package with fresh loopback ports and a stand-in broker."""
+    profile['port'] = guard.free_loopback_port()
+    monkeypatch.setattr(guard, 'ROOT', root)
+    monkeypatch.setattr(guard, 'read_lineage_config', lambda *_, **__: lineage.read_config())
+    monkeypatch.setattr(guard, 'preflight', lambda *_, **__: (profile, {}, {}))
+    monkeypatch.setattr(guard, '_broker', lambda *_, **__: (broker, caps, time.time() + 1000))
+
+
+def stand_in_broker(holds=()):
+    return SimpleNamespace(revoke_all=Mock(), shutdown=Mock(), _thread=SimpleNamespace(is_alive=lambda: True),
+                           ledger=SimpleNamespace(status=lambda timeout=None: dict(holds=list(holds))))
+
+
 def _wire_fixture(tmp_path):
     directory, profile = package(tmp_path)
     lineage = Lineage(tmp_path / '.runtime', profile['lineage']['key'])
@@ -64,6 +136,41 @@ def test_credential_uses_environment_and_never_prints_the_key(tmp_path):
     run.assert_not_called()
     assert guard.credential('KEY', environ={}, mapping=path, run=run) == 'fake-key'
     assert run.call_args.args[0][-3:] == ['-s', 'test-service', '-w']
+
+
+@pytest.mark.parametrize('origin', [
+    'https://127.0.0.1:9', 'http://localhost:9', 'http://127.0.0.1', 'http://127.0.0.1:9/', 'http://127.0.0.1:9/api',
+    'http://127.0.0.1:9?x=1', 'http://127.0.0.1:9#f', 'http://user@127.0.0.1:9', 'http://127.0.0.2:9',
+    'http://127.0.0.1:99999', 'https://openrouter.ai', 7,
+])
+def test_upstream_override_accepts_only_an_exact_loopback_origin(origin):
+    assert guard.loopback_origin(None) is None and guard.loopback_origin('http://127.0.0.1:9') == 'http://127.0.0.1:9'
+    with pytest.raises(ValueError, match='exact http://127.0.0.1'):
+        guard.loopback_origin(origin)
+
+
+def test_loopback_override_binds_the_sentinel_key_and_never_reads_a_credential(tmp_path, monkeypatch):
+    from tools.spend_authorization import Ledger
+
+    run, profile = package(tmp_path)
+    route = json.loads((run / 'route.json').read_bytes())
+    Ledger.create(profile['lineage']['key'], '1', '0', '2099-01-01T00:00:00Z',
+                  path=Ledger.path_for(tmp_path / '.runtime', profile['authorization']['id']),
+                  policy_sha256=profile['authorization']['policy_sha256'])
+    reader = Mock(side_effect=AssertionError('credential read'))
+    monkeypatch.setattr(guard, 'credential', reader)
+    broker, caps, _ = guard._broker(profile, route, None, run, root=tmp_path, upstream_override='http://127.0.0.1:9')
+    try:
+        player = broker.routes['player']
+        assert (player.upstream, player.key) == ('http://127.0.0.1:9', guard.STAND_IN_KEY)
+        assert set(caps) == {'player', 'sleep'}
+    finally:
+        broker.shutdown()
+    reader.assert_not_called()
+    with pytest.raises(ValueError, match='Curator upstream differs'):
+        guard._broker(profile, route, dict(upstream='https://openrouter.ai'), run, root=tmp_path,
+                      upstream_override='http://127.0.0.1:9')
+    reader.assert_not_called()
 
 
 def test_pause_during_staging_and_second_pause_during_aborted_unlink(tmp_path, monkeypatch):
@@ -268,10 +375,7 @@ def test_supervision_reaps_before_paused_terminal_and_binds_the_final_receipt(tm
             dict(schema='curator-drain-request/2', session=SESSION, settled_through=0,
                  last_operation=None, drain_deadline_wall=time.time() + 8))
 
-    monkeypatch.setattr(guard, 'ROOT', tmp_path)
-    monkeypatch.setattr(guard, 'read_lineage_config', lambda _: lineage.read_config())
-    monkeypatch.setattr(guard, 'preflight', lambda _: (profile, {}, {}))
-    monkeypatch.setattr(guard, '_broker', lambda *_: (broker, caps, time.time() + 1000))
+    supervised(run, profile, lineage, broker, caps, monkeypatch, tmp_path)
     real_gateway = guard.watch_gateway
     port = None
 
@@ -306,12 +410,12 @@ if clean or phase == 'sealing':
 while True:
     time.sleep(.05)
 """
-    runner_code = """import pathlib, sys, time
+    runner_code = RUNNER_POLLED + """import time
 run = pathlib.Path(sys.argv[1])
 while not (run / 'receipt.json').exists():
     time.sleep(.01)
 (run / 'tail-started').touch()
-time.sleep(float(sys.argv[2]))
+time.sleep(float(sys.argv[3]))
 """
 
     def popen(argv, **kwargs):
@@ -324,16 +428,19 @@ time.sleep(float(sys.argv[2]))
             assert not any('KEY' in key for key in env)
             assert json.loads(env['ENACTIVE_CAMPAIGN_CAPABILITIES']) == CAPS
             assert '/api/pause' in env['ENACTIVE_PAUSE_URL'] and env['ENACTIVE_FENCE_TOKEN']
-            command = [sys.executable, '-c', child_code, str(run), json.dumps(receipt), str(int(clean)), phase]
-            name = 'custodian'
-        elif 'tools.curator_host.live_runner' in argv:
+            assert (run / 'released').exists() is False
+            children['custodian'] = custodian_double(run, profile, child_code,
+                                                     [str(run), json.dumps(receipt), str(int(clean)), phase], kwargs)
+            return children['custodian']
+        if 'tools.curator_host.live_runner' in argv:
             assert kwargs['env']['ENACTIVE_CURATOR_BROKER_URL'] == caps['curator']
-            command = [sys.executable, '-c', runner_code, str(run), '.75' if finishing else '7']
-            name = 'curator'
-        else:
-            return subprocess.Popen([sys.executable, '-c', 'pass'], **kwargs)
-        children[name] = subprocess.Popen(command, **kwargs)
-        return children[name]
+            assert argv[argv.index('--runtime-root') + 1] == str(tmp_path / '.runtime')
+            children['curator'] = subprocess.Popen(
+                [sys.executable, '-c', runner_code, str(run), SESSION, '.75' if finishing else '7'], **kwargs)
+            return children['curator']
+        if 'harness.viewer' in argv:
+            return viewer_double(argv, kwargs)
+        return subprocess.Popen([sys.executable, '-c', 'pass'], **kwargs)
 
     original_atomic = guard.atomic_sidecar
 
@@ -371,7 +478,7 @@ time.sleep(float(sys.argv[2]))
 
         monkeypatch.setattr(guard, 'sync_directory', fail_directory_sync)
         with pytest.raises(OSError, match='injected directory fsync failure'):
-            guard.run_supervised(run, popen=popen, viewer_port=lambda: 12345)
+            guard.run_supervised(run, popen=popen)
         assert not supervisor_live(run)
         assert lineage.read()[0]['claim']['state'] == 'active'
         assert not (run / 'private' / 'sleep-broker-url').exists()
@@ -419,7 +526,7 @@ time.sleep(float(sys.argv[2]))
             monkeypatch.setattr(Lineage, 'game_locked', contend_at_closeout)
         pause = None if finishing else pool.submit(request_pause)
         try:
-            terminal = guard.run_supervised(run, popen=spawn, viewer_port=lambda: 12345)
+            terminal = guard.run_supervised(run, popen=spawn)
         finally:
             release.set()
         if holder is not None:
@@ -443,18 +550,14 @@ time.sleep(float(sys.argv[2]))
 def test_unexpected_exception_still_cleans_up_and_releases_the_supervisor_lock(tmp_path, monkeypatch):
     run, profile = package(tmp_path)
     lineage = Lineage(tmp_path / '.runtime', profile['lineage']['key'])
-    broker = SimpleNamespace(revoke_all=Mock(), shutdown=Mock(), _thread=SimpleNamespace(is_alive=lambda: True),
-                             ledger=SimpleNamespace(status=lambda timeout=None: dict(holds=[])))
-    monkeypatch.setattr(guard, 'ROOT', tmp_path)
-    monkeypatch.setattr(guard, 'read_lineage_config', lambda _: lineage.read_config())
-    monkeypatch.setattr(guard, 'preflight', lambda _: (profile, {}, {}))
-    monkeypatch.setattr(guard, '_broker', lambda *_: (broker, CAPS | {'sleep': CAPS['player']}, time.time() + 1000))
+    broker = stand_in_broker()
+    supervised(run, profile, lineage, broker, CAPS | {'sleep': CAPS['player']}, monkeypatch, tmp_path)
 
     def broken_gateway(*_args, **_kwargs):
         raise AttributeError('unexpected fixture failure')
 
     monkeypatch.setattr(guard, 'watch_gateway', broken_gateway)
-    terminal = guard.run_supervised(run, popen=Mock(), viewer_port=lambda: 12345)
+    terminal = guard.run_supervised(run, popen=Mock())
     assert terminal['outcome'] == 'failed_pre_actor' and 'AttributeError' in terminal['reason']
     broker.shutdown.assert_called_once()
     assert not supervisor_live(run)
@@ -481,20 +584,18 @@ def test_clean_closeout_refuses_advancement_when_broker_and_receipt_spend_diverg
         save_evidence_ref=dict(ref=save.name, sha256=file_sha256(save)),
         spend=dict(reported_usd='0', observed_attempts=1, unreported_attempts=1, complete=False))
     holds = [dict(session=SESSION, lane='player', state='settled', settled_usd='0.05', diagnostic_json='{}')]
-    broker = SimpleNamespace(revoke_all=Mock(), shutdown=Mock(), _thread=SimpleNamespace(is_alive=lambda: True),
-                             ledger=SimpleNamespace(status=lambda timeout=None: dict(holds=holds)))
-    monkeypatch.setattr(guard, 'ROOT', tmp_path)
-    monkeypatch.setattr(guard, 'read_lineage_config', lambda _: lineage.read_config())
-    monkeypatch.setattr(guard, 'preflight', lambda _: (profile, {}, {}))
-    monkeypatch.setattr(guard, '_broker', lambda *_: (broker, CAPS | {'sleep': CAPS['player']}, time.time() + 1000))
+    broker = stand_in_broker(holds)
+    supervised(run, profile, lineage, broker, CAPS | {'sleep': CAPS['player']}, monkeypatch, tmp_path)
 
-    def spawn(argv, **_kwargs):
+    def spawn(argv, **kwargs):
         if 'tools.campaign_run' in argv:
             atomic_sidecar(run / 'receipt.json', receipt)
-            return subprocess.Popen([sys.executable, '-c', 'pass'], start_new_session=True)
+            return custodian_double(run, profile, '', [], kwargs)
+        if 'harness.viewer' in argv:
+            return viewer_double(argv, kwargs)
         return subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True)
 
-    terminal = guard.run_supervised(run, popen=spawn, viewer_port=lambda: 12345)
+    terminal = guard.run_supervised(run, popen=spawn)
     assert terminal['outcome'] == 'failed_pre_actor'
     assert 'Spend reconciliation failed' in terminal['reason']
     assert lineage.read()[0]['claim']['state'] == 'active'  # not silently advanced
@@ -543,19 +644,151 @@ def test_publish_clean_aborts_if_cancellation_arrives_during_staging_fsync(tmp_p
 def test_supervised_viewer_attaches_the_session_sleep_summary(tmp_path, monkeypatch):
     run, profile = package(tmp_path)
     lineage = Lineage(tmp_path / '.runtime', profile['lineage']['key'])
-    broker = SimpleNamespace(revoke_all=Mock(), shutdown=Mock(), _thread=SimpleNamespace(is_alive=lambda: True),
-                             ledger=SimpleNamespace(status=lambda timeout=None: dict(holds=[])))
-    monkeypatch.setattr(guard, 'ROOT', tmp_path)
-    monkeypatch.setattr(guard, 'read_lineage_config', lambda _: lineage.read_config())
-    monkeypatch.setattr(guard, 'preflight', lambda _: (profile, {}, {}))
-    monkeypatch.setattr(guard, '_broker', lambda *_: (broker, CAPS | {'sleep': CAPS['player']}, time.time() + 1000))
+    supervised(run, profile, lineage, stand_in_broker(), CAPS | {'sleep': CAPS['player']}, monkeypatch, tmp_path)
     seen = []
 
     def spawn(argv, **_kwargs):
         seen.append(list(argv))
         return subprocess.Popen([sys.executable, '-c', 'pass'], start_new_session=True)
 
-    guard.run_supervised(run, popen=spawn, viewer_port=lambda: 12345)
+    guard.run_supervised(run, popen=spawn)
     [viewer] = [argv for argv in seen if 'harness.viewer' in argv]
     expected = str(lineage.path / 'sleep' / profile['session'] / 'sleep-summary.json')
     assert viewer[viewer.index('--sleep-consolidation') + 1] == expected
+    assert viewer[viewer.index('--root') + 1] == str(tmp_path / '.runtime' / 'evaluations')
+
+
+def _handshake(tmp_path, monkeypatch, *, curator=False):
+    """A package bound to stand-in services, with the gateway port published for Pause and probes."""
+    config = dict(arm='terra', schema='curator-runner-config/4', knowledge_root=str(tmp_path / '.runtime/knowledge/f'))
+    run, profile = package(tmp_path, curator=config if curator else None)
+    lineage = Lineage(tmp_path / '.runtime', profile['lineage']['key'])
+    broker = stand_in_broker()
+    caps = CAPS | {'sleep': CAPS['player']} | ({'curator': CAPS['player']} if curator else {})
+    supervised(run, profile, lineage, broker, caps, monkeypatch, tmp_path)
+    real_gateway, ports = guard.watch_gateway, []
+
+    def launch_gateway(*args, **kwargs):
+        watch = real_gateway(*args, **kwargs)
+        ports.append(watch.server_port)
+        return watch
+
+    monkeypatch.setattr(guard, 'watch_gateway', launch_gateway)
+    monkeypatch.setattr(guard, '_fence', Mock(side_effect=OSError('no private fence in this fixture')))
+    return run, profile, lineage, broker, ports
+
+
+def _never_admitted(run, *, released=False):
+    assert not list(run.glob('actors*')) and not (run / 'private' / 'admission-release.json').exists()
+    assert not (run / 'private' / 'sleep-broker-url').exists()
+    assert (run / 'released').exists() is released
+    assert not supervisor_live(run)
+
+
+@pytest.mark.parametrize('failure', ['viewer', 'custodian-timeout', 'curator'])
+def test_pre_admission_failure_reaps_every_group_and_releases_nothing(tmp_path, monkeypatch, failure):
+    run, profile, lineage, broker, _ = _handshake(tmp_path, monkeypatch, curator=failure == 'curator')
+    children = []
+
+    def spawn(argv, **kwargs):
+        if 'harness.viewer' in argv:
+            child = viewer_double(argv, kwargs, 'raise SystemExit(3)' if failure == 'viewer' else VIEWER_DOUBLE)
+        elif 'tools.campaign_run' in argv:
+            child = custodian_double(run, profile, '', [], kwargs, status=failure != 'custodian-timeout')
+        elif 'tools.curator_host.live_runner' in argv:
+            child = subprocess.Popen([sys.executable, '-c', 'raise SystemExit(1)'], **kwargs)
+        else:
+            pytest.fail(f'Unexpected launch before admission: {argv}')
+        children.append(child)
+        return child
+
+    started = time.monotonic()
+    terminal = guard.run_supervised(run, popen=spawn, readiness_timeout_seconds=2)
+    assert time.monotonic() - started < 15
+    expected = {'viewer': 'Viewer exited before readiness (viewer)',
+                'custodian-timeout': 'Pre-admission readiness timed out (custodian status)',
+                'curator': 'Curator runner exited before readiness (curator store poll)'}[failure]
+    assert terminal['outcome'] == 'failed_pre_actor' and expected in terminal['reason']
+    assert len(children) == {'viewer': 1, 'custodian-timeout': 2, 'curator': 3}[failure]
+    assert all(child.poll() is not None and not group_alive(child.pid) for child in children)
+    _never_admitted(run)
+    broker.revoke_all.assert_not_called()
+    broker.shutdown.assert_called_once()
+    assert verify_watch_terminal_on_disk(run)[0] == terminal
+    assert lineage.read()[0]['claim']['state'] == 'active'
+    resume.abandon(run, root=tmp_path)
+    assert lineage.read()[0]['claim'] is None
+
+
+def test_pause_during_pre_admission_wait_wins_and_never_releases_actor_one(tmp_path, monkeypatch):
+    run, profile, lineage, broker, ports = _handshake(tmp_path, monkeypatch)
+    waiting = threading.Event()
+
+    def spawn(argv, **kwargs):
+        if 'harness.viewer' in argv:
+            return viewer_double(argv, kwargs)
+        if 'tools.campaign_run' in argv:
+            waiting.set()  # the custodian never answers status, so the supervisor stays in the handshake
+            return custodian_double(run, profile, '', [], kwargs, status=False)
+        pytest.fail(f'Unexpected launch before admission: {argv}')
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        def pause():
+            assert waiting.wait(10)
+            time.sleep(.3)
+            return _pause_http(ports[0], 'fault')
+
+        reply = pool.submit(pause)
+        terminal = guard.run_supervised(run, popen=spawn, readiness_timeout_seconds=20)
+        assert reply.result(5)[0] == 200
+    assert terminal['outcome'] == 'paused' and terminal['reason'] == 'fault'
+    assert lineage.read()[0]['claim']['state'] == 'paused_terminal'
+    broker.revoke_all.assert_called_once()
+    _never_admitted(run)
+
+
+def test_after_release_killing_the_viewer_never_stops_status_pause_or_the_custodian(tmp_path, monkeypatch):
+    run, profile, lineage, broker, ports = _handshake(tmp_path, monkeypatch)
+    viewers = []
+    custodian_body = """import signal, sys
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+while True:
+    time.sleep(.05)
+"""
+
+    def spawn(argv, **kwargs):
+        if 'harness.viewer' in argv:
+            viewers.append(viewer_double(argv, kwargs))
+            return viewers[-1]
+        if 'tools.campaign_run' in argv:
+            return custodian_double(run, profile, custodian_body, [], kwargs)
+        return subprocess.Popen([sys.executable, '-c', 'pass'], **kwargs)
+
+    def after_release():
+        end = time.monotonic() + 15
+        while not (run / 'released').exists():
+            assert time.monotonic() < end
+            time.sleep(.02)
+        assert (run / 'private' / 'sleep-broker-url').exists()
+        viewers[0].kill()
+        viewers[0].wait(5)
+        time.sleep(.5)
+        status = HTTPConnection('127.0.0.1', ports[0], timeout=5)
+        try:
+            status.request('GET', '/api/status')
+            response = status.getresponse()
+            body = json.loads(response.read())
+            assert response.status == 200 and body['schema'] == 'computer-status/3'
+            status.request('GET', '/api/view/runs')
+            assert status.getresponse().status == 503  # the viewer is gone; only its reads degrade
+        finally:
+            status.close()
+        assert not (run / WATCH_TERMINAL_FILE).exists()
+        return _pause_http(ports[0], 'other')
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        reply = pool.submit(after_release)
+        terminal = guard.run_supervised(run, popen=spawn)
+        assert reply.result(5)[0] == 200
+    assert terminal['outcome'] == 'paused' and terminal['reason'] == 'other'
+    assert not (run / 'private' / 'admission-release.json').exists()

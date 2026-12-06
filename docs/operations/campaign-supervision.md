@@ -161,14 +161,22 @@ and viewer hold no key. The sections below own [launch](#freeze-launch-and-inspe
    the cause is in the run directory's `viewer-stderr.txt`. Its exit is never a stop.
    See [viewer procedures](start-observe.md#viewer-procedures) for run navigation.
 
-   Readiness and isolation are separate. Before Actor 1 is admitted, supervised launch
-   requires the viewer and any configured curator to pass a bounded startup check, and a
-   startup failure ends as `failed_pre_actor` at `$0`
-   ([#1211](https://github.com/CVX-Hull/enactive/issues/1211) implements the handshake).
+   Readiness and isolation are separate. Before Actor 1 is admitted and before
+   `private/sleep-broker-url` is published, supervised launch runs a bounded pre-admission
+   readiness handshake under one monotonic deadline: it starts the viewer first and probes
+   current-schema `GET /api/view/runs` through the gateway, launches the custodian (which
+   waits after writing `ready.json` for the supervisor's private admission-release file) and
+   probes `GET /api/status` (`computer-status/3`) through the gateway, and—when a curator is
+   configured—starts `curator-runner` and waits for `curator-runner/status.json` and
+   `curator-runner/polls.jsonl` to record a live runner with a successful store poll
+   (`outcome: "read"`). Emergency Pause can win at any point during the
+   wait (`paused_terminal`); any child exit, probe failure or timeout before release terminates
+   and reaps all owned groups and records `failed_pre_actor` at `$0` (releasable via `abandon`).
    Every supervised viewer is started with `--sleep-consolidation` naming the session's
-   canonical `sleep/<session>/sleep-summary.json` under the lineage. Once play is live,
-   [ADR 008](../decisions/008-evaluation-and-spectator.md)'s mid-run fail-isolation
-   applies as described above. Until those issues land, the code does not yet perform the check.
+   canonical `sleep/<session>/sleep-summary.json` under the lineage. Once the supervisor writes
+   the admission-release file and play is live,
+   [ADR 008](../decisions/008-evaluation-and-spectator.md)'s mid-run fail-isolation applies as
+   described above: viewer or curator exit never stops play, `/api/status`, frames or Pause.
 5. Use the page's **Pause** for immediate control and choose its reason (loop,
    fault, spend or other). The page asks for a reason, but the gateway never refuses a
    stop over one: it stops first, then records the reason as given, or `unspecified`

@@ -18,8 +18,11 @@ import subprocess
 import sys
 import threading
 import time
+from urllib.parse import urlsplit
 
-from harness.contracts import COMPUTER_PAUSE, PLAYER_DRIVER
+from harness.contracts import (
+    COMPUTER_PAUSE, COMPUTER_STATUS, CURATOR_RUNNER_POLL, CURATOR_RUNNER_STATUS, PLAYER_DRIVER, SPECTATOR_VIEW,
+)
 from harness.computer.launch import close_group
 from harness.computer.protocol import read_json
 from harness.curator.proxy import Price
@@ -45,6 +48,31 @@ CREDENTIALS = ROOT / '.runtime' / 'credentials.json'
 PAUSE_REPLY_SECONDS = 1.5
 REAP_GRACE_SECONDS = 15.0
 GAME_LOCK_WAIT_SECONDS = 5.0
+READINESS_TIMEOUT_SECONDS = 30.0
+READINESS_POLL_SECONDS = 0.05
+ADMISSION_RELEASE_FILE = 'admission-release.json'
+# The fixed key a loopback stand-in receives; a real provider key is never read for it.
+STAND_IN_KEY = 'local-stand-in'
+PROBE_LIMIT = 4 * 1024 * 1024
+
+
+class PreAdmissionFailure(Exception):
+    """A pre-admission readiness probe failed; nothing was released to Actor 1."""
+
+
+def loopback_origin(value: str | None) -> str | None:
+    """Accept only None or an exact `http://127.0.0.1:<port>` origin, as the curator runner does."""
+    if value is None:
+        return None
+    parts = urlsplit(value) if type(value) is str else None
+    try:
+        port = parts.port if parts is not None else None
+    except ValueError:
+        port = None
+    if (parts is None or parts.scheme != 'http' or parts.hostname != '127.0.0.1' or not port
+            or parts.netloc != f'127.0.0.1:{port}' or parts.path or parts.query or parts.fragment):
+        raise ValueError('Upstream override must be an exact http://127.0.0.1:<port> origin')
+    return value
 
 
 def credential(name: str, *, environ=os.environ, mapping: Path = CREDENTIALS, run=subprocess.run) -> str | None:
@@ -235,9 +263,13 @@ def _reap(child, *, grace=0) -> None:
         raise ValueError('Owned process group has not been reaped')
 
 
-def _broker(profile, route, config, directory):
+def _no_credential(name: str) -> str:
+    raise ValueError(f'A loopback upstream override never reads the {name} credential')
+
+
+def _broker(profile, route, config, directory, *, root: Path = ROOT, upstream_override: str | None = None):
     ref = profile['authorization']
-    ledger = Ledger(Ledger.path_for(ROOT / '.runtime', ref['id']))
+    ledger = Ledger(Ledger.path_for(root / '.runtime', ref['id']))
     envelope = ledger.status()
     if (envelope['policy_sha256'], envelope['lineage_key']) != (
             ref['policy_sha256'], profile['lineage']['key']) or envelope['revoked'] or envelope['expired']:
@@ -246,13 +278,21 @@ def _broker(profile, route, config, directory):
     rates = model['cost']
     price = Price(*(Decimal(str(rates[key])) for key in ('input', 'output', 'cacheWrite', 'cacheRead')))
     provider, key_name, upstream, routing = player_provider_spec(model)
-    player = ProviderRoute('player', provider, upstream, credential(key_name),
+    secret = credential
+    if loopback_origin(upstream_override) is not None:
+        if config is not None and config['upstream'] != upstream_override:
+            raise ValueError('Curator upstream differs from the loopback upstream override')
+        secret = _no_credential
+        upstream, key = upstream_override, STAND_IN_KEY
+    else:
+        key = credential(key_name)
+    player = ProviderRoute('player', provider, upstream, key,
                            {model['id']: price}, routing=routing, max_output_tokens=model['maxTokens'],
                            absolute_timeout=route['request_timeout_seconds'])
     routes = {'player': player}
     if config is not None:
         from tools.curator_host.live_runner import broker_routes
-        routes.update(broker_routes(config, credential))
+        routes.update(broker_routes(config, secret))
     broker = SpendBroker(ledger, routes)
     broker.start()
     caps = {}
@@ -429,20 +469,66 @@ def run_supervised(directory: Path, **options) -> dict:
         return _supervise(directory, **options)
 
 
+def _probe_json(port: int, path: str, timeout: float) -> dict | None:
+    """One bounded loopback GET; any failure is "not ready yet"."""
+    connection = HTTPConnection('127.0.0.1', port, timeout=timeout)
+    try:
+        connection.request('GET', path)
+        response = connection.getresponse()
+        data = response.read(PROBE_LIMIT + 1)
+        if response.status != 200 or len(data) > PROBE_LIMIT:
+            return None
+        value = json.loads(data)
+        return value if type(value) is dict else None
+    except (OSError, HTTPException, ValueError):
+        return None
+    finally:
+        connection.close()
+
+
+def _runner_polled(directory: Path, session: str) -> bool:
+    """The curator runner is live for this session and has recorded one successful store read."""
+    try:
+        status = read_json(directory / 'status.json', 1048576)
+        polls = directory / 'polls.jsonl'
+        if polls.is_symlink() or not polls.is_file() or polls.stat().st_size > PROBE_LIMIT:
+            return False
+        rows = polls.read_bytes().splitlines()
+    except (OSError, ValueError):
+        return False
+    if (type(status) is not dict or status.get('schema') != CURATOR_RUNNER_STATUS
+            or status.get('session') != session or status.get('state') in ('stopped', 'ended')):
+        return False
+    for line in rows:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if type(row) is dict and row.get('schema') == CURATOR_RUNNER_POLL and row.get('outcome') == 'read':
+            return True
+    return False
+
+
 def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Popen,
                    clock=time, viewer_port: Callable[[], int] = free_loopback_port, curator_results=(),
-                   curator_sessions=(), curator_drafts=(), curator_runner: Path | None = None) -> dict:
+                   curator_sessions=(), curator_drafts=(), curator_runner: Path | None = None,
+                   root: Path | None = None, upstream_override: str | None = None,
+                   readiness_timeout_seconds: float = READINESS_TIMEOUT_SECONDS,
+                   readiness_poll_seconds: float = READINESS_POLL_SECONDS) -> dict:
     directory = directory.resolve(strict=True)
-    profile, route, _ = preflight(directory)
-    lineage = Lineage(ROOT / '.runtime', profile['lineage']['key'])
-    settings = read_lineage_config(profile)
+    root = ROOT if root is None else root.resolve(strict=True)
+    runtime = root / '.runtime'
+    loopback_origin(upstream_override)
+    profile, route, _ = preflight(directory, root=root)
+    lineage = Lineage(runtime, profile['lineage']['key'])
+    settings = read_lineage_config(profile, root=root)
     config = None
     if settings['curator'] is not None:
         from tools.curator_host.live_runner import read_config
         config_path = directory / 'curator-runner-config.json'
         if curator_runner is not None and file_sha256(curator_runner) != file_sha256(config_path):
             raise ValueError('Selected curator runner differs from the frozen configuration')
-        config = read_config(config_path, ROOT / '.runtime')
+        config = read_config(config_path, runtime)
         state = Repository(config['knowledge_root'], 'cdda').state
         if not any(value.startswith('live=') for value in curator_drafts):
             curator_drafts = (*curator_drafts, f'live={state}')
@@ -502,19 +588,39 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
         with (directory / f'{name}-stdout.txt').open('xb') as output, (directory / f'{name}-stderr.txt').open('xb') as errors:
             return popen(argv, cwd=ROOT, env=env | (extra or {}), stdout=output, stderr=errors, start_new_session=True)
 
-    def auxiliary(name, argv, extra=None):
-        try:
-            return launch(name, argv, extra)
-        except OSError as exc:
-            print(f'campaign_supervision: {name} could not start: {type(exc).__name__}', file=sys.stderr)
-            return None
-
     receipt = None
     reason = None
+    admission_file = directory / 'private' / ADMISSION_RELEASE_FILE
+    admission_token = secrets.token_hex(32)
+    deadline = None
+
+    def ready(description, probe, owned):
+        """Wait for one readiness probe under the shared pre-admission deadline; False if Pause won."""
+        while True:
+            if interrupted.is_set():
+                arbiter.request(UNSPECIFIED)
+            if arbiter.paused.is_set() or teardown_started.is_set():
+                return False
+            for name, handle in owned:
+                if handle is None or handle.poll() is not None:
+                    raise PreAdmissionFailure(f'{name} exited before readiness ({description})')
+            if probe():
+                return True
+            if clock.monotonic() >= deadline:
+                raise PreAdmissionFailure(f'Pre-admission readiness timed out ({description})')
+            teardown_started.wait(readiness_poll_seconds)
+
+    def viewer_ready():
+        value = _probe_json(gateway.server_port, '/api/view/runs', readiness_poll_seconds + 1)
+        return value is not None and value.get('schema') == SPECTATOR_VIEW
+
+    def custodian_ready():
+        value = _probe_json(gateway.server_port, '/api/status', readiness_poll_seconds + 1)
+        return value is not None and (value.get('schema'), value.get('session')) == (COMPUTER_STATUS, profile['session'])
+
     try:
-        broker, caps, expires = _broker(profile, route, config, directory)
-        atomic_sidecar(sleep_capability, (caps['sleep'] + '\n').encode())
-        sleep_published = True
+        broker, caps, expires = _broker(profile, route, config, directory, root=root,
+                                        upstream_override=upstream_override)
         gateway = watch_gateway(directory, profile['session'], profile['source_commit'], profile['port'],
                                 arbiter.request, viewer_port=port)
         gateway_thread = threading.Thread(target=gateway.serve_forever, name='campaign-watch', daemon=True)
@@ -523,29 +629,41 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
         print(f'Campaign spectator: {url}/', flush=True)
         if config is not None:
             (directory / RUNNER_DIRECTORY).mkdir(mode=0o700, exist_ok=True)
-        if not arbiter.paused.is_set():
+        # Pre-admission readiness (ADR 008 governs only after release): one bounded deadline before Actor 1.
+        deadline = clock.monotonic() + readiness_timeout_seconds
+        viewer = launch('viewer', [sys.executable, '-m', 'harness.viewer', '--run', str(directory),
+            '--root', str(runtime / 'evaluations'), '--port', str(port), '--host', '127.0.0.1',
+            *(['--runs', str(runs)] if runs is not None else []),
+            *[arg for value in curator_results for arg in ('--curator-results', value)],
+            *[arg for value in curator_sessions for arg in ('--curator-sessions', value)],
+            *[arg for value in curator_drafts for arg in ('--curator-drafts', value)],
+            '--sleep-consolidation', str(lineage.path / 'sleep' / profile['session'] / 'sleep-summary.json'),
+            *(['--curator-runner-status', str(directory / RUNNER_DIRECTORY / 'status.json')] if config else [])])
+        released = ready('viewer', viewer_ready, [('Viewer', viewer)])
+        if released:
             child = launch('custodian', [sys.executable, '-m', 'tools.campaign_run', '--run', str(directory)],
                 dict(ENACTIVE_CAMPAIGN_CAPABILITIES=json.dumps({k: caps[k] for k in ('player', 'reflection') if k in caps}),
-                     ENACTIVE_PAUSE_URL=url + '/api/pause', ENACTIVE_FENCE_TOKEN=token))
-        if arbiter.paused.is_set():
-            _terminate(child)
-        else:
-            viewer = auxiliary('viewer', [sys.executable, '-m', 'harness.viewer', '--run', str(directory),
-                '--root', str(ROOT / '.runtime' / 'evaluations'), '--port', str(port), '--host', '127.0.0.1',
-                *(['--runs', str(runs)] if runs is not None else []),
-                *[arg for value in curator_results for arg in ('--curator-results', value)],
-                *[arg for value in curator_sessions for arg in ('--curator-sessions', value)],
-                *[arg for value in curator_drafts for arg in ('--curator-drafts', value)],
-                '--sleep-consolidation', str(lineage.path / 'sleep' / profile['session'] / 'sleep-summary.json'),
-                *(['--curator-runner-status', str(directory / RUNNER_DIRECTORY / 'status.json')] if config else [])])
-            if config and not arbiter.paused.is_set():
-                runner = auxiliary('curator-runner', [sys.executable, '-m', 'tools.curator_host.live_runner',
-                    '--run', str(directory), '--directory', str(directory / RUNNER_DIRECTORY),
-                    '--config', str(config_path), '--session', profile['session']],
-                    dict(ENACTIVE_CURATOR_BROKER_URL=caps['curator'],
-                         ENACTIVE_CURATOR_DEFAULT_BROKER_URL=caps.get('curator_default', '')))
-            if Path('/usr/bin/caffeinate').is_file() and not arbiter.paused.is_set():
+                     ENACTIVE_PAUSE_URL=url + '/api/pause', ENACTIVE_FENCE_TOKEN=token,
+                     ENACTIVE_ADMISSION_RELEASE_FILE=str(admission_file),
+                     ENACTIVE_ADMISSION_RELEASE_TOKEN=admission_token))
+            released = ready('custodian status', custodian_ready, [('Custodian', child), ('Viewer', viewer)])
+        if released and config is not None:
+            runner = launch('curator-runner', [sys.executable, '-m', 'tools.curator_host.live_runner',
+                '--run', str(directory), '--directory', str(directory / RUNNER_DIRECTORY),
+                '--config', str(config_path), '--session', profile['session'], '--runtime-root', str(runtime)],
+                dict(ENACTIVE_CURATOR_BROKER_URL=caps['curator'],
+                     ENACTIVE_CURATOR_DEFAULT_BROKER_URL=caps.get('curator_default', '')))
+            released = ready('curator store poll',
+                             lambda: _runner_polled(directory / RUNNER_DIRECTORY, profile['session']),
+                             [('Curator runner', runner), ('Custodian', child), ('Viewer', viewer)])
+        if released and not (arbiter.paused.is_set() or teardown_started.is_set()):
+            atomic_sidecar(admission_file, dict(session=profile['session'], token=admission_token), durable=True)
+            atomic_sidecar(sleep_capability, (caps['sleep'] + '\n').encode())
+            sleep_published = True
+            if Path('/usr/bin/caffeinate').is_file():
                 wake = launch('wake', ['/usr/bin/caffeinate', '-di', '-w', str(child.pid)])
+        else:
+            _terminate(child)
         finish_triggered = False
         while child is not None and child.poll() is None and not teardown_started.wait(.1):
             if interrupted.is_set():
@@ -647,6 +765,7 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
                 signal.signal(sig, handler)
             if sleep_published:
                 sleep_capability.unlink(missing_ok=True)
+            admission_file.unlink(missing_ok=True)
             for handle in (wake, viewer):
                 _reap(handle, grace=0)
 
