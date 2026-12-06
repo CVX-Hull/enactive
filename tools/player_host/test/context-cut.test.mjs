@@ -908,7 +908,7 @@ test('uncovered best-effort retains the largest fitting reducing prefix even whe
   t.after(() => rm(dir, {recursive:true, force:true}));
   const actor = join(dir, 'actors', 'actor-1'), list = join(actor, 'knowledge-updates.jsonl');
   await mkdir(actor, {recursive:true});
-  const configuration = {...route(), context_cut:{high_mark:2_890, low_mark:1, min_free:1}, max_context_images:3, context_image_block:3};
+  const configuration = {...route(), context_cut:{high_mark:2_930, low_mark:1, min_free:1}, max_context_images:3, context_image_block:3};
   let calls = 0;
   t.mock.method(McpClient.prototype, 'connect', async () => {});
   t.mock.method(McpClient.prototype, 'close', async () => {});
@@ -943,9 +943,9 @@ test('uncovered best-effort retains the largest fitting reducing prefix even whe
 test('covered hard-fit rescue evaluates k < min_free even when coveredNormal is armed with eligible >= min_free', async t => {
   // Exact B1 condition: coveredNormal is armed (eligible = 2 >= min_free = 2), uncut exceeds hardLimit,
   // k=2 restores omitted images and STILL exceeds hardLimit, while k=1 fits strictly below hardLimit!
-  const smallModel = {...model, contextWindow:6_220, maxTokens:1_000}; // Includes the lifecycle tool schemas.
+  const smallModel = {...model, contextWindow:6_300, maxTokens:1_000}; // Includes the lifecycle tool schemas.
   const hardLimit = smallModel.contextWindow - smallModel.maxTokens;
-  const contextCut = {high_mark:2_950, low_mark:1, min_free:2};
+  const contextCut = {high_mark:2_990, low_mark:1, min_free:2};
   const {result, events} = await play(t, async (n, {publish}) => {
     if (n === 4) await publish(publication(2));
     if (n === 5) return reply();

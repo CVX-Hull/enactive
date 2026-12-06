@@ -265,7 +265,7 @@ the same limits and may not itself be a symlink; its directories are the operato
   and `rescue`). The latest cut includes the four result and count fields listed in
   [Story feed](#story-feed). `tail_notices.count` counts notice events and `by_kind`
   counts each recorded occurrence of `context-capacity`,
-  `spend-limit` and `orderly_stop`, including repeated kinds in one event. Traces without reserve or
+  `orderly_stop`, including repeated kinds in one event. Traces without reserve or
   tail-notice events have zero counts.
   `token_summary` has the latest, median (`p50_prompt_tokens`) and largest prompt of the
   player's own requests. `cache_hit_share` covers every response with usage.

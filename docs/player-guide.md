@@ -170,7 +170,7 @@ removed frames' source IDs and recent intents. Use `player_source` to re-read an
 needed trimmed or pixel-omitted frame, or check the current screen and knowledge tools.
 
 A context-capacity notice warns that this actor is running out of room. If a successor
-may be available, call `player_handoff` to continue with fresh context. Finish if the
+may be available and no orderly stop is active, call `player_handoff` to continue with fresh context. Finish if the
 handoff reports no successor, your task is complete, or you cannot continue. The host presents the
 latest Board with its editable revisions in lifecycle notices.
 

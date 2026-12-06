@@ -24,7 +24,7 @@ const identity = value => typeof value === 'string' && /^[a-f0-9]{32}$/.test(val
 export const validActorId = value => typeof value === 'string' && /^actor-[1-9][0-9]*$/.test(value)
   && Number.isSafeInteger(Number(value.slice(6)));
 // The one authoritative orderly-stop obligation; the control message, tail notice, refusals and player_finish derive from it.
-const STOP_OBLIGATION = 'Follow your frozen assignment\'s ending actions when authority and time permit, then finish with player_finish using disposition external_stop_complete and the control_id. Ordinary tools remain available unless another active gate bars them, such as an uncertain input awaiting computer_result. No new handoff is admitted. This control does not certify game persistence or native exit.';
+const STOP_OBLIGATION = 'Follow your frozen assignment\'s ending actions when authority and time permit, then call player_finish with disposition external_stop_complete and the control_id. Ordinary tools stay available unless another active gate bars them. No new handoff is admitted. This never certifies persistence or exit.';
 const STOP_TEXT = `Automation control: orderly stop requested. ${STOP_OBLIGATION}`;
 const STOP_REFUSAL = `Undelivered: the accepted automation stop supersedes this unsent call, and other unsent calls from the same batch may be refused too. ${STOP_OBLIGATION}`;
 const BOARD_EDIT_GUIDANCE = 'Split goals and order subgoals with after, mark verified dead ends blocked with stop_when and recheck_when, and pin earned state_key (existence/value) or fact_id refs on active nodes.';
@@ -1503,7 +1503,7 @@ export async function runHost(options) {
       }};
     });
     tools.push({name:'player_finish', label:'player_finish',
-      description:`End automation when the task is complete, cannot continue, or an accepted stop is complete (echo its control_id). Confirm or edit the displayed Strategic Board. Summary becomes the situation. A finish claim does not verify game persistence or native exit. ${BOARD_EDIT_GUIDANCE}`,
+      description:`End automation when complete, unable to continue, or on accepted stop: ${STOP_OBLIGATION} Confirm/edit the displayed Board; summary becomes situation. ${BOARD_EDIT_GUIDANCE}`,
       parameters:Type.Unsafe(workingStateSchema('finish_arguments')),
       async execute(toolCallId, args) {
         fenceReflection('fenced', false);
@@ -1773,9 +1773,9 @@ export async function runHost(options) {
       const lines = [], kinds = [];
       const room = Math.max(0, model.contextWindow - model.maxTokens - tokens);
       const wrapUp = control
-        ? 'The accepted stop ends this session. Finish up with player_finish.'
+        ? STOP_OBLIGATION
         : mcp.enabled_tools.includes('player_handoff')
-          ? 'Use player_handoff to continue with fresh context. Use player_finish if play is complete or you cannot continue.'
+          ? 'Use player_handoff to continue with fresh context while no orderly stop is active. Use player_finish if play is complete or you cannot continue.'
           : 'Use player_finish, reporting where play stands.';
       const add = (kind, step, wording) => {
         if (step <= (steps[kind] ?? 0)) return;
