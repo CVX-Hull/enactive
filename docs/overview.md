@@ -18,8 +18,10 @@ finish-up (`finish-up-request/1`) asks the deciding player to wrap up. Clean-sto
 lineage's atomic-CAS head under `.runtime/lineages/<key>/` (`lineage-head/2` beside its
 `lineage-config/1`) and prints the proposed lineage binding for packaging a fresh run (with
 verified checkpoint bytes, published knowledge, pinned operational notes and a receipt-bound
-Strategic Board); at launch the supervisor acquires the exclusive two-phase launch claim and
-draws on one rolling spend envelope in `.runtime/spend-authorizations/<id>/ledger.sqlite3`
+Strategic Board); at launch the supervisor acquires the exclusive two-phase launch claim,
+runs a bounded pre-admission readiness handshake for the viewer, custodian and any configured
+curator before releasing Actor 1 and opening broker dispatch (keeping ADR 008 mid-run isolation
+once admitted), and draws on one rolling spend envelope in `.runtime/spend-authorizations/<id>/ledger.sqlite3`
 (`spend-authorization/2`, settled by the supervisor-owned spend broker with no per-admission
 slices or background sub-caps).
 [Pause and timeout](operations/pause-timeout.md) ·

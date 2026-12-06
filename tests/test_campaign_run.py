@@ -266,8 +266,12 @@ def custodian(tmp_path, monkeypatch, *, operations=None, last_actor='actor-1024'
     serve = Mock(return_value=(Mock(), Mock()))
     for key, value in dict(OwnedTarget=target_factory, ComputerRuntime=Runtime, Application=Mock(), run_hosts=hosts, serve=serve).items():
         monkeypatch.setattr(campaign_run, key, value)
+    release = directory / 'private' / 'admission-release.json'
+    release.parent.mkdir(parents=True, exist_ok=True)
+    release.write_text(json.dumps(dict(session=SESSION, token='release-token')))
     receipt = campaign_run.run_campaign(directory, capabilities=CAPS, fence_token='fence',
-                                        supervisor_pause_url='http://127.0.0.1:12345/api/pause')
+                                        supervisor_pause_url='http://127.0.0.1:12345/api/pause',
+                                        admission_release_file=release, admission_release_token='release-token')
     assert {k: serve.call_args.kwargs[k] for k in ('fence_token', 'supervisor_pause_url')} == dict(
         fence_token='fence', supervisor_pause_url='http://127.0.0.1:12345/api/pause')
     assert receipt == json.loads((directory / 'receipt.json').read_bytes())
@@ -303,6 +307,15 @@ def test_admission_waits_for_the_exact_release_and_yields_to_a_stop(tmp_path):
         campaign_run._await_admission(path, SESSION, 't', stopped)
     path.write_text(json.dumps(dict(session=SESSION, token='t')))
     campaign_run._await_admission(path, SESSION, 't', threading.Event())
+
+
+def test_supervised_custodian_requires_admission_release_credentials(tmp_path, monkeypatch):
+    directory, profile = package(tmp_path)
+    monkeypatch.setattr(campaign_run, 'preflight', lambda *_, **__: (profile, json.loads((directory / 'route.json').read_bytes()), {}))
+    monkeypatch.setattr(campaign_run, 'read_lineage_config', lambda *_, **__: Lineage(tmp_path / '.runtime', profile['lineage']['key']).read_config())
+    with pytest.raises(ValueError, match='admission release'):
+        campaign_run.run_campaign(directory, capabilities=CAPS, fence_token='fence',
+                                  supervisor_pause_url='http://127.0.0.1:12345/api/pause', root=tmp_path)
 
 
 def planned(directory, receipt):

@@ -65,10 +65,12 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), Handler).serve_forever()
 """
-# Prepended to a custodian double: serve `computer-status/3`, then hold until the supervisor's release.
+# Prepended to a custodian double: publish `ready.json` and serve `computer-status/3`, then hold until release.
 CUSTODIAN_READY = """import json, os, pathlib, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 _session = os.environ['FIXTURE_SESSION']
+_port = int(os.environ['FIXTURE_PORT'])
+_run = pathlib.Path(os.environ['FIXTURE_RUN'])
 _release = pathlib.Path(os.environ['ENACTIVE_ADMISSION_RELEASE_FILE'])
 _expected = dict(session=_session, token=os.environ['ENACTIVE_ADMISSION_RELEASE_TOKEN'])
 class _Status(BaseHTTPRequestHandler):
@@ -82,15 +84,19 @@ class _Status(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 if os.environ.get('FIXTURE_STATUS', '1') == '1':
-    _server = ThreadingHTTPServer(('127.0.0.1', int(os.environ['FIXTURE_PORT'])), _Status)
+    _server = ThreadingHTTPServer(('127.0.0.1', _port), _Status)
     threading.Thread(target=_server.serve_forever, daemon=True).start()
+    if os.environ.get('FIXTURE_READY_MARKER', '1') == '1':
+        (_run / 'ready.json').write_text(json.dumps(dict(schema='computer-ready/2', session=_session,
+                                                         viewer_url=f'http://127.0.0.1:{_port}/')))
 while not (_release.is_file() and json.loads(_release.read_bytes()) == _expected):
     time.sleep(.01)
 pathlib.Path(os.environ['FIXTURE_RELEASED']).touch()
 """
-RUNNER_POLLED = """import json, pathlib, sys
+RUNNER_POLLED = """import json, pathlib, sys, time
 _state = pathlib.Path(sys.argv[1]) / 'curator-runner'
-(_state / 'polls.jsonl').write_text(json.dumps(dict(schema='curator-runner-poll/2', outcome='read')) + '\\n')
+(_state / 'polls.jsonl').write_text(json.dumps(dict(schema='curator-runner-poll/2', outcome='read',
+                                                    began_wall=time.time())) + '\\n')
 (_state / 'status.json').write_text(json.dumps(dict(schema='curator-runner-status/3', session=sys.argv[2],
                                                     state='polling')))
 """
@@ -100,9 +106,11 @@ def viewer_double(argv, kwargs, code=VIEWER_DOUBLE):
     return subprocess.Popen([sys.executable, '-c', code, argv[argv.index('--port') + 1]], **kwargs)
 
 
-def custodian_double(run, profile, code, args, kwargs, *, status=True):
+def custodian_double(run, profile, code, args, kwargs, *, status=True, ready_marker=True):
     env = kwargs['env'] | dict(FIXTURE_PORT=str(profile['port']), FIXTURE_SESSION=profile['session'],
-                               FIXTURE_STATUS='1' if status else '0', FIXTURE_RELEASED=str(run / 'released'))
+                               FIXTURE_RUN=str(run), FIXTURE_STATUS='1' if status else '0',
+                               FIXTURE_READY_MARKER='1' if ready_marker else '0',
+                               FIXTURE_RELEASED=str(run / 'released'))
     return subprocess.Popen([sys.executable, '-c', CUSTODIAN_READY + code, *args], **dict(kwargs, env=env))
 
 
@@ -140,7 +148,8 @@ def test_credential_uses_environment_and_never_prints_the_key(tmp_path):
 
 @pytest.mark.parametrize('origin', [
     'https://127.0.0.1:9', 'http://localhost:9', 'http://127.0.0.1', 'http://127.0.0.1:9/', 'http://127.0.0.1:9/api',
-    'http://127.0.0.1:9?x=1', 'http://127.0.0.1:9#f', 'http://user@127.0.0.1:9', 'http://127.0.0.2:9',
+    'http://127.0.0.1:9?x=1', 'http://127.0.0.1:9?', 'http://127.0.0.1:9#f', 'http://127.0.0.1:9#',
+    'HTTP://127.0.0.1:9', 'http://127.0.0.1:9\n', 'http://user@127.0.0.1:9', 'http://127.0.0.2:9',
     'http://127.0.0.1:99999', 'https://openrouter.ai', 7,
 ])
 def test_upstream_override_accepts_only_an_exact_loopback_origin(origin):
@@ -370,10 +379,8 @@ def test_supervision_reaps_before_paused_terminal_and_binds_the_final_receipt(tm
         receipt |= dict(driver_ref=dict(ref='driver.json', sha256=file_sha256(driver), actor_count=0),
                         save_evidence_ref=dict(ref=save.name, sha256=file_sha256(save)),
                         spend=dict(reported_usd='0', observed_attempts=0, unreported_attempts=0, complete=True))
-        (run / 'curator-runner').mkdir()
-        atomic_sidecar(run / 'curator-runner' / 'drain-request.json',
-            dict(schema='curator-drain-request/2', session=SESSION, settled_through=0,
-                 last_operation=None, drain_deadline_wall=time.time() + 8))
+    drain_payload = json.dumps(dict(schema='curator-drain-request/2', session=SESSION, settled_through=0,
+                                    last_operation=None, drain_deadline_wall=time.time() + 8)) if clean else ''
 
     supervised(run, profile, lineage, broker, caps, monkeypatch, tmp_path)
     real_gateway = guard.watch_gateway
@@ -391,13 +398,15 @@ def test_supervision_reaps_before_paused_terminal_and_binds_the_final_receipt(tm
         raise OSError('intentional relay failure')
 
     child_code = """import os, pathlib, signal, sys, time
-directory, raw, clean, phase = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3] == '1', sys.argv[4]
+directory, raw, clean, phase, drain = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3] == '1', sys.argv[4], sys.argv[5]
 def seal(*_):
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     if phase == 'receiptless':
         raise SystemExit(1)
     (directory / 'sealing').touch()
     time.sleep(.25)
+    if drain and (directory / 'curator-runner').is_dir():
+        (directory / 'curator-runner' / 'drain-request.json').write_text(drain)
     path = directory / 'temp-receipt'
     path.write_text(raw)
     os.replace(path, directory / 'receipt.json')
@@ -430,7 +439,8 @@ time.sleep(float(sys.argv[3]))
             assert '/api/pause' in env['ENACTIVE_PAUSE_URL'] and env['ENACTIVE_FENCE_TOKEN']
             assert (run / 'released').exists() is False
             children['custodian'] = custodian_double(run, profile, child_code,
-                                                     [str(run), json.dumps(receipt), str(int(clean)), phase], kwargs)
+                                                     [str(run), json.dumps(receipt), str(int(clean)), phase, drain_payload],
+                                                     kwargs)
             return children['custodian']
         if 'tools.curator_host.live_runner' in argv:
             assert kwargs['env']['ENACTIVE_CURATOR_BROKER_URL'] == caps['curator']
@@ -473,8 +483,12 @@ time.sleep(float(sys.argv[3]))
         return _pause_http(port, 'loop')
 
     if phase == 'clean-fsync-failure':
-        def fail_directory_sync(_directory):
-            raise OSError('injected directory fsync failure')
+        real_sync = guard.sync_directory
+
+        def fail_directory_sync(target):
+            if Path(target) == run:
+                raise OSError('injected directory fsync failure')
+            return real_sync(target)
 
         monkeypatch.setattr(guard, 'sync_directory', fail_directory_sync)
         with pytest.raises(OSError, match='injected directory fsync failure'):
@@ -792,3 +806,125 @@ while True:
         assert reply.result(5)[0] == 200
     assert terminal['outcome'] == 'paused' and terminal['reason'] == 'other'
     assert not (run / 'private' / 'admission-release.json').exists()
+
+
+def test_default_entry_points_preserve_root_none_into_preflight(tmp_path, monkeypatch):
+    """P1 #1 regression: omitting `root` keeps `root=None` into `preflight` so production checks clean git state."""
+    from tools import campaign_run
+
+    run, profile = package(tmp_path)
+    seen = []
+
+    def spy_preflight(directory, *, root=None):
+        seen.append(root)
+        raise ValueError('stop-after-preflight')
+
+    monkeypatch.setattr(guard, 'preflight', spy_preflight)
+    monkeypatch.setattr(campaign_run, 'preflight', spy_preflight)
+    with pytest.raises(ValueError, match='stop-after-preflight'):
+        guard.run_supervised(run)
+    with pytest.raises(ValueError, match='stop-after-preflight'):
+        campaign_run.run_campaign(run, capabilities=CAPS)
+    assert seen == [None, None]
+
+
+def test_pause_or_signal_at_admission_commit_publishes_neither_file(tmp_path):
+    """P1 #2 regression: PauseArbiter.admit never runs commit_admission when Pause or cancellation won."""
+    directory, _ = _wire_fixture(tmp_path)
+    revoked = Mock()
+    arbiter = guard.PauseArbiter(directory, SESSION, revoked)
+    committed = Mock()
+    assert arbiter.admit(committed, cancelled=lambda: True) is False
+    committed.assert_not_called()
+    assert arbiter.won() is True
+    revoked.assert_called_once()
+
+    dir2 = tmp_path / 'pause-wins'
+    dir2.mkdir()
+    arbiter2 = guard.PauseArbiter(dir2, SESSION, Mock())
+    assert arbiter2.request('loop')[0] == 200
+    committed2 = Mock()
+    assert arbiter2.admit(committed2) is False
+    committed2.assert_not_called()
+
+
+def test_custodian_status_without_ready_marker_never_passes_readiness(tmp_path, monkeypatch):
+    """P2 #3 regression: HTTP /api/status alone without `ready.json` fails pre-admission readiness."""
+    run, profile, lineage, _, _ = _handshake(tmp_path, monkeypatch)
+
+    def spawn(argv, **kwargs):
+        if 'harness.viewer' in argv:
+            return viewer_double(argv, kwargs)
+        if 'tools.campaign_run' in argv:
+            return custodian_double(run, profile, '', [], kwargs, status=True, ready_marker=False)
+        pytest.fail(f'Unexpected launch: {argv}')
+
+    terminal = guard.run_supervised(run, popen=spawn, readiness_timeout_seconds=1.5)
+    assert terminal['outcome'] == 'failed_pre_actor'
+    assert 'custodian status' in terminal['reason']
+    _never_admitted(run)
+
+
+def test_orphaned_native_process_group_is_reaped_when_custodian_crashes_before_cleanup(tmp_path):
+    """P2 #4 regression: a native group recorded in `native-process.json` is reaped even if custodian died hard."""
+    import signal
+
+    run = tmp_path / 'run'
+    run.mkdir()
+    # Spawn through a short-lived parent that exits immediately (reparenting the orphan to PID 1, like a crashed custodian).
+    spawn_orphan = (
+        'import subprocess, sys; '
+        'p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], '
+        'stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True); '
+        'print(p.pid)'
+    )
+    orphan_pid = int(subprocess.check_output([sys.executable, '-c', spawn_orphan], text=True).strip())
+    try:
+        (run / 'native-process.json').write_text(json.dumps(dict(
+            schema='computer-process/1', pid=orphan_pid, pgid=orphan_pid, session=SESSION)))
+        assert group_alive(orphan_pid)
+        guard._reap_orphaned_native(run, SESSION, None)
+        assert not group_alive(orphan_pid)
+    finally:
+        if group_alive(orphan_pid):
+            try:
+                os.killpg(orphan_pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+
+def test_broker_holds_dispatch_until_admitted_and_runner_poll_requires_fresh_timestamp(tmp_path):
+    """P2 #5 regression: broker refuses requests before admission; stale curator polls are ignored."""
+    from tools.curator_host.providers import OPENROUTER
+    from tools.spend_authorization import Ledger
+    from tools.spend_broker import ProviderRoute, SpendBroker
+    from harness.curator.proxy import Price
+    from decimal import Decimal
+
+    runner_dir = tmp_path / 'curator-runner'
+    runner_dir.mkdir()
+    (runner_dir / 'status.json').write_text(json.dumps(dict(
+        schema='curator-runner-status/3', session=SESSION, state='polling')))
+    (runner_dir / 'polls.jsonl').write_text(json.dumps(dict(
+        schema='curator-runner-poll/2', outcome='read', began_wall=100.0)) + '\n')
+    assert guard._runner_polled(runner_dir, SESSION, min_began_wall=200.0) is False
+    assert guard._runner_polled(runner_dir, SESSION, min_began_wall=100.0) is True
+
+    ledger = Ledger.create('test-gate', '1', '0', '2099-01-01T00:00:00Z', path=tmp_path / 'ledger.sqlite3')
+    route = ProviderRoute('router', OPENROUTER, 'http://127.0.0.1:9', 'local-stand-in',
+                          {'m': Price(Decimal(1), Decimal(1), Decimal(1), Decimal(1))})
+    broker = SpendBroker(ledger, route, hold_until_admitted=True)
+    port = broker.start()
+    token = broker.issue_token('curator', SESSION)['token']
+    try:
+        conn = HTTPConnection('127.0.0.1', port, timeout=5)
+        try:
+            conn.request('POST', f'/cap/{token}/api/v1/chat/completions', b'{}', {'Content-Type': 'application/json'})
+            resp = conn.getresponse()
+            body = json.loads(resp.read())
+            assert resp.status == 403 and body['error']['code'] == 'admission-pending'
+        finally:
+            conn.close()
+        assert ledger.status()['holds'] == []
+    finally:
+        broker.shutdown()

@@ -280,8 +280,12 @@ class DevToolTests(unittest.TestCase):
                     if lane == "adapter":
                         self.assertEqual(executed, [adapter])
                     elif lane == "browser":
-                        self.assertCountEqual(executed, [["/fixture/node", f"tests/{suite}.cjs"]
-                                                         for suite in ci.BROWSER_SUITES])
+                        expected_browser = [["/fixture/node", f"tests/{suite}.cjs"] for suite in ci.BROWSER_SUITES]
+                        if profile == "full":
+                            expected_browser.append(
+                                [sys.executable, "-m", "pytest", "-q", "tests/test_live_path_dress_rehearsal.py"]
+                            )
+                        self.assertCountEqual(executed, expected_browser)
                     elif profile in ("editorial", "main"):
                         self.assertEqual(tests, [])
                     else:

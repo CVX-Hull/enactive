@@ -386,12 +386,21 @@ def _lane(profile: str, lane: str, suite: str | None, *, scale: bool, evidence_f
         if node is None:
             raise ValueError("Node.js is required for the browser suites; use an existing/local runtime")
         browser_env = {"PYTHON": sys.executable}
+        rehearsal_cmd = [sys.executable, "-m", "pytest", "-q", "tests/test_live_path_dress_rehearsal.py"]
+        rehearsal_env = {"PYTHON": sys.executable, "ENACTIVE_REQUIRE_BROWSER": "1"}
         if suite:
             run([node, f"tests/{suite}.cjs"], env=browser_env)
             ran = f"browser suite {suite}"
+            if profile == "full" and suite == "test_investigation_session":
+                run(rehearsal_cmd, env=rehearsal_env)
+                ran += " and live-path dress rehearsal (Chromium)"
         else:
-            run_lanes({name: [[node, f"tests/{name}.cjs"]] for name in BROWSER_SUITES}, env=browser_env)
-            ran = "browser suites " + ", ".join(BROWSER_SUITES)
+            lanes_map = {name: [[node, f"tests/{name}.cjs"]] for name in BROWSER_SUITES}
+            if profile == "full":
+                lanes_map["dress_rehearsal"] = [rehearsal_cmd]
+            run_lanes(lanes_map, env=rehearsal_env if profile == "full" else browser_env)
+            ran = "browser suites " + ", ".join(BROWSER_SUITES) + (
+                " and live-path dress rehearsal (Chromium)" if profile == "full" else "")
     return (f"Lane {lane} of the {profile} profile passed: {ran}. Only this lane's part of the profile ran "
             "here; native build and real gameplay were not run.")
 
@@ -482,16 +491,20 @@ def check_contract_literals(root: Path) -> list[str]:
     """Catch duplicated schemas and intercepted responses at the spectator boundary (R-TECH-DEBT)."""
     browser_tests = set((root / 'tests').glob('*.cjs'))
     support_files = set((root / 'tests/fixtures/spectator').glob('*.cjs'))
+    rehearsal_file = root / 'tests/test_live_path_dress_rehearsal.py'
     spectator_suites = {*(root / 'tests' / f'{suite}.cjs' for suite in BROWSER_SUITES), *support_files}
+    if rehearsal_file.is_file():
+        spectator_suites.add(rehearsal_file)
     files = {*browser_tests, *support_files, *(root / 'web/app').glob('*.js'), *(root / 'harness/viewer').rglob('*.py')}
-    current = set(CONTRACTS.values())
     errors = []
+    for path in sorted(spectator_suites):
+        raw = path.read_text(encoding='utf-8')
+        for number, line in enumerate(raw.splitlines(), start=1):
+            if 'setRequestInterception' in line:
+                errors.append(f'{path.relative_to(root)}:{number}: browser interception is forbidden. Use real stack inputs.')
+    current = set(CONTRACTS.values())
     for path in sorted(files - {root / GENERATED_PATH}):
         raw = path.read_text(encoding='utf-8')
-        if path in spectator_suites:
-            for number, line in enumerate(raw.splitlines(), start=1):
-                if 'setRequestInterception' in line:
-                    errors.append(f'{path.relative_to(root)}:{number}: browser interception is forbidden. Use real stack inputs.')
         text = raw if path.suffix == '.py' else _strip_js_comments(raw)
         pattern = _BARE_CONTRACT_PY if path.suffix == '.py' else _BARE_CONTRACT_JS
         for number, line in enumerate(text.splitlines(), start=1):

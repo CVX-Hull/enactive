@@ -21,9 +21,10 @@ import time
 from urllib.parse import urlsplit
 
 from harness.contracts import (
-    COMPUTER_PAUSE, COMPUTER_STATUS, CURATOR_RUNNER_POLL, CURATOR_RUNNER_STATUS, PLAYER_DRIVER, SPECTATOR_VIEW,
+    COMPUTER_PAUSE, COMPUTER_READY, COMPUTER_STATUS, CURATOR_RUNNER_POLL, CURATOR_RUNNER_STATUS, PLAYER_DRIVER,
+    SPECTATOR_VIEW,
 )
-from harness.computer.launch import close_group
+from harness.computer.launch import close_group, group_alive
 from harness.computer.protocol import read_json
 from harness.curator.proxy import Price
 from harness.curator.knowledge import Repository
@@ -61,7 +62,7 @@ class PreAdmissionFailure(Exception):
 
 
 def loopback_origin(value: str | None) -> str | None:
-    """Accept only None or an exact `http://127.0.0.1:<port>` origin, as the curator runner does."""
+    """Accept only None or an exact canonical `http://127.0.0.1:<port>` origin."""
     if value is None:
         return None
     parts = urlsplit(value) if type(value) is str else None
@@ -69,8 +70,7 @@ def loopback_origin(value: str | None) -> str | None:
         port = parts.port if parts is not None else None
     except ValueError:
         port = None
-    if (parts is None or parts.scheme != 'http' or parts.hostname != '127.0.0.1' or not port
-            or parts.netloc != f'127.0.0.1:{port}' or parts.path or parts.query or parts.fragment):
+    if parts is None or not port or value != f'http://127.0.0.1:{port}':
         raise ValueError('Upstream override must be an exact http://127.0.0.1:<port> origin')
     return value
 
@@ -177,6 +177,31 @@ class PauseArbiter:
         with self._arbiter_lock:
             return self.state == State.PAUSE_WON
 
+    def admit(self, commit_admission: Callable[[], None], *, cancelled: Callable[[], bool] | None = None,
+              check_ready: Callable[[], None] | None = None) -> bool:
+        """Atomically arbitrate pre-admission release against Emergency Pause and cancellation."""
+        cancel_won = teardown = False
+        with self._arbiter_lock:
+            if self.state == State.OPEN and cancelled is not None and cancelled():
+                self.state = State.PAUSE_WON
+                self.reason = UNSPECIFIED
+                cancel_won = True
+                if not self._teardown_started:
+                    self._teardown_started = teardown = True
+            elif self.state != State.OPEN:
+                return False
+            else:
+                if check_ready is not None:
+                    check_ready()
+                commit_admission()
+                return True
+        if teardown:
+            self.teardown()
+        if cancel_won:
+            self.paused.set()
+            threading.Thread(target=self._record_pause, name='pause-marker', daemon=True).start()
+        return False
+
     def publish_clean(self, value: dict, *, cancelled: Callable[[], bool] | None = None) -> bool:
         terminal = self.directory / WATCH_TERMINAL_FILE
         staged = terminal.with_suffix('.json.tmp')
@@ -263,6 +288,36 @@ def _reap(child, *, grace=0) -> None:
         raise ValueError('Owned process group has not been reaped')
 
 
+def _reap_orphaned_native(directory: Path, session: str, receipt: dict | None) -> None:
+    """If the custodian died before closing its native child group, reap the recorded group directly."""
+    if receipt is not None and receipt.get('custody', {}).get('native_absence_verified') is True:
+        return
+    marker = directory / 'native-process.json'
+    if not marker.exists():
+        return
+    record = read_json(marker, 65536)
+    if (type(record) is not dict or record.get('schema') != 'computer-process/1'
+            or record.get('session') != session):
+        return
+    pid, pgid = record.get('pid'), record.get('pgid')
+    if type(pid) is not int or type(pgid) is not int or pgid <= 1 or pgid != pid or not group_alive(pgid):
+        return
+    for sig, wait in ((signal.SIGTERM, 2.0), (signal.SIGKILL, 2.0)):
+        try:
+            os.killpg(pgid, sig)
+        except ProcessLookupError:
+            return
+        except PermissionError:
+            break
+        end = time.monotonic() + wait
+        while time.monotonic() < end:
+            if not group_alive(pgid):
+                return
+            time.sleep(.02)
+    if group_alive(pgid):
+        raise ValueError('Orphaned native process group has not been reaped')
+
+
 def _no_credential(name: str) -> str:
     raise ValueError(f'A loopback upstream override never reads the {name} credential')
 
@@ -293,7 +348,7 @@ def _broker(profile, route, config, directory, *, root: Path = ROOT, upstream_ov
     if config is not None:
         from tools.curator_host.live_runner import broker_routes
         routes.update(broker_routes(config, secret))
-    broker = SpendBroker(ledger, routes)
+    broker = SpendBroker(ledger, routes, hold_until_admitted=True)
     broker.start()
     caps = {}
     for lane, route_name, enabled in (
@@ -486,8 +541,19 @@ def _probe_json(port: int, path: str, timeout: float) -> dict | None:
         connection.close()
 
 
-def _runner_polled(directory: Path, session: str) -> bool:
-    """The curator runner is live for this session and has recorded one successful store read."""
+def _ready_marker(directory: Path, session: str, port: int) -> bool:
+    """The custodian has published a valid bounded `computer-ready/2` marker for this session and port."""
+    try:
+        ready = read_json(directory / 'ready.json', 65536)
+    except (OSError, ValueError):
+        return False
+    return (type(ready) is dict and ready.get('schema') == COMPUTER_READY
+            and ready.get('session') == session
+            and ready.get('viewer_url') == f'http://127.0.0.1:{port}/')
+
+
+def _runner_polled(directory: Path, session: str, *, min_began_wall: float = 0.0) -> bool:
+    """The curator runner is live for this session and has recorded one fresh successful store read."""
     try:
         status = read_json(directory / 'status.json', 1048576)
         polls = directory / 'polls.jsonl'
@@ -504,7 +570,9 @@ def _runner_polled(directory: Path, session: str) -> bool:
             row = json.loads(line)
         except ValueError:
             continue
-        if type(row) is dict and row.get('schema') == CURATOR_RUNNER_POLL and row.get('outcome') == 'read':
+        began = row.get('began_wall') if type(row) is dict else None
+        if (type(row) is dict and row.get('schema') == CURATOR_RUNNER_POLL and row.get('outcome') == 'read'
+                and type(began) in (int, float) and began >= min_began_wall):
             return True
     return False
 
@@ -516,8 +584,8 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
                    readiness_timeout_seconds: float = READINESS_TIMEOUT_SECONDS,
                    readiness_poll_seconds: float = READINESS_POLL_SECONDS) -> dict:
     directory = directory.resolve(strict=True)
-    root = ROOT if root is None else root.resolve(strict=True)
-    runtime = root / '.runtime'
+    effective_root = ROOT if root is None else root.resolve(strict=True)
+    runtime = effective_root / '.runtime'
     loopback_origin(upstream_override)
     profile, route, _ = preflight(directory, root=root)
     lineage = Lineage(runtime, profile['lineage']['key'])
@@ -594,6 +662,13 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
     admission_token = secrets.token_hex(32)
     deadline = None
 
+    def check_owned(description, owned):
+        for name, handle in owned:
+            if handle is None or handle.poll() is not None:
+                raise PreAdmissionFailure(f'{name} exited before readiness ({description})')
+        if clock.monotonic() >= deadline:
+            raise PreAdmissionFailure(f'Pre-admission readiness timed out ({description})')
+
     def ready(description, probe, owned):
         """Wait for one readiness probe under the shared pre-admission deadline; False if Pause won."""
         while True:
@@ -601,25 +676,32 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
                 arbiter.request(UNSPECIFIED)
             if arbiter.paused.is_set() or teardown_started.is_set():
                 return False
-            for name, handle in owned:
-                if handle is None or handle.poll() is not None:
-                    raise PreAdmissionFailure(f'{name} exited before readiness ({description})')
-            if probe():
+            check_owned(description, owned)
+            remaining = max(0.05, min(readiness_poll_seconds + 1, deadline - clock.monotonic()))
+            if probe(remaining):
+                if interrupted.is_set():
+                    arbiter.request(UNSPECIFIED)
+                if arbiter.paused.is_set() or teardown_started.is_set():
+                    return False
+                check_owned(description, owned)
                 return True
             if clock.monotonic() >= deadline:
                 raise PreAdmissionFailure(f'Pre-admission readiness timed out ({description})')
-            teardown_started.wait(readiness_poll_seconds)
+            teardown_started.wait(min(readiness_poll_seconds, max(0.0, deadline - clock.monotonic())))
 
-    def viewer_ready():
-        value = _probe_json(gateway.server_port, '/api/view/runs', readiness_poll_seconds + 1)
+    def viewer_ready(timeout):
+        value = _probe_json(gateway.server_port, '/api/view/runs', timeout)
         return value is not None and value.get('schema') == SPECTATOR_VIEW
 
-    def custodian_ready():
-        value = _probe_json(gateway.server_port, '/api/status', readiness_poll_seconds + 1)
+    def custodian_ready(timeout):
+        if not _ready_marker(directory, profile['session'], profile['port']):
+            return False
+        value = _probe_json(gateway.server_port, '/api/status', timeout)
         return value is not None and (value.get('schema'), value.get('session')) == (COMPUTER_STATUS, profile['session'])
 
+    staged_admission = admission_file.with_suffix('.json.tmp')
     try:
-        broker, caps, expires = _broker(profile, route, config, directory, root=root,
+        broker, caps, expires = _broker(profile, route, config, directory, root=effective_root,
                                         upstream_override=upstream_override)
         gateway = watch_gateway(directory, profile['session'], profile['source_commit'], profile['port'],
                                 arbiter.request, viewer_port=port)
@@ -628,7 +710,7 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
         url = f'http://127.0.0.1:{gateway.server_port}'
         print(f'Campaign spectator: {url}/', flush=True)
         if config is not None:
-            (directory / RUNNER_DIRECTORY).mkdir(mode=0o700, exist_ok=True)
+            (directory / RUNNER_DIRECTORY).mkdir(mode=0o700, exist_ok=False)
         # Pre-admission readiness (ADR 008 governs only after release): one bounded deadline before Actor 1.
         deadline = clock.monotonic() + readiness_timeout_seconds
         viewer = launch('viewer', [sys.executable, '-m', 'harness.viewer', '--run', str(directory),
@@ -648,18 +730,48 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
                      ENACTIVE_ADMISSION_RELEASE_TOKEN=admission_token))
             released = ready('custodian status', custodian_ready, [('Custodian', child), ('Viewer', viewer)])
         if released and config is not None:
+            runner_started = clock.time()
             runner = launch('curator-runner', [sys.executable, '-m', 'tools.curator_host.live_runner',
                 '--run', str(directory), '--directory', str(directory / RUNNER_DIRECTORY),
                 '--config', str(config_path), '--session', profile['session'], '--runtime-root', str(runtime)],
                 dict(ENACTIVE_CURATOR_BROKER_URL=caps['curator'],
                      ENACTIVE_CURATOR_DEFAULT_BROKER_URL=caps.get('curator_default', '')))
             released = ready('curator store poll',
-                             lambda: _runner_polled(directory / RUNNER_DIRECTORY, profile['session']),
+                             lambda _timeout: _runner_polled(directory / RUNNER_DIRECTORY, profile['session'],
+                                                             min_began_wall=runner_started),
                              [('Curator runner', runner), ('Custodian', child), ('Viewer', viewer)])
-        if released and not (arbiter.paused.is_set() or teardown_started.is_set()):
-            atomic_sidecar(admission_file, dict(session=profile['session'], token=admission_token), durable=True)
-            atomic_sidecar(sleep_capability, (caps['sleep'] + '\n').encode())
-            sleep_published = True
+        admitted = False
+        if released:
+            admission_file.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(staged_admission, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            try:
+                with os.fdopen(fd, 'wb') as stream:
+                    stream.write((canonical(dict(session=profile['session'], token=admission_token)) + '\n').encode())
+                    stream.flush()
+                    os.fsync(stream.fileno())
+            except BaseException:
+                staged_admission.unlink(missing_ok=True)
+                raise
+            owned_all = [('Custodian', child), ('Viewer', viewer)] + ([('Curator runner', runner)] if config is not None else [])
+
+            def commit_admission():
+                nonlocal sleep_published
+                os.replace(staged_admission, admission_file)
+                sync_directory(admission_file.parent)
+                if hasattr(broker, 'open_admission'):
+                    broker.open_admission()
+                atomic_sidecar(sleep_capability, (caps['sleep'] + '\n').encode())
+                sleep_published = True
+
+            try:
+                admitted = arbiter.admit(commit_admission, cancelled=interrupted.is_set,
+                                         check_ready=lambda: check_owned('admission release', owned_all))
+            finally:
+                try:
+                    staged_admission.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        if admitted:
             if Path('/usr/bin/caffeinate').is_file():
                 wake = launch('wake', ['/usr/bin/caffeinate', '-di', '-w', str(child.pid)])
         else:
@@ -692,6 +804,7 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
     paused_recorded = False
     try:
         _reap(child, grace=REAP_GRACE_SECONDS)
+        _reap_orphaned_native(directory, profile['session'], _receipt(directory, profile, digest))
         _terminate(runner)
         try:
             _reap(runner, grace=2)
@@ -756,18 +869,29 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
             if arbiter.won() and not paused_recorded:
                 lineage.record_paused_terminal(directory, reason=arbiter.reason)
         finally:
+            cleanup_errors = []
             if gateway is not None:
-                if gateway_thread is not None:
-                    gateway.shutdown()
-                    gateway_thread.join(2)
-                gateway.server_close()
+                try:
+                    if gateway_thread is not None:
+                        gateway.shutdown()
+                        gateway_thread.join(2)
+                    gateway.server_close()
+                except Exception as exc:
+                    cleanup_errors.append(exc)
             for sig, handler in previous.items():
                 signal.signal(sig, handler)
-            if sleep_published:
-                sleep_capability.unlink(missing_ok=True)
-            admission_file.unlink(missing_ok=True)
+            for path in (*([sleep_capability] if sleep_published else []), admission_file, staged_admission):
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError as exc:
+                    cleanup_errors.append(exc)
             for handle in (wake, viewer):
-                _reap(handle, grace=0)
+                try:
+                    _reap(handle, grace=0)
+                except Exception as exc:
+                    cleanup_errors.append(exc)
+            if cleanup_errors:
+                raise cleanup_errors[0]
 
 
 def main(argv=None) -> int:

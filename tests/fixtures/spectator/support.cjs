@@ -58,8 +58,8 @@ async function startFixture() {
   }
 }
 
-async function launch() {
-  return require('puppeteer').launch({headless: true});
+async function launch(options = {}) {
+  return require('puppeteer').launch({headless: true, ...options});
 }
 
 /** Track browser failures and production requests, allowing only deliberately induced viewer outages. */

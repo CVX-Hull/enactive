@@ -141,7 +141,7 @@ def run_campaign(directory: Path, *, capabilities: dict, fence_token: str | None
                  supervisor_pause_url: str | None = None, admission_release_file: Path | None = None,
                  admission_release_token: str | None = None, root: Path | None = None) -> dict:
     directory = directory.resolve(strict=True)
-    root = ROOT if root is None else root.resolve(strict=True)
+    effective_root = ROOT if root is None else root.resolve(strict=True)
     manifest_sha = file_sha256(directory / 'manifest.json')
     profile, route, target = preflight(directory, root=root)
     config = read_lineage_config(profile, root=root)
@@ -150,13 +150,13 @@ def run_campaign(directory: Path, *, capabilities: dict, fence_token: str | None
             or (fence_token is None) != (supervisor_pause_url is None)):
         raise ValueError('Campaign lacks the selected broker or Pause capabilities')
     if ((admission_release_file is None) != (admission_release_token is None)
-            or (admission_release_file is not None and supervisor_pause_url is None)):
-        raise ValueError('Admission release needs its file, token and supervisor together')
+            or (admission_release_file is None) != (supervisor_pause_url is None)):
+        raise ValueError('Supervised campaign requires admission release file and token; standalone takes neither')
     for capability in capabilities.values():
         validate_broker_url(capability)
     if file_sha256(directory / 'manifest.json') != manifest_sha:
         raise ValueError('Manifest changed after preflight')
-    lineage = Lineage(root / '.runtime', profile['lineage']['key'])
+    lineage = Lineage(effective_root / '.runtime', profile['lineage']['key'])
     owner = OwnedTarget(directory, session, target, Path(profile['library']['path']),
                         Path(profile['shared_lock']), storage=profile['storage'])
     runtime = memory = server = server_thread = None
@@ -221,7 +221,7 @@ def run_campaign(directory: Path, *, capabilities: dict, fence_token: str | None
         owner.wait_target()
         if stopped.is_set():
             raise ValueError('Cancelled before actor admission')
-        source_index = SourceIndex.from_file(directory / 'source-index.json', root_dir=root,
+        source_index = SourceIndex.from_file(directory / 'source-index.json', root_dir=effective_root,
             expected_world=profile['labels']['world'], expected_lineage=profile['labels']['lineage'], check_labels=True)
         pins = board_source_pins(board, source_index, Knowledge(directory / 'delivered-knowledge.json').value,
                                  session=session)

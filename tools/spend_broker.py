@@ -325,7 +325,8 @@ class _Shim:
 
 class SpendBroker:
     def __init__(self, ledger: Ledger, routes: dict[str, ProviderRoute] | ProviderRoute, *,
-                 host: str = '127.0.0.1', port: int = 0, instance_id: str | None = None, max_events: int = 2000):
+                 host: str = '127.0.0.1', port: int = 0, instance_id: str | None = None, max_events: int = 2000,
+                 hold_until_admitted: bool = False):
         if isinstance(routes, ProviderRoute):
             routes = {routes.name: routes}
         if not routes:
@@ -337,6 +338,9 @@ class SpendBroker:
         self.instance_id = instance_id or 'broker-' + secrets.token_hex(8)
         self.events: deque[dict] = deque(maxlen=max_events)
         self._tokens: dict[str, _Capability] = {}
+        self._admitted = threading.Event()
+        if not hold_until_admitted:
+            self._admitted.set()
         self._revoked = False
         self._revoked_tokens: set[str] = set()
         self._revoke_lock = threading.Lock()
@@ -430,6 +434,10 @@ class SpendBroker:
             for handle in self._active_upstreams:
                 self._cancel(handle)
 
+    def open_admission(self) -> None:
+        """Allow capability requests to proceed once pre-admission readiness has committed."""
+        self._admitted.set()
+
     def _is_revoked(self, token: str) -> bool:
         return self._revoked or token in self._revoked_tokens
 
@@ -446,6 +454,8 @@ class SpendBroker:
             return refuse(401, 'unknown-capability', 'Unknown broker capability')
         if self._is_revoked(capability.token):
             return refuse(402, 'broker-revoked', 'This broker capability is revoked')
+        if not self._admitted.is_set():
+            return refuse(403, 'admission-pending', 'Broker dispatch is closed until admission is released')
         route = self.routes[capability.route]
         deadline = start + route.absolute_timeout
         path = match.group(2)

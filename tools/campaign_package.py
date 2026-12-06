@@ -51,7 +51,7 @@ def labels(value) -> None:
             raise ControlError('World and lineage labels must be bounded printable text')
 
 
-def local_file(value: str, root: Path | None = None) -> Path:
+def local_file(value: str, *, root: Path | None = None) -> Path:
     """A canonical regular file under the selected project root."""
     root = ROOT if root is None else root
     path=Path(value)
@@ -156,7 +156,7 @@ def _preflight(directory: Path, *, root: Path | None = None) -> tuple[dict, dict
         raise ControlError('Select a fresh explicit project-local computer session package')
     if directory.name == 'run' or PACKAGE_NAME.fullmatch(directory.name) is None:
         raise ControlError('Package directory name must be a bounded identifier ([A-Za-z0-9][A-Za-z0-9._-]{0,79}) and not "run"')
-    manifest = local_file(str(directory/'manifest.json'), base)
+    manifest = local_file(str(directory/'manifest.json'), root=base)
     manifest_limit = 1048576
     with manifest.open('rb') as stream:
         manifest_bytes = stream.read(manifest_limit + 1)
@@ -185,7 +185,7 @@ def _preflight(directory: Path, *, root: Path | None = None) -> tuple[dict, dict
         raise ControlError('Campaign requires its exact inspected clean source checkpoint')
     if set(profile['files'])!=FILES:raise ControlError('Freeze every selected driver input')
     for name,sha in profile['files'].items():
-        path=local_file(str(directory/name), base)
+        path=local_file(str(directory/name), root=base)
         if ((name not in ('delivered-knowledge.json', 'working-state.json') and path.stat().st_size > 1048576)
                 or file_sha256(path) != sha):
             raise ControlError('Frozen driver input differs')
@@ -210,8 +210,8 @@ def _preflight(directory: Path, *, root: Path | None = None) -> tuple[dict, dict
     except (OSError, ValueError, RecursionError, SourceIndexError) as exc:
         raise ControlError(f'Invalid frozen source index or working state: {exc}') from exc
     closed(profile['private_files'],{'knowledge-full.json','units.json'})
-    full_bytes = local_file(str(directory/'private/knowledge-full.json'), base).read_bytes()
-    units_path = local_file(str(directory/'private/units.json'), base)
+    full_bytes = local_file(str(directory/'private/knowledge-full.json'), root=base).read_bytes()
+    units_path = local_file(str(directory/'private/units.json'), root=base)
     if (sha256(full_bytes).hexdigest() != profile['private_files']['knowledge-full.json']
             or file_sha256(units_path) != profile['private_files']['units.json']):
         raise ControlError('Frozen private knowledge differs')
@@ -247,7 +247,7 @@ def _preflight(directory: Path, *, root: Path | None = None) -> tuple[dict, dict
             raise ControlError('Study draw requires an experiment_overlay binding')
     for name in ('native','library'):
         closed(profile[name],{'path','sha256'})
-        if file_sha256(local_file(profile[name]['path'], base))!=profile[name]['sha256']:
+        if file_sha256(local_file(profile[name]['path'], root=base))!=profile[name]['sha256']:
             raise ControlError('Frozen target/adapter bytes differ')
     initial=profile['initial_files']
     if type(initial) is not dict or not 1<=len(initial)<=16:raise ControlError('Freeze bounded initial target files')
@@ -263,7 +263,7 @@ def _preflight(directory: Path, *, root: Path | None = None) -> tuple[dict, dict
                 or not math.isfinite(duration) or not 0 < duration <= 1800):
             raise ControlError('Curator runner or drain bound differs from the frozen lineage configuration')
     for name,sha in initial.items():
-        if file_sha256(local_file(name, base))!=sha:raise ControlError('Initial target configuration differs')
+        if file_sha256(local_file(name, root=base))!=sha:raise ControlError('Initial target configuration differs')
     if any((directory/name).exists() for name in ('started.json','session.sqlite3','native-process.json','actors','contexts')):
         raise ControlError('Selected package has prior/partial application; never reopen it')
     lock=Path(profile['shared_lock']);player=Path(profile['player_store'])

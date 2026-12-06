@@ -4,21 +4,20 @@ from __future__ import annotations
 from contextlib import contextmanager
 from decimal import Decimal
 import http.client
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import json
 from pathlib import Path
-import threading
 import time
 
 import pytest
 
 from harness.curator.proxy import IMAGE_TOKENS, Price, body_token_bound, refusal
+from tests.fixtures.openrouter_stand_in import ROUTE, serve, sse as _sse_chunks
 from tools.curator_host.providers import ANTHROPIC, OPENROUTER, PNG_960X640_PREFIX, TERRA, TERRA_FRAME_TOKENS, reported_cost, reported_cost_usd
 
 from tools.spend_authorization import Ledger
 from tools.spend_broker import ProviderRoute, SpendBroker, session_affinity
 
-ROUTE = '/api/v1/chat/completions'
 MODEL = 'vendor/model-a'
 PRICES = {MODEL: Price(input=Decimal(2), output=Decimal(10), cache_write=Decimal('2.5'), cache_read=Decimal('0.2'))}
 
@@ -29,10 +28,8 @@ def body(**extra):
 
 
 def sse(usage):
-    chunks = [dict(id='g', object='chat.completion.chunk', choices=[dict(index=0, delta=dict(content='ok'))]),
-              dict(id='g', object='chat.completion.chunk', choices=[], usage=usage)]
-    return (b': OPENROUTER PROCESSING\n\n' + b''.join(b'data: ' + json.dumps(c).encode() + b'\n\n' for c in chunks)
-            + b'data: [DONE]\n\n')
+    return _sse_chunks([dict(id='g', object='chat.completion.chunk', choices=[dict(index=0, delta=dict(content='ok'))]),
+                        dict(id='g', object='chat.completion.chunk', choices=[], usage=usage)])
 
 
 @contextmanager
@@ -53,10 +50,9 @@ def openrouter(tmp_path, usage, cap='1', *, truncated=False, status=200, betas=f
             self.end_headers()
             self.wfile.write(data)
 
-    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    server, origin = serve(Handler)
     ledger = Ledger.create('test-curator', cap, '0', '2099-01-01T00:00:00Z', path=tmp_path/'ledger.sqlite3')
-    route = ProviderRoute('router', OPENROUTER, f'http://127.0.0.1:{server.server_port}', 'real-router-key',
+    route = ProviderRoute('router', OPENROUTER, origin, 'real-router-key',
                           PRICES, max_output_tokens=4096, betas=betas)
     broker = SpendBroker(ledger, route)
     port = broker.start()

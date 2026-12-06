@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from http.client import HTTPConnection
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -45,7 +46,18 @@ WORLD, LINEAGE = 'Dress World', 'Rehearsal'
 # The frozen MCP template names the checkout's interpreter; the player host needs its Node packages.
 PLAYER_STACK = (NODE is not None and (ROOT / 'tools/player_host/node_modules').is_dir()
                 and (ROOT / '.venv/bin/python').is_file())
-BROWSER = NODE is not None and (ROOT / 'node_modules/puppeteer').is_dir()
+
+
+def _browser_available() -> bool:
+    """True only when Puppeteer resolves AND its installed Chrome executable is actually present on disk."""
+    if NODE is None:
+        return False
+    probe = subprocess.run(
+        [NODE, '-e', 'Promise.resolve(require("puppeteer").executablePath()).then(p => process.stdout.write(p || ""))'],
+        cwd=ROOT, capture_output=True, text=True, check=False)
+    return probe.returncode == 0 and bool(probe.stdout.strip()) and Path(probe.stdout.strip()).is_file()
+
+
 CUSTODIAN = ('import sys; from pathlib import Path; from tools.campaign_run import main; '
              'raise SystemExit(main(sys.argv[1:-1], root=Path(sys.argv[-1])))')
 
@@ -308,9 +320,9 @@ def run_sleep(root: Path, run: Path, broker_url: str, out: Path) -> subprocess.C
 
 
 BROWSER_SCRIPT = r"""
-const [S, url] = [require(process.argv[1]), process.argv[2]];  // `node -e` has no script argument
+const [S, url, userDataDir] = [require(process.argv[1]), process.argv[2], process.argv[3]];
 (async () => {
-  const browser = await S.launch();
+  const browser = await S.launch({userDataDir});
   const result = {};
   try {
     const page = await S.open(browser, url);
@@ -343,15 +355,20 @@ const [S, url] = [require(process.argv[1]), process.argv[2]];  // `node -e` has 
 """
 
 
-def spectate(url: str) -> dict:
-    done = subprocess.run([NODE, '-e', BROWSER_SCRIPT, str(SUPPORT), url], cwd=ROOT, capture_output=True,
-                          text=True, timeout=180, check=False)
+def spectate(url: str, profile_dir: Path) -> dict:
+    profile_dir.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ, PUPPETEER_TMP_DIR=str(profile_dir))
+    done = subprocess.run([NODE, '-e', BROWSER_SCRIPT, str(SUPPORT), url, str(profile_dir)], cwd=ROOT, env=env,
+                          capture_output=True, text=True, timeout=180, check=False)
     assert done.returncode == 0, done.stderr[-4000:]
     return json.loads(done.stdout.strip().splitlines()[-1])
 
 
 @live_stack
 def test_live_path_dress_rehearsal_end_to_end(tmp_path, monkeypatch):
+    use_browser = _browser_available()
+    if os.environ.get('ENACTIVE_REQUIRE_BROWSER') == '1':
+        assert use_browser, 'ENACTIVE_REQUIRE_BROWSER=1 requires Puppeteer and an installed Chrome binary'
     player = Player()
     launched = {}
     ports = gateway_ports(monkeypatch)
@@ -376,7 +393,8 @@ def test_live_path_dress_rehearsal_end_to_end(tmp_path, monkeypatch):
                 summary = json.loads(summary_path.read_bytes())
                 status, view = get(ports[0], '/api/view/runs')
                 assert status == 200 and view['schema'] == SPECTATOR_VIEW
-                return summary, spectate(f'http://127.0.0.1:{ports[0]}/') if BROWSER else None
+                return summary, (spectate(f'http://127.0.0.1:{ports[0]}/', tmp_path / 'chrome-profile')
+                                 if use_browser else None)
             finally:
                 player.release.set()
 
@@ -389,8 +407,10 @@ def test_live_path_dress_rehearsal_end_to_end(tmp_path, monkeypatch):
         assert seen['problems'] == [] and seen['frame'] == [960, 640, False]
         assert 'Pause permanently ends this run' in seen['sheet']
         assert 'v0' in seen['board'] and 'v1' in seen['board']
+        assert seen['memory'].strip() and 'undefined' not in seen['memory']
         assert re.search(r'\$0\.0\d*[1-9]', seen['spend']), seen['spend']
         assert seen['sleep'][1] == summary['spend_usd']
+        assert '$' in seen['sleepSpend'] and 'undefined' not in seen['sleepSpend']
     assert terminal['outcome'] == 'completed', terminal
     bound, receipt = verify_watch_terminal_on_disk(run, expected_session=SESSION)
     assert bound == terminal and receipt['outcome'] == 'completed' and Decimal(receipt['spend']['reported_usd']) > 0
@@ -428,7 +448,10 @@ def test_macos_seatbelt_curator_dress_rehearsal(tmp_path, monkeypatch):
 
     def tracked_curator(body: dict):
         custodian = launched.get('custodian')
-        after_custodian_exit.append(custodian is not None and custodian.poll() is not None)
+        if custodian is not None:
+            # Synchronize deterministically on custodian exit so the broker's post-exit survival is always proven.
+            custodian.wait(timeout=15)
+            after_custodian_exit.append(custodian.poll() is not None)
         return curator_script(body['messages'])
 
     with OpenRouterStandIn(player=single_actor_player, curator=tracked_curator, usage=long_context) as stand_in:
@@ -455,10 +478,14 @@ def test_macos_seatbelt_curator_dress_rehearsal(tmp_path, monkeypatch):
     assert polled_before_release['status']['session'] == SESSION
     assert any(row.get('outcome') == 'read' for row in polled_before_release['polls'])
     assert terminal['outcome'] == 'completed', terminal
-    assert curator_requests and any(after_custodian_exit), 'curator must keep broker capability through planned tail drain'
+    assert curator_requests and all(after_custodian_exit), 'curator must keep broker capability through planned tail drain'
+    receipt = json.loads((run / 'receipt.json').read_bytes())
+    settled = receipt['store_seal']['settled_through']
     final_status = json.loads((run / 'curator-runner/status.json').read_bytes())
     assert final_status['schema'] == 'curator-runner-status/3' and final_status['session'] == SESSION
     assert final_status['drain']['state'] == 'drained'
+    assert settled > 0 and final_status['drain']['target_settled_through'] == settled
+    assert final_status['covered_prefix']['settled_through'] == settled
     from harness.curator.knowledge import Repository
 
     assert (Repository(tmp_path / '.runtime/knowledge/dress-curator', 'cdda').state / 'gate.jsonl').is_file()
@@ -470,11 +497,9 @@ def test_macos_seatbelt_curator_dress_rehearsal(tmp_path, monkeypatch):
     assert resumed['key'] == lineage.key and resumed['config_sha256'] == head['config_sha256']
 
 
-@pytest.mark.skipif(sys.platform != 'darwin', reason='macOS compiled SDL fixture check')
-def test_macos_compiled_sdl_fixture_speaks_wire_if_built(tmp_path):
-    """When a compiled macOS SDL fixture + bridge.dylib exist under .runtime/computer-builds/, verify wire + clean exit."""
-    from harness.computer.launch import OwnedTarget
-
+@macos_curator_stack
+def test_macos_seatbelt_and_compiled_sdl_dress_rehearsal(tmp_path, monkeypatch):
+    """Composed macOS pre-launch rehearsal against exact current-HEAD compiled SDL fixture + bridge.dylib + Seatbelt."""
     roots = [ROOT]
     common = subprocess.run(['git', 'rev-parse', '--git-common-dir'], cwd=ROOT, capture_output=True, text=True)
     if common.returncode == 0 and common.stdout.strip():
@@ -483,34 +508,82 @@ def test_macos_compiled_sdl_fixture_speaks_wire_if_built(tmp_path):
             roots.append(main_root)
     resources = next((r / '.runtime/Cataclysm.app/Contents/Resources' for r in roots
                       if (r / '.runtime/Cataclysm.app/Contents/Resources').is_dir()), None)
-    candidates = []
-    for base in roots:
-        builds_dir = base / '.runtime/computer-builds'
-        head_dir = builds_dir / _head()
-        if (head_dir / 'fixture').is_file() and (head_dir / 'bridge.dylib').is_file():
-            candidates = [head_dir]
-            break
-        candidates.extend(p.parent for p in builds_dir.glob('*/fixture')
-                          if p.is_file() and p.with_name('bridge.dylib').is_file())
-    candidates.sort(key=lambda d: (d / 'fixture').stat().st_mtime, reverse=True)
-    if not candidates or resources is None:
-        pytest.skip('no compiled macOS SDL fixture/bridge.dylib or prepared Cataclysm.app resources')
-    build_dir = candidates[0]
-    target = dict(
-        argv=[str(build_dir / 'fixture'), str(tmp_path / 'events.jsonl'), '--hidden', '--exit-after-ms', '15000'],
-        cwd=str(tmp_path),
-        env=dict(DYLD_FRAMEWORK_PATH=str(resources), DYLD_LIBRARY_PATH=str(resources)),
-    )
-    owner = OwnedTarget(tmp_path, SESSION, target, build_dir / 'bridge.dylib', tmp_path / 'shared.lock')
-    try:
-        owner.reserve()
-        channel = owner.start()
-        owner.wait_target()
-        reply, png = channel.request('observe', None, time.monotonic() + 10)
-        assert reply['disposition'] == 'delivered' and png.startswith(b'\x89PNG\r\n\x1a\n')
-        channel.release(reply['id'])
-        channel.request('input', dict(type='key', key='ESC', modifiers=[]), time.monotonic() + 5)
-        owner.process.wait(timeout=5)
-    finally:
-        cleanup = owner.close()
-    assert cleanup['native_absence_verified'] and cleanup['normal_native_exit_zero'], cleanup
+    head_sha = _head()
+    build_dir = next((r / '.runtime/computer-builds' / head_sha for r in roots
+                      if (r / '.runtime/computer-builds' / head_sha / 'fixture').is_file()
+                      and (r / '.runtime/computer-builds' / head_sha / 'bridge.dylib').is_file()), None)
+    if build_dir is None or resources is None:
+        pytest.skip(f'no compiled macOS SDL build for exact HEAD {head_sha[:8]} or prepared Cataclysm.app resources')
+
+    # Stage read-only copies of the exact-HEAD compiled fixture & bridge.dylib inside tmp_path for explicit-root preflight.
+    staged = tmp_path / '.runtime/staged-build'
+    staged.mkdir(parents=True)
+    fixture_bin = staged / 'fixture'
+    bridge_lib = staged / 'bridge.dylib'
+    shutil.copy2(build_dir / 'fixture', fixture_bin)
+    shutil.copy2(build_dir / 'bridge.dylib', bridge_lib)
+
+    launched = {}
+    after_custodian_exit = []
+    ports = gateway_ports(monkeypatch)
+    from tests.curator_stand_in import script as curator_script
+
+    def sdl_player(body: dict):
+        turn = sum(1 for message in body['messages'] if message.get('role') == 'assistant')
+        return [
+            [('computer_observe', {'intent': 'Look at the compiled SDL fixture'})],
+            [('computer_input', {'actions': [dict(type='key', key='RIGHT', modifiers=[])], 'intent': 'Send RIGHT'})],
+            [('computer_observe', {'intent': 'Observe updated SDL frame'})],
+            [('computer_input', {'actions': [dict(type='key', key='ESC', modifiers=[])], 'intent': 'Exit SDL fixture'})],
+            [('player_finish', {'summary': 'Exited the SDL fixture cleanly.', 'board': Player.BOARD,
+                                'intent': 'Finish after normal SDL exit', 'disposition': 'task_complete',
+                                'report': 'Observed SDL frame, pressed RIGHT, exited via ESC.',
+                                'source_ids': [], 'control_id': None})],
+        ][turn]
+
+    def tracked_curator(body: dict):
+        custodian = launched.get('custodian')
+        if custodian is not None:
+            custodian.wait(timeout=15)
+            after_custodian_exit.append(custodian.poll() is not None)
+        return curator_script(body['messages'])
+
+    with OpenRouterStandIn(player=sdl_player, curator=tracked_curator, usage=long_context) as stand_in:
+        curator = dict(schema='curator-runner-config/4', arm='terra', service_tier='default',
+                       knowledge_root=str(tmp_path / '.runtime/knowledge/dress-sdl'),
+                       upstream=stand_in.origin, trigger_steps=20, ceiling_steps=20,
+                       poll_seconds=.1, watch_seconds=.1, hygiene=dict(enabled=False))
+        run, profile = live_package(tmp_path, curator=curator, live=True)
+        # Rebind target.json and library/native pins to the exact-HEAD compiled SDL fixture + bridge.dylib.
+        sdl_target = dict(
+            argv=[str(fixture_bin), str(run / 'sdl-events.jsonl'), '--hidden', '--exit-after-ms', '30000'],
+            cwd=str(run),
+            env=dict(DYLD_FRAMEWORK_PATH=str(resources), DYLD_LIBRARY_PATH=str(resources)),
+        )
+        (run / 'target.json').write_text(json.dumps(sdl_target))
+        profile['files']['target.json'] = file_sha256(run / 'target.json')
+        profile['native'] = dict(path=str(fixture_bin), sha256=file_sha256(fixture_bin))
+        profile['library'] = dict(path=str(bridge_lib), sha256=file_sha256(bridge_lib))
+        selected = {k: v for k, v in profile.items()
+                    if k not in ('schema', 'lineage', 'storage', 'recovery', 'finish_up')}
+        (run / 'manifest.json').unlink()
+        lineage = Lineage(tmp_path / '.runtime', profile['lineage']['key'])
+        freeze_manifest(run, selected, lineage.read_config(), root=tmp_path)
+
+        def observe(ended):
+            wait_until(lambda: (run / 'private/admission-release.json').exists(), 'SDL admission release',
+                       60, ended=ended)
+            assert launched['curator'].poll() is None and launched['viewer'].poll() is None
+
+        terminal, _ = supervise_while(observe, run, ports, popen=custodian_at(tmp_path, launched),
+                                      root=tmp_path, upstream_override=stand_in.origin)
+        curator_requests = stand_in.lane_requests('curator')
+    assert terminal['outcome'] == 'completed', terminal
+    receipt = json.loads((run / 'receipt.json').read_bytes())
+    assert receipt['custody']['normal_native_exit_zero'] is True
+    assert curator_requests and all(after_custodian_exit)
+    final_status = json.loads((run / 'curator-runner/status.json').read_bytes())
+    assert final_status['drain']['state'] == 'drained'
+    assert final_status['drain']['target_settled_through'] == receipt['store_seal']['settled_through']
+    resumed = campaign_resume.prepare_resume(run, root=tmp_path)
+    assert resumed['key'] == lineage.key
