@@ -36,7 +36,7 @@
     "run": {
       "description": "The package directory name.",
       "type": "string",
-      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$"
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$(?![\\s\\S])"
     },
     "label": {
       "description": "The run's short name in its study's dated record (e.g. T1, or the run name).",
@@ -130,6 +130,7 @@
     "accounting_basis": {
       "enum": [
         "receipt",
+        "unaccounted",
         "terminal-only"
       ]
     }

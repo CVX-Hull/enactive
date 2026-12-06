@@ -19,22 +19,25 @@ Development-run quantities live as data in git, and pages render them or cite th
 | `run-metrics.jsonl` | One [`run-metrics/2`](../../schemas/run-metrics.schema.json) row per session and evaluator core and binding version: the headline metric values, copied verbatim from the evaluation record | `tools/evaluate.py evaluate-table RECORDS --snapshot data/evaluation/run-metrics.jsonl` |
 
 - **Origin.** The run name is the package directory's name (a bounded identifier matching
-  `^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$`, enforced by `tools/campaign_package.py` and the ledger
-  schema), or the bundle's name for a sealed `<bundle>/run`. The study's short label defaults
-  to the run name. `arm` and `start` come from the manifest's `experiment_overlay`
+  `^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$` and never the reserved payload name `run`, enforced by
+  `tools/campaign_package.py` and the ledger schema), or the bundle's name (also capped at
+  80 characters in `tools/evidence.py`) for a sealed `<bundle>/run`. The study's short label
+  defaults to the run name. `arm` and `start` come from the manifest's `experiment_overlay`
   (`experiment-overlay/2`). Both are `null` for ordinary continuous-play runs. See
   [evaluation records](evaluation-record.md#inputs).
-- **Accounting.** When the bound `campaign-receipt/9` carries a closed `spend` object
-  (`{reported_usd, observed_attempts, unreported_attempts, complete}`), `accounting_basis`
-  is `receipt`: `provider_usd` copies `reported_usd` as a canonical decimal string,
-  `attempts` copies `observed_attempts`, `unreported_attempts` copies `unreported_attempts`,
-  and `spend_complete` copies `complete`. `spend_usd` copies `reported_usd` only when
-  reconciliation is complete and `unreported_attempts == 0`; otherwise `spend_usd` is `null`
-  (preserving `provider_usd` as the lower bound) and `totals` withholds admission
-  (`headroom_usd: null`, `admit: false`). When no receipt or no receipt `spend` object
-  exists, `accounting_basis` is `terminal-only` and all five accounting fields are `null`.
-  A provider subtotal never exceeds recorded spend. Rolling multi-lane spend accounting lives
-  in `spend-authorization/2` and `tools/spend_broker.py`.
+- **Accounting.** Every bound `campaign-receipt/9` must include a `spend` key carrying either
+  a closed spend object (`{reported_usd, observed_attempts, unreported_attempts, complete}`)
+  or `null`. When `spend` is an object, `accounting_basis` is `receipt`: `provider_usd`
+  copies `reported_usd` as a canonical decimal string, `attempts` copies `observed_attempts`,
+  `unreported_attempts` copies `unreported_attempts`, and `spend_complete` copies `complete`.
+  `spend_usd` equals `provider_usd` when reconciliation is complete and
+  `unreported_attempts == 0`; otherwise `spend_usd` is `null` (preserving `provider_usd` as
+  the lower bound) and `totals` withholds admission (`headroom_usd: null`, `admit: false`).
+  When no receipt exists or `spend` is `null`, all five accounting fields are `null`:
+  `accounting_basis` is `terminal-only` only for pre-actor endings (`failed_pre_actor`,
+  `cancelled_starting`) with no driver receipt, and `unaccounted` whenever an actor may have
+  incurred charges (which also withholds admission in `totals`). Rolling multi-lane spend
+  accounting lives in `spend-authorization/2` and `tools/spend_broker.py`.
   See the [campaign procedure](../operations/campaign-run.md#start-and-close).
 - **Historical rows.** The `192` rows recorded as `dev-run/3`, and their `run-metrics/1`
   rows, are kept untouched in `data/evaluation/runs-historical-v3.jsonl` and

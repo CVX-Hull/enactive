@@ -104,6 +104,30 @@ def test_a_bound_early_exit_receipt_without_spend_records_terminal_only_accounti
                                       spend_usd=None, provider_usd=None)]
 
 
+def test_post_actor_receipt_without_spend_is_unaccounted_and_withholds_admission(tmp_path, capsys):
+    ledger = write(tmp_path / 'runs.jsonl')
+    directory = package(tmp_path / 'packages', outcome='failed_post_actor', spend=None, experiment_overlay=None)
+    assert main(['--ledger', str(ledger), 'record', str(directory), '--study', '999']) == 0
+    recorded = read_ledger(ledger)
+    assert recorded == [row(arm=None, start=None, accounting_basis='unaccounted',
+                            attempts=None, unreported_attempts=None, spend_complete=None,
+                            spend_usd=None, provider_usd=None)]
+    summary = totals(recorded, 999, Decimal('30'))
+    assert (summary['accounting_complete'], summary['incomplete_admissions'],
+            summary['headroom_usd'], summary['admit']) == (False, 1, None, False)
+    # A bound receipt missing the `spend` key altogether is refused.
+    missing = package(tmp_path / 'missing_spend', name='lh9ms', session='c1' * 16, experiment_overlay=None)
+    body = json.loads((missing / 'receipt.json').read_text())
+    del body['spend']
+    raw = json.dumps(body).encode()
+    (missing / 'receipt.json').write_bytes(raw)
+    term = json.loads((missing / 'watch-terminal.json').read_text())
+    term['receipt_sha256'] = hashlib.sha256(raw).hexdigest()
+    (missing / 'watch-terminal.json').write_text(json.dumps(term))
+    assert main(['--ledger', str(ledger), 'record', str(missing), '--study', '999']) == 1
+    assert 'missing spend' in capsys.readouterr().err
+
+
 @pytest.mark.parametrize('spend', [
     dict(reported_usd='0', observed_attempts=2, unreported_attempts=2, complete=False),
     dict(reported_usd='0.5', observed_attempts=3, unreported_attempts=1, complete=True),
@@ -174,13 +198,16 @@ def test_record_defaults_the_label_and_refuses_earlier_package_versions(tmp_path
 
 @pytest.mark.parametrize('bad, message', [
     (dict(schema='dev-run/0'), 'unsupported row version'),
-    (dict(spend_usd='0.5'), 'provider subtotal exceeds recorded spend'),
+    (dict(spend_usd='0.5'), 'complete receipt spend_usd must match provider_usd'),
+    (dict(spend_usd='2'), 'complete receipt spend_usd must match provider_usd'),
     (dict(spend_usd=None), 'complete receipt accounting requires recorded spend_usd'),
     (dict(spend_complete=False, spend_usd='1'), 'incomplete receipt accounting must leave spend_usd null'),
     (dict(unreported_attempts=1, spend_usd='1'), 'incomplete receipt accounting must leave spend_usd null'),
     (dict(unreported_attempts=11, spend_usd=None), 'unreported_attempts cannot exceed attempts'),
     (dict(attempts=2.0), 'attempts must be a non-negative integer'),
     (dict(accounting_basis='terminal-only'), 'terminal-only row must carry null receipt accounting'),
+    (dict(accounting_basis='unaccounted'), 'unaccounted row must carry null receipt accounting'),
+    (dict(run='valid\n'), 'does not match'),
     (dict(spend_usd='1.0'), 'does not match'),
     (dict(attempts=-1), 'attempts'),
     (dict(accounting_basis='historical'), 'accounting_basis'),
@@ -257,17 +284,27 @@ def test_current_evaluation_records_project_overlay_labels_into_metrics_snapshot
     assert evaluate_main(['evaluate-table', str(record_path), '--snapshot', str(snapshot)]) == 0
     rows = read_snapshot(snapshot)
     assert len(rows) == 1 and rows[0]['arm'] == expected_arm and rows[0]['start'] == expected_start
+    # Pipe characters in arm values stay verbatim in the snapshot and are escaped in Markdown cells.
+    if expected_arm == 'long-horizon':
+        piped = [dict(rows[0], arm='A|B')]
+        rendered = table(piped)
+        assert '| 2026-12-05_run | A\\|B | S4 |' in rendered
 
 
 def test_campaign_package_and_ledger_share_bounded_package_name_rule(tmp_path):
     from harness.computer.protocol import ControlError
+    from harness.evaluation.core.sources import run_name
     from tools.campaign_package import PACKAGE_NAME, freeze_manifest
+    from tools.evidence import STUDY
     assert PACKAGE_NAME.fullmatch('2026-12-05_run') and not PACKAGE_NAME.fullmatch('-bad')
     assert not PACKAGE_NAME.fullmatch('bad name')
-    bad_dir = tmp_path / '.runtime' / 'computer-sessions' / '-bad'
-    bad_dir.mkdir(parents=True)
-    with pytest.raises(ControlError, match='Package directory name'):
-        freeze_manifest(bad_dir, {}, {}, root=tmp_path)
+    assert STUDY.fullmatch('a' * 80) and not STUDY.fullmatch('a' * 81)
+    for bad_name in ('-bad', 'run'):
+        bad_dir = tmp_path / '.runtime' / 'computer-sessions' / bad_name
+        bad_dir.mkdir(parents=True)
+        with pytest.raises(ControlError, match='Package directory name'):
+            freeze_manifest(bad_dir, {}, {}, root=tmp_path)
+    assert run_name(tmp_path / '.runtime' / 'computer-sessions' / 'run') == 'run'
 
 
 def archived_total(rows: list[dict], study: int) -> Decimal:

@@ -216,7 +216,9 @@ def run_name(run_dir: Path) -> str:
     if supplied.name not in ('run', '', '..'):
         return supplied.name
     resolved = supplied.resolve()
-    return resolved.parent.name if resolved.name == 'run' and resolved.parent.name else resolved.name
+    if resolved.name == 'run' and resolved.parent.name not in ('', 'computer-sessions'):
+        return resolved.parent.name
+    return resolved.name
 
 
 def _connect_readonly(path: Path) -> sqlite3.Connection:

@@ -466,8 +466,9 @@ gets no row, and no further run is made until the lead resolves it.
 [actual-spend admission rule](../operator-permissions.md#finite-gameplay-budget-delegation),
 with `--forecast-largest USD` standing in for the largest run before any completes; when any
 recorded receipt in the study is incomplete (`spend_complete: false` or
-`unreported_attempts > 0`), it preserves `provider_usd` as a lower bound and withholds
-admission (`headroom_usd: null`, `admit: false`).
+`unreported_attempts > 0`) or `unaccounted` (post-actor receipt with `spend: null`), it
+preserves `provider_usd` as a lower bound and withholds admission (`headroom_usd: null`,
+`admit: false`).
 This tracked study record is separate from the runtime spend authority.
 
 Never reopen the selected package, delete markers to retry, replay uncertain input

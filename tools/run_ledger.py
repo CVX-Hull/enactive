@@ -82,6 +82,9 @@ def _validate_receipt_spend(name: str, raw_spend: object) -> dict | None:
     return raw_spend
 
 
+PRE_ACTOR_OUTCOMES = frozenset({'failed_pre_actor', 'cancelled_starting'})
+
+
 def validate_accounting(row: dict) -> None:
     attempts = row['attempts']
     unreported = row['unreported_attempts']
@@ -93,9 +96,9 @@ def validate_accounting(row: dict) -> None:
         raise LedgerError('unreported_attempts must be a non-negative integer')
     if complete is not None and type(complete) is not bool:
         raise LedgerError('spend_complete must be a boolean')
-    if row['accounting_basis'] == 'terminal-only':
+    if row['accounting_basis'] in ('terminal-only', 'unaccounted'):
         if any(value is not None for value in (attempts, unreported, complete, reported, spent)):
-            raise LedgerError('terminal-only row must carry null receipt accounting')
+            raise LedgerError(f'{row["accounting_basis"]} row must carry null receipt accounting')
         return
     if attempts is None or unreported is None or complete is None or reported is None:
         raise LedgerError('receipt row requires attempts, unreported_attempts, spend_complete and provider_usd')
@@ -106,8 +109,8 @@ def validate_accounting(row: dict) -> None:
     if verified:
         if spent is None:
             raise LedgerError('complete receipt accounting requires recorded spend_usd')
-        if reported_amount > parse_usd(spent, error=LedgerError):
-            raise LedgerError('provider subtotal exceeds recorded spend')
+        if reported_amount != parse_usd(spent, error=LedgerError):
+            raise LedgerError('complete receipt spend_usd must match provider_usd')
     elif spent is not None:
         raise LedgerError('incomplete receipt accounting must leave spend_usd null')
 
@@ -138,19 +141,26 @@ def package_row(package: Path, *, study: int, label: str) -> dict:
     overlay = manifest.get('experiment_overlay')
     arm = overlay.get('arm') if isinstance(overlay, dict) else None
     start = overlay.get('start') if isinstance(overlay, dict) else None
-    spend = _validate_receipt_spend(name, receipt.get('spend') if receipt else None)
+    if receipt is not None and 'spend' not in receipt:
+        raise LedgerError(f'{name}: bound receipt is missing spend')
+    spend = _validate_receipt_spend(name, receipt['spend'] if receipt is not None else None)
     reported = spend['reported_usd'] if spend is not None else None
     attempts = spend['observed_attempts'] if spend is not None else None
     unreported = spend['unreported_attempts'] if spend is not None else None
     complete = spend['complete'] if spend is not None else None
     verified = bool(complete and unreported == 0) if spend is not None else False
+    if spend is not None:
+        basis = 'receipt'
+    elif terminal['outcome'] in PRE_ACTOR_OUTCOMES and (receipt is None or receipt.get('driver_ref') is None):
+        basis = 'terminal-only'
+    else:
+        basis = 'unaccounted'
     elapsed = round((_timestamp(receipt['ended_at']) - _timestamp(receipt['started_at'])).total_seconds()) if receipt else None
     return dict(schema=SCHEMA, study=study, run=name, label=label, arm=arm, start=start,
         lineage=labels.get('lineage'), session=manifest['session'], source_commit=manifest['source_commit'],
         ended=ended.strftime('%Y-%m-%dT%H:%M:%SZ'), outcome=receipt['outcome'] if receipt else terminal['outcome'],
         attempts=attempts, unreported_attempts=unreported, spend_complete=complete, wall_seconds=elapsed,
-        accounting_basis='receipt' if spend is not None else 'terminal-only',
-        spend_usd=reported if verified else None, provider_usd=reported)
+        accounting_basis=basis, spend_usd=reported if verified else None, provider_usd=reported)
 
 
 def record(arguments: argparse.Namespace) -> dict:
@@ -181,7 +191,8 @@ def totals(rows: list[dict], study: int, envelope: Decimal | None, forecast: Dec
     reported = [Decimal(r['provider_usd']) for r in chosen if r['provider_usd'] is not None]
     incomplete = sum(
         1 for r in chosen
-        if r['accounting_basis'] == 'receipt' and (not r['spend_complete'] or (r['unreported_attempts'] or 0) > 0 or r['spend_usd'] is None)
+        if r['accounting_basis'] == 'unaccounted'
+        or (r['accounting_basis'] == 'receipt' and (not r['spend_complete'] or (r['unreported_attempts'] or 0) > 0 or r['spend_usd'] is None))
     )
     with localcontext(EXACT):
         admission_total = sum(amounts, Decimal(0))

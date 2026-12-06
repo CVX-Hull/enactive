@@ -39,7 +39,7 @@ SCHEMA = 'evidence-index/1'
 EXCLUDE_NAMES = frozenset({'Cataclysm.app', 'credentials.json', '.env', '.venv', '__pycache__', 'node_modules',
                            '.DS_Store'})
 EXCLUDE_SUFFIXES = ('.lock', '-shm', '-wal')
-STUDY = re.compile(r'[a-z0-9][a-z0-9-]*')
+STUDY = re.compile(r'[a-z0-9][a-z0-9-]{0,79}')
 LINE = re.compile(r'([0-9a-f]{64})  ([^\x00-\x20\x7f\\][^\x00-\x1f\x7f\\]*)')
 
 
