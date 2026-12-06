@@ -89,10 +89,10 @@ hosted profile.
 
 | Profile | Runs on | Additional checks | Supported claim |
 | --- | --- | --- | --- |
-| Full (also the default local command) | A pull request with any change outside the other profiles | Portable pytest suite on four xdist workers and all three browser suites. The 72-hour soak runs on its storage, projection and curator runner paths. | Full portable regression; native build and gameplay remain separate |
+| Full (also the default local command) | A pull request with any change outside the other profiles | Portable pytest suite (four xdist workers in hosted CI; up to eight locally) and all three browser suites. The 72-hour soak runs on its storage, projection and curator runner paths. | Full portable regression; native build and gameplay remain separate |
 | Editorial | A pull request changing only eligible documents | None | Document and structural validation only |
 | Records | A pull request confined to the records allowlist and eligible documents | Run ledger, retained evidence, document and record-index checks, delegation and host-neutrality tests, and viewer API catalog coverage | Record and consumer validation |
-| Viewer | A pull request confined to viewer paths, optionally with eligible documents and the coding-agent attempts ledger | Viewer API, frames, campaign watch, isolation, runtime purge, attempts ledger and boundary tests, plus all three browser suites | Contained viewer and boundary regression |
+| Viewer | A pull request confined to viewer paths, optionally with eligible documents and the coding-agent attempts ledger | Viewer API, frames, campaign watch, routine scale viewer projection, isolation, runtime purge, attempts ledger and boundary tests, plus all three browser suites | Contained viewer and boundary regression |
 | Main | Every push to main | None; tests already ran on this tree | The tree main received is the pull request head whose run passed |
 
 The [testing guide](../testing.md) maps test responsibilities, overlap and upkeep.

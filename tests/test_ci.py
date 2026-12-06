@@ -421,6 +421,13 @@ class WorkflowPolicyTests(unittest.TestCase):
                     self.assertEqual(runs_in(step, profile), lane in ci.PROFILE_LANES[profile])
         self.assertEqual(self.jobs["structure-and-python"]["steps"][-1]["env"]["ENACTIVE_RUN_SCALE"],
                          "${{ steps.validation.outputs.scale }}")
+        structure_npm = next(
+            step for step in self.jobs["structure-and-python"]["steps"]
+            if step.get("uses", "").startswith("actions/cache@") and step["with"]["path"] == ".cache/npm"
+        )
+        self.assertIn("'hosts'", structure_npm["with"]["key"])
+        self.assertIn("'anchors'", structure_npm["with"]["key"])
+        self.assertIn("tests/test_continuous_play_scale.py", ci.COMPONENT_TESTS["viewer"])
 
 
 if __name__ == "__main__":

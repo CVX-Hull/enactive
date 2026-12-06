@@ -66,8 +66,9 @@ COMPONENT_PATHS = {
 }
 COMPONENT_TESTS = {
     "viewer": ("tests/test_cli.py", *SMOKE_TESTS, "tests/test_viewer_api.py", "tests/test_viewer_frame.py",
-               "tests/test_campaign_watch.py", "tests/test_player_isolation.py", "tests/test_historical_isolation.py",
-               "tests/test_legacy_runtime_purge.py", "tests/test_coding_agent_attempts.py"),
+               "tests/test_campaign_watch.py", "tests/test_continuous_play_scale.py", "tests/test_player_isolation.py",
+               "tests/test_historical_isolation.py", "tests/test_legacy_runtime_purge.py",
+               "tests/test_coding_agent_attempts.py"),
     "records": ("tests/test_coding_agent_attempts.py", "tests/test_coding_agent_config.py", "tests/test_run_ledger.py",
                 "tests/test_evidence.py", "tests/test_delegate.py", "tests/test_host_neutrality.py",
                 "tests/test_record_indexes.py", "tests/test_documents.py", "tests/test_viewer_api.py"),
@@ -186,7 +187,7 @@ def choose(repository: Repository, event_name: str, event: dict, sha: str, *,
         # Expected missing/invalid read evidence never grants a reduced lane.
         # Execution failures remain outside this selector and fail the job.
         detail = str(error) if isinstance(error, EvidenceUnavailable) else type(error).__name__
-        return Plan("full", f"{detail}; full validation required")
+        return Plan("full", f"{detail}; full validation required", scale=True)
 
 
 _COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
