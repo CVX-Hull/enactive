@@ -1411,7 +1411,7 @@ def host_summary(session_id: str, amount: str | None, **extra) -> dict:
     return dict(dict(schema='curator-shadow/2', kind='session', session_id=session_id, session_kind='admission', run_state='completed',
         session_state='sealed', started_wall=BASE + 2, wall_seconds=3.5, requested_service_tier='flex', applied_service_tiers=['flex'],
         requests=2, tokens=dict(prompt=100, completion=10, cached=0, cache_write=0, reasoning=0),
-        host_reported_cost_usd=amount, tool_calls=dict(count=1, failed=0, by_name={'search': 1}, bytes=10),
+        host_reported_cost_usd=amount, host_cost_complete=True, tool_calls=dict(count=1, failed=0, by_name={'search': 1}, bytes=10),
         host_end=dict(reason='completed', ok=True), broker_refusals=[], model_status=[200], verdicts=[],
         drafts=dict(created=[], renewed=[], refused=[])), **extra)
 
@@ -1768,6 +1768,21 @@ def test_curator_spend_reads_the_current_host_summary_not_the_retired_proxy_clos
     detail = client.get(f'{url}/curator/session/session-current').json()
     assert set(detail) == {'schema', 'session'} and detail['session']['broker_refusals'] == []
     assert not {'proxy', 'cap_usd', 'unsettled_requests'} & set(detail['session'])
+
+
+def test_curator_spend_with_a_missing_completeness_flag_is_unsettled(mission):
+    client, _, root, _ = mission
+    summary = host_summary('session-w1', '0.01')
+    del summary['host_cost_complete']
+    group = root / 'sessions' / 'admission-a'
+    (group / 'w1' / 'summary.json').write_text(json.dumps(summary))
+    (group / 'w3' / 'summary.json').write_text(json.dumps(host_summary('session-w3', '0', requests=0)))
+
+    url = '/api/view/run/mission'
+    row = next(row for row in client.get(f'{url}/curator').json()['sessions'] if row['session_id'] == 'session-w1')
+    assert (row['cost_usd'], row['settled']) == ('0.01', False)
+    spend = client.get(f'{url}/summary').json()['curator_spend']
+    assert (spend['spent_usd'], spend['sessions_settled'], spend['spend_complete']) == ('1.51', 2, False)
 
 
 def test_curator_spend_is_unknown_and_never_zero_where_nothing_can_be_read(mission):
@@ -3055,7 +3070,8 @@ def test_v4_run_curator_filters_lineage_and_withholds_unlisted_session_fields(mi
         applied_service_tiers=['priority'], tokens=dict(prompt=100), tool_calls=dict(count=2),
         sandbox=dict(stopped=None, returncode=0), errors=[hidden, 'visible-error'], refused=['safe refusal'],
         verdicts=[dict(status='published', diagnostics=[hidden, 'safe verdict'])], requests=1,
-        host_reported_cost_usd='0.12685395', host_end=dict(reason='completed', ok=True), broker_refusals=[hidden, 'concurrency-limit'],
+        host_reported_cost_usd='0.12685395', host_cost_complete=True, host_end=dict(reason='completed', ok=True),
+        broker_refusals=[hidden, 'concurrency-limit'],
         drafts=dict(created=['draft-own']))
     (first / 'summary.json').write_text(json.dumps(summary))
     (hygiene / 'summary.json').write_text(json.dumps(dict(summary, session_kind='hygiene', session_id='session-hygiene',
@@ -4002,3 +4018,33 @@ def test_working_state_successor_opening_uses_recorded_actor_start_after_recover
     body = client.get('/api/view/run/rec/working-state').json()
     openings = [row for row in body['snapshots'] if row['source'] == 'actor-opening']
     assert [(row['actor_index'], row['wall_time']) for row in openings] == [(1, None), (2, BASE + 20.0), (3, BASE + 80.0)]
+
+
+def test_working_state_playhead_pages_actors_after_the_last_commit(tmp_path):
+    directory, root = tmp_path / 'runs' / 'many', tmp_path / 'root'
+    run = Run(directory)
+    for index in range(1, 131):
+        actor = run.actor()
+        run.host[actor].append(run.event(actor, 'request-start', BASE + 20 * index, request_id=f'request-{index}'))
+    first, target = run.actors[0], run.actors[64]
+    run.step(first, 'input', [key('j')], F('in_play', 3600, fill=1))
+    board = _live_board(1, 'Board from actor one.')
+    record, fields = commit_record(first, 1, board, request='request-1')
+    run.host[first].append(run.event(first, 'working-state-commit', BASE + 25, **fields))
+    run.finish()
+    (directory / 'working-state-commits').mkdir()
+    (directory / 'working-state-commits' / 'v1.json').write_bytes(record)
+    opening = directory / 'actors' / target
+    (opening / 'working-state.json').write_bytes(board)
+    sha = hashlib.sha256(board).hexdigest()
+    (opening / 'frozen.json').write_text(json.dumps(dict(schema='player-host-inputs/7', actor_id=target, session=SESSION,
+        files={'working-state.json': sha})))
+    evaluate(directory, FakeBinding(), root, created_wall=1.0)
+    client = TestClient(create_app(Catalog(root, (directory.parent,), data_dir=data_directory(tmp_path))))
+    begun = BASE + 20 * 65
+    response = client.get(f'/api/view/run/many/working-state?before_wall={begun + 1}')
+    assert response.status_code == 200
+    body = response.json()
+    assert body['actors'] == dict(total=130, shown=64, omitted=1, previous=1, next=65)
+    [snapshot] = [row for row in body['snapshots'] if row['source'] == 'actor-opening']
+    assert (snapshot['actor_index'], snapshot['wall_time'], snapshot['working_state_sha256']) == (65, begun, sha)

@@ -209,39 +209,48 @@ async function pollAmendments(run, token, target) {
     if (body.next === null || body.next === undefined) return;
   }
 }
-/** A navigation page read before amendments the window has already applied would show an evicted frame as retained
- *  again, though eviction is terminal. Bring the page's steps up to the window's amendment number before they are
- *  installed: the amendments after the page's own `amended_through` are read and applied to it, until it has caught up
- *  with the window (which a poll may advance meanwhile). `install(items)` then runs in the same turn as that last check,
- *  unless the navigation was superseded (`wg`) or the run changed meanwhile; returns whether it ran. */
-async function installAmended(run, token, wg, body, install) {
-  let items = body.items || [], after = Number.isInteger(body.amended_through) ? body.amended_through : 0;
+/** Bring a navigation page up to the window's amendment number before installing it. The final record may have
+ *  folded live amendments into its step rows and reset the watermark. If catch-up stalls, refetch the same page once.
+ *  Install in the same turn as the check that the navigation and run are still current. */
+async function installAmended(run, token, wg, path, install) {
+  const current = () => token === generation && wg === windowGen;
+  let body = await viewerGet(path);
+  if (!current() || !body.items?.length) return;
+  let items = body.items, after = body.amended_through ?? 0, resetThrough;
   while (after < store.amendedThrough) {
     const amendments = await viewerGet(runPath(run, `frame-amendments?after=${after}&limit=${LIMIT}`));
-    if (token !== generation || wg !== windowGen) return false;
+    if (!current()) return;
     const changed = new Map((amendments.items || []).map(item => [item.seq, item.frame_availability]));
-    if (changed.size) items = items.map(s => (changed.has(s.seq) ? {...s, frame_availability: changed.get(s.seq)} : s));
     const next = amendments.next ?? amendments.amended_through ?? after;
-    if (!(next > after)) break;
+    if (!changed.size || !(next > after)) {
+      const applied = store.amendedThrough;
+      body = await viewerGet(path);
+      if (!current() || !body.items?.length) return;
+      const fresh = body.amended_through ?? 0;
+      // A poll may have applied newer amendments while the replacement page was in flight.
+      if (fresh < store.amendedThrough && store.amendedThrough !== applied) return;
+      items = body.items;
+      resetThrough = Math.min(fresh, store.amendedThrough);
+      break;
+    }
+    items = items.map(s => (changed.has(s.seq) ? {...s, frame_availability: changed.get(s.seq)} : s));
     after = next;
   }
-  install(items);
-  return true;
+  install(items, {stepsExtent: extentOf(body), amendedThrough: resetThrough ?? store.amendedThrough});
 }
 /** Read the page before or after the window, keeping at most STEP_WINDOW steps. Returns whether any step was added. */
 export async function extendWindow(direction) {
   const run = store.runId, token = generation, wg = navigate();
   if (!run || !store.steps.length) return false;
-  const body = await viewerGet(runPath(run, direction < 0 ? `steps?before=${firstSeq()}&limit=${LIMIT}` : `steps?after=${lastSeq()}&limit=${LIMIT}`));
-  if (token !== generation || wg !== windowGen || !(body.items || []).length) return false;
+  const path = runPath(run, direction < 0 ? `steps?before=${firstSeq()}&limit=${LIMIT}` : `steps?after=${lastSeq()}&limit=${LIMIT}`);
   let added = false;
-  await installAmended(run, token, wg, body, items => {
+  await installAmended(run, token, wg, path, (items, page) => {
     const known = new Set(store.steps.map(s => s.seq));
     const fresh = items.filter(s => !known.has(s.seq));
     if (!fresh.length) return;
     const joined = direction < 0 ? fresh.concat(store.steps) : store.steps.concat(fresh);
     const trimmed = joined.length <= STEP_WINDOW ? joined : direction < 0 ? joined.slice(0, STEP_WINDOW) : joined.slice(joined.length - STEP_WINDOW);
-    set({steps: trimmed, stepsExtent: extentOf(body)});
+    set({steps: trimmed, ...page});
     added = true;
   });
   return added;
@@ -251,9 +260,8 @@ async function ensureSeq(seq) {
   const run = store.runId, token = generation;
   if (!run || (store.steps.length && seq >= firstSeq() && seq <= lastSeq())) return;
   const wg = navigate();
-  const body = await viewerGet(runPath(run, `steps?after=${Math.max(0, seq - LIMIT / 2 - 1)}&limit=${LIMIT}`));
-  if (token !== generation || wg !== windowGen || !(body.items || []).length) return;
-  await installAmended(run, token, wg, body, items => set({steps: items, stepsExtent: extentOf(body)}));
+  const path = runPath(run, `steps?after=${Math.max(0, seq - LIMIT / 2 - 1)}&limit=${LIMIT}`);
+  await installAmended(run, token, wg, path, (items, page) => set({steps: items, ...page}));
 }
 /** Make the window hold the step that recorded `sourceId`, and return that step (null when the record has none). */
 export async function stepOfSource(sourceId) {
@@ -261,15 +269,18 @@ export async function stepOfSource(sourceId) {
   const held = store.steps.find(s => s.source_id === sourceId);
   if (held || !run) return held || null;
   const wg = navigate();
-  let body;
-  try { body = await viewerGet(runPath(run, `steps?source=${encodeURIComponent(sourceId)}&limit=${LIMIT}`)); } catch (error) {
+  const path = runPath(run, `steps?source=${encodeURIComponent(sourceId)}&limit=${LIMIT}`);
+  let found = null;
+  try {
+    await installAmended(run, token, wg, path, (items, page) => {
+      found = items.find(s => s.source_id === sourceId) || null;
+      set({steps: items, ...page});
+    });
+  } catch (error) {
     if (error instanceof RouteError) return null;
     throw error;
   }
-  if (token !== generation || wg !== windowGen || !(body.items || []).length) return null;
-  let installed = null;
-  if (!await installAmended(run, token, wg, body, items => { installed = items; set({steps: items, stepsExtent: extentOf(body)}); })) return null;
-  return installed.find(s => s.source_id === sourceId) || null;
+  return found;
 }
 
 async function pollRunOnce(run, token) {

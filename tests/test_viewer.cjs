@@ -1869,13 +1869,14 @@ test('Watch holds a bounded step window of a long run, pages across its edges, a
   } finally { await page.close(); }
 });
 
-test('A delayed jump page read before an applied eviction never shows that frame as retained again (#1191)', {timeout: 60000}, async () => {
-  // Pass 4 R3 #7: the jump's page is read while step 60's frame is retained and held; meanwhile the frame is evicted
-  // and a poll applies that amendment to the window. The page then lands stating the older `amended_through`: it is
-  // brought up to the window's amendment number before it is installed, so step 60 stays evicted.
+for (const finalized of [false, true]) test(finalized
+  ? 'A delayed jump refetches its page after finalization resets the amendment watermark (#1191)'
+  : 'A delayed jump page read before an applied eviction never shows that frame as retained again (#1191)', {timeout: 60000}, async () => {
+  // Hold a navigation page with step 60's retained frame until a poll applies its eviction. In the finalized case
+  // the new record already has the eviction in the step page and has no live amendments to return.
   const png = fs.readFileSync(path.join(__dirname, 'fixtures/spectator/frame.png'));
   const total = 3000;
-  let amended = 0, evictedSeq = null, holdJump = null, releaseJump, jumpRead = false;
+  let amended = 0, evictedSeq = null, holdJump = null, releaseJump, jumpReads = 0;
   const page = await openPage(`${fx.url}#watch`, {width: 1440});
   try {
     await S.ready(page);
@@ -1901,7 +1902,10 @@ test('A delayed jump page read before an applied eviction never shows that frame
         for (let seq = first; seq <= last; seq++) items.push(step(seq));
         const body = {items, limit, next: last < total && items.length ? last : null, previous: first > 1 && items.length ? first : null,
           first_seq: 1, last_seq: total, total, amended_through: amended};        // read now, answered later when held
-        if (holdJump && !q.get('before') && first < 1000) { jumpRead = true; await holdJump; }
+        if (!q.get('before') && first < 1000 && limit === 500) {
+          jumpReads++;
+          if (holdJump) await holdJump;
+        }
         return reply(body);
       }
       if (tail.startsWith('frame-amendments')) {
@@ -1916,15 +1920,18 @@ test('A delayed jump page read before an applied eviction never shows that frame
     await S.until(page, async () => { const {store} = await import('/app/data.js'); return store.steps.at(-1)?.seq === 3000; });
     holdJump = new Promise(resolve => { releaseJump = resolve; });
     await page.evaluate(async () => { (await import('/app/data.js')).setCursorSeq(60); });
-    for (let wait = 0; !jumpRead && wait < 100; wait++) await new Promise(resolve => setTimeout(resolve, 50));
-    assert.ok(jumpRead, 'the jump page was read before the eviction');
+    for (let wait = 0; !jumpReads && wait < 100; wait++) await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(jumpReads, 1, 'the jump page was read before the eviction');
     evictedSeq = 60; amended = 1;
     await S.until(page, async () => (await import('/app/data.js')).store.amendedThrough === 1, null, 15000);
+    if (finalized) amended = 0;
     releaseJump();
     holdJump = null;
     await S.until(page, async () => { const {store} = await import('/app/data.js'); return store.steps[0]?.seq <= 60 && store.steps.at(-1)?.seq >= 60; });
     const availability = () => page.evaluate(async () => (await import('/app/data.js')).store.steps.find(s => s.seq === 60)?.frame_availability);
     assert.equal(await availability(), 'evicted');
+    assert.equal(jumpReads, finalized ? 2 : 1);
+    assert.equal(await page.evaluate(async () => (await import('/app/data.js')).store.amendedThrough), finalized ? 0 : 1);
     await S.until(page, () => document.getElementById('feed-unavailable')?.dataset.availability === 'evicted', null, 15000);
     await new Promise(resolve => setTimeout(resolve, 2500));         // later polls keep it evicted
     assert.equal(await availability(), 'evicted');

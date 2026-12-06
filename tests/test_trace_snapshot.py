@@ -364,3 +364,19 @@ def test_an_ended_actors_pending_answer_is_the_final_evidence_its_window_include
     log = (stage(run, model, tmp_path, 1, 6).directory/'actors'/'actor-1'/'host.jsonl').read_text()
     assert log.endswith(result_line('c6', 'computer_input', 'op-6', 'pending'))
     assert model.db.execute("SELECT terminal FROM host_answers WHERE actor='actor-1' AND op_seq=6").fetchone() == (0,)
+
+
+def test_a_live_actors_run_waits_for_its_first_missing_host_answer(live):
+    run, model, _ = live
+    path = run.directory/'actors'/'actor-1'/'host.jsonl'
+    lines = path.read_text().splitlines(keepends=True)
+    op2 = result_line('c2', 'computer_input', 'op-2', 'completed')
+    lines.remove(op2)
+    path.write_text(''.join(lines))
+
+    assert model.operation(2) is not None and not model.actor_ended('actor-1')
+    assert [op['op_seq'] for op in model.next_run(0, 6)] == [1]
+    assert model.db.execute('SELECT terminal FROM host_answers WHERE op_seq=2').fetchone() is None
+    with path.open('a') as stream:
+        stream.write(op2)
+    assert [op['op_seq'] for op in model.next_run(0, 6)] == [1, 2, 3, 4, 5, 6]

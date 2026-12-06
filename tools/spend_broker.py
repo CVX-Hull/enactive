@@ -677,6 +677,8 @@ class SpendBroker:
             if attempt.failure_write is not None:
                 attempt.failure_write.result()
         self._check_pending(handler, job)
+        if truncated is not None and not attempt.sent_headers and attempt.failure_write is None:
+            raise truncated
         forward()
         if truncated is not None:
             # Keep the provider headers and buffered payload, and leave the downstream body incomplete.

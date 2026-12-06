@@ -505,10 +505,9 @@ class ReadModel:
     def next_run(self, after: int, limit: int, upto: int | None = None) -> list[dict]:
         """The leading run, at most `limit` operations beyond `after` and within `op_cursor` (and `upto`), of one actor.
 
-        A live actor's run stops before its first operation whose host answer so far is only `pending`: the
-        custodian settled it before the host logged the terminal collection, and a window closed there would
-        advance past that operation without its result. Once the actor has ended, its log is complete and a
-        `pending` answer is the final evidence for that operation, so the run includes it."""
+        A live actor's run stops before its first operation without a terminal host answer: the custodian settled
+        it before the host logged the result. Once the actor has ended, the run includes all its settled operations
+        and uses whatever evidence its log holds."""
         rows = self.db.execute(
             'SELECT o.seq, o.id, o.actor FROM operations o WHERE o.seq > ? AND o.seq <= '
             'MIN((SELECT op_cursor FROM cursors WHERE singleton=1), ?) ORDER BY o.seq LIMIT ?',
@@ -519,32 +518,32 @@ class ReadModel:
                 break
             run.append(dict(op_seq=seq, operation=identity, actor_id=actor))
         if run and self.run is not None and not self.actor_ended(run[0]['actor_id']):
-            pending = self._first_pending(run[0]['actor_id'], run[0]['op_seq'], run[-1]['op_seq'])
-            if pending is not None:
-                run = [operation for operation in run if operation['op_seq'] < pending]
+            unanswered = self._first_without_terminal_answer(run[0]['actor_id'], run[0]['op_seq'], run[-1]['op_seq'])
+            if unanswered is not None:
+                run = [operation for operation in run if operation['op_seq'] < unanswered]
         return run
 
-    def _first_pending(self, actor: str, first: int, last: int) -> int | None:
-        """Index the actor's host log through `last` and return the first operation in `[first, last]` whose
-        answer is still only `pending`, after reading on to its terminal collection if the log already holds it."""
+    def _first_without_terminal_answer(self, actor: str, first: int, last: int) -> int | None:
+        """Index the host log through `last` and read on for any earlier operation's missing terminal answer."""
         path = self.run/'actors'/actor/'host.jsonl'
         if path.is_symlink() or not path.is_file():
-            return None
+            return first
 
         def earliest() -> int | None:
-            return self.db.execute('SELECT MIN(op_seq) FROM host_answers WHERE actor=? AND op_seq BETWEEN ? AND ? '
-                                   'AND terminal=0', (actor, first, last)).fetchone()[0]
+            return self.db.execute(
+                'SELECT MIN(o.seq) FROM operations o WHERE o.actor=? AND o.seq BETWEEN ? AND ? AND NOT EXISTS ('
+                'SELECT 1 FROM host_answers h WHERE h.actor=o.actor AND h.op_seq=o.seq AND h.terminal=1)',
+                (actor, first, last)).fetchone()[0]
 
         with path.open('rb') as stream:
             _index_host(self, stream, path, actor, last)
-            pending = earliest()
-            while pending is not None:
-                # Indexing stops at `last`'s terminal answer; an earlier pending one may be collected after it.
-                _index_host(self, stream, path, actor, pending)
-                settled, pending = pending, earliest()
-                if pending == settled:
+            unanswered = earliest()
+            while unanswered is not None:
+                _index_host(self, stream, path, actor, unanswered)
+                previous, unanswered = unanswered, earliest()
+                if unanswered == previous:
                     break
-        return pending
+        return unanswered
 
     def actor_ended(self, actor_id: str) -> bool:
         """An actor whose stage is `quiescent`, one with a newer actor after it, or any actor once the store is sealed."""

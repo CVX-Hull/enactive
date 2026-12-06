@@ -362,6 +362,27 @@ def test_a_cut_stream_settles_the_usage_already_received(stack, usage, state, se
     assert not ledger.status()['revoked']
 
 
+@pytest.mark.parametrize('framing', ['content-length', 'chunked'])
+def test_a_cut_stream_with_only_a_heartbeat_returns_an_upstream_failure(stack, framing):
+    heartbeat = b': PROCESSING\n\n'
+
+    def cut(handler, _number):
+        handler.send_response(200)
+        handler.send_header('content-type', 'text/event-stream')
+        if framing == 'content-length':
+            handler.send_header('content-length', str(len(heartbeat) + 1))
+        else:
+            handler.send_header('transfer-encoding', 'chunked')
+        handler.end_headers()
+        handler.wfile.write(heartbeat if framing == 'content-length' else b'%x\r\n%s\r\n' % (len(heartbeat), heartbeat))
+        handler.close_connection = True
+
+    ledger, broker, _ = stack(Upstream(cut))
+    status, headers, data = post(broker, broker.issue_token('curator', 'c-session'))
+    assert (status, refusal_code(headers, data)) == (502, 'upstream-failed')
+    assert json.loads(holds(ledger)[0]['diagnostic_json'])['transport'] == 'IncompleteRead'
+
+
 def test_a_provider_error_without_usage_costs_nothing_and_forwards_its_headers(stack):
     def limited(handler, _number):
         Upstream.reply(handler, b'{"error":{"code":429}}', 429, content_type='application/json', headers=[

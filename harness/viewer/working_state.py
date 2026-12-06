@@ -94,7 +94,7 @@ def _mark_order(mark):
 
 def board_index(host):
     """The Board's commit index of one host projection, built once when the projection is (a projection is rebuilt
-    only when a trace grows): each actor's terminal mark and earliest wall, the first recorded commit digest of each
+    only when a trace grows): each actor's lifecycle and terminal mark, the first recorded commit digest of each
     Board version, every distinct `cut`/`reflection` commit mark in recorded order (`ordered`, with its `walls`), and
     each actor's positions in that order (`positions`, ascending). A Board page selects its marks from the shown
     actors' positions without sorting them (`_union_page`), so a poll costs the page, not the run's history."""
@@ -117,7 +117,14 @@ def board_index(host):
         positions: dict[str, list[int]] = {}
         for number, mark in enumerate(ordered):
             positions.setdefault(mark.actor, []).append(number)
-        host.board_index = dict(terminals=terminals, earliest=earliest, parents=parents, ordered=ordered,
+        lifecycle = []
+        previous_end = None
+        for directory, actor in host.directories.items():
+            started = host.actor_started.get(actor, earliest.get(actor))
+            begun = (previous_end if previous_end is not None else started) if lifecycle else None
+            lifecycle.append((directory, actor, actor_id_ordinal(directory), begun))
+            previous_end = terminals[actor].wall if actor in terminals else None
+        host.board_index = dict(terminals=terminals, lifecycle=lifecycle, parents=parents, ordered=ordered,
                                 positions=positions, walls=[mark.wall for mark in ordered if mark.wall is not None])
     return host.board_index
 
@@ -153,10 +160,9 @@ def snapshots(info, *, commit_after=None, commit_limit=COMMIT_SNAPSHOT_LIMIT, ac
 
     Actors are paged by ordinal (`actor_after`: the actors after that ordinal; omitted, the newest `actor_limit`) and
     commits by their position in the recorded order of those actors' commits (`commit_after`: from that position;
-    omitted, the newest `commit_limit`). `before_wall` instead selects the page that ends at the last commit recorded
-    at or before that wall clock, with the actors up to that commit's actor, so Watch reads the verified Board of its
-    playhead wherever it is in the run. Only the commits and Boards of the requested page are read and verified, so a
-    poll costs the page, not the run's history; the recorded commit marks themselves are the bounded index."""
+    omitted, the newest `commit_limit`). `before_wall` selects the actor page ending at the playhead's actor and
+    limits its commits to those recorded at or before the playhead. Only the commits and Boards of the requested
+    page are read and verified."""
     result = dict(available=False, snapshots=[], snapshots_omitted=0, intermediate_commits_without_bytes=None,
         actors=dict(total=0, shown=0, omitted=0, previous=None, next=None),
         commits=dict(total=0, shown=0, omitted=0, statuses=[], statuses_omitted=0, previous=None, next=None))
@@ -176,23 +182,20 @@ def snapshots(info, *, commit_after=None, commit_limit=COMMIT_SNAPSHOT_LIMIT, ac
         return dict(result, snapshots=items, available=True)
 
     index = board_index(host)
-    terminals, earliest, parents = index['terminals'], index['earliest'], index['parents']
-    ordered = [(directory, actor, actor_id_ordinal(directory)) for directory, actor in host.directories.items()]
-    target = None
+    terminals, parents = index['terminals'], index['parents']
+    ordered = index['lifecycle']
     if before_wall is not None:
-        # The last commit at or before the playhead (walls are ascending, and unrecorded walls sort last).
-        found = bisect_right(index['walls'], before_wall) - 1
-        target = index['ordered'][found] if found >= 0 else None
-        ordinal = next((row[2] for row in ordered if row[1] == target.actor), None) if target is not None else None
-        actor_after = None if ordinal is None else max(0, ordinal - actor_limit)
-        if ordinal is None:
-            actor_after = 0
-    if actor_after is None:
+        end = next((n + 1 for n in range(len(ordered) - 1, 0, -1)
+                    if ordered[n][3] is not None and ordered[n][3] <= before_wall), min(1, len(ordered)))
+        first = max(0, end - actor_limit)
+    elif actor_after is None:
+        end = len(ordered)
         first = max(0, len(ordered) - actor_limit)
     else:
         first = next((number for number, row in enumerate(ordered) if row[2] > actor_after), len(ordered))
-    window = ordered[first:first + actor_limit]
-    shown_actors = {actor for _, actor, _ in window}
+        end = first + actor_limit
+    window = ordered[first:end]
+    shown_actors = {actor for _, actor, _, _ in window}
     # `omitted`: the earlier actors this page leaves out, whose commits and Boards precede every shown one.
     actor_page = dict(total=len(ordered), shown=len(window), omitted=first,
                       previous=None if not window or window[0] is ordered[0] else window[0][2] - 1,
@@ -204,8 +207,8 @@ def snapshots(info, *, commit_after=None, commit_limit=COMMIT_SNAPSHOT_LIMIT, ac
     size = commit_limit
     if before_wall is not None:
         # The page ends at the playhead's commit: never one recorded after it.
-        through = -1 if target is None else bisect_right(index['walls'], before_wall) - 1
-        end = _count_through(lists, through) if target is not None else 0
+        through = bisect_right(index['walls'], before_wall) - 1
+        end = _count_through(lists, through)
         start = max(0, end - commit_limit)
         size = end - start
     else:
@@ -222,22 +225,11 @@ def snapshots(info, *, commit_after=None, commit_limit=COMMIT_SNAPSHOT_LIMIT, ac
     actors, rows, bodies, verified, lifecycle_digests = [], {}, {}, set(), set()
     if opening is not None:
         lifecycle_digests.add(opening['working_state_sha256'])
-    walls = {actor: terminals[actor].wall for actor in terminals}
-    shown = {directory for directory, _, _ in window}
-    previous_actor = None
-    for directory, actor in host.directories.items():
-        index = actor_id_ordinal(directory)
-        started = host.actor_started.get(actor)
-        previous_wall = walls.get(previous_actor) if previous_actor is not None else None
-        begun = (previous_wall if previous_wall is not None else started if started is not None
-                 else earliest.get(actor)) if previous_actor is not None else None
-        previous_actor = actor
-        if directory not in shown:
-            continue
+    for directory, actor, actor_index, begun in window:
         actor_open = actor_board_input(run_dir, directory, actor, info.session, manifest['schema'])
         if actor_open is not None:
             lifecycle_digests.add(actor_open['working_state_sha256'])
-        entry = dict(actor=actor, index=index, begun=begun, opening=actor_open, commits=[], final=None)
+        entry = dict(actor=actor, index=actor_index, begun=begun, opening=actor_open, commits=[], final=None)
         for mark in by_actor.get(actor, ()):
             fields = mark.fields
             board = bound_commit(run_dir, mark, info.session, parents)
@@ -249,7 +241,7 @@ def snapshots(info, *, commit_after=None, commit_limit=COMMIT_SNAPSHOT_LIMIT, ac
                 status = 'absent' if state == 'missing' else 'rejected'
             if status == 'verified':
                 verified.add(fields['working_state_sha256'])
-            row = dict(actor=actor, actor_index=index, version=fields['ordinal'], cause=fields['cause'],
+            row = dict(actor=actor, actor_index=actor_index, version=fields['ordinal'], cause=fields['cause'],
                 working_state_sha256=fields['working_state_sha256'], commit_sha256=fields['commit_sha256'],
                 wall_time=mark.wall, status=status, included=False)
             rows[id(mark)] = row

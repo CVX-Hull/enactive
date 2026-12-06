@@ -182,10 +182,10 @@ the newest 64) and the commits of those actors in recorded order (`commit_after`
 `commit_limit`; by default the newest 24), with `actors` and `commits` stating
 `previous` and `next` cursors. `actors` also states `total`, `shown` and `omitted`, the
 earlier actors the page leaves out; their commits precede every shown one, so a page
-can omit no commit of its own while earlier Boards exist. `before_wall` instead selects
-the page that ends at the last commit recorded at or before that wall clock, with the
-actors up to that commit's actor, so Watch reads the verified Board at its playhead, or
-at a focused commit, anywhere in the run; a wall before every commit selects no commit.
+can omit no commit of its own while earlier Boards exist. `before_wall` selects the page
+ending at the last actor active at or before that wall clock and includes only commits of
+those actors recorded at or before it. Watch can read the verified Board at its playhead
+even if the active actor has yet to record a commit.
 Watch reads that page whenever the Board it needs may precede the newest page: commits
 were omitted, or no loaded snapshot with a `wall_time` is at or before the wanted wall
 while earlier actors were left out or any loaded snapshot is timed (untimed opening
@@ -268,8 +268,9 @@ the same limits and may not itself be a symlink; its directories are the operato
 `host_reported_cost_usd` of the `summary.json` the curator host writes when the session
 ends (`tools/curator_host/runtime.py`): the reported cost of its completed requests. A
 summary that started no request (`requests` is `0`) is a measured zero. A session is
-settled once its amount is known and the host recorded its end (`host_end`) or started no
-request; a session without a readable summary is unsettled and unpriced. No other
+settled when its amount is known, the summary explicitly records `host_cost_complete: true`,
+and the host recorded its end (`host_end`) or started no request. A session without a
+readable summary is unsettled and unpriced. No other
 session file is read; the retired proxy close, start and ledger files are ignored.
 `spent_usd` is null when there are no recorded amounts. `spend_complete` requires all
 sessions settled and a readable inventory.

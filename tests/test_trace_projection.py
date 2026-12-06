@@ -902,15 +902,15 @@ def test_short_private_notes_are_redacted_from_every_nested_prose_field(tmp_path
     assert SHORT_NOTE.encode() not in all_bytes(out)
     calls = [json.loads(line) for line in (out/'s1'/'actor-1'/'tools.jsonl').read_text().splitlines()]
     typed = next(call for call in calls if call['arguments'].get('source_id') == frame_id(1))
-    assert typed['arguments'] == dict(actions=[dict(type='type', text='[private Notes text removed]')], source_id=frame_id(1),
-                                      intent=dict(text='[private Notes text removed]'))
+    assert typed['arguments'] == dict(actions=[dict(type='type', text='[redacted]')], source_id=frame_id(1),
+                                      intent=dict(text='[redacted]'))
     query = next(call for call in calls if call['tool'] == 'player_knowledge_query')
     assert query['arguments']['query'] == 'turn left'       # matching is exact text, so another casing is the player's own
     step = steps_of(out, 's1', 'actor-1')[0]
-    assert step['actions'] == [dict(type='type', text='[private Notes text removed]'), dict(type='key', key='RIGHT', modifiers=[])]
+    assert step['actions'] == [dict(type='type', text='[redacted]'), dict(type='key', key='RIGHT', modifiers=[])]
     document = json.loads((out/'journal.json').read_text())
     hint = next(row for row in document['hints'] if row['id'] == 'h2')
-    assert (hint['text'], hint['intent'], hint['source_ids']) == ('[private Notes text removed]', '[private Notes text removed]', ['s1'])
+    assert (hint['text'], hint['intent'], hint['source_ids']) == ('[redacted]', '[redacted]', ['s1'])
     assert document['hints'][0]['text'] == 'out-of-window journal sentinel'
 
 
@@ -933,12 +933,37 @@ def test_a_short_private_note_in_the_final_report_is_redacted_from_the_projected
     project([session], out)
     assert SHORT_NOTE.encode() not in all_bytes(out)
     assert (out/'s1'/'actor-1'/'final.txt').read_text() == (
-        f'[private Notes text removed]. Then [private Notes text removed] again at {frame_id(1)}.\n')
+        f'[redacted]. Then [redacted] again at {frame_id(1)}.\n')
 
 
 def test_a_short_private_note_in_a_received_input_file_fails_closed(tmp_path):
     session = short_note_session(tmp_path)
     (session/'actors'/'actor-1'/'prompt.txt').write_text(f'Play. {SHORT_NOTE}.')   # harness inputs never carry Notes
+    with pytest.raises(ProjectionError, match='received.txt carries private Notes text'):
+        project([session], tmp_path/'trace')
+    assert no_output(tmp_path)
+
+
+@pytest.mark.parametrize('note', ['Hold\rWait', 'Notes text', 'redacted'])
+def test_a_short_private_rationale_is_removed_from_final_prose(tmp_path, note):
+    session = short_note_session(tmp_path)
+    actor = session/'actors'/'actor-1'
+    (actor/'operational-notes.json').write_text(json.dumps(dict(
+        schema='operational-notes/2', records=[dict(rationale=note)])))
+    (actor/'player-final.txt').write_bytes(f'Finished.\r\nBefore: {note}.\r\nAfter.\r'.encode())
+    out = tmp_path/'trace'
+    project([session], out)
+    final = (out/'s1'/'actor-1'/'final.txt').read_bytes()
+    assert final.startswith(b'Finished.\r\nBefore: ') and final.endswith(b'.\r\nAfter.\r')
+    assert note.encode() not in final
+
+
+def test_a_short_private_rationale_with_a_carriage_return_is_detected_in_received_input(tmp_path):
+    session = short_note_session(tmp_path)
+    actor = session/'actors'/'actor-1'
+    (actor/'operational-notes.json').write_text(json.dumps(dict(
+        schema='operational-notes/2', records=[dict(rationale='Hold\rWait')])))
+    (actor/'prompt.txt').write_bytes(b'Play. Hold\rWait.')
     with pytest.raises(ProjectionError, match='received.txt carries private Notes text'):
         project([session], tmp_path/'trace')
     assert no_output(tmp_path)

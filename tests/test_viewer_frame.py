@@ -183,6 +183,21 @@ def test_curator_spend_requires_complete_attempt_pricing(frame, costs, amount, s
     assert (session['cost_usd'], session['settled']) == (amount, settled)
 
 
+def test_curator_frame_keeps_a_reported_cost_unsettled_without_a_completeness_flag(frame):
+    client, _, _, tmp_path = frame
+    summary = host_summary('session-cost', '0.01')
+    del summary['host_cost_complete']
+    path = tmp_path / 'runs' / 'base1' / 'curator-runner' / 'sessions' / 'admission-a' / 'w1'
+    path.mkdir(parents=True)
+    (path / 'summary.json').write_text(json.dumps(summary))
+
+    url = '/api/view/run/base1'
+    [session] = client.get(f'{url}/curator').json()['sessions']
+    assert (session['cost_usd'], session['settled']) == ('0.01', False)
+    spend = client.get(f'{url}/summary').json()['curator_spend']
+    assert (spend['spent_usd'], spend['spend_complete']) == ('0.01', False)
+
+
 @pytest.mark.parametrize('component', ['curator-runner', 'curator-runner/status.json'])
 def test_the_runner_status_never_leaves_the_run_package_through_a_symlink(frame, component):
     _, catalog, sources, tmp_path = frame
