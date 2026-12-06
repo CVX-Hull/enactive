@@ -1,354 +1,210 @@
-// Spectator viewer views against the fixture API: content and provenance on each tab, the sections behind Diagnostics,
-// Memory and All runs, the run picker, polling (one chain, incremental `after=`), route-local errors, and the greyed
-// viewer-unavailable state.
-const {test, before, after, beforeEach, afterEach} = require('node:test');
+// Live evaluation, bounded history, and the viewer's run and polling lifecycle.
+const {test, before, after} = require('node:test');
 const assert = require('node:assert/strict');
 const {SPECTATOR_VIEW} = require('../web/app/contracts.js');
 const S = require('./fixtures/spectator/support.cjs');
 
 let fx, browser, page;
-before(async () => { browser = await S.launch(); });
-after(async () => { if (browser) await browser.close(); });
-beforeEach(async () => {
+before(async () => {
   fx = await S.startFixture();
-  page = await S.open(browser, `${fx.url}#watch`);
+  browser = await S.launch();
+  page = await S.open(browser, fx.url);
   await S.ready(page);
 });
-afterEach(async () => { if (page) await page.close(); if (fx) fx.stop(); });
-
-const go = async hash => { await page.evaluate(h => { location.hash = h; }, hash); await S.settle(page, 700); };
-const open = id => page.$eval(`#${id}`, d => { d.open = true; });
-const text = selector => page.$eval(selector, node => node.innerText);
-const requests = async () => (await fx.state()).view_requests;
-// Poll with evaluate: page.waitForFunction proved unreliable for this page's predicates.
-async function waitFor(fn, arg, timeout = 8000) {
-  const end = Date.now() + timeout;
-  for (;;) {
-    if (await page.evaluate(fn, arg).catch(() => false)) return;
-    if (Date.now() > end) throw await S.stalled(page, fn, timeout);
-    await S.settle(page, 100);
-  }
-}
-
-test('Diagnostics: Pause conditions, game state and findings carry provenance chips', async () => {
-  await go('#diagnostics');
-  await waitFor(() => document.querySelectorAll('#conds li').length === 5);
-  assert.match(await text('#pauseanswer'), /^No\. Waiting costs about \$\d+\.\d\d a minute/);
-  assert.equal(await page.$$eval('#conds li .pv', n => n.length), 5, 'a chip on every condition');
-  assert.match(await text('#conds'), /\d+(\.\d+)? s since the last operation/);
-  assert.ok(await page.$$eval('#gamestate .pv.read', n => n.length) >= 2, 'a read chip on every value that was read');
-  assert.match(await text('#gamestate'), /abstained: not in game/);
-  assert.match(await text('#gamestate'), /passes floor/);
-  assert.ok(await page.$$eval('#findings li button .pv', n => n.length) >= 3);
-  const kinds = await page.$$eval('#findings .pv', n => [...new Set(n.map(x => x.textContent.trim().split(' ')[0]))]);
-  for (const word of ['recorded', 'derived']) assert.ok(kinds.includes(word), `chip for source ${word}: ${kinds}`);
-  assert.doesNotMatch(await text('#findings'), /Images evicted/, 'routine evictions are not findings a person follows');
+after(async () => {
+  try { await browser?.close(); } finally { await fx?.stop(); }
 });
 
-test('a finding opens Watch at its step, and return to live restores it', async () => {
-  await go('#diagnostics');
-  await page.$eval('#findings li:first-child button', b => b.click());
-  await waitFor(() => location.hash === '#watch' && document.getElementById('playinfo'));
-  await waitFor(() => /HISTORY/.test(document.querySelector('.stagepill').textContent) && document.getElementById('backlive'));
-  assert.doesNotMatch(await text('#playinfo'), /\(live\)/);
-  assert.equal(await text('#backlive'), 'Return to live');
+const scrub = seq => page.evaluate(async n => (await import('/app/data.js')).setCursorSeq(n), seq);
+const count = async key => (await fx.state()).requests[key] ?? 0;
+const path = (run, route) => `GET /api/view/run/${fx.sessions[run]}/${route}`;
+const windowState = () => page.evaluate(async () => {
+  const {store} = await import('/app/data.js');
+  return {first: store.steps[0]?.seq, last: store.steps.at(-1)?.seq, count: store.steps.length,
+    cursor: store.cursor, extent: store.stepsExtent, amendments: store.amendedThrough};
+});
+const at = seq => S.until(page, async n => (await import('/app/data.js')).cursorStep()?.seq === n, seq);
+
+test('Watch follows newly persisted operations with incremental step and continuity reads', async () => {
+  const before = await windowState();
+  const prior = await count(path('live', `steps?after=${before.last}&limit=500`));
+  const {seq} = await fx.advance(4);
+  await S.until(page, n => document.querySelector('#tl')?.getAttribute('aria-valuetext') === `Step ${n}, live`, seq);
+  await S.until(page, n => [...document.querySelectorAll('#story .step .cardmain')].some(b => Number(b.dataset.jump) === n), seq);
+  assert.ok(await count(path('live', `steps?after=${before.last}&limit=500`)) > prior);
+  assert.ok((await fx.get('/api/status')).settled_through >= seq);
+  assert.deepEqual(await page.$$eval('.tlmarks > g', g => g.map(n => n.getAttribute('class'))),
+    ['lane-bg', 'mark-actor', 'mark-context', 'mark-memory', 'mark-alert']);
+  assert.equal(await page.$$eval('.mark-actor rect', n => n.length), 1);
+  assert.ok(await page.$('.mark-context line.covered'));
+  assert.ok(await page.$('.mark-memory line.brief'));
+  const ids = await page.$$eval('#story .card', entries => entries.map(n => n.dataset.entry));
+  assert.equal(ids.length, new Set(ids).size);
+  assert.match(await S.text(page, '#playinfo'), /\(live\)/);
+});
+
+test('a live eviction arrives on the amendment cursor and replaces a retained historical frame', async () => {
+  await scrub(2);
+  await at(2);
+  await S.until(page, () => /^step 2\b/.test(document.querySelector('#feed-meta')?.textContent || ''));
+  const {amendments} = await windowState();
+  assert.equal((await fx.amendEviction(2)).changed, 1);
+  // A visibility refresh starts the normal viewer poll without waiting for its timer.
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await S.visible(page, '#feed-unavailable[data-availability="evicted"]');
+  assert.equal(await S.text(page, '#feed-unavailable'), 'Frame evicted');
+  assert.ok(await count(path('live', `frame-amendments?after=${amendments}&limit=500`)) > 0);
+  assert.ok((await windowState()).amendments > amendments);
+  assert.equal(await page.$eval('#frame', n => n.naturalWidth), 640);
   await page.click('#backlive');
-  await waitFor(() => /\(live\)/.test(document.getElementById('playinfo').textContent));
 });
 
-test('Watch: steps arrive incrementally with after= and the timeline and story follow live', async () => {
-  const before = await page.$eval('#tl', n => Number(n.getAttribute('aria-valuemax')));
-  const newest = await page.$eval('#story .card .cardmain', n => n.dataset.jump);
-  await fx.advance(4);
-  await waitFor(prev => Number(document.getElementById('tl').getAttribute('aria-valuemax')) > prev, before, 9000);
-  await waitFor(prev => document.querySelector('#story .card .cardmain').dataset.jump !== prev, newest, 9000);
-  const calls = (await requests()).filter(r => /^run\/[^/]+\/steps/.test(r));
-  assert.ok(calls.length >= 2);
-  assert.match(calls[0], /after=0&/, 'the first request starts at the beginning');
-  assert.ok(calls.some(c => /after=[1-9]\d*&/.test(c)), `an incremental request after the last seen step: ${calls.join(' | ')}`);
-  const feeds = (await requests()).filter(r => /^run\/[^/]+\/feed/.test(r));
-  assert.match(feeds[0], /after=0&/);
-  assert.ok(feeds.slice(1).every(c => /after=[1-9]\d*&/.test(c)), 'a later poll re-reads only the recent part');
-  // The overlap is replaced, never repeated.
-  const ids = await page.$$eval('#story .card', n => n.map(c => c.dataset.entry));
-  assert.equal(new Set(ids).size, ids.length);
-  assert.match(await text('#playinfo'), /\(live\)/);
-});
-
-test('a hidden page that becomes visible again never starts a second chain of polls', async () => {
-  const summaries = async () => (await requests()).filter(r => /^run\/[^/]+\/summary$/.test(r)).length;
-  await S.settle(page, 1000);
-  // Many visibility changes, some of them while a poll is in flight.
-  await page.evaluate(async () => {
-    Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => 'visible'});
-    for (let i = 0; i < 12; i++) { document.dispatchEvent(new Event('visibilitychange')); await new Promise(r => setTimeout(r, 40)); }
+test('a delayed live jump catches up to evictions committed after its page was read', async () => {
+  await S.until(page, async () => !(await import('/app/data.js')).pollState().inFlight);
+  const start = await windowState();
+  await page.evaluate(() => {
+    const original = Response.prototype.json;
+    window.restoreViewerBody = () => { Response.prototype.json = original; };
+    window.releaseViewerBody = {};
+    Response.prototype.json = async function () {
+      const data = await original.call(this);
+      const url = new URL(this.url, location.origin);
+      const gate = url.pathname.endsWith('/summary') ? 'poll'
+        : url.pathname.endsWith('/steps') && url.searchParams.has('source') ? 'jump' : null;
+      if (gate && !window.releaseViewerBody[gate]) {
+        await new Promise(resolve => { window.releaseViewerBody[gate] = resolve; });
+      }
+      return data;
+    };
+    document.dispatchEvent(new Event('visibilitychange'));
   });
-  const from = await summaries();
-  await S.settle(page, 6000);
-  const polls = await summaries() - from;
-  // One chain polls about every two seconds: three or four in six seconds. Two chains would make six or more.
-  assert.ok(polls >= 2 && polls <= 4, `${polls} summary polls in 6 s`);
-  assert.equal(await page.evaluate(async () => typeof (await import('/app/data.js')).pollState().inFlight), 'boolean');
-});
-
-test('a route that has nothing for one panel says so there, and greys nothing else', async () => {
-  await page.setRequestInterception(true);
-  page.on('request', request => {
-    if (new URL(request.url()).pathname.endsWith('/telemetry')) return request.respond({status: 409, contentType: 'application/json', body: JSON.stringify({schema: SPECTATOR_VIEW, error: 'telemetry_unavailable'})});
-    request.continue();
-  });
-  await go('#diagnostics');
-  await waitFor(() => /telemetry_unavailable/.test(document.getElementById('app').innerText) && document.querySelector('#kpi-spend'));
-  assert.equal(await page.$eval('#viewer', n => n.classList.contains('down')), false, 'the viewer is up');
-  assert.equal(await page.$eval('#kpi-spend', n => getComputedStyle(n).opacity), '1', 'other panels are not greyed');
-  assert.equal(await page.$('.banner.down'), null);
-});
-
-test('polling: summary is requested about every two seconds, and a recorded run\'s story only once', async () => {
-  const count = async pattern => (await requests()).filter(r => pattern.test(r)).length;
-  const first = await count(/\/summary$/);
-  await S.settle(page, 4500);
-  assert.ok(await count(/\/summary$/) >= first + 2, 'at least two more summary polls in 4.5 s');
-  await S.pick(page, 'aidA3');
-  await waitFor(() => document.getElementById('story-source'));
-  const feeds = new RegExp(`^run/${S.SESSIONS.aidA3}/feed`);
-  await waitFor(() => document.querySelector('#story .card'));
-  const asked = await count(feeds);
-  assert.ok(asked >= 1);
-  await S.settle(page, 4500);
-  assert.equal(await count(feeds), asked);
-});
-
-test('a run that ends has its whole story read once more, and then no more', async () => {
-  const live = S.SESSIONS.ceil09;
-  const feeds = async () => (await requests()).filter(r => r.startsWith(`run/${live}/feed`));
-  await waitFor(() => document.querySelectorAll('#story .card').length > 20);
-  const before = await page.evaluate(async () => (await import('/app/data.js')).store.feed.map(e => e.id));
-  const asked = (await feeds()).length;
-  await fx.viewer('ended');
-  await waitFor(async () => { const {store} = await import('/app/data.js'); return store.feedFinalized === 'final' && store.feed.some(e => e.finding_kind === 'run_end'); }, null, 12000);
-  const whole = (await feeds()).slice(asked);
-  assert.match(whole.at(-1), /after=0&/, 'read from the beginning, not only its recent part');
-  const after = await page.evaluate(async () => (await import('/app/data.js')).store.feed.map(e => ({id: e.id, seq: e.seq, kind: e.finding_kind})));
-  // The final pass placed one finding at the end and one far behind the recent part; both are here, and nothing else moved or doubled.
-  assert.ok(after.some(e => e.kind === 'custody_stop' && e.seq === 5));
-  assert.equal(new Set(after.map(e => e.id)).size, after.length);
-  assert.deepEqual(after.map(e => e.id).filter(id => before.includes(id)), before);
-  await page.type('#story-search', 'found by the final pass');
-  await waitFor(() => document.querySelectorAll('#story .card').length === 1);
-  const settled = (await feeds()).length;
-  await S.settle(page, 5000);
-  assert.equal((await feeds()).length, settled);
-});
-
-test('a one-shot read that failed while the viewer was away is repeated when it returns; one that succeeded is not', async () => {
-  const archived = S.SESSIONS.aidA3;
-  const reads = async name => (await requests()).filter(r => r === `run/${archived}/${name}`).length;
-  await S.pick(page, 'aidA3');   // a run that is not live, whose telemetry and tools are read once
-  await page.setRequestInterception(true);
-  let refuse = true;
-  page.on('request', async request => {
-    const {pathname} = new URL(request.url());
-    if (refuse && pathname.endsWith('/tools')) return request.respond({status: 503, contentType: 'application/json', body: '{"viewer":"unavailable"}'});
-    request.continue();
-  });
-  page.expect503 = true;
-  await waitFor(() => document.getElementById('story-source'));
-  await page.evaluate(() => { location.hash = '#diagnostics'; });
-  await waitFor(() => /Viewer unavailable|Tool statistics|tool statistics/i.test(document.getElementById('app').innerText) && document.querySelector('.ctxchart canvas'), null, 12000);
-  assert.equal(await page.$('.panel table.data tbody tr td'), null, 'no tool row yet');
-  const telemetry = await reads('telemetry');
-  assert.equal(telemetry, 1);
-  refuse = false;
-  await waitFor(() => /input\s+231/.test(document.getElementById('app').innerText), null, 12000);
-  const tools = await reads('tools');
-  assert.equal(tools, 1, 'the one that reached the viewer');
-  // Both are now held: another outage and return asks for neither again.
-  await fx.viewer('down');
-  await waitFor(() => document.getElementById('viewer').classList.contains('down'), null, 14000);
-  await fx.viewer('up');
-  await waitFor(() => !document.getElementById('viewer').classList.contains('down'), null, 12000);
-  await S.settle(page, 2500);
-  // A read the outage caught is logged by the fixture too, so only these two matter.
-  assert.deepEqual([await reads('telemetry'), await reads('tools')], [telemetry, tools]);
-});
-
-test('two sessions that share a run name are two runs in the picker', async () => {
-  const [first, second] = [S.SESSIONS.aidA1, S.SESSIONS.aidA2];
-  await page.setRequestInterception(true);
-  page.on('request', async request => {
-    const url = new URL(request.url());
-    if (url.pathname !== '/api/view/runs') return request.continue();
-    const body = await (await fetch(request.url())).json();
-    for (const row of body.items) if (row.session === second) row.run = 'aidA1';
-    request.respond({status: 200, contentType: 'application/json', body: JSON.stringify(body)});
-  });
-  await page.reload({waitUntil: 'load'});
-  await waitFor(() => document.querySelectorAll('#runpick option').length === 30);
-  const named = await page.$$eval('#runpick option', n => n.filter(o => /^aidA1 ·/.test(o.textContent)).map(o => o.value));
-  assert.deepEqual(named, [first, second]);
-  for (const session of [second, first]) {
-    const from = (await requests()).length;
-    await page.select('#runpick', session);
-    await waitFor(async s => { const {store} = await import('/app/data.js'); return store.runId === s && store.summary && store.summary.session === s; }, session);
-    assert.equal(await page.$eval('#runpick', n => n.value), session);
-    const asked = (await requests()).slice(from).filter(r => r.startsWith('run/') && !r.startsWith(`run/${S.SESSIONS.ceil09}/`));
-    assert.ok(asked.some(r => r === `run/${session}/summary`) && !(await requests()).some(r => r.startsWith('run/aidA1/')), asked.join(' '));
+  try {
+    await S.until(page, () => !!window.releaseViewerBody.poll);
+    const {seq} = await fx.advance(2);
+    const source = (await fx.get('/api/status')).latest_source.source_id;
+    await S.waitFor(async () => {
+      const data = await fx.view('live', `steps?after=${start.last}&limit=10`);
+      return data.items.some(step => step.seq === seq && step.frame_availability === 'retained');
+    }, 'viewer evaluated the new jump target');
+    await page.evaluate(async id => {
+      const data = await import('/app/data.js');
+      void data.stepOfSource(id).then(step => {
+        if (step) data.setCursorSeq(step.seq);
+        window.jumpResult = step;
+      });
+    }, source);
+    await S.until(page, () => !!window.releaseViewerBody.jump);
+    const eviction = await fx.amendEviction(seq);
+    assert.equal(eviction.changed, 1);
+    await page.evaluate(() => window.releaseViewerBody.poll());
+    await S.waitFor(async () => (await windowState()).amendments === eviction.amended_through, 'poll applies eviction before the delayed jump');
+    const amended = path('live', `frame-amendments?after=${start.amendments}&limit=500`);
+    const beforeRelease = await count(amended);
+    await page.evaluate(() => window.releaseViewerBody.jump());
+    await S.until(page, () => window.jumpResult?.frame_availability === 'evicted');
+    await at(seq);
+    await S.visible(page, '#feed-unavailable[data-availability="evicted"]');
+    assert.equal(await count(amended), beforeRelease + 1);
+  } finally {
+    await page.evaluate(() => {
+      window.restoreViewerBody();
+      Object.values(window.releaseViewerBody).forEach(resolve => resolve());
+    });
   }
 });
 
-test('run picker lists runs from /api/view/runs and switches the run', async () => {
-  await waitFor(() => document.querySelectorAll('#runpick option').length === 30);
-  const options = await page.$$eval('#runpick option', n => n.map(o => o.textContent));
-  assert.ok(options.some(o => /^ceil09 · ceiling · a03 · live$/.test(o)));
-  assert.equal(await page.$eval('#runpick', s => s.selectedOptions[0].parentElement.label), 'Lineage ceiling-line', 'runs are grouped by lineage');
-  assert.ok(options.some(o => / · lost$/.test(o)), 'a run lost to infrastructure is marked');
-  assert.equal(await page.$eval('#runpick', n => n.value), S.SESSIONS.ceil09, 'the live run is selected first');
-  await S.pick(page, 'aidA1');
-  await waitFor(session => document.getElementById('runpick').value === session, S.SESSIONS.aidA1);
-  await S.settle(page, 2500);
-  assert.ok((await requests()).some(r => r.startsWith(`run/${S.SESSIONS.aidA1}/summary`)));
-  assert.match(await text('#viewer-facts'), /not the live run/i);
-});
+test('long recorded history pages both ways and an obsolete jump cannot replace a newer window', async () => {
+  await S.pick(page, fx, 'scale');
+  await S.waitFor(async () => (await windowState()).last === 9000, 'latest page of the scale run');
+  const initial = await windowState();
+  assert.deepEqual(initial.extent, {first: 1, last: 9000, total: 9000});
+  assert.ok(initial.first > 1 && initial.count <= 2000);
+  assert.ok(await count(path('scale', 'steps?before=9001&limit=500')) > 0);
+  assert.equal(await count(path('scale', 'steps?after=0&limit=500')), 0);
 
-test('Diagnostics metrics: provenance, n and denominators, reader coverage, ladder', async () => {
-  await go('#diagnostics/metrics');
-  await waitFor(() => document.querySelector('#more-metrics .dbody'));
-  const body = await text('#more-metrics');
-  assert.match(body, /Pace and game time/);
-  assert.match(body, /Milestone ladder/);
-  assert.match(body, /highest reached: ate/);
-  assert.ok(await page.$$eval('#more-metrics .state.watch', n => n.some(e => /unvalidated/i.test(e.textContent))),
-    'a metric from a reader without a passing validation is labelled');
-  assert.ok(await page.$$eval('#more-metrics .pv.calc', n => n.length) >= 3);
-  // A long count or missing-data note never squeezes a metric name into its value.
-  const squeezed = await page.$$eval('#more-metrics dl.kv:not(.wide) dt', ts => ts.map(dt => {
-    const a = dt.getBoundingClientRect(), b = dt.nextElementSibling.getBoundingClientRect();
-    return {name: dt.textContent.trim(), width: a.width, overlap: a.right > b.left + 1};
-  }).filter(r => r.width < 90 || r.overlap));
-  assert.deepEqual(squeezed, []);
-  assert.doesNotMatch(body, /missing: missing/);
-  await go('#diagnostics/readers');
-  await waitFor(() => document.querySelector('#more-readers table.data'));
-  assert.match(await text('#more-readers'), /below floor|passes/i);
-});
-
-test('Diagnostics tools: table, transition matrix, filtered calls and the frame a call produced', async () => {
-  await go('#diagnostics');
-  await waitFor(() => /input\s+231/.test(document.getElementById('app').innerText));
-  assert.equal((await requests()).some(r => /\/calls/.test(r)), false, 'a closed section fetches nothing');
-  await open('more-calls');
-  await waitFor(() => document.querySelector('#more-calls .chart.trans canvas') && document.querySelector('.calls tbody tr'));
-  await page.select('select[aria-label="Status filter"]', 'refused');
-  await waitFor(() => document.querySelectorAll('.calls tbody tr').length === 1);
-  assert.ok((await requests()).some(r => /calls\?tool=&status=refused&after=0&limit=50$/.test(r)));
-  await page.select('select[aria-label="Status filter"]', 'ok');
-  await waitFor(() => document.querySelectorAll('.calls tbody tr').length === 50);
-  // Calls are paged: the next page continues from where the viewer said.
-  await page.$$eval('#calls-pager button', b => b[1].click());
-  await waitFor(() => /from 51/.test(document.getElementById('calls-pager').innerText));
-  assert.ok((await requests()).some(r => /calls\?tool=&status=ok&after=50&limit=50$/.test(r)));
-  await page.$$eval('#calls-pager button', b => b[0].click());
-  await waitFor(() => /from 1\b/.test(document.getElementById('calls-pager').innerText));
-  await page.$eval('.calls tbody tr button', b => b.click());
-  await waitFor(() => document.querySelector('.frame.small img'));
-  assert.match(await page.$eval('.frame.small img', i => i.getAttribute('src')), /^\/api\/view\/run\/.+\/frame\//);
-});
-
-test('All runs exposes containers and episodes and Memory displays the handoff Board', async () => {
-  await go('#runs/archive');
-  await waitFor(() => document.querySelector('#archive-nav'));
-  assert.match(await text('#archive-nav'), /Forgetting episodes/);
-  assert.match(await text('#archive-nav'), /Containers/);
-  assert.doesNotMatch(await text('#archive-nav'), /Archived player memory/);
-  await go('#memory/usage');
-  await waitFor(() => document.querySelector('[data-carried-working-state]'));
-  assert.match(await text('.handoff-detail'), /Sealed working state/);
-});
-
-test('Diagnostics requests: the costliest open a context replayed on request, exact versus reconstructed is labelled', async () => {
-  await go('#diagnostics');
-  await waitFor(() => document.getElementById('more-requests'));
-  await open('more-requests');
-  await waitFor(() => document.querySelector('#more-requests tbody tr button'));
-  assert.match(await text('#more-requests tbody tr:first-child'), /request-100/, 'ranked by the viewer, the costliest first');
-  assert.equal((await requests()).some(r => /\/context\//.test(r)), false);
-  await page.$eval('#more-requests tbody tr:nth-child(2) button', b => b.click());
-  await page.$eval('#more-requests #load-context', b => b.click());
-  await waitFor(() => document.querySelector('#more-requests .ctx-bar'));
-  assert.match(await text('#more-requests'), /reconstructed|exact: replayed/);
-  assert.ok((await requests()).some(r => /\/context\/request-\d+\?actor=/.test(r)));
-});
-
-test('All runs: change cards with verdicts, failure modes ranked deaths first, components by arm', async () => {
-  await go('#runs/changes');
-  await waitFor(() => document.querySelectorAll('#app .cards .card').length === 4);
-  assert.match(await text('#app .verdict'), /moved the wrong way/i);
-  const title = async () => text('[data-view="runs"] > .panel:nth-of-type(2) h2');
-  const first = await title();
-  await page.$eval('#app .cards .card:nth-child(2)', b => b.click());
-  await S.settle(page, 300);
-  assert.notEqual(await title(), first);
-  assert.match(await text('#app'), /Computed/);
-  assert.match(await text('#app'), /Recorded/);
-  await go('#runs/failures');
-  await waitFor(() => /^Death/.test(document.querySelector('#app .data tbody tr:first-child')?.innerText || ''));
-  await go('#runs/compare');
-  const components = '[data-view="runs"] .panel:last-child .data';
-  await waitFor(s => [...document.querySelectorAll(`${s} thead th`)].some(x => /ceiling/.test(x.textContent)), components);
-  const heads = await page.$$eval(`${components} thead th`, n => n.map(x => x.textContent.replace(/\s+/g, ' ').replace(/n = \d+$/, '').trim()));
-  for (const arm of ['ceiling', 'zoom-aid', 'game-help-aid', 'reflection-aid']) assert.ok(heads.includes(arm), `${arm} in ${heads}`);
-  // Every arm is visible at desktop width without scrolling the table sideways.
-  const fit = await page.$eval(components, t => [t.parentElement.scrollWidth, t.parentElement.clientWidth]);
-  assert.ok(fit[0] <= fit[1], `components table ${fit[0]} px overflows its ${fit[1]} px panel`);
-  assert.match(await text('#app'), /Excluded: \S+/);
-});
-
-test('Explore: filters re-query the viewer; CSV mirrors the cohort; deaths are aligned', async () => {
-  await go('#runs/explore');
-  await waitFor(() => document.getElementById('cohortsum'));
-  assert.match(await text('#cohortsum'), /Median \[IQR\]/);
-  await page.select('select[data-cf="arm"]', 'ceiling');
-  await S.settle(page, 600);
-  assert.ok((await requests()).some(r => /explore\?arm=ceiling&/.test(r)));
-  const csv = await page.$eval('textarea.csv', n => n.value);
-  assert.match(csv, /^run,arm,start,outcome/);
-  const sequences = await page.$$eval('#alignbody .seq', n => n.length);
-  assert.ok(sequences >= 1);
-  assert.equal(await page.$$eval('#alignbody .seq span', n => n.length), sequences * 13);
-});
-
-test('Compare: survival table says "not reached", the split by start re-queries, versions table is shown', async () => {
-  await go('#runs/compare');
-  await waitFor(() => document.querySelector('[data-section="compare"] .chart.km canvas'));
-  assert.match(await text('[data-section="compare"] table'), /not reached/);
-  await page.$eval('#strat', box => box.click());
-  await waitFor(() => /S2/.test(document.querySelector('[data-section="compare"] table').innerText));
-  assert.ok((await requests()).some(r => /compare\?group=start/.test(r)));
-  assert.match(await text('[data-section="compare"]'), /Are these runs comparable\?/);
-});
-
-test('viewer unavailable greys interpretive panels, says so in the strip and a banner, then recovers', async () => {
-  page.expect503 = true;
-  await fx.viewer('down');
-  await waitFor(() => document.getElementById('viewer').classList.contains('down'), null, 14000);
-  assert.match(await text('#viewer'), /viewer unavailable/);
-  assert.match(await text('.banner.down'), /The control strip and Pause do not use the viewer/);
-  assert.equal(await page.$eval('[data-viewer="down"] .panel', n => getComputedStyle(n).opacity), '0.5');
-  assert.match(await page.title(), /viewer unavailable/);
-  await fx.viewer('up');
-  await waitFor(() => !document.getElementById('viewer').classList.contains('down'), null, 12000);
-  assert.equal(await page.$('.banner.down'), null);
-});
-
-test('chart tooltips escape run and tool names before ECharts renders them as HTML', async () => {
-  const out = await page.evaluate(async () => {
-    const {dotsOption, transitionsOption, contextOption} = await import('/app/charts.js');
-    const evil = '<img src=x onerror=alert(1)>"&';
-    const dots = dotsOption([{arm: 'a', runs: [{run: evil, target: 1}]}], null, 'm').tooltip.formatter({name: evil, value: [1, 0]});
-    const trans = transitionsOption([{tool: evil, calls: 1}], [[evil, evil, 2]], x => x).tooltip.formatter({value: [0, 0, 2]});
-    const context = contextOption([{index: 0, request_id: evil, seq: 1, prompt_tokens: 10, cache_read: 1}], []).tooltip.formatter([{dataIndex: 0}]);
-    return [dots, trans, context];
+  // Wait on the real JSON response for one navigation. Its bytes come from the gateway.
+  await page.evaluate(() => {
+    const original = Response.prototype.json;
+    Response.prototype.json = async function () {
+      const value = await original.call(this);
+      if (new URL(this.url, location.origin).searchParams.get('after') === '3949' && value.total === 9000) {
+        await new Promise(resolve => { window.releaseStepPage = resolve; });
+        Response.prototype.json = original;
+        window.releasedStepPage = true;
+      }
+      return value;
+    };
   });
-  for (const html of out) { assert.ok(!html.includes('<img'), html); assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;&quot;&amp;/); }
+  await scrub(4200);
+  await S.until(page, () => typeof window.releaseStepPage === 'function');
+  await scrub(6500);
+  await at(6500);
+  const chosen = await windowState();
+  await page.evaluate(() => window.releaseStepPage());
+  await S.until(page, () => window.releasedStepPage);
+  assert.deepEqual(await windowState(), chosen);
+
+  await scrub(chosen.first);
+  await at(chosen.first);
+  await page.click('#feed-back');
+  await at(chosen.first - 1);
+  assert.ok(await count(path('scale', `steps?before=${chosen.first}&limit=500`)) > 0);
+  const left = await windowState();
+  await scrub(left.last);
+  await at(left.last);
+  await page.click('#feed-forward');
+  await at(left.last + 1);
+  assert.ok(await count(path('scale', `steps?after=${left.last}&limit=500`)) > 0);
+  assert.ok((await windowState()).count <= 2000);
+
+  await scrub(4200);
+  await at(4200);
+  await S.visible(page, '#feed-unavailable[data-availability="evicted"]');
+  assert.match(await S.text(page, '#tl-position'), /of 9,000$/);
+  const amendments = await fx.view('scale', 'frame-amendments?after=0&limit=500');
+  assert.equal(amendments.schema, SPECTATOR_VIEW);
+  assert.deepEqual(amendments.items.map(r => [r.seq, r.frame_availability]), [[2, 'evicted'], [4200, 'evicted'], [8999, 'evicted']]);
+  assert.equal(Object.keys((await fx.state()).requests).filter(r => r === path('scale', `frame/${fx.sessions.scale}-4200`)).length, 0);
+});
+
+test('an unfinished store is labelled and stops polling, then the live run seals and stops polling', async () => {
+  await S.pick(page, fx, 'unfinished');
+  assert.match(await page.$eval('#runpick option:checked', o => o.textContent), /unfinished/i);
+  assert.equal((await fx.view('unfinished', 'summary')).live, false);
+  await S.until(page, async () => {
+    const d = await import('/app/data.js');
+    return d.store.feedFinalized === 'live' && !d.pollState().inFlight;
+  });
+  assert.doesNotMatch(await S.text(page, '.stagepill'), /\bLIVE\b/);
+  assert.equal(await page.$('#backlive'), null);
+  const staleSummary = path('unfinished', 'summary');
+  const staleReads = await count(staleSummary);
+  const heartbeats = await count('GET /api/status');
+  await S.waitFor(async () => await count('GET /api/status') >= heartbeats + 3, 'three control polls');
+  assert.equal(await count(staleSummary), staleReads);
+
+  await S.pick(page, fx, 'live');
+  await S.until(page, async () => {
+    const d = await import('/app/data.js');
+    return d.store.summary?.live && d.store.steps.at(-1)?.seq === d.store.summary.latest_step_seq && !d.pollState().inFlight;
+  });
+  const feed = path('live', 'feed?after=0&limit=500');
+  const beforeFinal = await count(feed);
+  page.expectClosedCustodian = true;
+  assert.deepEqual(await fx.finalize(), {state: 'final'});
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await S.until(page, async () => {
+    const d = await import('/app/data.js');
+    return d.store.summary?.state === 'final' && d.store.feedFinalized === 'final' && !d.pollState().inFlight;
+  });
+  assert.equal(await count(feed), beforeFinal + 1);
+  const liveSummary = path('live', 'summary');
+  const sealedReads = await count(liveSummary);
+  const statuses = await count('GET /api/status');
+  await S.waitFor(async () => await count('GET /api/status') >= statuses + 3, 'control still polls after clean stop');
+  assert.equal(await count(liveSummary), sealedReads);
+  assert.equal(await count(feed), beforeFinal + 1);
+  assert.equal((await fetch(fx.origin + '/api/status')).status, 503);
+  assert.equal((await fx.view('live', 'summary')).custodian_receipt.outcome, 'orderly_stop');
+  assert.deepEqual(page.problems, []);
 });

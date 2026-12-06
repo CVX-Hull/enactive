@@ -195,6 +195,15 @@ class DevToolTests(unittest.TestCase):
         self.assertTrue(any("docs/missing.md" in error for error in errors))
         self.assertTrue(any("../outside.png" in error for error in errors))
 
+    def test_spectator_suites_must_use_real_responses(self):
+        for suite in ci.BROWSER_SUITES:
+            path = self.root / "tests" / f"{suite}.cjs"
+            path.write_text("// a response rewrite using setRequestInterception\n")
+            with self.subTest(suite=suite):
+                self.assertEqual(check.check_contract_literals(self.root),
+                                 [f"tests/{suite}.cjs:1: browser interception is forbidden. Use real stack inputs."])
+            path.write_text("")
+
     def checker_commands(self, arguments, fail_command=None, output=None):
         (self.root / "web").mkdir(exist_ok=True)
         (self.root / "web/viewer.js").write_text("export const ready = true;\n")
@@ -202,6 +211,8 @@ class DevToolTests(unittest.TestCase):
         output = output if output is not None else io.StringIO()
 
         def record(command, **kwargs):
+            if command[-1] in {f"tests/{suite}.cjs" for suite in ci.BROWSER_SUITES}:
+                self.assertEqual(kwargs["env"]["PYTHON"], sys.executable)
             executed.append(command.copy())
             if fail_command is not None and fail_command(command):
                 raise subprocess.CalledProcessError(1, command)

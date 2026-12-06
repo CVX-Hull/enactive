@@ -119,6 +119,15 @@ jobs:
         id: validation
         run: python tools/ci.py
       - if: steps.validation.outputs.profile == 'full' || steps.validation.outputs.profile == 'viewer'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .cache/pip
+          key: pip-v1-${{ runner.os }}-${{ hashFiles('requirements-dev.lock') }}
+      - if: steps.validation.outputs.profile == 'full' || steps.validation.outputs.profile == 'viewer'
+        run: test -x .venv/bin/python || python -m venv .venv
+      - if: steps.validation.outputs.profile == 'full' || steps.validation.outputs.profile == 'viewer'
+        run: .venv/bin/python -m pip install --cache-dir .cache/pip --require-hashes -r requirements-dev.lock
+      - if: steps.validation.outputs.profile == 'full' || steps.validation.outputs.profile == 'viewer'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
@@ -150,13 +159,15 @@ jobs:
           }
           EOF
           sudo apparmor_parser -r /etc/apparmor.d/cdda-project-chrome
-      # The suites and their fixture server need Node and the standard library only, and the checker loads
-      # without the lockfile, so this lane runs it on the runner's Python and creates no environment.
+      # Active suites start the real spectator stack with the checker's locked Python dependencies.
       - name: Run the browser lane of the ${{ steps.validation.outputs.profile }} profile
         env:
           VALIDATION_PROFILE: ${{ steps.validation.outputs.profile }}
           BROWSER_SUITE: ${{ matrix.suite }}
-        run: python tools/check.py --profile "$VALIDATION_PROFILE" --lane browser --suite "$BROWSER_SUITE"
+        run: |
+          python_bin=python
+          if [ "$VALIDATION_PROFILE" = full ] || [ "$VALIDATION_PROFILE" = viewer ]; then python_bin=.venv/bin/python; fi
+          "$python_bin" tools/check.py --profile "$VALIDATION_PROFILE" --lane browser --suite "$BROWSER_SUITE"
   controller:
     runs-on: ubuntu-24.04
     timeout-minutes: 5

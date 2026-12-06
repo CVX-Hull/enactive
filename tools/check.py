@@ -31,7 +31,7 @@ def _document_parsers():
     """The lockfile's Markdown parsers, imported on first use.
 
     This file then loads on the standard library alone, which the hosted adapter and browser lanes rely on:
-    they run it without the lockfile when they have nothing to do, and the browser lane never installs it."""
+    they run it without the lockfile when they have nothing to do."""
     try:
         import frontmatter
         from markdown_it import MarkdownIt
@@ -385,11 +385,12 @@ def _lane(profile: str, lane: str, suite: str | None, *, scale: bool, evidence_f
         node = shutil.which("node")
         if node is None:
             raise ValueError("Node.js is required for the browser suites; use an existing/local runtime")
+        browser_env = {"PYTHON": sys.executable}
         if suite:
-            run([node, f"tests/{suite}.cjs"])
+            run([node, f"tests/{suite}.cjs"], env=browser_env)
             ran = f"browser suite {suite}"
         else:
-            run_lanes({name: [[node, f"tests/{name}.cjs"]] for name in BROWSER_SUITES})
+            run_lanes({name: [[node, f"tests/{name}.cjs"]] for name in BROWSER_SUITES}, env=browser_env)
             ran = "browser suites " + ", ".join(BROWSER_SUITES)
     return (f"Lane {lane} of the {profile} profile passed: {ran}. Only this lane's part of the profile ran "
             "here; native build and real gameplay were not run.")
@@ -430,9 +431,11 @@ def _check(argv: list[str] | None = None) -> str:
     node = _structural(evidence_full=args.verify_evidence_full, no_cache=args.no_cache)
     if not args.fast and (args.profile == "full" or args.profile in COMPONENT_TESTS):
         lanes = {"pytest": [pytest_command(args.profile, scale=scale)]}
+        env = {"ENACTIVE_RUN_SCALE": "1"} if scale else {}
         if "browser" in PROFILE_LANES[args.profile]:
+            env["PYTHON"] = sys.executable
             lanes.update({suite: [[node, f"tests/{suite}.cjs"]] for suite in BROWSER_SUITES})
-        run_lanes(lanes, env={"ENACTIVE_RUN_SCALE": "1"} if scale else None)
+        run_lanes(lanes, env=env or None)
     if args.fast:
         return "Fast checkpoint checks passed. Behavioral tests, viewer tests, native build and real gameplay were not run."
     if args.profile == "main":
@@ -476,13 +479,18 @@ def _strip_js_comments(text: str) -> str:
 
 
 def check_contract_literals(root: Path) -> list[str]:
-    """Catch duplicated schema IDs at the live spectator boundary (R-TECH-DEBT)."""
+    """Catch duplicated schemas and intercepted responses at the spectator boundary (R-TECH-DEBT)."""
     browser_tests = set((root / 'tests').glob('*.cjs'))
+    spectator_suites = {root / 'tests' / f'{suite}.cjs' for suite in BROWSER_SUITES}
     files = {*browser_tests, *(root / 'web/app').glob('*.js'), *(root / 'harness/viewer').rglob('*.py')}
     current = set(CONTRACTS.values())
     errors = []
     for path in sorted(files - {root / GENERATED_PATH}):
         raw = path.read_text(encoding='utf-8')
+        if path in spectator_suites:
+            for number, line in enumerate(raw.splitlines(), start=1):
+                if 'setRequestInterception' in line:
+                    errors.append(f'{path.relative_to(root)}:{number}: browser interception is forbidden. Use real stack inputs.')
         text = raw if path.suffix == '.py' else _strip_js_comments(raw)
         pattern = _BARE_CONTRACT_PY if path.suffix == '.py' else _BARE_CONTRACT_JS
         for number, line in enumerate(text.splitlines(), start=1):

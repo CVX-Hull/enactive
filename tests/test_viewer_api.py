@@ -3576,8 +3576,56 @@ def test_persisted_board_snapshots_are_bound_to_opening_handoff_and_finish(tmp_p
     from tools.player_working_state import serialize_working_state
 
     directory, root = tmp_path / 'runs' / 'boards', tmp_path / 'root'
-    fixture = Path(__file__).parent / 'fixtures/spectator/working-state-boards.json'
-    opening, handoff, final = json.loads(fixture.read_text())
+    opening, handoff, final = json.loads(r'''
+[
+  {
+    "schema": "player-working-state/1", "cut_count": 0, "version": 0, "next_id": 1,
+    "situation": "At the trailhead.", "situation_rev": 0, "nodes": [], "tombstones": []
+  },
+  {
+    "schema": "player-working-state/1", "cut_count": 1, "version": 2, "next_id": 3,
+    "situation": "Water is west of the trail.", "situation_rev": 2,
+    "nodes": [
+      {
+        "id": "b1", "rev": 1, "title": "Find drinking water", "parent": null, "join": null, "status": "blocked",
+        "band": "critical", "group": "Supplies", "after": ["b2"],
+        "blocker": {"stop_when": "The crossing is unsafe.", "recheck_when": "The water level falls."},
+        "refs": [{"kind": "fact_id", "id": "fact-water"}], "retained_after": [], "retained_children": [], "terminal_cut": null
+      },
+      {
+        "id": "b2", "rev": 1, "title": "Scout the trail", "parent": null, "join": null, "status": "open",
+        "band": "committed", "group": null, "after": [], "blocker": null,
+        "refs": [], "retained_after": [], "retained_children": [], "terminal_cut": null
+      }
+    ],
+    "tombstones": []
+  },
+  {
+    "schema": "player-working-state/1", "cut_count": 3, "version": 4, "next_id": 5,
+    "situation": "The west trail is clear. <img src=x onerror=window.boardExecuted=true>", "situation_rev": 4,
+    "nodes": [
+      {
+        "id": "b1", "rev": 2, "title": "Find drinking water", "parent": null, "join": null, "status": "blocked",
+        "band": "critical", "group": "Supplies", "after": [],
+        "blocker": {"stop_when": "The crossing is unsafe.", "recheck_when": "The water level falls."},
+        "refs": [{"kind": "fact_id", "id": "fact-water"}], "retained_after": [{"id": "b2", "status": "done"}],
+        "retained_children": [], "terminal_cut": null
+      },
+      {
+        "id": "b3", "rev": 1, "title": "Plan a route back", "parent": null, "join": "and", "status": null,
+        "band": "committed", "group": null, "after": [], "blocker": null,
+        "refs": [], "retained_after": [], "retained_children": [], "terminal_cut": null
+      },
+      {
+        "id": "b4", "rev": 1, "title": "Mark the trailhead", "parent": "b3", "join": null, "status": "open",
+        "band": "committed", "group": null, "after": [], "blocker": null,
+        "refs": [], "retained_after": [], "retained_children": [], "terminal_cut": null
+      }
+    ],
+    "tombstones": [{"id": "b2", "rev": 2, "title": "Scout the trail", "status": "done", "terminal_cut": 2}]
+  }
+]
+''')
     final['situation'] += ' See /Users/private/board-note.'
     start, middle, end = map(serialize_working_state, (opening, handoff, final))
     start_sha, middle_sha, end_sha = (hashlib.sha256(data).hexdigest() for data in (start, middle, end))

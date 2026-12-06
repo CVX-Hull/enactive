@@ -135,10 +135,12 @@ extending one needs reviewed consumer coverage and measured benefit. Browser lay
 changes keep proportionate rendered review; a synthetic DOM cannot qualify them.
 
 **Hosted dependencies.** The structural lane installs the Markdown anchor workspace
-from the root lockfile. The browser job installs Puppeteer from that lockfile.
-The pinned cache action reuses the Python virtual environment and pip downloads
-by Python version and lockfile. npm downloads use the relevant package lockfiles,
-and Chrome uses the root package lockfile and runner architecture.
+from the root lockfile. In full and viewer profiles the browser jobs install Puppeteer
+from that lockfile and the hash-pinned Python dependencies into `.venv` for the real
+spectator fixture. Each job uses sandboxed Chrome with an executable-specific AppArmor
+profile on the disposable runner. The Python lanes cache their virtual environment and
+pip downloads by Python version and lockfile. The browser jobs cache pip downloads by
+OS and lockfile. npm and Chrome caches use the applicable package lockfiles.
 
 **Scale tests.** A pull request touching `harness/computer/store.py`,
 `harness/trace/snapshot.py` or `harness/curator/runner.py` enables the 72-hour
