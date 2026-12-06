@@ -339,7 +339,7 @@ const [S, url, userDataDir] = [require(process.argv[1]), process.argv[2], proces
     await page.$eval('#working-state-dock > details', n => { n.open = true; });
     await S.visible(page, '[data-board-sha]');
     result.board = await S.text(page, '[data-board-progression]');
-    await S.go(page, '#memory', '#delivery-diff');
+    await S.go(page, '#memory', '#delivery-diff[data-kind="opening_briefing"]');
     result.memory = await S.text(page, '#delivery-diff');
     await S.go(page, '#curator', '#cur-sleep');
     await page.$eval('#cur-sleep', n => { n.open = true; });
@@ -410,7 +410,7 @@ def test_live_path_dress_rehearsal_end_to_end(tmp_path, monkeypatch):
         assert seen['problems'] == [] and seen['frame'] == [960, 640, False]
         assert 'Pause permanently ends this run' in seen['sheet']
         assert 'v0' in seen['board'] and 'v1' in seen['board']
-        assert any(marker in seen['memory'] for marker in ('v0', 'Opening', 'No delivery', 'No version')), seen['memory']
+        assert 'Opening briefing' in seen['memory'] and 'delivered' in seen['memory'].lower(), seen['memory']
         assert 'undefined' not in seen['memory']
         assert re.search(r'\$0\.0\d*[1-9]', seen['spend']), seen['spend']
         assert seen['sleep'][1] == summary['spend_usd']

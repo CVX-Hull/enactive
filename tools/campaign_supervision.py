@@ -701,7 +701,7 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
             return False
         stop = value.get('stop')
         target = value.get('target')
-        return (value.get('native_returncode') is None
+        return ('native_returncode' in value and value['native_returncode'] is None
                 and type(stop) is dict and stop.get('stop_requested') is False
                 and type(target) is dict and type(target.get('window_id')) is int and target['window_id'] > 0)
 
@@ -762,19 +762,31 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
                     stream.flush()
                     os.fsync(stream.fileno())
             owned_all = [('Custodian', child), ('Viewer', viewer)] + ([('Curator runner', runner)] if config is not None else [])
+            released = ready('post-stage custodian status', custodian_ready, owned_all)
 
             def commit_admission():
                 nonlocal sleep_published
-                # Open broker dispatch BEFORE exposing the release file so Actor 1 cannot race into 403 admission-pending.
-                if hasattr(broker, 'open_admission'):
-                    broker.open_admission()
-                os.replace(staged_admission, admission_file)
+                # Publish Sleep capability first; open broker immediately before exposing release so Actor 1
+                # never races into 403 admission-pending, and roll back both if the final rename fails.
                 os.replace(staged_sleep, sleep_capability)
                 sleep_published = True
+                if hasattr(broker, 'open_admission'):
+                    broker.open_admission()
+                try:
+                    os.replace(staged_admission, admission_file)
+                except BaseException:
+                    broker.revoke_all()
+                    try:
+                        sleep_capability.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    sleep_published = False
+                    raise
 
             try:
-                admitted = arbiter.admit(commit_admission, cancelled=interrupted.is_set,
-                                         check_ready=lambda: check_owned('admission release', owned_all))
+                if released:
+                    admitted = arbiter.admit(commit_admission, cancelled=interrupted.is_set,
+                                             check_ready=lambda: check_owned('admission release', owned_all))
                 if admitted:
                     sync_directory(admission_file.parent)
             finally:
@@ -798,7 +810,11 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
                 _finish_trigger(broker, expires, directory, profile, clock)
                 finish_triggered = True
         _reap(child, grace=REAP_GRACE_SECONDS if teardown_started.is_set() else 0)
-        receipt = _receipt(directory, profile, digest)
+        try:
+            receipt = _receipt(directory, profile, digest)
+        except (OSError, ValueError) as exc:
+            receipt = None
+            reason = reason or f'Receipt read failed: {str(exc)[:240]}'
         if runner is not None and not teardown_started.is_set() and _planned(receipt, child, directory):
             request = read_drain_request(directory / RUNNER_DIRECTORY / DRAIN_REQUEST, profile['session'])
             if request is not None:
@@ -820,7 +836,12 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
         except (OSError, ValueError) as exc:
             reason = reason or f'Custodian cleanup failed: {str(exc)[:240]}'
         try:
-            _reap_orphaned_native(directory, profile['session'], _receipt(directory, profile, digest))
+            receipt = _receipt(directory, profile, digest)
+        except (OSError, ValueError) as exc:
+            receipt = None
+            reason = reason or f'Receipt read failed: {str(exc)[:240]}'
+        try:
+            _reap_orphaned_native(directory, profile['session'], receipt)
         except (OSError, ValueError) as exc:
             reason = reason or f'Native cleanup failed: {str(exc)[:240]}'
         try:
@@ -841,7 +862,11 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
                     reason = reason or 'Spend broker shutdown did not complete'
         except (OSError, ValueError) as exc:
             reason = reason or f'Broker shutdown failed: {str(exc)[:240]}'
-        receipt = _receipt(directory, profile, digest)
+        try:
+            receipt = _receipt(directory, profile, digest)
+        except (OSError, ValueError) as exc:
+            receipt = None
+            reason = reason or f'Receipt read failed: {str(exc)[:240]}'
         if interrupted.is_set() and not arbiter.won():
             arbiter.request(UNSPECIFIED)
         if not arbiter.won():
