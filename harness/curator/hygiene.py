@@ -631,6 +631,16 @@ def _hygiene_trigger(records: list[dict], provenance: dict | None) -> dict:
     return dict(triggered=bool(reasons), digest=digest, reasons=reasons, counts=counts)
 
 
+def _code_span(value) -> str:
+    """Markdown code span holding `value` literally: controls flattened, fence longer than any backtick run."""
+    text = ''.join(' ' if ch.isspace() or not ch.isprintable() else ch for ch in str(value))
+    longest = max((len(run) for run in re.findall(r'`+', text)), default=0)
+    fence = '`' * (longest + 1)
+    if text.startswith(('`', ' ')) or text.endswith(('`', ' ')):
+        text = f' {text} '
+    return f'{fence}{text}{fence}'
+
+
 def worklist_section(records: list[dict], *, provenance: dict | None = None, version: str | None = None,
                      history=None, max_bytes: int = MAX_SECTION_BYTES) -> list[str]:
     """Render deterministic byte-bounded hygiene worklist sections for grooming/hygiene briefs."""
@@ -659,8 +669,6 @@ def worklist_section(records: list[dict], *, provenance: dict | None = None, ver
     _append_group(
         'Structural signals',
         [
-            *(f"- Majority tag `{r['tag']}`: {r['df']}/{r['n']} (>N/2)" for r in report['majority_tags']),
-            *(f"- Majority subject {r['subject']!r}: {r['df']}/{r['n']} (>N/2)" for r in report['majority_subjects']),
             *(f"- Tag duplicates scope token: `{r['tag']}` (df={r['df']})" for r in report['tag_scope_overlap']),
             *(f"- Oversized article `{r['slug']}`: {r['bytes']:,} B (cutoff {r['cutoff_bytes']:,} B; "
               f"{r['chars']:,} / {r['briefing_budget_chars']:,} briefing chars; {r['facts']} facts)"
@@ -684,7 +692,7 @@ def worklist_section(records: list[dict], *, provenance: dict | None = None, ver
         'Potential contradictions',
         [
             f"- {refs(sorted({identity for pair in item['pairs'] for identity in pair}))} disagree "
-            f"on `{item['state_key'] or item['subject']}` ({item['proposition']}). "
+            f"on {_code_span(item['state_key'] or item['subject'])} (proposition {_code_span(item['proposition'])}). "
             f"Affected records: {refs(item['dependents'])}. Awaiting observation or evidenced boundary review."
             for item in report['potential_contradictions']
         ],
@@ -702,7 +710,7 @@ def worklist_section(records: list[dict], *, provenance: dict | None = None, ver
         'Changed-reading inspection cues',
         [
             *(f"- `{item['previous']}` → `{item['successor']}` on `{item['state_key']}` carries "
-              f"{item['containment']:.0%} of predecessor words. Missing terms: {', '.join(item['missing'])}."
+              f"{item['containment']:.0%} of predecessor words. Missing terms: {', '.join(_code_span(word) for word in item['missing'])}."
               for item in report['content_loss']),
             *(f"- `{item['state_key']}` ({item['world']}) has {item['changes']} changed transition"
               f"{'s' if item['changes'] != 1 else ''}."

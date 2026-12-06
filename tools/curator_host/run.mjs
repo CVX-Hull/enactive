@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Runs one curator session in the current working directory (the session workspace).
 //   node run.mjs --config <curator-host/3 JSON file>
-// Reads brief.md from the workspace and prompt.md from this package. The configuration carries the spend
+// Reads brief.md from the workspace and prompt.md from this package. A text-only session (hygiene) also gets the
+// workspace's grooming.md inside its instructions and none of the `view_frame` text. The configuration carries the spend
 // broker's loopback capability URL (`broker_url`) and an optional correlation `actor_id`; the workbench
 // interpreter comes from the environment the sandbox provides (CURATOR_PYTHON). Telemetry is JSON lines on stdout.
 // Exit codes: 0 when the session finished, PROVIDER_ERROR_EXIT_CODE (75) when the provider failed (close-out then
@@ -9,7 +10,7 @@
 // and 1 for every other failure.
 import { lstat, open } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { CONFIG_LIMIT_BYTES, FLEX_DEFERRED_EXIT_CODE, HostError, PROVIDER_ERROR_EXIT_CODE, runCurator } from './host.mjs';
+import { CONFIG_LIMIT_BYTES, FLEX_DEFERRED_EXIT_CODE, HostError, PROVIDER_ERROR_EXIT_CODE, instructionsFor, runCurator } from './host.mjs';
 
 const BRIEF_LIMIT_BYTES = 262144;
 
@@ -32,7 +33,11 @@ try {
     readBounded(fileURLToPath(new URL('./prompt.md', import.meta.url)), BRIEF_LIMIT_BYTES, 'invalid-prompt'),
     readBounded('brief.md', BRIEF_LIMIT_BYTES, 'invalid-brief'),
   ]);
-  const result = await runCurator({ configuration, systemPrompt, brief, cwd: process.cwd(), onEvent: emit, signal: controller.signal });
+  const grooming = configuration.text_only === true
+    ? await readBounded('grooming.md', BRIEF_LIMIT_BYTES, 'invalid-grooming').catch(error => {
+      throw error instanceof HostError ? error : new HostError('invalid-grooming');
+    }) : undefined;
+  const result = await runCurator({ configuration, systemPrompt: instructionsFor({ prompt: systemPrompt, grooming, textOnly: configuration.text_only === true }), brief, cwd: process.cwd(), onEvent: emit, signal: controller.signal });
   if (result.ok) process.exitCode = 0;
   else if (result.reason === 'flex-capacity-deferred') process.exitCode = FLEX_DEFERRED_EXIT_CODE;
   else if (result.reason === 'provider-error') process.exitCode = PROVIDER_ERROR_EXIT_CODE;

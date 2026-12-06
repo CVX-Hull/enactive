@@ -40,6 +40,7 @@ def nearest(tags) -> list[tuple[str, str, tuple[str, ...], int]]:
 
 
 def section(records: list[dict]) -> list[str]:
+    """The tag and subject lists with `majority >N/2` flags."""
     active = [record for record in records if current(record)]
     total = len(active)
     used = counts(records)
@@ -51,7 +52,7 @@ def section(records: list[dict]) -> list[str]:
     }
     lines = ['### Tags', '', f'Counts include {total} current facts and articles (`df/N`).', '']
     rows = []
-    for name, n in sorted(used.items()):
+    for name, n in sorted(used.items(), key=lambda kv: (not (total >= 2 and kv[1] * 2 > total), kv[0])):
         flags = []
         if total >= 2 and n * 2 > total:
             flags.append('majority >N/2')

@@ -428,7 +428,16 @@ def test_a_window_session_is_given_only_its_steps_and_frames_and_the_brief_says_
     assert json.loads(log.split('FRAMES ')[1].splitlines()[0]) == [f'{frame_id(n)}.png' for n in (4, 5, 6)]
     assert json.loads(log.split('WINDOW ')[1].splitlines()[0])['last'] == 6
     brief = (repo.state/'sessions'/record['manifest']['id']/'brief.md').read_text()
-    assert 'steps 4 to 6 of 12 of actor `actor-1`' in brief
+    assert ('This trace is a window of 12 supplied steps for actor `actor-1` (canonical `seq` 4 to 6), and nothing else.'
+            in brief)
+    assert 'in all' not in brief
+    # The real instructions and brief name only tools the curator has and no retired mode or file.
+    prompt = (Path(__file__).resolve().parents[1]/'tools'/'curator_host'/'prompt.md').read_text()
+    for text in (brief, prompt):
+        assert 'python -m harness.trace.workbench' not in text and 'trace/memory.json' not in text
+        assert 'dollars' not in text and '`grooming`' not in text
+    assert 'run_workbench(["--help"])' in brief
+    assert 'Session kind: admission.' in brief
     assert record['manifest']['inputs']['window'] == window.record() and record['manifest']['inputs']['window_frames'] == 3
 
 

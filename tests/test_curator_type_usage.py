@@ -31,3 +31,8 @@ def test_near_pairs_and_tag_list_have_size_limits(monkeypatch):
     brief = '\n'.join(type_usage.section([{'tags': tags}]))
     assert 'more tags accessible through knowledge/index.md or knowledge search.' in brief
     assert 'No current tags.' in type_usage.section([])
+
+
+def test_majority_flags_mark_tags_and_subjects():
+    records = [dict(record='fact', tags=['fire'], subject='Stove'), dict(record='fact', tags=['fire'], subject='Stove')]
+    assert '\n'.join(type_usage.section(records)).count('majority >N/2') == 2

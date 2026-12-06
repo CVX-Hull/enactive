@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as realDelay } from 'node:timers/promises';
-import { FLEX_DEFERRED_EXIT_CODE, PROVIDER_ERROR_EXIT_CODE, REQUEST_BODY_BUDGET_BYTES, SCHEMA, USD_PATTERN, budgetNote, runCurator, validBrokerUrl, validUsd, validateConfiguration } from '../host.mjs';
+import { FLEX_DEFERRED_EXIT_CODE, PROVIDER_ERROR_EXIT_CODE, REQUEST_BODY_BUDGET_BYTES, SCHEMA, USD_PATTERN, budgetNote, instructionsFor, readingClosedAt, runCurator, validBrokerUrl, validUsd, validateConfiguration } from '../host.mjs';
 import { listDir, readFile as readTool, validateSubmission, viewFrame, writeFile as writeTool } from '../workspace-tools.mjs';
 
 // The repository root, whose harness/curator validator and schemas the validation tests stage into workbench/.
@@ -491,7 +491,8 @@ test('eight-request hygiene reads four times, repairs a rejection, revalidates a
     sse([list, write('v7')]), sse([validate]), sse([write('v0'), validate]), sse([['finish', { summary: 'repaired' }]])];
   const { result, events, payloads, root } = await session(t, replies, { python: PYTHON, configuration: config }, knowledge);
   assert.deepEqual(result, { ok: true, reason: 'finished', requests: 8, tool_calls: 10 });
-  assert.match(JSON.stringify(payloads[4].body.messages), /Reading tools are refused from the next request/);
+  assert.match(JSON.stringify(payloads[4].body.messages), /Reading tools are now refused/);
+  assert.doesNotMatch(JSON.stringify(payloads[3].body.messages.at(-1)), /refused/);
   assert.match(JSON.stringify(payloads[6].body.messages), /based on v7 but the published version is v0/);
   assert.deepEqual(events.filter(event => event.type === 'tool-call').map(({ name, ok }) => [name, ok]), [
     ['list_dir', true], ['list_dir', true], ['list_dir', true], ['list_dir', true], ['list_dir', false],
@@ -502,12 +503,21 @@ test('eight-request hygiene reads four times, repairs a rejection, revalidates a
   assert.equal(verdicts[1].prefix[0].sha256, await sha256(join(root, 'submissions/01/submission.json')));
 });
 
-test('a text-only budget below four requests closes reading after request zero', () => {
+test('a text-only budget below four requests refuses reading from the first request', () => {
   const limits = { maxRequests: 3, textOnly: true };
-  const before = budgetNote({ ...limits, requests: 0 });
-  assert.equal(before.readingClosed, false);
-  assert.match(before.text, /Reading tools are refused from the next request/);
-  assert.equal(budgetNote({ ...limits, requests: 1 }).readingClosed, true);
+  const first = budgetNote({ ...limits, requests: 0 });
+  assert.equal(first.readingClosed, true);
+  assert.match(first.text, /Reading tools are now refused/);
+});
+
+test('each note states whether the reply it asks for may still read', () => {
+  // Eight text-only requests read through request 4: the note before request 5 is the first to refuse.
+  const notes = Array.from({ length: 8 }, (_, used) => budgetNote({ requests: used, maxRequests: 8, textOnly: true }));
+  assert.deepEqual(notes.map(note => note.readingClosed), [false, false, false, false, true, true, true, true]);
+  assert.deepEqual(notes.map((_, used) => readingClosedAt(used + 1, 8, true)), notes.map(note => note.readingClosed));
+  // Six requests of a full session: reading closes at 5/6 >= 0.8, the fifth request.
+  const full = Array.from({ length: 6 }, (_, used) => budgetNote({ requests: used, maxRequests: 6 }).readingClosed);
+  assert.deepEqual(full, [false, false, false, false, true, true]);
 });
 
 test('changing validated submission bytes without revalidation prevents clean finish', async t => {
@@ -528,8 +538,9 @@ test('changing validated submission bytes without revalidation prevents clean fi
   assert.notEqual(events.find(event => event.type === 'submission-validated').prefix[0].sha256, await sha256(join(root, path)));
 });
 
-async function runHost(t, respond, args, config = configuration()) {
+async function runHost(t, respond, args, config = configuration(), prepare = undefined) {
   const root = await workspace(t);
+  await prepare?.(root);
   const server = createServer(async (request, response) => {
     for await (const _chunk of request) { /* drain */ }
     const reply = await respond();
@@ -564,6 +575,22 @@ test('run.mjs distinguishes Flex deferral, provider errors and other failures', 
   assert.deepEqual([invalid.code, invalid.end.reason], [1, 'invalid-arguments']);
   const finished = await runHost(t, () => sse([['finish', { summary: 'ok' }]]));
   assert.deepEqual([finished.code, finished.end.reason], [0, 'finished']);
+});
+
+test('a direct text-only launch fails closed on a missing or symlinked grooming.md before any provider request', async t => {
+  const hygiene = { ...configuration(), text_only: true, max_context_images: 0 };
+  let requested = 0;
+  const respond = () => { requested++; return sse([['finish', { summary: 'ok' }]]); };
+  const missing = await runHost(t, respond, undefined, hygiene);
+  assert.deepEqual([missing.code, missing.end.reason], [1, 'invalid-grooming']);
+  const symlinked = await runHost(t, respond, undefined, hygiene, async root => {
+    await writeNodeFile(join(root, 'real-grooming.md'), '# Hygiene instructions');
+    await symlink(join(root, 'real-grooming.md'), join(root, 'grooming.md'));
+  });
+  assert.deepEqual([symlinked.code, symlinked.end.reason], [1, 'invalid-grooming']);
+  const present = await runHost(t, respond, undefined, hygiene, root => writeNodeFile(join(root, 'grooming.md'), '# Hygiene instructions'));
+  assert.deepEqual([present.code, present.end.reason], [0, 'finished']);
+  assert.equal(requested, 1);
 });
 
 test('run.mjs defers only typed Flex rate limits carried by HTTP 200 SSE', async t => {
@@ -842,6 +869,19 @@ test('one retry follows a gateway error, counted as a request', async t => {
   assert.equal(result.ok, true);
   assert.equal(result.requests, 2);
   assert.equal(events.filter(event => event.type === 'request-end' && event.retry).length, 1);
+});
+
+test('a gateway error on the last request that may read is not retried into a note that would contradict the refusal', async t => {
+  const gateway = () => new Response('bad gateway', { status: 503 });
+  assert.equal(readingClosedAt(4, 6), false);
+  assert.equal(readingClosedAt(5, 6), true);
+  const list = sse([['list_dir', {}]]);
+  const { result, events, payloads } = await session(t, [() => sse([['list_dir', {}]]), () => sse([['list_dir', {}]]),
+    () => sse([['list_dir', {}]]), gateway, list]);
+  assert.deepEqual([result.ok, result.reason, result.requests], [false, 'provider-error', 4]);
+  assert.equal(payloads.length, 4);
+  assert.equal(events.filter(event => event.type === 'request-end' && event.retry).length, 0);
+  assert.doesNotMatch(JSON.stringify(payloads[3].body.messages.at(-1)), /refused/);
 });
 
 const rateLimit = headers => new Response(JSON.stringify({ error: { code: 429,
@@ -1197,4 +1237,65 @@ test('the live instructions name only the current curator contracts', () => {
     assert.ok(!prompt.includes(retired) && !grooming.includes(retired), retired);
   }
   assert.match(prompt, /\[session_ordinal, actor_ordinal, op_seq\]/);
+});
+
+// ---------------------------------------------------------------- production instructions, state matrix
+
+const REAL_PROMPT = readFileSync(new URL('../prompt.md', import.meta.url), 'utf8');
+const REAL_GROOMING = readFileSync(new URL('../grooming.md', import.meta.url), 'utf8');
+
+test('the shared prompt teaches only admission and hygiene, real files and no fake commands', () => {
+  for (const [name, content] of [['prompt.md', REAL_PROMPT], ['grooming.md', REAL_GROOMING]]) {
+    assert.doesNotMatch(content, /`grooming`|boundary grooming|dollars|trace\/memory\.json|python -m harness/, name);
+    assert.doesNotMatch(content, /\b(?:Claude|Anthropic|OpenAI|GPT|Gemini|Codex)\b/, name);
+  }
+  assert.match(REAL_PROMPT, /`admission` or `hygiene`/);
+  // final.txt belongs to a whole-admission trace only; a rolling window removes it.
+  assert.match(REAL_PROMPT, /final\.txt.*only in a whole-admission trace, never in a window/);
+});
+
+test('a text-only hygiene prompt holds grooming.md and no view_frame text; admission keeps the viewer', () => {
+  const textOnly = instructionsFor({ prompt: REAL_PROMPT, grooming: REAL_GROOMING, textOnly: true });
+  assert.doesNotMatch(textOnly, /view_frame/);
+  assert.ok(textOnly.includes('# Hygiene instructions'));
+  assert.match(textOnly, /- `run_workbench\(args\)`/);
+  assert.match(textOnly, /- `list_dir\(path, offset, limit\)`/);
+  assert.equal(instructionsFor({ prompt: REAL_PROMPT, grooming: REAL_GROOMING, textOnly: false }), REAL_PROMPT);
+  assert.match(REAL_PROMPT, /- `view_frame\(frames\)`/);
+  assert.equal(instructionsFor({ prompt: REAL_PROMPT, textOnly: true }).includes('Hygiene instructions'), false);
+});
+
+test('a real text-only hygiene pass: instructions up front, no viewer, exact notes through the read cutoff, validated finish', async t => {
+  requirePythonForValidator();
+  const config = { ...configuration(), max_requests: 8, text_only: true, max_context_images: 0 };
+  const systemPrompt = instructionsFor({ prompt: REAL_PROMPT, grooming: REAL_GROOMING, textOnly: true });
+  const list = ['list_dir', {}];
+  const write = ['write_file', { path: 'submissions/01/submission.json', content: addFact('f1', 'v0') }];
+  const replies = [sse([list]), sse([list]), sse([list]), sse([list]), sse([write]),
+    sse([['validate_submission', { submission: '01' }]]), sse([['finish', { summary: 'validated' }]])];
+  const { result, events, payloads } = await session(t, replies, { python: PYTHON, configuration: config, systemPrompt }, knowledge);
+  assert.deepEqual(result, { ok: true, reason: 'finished', requests: 7, tool_calls: 7 });
+  const first = payloads[0].body;
+  assert.ok(first.messages[0].content.includes('Hygiene instructions'));
+  assert.ok(!JSON.stringify(first).includes('view_frame'));
+  assert.deepEqual(first.tools.map(tool => tool.function.name).sort(), ['finish', 'list_dir', 'read_file', 'run_workbench', 'validate_submission', 'write_file']);
+  const note = index => payloads[index].body.messages.at(-1).content[0].text;
+  assert.match(note(0), /^Budget: 0 of 8 requests used/);
+  assert.doesNotMatch(note(3), /refused/);          // request 4 may still read
+  assert.match(note(4), /^Budget: 4 of 8 requests used.*Reading tools are now refused/); // request 5 may not
+  assert.deepEqual(events.filter(event => event.type === 'tool-call').map(({ name, ok }) => [name, ok]), [
+    ['list_dir', true], ['list_dir', true], ['list_dir', true], ['list_dir', true],
+    ['write_file', true], ['validate_submission', true], ['finish', true]]);
+});
+
+test('a text-only session refuses finish for a submission that was never validated, then accepts it once validated', async t => {
+  requirePythonForValidator();
+  const config = { ...configuration(), max_requests: 8, text_only: true, max_context_images: 0 };
+  const write = ['write_file', { path: 'submissions/01/submission.json', content: addFact('f1', 'v0') }];
+  const replies = [sse([write, ['finish', { summary: 'too soon' }]]), sse([['validate_submission', { submission: '01' }]]),
+    sse([['finish', { summary: 'validated' }]])];
+  const { result, events } = await session(t, replies, { python: PYTHON, configuration: config }, knowledge);
+  assert.equal(result.ok, true);
+  assert.deepEqual(events.filter(event => event.type === 'tool-call').map(({ name, ok }) => [name, ok]), [
+    ['write_file', true], ['finish', false], ['validate_submission', true], ['finish', true]]);
 });
