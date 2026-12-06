@@ -647,7 +647,9 @@ explicit `temporal_anchor` (`session`, `actor`, `step`, `clock_label`, `observed
 verified `source_id`, and provenance (`root_cause`, `rationale`,
 `predicted_vs_observed`, `model_id`). At actor start and handoff, the player host
 renders the separately frozen Notes as a non-authoritative model input that survives
-context cuts. The curator's public-file allowlist excludes the Notes. Staging carries
+context cuts. The token count is the full rendered block's UTF-8 byte length divided
+by four and rounded up, or zero with no rendered input when the record list is empty.
+The curator's public-file allowlist excludes the Notes. Staging carries
 a private guard containing only Notes prose from designated fields. The projection
 redacts that prose from tool arguments and refuses other observed leaks. Public lineage
 labels and temporal anchor identifiers retain their normal meaning in the projection.

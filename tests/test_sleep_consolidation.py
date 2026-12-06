@@ -666,6 +666,7 @@ def test_sleep_published_private_notes_never_reach_received_text_or_projected_tr
 def test_default_frozen_inputs_exist_and_the_pin_binds_the_claim():
     binding = sleep.Binding('a' * 32, CLAIM, MANIFEST, None)
     other = sleep.Binding('a' * 32, '7' * 32, MANIFEST, None)
+    assert 'tools/player_host/operational-notes.mjs' in sleep.FROZEN_FILES
     assert sleep.pinned_inputs(binding) == sleep.pinned_inputs(binding) != sleep.pinned_inputs(other)
 
 
@@ -730,6 +731,7 @@ def test_sleep_cli_derives_closed_wake_evidence_and_writes_the_summary(tmp_path,
     fixture = Fixture(tmp_path)
     write_production_trace(fixture)
     seed = fixture.worker()._seed(None, None)
+    assert seed['records'] == [] and seed['token_count'] == 0
     upstream, broker, url = stand_in(tmp_path, content=dict(notes=seed, evidence_resolved=False))
     replies = []
     call = sleep_model.call
