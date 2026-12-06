@@ -2971,7 +2971,7 @@ def test_v4_service_tiers_and_top_costliest_use_the_unthinned_request_series(mis
 
 def test_v4_delivered_chain_state_quality_and_kind_filter(mission):
     client, directory, root, _ = mission
-    publications = [dict(schema='curator-runner-version/1', version=f'v{i}', baseline=i == 0, coverage=COVERAGE)
+    publications = [dict(schema='curator-runner-version/2', version=f'v{i}', baseline=i == 0, coverage=COVERAGE)
                     for i in (0, 1, 2, 4)]
     (root / 'versions.jsonl').write_text(''.join(json.dumps(row) + '\n' for row in publications) + '{partial')
     (root / 'delivered' / 'v0.json').write_text(json.dumps(delivered_document('v0')))
@@ -3217,7 +3217,7 @@ def test_memory_defaults_to_a_published_baseline_without_exports(tmp_path):
     directory = ended_run(tmp_path / 'runs' / 'baseline')
     curator = directory / 'curator-runner'
     curator.mkdir()
-    publication = dict(schema='curator-runner-version/1', version='v0', baseline=True, coverage=None)
+    publication = dict(schema='curator-runner-version/2', version='v0', baseline=True, coverage=None)
     (curator / 'versions.jsonl').write_text(json.dumps(publication) + '\n')
     root = tmp_path / 'root'
     evaluate(directory, FakeBinding(), root, created_wall=1.0)
@@ -3233,7 +3233,7 @@ def test_memory_defaults_to_a_published_baseline_without_exports(tmp_path):
 
 def test_published_baseline_and_review_filter_are_available_to_the_memory_reader(mission):
     client, _, root, _ = mission
-    publication = dict(schema='curator-runner-version/1', version='v0', baseline=True, coverage=None)
+    publication = dict(schema='curator-runner-version/2', version='v0', baseline=True, coverage=None)
     (root / 'versions.jsonl').write_text(json.dumps(publication) + '\n')
     base = '/api/view/run/mission'
     assert client.get(f'{base}/summary').json()['published_knowledge_head'] == 'v0'
@@ -3411,7 +3411,7 @@ def test_delivered_knowledge_aliases_opening_version_without_duplicate_missing_r
     root = directory / 'curator-runner'
     root.mkdir(exist_ok=True)
     (root / 'versions.jsonl').write_text(json.dumps(dict(
-        schema='curator-runner-version/1', version='v8', baseline=True, coverage=None,
+        schema='curator-runner-version/2', version='v8', baseline=True, coverage=None,
         first_present_ended_wall=BASE, last_absent_began_wall='unknown', restored_from=None)) + '\n')
     trace = directory / 'actors' / 'actor-1' / 'host.jsonl'
     lines = trace.read_text().splitlines()

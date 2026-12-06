@@ -19,6 +19,8 @@ import re
 import sqlite3
 import threading
 
+from harness.contracts import CURATOR_RUNNER_VERSION
+
 from .catalog import ID_LIMIT, Catalog, RunInfo, ViewError
 from .curator import read_rooted, rooted_entries, rooted_status
 from .knowledge import (
@@ -252,7 +254,7 @@ def _published(run_dir):
             row = json.loads(line)
         except (ValueError, RecursionError):
             continue
-        if (isinstance(row, dict) and row.get('schema') == 'curator-runner-version/1'
+        if (isinstance(row, dict) and row.get('schema') == CURATOR_RUNNER_VERSION
                 and isinstance(row.get('version'), str) and VERSION.fullmatch(row['version'])):
             versions[row['version']] = row
     return versions

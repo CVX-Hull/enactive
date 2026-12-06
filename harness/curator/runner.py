@@ -100,6 +100,13 @@ import time
 from typing import Callable
 import uuid
 
+from harness.contracts import (
+    CURATOR_RUNNER_EXAMINED as EXAMINED_SCHEMA,
+    CURATOR_RUNNER_POLL as POLL_SCHEMA,
+    CURATOR_RUNNER_STATUS as STATUS_SCHEMA,
+    CURATOR_RUNNER_STOPPED as STOPPED_SCHEMA,
+    CURATOR_RUNNER_VERSION as VERSION_SCHEMA,
+)
 from harness.trace.snapshot import (BoundExceeded, READ_MODEL, ReadModel, ReadRefused, SnapshotError, read_page,
                                     stage_window)
 from harness.trace.stores import DRAIN_REQUEST, STORE_CLOSING_MARKER, SealedStoreError, read_drain_request
@@ -108,11 +115,6 @@ from .gate import COVERAGE, journal_since, tagged_restore
 from .knowledge import KnowledgeError, Repository, _git
 from .window import Window
 
-STATUS_SCHEMA = 'curator-runner-status/3'
-EXAMINED_SCHEMA = 'curator-runner-examined/2'
-VERSION_SCHEMA = 'curator-runner-version/2'
-POLL_SCHEMA = 'curator-runner-poll/2'
-STOPPED_SCHEMA = 'curator-runner-stopped/1'
 STATUS, EXAMINED, VERSIONS, POLLS, STOPPED, SNAPSHOTS = (
     'status.json', 'examined.jsonl', 'versions.jsonl', 'polls.jsonl', 'stopped.json', 'snapshots')
 RECEIPT = 'receipt.json'  # the custodian's terminal receipt, written as it exits

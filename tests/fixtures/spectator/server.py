@@ -3,7 +3,7 @@
 It imitates only the parts of the supervised gateway that the page depends on:
 - serves web/index.html, web/app/* and web/vendor/* unchanged (as the gateway does);
 - sends the gateway's Content-Security-Policy on every response;
-- answers the control path: GET /api/status (computer-status/2), GET /api/source/<id>
+- answers the control path: GET /api/status, GET /api/source/<id>
   (PNG), POST /api/pause with a reason;
 - answers `/api/view/*` (`spectator-view/8`) from the JSON files beside this script (real viewer responses for one run
   and the cross-run routes, trimmed; `refresh.py` regenerates them), or `503 {"viewer": "unavailable"}` while the viewer
@@ -40,6 +40,7 @@ ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(HERE))
 import synthetic
+from harness.contracts import COMPUTER_PAUSE, COMPUTER_SOURCE, COMPUTER_STATUS
 from harness.spectator_assets import PAGE_POLICY as CSP, WEB, static_file
 
 API = synthetic.API
@@ -78,12 +79,12 @@ class State:
     def status(self):
         now = time.time()
         capture = self.capture()
-        source = dict(schema='computer-source/1', source_id=f'{SESSION}-{capture}', session=SESSION,
+        source = dict(schema=COMPUTER_SOURCE, source_id=f'{SESSION}-{capture}', session=SESSION,
                       capture_id=capture, sha256=self.sha, media_type='image/png',
                       presented_ms=int((now - 4) * 1000), received_wall=now - 3.9, width=640, height=360,
                       window_width=640, window_height=360, viewport=[0, 0, 640, 360])
         paused = bool(self.pauses)
-        return dict(schema='computer-status/2', session=SESSION,
+        return dict(schema=COMPUTER_STATUS, session=SESSION,
                     target=dict(pid=4242, window_id=7, paused=False, takeover_generation=0),
                     stop=dict(stop_requested=paused, native_pause_confirmed=False,
                               reason='Operator Pause' if paused else None),
@@ -403,7 +404,7 @@ def make_handler(state: State):
                 given = form.get('reason') if isinstance(form, dict) and set(form) == {'reason'} else None
                 with state.lock:
                     state.pauses.append({'reason': given if given in REASONS else 'unspecified'})
-                self.json(200, dict(schema='computer-pause/1', session=SESSION,
+                self.json(200, dict(schema=COMPUTER_PAUSE, session=SESSION,
                                     stop=dict(stop_requested=True, native_pause_confirmed=False,
                                               reason='Operator Pause')))
                 return

@@ -29,6 +29,7 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
+from harness.contracts import PLAYER_WORKING_STATE, SLEEP_CONSOLIDATION as SLEEP_SCHEMA
 from harness.evaluation.core.host import HostFacts, ToolCall, host_facts
 from harness.evaluation.core.metrics import nearest_rank
 from harness.evaluation.core.records import EvaluationError
@@ -48,7 +49,6 @@ ENDPOINT_LIMIT = 50
 TRIGGER_LIMIT = 10
 MAX_POINTS = 2000
 MAX_CUTS = 1000
-SLEEP_SCHEMA = 'sleep-consolidation/2'
 SLEEP_DISPOSITIONS = frozenset(('published', 'abstained', 'rejected', 'failed'))
 UNKNOWN_ENDPOINT = 'unknown'
 #: `context-cut` outcomes as the host writes them, and as the view names them.
@@ -515,7 +515,7 @@ def working_state_summary(info, host):
     terminal = next((mark for mark in reversed(events) if mark.fields['event'] == 'player-finish'), None)
     reflections = Counter(mark.fields['outcome'] for mark in events if mark.fields['event'] == 'working-state-reflection')
     initial = board_metadata(working_state_input(info.run_dir, (), manifest.get('files')))
-    return dict(schema='player-working-state/1', initial=initial,
+    return dict(schema=PLAYER_WORKING_STATE, initial=initial,
         latest=None if not commits else dict(**commits[-1].fields, actor=commits[-1].actor, wall_time=commits[-1].wall),
         final=None if terminal is None else dict(**terminal.fields, actor=terminal.actor, wall_time=terminal.wall),
         commits_count=len(commits), reflections=dict(reflections))

@@ -12,6 +12,7 @@ import time
 import unittest
 from unittest.mock import patch
 
+from harness.contracts import GENERATED_PATH, render_js
 from tools import check, ci, documents
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,13 +24,19 @@ class DevToolTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         shutil.copyfile(ROOT / "pyproject.toml", self.root / "pyproject.toml")
+        generated = self.root / GENERATED_PATH
+        generated.parent.mkdir(parents=True)
+        generated.write_bytes(render_js())
+        (self.root / "tests").mkdir()
+        for suite in ci.BROWSER_SUITES:
+            (self.root / "tests" / f"{suite}.cjs").touch()
         (self.root / "harness").mkdir()
         self.write("__init__.py", "")
         for package in ("computer", "player", "evaluation", "evaluation/core", "evaluation/cdda", "historical",
                         "viewer", "curator", "trace"):
             (self.root / "harness" / package).mkdir()
             self.write(f"{package}/__init__.py", "")
-        for module in ("computer/protocol", "computer/ports", "computer/runtime", "computer/channel", "computer/store", "computer/launch", "player/memory", "application", "player_client", "player_tools", "player_mcp", "server", "__main__"):
+        for module in ("contracts", "computer/protocol", "computer/ports", "computer/runtime", "computer/channel", "computer/store", "computer/launch", "player/memory", "application", "player_client", "player_tools", "player_mcp", "server", "__main__"):
             self.write(module+".py", "")
         self.write("application.py", "from .computer import runtime\nfrom .player import memory\n")
         self.write("server.py", "import http.server\nfrom .computer import protocol\n")
@@ -64,6 +71,12 @@ class DevToolTests(unittest.TestCase):
             self.write(source+".py", "from harness.evaluation import core\n")
             self.assert_broken(self.lint_imports(), "harness.evaluation")
             self.write(source+".py", "import http.server\nfrom .computer import protocol\n" if source == "server" else "")
+
+    def test_contract_identifiers_cannot_import_project_or_io_modules(self):
+        for module in ("harness.viewer", "harness.computer.protocol", "tools", "http", "urllib", "socket", "subprocess"):
+            with self.subTest(module=module):
+                self.write("contracts.py", f"import {module}\n")
+                self.assert_broken(self.lint_imports(), "harness.contracts is not allowed to import", module)
 
     def test_evaluation_core_cannot_import_a_binding(self):
         self.write("evaluation/core/__init__.py", "from harness.evaluation import cdda\n")

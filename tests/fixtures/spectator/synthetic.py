@@ -19,7 +19,8 @@ import hashlib
 import json
 from pathlib import Path
 
-API = 'spectator-view/8'
+from harness.contracts import CURATOR_RUNNER_STATUS, DELIVERED_KNOWLEDGE, PLAYER_WORKING_STATE, SPECTATOR_VIEW as API
+
 HERE = Path(__file__).parent
 ACTOR = '79e9a7e05352477e8820bc94874b23de'       # actor 001
 ACTOR2 = '4a3a47da83ed45d08f527576f8cc40f4'      # actor 002, after the handoff
@@ -369,7 +370,7 @@ def host_telemetry(steps: list[dict]) -> dict:
 
 
 def working_state_summary() -> dict:
-    return dict(schema='player-working-state/1', initial=None, latest=BOARD_EVENTS[130][-1], final=None,
+    return dict(schema=PLAYER_WORKING_STATE, initial=None, latest=BOARD_EVENTS[130][-1], final=None,
                 commits_count=4, reflections=dict(applied=1, discarded=1, skipped=1))
 
 
@@ -510,7 +511,7 @@ def runner_status(available: bool, archived: bool = False, now: float = 17000000
         examined_ops=160, unconfirmed_ops=0, unexamined_ops=20, latest_version=7, publication_count=7,
         baseline_published=False, drain=None,
         hygiene=dict(state='idle', last_version=6, pending_count=2),
-        rate_breaker=dict(state='closed', failures=0, open_until_wall=None), status_schema='curator-runner-status/3')
+        rate_breaker=dict(state='closed', failures=0, open_until_wall=None), status_schema=CURATOR_RUNNER_STATUS)
     if archived:
         status.update(unexamined_ops=0, hygiene=dict(state='disabled', last_version=None, pending_count=0))
     return dict(base, source_status='available', snapshot=dict(sha256='a' * 64, bytes=900), status=status)
@@ -594,7 +595,7 @@ def ancestor_anchor() -> dict:
 
 
 def fact(identity: str, text: str, kind: str, step: int | None, anchored: bool = True, **extra) -> dict:
-    """A fact of a `delivered-knowledge/4` export as the viewer lists it. `step` None cites the ancestor admission."""
+    """An exported fact as the viewer lists it. `step` None cites the ancestor admission."""
     if step is None:
         cited, anchor = ANCESTOR_SOURCE, ancestor_anchor()
     else:
@@ -757,7 +758,7 @@ def delivered(version: str | None, query: str, scope: str, kind: str, after: int
     replaced = REPLACED.get(chosen, {'fact-shelter-before': dict(reason='changed', by=['fact-old'], by_omitted=0)} if chosen != 'v1' else {})
     state_groups, anchor_groups = groups(facts, window, replaced)
     return dict(schema=API, source_status='available', versions=rows, version_chain=chain, selected_version=chosen, recorded_version=chosen,
-        knowledge_schema='delivered-knowledge/5', coverage=coverage(chosen), delivery=delivery_of(chosen), quality=quality(ARTICLES[chosen], FACTS[chosen]),
+        knowledge_schema=DELIVERED_KNOWLEDGE, coverage=coverage(chosen), delivery=delivery_of(chosen), quality=quality(ARTICLES[chosen], FACTS[chosen]),
         state_groups=state_groups, anchor_groups=anchor_groups, articles=articles, articles_total=len(articles), articles_omitted=0,
         scope_recorded=True, scope_counts=counts, tag_counts=tags, tag_counts_omitted=0, statement_kind_counts=kinds,
         frame_clocks={SOURCES[20]: '09:00'} if any(SOURCES[20] in f['citation_source_ids'] for f in window) else {},

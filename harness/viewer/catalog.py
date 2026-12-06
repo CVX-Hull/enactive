@@ -14,10 +14,10 @@ import sqlite3
 import threading
 from typing import Any
 
+from harness.contracts import SPECTATOR_VIEW as API
 from harness.evaluation.core.records import (CORE_VERSION, EvaluationError, open_readonly, read_metadata, read_metrics, read_run_facts)
 from harness.evaluation.core.sources import MANIFEST_SCHEMA, read_json_file, read_json_lines, read_manifest
 
-API = 'spectator-view/8'
 #: Bounds shared by the projections: a text is cut and says so, an identifier is whole or absent, a list states its omissions.
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 TEXT_LIMIT = 1024

@@ -3,8 +3,9 @@
 // interpretive panels grey out and the strip says so. Nothing here touches the control
 // strip or Pause (those live in control.js).
 import {useState, useEffect} from './ui.js';
+import {SPECTATOR_VIEW as API} from './contracts.js';
 
-export const API = 'spectator-view/8';
+export {API};
 export const recordedPage = location.pathname === '/recorded/';
 const VIEW_TIMEOUT_MS = 4000;
 export const SUMMARY_MS = 2000;

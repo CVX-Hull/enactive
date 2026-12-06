@@ -7,6 +7,7 @@ from pathlib import Path
 import sqlite3
 import time
 from harness.computer.protocol import MAX_FRAME_BYTES, source as validate_source
+from harness.contracts import PLAYER_HINT, PLAYER_JOURNAL, PLAYER_SERVICE_RESULT
 from harness.watch_terminal import actor_id_ordinal
 from .contracts import PlayerError, canonical, identity, json_object, references
 
@@ -24,14 +25,14 @@ class Journal:
             if not tables and version == 0:
                 with self._transaction():
                     self._db.execute('CREATE TABLE metadata (schema TEXT NOT NULL)')
-                    self._db.execute("INSERT INTO metadata VALUES ('player-journal/2')")
+                    self._db.execute('INSERT INTO metadata VALUES (?)', (PLAYER_JOURNAL,))
                     self._db.execute('CREATE TABLE sources (source_id TEXT PRIMARY KEY, sha256 TEXT NOT NULL)')
                     self._db.execute('CREATE TABLE calls (id TEXT PRIMARY KEY, actor TEXT NOT NULL, tool TEXT NOT NULL, args TEXT NOT NULL)')
                     self._db.execute('CREATE TABLE hints (id TEXT PRIMARY KEY REFERENCES calls(id), document TEXT NOT NULL)')
                     self._db.execute('PRAGMA user_version=2')
             elif version != 2 or tables != {'metadata', 'sources', 'calls', 'hints'}:
-                raise PlayerError('Unsupported player store; select a current player-journal/2 store')
-            if self._db.execute('SELECT schema FROM metadata').fetchall() != [('player-journal/2',)]:
+                raise PlayerError(f'Unsupported player store; select a current {PLAYER_JOURNAL} store')
+            if self._db.execute('SELECT schema FROM metadata').fetchall() != [(PLAYER_JOURNAL,)]:
                 raise PlayerError('Unsupported player store version')
         except (sqlite3.Error, PlayerError) as exc:
             self.close()
@@ -133,7 +134,7 @@ class Journal:
             for ref in source_ids:
                 if self._source_digest(ref) is None:
                     raise PlayerError(f'Missing sources reference: {ref}')
-            value = dict(schema='player-hint/1', id=request_id, actor_id=actor_id,
+            value = dict(schema=PLAYER_HINT, id=request_id, actor_id=actor_id,
                          created_wall=time.time(), text=text, source_ids=source_ids, intent=intent, cites=cites)
             self._db.execute('INSERT INTO hints VALUES (?,?)', (request_id, canonical(value)))
             return value
@@ -144,5 +145,5 @@ class Journal:
                                (request_id,actor_id)).fetchone()
         if row is None:
             raise PlayerError('Unknown original player-service operation')
-        return dict(schema='player-service-result/2', operation_id=request_id, actor_id=actor_id,
+        return dict(schema=PLAYER_SERVICE_RESULT, operation_id=request_id, actor_id=actor_id,
                     kind='player_hint', status='completed', value=json_object(row[0]), grants_authority=False)

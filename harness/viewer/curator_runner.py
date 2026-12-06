@@ -16,11 +16,11 @@ import json
 import math
 from pathlib import Path
 
+from harness.contracts import CURATOR_RUNNER_POLL as POLL_SCHEMA, CURATOR_RUNNER_STATUS as SCHEMA
+
 from .catalog import ID_LIMIT
 from .curator import read_file, read_rooted
 
-SCHEMA = 'curator-runner-status/3'
-POLL_SCHEMA = 'curator-runner-poll/2'
 OWN = ('curator-runner', 'status.json')  # where the runner writes it in a run package
 UNKNOWN = 'unknown'
 STATES = ('polling', 'in-session', 'stopped', 'ended')

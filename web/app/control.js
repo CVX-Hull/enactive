@@ -2,6 +2,8 @@
 // /api/status and /api/source/<id> (through the supervised gateway) and posts Pause.
 // A viewer or framework failure therefore cannot change what this file shows or does.
 // See docs/contracts/spectator-view.md "Control path and viewer".
+import {COMPUTER_PAUSE, COMPUTER_SOURCE, COMPUTER_STATUS} from './contracts.js';
+
 const $ = id => document.getElementById(id);
 const POLL_MS = 1000;
 const TIMEOUT_MS = 2500;
@@ -121,7 +123,7 @@ function hex(buffer) { return [...new Uint8Array(buffer)].map(b => b.toString(16
 
 async function showSource(source) {
   const generation = ++frameGeneration;
-  if (!source || source.schema !== 'computer-source/1' || source.session !== session
+  if (!source || source.schema !== COMPUTER_SOURCE || source.session !== session
       || typeof source.source_id !== 'string' || !/^[a-f0-9]{64}$/.test(source.sha256 || '')) {
     $('frame-note').textContent = source ? 'Frame metadata unsupported' : 'No frame yet';
     return;
@@ -169,7 +171,7 @@ async function poll() {
   busy = true;
   try {
     const status = await getJSON('/api/status');
-    if (status.schema !== 'computer-status/2' || typeof status.session !== 'string' || !status.session) {
+    if (status.schema !== COMPUTER_STATUS || typeof status.session !== 'string' || !status.session) {
       throw new Error('Unsupported status schema');
     }
     if (session !== status.session) {
@@ -281,7 +283,7 @@ form.addEventListener('submit', async event => {
   try {
     const result = await getJSON('/api/pause', {method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({reason: choice})});
-    if (result.schema !== 'computer-pause/1' || typeof result.session !== 'string' || !result.stop?.stop_requested) {
+    if (result.schema !== COMPUTER_PAUSE || typeof result.session !== 'string' || !result.stop?.stop_requested) {
       throw new Error('Unsupported or unconfirmed Pause reply');
     }
     const note = $('pause-result');

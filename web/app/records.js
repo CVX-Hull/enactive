@@ -3,6 +3,7 @@
 // the operator's configured curator sources for the whole lineage.
 // Read-only: every value comes from the viewer's routes; anchors open Watch or the original frame.
 import {html, useState, useEffect, Panel, Pv, Waiting, Table, Insufficient, Callout, Disclosure, SubNav, bytes, fmtMoney, pct, shortId, trim, label, plural, clockTime} from './ui.js';
+import {CONTAINER_MANIFEST, CURATOR_RUNNER_STATUS} from './contracts.js';
 import {store, set, framePath, runPath, selectRun, sessionOf, setCursorSeq, stepOfSource, useStore, useView, API} from './data.js';
 import {sourceReadText, toolLabel, workingStateLabel, changedNodesText, hasWorkingState} from './continuity.js';
 
@@ -275,7 +276,7 @@ export const RUNNER_STATUS = {available:'read.', not_configured:'no curator runn
   missing:'missing: the runner has not written it, or no runner was started.', unreadable:'unreadable: it cannot be read as a regular file.',
   too_large:'unreadable: it exceeds the 16 MiB input limit.', empty:'unreadable: the file is empty.',
   malformed:'unreadable: it is not complete JSON (partly written); the next read tries again.',
-  unsupported:'unreadable: it is not curator-runner-status/3.'};
+  unsupported:`unreadable: it is not ${CURATOR_RUNNER_STATUS}.`};
 export const RUNNER_STATES = {polling:'polling', 'in-session':'in a session', stopped:'stopped for the rest of the admission', ended:'ended'};
 
 /* An absent or `unknown` value is unknown, never zero; a recorded null is none; a withheld string says so. */
@@ -674,7 +675,7 @@ function ContainerDetail({id}) {
       <dt>Evidence study</dt><dd>${c.provenance.evidence_study || '—'}</dd><dt>Path</dt><dd class="mono wrapany">${c.provenance.path || '—'}</dd>
       <dt>Session</dt><dd class="mono wrapany">${c.inputs.session_id || '—'}</dd>
       <dt>Source commit</dt><dd class="mono">${String(c.pinned.source_commit || '').slice(0, 12) || '—'}</dd></dl>
-    <details><summary>Whole manifest (container-manifest/1)</summary><pre>${JSON.stringify(c, null, 1)}</pre></details><//>`;
+    <details><summary>Whole manifest (${CONTAINER_MANIFEST})</summary><pre>${JSON.stringify(c, null, 1)}</pre></details><//>`;
 }
 
 function Containers() {
