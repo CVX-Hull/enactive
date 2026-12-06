@@ -553,12 +553,12 @@ wins; terminal or Pause evidence refuses it). Launch claims follow three distinc
    acquiring a claim. It refuses a `paused` terminal, a `paused_terminal` claim and an existing
    launch claim. For a resumed package, copy the predecessor's `save-manifest.jsonl` to
    `expected-save-manifest.jsonl` (frozen in `initial_files`). If the parent checkpoint's
-   `board_commit` is non-null, verify `.runtime/lineages/KEY/board-commits/<board_commit>.json`
-   using `read_board_commit(path, session=envelope['session'], tip={'ordinal': envelope['ordinal'], 'commit_sha256': board_commit, 'state_sha256': envelope['state_sha256']})`
-   (matching the custodian's binding even when closeout carried a prior session's plan forward
-   and the immediate predecessor had `board_tip: null`), write its bare working state via
+   `board_tip` is non-null, verify `.runtime/lineages/KEY/board-commits/<board_tip.commit_sha256>.json`
+   using `read_board_commit(path, session=envelope['session'], tip=board_tip)`
+   (matching the custodian's binding in `tools/campaign_run.py` even when closeout carried a prior session's
+   plan forward), write its bare working state via
    `serialize_working_state(...)` (passing the commit envelope itself fails validation), and
-   pass that bare working state file to `tools.source_index --prior-working-state`; if `board_commit`
+   pass that bare working state file to `tools.source_index --prior-working-state`; if `board_tip`
    is null, omit `--prior-working-state` so an empty `player-working-state/2` is written.
 2. `tools/campaign_package.freeze_manifest` writes `manifest.json` (generating its own fresh
    `lineage.claim_id`) and `lineage-config/2` without acquiring a launch claim; multiple candidate
