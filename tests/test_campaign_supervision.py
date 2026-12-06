@@ -260,7 +260,7 @@ def test_supervision_reaps_before_paused_terminal_and_binds_the_final_receipt(tm
         save.touch()
         receipt |= dict(driver_ref=dict(ref='driver.json', sha256=file_sha256(driver), actor_count=0),
                         save_evidence_ref=dict(ref=save.name, sha256=file_sha256(save)),
-                        spend=dict(reported_usd='0', observed_attempts=0, unreported_attempts=0, spend_complete=True))
+                        spend=dict(reported_usd='0', observed_attempts=0, unreported_attempts=0, complete=True))
         (run / 'curator-runner').mkdir()
         atomic_sidecar(run / 'curator-runner' / 'drain-request.json',
             dict(schema='curator-drain-request/2', session=SESSION, settled_through=0,
@@ -476,7 +476,7 @@ def test_clean_closeout_refuses_advancement_when_broker_and_receipt_spend_diverg
         store_seal=dict(sealed=True, settled_through=0),
         driver_ref=dict(ref='driver.json', sha256=file_sha256(driver), actor_count=0),
         save_evidence_ref=dict(ref=save.name, sha256=file_sha256(save)),
-        spend=dict(reported_usd='0', observed_attempts=1, unreported_attempts=1, spend_complete=False))
+        spend=dict(reported_usd='0', observed_attempts=1, unreported_attempts=1, complete=False))
     holds = [dict(session=SESSION, lane='player', state='settled', settled_usd='0.05', diagnostic_json='{}')]
     broker = SimpleNamespace(revoke_all=Mock(), shutdown=Mock(), _thread=SimpleNamespace(is_alive=lambda: True),
                              ledger=SimpleNamespace(status=lambda: dict(holds=holds)))

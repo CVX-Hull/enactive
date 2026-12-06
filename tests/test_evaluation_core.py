@@ -353,7 +353,7 @@ def run_and_evaluate(tmp_path: Path, build=main_scenario, **options) -> Path:
 def test_record_follows_the_contract_tables(tmp_path):
     path = run_and_evaluate(tmp_path)
     assert path == record_path(tmp_path / 'evaluations', SESSION, 'fake', 3)
-    assert CORE_VERSION == 4
+    assert CORE_VERSION == 5
     assert path.name == f'{CORE_VERSION}-fake-3.sqlite3'
     connection = open_readonly(path)
     tables = {r[0]: [c[1] for c in connection.execute(f'PRAGMA table_info({r[0]})')]

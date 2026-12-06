@@ -389,28 +389,41 @@ def _ledger_status(*holds):
 
 
 def test_spend_reconciliation_catches_zero_and_partial_undercounts_with_exact_precision_and_bounded_reason():
-    from tools.campaign_supervision import reconcile_session_spend
+    from tools.campaign_supervision import _wait_session_holds_terminal, reconcile_session_spend
     status = _ledger_status(('player', 'settled', '0.000038'), ('reflection', 'settled', '0.01'), ('curator', 'settled', '5'))
     zero = reconcile_session_spend(status, SESSION, dict(spend=dict(reported_usd='0')))
     assert zero['diverged'] and zero['broker_comparable_usd'] == '0.010038' and zero['receipt_reported_usd'] == '0'
     partial = reconcile_session_spend(status, SESSION, dict(spend=dict(reported_usd='0.01')))
     assert partial['diverged'] and partial['broker_comparable_usd'] == '0.010038' and partial['receipt_reported_usd'] == '0.01'
     exact = _ledger_status(('player', 'settled', '1'), ('player', 'settled', '0.000000000000000000000000000001'))
-    exact_res = reconcile_session_spend(exact, SESSION, dict(spend=dict(reported_usd='1')))
+    exact_res = reconcile_session_spend(exact, SESSION, dict(spend=dict(reported_usd='0.5')))
     assert exact_res['diverged'] and exact_res['broker_comparable_usd'] == '1.000000000000000000000000000001'
+    # Unsettled in-flight hold fails reconciliation instead of silently passing.
+    in_flight = _ledger_status(('reflection', 'dispatched', '0'))
+    assert reconcile_session_spend(in_flight, SESSION, dict(spend=dict(reported_usd='0')))['diverged']
+    # Waiter polls until a still-settling reflection hold transitions to settled.
+    states = [_ledger_status(('reflection', 'dispatched', '0')), _ledger_status(('reflection', 'settled', '0.02'))]
+    fake_ledger = type('L', (), {'status': lambda self: states.pop(0) if len(states) > 1 else states[0]})()
+    settled = _wait_session_holds_terminal(fake_ledger, SESSION, timeout=0.5)
+    assert reconcile_session_spend(settled, SESSION, dict(spend=dict(reported_usd='0.02')))['diverged'] is False
     huge = _ledger_status(('player', 'settled', '1' + '0' * 1000))
     huge_res = reconcile_session_spend(huge, SESSION, dict(spend=dict(reported_usd='0')))
     assert huge_res['diverged'] and len(huge_res['reason']) <= 240
 
 
-def test_spend_reconciliation_passes_matching_estimate_only_and_accounting_error_holds():
+def test_spend_reconciliation_passes_matching_estimate_only_non200_and_double_precision_holds():
     from tools.campaign_supervision import reconcile_session_spend
-    status = _ledger_status(('player', 'settled', '0.004'), ('player', 'settled', '0.006'),
-                            ('player', 'settled', '0.02', {'accounting_error': 'ValueError'}))
+    status = _ledger_status(('player', 'settled', '0.004', {'status': 200}),
+                            ('player', 'settled', '0.006', {'status': 200}),
+                            ('player', 'settled', '0.02', {'accounting_error': 'ValueError', 'status': 200}),
+                            ('player', 'settled', '0.05', {'status': 503}))
     matching = reconcile_session_spend(status, SESSION, dict(spend=dict(reported_usd='0.01')))
     assert not matching['diverged'] and matching['reason'] is None
     assert matching['broker_comparable_usd'] == '0.01' and matching['broker_accounting_error_usd'] == '0.02'
-    assert matching['broker_actual_usd'] == '0.03'
+    assert matching['broker_non_200_usd'] == '0.05' and matching['broker_actual_usd'] == '0.08'
+    # IEEE-754 double rounding beyond 15 digits does not false-positive against Python Decimal.
+    double_rounded = _ledger_status(('player', 'settled', '0.10000000000000001', {'status': 200}))
+    assert not reconcile_session_spend(double_rounded, SESSION, dict(spend=dict(reported_usd='0.1')))['diverged']
     estimated = _ledger_status(('player', 'missing_usage', '0.5'), ('curator', 'settled', '2'))
     assert not reconcile_session_spend(estimated, SESSION, dict(spend=dict(reported_usd='0')))['diverged']
     assert not reconcile_session_spend(estimated, SESSION, dict(spend=None))['diverged']

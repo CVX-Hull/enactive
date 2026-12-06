@@ -1053,7 +1053,8 @@ def test_drain_waits_for_an_amendment_backlog_that_outlasts_the_operations(large
     from harness.evaluation.core.records import RecordWriter, StepRow, open_readonly
     from harness.viewer import views
     record = tmp_path / 'record.sqlite3'
-    base = dict(core_version=4, binding_id='fake', binding_version=3, game_time_unit='seconds', run='run',
+    from harness.evaluation.core.records import CORE_VERSION  # noqa: PLC0415
+    base = dict(core_version=CORE_VERSION, binding_id='fake', binding_version=3, game_time_unit='seconds', run='run',
                 run_dir=str(run_dir), session=SESSION, arm=None, memory_store=None, state='live', created_wall=WALL0,
                 last_seq=operations, first_in_play_seq=None, inputs={})
     amendment_batch = 64 if large else 2

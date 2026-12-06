@@ -351,25 +351,50 @@ def test_every_consumer_of_the_shared_usage_cost_records_still_reads_them():
     root = Path(__file__).parent.parent
     expected_count = len(json.loads((root/'tests'/'fixtures'/'provider-usage-cost.json').read_text())['cases'])
     assert expected_count >= 20 and len(SHARED_COSTS) == expected_count
-    # Python suites: AST must verify a module-level assignment loading provider-usage-cost.json
-    # and a test function parametrized over that loaded sequence (not a string inside a registry check).
-    for rel in ('tests/test_curator_openrouter.py', 'tests/test_spend_broker.py'):
+    # Python suites: AST must verify a module-level json.loads(...) of provider-usage-cost.json,
+    # a pytest.mark.parametrize decorator whose second argument is literally that loaded Name,
+    # and a real call to the suite's parser inside that test function body.
+    python_consumers = (
+        ('tests/test_curator_openrouter.py', 'reported_cost'),
+        ('tests/test_spend_broker.py', 'post'),
+    )
+    for rel, required_call in python_consumers:
         tree = ast.parse((root/rel).read_text())
         loaders = {
             target.id for node in tree.body if isinstance(node, ast.Assign)
             for target in node.targets if isinstance(target, ast.Name)
             and 'provider-usage-cost.json' in ast.unparse(node.value)
+            and any(isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.func.attr == 'loads'
+                    for call in ast.walk(node.value))
         }
-        assert loaders, f'{rel} does not load provider-usage-cost.json'
-        parametrized = [
-            fn.name for fn in tree.body if isinstance(fn, ast.FunctionDef) and fn.name.startswith('test_')
-            and any(name in ast.unparse(dec) for dec in fn.decorator_list for name in loaders)
-        ]
-        assert parametrized, f'{rel} has no test parametrized over its loaded shared usage records'
-    # Node suite: must read provider-usage-cost.json via readFile and loop over its cases calling reportedCostUsd.
-    node_text = (root/'tools'/'player_host'/'test'/'reported-cost.test.mjs').read_text()
-    assert re.search(r"readFile\([^)]*provider-usage-cost\.json", node_text)
-    assert re.search(r"for\s*\([^)]*\.cases\b", node_text) and 'reportedCostUsd' in node_text
+        assert loaders, f'{rel} does not load provider-usage-cost.json via json.loads'
+        matched = []
+        for fn in tree.body:
+            if not (isinstance(fn, ast.FunctionDef) and fn.name.startswith('test_')):
+                continue
+            uses_loader = any(
+                isinstance(dec, ast.Call) and ast.unparse(dec.func).endswith('parametrize')
+                and len(dec.args) >= 2 and isinstance(dec.args[1], ast.Name) and dec.args[1].id in loaders
+                for dec in fn.decorator_list
+            )
+            calls_parser = any(
+                isinstance(call, ast.Call) and (
+                    (isinstance(call.func, ast.Name) and call.func.id == required_call)
+                    or (isinstance(call.func, ast.Attribute) and call.func.attr == required_call)
+                )
+                for call in ast.walk(fn)
+            )
+            if uses_loader and calls_parser:
+                matched.append(fn.name)
+        assert matched, f'{rel} has no parametrized test calling {required_call} over its loaded shared usage records'
+    # Node suite: strip JS comments before checking executable readFile -> loop over .cases -> reportedCostUsd call.
+    node_raw = (root/'tools'/'player_host'/'test'/'reported-cost.test.mjs').read_text()
+    node_code = re.sub(r'/\*[\s\S]*?\*/|//[^\n]*', '', node_raw)
+    loader_match = re.search(r'const\s+(\w+)\s*=\s*JSON\.parse\(\s*await\s+readFile\([^)]*provider-usage-cost\.json', node_code)
+    assert loader_match, 'reported-cost.test.mjs does not load provider-usage-cost.json via readFile'
+    var = re.escape(loader_match.group(1))
+    loop_match = re.search(rf'for\s*\([^)]*\bof\s+{var}\.cases\)\s*\{{([\s\S]*?)\}}', node_code)
+    assert loop_match and 'reportedCostUsd(' in loop_match.group(1)
 
 
 @pytest.mark.parametrize('case', SHARED_COSTS, ids=[case['name'] for case in SHARED_COSTS])

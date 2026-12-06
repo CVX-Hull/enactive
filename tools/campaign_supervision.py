@@ -36,7 +36,7 @@ from tools.campaign_package import ROOT, RUNNER_DIRECTORY, SAVE_MANIFEST, prefli
 from tools.campaign_resume import atomic_sidecar, checkpoint_board
 from tools.campaign_watch import UNSPECIFIED, gateway as watch_gateway
 from tools.lineage_head import Lineage, hold_supervisor_live
-from tools.spend_authorization import Ledger, _usd_context
+from tools.spend_authorization import LIVE_STATES, Ledger, _usd_context
 from tools.curator_host.providers import player_provider_spec
 from tools.spend_broker import ProviderRoute, SpendBroker
 
@@ -285,39 +285,71 @@ def _short_usd(value: Decimal, limit: int = 48) -> str:
     return text if len(text) <= limit else f'{text[:limit - 1]}…'
 
 
+def _wait_session_holds_terminal(ledger, session: str, *, clock=time, timeout: float = 2.0) -> dict:
+    """Wait briefly after broker shutdown for daemon handler threads to finish settling player holds."""
+    deadline = clock.monotonic() + timeout
+    status = ledger.status()
+    while any(hold['session'] == session and hold['lane'] in ('player', 'reflection')
+              and hold['state'] in LIVE_STATES for hold in status['holds']):
+        if clock.monotonic() >= deadline:
+            break
+        clock.sleep(0.02)
+        status = ledger.status()
+    return status
+
+
 def reconcile_session_spend(ledger_status: dict, session: str, receipt: dict) -> dict:
     """Compare the broker's settled provider charges for the player lanes with the custodian receipt's reported USD.
 
-    The broker and player host read the same provider responses through separate parsers. Comparable settled
-    player/reflection holds (excluding holds where the broker recorded an `accounting_error` while retaining a valid
-    charge alongside a malformed usage record, which the host discards as unknown) must match the receipt's
-    `spend.reported_usd` exactly."""
-    comparable, error_holds = [], []
+    The broker (Python `Decimal`) and player host (JS IEEE-754 double `JSON.parse`) read the same HTTP 200
+    provider responses through separate parsers. Unsettled live holds fail reconciliation; comparable settled
+    HTTP 200 player/reflection holds (excluding holds with `accounting_error` or non-200 HTTP error bodies
+    whose SSE usage the host does not parse) must match `receipt['spend']['reported_usd']` within IEEE-754
+    double precision (and any positive comparable broker charge beside a zero receipt always fails)."""
+    comparable, error_holds, non_200_holds, live_holds = [], [], [], 0
     for hold in ledger_status['holds']:
-        if hold['session'] != session or hold['lane'] not in ('player', 'reflection') or hold['state'] != 'settled':
+        if hold['session'] != session or hold['lane'] not in ('player', 'reflection'):
+            continue
+        if hold['state'] in LIVE_STATES:
+            live_holds += 1
+            continue
+        if hold['state'] != 'settled':
             continue
         raw_diag = hold.get('diagnostic_json')
         diagnostic = json.loads(raw_diag) if isinstance(raw_diag, str) and raw_diag else (
             raw_diag if isinstance(raw_diag, dict) else {})
         amount = parse_usd(hold['settled_usd'])
-        (error_holds if 'accounting_error' in diagnostic else comparable).append(amount)
+        if 'accounting_error' in diagnostic:
+            error_holds.append(amount)
+        elif diagnostic.get('status') not in (None, 200):
+            non_200_holds.append(amount)
+        else:
+            comparable.append(amount)
     broker_comparable = _sum_usd(comparable)
     broker_accounting_error = _sum_usd(error_holds)
-    broker_total = _sum_usd((broker_comparable, broker_accounting_error))
+    broker_non_200 = _sum_usd(non_200_holds)
+    broker_total = _sum_usd((broker_comparable, broker_accounting_error, broker_non_200))
     spend = receipt.get('spend')
-    if spend is None:
-        reported = Decimal(0)
+    reported = Decimal(0) if spend is None else parse_usd(spend['reported_usd'])
+    if live_holds:
+        diverged = True
+        reason = f'Spend reconciliation failed: {live_holds} player/reflection broker hold(s) did not settle before closeout'
+    elif spend is None:
         diverged = broker_comparable > 0
-    else:
-        reported = parse_usd(spend['reported_usd'])
-        diverged = broker_comparable != reported
-    reason = None
-    if diverged:
         reason = (f'Spend reconciliation failed: broker settled {_short_usd(broker_comparable)} USD '
-                  f'of comparable player charges vs receipt {_short_usd(reported)} USD')[:240]
+                  'of comparable player charges with no receipt spend block')[:240] if diverged else None
+    else:
+        diff = abs(_usd_context(broker_comparable, reported).subtract(broker_comparable, reported))
+        tol = Decimal('1e-12')
+        bound = max(tol, _usd_context(broker_comparable, tol).multiply(broker_comparable, tol))
+        diverged = (broker_comparable > 0 and reported == 0) or diff > bound
+        reason = (f'Spend reconciliation failed: broker settled {_short_usd(broker_comparable)} USD '
+                  f'of comparable player charges vs receipt {_short_usd(reported)} USD')[:240] if diverged else None
     return dict(broker_actual_usd=format_usd(broker_total),
                 broker_comparable_usd=format_usd(broker_comparable),
                 broker_accounting_error_usd=format_usd(broker_accounting_error),
+                broker_non_200_usd=format_usd(broker_non_200),
+                unsettled_player_holds=live_holds,
                 receipt_reported_usd=format_usd(reported),
                 diverged=diverged, reason=reason)
 
@@ -525,7 +557,8 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
             planned = reason is None and _planned(receipt, child, directory)
             if planned and broker is not None:
                 try:
-                    spend = reconcile_session_spend(broker.ledger.status(), profile['session'], receipt)
+                    ledger_status = _wait_session_holds_terminal(broker.ledger, profile['session'], clock=clock)
+                    spend = reconcile_session_spend(ledger_status, profile['session'], receipt)
                     if spend['diverged']:
                         planned, reason = False, spend['reason']
                 except Exception as exc:
