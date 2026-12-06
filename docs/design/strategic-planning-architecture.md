@@ -1,7 +1,7 @@
 ---
 owner: lead
-status: active
-review_trigger: '#1227 cutover merges into docs/contracts/player-host.md or approved Strategic Planning target changes'
+status: historical
+replacement: docs/contracts/player-host.md
 date: '2026-12-06'
 scope: Settled Strategic Planning architecture, player working-state contract, foreground authorship, tail delivery, narrow read batching, and offline steering gate for issues 1223 and 1227
 ---

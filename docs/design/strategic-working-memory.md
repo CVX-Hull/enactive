@@ -14,7 +14,7 @@ This completed design records the decisions leading to the Strategic Board migra
 
 - **Approved target.** One player-owned Strategic Board (`player-working-state`) carries a bounded prose situation summary alongside goals, blockers and their evidence across cuts, handoffs and clean resumes. The host derives the executable frontier and signals when evidence needs a recheck. Host-enforced lifecycle updates provide the guaranteed floor while keeping the harness Board-free. A same-context reflection fork updates the Board between those boundaries without delaying play.
 - **Runtime at design time.** `player-host/13` and `campaign-run/14` carried the voluntary `player_agenda` separately from the harness's `player-handoff-context/2` prose handoff summary.
-- **Delivery.** Fix briefing selection and replay it offline under the current schemas. Then migrate the host and campaign together to the Board on `player-host/14` and `campaign-run/15`. See the [owner decision](../decisions/owner-decisions.md#strategic-working-memory-and-board-1088) and [strategic working memory research](../research-strategic-working-memory.md).
+- **Delivery.** Fix briefing selection and replay it offline under the current schemas. Then migrate the host and campaign together to the Board on `player-host/14` and `campaign-run/15`. See the [owner decision](../decisions/owner-decisions-archive.md#strategic-working-memory-and-board-1088) and [strategic working memory research](../research-strategic-working-memory.md).
 
 ## Why the current surfaces change
 

@@ -12,7 +12,7 @@ replacement: docs/design/strategic-working-memory.md
 
 - **Question.** How can a player preserve commitments and blockers during continuous play, and find changing world evidence as the store grows?
 - **Evidence through 2026-11-29.** Discovery paired the sealed `#1060` and `#1084` campaign audit with three literature waves on compaction, long-horizon games and cognition, and formal representations. Two critiques tested the proposal against runtime constraints and faster or wider games. The tables state what the discovery readers inspected. Published results retain their original task and comparison. The final column gives the design inference for Enactive.
-- **Settlement.** The owner approved a single lifecycle-backed Strategic Board, asynchronous same-context reflection and bounded tiered delivery. Offline evidence informed the design. Populated Board continuity and its effect on play remain unmeasured. [Owner decision](decisions/owner-decisions.md#strategic-working-memory-and-board-1088) · [Approved design](design/strategic-working-memory.md)
+- **Settlement.** The owner approved a single lifecycle-backed Strategic Board, asynchronous same-context reflection and bounded tiered delivery. Offline evidence informed the design. Populated Board continuity and its effect on play remain unmeasured. [Owner decision](decisions/owner-decisions-archive.md#strategic-working-memory-and-board-1088) · [Approved design](design/strategic-working-memory.md)
 
 ## Sealed campaign evidence
 

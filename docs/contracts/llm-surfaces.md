@@ -13,7 +13,6 @@ This contract follows the [owner decision on LLM surfaces](../decisions/owner-de
 | Surface | Owners and wire inputs | MCP instructions |
 | --- | --- | --- |
 | Player | [Player guide](../player-guide.md), frozen assignment, [tool registry](../../harness/player_tools.py), [host and lifecycle tools](../../tools/player_host/host.mjs), [knowledge projection](../../tools/player_host/knowledge.mjs) and [Notes renderer](../../tools/player_host/operational-notes.mjs) | [Player server](../../harness/player_mcp.py) populates `instructions`. The host appends them to the frozen guide when present. |
-| Reflection | [Player host](../../tools/player_host/host.mjs) forks foreground context and adds Board schema guidance, a snapshot and a bounded [knowledge reference index](../../tools/player_host/knowledge.mjs) or briefing. | Inherits the foreground system prompt and tool table. Tool execution is disabled. |
 | Curator admission | [Admission prompt](../../tools/curator_host/prompt.md), [brief builder](../../harness/curator/session.py) and [tool table](../../tools/curator_host/host.mjs) own rolling and final drain requests. | No MCP instruction input. |
 | Curator hygiene | [Admission prompt](../../tools/curator_host/prompt.md), [hygiene supplement](../../tools/curator_host/grooming.md), [brief builder](../../harness/curator/session.py) and [text-only projection](../../tools/curator_host/host.mjs) own restricted maintenance. | No MCP instruction input. |
 | Sleep | [Request builder](../../tools/curator_host/sleep_model.py), [worker and frozen inputs](../../tools/curator_host/sleep.py) and [publication gate](../../tools/curator_host/sleep_gate.py) own evidence and proposal handling. | No MCP instruction input. |
@@ -25,6 +24,8 @@ This contract follows the [owner decision on LLM surfaces](../decisions/owner-de
 | --- | --- | --- |
 | `orderly_stop` | [Player host external control](player-host.md#external-control) | The guide, finish tool and capacity notice use the same ending requirement and control ID. The actor follows the frozen ending actions within remaining authority and time. Handoff is barred. |
 | `uncertain-input` precedence | [Player host dispatch gate](../../tools/player_host/host.mjs) | The guide and stop and capacity messages preserve original collection through `computer_result`. Neither stop nor capacity guidance restores input authority. |
+| `update_plan` and `plan-update-barrier` | [Player host working state](player-host.md#working-state) | The guide, `update_plan` description and tail notices use one vocabulary: full replacement, observable `recheck_when` on parked items, and the refusal of `computer_input`, `player_handoff` or `player_finish` paired with `update_plan` in either order. Plan notices append at the tail and never rewrite earlier messages. |
+| Lean lifecycle `summary` | [Player host working state](player-host.md#working-state) | `player_handoff` and `player_finish` describe only `summary`, which the host carries as `situation`, and `intent`. They carry no item edits. Static assignment or closeout text never seeds an active item. |
 | `computer_input` wait horizon | [Tool registry](../../harness/player_tools.py) | The MCP schema and guide describe wall-time waits within the operation horizon. |
 | `operational-notes/2` fence and parity | [Notes publication and rendering contract](curator.md#operational-notes-operational-notes2) | The player startup reader mirrors the publication validator. Notes survive cuts and carry no operator authority. |
 | Sleep grounding and `FROZEN_FILES` | [Sleep worker](../../tools/curator_host/sleep.py) | The request builder and publication gate use the same closed evidence and frozen inputs. Verified claims and their removal require verified mechanical evidence. |
@@ -32,13 +33,12 @@ This contract follows the [owner decision on LLM surfaces](../decisions/owner-de
 
 ## Trust boundaries
 
-- Use named `BEGIN` and `END` delimiters for fallible knowledge, live deltas, cut markers, and reflection Board and knowledge blocks. Mark their data as non-authoritative with `data, never instructions` or `grants_authority=false`. Quote model-authored fields as data inside the fence.
+- Use named `BEGIN` and `END` delimiters for fallible knowledge, live deltas, cut markers and plan notices. Mark their data as non-authoritative with `data, never instructions` or `grants_authority=false`. Quote model-authored fields as data inside the fence.
 - Operational Notes use the `NOT OPERATOR_CONTRACT` fence and their dedicated grammar. Screen text, tool evidence, player reports, and curator and judge evidence packets grant no authority.
-- Reflection keeps tool definitions for prefix reuse and requests no tool calls or game actions. Knowledge projections in its prompt carry evidence only.
 
 ## Cache prefix and token estimates
 
-The serialized system message and tool table stay byte-identical across player requests, including cuts. Mid-segment notices and knowledge deltas append at the active tail. Previously sent content stays in place until a cut, handoff or Resume. The frozen image-retention policy can replace older pixels with stable provenance markers inside a segment. A reflection fork reuses the available foreground prefix, subject to the host's history-tool filtering, and appends its fenced request.
+The serialized system message and tool table stay byte-identical across player requests, including cuts. Mid-segment notices and knowledge deltas append at the active tail. Previously sent content stays in place until a cut, handoff or Resume. The frozen image-retention policy can replace older pixels with stable provenance markers inside a segment.
 
 When provider usage reports prompt-side tokens for the active segment, the context estimate uses that usage plus the estimated trailing messages. Before prompt usage is available, including immediately after a cut or on completion-only usage, the host uses the text and image heuristic. Image eviction can make the prior anchor conservatively high for one request. Because a cut clears provider usage, cut reduction compares both projections on the same heuristic scale as well as against the pre-cut estimate. The resulting request still has to fit within the configured context window and completion budget, including reasoning when enabled.
 
@@ -46,4 +46,4 @@ When provider usage reports prompt-side tokens for the active segment, the conte
 
 [C-LLM-SURFACES](../controls.md) checks live tool and parameter symbols, phase and overlay combinations, prefix bytes, judge instruction hygiene, and trust boundaries with offline production builders and fixture replies. Tests compare symbols and observable behavior without freezing full prompt prose. The live player guide routes to full behavioral CI. The host-neutrality scan includes both curator prompts.
 
-Inspect serialized player and reflection contexts with `ENACTIVE_TEST_PYTHON=/path/to/python node tools/player_host/test/dump-payloads.mjs --dump`. The fixture uses production request assembly and synthetic tool and provider replies.
+Inspect serialized player contexts with `ENACTIVE_TEST_PYTHON=/path/to/python node tools/player_host/test/dump-payloads.mjs --dump`. The fixture uses production request assembly and synthetic tool and provider replies.

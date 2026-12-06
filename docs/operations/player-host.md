@@ -24,15 +24,15 @@ order and record rates for each endpoint using the
 The current campaign accepts the explicit default
 service tier. Configuration metadata/prices are not invoice, quality or latency
 attestation. New live calls remain bounded by the shared rolling
-`spend-authorization/2` envelope and the package's storage and recovery policy.
+`spend-authorization/3` envelope and the package's storage and recovery policy.
 
-The package freezes `route.json` (`player-host/15`), `delivered-knowledge.json`, `source-index.json`,
+The package freezes `route.json` (`player-host/16`), `delivered-knowledge.json`, `source-index.json`,
 `working-state.json`, `mcp-template.json`, `context.txt`, `prompt.txt` and `target.json`. The route declares explicit model
 text/image capabilities, context/output capacities, effort mapping, costs, request
-timeout, loopback `broker_url` (and distinct `reflection_broker_url` when `reflection` is non-null),
+timeout, loopback `broker_url`,
 `service_tier`, `endpoint_costs`, image peak (`max_context_images`), eviction block (`context_image_block`) and
 required `context_reserve_tokens` (at least `maxTokens`, below `contextWindow`).
-The `player-host/15` route validator rejects obsolete per-admission spend fields (`spend_limit_usd`, `unpriced_request_usd`) and credential-variable fields.
+The `player-host/16` route validator rejects obsolete per-admission spend fields (`spend_limit_usd`, `unpriced_request_usd`) and credential-variable fields.
 Set `context_cut` to `null` to disable cuts, or supply the closed object
 with `high_mark`, `low_mark` and `min_free`. The marks count tokens above the
 briefing and `min_free` is the minimum number of turns a cut must free.
@@ -49,7 +49,7 @@ Unsupported route and player-view configurations are rejected as executable inpu
 
 The driver creates each actor's `player-adapter/2`, explicit MCP table, fixed
 context, ongoing-objective/knowledge prompt, starting `working-state.json`,
-optional `operational-notes.json`, and `player-host-inputs/7` hashes.
+optional `operational-notes.json`, and `player-host-inputs/8` hashes.
 With [live knowledge updates](campaign-run.md#live-knowledge-updates) it also passes
 `--knowledge-updates`, and a successor starts from the latest version adopted in the
 run ([host contract](../contracts/player-host.md#a-newer-version-during-play)).
@@ -58,12 +58,11 @@ version is adopted. Once the driver sees a restore, it seeds each successor's
 list with the invalidation before the host starts.
 Spend envelopes, finish-up reserves and recovery breakers remain outside player context. Pi loads no coding-agent
 shell/file tools, personal settings, resource discovery or resumed history.
-Every actor starts fresh under the same `campaign-run/17` custody lease.
+Every actor starts fresh under the same `campaign-run/18` custody lease.
 The driver rewrites each actor's frozen `route.json` with the supervisor-issued loopback
-`broker_url` (and `reflection_broker_url` when `reflection` is enabled and finish-up is not
-pending; pending finish-up sets `reflection` to `null`). There is no per-actor dollar limit,
+`broker_url`. There is no per-actor dollar limit,
 wall-clock deadline or actor-count ceiling: the supervisor-owned spend broker enforces the shared
-rolling `spend-authorization/2` envelope and finish-up reserve per request. The
+rolling `spend-authorization/3` envelope and finish-up reserve per request. The
 [request-stability contract](../contracts/player-host.md#request-stability-and-tail-notices)
 defines which request fields stay fixed across actors and how images are omitted.
 Handoff can seal any active actor and start a successor while the lease is healthy and not
@@ -172,9 +171,7 @@ node tools/player_host/run.mjs run \
   -o ACTOR/player-final.txt
 ```
 
-When finish-up is pending before actor launch, the driver sets `reflection` to `null` and omits
-`reflection_broker_url`; otherwise it freezes the configured `reflection` object and
-`reflection_broker_url` in `ACTOR/route.json`. It verifies the final Board digest for handoff or
+The driver freezes the supervisor-issued `broker_url` in `ACTOR/route.json`. It verifies the final plan digest for handoff or
 finish before using the output. See the
 [lifecycle transaction](../contracts/player-host.md#settlement-and-handoff).
 
@@ -187,13 +184,13 @@ When operational notes are pinned for the lineage, the driver also passes
 
 ### Recovering a pre-dispatch abort
 
-The driver can carry the Board into a new actor on the original lease after an
+The driver can carry the plan into a new actor on the original lease after an
 accounted `provider-error`, `request-timeout` or `incomplete-provider-stream`. It
 checks paired tool starts/results, rejects uncertainty or executable arguments in
 the terminal abort, verifies old host and MCP group absence, and requires the
-retired writer, fully receipted lease and live native process. Every committed Board
+retired writer, fully receipted lease and live native process. Every committed plan
 file must match its telemetry version and digest. With zero commit events, the
-driver carries the verified opening Board. The failed actor's exact settlement stays
+driver carries the verified opening plan. The failed actor's exact settlement stays
 in its own receipt, and the campaign records recovery and successor provenance.
 
 Recovery is bounded by the package's rolling `recovery` breakers (`consecutive_failures`,
