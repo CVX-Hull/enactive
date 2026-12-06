@@ -144,10 +144,12 @@ def test_sleep_grounding_and_frozen_notes_parity(player_wire):
     )
     assert sleep_model.request_body(settings, notes, {source["source_id"]: ungrounded}, [], 16_000) is None
     wire, _ = sleep_model.request_body(settings, notes, {source["source_id"]: observation}, [], 16_000)
-    messages = json.loads(wire)["messages"]
+    payload = json.loads(wire)
+    messages = payload["messages"]
+    assert payload["response_format"] == sleep_model.RESPONSE_FORMAT
     assert operational_notes.SCHEMA in messages[0]["content"]
     supplied = json.loads(messages[1]["content"])
-    assert supplied["next_revision"] == notes
+    assert [row["id"] for row in supplied["notes"]] == [row["id"] for row in notes["records"]]
     assert supplied["observations"][0]["source_id"] == source["source_id"]
     assert supplied["observations"][0]["verified_evidence"] == ["Observed fixture view"]
     assert supplied["observations"][0]["fallible_evidence"] == ["Actor's fallible interpretation"]

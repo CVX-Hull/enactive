@@ -951,10 +951,12 @@ def test_scale_restart_drains_both_cursors_and_projects_the_brokered_sleep_summa
     metadata = json.loads(read_page(run.directory, total - 1, final_change).sources[0]['metadata'])
     note = record(identity='last-settled-frame', revision=1, session=SESSION, op_seq=total, source_id=source,
                   source_sha256=metadata['sha256'], wall=run.wall())
-    proposal = dict(schema=NOTES_SCHEMA, lineage_key=lineage.key, world=WORLD, lineage=LABEL, revision=1,
-                    parent_sha256=None, max_tokens=MAX_TOKENS, records=[note], rejection_ledger=[])
-    proposal['token_count'] = estimate_tokens(proposal)
-    upstream, broker, url = stand_in(tmp_path, content=dict(notes=proposal, prunes=[], evidence_resolved=True))
+    upsert = dict(
+        id=note['id'], polarity=note['polarity'], authority_tier=note['authority_tier'],
+        precondition=note['precondition'], guidance=note['guidance'], source_id=source,
+        provenance={name: note['provenance'][name] for name in ('root_cause', 'rationale', 'predicted_vs_observed')},
+    )
+    upstream, broker, url = stand_in(tmp_path, content=dict(evidence_resolved=True, upserts=[upsert], prunes=[]))
     try:
         out = tmp_path / 'out'
         result = sleep_worker.main(['--runtime-root', str(lineage.runtime), '--world', WORLD, '--lineage', LABEL,
