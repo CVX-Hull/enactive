@@ -29,13 +29,13 @@ export function spendParts(s) {
   const host = s.host_telemetry, curator = s.curator_spend, receipt = s.custodian_receipt && s.custodian_receipt.accounting;
   const traced = !!host && host.reported_cost_usd !== null;
   const hostOpen = host && host.unpriced_requests != null ? host.unpriced_requests : null;
-  const receiptOpen = receipt ? (receipt.unreported_attempts ?? receipt.unpriced_requests ?? null) : null;
+  const receiptOpen = receipt && receipt.unreported_attempts != null ? receipt.unreported_attempts : null;
   const open = Math.max(hostOpen ?? 0, receiptOpen ?? 0);
   const unpriced = {
     player: hostOpen != null ? (host.unpriced_player_requests ?? hostOpen) : open,
     reflection: host?.unpriced_reflection_requests ?? 0,
   };
-  const receiptComplete = receipt ? (typeof receipt.complete === 'boolean' ? receipt.complete : receiptOpen === 0) : null;
+  const receiptComplete = receipt ? receipt.complete === true : null;
   const settled = host && host.spend_complete !== null
     ? (host.spend_complete && receiptComplete !== false)
     : receiptComplete;

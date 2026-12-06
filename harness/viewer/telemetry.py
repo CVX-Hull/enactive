@@ -37,7 +37,7 @@ from harness.evaluation.core.sources import (CURRENT_INPUTS, MANIFEST_SCHEMA, MA
     attempt_purpose, background_requests, is_delivered_exposure, read_host_tail, read_manifest)
 from harness.jsonio import canonical, strict_loads
 from harness.money import format_usd, is_canonical_usd, parse_usd
-from harness.watch_terminal import actor_id_ordinal
+from harness.watch_terminal import MAX_SAFE_INT, actor_id_ordinal
 
 from .catalog import ID_LIMIT, LIST_LIMIT, RunInfo
 from .curator import FILE, component, opened_directory, read_file, read_rooted, rooted_entries, rooted_status
@@ -1144,8 +1144,9 @@ def _sleep_wall(value) -> bool:
 
 
 def _sleep_range(value, *, empty: bool) -> list | None:
-    """An inclusive `[first, last]` pair of positive integers; an attempt range may be empty (`last == first - 1`)."""
-    if (not isinstance(value, list) or len(value) != 2 or not all(type(item) is int for item in value)
+    """An inclusive `[first, last]` pair of positive JS-safe integers; an attempt range may be empty (`last == first - 1`)."""
+    if (not isinstance(value, list) or len(value) != 2
+            or not all(type(item) is int and 0 <= item <= MAX_SAFE_INT for item in value)
             or value[0] < 1 or value[1] < value[0] - (1 if empty else 0)):
         return None
     return list(value)
@@ -1157,7 +1158,8 @@ TOKEN_FLAGS = ('wake_usage_complete', 'sleep_usage_complete')
 
 
 def _sleep_tokens(value) -> dict | None:
-    if (not isinstance(value, dict) or not all(type(value.get(key)) is int and value[key] >= 0 for key in TOKEN_COUNTS)
+    if (not isinstance(value, dict)
+            or not all(type(value.get(key)) is int and 0 <= value[key] <= MAX_SAFE_INT for key in TOKEN_COUNTS)
             or not all(type(value.get(key)) is bool for key in TOKEN_FLAGS)):
         return None
     limit = value.get('rsi_tax_limit_ratio')
@@ -1205,7 +1207,7 @@ def _sleep_projection(value) -> dict | None:
         tokens, cursor = None, None
     else:
         tokens, cursor = _sleep_tokens(value.get('tokens')), value.get('notes_cursor_before')
-        if not _sleep_hex(sleep_id) or tokens is None or type(cursor) is not int or cursor < 0:
+        if not _sleep_hex(sleep_id) or tokens is None or type(cursor) is not int or not 0 <= cursor <= MAX_SAFE_INT:
             return None
     return dict(sleep_id=sleep_id, disposition=value['disposition'], reason=reason,
         wake_segment=dict(segment_id=segment['segment_id'], session=session, op_seq_range=ops, attempt_range=attempts),

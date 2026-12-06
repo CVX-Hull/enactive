@@ -290,8 +290,29 @@ export async function stepOfSource(sourceId) {
 
 /** Resolves true once the selected run is not live and everything it has is held, so polling it can stop. */
 async function pollRunOnce(run, token) {
+  const prevState = store.summary ? store.summary.state : null;
   const summary = await viewerGet(runPath(run, 'summary'));
   if (token !== generation) return false;
+  const becameFinal = prevState !== null && prevState !== 'final' && summary.state === 'final';
+  if (becameFinal) {
+    // Finalization replaces the evaluation record, folds live evictions into step rows and resets the amendment
+    // watermark; reload the held step window around the playhead and restart feed pagination from scratch.
+    set({summary, feedFinalCursor: null, feedFinalized: null});
+    const wg = navigate();
+    const anchor = store.cursor !== null && !windowAtHead() ? store.cursor : null;
+    const latest = Number.isInteger(summary.latest_step_seq) ? summary.latest_step_seq : null;
+    const path = anchor !== null
+      ? runPath(run, `steps?after=${Math.max(0, anchor - LIMIT / 2 - 1)}&limit=${LIMIT}`)
+      : runPath(run, latest === null || latest <= LIMIT ? `steps?after=0&limit=${LIMIT}` : `steps?before=${latest + 1}&limit=${LIMIT}`);
+    const body = await viewerGet(path);
+    if (token !== generation || wg !== windowGen) return false;
+    set({steps: bounded(body.items || [], anchor === null), stepsExtent: extentOf(body), amendedThrough: body.amended_through ?? 0});
+    announce();
+    await pollFeed(run, token, summary);
+    const parked = store.cursor !== null && !windowAtHead();
+    const stepsCaughtUp = parked || latest === null || latest === 0 || lastSeq() >= latest;
+    return token === generation && summary.live === false && store.feedFinalized === summary.state && stepsCaughtUp;
+  }
   set({summary});
   const stepResult = await pollSteps(run, token);
   if (token !== generation) return false;

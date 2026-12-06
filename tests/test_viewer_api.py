@@ -4094,9 +4094,12 @@ def test_malformed_sleep_receipts_return_unsupported_without_crashing(tmp_path):
     assert _sleep_projection(valid)['spend_usd'] == '0.01'
     # Unhashable array disposition must return None, never TypeError.
     assert _sleep_projection(valid | dict(disposition=['published'])) is None
-    # Huge JSON integers in rsi_tax_ratio or wall times must return None cleanly without OverflowError.
+    # Huge JSON integers in rsi_tax_ratio, token counts, ranges, or cursor must return None cleanly.
     assert _sleep_projection(valid | dict(tokens=valid['tokens'] | dict(rsi_tax_ratio=10 ** 400))) is None
     assert _sleep_projection(valid | dict(tokens=valid['tokens'] | dict(rsi_tax_limit_ratio=10 ** 400))) is None
+    assert _sleep_projection(valid | dict(tokens=valid['tokens'] | dict(sleep_tokens=10 ** 400))) is None
+    assert _sleep_projection(valid | dict(notes_cursor_before=10 ** 400)) is None
+    assert _sleep_projection(valid | dict(wake_segment=valid['wake_segment'] | dict(op_seq_range=[1, 10 ** 400]))) is None
     # Omitted rsi_tax_ratio must be rejected (explicit null is allowed).
     without_ratio = {k: v for k, v in valid['tokens'].items() if k != 'rsi_tax_ratio'}
     assert _sleep_projection(valid | dict(tokens=without_ratio)) is None

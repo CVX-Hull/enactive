@@ -89,8 +89,9 @@ class State:
                     stop=dict(stop_requested=paused, native_pause_confirmed=False,
                               reason='Operator Pause' if paused else None),
                     seq=91, settled_through=91,
-                    storage=dict(retained_frames=91, evicted_frames=0, retained_bytes=440349,
-                                 policy=dict(max_retained_frames=4000, max_retained_bytes=536870912)),
+                    storage=dict(eviction_free_bytes=2 * 1024 ** 3, finish_free_bytes=512 * 1024 ** 2,
+                                 min_retained_frames=16, available_bytes=12_000_000_000,
+                                 wal_bytes=4_000_000, evicted_count=2, finish_up_id=None),
                     actors=[dict(actor_id='actor-1', stage='retired'), dict(actor_id='actor-2', stage='active')],
                     last_operation=dict(kind='input', operation_id='op-91', status='ok', reason=None),
                     latest_source=source, native_returncode=None)
