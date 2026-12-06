@@ -68,3 +68,10 @@ def parse_provider_usd(value: object, *, error: type[Exception] = ValueError) ->
     if not dec.is_finite() or dec < 0:
         raise error(f'Provider USD amount must be finite and non-negative: {value!r}')
     return Decimal(0) if dec == 0 else dec
+
+
+def verified_pre_dispatch_refusal(fields: dict) -> bool:
+    """Return True iff a response-complete event carries all three verified $0 pre-dispatch refusal fields."""
+    return (fields.get('cost_source') == 'pre-dispatch-refusal'
+            and fields.get('upstream_dispatched') is False
+            and fields.get('reported_cost_usd') == '0')

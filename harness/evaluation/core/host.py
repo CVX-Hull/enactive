@@ -19,6 +19,7 @@ import json
 import math
 from typing import Callable, Sequence
 
+from harness.money import verified_pre_dispatch_refusal
 from harness.trace.projection import history_mode, history_summary
 
 from .records import EventRow, RequestRow, ToolCallRow
@@ -210,12 +211,6 @@ def _result_bytes(result: object) -> int | None:
         return None
     return sum(len(part['text'].encode('utf-8')) for part in result['content']
         if isinstance(part, dict) and isinstance(part.get('text'), str))
-
-
-def verified_pre_dispatch_refusal(fields: dict) -> bool:
-    return (fields.get('cost_source') == 'pre-dispatch-refusal'
-            and fields.get('upstream_dispatched') is False
-            and fields.get('reported_cost_usd') == '0')
 
 
 def complete_request(request: Request, event: HostEvent, *, response_cost=None) -> None:
