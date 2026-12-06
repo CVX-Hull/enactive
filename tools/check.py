@@ -492,7 +492,8 @@ def check_contract_literals(root: Path) -> list[str]:
     browser_tests = set((root / 'tests').glob('*.cjs'))
     support_files = set((root / 'tests/fixtures/spectator').glob('*.cjs'))
     rehearsal_file = root / 'tests/test_live_path_dress_rehearsal.py'
-    spectator_suites = {*(root / 'tests' / f'{suite}.cjs' for suite in BROWSER_SUITES), *support_files}
+    spectator_suites = {*(p for suite in BROWSER_SUITES if (p := root / 'tests' / f'{suite}.cjs').is_file()),
+                        *support_files}
     if rehearsal_file.is_file():
         spectator_suites.add(rehearsal_file)
     files = {*browser_tests, *support_files, *(root / 'web/app').glob('*.js'), *(root / 'harness/viewer').rglob('*.py')}
