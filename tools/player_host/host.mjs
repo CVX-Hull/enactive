@@ -1620,7 +1620,7 @@ export async function runHost(options) {
         + 'Include edited or dropped nodes, affected existing parents and after prerequisite endpoints, '
         + 'and unfinished descendants and affected dependents of a subtree drop. Include removed or replaced endpoints where affected. '
         + 'Omit untouched nodes and temporary IDs. Use base_revs: [] for a no-op, an add-only batch of new roots with no existing endpoints, '
-        + 'or a situation-only edit. Set situation to null or {base_rev, text} using the snapshot situation_rev and at most 2048 UTF-8 bytes of text.\n'
+        + `or a situation-only edit. Set situation to null or {base_rev, text} using the snapshot situation_rev and at most ${SITUATION_MAX_BYTES} UTF-8 bytes of text.\n`
         + 'Use up to 24 ops. Each variant requires exactly the fields shown.\n'
         + '- {op:"add", temp, title, parent, join, status, band, group, after, blocker, refs}\n'
         + '- {op:"update", id, patch} with one or more of title, join, status, group, after, blocker, refs, forget_children in patch. '

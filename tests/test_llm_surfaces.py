@@ -91,7 +91,8 @@ def test_curator_prompts_and_briefs_follow_live_tools_and_window(tmp_path):
     for name, parameters in signatures.items():
         assert set(parameters.split(", ")) == live[name]["properties"].keys(), name
     assert live == tools_in(tail)
-    assert rolling["messages"][0] == tail["messages"][0]
+    assert json.dumps(rolling["tools"]) == json.dumps(tail["tools"])
+    assert json.dumps(rolling["messages"][0]) == json.dumps(tail["messages"][0])
     assert {name: schema for name, schema in live.items() if name != "view_frame"} == tools_in(hygiene)
     for source in [prompt, grooming, *briefs.values()]:
         assert RETIRED.search(source) is None

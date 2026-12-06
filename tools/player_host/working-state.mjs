@@ -159,7 +159,7 @@ function rollup(state, graph, own = () => 0) {
 
 function validateSemantics(state, graph, roll) {
   const isAllocated = id => Number.isSafeInteger(ordinal(id)) && ordinal(id) < state.next_id;
-  if (Buffer.byteLength(state.situation) > 2048 || state.situation_rev > state.version || state.cut_count > state.version) fail();
+  if (Buffer.byteLength(state.situation) > SITUATION_MAX_BYTES || state.situation_rev > state.version || state.cut_count > state.version) fail();
   let active = 0;
   const depth = [];
   for (const event of graph.queue) {
@@ -654,7 +654,7 @@ export function applyReflectionBatch(current, base, batch, evidence) {
 export function prepareLifecycleBoard(current, base, board, summary, evidence, reflectionCommits = []) {
   validateWorkingStatePayload('lifecycle', board);
   validateWorkingStatePayload('situation', summary);
-  if (Buffer.byteLength(summary) > 2048 || size(board) > WORKING_STATE_MAX_BYTES) fail();
+  if (Buffer.byteLength(summary) > SITUATION_MAX_BYTES || size(board) > WORKING_STATE_MAX_BYTES) fail();
   if (!base || board.base_version !== base.version) fail('board-stale');
   const edit = board.mode === 'confirm'
     ? {state:{...structuredClone(base), next_id:current.next_id}, authored:[], touches:[]}
