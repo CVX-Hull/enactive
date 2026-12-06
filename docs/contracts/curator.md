@@ -352,8 +352,9 @@ lists that stage's diagnostics:
    rules hold, `old_text`/`old_facts` guards match, and `retag` appears only in hygiene.
 4. **References, fixed point and filing.** Claims cite compatible current facts, links
    resolve to current records, titles and slugs are unique, and the lifecycle fixed point
-   converges cleanly. Filing is advisory in every session kind: the brief lists unfiled current facts, and a
-   submission may leave facts unfiled.
+   converges cleanly. Filing is advisory in every session kind: a submission may leave facts
+   unfiled (in hygiene sessions, the store worklist flags unfiled unbound facts and unfiled
+   facts with a matching world article).
 
 `validate_submission` runs the same four stages inside the sandbox against the staged
 workspace, `validation-context.json` and the required pinned branch and restore prefixes, returning identical diagnostics and recording

@@ -590,24 +590,59 @@ def test_a_window_run_goes_through_the_stand_in_one_window_after_another_on_one_
 
 @native
 def test_rolling_windows_then_a_short_tail_reach_the_provider_with_accurate_window_wording(tmp_path):
-    windows = [dict(session='sd1a1', actor='actor-1', first=1, last=4),
-               dict(session='sd1a1', actor='actor-1', first=5, last=8),
-               dict(session='sd1a1', actor='actor-1', first=9, last=10)]
-    with StandIn() as stand_in, fixture_broker(tmp_path, stand_in.url) as (_, url):
-        code, _, _ = run_windows(tmp_path, url, windows, steps=10)
-    assert code == 0
+    import time
+    from harness.curator.knowledge import Repository
+    from harness.curator.runner import LiveReader, Outcome, Runner, Settings
+    from harness.curator.session import SessionConfig, run_session
+    from harness.curator.window import Window
+    from harness.trace.stores import write_drain_request
     from tests import curator_stand_in
+    from tests.test_curator_runner import Clock, op
+    from tests.test_trace_snapshot import prepare_actor
+    from tests.test_trace_stores import Run
+
+    run = Run(tmp_path)
+    for _ in range(6):
+        run.settle(frame=True)
+    prepare_actor(run, operations=6)
+    runner_dir = tmp_path / 'runner'
+    runner_dir.mkdir()
+    repo = Repository(tmp_path / 'knowledge', 'cdda')
+    configured = Settings(trigger_steps=4, ceiling_steps=4, poll_seconds=15, watch_seconds=60,
+                          op_page_limit=6, change_page_limit=2)
+    reader = LiveReader(run.directory, runner_dir, configured)
+
+    with StandIn() as stand_in:
+        broker, config = session_config(tmp_path, stand_in.url, max_requests=4)
+        try:
+            def call_session(read, window, label, **route):
+                result = run_session(repo, [read.directory], config, window=window)
+                assert result['manifest']['lifecycle']['state'] == 'sealed', result['manifest']['lifecycle']
+                return Outcome('sealed', (), session_id=label)
+
+            runner = Runner(runner_dir, run.directory.name, snapshot=reader, stage=reader.stage, session_call=call_session,
+                            look=lambda: {}, settings=configured, clock=Clock(), sleep=lambda _s: None, run=run.directory)
+            assert runner.poll()
+            run.store.seal_and_close()
+            runner.drain_session = run.session
+            runner.run_directory = run.directory
+            write_drain_request(runner_dir / 'drain-request.json', run.session, 6, op(6), time.time() + 600)
+            for _ in range(4):
+                if not runner.poll():
+                    break
+            assert runner.reason == 'drained' and runner.cursor == 6
+        finally:
+            broker.shutdown()
+
     openings = [r['body']['messages'] for r in stand_in.requests
                 if not any(m.get('role') == 'assistant' for m in r['body']['messages'])]
-    assert len(openings) == 3
-    for messages, (first, last) in zip(openings, [(1, 4), (5, 8), (9, 10)], strict=True):
+    assert len(openings) == 2
+    for messages, (count, first, last) in zip(openings, [(4, 1, 4), (2, 5, 6)], strict=True):
         users = '\n'.join(curator_stand_in._text(m) for m in messages if m.get('role') == 'user')
-        # The shadow runner stages the whole trace, so the supplied count is the rows it was given, not the window's.
-        assert re.search(rf"This trace is a window of 10 supplied steps for actor `actor-1` "
+        assert re.search(rf"This trace is a window of {count} supplied steps for actor `actor-1` "
                          rf"\(canonical `seq` {first} to {last}\), and nothing else\.", users), users
         assert 'in all' not in users and 'Session kind: admission.' in users
         assert 'final.txt' not in users and 'trace/memory.json' not in users
-    # Instructions and briefs only: a tool result such as `--help` output is the workbench's own text.
     bodies = json.dumps([m for r in stand_in.requests for m in r['body']['messages'] if m.get('role') in ('system', 'user')])
     for retired in ('python -m harness.trace.workbench', '`grooming`', 'dollars', 'trace/memory.json'):
         assert retired not in bodies, retired

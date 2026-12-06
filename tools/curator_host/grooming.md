@@ -83,5 +83,7 @@ Review the deterministic **Hygiene worklist** sections:
   preserve the reading and use a draft to name the observation needed for a recheck. An
   author-supplied `complete` claim grants no supersession authority.
 
-Use `curator-submission/5` and `curator-fact/8`. Run `validate_submission` on every submission
-before `finish`.
+Use `curator-submission/5` and `curator-fact/8`. When any submission exists, run
+`validate_submission` on the final submission in directory order so an all-passing validation
+matches every current submission's path and exact bytes before calling `finish` (an empty pass
+with no submissions needs none).
