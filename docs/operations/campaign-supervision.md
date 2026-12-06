@@ -31,7 +31,7 @@ spending or new admission. General unattended operation remains unqualified.
 ```mermaid
 flowchart TB
   accTitle: Supervised processes, input custody and spend of one campaign run
-  accDescr: The guardian runs the gateway and the loopback spend broker as threads of its own process, watches for broker failure and envelope expiry, and launches each child in its own process group. The custodian and its game/host tree are supervised. The viewer, keep-awake helper, and optional curator runner (launched when the frozen lineage configuration names a curator) are not supervised, and their exit never stops play. The custodian runs the driver and owns the game and the single input writer. It starts the player host, which owns its MCP child. Only the spend broker holds provider keys. The guardian issues scoped capability URLs, never a raw key, for the player and reflection lanes through the custodian, for the curator runner, and for Sleep. Every model request goes through the broker, which holds and settles it against the one shared rolling spend-authorization/2 envelope. No process starts or settles a per-lane slice. Pause revokes every capability.
+  accDescr: The guardian runs the gateway and the loopback spend broker as threads of its own process, watches for broker failure and envelope expiry, and launches each child in its own process group. The custodian and its game/host tree are supervised: loss of the custodian or native game ends the run, while a verified pre-dispatch player-host abort can recover with a successor actor inside the same lease under the package's rolling recovery breakers. The viewer, keep-awake helper, and optional curator runner (launched when the frozen lineage configuration names a curator) are not supervised, and their exit never stops play. The custodian runs the driver and owns the game and the single input writer. It starts the player host, which owns its MCP child. Only the spend broker holds provider keys. The guardian issues scoped capability URLs, never a raw key, for the player and reflection lanes through the custodian, for the curator runner, and for Sleep. Every model request goes through the broker, which holds and settles it against the one shared rolling spend-authorization/2 envelope. No process starts or settles a per-lane slice. Pause revokes every capability.
   U["Operator"] -->|"Pause with a reason"| W
   U -->|"Signal"| G
   subgraph GP["Guardian process, campaign_supervision.py"]
@@ -39,7 +39,7 @@ flowchart TB
     W["Gateway thread, campaign_watch.py<br/>Page, passive reads, Pause"]
     B["Spend broker thread, spend_broker.py<br/>Holds the provider keys"]
   end
-  subgraph S["Supervised run: loss of any part ends it"]
+  subgraph S["Supervised run: custodian/game loss ends it; verified pre-dispatch host aborts may recover"]
     C["Custodian and driver, campaign_run.py<br/>Own group, single input writer"]
     N["Game, OwnedTarget<br/>Own group"]
     H["Player host<br/>Own group, capability URL only"]
@@ -85,7 +85,11 @@ key, to four lanes:
   each player host;
 - `curator`, to the curator runner, whose sandboxed host uses it;
 - `sleep`, published in `private/sleep-broker-url` for the
-  [Sleep worker](curator-hosts.md#inter-session-sleep-consolidation).
+  [Sleep worker](curator-hosts.md#inter-session-sleep-consolidation). When a curator is
+  configured, the supervisor binds `sleep` to the curator OpenRouter route (`/api/v1/chat/completions`);
+  without a curator, it binds `sleep` to the `player` route, so model-backed Sleep requires either
+  a configured curator or an OpenRouter player route (a direct player route admits only
+  `/chat/completions`, which the broker rejects for Sleep's `/api/v1/chat/completions` path).
 
 Every request takes a hold from the one shared rolling `spend-authorization/2` envelope
 and settles best-effort against it: the exact provider cost when reported, a token
@@ -203,9 +207,12 @@ helper acts only on groups created by those exact launches. Keep-awake is proces
 visible; arbitrary OS hangs, abrupt supervisor death and native application responsiveness remain limits.
 
 A planned terminal needs a clean custodian exit, a `completed` or `orderly_stop` receipt outcome, every
-custody flag true, a sealed store, a driver record that agrees with the receipt and no cleanup failure;
-anything else is `failed_pre_actor` or `failed_post_actor`. After a clean planned terminal commits, the
-supervisor checkpoints the Board and advances the lineage head under the game lock.
+custody flag true, a sealed store, a driver record that agrees with the receipt, and no pre-commit
+cleanup failure on the custodian/curator-drain path; anything else is `failed_pre_actor` or
+`failed_post_actor`. The supervisor commits the planned terminal, checkpoints the Board and advances
+the lineage head under the game lock before its final cleanup reaps auxiliary processes (viewer and
+`caffeinate`); if reaping an owned auxiliary group later raises, the committed terminal and advanced
+checkpoint remain intact while the cleanup refusal stays visible.
 
 | Close-out state | Recovery |
 | --- | --- |

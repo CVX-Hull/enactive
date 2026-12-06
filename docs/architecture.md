@@ -140,8 +140,9 @@ See [clean-stop Resume](operations/campaign-run.md#clean-stop-resume) and
 ### What happens when the agent acts?
 
 The client assigns an operation ID before HTTP submission. The custodian validates
-the entire basic sequence, reserves storage for its capture and serializes dispatch.
-The adapter reports exact delivery and captures actual presented pixels. Keys and
+the entire basic sequence and serializes dispatch. The adapter reports exact delivery
+and captures actual presented pixels, after which the custodian computes the write
+reservation, evicts oldest unpinned frames if needed, and persists the capture. Keys and
 text have no image-age, equality or game-phase predicate. Pointer actions bind
 mechanical geometry and a source actually issued to that actor. Delivered input
 is not game success.

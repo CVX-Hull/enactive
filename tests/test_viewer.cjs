@@ -1144,10 +1144,14 @@ test('All runs: current lineages group by world and lineage without fabricated o
     const c9 = catalog.items.find(r => r.run === 'ceil09');
     const c7 = catalog.items.find(r => r.run === 'ceil07');
     const c8 = catalog.items.find(r => r.run === 'ceil08');
+    const a1 = catalog.items.find(r => r.run === 'aidC1');
+    const a2 = catalog.items.find(r => r.run === 'aidC2');
     catalog.items = [
       {...c9, run: 'canal', labels: {world: 'world-alpha', lineage: 'shared-line'}, versions: {...c9.versions, created_wall: 100}},
       {...c7, run: 'bridge', labels: {world: 'world-alpha', lineage: 'shared-line'}, versions: {...c7.versions, created_wall: 300}},
       {...c8, run: 'market', labels: {world: 'world-beta', lineage: 'shared-line'}, versions: {...c8.versions, created_wall: 200}},
+      {...a1, run: 'ridge', labels: {world: 'north-east', lineage: 'two'}, versions: {...a1.versions, created_wall: 400}},
+      {...a2, run: 'shore', labels: {world: 'north', lineage: 'east-two'}, versions: {...a2.versions, created_wall: 500}},
     ];
     await page.setRequestInterception(true);
     page.on('request', request => new URL(request.url()).pathname === '/api/view/runs'
@@ -1155,14 +1159,19 @@ test('All runs: current lineages group by world and lineage without fabricated o
     await page.goto(`${fx.url}#runs/lineage`, {waitUntil: 'load'});
     const alpha = '[data-lineage="shared-line"][data-world="world-alpha"]';
     const beta = '[data-lineage="shared-line"][data-world="world-beta"]';
+    const northEast = '[data-lineage="two"][data-world="north-east"]';
+    const north = '[data-lineage="east-two"][data-world="north"]';
     await S.until(page, selector => document.querySelector(selector), alpha);
     assert.ok(await page.$(beta), 'separate worlds with the same lineage name render separately');
+    assert.ok(await page.$(northEast) && await page.$(north), 'hyphen-ambiguous world/lineage pairs render separately');
+    const ids = await page.$$eval('.lineage details[id]', nodes => nodes.map(n => n.id));
+    assert.equal(new Set(ids).size, 4, 'every distinct (world, lineage) group renders a unique disclosure ID');
     assert.equal(await flat(page, alpha), 'bridge canal');
     assert.equal(await flat(page, beta), 'market');
     assert.equal(await page.$$eval(`${alpha} .arrow`, arrows => arrows.length), 0);
-    assert.match(await flat(page, `.lineage:has(${alpha})`), /Lineage shared-line world-alpha · 2 runs · one live/);
+    assert.match(await flat(page, `.lineage:has(${alpha})`), /Lineage shared-line world-alpha · 2 runs · one live .*Cumulative game hours 2\.72/);
     assert.match(await flat(page, `.lineage:has(${beta})`), /Lineage shared-line world-beta · 1 run/);
-    const details = '#lineage-world-alpha-shared-line';
+    const details = `.lineage:has(${alpha}) details`;
     await click(page, `${details} > summary`);
     await S.until(page, selector => document.querySelectorAll(`${selector} tbody button.link`).length === 2, details);
     assert.equal(await text(page, `${details} thead th:first-child`), 'Run');
@@ -1171,13 +1180,21 @@ test('All runs: current lineages group by world and lineage without fabricated o
     assert.deepEqual(await page.$$eval(`${details} tbody tr td:nth-child(4)`, cells => cells.map(c => c.textContent)),
       ['—', '—']);
     const mixedOrder = await page.evaluate(async () => {
-      const {compareLineageRuns} = await import('/app/allruns.js');
+      const {compareLineageRuns, disclosureId} = await import('/app/allruns.js');
       const a = {run: 'a', session: 's1', labels: {admission: 2}, versions: {created_wall: 100}};
       const b = {run: 'b', session: 's2', labels: {}, versions: {created_wall: 200}};
       const c = {run: 'c', session: 's3', labels: {admission: 1}, versions: {created_wall: 300}};
-      return [[c, b, a], [a, c, b], [b, a, c]].map(list => [...list].sort(compareLineageRuns).map(r => r.run));
+      const collidingIds = [
+        disclosureId('north-east', 'two'), disclosureId('north', 'east-two'),
+        disclosureId(null, 'w--north--east_2d_two'), disclosureId('a.b', 'c'), disclosureId('a_b', 'c'),
+      ];
+      return {
+        orders: [[c, b, a], [a, c, b], [b, a, c]].map(list => [...list].sort(compareLineageRuns).map(r => r.run)),
+        uniqueIds: new Set(collidingIds).size === collidingIds.length,
+      };
     });
-    assert.deepEqual(mixedOrder, [['c', 'a', 'b'], ['c', 'a', 'b'], ['c', 'a', 'b']]);
+    assert.deepEqual(mixedOrder.orders, [['c', 'a', 'b'], ['c', 'a', 'b'], ['c', 'a', 'b']]);
+    assert.equal(mixedOrder.uniqueIds, true);
     assert.deepEqual(page.problems, []);
   } finally { await page.close(); }
 });

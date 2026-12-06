@@ -186,8 +186,10 @@ The `terra` (`flex`) rates listed above come from OpenRouter's public
 the base rates and any recorded `long_prompt` tier separately. The broker reserves conservatively at
 the `default` price file's highest tier reachable by the request's prompt-token bound (on Terra:
 `$1 / $5 / $0.05 / $1.25` per MTok below `272,000` tokens, and `$2 / $7.50 / $0.10 / $2.50` per
-MTok at or above `272,000` tokens), and missing-cost fallback uses the tier matching the response's
-actual prompt tokens (or the worst reachable tier when usage is absent). Reported actual fees remain
+MTok at or above `272,000` tokens), and missing-cost fallback estimates from the response's actual token usage at the tier matching
+its prompt tokens; when usage itself is absent, the broker records a zero-dollar `missing_usage`
+row (`spend-authorization/2`), leaving the actual charge unknown rather than estimating from the
+worst reachable tier. Reported actual fees remain
 authoritative; old receipts are not repriced. The [#1047 `flex` probe](../acceptance/2026-11-27-flex-tier-probe-1047.md)
 confirmed on 27 November 2026 that pinned `openai/flex` with `service_tier: "flex"` applies `flex`
 on `20/20` base-tier (`< 272,000` prompt-token) requests and settles at exact `0.5000×` of `default`

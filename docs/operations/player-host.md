@@ -23,14 +23,16 @@ order and record rates for each endpoint using the
 [adapter's routing policy](../../tools/player_host/README.md#openrouter-endpoint-routing).
 The current campaign accepts the explicit default
 service tier. Configuration metadata/prices are not invoice, quality or latency
-attestation. New live calls remain bounded by the package's dollar limit and operational capacities.
+attestation. New live calls remain bounded by the shared rolling
+`spend-authorization/2` envelope and the package's storage and recovery policy.
 
 The package freezes `route.json` (`player-host/15`), `delivered-knowledge.json`, `source-index.json`,
 `working-state.json`, `mcp-template.json`, `context.txt`, `prompt.txt` and `target.json`. The route declares explicit model
 text/image capabilities, context/output capacities, effort mapping, costs, request
-timeout, the dollar limit, the planning bound for an in-flight
-request, credential environment name, image peak, eviction block and
+timeout, loopback `broker_url` (and distinct `reflection_broker_url` when `reflection` is non-null),
+`service_tier`, `endpoint_costs`, image peak (`max_context_images`), eviction block (`context_image_block`) and
 required `context_reserve_tokens` (at least `maxTokens`, below `contextWindow`).
+The `player-host/15` route validator rejects obsolete per-admission spend fields (`spend_limit_usd`, `unpriced_request_usd`) and credential-variable fields.
 Set `context_cut` to `null` to disable cuts, or supply the closed object
 with `high_mark`, `low_mark` and `min_free`. The marks count tokens above the
 briefing and `min_free` is the minimum number of turns a cut must free.
@@ -46,32 +48,36 @@ The [host reference](../../tools/player_host/README.md) owns exact closed fields
 Unsupported route and player-view configurations are rejected as executable inputs.
 
 The driver creates each actor's `player-adapter/2`, explicit MCP table, fixed
-context, ongoing-objective/knowledge prompt, starting `working-state.json` and `player-host-inputs/7` hashes.
+context, ongoing-objective/knowledge prompt, starting `working-state.json`,
+optional `operational-notes.json`, and `player-host-inputs/7` hashes.
 With [live knowledge updates](campaign-run.md#live-knowledge-updates) it also passes
 `--knowledge-updates`, and a successor starts from the latest version adopted in the
 run ([host contract](../contracts/player-host.md#a-newer-version-during-play)).
 The same list carries verified `coverage-update-entry/1` records after the named
 version is adopted. Once the driver sees a restore, it seeds each successor's
 list with the invalidation before the host starts.
-Experiment quotas, actor limits and ending reserves remain outside player context. Pi loads no coding-agent
+Spend envelopes, finish-up reserves and recovery breakers remain outside player context. Pi loads no coding-agent
 shell/file tools, personal settings, resource discovery or resumed history.
 Every actor starts fresh under the same `campaign-run/17` custody lease.
-Each actor's route carries in `spend_limit_usd` the dollars available after prior actors' reported spend and unpriced bounds.
-The effective reflection value carries its own remaining attempt limit. The driver checks remaining wall time,
-dollars and mechanical capacity before every actor launch. The
+The driver rewrites each actor's frozen `route.json` with the supervisor-issued loopback
+`broker_url` (and `reflection_broker_url` when `reflection` is enabled and finish-up is not
+pending; pending finish-up sets `reflection` to `null`). There is no per-actor dollar limit,
+wall-clock deadline or actor-count ceiling: the supervisor-owned spend broker enforces the shared
+rolling `spend-authorization/2` envelope and finish-up reserve per request. The
 [request-stability contract](../contracts/player-host.md#request-stability-and-tail-notices)
 defines which request fields stay fixed across actors and how images are omitted.
-Handoff can seal any active actor. The driver
-admits a successor only while original capacity and actor slots remain. A verified
-pre-dispatch abort can also start a fresh actor on the frozen route. The driver
+Handoff can seal any active actor and start a successor while the lease is healthy and not
+stopping. A verified pre-dispatch abort can also start a fresh actor on the frozen route within
+the package's rolling `recovery` breakers. The driver
 retains the failed settlement and recovery provenance ([adapter selection](../contracts/player-host.md#adapter-selection),
 [isolation](../contracts/player-host.md#isolation)).
 
-Inject only the selected credential environment variable into the provider child. Keep
-the key out of files, argv, configured headers and URLs, and keep it out of the
-MCP and native children. Supply it explicitly without credential or profile discovery. The
-host rejects ambient SDK logging and header configuration. Leave global profiles
-untouched during dedicated child cleanup.
+Only the supervisor-owned loopback [spend broker](../../tools/spend_broker.py) holds provider
+credentials. The driver starts each player host with an explicit minimal environment (`PATH` and
+`LANG` only) and supplies scoped loopback capability URLs in `route.json`, never a raw key. Keep
+keys out of files, argv, configured headers, URLs, and the MCP and native children. The host
+rejects ambient SDK logging and header configuration. Leave global profiles untouched during
+dedicated child cleanup.
 
 Keep host stdin open through settlement and retain command intent before writing
 as specified in the [external control contract](../contracts/player-host.md#external-control).
@@ -154,26 +160,28 @@ node tools/player_host/run.mjs validate \
 
 ```sh
 node tools/player_host/run.mjs run \
-  --config FROZEN/route.json \
-  --mcp-config FROZEN/mcp.json \
-  --context FROZEN/context.txt --prompt FROZEN/prompt.txt \
-  --session SESSION_32HEX --actor-id ACTOR_32HEX \
-  --pending-control-id none \
-  --delivered-knowledge FROZEN/delivered-knowledge.json \
-  --working-state FROZEN/working-state.json \
+  --config ACTOR/route.json \
+  --mcp-config ACTOR/mcp.json \
+  --context ACTOR/context.txt --prompt ACTOR/prompt.txt \
+  --delivered-knowledge ACTOR/delivered-knowledge.json \
+  --working-state ACTOR/working-state.json \
   --working-state-out ACTOR/working-state-final.json \
-  --finish-reserve-usd USD \
-  --model MODEL --effort EFFORT --timeout-seconds SECONDS \
-  -o DRIVER_RESERVED_FINAL_FILE
+  --inputs-manifest ACTOR/frozen.json \
+  --session SESSION_32HEX --actor-id ACTOR_ID \
+  --model MODEL --pending-control-id none --effort EFFORT \
+  -o ACTOR/player-final.txt
 ```
 
-The driver freezes the effective `reflection` value for this actor after
-accounting for [prior actor exposure](campaign-run.md#spend-limit). Null disables
-the fork. It verifies the final Board digest for handoff or finish before using
-the output. See the [lifecycle transaction](../contracts/player-host.md#settlement-and-handoff).
+When finish-up is pending before actor launch, the driver sets `reflection` to `null` and omits
+`reflection_broker_url`; otherwise it freezes the configured `reflection` object and
+`reflection_broker_url` in `ACTOR/route.json`. It verifies the final Board digest for handoff or
+finish before using the output. See the
+[lifecycle transaction](../contracts/player-host.md#settlement-and-handoff).
 
-In a run with [live knowledge updates](campaign-run.md#live-knowledge-updates), the
-driver also passes `--knowledge-updates LIST`.
+When operational notes are pinned for the lineage, the driver also passes
+`--operational-notes ACTOR/operational-notes.json`. In a run with
+[live knowledge updates](campaign-run.md#live-knowledge-updates), it also passes
+`--knowledge-updates ACTOR/knowledge-updates.jsonl`.
 
 [Operations index](../runbook.md).
 
@@ -188,10 +196,8 @@ file must match its telemetry version and digest. With zero commit events, the
 driver carries the verified opening Board. The failed actor's exact settlement stays
 in its own receipt, and the campaign records recovery and successor provenance.
 
-Recovery requires enough dollars for the ending reserve and one in-flight bound
-after deducting both reported costs and every unpriced attempt, including reflection.
-It also requires more than 30 s of lease work time. The frozen limits cap consecutive
-and lifetime recoveries, and a priced response resets the consecutive count. The
-driver checks Pause and finish-up during backoff and again before launch. An already
-sealed handoff can carry a pending stop ID. Transport recovery ends if finish-up is
-pending.
+Recovery is bounded by the package's rolling `recovery` breakers (`consecutive_failures`,
+`failures_per_hour`, and `backoff_seconds`), with no per-admission dollar or wall-clock
+floor; a priced response resets the consecutive failure counter. The driver checks Pause
+and finish-up during backoff and again before launch. An already sealed handoff can carry
+a pending stop ID. Transport recovery ends if finish-up is pending.

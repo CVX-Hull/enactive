@@ -169,14 +169,15 @@ The session store (`computer-session/2`, SQLite WAL) sets `PRAGMA journal_size_l
 64 MiB (a post-checkpoint truncation limit, not a hard WAL ceiling while a reader pins WAL
 frames), runs opportunistic `wal_checkpoint(TRUNCATE)`, and truncates the WAL when it seals.
 After each native capture returns and before writing the PNG to the store, the runtime reserves
-room for the actual PNG, its staging copy and metadata, then evicts the oldest retained frames,
-never one that is unsettled, newer than `recent_frame_seconds` or held by an active `frame_pins`
-row (in flight, latest view or, with `pin_all_frames`, study pin), until the volume's free space,
-less the WAL, reaches `finish_bytes`. If eviction exhausts every eligible frame first, the
-runtime requests an orderly finish-up with cause `disk-pressure` once, and play continues
-through its grace. This addresses [R-RUNAWAY-RUN](../risks.md#operating-risks) without a
-per-run frame budget. Evicted pixels stay listed as `evicted`; a later read of one returns
-that state rather than an image.
+room (`needed_bytes = 2 * len(png) + MAX_HEADER_BYTES` for a new source) for the actual PNG,
+its staging copy and metadata, then evicts the oldest retained frames, never one that is
+unsettled, newer than `recent_frame_seconds` or held by an active `frame_pins` row (in flight,
+latest view or, with `pin_all_frames`, study pin), until the volume's free space minus the WAL
+and pending write reservation (`free - wal - needed_bytes`) reaches `finish_bytes`. If eviction
+exhausts every eligible frame first, the runtime requests an orderly finish-up with cause
+`disk-pressure` once, and play continues through its grace. This addresses
+[R-RUNAWAY-RUN](../risks.md#operating-risks) without a per-run frame budget. Evicted pixels
+stay listed as `evicted`; a later read of one returns that state rather than an image.
 
 ### Freeze delivered knowledge
 
@@ -189,8 +190,10 @@ coverage and takes the same selection options. Then run
 `python -m tools.source_index --package DIR [--world WORLD --lineage LINEAGE] [--extra-run PRIOR_RUN ...] [--prior-working-state FILE]`
 to freeze `source-index.json` (`player-source-index/2`). The command also writes
 `working-state.json`: an empty `player-working-state/1` when `--prior-working-state` is
-omitted (a fresh lineage), or the exact verified bytes from [Resume](#clean-stop-resume)
-passed through `--prior-working-state`. Current live ancestor
+omitted (a fresh lineage), or the exact verified predecessor Board bytes passed through
+`--prior-working-state` (read from the parent checkpoint's Board commit under
+`.runtime/lineages/KEY/board-commits/<board_commit>.json` or the predecessor's verified
+final `working-state-final.json`; see [Resume](#clean-stop-resume)). Current live ancestor
 discovery accepts current packages only. Freeze all hashes in `files` and
 `private_files`. Preflight verifies private selection against `labels.world`,
 `labels.lineage`, `context` and the delivery digest. The
@@ -476,10 +479,15 @@ receipt (`save_evidence_ref`).
 
 A lineage's `lineage-head/2` is created with its `lineage-config/1` and moves only by closeout
 (see [lineage checkpoints](migration.md#lineage-checkpoints)); there is no conversion of a
-retained predecessor. After a claimed successor closes cleanly, the supervisor advances
-the head (`advance_on_closeout`); if that advancement was deferred, use
-`campaign_resume advance` (below). Native saves are preserved and the advance refuses
-a Board, receipt, original source or live userdir that differs from recorded evidence.
+retained predecessor. After a claimed run closes cleanly, the supervisor advances
+the head (`advance_on_closeout`); if that advancement was deferred, run
+`campaign_resume advance` (below). Advancement verifies the retained closeout records
+(terminal, receipt, driver record, save manifest and final Board commit) and preserves native
+saves without touching them; before native launch of the successor, the custodian
+(`tools/campaign_run.py`) verifies the live userdir save inventory against
+`expected-save-manifest.jsonl` and the parent checkpoint's `save_manifest_sha256`, and verifies
+the successor's frozen `working-state.json` against the parent checkpoint's `board_commit`
+under `.runtime/lineages/KEY/board-commits/<board_commit>.json`.
 Persistence is judged from the receipt-bound userdir inventory and normal native exit; the
 lineage configuration's `persistence` object has no further live effect.
 
@@ -517,14 +525,19 @@ wins; terminal or Pause evidence refuses it). Launch claims follow three distinc
    and that the head's checkpoint is that session, then prints a proposed successor `lineage`
    binding (`key`, `config_sha256`, `parent_checkpoint_sha256`, `claim_id`) as JSON without
    acquiring a claim. It refuses a `paused` terminal, a `paused_terminal` claim and an existing
-   launch claim.
-2. `tools/campaign_package.freeze_manifest` writes `manifest.json` and `lineage-config/1` without
-   acquiring a launch claim; multiple candidate packages may be prepared against the same parent
-   checkpoint.
+   launch claim. For a resumed package, copy the predecessor's `save-manifest.jsonl` to
+   `expected-save-manifest.jsonl` (frozen in `initial_files`) and pass the verified parent Board
+   (from `.runtime/lineages/KEY/board-commits/<board_commit>.json` or the predecessor's verified
+   final Board file) to `tools.source_index --prior-working-state`.
+2. `tools/campaign_package.freeze_manifest` writes `manifest.json` (generating its own fresh
+   `lineage.claim_id`) and `lineage-config/1` without acquiring a launch claim; multiple candidate
+   packages may be prepared against the same parent checkpoint.
 3. The supervisor (`tools/campaign_supervision.py`) acquires the exclusive two-phase launch claim
    (`starting` before `watch-start.json` is published, then `active`) at launch under the shared
    game lock and lineage lock, binding one successor session and package path to that parent
-   checkpoint and refusing any competing package.
+   checkpoint and refusing any competing package. The custodian (`tools/campaign_run.py`) then
+   verifies the live userdir saves and frozen `working-state.json` against that parent checkpoint
+   before native launch.
 
 Never remove a claim or launch marker to rearm a package. Whenever both locks are needed, acquire
 the shared game lock before the lineage lock. This addresses

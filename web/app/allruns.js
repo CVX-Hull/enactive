@@ -13,15 +13,19 @@ export const RUNS_SECTIONS = [['lineage', 'Lineage'], ['compare', 'Compare'], ['
 const admissionOf = r => (r.labels && typeof r.labels.admission === 'number' ? r.labels.admission : null);
 const admissionText = n => `a${String(n).padStart(2, '0')}`;
 const openRun = r => { selectRun(r.session); location.hash = '#watch'; };
-const disclosureId = (world, name) => (world ? `lineage-${world}-${name}` : `lineage-${name}`).replace(/[^a-zA-Z0-9_-]/g, '_');
+const escapeIdPart = s => String(s).replace(/[^a-zA-Z0-9]/g, c => `_${c.charCodeAt(0).toString(16)}_`);
+export const disclosureId = (world, name) => (world !== null
+  ? `lineage-w--${escapeIdPart(world)}--${escapeIdPart(name)}`
+  : /^(?:w|n)--/.test(name) || /[^a-zA-Z0-9_-]/.test(name) ? `lineage-n--${escapeIdPart(name)}` : `lineage-${name}`);
+const cmpText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 /** Strict total order: historical numbered admissions first, then full run name and session ID (never evaluator record timestamps). */
 export function compareLineageRuns(a, b) {
   const first = admissionOf(a) ?? Infinity;
   const second = admissionOf(b) ?? Infinity;
   if (first !== second) return first - second;
-  return String(a.run || '').localeCompare(String(b.run || ''))
-    || String(a.session || '').localeCompare(String(b.session || ''));
+  return cmpText(String(a.run || ''), String(b.run || ''))
+    || cmpText(String(a.session || ''), String(b.session || ''));
 }
 
 /** One run, with the loop spend, head version and last working state from its own summary. */
