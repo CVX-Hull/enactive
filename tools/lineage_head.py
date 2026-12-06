@@ -1,47 +1,53 @@
-"""Atomic clean-checkpoint lineage heads and explicit offline conversion."""
+"""Durable lineage configuration, launch authority, and clean checkpoints."""
 from __future__ import annotations
 
 import argparse
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 import fcntl
 import hashlib
-import json
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import re
-import sqlite3
 import stat
-import subprocess
 import time
 from uuid import uuid4
 
-from harness.curator import operational_notes
-from harness.curator.knowledge import SCHEMA as KNOWLEDGE_SCHEMA, Repository
-from harness.evaluation.core.sources import DRIVER_SCHEMA, HOST_SCHEMA, MANIFEST_SCHEMA, RECEIPT_SCHEMA, EvaluationError
-from harness.jsonio import canonical, file_sha256, strict_loads
-from harness.player.source_index import SOURCE_INDEX_SCHEMA
+from harness.computer.protocol import validate_storage_policy
+from harness.jsonio import canonical, strict_loads
 from harness.prepared_app import game_lock_path
+from harness.watch_terminal import (
+    ADVANCE_ELIGIBLE_OUTCOMES, OPERATIONAL_NOTES_HEAD_SCHEMA, PAUSE_REQUESTED_FILE,
+    RECEIPT_FILE, WATCH_START_FILE, WATCH_START_SCHEMA, WATCH_TERMINAL_FILE,
+    WATCH_TERMINAL_SCHEMA, is_hex32, is_hex64, list_actor_dirs, read_watch_start,
+    validate_operational_notes_head, validate_watch_start, validate_watch_terminal,
+    verify_watch_terminal_on_disk, write_watch_start_atomic,
+)
 from tools import campaign_resume as boundary
-from tools import source_index, spend_authorization
 
-SCHEMA = 'lineage-head/1'
-REF_SCHEMA = 'lineage-head-ref/1'
-MODES = frozenset(('native-exit-zero', 'save-to-title'))
-CONTRACTS = dict(campaign_run=MANIFEST_SCHEMA, player_driver=DRIVER_SCHEMA, campaign_receipt=RECEIPT_SCHEMA,
-                 player_host=HOST_SCHEMA, working_state='player-working-state/1', source_index=SOURCE_INDEX_SCHEMA,
-                 curator_knowledge=KNOWLEDGE_SCHEMA)
-RUN_FIELDS = {'session', 'run_path', 'manifest_sha256', 'receipt_sha256', 'watch_terminal_sha256', 'persistence_mode'}
-CHECKPOINT_FIELDS = {'userdir_fingerprint_path', 'userdir_relpath', 'entries_sha256', 'file_count', 'total_bytes',
-                     'receipt_sha256'}
-BOARD_FIELDS = {'working_state_sha256', 'provenance_sha256'}
-REF_FIELDS = {'schema', 'lineage_key', 'sequence', 'head_sha256', 'predecessor_session', 'persistence_mode',
-              'claim_id', 'working_state_sha256'}
+LINEAGE_HEAD_SCHEMA = 'lineage-head/2'
+LINEAGE_CONFIG_SCHEMA = 'lineage-config/1'
+SUPERVISOR_LIVE_LOCK = 'supervisor-live.lock'
+NOTES_HEAD_SCHEMA = OPERATIONAL_NOTES_HEAD_SCHEMA
+_CONFIG_FIELDS = {
+    'schema', 'lineage_key', 'world', 'live_knowledge_updates', 'reflection', 'curator',
+    'persistence', 'storage', 'recovery', 'finish_up',
+}
+_HEAD_FIELDS = {'schema', 'lineage_key', 'config_sha256', 'checkpoint_sha256', 'checkpoint', 'claim'}
+_CHECKPOINT_FIELDS = {
+    'session', 'parent_checkpoint_sha256', 'closeout_sha256', 'save_manifest_sha256',
+    'board_commit', 'knowledge_commit', 'notes_tip', 'source_catalog_tip',
+}
+_CLAIM_FIELDS = {'claim_id', 'session', 'manifest_sha256', 'state', 'started_wall', 'reason'}
 
 
 def lineage_key(world: str, lineage: str) -> str:
     if any(not isinstance(label, str) or not label.strip() for label in (world, lineage)):
         raise ValueError('A lineage requires nonempty world and lineage labels')
-    return hashlib.sha256(canonical([world, lineage]).encode()).hexdigest()[:32]
+    return _sha256([world, lineage])[:32]
+
+
+def _sha256(value) -> str:
+    return hashlib.sha256(canonical(value, sort_keys=True).encode()).hexdigest()
 
 
 def _closed(value, fields):
@@ -49,116 +55,113 @@ def _closed(value, fields):
         raise ValueError('Invalid closed lineage fields: ' + ', '.join(sorted(fields)))
 
 
-def _digest(value, length=64):
-    if not boundary._hex(value, length):
-        raise ValueError('Invalid lineage digest or identity')
+def _key(value):
+    if not isinstance(value, str) or re.fullmatch(r'[a-z0-9][a-z0-9._-]{0,63}', value) is None:
+        raise ValueError('Invalid lineage key')
     return value
 
 
-def _integer(value, minimum=1):
-    if type(value) is not int or value < minimum:
-        raise ValueError('Invalid lineage ordinal or count')
+def validate_lineage_config(value: object) -> dict:
+    _closed(value, _CONFIG_FIELDS)
+    if value['schema'] != LINEAGE_CONFIG_SCHEMA:
+        raise ValueError(f'Expected {LINEAGE_CONFIG_SCHEMA}')
+    _key(value['lineage_key'])
+    if not isinstance(value['world'], str) or not value['world'].strip():
+        raise ValueError('Lineage world must be a nonempty label')
+    if type(value['live_knowledge_updates']) is not bool:
+        raise ValueError('live_knowledge_updates must be Boolean')
+    for field in ('reflection', 'curator', 'persistence', 'recovery'):
+        optional = field in ('reflection', 'curator')
+        if not isinstance(value[field], dict) and not (optional and value[field] is None):
+            raise ValueError(f'Invalid lineage {field} settings')
+    validate_storage_policy(value['storage'])
+    finish_up = value['finish_up']
+    _closed(finish_up, {'grace_seconds'})
+    if not boundary._positive_wall(finish_up['grace_seconds']):
+        raise ValueError('finish_up.grace_seconds must be positive and finite')
+    canonical(value, sort_keys=True)
     return value
 
 
-def _relative(value):
-    if not isinstance(value, str) or '\\' in value or '\x00' in value:
-        raise ValueError('Invalid project-relative lineage path')
-    path = PurePosixPath(value)
-    if path.is_absolute() or not path.parts or '..' in path.parts or path.as_posix() != value:
-        raise ValueError('Invalid project-relative lineage path')
-    return path
-
-
-def _project_runtime_path(value):
-    path = _relative(value)
-    if len(path.parts) < 2 or path.parts[0] != '.runtime':
-        raise ValueError('Lineage path must be inside the project runtime')
-    return path
-
-
-def validate_ref(value, *, world, lineage):
-    _closed(value, REF_FIELDS)
-    if value['schema'] != REF_SCHEMA or value['lineage_key'] != lineage_key(world, lineage):
-        raise ValueError('Lineage head reference differs from package labels or schema')
-    _integer(value['sequence'])
-    _digest(value['claim_id'], 32)
-    _digest(value['predecessor_session'], 32)
-    _digest(value['head_sha256'])
-    _digest(value['working_state_sha256'])
-    if value['persistence_mode'] not in MODES:
-        raise ValueError('Invalid lineage persistence mode')
-
-
-def validate_head(value):
-    _closed(value, {'schema', 'world', 'lineage', 'lineage_key', 'generation', 'sequence', 'previous_sha256',
-                    'admission', 'last_clean_session', 'checkpoint', 'board', 'source_roots', 'knowledge',
-                    'operational_notes', 'contracts', 'spend_authorization'})
-    if value['schema'] != SCHEMA or value['lineage_key'] != lineage_key(value['world'], value['lineage']):
-        raise ValueError('Invalid lineage head schema or lineage key')
-    _integer(value['generation'])
-    _integer(value['sequence'])
-    _integer(value['admission'])
-    if value['sequence'] == 1:
-        if value['previous_sha256'] is not None:
-            raise ValueError('First lineage head must have a null previous digest')
+def validate_head(value: object) -> dict:
+    _closed(value, _HEAD_FIELDS)
+    if value['schema'] != LINEAGE_HEAD_SCHEMA:
+        raise ValueError(f'Expected {LINEAGE_HEAD_SCHEMA}')
+    _key(value['lineage_key'])
+    if not is_hex64(value['config_sha256']):
+        raise ValueError('Invalid config_sha256')
+    checkpoint = value['checkpoint']
+    if checkpoint is None:
+        if value['checkpoint_sha256'] is not None:
+            raise ValueError('Genesis checkpoint digest must be null')
     else:
-        _digest(value['previous_sha256'])
-    clean, checkpoint, board = value['last_clean_session'], value['checkpoint'], value['board']
-    _closed(clean, RUN_FIELDS)
-    _closed(checkpoint, CHECKPOINT_FIELDS)
-    _closed(board, BOARD_FIELDS)
-    _digest(clean['session'], 32)
-    _project_runtime_path(clean['run_path'])
-    for key in ('manifest_sha256', 'receipt_sha256', 'watch_terminal_sha256'):
-        _digest(clean[key])
-    if clean['persistence_mode'] not in MODES:
-        raise ValueError('Invalid lineage persistence mode')
-    _project_runtime_path(checkpoint['userdir_fingerprint_path'])
-    _project_runtime_path(checkpoint['userdir_relpath'])
-    _digest(checkpoint['entries_sha256'])
-    _integer(checkpoint['file_count'])
-    _integer(checkpoint['total_bytes'])
-    if checkpoint['receipt_sha256'] != clean['receipt_sha256']:
-        raise ValueError('Checkpoint receipt differs from last clean session')
-    for digest in board.values():
-        _digest(digest)
-    source_index.index_from_roots(value['world'], value['lineage'], value['source_roots'])
-    if any(entry['admission'] > value['admission'] for entry in value['source_roots']):
-        raise ValueError('Lineage source root is newer than the checkpoint')
-    pin = value['knowledge']
-    if pin is not None:
-        _closed(pin, {'root', 'version', 'commit', 'uncovered_operations'})
-        if _project_runtime_path(pin['root']).parts[:2] != ('.runtime', 'knowledge'):
-            raise ValueError('Lineage knowledge pin must be inside the project knowledge directory')
-        if not isinstance(pin['version'], str) or re.fullmatch(r'v(?:0|[1-9][0-9]*)', pin['version']) is None:
-            raise ValueError('Invalid lineage knowledge version')
-        _digest(pin['commit'], 40)
-        _integer(pin['uncovered_operations'], 0)
-    if value['operational_notes'] is not None:
-        _digest(value['operational_notes'])
-    _closed(value['contracts'], set(CONTRACTS))
-    if value['contracts'] != CONTRACTS:
-        raise ValueError('Lineage head uses retired contracts; only current contracts are supported')
-    if value['spend_authorization'] is not None:
-        spend_authorization.identifier(value['spend_authorization'])
+        _closed(checkpoint, _CHECKPOINT_FIELDS)
+        if not is_hex32(checkpoint['session']):
+            raise ValueError('Invalid checkpoint session')
+        for field in ('closeout_sha256', 'save_manifest_sha256'):
+            if not is_hex64(checkpoint[field]):
+                raise ValueError(f'Invalid checkpoint {field}')
+        for field in _CHECKPOINT_FIELDS - {'session', 'closeout_sha256', 'save_manifest_sha256'}:
+            if checkpoint[field] is not None and not is_hex64(checkpoint[field]):
+                raise ValueError(f'Invalid checkpoint {field}')
+        if value['checkpoint_sha256'] != _sha256(checkpoint):
+            raise ValueError('Checkpoint digest does not match the checkpoint')
+
+    claim = value['claim']
+    if claim is not None:
+        _closed(claim, _CLAIM_FIELDS)
+        if (not is_hex32(claim['claim_id']) or not is_hex32(claim['session'])
+                or not is_hex64(claim['manifest_sha256']) or not boundary._positive_wall(claim['started_wall'])
+                or claim['state'] not in ('starting', 'active', 'paused_terminal')):
+            raise ValueError('Invalid lineage launch claim')
+        reason = claim['reason']
+        if reason is not None and (claim['state'] != 'paused_terminal' or not isinstance(reason, str)
+                                   or not reason.strip() or len(reason) > 600):
+            raise ValueError('Invalid lineage claim reason')
     return value
 
 
 @contextmanager
-def exclusive_lock(path: Path, *, create=False):
+def exclusive_lock(path: Path, *, create=False, wait=False, timeout=0.0):
+    """Hold an exclusive flock; `timeout` bounds retries of a non-blocking attempt."""
     flags = os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC | (os.O_CREAT if create else 0)
-    with closing(os.fdopen(os.open(path, flags, 0o600), 'rb+')) as lock:
+    with os.fdopen(os.open(path, flags, 0o600), 'rb+') as lock:
         if not stat.S_ISREG(os.fstat(lock.fileno()).st_mode):
             raise ValueError(f'{path}: expected a regular lock file')
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise ValueError(f'{path}: an active process holds the lock') from exc
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError as exc:
+                if wait or time.monotonic() >= deadline:
+                    raise ValueError(f'{path}: an active process holds the lock') from exc
+                time.sleep(0.05)
         yield
 
 
-def _mkdir(path):
+@contextmanager
+def hold_supervisor_live(run_dir: Path):
+    """Held by one supervisor for its whole lifetime; recovery refuses while it is held."""
+    with exclusive_lock(Path(run_dir) / SUPERVISOR_LIVE_LOCK, create=True):
+        yield
+
+
+def supervisor_live(run_dir: Path) -> bool:
+    """True while a supervisor holds the lifetime lock of this run directory."""
+    path = Path(run_dir) / SUPERVISOR_LIVE_LOCK
+    if not boundary._present(path):
+        return False
+    try:
+        with exclusive_lock(path):
+            return False
+    except ValueError as exc:
+        if 'holds the lock' in str(exc):
+            return True
+        raise
+
+
+def _mkdir(path: Path):
     if path != path.resolve():
         raise ValueError(f'{path}: expected a canonical lineage directory')
     if not path.exists():
@@ -167,449 +170,333 @@ def _mkdir(path):
         boundary.sync_directory(path.parent)
 
 
+def _binding(claim: dict) -> dict:
+    return {f'expected_{field}': claim[field] for field in ('session', 'claim_id', 'manifest_sha256')}
+
+
+def _claim_in(head: dict, *states: str) -> dict:
+    claim = head['claim']
+    if claim is not None and claim['state'] == 'paused_terminal':
+        raise ValueError('Emergency Pause permanently fenced this lineage (paused_terminal)')
+    if claim is None or claim['state'] not in states:
+        raise ValueError(f'Lineage requires a claim in state {" or ".join(states)}')
+    return claim
+
+
 class Lineage:
     def __init__(self, runtime: Path, key: str):
         self.runtime = runtime.absolute()
-        self.key = _digest(key, 32)
-        self.path = self.runtime / 'lineages' / key
+        self.key = _key(key)
+        self.path = self.runtime / 'lineages' / self.key
         if self.path != self.path.resolve():
             raise ValueError('Lineage path must be canonical and symlink-free')
 
     @contextmanager
     def locked(self):
-        """Lineage lock only. Any required game/shared lock must already be held."""
+        """Take the lineage lock after any required game lock."""
         _mkdir(self.path)
-        with exclusive_lock(self.path / 'lineage.lock', create=True):
+        with exclusive_lock(self.path / 'lineage.lock', create=True, wait=True):
+            yield self
+
+    @contextmanager
+    def game_locked(self, timeout=0.0):
+        game = game_lock_path(self.runtime)
+        _mkdir(game.parent)
+        with exclusive_lock(game, create=True, timeout=timeout):
             yield self
 
     @contextmanager
     def paired(self):
-        """Always acquire game/shared lock before lineage.lock."""
-        game = game_lock_path(self.runtime)
-        _mkdir(game.parent)
-        with exclusive_lock(game, create=True), self.locked():
+        with self.game_locked(), self.locked():
             yield self
 
-    def _snapshot(self, sequence):
-        return self.path / 'heads' / f'{sequence}.json'
-
-    def read(self):
-        raw = boundary._bytes(self.path / 'head.json', 64 * 1024 * 1024)
-        value = validate_head(strict_loads(raw))
-        sequence = value['sequence']
-        if value['lineage_key'] != self.key or boundary._bytes(self._snapshot(sequence), 64 * 1024 * 1024) != raw:
-            raise ValueError('Lineage head differs from its immutable snapshot')
-        if sequence > 1 and hashlib.sha256(boundary._bytes(self._snapshot(sequence - 1), 64 * 1024 * 1024)).hexdigest() != value['previous_sha256']:
-            raise ValueError('Lineage head differs from its previous immutable snapshot')
-        return value, hashlib.sha256(raw).hexdigest()
-
-    def advance(self, value, *, previous_sha256, sequence):
-        """Compare and swap under lineage.lock."""
-        with self.locked():
-            return self._advance_locked(value, previous_sha256=previous_sha256, sequence=sequence)
-
-    def _advance_locked(self, value, *, previous_sha256, sequence):
-        """Recover an uncommitted next snapshot while the current sequence still owns the CAS."""
-        validate_head(value)
-        try:
-            current, digest = self.read()
-        except FileNotFoundError:
-            if boundary._present(self.path / 'head.json'):
-                raise
-            current, digest = None, None
-        active = current['sequence'] if current else 0
-        if ((sequence, previous_sha256) != (active, digest) or value['sequence'] != active + 1
-                or value['previous_sha256'] != digest or value['lineage_key'] != self.key):
-            raise ValueError('Stale lineage head CAS sequence or previous digest')
-        if current:
-            same_session = value['last_clean_session']['session'] == current['last_clean_session']['session']
-            if (value['generation'] != current['generation'] + int(same_session)
-                    or value['admission'] != current['admission'] + int(not same_session)):
-                raise ValueError('Lineage head did not advance by one admission or offline generation')
-        elif value['generation'] != 1:
-            raise ValueError('First lineage head must start at generation one')
-        pin = value['operational_notes']
-        if pin is not None:
-            self.read_operational_notes(pin, world=value['world'], lineage=value['lineage'])
+    def write_config(self, value: dict) -> str:
+        """Freeze the configuration and initialize its genesis head, safely retryable."""
+        validate_lineage_config(value)
+        if value['lineage_key'] != self.key:
+            raise ValueError('Config lineage key differs from its directory')
         raw = (canonical(value, sort_keys=True) + '\n').encode()
-        snapshot = self._snapshot(value['sequence'])
-        _mkdir(snapshot.parent)
-        try:
-            boundary.atomic_sidecar(snapshot, raw, durable=True)
-        except FileExistsError:
-            if boundary._bytes(snapshot, 64 * 1024 * 1024) != raw:
-                record = self.archive(snapshot, 'uncommitted-next-snapshot')
-                self._archive_member(snapshot, record)
-                boundary.atomic_sidecar(snapshot, raw, durable=True)
-        boundary.atomic_sidecar(self.path / 'head.json', raw, replace=True, durable=True)
-        return hashlib.sha256(raw).hexdigest()
-
-    def _operational_notes_path(self, digest):
-        path = self.path / 'operational-notes' / f'{_digest(digest)}.json'
-        if path != path.resolve():
-            raise ValueError(f'{path}: expected a canonical, symlink-free Operational Notes path')
-        return path
-
-    def write_operational_notes(self, document) -> str:
-        operational_notes.validate(document, lineage_key=self.key)
-        raw = operational_notes.encoded(document)
         digest = hashlib.sha256(raw).hexdigest()
-        path = self._operational_notes_path(digest)
-        _mkdir(path.parent)
-        try:
-            boundary.atomic_sidecar(path, raw, durable=True)
-        except FileExistsError:
-            self.read_operational_notes(digest, world=document['world'], lineage=document['lineage'])
+        path = self.path / 'config.json'
+        with self.locked():
+            if boundary._present(path):
+                if hashlib.sha256(boundary._bytes(path)).hexdigest() != digest:
+                    raise ValueError('Lineage configuration is already frozen')
+                boundary.sync_directory(self.path)
+            else:
+                if boundary._present(self.path / 'head.json'):
+                    raise ValueError('Lineage head is missing its frozen configuration')
+                boundary.atomic_sidecar(path, raw, durable=True)
+            if boundary._present(self.path / 'head.json'):
+                self.read()
+            else:
+                self._write_head(dict(schema=LINEAGE_HEAD_SCHEMA, lineage_key=self.key, config_sha256=digest,
+                                      checkpoint_sha256=None, checkpoint=None, claim=None))
         return digest
 
-    def read_operational_notes(self, digest, *, world=None, lineage=None) -> dict:
-        path = self._operational_notes_path(digest)
-        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
-        with os.fdopen(os.open(path, flags), 'rb') as stream:
-            info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600:
-                raise ValueError(f'{path}: expected a regular 0600 Operational Notes file')
-            raw = stream.read()
-        if hashlib.sha256(raw).hexdigest() != digest:
-            raise ValueError('Operational Notes file differs from its pinned digest')
-        document = operational_notes.validate(strict_loads(raw), lineage_key=self.key, world=world, lineage=lineage)
-        if raw != operational_notes.encoded(document):
-            raise ValueError('Operational Notes file is not canonical JSON')
-        return document
+    def _read_config(self, head: dict | None) -> dict:
+        raw = boundary._bytes(self.path / 'config.json')
+        value = validate_lineage_config(strict_loads(raw))
+        if value['lineage_key'] != self.key:
+            raise ValueError('Config lineage key differs from its directory')
+        if head is not None and hashlib.sha256(raw).hexdigest() != head['config_sha256']:
+            raise ValueError('Config digest differs from the lineage head')
+        return value
 
-    def pin_operational_notes(self, document, *, previous_sha256, sequence) -> tuple[dict, str, str]:
-        with self.locked():
-            return self._pin_operational_notes_locked(document, previous_sha256=previous_sha256, sequence=sequence)
+    def read_config(self) -> dict:
+        if boundary._present(self.path / 'head.json'):
+            head, _ = self._read_head()
+        else:
+            head = None
+        return self._read_config(head)
 
-    def _notes_update(self, document, *, previous_sha256, sequence):
-        current, digest = self.read()
-        if (sequence, previous_sha256) != (current['sequence'], digest):
-            raise ValueError('Stale lineage head CAS sequence or previous digest')
-        self.assert_unclaimed(digest)
-        operational_notes.validate(document, lineage_key=self.key, world=current['world'], lineage=current['lineage'])
-        old_digest = current['operational_notes']
-        revision = self.read_operational_notes(old_digest, world=current['world'],
-                                               lineage=current['lineage'])['revision'] if old_digest else 0
-        if (document['parent_sha256'], document['revision']) != (old_digest, revision + 1):
-            raise ValueError('Operational Notes revision does not extend the current pin')
-        notes_digest = hashlib.sha256(operational_notes.encoded(document)).hexdigest()
-        return dict(current, operational_notes=notes_digest, sequence=sequence + 1,
-                    previous_sha256=digest, generation=current['generation'] + 1)
+    def _read_head(self) -> tuple[dict, str]:
+        raw = boundary._bytes(self.path / 'head.json', 16384)
+        head = validate_head(strict_loads(raw))
+        if head['lineage_key'] != self.key:
+            raise ValueError('Head lineage key differs from its directory')
+        return head, hashlib.sha256(raw).hexdigest()
 
-    def _pin_operational_notes_locked(self, document, *, previous_sha256, sequence):
-        head = self._notes_update(document, previous_sha256=previous_sha256, sequence=sequence)
-        notes_digest = self.write_operational_notes(document)
-        digest = self._advance_locked(head, previous_sha256=previous_sha256, sequence=sequence)
-        return head, digest, notes_digest
+    def read(self) -> tuple[dict, str]:
+        """Read the verified head and the digest of its on-disk bytes."""
+        head, digest = self._read_head()
+        self._read_config(head)
+        return head, digest
 
-    def _claim_path(self, digest):
-        return self.path / 'claims' / f'{_digest(digest)}.json'
-
-    def assert_unclaimed(self, digest):
-        if boundary._present(self._claim_path(digest)):
-            raise ValueError('The parent lineage head already has a durable successor claim')
-
-    def claim(self, digest, session, claim_id, directory, *, manifest_sha256):
-        """Publish the sole successor claim while the game and lineage locks are held."""
-        _, active = self.read()
-        if digest != active:
-            raise ValueError('Cannot claim a stale parent lineage head')
-        path = self._claim_path(digest)
-        self.assert_unclaimed(digest)
-        _mkdir(path.parent)
-        payload = dict(parent_head_sha256=digest, successor_session=_digest(session, 32),
-                       claim_id=_digest(claim_id, 32), created_wall=time.time(), package_dir=str(directory),
-                       manifest_sha256=_digest(manifest_sha256))
-        boundary.atomic_sidecar(path, payload, durable=True)
-
-    def require_claim(self, ref, session, directory, *, manifest_sha256, launch=False):
-        """Verify the selected package against the active parent and its immutable launch claim."""
-        head, digest = self.read()
-        expected = reference(head, digest, ref['claim_id'])
-        if ref != expected or session == head['last_clean_session']['session']:
-            raise ValueError('Package references a stale or mismatched lineage head')
-        path = self._claim_path(digest)
-        claim = boundary._object(path, limit=4096)
-        created = claim.get('created_wall')
-        if not boundary._positive_wall(created) or claim != dict(
-                parent_head_sha256=digest, successor_session=session, claim_id=ref['claim_id'],
-                created_wall=created, package_dir=str(directory), manifest_sha256=manifest_sha256):
-            raise ValueError('Package differs from the durable parent launch claim')
-        marker = path.with_suffix('.launched.json')
-        if launch:
-            try:
-                boundary.atomic_sidecar(marker, dict(claim_sha256=file_sha256(path)), durable=True)
-            except FileExistsError:
-                raise ValueError('The parent lineage launch claim has already been consumed') from None
+    def _write_head(self, head: dict) -> dict:
+        validate_head(head)
+        boundary.atomic_sidecar(self.path / 'head.json', head, replace=True, durable=True)
         return head
 
-    def archive(self, selected: Path, reason: str, *, evidence=None):
-        archive = self.path / 'archived'
-        _mkdir(archive)
-        record = archive / f'{time.time_ns()}-{uuid4().hex}.json'
-        details = dict(path=str(selected), reason=reason, archived_wall=time.time())
-        if evidence is not None:
-            details['evidence_sha256'] = evidence
-        boundary.atomic_sidecar(record, details, durable=True)
-        return record
+    def _begin(self, head, session, manifest_sha256, claim_id, now) -> dict:
+        if head['claim'] is not None:
+            raise ValueError(f'Lineage already has a {head["claim"]["state"]} launch claim')
+        if head['checkpoint'] is not None and session == head['checkpoint']['session']:
+            raise ValueError('Cannot launch the checkpoint session again')
+        claim = dict(claim_id=uuid4().hex if claim_id is None else claim_id, session=session,
+                     manifest_sha256=manifest_sha256, state='starting',
+                     started_wall=time.time() if now is None else now, reason=None)
+        self._write_head(dict(head, claim=claim))
+        return claim
+
+    def begin_launch_claim(self, session, manifest_sha256, *, claim_id=None, now=None) -> dict:
+        with self.locked():
+            head, _ = self.read()
+            return self._begin(head, session, manifest_sha256, claim_id, now)
+
+    def _activate(self, head, session, claim_id, manifest_sha256) -> dict:
+        claim = _claim_in(head, 'starting')
+        if (claim['session'], claim['claim_id'], claim['manifest_sha256']) != (session, claim_id, manifest_sha256):
+            raise ValueError('Launch claim identity mismatch')
+        active = dict(claim, state='active')
+        self._write_head(dict(head, claim=active))
+        return active
+
+    def activate_launch_claim(self, session, claim_id, manifest_sha256) -> dict:
+        with self.locked():
+            head, _ = self.read()
+            return self._activate(head, session, claim_id, manifest_sha256)
+
+    def launch_start_two_phase(self, run_dir, *, session, manifest_sha256, viewer_port, source_commit,
+                               claim_id=None, after_starting_hook=None, after_watch_start_hook=None) -> dict:
+        run_dir = self._run_directory(run_dir)
+        if claim_id is None:
+            claim_id = uuid4().hex
+        payload = validate_watch_start(dict(schema=WATCH_START_SCHEMA, session=session, claim_id=claim_id,
+                                            manifest_sha256=manifest_sha256, viewer_port=viewer_port,
+                                            source_commit=source_commit))
+        with self.locked():
+            head, _ = self.read()
+            if any(boundary._present(run_dir / name) for name in (WATCH_START_FILE, WATCH_TERMINAL_FILE)):
+                raise ValueError('Launch requires a fresh run directory')
+            self._verify_pre_spawn_absence(run_dir)
+            manifest = run_dir / 'manifest.json'
+            if boundary._present(manifest):
+                raw = boundary._bytes(manifest)
+                profile = strict_loads(raw)
+                expected = dict(key=self.key, config_sha256=head['config_sha256'],
+                                parent_checkpoint_sha256=head['checkpoint_sha256'], claim_id=claim_id)
+                if (hashlib.sha256(raw).hexdigest() != manifest_sha256
+                        or not isinstance(profile, dict) or profile.get('schema') != boundary.MANIFEST_SCHEMA
+                        or profile.get('session') != session or profile.get('lineage') != expected
+                        or profile.get('source_commit', source_commit) != source_commit):
+                    raise ValueError('Launch manifest does not bind the current lineage and checkpoint')
+            self._begin(head, session, manifest_sha256, claim_id, None)
+            if after_starting_hook is not None:
+                after_starting_hook()
+            write_watch_start_atomic(run_dir, payload)
+            if after_watch_start_hook is not None:
+                after_watch_start_hook()
+            starting_head, _ = self.read()
+            return self._activate(starting_head, session, claim_id, manifest_sha256)
 
     @staticmethod
-    def _archive_member(path, record):
-        path.replace(record.with_name(f'{record.stem}-{path.name}'))
-        boundary.sync_directory(record.parent)
-        boundary.sync_directory(path.parent)
+    def _run_directory(run_dir) -> Path:
+        run_dir = Path(run_dir).absolute()
+        if run_dir != run_dir.resolve() or not run_dir.is_dir():
+            raise ValueError('Expected a canonical run directory')
+        return run_dir
 
-    def archive_claim(self, digest, reason, *, evidence):
-        """Archive the validated successor claim under the paired locks."""
-        claim = self._claim_path(digest)
-        record = self.archive(claim, reason, evidence=evidence)
-        marker = claim.with_suffix('.launched.json')
-        if boundary._present(marker):
-            self._archive_member(marker, record)
-        self._archive_member(claim, record)
-        return record
+    @staticmethod
+    def _verify_pre_spawn_absence(run_dir: Path) -> None:
+        for name in (PAUSE_REQUESTED_FILE, 'session.sqlite3', RECEIPT_FILE):
+            if boundary._present(run_dir / name):
+                raise ValueError(f'Pre-spawn recovery refused while {name} exists')
+        actors = run_dir / 'actors'
+        if actors.is_symlink() or list_actor_dirs(run_dir):
+            raise ValueError('Pre-spawn recovery refused with actor evidence')
 
-    def profile(self, head):
-        digest = head['last_clean_session']['manifest_sha256']
-        raw = boundary._bytes(self.path / 'profiles' / f'{digest}.json')
-        if hashlib.sha256(raw).hexdigest() != digest:
-            raise ValueError('Retained lineage package profile differs from the head')
-        return strict_loads(raw)
+    def recover_pre_spawn_claim(self, run_dir, *, processes_alive_fn) -> dict:
+        """Clear a pre-spawn claim only with proof that no supervisor or child is alive."""
+        run_dir = self._run_directory(run_dir)
+        with self.locked():
+            if supervisor_live(run_dir) or processes_alive_fn() is not False:
+                raise ValueError('Supervisor, gateway, or children may be running')
+            head, _ = self.read()
+            claim = _claim_in(head, 'starting', 'active')
+            binding = _binding(claim)
+            starting = claim['state'] == 'starting'
+            terminal_path = run_dir / WATCH_TERMINAL_FILE
+            terminal_present = boundary._present(terminal_path)
+            if starting or not terminal_present:
+                self._verify_pre_spawn_absence(run_dir)
+                manifest = run_dir / 'manifest.json'
+                if (boundary._present(manifest)
+                        and hashlib.sha256(boundary._bytes(manifest)).hexdigest() != claim['manifest_sha256']):
+                    raise ValueError('Recovery manifest does not match the claim')
+            if starting and not boundary._present(run_dir / WATCH_START_FILE):
+                if terminal_present:
+                    raise ValueError('Unexpected terminal without watch-start')
+                for path in run_dir.glob(f'.{WATCH_START_FILE}.*.tmp'):
+                    path.unlink()
+                boundary.sync_directory(run_dir)
+                self._write_head(dict(head, claim=None))
+                return {'action': 'cleared_starting_no_watch_start'}
 
+            outcome = 'cancelled_starting' if starting else 'failed_pre_actor'
+            if starting or not terminal_present:
+                read_watch_start(run_dir, **binding)
+            if not terminal_present:
+                terminal = validate_watch_terminal(dict(
+                    schema=WATCH_TERMINAL_SCHEMA, session=claim['session'], claim_id=claim['claim_id'],
+                    manifest_sha256=claim['manifest_sha256'], outcome=outcome, ended_at=time.time(),
+                    receipt_sha256=None, receipt_ref=None, pause_requested=False,
+                    reason='supervisor-crashed-starting' if starting else 'supervisor-crashed-pre-spawn',
+                ))
+                boundary.atomic_sidecar(terminal_path, terminal, replace=True, durable=True)
+            terminal, _ = verify_watch_terminal_on_disk(run_dir, **binding)
+            if terminal['outcome'] != outcome:
+                raise ValueError(f'Pre-spawn recovery requires {outcome} terminal')
+            self._write_head(dict(head, claim=None))
+            return {'action': outcome}
 
-def reference(head, digest, claim_id):
-    clean = head['last_clean_session']
-    return dict(schema=REF_SCHEMA, lineage_key=head['lineage_key'], sequence=head['sequence'], head_sha256=digest,
-                predecessor_session=clean['session'], persistence_mode=clean['persistence_mode'], claim_id=claim_id,
-                working_state_sha256=head['board']['working_state_sha256'])
+    def advance_on_closeout(self, run_dir, *, closeout_sha256, save_manifest_sha256, board_commit=None,
+                            knowledge_commit=None, source_catalog_tip=None) -> dict:
+        run_dir = self._run_directory(run_dir)
+        with self.locked():
+            head, _ = self.read()
+            claim = _claim_in(head, 'active')
+            terminal, _ = verify_watch_terminal_on_disk(run_dir, **_binding(claim), fsync_dir=True)
+            if terminal['outcome'] not in ADVANCE_ELIGIBLE_OUTCOMES:
+                raise ValueError(f'Cannot advance from {terminal["outcome"]} terminal')
+            parent = head['checkpoint']
+            notes = self._claim_notes(head, claim)
+            checkpoint = dict(
+                session=claim['session'], parent_checkpoint_sha256=head['checkpoint_sha256'],
+                closeout_sha256=closeout_sha256, save_manifest_sha256=save_manifest_sha256,
+                board_commit=board_commit, knowledge_commit=knowledge_commit, source_catalog_tip=source_catalog_tip,
+                notes_tip=notes['notes_sha256'] if notes is not None else parent['notes_tip'] if parent else None,
+            )
+            return self._write_head(dict(head, checkpoint=checkpoint, checkpoint_sha256=_sha256(checkpoint), claim=None))
 
+    def abandon_pre_actor(self, run_dir) -> dict:
+        run_dir = self._run_directory(run_dir)
+        with self.locked():
+            head, _ = self.read()
+            claim = _claim_in(head, 'active')
+            terminal, _ = verify_watch_terminal_on_disk(run_dir, **_binding(claim))
+            if terminal['outcome'] != 'failed_pre_actor':
+                raise ValueError('Abandon requires failed_pre_actor terminal')
+            return self._write_head(dict(head, claim=None))
 
-def verify_checkpoint(head, path, userdir, *, root, frozen_sha256=None):
-    checkpoint = head['checkpoint']
-    value = boundary.verify_userdir_fingerprint(path, userdir, root=root,
-        session=head['last_clean_session']['session'], receipt_sha256=checkpoint['receipt_sha256'],
-        frozen_sha256=frozen_sha256)
-    if any(value[key] != checkpoint[key] for key in CHECKPOINT_FIELDS - {'userdir_fingerprint_path'}):
-        raise ValueError('Userdir checkpoint differs from the lineage head')
-    return value
+    def record_paused_terminal(self, run_dir, *, reason=None) -> dict:
+        """Persist the supervisor's winning Pause decision, including sidecar failure paths."""
+        run_dir = self._run_directory(run_dir)
+        with self.locked():
+            head, _ = self.read()
+            claim = head['claim']
+            if claim is None:
+                raise ValueError('Pause requires an existing launch claim')
+            binding = _binding(claim)
+            if boundary._present(run_dir / WATCH_START_FILE):
+                read_watch_start(run_dir, **binding)
+            if boundary._present(run_dir / WATCH_TERMINAL_FILE):
+                terminal, _ = verify_watch_terminal_on_disk(run_dir, **binding)
+                if terminal['outcome'] != 'paused':
+                    raise ValueError('Cannot record Pause over an existing non-Pause terminal')
+                if reason is None:
+                    reason = terminal['reason']
+            if claim['state'] == 'paused_terminal':
+                boundary.sync_directory(self.path)
+                return head
+            return self._write_head(dict(head, claim=dict(claim, state='paused_terminal', reason=reason)))
 
+    def read_notes_head(self) -> dict | None:
+        path = self.path / 'notes-head.json'
+        if not boundary._present(path):
+            return None
+        notes = validate_operational_notes_head(boundary._object(path, limit=4096))
+        if notes['lineage_key'] != self.key:
+            raise ValueError('Notes pointer lineage key mismatch')
+        return notes
 
-def _knowledge_pin(knowledge_root, root, run, session, operations):
-    from harness.curator.gate import published_history
-    from tools import knowledge_export
-    from tools.curator_host.runtime import GAME
+    def _claim_notes(self, head, claim) -> dict | None:
+        notes = self.read_notes_head()
+        if notes is None or (notes['session_id'], notes['claim_id']) != (claim['session'], claim['claim_id']):
+            return None
+        if notes['parent_checkpoint_sha256'] != head['checkpoint_sha256']:
+            raise ValueError('Notes pointer parent checkpoint mismatch')
+        return notes
 
-    if knowledge_root is None:
-        return None
-    knowledge_root = boundary._project_path(knowledge_root, root / '.runtime' / 'knowledge')
-    repo = Repository(knowledge_root, GAME)
-    if repo.path != repo.path.resolve() or repo.state != repo.state.resolve() or not (repo.path / '.git').is_dir():
-        raise ValueError('Lineage needs a canonical published knowledge repository')
-    _mkdir(repo.state)
-    with exclusive_lock(repo.state / 'lock', create=True):
-        version = repo.published()
-        snapshots, _, _, _ = published_history(repo)
-        snapshot = snapshots[version]
-        commit = knowledge_export.tag_commit(repo.path, version)
-        gap = boundary._tail_gap(run, session, operations, strict_loads(snapshot.get('coverage.json', b'null')),
-                                 strict_loads(snapshot['provenance.json']))
-        return dict(root=knowledge_root.relative_to(root).as_posix(), version=version, commit=commit,
-                    uncovered_operations=gap['uncovered_operations'])
-
-
-def _retained_profile(lineage, raw, digest):
-    path = lineage.path / 'profiles' / f'{digest}.json'
-    _mkdir(path.parent)
-    try:
-        boundary.atomic_sidecar(path, raw, durable=True)
-    except FileExistsError:
-        if boundary._bytes(path) != raw:
-            raise ValueError('Retained lineage profile has different frozen bytes') from None
-
-
-def convert(run: Path, *, root: Path = boundary.ROOT, persistence_mode='native-exit-zero',
-            knowledge_root: Path | None = None, archive_refusal=False, advance=False, relocate=False) -> dict:
-    """Offline conversion or post-supervision advancement from verified closed evidence."""
-    root = root.resolve()
-    runtime = root / '.runtime'
-    run = boundary._project_path(run, runtime)
-    if not (run.is_relative_to(root / boundary.SESSIONS) or run.is_relative_to(runtime / 'evidence')):
-        raise ValueError('Select a run under computer-sessions or retained evidence')
-    raw = boundary._bytes(run / 'manifest.json')
-    profile = strict_loads(raw)
-    labels = profile['labels']
-    lineage = Lineage(runtime, lineage_key(labels['world'], labels['lineage']))
-    try:
-        with lineage.paired():
-            return _convert_locked(lineage, run, root, raw, profile, persistence_mode, knowledge_root, advance, relocate)
-    except (OSError, ValueError, KeyError, TypeError, ArithmeticError, sqlite3.Error,
-            subprocess.SubprocessError, EvaluationError) as exc:
-        if archive_refusal:
-            with lineage.locked():
-                lineage.archive(run, str(exc))
-        raise
-
-
-def _convert_locked(lineage, run, root, raw, profile, mode, knowledge_root, advancing, relocate):
-    session, labels = _digest(profile['session'], 32), profile['labels']
-    admission = _integer(labels['admission'])
-    manifest_digest = hashlib.sha256(raw).hexdigest()
-    if raw != boundary._bytes(run / 'manifest.json') or mode not in MODES:
-        raise ValueError('Predecessor manifest changed or selected persistence mode is invalid')
-    if profile['schema'] != MANIFEST_SCHEMA:
-        raise ValueError(f'Unsupported predecessor campaign schema {profile["schema"]!r}; only {MANIFEST_SCHEMA} is supported')
-    receipt_schema, driver_schema = RECEIPT_SCHEMA, DRIVER_SCHEMA
-    seal, seal_digest = source_index.evidence_seal(run, root)
-    if seal is not None:
-        for name in ('manifest.json', 'receipt.json', 'watch-terminal.json', 'source-index.json', 'session.sqlite3',
-                     'working-state-final.json', boundary.WORKING_STATE_PROVENANCE, boundary.FINGERPRINT):
-            source_index._sealed_file(run / name, seal)
-    receipt = boundary._object(run / 'receipt.json', receipt_schema)
-    if receipt.get('session') != session or not boundary._positive_wall(receipt.get('ended_wall')):
-        raise ValueError('Predecessor receipt does not establish closure for the session')
-    if (receipt.get('lineage_head') != profile.get('lineage_head')
-            or receipt.get('spend_authorization') != profile.get('spend_authorization')):
-        raise ValueError('Close-out receipt differs from the frozen lineage or spend reference')
-    attached = profile.get('spend_authorization')
-    if attached is not None:
-        spend_authorization.validate_ref(attached)
-        ledger = spend_authorization.Ledger(lineage.runtime, attached['authorization_id'])
-        keys = [attached[field] for field in spend_authorization.KEY_FIELDS if attached[field] is not None]
-        ledger.assert_settled(keys if advancing else None, lineage=lineage.key)
-    normal_exit, operations = boundary._clean_stop(run, profile, receipt, driver_schema=driver_schema)
-    if mode == 'native-exit-zero' and not normal_exit:
-        raise ValueError('Lineage checkpoint requires normal native exit zero or explicit save-to-title')
-    try:
-        current, previous = lineage.read()
-    except FileNotFoundError:
-        if boundary._present(lineage.path / 'head.json'):
-            raise
-        current, previous = None, None
-    if relocate and (advancing or current is None):
-        raise ValueError('Relocation requires an existing current head for the same checkpoint')
-    notes = current['operational_notes'] if current else None
-    if notes is not None:
-        lineage.read_operational_notes(notes, world=labels['world'], lineage=labels['lineage'])
-    if current is not None:
-        attached_id = current['spend_authorization']
-        if attached_id is not None and attached_id != (attached or {}).get('authorization_id'):
-            spend_authorization.Ledger(lineage.runtime, attached_id).assert_settled(lineage=lineage.key)
-        if advancing:
-            ref = profile.get('lineage_head')
-            if ref is None:
-                raise ValueError('Advancement requires a claimed successor of the current head')
-            lineage.require_claim(ref, session, run, manifest_sha256=manifest_digest)
-            marker = lineage._claim_path(previous).with_suffix('.launched.json')
-            if boundary._object(marker, limit=4096) != dict(claim_sha256=file_sha256(lineage._claim_path(previous))):
-                raise ValueError('Advancement requires the consumed lineage launch claim')
-        else:
-            lineage.assert_unclaimed(previous)
-            if current['last_clean_session']['session'] != session or current['admission'] != admission:
-                raise ValueError('Offline conversion cannot replace another clean lineage checkpoint')
-            if not relocate:
-                raise ValueError('Lineage already has a current checkpoint')
-    elif profile.get('lineage_head') is not None:
-        raise ValueError('A claimed successor needs its existing lineage head')
-    fingerprint_path = run / boundary.FINGERPRINT
-    receipt_hash = file_sha256(run / 'receipt.json')
-    fingerprint = boundary.verify_userdir_fingerprint(fingerprint_path, lineage.runtime / 'user', root=root,
-                                                       session=session, receipt_sha256=receipt_hash)
-    if mode == 'save-to-title':
-        expected = run / boundary.EXPECTED_FINGERPRINT
-        if boundary._present(expected):
-            if seal is not None:
-                pins = [digest for path, digest in profile['initial_files'].items() if Path(path).name == expected.name]
-                valid = pins == [source_index._sealed_file(expected, seal)]
-            else:
-                valid = file_sha256(expected) == profile['initial_files'].get(str(expected))
-            if not valid:
-                raise ValueError('Save-to-title requires the frozen launch fingerprint')
-            if boundary._object(expected, limit=64 * 1024 * 1024)['entries_sha256'] == fingerprint['entries_sha256']:
-                raise ValueError('Save-to-title refused: userdir fingerprint is unchanged from predecessor launch')
-    board_digest = boundary._carried_working_state(run, session, receipt)
-    sidecar = run / 'source-index.json'
-    encoded, inherited = source_index._read_json(sidecar)
-    if hashlib.sha256(encoded).hexdigest() != profile['files']['source-index.json']:
-        raise ValueError('Predecessor source index differs from its frozen package')
-    source_index.validate_source_index(inherited, root_dir=root, expected_world=labels['world'],
-                                       expected_lineage=labels['lineage'], check_labels=True)
-    roots = source_index.roots_from_index(inherited)
-    if any(entry['admission'] >= admission for entry in roots):
-        raise ValueError('Predecessor source index contains non-ancestor admission')
-    if current is not None and not advancing:
-        clean = current['last_clean_session']
-        if ((clean['manifest_sha256'], clean['receipt_sha256'], clean['watch_terminal_sha256'])
-                != (manifest_digest, receipt_hash, file_sha256(run / 'watch-terminal.json'))
-                or board_digest != current['board']['working_state_sha256']
-                or fingerprint['entries_sha256'] != current['checkpoint']['entries_sha256']):
-            raise ValueError('Offline conversion evidence differs from the previous lineage head')
-    if current is not None and advancing and roots != current['source_roots']:
-        raise ValueError('Successor source index differs from the claimed lineage source roots')
-    roots = source_index.resolve_source_roots(labels['world'], labels['lineage'], roots, root=root)
-    roots.append(dict(path=run.relative_to(root).as_posix(), provenance='sealed-evidence' if seal else 'closed-session',
-                      session_id=session, admission=admission, evidence_manifest_sha256=seal_digest,
-                      sources=dict(source_index.closed_source_rows(run, session, seal=seal, strict=True))))
-    source_index.index_from_roots(labels['world'], labels['lineage'], roots, root=root)
-    if knowledge_root is None and current is not None and current['knowledge'] is not None:
-        knowledge_root = root / current['knowledge']['root']
-    pin = current['knowledge'] if relocate else _knowledge_pin(knowledge_root, root, run, session, operations)
-    sequence = current['sequence'] if current else 0
-    generation = current['generation'] + int(not advancing) if current else 1
-    head = dict(schema=SCHEMA, world=labels['world'], lineage=labels['lineage'], lineage_key=lineage.key,
-                generation=generation, sequence=sequence + 1, previous_sha256=previous, admission=admission,
-                last_clean_session=dict(session=session, run_path=run.relative_to(root).as_posix(),
-                    manifest_sha256=manifest_digest, receipt_sha256=receipt_hash,
-                    watch_terminal_sha256=file_sha256(run / 'watch-terminal.json'), persistence_mode=mode),
-                checkpoint={**{key: fingerprint[key] for key in CHECKPOINT_FIELDS - {'userdir_fingerprint_path'}},
-                            'userdir_fingerprint_path': fingerprint_path.relative_to(root).as_posix()},
-                board=dict(working_state_sha256=board_digest,
-                           provenance_sha256=file_sha256(run / boundary.WORKING_STATE_PROVENANCE)),
-                source_roots=roots, knowledge=pin, operational_notes=notes, contracts=CONTRACTS,
-                spend_authorization=(attached or {}).get('authorization_id'))
-    if relocate:
-        clean, checkpoint = current['last_clean_session'], current['checkpoint']
-        old_run = root / clean['run_path']
-        if old_run != run:
-            relocated, _, _ = source_index.resolve_sealed_run(root, old_run, session)
-            if run != relocated:
-                raise ValueError('Relocation must select the indexed sealed copy of the deleted checkpoint')
-        expected_roots = source_index.resolve_source_roots(labels['world'], labels['lineage'],
-                                                           current['source_roots'], root=root)
-        if (head['last_clean_session'] != dict(clean, run_path=head['last_clean_session']['run_path'])
-                or head['checkpoint'] != dict(checkpoint, userdir_fingerprint_path=head['checkpoint']['userdir_fingerprint_path'])
-                or head['board'] != current['board'] or head['spend_authorization'] != current['spend_authorization']
-                or roots != expected_roots or (old_run == run and roots == current['source_roots'])):
-            raise ValueError('Relocation requires the exact same checkpoint and verified replacement source roots')
-    _retained_profile(lineage, raw, manifest_digest)
-    lineage._advance_locked(head, previous_sha256=previous, sequence=sequence)
-    return head
+    def publish_operational_notes(
+        self, *, session_id: str, claim_id: str, parent_checkpoint_sha256: str | None,
+        notes_base: str | None, expected_cursor: int, pinned_inputs_sha256: str,
+        new_notes_sha256: str, new_notes_cursor: int, expected_pinned_inputs_sha256: str,
+    ) -> dict:
+        with self.locked():
+            head, _ = self.read()
+            claim = _claim_in(head, 'active')
+            if (session_id, claim_id, parent_checkpoint_sha256) != (
+                    claim['session'], claim['claim_id'], head['checkpoint_sha256']):
+                raise ValueError('Operational Notes CAS session, claim or parent checkpoint mismatch')
+            current = self._claim_notes(head, claim)
+            parent = head['checkpoint']
+            base = current['notes_sha256'] if current else parent['notes_tip'] if parent else None
+            cursor = current['notes_cursor'] if current else 0
+            if notes_base != base or type(expected_cursor) is not int or expected_cursor != cursor:
+                raise ValueError('Operational Notes CAS base or cursor mismatch')
+            if type(new_notes_cursor) is not int or new_notes_cursor <= cursor:
+                raise ValueError('Operational Notes cursor must advance')
+            if (pinned_inputs_sha256 != expected_pinned_inputs_sha256
+                    or current is not None and current['pinned_inputs_sha256'] != expected_pinned_inputs_sha256):
+                raise ValueError('Operational Notes CAS pinned inputs mismatch')
+            notes = validate_operational_notes_head(dict(
+                schema=NOTES_HEAD_SCHEMA, lineage_key=self.key, session_id=session_id, claim_id=claim_id,
+                parent_checkpoint_sha256=parent_checkpoint_sha256, notes_sha256=new_notes_sha256,
+                notes_cursor=new_notes_cursor, pinned_inputs_sha256=pinned_inputs_sha256,
+            ))
+            boundary.atomic_sidecar(self.path / 'notes-head.json', notes, replace=True, durable=True)
+            return notes
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
-    for name in ('convert', 'advance'):
-        command = commands.add_parser(name)
-        command.add_argument('--run', required=True, type=Path)
-        command.add_argument('--knowledge-root', type=Path)
-        command.add_argument('--persistence-mode', choices=sorted(MODES), default='native-exit-zero')
-        command.add_argument('--archive-refusal', action='store_true')
-        if name == 'convert':
-            command.add_argument('--relocate', action='store_true')
     key = commands.add_parser('key')
     key.add_argument('--world', required=True)
     key.add_argument('--lineage', required=True)
     args = parser.parse_args(argv)
-    try:
-        if args.command == 'key':
-            print(lineage_key(args.world, args.lineage))
-        else:
-            print(json.dumps(convert(args.run, knowledge_root=args.knowledge_root, persistence_mode=args.persistence_mode,
-                                     archive_refusal=args.archive_refusal, advance=args.command == 'advance',
-                                     relocate=getattr(args, 'relocate', False)), sort_keys=True))
-    except (OSError, ValueError, KeyError, TypeError, ArithmeticError, sqlite3.Error,
-            subprocess.SubprocessError, EvaluationError) as exc:
-        parser.exit(1, f'lineage_head: {exc}\n')
+    print(lineage_key(args.world, args.lineage))
     return 0
 
 

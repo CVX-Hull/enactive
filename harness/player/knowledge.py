@@ -8,11 +8,12 @@ import math
 from pathlib import Path
 import re
 
+from harness.watch_terminal import MAX_SAFE_INT, validate_sighting_order
+
 from .contracts import PlayerError
 
-SCHEMA = 'delivered-knowledge/5'
+SCHEMA = 'delivered-knowledge/6'
 RESULT = 'player-knowledge/5'
-MAX_SAFE_INT = (1 << 53) - 1
 SNIPPET_LIMIT = 240
 HIT_CITED_BY_LIMIT = 3
 STATUS_MARKERS = ('contested', 'unverified_branch', 'needs_review')
@@ -81,8 +82,7 @@ def revision_parts(value: object) -> tuple[str, int] | None:
     return None if number is None else (match.group(1), number)
 
 
-# The public record forms `tools/knowledge_export.py` writes; `tools/player_host/knowledge.mjs` checks the same ones,
-# and both readers are held to the shared fixtures in `tests/fixtures/delivered-knowledge-5/`.
+# The public forms written by the exporter and checked by the Node host.
 COVERAGE_FIELDS = frozenset(('schema', 'session', 'actor', 'last_step'))
 POSITION_REQUIRED = frozenset(('session', 'actor', 'step', 'order'))
 POSITION_FIELDS = POSITION_REQUIRED | {'clock_label', 'prior_clock'}
@@ -160,10 +160,11 @@ def _position(value: object) -> bool:
         return False
     if 'prior_clock' in value and not _prior_clock(value['prior_clock']):
         return False
-    return (_matches(ALIAS, value['session']) and _nonblank(value['actor']) and _safe_nonneg_int(value['step'])
-            and isinstance(value['order'], list) and len(value['order']) == 3
-            and _safe_nonneg_int(value['order'][0]) and isinstance(value['order'][1], str) and _valid_utf8(value['order'][1])
-            and _safe_nonneg_int(value['order'][2]))
+    try:
+        validate_sighting_order(value['order'])
+    except ValueError:
+        return False
+    return _matches(ALIAS, value['session']) and _nonblank(value['actor']) and _safe_nonneg_int(value['step'])
 
 
 def _frame_clocks(value: object, cited_sources: set[str] | None = None) -> bool:

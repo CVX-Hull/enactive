@@ -29,7 +29,8 @@ import uuid
 
 from PIL import Image
 
-from harness.trace.stores import CURATOR_READ_LOCK
+from harness.computer.store import STORE_READ_LOCK, SessionStore
+from tests.test_trace_projection import frame_id as frame_id, make_long_session as make_long_session
 
 SESSION_ID = 'a' * 32
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,11 +42,7 @@ def png(color) -> bytes:
     return stream.getvalue()
 
 
-def frame_id(actor: int, step: int, session_id: str = SESSION_ID) -> str:
-    return f'{session_id}-{actor * 1000 + step}'
-
-
-def record_package(session: Path, *, labels: dict, schema: str = 'campaign-run/16',
+def record_package(session: Path, *, labels: dict, schema: str = 'campaign-run/17',
                    session_id: str = SESSION_ID, live: bool = False, context: dict | None = None) -> None:
     source_commit = 'c' * 40
     current = dict(live_knowledge_updates=live) if schema in ('campaign-run/12', 'campaign-run/13', 'campaign-run/14', 'campaign-run/16') else {}
@@ -53,73 +50,46 @@ def record_package(session: Path, *, labels: dict, schema: str = 'campaign-run/1
         current['reflection'] = None
     if schema in ('campaign-run/13', 'campaign-run/14', 'campaign-run/15', 'campaign-run/16'):
         current['context'] = {} if context is None else context
+    if schema == 'campaign-run/17':
+        current['context'] = {} if context is None else context
+        current['lineage'] = dict(parent_checkpoint_sha256=None)
+        labels = dict(world=None, lineage=None) | labels
     package = json.dumps(dict(schema=schema, session=session_id, source_commit=source_commit, **current,
                               labels=labels, private_files={'private-note': 'raw package sentinel'})).encode()
     (session/'manifest.json').write_bytes(package)
-    (session/'watch-start.json').write_text(json.dumps(dict(
-        schema='campaign-watch-start/4', session=session_id, source_commit=source_commit,
-        manifest_sha256=hashlib.sha256(package).hexdigest(), started_wall=1.0, started_monotonic=1.0,
-        viewer_port=54321)))
-
-
-def make_long_session(root: Path, name: str = 's1', steps: int = 12, actors: tuple[str, ...] = ('001', '002'),
-                      *, session_id: str = SESSION_ID) -> Path:
-    session = root/name
-    (session/'sources').mkdir(parents=True)
-    (session/'contexts').mkdir()
-    db = sqlite3.connect(session/'session.sqlite3')
-    db.executescript('''
-        CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);
-        CREATE TABLE sources(id TEXT PRIMARY KEY, metadata TEXT NOT NULL, bytes INTEGER NOT NULL);
-        CREATE TABLE operations(id TEXT PRIMARY KEY, actor TEXT NOT NULL, kind TEXT NOT NULL, created_wall REAL NOT NULL,
-            deadline REAL NOT NULL, input_json TEXT NOT NULL, final_json TEXT);
-        CREATE TABLE native_intents(id TEXT PRIMARY KEY, operation TEXT NOT NULL, receipt TEXT, source TEXT, timing TEXT NOT NULL);
-        CREATE TABLE collections(native_id TEXT PRIMARY KEY, receipt TEXT NOT NULL, source TEXT);''')
-    db.execute("INSERT INTO metadata VALUES('session', ?)", (json.dumps(session_id),))
-    for number, directory in enumerate(actors, 1):
-        actor_id = f'{number:x}' * 32
-        actor_dir = session/'actors'/directory
-        actor_dir.mkdir(parents=True)
-        (actor_dir/'frozen.json').write_text(json.dumps(dict(actor_id=actor_id)))
-        (actor_dir/'prompt.txt').write_text(f'Play the game as actor {directory}.')
-        (actor_dir/'player-final.txt').write_text(f'Actor {directory} report: everything, including the end.')
-        events = [dict(type='host-start', schema='player-host/14', telemetry_version=14)]
-        for step in range(1, steps + 1):
-            sid, op = frame_id(number, step, session_id), f'op-{number}-{step}'
-            data = png((step * 7 % 256, number * 40, 90))
-            (session/'sources'/f'{sid}.png').write_bytes(data)
-            db.execute('INSERT INTO sources VALUES(?,?,?)',
-                       (sid, json.dumps(dict(source_id=sid, sha256=hashlib.sha256(data).hexdigest())), len(data)))
-            db.execute('INSERT INTO operations VALUES(?,?,?,?,?,?,?)', (op, actor_id, 'input', float(number * 1000 + step), 9e9,
-                       json.dumps([dict(type='key', key='RIGHT', modifiers=[])]), json.dumps(dict(status='completed'))))
-            db.execute('INSERT INTO native_intents VALUES(?,?,NULL,?, ?)', (f'n-{number}-{step}', op, sid, 't'))
-            if step % 3 == 0:
-                events += [dict(type='tool-start', tool_call_id=f'm{step}', tool='player_hint', arguments=dict(text=f'hint at step {step}', source_ids=[], intent='remember', cites=[])),
-                           dict(type='tool-result', tool_call_id=f'm{step}', tool='player_hint', wall_time='t',
-                                result=dict(isError=False, content=[dict(type='text', text=json.dumps(dict(records=[])))]))]
-            events += [dict(type='tool-start', tool_call_id=f'c{step}', tool='computer_input',
-                            arguments=dict(actions=[dict(type='key', key='RIGHT', modifiers=[])])),
-                       dict(type='tool-result', tool_call_id=f'c{step}', tool='computer_input', wall_time='t',
-                            result=dict(isError=False, content=[dict(type='text', text=json.dumps(dict(
-                                schema='player-computer-result/1', operation_id=op, status='completed',
-                                source=dict(source_id=sid))))]))]
-        (actor_dir/'host.jsonl').write_text('\n'.join(json.dumps(e) for e in events))
-    db.commit()
-    db.close()
-    (session/'contexts'/'ctx.json').write_text(json.dumps(dict(
-        schema='player-handoff-context/1', context_id='ctx', summary='carry on', knowledge={})))
-    return session
+    opening = dict(session=session_id, source_commit=source_commit,
+                   manifest_sha256=hashlib.sha256(package).hexdigest(), viewer_port=54321)
+    if schema == 'campaign-run/17':
+        opening.update(schema='campaign-watch-start/5', claim_id='e' * 32)
+    else:
+        opening.update(schema='campaign-watch-start/4', started_wall=1.0, started_monotonic=1.0)
+    (session/'watch-start.json').write_text(json.dumps(opening))
 
 
 def archive_package(session: Path, entry) -> Path:
-    """Give a synthetic trace the manifest and host headers of one indexed session."""
+    """Give a synthetic trace the manifest, /1 store, and host headers of one indexed session."""
     versions = entry.combination.versions
     record_package(session, schema=versions['manifest'], session_id=entry.session,
                    labels=dict(world=None, lineage=None, admission=None))
+    db_path = session / 'session.sqlite3'
+    if db_path.is_file():
+        with sqlite3.connect(db_path) as connection:
+            connection.execute("UPDATE metadata SET value=? WHERE key='schema'", (json.dumps('computer-session/1'),))
+            connection.execute(
+                "UPDATE operations SET final_json=json_set(final_json,'$.schema','computer-operation/1') "
+                "WHERE final_json IS NOT NULL"
+            )
+            connection.execute('PRAGMA user_version=1')
+            connection.commit()
     for path in session.glob('actors/*/host.jsonl'):
         _, _, events = path.read_text().partition('\n')
         header = dict(type='host-start', schema=versions['host'], telemetry_version=versions['host_telemetry'])
         path.write_text(json.dumps(header) + '\n' + events)
+    actors_root = session / 'actors'
+    if actors_root.is_dir():
+        for child in sorted(actors_root.iterdir()):
+            if child.is_dir() and child.name.startswith('actor-') and child.name[6:].isdigit():
+                child.rename(actors_root / f'{int(child.name[6:]):03d}')
     return session
 
 
@@ -129,8 +99,8 @@ class LiveWriter:
     def __init__(self, run: Path, *, read_lock: bool = True, session_id: str = SESSION_ID):
         run.mkdir()
         if read_lock:
-            (run/CURATOR_READ_LOCK).touch()  # the runner creates it before the custodian starts
-        record_package(run, labels=dict(world=None, lineage=None, admission=None), session_id=session_id)
+            (run/STORE_READ_LOCK).touch()  # the runner creates it before the custodian starts
+        record_package(run, labels=dict(world=None, lineage=None), session_id=session_id)
         self.run = run
         self.process = subprocess.Popen([sys.executable, '-m', 'tests.curator_trace', str(run), session_id],
                                         cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
@@ -170,12 +140,9 @@ class LiveWriter:
 class _Writer:
     """The child side of `LiveWriter`: the custodian's store, the driver's files and the host's log."""
 
-    LIMITS = dict(max_inputs=10**6, max_requests=10**6, max_frames=10**6, max_bytes=10**9)
-
     def __init__(self, run: Path, session_id: str):
-        from harness.computer.store import SessionStore
         self.run, self.session = run, session_id
-        self.store = SessionStore(run, session_id, self.LIMITS, time.monotonic() + 3600)
+        self.store = SessionStore(run, session_id)
         self.busy, self.capture, self.calls, self.index = 0, 0, 0, 0
         self.actor: dict | None = None
         self.natives: dict[str, str] = {}
@@ -207,15 +174,15 @@ class _Writer:
             stream.write(value if isinstance(value, str) else json.dumps(value, sort_keys=True) + '\n')
 
     def new_actor(self, frozen: bool = True) -> dict:
-        identity, token = uuid.uuid4().hex, uuid.uuid4().hex + uuid.uuid4().hex
-        self.call('add_actor', identity, hashlib.sha256(token.encode()).hexdigest())
         self.index += 1
-        directory = self.run/'actors'/f'{self.index:03d}'
+        identity, token = f'actor-{self.index}', uuid.uuid4().hex + uuid.uuid4().hex
+        self.call('add_actor', identity, hashlib.sha256(token.encode()).hexdigest())
+        directory = self.run/'actors'/identity
         directory.mkdir(parents=True)
         self.actor = dict(id=identity, directory=directory)
         self.write(directory/'actor.json', dict(schema='player-adapter/2', base_url='http://127.0.0.1:54321',
                                                 session=self.session, actor_id=identity, token=token))
-        self.write(directory/'route.json', dict(model=dict(id='synthetic'), api_key_env='SYNTHETIC_KEY'))
+        self.write(directory/'route.json', dict(schema='player-host/15', model=dict(id='synthetic')))
         self.write(directory/'mcp.json', dict(servers=dict(player=dict(command='synthetic'))))
         self.write(directory/'context.txt', 'Play the game.')
         self.write(directory/'prompt.txt', f'You are actor {identity}.')
@@ -231,20 +198,20 @@ class _Writer:
 
         atomic_sidecar(directory/'working-state.json', serialize_working_state(empty_working_state()))
         names = ('actor.json', 'route.json', 'mcp.json', 'context.txt', 'prompt.txt', 'working-state.json')
-        self.write(directory/'frozen.json', dict(schema='player-host-inputs/6', actor_id=self.actor['id'],
+        self.write(directory/'frozen.json', dict(schema='player-host-inputs/7', actor_id=self.actor['id'],
             session=self.session, knowledge_updates=None,
             files={n: hashlib.sha256((directory/n).read_bytes()).hexdigest() for n in names}))
-        self.log(dict(type='host-start', schema='player-host/14', telemetry_version=14, session=self.session, actor_id=self.actor['id'], reflection=None))
+        self.log(dict(type='host-start', schema='player-host/15', telemetry_version=15, session=self.session, actor_id=self.actor['id'], reflection=None))
         return {}
 
-    def frame(self) -> tuple[dict, bytes]:
+    def frame(self, op_seq: int) -> tuple[dict, bytes]:
         self.capture += 1
         data = png((self.capture % 256, 40, 90))
         metadata = dict(schema='computer-source/1', source_id=f'{self.session}-{self.capture}', session=self.session,
                         capture_id=self.capture, sha256=hashlib.sha256(data).hexdigest(), media_type='image/png',
                         presented_ms=self.capture, received_wall=time.time(), width=4, height=4, window_width=4,
                         window_height=4, viewport=[0, 0, 4, 4])
-        return self.call('put_source', metadata, data, self.actor['id']), data
+        return self.call('put_source', metadata, data, self.actor['id'], op_seq), data
 
     @staticmethod
     def result(call: str, tool: str, operation: dict) -> dict:
@@ -252,7 +219,7 @@ class _Writer:
         return dict(type='tool-result', tool_call_id=call, tool=tool, result=dict(
             isError=False, content=[dict(type='text', text=json.dumps(dict(schema='player-computer-result/2',
                                                                             status=operation['status'])))],
-            structuredContent=dict(schema='player-computer-operation/1', operation_id=operation['operation_id'],
+            structuredContent=dict(schema='player-computer-operation/2', operation_id=operation['operation_id'],
                                    status=operation['status'])))
 
     def step(self, unknown: bool = False, partial: bool = False, hint: bool = False, split: bool = False) -> dict:
@@ -264,12 +231,12 @@ class _Writer:
                           result=dict(isError=False, content=[dict(type='text', text='{}')])))
         call, actions = f'c{self.calls}', [dict(type='key', key='RIGHT', modifiers=[])]
         self.log(dict(type='tool-start', tool_call_id=call, tool='computer_input', arguments=dict(actions=actions)))
-        operation = dict(schema='computer-operation/1', operation_id=uuid.uuid4().hex, session=self.session,
+        operation = dict(schema='computer-operation/2', operation_id=uuid.uuid4().hex, session=self.session,
                          actor_id=self.actor['id'], kind='input', status='pending', created_wall=time.time(),
                          deadline_monotonic=time.monotonic() + 15, receipts=[], source=None, remaining={},
                          reason='Original operation in progress', handoff=None)
-        self.call('begin', operation, actions, 1)
-        native = uuid.uuid4().hex
+        seq = self.call('begin', operation, actions, deadline=operation['deadline_monotonic'])
+        native = f'{seq:032x}'
         self.natives[operation['operation_id']] = native
         self.call('native_intent', operation['operation_id'], native)
         if unknown:
@@ -277,8 +244,9 @@ class _Writer:
             self.call('native_result', native, receipt, None, {})
             operation.update(status='unknown', receipts=[receipt])
         else:
-            metadata, _ = self.frame()
-            receipt = dict(schema='computer-receipt/2', id=native, session=self.session, disposition='delivered')
+            metadata, _ = self.frame(seq)
+            receipt = dict(schema='computer-receipt/2', id=native, session=self.session, disposition='delivered',
+                           frame=dict(capture_id=metadata['capture_id']))
             self.call('native_result', native, receipt, metadata['source_id'], {})
             operation.update(status='completed', receipts=[receipt], source=metadata)
         self.call('finish', operation)  # the terminal row commits before the host hears the result
@@ -303,9 +271,9 @@ class _Writer:
         self.log(dict(type='tool-start', tool_call_id=call, tool='computer_result',
                       arguments=dict(operation_id=operation_id)))
         native = self.natives[operation_id]
-        metadata, _ = self.frame()
-        self.call('add_collection', native, dict(schema='computer-receipt/2', id=native, session=self.session,
-                                                 disposition='delivered'), metadata['source_id'])
+        metadata, _ = self.frame(self.store.operation_seq(operation_id))
+        self.call('record_collection', native, dict(schema='computer-receipt/2', id=native, session=self.session,
+                  disposition='delivered', frame=dict(capture_id=metadata['capture_id'])), metadata['source_id'])
         self.log(self.result(call, 'computer_result', dict(operation_id=operation_id, status='unknown')))
         return dict(source_id=metadata['source_id'])
 
@@ -314,11 +282,11 @@ class _Writer:
         self.calls += 1
         call = f'x{self.calls}'
         self.log(dict(type='tool-start', tool_call_id=call, tool='player_handoff', arguments=dict(summary='go on')))
-        operation = dict(schema='computer-operation/1', operation_id=uuid.uuid4().hex, session=self.session,
+        operation = dict(schema='computer-operation/2', operation_id=uuid.uuid4().hex, session=self.session,
                          actor_id=self.actor['id'], kind='handoff', status='sealed', created_wall=time.time(),
                          deadline_monotonic=time.monotonic() + 15, receipts=[], source=None, remaining={},
                          reason='Actor sealed', handoff=None)
-        self.call('begin', operation, None, 0)
+        self.call('begin', operation, None, deadline=operation['deadline_monotonic'])
         self.call('finish', operation, seal_actor=True)
         self.log(self.result(call, 'player_handoff', operation))
         self.log(dict(type='settled', ok=True, reason='handoff'))
@@ -341,20 +309,11 @@ class _Writer:
 
     def close(self) -> dict:
         """The custodian's real close-out: the closing marker, the wait for an admitted read, the store's close."""
-        from tools.campaign_run import close_store
-        errors: dict[str, str] = {}
-
-        def attempt(name, function):
-            try:
-                return function()
-            except BaseException as exc:
-                errors[name] = f'{type(exc).__name__}: {exc}'
-
         started = time.monotonic()
-        close_store(self.run, self.session, self.store.close, attempt)
+        self.store.seal_and_close()
         waited = time.monotonic() - started
         wal = self.run/'session.sqlite3-wal'
-        return dict(errors=errors, waited=waited, wal=wal.stat().st_size if wal.exists() else 0)
+        return dict(errors={}, waited=waited, wal=wal.stat().st_size if wal.exists() else 0)
 
 
 def _serve(run: Path, session_id: str) -> None:

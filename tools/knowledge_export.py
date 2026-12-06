@@ -16,7 +16,7 @@ import numpy as np
 from harness.curator import check, temporal
 from harness.curator.knowledge import KnowledgeError, Repository, _git
 from harness.jsonio import canonical, strict_loads
-from harness.player.knowledge import _classified, _valid as valid_delivery, empty
+from harness.player.knowledge import SCHEMA, _classified, _valid as valid_delivery, empty
 from harness.trace.projection import valid_context
 
 PRIVATE_FILES = {'knowledge-full.json', 'units.json'}
@@ -37,7 +37,7 @@ def _empty_history() -> dict:
 
 def _validate_delivery(value: dict) -> None:
     if not valid_delivery(value):
-        raise ValueError('unsupported delivered knowledge: expected delivered-knowledge/5')
+        raise ValueError(f'unsupported delivered knowledge: expected {SCHEMA}')
     if value['version'] is not None and value['coverage'] is None:
         raise ValueError('versioned delivered knowledge requires a coverage stamp')
     json.dumps(value, ensure_ascii=False, allow_nan=False).encode('utf-8')

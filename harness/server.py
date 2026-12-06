@@ -1,6 +1,8 @@
 """Loopback mechanical HTTP transport; composition is injected, never imported."""
 from __future__ import annotations
 
+import hmac
+from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import threading
 from urllib.parse import unquote, urlsplit
@@ -15,7 +17,31 @@ class LocalServer(ThreadingHTTPServer):
     allow_reuse_address = False
 
 
-def serve(application, port: int, *, operator_stopped: threading.Event | None = None) -> tuple[LocalServer, threading.Thread]:
+def serve(application, port: int, *, operator_stopped: threading.Event | None = None,
+          fence_token: str | None = None,
+          supervisor_pause_url: str | None = None) -> tuple[LocalServer, threading.Thread]:
+    if (fence_token is None) != (supervisor_pause_url is None) or fence_token == '':
+        raise ControlError('Supervised Pause requires both a fence token and a supervisor URL')
+    supervisor = urlsplit(supervisor_pause_url) if supervisor_pause_url is not None else None
+    if supervisor is not None and (
+        supervisor.scheme != 'http' or supervisor.hostname != '127.0.0.1' or not supervisor.port
+        or supervisor.netloc != f'127.0.0.1:{supervisor.port}' or supervisor.path != '/api/pause'
+        or supervisor.query or supervisor.fragment
+    ):
+        raise ControlError('Supervisor Pause URL must select the loopback Pause route')
+    pause_lock = threading.Lock()
+    pause_result = None
+
+    def fence() -> dict:
+        nonlocal pause_result
+        with pause_lock:
+            if pause_result is None:
+                if operator_stopped is not None:
+                    operator_stopped.set()
+                pause_result = dict(schema='computer-pause/1', session=application.runtime.session,
+                                    stop=application.stop('Operator Pause'))
+            return pause_result
+
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
             super().setup()
@@ -59,8 +85,11 @@ def serve(application, port: int, *, operator_stopped: threading.Event | None = 
                     # the selected player's historical knowledge store.
                     # The spectator verifies retained bytes without invoking
                     # actor-side source-failure fencing or issuing a source.
-                    _, png = application.runtime.store.read_source(identity)
-                    self.reply(200, png, 'image/png', immutable=True)
+                    state, _, png = application.runtime.store.read_source_bytes(identity)
+                    if state == 'retained':
+                        self.reply(200, png, 'image/png', immutable=True)
+                    else:
+                        self.json_reply(410 if state == 'evicted' else 404, dict(state=state))
                 else:
                     self.json_reply(404, dict(error='Unknown current route'))
             except (OSError, ValueError) as exc:
@@ -70,19 +99,27 @@ def serve(application, port: int, *, operator_stopped: threading.Event | None = 
             identity = actor = None
             try:
                 self._origin()
+                if self.path == '/internal/fence':
+                    if fence_token is None:
+                        self.json_reply(404, dict(error='Unknown current route'))
+                        return
+                    supplied = self.headers.get('X-Enactive-Fence-Token', '')
+                    if not hmac.compare_digest(supplied.encode('latin-1'), fence_token.encode('utf-8')):
+                        self.json_reply(403, dict(error='Supervisor fence capability required'))
+                        return
                 if self.headers.get('Content-Type','').split(';')[0] != 'application/json':
                     raise ControlError('Only JSON mutations are supported')
                 length = int(self.headers.get('Content-Length','0'))
                 if not 0 < length <= 1048576:
                     raise ControlError('JSON body must be within 1 MiB')
-                value = decode_json(self.rfile.read(length),1048576)
-                if self.path == '/api/pause':
-                    closed(value,set())
-                    if operator_stopped is not None:
-                        operator_stopped.set()
-                    stopped = application.runtime.stop('Operator Pause')
-                    self.json_reply(200, dict(schema='computer-pause/1',
-                        session=application.runtime.session, stop=stopped))
+                body = self.rfile.read(length)
+                value = decode_json(body,1048576)
+                if self.path == '/api/pause' and supervisor is not None:
+                    self._forward_pause(body)
+                    return
+                if self.path in ('/internal/fence', '/api/pause'):
+                    closed(value, set())
+                    self.json_reply(200, fence())
                     return
                 authorization = self.headers.get('Authorization','')
                 if not authorization.startswith('Bearer '):
@@ -107,8 +144,9 @@ def serve(application, port: int, *, operator_stopped: threading.Event | None = 
                         _, png = application.source(value['source_id'],actor)
                     except Exception as exc:
                         reason = getattr(exc, 'reason', None)
-                        if isinstance(reason, str) and reason in ('unknown-or-out-of-scope', 'missing', 'integrity-failed', 'image-limit'):
-                            self.json_reply(404, dict(schema='player-error/1', error='SourceUnavailable', reason=reason, submission='none'))
+                        if isinstance(reason, str) and reason in ('unknown-or-out-of-scope', 'missing', 'integrity-failed', 'image-limit', 'evicted'):
+                            self.json_reply(410 if reason == 'evicted' else 404,
+                                            dict(schema='player-error/1', error='SourceUnavailable', reason=reason, submission='none'))
                             return
                         raise
                     self.reply(200,png,'image/png')
@@ -126,6 +164,20 @@ def serve(application, port: int, *, operator_stopped: threading.Event | None = 
             except Exception as exc:
                 self._failure(exc,actor,identity)
 
+        def _forward_pause(self, body: bytes):
+            connection = HTTPConnection('127.0.0.1', supervisor.port, timeout=4.5)
+            try:
+                connection.request('POST', supervisor.path, body, {'Content-Type': 'application/json'})
+                response = connection.getresponse()
+                status = response.status
+                value = decode_json(response.read(1048577), 1048576)
+            except (OSError, ValueError, HTTPException):
+                self.json_reply(502, dict(error='Supervisor Pause response unavailable'))
+            else:
+                self.json_reply(status, value)
+            finally:
+                connection.close()
+
         def _failure(self, exc, actor, identity):
             submission = 'none'
             if identity and actor:
@@ -141,6 +193,9 @@ def serve(application, port: int, *, operator_stopped: threading.Event | None = 
                 pass
 
     server = LocalServer(('127.0.0.1',port),Handler)
+    if supervisor is not None and supervisor.port == server.server_port:
+        server.server_close()
+        raise ControlError('Supervisor Pause URL cannot target the custodian')
     thread = threading.Thread(target=server.serve_forever,name='computer-http',daemon=True)
     thread.start()
     return server,thread

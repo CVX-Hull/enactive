@@ -41,21 +41,23 @@ def censor_reason(died: bool, events: Sequence[EventRow], facts: HostFacts, end:
     """Why a run's survival observation ended. First match wins:
 
     1. `died`: a death event in the survival episode (or after it).
-    2. `owner_pause`: the gateway's `watch-terminal.json` records a forwarded Pause or a pause reason.
-    3. `custody`: a `custody_stop` event (partial or unknown delivery, or a custody fence).
+    2. `owner_pause`: the supervisor's `watch-terminal.json` records a `paused` outcome.
+    3. `custody`: a `custody_stop` event (a settled partial delivery), or a supervisor terminal of
+       `failed_post_actor` (a failure after an actor started; an unknown delivery never settles, so the
+       terminal is its only record).
     4. `infrastructure` (or `budget` on spend stops): the last actor's host settled unsuccessfully, from
-       the host trace or `receipt.json`; `spend-limit` and `spend-reserve-timeout` classify as `budget`,
+       the host trace; `spend-limit` and `spend-reserve-timeout` classify as `budget`,
        while provider errors, `cost-unreported` and other failed settlements classify as `infrastructure`.
     5. `player_stop`: the last player finish was `cannot_continue` or `task_complete`.
-    6. `operator_stop`: the ending request in the receipt was triggered by the operator.
-    7. `budget`: an orderly stop was requested (a `control-accepted` host event, or an ending request in
-       `receipt.json`), or the last actor settled with a handoff that no successor continued (hosts exhausted).
+    6. `operator_stop`: the run's `finish-up-request.json` names the operator as its cause.
+    7. `budget`: an orderly stop was requested (a `control-accepted` host event, or any other
+       `finish-up-request.json` cause), or the last actor settled with a handoff that no successor continued (hosts exhausted).
     Otherwise None: the run is still live, or its end is not recorded."""
     if died:
         return 'died'
     if end.paused:
         return 'owner_pause'
-    if any(e.kind == 'custody_stop' for e in events):
+    if end.custody_failed or any(e.kind == 'custody_stop' for e in events):
         return 'custody'
     last = end.final_settled
     if last is None:
@@ -219,7 +221,7 @@ def compute_metrics(timeline: Timeline, operations: Sequence[Operation], events:
     # Partial or unknown receipts over receipts; a custody stop is its own boolean and never enters the rate.
     rows.append(_row('custody.uncertain_receipts', custody['uncertain'] / custody['receipts'] if custody['receipts'] else None,
         custody['uncertain'], custody['receipts'], None if custody['receipts'] else 'no_receipts'))
-    stopped = any(e.kind == 'custody_stop' for e in events)
+    stopped = end.custody_failed or any(e.kind == 'custody_stop' for e in events)
     rows.append(_row('custody.stopped', stopped, int(stopped), None))
 
     knowledge_reads = sum(e.kind == 'memory_read'

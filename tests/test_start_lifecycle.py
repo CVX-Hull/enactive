@@ -143,8 +143,8 @@ def test_install_archives_and_verifies_before_replacing_then_uses_writable_store
     from harness.player.journal import Journal
     with Journal(description['player_store']) as journal:
         assert journal.calls()==[] and journal.hints()==[]
-        journal.record_call('fixture-hint','actor','player_hint',dict(intent='Report an uncertain observation',text='Unverified'))
-        journal.hint('fixture-hint','actor','Unverified',[],'Report an uncertain observation',[])
+        journal.record_call('fixture-hint','actor-1','player_hint',dict(intent='Report an uncertain observation',text='Unverified'))
+        journal.hint('fixture-hint','actor-1','Unverified',[],'Report an uncertain observation',[])
     assert (manager.user / 'save' / 'A world' / 'survivor.sav').stat().st_mode & 0o200
     manager.create('seven-day-end-02')
     with pytest.raises(ValueError, match='dispose'):

@@ -7,18 +7,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import select
-import re
 import socket
 import struct
 import threading
 import time
 from typing import Any
-import uuid
 
 from .protocol import (COLLECTION_MARGIN_SECONDS, ControlError, NoDispatch, MAX_FRAME_BYTES,
                        MAX_HEADER_BYTES, SCHEMA, START_SECONDS, decode_json, encode_packet,
-                       receipt, state, wire_header)
+                       receipt, state, validate_native_id, wire_header)
 
+PAUSE_SEND_SECONDS = .25
 NATIVE_EOF_REASON = 'Native receive failed: Native channel EOF'
 
 
@@ -44,7 +43,12 @@ class NativeChannel:
         self.closed = threading.Event()
         self._write_closed = threading.Event()
         self._condition = threading.Condition()
+        # Writers take send -> ID -> condition. Allocation alone drops the ID
+        # lock before the caller makes its durable intent or waits for the sender.
         self._send_lock = threading.Lock()
+        self._id_lock = threading.Lock()
+        self._id_counter = 0
+        self._last_published_id = ''
         self._stop_origin_lock = threading.Lock()
         self._pending: dict[str, _Pending] = {}
         self._normal: str | None = None
@@ -66,17 +70,22 @@ class NativeChannel:
         with self._condition:
             return self._fault
 
-    def _send(self, data: bytes, deadline: float, *, pause: bool = False) -> None:
-        remaining = max(0., deadline - time.monotonic())
-        if not self._send_lock.acquire(timeout=remaining):
-            raise TimeoutError('Native sender is busy')
+    def allocate_id(self) -> str:
+        with self._id_lock:
+            if self._id_counter == (1 << 128) - 1:
+                raise ControlError('Native 128-bit identity space exhausted')
+            self._id_counter += 1
+            return f'{self._id_counter:032x}'
+
+    def _write(self, data: bytes, deadline: float, *, pause: bool = False) -> None:
+        """Write one frame while holding the sender lock."""
         offset = 0
         try:
-            if self._write_closed.is_set():
-                raise NoDispatch('Native write half already closed')
-            if self.stopped.is_set() and not pause:
-                raise NoDispatch('Stop preceded native publication')
             while offset < len(data):
+                if self._write_closed.is_set():
+                    raise NoDispatch('Native write half already closed')
+                if not offset and not pause and self.stopped.is_set():
+                    raise NoDispatch('Stop preceded native publication')
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise TimeoutError('Original native publication deadline exhausted')
@@ -87,14 +96,13 @@ class NativeChannel:
                     offset += count
                 except BlockingIOError:
                     select.select([], [self.connection], [], min(.05, remaining))
-        except BaseException:
+        except BaseException as exc:
             if offset:
-                # Once a frame has begun, no second header may be appended.
-                # Do this before releasing the writer lock, including on cancel.
+                # A partial frame must be followed by EOF, never by a Pause header.
                 self._write_half_close()
+                if isinstance(exc, NoDispatch):
+                    raise ConnectionError('Native write half closed during publication') from exc
             raise
-        finally:
-            self._send_lock.release()
 
     def _write_half_close(self) -> None:
         self._write_closed.set()
@@ -119,27 +127,42 @@ class NativeChannel:
     def stop(self, reason: str) -> dict[str, Any]:
         """Fence first; never wait on the executor, evidence store or reader."""
         self._latch_stop(reason)
-        with self._condition:
-            if self._pause_id is not None or self.closed.is_set():
-                return self.stop_status()
-            identity = self._pause_id = uuid.uuid4().hex
-            self._pending[identity] = _Pending()
-            self._condition.notify_all()
-        expires = int(time.time() * 1000) + 5000
-        packet = dict(schema=SCHEMA, id=identity, session=self.session,
-                      kind='pause', expires_ms=expires, continue_ms=expires, input=None)
-        try:
-            self._send(encode_packet('request', packet), time.monotonic() + .25, pause=True)
-        except (OSError, TimeoutError, ValueError):
-            # This also terminates a partially written original frame. Inserting
-            # another packet into that frame would corrupt command correlation.
+        deadline = time.monotonic() + PAUSE_SEND_SECONDS
+        if not self._send_lock.acquire(timeout=PAUSE_SEND_SECONDS):
             self._write_half_close()
+            return self.stop_status()
+        pending = None
+        try:
+            if self._pause_id is None and not self.closed.is_set() and not self._write_closed.is_set():
+                identity = self.allocate_id()
+                with self._condition:
+                    self._pause_id = identity
+                    pending = self._pending[identity] = _Pending()
+                    self._condition.notify_all()
+                expires = int(time.time() * 1000) + 5000
+                packet = dict(schema=SCHEMA, id=identity, session=self.session, kind='pause',
+                              expires_ms=expires, continue_ms=expires, input=None)
+                self._write(encode_packet('request', packet), deadline, pause=True)
+                self._last_published_id = identity
+        except (OSError, ValueError):
+            self._write_half_close()
+            pending = None
+        finally:
+            self._send_lock.release()
+        # A reader detecting EOF/fault cannot wait for itself to collect a receipt.
+        if pending is not None and threading.current_thread() is not self._reader:
+            with self._condition:
+                self._condition.wait_for(
+                    lambda: pending.reply is not None or self.closed.is_set() or self._fault is not None,
+                    timeout=max(0., deadline - time.monotonic()))
         return self.stop_status()
 
     def stop_status(self) -> dict[str, Any]:
         with self._condition:
+            pause = self._pending.get(self._pause_id)
             return dict(stop_requested=self.stopped.is_set(),
-                        native_pause_confirmed=bool(self._target and self._target['paused']),
+                        native_pause_confirmed=bool((self._target and self._target['paused'])
+                            or (pause and pause.reply and pause.reply['disposition'] == 'delivered')),
                         reason=self.stop_reason, grants_authority=False)
 
     def stop_origin(self) -> dict[str, Any]:
@@ -157,26 +180,45 @@ class NativeChannel:
             self._condition.notify_all()
         self.stop(reason)
 
-    def request(self, kind: str, value: dict[str, Any] | None, deadline: float,
-                identity: str) -> tuple[dict[str, Any], bytes | None]:
-        with self._condition:
-            if self.stopped.is_set() or self.closed.is_set() or self._fault is not None:
-                raise NoDispatch('Native input fenced; original collection only')
-            if time.monotonic() >= deadline - COLLECTION_MARGIN_SECONDS:
-                raise NoDispatch('Original deadline leaves no native collection margin')
-            if self._normal is not None or identity in self._pending:
-                raise NoDispatch('Original native request remains outstanding')
-            self._normal = identity
-            pending = self._pending[identity] = _Pending()
-        # Both native bounds end at least the collection margin before this wait does.
-        wall, edge = time.time(), max(0., deadline - COLLECTION_MARGIN_SECONDS - time.monotonic())
-        packet = dict(schema=SCHEMA, id=identity, session=self.session, kind=kind,
-                      expires_ms=int((wall + min(START_SECONDS, edge)) * 1000),
-                      continue_ms=int((wall + edge) * 1000), input=value)
+    def request(self, kind: str, value: dict[str, Any] | None, deadline: float
+                ) -> tuple[dict[str, Any], bytes | None]:
+        """Convenience for clients that do not persist native intent."""
+        return self.send_prepared(self.allocate_id(), kind, value, deadline)
+
+    def send_prepared(self, identity: str, kind: str, value: dict[str, Any] | None, deadline: float
+                      ) -> tuple[dict[str, Any], bytes | None]:
+        validate_native_id(identity)
+        pending = None
         try:
-            pending.timing.update(send_started_wall=time.time(),send_started_monotonic=time.monotonic())
-            self._send(encode_packet('request', packet), deadline)
-            pending.timing.update(send_finished_wall=time.time(),send_finished_monotonic=time.monotonic())
+            with self._send_lock:
+                if self.stopped.is_set() or self.closed.is_set() or self._write_closed.is_set():
+                    raise NoDispatch('Native input fenced; original collection only')
+                with self._id_lock:
+                    if identity <= self._last_published_id or not 0 < int(identity, 16) <= self._id_counter:
+                        raise NoDispatch('Native publication requires a newer allocated ID')
+                wall, edge = time.time(), deadline - COLLECTION_MARGIN_SECONDS - time.monotonic()
+                if edge <= 0:
+                    raise NoDispatch('Original deadline leaves no native collection margin')
+                edge = min(15., edge)
+                packet = dict(schema=SCHEMA, id=identity, session=self.session, kind=kind,
+                              expires_ms=int((wall + min(START_SECONDS, edge)) * 1000),
+                              continue_ms=int((wall + edge) * 1000), input=value)
+                data = encode_packet('request', packet)
+                with self._condition:
+                    if self._normal is not None:
+                        raise NoDispatch('Original native request remains outstanding')
+                    self._normal = identity
+                    pending = self._pending[identity] = _Pending()
+                try:
+                    pending.timing.update(send_started_wall=time.time(), send_started_monotonic=time.monotonic())
+                    self._write(data, deadline)
+                    self._last_published_id = identity
+                    pending.timing.update(send_finished_wall=time.time(), send_finished_monotonic=time.monotonic())
+                except NoDispatch:
+                    with self._condition:
+                        del self._pending[identity]
+                        self._normal = None
+                    raise
             with self._condition:
                 while pending.reply is None and not self.stopped.is_set() and self._fault is None:
                     remaining = deadline - time.monotonic()
@@ -186,11 +228,8 @@ class NativeChannel:
                 if pending.reply is not None:
                     return pending.reply, pending.png
         except NoDispatch:
-            with self._condition:
-                self._pending.pop(identity, None)
-                self._normal = None
             raise
-        except (OSError, TimeoutError, ValueError) as exc:
+        except (OSError, ValueError) as exc:
             self._fail('Native publication/collection failed: ' + type(exc).__name__)
         self.stop('Native delivery unresolved; original collection only')
         return dict(schema='computer-transport/2', id=identity, session=self.session,
@@ -234,9 +273,7 @@ class NativeChannel:
             return
         if kind != 'receipt':
             raise ControlError('Native sent an unexpected request packet')
-        identity = value.get('id')
-        if not isinstance(identity, str) or re.fullmatch('[0-9a-f]{32}', identity) is None:
-            raise ControlError('Native receipt has no valid original ID')
+        identity = validate_native_id(value.get('id'))
         value = receipt(value, identity=identity, session=self.session)
         if bool(value['frame']) != bool(png):
             raise ControlError('Native capture receipt/image differs')

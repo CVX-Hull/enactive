@@ -4,10 +4,10 @@ review_trigger: Adapter invocation, provider serialization, MCP integration or t
 status: active
 ---
 
-# Bounded Pi player host
+# Pi player host
 
 This private package is the Pi-based adapter that implements the host-neutral
-[player-host contract](../../docs/contracts/player-host.md) (`player-host/14`);
+[player-host contract](../../docs/contracts/player-host.md) (`player-host/15`);
 the campaign driver selects it only through the package's frozen `host.argv`.
 The [player interface component](../../docs/components/player-interface.md) describes
 the adapter's place in the run.
@@ -20,7 +20,7 @@ is independent of whether a particular model passes gameplay qualification.
 
 ## Invocation and settlement
 
-See the [adapter procedure](../../docs/operations/player-host.md#install-and-test-the-adapter) for installation, tests and invocation with the required mode and flags (`validate` with `--config`, `--mcp-config`, `--model` and `--effort`, and `run` with those flags plus `--context`, `--prompt`, `--session`, `--actor-id`, `--pending-control-id`, `--delivered-knowledge`, `--finish-reserve-usd`, `--timeout-seconds`, `--working-state`, `--working-state-out` and `-o`, and optional `--knowledge-updates`).
+See the [adapter procedure](../../docs/operations/player-host.md#install-and-test-the-adapter) for installation, tests and invocation with the required mode and flags (`validate` with `--config`, `--mcp-config`, `--model` and `--effort`, and `run` with those flags plus `--context`, `--prompt`, `--session`, `--actor-id`, `--pending-control-id`, `--delivered-knowledge`, `--working-state`, `--working-state-out` and `-o`. Optional flags are `--knowledge-updates`, `--inputs-manifest` and `--operational-notes`).
 
 The runner requires regular files of at most 1 MiB for the route, MCP table,
 context and prompt. The delivered knowledge file has no text-size cap. Stdin
@@ -38,18 +38,17 @@ programmatic seam; tests inject `fetch` there. No fake-provider CLI is exposed.
 
 ## Frozen route and serving tier
 
-The closed route has exactly `schema: "player-host/14"`, `model`,
-`api_key_env`, `request_timeout_seconds`, `service_tier`, the required positive
-integer `max_context_images` and the required integer `context_image_block`
-(1 ≤ block ≤ `max_context_images`), plus required safe-integer
-`context_reserve_tokens` (`maxTokens` ≤ reserve < `contextWindow`) and the two dollar
-amounts `spend_limit_usd` (above zero) and `unpriced_request_usd`, each plain decimal
-text ([the dollar limit](#the-dollar-limit)), required `endpoint_costs`, `reflection` and `context_cut`. Set `context_cut` to null or a closed object with
-safe integers `1 <= low_mark < high_mark < model.contextWindow` and `min_free >= 1`.
-The bounds use the player model's window. Set `reflection` to null or a closed object
-with `every_decisions` (1–1,000), `max_requests` (1–100), `spend_cap_usd` (decimal
-text covering at least one unpriced bound and below the route limit), and
-`timeout_seconds` (1–120).
+The closed route requires `schema: "player-host/15"`, `model`, `broker_url`,
+`request_timeout_seconds`, `service_tier`, `max_context_images`,
+`context_image_block`, `context_reserve_tokens`, `endpoint_costs`, `reflection`
+and `context_cut`. The block is an integer in `[1, max_context_images]`. The
+token reserve is a safe integer in `[model.maxTokens, model.contextWindow)`.
+`context_cut` is null or a closed object with safe integers
+`1 <= low_mark < high_mark < model.contextWindow` and `min_free >= 1`.
+`reflection` is null or a closed object with `every_decisions` (1–1,000),
+`max_requests` (1–100) and `timeout_seconds` (1–120). A non-null reflection
+configuration also requires a distinct `reflection_broker_url` at the route root.
+
 The adapter rejects other schema versions and missing or invalid fields.
 `model` contains Pi's
 explicit `id`, `name`, `api: "openai-completions"`, `provider`, `baseUrl`,
@@ -64,8 +63,7 @@ Freeze `service_tier` as `default` or `priority`. Direct-provider default leaves
 unset; priority adds only `service_tier: "priority"` through Pi's maintained
 `onPayload` hook. Verify support and pricing for the exact provider/model before
 selection. For the tested DeepInfra route, requested priority uses all configured
-rates at 1.5× standard, which also raises the bound a request with no cost record
-counts for. This is a
+rates at 1.5× standard. This is a
 conservative configured estimate, separate from provider-reported cost,
 actual applied-tier prices and invoices. DeepInfra may serve an unsupported
 priority request at the default tier. There is no tier/model fallback or retry
@@ -112,18 +110,12 @@ marker grants no source-read proof or authority. The marker names the frame's
 `source_id` (from its tool result) and says to read it again with `player_source`;
 the player can request the exact source again through its available tools. No tool is called automatically to restore an image.
 
-Notices report context capacity, remaining time, and the spend budget above the
-ending reserve at 100%, 50%, 25%, and 12.5% of each warning threshold. A request
-that crosses several steps of one kind receives a single notice for that kind.
-Simultaneous kinds share one append-only user message. A context cut resets
-the context-capacity steps. Lifecycle notices carry the displayed Board version
-and editable revisions. An actor approaching its deadline can hand off to a
-successor without saving or quitting. An accepted orderly stop carries its
-control ID and requires a finish claim. See the contract's
-[request-stability rules](../../docs/contracts/player-host.md#request-stability-and-tail-notices).
+Context-capacity notices step down as room decreases. A context cut resets
+those steps. Lifecycle notices include the current Board version and editable
+revisions. An accepted orderly stop carries its control ID and requires a
+finish claim.
 Every actor shares one system prompt and tool table. The ongoing user objective
-survives actor turnover; experiment quotas, final-actor policy and ending reserves
-stay in operator accounting. The adapter extracts `source_id` from the full MCP
+survives actor turnover; the supervisor owns finish-up and spending policy. The adapter extracts `source_id` from the full MCP
 operation record to label image omission markers. It sends the content defined
 by the [player result projection](../../docs/contracts/player-ports.md#mcp-projection-and-envelopes)
 to the model and keeps `structuredContent` in the trace.
@@ -139,7 +131,7 @@ projected body or private reasoning. Context projection events expose image
 omissions, and `context-cut` records cut decisions. Qualification must include
 actual continuation and apparent effects.
 
-## Reasoning and credentials
+## Reasoning and broker transport
 
 For nonreasoning models effort must be `off`. For reasoning models the selected
 Pi effort (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`) must have a
@@ -150,8 +142,16 @@ Direct Pi streaming sends the declared mapping without its simple-stream effort
 clamping. OpenRouter uses its maintained nested reasoning serializer as described
 below. Other reasoning formats need conformance evidence before support.
 
-Credentials come only from the explicitly named environment variable, resolved
-when preparing a provider call. The runner refuses `OPENAI_LOG`,
+Both capabilities must use the exact form
+`http://127.0.0.1:<port>/cap/<64 lowercase hex digits>`. The host posts the
+Pi-serialized request to the capability's `/chat/completions` endpoint
+(`/api/v1/chat/completions` for the frozen OpenRouter broker route),
+with `X-Enactive-Actor-Id` and `X-Enactive-Request-Id` on every attempt. The
+actor ID uses `actor-<positive decimal ordinal>` and the request ID matches its
+telemetry row. The broker owns upstream credentials, origin and routing. The host
+strips SDK authorization headers and disables redirects.
+
+The runner refuses `OPENAI_LOG`,
 `OPENAI_CUSTOM_HEADERS`, `OPENAI_ORG_ID`, or `OPENAI_PROJECT_ID` in its environment
 with `ambient-provider-configuration`: OpenAI SDK 7.19.0 reads these independently
 of Pi's scoped environment and they can enable raw logging or inject headers.
@@ -200,7 +200,7 @@ declared classes, recorded as `provider-retry.retry_class`, are:
   body takes precedence. HTML or non-JSON bodies are eligible, as is a refusal
   body that fails or exceeds 16 KiB while being read.
 - `pre-header-rejection`: a rejected fetch with no response headers. A request
-  timeout, cancellation or host deadline latches first and is never retried.
+  request timeout or cancellation latches first and is never retried.
 - `provider-403-failover`: HTTP 403 classified as `upstream-provider` after a
   bounded JSON read. A sanitized provider label attributes the refusal upstream.
   The retry resends the same declared endpoint order so an aggregator can route
@@ -228,7 +228,7 @@ declared classes, recorded as `provider-retry.retry_class`, are:
   end the request immediately.
   A usable cost in the player's first error event or bounded JSON refusal is
   recorded on that attempt. The SDK can end a stream before exposing a later
-  error event's usage. An attempt with no usable cost observed stays unpriced.
+  error event's usage. An attempt with no usable cost records null.
 - `in-flight-budget`: HTTP 402 only when its metadata has both
   `limit_source:openrouter_in_flight_budget` and `reason:in_flight_budget_exhausted`
   (OpenRouter's documented [transient hold](https://openrouter.ai/docs/api-reference/limits))
@@ -245,7 +245,7 @@ declared classes, recorded as `provider-retry.retry_class`, are:
   projected charge must leave the ending reserve intact.
   A computer stop, pending handoff or earlier computer input/observation without
   a confirmed completed operation receipt disables this recovery. Pending ending
-  control, cancellation and the original host deadline take precedence. The
+  control and cancellation take precedence. The
   custodian still fences native input immediately on permanent Pause, including
   during the driver's bounded final-report grace.
 
@@ -263,20 +263,19 @@ A logical request's attempts send the same serialized context. The pre-output
 classes share the original request timer across classification, backoff and
 response reading. An accepted orderly stop supersedes any unsent ordinary body
 or retry with a fresh logical request carrying the control.
-Every class stays within the original host and custody deadlines. The host honors
-valid server delays and the retry helper rejects delays over 60 seconds. Without
-a valid server delay, the host waits 75–100% of 1, 2 and 4 seconds in sequence.
-Cancellation interrupts backoff and bounded error reading. A refusal without
-usable cost records an unpriced attempt. See the
-[stream-start decision](../../docs/decisions/owner-decisions.md#player-stream-start-retry-and-diagnostics-1154).
-Before an ordinary player fetch, including a retry, reported spend, the bounds
-for unpriced and outstanding attempts, the finish reserve and the proposed
-player request bound must add up to less than the limit.
-At the reserve
-the host emits `spend-reserve-reached` once and waits up to two seconds for
-orderly stop. The hard spend limit, EOF, cancellation, and deadlines retain
-their settlement reasons. A clean expiry settles as `spend-reserve-timeout`.
-Only a body carrying the accepted control ID can use the finish reserve.
+The original request deadline covers retries. The helper rejects server delays
+over 60 seconds. Without a valid server delay, the host waits 75–100% of 1, 2
+and 4 seconds in sequence. Cancellation interrupts backoff and bounded error
+reading. [Stream-start retry decision](../../docs/decisions/owner-decisions.md#player-stream-start-retry-and-diagnostics-1154)
+
+The host checks `X-Enactive-Broker-Refusal` before classifying upstream errors.
+It emits `broker-refusal` with `code`, `message`, `request_id`, `actor_id`, `purpose`
+and `status`. Revocation stops the host immediately. A foreground
+`spend-reserve-reached` refusal settles that attempt and waits up to two seconds,
+bounded by the configured request timeout, for the driver's orderly-stop command.
+On receipt it sends a new logical request carrying the accepted control ID.
+Without control it settles with the broker code. Reflection refuses its own
+attempt without consuming a foreground finish-up request.
 
 ## MCP tools and control
 
@@ -326,7 +325,7 @@ cleanup share the host budget. SIGINT/SIGTERM use the same abort and closure pat
 ## Telemetry and accounting
 
 Events carry UTC `wall_time`, host-relative `monotonic_ms`, request IDs and tool
-call IDs where applicable. Telemetry version 14 retains request text/UTF-8 counts,
+call IDs where applicable. Telemetry version 15 retains request text/UTF-8 counts,
 image/decoded-byte counts, message count, complete serialized payload byte count,
 model/provider and logical request ID. `request-start.payload_sha256` hashes the
 **exact** serialized Fetch `init.body`. No raw request payload, prompt, history,
@@ -358,22 +357,22 @@ with `usage_available:false`; a reported complete input/output count enables
 normalized usage. Its `usage.cost` is Pi's estimate from the route's configured rates,
 which `cost_source:"configured-rates"` says; Pi discards any cost the provider reports.
 
-### The dollar limit
+### Reported cost
 
-The adapter reads the raw stream usage records to apply the [reported-cost and spend rules](../../docs/contracts/player-host.md#spend).
-It converts each parsed JSON number to its shortest round-trippable decimal and
-uses scaled `BigInt` values for sums and comparisons. Telemetry writes plain
-decimal text without trailing fractional zeros, with `"0"` for zero.
-Player and reflection attempts share the same request sequence and carry
-`purpose` on start and completion. Settlement counts all attempts in `requests`
-and foreground attempts in `player_requests`.
+Each attempt records `reported_cost_usd` as canonical decimal text or null.
+The grammar is `^(?:0|[1-9][0-9]*)(?:\.[0-9]*[1-9])?$` with full-string matching.
+The cumulative reported `spent_usd` is an exact decimal sum using scaled
+`BigInt` units. Missing cost does not prevent the host from using a successful
+response. Player and reflection share the request sequence and report `purpose`
+on start and completion. Settlement counts all attempts in `requests` and
+foreground attempts in `player_requests`.
 
 HTTP refusal status is retained before SDK rejection. `tool-result`
 text and structured data retain operation/source joins, with image references in
 place of bytes. `tool-refused`, `abort` and `settled` retain refusal and failure outcomes. A pre-output refusal records its
 `http_status` (null before headers). A stalled stream records its parsed progress
 and aborted stop reason. Each attempt counts its own observed provider charge
-or remains explicitly unpriced. Backoff aborts and excessive-delay refusals do not duplicate that first
+or records a null cost. Backoff aborts and excessive-delay refusals do not duplicate that first
 receipt. `provider-retry` marks eligibility with its `retry_class` and the
 configured delay ceiling, then each retry-attempt start with the preceding request ID; monotonic intervals expose actual waiting without
 inventing the SDK's planned delay. Internal blocked provider attempts create no
@@ -383,7 +382,7 @@ physical paint timestamps are unavailable and declared at `host-start`.
 Player `abort` and `response-complete` events also snapshot constant-size `response_progress`
 metadata for the last observed HTTP attempt, or null before any attempt. Its
 `request_id` and `scope` distinguish the current attempt from a completed attempt
-retained during tool work, backoff or a spend-limit refusal. Counters reset at
+retained during tool work or backoff. Counters reset at
 each actual fetch, including a retry; later traffic cannot mutate an emitted
 snapshot. `body_bytes`/`body_chunks` count Fetch response-body data observed by the
 existing stream transform, not compressed wire bytes or physical network arrival.
@@ -404,7 +403,7 @@ progress neither extends the active request deadline nor authorizes tool input.
 The bounded timeout recovery requires observed assistant output before the deadline. Its observation overhead belongs in subsequent
 live measurements.
 
-Telemetry version 14 preserves first/last/max consecutive gaps for body chunks, parsed
+Telemetry version 15 preserves first/last/max consecutive gaps for body chunks, parsed
 provider events and nonempty reasoning/content/tool-argument fragments. Missing
 first/last values stay null; max gaps exclude silence after the last fragment.
 `provider-payload-ready`, `request-fetch-start`, projection/inspection timings
@@ -442,16 +441,18 @@ to analyze traces; future telemetry versions are not silently interpreted.
 
 ## Knowledge delivery
 
-The required `--delivered-knowledge` file is `delivered-knowledge/5`; it has no
+Sighting order compares `[session_ordinal, actor_ordinal, op_seq]` numerically.
+Every component must be a positive safe integer written as an integer literal.
+The required `--delivered-knowledge` file is `delivered-knowledge/6`; it has no
 text-size cap. `validateKnowledge` accepts only its closed forms (articles,
 facts, `frame_clocks`, `history`, the eligible archive and aliased `sN` sessions, as the
 [player host contract](../../docs/contracts/player-host.md#delivered-knowledge-and-player-working-state-agenda)
 defines them) and refuses every other file. That includes a file whose revisions are
 out of order, or whose derived fields (`cited_by_articles`, `backlinks`, `shadowed_by`,
 `contradicted_by`, `lifecycle_state` and an article's inherited flags) disagree with
-the links and citations they are derived from. It agrees with
-`harness/player/knowledge.py` on every file in `tests/fixtures/delivered-knowledge-5/`.
-`--finish-reserve-usd` is the frozen reserve from the package.
+the links and citations they are derived from. The CLI and live update reader
+use `parseDeliveredKnowledgeJson` to check the original integer tokens before
+accepting a delivery.
 
 The mission and tool prefix stays stable. Opening and cut briefings render the
 Memory Map, Strategic Board, protected World Situation and tactical leads, followed
@@ -509,6 +510,18 @@ represented in the new briefing or marker. Delivery telemetry records
 delivery failure, `refused` for rejected input, and `empty-suppressed` for
 version adoption with no player-facing changes. Host telemetry version is 14.
 
+## Private Operational Notes
+
+The driver can pass `--operational-notes` with `--inputs-manifest`. The
+`player-host-inputs/7` manifest carries `session`, `actor_id`,
+`operational_notes_sha256`, the driver's `files` hash map, and
+`knowledge_updates` (filename or null). The host checks the schema and
+actor/session binding plus the SHA-256 of the exact Notes bytes before parsing.
+Use null for the Notes digest if the manifest has no Notes file.
+`operational-notes/2` renders once per request as a dedicated, non-authoritative
+user message with observable conditions. It survives context cuts and stays
+out of `prompt.txt` and host telemetry.
+
 ## Strategic Board
 
 `--working-state` reads canonical `player-working-state/1` UTF-8 JSON up to
@@ -516,6 +529,13 @@ version adoption with no player-facing changes. Host telemetry version is 14.
 final artifact. The host stages a candidate privately and writes the accepted
 handoff or finish atomically at mode 0600. The accepted summary becomes the
 Board situation.
+
+Each mutation writes a file `working-state-commits/v<ordinal>.json` in the
+session directory. The record contains `session`, `actor`, `ordinal`,
+`parent_sha256`, `cause`, `request_id`, `tool_call_id`, `state_sha256` and
+`state`. The file and commit directory are fsynced before acknowledgement.
+`working-state-commit` and `settled.board_tip` carry `commit_sha256`, `ordinal`
+and `state_sha256`; a confirmation without a mutation reuses the tip.
 
 The player confirms or edits the visible Board at `player_handoff` or
 `player_finish`. Each edit names the displayed version and the touched node
@@ -536,9 +556,8 @@ declarations in order and preserves the message prefix, filtering out historical
 knowledge reads. It sets `tool_choice: "none"` and omits `response_format`. The
 host discards responses containing tool calls or invalid batches. Pending cut,
 decision interval and degraded premise triggers coalesce.
-The host checks touched revisions atomically, reserves its cost against both the
-reflection cap and shared budget, and preserves budget for the next foreground
-request and ending reserve. Reflection has no tool execution and no retry.
+The host checks touched revisions atomically. Reflection uses its own scoped
+broker capability and has no tool execution or retry.
 Foreground play and cuts proceed while the fork runs. Lifecycle calls and
 wrap-up signals fence reflection, and every attempted fork records its final
-charge or unpriced outcome before settlement.
+reported cost or null before settlement.

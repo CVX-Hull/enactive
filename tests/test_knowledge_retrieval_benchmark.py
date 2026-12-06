@@ -11,7 +11,7 @@ import pytest
 from tools import curator_history_recount as recount
 from tools import knowledge_retrieval_benchmark as bench
 
-SEEN = {'session': 's', 'actor': '001', 'step': 1, 'order': [1, '001', 1]}
+SEEN = {'session': 's', 'actor': 'actor-1', 'step': 1, 'order': [1, 1, 1]}
 
 
 def delivered(articles: list[dict], facts: list[dict]) -> dict:
@@ -65,6 +65,7 @@ def test_sealed_v3_projection_preserves_the_frozen_statement_mapping_and_conditi
     snapshot['schema'] = 'delivered-knowledge/3'
     del snapshot['frame_clocks']
     for f, kind in zip(snapshot['facts'], kinds):
+        f['seen'] = dict(f['seen'], actor='010', order=[1, '010', 1])
         del f['statement_kind']
         f.update(claim_kind=kind, evidence_basis='observed', condition_unverified=True)
     snapshot['facts'][0].update(
@@ -74,10 +75,15 @@ def test_sealed_v3_projection_preserves_the_frozen_statement_mapping_and_conditi
     snapshot['facts'][1]['when'] = {'note': '  ', 'requires': {}}
     original = json.loads(json.dumps(snapshot))
 
-    projected = bench._project_v3_to_current(snapshot)
-    knowledge = bench.production.Knowledge.from_dict(projected)
+    from harness.historical.benchmark_knowledge import DOCUMENT, project_delivered_v3
+    derived = project_delivered_v3(snapshot)
+    projected, knowledge = derived.document, derived.knowledge()
     assert snapshot == original
-    assert projected['schema'] == 'delivered-knowledge/5' and projected['frame_clocks'] == {}
+    # Every invented field is named apart from what the sealed record says.
+    assert derived.source_schema == 'delivered-knowledge/3'
+    assert derived.synthesized == {DOCUMENT: ('schema', 'frame_clocks', 'archive'), 'instance-state': ('state_key',)}
+    assert all(row['seen']['order'] == [1, 10, 1] for row in projected['facts'])
+    assert projected['schema'] == 'delivered-knowledge/6' and projected['frame_clocks'] == {}
     assert [f['statement_kind'] for f in knowledge.records] == [
         'state', 'observation', 'observation', 'observation', 'inference',
     ]
@@ -85,6 +91,39 @@ def test_sealed_v3_projection_preserves_the_frozen_statement_mapping_and_conditi
     assert state['state_key'] == 'legacy-key-instance-state' and state['when'] == 'While the latch is open.'
     assert all('state_key' not in f and 'when' not in f for f in unkeyed)
     assert all(not {'claim_kind', 'evidence_basis', 'condition_unverified'}.intersection(f) for f in knowledge.records)
+
+
+def test_old_shapes_are_projected_only_in_the_historical_reader_and_the_sealed_records_stay_apart(corpus):
+    """Pass 4 #11: the benchmark tools stamp no old shape as the current schema; the historical projection does, never
+    mutating its input, and names each synthesized field in the derived record."""
+    from harness.historical import benchmark_knowledge as historical
+    for tool in ('tools/knowledge_retrieval_benchmark.py', 'tools/player_host_replay_benchmark.py'):
+        text = (Path(__file__).resolve().parents[1] / tool).read_text()
+        assert 'schema=production.SCHEMA' not in text and 'schema=SCHEMA' not in text, tool
+        assert 'LEGACY_CLAIM_KINDS' not in text and '_integer_orders' not in text, tool
+    value = delivered([article('a', 'A', 'Lead.', [('Claim.', ['f'])])],
+                      [fact('f', 'F', 'Fact text.', 'world_observation'), fact('g', 'G', 'Other.')])
+    original = json.loads(json.dumps(value))
+    derived, records = historical.project_delivered_v2(value)
+    assert value == original and records == value['articles'] + value['facts']      # the sealed records, unchanged
+    assert derived.source_schema == 'delivered-knowledge/2' and derived.document['schema'] == bench.production.SCHEMA
+    assert set(derived.synthesized['f']) >= {'statement_kind', 'citation_source_ids', 'state_key', 'scope'}
+    assert 'state_key' not in derived.synthesized['g'] and 'revision' in derived.synthesized['a']
+    assert corpus.records[0] is not corpus.knowledge.records[0] and 'scope' not in corpus.records[0]
+    with pytest.raises(ValueError, match='delivered-knowledge/2'):
+        historical.project_delivered_v2(dict(value, schema='delivered-knowledge/3'))
+    with pytest.raises(ValueError, match='delivered-knowledge/3'):
+        historical.project_delivered_v3(dict(value, schema='delivered-knowledge/2'))
+    sealed_v4 = dict(bench.production.empty(), schema='delivered-knowledge/4',
+                     history={'replaced': {'x': {'by': ['b', 'a'], 'reason': 'corrected'}}, 'ended': [], 'retracted': []},
+                     facts=[dict(seen=dict(order=[1, '002', 3]))])
+    before = json.loads(json.dumps(sealed_v4))
+    projected = historical.project_delivered_v4(sealed_v4)
+    assert sealed_v4 == before and projected.document['facts'][0]['seen']['order'] == [1, 2, 3]
+    assert projected.document['history']['replaced']['x'] == {'by': ['a', 'b'], 'reason': 'corrected', 'premise': 'stale'}
+    assert projected.synthesized == {historical.DOCUMENT: ('schema', 'archive')}
+    with pytest.raises(ValueError, match='delivered-knowledge/4'):
+        historical.project_delivered_v4(dict(sealed_v4, schema=bench.production.SCHEMA))
 
 
 def test_an_isolated_record_takes_no_seed_slot(corpus, monkeypatch):

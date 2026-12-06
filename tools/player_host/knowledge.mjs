@@ -11,7 +11,7 @@ export function versionNumber(version) {
   return match && safeNatural(Number(match[1])) ? Number(match[1]) : null;
 }
 
-// The closed `delivered-knowledge/5` forms.
+// The closed `delivered-knowledge/6` forms.
 // `harness/player/knowledge.py` accepts and refuses exactly the same files; both suites load the shared fixtures in
 // tests/fixtures/delivered-knowledge-5/.
 const ID = /^[a-z0-9][a-z0-9-]{0,63}(?![\s\S])/, REVISION = /^[a-z0-9][a-z0-9-]{0,63}@v(0|[1-9][0-9]*)(?![\s\S])/;
@@ -50,6 +50,7 @@ const strings = (value, member) => Array.isArray(value) && value.every(item => t
 const validCoverage = value => value === null || (exactly(value, ['schema','session','actor','last_step'])
   && value.schema === 'curator-coverage/2' && matches(ALIAS, value.session) && (value.actor === null || nonblank(value.actor))
   && (value.last_step === null || safeNatural(value.last_step)));
+const positiveSafeInteger = value => Number.isSafeInteger(value) && value >= 1;
 const validPosition = value => {
   if (!exactly(value, ['session','actor','step','order'], ['clock_label','prior_clock'])) return false;
   if (Object.hasOwn(value, 'clock_label') && Object.hasOwn(value, 'prior_clock')) return false;
@@ -57,7 +58,7 @@ const validPosition = value => {
   if (Object.hasOwn(value, 'prior_clock') && !validPriorClock(value.prior_clock)) return false;
   return matches(ALIAS, value.session) && nonblank(value.actor) && safeNatural(value.step)
     && Array.isArray(value.order) && value.order.length === 3
-    && safeNatural(value.order[0]) && typeof value.order[1] === 'string' && value.order[1].isWellFormed() && safeNatural(value.order[2]);
+    && value.order.every(positiveSafeInteger);
 };
 const validFrameClocks = (value, citedSources) => record(value)
   && Object.entries(value).every(([frameId, label]) => SOURCE.test(frameId) && validClockLabel(label)
@@ -273,7 +274,7 @@ function validArchive({records}, version, articles, facts, revisions, keys, sour
 
 export function validateKnowledge(value) {
   const invalid = () => { throw new Error('invalid-delivered-knowledge'); };
-  if (!exactly(value, TOP_FIELDS) || value.schema !== 'delivered-knowledge/5' || !Array.isArray(value.articles)
+  if (!exactly(value, TOP_FIELDS) || value.schema !== 'delivered-knowledge/6' || !Array.isArray(value.articles)
       || !Array.isArray(value.facts) || !record(value.frame_clocks)
       || !exactly(value.archive, ['records']) || !Array.isArray(value.archive.records)
       || !exactly(value.history, ['replaced','ended','retracted'])
@@ -313,11 +314,30 @@ export function validateKnowledge(value) {
   return value;
 }
 
+// The reviver exposes each original primitive token, including digits lost by rounding.
+export function parseDeliveredKnowledgeJson(rawText) {
+  const arrayTokens = new WeakMap();
+  const value = JSON.parse(rawText, function (key, parsed, context) {
+    if (Array.isArray(this) && typeof parsed === 'number') {
+      if (!arrayTokens.has(this)) arrayTokens.set(this, new Map());
+      arrayTokens.get(this).set(key, context.source);
+    }
+    if (key === 'order' && (!Array.isArray(parsed) || parsed.length !== 3 ||
+        !parsed.every((number, index) => positiveSafeInteger(number)
+          && /^[1-9][0-9]*$/.test(arrayTokens.get(parsed)?.get(String(index)) ?? '')))) {
+      throw new Error('invalid-delivered-knowledge: sighting order requires three positive safe integer literals');
+    }
+    return parsed;
+  });
+  return validateKnowledge(value);
+}
+
+export function compareSightingOrder(a, b) {
+  return a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+}
+
 const codepointOrder = (a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b));
-const historyOrder = (a, b) => {
-  const [as, aa, ap] = a.observed.order, [bs, ba, bp] = b.observed.order;
-  return bs - as || codepointOrder(ba, aa) || bp - ap || codepointOrder(a.id, b.id);
-};
+const historyOrder = (a, b) => compareSightingOrder(b.observed.order, a.observed.order) || codepointOrder(a.id, b.id);
 const historyTokens = text => tokenTerms([...text].map(character => character === '\u0131'
   ? character : /\p{Script=Cherokee}/u.test(character) ? character.toUpperCase()
     : character.toUpperCase().toLowerCase().replaceAll('ß', 'ss')).join(''));
@@ -475,7 +495,8 @@ export function coverageEntry(line) {
       || value.schema !== 'coverage-update-entry/1' || !hex(value.session, 32)
       || typeof value.restored !== 'boolean') return null;
   const valid = value.restored ? value.actor_id === null && value.operation_id === null && value.version === null
-    : hex(value.actor_id, 32) && hex(value.operation_id, 32) && versionNumber(value.version) >= 1;
+    : typeof value.actor_id === 'string' && /^actor-[1-9][0-9]*$/.test(value.actor_id)
+      && Number.isSafeInteger(Number(value.actor_id.slice(6))) && hex(value.operation_id, 32) && versionNumber(value.version) >= 1;
   return valid ? value : null;
 }
 
@@ -543,9 +564,7 @@ export function reflectionKnowledgeIndex(knowledge) {
   return {version:knowledge.version, facts, replacements};
 }
 
-const newestFirst = (a, b) => b.order[0] - a.order[0]
-  || (b.order[1] < a.order[1] ? -1 : b.order[1] > a.order[1] ? 1 : 0)
-  || b.order[2] - a.order[2] || a.at - b.at;
+const newestFirst = (a, b) => compareSightingOrder(b.order, a.order) || a.at - b.at;
 
 // World-binding stays solely on `scope.world` (#1022).
 const tiered = entries => entries.map((item, at) => ({item, at, order:(item.last_confirmed ?? item.seen).order,

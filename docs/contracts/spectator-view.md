@@ -42,8 +42,8 @@ connection, timeout, unlisted viewer status or unavailable forwarding slot retur
   It can also pass completed current run directories, labelled curator draft directories, result and session files,
   and the configured runner's status file.
 - A launch failure or exit leaves the run running. The supervisor stops the viewer at
-  the end and records its port in `campaign-watch-start/4` and its child entry in
-  `campaign-watch-terminal/4`.
+  the end and records its port in `campaign-watch-start/5` and its child entry in
+  `campaign-watch-terminal/5`.
 - The viewer evaluates the live run incrementally and writes only its `live` evaluation store.
 
 - **View request rules:**
@@ -60,10 +60,10 @@ connection, timeout, unlisted viewer status or unavailable forwarding slot retur
 <a id="spectator-view-api-spectator-view5"></a>
 <a id="spectator-view-api-spectator-view6"></a>
 
-## Spectator view API (`spectator-view/7`)
+## Spectator view API (`spectator-view/8`)
 
 All viewer routes are read-only and use `GET`. Every JSON response from the viewer
-under `/api/view/*`, including errors, carries `"schema": "spectator-view/7"`. The frame
+under `/api/view/*`, including errors, carries `"schema": "spectator-view/8"`. The frame
 route returns PNG on success. The 4 MiB cap applies to both formats. Use the session ID
 for `<run>`. Paginated lists accept `after` and `limit` (1–500).
 
@@ -82,7 +82,8 @@ use the viewer JSON error envelope and the viewer's `no-store` and
 | `/api/view/run/<run>/working-state` | [Verified Strategic Board snapshots](#strategic-board-snapshots) in lifecycle order and differences between persisted versions |
 | `/api/view/run/<run>/working-state/events?after=&limit=` | Paginated commits and reflection outcomes and diagnostics in actor and trace order |
 | `/api/view/run/<run>/delivered-knowledge?version=&q=&scope=&kind=&needs_review=&after=&limit=` | The [knowledge versions exported for the player](#delivered-knowledge) and one version's articles and facts |
-| `/api/view/run/<run>/steps?after=&limit=` | Steps: `seq`, `decision`, `wall`, `kind`, `mode`, `game_time`, `source_id`, `frame_changed`, `dollars`, `keys` |
+| `/api/view/run/<run>/steps?after=&before=&source=&limit=` | Steps: `seq`, `decision`, `wall`, `kind`, `mode`, `game_time`, `source_id`, `frame_changed`, `dollars`, `keys`, `frame_availability`; the page also states the record's extent (`first_seq`, `last_seq`, `total`, kept in the record's metadata, never counted per page), `previous` and `amended_through`, all read in one read transaction of the record |
+| `/api/view/run/<run>/frame-amendments?after=&limit=` | Steps whose frame an eviction amended after amendment `after`, with `next` and `amended_through`, read in one read transaction of the record. Watch brings a step page whose `amended_through` is older than the amendments it has applied up to them before showing it, so an evicted frame never reads as retained again |
 | `/api/view/run/<run>/frame/<source_id>` | The [verified original PNG](#recorded-frames) (`image/png`) |
 | `/api/view/run/<run>/tools` | Per-tool aggregates (calls, p50 and p95 latency, refused, errors, result bytes) and transitions `[from, to, n]` |
 | `/api/view/run/<run>/calls?tool=&status=&after=&limit=` | Tool-call rows, each with the step it produced (and its frame) where one exists |
@@ -95,7 +96,7 @@ use the viewer JSON error envelope and the viewer's `no-store` and
 | `/api/view/compare?group=arm\|start&runs=` | Per group: n, deaths, censored, Kaplan–Meier with Greenwood bounds, median or `not_reached`, restricted mean to the stated horizon with a bootstrap interval, excluded runs, version facts |
 | `/api/view/explore?arm=&start=&outcome=&metric=` | Cohort rows; the metric's n, median, IQR and bootstrap interval for the median (n ≥ 5); the 12 decisions before each death |
 | `/api/view/run/<run>/curator` | [Runner status](#curator-runner-status), spend, compact sessions, Sleep consolidation summary and run-filtered gate verdicts and drafts |
-| `/api/view/run/<run>/curator/session/<session_id>` | [Bounded session detail](#run-curator-sessions) and proxy ledger rows |
+| `/api/view/run/<run>/curator/session/<session_id>` | [Bounded session detail](#run-curator-sessions) from its session summary |
 | `/api/view/archive/containers?after=&limit=`, `/api/view/archive/containers/<container_id>` | The [container inventory](#archive) and one manifest |
 | `/api/view/archive/episodes` | The [tracked forgetting episodes](#archive) with anchors resolved against recorded runs |
 | `/api/view/curator-sources/draft-sources?after=&limit=` | Configured draft source labels |
@@ -176,6 +177,22 @@ computed on the surviving list. Successor `actor-opening` snapshots carry the pr
 counts commits that are `absent` or `rejected` and whose digest no verified snapshot
 carries, or is null without a trace.
 
+The route reads one page: actors by ordinal (`actor_after`, `actor_limit`; by default
+the newest 64) and the commits of those actors in recorded order (`commit_after`,
+`commit_limit`; by default the newest 24), with `actors` and `commits` stating
+`previous` and `next` cursors. `actors` also states `total`, `shown` and `omitted`, the
+earlier actors the page leaves out; their commits precede every shown one, so a page
+can omit no commit of its own while earlier Boards exist. `before_wall` selects the page
+ending at the last actor active at or before that wall clock and includes only commits of
+those actors recorded at or before it. Watch can read the verified Board at its playhead
+even if the active actor has yet to record a commit.
+Watch reads that page whenever the Board it needs may precede the newest page: commits
+were omitted, or no loaded snapshot with a `wall_time` is at or before the wanted wall
+while earlier actors were left out or any loaded snapshot is timed (untimed opening
+snapshots place nothing in time). The commit index is built once per host projection,
+and a page selects its commits from it without sorting the run's history. An invalid
+cursor or wall is `400`.
+
 The full event history uses offset paging and exposes `items`, `next` and
 `total`. A reflection outcome or diagnostic keeps its own event row. When
 recorded, the viewer joins the allowlisted `rejection_code`, `reason`,
@@ -247,14 +264,16 @@ the same limits and may not itself be a symlink; its directories are the operato
   publication in the run's versions ledger, including baseline `v0`, or null.
 
 `curator_spend` sums the live curator sessions under `curator-runner/sessions/*/*` and is
-`null` without a session directory. It uses the curator proxy's accounting. A charge can be the
-reservation where actual cost is unknown. For each session it uses
-`spent_snapshot_usd` from a valid `curator-proxy-close/1` closure, falling back to
-the charged ledger rows and then the session summary's `cost_usd`. Without a
-valid closure, the unsettled count is the greater of the summary's count and the
-number of ledger rows without a charge. `spent_usd` is null when there are no
-recorded amounts. `spend_complete` requires all sessions settled, no unsettled
-requests and a readable inventory.
+`null` without a session directory. Each session's amount is the
+`host_reported_cost_usd` of the `summary.json` the curator host writes when the session
+ends (`tools/curator_host/runtime.py`): the reported cost of its completed requests. A
+summary that started no request (`requests` is `0`) is a measured zero. A session is
+settled when its amount is known, the summary explicitly records `host_cost_complete: true`,
+and the host recorded its end (`host_end`) or started no request. A session without a
+readable summary is unsettled and unpriced. No other
+session file is read; the retired proxy close, start and ledger files are ignored.
+`spent_usd` is null when there are no recorded amounts. `spend_complete` requires all
+sessions settled and a readable inventory.
 `ingestion_usd` covers recorded `admission` sessions. `hygiene_usd`
 covers recorded `hygiene` sessions. `hygiene_share` divides the hygiene subtotal by recorded spend only when
 `spend_complete` is true and every session and hygiene pass is priced (otherwise
@@ -267,25 +286,31 @@ flex deferrals (or `null` when none are recorded), with `deferrals_complete` sta
 whether every session reported a count.
 
 `sleep_consolidation` is what one operator-configured
-[Sleep consolidation receipt](curator.md#sleep-consolidation-sleep-consolidation1) states.
+[Sleep consolidation receipt](curator.md#sleep-consolidation-sleep-consolidation2) states.
 Sleep runs after a closed non-overlapping Wake range ends and writes outside its run
 packages, so the viewer reads only the file that `--sleep-consolidation FILE`
 (`FrameSources.sleep_consolidation`) names, and looks in no other directory. Retired
 `curator-boundary-grooming/2` receipts are rejected as `unsupported`. The receipt is
-shown only when the run's session ID appears in `wake_range.sessions`. `source_status`
+shown only when the run's session ID equals `wake_segment.session`. `source_status`
 is `not_configured`, `available`, `other_run`, or why the file cannot be used
-(`missing`, `unreadable`, `too_large`, `empty`, `malformed` or `unsupported`). Only
-`available` carries bounded `sleep_id`, `disposition` (`published`, `abstained`,
-`rejected`, `failed`), `reason`, closed `wake_range` identity, `provenance` digests
-(including `frozen_manifest_unchanged`), `tokens` (separate Wake foreground, reflection
-and curator totals with independent completeness flags `wake_usage_complete`,
-`wake_reflection_usage_complete` and `wake_curator_usage_complete`, Sleep
-attempt/retry/rejection totals, `sleep_usage_complete` and `RSI Tax`), offline
-`wake_error_density` (with `compaction_trigger_fired` suppressed
-whenever `complete` is false), and `spend` settlement state (`authorization_id`,
-`reservation_key`, `lane: "sleep"`, `settlement_state`, `spent_usd`, `spend_complete`).
-No filesystem path from the receipt is served, and ADR 008 read-only isolation and the
-4 MiB response cap apply.
+(`missing`, `unreadable`, `too_large`, `empty`, `malformed` or `unsupported`). The
+object always has the same fields: `source_status`, `sleep_id`, `disposition`,
+`reason`, `wake_segment`, `notes`, `pinned_inputs_sha256`, `tokens`, `started_wall`
+and `ended_wall`; every field but `source_status` is null unless it is `available`.
+When `available`, `disposition` is `published`, `abstained`, `rejected` or `failed`,
+`reason` is a bounded identifier or null, and `wake_segment` is the closed segment
+`{segment_id, session, op_seq_range, attempt_range}` (inclusive ranges; the attempt
+range may be empty). `notes` is `{base_sha256, cursor_before, published_sha256}`, and
+`pinned_inputs_sha256` is a digest or null. `tokens` holds the Wake foreground count
+`wake_foreground_tokens` with its flag `wake_usage_complete`, the Sleep counts
+`sleep_tokens`, `sleep_attempts`, `sleep_retries` and `sleep_rejections` with their
+flag `sleep_usage_complete`, and the RSI Tax bound `rsi_tax_budget_tokens` and
+`rsi_tax_limit_ratio`. `started_wall` and `ended_wall` are wall clocks, the end not
+before the start. A receipt refused before Sleep began (its launch claim was superseded
+or fenced) is `rejected` with a null `sleep_id`, null `tokens` and a null
+`notes.cursor_before`; every other receipt carries all three. A receipt that breaks
+any of these rules is `unsupported`. No filesystem path from the receipt is served,
+and ADR 008 read-only isolation and the 4 MiB response cap apply.
 
 ### Story feed
 
@@ -433,7 +458,8 @@ session. A new undecoded capture, scrubbing, holding, or leaving the live view
 brings the control frame back. Pause targets the live control session.
 
 The spend figures distinguish player and reflection (reported charges), live
-curator and Sleep consolidation (ledger/proxy-accounted).
+curator (host-reported session cost) and Sleep consolidation (not itemized; charged to the
+shared envelope).
 Diagnostics labels the combined host figure **Player + reflection** when a run
 sends reflection requests. It shows the player and reflection priced subtotals,
 unpriced counts and cache shares separately, and a Purpose column on the
@@ -451,7 +477,7 @@ native captures and Pause. See the [recorded viewer procedure](../operations/sta
 
 ### Recorded custodian receipt
 
-`custodian_receipt` projects the current `campaign-receipt/8` when the
+`custodian_receipt` projects the current `campaign-receipt/9` when the
 catalogued directory's current manifest and receipt agree with the summary's session
 and source commit. A missing, unreadable, unsupported or mismatched source yields
 `null`. The projection contains `outcome` (the custodian's disposition) and the
@@ -488,8 +514,8 @@ request ID; hints and finish claims remain actor-wide. An unknown actor/request 
 - `snapshot_status` is `verified`, `unavailable`, `hash_unavailable` or
   `hash_mismatch`. Entries are served only after the actor's version-matched
   `frozen.json` names this actor/session and its `delivered-knowledge.json` digest
-  matches. Current `campaign-run/16` uses `player-host-inputs/6` with
-  `delivered-knowledge/5`.
+  matches. Current `campaign-run/17` uses `player-host-inputs/7` with
+  `delivered-knowledge/6`.
   Missing/mismatched bytes are never presented as the frozen contents.
   The snapshot is the version the actor started with, never one adopted during play.
   Typed snapshots expose only public article/fact fields (including
@@ -567,7 +593,7 @@ returns that label, `source_status`, `snapshot`, `items`, `total`, `next` and `l
   `status`, `base_version`, `restored_from`, `version`, `submission`, `session` and
   bounded `diagnostics`. When the gate records draft IDs, `from_drafts` lists the first
   100 in recorded order and `from_drafts_omitted` counts any excess. The same fields
-  appear on session verdict rows. Only the exact [`curator-gate/2`](curator.md#gate-result-curator-gate2)
+  appear on session verdict rows. Only the exact [`curator-gate/3`](curator.md#gate-result-curator-gate3)
   shape and its operation, status and null conventions are accepted, with no alias or
   historical converter.
 - Text, identifiers and lists use the existing bounded omission conventions. An overlong
@@ -595,7 +621,7 @@ operator-supplied aliases, with the same label, bounded regular-file read, pagin
 source status and snapshot rules as recorded results. JSON does not require a final
 newline. A source change requires a fresh snapshot; no receipt is associated with a
 run or a separate result journal. The reader accepts the current close-out object,
-terminal curator-session `container-manifest/1` and current `curator-gate/2` results;
+terminal curator-session `container-manifest/1` and current `curator-gate/3` results;
 unsupported metadata and records yield no partial projection.
 Required close-out lifecycle fields and prepared-session metadata must be present;
 the producer's minimal preparation-abort receipt remains valid. Restricted windows
@@ -662,7 +688,7 @@ The reader returns `source_status` (`available`, `not_configured`, `other_run`, 
 `unreadable`, `too_large`, `empty`, `malformed` or `unsupported`), `snapshot`
 (`sha256` and `bytes` when available), `read_wall` and `status`. When the file
 is unavailable, `status` is null. For a readable status, `status_schema` identifies
-the producer format. Current files use [`curator-runner-status/2`](curator.md#live-runner-status);
+the producer format. Current files use [`curator-runner-status/3`](curator.md#live-runner-status);
 older status schemas are rejected as `unsupported`.
 
 The projection includes the runner's session, state and timestamps, settings,
@@ -684,17 +710,17 @@ The projection withholds path-like or overlong identifiers and gives
 ### Run curator sessions
 
 The viewer stat-caches compact rows for the selected run's
-`curator-runner/sessions/<group>/<label>/` files. The curator response returns up to
+`curator-runner/sessions/<group>/<label>/summary.json` files. The curator response returns up to
 500 recent rows in `sessions`, with `sessions_omitted`, `spend` and `sleep_consolidation`
 (including `stale_records` when recorded). Compact rows give the stable `<group>:<label>` `key`, `summary_present`
-(whether a readable, nonempty `summary.json` object is present, independent of proxy settlement),
-recorded session kind, coverage window, spend and settlement, `requested_service_tier`,
-`applied_service_tiers`, nullable `escalation_reason`, deferrals, verdict counts
-and draft counts. `flex_deferred` identifies a terminal capacity
+(whether a readable, nonempty `summary.json` object is present),
+recorded session kind, coverage window, `cost_usd` and `settled` (as
+[`curator_spend`](#trace-and-spend-sources) defines them), `requested_service_tier`,
+`applied_service_tiers`, nullable `escalation_reason`, deferrals, the summary's HTTP
+`model_status`, verdict counts and draft counts. `flex_deferred` identifies a terminal capacity
 deferral with no published or unknown verdict. When a session summary omits its
 kind, the generated window and hygiene labels identify those session kinds.
-When HTTP statuses are absent from the summary, the compact row uses the
-distinct HTTP statuses in the proxy ledger. The viewer withholds host paths.
+The viewer withholds host paths.
 
 `gate_verdicts` selects configured `gate.jsonl` rows whose `session` belongs to
 this run. `drafts` selects drafts associated with those same session IDs through
@@ -709,22 +735,13 @@ The full configured lineage sources are available at `/api/view/curator-sources/
 `GET /api/view/run/<run>/curator/session/<session_id>` accepts the recorded session
 ID, `<group>:<label>` or a session label within the run. It returns `session` with
 bounded tokens, tool calls, sandbox disposition, errors, refusals, verdicts, draft
-events, proxy accounting and the same tier and escalation fields as the list.
+events, the spend broker's recorded `broker_refusals` codes and the same tier and
+escalation fields as the list, all from that session's `summary.json`.
 The drawer shows recorded draft identifiers and
-links published verdict versions to Memory. Proxy accounting uses the recorded
-closure fields and fills missing row count and charged subtotal from the ledger.
-`session.proxy.http_responses` counts HTTP responses by status across the ledger,
-including rows outside the detail limit. `session.response_errors` contains classified
-structured errors from the session summary. `ledger` projects allowlisted rows from complete
-lines of `proxy-ledger.jsonl` with timings, recorded model and tiers, status,
-reservation, charge, refusal and usage. The drawer marks a recorded HTTP 200
-`provider_refused` row as a released reservation. Model slugs may include a provider
-namespace. Per-request latency appears only if the ledger records it.
-`ledger[].response_error` contains
-the classified `code` and `type` when recorded, including stream errors within
-an HTTP 200 response. Both classifications withhold the response body and
-error message. `ledger_total` and `ledger_omitted` count the rows and those left
-out. Host paths are withheld in both projections.
+links published verdict versions to Memory. `session.response_errors` contains the
+classified `code` and `type` of structured errors in the session summary, including
+stream errors within an HTTP 200 response; the classification withholds the response
+body and error message. Host paths are withheld.
 
 <a id="spectator-frame-spectator-frame1"></a>
 
@@ -733,7 +750,7 @@ out. Host paths are withheld in both projections.
 The Archive page shows the tracked container inventory and forgetting probes.
 The container and probe roots default to `data/containers` and
 `data/evaluation/probes`. Tests can override them with `create_app(frame_sources=)`.
-The viewer's run routes read current `campaign-run/16` sessions. Explicit offline
+The viewer's run routes read current `campaign-run/17` sessions. Explicit offline
 tools use [the historical readers](measurement-tools.md#trace-projection) to inspect
 indexed sealed runs.
 
@@ -745,19 +762,21 @@ indexed sealed runs.
   manifest, index or repeated ID refuses the routes with `500 invalid_container` or
   `bad_data_file`; the inventory never lists a manifest that does not validate. Age is not
   reported, because a sealed manifest records no creation time.
-- **Episodes.** `lineages`, one per `data/evaluation/probes/*/episodes.json`
-  (`probe-episodes/1`, validated by `harness.evaluation.core.probes.episodes`).
+- **Episodes.** `lineages`, one per `data/evaluation/probe-episodes/*/episodes.json`
+  (`probe-episodes/2`, validated by `harness.evaluation.core.probes.episodes`), followed by
+  the sealed `probe-episodes/1` lineages the isolated historical reader
+  (`python -m harness.historical.probes --out FILE`) decoded into the file
+  `--sealed-episodes FILE` names. The viewer never decodes `/1` itself.
   - **Each lineage** has `lineage`, `study`, `note`, `source` and its `episodes`.
   - **Each episode** has `id`, `title`, `fact`, `record` (a memory record ID prefix or null)
     and `lost_at`. It also has `probe` (`boundary`, `failing`, `costly`, and `annotation`,
     which is `blinded` or `adjudicated`), and the anchors `observed`, `needed` and
     `acted_without` (null when not recorded).
-  - **Each anchor** has `chunk`, `run`, `actor` (the chunk's actor directory), `source_id`,
-    `available` and `reason`. Where a manifest describes the session it also has `actor_id`
-    and `container`, and it has `text` when the fact appears only in the actor's text.
-  - **`run`** is the catalog run name for the frame's session. An anchor without a frame
-    falls back to the chunk's run name. An anchor whose session is absent from the catalog
-    has `run` null.
+  - **Each anchor** has the recorded `run`, `actor`, `frame` and `text`, plus `source_id`
+    (the frame), `container` (the manifest describing the frame's session, or null),
+    `available`, `availability` (`retained`, `evicted` or `missing`) and `reason`.
+  - **`run`** is the catalog run name for the frame's session. An anchor without a frame,
+    or whose session is absent from the catalog, keeps its recorded run name.
   - **`available`** is true only when `/api/view/run/<run>/frame/<source_id>` would serve
     that frame now. Otherwise `reason` is one of:
     - `no_frame`;

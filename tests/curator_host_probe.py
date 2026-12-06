@@ -1,6 +1,6 @@
 """Run a real coding-agent host inside the curator sandbox against a mock provider ($0; #451).
 
-The host reaches only the model proxy, which forwards to a local stand-in that answers in the
+The host reaches only the spend broker, which forwards to a local stand-in that answers in the
 Messages streaming shape. It records which routes the host asked for, what it wrote to its home,
 and whether it finished. Usage: python -m tests.curator_host_probe <claude-binary> <out.json>
 """
@@ -16,8 +16,10 @@ import tempfile
 import threading
 
 from harness.curator import sandbox
-from harness.curator.proxy import ModelProxy, Price
+from harness.curator.proxy import Price
 from tools.curator_host.providers import ANTHROPIC
+from tools.spend_authorization import Ledger
+from tools.spend_broker import ProviderRoute, SpendBroker
 
 REPLY = 'probe-reply-ok'
 
@@ -104,31 +106,36 @@ def main(binary: str, out: str, mode: str = 'text') -> int:
     for name in ('trace', 'knowledge', 'submissions', 'drafts', 'scratch'):
         (workspace/name).mkdir(parents=True)
     home.mkdir()
-    ledger = base/'ledger.jsonl'
+    ledger = Ledger.create('curator-host-probe', '0.5', '0', '2099-01-01T00:00:00Z', path=base/'ledger.sqlite3')
     prices = {'probe-model': Price(Decimal(1), Decimal(5))}
-    proxy = ModelProxy(provider=ANTHROPIC, upstream=f'http://127.0.0.1:{upstream.server_port}',
-                       key='probe-provider-key', prices=prices, cap_usd=Decimal('0.5'), ledger=ledger)
-    port = proxy.start()
+    route = ProviderRoute('probe', ANTHROPIC, f'http://127.0.0.1:{upstream.server_port}', 'probe-provider-key', prices)
+    broker = SpendBroker(ledger, route)
+    port = broker.start()
+    capability = broker.issue_token('curator', 'probe')
     tool = Path(os.path.realpath(binary))
     layout = sandbox.Layout(workspace=workspace, home=home, writable=tuple(workspace/n for n in
                             ('submissions', 'drafts', 'scratch')), tools=(tool,))
-    env = dict(ANTHROPIC_BASE_URL=f'http://127.0.0.1:{port}', ANTHROPIC_API_KEY=proxy.token,
+    env = dict(ANTHROPIC_BASE_URL=capability['base_url'], ANTHROPIC_API_KEY=capability['token'],
+               ANTHROPIC_CUSTOM_HEADERS='X-Enactive-Request-Id: curator-host-probe',
                CLAUDE_CODE_DISABLE_AUTO_MEMORY='1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1',
                CLAUDE_CODE_TMPDIR=str(workspace/'scratch'))
     log = base/'host.log'
-    with log.open('wb') as stream:
-        result = sandbox.run([str(tool), '--bare', '-p', 'Reply with the word ok.', '--model', 'probe-model',
-                              '--no-session-persistence', '--output-format', 'json',
-                              '--max-turns', '3', '--allowedTools', 'Bash'],
-                             layout, proxy_port=port, token=proxy.token, extra_env=env,
-                             limits=sandbox.Limits(wall_seconds=120), stdout=stream, stderr=stream)
-    proxy.close()
-    upstream.shutdown()
+    try:
+        with log.open('wb') as stream:
+            result = sandbox.run([str(tool), '--bare', '-p', 'Reply with the word ok.', '--model', 'probe-model',
+                                  '--no-session-persistence', '--output-format', 'json',
+                                  '--max-turns', '3', '--allowedTools', 'Bash'],
+                                 layout, proxy_port=port, extra_env=env,
+                                 limits=sandbox.Limits(wall_seconds=120), stdout=stream, stderr=stream)
+    finally:
+        broker.shutdown()
+        upstream.shutdown()
+        upstream.server_close()
     text = log.read_text(errors='replace')
     record = dict(returncode=result.returncode, stopped=result.stopped, seconds=round(result.seconds, 2),
                   peak_memory_mb=result.peak_memory_bytes >> 20, survivors=result.survivors,
                   upstream_requests=seen, reply_seen=REPLY in text,
-                  proxy_ledger=[json.loads(line) for line in ledger.read_text().splitlines()] if ledger.exists() else [],
+                  broker_holds=ledger.status()['holds'],
                   home_files=sorted(str(p.relative_to(home)) for p in home.rglob('*')),
                   output_tail=text[-1500:])
     Path(out).write_text(json.dumps(record, indent=1, default=str))

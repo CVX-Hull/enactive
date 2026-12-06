@@ -115,7 +115,7 @@ function SpendPill({s}) {
   const total = p.sum !== null ? p.sum : player;
   const estimate = total === null && typeof s.dollars === 'number' ? s.dollars : null;
   if (total === null && estimate === null) return null;
-  const parts = [[p.playerName, p.player.usd], ['Curator ingestion', p.ingestion.usd], ['Interleaved hygiene', p.hygiene.usd], ['Sleep consolidation', p.sleep.usd]];
+  const parts = [[p.playerName, p.player.usd], ['Curator ingestion', p.ingestion.usd], ['Interleaved hygiene', p.hygiene.usd]];
   const title = `${total !== null ? `Loop spend ${usd2(total)}${p.partial ? ' (partial)' : ''}` : `Configured-rate estimate ${usd2(estimate)}; no provider cost is recorded`}`
     + `${limit === null ? '' : `. ${p.playerName} ${usd2(player)} of a ${usd2(limit)} limit`}. ${parts.map(([n, v]) => `${n}: ${v === null || v === undefined ? 'unavailable' : usd2(v)}`).join(' · ')}`;
   return html`<a class="spill spend" id="pill-spend" href="#diagnostics" title=${title}><span class="sub">Spend</span>
@@ -145,7 +145,7 @@ function HeadPill({s, run, live}) {
   const curator = useView(version && run ? runPath(run, 'curator') : null, live ? 10000 : 0);
   if (!version) return null;
   const status = curator.data && curator.data.runner && curator.data.runner.status;
-  const lag = status && typeof status.lag === 'number' ? status.lag : null;
+  const lag = status && typeof status.unexamined_ops === 'number' ? status.unexamined_ops : null;
   return html`<a class="spill" id="pill-curator" href=${memoryHref(version, run)} title=${`Head knowledge version the player holds: ${version}${lag === null ? '' : `; curator coverage lags play by ${plural(lag, 'operation')}`}`}>
     <span class="sub">Head</span><b class="num">${version}</b>${lag ? html`<span class="sub num">lag ${lag}</span>` : null}</a>`;
 }

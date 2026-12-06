@@ -10,17 +10,19 @@ import { stream } from '@earendil-works/pi-ai/api/openai-completions';
 import { retryProviderRequest } from '@earendil-works/pi-ai/utils/provider-retry';
 import { estimateContextTokens, estimateMessageTokens } from '@earendil-works/pi-ai/utils/estimate';
 import { McpClient, StdioTransport, toLlmContent } from '@earendil-works/pi-mcp';
-import { validateKnowledge, updateDelivery, updateEntry, coverageEntry,
+import { parseDeliveredKnowledgeJson, validateKnowledge, updateDelivery, updateEntry, coverageEntry,
   openingBriefing, cutKnowledge, cutMarker, reflectionKnowledgeIndex, representsUpdate,
   HISTORY_MODES, redactDeliveryForTelemetry, validKnowledgeResult, versionNumber } from './knowledge.mjs';
 import { advanceWorkingStateCut, applyReflectionBatch, boardEvidence, boardProjection, boardSeeds, BoardError,
   classifySourcePins, emptyWorkingState, evaluateBoard, prepareLifecycleBoard, validateWorkingState,
-  reconcilePendingLifecycleBoard, serializeWorkingState, validateWorkingStatePayload, WORKING_STATE_MAX_BYTES,
+  reconcilePendingLifecycleBoard, serializeBoardCommit, validateWorkingStatePayload, WORKING_STATE_MAX_BYTES,
   workingStateSchema, workingStateSha256 } from './working-state.mjs';
 
 export const INPUT_LIMIT_BYTES = 1_048_576;
 export const CONTROL_LIMIT_BYTES = 4096;
 const identity = value => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
+export const validActorId = value => typeof value === 'string' && /^actor-[1-9][0-9]*$/.test(value)
+  && Number.isSafeInteger(Number(value.slice(6)));
 const STOP_TEXT = 'Automation control: orderly stop requested. Finish up and stop. Use player_finish with disposition external_stop_complete and the control_id below when finished. The player chooses ordinary actions; this control does not certify game persistence or native exit.';
 const BOARD_EDIT_GUIDANCE = 'Split goals and order subgoals with after, mark verified dead ends blocked with stop_when and recheck_when, and pin earned state_key (existence/value) or fact_id refs on active nodes.';
 // openai@7.19.0 client.mjs reads these despite Pi's scoped env option.
@@ -102,19 +104,19 @@ function listenControl(input, session, actorId, accept, fail) {
 /** One frozen route, without credential values, ambient discovery or effort clamping. */
 export function validateConfiguration(configuration, selectedModel, effort) {
   bounded(configuration);
-  closed(configuration, ['schema', 'model', 'api_key_env', 'max_context_images', 'context_image_block', 'request_timeout_seconds', 'service_tier', 'context_reserve_tokens', 'spend_limit_usd', 'unpriced_request_usd', 'context_cut', 'endpoint_costs', 'reflection']);
-  requireThat(configuration.schema === 'player-host/14');
-  // Positive decimal text for this actor's spend limit and one in-flight request allowance.
-  const spendLimit = amountFromText(configuration.spend_limit_usd), bound = amountFromText(configuration.unpriced_request_usd);
-  requireThat(spendLimit !== null && spendLimit[0] > 0n && bound !== null && bound[0] > 0n);
-  try { validateWorkingStatePayload('reflection_config', configuration.reflection); }
-  catch { throw new HostError('invalid-configuration'); }
+  closed(configuration, ['schema', 'model', 'broker_url', 'reflection_broker_url', 'max_context_images',
+    'context_image_block', 'request_timeout_seconds', 'service_tier', 'context_reserve_tokens', 'context_cut', 'endpoint_costs', 'reflection']);
+  requireThat(configuration.schema === 'player-host/15');
+  requireThat(validBrokerUrl(configuration.broker_url), 'invalid-broker-url');
   if (configuration.reflection !== null) {
-    const cap = amountFromText(configuration.reflection.spend_cap_usd);
-    const [subcap, minimum] = alignedUnits(cap, bound), [subcapUnits, limitUnits] = alignedUnits(cap, spendLimit);
-    requireThat(subcap >= minimum && subcapUnits < limitUnits);
-  }
-  requireThat(/^[A-Za-z_][A-Za-z0-9_]*$/.test(configuration.api_key_env ?? '') && !AMBIENT_PROVIDER_SETTINGS.includes(configuration.api_key_env));
+    const {reflection} = configuration;
+    const bounds = {every_decisions:1000, max_requests:100, timeout_seconds:120};
+    closed(reflection, Object.keys(bounds));
+    requireThat(Object.entries(bounds).every(([key, max]) =>
+      Number.isSafeInteger(reflection[key]) && reflection[key] >= 1 && reflection[key] <= max));
+    requireThat(validBrokerUrl(configuration.reflection_broker_url)
+      && configuration.reflection_broker_url !== configuration.broker_url, 'invalid-reflection-broker-url');
+  } else requireThat(configuration.reflection_broker_url === undefined);
   requireThat(Number.isSafeInteger(configuration.max_context_images) && configuration.max_context_images > 0);
   requireThat(Number.isSafeInteger(configuration.context_image_block) && configuration.context_image_block > 0
     && configuration.context_image_block <= configuration.max_context_images);
@@ -167,8 +169,23 @@ export function validateConfiguration(configuration, selectedModel, effort) {
   return configuration;
 }
 
-/** Remaining work time (ms) at or below which the tail notice warns of the host deadline. */
-export const wallWarningMs = workMs => Math.min(Math.max(workMs * 0.1, 60_000), workMs / 2);
+export function validBrokerUrl(value) {
+  if (typeof value !== 'string') return false;
+  const match = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/cap\/[0-9a-f]{64}$/.exec(value);
+  return match !== null && Number(match[1]) <= 65535;
+}
+
+// Pi's client requires a nonempty credential to serialize. This constant is
+// stripped at the transport boundary along with any SDK authentication headers.
+const SDK_PLACEHOLDER = 'enactive-loopback';
+function fetchBroker(fetch, capability, path, init, actorId, requestId) {
+  const headers = new Headers(init.headers);
+  headers.delete('authorization');
+  headers.delete('x-api-key');
+  headers.set('X-Enactive-Actor-Id', actorId);
+  headers.set('X-Enactive-Request-Id', requestId);
+  return fetch(capability + path, {...init, headers, redirect:'error'});
+}
 
 /** How many of the oldest images the projection below omits from these messages, without copying them:
  * whole blocks beyond maxImages, never an image of the latest tool batch, none when that batch alone
@@ -318,7 +335,7 @@ function contextTurns(messages, operationsByResult) {
  * random per request), so every request of every actor in the session carries the same value and a
  * successor reaches the backend that holds the shared system-prompt and tool-table prefix. It is a
  * digest of an audit identity, not a credential, and is recorded in `host-start`. */
-export const sessionAffinityId = session => 'enactive-' + sha256Hex(`player-host-session/1\0${session}`).slice(0, 48);
+export const sessionAffinityId = session => 'player-' + sha256Hex(`enactive-session-affinity/1:player:${session}`).slice(0, 32);
 const TEXT_FIELDS = ['reasoning_content', 'reasoning', 'reasoning_text'];
 
 /** Ordered parts of one actually serialized chat-completions payload, as digests only.
@@ -419,7 +436,8 @@ function resultSourceId(result) {
       if (value.status !== 'available') return null;
       if (valid(value.source_id)) return value.source_id;
     }
-    return valid(value.source?.source_id) ? value.source.source_id : null;
+    return valid(value.source?.source_id) && !['evicted', 'missing'].includes(value.source.state)
+      ? value.source.source_id : null;
   };
   const structured = sourceIdOf(record);
   if (structured !== null) return structured;
@@ -435,7 +453,7 @@ function resultSourceId(result) {
 /** Whether one computer input result leaves its delivery uncertain: a partial or unknown operation record, or a
  * transport receipt (no record; its first text) whose outcome is unknown. */
 function uncertainDelivery(result, record) {
-  if (record) return record.schema === 'player-computer-operation/1' && ['partial', 'unknown'].includes(record.status);
+  if (record) return record.schema === 'player-computer-operation/2' && ['partial', 'unknown'].includes(record.status);
   let value;
   try { value = JSON.parse((Array.isArray(result?.content) ? result.content : []).find(part => part.type === 'text')?.text); }
   catch { return false; }
@@ -496,7 +514,7 @@ function markProgress(progress, name, at) {
 }
 function diagnosticId(value, secret) {
   return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:/ -]{0,159}$/.test(value)
-    && !value.includes(secret) ? value : null;
+    && !value.includes(secret) && !/[a-f0-9]{64}/.test(value) ? value : null;
 }
 function refusalDiagnostic(error, secret) {
   const metadata = error?.metadata;
@@ -567,33 +585,19 @@ function refusalDiagnostic(error, secret) {
   };
 }
 
-// The provider's own statement of what one response cost, in US dollars (#555). The host
-// counts it toward the route's dollar limit. The rule is the curator's `reported_cost`
-// (tools/curator_host/providers.py), and both hosts' tests run the usage records in
-// tests/fixtures/provider-usage-cost.json. On a route that is not on the caller's own
-// provider key the cost is the larger of `cost` and `cost_details.upstream_inference_cost`;
-// on an own-key route (`is_byok` true) it is their sum; the largest record of a response
-// wins. Where the curator raises on a malformed record, the cost here is unknown (null),
-// never a guess.
-// Money never passes through floating-point arithmetic. Each JSON number becomes, once, the
-// shortest decimal that reads back as the same number (the provider's own digits for up to
-// 15 significant digits), held as [units, scale] meaning units / 10^scale with BigInt units.
+// Provider usage is best-effort. Retain exact canonical cents and fractions
+// without allowing JSON numeric coercion or using configured rates as charges.
 const MALFORMED_COST = Symbol('malformed-cost');
+const AMOUNT_TEXT = /^(?:0|[1-9][0-9]*)(?:\.[0-9]*[1-9])?$/;
 function decimalAmount(value) {
   if (value == null) return null;
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return MALFORMED_COST;
-  const [digits, exponent = '0'] = String(value).split('e');
-  const [whole, fraction = ''] = digits.split('.');
-  const scale = fraction.length - Number(exponent);
-  return scale < 0 ? [BigInt(whole + fraction) * 10n ** BigInt(-scale), 0] : [BigInt(whole + fraction), scale];
+  if (typeof value !== 'string' || !AMOUNT_TEXT.test(value)) return MALFORMED_COST;
+  const [whole, fraction = ''] = value.split('.');
+  return [BigInt(whole + fraction), fraction.length];
 }
 function alignedUnits([a, m], [b, n]) {
   const scale = Math.max(m, n);
   return [a * 10n ** BigInt(scale - m), b * 10n ** BigInt(scale - n), scale];
-}
-function equalAmounts(x, y) {
-  const [a, b] = alignedUnits(x, y);
-  return a === b;
 }
 function largerAmount(x, y) {
   const [a, b] = alignedUnits(x, y);
@@ -617,25 +621,9 @@ function withUsageRecord(soFar, usage) {
   const cost = usageRecordCost(usage);
   return cost === MALFORMED_COST || !soFar ? cost : cost ? largerAmount(soFar, cost) : soFar;
 }
-// A dollar amount of the route: plain decimal text, at most twelve whole and eighteen fractional digits.
-const AMOUNT_TEXT = /^(0|[1-9][0-9]{0,11})(\.[0-9]{1,18})?$/;
-function amountFromText(value) {
-  if (typeof value !== 'string' || !AMOUNT_TEXT.test(value)) return null;
-  const [whole, fraction = ''] = value.split('.');
-  return [BigInt(whole + fraction), fraction.length];
-}
 function addAmounts(x, y) {
   const [a, b, scale] = alignedUnits(x, y);
   return [a + b, scale];
-}
-function reflectionReservation(model, maxTokens) {
-  const {input, cacheRead, cacheWrite, output} = model.cost;
-  // The context window bounds billable input including images, tools and
-  // framing. Prompt estimates are for fit, not a ceiling on billing.
-  const [inputUnits, inputScale] = decimalAmount(Math.max(input, cacheRead, cacheWrite));
-  const [outputUnits, outputScale] = decimalAmount(output);
-  return addAmounts([inputUnits * BigInt(model.contextWindow), inputScale + 6],
-    [outputUnits * BigInt(maxTokens), outputScale + 6]);
 }
 // Plain decimal text: no exponent, no trailing zeros, "0" for zero.
 function amountText(cost) {
@@ -837,6 +825,7 @@ function reflectionDiagnostic(error) {
 
 const completionsProfile = {
   stream,
+  brokerPath:'/chat/completions',
   extractCost(soFar, chunk) {
     const usage = streamUsage(chunk);
     return object(usage) ? withUsageRecord(soFar, usage) : soFar;
@@ -855,7 +844,7 @@ const completionsProfile = {
 };
 const PROVIDER_PROFILES = Object.freeze({
   'openai-completions': {
-    openrouter: {...completionsProfile, validateRoute:validateOpenRouterRoute, thinkingFormat:'openrouter',
+    openrouter: {...completionsProfile, brokerPath:'/api/v1/chat/completions', validateRoute:validateOpenRouterRoute, thinkingFormat:'openrouter',
       checkAffinity(init, affinityId) {
         requireThat(new Headers(init.headers).get('x-session-id') === affinityId, 'session-affinity-missing');
       },
@@ -894,7 +883,7 @@ function inspectHandoff(name, args, result, pending, session, actorId) {
   const id = value => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
   const valid = condition => requireThat(condition, 'invalid-handoff-receipt');
   const isTransport = object(value) && value.schema === 'player-transport/2';
-  valid(object(value) && id(value.operation_id) && id(value.session) && id(value.actor_id)
+  valid(object(value) && id(value.operation_id) && id(value.session) && validActorId(value.actor_id)
     && (isTransport ? value.kind === (direct ? 'handoff' : name) : value.kind === 'handoff')
     && value.session === session && value.actor_id === actorId);
   const origin = {operation_id:value.operation_id, session:value.session, actor_id:value.actor_id};
@@ -903,7 +892,7 @@ function inspectHandoff(name, args, result, pending, session, actorId) {
     valid(value.status === 'unknown' && typeof value.reason === 'string');
     return {pending:origin};
   }
-  valid(value.schema === 'player-computer-operation/1');
+  valid(value.schema === 'player-computer-operation/2');
   if (['pending', 'unknown'].includes(value.status)) {
     valid(value.handoff === null);
     return {pending:origin};
@@ -924,7 +913,7 @@ function inspectHandoff(name, args, result, pending, session, actorId) {
     handoff_id:origin.operation_id, context_id:issued.context_id, context_sha256:issued.context_sha256}};
 }
 
-/** Run one finite host. fetch injection exercises the actual Pi serializer in tests. */
+/** Host one actor. Fetch injection exercises the actual Pi serializer in tests. */
 export async function runHost(options) {
   const started = performance.now();
   const outputStats = {events:0, callback_ms:0, max_callback_ms:0, json_ms:null, enqueue_ms:null, bytes:null, backpressure_signals:null};
@@ -943,8 +932,8 @@ export async function runHost(options) {
   let agent, client, transport, fatal, closing = false, startedHost = false, requests = 0, playerRequests = 0;
   let requestId, requestTimer, requestInFlight = false, requestUsageAvailable = false, requestReportedCost = null;
   let foregroundBoundary;
-  let spent = [0n, 0], unpricedRequests = 0, spendLimit, unpricedBound;
-  let knowledge, lastAnnouncedKnowledge, boundaryKnowledge, finishReserve, workingState = emptyWorkingState();
+  let spent = [0n, 0], boardTip = options.boardTip ?? null;
+  let knowledge, lastAnnouncedKnowledge, boundaryKnowledge, workingState = emptyWorkingState();
   let pendingBoard, prefixBoard, requestBoard, wrapUpBoard = false;
   const visibleBoards = new Map();
   const reflectionCommits = [];
@@ -962,24 +951,25 @@ export async function runHost(options) {
     evidenceBySnapshot.set(target, {issued:issuedSources.size, value});
     return value;
   };
-  const commitBoard = (change, cause, request, tool = null, base = workingState.version) => {
-    const bytes = serializeWorkingState(change.state);
-    const sha = sha256Hex(bytes);
-    if (cause === 'cut' || cause === 'reflection') {
-      try { options.persistWorkingStateCommit?.(change.state.version, bytes, cause); }
-      catch { throw new HostError('working-state-persist-failed'); }
-    }
+  const commitBoard = (change, cause, request, tool = null) => {
+    const state_sha256 = workingStateSha256(change.state);
+    if (change.state.version === workingState.version) return state_sha256;
+    const ordinal = change.state.version;
+    const record = {session:options.session, actor:options.actorId, ordinal,
+      parent_sha256:boardTip?.commit_sha256 ?? null, cause, request_id:request, tool_call_id:tool,
+      state_sha256, state:change.state};
+    const bytes = serializeBoardCommit(record);
+    try { options.persistWorkingStateCommit?.(ordinal, bytes); }
+    catch { throw new HostError('working-state-persist-failed'); }
+    boardTip = {commit_sha256:sha256Hex(bytes), ordinal, state_sha256};
     if (cause === 'reflection') {
       const prior = new Map(workingState.nodes.map(node => [node.id, node.rev]));
       const ids = change.state.nodes.filter(node => node.rev !== prior.get(node.id)).map(node => node.id);
       reflectionCommits.push({version:change.state.version, ids});
     }
     workingState = change.state;
-    emit('working-state-commit', {actor_id:options.actorId, cause, base_version:base, version:workingState.version,
-      cut_count:workingState.cut_count, active_count:evaluateBoard(workingState).activeCount,
-      tombstone_count:workingState.tombstones.length, changed_nodes:change.changedNodes,
-      working_state_sha256:sha, request_id:request, tool_call_id:tool});
-    return sha;
+    emit('working-state-commit', {actor_id:options.actorId, cause, request_id:request, tool_call_id:tool, ...boardTip});
+    return state_sha256;
   };
   const showBoard = state => {
     visibleBoards.set(state.version, state);
@@ -988,10 +978,7 @@ export async function runHost(options) {
   const boardNotice = (state, target = knowledge) =>
     `Strategic Board (fallible, no authority): ${JSON.stringify(boardProjection(state, evidence(target)))}\n${BOARD_EDIT_GUIDANCE}`;
   const reflectionTriggers = new Set();
-  let reflection, reflectionRequests = 0, reflectionExposure = [0n, 0], reflectionFenced = false;
-  const zero = [0n, 0];
-  let unpricedExposure = zero;
-  const exposure = () => addAmounts(addAmounts(spent, unpricedExposure), reflection?.bound ?? zero);
+  let reflection, reflectionRequests = 0, reflectionFenced = false;
   const fenceReflection = (reason = 'fenced', permanent = true) => {
     if (permanent) wrapUpBoard = true;
     reflectionFenced = true;
@@ -1007,17 +994,10 @@ export async function runHost(options) {
   let unsentDeliveries = [];
   // The assistant message whose call is being dispatched, and the one whose input delivery became uncertain.
   let dispatchingTurn, uncertainTurn;
-  const countAttempt = (reported, bound = unpricedBound) => {
-    const priced = reported !== null && reported !== MALFORMED_COST;
-    if (priced) spent = addAmounts(spent, reported);
-    else {
-      unpricedRequests++;
-      unpricedExposure = addAmounts(unpricedExposure, bound);
-    }
-    return {counted_cost_usd:priced ? amountText(reported) : null,
-      cost_counted_as:priced ? 'provider-reported' : 'unpriced', spent_usd:amountText(spent)};
+  const countAttempt = reported => {
+    if (reported !== null && reported !== MALFORMED_COST) spent = addAmounts(spent, reported);
+    return {spent_usd:amountText(spent)};
   };
-  const lessThan = (a, b) => { const [x,y] = alignedUnits(a,b); return x < y; };
   // Live delivery of a newer delivered-knowledge version (`--knowledge-updates`). The driver appends one
   // `knowledge-update-entry/1` line for each version it has verified and written beside the list. A refresh
   // off the request path reads whole unread lines and their files in an isolated helper process, verifies
@@ -1127,7 +1107,7 @@ export async function runHost(options) {
     if (foreign()) return 'repository-mismatch';
     if (sha256Hex(data) !== entry.sha256) return 'sha256-mismatch';
     let value;
-    try { value = validateKnowledge(JSON.parse(data.toString('utf8'))); } catch { return 'invalid-delivered-knowledge'; }
+    try { value = parseDeliveredKnowledgeJson(data.toString('utf8')); } catch { return 'invalid-delivered-knowledge'; }
     return value.version === entry.version && value.commit === entry.commit && value.repository_id === entry.repository_id
       && isDeepStrictEqual(value.coverage, entry.coverage) ? value : 'entry-mismatch';
   };
@@ -1169,7 +1149,6 @@ export async function runHost(options) {
     })().catch(error => refuseUpdate(null, 'update-check-failed', {error_name:error?.name ?? null}))
       .finally(() => { updateRefresh = null; });
   };
-  let workTimer, deadlineTimer;
   let responseProgress, handoff, pendingHandoff, finish, control, unlistenControl, requestControlId;
   let controlMessage, controlAt, pendingTailNotice, pendingCutOverflow, logicalDeliveries = [];
   const controlAccepted = new AbortController();
@@ -1237,37 +1216,26 @@ export async function runHost(options) {
     })();
   }
   const cancellation = () => stop('cancelled');
-  let reserveReached = false;
-  const reserveWaitMs = options.spendReserveWaitMs ?? 2000;
-  const admitsOrdinary = () => lessThan(addAmounts(exposure(), addAmounts(finishReserve, unpricedBound)), spendLimit);
-  const admitPlayer = async projectedControl => {
-    const signal = projectedControl ? stopped.signal : AbortSignal.any([stopped.signal, controlAccepted.signal]);
-    const ready = () => {
-      if (fatal) throw new HostError(fatal);
-      if (!lessThan(exposure(), spendLimit)) throw new HostError('spend-limit');
-      return control && projectedControl !== control.id ? 'superseded' : null;
-    };
-    const reason = ready();
-    if (reason) return reason;
-    if (projectedControl || admitsOrdinary()) return null;
-    if (!reserveReached) {
-      reserveReached = true;
-      fenceReflection();
-      emit('spend-reserve-reached', {actor_id:options.actorId, spent_usd:amountText(spent),
-        spend_limit_usd:amountText(spendLimit), finish_reserve_usd:amountText(finishReserve), unpriced_bound_usd:amountText(unpricedBound)});
+  const controlSupersedes = projectedControl => control && projectedControl !== control.id;
+  async function brokerRefusal(response, id, purpose, signal) {
+    const header = response.headers.get('x-enactive-broker-refusal');
+    if (header === null) return null;
+    const code = /^[a-z][a-z0-9-]{0,63}$/.test(header) ? header : 'broker-refused';
+    let message = 'The local spend broker refused the request.';
+    if (code === 'broker-revoked') {
+      void response.body?.cancel().catch(() => {});
+    } else {
+      try {
+        const body = JSON.parse(await refusalBody(response, signal));
+        if (body?.error?.code === code && typeof body.error.message === 'string') {
+          message = body.error.message.slice(0, 300).replace(/[a-f0-9]{64}/g, '[redacted]');
+        }
+      } catch { /* The header still identifies the refusal. */ }
     }
-    const waiting = new AbortController();
-    const timerSignal = AbortSignal.any([signal, waiting.signal]);
-    const timeout = delay(reserveWaitMs, undefined, {signal:timerSignal}).catch(error => {
-      if (error.name !== 'AbortError') throw error;
-    });
-    try {
-      await timeout;
-      const reason = ready();
-      if (reason) return reason;
-      throw new HostError('spend-reserve-timeout');
-    } finally { waiting.abort(); }
-  };
+    emit('broker-refusal', {code, message, request_id:id, actor_id:options.actorId, purpose, status:response.status});
+    if (code === 'broker-revoked') stop(code);
+    return code;
+  }
   function failureStream(model, reason) {
     const response = new AssistantMessageEventStream();
     const message = {role:'assistant', content:[], api:model.api, provider:model.provider, model:model.id,
@@ -1288,22 +1256,19 @@ export async function runHost(options) {
     return reported;
   }
   try {
-    requireThat(positive(options.timeoutSeconds), 'invalid-host-timeout');
-    const totalMs = options.timeoutSeconds * 1000;
-    requireThat(Number.isFinite(totalMs) && totalMs <= 2_147_483_647, 'invalid-host-timeout');
-    const cleanupBudget = Math.min(1000, totalMs / 4);
-    workTimer = setTimeout(() => stop('host-timeout'), totalMs - cleanupBudget);
-    deadlineTimer = setTimeout(() => stop('host-timeout'), totalMs);
     options.signal?.addEventListener('abort', cancellation, {once:true});
     if (options.signal?.aborted) stop('cancelled');
     try { workingState = validateWorkingState(options.workingState ?? emptyWorkingState()); }
     catch { throw new HostError('invalid-working-state'); }
+    requireThat(!boardTip || (boardTip.ordinal === workingState.version
+      && boardTip.state_sha256 === workingStateSha256(workingState)), 'invalid-board-tip');
     const configuration = validateConfiguration(options.configuration, options.model, options.effort);
     const mcp = validateMcpConfiguration(options.mcpConfig);
-    requireThat(identity(options.session) && identity(options.actorId) && options.control?.on
+    requireThat(identity(options.session) && validActorId(options.actorId) && options.control?.on
       && (options.pendingControlId === null || identity(options.pendingControlId)), 'invalid-control-binding');
     requireThat(typeof options.prompt === 'string' && typeof options.context === 'string', 'invalid-input');
     bounded(options.prompt); bounded(options.context);
+    const notesMessage = options.operationalNotes ? userMessage(options.operationalNotes) : null;
     requireThat(options.knowledgeUpdates == null || text(options.knowledgeUpdates), 'invalid-input');
     if (fatal) throw new HostError(fatal);
     knowledge = lastAnnouncedKnowledge = boundaryKnowledge = validateKnowledge(options.knowledge);
@@ -1313,17 +1278,9 @@ export async function runHost(options) {
       updatesPoll = setInterval(refreshUpdates, UPDATE_POLL_MS);
       updatesPoll.unref();
     }
-    finishReserve = amountFromText(options.finishReserveUsd);
-    requireThat(finishReserve !== null, 'invalid-finish-reserve');
     affinityId = sessionAffinityId(options.session);
-    spendLimit = amountFromText(configuration.spend_limit_usd);
-    const [limitUnits, reserveUnits, spendScale] = alignedUnits(spendLimit, finishReserve);
-    const workBudget = largerAmount([0n, 0], [limitUnits - reserveUnits, spendScale]);
-    const warningBand = largerAmount([25n, 2], [workBudget[0] * 15n, workBudget[1] + 2]);
-    const spendWarningThreshold = lessThan(workBudget, warningBand) ? workBudget : warningBand;
-    unpricedBound = amountFromText(configuration.unpriced_request_usd);
     startedHost = true;
-    emit('host-start', {telemetry_version:14, schema:configuration.schema, session:options.session, actor_id:options.actorId,
+    emit('host-start', {telemetry_version:15, schema:configuration.schema, session:options.session, actor_id:options.actorId,
       reflection:configuration.reflection,
       requested_service_tier:configuration.service_tier, model:configuration.model.id, provider:configuration.model.provider,
       api:configuration.model.api, effort:options.effort, max_output_tokens:configuration.model.maxTokens,
@@ -1332,10 +1289,9 @@ export async function runHost(options) {
       reasoning_format:configuration.model.compat?.thinkingFormat ?? null,
       provider_routing:structuredClone(configuration.model.compat?.openRouterRouting ?? null),
       endpoint_costs:structuredClone(configuration.endpoint_costs),
-      spend_limit_usd:configuration.spend_limit_usd, unpriced_request_usd:configuration.unpriced_request_usd,
       max_context_images:configuration.max_context_images, context_image_block:configuration.context_image_block,
       unsupported_features:['compaction', 'session-restore', 'model-fallback', 'reconnect', 'replay', 'ambient-tools', 'resource-discovery'],
-      missing_endpoints:['model-attention', 'server-inference-start', 'physical-paint'], cleanup_budget_ms:cleanupBudget,
+      missing_endpoints:['model-attention', 'server-inference-start', 'physical-paint'],
       session_affinity_id:affinityId});
     unlistenControl = listenControl(options.control, options.session, options.actorId, command => {
       if (control) {
@@ -1364,8 +1320,8 @@ export async function runHost(options) {
     // The MCP subprocess gets only locale and executable lookup, never provider
     // credentials, personal configuration, proxy variables or unrelated secrets.
     const childEnv = {PATH:process.env.PATH ?? '/usr/bin:/bin', LANG:process.env.LANG ?? 'C.UTF-8'};
-    transport = new StdioTransport({command:mcp.command, args:mcp.args, cwd:mcp.cwd, env:childEnv, inheritEnv:false, stderr:'pipe', maxStderrBytes:8192, maxMessageBytes:MCP_LIMIT_BYTES, closeTimeoutMs:Math.max(1, Math.floor(cleanupBudget / 2))});
-    client = new McpClient({name:'enactive-player-host', version:'0.1.0', requestTimeoutMs:Math.min(mcp.startup_timeout_sec * 1000, totalMs - cleanupBudget)});
+    transport = new StdioTransport({command:mcp.command, args:mcp.args, cwd:mcp.cwd, env:childEnv, inheritEnv:false, stderr:'pipe', maxStderrBytes:8192, maxMessageBytes:MCP_LIMIT_BYTES, closeTimeoutMs:500});
+    client = new McpClient({name:'enactive-player-host', version:'0.1.0', requestTimeoutMs:mcp.startup_timeout_sec * 1000});
     transport.onError(() => stop('mcp-transport-error'));
     client.onError(() => stop('mcp-client-error'));
     client.onClose(() => { if (!closing) stop('mcp-connection-closed'); });
@@ -1401,7 +1357,7 @@ export async function runHost(options) {
       const change = prepareLifecycleBoard(workingState, visibleBoards.get(args.board.base_version), args.board,
         args.summary, evidence(), reflectionCommits);
       const staged = await options.stageWorkingState?.(change.state);
-      return {change, staged, request:requestId, tool:toolCallId, base:args.board.base_version};
+      return {change, staged, request:requestId, tool:toolCallId};
     };
     const acceptBoard = async (candidate, cause) => {
       if (candidate.change.state.cut_count < workingState.cut_count) {
@@ -1410,9 +1366,12 @@ export async function runHost(options) {
         await candidate.staged?.discard();
         candidate.staged = await options.stageWorkingState?.(candidate.change.state);
       }
-      await candidate.staged?.commit();
       if (fatal) throw new HostError(fatal);
-      return commitBoard(candidate.change, cause, candidate.request, candidate.tool, candidate.base);
+      const stateSha = commitBoard(candidate.change, cause, candidate.request, candidate.tool);
+      try { await candidate.staged?.commit(); }
+      catch { stop('working-state-persist-failed'); throw new HostError(fatal); }
+      if (fatal) throw new HostError(fatal);
+      return stateSha;
     };
     const discardBoard = async () => {
       const discarded = pendingBoard;
@@ -1476,7 +1435,7 @@ export async function runHost(options) {
         if (name === 'computer_stop') streamRecoveryAvailable = false;
         const createsOperation = name === 'computer_input' || name === 'computer_observe';
         const record = resultRecord(result);
-        const completedOperation = createsOperation && record?.schema === 'player-computer-operation/1'
+        const completedOperation = createsOperation && record?.schema === 'player-computer-operation/2'
           && record.status === 'completed' && name === `computer_${record.kind}`
           && record.actor_id === options.actorId && record.session === options.session;
         if (createsOperation) streamRecoveryAvailable &&= completedOperation;
@@ -1490,7 +1449,7 @@ export async function runHost(options) {
           const origin = !result.isError && toolRecord(result);
           if ((name === 'player_source' && origin?.schema === 'player-source-read/2' && origin.status === 'available')
               || (['computer_input','computer_observe','computer_result'].includes(name)
-                && origin?.schema === 'player-computer-operation/1' && origin.status === 'completed')) {
+                && origin?.schema === 'player-computer-operation/2' && origin.status === 'completed')) {
             issuedSources.add(sourceId);
           }
         }
@@ -1563,11 +1522,7 @@ export async function runHost(options) {
     const model = configuration.model;
     let reflectionContext, decisions = 0;
     const reflectionConfig = configuration.reflection;
-    const reflectionCap = reflectionConfig && amountFromText(reflectionConfig.spend_cap_usd);
     const reflectionMaxTokens = Math.min(model.maxTokens, REFLECTION_MAX_OUTPUT_TOKENS);
-    const reflectionBound = reflectionConfig
-      && (reflectionMaxTokens < model.maxTokens && equalAmounts(reflectionReservation(model, model.maxTokens), unpricedBound)
-        ? reflectionReservation(model, reflectionMaxTokens) : unpricedBound);
     const triggerOrder = ['cut_pending','decision_interval','premise_degraded'];
     const forkMessages = messages => {
       const droppedIds = new Set();
@@ -1589,15 +1544,13 @@ export async function runHost(options) {
       const triggers = triggerOrder.filter(trigger => reflectionTriggers.has(trigger));
       reflectionTriggers.clear();
       const snapshot = workingState, adopted = knowledge;
-      const reserve = addAmounts(reflectionExposure, reflectionBound);
-      const required = addAmounts(exposure(), addAmounts(reflectionBound, addAmounts(unpricedBound, finishReserve)));
       const summary = {actor_id:options.actorId, triggers, base_version:snapshot.version};
-      if (reflectionRequests >= reflectionConfig.max_requests || lessThan(reflectionCap, reserve) || !lessThan(required, spendLimit)) {
-        emit('working-state-reflection', {...summary, request_id:null, outcome:'skipped', reason:'budget', reserved_usd:'0'});
+      if (reflectionRequests >= reflectionConfig.max_requests) {
+        emit('working-state-reflection', {...summary, request_id:null, outcome:'skipped', reason:'request-limit'});
         return;
       }
       const controller = new AbortController();
-      const job = {controller, bound:reflectionBound, id:null, reported:null, usage:null, usageAvailable:false, closed:false,
+      const job = {controller, id:null, reported:null, usage:null, usageAvailable:false, closed:false,
         close(outcome, reason, stopReason = 'aborted', change = null, diagnostic = null) {
           if (job.closed) return;
           job.closed = true;
@@ -1605,24 +1558,22 @@ export async function runHost(options) {
           reflection = undefined;
           if (job.id !== null) {
             const reported = amountText(job.reported);
-            reflectionExposure = addAmounts(reflectionExposure, reported === null ? job.bound : job.reported);
             emit('response-complete', {request_id:job.id, purpose:'reflection', model:model.id, provider:model.provider,
               reported_provider:null, stop_reason:stopReason, usage_available:job.usage !== null, usage:job.usage,
-              cost_source:job.usage === null ? null : 'configured-rates', reported_cost_usd:reported, ...countAttempt(job.reported, job.bound)});
+              cost_source:job.usage === null ? null : 'configured-rates', reported_cost_usd:reported, ...countAttempt(job.reported)});
           }
           if (reflectionFenced && change) {
             outcome = 'discarded';
             reason = 'fenced';
           } else if (change) {
-            try { commitBoard(change, 'reflection', job.id, null, snapshot.version); }
+            try { commitBoard(change, 'reflection', job.id); }
             catch (error) {
               if (!(error instanceof HostError) || error.reason !== 'working-state-persist-failed') throw error;
               outcome = 'failed';
               stop(error.reason);
             }
           }
-          emit('working-state-reflection', {...summary, request_id:job.id, outcome, reason,
-            reserved_usd:job.id === null ? '0' : amountText(job.bound)});
+          emit('working-state-reflection', {...summary, request_id:job.id, outcome, reason});
           if (outcome === 'discarded' && job.id !== null) {
             emit('working-state-reflection-diagnostic', {request_id:job.id, code:reason === 'fenced' ? 'fenced' : diagnostic});
           }
@@ -1685,18 +1636,17 @@ export async function runHost(options) {
       const run = async () => {
         try {
           let sawToolOutput = false, sawProviderError = false;
-          const apiKey = (options.env ?? process.env)[configuration.api_key_env];
           // Let Pi return clean EOF so the host can enforce the raw finish reason.
           const reflectionModel = {...model, compat:{...model.compat, supportsFinishReason:false}};
           const response = profile.stream(reflectionModel, {...context, messages}, {
-            apiKey, env:{}, sessionId:affinityId, signal:controller.signal, maxRetries:0, cacheRetention:'short',
+            apiKey:SDK_PLACEHOLDER, env:{}, sessionId:affinityId, signal:controller.signal, maxRetries:0, cacheRetention:'short',
             maxTokens:reflectionMaxTokens, timeoutMs:reflectionConfig.timeout_seconds * 1000,
             reasoningEffort:options.effort === 'off' ? undefined : options.effort,
             onPayload:payload => profile.serviceTier({...payload,
               // Retain foreground tool declarations for cache reuse while disabling calls.
               ...(payload.tools?.length ? {tool_choice:'none'} : {}),
             }, configuration.service_tier),
-            fetch:async (url, init) => {
+            fetch:async (_url, init) => {
               // Projection events predict the next foreground ID. The fork
               // waits for that boundary to claim its ID, without delaying play.
               if (foregroundBoundary) {
@@ -1707,12 +1657,6 @@ export async function runHost(options) {
               }
               controller.signal.throwIfAborted();
               requireThat(job.id === null, 'reflection-retry');
-              // The reservation already contributes one background bound to exposure.
-              const pending = requestInFlight ? unpricedBound : zero;
-              if (!lessThan(addAmounts(exposure(), addAmounts(pending, addAmounts(unpricedBound, finishReserve))), spendLimit)) {
-                job.close('skipped', 'budget');
-                throw new Error('reflection-budget');
-              }
               const payload = providerPayload(init, model.provider, affinityId);
               job.id = `request-${++requests}`;
               reflectionRequests++;
@@ -1725,13 +1669,19 @@ export async function runHost(options) {
                 payload_sha256:sha256Hex(init.body)});
               controller.signal.throwIfAborted();
               emit('request-fetch-start', {request_id:job.id});
-              const result = await (options.fetch ?? globalThis.fetch)(url, init);
+              const result = await fetchBroker(options.fetch ?? globalThis.fetch, configuration.reflection_broker_url,
+                profile.brokerPath, init, options.actorId, job.id);
               if (job.closed) {
                 void result.body?.cancel().catch(() => {});
                 throw new Error('reflection-fenced');
               }
               emit('response-headers', {request_id:job.id, status:result.status,
-                provider_request_id:diagnosticId(result.headers.get('x-request-id'), apiKey)});
+                provider_request_id:diagnosticId(result.headers.get('x-request-id'), SDK_PLACEHOLDER)});
+              const refused = await brokerRefusal(result, job.id, 'reflection', controller.signal);
+              if (refused) {
+                job.close('failed', refused, 'error');
+                throw new Error('reflection-broker-refusal');
+              }
               if (result.status < 400) return result;
               const body = await refusalBody(result, controller.signal);
               try { job.reported = profile.extractCost(job.reported, JSON.parse(body)); } catch {}
@@ -1794,7 +1744,11 @@ export async function runHost(options) {
       configuration.context_image_block, sourceOf);
     const fits = (tokens, outputTokens = model.maxTokens) => tokens + outputTokens < model.contextWindow;
     const baseContext = (validated, state, notices) => {
-      if (!state) return withPlacedNotices(validated, notices);
+      if (!state) {
+        const messages = withPlacedNotices(validated, notices);
+        if (notesMessage) messages.splice(2, 0, notesMessage);
+        return messages;
+      }
       const {cutMessageIndex, firstFreshMessageIndex, promptMessage, markerMessage} = state;
       const suffix = validated.slice(cutMessageIndex).map((message, offset) =>
         message.role === 'assistant' && cutMessageIndex + offset < firstFreshMessageIndex
@@ -1802,28 +1756,21 @@ export async function runHost(options) {
       // Pi keeps both the frozen system prompt and the tool table in this first message.
       const surviving = notices.filter(({at}) => at >= cutMessageIndex)
         .map(notice => ({...notice, at:notice.at - cutMessageIndex}));
-      return [validated[0], promptMessage, markerMessage, ...withPlacedNotices(suffix, surviving)];
+      return [validated[0], promptMessage, ...(notesMessage ? [notesMessage] : []), markerMessage, ...withPlacedNotices(suffix, surviving)];
     };
     const halvingStep = (remaining, threshold) => {
       if (threshold <= 0 || remaining > threshold) return 0;
       return 1 + Number(remaining * 2 <= threshold) + Number(remaining * 4 <= threshold)
         + Number(remaining * 8 <= threshold);
     };
-    const tailNotice = (tokens, steps, at, workLeftMs, state = workingState, target = knowledge) => {
+    const tailNotice = (tokens, steps, at, state = workingState, target = knowledge) => {
       const lines = [], kinds = [];
       const room = Math.max(0, model.contextWindow - model.maxTokens - tokens);
-      const [workUnits, spentUnits, remainingScale] = alignedUnits(workBudget, exposure());
-      const workLeft = largerAmount([0n, 0], [workUnits - spentUnits, remainingScale]);
-      const [left, threshold] = alignedUnits(workLeft, spendWarningThreshold);
-      const hasHandoff = mcp.enabled_tools.includes('player_handoff');
-      const spendWarning = threshold > 0n && left <= threshold;
       const wrapUp = control
-        ? 'The accepted stop ends this admission. Finish up with player_finish.'
-        : spendWarning
-          ? 'The spend reserve is for ending this admission. Wrap up with player_finish.'
-          : hasHandoff
-            ? "This actor's allowance is ending. A successor actor may still be available in this admission. Use player_handoff to continue with fresh context without saving or quitting. Use player_finish to end automation if the handoff reports no successor, play is complete, or you cannot continue."
-            : 'This admission is ending and no successor actor is available. Use player_finish, reporting where play stands.';
+        ? 'The accepted stop ends this session. Finish up with player_finish.'
+        : mcp.enabled_tools.includes('player_handoff')
+          ? 'Use player_handoff to continue with fresh context. Use player_finish if play is complete or you cannot continue.'
+          : 'Use player_finish, reporting where play stands.';
       const add = (kind, step, wording) => {
         if (step <= (steps[kind] ?? 0)) return;
         lines.push(wording(!steps[kind]));
@@ -1837,31 +1784,12 @@ export async function runHost(options) {
           ? 'No text summarization or history restoration is available.' : 'No compaction or history restoration is available.';
         return `Host context capacity is approaching. ${wrapUp} ${support} About ${room} tokens of room remain before the host must stop.`;
       });
-      add('host-timeout', workLeftMs > 0 ? halvingStep(workLeftMs, wallWarningMs(totalMs - cleanupBudget)) : 0, first => {
-        const left = workLeftMs >= 120_000 ? `${Math.ceil(workLeftMs / 60_000)} minutes` : `${Math.ceil(workLeftMs / 1000)} seconds`;
-        if (!control && !spendWarning && hasHandoff) {
-          const remaining = `Actor host hard deadline: about ${left} remain before this actor process stops.`;
-          return first
-            ? `${remaining} (If an admission reserve is reached sooner, the driver issues an earlier orderly stop.) ${wrapUp}`
-            : remaining;
-        }
-        const remaining = `Host hard deadline: about ${left} remain before this host process stops.`;
-        return first ? `${remaining} ${wrapUp}` : remaining;
-      });
-      // Compare the spend steps as exact decimal amounts even on the boundary.
-      if (threshold > 0n && left <= threshold) {
-        const step = 1 + Number(left * 2n <= threshold) + Number(left * 4n <= threshold) + Number(left * 8n <= threshold);
-        add(finishReserve[0] > 0n ? 'spend-reserve-reached' : 'spend-limit', step, first => {
-          const remaining = `Host spend allowance: about $${amountText(workLeft)} of work budget remains before the ending reserve.`;
-          return first ? `${remaining} ${wrapUp}` : remaining;
-        });
-      }
-      const board = kinds.some(kind => ['orderly_stop','host-timeout','spend-reserve-reached','spend-limit','context-capacity'].includes(kind))
+      const board = kinds.length
         ? state : null;
       if (board) lines.push(boardNotice(board, target));
       return lines.length ? {at, message:userMessage(lines.join('\n')), kinds, tokens, board} : null;
     };
-    const planRequest = (validated, target, state, fresh, workLeftMs) => {
+    const planRequest = (validated, target, state, fresh) => {
       const at = validated.length;
       const notices = state === cutState ? [...placedNotices] : placedNotices.flatMap(notice => {
         if (notice.update) {
@@ -1896,7 +1824,7 @@ export async function runHost(options) {
       const priorSteps = {...noticeSteps};
       if (fresh) delete priorSteps['context-capacity'];
       const steps = {...priorSteps};
-      const tail = tailNotice(contextTokens(projection.messages).tokens, steps, at, workLeftMs,
+      const tail = tailNotice(contextTokens(projection.messages).tokens, steps, at,
         state === cutState ? workingState : state.boardCut.state, target);
       if (tail) {
         notices.push(tail);
@@ -1907,8 +1835,8 @@ export async function runHost(options) {
         controlId:control && raw.includes(controlMessage) ? control.id : undefined,
         fits:fits(estimate.tokens), briefingTokens:fresh ? state.briefingTokens : currentBriefingTokens};
     };
-    const planVersion = (validated, target, workLeftMs) => {
-      const original = planRequest(validated, target, cutState, null, workLeftMs);
+    const planVersion = (validated, target) => {
+      const original = planRequest(validated, target, cutState, null);
       const cfg = configuration.context_cut;
       if (cfg === null || cutRestored || control) return {plan:original, demand:[]};
       const before = original.estimate.tokens, images = original.projection.summary.input_images;
@@ -1993,7 +1921,7 @@ export async function runHost(options) {
             const state = {cutMessageIndex, firstFreshMessageIndex:validated.length, promptMessage, markerMessage,
               boardCut, replacedUpdates, briefingTokens, removedTurns, uncoveredTurns,
               sourceIds:[...sourceIds], recentIntents:[...recentIntents]};
-            const plan = planRequest(validated, target, state, fresh, workLeftMs);
+            const plan = planRequest(validated, target, state, fresh);
             const reduces = plan.estimate.tokens < before;
             if (evaluateNormal) {
               const meetsTargets = plan.estimate.tokens - briefingTokens <= cfg.low_mark
@@ -2051,7 +1979,6 @@ export async function runHost(options) {
         else if (entry.actor_id === options.actorId) coveredByVersion.set(versionNumber(entry.version), entry.operation_id);
       }
       const startedProjection = performance.now();
-      const workLeftMs = totalMs - cleanupBudget - (startedProjection - started);
       const candidates = [...pendingKnowledgeUpdates.values()].sort((a, b) => b.entry.number - a.entry.number);
       pendingKnowledgeUpdates.clear();
       const previousVersion = knowledge.version;
@@ -2064,7 +1991,7 @@ export async function runHost(options) {
           refuseUpdate(entry, 'repository-mismatch'); continue;
         }
         let trial;
-        try { trial = planVersion(validated, candidate.knowledge, workLeftMs); }
+        try { trial = planVersion(validated, candidate.knowledge); }
         catch (error) {
           refuseUpdate(entry, 'update-check-failed', {error_name:error?.name ?? null});
           continue;
@@ -2075,7 +2002,7 @@ export async function runHost(options) {
           target = candidate.knowledge;
         } else refuseUpdate(entry, 'context-capacity');
       }
-      choice ??= planVersion(validated, knowledge, workLeftMs);
+      choice ??= planVersion(validated, knowledge);
       const {plan} = choice;
       if (target !== knowledge) {
         const readyPremises = (snapshot) => new Map(evaluateBoard(workingState, evidence(snapshot)).frontier
@@ -2164,8 +2091,6 @@ export async function runHost(options) {
       finishTurn:() => fatal || handoff || finish ? {action:'end'} : {action:'continue'},
       streamFn:async (model, context, streamOptions) => {
         if (fatal) return failureStream(model, fatal);
-        const apiKey = (options.env ?? process.env)[configuration.api_key_env];
-        if (!text(apiKey)) { stop('missing-api-key'); return failureStream(model, fatal); }
         try {
           const timeoutMs = configuration.request_timeout_seconds * 1000;
           const profile = providerProfile(model);
@@ -2186,7 +2111,7 @@ export async function runHost(options) {
             placedNotices.push({at:controlAt, message:controlMessage});
             messages.push(controlMessage);
             const steps = {...noticeSteps};
-            const tail = tailNotice(contextTokens(messages).tokens, steps, controlAt, totalMs - cleanupBudget - (performance.now() - started));
+            const tail = tailNotice(contextTokens(messages).tokens, steps, controlAt);
             if (tail) {
               if (tail.board) fenceReflection();
               requestBoard = tail.board ?? prefixBoard;
@@ -2202,18 +2127,8 @@ export async function runHost(options) {
             originalDigest = undefined;
             retryQueued = recoverableResponse = stalled = superseded = false;
           };
-          const admit = async () => {
-            do {
-              if (await admitPlayer(requestControlId) || (control && requestControlId !== control.id)) return false;
-              if (fatal) throw new HostError(fatal);
-              if (!lessThan(exposure(), spendLimit)) throw new HostError('spend-limit');
-            } while (!requestControlId && !admitsOrdinary());
-            return true;
-          };
-          if (!await admit()) {
-            addAcceptedControl();
-            await admit();
-          }
+          if (controlSupersedes(requestControlId)) addAcceptedControl();
+          let reserveRefused = false;
           const canRetry = headers => !stalled && attempts <= MAX_PRE_OUTPUT_RETRIES
             && !fatal && !requestSignal.aborted && headers?.get('x-should-retry') !== 'false';
           // End the failed attempt before rechecking spend and entering backoff.
@@ -2223,7 +2138,7 @@ export async function runHost(options) {
               usage_available:false, usage:null, cost_source:null, reported_cost_usd:amountText(requestReportedCost),
               ...countAttempt(requestReportedCost), response_progress:progressSnapshot()});
             requestInFlight = false;
-            if (!await admit()) {
+            if (controlSupersedes(requestControlId)) {
               superseded = true;
               throw new Error('orderly-stop-superseded');
             }
@@ -2241,14 +2156,14 @@ export async function runHost(options) {
           };
           // The SDK turns a thrown fetch error into its own generic failure. A host reason is latched first,
           // so the first fail-closed reason is the one the actor settles with. A retry signal is no HostError.
-          const latched = attempt => async (url, init) => {
-            try { return await attempt(url, init); }
+          const latched = attempt => async () => {
+            try { return await attempt(); }
             catch (error) { if (error instanceof HostError) stop(error.reason); throw error; }
           };
-          const observedFetch = (url, init) => retryProviderRequest(latched(async () => {
+          const observedFetch = (_url, init) => retryProviderRequest(latched(async () => {
             requestSignal.throwIfAborted();
             if (fatal) throw new HostError(fatal);
-            superseded = !await admit();
+            superseded = Boolean(controlSupersedes(requestControlId));
             if (superseded) throw new Error('orderly-stop-superseded');
             requestSignal.throwIfAborted();
             if (fatal) throw new HostError(fatal);
@@ -2294,7 +2209,7 @@ export async function runHost(options) {
             emit('context-manifest', nextContextManifest(attemptId, payload));
             let response;
             emit('request-fetch-start', {request_id:attemptId});
-            try { response = await actualFetch(url, init); }
+            try { response = await fetchBroker(actualFetch, configuration.broker_url, profile.brokerPath, init, options.actorId, attemptId); }
             catch {
               // A rejected fetch has no response headers. Timeout and abort latch first.
               if (canRetry()) return retry(attemptId, 'pre-header-rejection', null, null);
@@ -2307,8 +2222,17 @@ export async function runHost(options) {
             }
             const server = SERVER_RETRY_STATUSES.includes(response.status);
             emit('response-headers', {request_id:attemptId, status:response.status, provider_request_id:
-              diagnosticId(response.headers.get('x-request-id'), apiKey),
+              diagnosticId(response.headers.get('x-request-id'), SDK_PLACEHOLDER),
               ...(server || [402, 403, 429].includes(response.status) ? retryDiagnostic(response.headers) : {})});
+            const refused = await brokerRefusal(response, attemptId, 'player', requestSignal);
+            if (refused) {
+              if (refused === 'spend-reserve-reached' && !requestControlId) {
+                reserveRefused = true;
+                fenceReflection();
+                throw new Error('broker-reserve-refusal');
+              }
+              throw new HostError(refused);
+            }
             let first = false;
             const body = response.body?.pipeThrough(new TransformStream({transform(chunk, controller) {
               attemptProgress.body_bytes += chunk.byteLength;
@@ -2327,7 +2251,7 @@ export async function runHost(options) {
               if (peeked.failed) {
                 // Release the refused stream without waiting on an untrusted source's cancel hook.
                 void peeked.cancel();
-                const refusal = refusalDiagnostic(peeked.error, apiKey);
+                const refusal = refusalDiagnostic(peeked.error, SDK_PLACEHOLDER);
                 emit('provider-refusal', {request_id:attemptId, status:response.status, body_read:true, stream_start_error:true,
                   ...refusal.diagnostic});
                 const retryClass = canRetry(response.headers) && profile.retryClass(response.status, refusal, peeked.error, response.headers);
@@ -2348,7 +2272,7 @@ export async function runHost(options) {
             }
             if (object(parsed?.usage)) requestReportedCost = profile.extractCost(null, parsed);
             const error = parsed?.error;
-            const refusal = refusalDiagnostic(object(error) ? error : parsed, apiKey);
+            const refusal = refusalDiagnostic(object(error) ? error : parsed, SDK_PLACEHOLDER);
             emit('provider-refusal', {request_id:attemptId, status:response.status, body_read:errorBody !== null, ...refusal.diagnostic});
             const retryClass = canRetry(response.headers) && profile.retryClass(response.status, refusal, error, response.headers);
             if (retryClass) return retry(attemptId, retryClass, response.status, response.headers);
@@ -2358,7 +2282,7 @@ export async function runHost(options) {
             signal:requestControlId ? requestSignal : AbortSignal.any([requestSignal, controlAccepted.signal])});
           // Transport refusals share one deadline across classification, backoff and retry.
           // The provider stream itself must never retry.
-          const providerStream = () => profile.stream(model, context, {...streamOptions, apiKey, fetch:observedFetch, env:{}, signal:requestSignal, maxRetries:0, cacheRetention:'short', maxTokens:model.maxTokens, timeoutMs:configuration.request_timeout_seconds * 1000, reasoningEffort:options.effort === 'off' ? undefined : options.effort,
+          const providerStream = () => profile.stream(model, context, {...streamOptions, apiKey:SDK_PLACEHOLDER, fetch:observedFetch, env:{}, signal:requestSignal, maxRetries:0, cacheRetention:'short', maxTokens:model.maxTokens, timeoutMs:configuration.request_timeout_seconds * 1000, reasoningEffort:options.effort === 'off' ? undefined : options.effort,
             onPayload:payload => {
               payloadReadyAt = performance.now();
               emit('provider-payload-ready', {request_id:`request-${requests + 1}`, sdk_prepare_ms:payloadReadyAt - streamStarted});
@@ -2369,8 +2293,8 @@ export async function runHost(options) {
             if (chunk?.error || (Array.isArray(chunk?.choices) && chunk.choices.some(choice => choice?.finish_reason != null))) recoverableResponse = false;
             const eventAt = performance.now() - started;
             markProgress(responseProgress, 'provider_event', eventAt);
-            responseProgress.response_id ??= diagnosticId(chunk?.id, apiKey);
-            responseProgress.reported_provider ??= diagnosticId(chunk?.provider, apiKey);
+            responseProgress.response_id ??= diagnosticId(chunk?.id, SDK_PLACEHOLDER);
+            responseProgress.reported_provider ??= diagnosticId(chunk?.provider, SDK_PLACEHOLDER);
             const delta = Array.isArray(chunk?.choices) ? chunk.choices[0]?.delta : undefined;
             const bytes = value => typeof value === 'string' ? Buffer.byteLength(value) : 0;
             const contentBytes = bytes(delta?.content);
@@ -2415,7 +2339,7 @@ export async function runHost(options) {
                 stalled = true;
                 deadline.abort();
               } else stop('request-timeout');
-            }, Math.min(timeoutMs, totalMs));
+            }, timeoutMs);
             let terminal;
             for await (const event of providerStream()) {
               if (!terminal && (event.type === 'done' || event.type === 'error')) {
@@ -2425,11 +2349,23 @@ export async function runHost(options) {
               }
             }
             clearTimeout(requestTimer);
+            if (!fatal && reserveRefused) {
+              reserveRefused = false;
+              if (requestInFlight && terminal) settlePlayerAttempt(terminal.type === 'error' ? terminal.error : terminal.message);
+              if (!control) {
+                const signal = AbortSignal.any([stopped.signal, controlAccepted.signal]);
+                await delay(Math.min(timeoutMs, 2000), undefined, {signal}).catch(error => {
+                  if (error.name !== 'AbortError') throw error;
+                });
+              }
+              if (fatal || !control) throw new HostError(fatal ?? 'spend-reserve-reached');
+              addAcceptedControl();
+              continue;
+            }
             if (!fatal && (superseded || (retryQueued && control && requestControlId !== control.id))) {
               // A rejected attempt is already settled. Its unsent retry is replaced by a fresh logical
               // request, which still carries any knowledge projected at this boundary.
               addAcceptedControl();
-              await admit();
               continue;
             }
             if (!terminal) {
@@ -2444,10 +2380,6 @@ export async function runHost(options) {
                 settlePlayerAttempt(terminal.error);
                 if (control && requestControlId !== control.id) {
                   addAcceptedControl();
-                  await admit();
-                } else if (!await admit()) {
-                  addAcceptedControl();
-                  await admit();
                 } else {
                   streamRecoveryAvailable = false;
                   previousRequestId = previous;
@@ -2490,11 +2422,9 @@ export async function runHost(options) {
         const failed = ['error', 'aborted', 'length', 'deferred'].includes(message.stopReason);
         if (requestInFlight) {
           const successful = !fatal && !failed;
-          const reported = settlePlayerAttempt(message);
-          settleDeliveries(successful && reported !== null ? 'delivered' : 'undelivered', requestId);
-          // A run never continues on a successful response it cannot price.
-          if (successful && reported === null) stop('cost-unreported');
-          if (successful && reported !== null && reflectionConfig) {
+          settlePlayerAttempt(message);
+          settleDeliveries(successful ? 'delivered' : 'undelivered', requestId);
+          if (successful && reflectionConfig) {
             if (++decisions % reflectionConfig.every_decisions === 0) reflectionTriggers.add('decision_interval');
             startReflection();
           }
@@ -2525,16 +2455,15 @@ export async function runHost(options) {
     if (briefing) emit('knowledge-undelivered', {...redactDeliveryForTelemetry(briefing), reason:'actor-ended'});
     settleDeliveries('undelivered', requestId);
     for (const {value} of unsentDeliveries) emit('knowledge-undelivered', {...redactDeliveryForTelemetry(value), reason:'actor-ended'});
-    clearTimeout(requestTimer); clearTimeout(workTimer);
+    clearTimeout(requestTimer);
     options.signal?.removeEventListener('abort', cancellation);
     await close();
     unlistenControl?.();
-    clearTimeout(deadlineTimer);
   }
   const finalText = !fatal && finish ? finish.report : '';
   const controlId = !fatal && finish ? finish.control_id : control?.id ?? null;
   const result = {ok:!fatal, reason:fatal ?? (handoff ? 'handoff' : finish.disposition), requests, player_requests:playerRequests, finalText, workingState, control_id:controlId};
-  emit('settled', {ok:result.ok, reason:result.reason, requests, player_requests:playerRequests, spent_usd:amountText(spent), unpriced_requests:unpricedRequests, control_id:controlId,
+  emit('settled', {ok:result.ok, reason:result.reason, requests, player_requests:playerRequests, spent_usd:amountText(spent), board_tip:boardTip, control_id:controlId,
     accepted_control_id:control?.id ?? null, event_output:{...outputStats}, native_cleanup_claimed:false});
   return result;
 }

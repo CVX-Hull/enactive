@@ -17,24 +17,24 @@ rule still decide acceptance. No evaluation value reaches the player.
 ## Inputs
 
 The evaluator reads one run directory read-only:
-- `session.sqlite3` (`computer-session/1`);
+- `session.sqlite3` (`computer-session/2`);
 - `sources/*.png`;
-- each `actors/NNN/host.jsonl` (`player-host/14`, telemetry 14), including its per-request context
+- each `actors/actor-N/host.jsonl` (`player-host/15`, telemetry 15), including its per-request context
   manifest;
-- `actors/NNN/frozen.json` (`player-host-inputs/6`) and matching frozen
-  `delivered-knowledge/5`;
+- `actors/actor-N/frozen.json` (`player-host-inputs/7`) and matching frozen
+  `delivered-knowledge/6`;
 - available `player-working-state/1` input and lifecycle output,
   `player-working-state-provenance/1` for verified continuity evidence;
-- frozen references to `lineage-head/1` and `spend-authorization/1` in current
+- frozen references to `lineage-head/2` and `spend-authorization/2` in current
   packages, drivers and receipts when attached. These are recorded references in
   the run directory. Evaluation has no access to the mutable head or spend ledger;
 - the handoff contexts under `contexts/*.json` (`player-handoff-context/2`),
   the unchanged custody and audit record. ADR006 leaves `harness/application.py`
   and this record free of Board semantics;
-- `manifest.json` (`campaign-run/16` or an indexed sealed archive tuple), including its operator labels and `context`;
-- `receipt.json` (`campaign-receipt/8`, with `player-driver/8`) and
-  `watch-terminal.json` (`campaign-watch-terminal/4`), when recorded;
-- the run's `player-journal/1` public call and hint store.
+- `manifest.json` (`campaign-run/17` or an indexed sealed archive tuple), including its operator labels and `context`;
+- `receipt.json` (`campaign-receipt/9`, with `player-driver/9`) and
+  `watch-terminal.json` (`campaign-watch-terminal/5`), when recorded;
+- the run's `player-journal/2` public call and hint store.
 
 Open SQLite read-only with a bounded busy timeout (`records.connect_readonly`, for run
 inputs and evaluation records alike). A store whose file and directory are writable (a live
@@ -63,13 +63,13 @@ name (`sources.run_name`), so the runs of two bundles never share the name `run`
   unsupported version is rejected there too.
 - `harness/computer/protocol.py` keeps its own decoder, because the import contracts
   forbid the computer importing evaluation.
-- `sources.iter_host` is the one offline parser of `host.jsonl` (`player-host/14`, telemetry 14), used by
+- `sources.iter_host` is the one offline parser of `host.jsonl` (`player-host/15`, telemetry 15), used by
   the evaluator, the viewer and `host-summary`. The supervisor's live incremental reader in
   `tools/campaign_player.py` stays separate because evaluation never gates the control path
   ([ADR008](../decisions/008-evaluation-and-spectator.md)). `iter_host` is bounded to 64 MiB
   per line and two million lines per trace, skips blank lines, and rejects a trace that is
   empty (or only blank lines), whose first event is not a `host-start`, or whose
-  `host-start` is not `player-host/14` telemetry 14. For an [archived run](#implementation-rules),
+  `host-start` is not `player-host/15` telemetry 15. For an [archived run](#implementation-rules),
   the parser also accepts the exact host version and session in its manifest's archive
   entry. An unterminated final line that does not parse is an error for `host-summary`.
   The evaluator and viewer ignore it because a trace may still be appending. A malformed

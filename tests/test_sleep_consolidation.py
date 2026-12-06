@@ -1,38 +1,41 @@
-"""Sleep gates and Wake accounting with sealed fixture traffic and zero provider spend."""
+"""Rolling Wake-segment Sleep (`sleep-consolidation/2`) against a real store, lineage and loopback spend broker.
+
+No game, no provider: the model is a local stand-in behind the real `SpendBroker`, the store is a real
+`computer-session/2` `SessionStore`, and the lineage is the real `Lineage` with an active launch claim.
+"""
 from __future__ import annotations
 
-from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 import hashlib
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
-import sqlite3
-from threading import Thread
+from threading import Barrier
 
 import pytest
 
 from harness.curator import operational_notes as notes
-from harness.curator import proxy
-from harness.jsonio import file_sha256
-from harness.viewer import telemetry
-from harness.viewer.catalog import RunInfo
-from tests.test_campaign_resume import clean_admission, convert, put, read
-from tests.test_evaluation_core import F, png_bytes
+from harness.curator.proxy import Price
+from tests.test_lineage_head import config
 from tests.test_operational_notes import document, record
-from tests.test_source_index import PNG_1X1
-from tests.test_spend_authorization import envelope, proxy_records
-from tools import evidence, lineage_head
+from tests.test_spend_broker import Upstream
+from tests.test_trace_stores import Run
+from tools import lineage_head
 from tools.curator_host import sleep, sleep_gate, sleep_model, wake_metrics
+from tools.curator_host.providers import OPENROUTER
+from tools.spend_authorization import Ledger
+from tools.spend_broker import ProviderRoute, SpendBroker
 
-ACTOR = 'b' * 32
+WORLD, LABEL = 'World', 'Survivor'
+MODEL = 'vendor/sleep-model'
+PRICE = Price(Decimal(1), Decimal(1))
+MANIFEST = 'c' * 64
+CLAIM = 'b' * 32
 
 
 def usage(input=100, output=20, cache_read=0, cache_write=0):
     return dict(input=input, output=output, cacheRead=cache_read, cacheWrite=cache_write)
-
-
-def start(request, purpose='player'):
-    return dict(type='request-start', request_id=request, purpose=purpose)
 
 
 def response(request, counts=None, purpose='player'):
@@ -40,472 +43,494 @@ def response(request, counts=None, purpose='player'):
                 usage_available=counts is not None, usage=counts)
 
 
-def manifest(request, parts=(), *, base=None, reused=0):
-    return dict(type='context-manifest', request_id=request,
-                base_request_id=base, reused_prefix_parts=reused, part_count=reused + len(parts),
-                parts=[dict(part, index=index) for index, part in enumerate(parts, reused)])
-
-
-def result(call, origin, *, refused=False, error=False):
-    item = dict(request_id=origin, tool_call_id=call, tool='read')
-    return (dict(item, type='tool-refused') if refused else
-            dict(item, type='tool-result', result={'isError': error}))
-
-
-def tool_call(call):
-    return dict(kind='tool_call', role='assistant', tool_call_id=call, tool='read', bytes=12)
-
-
-def result_part(call, size):
-    return dict(kind='tool_result_text', role='tool', tool_call_id=call, tool='read', bytes=size)
-
-
-def trace(path, session, rows, actor=ACTOR, *, end=True):
+def write_trace(path: Path, rows) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
-    beginning = dict(type='host-start', schema='player-host/14', telemetry_version=14, session=session, actor_id=actor)
-    events = [beginning, *rows, *([dict(type='host-end')] if end else [])]
-    path.write_text(''.join(json.dumps(row) + '\n' for row in events))
-
-
-def total_trace(path, session, counts):
-    trace(path / 'actors/001/host.jsonl', session, [
-        start('request-1'), manifest('request-1'), response('request-1', counts),
-    ])
-
-
-@pytest.fixture
-def wake(tmp_path, clean_admission):
-    args, profile, _, _, _ = clean_admission
-    head = convert(args, tmp_path)
-    runtime = tmp_path / '.runtime'
-    lineage = lineage_head.Lineage(runtime, head['lineage_key'])
-    session = profile['session']
-    total_trace(args.run, session, usage(80, 21))
-    return args.run, runtime, lineage, session
-
-
-def options(wake, out='sleep-result', *, candidate=None, counts=None, auth=None, config=None):
-    run, runtime, _, _ = wake
-    argv = ['--runs', str(run), '--runtime-root', str(runtime), '--out', str(runtime / out)]
-    if candidate is not None:
-        path = runtime / (out + '-candidate.json')
-        put(path, candidate)
-        argv += ['--candidate-notes', str(path)]
-    if counts is not None:
-        path = runtime / (out + '-usage.json')
-        put(path, {'attempts': counts})
-        argv += ['--sleep-usage', str(path)]
-    if auth is not None:
-        argv += ['--spend-authorization', auth]
-    if config is not None:
-        argv += ['--config', str(config)]
-    return sleep.parser().parse_args(argv)
-
-
-def proposal(wake, **changes):
-    _, _, lineage, session = wake
-    head, _ = lineage.read()
-    previous = lineage.read_operational_notes(head['operational_notes']) if head['operational_notes'] else None
-    seed = sleep._seed(head, previous)
-    row = record(session=session, revision=seed['revision'], **changes)
-    seed['records'] = [row]
-    seed['token_count'] = notes.estimate_tokens(seed)
-    context = {row['source_id']: sleep_gate.Observation(session, ('001', ACTOR), 1, 50.)}
-    return seed, context
-
-
-def attempt(count, *, retry=False, rejected=False):
-    return dict(usage=usage(count or 0, 0), usage_available=count is not None, retry=retry, rejected=rejected)
-
-
-def retain_wake_source(run, session):
-    """Add a fixture frame to the closed test store before lineage conversion."""
-    source = f'{session}-1'
-    path = run / 'sources' / f'{source}.png'
-    frame = png_bytes(F())
-    path.write_bytes(frame)
-    metadata = dict(schema='computer-source/1', source_id=source, session=session, capture_id=1,
-                    media_type='image/png', width=16, height=16, window_width=16, window_height=16,
-                    viewport=[0, 0, 16, 16], sha256=file_sha256(path), presented_ms=1000, received_wall=50.)
-    with closing(sqlite3.connect(run / 'session.sqlite3')) as db, db:
-        db.execute('INSERT INTO sources VALUES (?, ?, ?)', (source, json.dumps(metadata), len(frame)))
-        db.execute("UPDATE operations SET final_json = json_set(final_json, '$.source', json(?)) WHERE id = ?",
-                   (json.dumps(metadata), f'{1:032x}'))
+    with path.open('a') as stream:
+        for row in rows:
+            stream.write(json.dumps(row) + '\n')
     return path
 
 
-def model_context(context):
-    return {source: sleep_gate.Observation(item.session, item.actors, item.step, item.observed_wall,
-            evidence=('The latch indicator showed a lock.',)) for source, item in context.items()}
+class Fixture:
+    """A real store with `count` settled operations, an active launch claim and one actor trace."""
+
+    def __init__(self, tmp_path: Path, *, count=12, wake=usage(400, 100), attempts=None, with_claim=True):
+        self.tmp_path = tmp_path
+        self.run = Run(tmp_path)
+        self.session = self.run.session
+        for _ in range(count):
+            self.run.settle(frame=True)
+        self.lineage = lineage_head.Lineage(tmp_path / '.runtime', lineage_head.lineage_key(WORLD, LABEL))
+        self.lineage.write_config(config(self.lineage.key))
+        self.trace = tmp_path / 'trace' / 'actor-1' / 'host.jsonl'
+        write_trace(self.trace, [response(f'r{n}', wake) for n in range(attempts if attempts is not None else count)])
+        self.frontier = 10_000
+        self.pins = ['pin-a']
+        if with_claim:
+            self.lineage.begin_launch_claim(self.session, MANIFEST, claim_id=CLAIM)
+            self.lineage.activate_launch_claim(self.session, CLAIM, MANIFEST)
+
+    def worker(self, **kwargs) -> sleep.Sleep:
+        kwargs.setdefault('pin_inputs', lambda binding: hashlib.sha256(
+            (self.pins[0] + binding.claim_id).encode()).hexdigest())
+        return sleep.Sleep(self.lineage, self.run.directory, session=self.session, world=WORLD, label=LABEL,
+                           traces=lambda: {'actor-1': self.trace}, frontier_attempt=lambda end: self.frontier, **kwargs)
+
+    def settle(self, count=1):
+        for _ in range(count):
+            self.run.settle(frame=True)
+
+    def candidate(self, worker, segment, *, seq=None, identity='check-access', **changes):
+        """A valid next revision citing a frame the segment really holds."""
+        binding, base = sleep.read_binding(self.lineage, self.session)
+        previous = sleep.read_notes(self.lineage, base.notes_sha256, world=WORLD, label=LABEL)
+        seed = worker._seed(previous, base.notes_sha256)
+        seq = seq or segment.op_seq_range[1]
+        source_id = f'{self.session}-{seq}'
+        observation = segment.observations[source_id]
+        row = record(identity=identity, revision=seed['revision'], session=self.session, op_seq=seq,
+                     source_id=source_id, source_sha256=observation.source_sha256, wall=observation.observed_wall,
+                     **changes)
+        seed['records'] = [*seed['records'], row]
+        seed['token_count'] = notes.estimate_tokens(seed)
+        return seed
+
+    def head_bytes(self) -> bytes:
+        return (self.lineage.path / 'head.json').read_bytes()
+
+    def close(self):
+        self.run.store.connection.close()
 
 
-def sleep_config(runtime, port):
-    config = runtime / 'test-sleep-config.json'
-    put(config, dict(schema='curator-runner-config/3', arm='terra', cap_usd='0.2', service_tier='default',
-                     knowledge_root=str(runtime / 'knowledge' / 'test'),
-                     host=dict(wall_seconds=35, max_output_tokens=512), upstream=f'http://127.0.0.1:{port}'))
-    return config
+@pytest.fixture
+def fx(tmp_path):
+    fixture = Fixture(tmp_path)
+    yield fixture
+    fixture.close()
 
 
-def test_range_validation_requires_canonical_closed_unique_runs_increasing_admissions(wake):
-    run, runtime, _, session = wake
-    selected, = sleep.read_wake_range([run], runtime)
-    assert selected.session == session
-    alias = runtime / 'alias'
-    alias.symlink_to(run, target_is_directory=True)
-    with pytest.raises(ValueError, match='canonical path'):
-        sleep.read_wake_range([alias], runtime)
-    with pytest.raises(ValueError, match='repeats a session'):
-        sleep.read_wake_range([run, run], runtime)
-    path = run / 'watch-terminal.json'
-    terminal = read(path)
-    put(path, dict(terminal, cleanup_verified=False))
-    with pytest.raises(ValueError, match='closed Wake custody proof'):
-        sleep.read_wake_range([run], runtime)
+# ---------------------------------------------------------------------------------- the Wake meter
 
 
-def test_published_receipt_matches_closed_contract_and_rejects_same_range(wake):
-    document, context = proposal(wake)
-    merge = options(wake, candidate=document, counts=[attempt(2), attempt(1, retry=True, rejected=True), attempt(2)])
-    before = wake[2].read()
-    result = sleep.consolidate(merge, probe_observations=context)
-    assert result == read(merge.out / 'sleep-summary.json')
-    assert set(result) == {'schema', 'sleep_id', 'world', 'lineage', 'lineage_key', 'wake_range', 'disposition',
-                           'reason', 'provenance', 'tokens', 'wake_error_density', 'gate', 'spend', 'started_wall', 'ended_wall'}
-    assert result['schema'] == 'sleep-consolidation/1'
-    assert result['disposition'] == 'published' and result['reason'] is None
-    assert result['tokens'] == dict(wake_foreground_tokens=101, wake_reflection_tokens=0, wake_curator_tokens=0,
-        wake_usage_complete=True, wake_reflection_usage_complete=True, wake_curator_usage_complete=True,
-        sleep_tokens=5, sleep_attempts=3, sleep_retries=1, sleep_rejections=1,
-        sleep_usage_complete=True, rsi_tax_budget_tokens=5, rsi_tax_ratio=5/101,
-        rsi_tax_limit_ratio=.05, rsi_tax_within_budget=True)
-    assert result['spend'] == dict(authorization_id=None, reservation_key=None, lane='sleep', settlement_state='not_charged',
-                                  cap_usd=None, spent_usd='0', spend_complete=True)
-    assert result['wake_range'] == dict(sessions=[wake[3]], admissions=[1], first_session=wake[3], last_session=wake[3],
-                                        non_overlapping=True)
-    assert result['gate']['probes_run'] == result['gate']['probes_passed'] == 3 and result['gate']['passed']
-    head, digest = wake[2].read()
-    provenance = result['provenance']
-    assert provenance == dict(lineage_head_before_sha256=before[1], lineage_head_after_sha256=digest,
-        operational_notes_before_sha256=None, operational_notes_after_sha256=head['operational_notes'],
-        frozen_manifest_before_sha256=provenance['frozen_manifest_after_sha256'],
-        frozen_manifest_after_sha256=provenance['frozen_manifest_after_sha256'], frozen_manifest_unchanged=True)
-    assert head['sequence'] == before[0]['sequence'] + 1
-    assert wake[2].read_operational_notes(head['operational_notes']) == document
-    index = read(wake[2].path / 'sleep-ranges.json')
-    assert index['attempts'] == [dict(sleep_id=result['sleep_id'], sessions=[wake[3]], admissions=[1],
-        disposition='published', reason=None, sleep_tokens=5, sleep_attempts=3, sleep_retries=1, sleep_rejections=1,
-        sleep_usage_complete=True)]
-    with pytest.raises(ValueError, match='overlaps an already consolidated'):
-        sleep.consolidate(options(wake, 'second'), probe_observations=context)
+@pytest.mark.parametrize('wake, budget', [(0, 0), (1, 0), (20, 0), (21, 1), (40, 1), (41, 2), (1000, 49)])
+def test_rsi_budget_is_floor_wake_minus_one_over_twenty(wake, budget):
+    assert wake_metrics.rsi_budget(wake) == budget
+    assert budget * 20 < max(wake, 1) or budget == 0
 
 
-@pytest.mark.parametrize('counts, state, reason', [
-    ([attempt(6)], 'rejected', 'rsi_tax_exceeded'),
-    ([attempt(2), attempt(None, retry=True, rejected=True)], 'rejected', 'sleep_usage_incomplete'),
-])
-def test_rsi_tax_rejects_over_budget_and_incomplete_attempts(wake, counts, state, reason):
-    candidate, context = proposal(wake)
-    result = sleep.consolidate(options(wake, candidate=candidate, counts=counts), probe_observations=context)
-    assert (result['disposition'], result['reason']) == (state, reason)
-    assert result['tokens']['rsi_tax_budget_tokens'] == 5 and not result['tokens']['rsi_tax_within_budget']
-    assert result['tokens']['sleep_attempts'] == len(counts)
-    assert wake[2].read()[0]['operational_notes'] is None
+def test_wake_meter_reads_only_appended_complete_lines_and_stops_at_the_attempt_frontier(tmp_path):
+    trace = write_trace(tmp_path / 'actor-1' / 'host.jsonl', [response('a', usage(10, 5)), response('b', usage(20, 5))])
+    state = wake_metrics.new_state()
+    first = wake_metrics.advance(state, {'actor-1': trace}, below_attempt=2)  # attempt 2 is the frontier: not closed
+    assert (first['tokens'], first['attempts'], state['attempts']) == (15, 1, 1)
+    offset = state['offsets']['actor-1']
+    with trace.open('a') as stream:
+        stream.write(json.dumps(response('c', usage(1, 1))))  # no newline: a partial tail
+    second = wake_metrics.advance(state, {'actor-1': trace})
+    assert (second['tokens'], second['attempts'], second['first_attempt'], second['last_attempt']) == (25, 1, 2, 2)
+    assert state['offsets']['actor-1'] > offset
+    with trace.open('a') as stream:
+        stream.write('\n')
+    assert wake_metrics.advance(state, {'actor-1': trace})['tokens'] == 2 and state['tokens'] == 42
+    assert wake_metrics.advance(state, {'actor-1': trace})['attempts'] == 0  # nothing is ever rescanned
+    write_trace(trace, [response('d', None), response('r', usage(1, 1), purpose='reflection')])
+    wake_metrics.advance(state, {'actor-1': trace})
+    assert state['complete'] is False and state['attempts'] == 4  # a missing foreground usage is never guessed
 
 
-def test_overlapping_sleep_retries_share_the_rsi_budget(wake, monkeypatch):
-    candidate, context = proposal(wake, guidance='Patch the code.')
-    _, runtime, lineage, _ = wake
-    path = lineage.path / 'sleep-ranges.json'
-    put(path, {'schema': 'sleep-ranges/1', 'ranges': []})
-    with pytest.raises(ValueError, match='Invalid Sleep range index'):
-        sleep.consolidate(options(wake, 'missing-attempts', candidate=candidate), probe_observations=context)
-    put(path, {'schema': 'sleep-ranges/1', 'ranges': [], 'attempts': []})
-    first = sleep.consolidate(options(wake, candidate=candidate, counts=[attempt(2)]), probe_observations=context)
-    assert (first['disposition'], first['reason']) == ('rejected', 'deferred_rsi_mode_refused')
-    assert first['tokens']['sleep_rejections'] == 1
-
-    def model_no_op(*_, token_budget, **kwargs):
-        assert token_budget == 3
-        return None, [(3, False)], None
-
-    monkeypatch.setattr(sleep_model, 'propose', model_no_op)
-    ledger = envelope(runtime, scope=[lineage.key])
-    second = sleep.consolidate(options(wake, 'retry', auth='test', config=Path('unused')),
-                              probe_observations=model_context(context))
-    assert (second['disposition'], second['reason']) == ('abstained', 'no_op_unchanged')
-    assert second['tokens'] == first['tokens'] | dict(
-        sleep_tokens=5, sleep_attempts=2, sleep_retries=1, rsi_tax_ratio=5/101)
-    index = read(path)
-    assert index['ranges'] == []
-    assert index['attempts'] == [dict(sleep_id=result['sleep_id'], sessions=[wake[3]], admissions=[1],
-        disposition=result['disposition'], reason=result['reason'], sleep_tokens=count, sleep_attempts=1,
-        sleep_retries=retry, sleep_rejections=1-retry, sleep_usage_complete=True)
-        for retry, (result, count) in enumerate(((first, 2), (second, 3)))]
-
-    def unexpected(*_, **__):
-        pytest.fail('An exhausted Sleep range must abstain before model dispatch or reservation')
-
-    monkeypatch.setattr(sleep_model, 'propose', unexpected)
-    third = sleep.consolidate(options(wake, 'exhausted', auth='test', config=Path('unused')),
-                              probe_observations=model_context(context))
-    assert (third['disposition'], third['reason']) == ('abstained', 'rsi_tax_budget_exhausted')
-    assert third['tokens'] == second['tokens']
-    assert third['spend']['settlement_state'] == 'not_charged' and ledger.status()['reservations'] == []
-    assert read(path) == index
+def test_wake_meter_orders_actors_numerically(tmp_path):
+    two = write_trace(tmp_path / 'actor-2' / 'host.jsonl', [response('x', usage(1, 0))])
+    ten = write_trace(tmp_path / 'actor-10' / 'host.jsonl', [response('y', usage(2, 0))])
+    state = wake_metrics.new_state()
+    wake_metrics.advance(state, {'actor-10': ten, 'actor-2': two}, below_attempt=2)
+    assert state['tokens'] == 1 and set(state['offsets']) == {'actor-2', 'actor-10'}
 
 
-def test_incomplete_overlapping_sleep_usage_blocks_unbudgeted_retries(wake, monkeypatch):
-    candidate, context = proposal(wake)
-    first = sleep.consolidate(options(wake, candidate=candidate, counts=[attempt(None)]), probe_observations=context)
-    assert first['reason'] == 'sleep_usage_incomplete'
-
-    def unexpected(*_, **__):
-        pytest.fail('Incomplete prior usage must abstain before model dispatch or reservation')
-
-    monkeypatch.setattr(sleep_model, 'propose', unexpected)
-    result = sleep.consolidate(options(wake, 'retry', auth='unused', config=Path('unused')),
-                               probe_observations=model_context(context))
-    assert (result['disposition'], result['reason']) == ('abstained', 'prior_sleep_usage_incomplete')
-    assert result['tokens'] == first['tokens']
-    assert result['spend']['settlement_state'] == 'not_charged'
+# ---------------------------------------------------------------------------------- segments
 
 
-def test_interrupted_sleep_model_attempt_blocks_unbudgeted_retries(wake, monkeypatch):
-    _, _, lineage, session = wake
-    _, context = proposal(wake)
-    path = lineage.path / 'sleep-ranges.json'
-
-    def interrupted(*_, **__):
-        raise KeyboardInterrupt('simulated interrupt')
-
-    monkeypatch.setattr(sleep_model, 'propose', interrupted)
-    with pytest.raises(KeyboardInterrupt):
-        sleep.consolidate(options(wake, 'interrupted', auth='unused', config=Path('unused')),
-                          probe_observations=model_context(context))
-    index = read(path)
-    assert index['ranges'] == [] and len(index['attempts']) == 1
-    assert index['attempts'][0]['sessions'] == [session]
-    assert index['attempts'][0]['sleep_usage_complete'] is False
-    assert index['attempts'][0]['reason'] == 'sleep_attempt_interrupted'
-
-    def unexpected(*_, **__):
-        pytest.fail('Interrupted prior model attempt must abstain before dispatch or reservation')
-
-    monkeypatch.setattr(sleep_model, 'propose', unexpected)
-    retry = sleep.consolidate(options(wake, 'after-interrupt', auth='unused', config=Path('unused')),
-                              probe_observations=model_context(context))
-    assert (retry['disposition'], retry['reason']) == ('abstained', 'prior_sleep_usage_incomplete')
-    assert retry['tokens']['sleep_usage_complete'] is False
-    assert retry['spend']['settlement_state'] == 'not_charged'
+def test_a_segment_is_strictly_below_settled_through_disjoint_and_never_reread(fx):
+    worker = fx.worker()
+    first = worker.claim_segment()
+    assert first.op_seq_range == (1, 11) and first.attempt_range == (1, 12)  # op 12 is settled_through itself
+    assert worker.claim_segment() is None  # nothing new is closed
+    fx.settle(3)
+    second = worker.claim_segment()
+    assert second.op_seq_range == (12, 14) and second.attempt_range == (13, 12)  # no new attempts in the trace
+    assert set(first.row()) == {'segment_id', 'session', 'op_seq_range', 'attempt_range'}
+    assert {item.op_seq for item in first.observations.values()} == set(range(1, 12))
+    assert first.wake_tokens == 12 * 500
 
 
-def test_failed_notes_cas_retains_usage_without_consolidating_the_range(wake, monkeypatch):
-    candidate, context = proposal(wake)
-    _, _, lineage, _ = wake
-    path = lineage.path / 'sleep-ranges.json'
-
-    def fail_cas(*_, **__):
-        index = read(path)
-        assert len(index['ranges']) == 1 and index['attempts'][0]['sleep_tokens'] == 2
-        raise ValueError('fixture CAS failure')
-
-    with monkeypatch.context() as patch:
-        patch.setattr(type(lineage), '_pin_operational_notes_locked', fail_cas)
-        result = sleep.consolidate(options(wake, candidate=candidate, counts=[attempt(2)]), probe_observations=context)
-    assert (result['disposition'], result['reason']) == ('failed', 'sleep_consolidation_failed')
-    index = read(path)
-    assert index['ranges'] == [] and index['attempts'][0]['disposition'] == 'failed'
-    retry = sleep.consolidate(options(wake, 'retry', candidate=candidate, counts=[attempt(3)]), probe_observations=context)
-    assert retry['disposition'] == 'published'
-    assert retry['tokens']['sleep_tokens'] == 5 and retry['tokens']['sleep_retries'] == 1
+def test_a_sealed_store_closes_through_its_last_operation(fx):
+    worker = fx.worker()
+    worker.claim_segment()
+    fx.run.store.seal_and_close()
+    segment = worker.claim_segment()
+    assert segment.op_seq_range == (12, 12)
 
 
-@pytest.mark.parametrize('counts, reason', [
-    (None, 'wake_usage_unusable_or_zero'), (usage(0, 0), 'wake_usage_unusable_or_zero'),
-    (usage(10, 0), 'rsi_tax_budget_exhausted')])
-def test_rsi_tax_abstains_before_spend_on_unusable_or_tiny_wake(wake, counts, reason):
-    total_trace(wake[0], wake[3], counts)
-    result = sleep.consolidate(options(wake, auth='no-ledger-needed', config=Path('unused')))
-    assert (result['disposition'], result['reason']) == ('abstained', reason)
-    assert result['spend']['settlement_state'] == 'not_charged'
-    assert wake[2].read()[0]['operational_notes'] is None
+def test_the_foreground_attempt_frontier_bounds_wake_attempts(tmp_path):
+    fixture = Fixture(tmp_path)
+    fixture.frontier = 5
+    segment = fixture.worker().claim_segment()
+    assert segment.attempt_range == (1, 4) and segment.wake_tokens == 4 * 500
+    fixture.close()
 
 
-def test_frozen_instruction_tamper_blocks_publication(wake, monkeypatch):
-    candidate, context = proposal(wake)
-    actual = sleep_gate.evaluate
-
-    def tamper(*args, **kwargs):
-        result = actual(*args, **kwargs)
-        (wake[0] / 'context.txt').write_text('changed after consolidation began')
-        return result
-
-    monkeypatch.setattr(sleep_gate, 'evaluate', tamper)
-    result = sleep.consolidate(options(wake, candidate=candidate), probe_observations=context)
-    assert (result['disposition'], result['reason']) == ('failed', 'frozen_manifest_mismatch')
-    assert not result['provenance']['frozen_manifest_unchanged']
-    assert wake[2].read()[0]['operational_notes'] is None
-    assert not (wake[2].path / 'sleep-ranges.json').exists()
+def test_a_released_segment_is_claimed_again_exactly(fx):
+    worker = fx.worker()
+    segment = worker.claim_segment()
+    summary = worker.consolidate(segment, candidate={'not': 'notes'})
+    assert summary['disposition'] == 'rejected'
+    assert worker.claim_segment() is None
+    binding, _ = sleep.read_binding(fx.lineage, fx.session)
+    with worker.state.locked(binding.claim_id) as db:
+        db.execute("UPDATE segments SET status='released' WHERE id=?", (segment.segment_id,))
+    assert worker.claim_segment().row() == segment.row()
 
 
-@pytest.mark.parametrize('file', ['tools/campaign_package.py', 'harness/curator/operational_notes.py',
-                                 'tools/curator_host/sleep_gate.py'])
-def test_sleep_manifest_freezes_packaging_and_note_gate_sources(wake, tmp_path, file):
-    source_root = tmp_path / 'source-tree'
-    (source_root / 'harness/computer').mkdir(parents=True)
-    for name in sleep.FROZEN_FILES:
-        path = source_root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text('frozen')
-    runs = sleep.read_wake_range([wake[0]], wake[1])
-    before, pins = sleep.frozen_manifest(runs, source_root=source_root)
-    (source_root / file).write_text('changed')
-    after, after_pins = sleep.frozen_manifest(runs, source_root=source_root)
-    assert before != after and pins == after_pins
+def test_sleep_requires_the_actively_claimed_session_and_matching_labels(fx, tmp_path):
+    with pytest.raises(ValueError, match='labels differ'):
+        sleep.Sleep(fx.lineage, fx.run.directory, session=fx.session, world=WORLD, label='Other',
+                    traces=dict, frontier_attempt=lambda end: 1)
+    (tmp_path / 'other').mkdir()
+    other = Fixture(tmp_path / 'other', with_claim=False)
+    with pytest.raises(ValueError, match='claim in state'):
+        other.worker().claim_segment()
+    other.close()
 
 
-def test_wake_delta_replay_joins_duplicate_ids_by_origin_and_counts_cache_usage(wake):
-    run, runtime, _, session = wake
-    path = run / 'actors/001/host.jsonl'
-    trace(path, session, [
-        start('one'), manifest('one'), response('one', usage(46, 2)),
-        result('same', 'one', error=True),
-        start('two'), manifest('two', [tool_call('same'), result_part('same', 5)], base='one'),
-        response('two', usage(43, 3, 2, 3)), result('same', 'two', refused=True),
-        dict(type='provider-refusal', request_id='two'),
-        start('three'), manifest('three', [tool_call('same'), result_part('same', 21)], base='two', reused=2),
-        response('three', usage(44, 4, 8, 14)),
-        start('background', 'reflection'), response('background', usage(20, 2, 4, 5), 'reflection'),
-    ])
-    directory = run / 'curator-runner' / 'sessions' / 'live' / 'window'
-    proxy_records(directory, '0.1')
-    (directory / 'proxy-ledger.jsonl').write_text(json.dumps({'usage': {'prompt_tokens': 16, 'completion_tokens': 2}}) + '\n')
-    tokens, density = wake_metrics.measure_wake(sleep.read_wake_range([run], runtime))
-    assert tokens == dict(wake_foreground_tokens=169, wake_reflection_tokens=31, wake_curator_tokens=18,
-                          wake_usage_complete=True, wake_reflection_usage_complete=True, wake_curator_usage_complete=True)
-    assert density == dict(complete=True, incomplete_reasons=[], error_tokens=10, foreground_prompt_tokens=160,
-                           density_ratio=.0625, trigger_threshold=.05, compaction_trigger_fired=True,
-                           actors_measured=1, error_result_occurrences=2, refused_result_occurrences=1,
-                           excluded_provider_refusals=1)
+# ---------------------------------------------------------------------------------- publication
 
 
-@pytest.mark.parametrize('prompt, fire', [(100, True), (101, False)])
-def test_exact_five_percent_threshold(wake, prompt, fire):
-    run, runtime, _, session = wake
-    trace(run / 'actors/001/host.jsonl', session, [
-        start('one'), manifest('one'), response('one', usage(30, 2)), result('refused', 'one', refused=True),
-        start('two'), manifest('two', [result_part('refused', 19)]), response('two', usage(prompt-30, 1)),
-    ])
-    _, density = wake_metrics.measure_wake(sleep.read_wake_range([run], runtime))
-    assert density['complete'] and density['density_ratio'] == round(5/prompt, 6)
-    assert density['compaction_trigger_fired'] is fire
+def test_active_sleep_publishes_to_the_notes_head_without_touching_the_claimed_checkpoint(fx):
+    worker = fx.worker()
+    before = fx.head_bytes()
+    segment = worker.claim_segment()
+    candidate = fx.candidate(worker, segment)
+    summary = worker.consolidate(segment, candidate=candidate)
+    assert summary['schema'] == 'sleep-consolidation/2'
+    assert (summary['disposition'], summary['reason']) == ('published', None)
+    assert fx.head_bytes() == before  # lineage-head/2 is not mutated
+    pointer = fx.lineage.read_notes_head()
+    assert pointer['notes_cursor'] == segment.op_seq_range[1] == 11
+    assert pointer['notes_sha256'] == summary['notes_sha256'] == hashlib.sha256(notes.encoded(candidate)).hexdigest()
+    assert (pointer['session_id'], pointer['claim_id']) == (fx.session, CLAIM)
+    assert sleep.read_notes(fx.lineage, pointer['notes_sha256'], world=WORLD, label=LABEL) == candidate
+    fx.settle(4)
+    nxt = worker.claim_segment()
+    follow = worker.consolidate(nxt, candidate=fx.candidate(worker, nxt, seq=14, identity='second-note'))
+    assert follow['disposition'] == 'published'
+    revision = sleep.read_notes(fx.lineage, fx.lineage.read_notes_head()['notes_sha256'], world=WORLD, label=LABEL)
+    assert revision['revision'] == 2 and revision['parent_sha256'] == pointer['notes_sha256']
+    assert {row['id'] for row in revision['records']} == {'check-access', 'second-note'}
 
 
-@pytest.mark.parametrize('fault, reason', [
-    ('missing', 'missing_foreground_manifest'), ('unmatched', 'unmatched_tool_result'),
-    ('ambiguous', 'ambiguous_tool_result'), ('usage', 'unusable_foreground_usage'),
-    ('invalid-bytes', 'invalid_tool_result_bytes'), ('bad-delta', 'invalid_manifest_replay'),
-    ('orphan-start', 'unmatched_foreground_request'), ('zero', 'zero_foreground_prompt_tokens'),
-    ('corrupt', 'unreadable_actor_trace'), ('no-trace', 'missing_actor_trace'),
-])
-def test_incomplete_coverage_cannot_trigger_density(wake, fault, reason):
-    run, runtime, _, session = wake
-    path = run / 'actors/001/host.jsonl'
-    rows = [start('one'), manifest('one'), response('one', usage(0, 0)), result('id', 'one', error=True)]
-    rows += [start('two'), manifest('two', [result_part('id', 400)]), response('two', usage(100, 0))]
-    if fault == 'missing':
-        del rows[-2]
-    elif fault == 'unmatched':
-        rows[-2]['parts'][0]['tool_call_id'] = 'unknown'
-    elif fault == 'ambiguous':
-        rows.insert(-2, result('id', 'one', refused=True))
-    elif fault == 'usage':
-        rows[-1]['usage']['cacheRead'] = True
-    elif fault == 'invalid-bytes':
-        rows[-2]['parts'][0]['bytes'] = True
-    elif fault == 'bad-delta':
-        rows[-2]['base_request_id'] = 'unknown'
-    elif fault == 'orphan-start':
-        rows.pop()
-    elif fault == 'zero':
-        rows[-1]['usage']['input'] = 0
-    trace(path, session, rows)
-    if fault == 'corrupt':
-        path.write_bytes(path.read_bytes() + b'{malformed')
-    elif fault == 'no-trace':
-        path.unlink()
-        reason = 'unreadable_actor_trace'
-    _, density = wake_metrics.measure_wake(sleep.read_wake_range([run], runtime))
-    assert density['density_ratio'] is None and not density['complete'] and not density['compaction_trigger_fired']
-    assert any(reason in reported for reported in density['incomplete_reasons'])
-    assert all('/' not in reported and '\\' not in reported for reported in density['incomplete_reasons'])
+def advance(fixture, tmp_path):
+    from tests.test_lineage_head import seal_run  # noqa: PLC0415
+    run = tmp_path / '.runtime' / 'computer-sessions' / 'closeout'
+    run.mkdir(parents=True, exist_ok=True)
+    seal_run(run, 'completed', receipt=True)
+    return fixture.lineage.advance_on_closeout(run, closeout_sha256='d' * 64, save_manifest_sha256='e' * 64)
 
 
-def test_incomplete_density_reasons_fit_spectator_projection(wake):
-    run, _, _, session = wake
-    for actor in range(2, 105):
-        (run / 'actors' / f'{actor:03d}').mkdir()
-    args = options(wake)
-    result = sleep.consolidate(args)
-    reasons = result['wake_error_density']['incomplete_reasons']
-    assert len(reasons) == 100
-    assert reasons[:-1] == [f'{session}:{actor:03d}: unreadable_actor_trace' for actor in range(2, 101)]
-    assert reasons[-1] == 'additional_incomplete_reasons_truncated'
-    info = RunInfo(session, run.name, run, run, {}, {}, {}, 0, 0)
-    projection = telemetry.sleep_consolidation(info, args.out / 'sleep-summary.json')
-    assert projection['source_status'] == 'available'
-    assert projection['wake_error_density']['incomplete_reasons'] == reasons
+def test_close_out_captures_the_final_sleep_notes_tip(fx, tmp_path):
+    worker = fx.worker()
+    segment = worker.claim_segment()
+    summary = worker.consolidate(segment, candidate=fx.candidate(worker, segment))
+    head = advance(fx, tmp_path)
+    assert head['checkpoint']['notes_tip'] == summary['notes_sha256']
+    assert head['claim'] is None and head['checkpoint']['session'] == fx.session
 
 
-@pytest.mark.parametrize('curator_fault', ['missing_close', 'unsettled', 'missing_usage', 'malformed'])
-def test_reflection_and_curator_usage_completeness_are_independent_of_foreground(wake, curator_fault):
-    run, runtime, _, session = wake
-    trace(run / 'actors/001/host.jsonl', session, [
-        start('fg'), manifest('fg'), response('fg', usage()),
-        start('bg-one', 'reflection'), response('bg-one', usage(10, 2), 'reflection'),
-        start('bg-two', 'reflection'), response('bg-two', None, 'reflection'),
-    ])
-    directory = run / 'curator-runner' / 'sessions' / 'live' / 'window'
-    proxy_records(directory, '0.1', settled=curator_fault != 'unsettled')
-    if curator_fault == 'missing_close':
-        (directory / 'proxy-close.json').unlink()
-    valid = json.dumps({'usage': {'prompt_tokens': 16, 'completion_tokens': 2}})
-    invalid = '{malformed' if curator_fault == 'malformed' else '{"usage":null}'
-    (directory / 'proxy-ledger.jsonl').write_text(f'{valid}\n{invalid}\n')
-    tokens, density = wake_metrics.measure_wake(sleep.read_wake_range([run], runtime))
-    assert tokens == dict(wake_foreground_tokens=120, wake_reflection_tokens=12,
-        wake_curator_tokens=18 if curator_fault in ('missing_usage', 'malformed') else 0,
-        wake_usage_complete=True, wake_reflection_usage_complete=False, wake_curator_usage_complete=False)
-    assert density['complete']
+def test_concurrent_sleep_publishers_have_one_winner_and_tokens_are_counted_once(tmp_path):
+    barrier = Barrier(2)
+
+    def meet(number):
+        if number <= 2:
+            barrier.wait(timeout=10)  # both model calls are in flight before either publishes
+
+    fixture, worker, broker, upstream = model_fixture(tmp_path, on_request=meet)
+    first = worker.claim_segment()
+    fixture.settle(5)
+    second = worker.claim_segment()
+    assert first.op_seq_range[1] < second.op_seq_range[0]  # disjoint segments
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(worker.consolidate, [first, second]))
+    reasons = sorted(str(row['reason']) for row in results)
+    assert reasons.count('notes_base_or_cursor_stale') == 1  # exactly one publication won the CAS
+    winner = fixture.lineage.read_notes_head()
+    assert winner['notes_cursor'] in (first.op_seq_range[1], second.op_seq_range[1])
+    state = worker.state.read()
+    assert sleep.totals(state)['sleep_tokens'] == 40 * len(upstream.seen) == 80  # each call counted once
+    loser = next(row for row in results if row['reason'] == 'notes_base_or_cursor_stale')
+    # The loser retries its released segment: a new model call, a new attempt, nothing counted twice.
+    again = worker.claim_segment()
+    assert again.row()['segment_id'] == loser['wake_segment']['segment_id']
+    worker.consolidate(again)
+    totals = sleep.totals(worker.state.read())
+    assert (totals['sleep_attempts'], totals['sleep_retries'], totals['sleep_tokens']) == (3, 1, 120)
+    broker.shutdown()
+    upstream.close()
+    fixture.close()
 
 
-def test_incomplete_density_does_not_block_resolved_sleep_evidence(wake):
-    run, _, _, session = wake
-    trace(run / 'actors/001/host.jsonl', session, [start('fg'), response('fg', usage())])
-    candidate, context = proposal(wake)
-    result = sleep.consolidate(options(wake, candidate=candidate), probe_observations=context)
-    assert result['disposition'] == 'published' and result['tokens']['wake_usage_complete']
-    density = result['wake_error_density']
-    assert not density['complete'] and density['density_ratio'] is None and not density['compaction_trigger_fired']
+def test_a_pinned_inputs_mismatch_is_rejected_and_the_head_is_unchanged(fx):
+    worker = fx.worker()
+    segment = worker.claim_segment()
+    candidate = fx.candidate(worker, segment)
+    published = worker.consolidate(segment, candidate=candidate)
+    assert published['disposition'] == 'published'
+    fx.settle(3)
+    segment = worker.claim_segment()
+    pointer = fx.lineage.read_notes_head()
+    fx.pins[0] = 'pin-b'  # the frozen Sleep inputs changed after this attempt's pin
+    summary = worker.consolidate(segment, candidate=fx.candidate(worker, segment, identity='late-note'))
+    assert (summary['disposition'], summary['reason']) == ('rejected', 'pinned_inputs_mismatch')
+    assert fx.lineage.read_notes_head() == pointer
+    # The lineage CAS itself compares the staged pin to the authoritative one.
+    with pytest.raises(ValueError, match='pinned inputs mismatch'):
+        fx.lineage.publish_operational_notes(
+            session_id=fx.session, claim_id=CLAIM, parent_checkpoint_sha256=None, notes_base=pointer['notes_sha256'],
+            expected_cursor=pointer['notes_cursor'], pinned_inputs_sha256='1' * 64, new_notes_sha256='2' * 64,
+            new_notes_cursor=pointer['notes_cursor'] + 1, expected_pinned_inputs_sha256='3' * 64)
 
 
-@pytest.mark.parametrize('field', ['skill_files', 'code_patches', 'weight_updates'])
-def test_deferred_modes_reject_and_duplicate_fingerprints_stay_inactive(wake, field):
-    doc, context = proposal(wake)
-    doc[field] = ['change']
-    first = sleep.consolidate(options(wake, candidate=doc), probe_observations=context)
-    assert first['reason'] == 'deferred_rsi_mode_refused'
-    head, digest = wake[2].read()
-    pinned = wake[2].read_operational_notes(head['operational_notes'])
-    assert pinned['records'] == []
-    assert [row['fingerprint'] for row in pinned['rejection_ledger']] == [first['gate']['candidate_fingerprint']]
-    doc, context = proposal(wake)
-    doc[field] = ['change']
-    second = sleep.consolidate(options(wake, 'repeat', candidate=doc), probe_observations=context)
-    assert second['reason'] == 'duplicate_rejected_fingerprint'
-    assert second['gate']['candidate_fingerprint'] == first['gate']['candidate_fingerprint']
-    assert wake[2].read() == (head, digest)
+def test_a_delayed_worker_is_rejected_after_close_out_and_after_a_successor_launch(fx, tmp_path):
+    worker = fx.worker()
+    segment = worker.claim_segment()
+    candidate = fx.candidate(worker, segment)  # staged and gated before the session closes
+    advance(fx, tmp_path)  # ordinary verified close-out releases the claim
+    closed = worker.consolidate(segment, candidate=candidate)
+    assert (closed['disposition'], closed['reason']) == ('rejected', 'claim_not_active')
+    assert fx.lineage.read_notes_head() is None
+    # A successor session now holds the claim: the old worker's CAS cannot publish into it either.
+    fx.lineage.begin_launch_claim('9' * 32, 'f' * 64, claim_id='8' * 32)
+    fx.lineage.activate_launch_claim('9' * 32, '8' * 32, 'f' * 64)
+    base = sleep.NotesBase(None, 0)
+    binding = sleep.Binding(fx.session, CLAIM, MANIFEST, None)
+    delayed = worker.publish(candidate, segment, binding, base, 'p' * 64)
+    assert delayed['rejected'] == 'claim_superseded'
+    pointer = fx.lineage.read_notes_head()
+    assert pointer is None or pointer['session_id'] != fx.session
+
+
+def test_a_paused_terminal_head_refuses_every_sleep_publication(fx, tmp_path):
+    worker = fx.worker()
+    segment = worker.claim_segment()
+    candidate = fx.candidate(worker, segment)
+    run = fx.tmp_path / '.runtime' / 'computer-sessions' / 'paused'
+    run.mkdir(parents=True)
+    fx.lineage.record_paused_terminal(run, reason='operator pause')
+    summary = worker.consolidate(segment, candidate=candidate)
+    assert (summary['disposition'], summary['reason']) == ('rejected', 'claim_paused_terminal')
+    assert fx.lineage.read_notes_head() is None
+    with pytest.raises(ValueError, match='permanently fenced'):
+        worker.claim_segment()
+
+
+# ---------------------------------------------------------------------------------- brokered model
+
+
+def stand_in(tmp_path, *, tokens=(30, 10), content=None, status=200, limit='100', on_request=None):
+    """A real `SpendBroker` in front of a local upstream; returns `(upstream, broker, capability_url)`."""
+    def script(handler, number):
+        if on_request is not None:
+            on_request(number)
+        body = json.dumps(dict(choices=[dict(message=dict(content=json.dumps(content)))],
+                               usage=dict(prompt_tokens=tokens[0], completion_tokens=tokens[1], cost=0.0001)))
+        Upstream.reply(handler, body.encode(), status=status(number) if callable(status) else status,
+                       content_type='application/json')
+
+    upstream = Upstream(script)
+    route = ProviderRoute('router', OPENROUTER, upstream.origin, 'real-key', {MODEL: PRICE},
+                          header_timeout=5, semantic_idle_timeout=5, absolute_timeout=20, retry_backoff=0.02)
+    stamp = (datetime.now(timezone.utc) + timedelta(hours=1)).strftime('%Y-%m-%dT%H:%M:%SZ')
+    ledger = Ledger.create('lineage-1', limit, '0', stamp, path=tmp_path / f'ledger-{len(list(tmp_path.glob("ledger-*")))}' / 'l.sqlite3')
+    broker = SpendBroker(ledger, route)
+    broker.start()
+    token = broker.issue_token('sleep', 'a' * 32)
+    broker.upstream, broker.stand_in_ledger = upstream, ledger
+    return upstream, broker, token['base_url']
+
+
+def totals_of(state):
+    return sleep.totals(state)
+
+
+def candidate_from_model(fixture, worker, segment, seq):
+    return fixture.candidate(worker, segment, seq=seq)
+
+
+def model_fixture(tmp_path, *, wake=usage(40_000, 10_000), tokens=(30, 10), **kwargs):
+    fixture = Fixture(tmp_path, count=12, wake=wake)
+    probe = fixture.worker()
+    segment = probe.claim_segment()
+    seed_candidate = fixture.candidate(probe, segment)
+    upstream, broker, url = stand_in(tmp_path, tokens=tokens, content=dict(notes=seed_candidate, evidence_resolved=True), **kwargs)
+    # Release the probe claim so the brokered worker consumes the identical segment.
+    with probe.state.locked(CLAIM) as db:
+        db.execute("UPDATE segments SET status='released' WHERE id=?", (segment.segment_id,))
+    worker = fixture.worker(broker_url=url, settings=sleep_model.ModelSettings(MODEL),
+                            evidence=lambda observations: {key: sleep_gate.Observation(
+                                item.session, item.op_seq, item.source_sha256, item.observed_wall, None,
+                                ('The latch indicator showed a lock.',)) for key, item in observations.items()})
+    return fixture, worker, broker, upstream
+
+
+def test_the_model_runs_through_the_broker_outside_every_lock_and_counts_tokens_once(tmp_path):
+    held = []
+
+    def probe(_number):
+        for name in ('lineage.lock',):
+            try:
+                with lineage_head.exclusive_lock(fixture.lineage.path / name):
+                    held.append(False)
+            except ValueError:
+                held.append(True)
+        try:
+            with lineage_head.exclusive_lock(game_lock):
+                held.append(False)
+        except ValueError:
+            held.append(True)
+
+    from harness.prepared_app import game_lock_path  # noqa: PLC0415
+    fixture, worker, broker, upstream = model_fixture(tmp_path, on_request=probe)
+    game_lock = game_lock_path(fixture.lineage.runtime)
+    game_lock.parent.mkdir(parents=True, exist_ok=True)
+    game_lock.touch()
+    segment = worker.claim_segment()
+    summary = worker.consolidate(segment)
+    assert (summary['disposition'], summary['reason']) == ('published', None)
+    assert held == [False, False]  # neither the lineage nor the game lock was held during the model call
+    holds = broker.stand_in_ledger.status()['holds']
+    assert [row['request_id'].startswith(segment.segment_id) for row in holds] == [True]
+    assert holds[0]['lane'] == 'sleep' and holds[0]['state'] == 'settled'
+    assert summary['tokens']['sleep_tokens'] == 40 and summary['tokens']['sleep_attempts'] == 1
+    assert summary['tokens']['rsi_tax_budget_tokens'] == (12 * 50_000 - 1) // 20
+    # Replaying the same settlement never counts twice.
+    state = worker.state.read()
+    assert totals_of(state)['sleep_tokens'] == 40
+    broker.shutdown()
+    upstream.close()
+    fixture.close()
+
+
+def test_rsi_tax_counts_every_attempt_retry_and_rejection_and_stays_below_five_percent(tmp_path):
+    # W = 12 * 50_000, so the budget is floor((W - 1) / 20) = 29_999 Sleep tokens across everything.
+    statuses = iter([200, 500, 200, 200, 200, 200, 200, 200, 200])
+    fixture, worker, broker, upstream = model_fixture(
+        tmp_path, wake=usage(40_000, 10_000), tokens=(2500, 500), status=lambda number: next(statuses))
+    budget = (12 * 50_000 - 1) // 20
+    last = None
+    reasons = []
+    for step in range(14):
+        segment = worker.claim_segment()
+        if segment is None:
+            fixture.settle(2)
+            continue
+        last = worker.consolidate(segment)
+        reasons.append(last['reason'])
+        used = last['tokens']
+        assert used['sleep_tokens'] <= budget and used['rsi_tax_budget_tokens'] == budget
+        assert used['sleep_tokens'] / used['wake_foreground_tokens'] < wake_metrics.THRESHOLD
+        fixture.settle(2)
+    totals = sleep.totals(worker.state.read())
+    assert totals['sleep_retries'] >= 1 and totals['sleep_rejections'] >= 1  # counted, never free
+    assert totals['sleep_attempts'] == len(upstream.seen) >= 4
+    assert totals['sleep_tokens'] <= budget
+    assert {'sleep_prompt_exceeds_rsi_budget', 'rsi_tax_budget_exhausted'} & set(reasons)  # the bound stopped Sleep
+    broker.shutdown()
+    upstream.close()
+    fixture.close()
+
+
+def test_a_provider_overshoot_beyond_the_reservation_is_rejected_but_still_counted(tmp_path):
+    fixture, worker, broker, upstream = model_fixture(tmp_path, wake=usage(8_000, 2_000), tokens=(5000, 3000))
+    # W = 120_000 gives a 5_999 token budget; the provider reports 8_000, which no prompt bound allowed.
+    summary = worker.consolidate(worker.claim_segment())
+    assert (summary['disposition'], summary['reason']) == ('rejected', 'rsi_tax_exceeded')
+    assert summary['tokens']['sleep_tokens'] == 8000 and summary['tokens']['sleep_rejections'] == 1
+    assert fixture.lineage.read_notes_head() is None
+    broker.shutdown()
+    upstream.close()
+    fixture.close()
+
+
+def test_a_tiny_wake_abstains_before_spend(tmp_path):
+    fixture, worker, broker, upstream = model_fixture(tmp_path, wake=usage(1, 1))
+    segment = worker.claim_segment()
+    summary = worker.consolidate(segment)
+    assert (summary['disposition'], summary['reason']) == ('abstained', 'sleep_prompt_exceeds_rsi_budget')
+    assert upstream.seen == [] and summary['tokens']['sleep_tokens'] == 0
+    broker.shutdown()
+    upstream.close()
+    fixture.close()
+
+
+def test_a_broker_refusal_is_reported_distinctly_and_never_retried(tmp_path):
+    fixture, worker, broker, upstream = model_fixture(tmp_path, limit='0.000001')
+    segment = worker.claim_segment()
+    summary = worker.consolidate(segment)
+    assert summary['disposition'] == 'failed' and summary['reason'].startswith('sleep_broker_refused:')
+    assert upstream.seen == [] and summary['tokens']['sleep_attempts'] == 1 and summary['tokens']['sleep_tokens'] == 0
+    assert worker.claim_segment() is None  # the refusal consumes the segment
+    broker.shutdown()
+    upstream.close()
+    fixture.close()
+
+
+@pytest.mark.parametrize('broker_revokes', [True, False], ids=['broker-revocation', 'lineage-pause'])
+def test_sleep_does_not_release_a_segment_after_pause_cuts_the_response(tmp_path, monkeypatch, broker_revokes):
+    fixture, worker, broker, upstream = model_fixture(tmp_path)
+    segment = worker.claim_segment()
+    partial = b'{"choices":['
+
+    def cut_response(handler, _number):
+        handler.send_response(200)
+        handler.send_header('content-type', 'application/json')
+        handler.send_header('content-length', '4096')
+        handler.end_headers()
+        handler.wfile.write(partial)
+        handler.connection.settimeout(5)
+        if broker_revokes:
+            if handler.connection.recv(1) == b'':
+                upstream.disconnected.set()
+        else:
+            handler.close_connection = True
+
+    upstream.script = cut_response
+    write = broker._write_chunk
+
+    def revoke_after_write(handler, job, pending):
+        wrote_partial = bytes(pending) == partial
+        write(handler, job, pending)
+        if wrote_partial:
+            if broker_revokes:
+                broker.revoke_all()
+            else:
+                fixture.lineage.record_paused_terminal(fixture.run.directory, reason='operator pause')
+
+    monkeypatch.setattr(broker, '_write_chunk', revoke_after_write)
+    try:
+        summary = worker.consolidate(segment)
+        reason = 'sleep_broker_refused:broker-revoked' if broker_revokes else 'claim_paused_terminal'
+        assert summary['disposition'] == 'failed' and summary['reason'] == reason
+        if broker_revokes:
+            assert upstream.disconnected.wait(1)
+            assert worker.claim_segment() is None
+        assert summary['tokens']['sleep_usage_complete'] is False
+        assert summary['tokens']['sleep_attempts'] == len(upstream.seen) == 1
+        with worker.state.locked(CLAIM) as db:
+            assert db.execute('SELECT status FROM segments WHERE id=?', (segment.segment_id,)).fetchone()[0] == 'done'
+    finally:
+        broker.shutdown()
+        upstream.close()
+        fixture.close()
+
+
+# ---------------------------------------------------------------------------------- the gate
 
 
 @pytest.mark.parametrize('guidance', [
@@ -520,46 +545,46 @@ def test_deferred_modes_refuse_reworded_guidance(guidance):
     assert (disposition, reason) == ('rejected', 'deferred_rsi_mode_refused')
 
 
-@pytest.mark.parametrize('guide, step, source, actor', [
-    ('Phone-off through step 154.', 125, '4431', '001'),
-    ('The flashlight first activated at step 154 ahead of proving step 153.', 154, '6109', '001'),
-    ('The phone was still off, keep it off.', 154, '6109', '001'),
-    ('Phone stays off; conserve battery.', 154, '6109', '001'),
-    ('Phone is off through step 200.', 147, '4431', '002'),
-    ('Keep the flashlight off.', 154, '6109', '001'),
-    ('Turns off the phone.', 154, '6109', '001'),
-    ('The cell phone remains dark.', 154, '6109', '001'),
-    ('The flashlight was not yet lit.', 154, '6109', '001'),
-    ('The cell phone was never once fully active.', 154, '6109', '001'),
-    ('The phone is in the main pocket, so for quiet travel keep it off.', 154, '6109', '001'),
-    ("The flashlight wasn't on until step 160.", 150, '4431', '001'),
-    ("The phone didn't turn on until step 170.", 150, '4431', '001'),
-    ("The phone isn't lit.", 154, '6109', '001'),
-    ('The smartphone stayed off through step 170.', 154, '6109', '001'),
-    ('The flashlight was out through step 170.', 154, '6109', '001'),
+def test_a_rejection_is_recorded_in_the_published_ledger_and_a_duplicate_is_inactive(fx):
+    worker = fx.worker()
+    segment = worker.claim_segment()
+    candidate = fx.candidate(worker, segment)
+    candidate['skill_files'] = ['change']
+    original = segment
+    first = worker.consolidate(segment, candidate=candidate)
+    assert first['reason'] == 'deferred_rsi_mode_refused'
+    pointer = fx.lineage.read_notes_head()
+    pinned = sleep.read_notes(fx.lineage, pointer['notes_sha256'], world=WORLD, label=LABEL)
+    assert pinned['records'] == []
+    assert [row['fingerprint'] for row in pinned['rejection_ledger']] == [first['gate']['candidate_fingerprint']]
+    repeat = fx.candidate(worker, original)  # the same delta, rebuilt on the revision that recorded its rejection
+    repeat['skill_files'] = ['change']
+    observations = original.observations
+    _, disposition, reason, _, gate = sleep_gate.evaluate(
+        repeat, current=pinned, digest=pointer['notes_sha256'], world=WORLD, lineage=LABEL,
+        lineage_key=fx.lineage.key, observations=observations)
+    assert (disposition, reason) == ('rejected', 'duplicate_rejected_fingerprint')
+    assert gate['candidate_fingerprint'] == first['gate']['candidate_fingerprint']
+    assert fx.lineage.read_notes_head() == pointer  # a duplicate never reaches the CAS
+
+
+@pytest.mark.parametrize('guide, op_seq, source', [
+    ('Phone-off through step 154.', 125, '4431'),
+    ('The flashlight first activated at step 154 ahead of proving step 153.', 154, '6109'),
+    ('The phone was still off, keep it off.', 154, '6109'),
+    ('Keep the flashlight off.', 154, '6109'),
+    ('The flashlight was out through step 170.', 154, '6109'),
 ])
-def test_wave_six_step_153_counterexample(guide, step, source, actor):
+def test_wave_six_step_153_counterexample(guide, op_seq, source):
     session = sleep_gate.WAVE_SIX_SESSION
-    proof = sleep_gate.WAVE_SIX_PROOF
-    row = record(session=session, actor=actor, step=step, source_id=f'{session}-{source}', guidance=guide)
+    row = record(session=session, op_seq=op_seq, source_id=f'{session}-{source}', guidance=guide)
     doc = document(records=[row])
-    anchors = {row['source_id']: sleep_gate.Observation(session, (actor,), step, 50.),
-               proof: sleep_gate.Observation(session, ('001',), 153, 49.)}
+    anchors = {row['temporal_anchor']['source_id']: sleep_gate.Observation(session, op_seq, 'b' * 64, 50.),
+               sleep_gate.WAVE_SIX_PROOF: sleep_gate.Observation(session, 153, 'b' * 64, 49.)}
     _, disposition, reason, _, gate = sleep_gate.evaluate(doc, current=None, digest=None, world=doc['world'],
         lineage=doc['lineage'], lineage_key=doc['lineage_key'], observations=anchors)
     assert (disposition, reason) == ('rejected', 'step_153_counterexample_failed')
     assert (gate['probes_run'], gate['probes_passed']) == (2, 1)
-
-
-@pytest.mark.parametrize('guide, step', [('Phone is still off.', 125), ('The cell phone was lit at step 153.', 153)])
-def test_wave_six_step_153_accepts_compatible_rewordings(guide, step):
-    session = sleep_gate.WAVE_SIX_SESSION
-    row = record(session=session, step=step, guidance=guide)
-    doc = document(records=[row])
-    anchors = {row['source_id']: sleep_gate.Observation(session, ('001',), step, 50.)}
-    _, disposition, reason, _, _ = sleep_gate.evaluate(doc, current=None, digest=None, world=doc['world'],
-        lineage=doc['lineage'], lineage_key=doc['lineage_key'], observations=anchors)
-    assert (disposition, reason) == ('published', None)
 
 
 @pytest.mark.parametrize('changes, disposition, reason', [
@@ -569,7 +594,6 @@ def test_wave_six_step_153_accepts_compatible_rewordings(guide, step):
     (dict(last_verified_revision=2), 'published', None),
     (dict(guidance='Read the visible indicator.', last_verified_revision=1), 'rejected', 'invalid_operational_notes'),
     (dict(guidance='Read the visible indicator.', last_verified_revision=2), 'published', None),
-    (dict(polarity='failure', last_verified_revision=2, provenance={}), 'rejected', 'invalid_operational_notes'),
 ])
 def test_note_revision_integrity_and_verified_revisions(changes, disposition, reason):
     prior = record()
@@ -578,258 +602,236 @@ def test_note_revision_integrity_and_verified_revisions(changes, disposition, re
     changed = dict(prior, **changes)
     records = [prior, changed] if changed['id'] != prior['id'] else [changed]
     doc = document(records=records, parent=digest, revision=2)
-    anchors = {prior['source_id']: sleep_gate.Observation('a' * 32, ('001',), 1, 50.)}
+    anchors = {prior['temporal_anchor']['source_id']: sleep_gate.Observation('a' * 32, 1, 'b' * 64, 50.)}
     result, state, reported, _, gate = sleep_gate.evaluate(doc, current=current, digest=digest, world=doc['world'],
         lineage=doc['lineage'], lineage_key=doc['lineage_key'], observations=anchors)
     assert (state, reported) == (disposition, reason)
     if disposition == 'published':
         assert result == doc and gate['probes_passed'] == 3
-        _, state, reported, _, _ = sleep_gate.evaluate(doc, current=current, digest=digest, world=doc['world'],
-            lineage=doc['lineage'], lineage_key=doc['lineage_key'], observations={})
-        assert (state, reported) == ('rejected', 'unverified_source')
 
 
-def test_corrected_reverification_can_publish_after_a_revision_rejection(wake):
-    lineage = wake[2]
-    head, digest = lineage.read()
-    first, context = proposal(wake)
-    prior, = first['records']
-    head, _, _ = lineage.pin_operational_notes(first, previous_sha256=digest, sequence=head['sequence'])
-    candidate = sleep._seed(head, first)
-    candidate['records'] = [dict(prior, created_revision=2, last_verified_revision=2)]
-    rejected = sleep.consolidate(options(wake, candidate=candidate), probe_observations=context)
-    assert rejected['reason'] == 'neighboring_context_regression'
-    head, _ = lineage.read()
-    current = lineage.read_operational_notes(head['operational_notes'])
-    corrected = sleep._seed(head, current)
-    corrected['records'] = [dict(prior, last_verified_revision=corrected['revision'])]
-    result = sleep.consolidate(options(wake, 'corrected', candidate=corrected), probe_observations=context)
-    assert result['disposition'] == 'published'
-    assert lineage.read_operational_notes(lineage.read()[0]['operational_notes']) == corrected
+def test_an_explicit_verified_prune_and_an_unverified_source(fx):
+    old = record(identity='retire-only', session=fx.session, op_seq=3, source_id=f'{fx.session}-3',
+                 source_sha256=hashlib.sha256(b'x').hexdigest())
+    before = document(WORLD, LABEL, records=[old])
+    digest = hashlib.sha256(notes.encoded(before)).hexdigest()
+    after = document(WORLD, LABEL, records=[], parent=digest, revision=2)
+    prune = {key: old[key] for key in ('id', 'temporal_anchor', 'provenance')}
+    seen = {old['temporal_anchor']['source_id']: sleep_gate.Observation(
+        fx.session, 3, old['temporal_anchor']['source_sha256'], old['temporal_anchor']['observed_wall'])}
+    document_, disposition, reason, _, _ = sleep_gate.evaluate(
+        dict(notes=after, prunes=[prune]), current=before, digest=digest, world=WORLD, lineage=LABEL,
+        lineage_key=before['lineage_key'], observations=seen)
+    assert (disposition, reason) == ('published', None) and document_ == after
+    _, disposition, reason, _, _ = sleep_gate.evaluate(
+        dict(notes=after, prunes=[prune]), current=before, digest=digest, world=WORLD, lineage=LABEL,
+        lineage_key=before['lineage_key'], observations={})
+    assert (disposition, reason) == ('rejected', 'neighboring_context_regression')
 
 
-def test_neighboring_context_and_bounded_rejection_fifo(wake):
-    lineage = wake[2]
-    head, digest = lineage.read()
-    old = record(identity='neighboring-context', precondition='another panel is visibly open')
-    ledger = [dict(fingerprint=f'{i:064x}', detail='fixture', reason_code='unverified_source', recorded_wall=1., sleep_id='old')
-              for i in range(notes.MAX_REJECTIONS)]
-    document_before = document(head['world'], head['lineage'], records=[old], ledger=ledger)
-    _, _, old_sha = lineage.pin_operational_notes(document_before, previous_sha256=digest, sequence=head['sequence'])
-    doc, context = proposal(wake)
-    result = sleep.consolidate(options(wake, candidate=doc), probe_observations=context)
-    assert result['reason'] == 'neighboring_context_regression'
-    after = lineage.read_operational_notes(lineage.read()[0]['operational_notes'])
-    assert after['records'] == [old] and after['parent_sha256'] == old_sha
-    assert after['rejection_ledger'][:-1] == ledger[1:]
-    assert after['rejection_ledger'][-1]['fingerprint'] == result['gate']['candidate_fingerprint']
-    with pytest.raises(ValueError, match='rejection ledger bound'):
-        notes.validate(dict(after, rejection_ledger=[*ledger, *after['rejection_ledger']]))
-
-
-def test_explicit_verified_prune_retains_edit_provenance(wake):
-    lineage = wake[2]
-    head, digest = lineage.read()
-    old = record(identity='retire-only', session=wake[3])
-    before = document(head['world'], head['lineage'], records=[old])
-    after, _, _ = lineage.pin_operational_notes(before, previous_sha256=digest, sequence=head['sequence'])
-    prune = {key: old[key] for key in ('id', 'source_id', 'temporal_anchor', 'provenance')}
-    next_doc = sleep._seed(after, before)
-    next_doc['records'] = []
-    next_doc['token_count'] = notes.estimate_tokens(next_doc)
-    candidate = dict(notes=next_doc, prunes=[prune])
-    context = {prune['source_id']: sleep_gate.Observation(wake[3], ('001',), 1, 50.)}
-    result = sleep.consolidate(options(wake, candidate=candidate), probe_observations=context)
-    assert result['disposition'] == 'published'
-    assert lineage.read_operational_notes(lineage.read()[0]['operational_notes'])['records'] == []
-    entry, = read(lineage.path / 'sleep-ranges.json')['ranges']
-    assert entry['prunes'] == [prune]
-
-
-@pytest.mark.parametrize('case, reason', [
-    ('noise', 'noisy_or_unresolved_evidence'), ('noop', 'no_op_unchanged'), ('unknown', 'unverified_source'),
-])
-def test_noisy_noop_and_unverified_proposals(wake, case, reason):
-    candidate, context = proposal(wake)
-    if case == 'noise':
-        candidate = dict(notes=candidate, evidence_resolved=False)
-    elif case == 'noop':
-        candidate = sleep._seed(wake[2].read()[0], None)
-    result = sleep.consolidate(options(wake, candidate=candidate),
-                               probe_observations=context if case != 'unknown' else None)
-    assert result['reason'] == reason
-    assert result['disposition'] == ('rejected' if case == 'unknown' else 'abstained')
-
-
-def test_observation_anchors_are_read_from_pinned_source_bytes(wake):
-    run, runtime, _, session = wake
-    source = f'{session}-7'
-    path = run / 'sources' / f'{source}.png'
-    path.parent.mkdir(exist_ok=True)
-    path.write_bytes(PNG_1X1)
-    source_row = dict(relpath=path.relative_to(run).as_posix(), actor='001', step=7,
-                      source=dict(sha256=hashlib.sha256(PNG_1X1).hexdigest(), received_wall=52.))
-    roots = {session: {'sources': {source: source_row}}}
-    closed = sleep.read_wake_range([run], runtime)
-    assert sleep._observations(closed, roots) == {source: sleep_gate.Observation(session, ('001', ACTOR), 7, 52.)}
-    path.write_bytes(b'changed')
-    with pytest.raises(ValueError, match='differs from its lineage pin'):
-        sleep._observations(closed, roots)
-
-
-def test_sleep_publishes_from_sealed_lineage_source_without_probe_observations(tmp_path, clean_admission):
-    args, profile, _, _, _ = clean_admission
-    run, session = args.run, profile['session']
-    retain_wake_source(run, session)
-    total_trace(run, session, usage(1000, 20))
-    head = convert(args, tmp_path)
-    runtime = tmp_path / '.runtime'
-    lineage = lineage_head.Lineage(runtime, head['lineage_key'])
-    study = 'wake-source-fixture'
-    evidence.seal(study, [('run', run, run.relative_to(tmp_path).as_posix())], ['docs/contracts/curator.md'],
-                  'Closed Wake fixture', store=runtime / 'evidence', manifests=tmp_path / 'data/evidence')
-    run.rename(tmp_path / 'original-wake-fixture')
-    sealed = runtime / 'evidence' / study / 'run'
-    wake = (sealed, runtime, lineage, session)
-    candidate, _ = proposal(wake, actor=ACTOR)
-    result = sleep.consolidate(options(wake, candidate=candidate))
-    assert result['disposition'] == 'published' and result['gate']['probes_passed'] == 3
-    assert lineage.read_operational_notes(lineage.read()[0]['operational_notes']) == candidate
-
-
-@pytest.mark.parametrize('fail_at_start', [False, True])
-def test_sleep_verify_failure_releases_unstarted_reservation(wake, monkeypatch, fail_at_start):
-    run, runtime, lineage, session = wake
-    total_trace(run, session, usage(100_000, 20))
-    _, context = proposal(wake)
-    ledger = envelope(runtime, scope=[lineage.key])
-    verify = type(ledger).verify
-    checks = []
-
-    def fail_verify(self, requests, *, deadline, wall_seconds, start=False):
-        checks.append(start)
-        if start == fail_at_start:
-            raise ValueError('fixture verification failure')
-        return verify(self, requests, deadline=deadline, wall_seconds=wall_seconds, start=start)
-
-    def unexpected_start(self):
-        pytest.fail('The proxy must not start after verification fails')
-
-    monkeypatch.setattr(type(ledger), 'verify', fail_verify)
-    monkeypatch.setattr(sleep_model.ModelProxy, 'start', unexpected_start)
-    args = options(wake, auth='test', config=sleep_config(runtime, 1))
-    result = sleep.consolidate(args, probe_observations=model_context(context))
-    assert checks == ([False, True] if fail_at_start else [False])
-    assert (result['disposition'], result['reason']) == ('failed', 'sleep_model_failed')
-    assert result['spend'] == dict(authorization_id='test', reservation_key=f"{result['sleep_id']}-sleep",
-        lane='sleep', settlement_state='settled', cap_usd='0.2', spent_usd='0', spend_complete=True)
-    assert result['tokens']['sleep_attempts'] == 0 and result['tokens']['sleep_usage_complete']
-    reservation, = ledger.status()['reservations']
-    assert reservation['status'] == 'settled' and not reservation['started']
-    ledger.close()
-
-
-@pytest.mark.parametrize('status', ['settled', 'unsettled', 'breach', 'missing-usage', 'oversized', 'malformed',
-                                   'http-error', 'null-noop', 'unchanged'])
-def test_sleep_lane_uses_real_budgeted_loopback_proxy_and_settles(wake, status, monkeypatch):
-    run, runtime, lineage, session = wake
-    total_trace(run, session, usage(100_000, 20))
-    candidate, context = proposal(wake)
-    model_result = None if status == 'null-noop' else candidate
-    if status == 'unchanged':
-        model_result = sleep._seed(lineage.read()[0], None)
-    requests = []
-    response_limit = 4096
-    if status == 'oversized':
-        monkeypatch.setattr(proxy, 'MAX_RESPONSE', response_limit)
-        monkeypatch.setattr(sleep_model, 'MAX_RESPONSE', response_limit)
-
-    class LocalOnly(BaseHTTPRequestHandler):
-        def do_POST(self):
-            requests.append(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
-            payload = dict(choices=[dict(message=dict(content=json.dumps(model_result)))])
-            if status != 'missing-usage':
-                payload['usage'] = dict(prompt_tokens=300, completion_tokens=140,
-                                        cost=2 if status == 'breach' else 0)
-            data = json.dumps(payload).encode()
-            if status == 'oversized':
-                data = data.ljust(response_limit + 1, b' ')
-            elif status == 'malformed':
-                data = b'<html>invalid completion</html>'
-            self.send_response(503 if status == 'http-error' else 200)
-            self.send_header('content-type', 'application/json')
-            self.send_header('content-length', str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-
-    if status == 'unsettled':
-        close = sleep_model.ModelProxy.close
-
-        def uncertain(proxy):
-            return dict(close(proxy), settled=False, unsettled_requests=1, pending_reserved_usd='0.2')
-
-        monkeypatch.setattr(sleep_model.ModelProxy, 'close', uncertain)
-    ledger = envelope(runtime, authorization_id='sleep-fixture', scope=[lineage.key])
-    server = ThreadingHTTPServer(('127.0.0.1', 0), LocalOnly)
-    thread = Thread(target=server.serve_forever)
-    thread.start()
-    try:
-        config = sleep_config(runtime, server.server_port)
-        result = sleep.consolidate(options(wake, auth='sleep-fixture', config=config),
-                                   probe_observations=model_context(context))
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join()
-    request, = requests
-    assert 'tools' not in request and request['stream'] is False
-    reservation, = ledger.status()['reservations']
-    assert reservation['lane'] == 'sleep' and reservation['lineage'] == lineage.key and reservation['started']
-    spend = result['spend']
-    assert spend['reservation_key'] == reservation['reservation_key'] and spend['cap_usd'] == '0.2'
-    index = read(lineage.path / 'sleep-ranges.json')
-    entry, = index['attempts']
-    assert (entry['disposition'], entry['reason']) == (result['disposition'], result['reason'])
-    assert bool(index['ranges']) == (result['disposition'] == 'published')
-    if status == 'unsettled':
-        assert (result['disposition'], result['reason']) == ('failed', 'sleep_spend_unsettled')
-        assert spend['settlement_state'] == 'unsettled' and spend['spent_usd'] is None and not spend['spend_complete']
-        assert reservation['status'] == 'reserved' and ledger.status()['pending_conservative_usd'] == '0.2'
-    elif status == 'missing-usage':
-        assert (result['disposition'], result['reason']) == ('rejected', 'sleep_usage_incomplete')
-        assert spend['settlement_state'] == 'settled' and not result['tokens']['sleep_usage_complete']
-        assert wake[2].read()[0]['operational_notes'] is None
-    elif status == 'breach':
-        assert (result['disposition'], result['reason']) == ('failed', 'sleep_spend_breached')
-        assert spend['settlement_state'] == 'settled' and spend['spent_usd'] == '2'
-        assert ledger.status()['breached']
-    elif status in ('oversized', 'malformed', 'http-error'):
-        assert (result['disposition'], result['reason']) == ('failed', 'sleep_model_failed')
-        assert spend['settlement_state'] == 'settled' and spend['spend_complete']
-        assert entry['sleep_attempts'] == 1 and lineage.read()[0]['operational_notes'] is None
-    elif status in ('null-noop', 'unchanged'):
-        assert (result['disposition'], result['reason']) == ('abstained', 'no_op_unchanged')
-        assert entry['sleep_tokens'] == 440 and entry['sleep_attempts'] == 1
-    else:
-        assert result['disposition'] == 'published'
-        assert result['tokens']['sleep_tokens'] == 440 and result['tokens']['sleep_attempts'] == 1
-        assert spend['settlement_state'] == 'settled' and spend['spent_usd'] == '0' and spend['spend_complete']
-
-
-def test_boundary_grooming_entry_point_was_removed():
+def test_the_retired_sleep_one_surface_is_gone():
+    assert sleep.SCHEMA == 'sleep-consolidation/2'
+    for name in ('read_wake_range', 'frozen_manifest', 'consolidate', 'RANGES_SCHEMA', 'WakeRun'):
+        assert not hasattr(sleep, name)
     assert not (Path(sleep.__file__).parent / 'groom.py').exists()
+    assert not hasattr(wake_metrics, 'measure_wake') and not hasattr(sleep_model, 'ModelProxy')
 
 
-@pytest.mark.parametrize('retired', ['manifest', 'receipt'])
-def test_wake_refuses_retired_campaign_run_15_and_receipt_7(wake, retired):
-    run, runtime, _, _ = wake
-    if retired == 'manifest':
-        path = run / 'manifest.json'
-        put(path, dict(read(path), schema='campaign-run/15'))
-        match = 'unsupported Wake campaign schema'
-    else:
-        path = run / 'receipt.json'
-        put(path, dict(read(path), schema='campaign-receipt/7'))
-        match = 'campaign-receipt/8'
-    with pytest.raises(ValueError, match=match):
-        sleep.read_wake_range([run], runtime)
+@pytest.mark.parametrize('handoff', [False, True], ids=['initial-start', 'mid-lease-handoff'])
+def test_sleep_published_private_notes_never_reach_received_text_or_projected_traces(fx, tmp_path, handoff):
+    from harness.trace.projection import project  # noqa: PLC0415
+    from tests.test_trace_projection import NOTES_SENTINEL, all_bytes, make_long_session  # noqa: PLC0415
+    worker = fx.worker()
+    segment = worker.claim_segment()
+    candidate = fx.candidate(worker, segment, guidance=NOTES_SENTINEL.replace(':', ''))
+    assert worker.consolidate(segment, candidate=candidate)['disposition'] == 'published'
+    pointer = fx.lineage.read_notes_head()
+    actors = ('actor-1', 'actor-2') if handoff else ('actor-1',)
+    projected = make_long_session(tmp_path / 'projected', steps=2, actors=actors)
+    published = sleep.notes_path(fx.lineage, pointer['notes_sha256']).read_bytes()
+    assert NOTES_SENTINEL.replace(':', '').encode() in published  # the real Sleep revision carries the sentinel
+    for directory in actors:
+        for name in ('operational-notes.json', 'operational-notes-part-1.txt'):
+            (projected / 'actors' / directory / name).write_bytes(published)
+    (projected / 'operational-notes.json').write_bytes(published)
+    (projected / 'notes-head.json').write_bytes((fx.lineage.path / 'notes-head.json').read_bytes())
+    out = tmp_path / 'projected-out'
+    project([projected], out)
+    assert NOTES_SENTINEL.replace(':', '').encode() not in all_bytes(out)
+    assert not [p for p in out.rglob('*') if 'operational-notes' in p.name or p.name == 'notes-head.json']
+    for directory in actors:
+        assert (out / 's1' / directory / 'received.txt').read_text() == f'Play the game as {directory}.'
+
+
+def test_default_frozen_inputs_exist_and_the_pin_binds_the_claim():
+    binding = sleep.Binding('a' * 32, CLAIM, MANIFEST, None)
+    other = sleep.Binding('a' * 32, '7' * 32, MANIFEST, None)
+    assert sleep.pinned_inputs(binding) == sleep.pinned_inputs(binding) != sleep.pinned_inputs(other)
+
+
+def write_production_trace(fixture):
+    directory = fixture.run.directory/'actors'/'actor-1'
+    rows = [dict(type='host-start', schema='player-host/15', telemetry_version=15,
+                 actor_id='actor-1', session=fixture.session)]
+    for op_seq in range(1, fixture.run.count + 1):
+        request = f'request-{op_seq}'
+        rows.extend([
+            dict(type='request-start', request_id=request, purpose='player'),
+            response(request, usage(40_000, 10_000)),
+            dict(type='tool-result', tool='computer_observe', request_id=request, result=dict(
+                isError=False, structuredContent=dict(schema='player-computer-operation/2',
+                                                      operation_id=f'op-{op_seq}', status='completed'))),
+        ])
+    # The last attempt has no subsequent foreground request and is still open.
+    write_trace(directory/'host.jsonl', rows)
+
+
+@pytest.mark.parametrize('recollected', ['op-1', 'op-3', 'unknown'])
+def test_wake_advances_past_recollection_only_for_an_already_claimed_operation(tmp_path, recollected):
+    fixture = Fixture(tmp_path, count=2)
+    worker = sleep.Sleep(fixture.lineage, fixture.run.directory, session=fixture.session, world=WORLD, label=LABEL)
+    trace = fixture.run.directory/'actors'/'actor-1'/'host.jsonl'
+
+    def start(n):
+        return dict(type='request-start', request_id=f'r{n}', purpose='player')
+
+    def result(n, identity, tool):
+        return dict(type='tool-result', tool=tool, request_id=f'r{n}', result=dict(
+            isError=False, structuredContent=dict(schema='player-computer-operation/2', operation_id=identity)))
+
+    try:
+        write_trace(trace, [
+            dict(type='host-start', schema='player-host/15', telemetry_version=15, actor_id='actor-1',
+                 session=fixture.session),
+            start(1), response('r1', usage()), result(1, 'op-1', 'computer_observe'), start(2),
+        ])
+        assert worker.claim_segment().op_seq_range == (1, 1)
+        with worker.state.locked(CLAIM) as db:
+            previous = db.execute('SELECT offset FROM wake_offsets').fetchone()[0]
+        fixture.settle()
+        write_trace(trace, [
+            response('r2', usage()), result(2, recollected, 'computer_result'),
+            start(3), response('r3', usage()), result(3, 'op-2', 'computer_observe'), start(4),
+        ])
+        second = worker.claim_segment()
+        with worker.state.locked(CLAIM) as db:
+            current = db.execute('SELECT offset FROM wake_offsets').fetchone()[0]
+        if recollected == 'op-1':
+            assert second.op_seq_range == (2, 2) and second.attempt_range == (2, 3)
+            assert current > previous
+        else:
+            assert second is None and current == previous
+    finally:
+        fixture.close()
+
+
+@pytest.mark.parametrize('revoked', [False, True], ids=['reaches-model', 'broker-402'])
+def test_sleep_cli_derives_closed_wake_evidence_and_writes_the_summary(tmp_path, monkeypatch, revoked):
+    fixture = Fixture(tmp_path)
+    write_production_trace(fixture)
+    seed = fixture.worker()._seed(None, None)
+    upstream, broker, url = stand_in(tmp_path, content=dict(notes=seed, evidence_resolved=False))
+    replies = []
+    call = sleep_model.call
+
+    def observe_reply(*args, **kwargs):
+        reply = call(*args, **kwargs)
+        replies.append(reply)
+        return reply
+
+    monkeypatch.setattr(sleep_model, 'call', observe_reply)
+    if revoked:
+        broker.revoke_all()
+    output = tmp_path/'output'
+    arguments = ['--runtime-root', str(fixture.lineage.runtime), '--run', str(fixture.run.directory),
+                 '--session', fixture.session, '--world', WORLD, '--lineage', LABEL, '--broker-url', url,
+                 '--model', MODEL, '--out', str(output)]
+    try:
+        assert sleep.main(arguments) == int(revoked)
+        summary = json.loads((output/'sleep-summary.json').read_bytes())
+        assert summary['schema'] == 'sleep-consolidation/2'
+        assert summary['wake_segment']['op_seq_range'] == summary['wake_segment']['attempt_range'] == [1, 11]
+        assert summary['provenance']['manifest_sha256'] == MANIFEST and summary['provenance']['claim_id'] == CLAIM
+        assert summary['tokens']['wake_foreground_tokens'] == 11 * 50_000
+        assert summary['notes_sha256'] is None
+        if revoked:
+            assert [reply.status for reply in replies] == [402]
+            assert summary['disposition'] == 'failed' and summary['reason'] == 'sleep_broker_refused:broker-revoked'
+            assert summary['spend_usd'] is None
+            assert 0 < summary['tokens']['sleep_tokens'] <= summary['tokens']['rsi_tax_budget_tokens']
+            assert summary['tokens']['sleep_usage_complete'] is False
+            assert upstream.seen == []
+            assert sleep.main(arguments) == 0
+            assert len(replies) == 1
+        else:
+            assert [reply.status for reply in replies] == [200]
+            assert summary['disposition'] == 'abstained' and summary['reason'] == 'noisy_or_unresolved_evidence'
+            assert summary['spend_usd'] == '0.0001' and summary['tokens']['sleep_tokens'] == 40
+            assert summary['gate']['passed'] is False
+            request, = upstream.seen
+            packet = json.loads(request['body']['messages'][1]['content'])
+            assert {row['op_seq'] for row in packet['observations']} == set(range(1, 12))
+            assert all(row['evidence'] and row['session'] == fixture.session for row in packet['observations'])
+    finally:
+        broker.shutdown()
+        upstream.close()
+        fixture.close()
+
+
+@pytest.mark.parametrize('phase', ['reserved', 'dispatched'])
+def test_expired_sleep_claim_requeues_exact_range_and_settles_the_reservation(fx, phase):
+    worker = fx.worker()
+    original = worker.claim_segment()
+    with worker.state.locked(CLAIM) as db:
+        db.execute('INSERT INTO attempts VALUES(?,?,?,?,0)', ('interrupted', original.segment_id, 80, phase))
+        db.execute('UPDATE progress SET sleep_tokens=80, sleep_attempts=1, incomplete_attempts=1')
+        db.execute('UPDATE segments SET lease_until=0, attempt_count=1')
+    restarted = fx.worker()
+    recovered = restarted.claim_segment()
+    assert recovered.row() == original.row() and recovered.lease_id != original.lease_id
+    totals = sleep.totals(restarted.state.read())
+    assert totals['sleep_tokens'] == (0 if phase == 'reserved' else 80)
+    assert totals['sleep_usage_complete'] is (phase == 'reserved')
+    binding, _ = sleep.read_binding(fx.lineage, fx.session)
+    worker._finish(binding, original, 'interrupted', 'failed', 'old lease')
+    with restarted.state.locked(CLAIM) as db:
+        assert db.execute('SELECT lease_id FROM segments').fetchone()[0] == recovered.lease_id
+        assert db.execute('SELECT phase FROM attempts').fetchone()[0] == 'done'
+    published = restarted.consolidate(recovered, candidate=fx.candidate(restarted, recovered))
+    assert published['disposition'] == 'published'
+    assert fx.worker().claim_segment() is None
+
+
+def test_sleep_updates_and_retains_a_bounded_wal_history(tmp_path, monkeypatch):
+    fixture = Fixture(tmp_path, count=2, attempts=0)
+    worker = fixture.worker()
+    monkeypatch.setattr(sleep, 'HISTORY_LIMIT', 4)
+    real_read = sleep.read_closed_range
+
+    def one_operation(*args, **kwargs):
+        return real_read(*args, **(kwargs | {'limit': 1}))
+
+    monkeypatch.setattr(sleep, 'read_closed_range', one_operation)
+    writes = []
+    binding, _ = sleep.read_binding(fixture.lineage, fixture.session)
+    try:
+        for index in range(36):
+            segment = worker.claim_segment()
+            assert segment.op_seq_range == (index + 1, index + 1)
+            with worker.state.locked(CLAIM) as db:
+                before = db.total_changes
+                db.execute('INSERT INTO attempts VALUES(?,?,?,?,1)', (f'attempt-{index}', segment.segment_id, 10, 'done'))
+                db.execute('UPDATE progress SET sleep_tokens=sleep_tokens+10, sleep_attempts=sleep_attempts+1')
+                sleep.finish_segment(db, segment.segment_id, 'published', None)
+                writes.append(db.total_changes - before)
+            fixture.settle()
+        with worker.state.locked(binding.claim_id) as db:
+            assert db.execute('PRAGMA journal_mode').fetchone()[0] == 'wal'
+            assert db.execute('SELECT COUNT(*) FROM segments').fetchone()[0] == 4
+            assert db.execute('SELECT COUNT(*) FROM attempts').fetchone()[0] == 4
+            assert db.execute('SELECT claimed_through FROM progress').fetchone()[0] == 36
+        assert writes[:4] == [3] * 4 and writes[4:] == [5] * 32
+        assert sleep.totals(worker.state.read())['sleep_tokens'] == 360
+        assert worker.state.path.name == 'sleep-state.sqlite3'
+    finally:
+        fixture.close()

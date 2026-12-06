@@ -10,7 +10,14 @@ import re
 
 from harness.jsonio import canonical, strict_loads
 
-SCHEMA = "computer-request/3"
+SCHEMA = "computer-request/4"
+OPERATION_SCHEMA = "computer-operation/2"
+START_SCHEMA = "computer-start/2"
+READY_SCHEMA = "computer-ready/2"
+STATUS_SCHEMA = "computer-status/3"
+SESSION_SCHEMA = "computer-session/2"
+DEFAULT_STORAGE_POLICY = dict(floor_bytes=512 * 1024 * 1024, finish_bytes=1024 * 1024 * 1024,
+                              recent_frame_seconds=300, pin_all_frames=False)
 # A request's first command event must be emitted within START_SECONDS. Once one
 # is emitted, the rest may follow until the operation deadline less this margin.
 # Both bounds end at least the margin before the deadline, so the native side
@@ -53,6 +60,35 @@ def closed(value: object, keys: Iterable[str]) -> None:
 def integer(value: object, low: int, high: int) -> None:
     if type(value) is not int or not low <= value <= high:
         raise ControlError("Integer outside mechanical bound")
+
+
+def actor_id_ordinal(actor_id: object) -> int:
+    match = re.fullmatch(r'actor-([1-9][0-9]*)', actor_id) if isinstance(actor_id, str) else None
+    if match is None:
+        raise ControlError('Actor ID must be actor-<positive decimal ordinal>')
+    try:
+        return int(match[1])
+    except ValueError as exc:
+        raise ControlError('Actor ordinal exceeds integer representation') from exc
+
+
+def validate_storage_policy(value: object) -> dict[str, Any]:
+    closed(value, DEFAULT_STORAGE_POLICY)
+    floor, finish = value['floor_bytes'], value['finish_bytes']
+    if type(floor) is not int or type(finish) is not int or not 0 <= floor <= finish:
+        raise ControlError('Storage requires integer thresholds with 0 <= floor_bytes <= finish_bytes')
+    recent = value['recent_frame_seconds']
+    if type(recent) not in (int, float) or not 0 <= recent < math.inf:
+        raise ControlError('Storage recent_frame_seconds must be finite and non-negative')
+    if type(value['pin_all_frames']) is not bool:
+        raise ControlError('Storage pin_all_frames must be Boolean')
+    return dict(value)
+
+
+def validate_native_id(value: object) -> str:
+    if not isinstance(value, str) or re.fullmatch(r'[0-9a-f]{32}', value) is None:
+        raise ControlError('Native ID must be 32 lowercase hexadecimal characters')
+    return value
 
 
 def geometry(value: object) -> dict[str, Any]:

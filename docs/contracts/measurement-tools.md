@@ -20,11 +20,11 @@ their numbers for latency and delivery counts.
 | Command | Output format | Reports |
 | --- | --- | --- |
 | `host-summary` | `host-analysis/1` | Coverage, timing, usage and [prompt composition](#host-summary-host-analysis1) of `host.jsonl` traces. |
-| `control-summary` | `control-analysis/1` | Per `computer-session/1` database: original native dispositions and the timing distributions between intent, send and receipt. |
+| `control-summary` | `control-analysis/1` | Per `computer-session/2` database: original native dispositions and the timing distributions between intent, send and receipt. |
 | `python -m tools.memory_measure` | files under `.runtime/memory-measure/<run>/`; text, or `--json` | The [memory measure's](#memory-measure-commands) packets, judge answers, agreement and use measures. It calls no model and spends nothing. |
 | `python -m tools.process_measures` | files under `.runtime/memory-measure/<run>/`; text, or `--json` | The game-neutral process measures: `milestones packets` and `milestones events` freeze each admission's milestones; `packets`, `events`, `agreement` and `measure` judge windows and report `process-measures/2`. It calls no model and spends nothing; see [process measures](#process-measures-process-measures2). |
 | `python -m tools.memory_reads` | text, or `--json` | For sealed historical traces, per memory read (`player_memory_query`, `player_memory_read`, `player_memory_context`) in `player-host` traces: the records returned, whether the reading actor already held each, each record's age, and the actor's calls before and after, with later calls that type a record's words, fetch a source it cites or name it marked as references. It lists and counts; it does not judge use. |
-| `python -m tools.memory_screen_checks` | text, or `--json`; `schedule` writes `curator-coverage-schedule/1` | Four [subcommands](#memory-screen-checks) for the [coverage-gated cut](player-host.md#coverage-gated-context-cut): `store`, `replay`, `cut` and `schedule`. |
+| `python -m tools.memory_screen_checks` | text, or `--json`; `schedule` writes `curator-coverage-schedule/2` (`/1` for a sealed historical run) | Four [subcommands](#memory-screen-checks) for the [coverage-gated cut](player-host.md#coverage-gated-context-cut): `store`, `replay`, `cut` and `schedule`. |
 
 ### Host summary (`host-analysis/1`)
 
@@ -129,8 +129,8 @@ tokens, with the same image treatment.
 **`store`** reads every published version of a curator knowledge repository from its
 loose objects without a Git process. It reports each version's session, its facts and
 articles (all and current), its bytes and the facts whose text matches a pattern. It
-reads `curator-knowledge/6` repositories of `curator-fact/7` records only, so it refuses
-older sealed stores.
+reads `curator-knowledge/7` repositories of `curator-fact/8` records only, so it refuses
+older stores.
 
 **`replay`** reports, for a known loss, the request that returned the frame at which play
 needed the fact and when the player's record was written. For a curated fact it adds an
@@ -150,24 +150,27 @@ simulated.
   It requires `--briefing-tokens 0`.
 
 **`schedule RUN [--output FILE]`** writes that run's covered prefix, from
-`curator-runner/polls.jsonl` and the final `status.json`, as a schedule. FILE lies
-outside RUN.
+`curator-runner/polls.jsonl` (`curator-runner-poll/2`) and the final `status.json`
+(`curator-runner-status/3`), as a `curator-coverage-schedule/2`. A sealed historical run's
+`curator-runner-poll/1` and `curator-runner-status/2` files are read through
+`harness/historical/schedule.py` and written as `curator-coverage-schedule/1`; a schedule is
+replayed only over a run of its own kind. FILE lies outside RUN.
 
 ## Trace projection
 
-The [projector](../../harness/trace/projection.py) writes `trace-projection/3`.
+The [projector](../../harness/trace/projection.py) writes `trace-projection/4`.
 The manifest lists SHA-256 digests of the projected payload files, the exclusions
 and one entry per session. Each entry has a unique directory `name` and unique
 sealed `session_id`, actor and handoff lists, and nullable `world`, `lineage`
 and `admission` labels.
 
 Live trace projection (`harness/trace/projection.py`) accepts only current
-`campaign-run/16` manifests and never reads `data/evaluation/archive-sessions.json`.
+`campaign-run/17` manifests and never reads `data/evaluation/archive-sessions.json`.
 It reads `manifest.json` and `watch-start.json` directly, checks both session
 IDs against the store and the manifest bytes against the SHA-256 in the
-`campaign-watch-start/4` record, and supplies `world`, `lineage`, `admission`
+`campaign-watch-start/5` record, and supplies `world`, `lineage`, `admission`
 and `context`. A retired manifest or a host trace whose header differs from
-`player-host/14` with telemetry version 14 raises `ProjectionError`. The live
+`player-host/15` with telemetry version 15 raises `ProjectionError`. The live
 projector accepts only the current journal as an optional store and projects it
 to `journal.json`.
 
@@ -190,7 +193,7 @@ diagnostics are null on success.
 | Optional store | `journal.json` contains the [public player journal](../components/curator.md#projection-and-evidence-readers). |
 
 Explicit history calls use the [closed telemetry redaction](player-host-telemetry.md#telemetry)
-in the curator journal as well. Live curator staging uses current `campaign-run/16`
+in the curator journal as well. Live curator staging uses current `campaign-run/17`
 evidence only and is strictly isolated from `harness/historical/` and
 `data/evaluation/archive-sessions.json` under [S-MIGRATION](../standards/migration.md).
 
@@ -214,17 +217,42 @@ For frame age, match the evaluator's operation by ID and use the source's
 A fact's [`seen` position](curator.md#facts-curator-fact6)
 gives sighting order.
 
-The [schedule reader](../../tools/memory_screen_checks.py) joins the recorded
-prefix to operation-creating calls in the sealed host log without opening the session store. Retries count as one
+A current run's rows (`curator-runner-poll/2`, `curator-runner-status/3`) hold `ended_wall`
+(poll) or `updated_wall` (status) beside the bounded `covered_prefix`: `settled_through`,
+an `end` of `{actor_id, op_seq, operation}` or null, and a `restore` of
+`{seq, wall, target_version}` or null. The
+[schedule reader](../../tools/memory_screen_checks.py) writes each change of that prefix as
+`{wall, end, restore}` in a `curator-coverage-schedule/2`, places the `end` by its `op_seq`
+in the run's session store (`computer-session/2`, read through the evaluator's operations
+reader), and joins it to operation-creating calls in the host log. Retries count as one
 player request. A prefix covers a request once it includes the last operation
-that request created. It covers all requests of earlier actors. An unplaceable
-change is omitted, except that an unplaceable restore clears coverage.
+that request created. It covers all requests of earlier actors. An `op_seq` that the store
+does not hold for that actor or whose operation differs from the one named, and an
+`unknown` operation, are omitted, except that an unplaceable restore clears coverage.
+Actors are read in numeric `actor-<N>` order. `op_seq` never decreases without a restore.
 
 An advance applies to requests starting strictly after the row that shows it.
-This may be later than publication. A newly observed restore applies at the preceding row's time
-(or its own time for the first row), including requests that start at that time.
-A request without a start time inherits the previous request's coverage for its
-actor, initially zero.
+This may be later than publication. A newly observed restore applies at its own
+`restore.wall` (never earlier than the change before it, nor later than the row that shows
+it), including requests that start at that time, so requests between the restore and the
+poll that reports it are already uncovered, also after an actor turnover. A request without
+a start time inherits the previous request's coverage for its actor, initially zero.
+
+A sealed historical run (`curator-runner-poll/1`, `curator-runner-status/2`) is read only
+through `harness/historical/schedule.py`: its changes name `{actor, step, operation}`,
+its poll time is `ended_wall` with the prefix under `coverage`, and a newly observed restore
+applies at the preceding row's time (its own row's for the first). A schedule is replayed
+only over a run of its own kind and a mixed pair is refused.
+
+`python -m tools.eviction_prefix_replay RUN... [--details] [--schedule FILE]` replays the
+image projection and eviction policies over the recorded requests of current
+(`player-host/15`, telemetry 15, an optional `campaign-run/17` manifest, actors in numeric
+`actor-<N>` order) or sealed historical (`player-host/13` and `/14`) runs, never mixed in one
+command. Costs are the provider-reported canonical USD of each response. With `--schedule`
+over exactly one run, each request's covered turns at its start give, for each recorded cut
+decision, `covered` when they reach the cut's `min_free`, `uncovered-fallback` when they do
+not but the recorded context is past the uncovered high mark, else `held-back`, and the
+request's headroom below the model's input limit.
 
 With `--recorded-deliveries`, `cut` reads `knowledge-delivery` events from each
 actor's `host.jsonl` and approximates tokens as `ceil(bytes / 4)` of the UTF-8 text.
@@ -298,8 +326,8 @@ fact. The player never sees the private inputs.
 
 The facts builder verifies the [private selection](player-host.md#delivered-knowledge)
 against the package world, lineage, context and delivered file digest. It binds
-the delivered version to the admitted manifest, including `delivered-knowledge/5`
-on `campaign-run/16` and the original schemas for the
+the delivered version to the admitted manifest, including `delivered-knowledge/6`
+on `campaign-run/17` and the original schemas for the
 [closed offline archive](evaluation-record.md#implementation-rules). The frozen-arm
 builder refuses packages with live updates because an adopted version can deliver
 facts outside the frozen file. Public withholding arms emit empty `history`

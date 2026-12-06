@@ -6,7 +6,7 @@ import pytest
 
 from harness.player_client import PlayerClient
 
-SESSION, ACTOR, HANDOFF = 'a' * 32, 'b' * 32, 'c' * 32
+SESSION, ACTOR, HANDOFF = 'a' * 32, 'actor-1', 'c' * 32
 
 
 @pytest.fixture
@@ -18,7 +18,7 @@ def client(tmp_path):
 
 
 def operation(status, handoff=None):
-    return dict(schema='computer-operation/1', operation_id=HANDOFF, session=SESSION, actor_id=ACTOR, kind='handoff',
+    return dict(schema='computer-operation/2', operation_id=HANDOFF, session=SESSION, actor_id=ACTOR, kind='handoff',
                 status=status, handoff=handoff)
 
 

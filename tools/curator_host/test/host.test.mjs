@@ -2,13 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { chmod, copyFile, link, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile as writeNodeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as realDelay } from 'node:timers/promises';
-import { FLEX_DEFERRED_EXIT_CODE, PROVIDER_ERROR_EXIT_CODE, REQUEST_BODY_BUDGET_BYTES, budgetNote, proxyFrom, runCurator, validateConfiguration } from '../host.mjs';
+import { FLEX_DEFERRED_EXIT_CODE, PROVIDER_ERROR_EXIT_CODE, REQUEST_BODY_BUDGET_BYTES, SCHEMA, USD_PATTERN, budgetNote, runCurator, validBrokerUrl, validUsd, validateConfiguration } from '../host.mjs';
 import { listDir, readFile as readTool, validateSubmission, viewFrame, writeFile as writeTool } from '../workspace-tools.mjs';
 
 // The repository root, whose harness/curator validator and schemas the validation tests stage into workbench/.
@@ -40,17 +41,26 @@ async function stageWorkbench(root) {
   await writeNodeFile(join(root, 'workbench/harness/__init__.py'), '');
   await writeNodeFile(join(curator, '__init__.py'), '');
   for (const name of ['check.py', 'validate.py', 'temporal.py']) await copyFile(join(REPOSITORY, 'harness/curator', name), join(curator, name));
-  await copyFile(join(REPOSITORY, 'harness/jsonio.py'), join(root, 'workbench/harness/jsonio.py'));
+  for (const name of ['jsonio.py', 'watch_terminal.py', 'finish_up.py']) {
+    await copyFile(join(REPOSITORY, 'harness', name), join(root, 'workbench/harness', name));
+  }
   for (const name of ['curator-fact.schema.json', 'curator-submission.schema.json']) {
     await copyFile(join(REPOSITORY, 'schemas', name), join(schemas, name));
   }
 }
 
 const TOKEN = 'a1'.repeat(32);
+const BROKER_URL = `http://127.0.0.1:41999/cap/${TOKEN}`;
+const ACTOR_ID = 'actor-3';
+// The real gate staged into workbench/ still names its own schema versions (harness/curator is not this host's);
+// the fixtures that exercise it follow the gate, and the prompt tests below pin the live /5, /8 and /7 names.
+const gateSource = name => readFileSync(join(REPOSITORY, 'harness/curator', name), 'utf8');
+const GATE = { submission: /SUBMISSION = '([^']+)'/.exec(gateSource('check.py'))[1], fact: /FACT = '([^']+)'/.exec(gateSource('check.py'))[1],
+  knowledge: /expected (curator-knowledge\/\d+)/.exec(gateSource('validate.py'))[1] };
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j1ioAAAAASUVORK5CYII=', 'base64');
 export const configuration = () => ({
-  schema: 'curator-host/2', service_tier: 'default', effort: 'medium', max_requests: 6, request_timeout_seconds: 10, wall_seconds: 60,
-  max_context_images: 16, workbench_timeout_seconds: 5, budget_usd: 1,
+  schema: 'curator-host/3', service_tier: 'default', effort: 'medium', max_requests: 6, request_timeout_seconds: 10, wall_seconds: 60,
+  max_context_images: 16, workbench_timeout_seconds: 5, broker_url: BROKER_URL, actor_id: ACTOR_ID,
   model: { id: 'openai/gpt-6.1-terra', name: 'Terra', reasoning: true, input: ['text', 'image'],
     cost: { input: 1, output: 5, cacheRead: 0.05, cacheWrite: 1.25 }, contextWindow: 262144, maxTokens: 4096,
     thinkingLevelMap: { medium: 'medium' },
@@ -79,7 +89,7 @@ async function workspace(t) {
   return root;
 }
 
-// A minimal curator-knowledge/6 backing snapshot at v0 and a validation context outside workspace/.
+// A minimal backing snapshot at v0 and a validation context outside workspace/.
 const SEALED = '0123456789abcdef0123456789abcdef';
 const FRAME = `${SEALED}-1`;
 async function knowledge(root, t = null) {
@@ -88,16 +98,16 @@ async function knowledge(root, t = null) {
   if (t) t.after(() => rm(backing, { recursive: true, force: true }));
   await mkdir(backing, { recursive: true });
   await writeNodeFile(join(backing, 'facts.jsonl'), '');
-  await writeNodeFile(join(backing, 'knowledge.json'), JSON.stringify({ schema: 'curator-knowledge/6', game: 'g' }));
-  await writeNodeFile(join(backing, 'provenance.json'), JSON.stringify({ frames: {}, frame_clocks: {}, sessions: {}, branches: {}, restores: [], last_admission: null }));
+  await writeNodeFile(join(backing, 'knowledge.json'), JSON.stringify({ schema: GATE.knowledge, game: 'g' }));
+  await writeNodeFile(join(backing, 'provenance.json'), JSON.stringify({ frames: {}, frame_clocks: {}, sessions: {}, branches: {}, restores: [] }));
   await writeNodeFile(join(backing, 'validation-context.json'), JSON.stringify({
     base_version: 'v0', session_id: 'session', reserved_ids: [], reserved_state_keys: [], reserved_sessions: { sessions: {}, branches: {}, restores: [] },
-    session_kind: 'admission', window_frames: { [FRAME]: { session: 's1', actor: '001', step: 1, order: [1, '001', 1] } },
-    session_labels: { [SEALED]: { name: 's1', world: null, lineage: null, admission: null, context: {} } }, declared_axes: [] }));
+    session_kind: 'admission', window_frames: { [FRAME]: { session: 's1', actor: 'actor-1', step: 1, order: [1, 1, 1] } },
+    session_labels: { [SEALED]: { name: 's1', world: null, lineage: null, parent_checkpoint_sha256: null, session_ordinal: 1, context: {} } }, declared_axes: [] }));
   return backing;
 }
-const addFact = (id, base) => JSON.stringify({ schema: 'curator-submission/4', base_version: base, summary: `add ${id}`,
-  changes: [{ op: 'add_fact', fact: { schema: 'curator-fact/7', record: 'fact', id, statement_kind: 'observation',
+const addFact = (id, base) => JSON.stringify({ schema: GATE.submission, base_version: base, summary: `add ${id}`,
+  changes: [{ op: 'add_fact', fact: { schema: GATE.fact, record: 'fact', id, statement_kind: 'observation',
     tags: [], text: 'An observed rule.', scope: {}, links: [], citations: [FRAME] } }] });
 const sha256 = async path => createHash('sha256').update(await readFile(path)).digest('hex');
 const validatorOptions = backing => ({ python: PYTHON, env: { PATH: '/usr/bin:/bin', PYTHONDONTWRITEBYTECODE: '1', CURATOR_KNOWLEDGE_BACKING: backing }, timeoutSeconds: 60 });
@@ -112,7 +122,7 @@ async function session(t, replies, overrides = {}, prepare = undefined) {
     const next = replies[index++];
     return typeof next === 'function' ? next(init) : next;
   };
-  const baseEnv = { CURATOR_PROXY_URL: 'http://127.0.0.1:41999', CURATOR_PROXY_TOKEN: TOKEN, PATH: '/usr/bin:/bin' };
+  const baseEnv = { PATH: '/usr/bin:/bin' };
   const resolvedEnv = overrides.env ? { ...overrides.env } : baseEnv;
   if (backing && !Object.hasOwn(resolvedEnv, 'CURATOR_KNOWLEDGE_BACKING')) resolvedEnv.CURATOR_KNOWLEDGE_BACKING = backing;
   const result = await runCurator({ configuration: configuration(), systemPrompt: 'frozen prompt', brief: '# Session brief', cwd: root,
@@ -137,6 +147,13 @@ test('the configuration is closed and matches what the proxy forwards', () => {
     mutate(c => { c.model.id = 'no-vendor'; }),
     mutate(c => { c.context_image_block = 9; }),
     mutate(c => { c.schema = 'curator-host/1'; }),
+    mutate(c => { c.schema = 'curator-host/2'; }),
+    mutate(c => { c.budget_usd = 1; }),
+    mutate(c => { c.max_spend_usd = '1'; }),
+    mutate(c => { delete c.broker_url; }),
+    mutate(c => { c.actor_id = 'actor 3'; }),
+    mutate(c => { c.actor_id = 3; }),
+    mutate(c => { c.broker_url = `http://localhost:41999/cap/${TOKEN}`; }),
     mutate(c => { delete c.service_tier; }),
     mutate(c => { c.service_tier = 'auto'; }),
     mutate(c => { c.service_tier = 1; }),
@@ -151,12 +168,26 @@ test('the configuration is closed and matches what the proxy forwards', () => {
   ]) assert.throws(() => validateConfiguration(bad));
 });
 
-test('only the proxy on loopback is an endpoint', () => {
-  assert.equal(proxyFrom({ CURATOR_PROXY_URL: 'http://127.0.0.1:5000', CURATOR_PROXY_TOKEN: TOKEN }).baseUrl, 'http://127.0.0.1:5000/api/v1');
-  for (const url of ['https://openrouter.ai', 'http://localhost:5000', 'http://127.0.0.1:5000/x', 'http://evil.example:80', undefined]) {
-    assert.throws(() => proxyFrom({ CURATOR_PROXY_URL: url, CURATOR_PROXY_TOKEN: TOKEN }));
+test('only the spend broker capability URL on loopback is an endpoint', () => {
+  assert.equal(SCHEMA, 'curator-host/3');
+  assert.ok(validBrokerUrl(`http://127.0.0.1:5000/cap/${TOKEN}`));
+  assert.ok(validBrokerUrl(`http://127.0.0.1:65535/cap/${TOKEN}`));
+  for (const url of ['https://openrouter.ai', `http://localhost:5000/cap/${TOKEN}`, `https://127.0.0.1:5000/cap/${TOKEN}`,
+    'http://127.0.0.1:5000', 'http://127.0.0.1:5000/x', `http://127.0.0.1:5000/cap/${TOKEN}/`, `http://127.0.0.1:5000/cap/${TOKEN}\n`,
+    `http://127.0.0.1:5000/cap/${TOKEN}?x=1`, `http://user@127.0.0.1:5000/cap/${TOKEN}`, `http://127.0.0.1:65536/cap/${TOKEN}`,
+    `http://127.0.0.1:05000/cap/${TOKEN}`, `http://127.0.0.1:5000/cap/${TOKEN.slice(1)}`, `http://127.0.0.1:5000/cap/${TOKEN.toUpperCase()}`,
+    'http://evil.example:80', undefined, 5000]) {
+    assert.equal(validBrokerUrl(url), false, String(url));
   }
-  assert.throws(() => proxyFrom({ CURATOR_PROXY_URL: 'http://127.0.0.1:5000' }));
+});
+
+test('a wire USD amount is canonical: exact decimal text with no m flag', () => {
+  assert.equal(USD_PATTERN.source, '^(?:0|[1-9][0-9]*)(?:\\.[0-9]*[1-9])?$');
+  assert.equal(USD_PATTERN.flags, '');
+  for (const good of ['0', '1', '10', '0.5', '12.034', '0.000001']) assert.equal(validUsd(good), true, good);
+  for (const bad of ['0\n', '1\n', '01', '1.0', '1.', '.5', '+1', '-1', '1e-3', '0x1', ' 1', '1 ', '', '1.50', 1, 0.5, null, undefined]) {
+    assert.equal(validUsd(bad), false, JSON.stringify(bad));
+  }
 });
 
 test('a scripted session lists, writes a submission and a draft, views a frame and finishes', async t => {
@@ -172,9 +203,17 @@ test('a scripted session lists, writes a submission and a draft, views a frame a
   assert.deepEqual(result, { ok: true, reason: 'finished', requests: 3, tool_calls: 8 });
   assert.equal(JSON.parse(await readFile(join(root, 'submissions/s1/submission.json'), 'utf8')).base_version, 'v0');
   assert.equal(await readFile(join(root, 'drafts/idea/notes.md'), 'utf8'), 'unfinished');
-  // The request the proxy sees: allowed fields only, the token as the key, explicit default tier.
+  // The request the broker sees: allowed fields only, correlation headers and no credential, explicit default tier.
   const body = payloads[0].body;
-  assert.equal(payloads[0].url, 'http://127.0.0.1:41999/api/v1/chat/completions');
+  assert.equal(payloads[0].url, `${BROKER_URL}/api/v1/chat/completions`);
+  const requestIds = payloads.map(payload => new Headers(payload.headers).get('x-enactive-request-id'));
+  assert.deepEqual(requestIds, ['request-1', 'request-2', 'request-3']);
+  for (const { headers } of payloads) {
+    const seen = new Headers(headers);
+    assert.equal(seen.get('x-enactive-actor-id'), ACTOR_ID);
+    assert.equal(seen.get('authorization'), null);
+    assert.equal(seen.get('x-api-key'), null);
+  }
   assert.equal(body.max_completion_tokens, 4096);
   for (const forbidden of ['max_tokens', 'prompt_cache_key', 'user', 'plugins', 'models']) assert.equal(body[forbidden], undefined);
   assert.ok(payloads.every(payload => payload.body.service_tier === 'default'));
@@ -196,29 +235,74 @@ test('a scripted session lists, writes a submission and a draft, views a frame a
   assert.equal(events.at(-1).type, 'host-end');
   assert.ok(!JSON.stringify(events).includes(TOKEN));
   assert.ok(!JSON.stringify(payloads.map(p => p.body)).includes(TOKEN));
+  assert.ok(!JSON.stringify(payloads.map(p => [...new Headers(p.headers)])).includes(TOKEN));
 });
 
-test('a local spend refusal ends cleanly and retains submitted work without a retry', async t => {
+test('the actor header is omitted when the configuration names no actor', async t => {
+  const config = configuration();
+  delete config.actor_id;
+  const { payloads, result } = await session(t, [finishReply()], { configuration: config });
+  assert.equal(result.ok, true);
+  assert.equal(new Headers(payloads[0].headers).get('x-enactive-actor-id'), null);
+  assert.equal(new Headers(payloads[0].headers).get('x-enactive-request-id'), 'request-1');
+});
+
+// The broker's refusal: a distinct status and header, never an upstream 429 (tools/spend_broker.py `refuse`).
+const brokerRefusal = (code = 'spend-reserve-reached', status = 402, headers = {}) => new Response(
+  JSON.stringify({ error: { type: 'broker_refusal', code, message: 'refused' } }),
+  { status, headers: { 'content-type': 'application/json', 'x-enactive-broker-refusal': code, ...headers } });
+
+test('a broker refusal ends cleanly and retains submitted work without a retry', async t => {
   requirePythonForValidator();
   const content = addFact('f1', 'v0');
   const { root, events, result, payloads } = await session(t, [
     sse([['write_file', { path: 'submissions/s1/submission.json', content }],
       ['validate_submission', { submission: 's1' }]]),
-    rateLimit({ 'x-curator-spend-refused': '1', 'retry-after': '1' }),
+    brokerRefusal(),
   ], { python: PYTHON }, knowledge);
-  assert.deepEqual(result, { ok: true, reason: 'spend-reservation-refused', requests: 2, tool_calls: 2 });
+  assert.deepEqual(result, { ok: true, reason: 'broker-refusal', requests: 2, tool_calls: 2 });
   assert.equal(payloads.length, 2);
   assert.equal(await readFile(join(root, 'submissions/s1/submission.json'), 'utf8'), content);
   const refusal = events.filter(event => event.type === 'request-end').at(-1);
-  assert.equal(refusal.status, 429);
-  assert.equal(refusal.failure.kind, 'spend-reservation-refused');
+  assert.equal(refusal.status, 402);
+  assert.equal(refusal.failure.kind, 'broker-refusal');
+  assert.deepEqual(events.filter(event => event.type === 'broker-refusal').map(({ type, request_id, actor_id, code, status }) =>
+    ({ type, request_id, actor_id, code, status })),
+  [{ type: 'broker-refusal', request_id: 'request-2', actor_id: ACTOR_ID, code: 'spend-reserve-reached', status: 402 }]);
+  assert.ok(events.every(event => event.type !== 'abort'));
 });
 
-test('a local spend refusal aborts when required submission validation is missing', async t => {
+test('a broker refusal is classified before upstream retry logic, whatever its status or Retry-After', async t => {
+  for (const [name, reply] of [
+    ['402 with Retry-After', () => brokerRefusal('spend-reserve-reached', 402, { 'retry-after': '1' })],
+    ['402 on a 5xx-looking code', () => brokerRefusal('upstream-unavailable', 402)],
+    ['402 shaped like a 429 body', () => new Response(JSON.stringify({ error: { code: 429 } }),
+      { status: 402, headers: { 'x-enactive-broker-refusal': 'rate-limited', 'retry-after': '0', 'x-should-retry': 'true' } })],
+  ]) await t.test(name, async sub => {
+    const { result, payloads, events } = await session(sub, [reply, finishReply()]);
+    assert.equal(result.reason, 'broker-refusal');
+    assert.equal(result.ok, true);
+    assert.equal(payloads.length, 1);
+    assert.equal(events.filter(event => event.type === 'request-end' && event.retry).length, 0);
+    assert.equal(events.filter(event => event.type === 'broker-refusal').length, 1);
+  });
+});
+
+test('a revoked capability or a non-402 broker refusal stops the session', async t => {
+  for (const [code, status, reason] of [['broker-revoked', 402, 'broker-revoked'], ['unknown-capability', 401, 'broker-refusal'],
+    ['bad-correlation', 400, 'broker-refusal']]) await t.test(`${status} ${code}`, async sub => {
+    const { result, payloads, events } = await session(sub, [brokerRefusal(code, status), finishReply()]);
+    assert.deepEqual(result, { ok: false, reason, requests: 1, tool_calls: 0 });
+    assert.equal(payloads.length, 1);
+    assert.equal(events.find(event => event.type === 'broker-refusal').code, code);
+  });
+});
+
+test('a broker refusal aborts when required submission validation is missing', async t => {
   requirePythonForValidator();
   const path = 'submissions/01/submission.json';
   const replacement = addFact('unchecked', 'v0');
-  const refusal = () => rateLimit({ 'x-curator-spend-refused': '1', 'retry-after': '1' });
+  const refusal = () => brokerRefusal();
   await t.test('text-only submission', async t => {
     const config = { ...configuration(), text_only: true, max_context_images: 0 };
     const { result, payloads } = await session(t, [sse([['write_file', { path, content: replacement }]]), refusal],
@@ -365,7 +449,7 @@ test('validate_submission passes a submission directory name that starts with "-
 
 test('validate_submission works past four fifths of the budget and records only an all-passing prefix', async t => {
   requirePythonForValidator();
-  const env = { CURATOR_PROXY_URL: 'http://127.0.0.1:41999', CURATOR_PROXY_TOKEN: TOKEN, PATH: '/usr/bin:/bin' };
+  const env = { PATH: '/usr/bin:/bin' };
   const replies = [
     () => sse([['write_file', { path: 'submissions/01/submission.json', content: addFact('f1', 'v0') }],
       ['write_file', { path: 'submissions/02/submission.json', content: addFact('f1', 'v1') }]]),
@@ -419,7 +503,7 @@ test('eight-request hygiene reads four times, repairs a rejection, revalidates a
 });
 
 test('a text-only budget below four requests closes reading after request zero', () => {
-  const limits = { maxRequests: 3, spent: 0, budget: 1, textOnly: true };
+  const limits = { maxRequests: 3, textOnly: true };
   const before = budgetNote({ ...limits, requests: 0 });
   assert.equal(before.readingClosed, false);
   assert.match(before.text, /Reading tools are refused from the next request/);
@@ -454,10 +538,11 @@ async function runHost(t, respond, args, config = configuration()) {
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
-  await writeNodeFile(join(root, 'scratch/config.json'), JSON.stringify(config));
+  const brokerUrl = `http://127.0.0.1:${server.address().port}/cap/${TOKEN}`;
+  await writeNodeFile(join(root, 'scratch/config.json'), JSON.stringify({ ...config, broker_url: brokerUrl }));
   const child = spawn(process.execPath, [fileURLToPath(new URL('../run.mjs', import.meta.url)), ...(args ?? ['--config', 'scratch/config.json'])], {
     cwd: root, stdio: ['ignore', 'pipe', 'pipe'],
-    env: { PATH: '/usr/bin:/bin', CURATOR_PROXY_URL: `http://127.0.0.1:${server.address().port}`, CURATOR_PROXY_TOKEN: TOKEN },
+    env: { PATH: '/usr/bin:/bin' },
   });
   let stdout = '';
   child.stdout.on('data', chunk => { stdout += chunk; });
@@ -489,7 +574,6 @@ test('run.mjs defers only typed Flex rate limits carried by HTTP 200 SSE', async
     ['flex', { metadata }, {}, true],
     ['default', { code: 429, metadata }, {}, false],
     ['flex', { code: 502 }, {}, false],
-    ['flex', { code: 429, metadata }, { 'x-curator-spend-refused': '1' }, false],
   ];
   for (const [service_tier, error, headers, deferred] of cases) {
     const body = ': OPENROUTER PROCESSING\n\nevent: error\ndata: ' +
@@ -529,7 +613,7 @@ test('Flex observes an error after a normal chunk across response boundaries', a
     { kind: 'flex-capacity-deferred', phase: 'stream-error' });
 });
 
-const liveEnv = { CURATOR_PROXY_URL: 'http://127.0.0.1:41999', CURATOR_PROXY_TOKEN: TOKEN, CURATOR_LIVE_INGESTION: '1' };
+const liveEnv = { CURATOR_LIVE_INGESTION: '1' };
 const flexConfiguration = () => ({ ...configuration(), service_tier: 'flex', request_timeout_seconds: 20 });
 
 function streamRateLimit({ before = '', headers = {}, fields = {} } = {}) {
@@ -655,11 +739,13 @@ test('every request ends with a budget note, and past four fifths reading tools 
   assert.deepEqual(kept.map(m => JSON.stringify(m)), notes.map(m => JSON.stringify(m)));
 });
 
-test('the dollar budget moves the phase too', async () => {
+test('only the request count moves the phase; the note shows no dollars', async () => {
   const { budgetNote } = await import('../host.mjs');
-  assert.match(budgetNote({ requests: 1, maxRequests: 100, spent: 0.6, budget: 1 }).text, /a submission for changes you can support/);
-  assert.match(budgetNote({ requests: 1, maxRequests: 100, spent: 0.85, budget: 1 }).text, /refused/);
-  assert.doesNotMatch(budgetNote({ requests: 1, maxRequests: 100, spent: 0.1, budget: 1 }).text, /half|refused/);
+  assert.match(budgetNote({ requests: 60, maxRequests: 100 }).text, /a submission for changes you can support/);
+  assert.match(budgetNote({ requests: 85, maxRequests: 100 }).text, /refused/);
+  assert.doesNotMatch(budgetNote({ requests: 10, maxRequests: 100 }).text, /half|refused/);
+  assert.doesNotMatch(budgetNote({ requests: 60, maxRequests: 100, spent: 5, budget: 1 }).text, /\$/);
+  assert.doesNotMatch(budgetNote({ requests: 10, maxRequests: 100, spent: 5, budget: 1 }).text, /half|refused|\$/);
 });
 
 test('the request limit stops the host and telemetry says why', async t => {
@@ -905,14 +991,14 @@ test('the context stop uses prior usage, so a legal tool result can enter a high
 
 test('serialization: the wall-clock limit warns before the stop but never moves the phase', async () => {
   const { budgetNote, FINISH_AT } = await import('../host.mjs');
-  const half = budgetNote({ requests: 1, maxRequests: 100, spent: 0, budget: 1, elapsedSeconds: 50, wallSeconds: 100 });
+  const half = budgetNote({ requests: 1, maxRequests: 100, elapsedSeconds: 50, wallSeconds: 100 });
   assert.match(half.text, /50 of 100 s of time used\. More than half the time is used/);
-  const late = budgetNote({ requests: 1, maxRequests: 100, spent: 0, budget: 1, elapsedSeconds: 90, wallSeconds: 100 });
+  const late = budgetNote({ requests: 1, maxRequests: 100, elapsedSeconds: 90, wallSeconds: 100 });
   assert.match(late.text, /The time is nearly up: the host stops the session/);
-  // Only requests and dollars refuse reading tools; time alone does not.
+  // Only requests refuse reading tools; time alone does not.
   assert.ok(late.share < FINISH_AT);
   assert.doesNotMatch(late.text, /refused/);
-  assert.doesNotMatch(budgetNote({ requests: 1, maxRequests: 100, spent: 0, budget: 1 }).text, /time used/);
+  assert.doesNotMatch(budgetNote({ requests: 1, maxRequests: 100 }).text, /time used/);
 });
 
 test('serialization: a host never sets an affinity header; the proxy owns it', async t => {
@@ -935,7 +1021,7 @@ const frameCalls = events => events.filter(event => event.type === 'tool-call' &
   .map(({ frames, appended_frames, duplicate_frames, capped_frames }) => [frames, appended_frames, duplicate_frames, capped_frames]);
 const shownText = payload => payload.body.messages.map(bodyText).join('\n');
 
-test('curator-host/2 transport', async t => {
+test('curator-host/3 transport', async t => {
   await t.test('the 16-image cap takes effect mid-batch and preserves the whole serialized prefix', async sub => {
     const ids = Array.from({ length: 18 }, (_, index) => `frame-${index + 1}`);
     const batches = [ids.slice(0, 3), ids.slice(3, 7), ids.slice(7, 11), ids.slice(11, 15),
@@ -1023,12 +1109,12 @@ test('curator-host/2 transport', async t => {
     ['Flex capacity without Retry-After', {}, false, 'flex-capacity-deferred'],
     ['Flex capacity above the delay ceiling', { 'retry-after': '121' }, false, 'flex-capacity-deferred'],
     ['text-only Flex capacity even with Retry-After', { 'retry-after': '0' }, true, 'flex-capacity-deferred'],
-    ['local spend refusal on the Flex route', { 'retry-after': '0', 'x-curator-spend-refused': '1' }, false, 'spend-reservation-refused'],
+    ['broker refusal on the Flex route', { 'retry-after': '0' }, false, 'broker-refusal'],
   ]) await t.test(name, async sub => {
-    const { result, events, payloads } = await session(sub, [rateLimit(headers)], {
+    const { result, events, payloads } = await session(sub, [reason === 'broker-refusal' ? brokerRefusal('spend-reserve-reached', 402, headers) : rateLimit(headers)], {
       configuration: { ...configuration(), service_tier: 'flex', text_only: textOnly, max_context_images: textOnly ? 0 : 16 },
     });
-    assert.equal(result.ok, reason === 'spend-reservation-refused');
+    assert.equal(result.ok, reason === 'broker-refusal');
     assert.equal(result.reason, reason);
     assert.equal(payloads.length, 1);
     assert.equal(events[0].text_only, textOnly);
@@ -1091,8 +1177,7 @@ test('curator-host/2 transport', async t => {
     const commands = [['knowledge', 'search', 'state reading'], ['knowledge', 'get', 'fact-1'], ['steps', '../trace']];
     const { result, events, payloads } = await session(sub, [
       sse(commands.map(args => ['run_workbench', { args }])), finishReply(),
-    ], { cwd: root, python, env: { CURATOR_PROXY_URL: 'http://127.0.0.1:41999', CURATOR_PROXY_TOKEN: TOKEN,
-      CURATOR_KNOWLEDGE_BACKING: backing } });
+    ], { cwd: root, python, env: { CURATOR_KNOWLEDGE_BACKING: backing } });
     assert.equal(result.ok, true);
     assert.deepEqual(events.filter(event => event.name === 'run_workbench').map(event => event.ok), [true, true, true]);
     const text = shownText(payloads[1]);
@@ -1101,4 +1186,15 @@ test('curator-host/2 transport', async t => {
       ['harness.trace.workbench', 'steps', '../trace'],
     ]) assert.ok(text.includes([backing, '-m', ...args].join('\n')), args.join(' '));
   });
+});
+
+test('the live instructions name only the current curator contracts', () => {
+  const read = name => readFileSync(fileURLToPath(new URL(`../${name}`, import.meta.url)), 'utf8');
+  const prompt = read('prompt.md'), grooming = read('grooming.md');
+  for (const name of ['curator-submission/5', 'curator-fact/8', 'curator-knowledge/7']) assert.ok(prompt.includes(name), name);
+  assert.ok(grooming.includes('curator-submission/5') && grooming.includes('curator-fact/8'));
+  for (const retired of ['curator-submission/4', 'curator-fact/7', 'curator-knowledge/6', 'admission citations']) {
+    assert.ok(!prompt.includes(retired) && !grooming.includes(retired), retired);
+  }
+  assert.match(prompt, /\[session_ordinal, actor_ordinal, op_seq\]/);
 });

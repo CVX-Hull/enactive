@@ -23,6 +23,7 @@ from harness.evaluation.core import judge, records
 from harness.evaluation.core.host import frame_source
 from harness.historical import read_historical_host, run_archive_entry
 from harness.jsonio import file_sha256
+from tools.memory_reads import actor_directories
 from tools.memory_measure import (HELD_OUT, NAME, NOT_CORRECTED, PACKET_TOKENS, Building,
     Frame, MeasureError, StartBootstrap, budget_entry, cohen_kappa, copy_frame, cut, events_target, frame_row, json_text,
     judges_beside, manifest_text, measure_dir, read_json, read_lineage, recorded_frames, seal_packet, text,
@@ -233,10 +234,9 @@ def player_text(runs: Sequence[Path]) -> tuple[dict[tuple[str, str], list[dict]]
     found, sessions = {}, {}
     actor_names = {(a.run, a.name): a.actor for a in actors}
     for directory, admission in zip(runs, lineage):
-        for actor_dir in sorted((directory / 'actors').iterdir()):
-            if not (actor_dir / 'host.jsonl').is_file():
-                continue
-            actor, events = read_historical_host(actor_dir / 'host.jsonl', actor_dir.name, run_archive_entry(directory))
+        archive = run_archive_entry(directory)
+        for actor_dir in actor_directories(directory, archive is not None):
+            actor, events = read_historical_host(actor_dir / 'host.jsonl', actor_dir.name, archive)
             key = (admission.name, actor_dir.name)
             found[key] = []
             requests = {r.key: r.decision for r in admission.facts.requests if r.actor == actor and r.role == 'player'}

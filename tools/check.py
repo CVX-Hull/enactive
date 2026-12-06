@@ -457,7 +457,9 @@ def _structural(*, fast: bool) -> str:
     from tools.evaluate import has_blocks
     generated = sorted(str(path.relative_to(ROOT)) for path in (ROOT / "docs").rglob("*.md")
                        if has_blocks(path.read_text()))
-    run([sys.executable, "-m", "tools.evaluate", "evaluate-table", "data/evaluation/run-metrics.jsonl",
+    run([sys.executable, "-m", "tools.evaluate", "--historical", "evaluate-table",
+         "data/evaluation/run-metrics-historical-v1.jsonl",
+         "--ledger", "data/evaluation/runs-historical-v3.jsonl",
          "--check", *generated])
     run(["git", "diff", "--check"])
     run(["git", "diff", "--cached", "--check"])

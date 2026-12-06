@@ -132,7 +132,7 @@ test('authored mutations preserve byte headroom and live plus retained edge caps
 });
 
 test('certified equivalence and endpoint flags govern fact and exact value stamps', async () => {
-  const delivery = JSON.parse(await readFile(new URL('../../../tests/fixtures/delivered-knowledge-5/valid/wave2-full-delivery.json',import.meta.url)));
+  const delivery = JSON.parse(await readFile(new URL('../../../tests/fixtures/delivered-knowledge-6/valid/wave2-full-delivery.json',import.meta.url)));
   const withSources = boardEvidence(delivery);
   assert.deepEqual(['north-v1','south-v1','check-v1','merge-v1','west-v1','label-v1','ended-reserve','retracted-count','absent']
     .map(id=>withSources.premise(input('fact_id',id))),[0,0,1,1,1,2,2,2,2]);

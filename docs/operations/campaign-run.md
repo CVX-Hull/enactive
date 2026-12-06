@@ -10,7 +10,7 @@ One [campaign custodian](../../tools/campaign_run.py) owns fresh mechanical targ
 store/server lifetime and final cleanup. The [driver](../../tools/campaign_player.py)
 rotates the frozen [player host](../contracts/player-host.md)/MCP groups under one
 original lease. The [package validator](../../tools/campaign_package.py) is authoritative
-for the closed `campaign-run/16` admission. Admission is that package check alone: it reads
+for the closed `campaign-run/17` admission. Admission is that package check alone: it reads
 no game phase or identity, and no semantic mission service exists.
 
 A run is launched through [the maintained supervisor](campaign-supervision.md),
@@ -44,7 +44,7 @@ and normal input configuration. The target receives only the permitted environme
 and inherited mechanical descriptors, not provider credentials.
 The custodian creates `.runtime/logs/` before launch for the prepared wrapper's log.
 
-`route.json` uses current `player-host/14` with text/image input and explicit
+`route.json` uses current `player-host/15` with text/image input and explicit
 provider/effort/price metadata and image peak and block, chosen against the
 provider's image limit (background LLM recall is retired). Set `endpoint_costs` for
 the player as specified by the [route envelope](../contracts/player-host.md#route-envelope). Set
@@ -107,7 +107,7 @@ the actual bytes, for example `shasum -a 256 SELECTED_FILE`; preserve those byte
 
 ```json
 {
-  "schema": "campaign-run/16",
+  "schema": "campaign-run/17",
   "session": "NEW_32_LOWERCASE_HEX_ID",
   "source_commit": "EXACT_40_HEX_CLEAN_HEAD",
   "labels": {"arm": null, "start": null, "scenario": null, "lineage": null, "admission": null, "world": null},
@@ -206,7 +206,7 @@ fit within context capacity (suppressing empty updates and refusing oversized on
 context capacity), and any successor starts from the driver's latest adopted version. The
 [host contract](../contracts/player-host.md#a-newer-version-during-play) specifies
 adoption, verification and the message the player receives.
-Live delivery also sends the runner's verified coverage to the actor. On `player-host/14`
+Live delivery also sends the runner's verified coverage to the actor. On `player-host/15`
 with context cuts enabled, the host prefers curator-covered turns at `high_mark` /
 `image_peak` and activates a bounded deterministic uncovered-cut fallback above the
 derived Tier-2 pressure ceiling or on strict hard-fit rescue without advancing
@@ -299,7 +299,7 @@ spectator use these values to describe the admission.
 Strings are printable ASCII only (space through `~`), with no control or non-ASCII
 characters. Preflight checks a non-null start code against the current ledger schema
 before dispatch. A missing field, extra field or out-of-bound value refuses the
-package before effects, like the rest of the manifest. Preflight accepts only `campaign-run/16`.
+package before effects, like the rest of the manifest. Preflight accepts only `campaign-run/17`.
 
 The required top-level `context` object (`{}` by default) declares 0 to 8 **run-wide
 invariant** axes (`[a-z][a-z0-9_]{0,31}`, never `game`, `world` or `lineage`; printable
@@ -315,8 +315,8 @@ player-visible input is determining the
 ### Experiment overlay
 
 Freeze `experiment_overlay` as null for ordinary play. A study can bind
-`experiment-overlay/1` with `plan_id`, `arm`, `start`, `scenario`, `admission`,
-`withholding` and `stop`. Study labels match the manifest. An optional withholding
+`experiment-overlay/2` with `plan_id`, `arm`, `start`, `scenario`, `lineage_key`,
+`withholding` and `stop` (dropping retired `admission`). Study labels match the manifest and frozen `lineage-config/1`. An optional withholding
 value pins the SHA-256 of the draw in the private units record and rules out live
 knowledge updates; any package whose `private/units.json` holds a study draw
 (`knowledge-units/2` or `draw_sha256`) must bind `experiment_overlay` with `withholding`
@@ -324,15 +324,19 @@ set to that draw's `draw_sha256`, and preflight refuses a study draw under a nul
 either all required scorecard checks or a bounded-observation e-value rule with a
 frozen null mean, bet and boundary. [The overlay module](../../tools/experiment_overlay.py)
 advances a session-bound evidence cursor and records the first triggered rule.
-Its only control output is the existing one-shot operator request for orderly stop.
+Its only control output is the shared atomic `finish-up-request/1` (`request_finish_up`).
 
 ### Ending reserve and external stop
 
-`ending_reserve` is closed: `seconds,usd,inputs,requests,frames,frame_bytes`.
-Every value but `usd` is a positive integer strictly below its corresponding original
-lease work horizon (`wall_seconds - 30`) or mechanical limit. Use the [spend limit rules](#spend-limit) for the dollar
-reserve. Before admission the lead forecasts reserve adequacy for the largest
-already-admitted input burst, pending player requests, control delivery,
+Mechanical lease caps (`wall_seconds`, `max_actors`, `limits.max_*`, and mechanical
+`ending_reserve`) are retired. Planned stops and continuation use orderly finish-up
+exclusively via the atomic session sidecar `finish-up-request.json`
+(`finish-up-request/1`, `request_finish_up`), where the first cause across disk
+pressure (`storage.finish_bytes`), imminent envelope expiry, foreground spend reaching
+the protected finish-up reserve `R` (`spend-authorization/2`), broker crash, operator
+finish-up request, or experiment policy wins durably and unlocks `R` exclusively for
+the finishing foreground actor. Emergency Pause uses its own immediate latch and
+remains strictly terminal (neither checkpoint continuation nor prior-head rollback).
 any permitted successor and the expected finish-up under the original limits.
 Set these values for the planned run in place of the example numbers.
 
@@ -432,7 +436,7 @@ for or adopts unrelated processes. Normal native exit zero is sampled before
 forced cleanup. Save-to-menu, player save/success claims, native exit and absence
 are separate evidence.
 
-`receipt.json` (`campaign-receipt/8`) reports driver disposition, host quiescence,
+`receipt.json` (`campaign-receipt/9`) reports driver disposition, host quiescence,
 native absence, input revocation, cleanup and the run's spend. Its `accounting`
 block is closed:
 
@@ -442,11 +446,11 @@ block is closed:
 | `reported_usd` | The sum of the cost the provider reported, over the responses that reported one |
 | `unpriced_requests` | Observed attempts of either purpose without a usable provider charge |
 | `unpriced_request_usd` | Player in-flight and ending planning bound from the route |
-| `unpriced_recall_requests` | Constant `0` on `player-host/14` |
-| `unpriced_recall_request_usd` | Constant `"0"` on `player-host/14` |
+| `unpriced_recall_requests` | Constant `0` on `player-host/15` |
+| `unpriced_recall_request_usd` | Constant `"0"` on `player-host/15` |
 | `spent_usd` | Provider subtotal counted toward the dollar limit, equal to `reported_usd` |
 | `observed_attempts` | HTTP starts of both purposes read from the traces |
-| `observed_recall_attempts` | Constant `0` on `player-host/14` |
+| `observed_recall_attempts` | Constant `0` on `player-host/15` |
 | `spend_complete` | Whether [trace reconciliation](../contracts/player-host.md#spend) is complete. When false, the spend is unknown. |
 
 The dollar amounts are decimal text. The invoice is separate from the reported cost.
@@ -460,7 +464,7 @@ fence remains `interrupted` through adapter closure.
 Generic stop control can succeed without a normal native exit. Apply any separately
 frozen game-persistence or exit criterion to its own evidence lane, using
 [the settlement contract](../contracts/player-host.md#settlement-and-handoff).
-The embedded driver result is `player-driver/8`, with the retained ending request
+The embedded driver result is `player-driver/9`, with the retained ending request
 and compact per-actor settlement, recovery and cleanup summaries. Full actor records
 live at `actors/NNN/driver-receipt.json` and are bound by the actor summary's
 `receipt_sha256`. This keeps the campaign receipt within the supervisor's 1 MiB
@@ -518,49 +522,40 @@ unknown entry records native-channel EOF, none is partial, and native exited wit
 code 0 and no signals. The lock-captured userdir inventory must be nonempty and
 bound to the sealed custodian receipt.
 
-Create the first head from a retained current-format predecessor (to relocate an
-existing current head after removing live roots whose sealed copies are indexed,
-use the separate `convert --relocate`
-[lineage checkpoint procedure](migration.md#convert-a-lineage-checkpoint)):
-
-```sh
-python -m tools.lineage_head convert --run .runtime/computer-sessions/PREDECESSOR \
-  --knowledge-root .runtime/knowledge/LINEAGE
-```
-
-After a claimed successor closes, use `python -m tools.lineage_head advance` with
-its `--run`. Both commands default to `native-exit-zero`. Pass
-`--persistence-mode save-to-title` only after visibly confirming Save & Quit
-to the title screen. This mode also checks that a resumed run's checkpoint changed
-from its launch inventory. Both commands preserve native saves and refuse
+A lineage's `lineage-head/2` is created with its `lineage-config/1` and moves only by closeout
+(see [lineage checkpoints](migration.md#lineage-checkpoints)); there is no conversion of a
+retained predecessor. After a claimed successor closes cleanly, the supervisor advances
+the head (`advance_on_closeout`); if that advancement was deferred, use
+`campaign_resume advance` (below). Native saves are preserved and the advance refuses
 a Board, receipt, original source or live userdir that differs from recorded evidence.
+Persistence mode `native-exit-zero` is the default; use
+`save-to-title` only after visibly confirming Save & Quit to the title screen, which also checks
+that a resumed run's checkpoint changed from its launch inventory.
 
 The lineage key is the first 32 hex characters of SHA-256 over canonical JSON
 `[world, lineage]`. Print it with
 `python -m tools.lineage_head key --world WORLD --lineage LINEAGE`.
 Under `.runtime/lineages/KEY/`, `head.json` is the active
-`lineage-head/1` and `heads/SEQUENCE.json` holds each immutable snapshot.
+`lineage-head/2` and `heads/SEQUENCE.json` holds each immutable snapshot.
 Each head pins the prior digest, clean session, checkpoint inventory, final Board
 and provenance, normalized source roots, knowledge tag and uncovered operation count
 when known, contract versions and the associated spend authorization. When
 `operational_notes` is non-null, it holds the 64-hex SHA-256 digest of a verified
-content-addressed `operational-notes/1` artifact under
+content-addressed `operational-notes/2` artifact under
 `.runtime/lineages/KEY/operational-notes/<sha256>.json`, which Resume validates and
 `tools/campaign_run.py` + `tools/campaign_player.py` render at Wake boundaries into a
 fenced non-authoritative block in actor `prompt.txt` (leaving package `context.txt` and
 `prompt.txt` pure `OPERATOR_CONTRACT`).
 
 ```sh
-python -m tools.campaign_resume resume --world WORLD --lineage LINEAGE \
-  --out .runtime/computer-sessions/SUCCESSOR --spend-authorization AUTHORIZATION \
-  --spend-limit-usd PLAYER_LIMIT
+python -m tools.campaign_resume request-finish-up --run .runtime/computer-sessions/PREDECESSOR
+python -m tools.campaign_resume resume --run .runtime/computer-sessions/PREDECESSOR
 ```
 
-Resume reads the active head, rechecks the receipt-bound fingerprint under the
-shared game lock, and freezes the exact Board and indexed ancestor source hashes.
-It builds the source index and launch inputs directly from the head's pinned profile.
-`--wall-seconds` and `--max-actors` override those limits for the new lease. Use `--curator-config`
-to freeze and reserve the live curator cap when the head pins that repository.
+`request-finish-up` records a canonical, durable `finish-up-request/1` in the run (the first cause
+wins; terminal or Pause evidence refuses it). `resume` verifies the predecessor's sealed terminal,
+receipt, Board and receipt-bound userdir fingerprint under the shared game lock and prints the
+successor lineage binding as JSON.
 
 The `lineage-head-ref/1` in the package binds the head sequence and digest, predecessor
 session, persistence mode, claim and Board digest. The claim binds one successor
@@ -572,88 +567,63 @@ the [first actor's closure note](../contracts/player-host.md#request-stability-a
 This addresses [R-REPEATED-INPUT and R-SAVE-LOSS](../risks.md#operating-risks) at the
 cost of an inventory recheck and one package-bound launch claim per checkpoint.
 
-Use `python -m tools.campaign_resume abandon --package SUCCESSOR` to release a
-claim after a failed preparation or a zero-actor launch. The command holds both
-locks and archives the original claim, any launch marker, and a disposition with
-its time, reason and evidence digest. An unstarted package must have no launch
-marker, `started.json`, `session.sqlite3` or `native-process.json`. The ledger
-releases its unstarted slices at $0 with an `abandoned-unstarted` audit.
-A zero-actor launch requires a sealed receipt that proves native absence,
-quiescent deciding hosts and revoked input authority, and a live userdir that
-matches the parent inventory byte for byte, even if launch failed before its
-marker was written. Abandon settles the attached slices, using the curator's
-[close-out proof](../contracts/curator.md#session-close-out) for a supervised run.
-After abandonment, prepare a fresh successor from the same parent head.
+| Command | When to use it and what it verifies |
+| --- | --- |
+| `python -m tools.campaign_resume abandon --package SUCCESSOR` | Release an active claim after a verified `failed_pre_actor` terminal. Refuses a different terminal outcome or evidence that contradicts zero-actor close-out. |
+| `python -m tools.campaign_resume recover --package PACKAGE` | Clear a stranded `starting` claim or an `active` claim left before spawn. Refuses a held `supervisor-live.lock`, listening gateway or published viewer ports, and evidence of spawn, actors or Pause when recovering an unpublished terminal. |
+| `python -m tools.campaign_resume advance --run RUN` | Complete deferred checkpoint advancement after a verified `completed` or `orderly_stop` terminal. Refuses while the supervisor holds `supervisor-live.lock`, or if terminal, receipt, driver or Board evidence fails verification. Repeating the command for the current checkpoint while no successor claim exists returns `already_advanced`. |
 
-For supervised play, supply `--curator-runner` exactly when the package reserves a
-curator slice. The supplied configuration must match the frozen
+All three commands refuse while the shared game lock is held. The supervisor holds
+`supervisor-live.lock` for its full run lifetime. The lock file may remain after
+exit. After abandonment or pre-spawn recovery, prepare a fresh package against the
+current lineage head.
+
+For supervised play, supply `--curator-runner` exactly when the package freezes a
+curator runner. The supplied configuration must match the frozen
 `curator-runner-config.json` byte for byte.
 
 ### Spend authorization
 
-Create the SQLite WAL envelope before freezing a linked package:
+Create the SQLite WAL envelope (`spend-authorization/2`) before freezing a linked package:
 
 ```sh
-python -m tools.spend_authorization create AUTHORIZATION \
-  --authorized-envelope-usd USD --envelope-finish-up-reserve-usd USD \
-  --deadline-utc UTC --lineage LINEAGE_KEY
+python -m tools.spend_authorization create AUTHORIZATION --lineage-key LINEAGE_KEY \
+  --limit-usd USD --finish-reserve-usd USD --expires-at UTC
 ```
 
-Repeat `--lineage` for the authorized set. Omit it for an operator-defined
-unrestricted scope. The package's `spend-authorization-ref/1` pins the envelope
-ID, UTC deadline and player, reflection and curator reservation keys. Optional
-lane keys are null when disabled. Admission uses an immediate SQLite transaction
-and exact decimal dollars. The sum of settled charges, pending conservative
-reservations, the new slice and the envelope finish-up reserve must fit inside
-the authorized amount. The planned wall bound must fit the deadline at preparation
-and launch.
+One rolling envelope (`limit_usd`, `finish_reserve_usd`, `expires_at`) serves the foreground
+player, reflection, live curator and hygiene, and Sleep with no per-admission slices and no
+background sub-caps. The supervisor-owned loopback broker (`tools/spend_broker.py`) holds the
+provider credential; hosts receive only scoped capability URLs. Every upstream request takes a
+transient hold first and settles best-effort (exact provider cost, a token estimate when the
+stream was cut, else a diagnosed `missing_usage` row). A hold that never settles is recovered
+diagnostically and never wedges or revokes the envelope. Ordinary requests leave the finish-up
+reserve intact, and only the finishing foreground may draw it. Wire dollars are canonical decimal
+text and arithmetic is exact. `status`, `revoke` and `recover` inspect, stop and reconcile an
+envelope.
 
-The player and isolated reflection reservations together equal `spend_limit_usd`.
-The player slice already includes `ending_reserve.usd`. Reflection reserves only
-its own sub-cap, which must fit alongside an unpriced request and the player ending
-reserve. The distinct envelope reserve remains outside all lane slices.
-
-For admission 1, construct the unstarted `campaign-run/16` package with explicit
-world and lineage labels, then bind the envelope and reserve the selected lanes
-before launching:
-
-```sh
-python -m tools.spend_authorization reserve-package \
-  --package .runtime/computer-sessions/FIRST --authorization-id AUTHORIZATION
-```
-
-The command reserves the player slice and the reflection sub-cap when enabled.
-Add `--curator-config CONFIG` to freeze the configuration as
-`FIRST/curator-runner-config.json` and reserve its cap in the same transaction.
-For supervision, pass that frozen file as `--curator-runner`. If the binding was
-published before an interruption or a reservation refusal, repeat the command
-with the same authorization and configuration after resolving the cause.
-Launch verifies every frozen slice against the ledger. Resume reserves its
-slices during preparation.
+For admission 1, construct the unstarted `campaign-run/17` package with explicit world and
+lineage labels. The package's `spend_authorization` reference pins the envelope ID and its
+UTC deadline; launch and Resume verify the envelope against that reference, and the planned
+wall bound must fit the deadline.
 
 Inspect exposure with `python -m tools.spend_authorization [--runtime-root DIR] status AUTHORIZATION`;
-`--runtime-root` goes before the subcommand.
-A crash or incomplete receipt leaves the full reserved amount pending across
-restarts. Use `reconcile AUTHORIZATION --run RUN` for sealed player and reflection
-close-out, or `reconcile AUTHORIZATION --reservation-key KEY` for a curator or
-grooming close-out after work ends. Settlement books all returned charges,
-including the conservative bound for recorded unpriced requests. A sealed
-zero-actor receipt settles player and reflection slices at $0 when
-the deciding hosts are quiescent, accounting is complete with zero observed
-attempts, reported dollars and unpriced requests, and there is no driver file.
-If launch was refused after `started.json` and before spend start, all attached
-player and reflection slices must still be unstarted with no proxy sessions. The
-ledger releases them with a `zero-actor-unstarted` receipt audit.
-After curator teardown, the supervisor supplies a missing `spend-close.json`
-once it has verified runner and process group absence. A curator slice that
-never started releases at $0 when it has no registered proxy sessions.
-For a standalone zero-actor run with no supervisor start marker or curator
-runner directory, reconcile the run first, then reconcile the attached
-unstarted curator slice by reservation key.
-If settled charges exceed the envelope, the ledger records the breach and blocks further
-admission. Switching envelopes and offline conversion check unresolved spend
-for the selected lineage. `close AUTHORIZATION` requires every reservation to
-be settled.
+`--runtime-root` goes before the subcommand. A crashed broker or dropped stream leaves a
+hold that never settled; `recover AUTHORIZATION` frees holds of dead brokers and expired
+holds diagnostically, without revoking the envelope, and `revoke AUTHORIZATION` stops every
+dispatch (Emergency Pause revokes through the broker). Settlement is best-effort per request,
+so a request without usable usage is a diagnosed `missing_usage` row and never blocks the
+envelope. Each hold is a bounded exact decimal, and the sum of settled spend, active holds and
+the finish-up reserve is checked against the limit for every new hold.
 This addresses [R-OVERSPEND](../risks.md#operating-risks) with one durable spend
 transaction per reservation or close-out, plus conservative pending exposure
 when the close-out cannot be verified.
+
+#### Provider-reported cost
+
+For OpenRouter, the adapter reads `cost` and
+`cost_details.upstream_inference_cost` from each usage record. With
+`is_byok: true`, both amounts are required and the adapter adds them. Otherwise,
+it uses the larger available amount. The largest usable charge across the
+response counts, including a charge received before a cutoff.
+[Billing adapter](../../tools/curator_host/providers.py)

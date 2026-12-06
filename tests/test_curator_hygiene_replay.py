@@ -13,6 +13,7 @@ import pytest
 from harness.curator import check, hygiene
 from harness.curator.knowledge import Repository
 from tests.synthetic_knowledge_repo import SyntheticKnowledgeBuilder, session_hex
+from tests.test_curator_gate import current_contracts  # noqa: F401  (the autouse fixture applies the current contracts)
 
 
 CAMPAIGNS = [

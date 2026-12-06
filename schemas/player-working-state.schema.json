@@ -236,6 +236,33 @@
         }
       }
     },
+    "board_commit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["session", "actor", "ordinal", "parent_sha256", "cause", "request_id",
+                   "tool_call_id", "state_sha256", "state"],
+      "properties": {
+        "session": {"$ref": "#/$defs/hex32"},
+        "actor": {"type": "string", "pattern": "^actor-[1-9][0-9]*(?![\\s\\S])"},
+        "ordinal": {"$ref": "#/$defs/posuint"},
+        "parent_sha256": {"oneOf": [{"$ref": "#/$defs/hex64"}, {"type": "null"}]},
+        "cause": {"enum": ["cut", "reflection", "handoff", "finish"]},
+        "request_id": {"type": ["string", "null"]},
+        "tool_call_id": {"type": ["string", "null"]},
+        "state_sha256": {"$ref": "#/$defs/hex64"},
+        "state": {"$ref": "#/$defs/state"}
+      }
+    },
+    "board_tip": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ordinal", "state_sha256", "commit_sha256"],
+      "properties": {
+        "ordinal": {"$ref": "#/$defs/posuint"},
+        "state_sha256": {"$ref": "#/$defs/hex64"},
+        "commit_sha256": {"$ref": "#/$defs/hex64"}
+      }
+    },
     "base_revs": {
       "type": "array",
       "items": {

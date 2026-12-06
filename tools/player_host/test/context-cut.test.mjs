@@ -84,7 +84,7 @@ async function play(t, playerFetch, {contextCut = imageCut, maxImages = 2, block
   prompt = 'Offline mission', toolResults = {}, persistCommits = false} = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'player-context-cut-'));
   t.after(() => rm(dir, {recursive:true, force:true}));
-  const actor = join(dir, 'actors', '001'), list = join(actor, 'knowledge-updates.jsonl');
+  const actor = join(dir, 'actors', 'actor-1'), list = join(actor, 'knowledge-updates.jsonl');
   await mkdir(actor, {recursive:true});
   const commits = join(actor, 'working-state-commits');
   if (persistCommits) await mkdir(commits);
@@ -106,7 +106,7 @@ async function play(t, playerFetch, {contextCut = imageCut, maxImages = 2, block
     if (Object.hasOwn(toolResults, name)) return toolResults[name](args);
     const n = ++operations;
     return {content:[{type:'text', text:`Observation ${n}`}, {type:'image', data:png, mimeType:'image/png'}],
-      structuredContent:{schema:'player-computer-operation/1', kind:'observe', status:'completed',
+      structuredContent:{schema:'player-computer-operation/2', kind:'observe', status:'completed',
         actor_id:actorId, session:sessionId, operation_id:operationId(n), source:{source_id:sourceId(n)}}};
   });
   const appendCoverage = (...entries) => appendFile(list, entries.map(entry => JSON.stringify(entry) + '\n').join(''));
@@ -116,13 +116,11 @@ async function play(t, playerFetch, {contextCut = imageCut, maxImages = 2, block
     await realDelay(1200);
   };
   const result = await runHost({configuration, workingState, knowledge:startingKnowledge, knowledgeUpdates:list,
-    persistWorkingStateCommit:persistCommits ? (version, bytes, cause) => {
-      assert.equal(cause, 'cut');
+    persistWorkingStateCommit:persistCommits ? (version, bytes) => {
+      assert.equal(JSON.parse(bytes).cause, 'cut');
       writeFileSync(join(commits, `v${version}.json`), bytes, {flag:'wx'});
     } : undefined,
-    session:sessionId, actorId, pendingControlId:null, control, finishReserveUsd:'0',
-    context:'Frozen player guide', prompt, model:model.id, effort:'off', timeoutSeconds:15,
-    env:{OFFLINE_TEST_KEY:'fixture-only'}, mcpConfig:{command:process.execPath, args:[], cwd:dir,
+    session:sessionId, actorId, pendingControlId:null, control, context:'Frozen player guide', prompt, model:model.id, effort:'off', mcpConfig:{command:process.execPath, args:[], cwd:dir,
       enabled:true, required:true, enabled_tools:['computer_observe', ...Object.keys(toolResults)], startup_timeout_sec:2, tool_timeout_sec:2},
     fetch:async (_url, init) => {
       const payload = JSON.parse(init.body);
@@ -136,10 +134,10 @@ async function play(t, playerFetch, {contextCut = imageCut, maxImages = 2, block
 
 async function assertPersistedCut({commits, events, result}, cut) {
   const bytes = await readFile(join(commits, `v${cut.working_state_version}.json`));
-  assert.deepEqual(bytes, Buffer.from(serializeWorkingState(result.workingState)));
+  assert.deepEqual(JSON.parse(bytes).state, result.workingState);
   const commit = events.find(event => event.type === 'working-state-commit' && event.cause === 'cut');
-  assert.equal(commit.version, cut.working_state_version);
-  assert.equal(commit.working_state_sha256, createHash('sha256').update(bytes).digest('hex'));
+  assert.equal(commit.ordinal, cut.working_state_version);
+  assert.equal(commit.commit_sha256, createHash('sha256').update(bytes).digest('hex'));
   assert.ok(events.indexOf(commit) < events.indexOf(cut));
 }
 
@@ -150,7 +148,7 @@ test('a high-mark cut delivers a bounded briefing, clears stale usage and warnin
     return observe(n, 1, [3, 4].includes(n) ? 95_000 : n === 5 ? 12_345 : 16);
   }, {contextCut:tokenCut, maxImages:12});
   const start = events.find(event => event.type === 'host-start');
-  assert.deepEqual([start.schema, start.telemetry_version, start.context_cut], ['player-host/14', 14, tokenCut]);
+  assert.deepEqual([start.schema, start.telemetry_version, start.context_cut], ['player-host/15', 15, tokenCut]);
   assert.ok(start.unsupported_features.includes('compaction'));
   const [held, cut] = cutEvents(events);
   assert.equal(cutEvents(events).length, 2);
@@ -383,8 +381,8 @@ test('a clipped update can join a cut and use the verified coverage for the adop
       const huge = knowledge();
       huge.articles[0].lead = 'x'.repeat(600_000);
       await listUpdate(dir, huge);
-      await publish(publication(1), publication(2, 'v2'), {...publication(2), session:actorId},
-        {...publication(2), actor_id:sessionId});
+      await publish(publication(1), publication(2, 'v2'), {...publication(2), session:'f'.repeat(32)},
+        {...publication(2), actor_id:'actor-10'});
     }
     return n === 4 ? reply() : observe(n, 1, 9000);
   }, {persistCommits:true});
@@ -537,7 +535,7 @@ test('a second capacity warning after a cut re-emits the full wrap-up instructio
 test('an unknown player-transport/2 operation in a batch prevents cutting that batch', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'player-context-cut-transport-'));
   t.after(() => rm(dir, {recursive:true, force:true}));
-  const actor = join(dir, 'actors', '001'), list = join(actor, 'knowledge-updates.jsonl');
+  const actor = join(dir, 'actors', 'actor-1'), list = join(actor, 'knowledge-updates.jsonl');
   await mkdir(actor, {recursive:true});
   const configuration = {...route(), context_cut:imageCut, max_context_images:2};
   let calls = 0;
@@ -551,14 +549,12 @@ test('an unknown player-transport/2 operation in a batch prevents cutting that b
       return {content:[{type:'text', text:JSON.stringify({schema:'player-transport/2', status:'unknown', reason:'timeout'})}]};
     }
     return {content:[{type:'text', text:`Observation ${calls}`}, {type:'image', data:png, mimeType:'image/png'}],
-      structuredContent:{schema:'player-computer-operation/1', kind:'observe', status:'completed',
+      structuredContent:{schema:'player-computer-operation/2', kind:'observe', status:'completed',
         actor_id:actorId, session:sessionId, operation_id:operationId(calls), source:{source_id:sourceId(calls)}}};
   });
   const events = [], payloads = [];
   const result = await runHost({configuration, knowledge:knowledge('v1'), knowledgeUpdates:list,
-    session:sessionId, actorId, pendingControlId:null, control:new PassThrough(), finishReserveUsd:'0',
-    context:'Frozen player guide', prompt:'Offline mission', model:model.id, effort:'off', timeoutSeconds:15,
-    env:{OFFLINE_TEST_KEY:'fixture-only'}, mcpConfig:{command:process.execPath, args:[], cwd:dir,
+    session:sessionId, actorId, pendingControlId:null, control:new PassThrough(), context:'Frozen player guide', prompt:'Offline mission', model:model.id, effort:'off', mcpConfig:{command:process.execPath, args:[], cwd:dir,
       enabled:true, required:true, enabled_tools:['computer_observe'], startup_timeout_sec:2, tool_timeout_sec:2},
     fetch:async (_url, init) => {
       const payload = JSON.parse(init.body);
@@ -587,10 +583,10 @@ test('min_free 10 holds back 9 covered turns and cuts at 10 covered turns', asyn
   assert.deepEqual([marker12.source_id_prefix, marker12.source_ids], [`${sessionId}-`, ['1..10']]);
 });
 
-test('handoff succeeds after a cut and cut briefing emits knowledge-undelivered if spend stops before fetch', async t => {
+test('handoff succeeds after a cut with a fresh Board confirmation', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'player-context-cut-handoff-'));
   t.after(() => rm(dir, {recursive:true, force:true}));
-  const actor = join(dir, 'actors', '001'), list = join(actor, 'knowledge-updates.jsonl');
+  const actor = join(dir, 'actors', 'actor-1'), list = join(actor, 'knowledge-updates.jsonl');
   await mkdir(actor, {recursive:true});
   const configuration = {...route(), context_cut:imageCut, max_context_images:1};
   let operations = 0;
@@ -604,22 +600,20 @@ test('handoff succeeds after a cut and cut briefing emits knowledge-undelivered 
   t.mock.method(McpClient.prototype, 'callTool', async name => {
     if (name === 'player_handoff') {
       return {content:[{type:'text', text:'Handoff sealed'}],
-        structuredContent:{schema:'player-computer-operation/1', kind:'handoff', status:'sealed',
+        structuredContent:{schema:'player-computer-operation/2', kind:'handoff', status:'sealed',
           actor_id:actorId, session:sessionId, operation_id:handoffOp,
           handoff:{schema:'player-handoff/1', grants_authority:false, operation_id:handoffOp, session:sessionId,
             actor_id:actorId, context_id:contextId, context_sha256:contextSha, sealed_wall:1.5}}};
     }
     const n = ++operations;
     return {content:[{type:'text', text:`Observation ${n}`}, {type:'image', data:png, mimeType:'image/png'}],
-      structuredContent:{schema:'player-computer-operation/1', kind:'observe', status:'completed',
+      structuredContent:{schema:'player-computer-operation/2', kind:'observe', status:'completed',
         actor_id:actorId, session:sessionId, operation_id:operationId(n), source:{source_id:sourceId(n)}}};
   });
   const events = [];
   let reqs = 0;
   const result = await runHost({configuration, knowledge:knowledge('v1'), knowledgeUpdates:list,
-    session:sessionId, actorId, pendingControlId:null, control:new PassThrough(), finishReserveUsd:'0',
-    context:'Frozen player guide', prompt:'Offline mission', model:model.id, effort:'off', timeoutSeconds:15,
-    env:{OFFLINE_TEST_KEY:'fixture-only'}, mcpConfig:{command:process.execPath, args:[], cwd:dir,
+    session:sessionId, actorId, pendingControlId:null, control:new PassThrough(), context:'Frozen player guide', prompt:'Offline mission', model:model.id, effort:'off', mcpConfig:{command:process.execPath, args:[], cwd:dir,
       enabled:true, required:true, enabled_tools:['computer_observe', 'player_handoff'], startup_timeout_sec:2, tool_timeout_sec:2},
     fetch:async (_url, init) => {
       const payload = JSON.parse(init.body);
@@ -632,31 +626,6 @@ test('handoff succeeds after a cut and cut briefing emits knowledge-undelivered 
   assert.deepEqual(cutEvents(events).map(c => [c.request_id, c.outcome]), [['request-3', 'cut']]);
   assert.ok(events.some(e => e.type === 'handoff' && e.handoff_id === handoffOp));
 
-  // Verify an unplaced cut briefing when the spend limit stops the next fetch.
-  const dir2 = await mkdtemp(join(tmpdir(), 'player-context-cut-undelivered-'));
-  t.after(() => rm(dir2, {recursive:true, force:true}));
-  const actor2 = join(dir2, 'actors', '001'), list2 = join(actor2, 'knowledge-updates.jsonl');
-  await mkdir(actor2, {recursive:true});
-  const config2 = {...route(), spend_limit_usd:'0.002', unpriced_request_usd:'0.001', context_cut:imageCut, max_context_images:1};
-  operations = 0;
-  const events2 = [];
-  let reqs2 = 0;
-  const res2 = await runHost({configuration:config2, knowledge:knowledge('v1'), knowledgeUpdates:list2,
-    session:sessionId, actorId, pendingControlId:null, control:new PassThrough(), finishReserveUsd:'0',
-    context:'Frozen player guide', prompt:'Offline mission', model:model.id, effort:'off', timeoutSeconds:15,
-    env:{OFFLINE_TEST_KEY:'fixture-only'}, mcpConfig:{command:process.execPath, args:[], cwd:dir2,
-      enabled:true, required:true, enabled_tools:['computer_observe'], startup_timeout_sec:2, tool_timeout_sec:2},
-    fetch:async (_url, init) => {
-      const payload = JSON.parse(init.body);
-      reqs2++;
-      if (reqs2 === 2) { await appendFile(list2, JSON.stringify(publication(1)) + '\n'); await realDelay(1200); }
-      return reply(null, [['computer_observe', {}]], {...usage(8000), cost:reqs2 === 2 ? 0.002 : 0.0005});
-    }, onEvent:event => events2.push(event)});
-  assert.deepEqual([res2.ok, res2.reason], [false, 'spend-limit']);
-  const unsent = events2.find(e => e.type === 'context-cut' && e.outcome === 'cut' && e.request_id === 'request-3');
-  assert.ok(unsent && !Object.hasOwn(unsent, 'overflow'));
-  assert.ok(!events2.some(e => e.type === 'context-cut-overflow' && e.request_id === 'request-3'));
-  assert.ok(events2.some(e => e.type === 'knowledge-undelivered' && e.kind === 'briefing' && e.reason === 'actor-ended'));
 });
 
 test('strict-fit rescue cuts a covered turn below min_free and independent of high_mark', async t => {
@@ -777,7 +746,7 @@ test('#1104 r45 pre-submission input rejection after a cut permits later covered
 });
 
 test('only an explicit pre-submission MCP error bypasses the covered and uncovered cut barriers', async t => {
-  const operation = {schema:'player-computer-operation/1', kind:'input', status:'completed',
+  const operation = {schema:'player-computer-operation/2', kind:'input', status:'completed',
     actor_id:actorId, session:sessionId, operation_id:operationId(99)};
   const operationResult = structuredContent => ({content:[{type:'text', text:'Input result'}],structuredContent});
   const cases = [
@@ -788,7 +757,7 @@ test('only an explicit pre-submission MCP error bypasses the covered and uncover
     ['missing error payload', {isError:true, content:[]}],
     ['error with operation identity', {...operationResult(operation), isError:true}],
     ['missing operation ID', operationResult({...operation, operation_id:undefined})],
-    ['mismatched actor', operationResult({...operation, actor_id:'0'.repeat(32)})],
+    ['mismatched actor', operationResult({...operation, actor_id:'actor-0'})],
     ['mismatched session', operationResult({...operation, session:'0'.repeat(32)})],
     ['no MCP error flag', {...toolError(preSubmission), isError:false}],
     ['handoff error without submission', toolError({schema:'player-error/2',error:'service_error',
@@ -846,7 +815,7 @@ test('covered hard-fit rescue below min_free wins over uncovered fallback even a
 test('unknown player-transport/2 op fences BOTH covered and uncovered cuts even above the Tier-2 ceiling', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'player-context-cut-unknown-tier2-'));
   t.after(() => rm(dir, {recursive:true, force:true}));
-  const actor = join(dir, 'actors', '001'), list = join(actor, 'knowledge-updates.jsonl');
+  const actor = join(dir, 'actors', 'actor-1'), list = join(actor, 'knowledge-updates.jsonl');
   await mkdir(actor, {recursive:true});
   const configuration = {...route(), context_cut:{high_mark:20_000, low_mark:5_000, min_free:1}, max_context_images:12};
   let calls = 0;
@@ -860,15 +829,13 @@ test('unknown player-transport/2 op fences BOTH covered and uncovered cuts even 
       return {content:[{type:'text', text:JSON.stringify({schema:'player-transport/2', status:'unknown', reason:'timeout'})}]};
     }
     return {content:[{type:'text', text:`Observation ${calls}`}, {type:'image', data:png, mimeType:'image/png'}],
-      structuredContent:{schema:'player-computer-operation/1', kind:'observe', status:'completed',
+      structuredContent:{schema:'player-computer-operation/2', kind:'observe', status:'completed',
         actor_id:actorId, session:sessionId, operation_id:operationId(calls), source:{source_id:sourceId(calls)}}};
   });
   const events = [];
   let reqs = 0;
   const result = await runHost({configuration, knowledge:knowledge('v1'), knowledgeUpdates:list,
-    session:sessionId, actorId, pendingControlId:null, control:new PassThrough(), finishReserveUsd:'0',
-    context:'Frozen player guide', prompt:'Offline mission', model:model.id, effort:'off', timeoutSeconds:15,
-    env:{OFFLINE_TEST_KEY:'fixture-only'}, mcpConfig:{command:process.execPath, args:[], cwd:dir,
+    session:sessionId, actorId, pendingControlId:null, control:new PassThrough(), context:'Frozen player guide', prompt:'Offline mission', model:model.id, effort:'off', mcpConfig:{command:process.execPath, args:[], cwd:dir,
       enabled:true, required:true, enabled_tools:['computer_observe'], startup_timeout_sec:2, tool_timeout_sec:2},
     fetch:async (_url, init) => {
       reqs++;
@@ -886,7 +853,7 @@ test('unknown player-transport/2 op fences BOTH covered and uncovered cuts even 
 test('repeated uncovered cuts track partial then full catch-up including read-only turns', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'player-context-cut-partial-'));
   t.after(() => rm(dir, {recursive:true, force:true}));
-  const actor = join(dir, 'actors', '001'), list = join(actor, 'knowledge-updates.jsonl');
+  const actor = join(dir, 'actors', 'actor-1'), list = join(actor, 'knowledge-updates.jsonl');
   await mkdir(actor, {recursive:true});
   const configuration = {...route(), context_cut:{high_mark:20_000, low_mark:5_000, min_free:1}, max_context_images:12};
   let ops = 0;
@@ -900,15 +867,13 @@ test('repeated uncovered cuts track partial then full catch-up including read-on
     if (name === 'player_knowledge_read') return {content:[{type:'text', text:'read-only'}]};
     const n = ++ops;
     return {content:[{type:'text', text:`Observation ${n}`}, {type:'image', data:png, mimeType:'image/png'}],
-      structuredContent:{schema:'player-computer-operation/1', kind:'observe', status:'completed',
+      structuredContent:{schema:'player-computer-operation/2', kind:'observe', status:'completed',
         actor_id:actorId, session:sessionId, operation_id:operationId(n), source:{source_id:sourceId(n)}}};
   });
   const events = [];
   let reqs = 0;
   const result = await runHost({configuration, knowledge:knowledge('v1'), knowledgeUpdates:list,
-    session:sessionId, actorId, pendingControlId:null, control:new PassThrough(), finishReserveUsd:'0',
-    context:'Frozen player guide', prompt:'Offline mission', model:model.id, effort:'off', timeoutSeconds:15,
-    env:{OFFLINE_TEST_KEY:'fixture-only'}, mcpConfig:{command:process.execPath, args:[], cwd:dir,
+    session:sessionId, actorId, pendingControlId:null, control:new PassThrough(), context:'Frozen player guide', prompt:'Offline mission', model:model.id, effort:'off', mcpConfig:{command:process.execPath, args:[], cwd:dir,
       enabled:true, required:true, enabled_tools:['computer_observe', 'player_knowledge_read'], startup_timeout_sec:2, tool_timeout_sec:2},
     fetch:async (_url, init) => {
       reqs++;
@@ -941,7 +906,7 @@ test('uncovered best-effort retains the largest fitting reducing prefix even whe
   // Uncovered best_effort must select k=1 instead of holding.
   const dir = await mkdtemp(join(tmpdir(), 'player-context-cut-nonmono-'));
   t.after(() => rm(dir, {recursive:true, force:true}));
-  const actor = join(dir, 'actors', '001'), list = join(actor, 'knowledge-updates.jsonl');
+  const actor = join(dir, 'actors', 'actor-1'), list = join(actor, 'knowledge-updates.jsonl');
   await mkdir(actor, {recursive:true});
   const configuration = {...route(), context_cut:{high_mark:2_890, low_mark:1, min_free:1}, max_context_images:3, context_image_block:3};
   let calls = 0;
@@ -955,15 +920,13 @@ test('uncovered best-effort retains the largest fitting reducing prefix even whe
       return {content:[{type:'text', text:JSON.stringify({schema:'player-transport/2', status:'unknown', reason:'timeout'})}]};
     }
     return {content:[{type:'text', text:`Observation ${calls}`}, {type:'image', data:png, mimeType:'image/png'}],
-      structuredContent:{schema:'player-computer-operation/1', kind:'observe', status:'completed',
+      structuredContent:{schema:'player-computer-operation/2', kind:'observe', status:'completed',
         actor_id:actorId, session:sessionId, operation_id:operationId(calls), source:{source_id:sourceId(calls)}}};
   });
   const events = [];
   let reqs = 0;
   const result = await runHost({configuration, knowledge:knowledge('v1'), knowledgeUpdates:list,
-    session:sessionId, actorId, pendingControlId:null, control:new PassThrough(), finishReserveUsd:'0',
-    context:'Frozen player guide', prompt:'Offline mission', model:model.id, effort:'off', timeoutSeconds:15,
-    env:{OFFLINE_TEST_KEY:'fixture-only'}, mcpConfig:{command:process.execPath, args:[], cwd:dir,
+    session:sessionId, actorId, pendingControlId:null, control:new PassThrough(), context:'Frozen player guide', prompt:'Offline mission', model:model.id, effort:'off', mcpConfig:{command:process.execPath, args:[], cwd:dir,
       enabled:true, required:true, enabled_tools:['computer_observe'], startup_timeout_sec:2, tool_timeout_sec:2},
     fetch:async (_url, init) => {
       reqs++;

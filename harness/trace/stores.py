@@ -2,24 +2,73 @@
 from __future__ import annotations
 
 from contextlib import closing, contextmanager
+import json
 from math import isfinite
+import os
 from pathlib import Path
 import sqlite3
 
 from harness.jsonio import strict_loads
+from harness.watch_terminal import MAX_SAFE_INT, actor_id_ordinal
 
 
-# The read admission between a curator snapshot reader and the custodian's close (#837, #850),
-# all in the live run directory beside `session.sqlite3`. The lock exists only when a reader is
-# configured; the custodian writes the marker in close-out and waits at most the hold bound for
-# an exclusive lock, and a reader's whole hold of the shared lock fits that bound.
-CURATOR_READ_LOCK = 'curator-read.lock'
+# The read admission between a bounded reader and the custodian's close (#837, #850, #1191), all in
+# the live run directory beside `session.sqlite3`. The lock exists only when a reader is configured;
+# the custodian writes the marker in close-out and waits at most the hold bound for an exclusive
+# lock, and a reader's whole hold of the shared lock fits that bound.
+STORE_READ_LOCK = 'store-read.lock'
 STORE_CLOSING_MARKER = 'store-closing.json'
+STORE_SCHEMA = 'computer-session/2'
+STORE_USER_VERSION = 2
+# The curator stages only projection inputs. This store carries no custody or paging state.
+STAGED_SCHEMA = 'curator-window-store/1'
+STAGED_USER_VERSION = 1
 READ_HOLD_BOUND_SECONDS = 2.0
 DRAIN_REQUEST = 'drain-request.json'
-DRAIN_REQUEST_SCHEMA = 'curator-drain-request/1'
+DRAIN_REQUEST_SCHEMA = 'curator-drain-request/2'
+DRAIN_FIELDS = frozenset(('schema', 'session', 'settled_through', 'last_operation', 'drain_deadline_wall'))
+LAST_OPERATION_FIELDS = frozenset(('actor_id', 'op_seq', 'operation'))
 PLANNED_OUTCOMES = frozenset(('player_task_complete_unassessed', 'player_cannot_continue_unassessed',
                               'player_external_stop_complete_unassessed'))
+
+
+def valid_last_operation(value: object) -> bool:
+    """`None`, or `{actor_id: 'actor-<N>', op_seq: strict positive int, operation: non-empty str}`."""
+    if value is None:
+        return True
+    if type(value) is not dict or set(value) != LAST_OPERATION_FIELDS:
+        return False
+    try:
+        actor_id_ordinal(value['actor_id'])
+    except ValueError:
+        return False
+    return (type(value['op_seq']) is int and 1 <= value['op_seq'] <= MAX_SAFE_INT
+            and isinstance(value['operation'], str) and bool(value['operation']))
+
+
+def drain_request(session: str, settled_through: int, last_operation: dict | None,
+                  drain_deadline_wall: float | None) -> dict:
+    """The bounded `curator-drain-request/2` value: one settled prefix, `O(1)` in actor count."""
+    value = dict(schema=DRAIN_REQUEST_SCHEMA, session=session, settled_through=settled_through,
+                 last_operation=last_operation, drain_deadline_wall=drain_deadline_wall)
+    _check_drain(value, session)
+    return value
+
+
+def _check_drain(value: object, session: str) -> None:
+    if not isinstance(value, dict) or set(value) != DRAIN_FIELDS:
+        raise SealedStoreError('Unknown curator drain request fields')
+    deadline = value['drain_deadline_wall']
+    settled = value['settled_through']
+    if (value['schema'] != DRAIN_REQUEST_SCHEMA or value['session'] != session
+            or type(settled) is not int or not 0 <= settled <= MAX_SAFE_INT
+            or not valid_last_operation(value['last_operation'])
+            or (deadline is not None and (type(deadline) not in (int, float) or not isfinite(deadline)
+                                          or deadline <= 0))):
+        raise SealedStoreError('Curator drain request differs from the original session or bounds')
+    last = value['last_operation']
+    if (last is None) != (settled == 0) or (last is not None and last['op_seq'] != settled):
+        raise SealedStoreError('Curator drain request has an inconsistent settled prefix')
 
 
 def read_drain_request(path: Path, session: str) -> dict | None:
@@ -30,23 +79,24 @@ def read_drain_request(path: Path, session: str) -> dict | None:
     if not path.is_file():
         raise SealedStoreError('Curator drain request must be a regular file')
     with path.open('rb') as stream:
-        data = stream.read(1048577)
-    if len(data) > 1048576:
+        data = stream.read(4097)
+    if len(data) > 4096:
         raise SealedStoreError('Curator drain request exceeds its byte bound')
-    value = strict_loads(data)
-    if not isinstance(value, dict) or set(value) != {'schema', 'session', 'actors', 'last_operation', 'drain_deadline_wall'}:
-        raise SealedStoreError('Unknown curator drain request fields')
-    deadline = value['drain_deadline_wall']
-    if (value['schema'] != DRAIN_REQUEST_SCHEMA or value['session'] != session
-            or not isinstance(value['actors'], list) or len(value['actors']) > 999
-            or type(deadline) not in (int, float) or not isfinite(deadline)):
-        raise SealedStoreError('Curator drain request differs from the original session or bounds')
-    for actor in value['actors']:
-        if not isinstance(actor, dict) or set(actor) != {'directory', 'actor_id', 'steps', 'last_operation'}:
-            raise SealedStoreError('Unknown curator drain actor fields')
-    last = next((a['last_operation'] for a in reversed(value['actors']) if a['steps']), None)
-    if last != value['last_operation']:
-        raise SealedStoreError('Curator drain request has an inconsistent eligible prefix')
+    try:
+        value = strict_loads(data)
+    except (ValueError, RecursionError) as exc:
+        raise SealedStoreError('Curator drain request is not valid JSON') from exc
+    _check_drain(value, session)
+    return value
+
+
+def write_drain_request(path: Path, session: str, settled_through: int, last_operation: dict | None,
+                        drain_deadline_wall: float | None) -> dict:
+    """Atomically replace the drain request: a temporary file beside it, then a rename."""
+    value = drain_request(session, settled_through, last_operation, drain_deadline_wall)
+    partial = path.with_name(f'.{path.name}.partial')
+    partial.write_text(json.dumps(value, sort_keys=True, separators=(',', ':')) + '\n')
+    os.replace(partial, path)
     return value
 
 

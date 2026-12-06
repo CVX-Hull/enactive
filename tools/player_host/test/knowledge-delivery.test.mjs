@@ -9,25 +9,25 @@ import { PassThrough } from 'node:stream';
 import { McpClient } from '@earendil-works/pi-mcp';
 import { contest, knowledge } from './delivery-scenario.mjs';
 import { cutBriefing, openingBriefing, rankOverflowEntries, representsUpdate, substantiveDelta, updateDelivery,
-  validateKnowledge, CUT_DELTA_CHARS, CUT_BRIEFING_CHARS, CUT_BRIEFING_SNIPPET_CHARS } from '../knowledge.mjs';
+  parseDeliveredKnowledgeJson, validateKnowledge, CUT_DELTA_CHARS, CUT_BRIEFING_CHARS, CUT_BRIEFING_SNIPPET_CHARS } from '../knowledge.mjs';
 import { article, fact, model, position, reply, route, usageRecord, eventStream } from './host-scenario.mjs';
 import { runHost } from '../host.mjs';
 
 // Evidence gate 1 (reader parity), Node half: tests/test_shared_shapes.py loads the same directory for the Python
 // reference, and the Python reader's suite loads it too.
-test('the shared delivered-knowledge/5 fixtures are accepted and refused as the Python reader does',async () => {
+test('the shared delivered-knowledge/6 fixtures are accepted and refused with the coordinated sighting order',async () => {
   const fixtures = fileURLToPath(new URL('../../../tests/fixtures/',import.meta.url));
-  const load = async path => JSON.parse(await readFile(path,'utf8'));
+  const load = path => readFile(path,'utf8');
   const all = async kind => {
-    const directory = join(fixtures,'delivered-knowledge-5',kind);
+    const directory = join(fixtures,'delivered-knowledge-6',kind);
     const names = (await readdir(directory)).filter(name => name.endsWith('.json')).sort();
     return Promise.all(names.map(async name => [name,await load(join(directory,name))]));
   };
   const valid = await all('valid'), invalid = await all('invalid');
   assert.ok(valid.length > 0 && invalid.length > 0);
-  for (const [name,value] of valid) assert.equal(validateKnowledge(value),value,name);
-  for (const [name,value] of invalid) assert.throws(() => validateKnowledge(value),{message:'invalid-delivered-knowledge'},name);
-  assert.equal(validateKnowledge(await load(join(fixtures,'delivered-knowledge-5','valid','empty.json'))).version,null);
+  for (const [name,value] of valid) assert.deepEqual(parseDeliveredKnowledgeJson(value),JSON.parse(value),name);
+  for (const [name,value] of invalid) assert.throws(() => parseDeliveredKnowledgeJson(value),/^Error: invalid-delivered-knowledge/,name);
+  assert.equal(parseDeliveredKnowledgeJson(await load(join(fixtures,'delivered-knowledge-6','valid','empty.json'))).version,null);
 });
 
 // Evidence gate 1 (reader parity): the revision order, derived graph and inherited flags are checked as
@@ -76,13 +76,12 @@ async function mockDelivery(t, value, fetch) {
     {name:'computer_input', inputSchema:{type:'object', properties:{intent:{type:'string'}}, required:['intent']}},
   ]);
   t.mock.method(McpClient.prototype, 'callTool', async () => ({content:[{type:'text', text:'Fixture receipt'}],
-    structuredContent:{schema:'player-computer-operation/1', status:'completed', kind:'input',
-      actor_id:'3'.repeat(32), session:'2'.repeat(32)}}));
+    structuredContent:{schema:'player-computer-operation/2', status:'completed', kind:'input',
+      actor_id:'actor-3', session:'2'.repeat(32)}}));
   const events = [], payloads = [];
-  const result = await runHost({configuration, knowledge:value, finishReserveUsd:'0', session:'2'.repeat(32),
-    actorId:'3'.repeat(32), pendingControlId:null, control:new PassThrough(), context:'Fixture guide', prompt:'Fixture objective',
-    model:model.id, effort:'off', timeoutSeconds:5, env:{OFFLINE_TEST_KEY:'stand-in-only'},
-    mcpConfig:{command:process.execPath, args:[], cwd:tmpdir(), enabled:true, required:true, enabled_tools:['computer_input'],
+  const result = await runHost({configuration, knowledge:value, session:'2'.repeat(32),
+    actorId:'actor-3', pendingControlId:null, control:new PassThrough(), context:'Fixture guide', prompt:'Fixture objective',
+    model:model.id, effort:'off', mcpConfig:{command:process.execPath, args:[], cwd:tmpdir(), enabled:true, required:true, enabled_tools:['computer_input'],
       startup_timeout_sec:2, tool_timeout_sec:2},
     fetch:(_url, init) => {
       const payload = JSON.parse(init.body);
@@ -98,7 +97,7 @@ for (const terminal of ['pre-headers', '503', 'length', 'cost-unreported', 'retr
     const {events} = await mockDelivery(t, knowledge(), payload => {
       attempts++;
       if (terminal === 'length') return eventStream('data: '+JSON.stringify({id:'length', model:'fixture', choices:[{index:0, delta:{content:'Incomplete'}, finish_reason:'length'}],
-        usage:{...usageRecord, cost:0.01}})+'\n\ndata: [DONE]\n\n');
+        usage:{...usageRecord, cost:'0.01'}})+'\n\ndata: [DONE]\n\n');
       if (terminal === 'cost-unreported') return reply('Done', [], false);
       if (terminal === 'pre-headers') throw Error('fixture rejection');
       if (terminal === 'retry-success' && attempts === 2) return reply();
@@ -107,7 +106,7 @@ for (const terminal of ['pre-headers', '503', 'length', 'cost-unreported', 'retr
     const placed = events.filter(event => event.type === 'knowledge-delivery');
     assert.equal(placed.length, 1);
     const [event] = placed;
-    assert.equal(event.outcome, terminal === 'retry-success' ? 'delivered' : 'undelivered');
+    assert.equal(event.outcome, ['retry-success','cost-unreported'].includes(terminal) ? 'delivered' : 'undelivered');
     assert.deepEqual(event.article_ids, ['article-b', 'article-a']);
     assert.deepEqual(event.fact_ids, ['fact-b', 'fact-a']);
     assert.deepEqual(event.index_ids, ['fact-alone']);

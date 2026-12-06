@@ -9,7 +9,7 @@ import { PassThrough } from 'node:stream';
 import { createHash } from 'node:crypto';
 import { runHost } from '../host.mjs';
 import { emptyWorkingState, workingStateSchema } from '../working-state.mjs';
-import { emptyKnowledge } from './host-scenario.mjs';
+import { brokerUrl, brokerRefusal, emptyKnowledge } from './host-scenario.mjs';
 
 const python = process.env.ENACTIVE_TEST_PYTHON;
 const root = fileURLToPath(new URL('../../../', import.meta.url));
@@ -25,8 +25,8 @@ const model = {id:'recorded-offline-model',name:'Offline fixture',api:'openai-co
   baseUrl:'https://fixture.invalid/v1',reasoning:false,input:['text','image'],
   cost:{input:0,output:0,cacheRead:0,cacheWrite:0},contextWindow:1000000,maxTokens:1024,
   compat:{supportsDeveloperRole:false,supportsStore:false,supportsUsageInStreaming:true}};
-const configuration = () => ({schema:'player-host/14',reflection:null,endpoint_costs:null,context_cut:null,service_tier:'default',model:structuredClone(model),
-  api_key_env:'OFFLINE_TEST_KEY',spend_limit_usd:'100',unpriced_request_usd:'0.25',max_context_images:30,context_image_block:1,
+const configuration = () => ({schema:'player-host/15',reflection:null,endpoint_costs:null,context_cut:null,service_tier:'default',model:structuredClone(model),
+  broker_url:brokerUrl,max_context_images:30,context_image_block:1,
   context_reserve_tokens:4096,request_timeout_seconds:2});
 const finish = ['player_finish',{summary:'',board:{mode:'confirm',base_version:0},intent:'Report the recorded assessment',disposition:'task_complete',report:'Recorded assessment reply',source_ids:[],control_id:null}];
 const proposal = ['computer_input',{intent:'Propose a bounded recorded action',actions:[{type:'key',key:'x',modifiers:[]}]}];
@@ -40,7 +40,7 @@ function reply(calls) {
   const chunks = [
     {id:'recorded-response',model:'offline-backend',choices:[{index:0,delta,finish_reason:null}]},
     {id:'recorded-response',model:'offline-backend',choices:[{index:0,delta:{},finish_reason:'tool_calls'}],
-      usage:{prompt_tokens:11,completion_tokens:5,total_tokens:16,cost:0.000038}},
+      usage:{prompt_tokens:11,completion_tokens:5,total_tokens:16,cost:'0.000038'}},
   ];
   return new Response(chunks.map(chunk=>'data: '+JSON.stringify(chunk)+'\n\n').join('')+'data: [DONE]\n\n',
     {headers:{'content-type':'text/event-stream'}});
@@ -61,7 +61,7 @@ async function makePacket(dir, count) {
   return packet;
 }
 
-async function scenario(t, sequence, {count=3, damage, spendLimit='100'}={}) {
+async function scenario(t, sequence, {count=3, damage}={}) {
   assert.ok(python,'Set ENACTIVE_TEST_PYTHON to the project Python with maintained MCP/Pillow');
   const dir = await mkdtemp(join(tmpdir(),'recorded-player-test-'));
   t.after(()=>rm(dir,{recursive:true,force:true}));
@@ -78,15 +78,13 @@ async function scenario(t, sequence, {count=3, damage, spendLimit='100'}={}) {
     else process.env.RECORDED_PLAYER_TEST_SENTINEL = priorSentinel;
   });
   const payloads=[], bodies=[], events=[];
-  const result = await runHost({knowledge:emptyKnowledge(),finishReserveUsd:'0',session:'2'.repeat(32),actorId:'3'.repeat(32),pendingControlId:null,
-    control:new PassThrough(),configuration:{...configuration(),spend_limit_usd:spendLimit,unpriced_request_usd:'0.00001'},mcpConfig:{
+  const result = await runHost({knowledge:emptyKnowledge(),session:'2'.repeat(32),actorId:'actor-3',pendingControlId:null,
+    control:new PassThrough(),configuration:configuration(),mcpConfig:{
       command:resolve(python),args:[fixture,'--packet',packetPath,'--log',log,'--pid',pid],cwd:dir,
       enabled:true,required:true,enabled_tools:Object.keys(expected),startup_timeout_sec:5,tool_timeout_sec:2,
       default_tools_approval_mode:'never',tools:{}},
     context:'Frozen offline player guide',prompt:'Inspect the retained recorded views through tools, then propose a control choice.',
-    model:model.id,effort:'off',timeoutSeconds:10,
-    env:{OFFLINE_TEST_KEY:'offline-test-value',RECORDED_PLAYER_TEST_SENTINEL:'harmless-offline-presence-test'},
-    fetch:async(_url,init)=>{
+    model:model.id,effort:'off',fetch:async(_url,init)=>{
       bodies.push(init.body);payloads.push(JSON.parse(init.body));
       assert.ok(sequence.length>=payloads.length,'no unplanned provider attempt');
       return sequence[payloads.length-1];
@@ -115,9 +113,9 @@ function continuationImages(payload) {
 
 test('actual host keeps current schemas and all 30 original images, refusing a proposal before spend exhaustion',async t=>{
   const {result,packet,payloads,events,calls,expected} = await scenario(t,[
-    reply([['computer_observe',{}]]),reply([proposal])],{count:30,spendLimit:'0.000075'});
-  assert.deepEqual(result,{ok:false,reason:'spend-limit',requests:2,player_requests:2,finalText:'',control_id:null,workingState:emptyWorkingState()});
-  assert.equal(payloads.length,2);
+    reply([['computer_observe',{}]]),reply([proposal]),brokerRefusal('envelope-exhausted')],{count:30});
+  assert.deepEqual(result,{ok:false,reason:'envelope-exhausted',requests:3,player_requests:3,finalText:'',control_id:null,workingState:emptyWorkingState()});
+  assert.equal(payloads.length,3);
   const tools = payloads[0].tools.map(tool=>tool.function);
   assert.equal(tools.length,Object.keys(expected).length+1,'host adds the finish tool');
   for (const [name,[description,parameters]] of Object.entries(expected)) {
@@ -138,7 +136,8 @@ test('actual host keeps current schemas and all 30 original images, refusing a p
     assert.equal(sha256(bytes),packet.sources[index].sha256);
   }
   const observed = events.find(event=>event.type==='tool-result' && event.tool==='computer_observe').result;
-  assert.deepEqual(observed.content.filter(part=>part.type==='text').slice(1).map(part=>JSON.parse(part.text).source),packet.sources);
+  assert.deepEqual(observed.content.filter(part=>part.type==='text').slice(1).map(part=>JSON.parse(part.text).source),
+    packet.sources.map(source=>({...source,state:'retained'})));
   assert.equal(observed.content.filter(part=>part.type==='image_reference').length,30);
   assert.deepEqual(observed.content.filter(part=>part.type==='image_reference').map(part=>part.sha256),
     packet.sources.map(source=>source.sha256));
@@ -147,8 +146,8 @@ test('actual host keeps current schemas and all 30 original images, refusing a p
   assert.deepEqual(calls[1].arguments,proposal[1]);
   assert.equal(events.filter(event=>event.type==='player-finish').length,0);
   const completed = events.filter(event=>event.type==='response-complete');
-  assert.equal(completed.length,2);
-  assert.ok(completed.every(event=>event.usage_available && event.usage.totalTokens===16));
+  assert.equal(completed.length,3);
+  assert.ok(completed.slice(0,2).every(event=>event.usage_available && event.usage.totalTokens===16));
 });
 
 test('proposal and direct finish in the second response retain actual successful host disposition',async t=>{
@@ -171,7 +170,7 @@ test('exact member source read grows only its original image continuation',async
   assert.equal(continuationImages(payloads[1]).length,1);
   assert.equal(continuationImages(payloads[1])[0].image_url.url,'data:image/png;base64,'+originals[1].toString('base64'));
   const observed = events.find(event=>event.type==='tool-result').result;
-  assert.deepEqual(JSON.parse(observed.content[1].text),{historical:true,selected_current:false,source:packet.sources[1]});
+  assert.deepEqual(JSON.parse(observed.content[1].text),{historical:true,selected_current:false,source:{...packet.sources[1],state:'retained'}});
   assert.deepEqual(calls.map(call=>[call.name,call.arguments,call.read]),[['player_source',{intent:'Assess the retained fixture',source_id},true]]);
 });
 
@@ -187,7 +186,7 @@ test('an unpriced retry remains observed and the player can continue past two at
   assert.deepEqual(calls.map(call=>call.name),['computer_observe']);
   const settled = events.find(event=>event.type==='settled');
   assert.equal(settled.spent_usd,'0.000076');
-  assert.equal(settled.unpriced_requests,1);
+
 });
 
 test('early direct finish preserves actual completion and missing observation facts',async t=>{

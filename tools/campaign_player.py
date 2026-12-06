@@ -1,9 +1,11 @@
 """Finite actors of the selected player host over one live mechanical custodian."""
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Callable
+from itertools import count
 from datetime import datetime
-from decimal import Decimal
+from decimal import Context, Decimal
 import hashlib
 import json
 from math import isfinite
@@ -14,18 +16,25 @@ import subprocess
 import sys
 import threading
 import time
-import uuid
 
 from harness.computer.channel import NATIVE_EOF_REASON
 from harness.computer.launch import close_group
 from harness.computer.protocol import ControlError,canonical,read_json
-from harness.curator.operational_notes import render_operational_notes_block, validate as validate_operational_notes
+from harness.curator.operational_notes import validate as validate_operational_notes
+from harness.finish_up import finish_up_requested, read_finish_up_request, sync_directory
+from harness.money import format_usd, parse_usd
+from harness.watch_terminal import actor_id_ordinal
 from harness.jsonio import file_sha256,strict_loads
 from harness.player.knowledge import Knowledge,version_number
-from tools.campaign_package import CLOSEOUT_SECONDS,DRIVER_SCHEMA,EXACT,HOST_SCHEMA,counted_usd,declared_floor,usd_sum,usd_text
-from tools.campaign_resume import WORKING_STATE_PROVENANCE,WORKING_STATE_PROVENANCE_SCHEMA,atomic_sidecar,operator_stop_requested
+from tools.campaign_resume import atomic_sidecar
+from tools.lineage_head import Lineage
+from tools.player_working_state import read_board_commit, serialize_working_state
+from tools.spend_broker import validate_broker_url
 from tools.configure_player_tools import ROOT,configuration
 from tools.source_index import read_board
+
+DRIVER_SCHEMA = 'player-driver/9'
+HOST_SCHEMA = 'player-host/15'
 
 #: An actor's append-only list of adopted versions and covered-prefix updates, beside its frozen inputs.
 UPDATES_FILE='knowledge-updates.jsonl'
@@ -37,6 +46,7 @@ VERSION_FILE=re.compile(r'v(0|[1-9][0-9]*)\.json')
 HEX_ID=re.compile(r'[0-9a-f]{32}')
 #: The longest one host telemetry line may be.
 EVENT_LINE_LIMIT=32*1048576
+EXACT = Context(prec=4000)
 
 
 def write_new(path: Path,value,*,text=False) -> None:
@@ -49,7 +59,7 @@ class LiveKnowledge:
     """Newer delivered-knowledge versions for the actors of one run (`live_knowledge_updates`).
 
     The curator runner leaves each confirmed version whole as `vN.json` in `source`. `poll` adopts the
-    highest one above the current version that is `delivered-knowledge/5`, names version `vN` and comes
+    highest one above the current version that is `delivered-knowledge/6`, names version `vN` and comes
     from the repository of the version already held (any repository after the empty file). For the
     running actor (`begin`) it copies the file to `knowledge/vN.json` in the actor's directory, publishes
     the actor's update list with one more `knowledge-update-entry/1` line and has the application serve the
@@ -162,9 +172,8 @@ class LiveKnowledge:
             if any(value[key] is not None for key in ('actor','actor_id','operation_id','version')):
                 raise ControlError('A restored prefix must have a null endpoint and version')
         else:
-            if (not isinstance(value['actor'],str) or not value['actor'] or any(
-                    not isinstance(value[key],str) or not HEX_ID.fullmatch(value[key])
-                    for key in ('actor_id','operation_id'))):
+            actor_id_ordinal(value['actor_id'], error=ControlError)
+            if value['actor'] != value['actor_id'] or not isinstance(value['operation_id'], str) or not HEX_ID.fullmatch(value['operation_id']):
                 raise ControlError('Covered prefix has an invalid endpoint')
             version = version_number(value['version'])
             if version is None or not 1 <= version <= number:
@@ -311,56 +320,39 @@ class HostEvents:
     def __init__(self,path: Path):
         self.stream=path.open('rb');self.buffer=b''
         self.requests={};self.settled=None;self.handoff=None;self.player_finish=None;self.last_response_wall=None
-        self.spend_reserve_reached=None
         self.usage={};self.error=None;self.started=False
         self.open_tools=set()
         self.tool_requests=set()
         self.tool_trace_valid=True
         self.uncertain_input=False
         self.abort=None
+        self.successful_response=False
         self.commits=[]
         # A present key with value None has a finished attempt and unknown provider cost.
         self.costs={}
 
     def counted_usd(self) -> Decimal:
-        """Dollars counted by the cost records read so far; a request still in flight is not in it."""
-        return usd_sum(amount for amount in self.costs.values() if amount is not None)
+        total = Decimal(0)
+        for amount in self.costs.values():
+            if amount is not None:
+                total = EXACT.add(total, amount)
+        return total
 
-    def _count(self,value: dict) -> None:
-        identity=value.get('request_id')
-        if identity not in self.requests or identity in self.costs:raise ControlError('Host cost record lacks its one request')
-        if value.get('purpose') != self.requests[identity] or 'request_role' in value:
-            raise ControlError('Host cost purpose differs from its request')
-        if not {'reported_cost_usd','counted_cost_usd'}<=value.keys():raise ControlError('Host cost record lacks its cost fields')
-        # The host writes the provider's own digits, so a counted amount has no cap on its length.
-        reported=value['reported_cost_usd']
-        counted=value['counted_cost_usd']
-        kind=value.get('cost_counted_as')
-        if kind=='provider-reported' and counted==reported:
-            self.costs[identity]=counted_usd(reported,'reported_cost_usd')
-        elif kind=='unpriced' and counted is None and reported is None:
-            self.costs[identity]=None
-        else:
-            raise ControlError('Host cost record differs from the provider charge')
+    def _count(self, value: dict) -> None:
+        identity = value.get('request_id')
+        if (identity not in self.requests or identity in self.costs or value.get('purpose') != self.requests[identity]
+                or 'request_role' in value or 'reported_cost_usd' not in value):
+            raise ControlError('Host cost record lacks its matching request or purpose')
+        reported = value['reported_cost_usd']
+        self.costs[identity] = parse_usd(reported, error=ControlError) if reported is not None else None
 
-    def spend(self,complete: bool) -> dict:
-        amount=usd_text(self.counted_usd())
-        reflection=[key for key, purpose in self.requests.items() if purpose == 'reflection']
-        return dict(reported_usd=amount,unpriced_requests=len(self.requests)-sum(
-                        amount is not None for amount in self.costs.values()),unpriced_recall_requests=0,
-                    spent_usd=amount,spend_complete=complete,
-                    reflection_requests_used=len(reflection),
-                    reflection_reported_usd=usd_text(usd_sum(self.costs[key] for key in reflection
-                        if self.costs.get(key) is not None)),
-                    reflection_unpriced_requests=sum(self.costs.get(key) is None for key in reflection))
+    def spend(self, complete: bool) -> dict:
+        return dict(reported_usd=format_usd(self.counted_usd()),
+                    unreported_attempts=len(self.requests) - sum(amount is not None for amount in self.costs.values()),
+                    spend_complete=complete)
 
     def _host_agrees(self) -> bool:
-        """The host's own totals in `settled` are the driver's sums from the trace."""
-        try:total=counted_usd(self.settled.get('spent_usd'),'settled spent_usd')
-        except ControlError:return False
-        return (total==self.counted_usd() and type(self.settled.get('unpriced_requests')) is int
-                and self.settled['unpriced_requests']==sum(amount is None for amount in self.costs.values())
-                and 'recall_requests' not in self.settled and 'unpriced_recall_requests' not in self.settled)
+        return parse_usd(self.settled.get('spent_usd'), error=ControlError) == self.counted_usd()
 
     def read(self) -> bool:
         if self.error is not None:
@@ -392,7 +384,7 @@ class HostEvents:
             if not self.started and kind != 'host-start' and not (kind == 'settled' and value.get('ok') is False):
                 raise ControlError('Host event lacks current origin')
             if kind=='host-start':
-                if (self.started or type(value.get('telemetry_version')) is not int or value['telemetry_version']!=14
+                if (self.started or type(value.get('telemetry_version')) is not int or value['telemetry_version']!=15
                         or value.get('schema')!=HOST_SCHEMA or 'reflection' not in value):raise ControlError('Unsupported/repeated current host trace')
                 self.started=True
             elif kind=='player-agenda':
@@ -413,9 +405,6 @@ class HostEvents:
                 self.abort=value
             elif kind=='working-state-commit':
                 self.commits.append(value)
-            elif kind=='spend-reserve-reached':
-                if self.spend_reserve_reached is None:
-                    self.spend_reserve_reached=value
             elif kind=='request-start':
                 identity=value.get('request_id')
                 purpose=value.get('purpose')
@@ -426,6 +415,7 @@ class HostEvents:
             elif kind=='response-complete':
                 self._count(value)
                 if value['purpose'] == 'player':
+                    self.successful_response |= value.get('stop_reason') in ('stop', 'toolUse', 'length')
                     try:self.last_response_wall=datetime.fromisoformat(value['wall_time']).timestamp()
                     except (KeyError,ValueError,TypeError):pass
                 if value.get('usage_available') is True:
@@ -461,7 +451,6 @@ class HostEvents:
     def observations(self) -> dict:
         # These are lower bounds when the trace cannot be reconciled to settlement.
         return dict(observed_attempts=len(self.requests),
-            observed_recall_attempts=0,
             configured_estimate_usd=configured_estimate(self.usage.values()),
             usage_available_attempts=len(self.usage),missing_usage_attempts=len(self.requests)-len(self.usage))
 
@@ -495,30 +484,8 @@ def _handoff_context(application,actor,event) -> dict:
     return context
 
 
-def ending_trigger(reserve: dict,seconds: float,dollars: Decimal,mechanical: dict) -> str | None:
-    """Operator-only soft thresholds; no game interpretation or new allowance."""
-    if seconds<=reserve['seconds']:return 'wall_seconds'
-    if dollars<=Decimal(reserve['usd']):return 'spend'
-    for name in ('inputs','requests','frames','frame_bytes'):
-        if mechanical[name]<=reserve[name]:return name
-    # One tool can batch 32 inputs. Ask before that batch can exhaust the
-    # original input allowance; the preflight also reserves the Pause wire ID.
-    if mechanical['inputs']<=32:return 'inputs'
-    return None
-
-
-def _record_ending(directory,session,reserve,seconds,dollars,remaining,*,force_spend: bool=False):
-    trigger='operator' if operator_stop_requested(directory,session) else ending_trigger(reserve,seconds,dollars,remaining)
-    if trigger is None and force_spend:trigger='spend'
-    if trigger is None:return None
-    request=dict(id=uuid.uuid4().hex,trigger=trigger,requested_wall=time.time(),remaining=remaining,
-                 spend_remaining_usd=usd_text(dollars))
-    write_new(directory/'orderly-stop.json',request)
-    return request
-
-
 def _send_control(child,target,session,actor_id,request):
-    command=dict(schema='player-control/1',id=request['id'],session=session,actor_id=actor_id,type='orderly_stop')
+    command=dict(schema='player-control/1',id=request['finish_up_id'],session=session,actor_id=actor_id,type='orderly_stop')
     # Retain intent before publication. Failure/unknown write is not a new request.
     write_new(target/'control.json',command)
     data=(canonical(command)+'\n').encode('utf-8')
@@ -537,37 +504,12 @@ def finish_interruption(channel, *, accepted_finish: bool=True, native_exit_zero
 
 def _final_board(target: Path, event: dict) -> tuple[bytes, dict]:
     data, board = read_board(target / 'working-state-final.json')
-    if hashlib.sha256(data).hexdigest() != event.get('working_state_sha256'):
+    if hashlib.sha256(serialize_working_state(board)).hexdigest() != event.get('working_state_sha256'):
         raise ControlError('Final working state differs from the host terminal digest')
     return data, board
 
 
 RECOVERABLE_REASONS = {'provider-error','request-timeout','incomplete-provider-stream'}
-
-
-def _recovery_board(target: Path, actor_id: str, commits: list[dict]) -> tuple[bytes, dict]:
-    opening, board = read_board(target/'working-state.json')
-    frozen = read_json(target/'frozen.json')
-    if hashlib.sha256(opening).hexdigest() != frozen['files']['working-state.json']:
-        raise ControlError('Opening working state differs from its frozen digest')
-    parent = target/'working-state-commits'
-    if parent.is_symlink() or (parent.exists() and not parent.is_dir()):
-        raise ControlError('Malformed working-state commit directory')
-    expected = set()
-    data = opening
-    for commit in commits:
-        version = board['version'] + 1
-        if (commit.get('actor_id') != actor_id or type(commit.get('version')) is not int
-                or commit['version'] != version or commit.get('base_version') != version - 1):
-            raise ControlError('Working-state commits do not form the actor\'s original sequence')
-        name = f'v{version}.json'
-        expected.add(name)
-        data, board = read_board(parent/name)
-        if board['version'] != version or hashlib.sha256(data).hexdigest() != commit.get('working_state_sha256'):
-            raise ControlError('Working-state commit differs from the host digest')
-    if parent.exists() and {p.name for p in parent.iterdir()} != expected:
-        raise ControlError('Unexpected working-state commit file')
-    return data, dict(working_state_version=board['version'], working_state_sha256=hashlib.sha256(data).hexdigest())
 
 
 def _pre_dispatch(events: HostEvents, record: dict) -> bool:
@@ -584,369 +526,308 @@ def _pre_dispatch(events: HostEvents, record: dict) -> bool:
                  and type(progress.get('tool_argument_bytes')) is int and progress['tool_argument_bytes'] == 0)))
 
 
-def _compact_actor(record: dict) -> dict:
-    """Bind a bounded campaign summary to the separate full actor evidence."""
-    result = {k: record[k] for k in ('index','actor_id','accounting_complete','receipt_error','receipt_sha256',
-              'orchestration_error','recovery','recovered_from_index') if k in record}
-    if 'interruption' in record:
-        result['interruption'] = {'reason': record['interruption']['reason']}
-    cleanup = record['cleanup']
-    result['cleanup'] = {k: cleanup[k] for k in ('process_absent','group_absent','returncode','signals') if k in cleanup}
-    for name, fields in (('settled', ('ok','reason','control_id')), ('player_finish', ('disposition','control_id','working_state_sha256'))):
-        value = record.get(name)
-        result[name] = ({k: value[k] for k in fields if k in value
-                         and (value[k] is None or type(value[k]) is bool
-                              or isinstance(value[k],str) and len(value[k]) <= 128)}
-                        if isinstance(value,dict) else None)
-    return result
+def _notes_for_actor(lineage: Lineage, profile: dict, *, standalone=False) -> tuple[bytes | None, str | None]:
+    """Adopt the newest verified revision for this active claim, or its parent's notes."""
+    head, _ = lineage.read()
+    binding = profile['lineage']
+    claim = head['claim']
+    if standalone and claim is None:
+        return None, None
+    if (claim is None or claim['state'] != 'active' or claim['session'] != profile['session']
+            or claim['claim_id'] != binding['claim_id']
+            or head['checkpoint_sha256'] != binding['parent_checkpoint_sha256']):
+        raise ControlError('Operational Notes require the matching active lineage claim')
+    pointer = lineage.read_notes_head()
+    if pointer and (pointer['session_id'], pointer['claim_id']) == (claim['session'], claim['claim_id']):
+        if pointer['parent_checkpoint_sha256'] != head['checkpoint_sha256']:
+            raise ControlError('Operational Notes pointer names a different checkpoint')
+        digest = pointer['notes_sha256']
+    else:
+        digest = head['checkpoint']['notes_tip'] if head['checkpoint'] else None
+    if digest is None:
+        return None, None
+    path = lineage.path / 'operational-notes' / f'{digest}.json'
+    if path.is_symlink() or path.parent.is_symlink():
+        raise ControlError('Operational Notes revision must be a regular lineage file')
+    with path.open('rb') as stream:
+        raw = stream.read(4 * 1024 * 1024 + 1)
+    if len(raw) > 4 * 1024 * 1024 or hashlib.sha256(raw).hexdigest() != digest:
+        raise ControlError('Operational Notes revision differs from its digest')
+    labels = profile['labels']
+    validate_operational_notes(strict_loads(raw), lineage_key=lineage.key, world=labels['world'], lineage=labels['lineage'])
+    return raw, digest
 
 
-def _effective_reflection(config, *, dollars, bound, reserve, requests, spent, unpriced):
-    if config is None or requests >= config['max_requests']:
-        return None
-    exposure = EXACT.add(spent, EXACT.multiply(unpriced, bound))
-    remaining_cap = EXACT.subtract(Decimal(config['spend_cap_usd']), exposure)
-    safe_cap = max(0, usd_sum((dollars, bound.copy_negate(), reserve.copy_negate())))
-    cap = min(remaining_cap, safe_cap)
-    if cap < bound:
-        return None
-    return dict(config, max_requests=config['max_requests']-requests, spend_cap_usd=usd_text(declared_floor(cap)))
+def _selected_board(directory, profile, actor_id, events, board_bytes, tip):
+    """Walk this actor's announced commits once and check its settlement pointer."""
+    initial = strict_loads(board_bytes)
+    ordinal = initial['version']
+    for event in events.commits:
+        ordinal += 1
+        if event.get('actor_id') != actor_id or event.get('ordinal') != ordinal:
+            raise ControlError('Board commits are out of order')
+        next_tip = {name: event.get(name) for name in ('ordinal', 'commit_sha256', 'state_sha256')}
+        state = read_board_commit(directory / 'working-state-commits' / f'v{ordinal}.json',
+            session=profile['session'], tip=next_tip, parent=tip['commit_sha256'] if tip else None, event=event)
+        board_bytes, tip = serialize_working_state(state), next_tip
+    if events.settled['board_tip'] != tip or (directory / 'working-state-commits' / f'v{ordinal + 1}.json').exists():
+        raise ControlError('Settlement does not bind the latest Board commit')
+    return board_bytes, tip
 
 
-def _resume_closure_note(mode: str) -> str:
-    persistence = {
-        'native-exit-zero': 'The custodian independently verified normal native exit zero, no forced signal, '
-                            'and native process absence. The prepared userdir fingerprint matches the predecessor checkpoint.',
-        'save-to-title': 'The operator explicitly attested save-to-title persistence. '
-                         'The prepared userdir fingerprint matches the predecessor checkpoint.',
-    }[mode]
-    return (
-        'Verified Resume closure. The custodian verified that predecessor custody closed cleanly '
-        f'for the prior admission. {persistence}\n'
-        'Predecessor-only shutdown or quit tasks and prior-session unknown quit-delivery blockers '
-        'on the carried Strategic Board are historical to the closed admission. Never replay prior input. '
-        'In this fresh custody session, observe the current screen, reassess actionable survival goals, '
-        'and update the Strategic Board through its ordinary lifecycle. Follow current-session delivery '
-        'and stop rules for any new uncertainty.'
-    )
+def settled_tail(store, settled_through=None):
+    """Read a single operation at the settled prefix, or the latest original when no cursor is supplied."""
+    with store.lock:
+        if settled_through is None:
+            row = store.connection.execute('SELECT actor, seq, id FROM operations ORDER BY seq DESC LIMIT 1').fetchone()
+        else:
+            row = store.connection.execute('SELECT actor, seq, id FROM operations WHERE seq=?', (settled_through,)).fetchone()
+    return dict(zip(('actor_id', 'op_seq', 'operation'), row, strict=True)) if row is not None else None
 
 
-def run_hosts(directory: Path,profile: dict,route: dict,application,secret: str,
-              stopped: threading.Event,deadline: float,live_updates: Path | None=None,
-              *,native_exit_zero: Callable[[], bool] | None=None,verified_resume_mode: str | None=None,
-              board_bytes: bytes | None=None, operational_notes: dict | None=None,
-              operational_notes_sha256: str | None=None) -> dict:
-    """`live_updates` is the directory where newer delivered-knowledge versions arrive during the run,
-    or None when the package does not deliver them (`LiveKnowledge`). The custodian supplies
-    the verified Board bytes and, for Resume, `verified_resume_mode` after locked verification."""
+def run_hosts(directory: Path, profile: dict, route: dict, application, capabilities: dict,
+              stopped: threading.Event, live_updates: Path | None = None, *,
+              native_exit_zero: Callable[[], bool] | None = None, board_bytes: bytes | None = None,
+              lineage: Lineage | None = None, diagnostics: dict | None = None, standalone: bool = False) -> dict:
+    """Run sequential actors until a verified finish, Pause, or loss of custody."""
+    session = profile['session']
     if board_bytes is None:
         board_bytes, _ = read_board(directory / 'working-state.json')
-        if hashlib.sha256(board_bytes).hexdigest() != profile['files']['working-state.json']:
-            raise ValueError('Frozen working state digest differs')
-    notes_block = None
-    if operational_notes is not None:
-        labels = profile['labels']
-        validate_operational_notes(operational_notes, world=labels['world'], lineage=labels['lineage'])
-        rendered = render_operational_notes_block(operational_notes, operational_notes_sha256)
-        if operational_notes['records']:
-            notes_block = rendered
-    elif operational_notes_sha256 is not None:
-        raise ValueError('Operational Notes digest requires its pinned document')
-    actors=directory/'actors';actors.mkdir(mode=0o700)
-    live=None
-    total_attempts=0;host_seconds_used=0.;records=[];ending_request=None
-    spend_complete=True
-    estimates=[]
-    missing_usage=0
-    finish_bytes=None
-    limit=Decimal(profile['spend_limit_usd']);bound=Decimal(route['unpriced_request_usd'])
-    reserve_usd=Decimal(profile['ending_reserve']['usd'])
-    spent=Decimal(0);unpriced_total=0
-    reflection_requests_used=0;reflection_reported_usd=Decimal(0);reflection_unpriced_requests=0
-    outcome='incomplete';reason='Original actor allowance exhausted'
-    runtime=application.runtime
-    recovery_limits=profile['recovery']
-    consecutive_recoveries=lease_recoveries=0
-    recovered_from=None
-    player_deadline=deadline-CLOSEOUT_SECONDS
-    for index in range(1,profile['max_actors']+1):
-        seconds=player_deadline-time.monotonic()
-        # A route's limit is a declared amount, so what remains is cut to the digits one may carry.
-        exposure=EXACT.add(spent,EXACT.multiply(unpriced_total,bound))
-        dollars=declared_floor(max(Decimal(0),EXACT.subtract(limit,exposure)))
-        if stopped.is_set() or not runtime.lease_healthy() or seconds<=0:
-            if stopped.is_set() or runtime.channel.stopped.is_set():
-                outcome='interrupted'
-            reason='Original host/campaign resources or cancellation prevent another actor';break
-        if dollars<bound or any(runtime.remaining()[name]<=0 for name in ('inputs','requests','frames','frame_bytes')):
-            reason='Original spend or mechanical resources prevent another actor';break
-        target=actors/f'{index:03d}'
-        child=None;events=None
-        succession_verified=False
-        record=dict(index=index,actor_id=None,allocated_seconds=seconds,allocated_usd=usd_text(dollars))
-        if recovered_from is not None:
-            record['recovered_from_index']=recovered_from
-            recovered_from=None
-        # Why the driver itself ended this actor, which a later cleanup failure must not replace.
-        started=time.monotonic();ending_at=None;stop_reason=None
-        try:
-            target.mkdir(mode=0o700)
-            actor=application.runtime.add_actor()
-            record['actor_id']=actor['actor_id']
-            actor_file=target/'actor.json'
-            write_new(actor_file,dict(schema='player-adapter/2',base_url=f"http://127.0.0.1:{profile['port']}",
-                                     session=profile['session'],**actor))
-            reflection=_effective_reflection(route['reflection'],dollars=dollars,bound=bound,reserve=reserve_usd,
-                requests=reflection_requests_used,spent=reflection_reported_usd,unpriced=reflection_unpriced_requests)
-            selected_route=dict(route,spend_limit_usd=usd_text(dollars),reflection=reflection)
-            write_new(target/'route.json',selected_route)
-            write_new(target/'mcp.json',configuration(str(actor_file)))
-            # The objective survives actor and context turnover.
-            write_new(target/'context.txt',(directory/'context.txt').read_text(),text=True)
-            # Audit IDs and any verified Resume framing belong in the first user message.
-            prompt=((directory/'prompt.txt').read_text()
-                    +f"\n\nCurrent mechanical session={profile['session']}; your actor={actor['actor_id']}; these audit IDs grant no authority.")
-            if index == 1 and verified_resume_mode is not None:
-                prompt += f'\n\n{_resume_closure_note(verified_resume_mode)}'
-            if notes_block is not None:
-                prompt += f'\n\n{notes_block}'
-            write_new(target/'prompt.txt',prompt,text=True)
-            write_new(target/'player-final.txt','',text=True)
-            # The actor starts from the latest version adopted in this run: the package's frozen file
-            # until a newer one arrived. The snapshot is in memory; `source` is read only on the looking
-            # thread, so no read of it delays a handoff.
-            if live is None:
-                live=LiveKnowledge(live_updates,directory/'delivered-knowledge.json',session=profile['session'])
-                live.start(application)
-            if live_updates is not None:write_new(target/UPDATES_FILE,'',text=True)
-            with (target/'delivered-knowledge.json').open('xb') as stream:
-                stream.write(live.begin(target))
-            (target/'delivered-knowledge.json').chmod(0o600)
-            atomic_sidecar(target/'working-state.json',board_bytes)
-            write_new(target/'frozen.json',dict(schema='player-host-inputs/6',actor_id=actor['actor_id'],session=profile['session'],
-                finish_reserve_usd=profile['ending_reserve']['usd'],
-                knowledge_updates=UPDATES_FILE if live_updates is not None else None,
-                files={name:hashlib.sha256((target/name).read_bytes()).hexdigest() for name in ('actor.json','route.json','mcp.json','context.txt','prompt.txt','delivered-knowledge.json','working-state.json')}))
-            # A predecessor may have crossed a reserve after the driver's final live poll.
-            # Bind the ending before a host can fetch or take input in that case.
-            if ending_request is None:
-                ending_request=_record_ending(directory,profile['session'],profile['ending_reserve'],
-                    player_deadline-time.monotonic(),dollars,runtime.remaining())
-            if 'recovered_from_index' in record and ending_request is not None:
-                raise ControlError('Ending is pending before actor recovery')
-            arguments=[*profile['host']['argv'],'run','--config',str(target/'route.json'),
-                '--mcp-config',str(target/'mcp.json'),'--context',str(target/'context.txt'),'--prompt',str(target/'prompt.txt'),
-                '--delivered-knowledge',str(target/'delivered-knowledge.json'),'--working-state',str(target/'working-state.json'),
-                '--working-state-out',str(target/'working-state-final.json'),'--finish-reserve-usd',profile['ending_reserve']['usd'],
-                '--session',profile['session'],'--actor-id',actor['actor_id'],'--model',route['model']['id'],
-                '--pending-control-id',ending_request['id'] if ending_request is not None else 'none',
-                '--effort',profile['effort'],'--timeout-seconds',str(seconds),'-o',str(target/'player-final.txt'),
-                *(['--knowledge-updates',str(target/UPDATES_FILE)] if live_updates is not None else [])]
-            environment=dict(PATH=os.environ.get('PATH','/usr/bin:/bin'),LANG='en_US.UTF-8',**{route['api_key_env']:secret})
-            with (target/'host.jsonl').open('x') as output,(target/'host-stderr.log').open('x') as errors:
-                if stopped.is_set() or not runtime.lease_healthy() or time.monotonic() >= player_deadline:
-                    raise ControlError('Lease stopped before host launch')
-                if 'recovered_from_index' in record and operator_stop_requested(directory,profile['session']):
-                    ending_request=_record_ending(directory,profile['session'],profile['ending_reserve'],
-                        player_deadline-time.monotonic(),dollars,runtime.remaining())
-                    raise ControlError('Operator requested finish-up before actor recovery')
-                child=subprocess.Popen(arguments,cwd=ROOT,env=environment,stdin=subprocess.PIPE,stdout=output,stderr=errors,start_new_session=True)
-                write_new(target/'host-process.json',dict(pid=child.pid,pgid=child.pid,argv=arguments))
-                events=HostEvents(target/'host.jsonl')
-                if ending_request is not None:
-                    _send_control(child,target,profile['session'],actor['actor_id'],ending_request)
-                    record['ending_control_id']=ending_request['id']
-                while child.poll() is None:
-                    events.read()
-                    now=time.monotonic()
-                    application.host=dict(index=index,model=route['model']['id'],provider=route['model']['name'],
-                        observed_attempts=total_attempts+len(events.requests),
-                        host_seconds_remaining=max(0.,player_deadline-now),latest_response_wall=events.last_response_wall)
-                    if stopped.is_set() or now>=player_deadline:
-                        application.runtime.stop('Original host deadline/operator cancellation')
-                        reason=stop_reason='Original host deadline/cancellation';break
-                    code=application.runtime.process.poll()
-                    if code is not None or application.runtime.channel.stopped.is_set():
-                        if ending_at is None:ending_at=now+(45 if code is not None else 30)
-                        if now>=ending_at:reason=stop_reason='Original final-report grace exhausted';break
-                    elif ending_request is None:
-                        known_unpriced=sum(amount is None for amount in events.costs.values())
-                        exposure=EXACT.add(events.counted_usd(),EXACT.multiply(known_unpriced,bound))
-                        dollars_left=max(Decimal(0),EXACT.subtract(dollars,exposure))
-                        reserve_reached=(events.spend_reserve_reached is not None
-                            and events.spend_reserve_reached.get('actor_id')==actor['actor_id'])
-                        ending_request=_record_ending(directory,profile['session'],profile['ending_reserve'],
-                            player_deadline-now,dollars_left,runtime.remaining(),force_spend=reserve_reached)
-                        if ending_request is not None:
-                            _send_control(child,target,profile['session'],actor['actor_id'],ending_request)
-                            record['ending_control_id']=ending_request['id']
-                    time.sleep(.1)
-            cleanup=close_group(child)
-            record['cleanup']=cleanup
-            record.update(events.finish())
-            if not record['accounting_complete'] or not cleanup['process_absent'] or not cleanup['group_absent']:
-                raise ControlError('Host accounting or exact process-group quiescence is unresolved')
-            settled=record['settled']
-            if stop_reason is not None:
-                reason=stop_reason;break
-            if stopped.is_set():
-                reason='Operator cancelled before accepting host settlement';break
-            if any(amount is not None for amount in events.costs.values()):
-                consecutive_recoveries=0
-            disposition=settled.get('reason')
-            if child.returncode!=0 or cleanup['signals'] or settled.get('ok') is not True:
-                reason='Deciding host ended unsuccessfully'
-                exposure=EXACT.add(Decimal(record['reported_usd']),EXACT.multiply(record['unpriced_requests'],bound))
-                left=EXACT.subtract(dollars,exposure)
-                if (cleanup['signals'] or not _pre_dispatch(events,record)
-                        or left<EXACT.add(reserve_usd,bound) or player_deadline-time.monotonic()<=30
-                        or index==profile['max_actors']
-                        or consecutive_recoveries>=recovery_limits['max_consecutive_recoveries']
-                        or lease_recoveries>=recovery_limits['max_lease_recoveries']):
+    if hashlib.sha256(board_bytes).hexdigest() != profile['files']['working-state.json']:
+        raise ControlError('Frozen working state digest differs')
+    lineage = lineage or Lineage(ROOT / '.runtime', profile['lineage']['key'])
+    for url in capabilities.values():
+        validate_broker_url(url)
+    actors = directory / 'actors'
+    actors.mkdir(mode=0o700)
+    runtime = application.runtime
+    live = LiveKnowledge(live_updates, directory / 'delivered-knowledge.json', session=session)
+    live.start(application)
+    outcome, board_tip, last_actor = 'incomplete', None, None
+    actor_count = observed_attempts = unreported_attempts = consecutive_failures = 0
+    last_failure = deque()
+    total = Decimal(0)
+    quiescent = spend_complete = True
+    index_digest = hashlib.sha256()
+    requested = None
+    finish_deadline = None
+    started = time.monotonic()
+
+    def poll_finish():
+        nonlocal requested, finish_deadline
+        if requested is None:
+            requested = read_finish_up_request(directory, session)
+            if requested is not None:
+                grace = profile['finish_up']['grace_seconds']
+                deadline = requested['observed_at'] + grace
+                if requested['hard_deadline'] is not None:
+                    deadline = min(deadline, requested['hard_deadline'])
+                finish_deadline = time.monotonic() + max(0, deadline - time.time())
+        return requested
+
+    try:
+        with (directory / 'actors.jsonl').open('xb') as index_stream:
+            os.fchmod(index_stream.fileno(), 0o600)
+            for index in count(1):
+                if stopped.is_set() or not runtime.lease_healthy():
+                    outcome = 'interrupted'
                     break
-                if ending_request is None:
-                    ending_request=_record_ending(directory,profile['session'],profile['ending_reserve'],
-                        player_deadline-time.monotonic(),left,runtime.remaining())
-                if ending_request is not None:
+                poll_finish()
+                if finish_deadline is not None and time.monotonic() >= finish_deadline:
                     break
-                with runtime.serial:
-                    if (stopped.is_set() or not runtime.lease_healthy()
-                            or runtime.actor_stage(actor['actor_id'])!='quiescent'
-                            or not runtime.store.deliveries_settled()):
-                        runtime.stop('Recovery could not establish settled lease custody')
-                        break
-                    board_bytes, provenance=_recovery_board(target,actor['actor_id'],events.commits)
-                backoff_end=time.monotonic()+recovery_limits['backoff_seconds']
-                while runtime.lease_healthy() and not stopped.is_set():
-                    remaining=min(backoff_end-time.monotonic(),player_deadline-time.monotonic()-30)
-                    if remaining<=0 or operator_stop_requested(directory,profile['session']):
-                        break
-                    stopped.wait(min(.1,remaining))
-                if stopped.is_set() or not runtime.lease_healthy() or player_deadline-time.monotonic()<=30:
-                    break
-                ending_request=_record_ending(directory,profile['session'],profile['ending_reserve'],
-                    player_deadline-time.monotonic(),left,runtime.remaining())
-                if ending_request is not None:
-                    break
-                consecutive_recoveries+=1
-                lease_recoveries+=1
-                recovered_from=index
-                record['recovery']=dict(reason=disposition,successor_index=index+1,
-                    conservative_spend_remaining_usd=usd_text(declared_floor(left)),**provenance)
-                succession_verified=True
-            elif disposition=='handoff':
-                handoff=record['handoff']
-                if handoff is None:raise ControlError('Host settled without its originating handoff')
-                context=_handoff_context(application,actor,handoff)
-                board_bytes,final_board=_final_board(target,handoff)
-                if final_board['situation']!=context['summary']:
-                    raise ControlError('Final working state situation differs from the sealed handoff summary')
-                application.runtime.confirm_quiescent(actor['actor_id'],handoff['handoff_id'],host_quiescent=True)
-                succession_verified=True
-                reason='Original actor allowance exhausted'
-            elif disposition in ('task_complete','cannot_continue','external_stop_complete'):
-                claim=record['player_finish']
-                if not isinstance(claim,dict) or claim.get('disposition')!=disposition:
-                    raise ControlError('Host settled without its direct player finish signal')
-                if disposition=='external_stop_complete':
-                    if (ending_request is None or settled.get('control_id')!=ending_request['id']
-                            or claim.get('control_id')!=ending_request['id']):
-                        raise ControlError('Host stop report differs from original control request')
-                elif settled.get('control_id') is not None or claim.get('control_id') is not None:
-                    raise ControlError('Player finish has unrelated external control identity')
-                final_bytes,_=_final_board(target,claim)
-                verify_exit=native_exit_zero if not stopped.is_set() else None
-                interruption=finish_interruption(application.runtime.channel,native_exit_zero=verify_exit)
-                if interruption is not None or stopped.is_set():
-                    if interruption is not None:
-                        record['interruption']=interruption
-                    outcome='interrupted';reason='Input fenced before accepting player finish';break
-                finish_bytes=final_bytes
-                outcome='player_'+disposition+'_unassessed'
-                reason='Direct player report; game progress/persistence assessed separately'
-            else:
-                reason='Unknown host terminal disposition'
-        except Exception as exc:
-            application.runtime.stop('Actor orchestration failed; no successor')
-            record['orchestration_error']=f'{type(exc).__name__}: {str(exc)[:500]}'
-            # A driver stop (deadline, cancellation, exhausted grace) stays the run's reason; the failure
-            # it led to, such as unresolved accounting of the stopped host, is the orchestration error.
-            reason=stop_reason if stop_reason is not None else record['orchestration_error']
-        finally:
-            # Nothing more is listed for an actor that has stopped; a version left now waits for the next one.
-            if live is not None:live.end()
-            if 'cleanup' not in record:
+                actor_id = f'actor-{index}'
+                target = actors / actor_id
+                target.mkdir(mode=0o700)
+                child = events = None
+                settled = False
+                record = dict(index=index, actor_id=actor_id)
                 try:
-                    record['cleanup']=close_group(child) if child is not None else dict(process_absent=True,group_absent=True)
-                except Exception as exc:
-                    record['cleanup']=dict(process_absent=False,group_absent=False,error=type(exc).__name__)
-            if child is not None and child.stdin is not None:
-                try:child.stdin.close()
-                except OSError:pass
-            if events is not None:
-                try:
+                    actor = runtime.add_actor()
+                    if actor['actor_id'] != actor_id:
+                        raise ControlError('Computer issued a different actor ordinal')
+                    actor_file = target / 'actor.json'
+                    write_new(actor_file, dict(schema='player-adapter/2', base_url=f"http://127.0.0.1:{profile['port']}",
+                                               session=session, **actor))
+                    actor_route = dict(route, broker_url=capabilities['player'])
+                    actor_route.pop('reflection_broker_url', None)
+                    if requested is not None:
+                        actor_route['reflection'] = None
+                    elif actor_route['reflection'] is not None:
+                        actor_route['reflection_broker_url'] = capabilities['reflection']
+                    write_new(target / 'route.json', actor_route)
+                    write_new(target / 'mcp.json', configuration(str(actor_file)))
+                    write_new(target / 'context.txt', (directory / 'context.txt').read_text(), text=True)
+                    prompt = ((directory / 'prompt.txt').read_text()
+                              + f'\n\nCurrent mechanical session={session}; your actor={actor_id}; these audit IDs grant no authority.')
+                    write_new(target / 'prompt.txt', prompt, text=True)
+                    write_new(target / 'player-final.txt', '', text=True)
+                    if live_updates is not None:
+                        write_new(target / UPDATES_FILE, '', text=True)
+                    atomically_frozen = {
+                        'delivered-knowledge.json': live.begin(target), 'working-state.json': board_bytes,
+                    }
+                    notes, notes_sha = _notes_for_actor(lineage, profile, standalone=standalone)
+                    if notes is not None:
+                        atomically_frozen['operational-notes.json'] = notes
+                    for name, data in atomically_frozen.items():
+                        atomic_sidecar(target / name, data, durable=True)
+                    frozen = target / 'frozen.json'
+                    inputs = ('actor.json', 'route.json', 'mcp.json', 'context.txt', 'prompt.txt', *atomically_frozen)
+                    atomic_sidecar(frozen, dict(schema='player-host-inputs/7', session=session, actor_id=actor_id,
+                        operational_notes_sha256=notes_sha, knowledge_updates=UPDATES_FILE if live_updates else None,
+                        files={name: file_sha256(target / name) for name in inputs}), durable=True)
+
+                    poll_finish()
+                    control_id = requested['finish_up_id'] if requested else 'none'
+                    arguments = [*profile['host']['argv'], 'run', '--config', str(target / 'route.json'),
+                        '--mcp-config', str(target / 'mcp.json'), '--context', str(target / 'context.txt'),
+                        '--prompt', str(target / 'prompt.txt'), '--delivered-knowledge', str(target / 'delivered-knowledge.json'),
+                        '--working-state', str(target / 'working-state.json'), '--working-state-out',
+                        str(target / 'working-state-final.json'), '--inputs-manifest', str(frozen),
+                        '--session', session, '--actor-id', actor_id, '--model', route['model']['id'],
+                        '--pending-control-id', control_id, '--effort', profile['effort'], '-o', str(target / 'player-final.txt'),
+                        *(['--operational-notes', str(target / 'operational-notes.json')] if notes is not None else []),
+                        *(['--knowledge-updates', str(target / UPDATES_FILE)] if live_updates is not None else [])]
+                    env = dict(PATH=os.environ.get('PATH', '/usr/bin:/bin'), LANG='en_US.UTF-8')
+                    with (target / 'host.jsonl').open('x') as output, (target / 'host-stderr.log').open('x') as errors:
+                        if stopped.is_set() or not runtime.lease_healthy():
+                            raise ControlError('Custody stopped before host launch')
+                        child = subprocess.Popen(arguments, cwd=ROOT, env=env, stdin=subprocess.PIPE, stdout=output,
+                                                 stderr=errors, start_new_session=True)
+                        write_new(target / 'host-process.json', dict(pid=child.pid, pgid=child.pid, argv=arguments))
+                        events = HostEvents(target / 'host.jsonl')
+                        control_sent = False
+                        final_report_deadline = None
+                        while child.poll() is None:
+                            events.read()
+                            now = time.monotonic()
+                            application.host = dict(index=index, model=route['model']['id'], provider=route['model']['provider'],
+                                observed_attempts=observed_attempts + len(events.requests),
+                                host_seconds_remaining=None if finish_deadline is None else max(0., finish_deadline - now),
+                                latest_response_wall=events.last_response_wall)
+                            if stopped.is_set():
+                                outcome = 'interrupted'
+                                break
+                            if poll_finish() and not control_sent:
+                                _send_control(child, target, session, actor_id, requested)
+                                control_sent = True
+                            if finish_deadline is not None and now >= finish_deadline:
+                                runtime.stop('Finish-up grace expired')
+                                break
+                            if runtime.process.poll() is not None or runtime.channel.stopped.is_set():
+                                if final_report_deadline is None:
+                                    final_report_deadline = now + 30
+                                if now >= final_report_deadline:
+                                    break
+                            stopped.wait(.1)
+                    cleanup = record['cleanup'] = close_group(child)
                     record.update(events.finish())
-                except Exception as exc:
-                    # The trace cannot be read to its end: what it showed is recorded, and the spend is incomplete.
-                    record.update(accounting_complete=False,trace_error=type(exc).__name__,
-                        **events.observations(),**events.spend(False))
-            else:
-                # No trace: a host that was started may have spent; one that never started spent nothing.
-                record.update(accounting_complete=False,observed_attempts=0,observed_recall_attempts=0,
-                    reported_usd='0',unpriced_requests=0,unpriced_recall_requests=0,spent_usd='0',spend_complete=child is None,
-                    reflection_requests_used=0,reflection_reported_usd='0',reflection_unpriced_requests=0)
-            if events is not None:events.close()
-            if child is not None and outcome=='incomplete' and application.runtime.channel.fault is not None:
-                interruption=finish_interruption(application.runtime.channel,accepted_finish=False)
-                if interruption is not None:
-                    record['interruption']=interruption
-                    outcome='interrupted';reason=interruption['reason']
-            record['elapsed_seconds']=time.monotonic()-started
-            total_attempts+=record['observed_attempts'];host_seconds_used+=record['elapsed_seconds']
-            spent=EXACT.add(spent,Decimal(record['reported_usd']))
-            unpriced_total+=record['unpriced_requests']
-            reflection_requests_used+=record['reflection_requests_used']
-            reflection_reported_usd=EXACT.add(reflection_reported_usd,Decimal(record['reflection_reported_usd']))
-            reflection_unpriced_requests+=record['reflection_unpriced_requests']
-            spend_complete=spend_complete and record['spend_complete']
-            estimates.append(record.get('configured_estimate_usd',0))
-            missing_usage+=record.get('missing_usage_attempts',0)
-            try:
-                evidence=target/'driver-receipt.json'
-                write_new(evidence,record)
-                record['receipt_sha256']=file_sha256(evidence)
-            except (OSError,ValueError) as exc:
-                record['receipt_error']=type(exc).__name__
-                outcome='incomplete';reason='Could not persist actor driver receipt'
-                finish_bytes=None
-            records.append(_compact_actor(record))
-        if record.get('receipt_error') or outcome=='interrupted' or not succession_verified:break
-    if live is not None:live.close()
-    if stopped.is_set():
-        outcome='interrupted'
-        finish_bytes=None
-    if finish_bytes is not None:
-        final_path = directory/'working-state-final.json'
-        try:
-            atomic_sidecar(final_path,finish_bytes)
-            try:
-                atomic_sidecar(directory/WORKING_STATE_PROVENANCE,dict(schema=WORKING_STATE_PROVENANCE_SCHEMA,
-                    session=profile['session'],actor_id=record['actor_id'],actor_index=record['index'],kind='finish',
-                    working_state_sha256=record['player_finish']['working_state_sha256']))
-            except OSError:
-                final_path.unlink()
-                raise
-        except OSError as exc:
-            outcome='incomplete';reason='Could not persist admission final working state'
-            print(f'campaign_player: {reason}: {exc}',file=sys.stderr)
-    # The subtotal covers all costs observed, even if a trace could not be reconciled.
-    return dict(schema=DRIVER_SCHEMA,outcome=outcome,reason=reason,
-                actors=records,ending_request=ending_request,
-                lineage_head=profile.get('lineage_head'),spend_authorization=profile.get('spend_authorization'),
-                observed_attempts=total_attempts,observed_recall_attempts=0,host_seconds_used=host_seconds_used,
-                reported_usd=usd_text(spent),unpriced_requests=unpriced_total,unpriced_request_usd=usd_text(bound),
-                unpriced_recall_requests=0,unpriced_recall_request_usd='0',
-                reflection_requests_used=reflection_requests_used,reflection_reported_usd=usd_text(reflection_reported_usd),
-                reflection_unpriced_requests=reflection_unpriced_requests,spent_usd=usd_text(spent),
-                spend_complete=spend_complete,configured_estimate_usd=configured_estimate(estimates),
-                missing_usage_attempts=missing_usage)
+                    if stopped.is_set():
+                        outcome = 'interrupted'
+                        break
+                    if not (record['accounting_complete'] and cleanup['process_absent'] and
+                            cleanup['group_absent'] and not cleanup['signals']):
+                        raise ControlError('Host settlement or exact group quiescence is unresolved')
+                    board_bytes, board_tip = _selected_board(directory, profile, actor_id, events, board_bytes, board_tip)
+                    end = record['settled']
+                    disposition = end['reason']
+                    if child.returncode != 0 or end['ok'] is not True:
+                        if events.successful_response:
+                            consecutive_failures = 0
+                        if not _pre_dispatch(events, record) or finish_up_requested(directory, session):
+                            break
+                        now = time.monotonic()
+                        while last_failure and last_failure[0] <= now - 3600:
+                            last_failure.popleft()
+                        last_failure.append(now)
+                        consecutive_failures += 1
+                        policy = profile['recovery']
+                        if (consecutive_failures > policy['consecutive_failures']
+                                or len(last_failure) >= policy['failures_per_hour']):
+                            break
+                        with runtime.serial:
+                            if not runtime.store.deliveries_settled() or not runtime.retire_actor(actor_id).get('retired'):
+                                runtime.stop('Recovery could not verify idle custody')
+                                break
+                        backoff_end = now + policy['backoff_seconds']
+                        while not stopped.is_set() and time.monotonic() < backoff_end and not poll_finish():
+                            stopped.wait(min(.1, max(0, backoff_end - time.monotonic())))
+                        record['recovery'] = dict(reason=disposition, successor_index=index + 1)
+                        settled = True
+                    elif disposition == 'handoff':
+                        event = record['handoff']
+                        context = _handoff_context(application, actor, event)
+                        _, final = _final_board(target, event)
+                        if serialize_working_state(final) != board_bytes or final['situation'] != context['summary']:
+                            raise ControlError('Handoff Board differs from its authoritative commit')
+                        runtime.confirm_quiescent(actor_id, event['handoff_id'], host_quiescent=True)
+                        consecutive_failures = 0
+                        settled = True
+                    elif disposition in ('task_complete', 'cannot_continue', 'external_stop_complete'):
+                        event = record['player_finish']
+                        if not isinstance(event, dict) or event.get('disposition') != disposition:
+                            raise ControlError('Missing verified player finish signal')
+                        if disposition == 'external_stop_complete':
+                            if (not poll_finish() or event.get('control_id') != requested['finish_up_id']
+                                    or end['control_id'] != requested['finish_up_id']):
+                                raise ControlError('Player finish differs from the finish-up request')
+                        elif event.get('control_id') is not None or end.get('control_id') is not None:
+                            raise ControlError('Player finish names unrelated control')
+                        _, final = _final_board(target, event)
+                        if serialize_working_state(final) != board_bytes:
+                            raise ControlError('Final Board differs from its authoritative commit')
+                        interruption = finish_interruption(runtime.channel, native_exit_zero=native_exit_zero)
+                        if interruption is not None or stopped.is_set():
+                            outcome = 'interrupted'
+                            break
+                        outcome = 'orderly_stop' if requested else 'completed'
+                except (OSError, ValueError, KeyError, TypeError) as exc:
+                    runtime.stop('Actor orchestration failed')
+                    record['orchestration_error'] = f'{type(exc).__name__}: {str(exc)[:500]}'
+                finally:
+                    live.end()
+                    if 'cleanup' not in record:
+                        record['cleanup'] = close_group(child) if child else dict(process_absent=True, group_absent=True)
+                    if child is not None and child.stdin is not None:
+                        try:
+                            child.stdin.close()
+                        except OSError:
+                            pass
+                    if events is not None:
+                        try:
+                            record.update(events.finish())
+                        except (OSError, ValueError, TypeError) as exc:
+                            record.update(events.spend(False), **events.observations(), trace_error=type(exc).__name__)
+                        finally:
+                            events.close()
+                        total = EXACT.add(total, parse_usd(record['reported_usd']))
+                        observed_attempts += record['observed_attempts']
+                        unreported_attempts += record['unreported_attempts']
+                        spend_complete &= record['spend_complete']
+                    elif child is not None:
+                        spend_complete = False
+                    cleanup = record['cleanup']
+                    quiescent &= cleanup['process_absent'] and cleanup['group_absent']
+                    evidence = target / 'driver-receipt.json'
+                    atomic_sidecar(evidence, record, durable=True)
+                    last_actor = dict(actor_id=actor_id, ref=f'actors/{actor_id}/{evidence.name}', sha256=file_sha256(evidence))
+                    line = (canonical(last_actor) + '\n').encode()
+                    index_stream.write(line)
+                    index_stream.flush()
+                    os.fsync(index_stream.fileno())
+                    index_digest.update(line)
+                    actor_count += 1
+                if not settled or not quiescent:
+                    break
+        sync_directory(directory)
+    finally:
+        live.close()
+    if diagnostics is not None:
+        diagnostics.update(deciding_hosts_quiescent=quiescent,
+            spend=dict(reported_usd=format_usd(total), observed_attempts=observed_attempts,
+                       unreported_attempts=unreported_attempts, complete=spend_complete),
+            elapsed_seconds=time.monotonic() - started)
+    return dict(schema=DRIVER_SCHEMA, session=session, outcome='interrupted' if stopped.is_set() else outcome,
+                finish_up=poll_finish(), actor_count=actor_count, last_actor=last_actor,
+                actor_index_sha256=index_digest.hexdigest(), board_tip=board_tip,
+                operation_tail=settled_tail(runtime.store), settled_through=runtime.store.settled_through())

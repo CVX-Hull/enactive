@@ -1,4 +1,4 @@
-"""Payload builders for the per-run `spectator-view/7` routes. Pure reads over one evaluation store.
+"""Payload builders for the per-run `spectator-view/8` routes. Pure reads over one evaluation store.
 
 Each builder takes the catalog, the run's `RunInfo` and an open read-only connection and returns a plain
 JSON-able dict (the app adds the schema field and bounds the size). Values keep their provenance:
@@ -7,7 +7,8 @@ JSON-able dict (the app adds the schema field and bounds the size). Values keep 
 from __future__ import annotations
 
 from collections import OrderedDict
-from decimal import Decimal
+from contextlib import contextmanager
+from harness.money import is_canonical_usd
 from pathlib import Path
 import re
 import sqlite3
@@ -17,7 +18,7 @@ import threading
 
 from harness.evaluation.core import context as ctx
 from harness.evaluation.core.metrics import nearest_rank
-from harness.evaluation.core.records import EvaluationError, loads
+from harness.evaluation.core.records import EMPTY_EXTENT, EvaluationError, loads
 from harness.evaluation.core.sources import RECEIPT_SCHEMA, read_host, read_manifest, read_player_store
 
 from .catalog import MAX_RESPONSE_BYTES, Catalog, RunInfo, ViewError
@@ -91,51 +92,39 @@ def outcome(info: RunInfo) -> dict:
         episodes=None if value is None else value.get('episodes'), lost=info.lost)
 
 
-RECEIPT_OUTCOMES = ('incomplete', 'interrupted', 'player_task_complete_unassessed',
-    'player_cannot_continue_unassessed', 'player_external_stop_complete_unassessed')
 RECEIPT_FLAGS = ('normal_native_exit_zero', 'native_absence_verified', 'deciding_hosts_quiescent',
     'input_authority_revoked')
-RECEIPT_AMOUNTS = ('reported_usd', 'spent_usd')
-RECEIPT_UNPRICED = ('unpriced_requests',)
-USD_TEXT = re.compile(r'(0|[1-9][0-9]*)(\.[0-9]+)?')
-
-
 def receipt_accounting(value: object) -> dict | None:
-    """Read complete receipt accounting without rounding or substituting budget bounds for cost."""
-    if not isinstance(value, dict) or value.get('spend_complete') is not True:
+    if not isinstance(value, dict) or not is_canonical_usd(value.get('reported_usd')):
         return None
-    amounts = {key: value.get(key) for key in RECEIPT_AMOUNTS}
-    unpriced = {key: value.get(key) for key in RECEIPT_UNPRICED}
-    if any(not isinstance(text, str) or not USD_TEXT.fullmatch(text) for text in amounts.values()):
+    observed, unreported, complete = (value.get(key) for key in ('observed_attempts', 'unreported_attempts', 'complete'))
+    if type(observed) is not int or type(unreported) is not int or not 0 <= unreported <= observed or type(complete) is not bool:
         return None
-    if any(type(count) is not int or count < 0 for count in unpriced.values()):
-        return None
-    reported, counted = map(Decimal, amounts.values())
-    if counted != reported:
-        return None
-    return {**amounts, **unpriced}
+    return dict(reported_usd=value['reported_usd'], observed_attempts=observed,
+                unreported_attempts=unreported, complete=complete)
 
 
 def custodian_receipt(info: RunInfo) -> dict | None:
-    """Current-format ending facts from the package belonging to this evaluation store."""
-    commit = info.facts.get('source_commit')
-    if info.run_dir is None or not isinstance(commit, str) or not commit:
+    """Project the receipt bound by the durable terminal and frozen package."""
+    from harness.evaluation.core.sources import read_terminal
+
+    if info.run_dir is None:
         return None
     try:
         manifest = read_manifest(info.run_dir)
-        if (manifest.get('session'), manifest.get('source_commit')) != (info.session, commit):
+        if manifest.get('session') != info.session:
             return None
-        state, _, data = read_rooted(info.run_dir, 'receipt.json')
-        receipt = loads(data) if state == 'available' else None
+        terminal, receipt = read_terminal(info.run_dir, manifest)
     except (OSError, EvaluationError):
         return None
-    if not isinstance(receipt, dict) or (receipt.get('schema'), receipt.get('session'), receipt.get('source_commit')) != (
-            RECEIPT_SCHEMA, info.session, commit):
+    if terminal is None:
         return None
-    disposition = receipt.get('outcome')
-    return dict(outcome=disposition if disposition in RECEIPT_OUTCOMES else None,
-        accounting=receipt_accounting(receipt.get('accounting')),
-        **{key: receipt[key] if type(receipt.get(key)) is bool else None for key in RECEIPT_FLAGS})
+    receipt = receipt or {}
+    custody = receipt.get('custody')
+    custody = custody if isinstance(custody, dict) else {}
+    return dict(outcome=terminal['outcome'], reason=terminal['reason'], pause_requested=terminal['pause_requested'],
+                accounting=receipt_accounting(receipt.get('spend')),
+                **{key: custody[key] if type(custody.get(key)) is bool else None for key in RECEIPT_FLAGS})
 
 
 def headline(info: RunInfo) -> dict:
@@ -251,7 +240,9 @@ def summary(catalog: Catalog, info: RunInfo, connection: sqlite3.Connection, liv
         started_wall=started, routine_findings=dict(context_eviction=routine), outcome=outcome(info), decisions=info.decisions, dollars=info.dollars, versions=versions(info), live=live,
         evaluator=evaluator, evaluator_freshness=None if evaluator is None else {
             key: evaluator.get(key) for key in ('running', 'passes', 'last_seq', 'last_pass_wall', 'error', 'finished')},
-        latest_step_seq=connection.execute('SELECT MAX(seq) FROM steps').fetchone()[0], custodian_receipt=custodian_receipt(info),
+        latest_step_seq=connection.execute('SELECT MAX(seq) FROM steps').fetchone()[0],
+        settled_through=info.meta.get('settled_through'), finish_up=info.meta.get('finish_up'),
+        custodian_receipt=custodian_receipt(info),
         pause=pause.conditions(connection, info.facts, time.time() if now is None else now) if live else None,
         game_state=game_state(connection, validation), findings=findings(connection), ladder=ladder,
         metrics=[metric_json(row, validation) for _, row in sorted(info.metrics.items())],
@@ -260,13 +251,90 @@ def summary(catalog: Catalog, info: RunInfo, connection: sqlite3.Connection, liv
 
 # Steps, frames --------------------------------------------------------------------------------------
 
-def steps(connection: sqlite3.Connection, after: int, limit: int) -> dict:
-    rows = connection.execute("SELECT s.seq, s.decision, s.wall, s.kind, s.mode, s.game_time, s.source_id, s.frame_changed, "
-        "s.dollars, r.value FROM steps s LEFT JOIN readings r ON r.seq=s.seq AND r.reader='core.input' "
-        "WHERE s.seq > ? ORDER BY s.seq LIMIT ?", (after, limit + 1)).fetchall()
-    items = [dict(seq=a, decision=b, wall=c, kind=d, mode=e, game_time=f, source_id=g,
-        frame_changed=None if h is None else bool(h), dollars=i, keys=loads(j) or []) for a, b, c, d, e, f, g, h, i, j in rows]
-    return page(items, limit, lambda item: item['seq'])
+STEP_COLUMNS = ("s.seq, s.decision, s.wall, s.kind, s.mode, s.game_time, s.source_id, s.frame_changed, s.dollars, "
+                "s.frame_state, r.value FROM steps s LEFT JOIN readings r ON r.seq=s.seq AND r.reader='core.input'")
+
+
+def _step(row) -> dict:
+    seq, decision, wall, kind, mode, game_time, source_id, changed, dollars, state, keys = row
+    return dict(seq=seq, decision=decision, wall=wall, kind=kind, mode=mode, game_time=game_time, source_id=source_id,
+        frame_changed=None if changed is None else bool(changed), dollars=dollars,
+        frame_availability=None if source_id is None else state, keys=loads(keys) or [])
+
+
+@contextmanager
+def read_snapshot(connection: sqlite3.Connection):
+    """Every read inside one SQLite read transaction, so they see one committed state of the record: a live pass that
+    commits steps or an eviction amendment between two of them is seen by all of them or by none."""
+    if connection.in_transaction:
+        yield
+        return
+    connection.execute('BEGIN')
+    try:
+        yield
+    finally:
+        connection.execute('ROLLBACK')
+
+
+def _extent(connection: sqlite3.Connection) -> dict:
+    """The record's `step_extent` metadata, kept by each pass that appends steps: no count of the steps table."""
+    row = connection.execute("SELECT value FROM metadata WHERE key='step_extent'").fetchone()
+    return EMPTY_EXTENT if row is None else loads(row[0])
+
+
+def steps(connection: sqlite3.Connection, after: int, limit: int, before: int | None = None) -> dict:
+    """One page of steps by sequence: after `after` (ascending), or the `limit` steps just before `before`. Each step
+    states its frame's availability (`retained`, `evicted` or `missing`; null without a frame). The page carries the
+    record's extent (`first_seq`, `last_seq`, `total`), the `previous` cursor of the page before it (a `before` value),
+    and `amended_through`, from which `frame_amendments` reports later evictions of steps already read. The rows, the
+    extent and `amended_through` are read from one snapshot of the record, so no eviction between them is missed."""
+    with read_snapshot(connection):
+        extent = _extent(connection)
+        first, last = extent['first_seq'], extent['last_seq']
+        if before is None:
+            rows = connection.execute(f'SELECT {STEP_COLUMNS} WHERE s.seq > ? ORDER BY s.seq LIMIT ?', (after, limit + 1)).fetchall()
+            result = page([_step(row) for row in rows], limit, lambda item: item['seq'])
+        else:
+            rows = connection.execute(f'SELECT {STEP_COLUMNS} WHERE s.seq < ? ORDER BY s.seq DESC LIMIT ?',
+                                      (before, limit)).fetchall()[::-1]
+            items = [_step(row) for row in rows]
+            result = dict(items=items, next=items[-1]['seq'] if items and items[-1]['seq'] != last else None, limit=limit)
+        items = result['items']
+        return dict(result, first_seq=first, last_seq=last, total=extent['total'],
+                    previous=items[0]['seq'] if items and items[0]['seq'] != first else None,
+                    amended_through=_amended_through(connection))
+
+
+def seq_of_source(connection: sqlite3.Connection, source_id: str) -> int:
+    if not SOURCE_ID.fullmatch(source_id):
+        raise ViewError(400, 'bad_source_id')
+    row = connection.execute('SELECT MIN(seq) FROM steps WHERE source_id=?', (source_id,)).fetchone()
+    if row[0] is None:
+        raise ViewError(404, 'unknown_frame', source_id)
+    return row[0]
+
+
+def _amended_through(connection: sqlite3.Connection) -> int:
+    row = connection.execute("SELECT value FROM metadata WHERE key='frame_amended_through'").fetchone()
+    return 0 if row is None else int(loads(row[0]))
+
+
+def frame_amendments(connection: sqlite3.Connection, after: int, limit: int) -> dict:
+    """Steps whose frame availability an `evict_source` change amended after amendment `after`, oldest first; a
+    page already holding those steps replaces their availability, so a frame evicted after it was loaded is shown
+    as evicted rather than as a broken image. The page, its `next` cursor and `amended_through` are read from one
+    snapshot of the record, so an amendment committed while the page is read is in all of them or in none."""
+    with read_snapshot(connection):
+        amended_through = _amended_through(connection)
+        # A page ends on a whole amendment, so the `next` cursor (an amendment number) never splits one.
+        cut = connection.execute('SELECT frame_amended FROM steps WHERE frame_amended > ? ORDER BY frame_amended '
+                                 'LIMIT 1 OFFSET ?', (after, limit - 1)).fetchone()
+        through = amended_through if cut is None else cut[0]
+        rows = connection.execute('SELECT frame_amended, seq, source_id, frame_state FROM steps WHERE frame_amended > ? '
+                                  'AND frame_amended <= ? ORDER BY frame_amended, seq', (after, through)).fetchall()
+        items = [dict(amended=a, seq=b, source_id=c, frame_availability=d) for a, b, c, d in rows]
+        more = connection.execute('SELECT 1 FROM steps WHERE frame_amended > ? LIMIT 1', (through,)).fetchone() is not None
+        return dict(items=items, limit=limit, amended_through=amended_through, next=through if more else None)
 
 
 _verified_frames: OrderedDict[tuple, str | None] = OrderedDict()
@@ -286,7 +354,8 @@ def frame_digest(connection: sqlite3.Connection, source_id: str) -> str:
 def checked_frame(run_dir: Path, source_id: str, digest: str) -> bytes:
     state, snapshot, data = read_rooted(run_dir, 'sources', f'{source_id}.png')
     if state != 'available':
-        raise ViewError(404, 'frame_unavailable', source_id)
+        from .frame import frame_absence
+        raise ViewError(404, frame_absence(run_dir, source_id), source_id)
     if snapshot['sha256'] != digest:
         raise ViewError(409, 'frame_digest_mismatch', source_id)
     if len(data) > MAX_RESPONSE_BYTES:
@@ -313,7 +382,8 @@ def frame_available(catalog: Catalog, info: RunInfo, connection: sqlite3.Connect
     parts = ('sources', f'{source_id}.png')
     status = rooted_status(run_dir, *parts)
     if status is None or not stat.S_ISREG(status.st_mode):
-        return 'frame_unavailable'
+        from .frame import frame_absence
+        return frame_absence(run_dir, source_id)
     stamp = _frame_stamp(status)
     key = (run_dir, source_id, stamp, digest)
     with _frame_lock:

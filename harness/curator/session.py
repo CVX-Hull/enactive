@@ -54,7 +54,6 @@ class SessionConfig:
     tools: tuple[Path, ...] = ()
     grooming_brief: Path | None = None
     limits: sandbox.Limits = field(default_factory=lambda: sandbox.Limits(wall_seconds=600))
-    proxy: object | None = None  # a started harness.curator.proxy.ModelProxy, or None for scripted hosts
     proxy_port: int | None = None
     extra_env: dict[str, str] = field(default_factory=dict)
     host: dict = field(default_factory=dict)  # recorded identity: name, version, model
@@ -298,11 +297,12 @@ def _stage_workbench(workspace: Path) -> None:
     (curator / '__init__.py').write_text('')
     for name in ('check.py', 'validate.py', 'hygiene.py', 'search.py', 'temporal.py'):
         shutil.copyfile(Path(__file__).with_name(name), curator / name)
-    shutil.copyfile(Path(__file__).resolve().parents[1] / 'jsonio.py', harness / 'jsonio.py')
+    for name in ('jsonio.py', 'watch_terminal.py', 'finish_up.py'):  # `check` validates sighting order with the shared module
+        shutil.copyfile(Path(__file__).resolve().parents[1] / name, harness / name)
     schemas = workbench / 'schemas'
     schemas.mkdir()
     for name in ('curator-submission.schema.json', 'curator-fact.schema.json'):
-        shutil.copyfile(Path(__file__).resolve().parents[2] / 'schemas' / name, schemas / name)
+        shutil.copyfile(check._SCHEMA_DIR / name, schemas / name)
 
 
 def run_session(repo: Repository, trace_sessions: list[Path], config: SessionConfig, *, window: Window = FULL,
@@ -382,7 +382,7 @@ def _run(repo: Repository, trace_sessions: list[Path], config: SessionConfig, pr
             coverage = last['coverage']
         else:
             coverage = window_coverage(window, [p.name for p in trace_sessions], trace_manifest)
-        window_frames = positions(workspace/'trace', trace_manifest, provenance['frames'])
+        window_frames = positions(workspace/'trace', trace_manifest, provenance['frames'], reservations)
         labels = window_frames.sessions
         context = dict(base_version=version, session_id=session_id, reserved_ids=sorted(reserved_ids),
                        reserved_state_keys=sorted(reserved_state_keys),
@@ -442,8 +442,7 @@ def _run(repo: Repository, trace_sessions: list[Path], config: SessionConfig, pr
             pinned=dict(knowledge_version=version, trace_manifest_sha256=_sha(workspace/'trace'/'manifest.json'),
                         brief_sha256=_sha(workspace/'brief.md'), host=config.host),
             budgets=dict(wall_seconds=config.limits.wall_seconds, memory_bytes=config.limits.memory_bytes,
-                         disk_bytes=config.limits.disk_bytes,
-                         cap_usd=str(getattr(config.proxy, 'cap', None)) if config.proxy else None),
+                         disk_bytes=config.limits.disk_bytes),
             lifecycle=dict(state='active', started_wall=time.time()),
             provenance=dict(repository=str(repo.path)), retention=dict(policy='session record kept; workspace deleted'))
         if session_kind == 'hygiene':
@@ -460,7 +459,7 @@ def _run(repo: Repository, trace_sessions: list[Path], config: SessionConfig, pr
         env['CURATOR_KNOWLEDGE_BACKING'] = str(backing)
         with (record_dir/'host-output.log').open('wb') as output:
             result = sandbox.run(list(config.argv), layout, proxy_port=config.proxy_port,
-                                 token=getattr(config.proxy, 'token', None), limits=config.limits,
+                                 limits=config.limits,
                                  extra_env=env, stdout=output, stderr=output)
     except KeyboardInterrupt as interrupt:
         # sandbox.run's finally has attempted owned process cleanup. Without its Result, exit and

@@ -1,12 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "run-metrics/1: evaluator headline metrics for one session in data/evaluation/run-metrics.jsonl",
+  "title": "run-metrics/2: evaluator headline metrics for one session in data/evaluation/run-metrics.jsonl",
   "description": "A tracked snapshot of an evaluation-record/1 store's headline metrics, keyed by session and evaluator core and binding versions, so the generated run tables can be regenerated from a clone. Metric values are copied verbatim from the record.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema", "session", "run", "core_version", "binding_id", "binding_version", "arm", "start", "decisions", "metrics"],
   "properties": {
-    "schema": {"const": "run-metrics/1"},
+    "schema": {"const": "run-metrics/2"},
     "session": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
     "run": {"type": "string", "minLength": 1},
     "core_version": {"type": "integer", "minimum": 1},

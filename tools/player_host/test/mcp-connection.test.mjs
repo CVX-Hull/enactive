@@ -30,7 +30,7 @@ async function fixtureWorkspace(t) {
   return workspace;
 }
 function productionMcp(workspace, enabled_tools, actorId) {
-  return {command:resolve(python),args:[fileURLToPath(new URL('./delivery-mcp.py',import.meta.url)), join(productionRoot,'tests/fixtures/delivered-knowledge-5/valid/empty.json'),'--stdio','--workspace',workspace,...(actorId ? ['--actor-id',actorId] : [])],
+  return {command:resolve(python),args:[fileURLToPath(new URL('./delivery-mcp.py',import.meta.url)), '-','--stdio','--workspace',workspace,...(actorId ? ['--actor-id',actorId] : [])],
     cwd:productionRoot,enabled:true,enabled_tools,startup_timeout_sec:5,tool_timeout_sec:2};
 }
 test('real production MCP discovery forwards all exact current actor-only tool schemas', async t=>{
@@ -43,9 +43,8 @@ test('real production MCP discovery forwards all exact current actor-only tool s
   assert.equal(chosen.length,10);
   assert.ok(chosen.includes('player_hint'));
   assert.ok(chosen.every(name=>!name.startsWith('player_memory_')&&!name.startsWith('player_program_')));
-  const result=await runHost({knowledge:emptyKnowledge(),finishReserveUsd:'0',session:'2'.repeat(32),actorId:'3'.repeat(32),pendingControlId:null,control:new PassThrough(),configuration:route(),mcpConfig:productionMcp(workspace,chosen),
+  const result=await runHost({knowledge:emptyKnowledge(),session:'2'.repeat(32),actorId:'actor-1',pendingControlId:null,control:new PassThrough(),configuration:route(),mcpConfig:productionMcp(workspace,chosen),
     context:'Frozen current player guide',prompt:'Do not call tools.',model:model.id,effort:'off',
-    timeoutSeconds:10,env:{OFFLINE_TEST_KEY:'fixture-key'},
     fetch:async(_url,init)=>{bodies.push(init.body);payloads.push(JSON.parse(init.body));return reply();},onEvent:e=>events.push(e)});
   assert.equal(result.ok,true);
   assertRequestMetadata(events,bodies);
@@ -67,10 +66,6 @@ test('transport onError latches immediately before any pending-call rejection',a
   const {result,calls,payloads}=await scenario(t,[reply(null,[['mutate',{mode:'malformed',index:1}],['mutate',{mode:'ok',index:2}]]),reply()]);
   assert.equal(result.ok,false);assert.equal(result.reason,'mcp-transport-error');
   assert.deepEqual(calls.map(call=>call.index),[1]);assert.equal(payloads.length,1);
-});
-test('host deadline covers stalled MCP initialization and closes child',async t=>{
-  const {result,payloads}=await scenario(t,[reply()],{timeoutSeconds:1,fixtureStartupDelay:30});
-  assert.equal(result.ok,false);assert.equal(result.reason,'host-timeout');assert.equal(payloads.length,0);
 });
 test('the lifecycle MCP fixture publishes identity and consumes the startup delay before importing MCP',async t=>{
   // R-REGRESSION: inspect the import boundary directly so CI scheduling
@@ -109,10 +104,9 @@ test('missing allowlisted tool fails before provider call and closes child',asyn
 test('production MCP preserves actual source JSON and PNG through Pi while event images are references',async t=>{
   const workspace=await fixtureWorkspace(t);
   const payloads=[],bodies=[],events=[];
-  const result=await runHost({knowledge:emptyKnowledge(),finishReserveUsd:'0',session:'2'.repeat(32),actorId:'3'.repeat(32),pendingControlId:null,control:new PassThrough(),configuration:route(),mcpConfig:productionMcp(workspace,['computer_observe','player_source']),
+  const result=await runHost({knowledge:emptyKnowledge(),session:'2'.repeat(32),actorId:'actor-1',pendingControlId:null,control:new PassThrough(),configuration:route(),mcpConfig:productionMcp(workspace,['computer_observe','player_source']),
     context:'Offline current pixel fixture',prompt:'Read actual source pixels.',model:model.id,
-    effort:'off',timeoutSeconds:10,env:{OFFLINE_TEST_KEY:'fixture-key'},
-    fetch:async(_url,init)=>{
+    effort:'off',fetch:async(_url,init)=>{
       bodies.push(init.body);payloads.push(JSON.parse(init.body));
       if(payloads.length===1)return reply(null,[['computer_observe',{}]]);
       if(payloads.length===2) {
@@ -127,12 +121,12 @@ test('production MCP preserves actual source JSON and PNG through Pi while event
   // The model reads the short result; the trace holds the full operation record beside it.
   const original=observed.result.structuredContent;
   assert.deepEqual(JSON.parse(observed.result.content[0].text),{schema:'player-computer-result/2',status:'completed',
-    source_id:original.source.source_id,width:4,height:4});
+    source_id:original.source.source_id,width:4,height:4,source_state:'retained'});
   const toolMessage=payloads[1].messages.find(message=>message.role==='tool');
   const sentText=typeof toolMessage.content==='string'?toolMessage.content:toolMessage.content.filter(part=>part.type==='text').map(part=>part.text).join('');
   assert.equal(sentText,observed.result.content[0].text);
   assert.ok(!sentText.includes('receipts')&&!sentText.includes('actor_id'));
-  assert.equal(original.schema,'player-computer-operation/1');assert.equal(original.status,'completed');
+  assert.equal(original.schema,'player-computer-operation/2');assert.equal(original.status,'completed');
   assert.ok(original.receipts.length>0&&original.receipts[0].schema==='computer-receipt/2');
   assert.equal(original.source.schema,'computer-source/1');
   assert.equal(original.source.width,4);assert.equal(original.source.height,4);
@@ -152,10 +146,9 @@ test('production MCP preserves actual source JSON and PNG through Pi while event
 test('production MCP sealed handoff settles after earlier ordinary tool without followup inference or dispatch',async t=>{
   const workspace=await fixtureWorkspace(t);
   const payloads=[],bodies=[],events=[];
-  const result=await runHost({knowledge:emptyKnowledge(),finishReserveUsd:'0',session:'a'.repeat(32),actorId:'3'.repeat(32),pendingControlId:null,control:new PassThrough(),configuration:route(),mcpConfig:productionMcp(workspace,['computer_observe','player_handoff'],'3'.repeat(32)),
+  const result=await runHost({knowledge:emptyKnowledge(),session:'a'.repeat(32),actorId:'actor-1',pendingControlId:null,control:new PassThrough(),configuration:route(),mcpConfig:productionMcp(workspace,['computer_observe','player_handoff']),
     context:'Offline current actor handoff fixture',prompt:'Retain unfinished context and hand off.',
-    model:model.id,effort:'off',timeoutSeconds:10,env:{OFFLINE_TEST_KEY:'fixture-key'},
-    fetch:async(_url,init)=>{
+    model:model.id,effort:'off',fetch:async(_url,init)=>{
       bodies.push(init.body);payloads.push(JSON.parse(init.body));
       return reply(null,[['computer_observe',{}],['player_handoff',{summary:'synthetic unfinished work'}],['computer_observe',{}]]);
     },onEvent:e=>events.push(e)});
@@ -165,7 +158,7 @@ test('production MCP sealed handoff settles after earlier ordinary tool without 
   const sealed=events.find(e=>e.type==='tool-result'&&e.tool==='player_handoff').result;
   assert.deepEqual(JSON.parse(sealed.content[0].text),{schema:'player-computer-result/2',status:'sealed'});
   const value=sealed.structuredContent;
-  assert.equal(value.schema,'player-computer-operation/1');assert.equal(value.status,'sealed');
+  assert.equal(value.schema,'player-computer-operation/2');assert.equal(value.status,'sealed');
   assert.equal(value.handoff.schema,'player-handoff/1');assert.equal(value.handoff.grants_authority,false);
   const event=events.find(e=>e.type==='handoff');
   assert.equal(event.handoff_id,value.operation_id);assert.equal(event.session,value.session);
@@ -178,10 +171,9 @@ test('production MCP sealed handoff settles after earlier ordinary tool without 
 test('production MCP foreign actor handoff cannot settle or dispatch later input',async t=>{
   const workspace=await fixtureWorkspace(t);
   const events=[];
-  const result=await runHost({knowledge:emptyKnowledge(),finishReserveUsd:'0',session:'a'.repeat(32),actorId:'2'.repeat(32),pendingControlId:null,control:new PassThrough(),configuration:route(),
-    mcpConfig:productionMcp(workspace,['computer_observe','player_handoff'],'3'.repeat(32)),context:'Offline foreign actor fixture',
-    prompt:'Retain unfinished context.',model:model.id,effort:'off',timeoutSeconds:10,env:{OFFLINE_TEST_KEY:'fixture-key'},
-    fetch:async()=>reply(null,[['player_handoff',{summary:'Foreign actor'}],['computer_observe',{}]]),onEvent:event=>events.push(event)});
+  const result=await runHost({knowledge:emptyKnowledge(),session:'a'.repeat(32),actorId:'actor-2',pendingControlId:null,control:new PassThrough(),configuration:route(),
+    mcpConfig:productionMcp(workspace,['computer_observe','player_handoff']),context:'Offline foreign actor fixture',
+    prompt:'Retain unfinished context.',model:model.id,effort:'off',fetch:async()=>reply(null,[['player_handoff',{summary:'Foreign actor'}],['computer_observe',{}]]),onEvent:event=>events.push(event)});
   assert.equal(result.ok,false);assert.equal(result.reason,'invalid-handoff-receipt');assert.equal(result.requests,1);
   assert.deepEqual(events.filter(event=>event.type==='tool-start').map(event=>event.tool),['player_handoff']);
   assert.equal(events.filter(event=>event.type==='handoff').length,0);
@@ -195,10 +187,9 @@ test('fixture workspace is removed after a terminated MCP child',async t=>{
     workspace=await fixtureWorkspace(child);
     let childPid;
     const result=await runHost({knowledge:emptyKnowledge(),
-      finishReserveUsd:'0',session:'2'.repeat(32),actorId:'3'.repeat(32),pendingControlId:null,control:new PassThrough(),
+      session:'2'.repeat(32),actorId:'actor-1',pendingControlId:null,control:new PassThrough(),
       configuration:route(),mcpConfig:productionMcp(workspace,['computer_observe']),context:'Fixture',prompt:'Observe.',
-      model:model.id,effort:'off',timeoutSeconds:10,env:{OFFLINE_TEST_KEY:'fixture-key'},
-      fetch:async()=>reply(null,[['computer_observe',{}]]),
+      model:model.id,effort:'off',fetch:async()=>reply(null,[['computer_observe',{}]]),
       onEvent:event=>{if(event.type==='mcp-connected') {childPid=event.child_pid;process.kill(childPid,'SIGKILL');}}});
     assert.equal(result.ok,false);
     assert.ok(childPid);
@@ -214,8 +205,8 @@ test('delivery fixture removes its nested workspace on success and failure',asyn
   const {result}=await deliveryScenario(directory);
   assert.equal(result.ok,true);
   await check();
-  await rm(join(directory,'actors','001','host.jsonl'));
-  await mkdir(join(directory,'actors','001','host.jsonl'));
+  await rm(join(directory,'actors','actor-1','host.jsonl'));
+  await mkdir(join(directory,'actors','actor-1','host.jsonl'));
   await assert.rejects(deliveryScenario(directory),{code:'EISDIR'});
   await check();
 });

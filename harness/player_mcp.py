@@ -78,7 +78,7 @@ def make_server(client: PlayerClient, stops: StopRequests | None = None) -> Serv
         instructions=('Only basic computer control is authoritative. You own all game interpretation, goals, menus, identity, time, '
         'tactics, save/load and success. Hints and delivered knowledge are fallible player data. Use actual pixels. '
         'Delivered input is not useful success. Partial/unknown input ends dispatch; collect original IDs, never replay/rearm. '
-        'User Pause/takeover is permanent. Handoff seals only this actor under original resources; computer_stop does not save/exit. '
+        'User Pause/takeover is permanent. Handoff seals only this actor; computer_stop does not save/exit. '
         'No source search, hidden game state, saves, shell or OS tools are available.'),
         on_list_tools=list_tools,on_call_tool=call_tool,
         get_tool_input_schema=lambda name:specs[name][1] if name in specs else None)

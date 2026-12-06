@@ -11,6 +11,7 @@ import uuid
 
 from harness.application import Application
 from harness.computer.launch import OwnedTarget
+from harness.computer.protocol import ControlError
 from harness.computer.runtime import ComputerRuntime
 from harness.player.journal import Journal
 from tests.computer_native_check import arguments,exclusion,records
@@ -21,14 +22,14 @@ def check(options):
     session=uuid.uuid4().hex
     target=dict(argv=[str(options.fixture),str(options.output/'events.jsonl'),'--hidden','--exit-after-ms','20000'],
         cwd=str(options.output),env=dict(DYLD_FRAMEWORK_PATH=str(options.resources),DYLD_LIBRARY_PATH=str(options.resources)))
-    owner=OwnedTarget(options.output,session,target,options.library,options.output/'shared.lock',time.monotonic()+25)
+    owner=OwnedTarget(options.output,session,target,options.library,options.output/'shared.lock')
     runtime=memory=None;report=dict(passed=False,scope=__doc__)
     try:
         owner.reserve();channel=owner.start()
-        runtime=ComputerRuntime(options.output,session,channel,owner.process,owner.deadline,
-            dict(max_inputs=30,max_requests=60,max_frames=60,max_bytes=2**31))
+        runtime=ComputerRuntime(options.output,session,channel,owner.process)
         memory=Journal(options.output/'player.sqlite3')
         app=Application(runtime,memory,options.output/'contexts',knowledge=Path(__file__).with_name('fixtures')/'empty-delivered-knowledge.json');actor=runtime.add_actor()
+        assert actor['actor_id'] == 'actor-1'
         owner.wait_target();exclusion(owner.shared_lock,True)
         def call(tool,args):return app.call(actor['token'],tool,dict(intent='Check the fixture through '+tool,**args),uuid.uuid4().hex)[0]
         end=time.monotonic()+3
@@ -43,13 +44,26 @@ def check(options):
         moved=call('computer_input',dict(actions=[dict(type='key',key='RIGHT',modifiers=[])]))
         assert moved['status']=='completed' and moved['source']['source_id']!=source['source_id']
         assert any(row.get('key')==1073741903 and row.get('type')==768 for row in records(options.output/'events.jsonl'))
+        retired = actor
+        sealed = runtime.seal_actor(actor['actor_id'], uuid.uuid4().hex, uuid.uuid4().hex, 'd' * 64)
+        runtime.confirm_quiescent(actor['actor_id'], sealed['operation_id'], host_quiescent=True)
+        actor = runtime.add_actor()
+        assert actor['actor_id'] == 'actor-2'
+        try:
+            runtime.authorize(retired['token'], write=True)
+        except ControlError:
+            assert runtime.authorize(retired['token']) == retired['actor_id']
+        else:
+            raise AssertionError('Retired actor still has writer authority')
+        assert runtime.result(retired['actor_id'], moved['operation_id'])[0]['seq'] == moved['seq']
         ending=call('computer_input',dict(actions=[dict(type='key',key='ESC',modifiers=[])]))
+        assert ending['seq'] > sealed['seq'] > moved['seq']
         owner.process.wait(timeout=5)
         report.update(passed=True,initial_source=source,initial_png_sha256=hashlib.sha256(png).hexdigest(),
-            hint=hint,direct_operation=moved,ending_operation=ending)
+            hint=hint,direct_operation=moved,handoff=sealed,ending_operation=ending)
     finally:
         report['cleanup']=owner.close()
-        if runtime is not None:runtime.store.close()
+        if runtime is not None:report['store_seal'] = runtime.close()
         if memory is not None:memory.close()
         (options.output/'check.json').write_text(json.dumps(report,indent=2)+'\n')
     assert report['cleanup']['native_absence_verified'] and report['cleanup']['normal_native_exit_zero'],report['cleanup']

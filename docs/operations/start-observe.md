@@ -40,7 +40,7 @@ for the control path and its limits.
 outside supervision, and stops it with the other children. It shows the evaluator's
 interpretation of the live run and of archived runs when you pass
 `--runs DIR` to supervision, each reading labelled with its source and confidence
-([contract](../contracts/spectator-view.md#spectator-view-api-spectator-view7)). Its
+([contract](../contracts/spectator-view.md#spectator-view-api-spectator-view8)). Its
 displays inform you and gate nothing; the Pause conditions it computes are advice.
 
 After the supervisor exits, open completed runs through the
@@ -55,7 +55,7 @@ For additional recorded curator sources, repeat `--curator-drafts LABEL=DIR`,
 `--curator-results LABEL=FILE` or `--curator-sessions LABEL=FILE` on the supervisor
 command. Labels select tracked draft metadata, result journals or snapshots, and
 terminal `close-out.json` receipts. See the
-[source routes](../contracts/spectator-view.md#spectator-view-api-spectator-view7).
+[source routes](../contracts/spectator-view.md#spectator-view-api-spectator-view8).
 
 If the page says **viewer unavailable**, the run, the frame and
 Pause are unaffected. Read the run directory's `viewer-stderr.txt` for the cause. The
@@ -110,7 +110,7 @@ Use **Memory** for knowledge, **Curator** for runner progress and Sleep consolid
 **Diagnostics** for spend and request telemetry.
 
 To include a closed Wake range's Sleep consolidation summary, add `--sleep-consolidation FILE`
-with its `sleep-summary.json` (`sleep-consolidation/1`). It is shown only for runs listed in
+with its `sleep-summary.json` (`sleep-consolidation/2`). It is shown only for runs listed in
 that receipt's closed `wake_range.sessions`; without it **Diagnostics** says Sleep consolidation
 is recorded outside the admission and marks the combined figure partial. Retired
 `curator-boundary-grooming/2` receipts are rejected as `unsupported`. Name the package directory itself, not a symlink to it: the viewer

@@ -7,14 +7,14 @@ import pytest
 
 from tools.knowledge_export import _validate_delivery, draw, empty, export, main, units
 
-DELIVERY_FIXTURES = Path(__file__).parent / 'fixtures' / 'delivered-knowledge-5'
+DELIVERY_FIXTURES = Path(__file__).parent / 'fixtures' / 'delivered-knowledge-6'
 
 
 def test_exporter_rejects_every_invalid_delivery_fixture():
     from tools.knowledge_export import filter_delivery
 
     fixtures = sorted((DELIVERY_FIXTURES / 'invalid').glob('*.json'))
-    assert len(fixtures) == 44
+    assert len(fixtures) == 45
     _, selection = draw(empty(), None)
     for path in fixtures:
         document = json.loads(path.read_bytes())
@@ -70,7 +70,7 @@ REPOSITORY = 'd' * 40
 def delivered_fixture(fact_ids, articles=None):
     value = dict(empty(), version='v8', commit=COMMIT, repository_id=REPOSITORY,
                  coverage=dict(schema='curator-coverage/2', session='s01', actor=None, last_step=5))
-    position = dict(session='s01', actor='001', step=3, order=[1, '001', 3])
+    position = dict(session='s01', actor='actor-1', step=3, order=[1, 1, 3])
     fields = dict(scope={'game': 'example'}, tags=[], branch_relation=None, lifecycle_state='active',
                   unverified_branch=False, needs_review=False, stale_citations=[],
                   shadowed_by=[], contradicted_by=[])
@@ -146,7 +146,7 @@ def test_empty_is_the_same_required_file_shape_and_old_formats_are_refused(tmp_p
     with pytest.raises(FileExistsError):export(tmp_path,empty())
     path=tmp_path/'old.json';path.write_text(json.dumps(dict(empty(),schema='delivered-knowledge/0')))
     with pytest.raises(ValueError):read_delivery(path)
-    with pytest.raises(ValueError, match='expected delivered-knowledge/5'):
+    with pytest.raises(ValueError, match='expected delivered-knowledge/6'):
         draw(dict(empty(), schema='delivered-knowledge/4'), None)
 
 
@@ -234,7 +234,7 @@ def test_the_reader_accepts_coverage_with_an_actor_and_no_step():
 def test_published_export_refuses_old_or_invalid_records_even_if_retired(tmp_path, monkeypatch, fields):
     from harness.curator.knowledge import KnowledgeError, Repository
     from tools.knowledge_export import published
-    record = dict(schema='curator-fact/7', record='fact', scope={'game': 'game'}, retired={})
+    record = dict(schema='curator-fact/8', record='fact', scope={'game': 'game'}, retired={})
     monkeypatch.setattr(Repository, 'records', lambda self, version: [record | fields])
     with pytest.raises(KnowledgeError, match='invalid record'):
         published(tmp_path/'game', 'v8')
@@ -541,7 +541,7 @@ def test_two_restores_cannot_readmit_a_discarded_publication_with_surviving_evid
 
     builder = SyntheticKnowledgeBuilder(tmp_path / 'repository')
     sid, run = session_hex(1), 'sealed-run'
-    builder.add_session(sid, run, world='pond', lineage='main', admission=1)
+    builder.add_session(sid, run, world='pond', lineage='main')
     origin = builder.add_frame(sid, 1, 1)
     end = builder.add_frame(sid, 2, 2)
     builder.commit_version(coverage_session=run, last_step=2)  # v1
@@ -600,14 +600,14 @@ def test_descendant_keeps_prefix_its_parent_abandons_after_the_fork(tmp_path):
     from tests.synthetic_knowledge_repo import SyntheticKnowledgeBuilder, position, session_hex
     builder = SyntheticKnowledgeBuilder(tmp_path/'repository')
     parent, child = session_hex(1), session_hex(2)
-    builder.add_session(parent, 'parent-session', world='world', lineage='parent', admission=1)
+    builder.add_session(parent, 'parent-session', world='world', lineage='parent')
     builder.add_frame(parent, 1, 5)
     builder.commit_version(coverage_session='parent-session', last_step=5)
     source = builder.add_frame(parent, 2, 10)
     builder.records.append(builder.make_fact(fact_id='branch-cache', statement_kind='state',
         text='The box is full.', citations=[source], tags=[], published_in='v2', session='curator-v2', bind_world=True))
     builder.commit_version(coverage_session='parent-session', last_step=10)
-    builder.add_session(child, 'child-session', world='world', lineage='child', admission=1,
+    builder.add_session(child, 'child-session', world='world', lineage='child',
         branch=dict(parent='parent', fork_at=position('parent-session', 12), fork_version='v2'))
     builder.add_frame(child, 1, 13, order_index=2)
     builder.commit_version(coverage_session='child-session', last_step=13)
@@ -626,10 +626,10 @@ def test_unknown_restore_flags_evidence_on_both_sides_of_a_known_fork(tmp_path):
     from tests.synthetic_knowledge_repo import SyntheticKnowledgeBuilder, position, session_hex
     builder = SyntheticKnowledgeBuilder(tmp_path/'repository')
     parent, child = session_hex(1), session_hex(2)
-    builder.add_session(parent, 'parent-session', world='world', lineage='parent', admission=1)
+    builder.add_session(parent, 'parent-session', world='world', lineage='parent')
     builder.add_frame(parent, 1, 5)
     builder.commit_version(coverage_session='parent-session', last_step=5)
-    builder.add_session(child, 'child-session', world='world', lineage='child', admission=1,
+    builder.add_session(child, 'child-session', world='world', lineage='child',
         branch=dict(parent='parent', fork_at=position('parent-session', 6), fork_version='v1'))
     before = builder.add_frame(child, 1, 10, order_index=2)
     builder.records.append(builder.make_fact(fact_id='before-restore', statement_kind='state',
@@ -652,14 +652,14 @@ def test_editorial_retirement_in_grooming_is_visible_on_its_admitted_lineage(tmp
     from tests.synthetic_knowledge_repo import SyntheticKnowledgeBuilder, position, session_hex
     builder = SyntheticKnowledgeBuilder(tmp_path/'repository')
     parent, child = session_hex(1), session_hex(2)
-    builder.add_session(parent, 'parent-session', world='world', lineage='parent', admission=1)
+    builder.add_session(parent, 'parent-session', world='world', lineage='parent')
     source = builder.add_frame(parent, 1, 5)
     builder.records.append(builder.make_fact(fact_id='cache', statement_kind='state', text='The box is full.',
         citations=[source], tags=[], published_in='v1', session='curator-v1', bind_world=True))
     builder.records.append(builder.make_article(slug='cache-guide', title='Cache guide', lead='Check the box.',
         body=[dict(text='The box is full.', facts=['cache'])], tags=[], published_in='v1', session='curator-v1'))
     builder.commit_version(coverage_session='parent-session', last_step=5)
-    builder.add_session(child, 'child-session', world='world', lineage='child', admission=1,
+    builder.add_session(child, 'child-session', world='world', lineage='child',
         branch=dict(parent='parent', fork_at=position('parent-session', 6), fork_version='v1'))
     builder.add_frame(child, 1, 7, order_index=2)
     builder.commit_version(coverage_session='child-session', last_step=7)
@@ -678,9 +678,9 @@ def test_editorial_retirement_requires_every_session_in_whole_admission_to_match
     from tests.synthetic_knowledge_repo import SyntheticKnowledgeBuilder, session_hex
     builder = SyntheticKnowledgeBuilder(tmp_path/'repository')
     first = session_hex(1)
-    builder.add_session(first, 'first-session', world='world', lineage='main', admission=1)
-    builder.add_session(session_hex(2), 'second-session', world='world', lineage='main', admission=2)
-    builder.add_session(session_hex(3), 'other-session', world='world', lineage='other', admission=1)
+    builder.add_session(first, 'first-session', world='world', lineage='main')
+    builder.add_session(session_hex(2), 'second-session', world='world', lineage='main')
+    builder.add_session(session_hex(3), 'other-session', world='world', lineage='other')
     builder.add_session(session_hex(4), 'unlabelled-session', world='world')
     source = builder.add_frame(first, 1, 5)
     builder.records.append(builder.make_fact(fact_id='cache', statement_kind='state', text='The box is full.',
@@ -705,7 +705,7 @@ def test_child_inherits_uncertainty_from_parent_restore_before_fork(tmp_path):
     from tests.synthetic_knowledge_repo import SyntheticKnowledgeBuilder, position, session_hex
     builder = SyntheticKnowledgeBuilder(tmp_path/'repository')
     parent, child = session_hex(1), session_hex(2)
-    builder.add_session(parent, 'parent-session', world='world', lineage='parent', admission=1)
+    builder.add_session(parent, 'parent-session', world='world', lineage='parent')
     source = builder.add_frame(parent, 1, 5)
     builder.records.append(builder.make_fact(fact_id='cache', statement_kind='state', text='The box is full.',
         citations=[source], published_in='v1', session='curator-v1', bind_world=True))
@@ -714,7 +714,7 @@ def test_child_inherits_uncertainty_from_parent_restore_before_fork(tmp_path):
         restored_at=position('parent-session', 10), restored_version='v1')
     builder.add_frame(parent, 2, 11)
     builder.commit_version(coverage_session='parent-session', last_step=11)
-    builder.add_session(child, 'child-session', world='world', lineage='child', admission=1,
+    builder.add_session(child, 'child-session', world='world', lineage='child',
         branch=dict(parent='parent', fork_at=position('parent-session', 12), fork_version='v2'))
     builder.add_frame(child, 1, 13, order_index=2)
     version = builder.commit_version(coverage_session='child-session', last_step=13)
@@ -729,7 +729,7 @@ def test_editorial_retirement_needs_positive_version_evidence_after_unknown_rest
     from tests.synthetic_knowledge_repo import SyntheticKnowledgeBuilder, position, session_hex
     builder = SyntheticKnowledgeBuilder(tmp_path/'repository')
     sid = session_hex(1)
-    builder.add_session(sid, 'main-session', world='world', lineage='main', admission=1)
+    builder.add_session(sid, 'main-session', world='world', lineage='main')
     source = builder.add_frame(sid, 1, 5)
     builder.records.append(builder.make_fact(fact_id='cache', statement_kind='state', text='The box is full.',
         citations=[source], published_in='v1', session='curator-v1', bind_world=True))
@@ -755,7 +755,7 @@ def test_article_history_keeps_applicable_citations_after_fact_restatement_or_en
     from tests.synthetic_knowledge_repo import SyntheticKnowledgeBuilder, session_hex
     builder = SyntheticKnowledgeBuilder(tmp_path/'repository')
     sid = session_hex(1)
-    builder.add_session(sid, 'main-session', world='world', lineage='main', admission=1)
+    builder.add_session(sid, 'main-session', world='world', lineage='main')
     source = builder.add_frame(sid, 1, 5)
     builder.records.append(builder.make_fact(fact_id='cache-old', statement_kind='state', state_key='key-cache',
         text='The box is full.', citations=[source], published_in='v1', session='curator-v1', bind_world=True))
@@ -799,7 +799,7 @@ def test_changed_clocks_anchor_display_mobile_frame_and_two_strength_depends_on(
     from tests.synthetic_knowledge_repo import SyntheticKnowledgeBuilder, position, session_hex
     builder = SyntheticKnowledgeBuilder(tmp_path / 'batch1-export')
     sid_main, sid_fork = session_hex(61), session_hex(62)
-    builder.add_session(sid_main, 'main-s1', world='world', lineage='main', admission=1)
+    builder.add_session(sid_main, 'main-s1', world='world', lineage='main')
     f1 = builder.add_frame(sid_main, 1, 10)
     f2_modal = builder.add_frame(sid_main, 2, 14)
     builder.add_clock(f1, 'Spring, day 61 8:00 AM')
@@ -822,7 +822,7 @@ def test_changed_clocks_anchor_display_mobile_frame_and_two_strength_depends_on(
     builder.commit_version(coverage_session='main-s1', last_step=14)
 
     # Fork before the RV moves.
-    builder.add_session(sid_fork, 'fork-s1', world='world', lineage='fork', admission=1,
+    builder.add_session(sid_fork, 'fork-s1', world='world', lineage='fork',
                         branch=dict(parent='main', fork_at=position('main-s1', 15), fork_version='v1'))
     ff1 = builder.add_frame(sid_fork, 1, 16, order_index=2)
     builder.commit_version(coverage_session='fork-s1', last_step=16)
@@ -873,7 +873,7 @@ def test_b2_anchor_display_never_leaks_across_lineages_retracted_or_withheld_fac
 
     builder = SyntheticKnowledgeBuilder(tmp_path / 'anchor_leak')
     sid_main, sid_fork = '1' * 32, '2' * 32
-    builder.add_session(sid_main, 'main-s1', world='world', lineage='main', admission=1)
+    builder.add_session(sid_main, 'main-s1', world='world', lineage='main')
     f1 = builder.add_frame(sid_main, 1, 10)
     # v1: main adds subjectless van reading + a retracted reading with a misleading subject.
     builder.records.append(builder.make_fact(
@@ -888,7 +888,7 @@ def test_b2_anchor_display_never_leaks_across_lineages_retracted_or_withheld_fac
     builder.commit_version(coverage_session='main-s1', last_step=10)
 
     # v2: fork branches at step 12; main retracts van-wrong and later changes van-parked -> van-burned (with subject).
-    builder.add_session(sid_fork, 'fork-s1', world='world', lineage='fork', admission=1,
+    builder.add_session(sid_fork, 'fork-s1', world='world', lineage='fork',
                         branch=dict(parent='main', fork_at=position('main-s1', 12), fork_version='v1'))
     f2 = builder.add_frame(sid_main, 2, 20)
     ff1 = builder.add_frame(sid_fork, 1, 15, order_index=2)
@@ -963,7 +963,7 @@ def test_wave2_full_and_seeded_delivery_match_frozen_goldens(tmp_path, monkeypat
 
     builder = SyntheticKnowledgeBuilder(tmp_path/'repository')
     sid = '1' * 32
-    builder.add_session(sid, 'golden-run', world='golden-world', lineage='golden-main', admission=1)
+    builder.add_session(sid, 'golden-run', world='golden-world', lineage='golden-main')
     frames = {step: builder.add_frame(sid, step, step) for step in (12, 15, 17, 20, 21, 23, 24, 25, 26, 27, 28, 30)}
 
     def make(identity, step, text, key=None):
@@ -1019,7 +1019,7 @@ def test_wave2_full_and_seeded_delivery_match_frozen_goldens(tmp_path, monkeypat
 
     root = Path(__file__).resolve().parents[1]
     validator = Draft202012Validator(json.loads((root/'schemas/delivered-knowledge.schema.json').read_bytes()))
-    golden = root/'tests/fixtures/delivered-knowledge-5/valid'
+    golden = root/'tests/fixtures/delivered-knowledge-6/valid'
     for document, name in [(full, 'wave2-full-delivery.json'), (seeded, 'wave2-seeded-withholding.json')]:
         expected = json.loads((golden/name).read_bytes())
         validator.validate(document)
@@ -1038,7 +1038,7 @@ def test_archive_body_source_and_anchor_disclosure_are_independent(tmp_path):
     builder = SyntheticKnowledgeBuilder(tmp_path/'repository')
     sid = 'a' * 32
     world, lineage = 'private-world', 'private-main'
-    builder.add_session(sid, 'private-run', world=world, lineage=lineage, admission=1)
+    builder.add_session(sid, 'private-run', world=world, lineage=lineage)
     origin, private_source, second, end, last = [builder.add_frame(sid, i, i) for i in range(1, 6)]
     builder.add_clock(origin, 'Day one')
     builder.add_clock(second, 'Day three')
@@ -1106,7 +1106,7 @@ def test_withholding_hides_conflicting_peer_and_history_in_both_projection_paths
 
     builder = SyntheticKnowledgeBuilder(tmp_path/'repository')
     sid = '3' * 32
-    builder.add_session(sid, 'recorded-run', world='land', lineage='main', admission=1)
+    builder.add_session(sid, 'recorded-run', world='land', lineage='main')
     frame = builder.add_frame(sid, 1, 1)
     last = builder.add_frame(sid, 2, 2)
 
@@ -1158,7 +1158,7 @@ def test_changed_restatement_changed_back_never_recovers_equivalence(tmp_path):
 
     builder = SyntheticKnowledgeBuilder(tmp_path/'repository')
     sid = '4' * 32
-    builder.add_session(sid, 'recorded-run', world='land', lineage='main', admission=1)
+    builder.add_session(sid, 'recorded-run', world='land', lineage='main')
     steps = {n: builder.add_frame(sid, n, n) for n in (1, 2, 3)}
 
     def reading(identity, amount, step):

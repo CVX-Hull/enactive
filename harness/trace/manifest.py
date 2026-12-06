@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-SCHEMA = 'trace-projection/3'
+SCHEMA = 'trace-projection/4'
 
 
 class ProjectionError(ValueError):

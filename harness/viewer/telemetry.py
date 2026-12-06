@@ -15,10 +15,11 @@ from bisect import bisect_right
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from decimal import Context, Decimal, InvalidOperation
+from decimal import Context, Decimal
 import io
 import json
 import math
+import os
 import re
 from pathlib import Path
 import sqlite3
@@ -31,12 +32,14 @@ from jsonschema import Draft202012Validator
 from harness.evaluation.core.host import HostFacts, ToolCall, host_facts
 from harness.evaluation.core.metrics import nearest_rank
 from harness.evaluation.core.records import EvaluationError
-from harness.evaluation.core.sources import (CURRENT_INPUTS, MANIFEST_SCHEMA, HOST_TELEMETRY, HostEvent,
-    attempt_purpose, background_requests, is_delivered_exposure, read_host, read_manifest)
+from harness.evaluation.core.sources import (CURRENT_INPUTS, MANIFEST_SCHEMA, MAX_JSON_FILE_BYTES, HOST_TELEMETRY, HostCursor, HostEvent,
+    attempt_purpose, background_requests, is_delivered_exposure, read_host_tail, read_manifest)
 from harness.jsonio import canonical, strict_loads
+from harness.money import format_usd, is_canonical_usd, parse_usd
+from harness.watch_terminal import actor_id_ordinal
 
 from .catalog import ID_LIMIT, LIST_LIMIT, RunInfo
-from .curator import read_file, read_rooted, rooted_entries, rooted_status
+from .curator import FILE, component, opened_directory, read_file, read_rooted, rooted_entries, rooted_status
 
 #: Sums are exact: no provider amount here approaches this many digits.
 EXACT = Context(prec=200)
@@ -45,15 +48,13 @@ ENDPOINT_LIMIT = 50
 TRIGGER_LIMIT = 10
 MAX_POINTS = 2000
 MAX_CUTS = 1000
-SLEEP_SCHEMA = 'sleep-consolidation/1'
+SLEEP_SCHEMA = 'sleep-consolidation/2'
 SLEEP_DISPOSITIONS = frozenset(('published', 'abstained', 'rejected', 'failed'))
-SLEEP_SETTLEMENT_STATES = frozenset(('settled', 'pending', 'not_charged', 'unsettled'))
 UNKNOWN_ENDPOINT = 'unknown'
 #: `context-cut` outcomes as the host writes them, and as the view names them.
 CUT_OUTCOMES = {'cut': 'applied', 'held-back': 'held_back', 'applied': 'applied'}
 CUT_RESULTS = ('target', 'best_effort', 'rescue')
 CUT_DETAIL_FIELDS = ('cut_result', 'cumulative_removed_turns', 'briefing_tokens', 'source_ids_count', 'uncovered_turns')
-RESERVE_AMOUNTS = ('spent_usd', 'spend_limit_usd', 'finish_reserve_usd', 'unpriced_bound_usd')
 TAIL_NOTICE_KINDS = ('context-capacity', 'host-timeout', 'spend-limit')
 
 
@@ -76,16 +77,11 @@ def model_id(value: object) -> str | None:
 
 
 def usd(value: object) -> Decimal | None:
-    """A finite, non-negative decimal written as text, as the host and the proxy write it."""
-    if not isinstance(value, str) or len(value) > 128:
+    """Canonical decimal USD, bounded before conversion."""
+    if not isinstance(value, str) or len(value) > 128 or not is_canonical_usd(value):
         return None
-    try:
-        amount = Decimal(value)
-    except InvalidOperation:
-        return None
-    if not (amount.is_finite() and amount >= 0 and abs(amount.adjusted()) < 60):
-        return None
-    return Decimal(0) if amount == 0 else amount
+    amount = parse_usd(value)
+    return amount if abs(amount.adjusted()) < 60 else None
 
 
 def usd_sum(amounts: Iterable[Decimal]) -> Decimal:
@@ -96,9 +92,7 @@ def usd_sum(amounts: Iterable[Decimal]) -> Decimal:
 
 
 def usd_text(amount: Decimal) -> str:
-    """Plain decimal digits without an exponent or trailing zeros (`0E-7` is `0`)."""
-    text = format(amount, 'f')
-    return text.rstrip('0').rstrip('.') if '.' in text else text
+    return format_usd(amount)
 
 
 @dataclass(frozen=True)
@@ -164,6 +158,8 @@ class HostProjection:
     latest_version: str | None = None
     prices_recorded: bool = False     # some response carries a provider cost field; an older trace has none
     endpoints_recorded: bool = False  # likewise for the answering endpoint's label
+    #: The Board's commit index, built once per projection (`working_state.board_index`); a Board page reads it.
+    board_index: Any = None
 
 
 def _tokens(usage: dict, key: str) -> int | None:
@@ -293,7 +289,7 @@ def delivery_fields(f, *, applied_requests, delivered, undelivered, logical_requ
 
     def entries(name, ids_field, prose_field):
         ids = f.get(ids_field)
-        if f.get('delivered_knowledge_schema') == 'delivered-knowledge/5' and f.get('kind') == 'briefing' and delta:
+        if f.get('delivered_knowledge_schema') == CURRENT_INPUTS[1] and f.get('kind') == 'briefing' and delta:
             return len(briefing_rows(delta, ids if name == 'leads' else f.get('article_ids'), name))
         if world_rows and isinstance(ids, list):
             # Membership includes ID-only pins. Filed facts have no entry in index_ids.
@@ -398,10 +394,11 @@ def working_state_event(kind, f):
     common = dict(event=kind, request_id=identifier(f.get('request_id')))
     if kind == 'working-state-commit':
         cause = f.get('cause')
-        sha = digest(f.get('working_state_sha256'))
-        counts = {key: count(f.get(key)) for key in BOARD_COUNTS}
-        if cause in BOARD_CAUSES and sha is not None and None not in counts.values():
-            return dict(common, cause=cause, **counts, working_state_sha256=sha,
+        sha, commit = digest(f.get('state_sha256')), digest(f.get('commit_sha256'))
+        ordinal = f.get('ordinal')
+        if cause in BOARD_CAUSES and sha is not None and commit is not None and type(ordinal) is int and ordinal >= 1:
+            return dict(common, cause=cause, ordinal=ordinal, version=ordinal,
+                        working_state_sha256=sha, commit_sha256=commit,
                         tool_call_id=identifier(f.get('tool_call_id')))
     elif kind == 'working-state-reflection':
         outcome, reason = f.get('outcome'), f.get('reason')
@@ -426,7 +423,7 @@ def working_state_event(kind, f):
     return None
 
 
-HOST_DIAGNOSTIC_EVENTS = ('provider-refusal', 'context-cut-overflow')
+HOST_DIAGNOSTIC_EVENTS = ('broker-refusal', 'provider-refusal', 'context-cut-overflow')
 REFUSAL_CLASSES = ('credits-or-limit', 'moderation', 'auth', 'upstream-provider', 'unknown')
 
 
@@ -435,6 +432,9 @@ def host_diagnostic(kind, f):
     request = identifier(f.get('request_id'))
     if request is None:
         return None
+    if kind == 'broker-refusal':
+        return dict(event=kind, request_id=request, status=count(f.get('status')),
+                    reason=identifier(f.get('code')), purpose=identifier(f.get('purpose')))
     if kind == 'provider-refusal':
         refusal = f.get('refusal_class')
         return dict(event=kind, request_id=request, status=count(f.get('status')), body_read=f.get('body_read') is True,
@@ -656,11 +656,10 @@ def project(actors: list[tuple[str, str, tuple[HostEvent, ...]]], untraced: tupl
                 out.cuts.append(Mark(actor, index, event.line, event.wall, fields))
             elif event.type in HOST_DIAGNOSTIC_EVENTS and (diagnostic := host_diagnostic(event.type, f)) is not None:
                 out.host_diagnostics.append(Mark(actor, index, event.line, event.wall, diagnostic))
-            elif event.type == 'spend-reserve-reached':
-                amounts = {key: usd(f.get(key)) for key in RESERVE_AMOUNTS}
-                out.spend_reserves.append(Mark(actor, index, event.line, event.wall, dict(
-                    actor_id=identifier(f.get('actor_id')),
-                    **{key: None if amount is None else usd_text(amount) for key, amount in amounts.items()})))
+                if event.type == 'broker-refusal' and diagnostic['reason'] == 'spend-reserve-reached' and diagnostic['purpose'] == 'player':
+                    out.spend_reserves.append(Mark(actor, index, event.line, event.wall, dict(
+                        actor_id=actor if f.get('actor_id') == actor else None,
+                        request_id=diagnostic['request_id'], status=diagnostic['status'])))
             elif event.type == 'tail-notice':
                 out.tail_notice_events += 1
                 kinds = f.get('kinds')
@@ -686,7 +685,7 @@ def project(actors: list[tuple[str, str, tuple[HostEvent, ...]]], untraced: tupl
                     out.refusals[(actor, identifier(f.get('request_id')), identifier(f.get('tool_call_id')))] = reason
             elif event.type == 'settled':
                 out.settled[actor] = {key: f.get(key) for key in
-                    ('requests', 'player_requests', 'spent_usd', 'unpriced_requests')}
+                    ('requests', 'player_requests', 'spent_usd')}
         for mark in board_events:
             if mark.fields['event'] in REFLECTION_EVENTS:
                 mark.fields.update(reflections.get(mark.fields['request_id'], {}))
@@ -722,39 +721,95 @@ class Captured:
 
 def _actor_directories(run_dir: Path) -> list[str]:
     """Every actor directory. A symlink counts as one, so that it is read, and refused, rather than passed over."""
-    return [name for name, status in rooted_entries(run_dir, 'actors') if stat.S_ISDIR(status.st_mode) or stat.S_ISLNK(status.st_mode)]
+    names = [name for name, status in rooted_entries(run_dir, 'actors')
+             if stat.S_ISDIR(status.st_mode) or stat.S_ISLNK(status.st_mode)]
+    return sorted(names, key=lambda name: actor_id_ordinal(name, error=EvaluationError))
 
 
 def _state(status: Any) -> tuple | None:
     return None if status is None else (status.st_mode, status.st_ino, status.st_mtime_ns, status.st_size)
 
 
-def _project_run(info: RunInfo, run_dir: Path, directories: list[str]) -> HostProjection | None:
+ANCHOR_BYTES = 256
+
+
+@dataclass
+class _Trace:
+    """One actor trace as decoded so far: only bytes appended after `cursor.offset` are read again, after the
+    `anchor` (the last bytes before it) confirms the trace was appended to rather than rewritten."""
+    inode: tuple
+    session: str
+    cursor: HostCursor
+    events: list[HostEvent]
+    purposes: dict[str, str]
+    provisional: HostEvent | None = None
+    mtime_ns: int = 0
+    anchor: bytes = b''
+
+
+_traces: dict[tuple[Path, str], _Trace] = {}
+
+
+def _advance_trace(info: RunInfo, run_dir: Path, name: str, status) -> _Trace:
+    """The actor trace with any newly appended lines decoded, reading only the bytes after its cursor. An unchanged
+    trace is not opened. A host only appends, so a trace whose inode changed, that shrank, whose bytes changed without
+    growing, or whose anchor no longer matches was rewritten, and is decoded again from its start."""
+    key = (run_dir, name)
+    known = _traces.get(key)
+    inode = (status.st_dev, status.st_ino)
+    if known is not None and (known.inode != inode or known.session != info.session or status.st_size < known.cursor.offset
+                              or (status.st_size == known.cursor.offset and status.st_mtime_ns != known.mtime_ns)):
+        known = None
+    if known is not None and status.st_size == known.cursor.offset:
+        return known
+    with opened_directory(run_dir, 'actors', name) as directory:
+        fd = os.open(component('host.jsonl'), FILE, dir_fd=directory)
+    with os.fdopen(fd, 'rb') as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise EvaluationError(f'actors/{name}/host.jsonl: unreadable')
+        if known is not None and known.anchor:
+            stream.seek(known.cursor.offset - len(known.anchor))
+            if stream.read(len(known.anchor)) != known.anchor:
+                known = None
+        trace = known if known is not None else _Trace(inode, info.session, HostCursor(), [], {})
+        tail = read_host_tail(stream, f'actors/{name}/host.jsonl', name, trace.cursor, session=info.session,
+                              purposes=trace.purposes, size=status.st_size)
+        start = max(0, tail.cursor.offset - ANCHOR_BYTES)
+        stream.seek(start)
+        anchor = stream.read(tail.cursor.offset - start)
+    if tail.cursor.actor != name and (tail.cursor.count or tail.provisional is not None):
+        raise EvaluationError(f'actors/{name}/host.jsonl: the trace belongs to another actor')
+    trace.events.extend(tail.events)
+    trace.cursor, trace.provisional, trace.mtime_ns, trace.anchor = tail.cursor, tail.provisional, status.st_mtime_ns, anchor
+    _traces[key] = trace
+    return trace
+
+
+def _project_run(info: RunInfo, run_dir: Path, directories: list[str], statuses: dict) -> HostProjection | None:
     manifest = read_manifest(run_dir)
     if manifest.get('session') != info.session:
         raise EvaluationError(f'{run_dir}: manifest session differs from the evaluation record')
     actors, untraced = [], []
     for name in directories:
-        state, _, data = read_rooted(run_dir, 'actors', name, 'host.jsonl')
-        if state in ('missing', 'empty'):
+        status = statuses[name]
+        if status is None or status.st_size == 0:
+            _traces.pop((run_dir, name), None)
             untraced.append(name)
             continue
-        if state != 'available':
-            raise EvaluationError(f'actors/{name}/host.jsonl: {state}')
-        captured: Any = Captured(f'actors/{name}/host.jsonl', data)
-        actor, events = read_host(captured, name)
-        session = events[0].fields.get('session')
-        if session is not None and session != info.session:
-            raise EvaluationError(f'{captured}: the trace belongs to another session')
-        actors.append((name, actor, events))
-    if len({actor for _, actor, _ in actors}) != len(actors):
-        raise EvaluationError('an actor appears in two host traces')
+        if not stat.S_ISREG(status.st_mode):
+            raise EvaluationError(f'actors/{name}/host.jsonl: unreadable')
+        if status.st_size > MAX_JSON_FILE_BYTES:   # the viewer's input limit: the record answers instead
+            raise EvaluationError(f'actors/{name}/host.jsonl: too_large')
+        trace = _advance_trace(info, run_dir, name, status)
+        events = (*trace.events, *((trace.provisional,) if trace.provisional is not None else ()))
+        actors.append((name, name, events))
     return project(actors, tuple(untraced), manifest_schema=manifest['schema']) if actors else None
 
 
 def read(info: RunInfo) -> HostProjection | None:
-    """The run's host projection, or None when it has no trace this reader supports. One parse per state of the
-    trace files: the page polls several routes that share it."""
+    """The run's host projection, or None when it has no trace this reader supports. Each actor trace is decoded
+    incrementally: when one actor appends, only its appended bytes are read, and no other trace is opened. The
+    projection is built once per state of the trace files: the page polls several routes that share it."""
     if info.run_dir is None:
         return None
     run_dir = info.run_dir
@@ -763,20 +818,25 @@ def read(info: RunInfo) -> HostProjection | None:
             directories = _actor_directories(run_dir)
         except OSError:
             return None
-        stamp = (_state(rooted_status(run_dir, 'manifest.json')),
-                 tuple((name, _state(rooted_status(run_dir, 'actors', name, 'host.jsonl'))) for name in directories))
+        statuses = {name: rooted_status(run_dir, 'actors', name, 'host.jsonl') for name in directories}
+        stamp = (_state(rooted_status(run_dir, 'manifest.json')), tuple((name, _state(statuses[name])) for name in directories))
         cached = _cache.get(run_dir)
         if cached is not None and cached[0] == (info.session, stamp):
             return cached[1]
         projection: HostProjection | None
         try:
-            projection = _project_run(info, run_dir, directories)
+            projection = _project_run(info, run_dir, directories, statuses)
         except (OSError, EvaluationError):
+            for name in directories:
+                _traces.pop((run_dir, name), None)
             projection = None
         _cache.pop(run_dir, None)
         _cache[run_dir] = ((info.session, stamp), projection)
         while len(_cache) > CACHED_RUNS:
-            _cache.pop(next(iter(_cache)))
+            evicted = next(iter(_cache))
+            _cache.pop(evicted)
+            for key in [key for key in _traces if key[0] == evicted]:
+                _traces.pop(key)
         return projection
 
 
@@ -848,55 +908,24 @@ def reflection_route(host: HostProjection) -> dict | None:
 
 
 def spend(host: HostProjection) -> dict:
-    """Provider-reported spend of player and reflection requests. `spend_complete` is true only when every actor
-    directory has a trace, every actor has settled, its settlement agrees with the events read here, and every request
-    started has a priced response. A settlement that claims fewer unpriced requests than the events show is not
-    believed: the larger count stands. A trace that records no provider cost has unknown (null) completeness and
-    unpriced counts."""
+    """Exact reported subtotals and observed usage gaps from the current telemetry."""
     reported = {purpose: [] for purpose in ('player', 'reflection')}
     for response in host.responses:
         if response.reported_usd is not None:
             reported[response.purpose].append(response.reported_usd)
-    spent: list[Decimal] = []
-    totals: dict[str, Any] = dict(player_requests=0, unpriced_requests=0)
-    reflection_requests = unpriced_player = unpriced_reflection = 0
-    complete = not host.untraced
-    for actor in host.actors:
-        mine = [r for r in host.responses if r.actor == actor]
-        settled = host.settled.get(actor)
-        observed = dict(player_requests=host.starts[actor]['player'], unpriced_requests=sum(host.unpriced[actor].values()))
-        unpriced_player += host.unpriced[actor]['player']
-        reflection_requests += host.starts[actor]['reflection']
-        unpriced_reflection += host.unpriced[actor]['reflection']
-        total = None if settled is None else usd(settled['spent_usd'])
-        stated = {} if settled is None else {key: count(settled[key]) for key in totals}
-        if (settled is not None and settled['spent_usd'] is None and not any(host.starts[actor].values())
-                and not mine and not any(v for v in stated.values() if v)):
-            continue  # a host that settled before it started made no request and states no totals
-        own = usd_sum(r.reported_usd for r in mine if r.reported_usd is not None)
-        for key in totals:
-            value = stated.get(key)
-            if value is None or (key.startswith('unpriced') and value < observed[key]):
-                value = observed[key]
-            totals[key] += value
-        if (settled is None or total != own or any(stated[key] != observed[key] for key in totals)
-                or any(host.unpriced[actor].values()) or host.unmatched[actor]
-                or settled.get('requests') != sum(host.starts[actor].values())):
-            complete = False
-        if total is None:
-            total = next((r.spent_usd for r in reversed(mine) if r.spent_usd is not None), None)
-        if total is not None:
-            spent.append(total)
-    if not host.prices_recorded:
-        totals.update(unpriced_requests=None)
+    starts = sum((value for value in host.starts.values()), Counter())
+    gaps = sum(sum(value.values()) for value in host.unpriced.values())
+    settled = [usd(row.get('spent_usd')) for row in host.settled.values()]
+    settled = [amount for amount in settled if amount is not None]
+    complete = (not host.untraced and not gaps and not any(host.unmatched.values())
+                and all(actor in host.settled for actor in host.actors))
     return dict(reported_cost_usd=usd_text(usd_sum(amount for prices in reported.values() for amount in prices))
         if any(reported.values()) else None,
         **{f'{purpose}_reported_cost_usd': usd_text(usd_sum(reported[purpose])) if reported[purpose] else None
            for purpose in ('player', 'reflection')},
-        spent_usd=usd_text(usd_sum(spent)) if spent else None, **totals,
-        reflection_requests=reflection_requests, unpriced_player_requests=unpriced_player if host.prices_recorded else None,
-        unpriced_reflection_requests=unpriced_reflection if host.prices_recorded else None,
-        spend_complete=complete if host.prices_recorded else None)
+        spent_usd=usd_text(usd_sum(settled)) if settled else None,
+        player_requests=starts['player'], reflection_requests=starts['reflection'],
+        missing_usage=gaps, spend_complete=complete if host.prices_recorded else None)
 
 
 def token_summary(host: HostProjection) -> dict:
@@ -1058,10 +1087,7 @@ def telemetry(info: RunInfo, connection: sqlite3.Connection) -> dict:
         host_diagnostics_omitted=max(0, len(host.host_diagnostics) - MAX_CUTS) if host else 0,
         working_state_events_omitted=max(0, working_state_total - LIST_LIMIT),
         spend=dict(player_reported_usd=money.get('reported_cost_usd'), player_estimated_usd=info.dollars,
-            spend_limit_usd=info.facts.get('spend_allowance_usd'), spend_complete=money.get('spend_complete'),
-            unpriced_requests=money.get('unpriced_requests'),
-            unpriced_player_requests=money.get('unpriced_player_requests'),
-            unpriced_reflection_requests=money.get('unpriced_reflection_requests'),
+            spend_complete=money.get('spend_complete'), missing_usage=money.get('missing_usage'),
             player_reported_cost_usd=money.get('player_reported_cost_usd'),
             reflection_reported_cost_usd=money.get('reflection_reported_cost_usd'),
             curator_spent_usd=curator.get('spent_usd'), curator_spend_complete=curator.get('spend_complete'),
@@ -1096,89 +1122,78 @@ def _sleep_digest(value) -> bool:
     return isinstance(value, str) and re.fullmatch(r'[0-9a-f]{64}', value, re.ASCII) is not None
 
 
-def _sleep_ratio(value, positive=False) -> bool:
-    return type(value) in (int, float) and math.isfinite(value) and (value > 0 if positive else value >= 0)
+def _sleep_hex(value) -> bool:
+    return isinstance(value, str) and re.fullmatch(r'[0-9a-f]{32}', value, re.ASCII) is not None
 
 
-def _sleep_counts(value, keys) -> bool:
-    return isinstance(value, dict) and all(type(value.get(key)) is int and value[key] >= 0 for key in keys)
+def _sleep_wall(value) -> bool:
+    return type(value) in (int, float) and math.isfinite(value) and value >= 0
 
 
-PROVENANCE_DIGESTS = ('lineage_head_before_sha256', 'lineage_head_after_sha256', 'operational_notes_before_sha256',
-                      'operational_notes_after_sha256', 'frozen_manifest_after_sha256')
-TOKEN_COUNTS = ('wake_foreground_tokens', 'wake_reflection_tokens', 'wake_curator_tokens', 'sleep_tokens', 'sleep_attempts',
-                'sleep_retries', 'sleep_rejections', 'rsi_tax_budget_tokens')
-TOKEN_FLAGS = ('wake_usage_complete', 'wake_reflection_usage_complete', 'wake_curator_usage_complete',
-               'sleep_usage_complete', 'rsi_tax_within_budget')
+def _sleep_range(value, *, empty: bool) -> list | None:
+    """An inclusive `[first, last]` pair of positive integers; an attempt range may be empty (`last == first - 1`)."""
+    if (not isinstance(value, list) or len(value) != 2 or not all(type(item) is int for item in value)
+            or value[0] < 1 or value[1] < value[0] - (1 if empty else 0)):
+        return None
+    return list(value)
+
+
+TOKEN_COUNTS = ('wake_foreground_tokens', 'sleep_tokens', 'sleep_attempts', 'sleep_retries', 'sleep_rejections',
+                'rsi_tax_budget_tokens')
+TOKEN_FLAGS = ('wake_usage_complete', 'sleep_usage_complete')
+
+
+def _sleep_tokens(value) -> dict | None:
+    if (not isinstance(value, dict) or not all(type(value.get(key)) is int and value[key] >= 0 for key in TOKEN_COUNTS)
+            or not all(type(value.get(key)) is bool for key in TOKEN_FLAGS)):
+        return None
+    limit = value.get('rsi_tax_limit_ratio')
+    if type(limit) not in (int, float) or not math.isfinite(limit) or not 0 < limit < 1:
+        return None
+    return {key: value[key] for key in (*TOKEN_COUNTS, *TOKEN_FLAGS)} | dict(rsi_tax_limit_ratio=limit)
 
 
 def _sleep_projection(value) -> dict | None:
-    """The bounded projection of a `sleep-consolidation/1` receipt, or None where any field breaks the contract."""
+    """The bounded projection of a `sleep-consolidation/2` summary, or None where any field breaks the contract.
+
+    A summary refused before Sleep began (its launch claim was superseded or fenced) has no `sleep_id` and no
+    `tokens`; every other summary carries both."""
     if not isinstance(value, dict) or value.get('schema') != SLEEP_SCHEMA or value.get('disposition') not in SLEEP_DISPOSITIONS:
         return None
-    sleep_id, reason = _sleep_text(value.get('sleep_id')), value.get('reason')
-    if sleep_id is None or (reason is not None and _sleep_text(reason) is None):
+    session, reason = value.get('session'), value.get('reason')
+    if not _sleep_hex(session) or (reason is not None and _sleep_text(reason) is None):
         return None
-    wake = value.get('wake_range')
-    if not isinstance(wake, dict):
+    segment = value.get('wake_segment')
+    if not isinstance(segment, dict) or segment.get('session') != session or not _sleep_hex(segment.get('segment_id')):
         return None
-    sessions, admissions = wake.get('sessions'), wake.get('admissions')
-    if (not isinstance(sessions, list) or not 0 < len(sessions) <= LIST_LIMIT
-            or not all(isinstance(item, str) and re.fullmatch(r'[0-9a-f]{32}', item, re.ASCII) for item in sessions)
-            or not isinstance(admissions, list) or len(admissions) != len(sessions)
-            or not all(type(item) is int and item > 0 for item in admissions)
-            or any(a >= b for a, b in zip(admissions, admissions[1:]))
-            or wake.get('first_session') != sessions[0] or wake.get('last_session') != sessions[-1]
-            or wake.get('non_overlapping') is not True):
+    ops, attempts = _sleep_range(segment.get('op_seq_range'), empty=False), _sleep_range(segment.get('attempt_range'), empty=True)
+    if ops is None or attempts is None:
         return None
-    provenance = value.get('provenance')
-    if (not isinstance(provenance, dict) or not _sleep_digest(provenance.get('frozen_manifest_before_sha256'))
-            or not all(provenance.get(key) is None or _sleep_digest(provenance[key]) for key in PROVENANCE_DIGESTS)
-            or type(provenance.get('frozen_manifest_unchanged')) is not bool):
+    if not all(value.get(key) is None or _sleep_digest(value[key]) for key in ('notes_base', 'notes_sha256', 'pinned_inputs_sha256')):
         return None
-    tokens = value.get('tokens')
-    if (not _sleep_counts(tokens, TOKEN_COUNTS) or not all(type(tokens.get(key)) is bool for key in TOKEN_FLAGS)
-            or not (tokens.get('rsi_tax_ratio') is None or _sleep_ratio(tokens['rsi_tax_ratio']))
-            or not _sleep_ratio(tokens.get('rsi_tax_limit_ratio'), True)):
+    if not all(_sleep_wall(value.get(key)) for key in ('started_wall', 'ended_wall')) or value['ended_wall'] < value['started_wall']:
         return None
-    density = value.get('wake_error_density')
-    reasons = density.get('incomplete_reasons') if isinstance(density, dict) else None
-    if (not _sleep_counts(density, ('error_tokens', 'foreground_prompt_tokens'))
-            or type(density.get('complete')) is not bool or type(density.get('compaction_trigger_fired')) is not bool
-            or not isinstance(reasons, list) or len(reasons) > LIST_LIMIT or any(_sleep_text(item, 512) is None for item in reasons)
-            or not (density.get('density_ratio') is None or _sleep_ratio(density['density_ratio']))
-            or not _sleep_ratio(density.get('trigger_threshold'), True)):
-        return None
-    if not density['complete'] and (density['compaction_trigger_fired'] or density['density_ratio'] is not None):
-        return None
-    spend = value.get('spend')
-    if (not isinstance(spend, dict) or spend.get('lane') != 'sleep' or spend.get('settlement_state') not in SLEEP_SETTLEMENT_STATES
-            or type(spend.get('spend_complete')) is not bool
-            or not all(spend.get(key) is None or _sleep_text(spend[key]) is not None for key in ('authorization_id', 'reservation_key'))
-            or not (spend.get('spent_usd') is None or usd(spend['spent_usd']) is not None)):
-        return None
+    sleep_id = value.get('sleep_id')
+    if sleep_id is None:
+        if value['disposition'] != 'rejected' or value.get('tokens') is not None:
+            return None
+        tokens, cursor = None, None
+    else:
+        tokens, cursor = _sleep_tokens(value.get('tokens')), value.get('notes_cursor_before')
+        if not _sleep_hex(sleep_id) or tokens is None or type(cursor) is not int or cursor < 0:
+            return None
     return dict(sleep_id=sleep_id, disposition=value['disposition'], reason=reason,
-        wake_range=dict(sessions=list(sessions), admissions=list(admissions), first_session=sessions[0], last_session=sessions[-1],
-                        non_overlapping=True),
-        provenance={key: provenance.get(key) for key in ('frozen_manifest_before_sha256', *PROVENANCE_DIGESTS)}
-                   | dict(frozen_manifest_unchanged=provenance['frozen_manifest_unchanged']),
-        tokens={key: tokens[key] for key in (*TOKEN_COUNTS, *TOKEN_FLAGS)}
-               | dict(rsi_tax_ratio=tokens.get('rsi_tax_ratio'), rsi_tax_limit_ratio=tokens['rsi_tax_limit_ratio']),
-        wake_error_density=dict(complete=density['complete'], incomplete_reasons=list(reasons),
-            error_tokens=density['error_tokens'], foreground_prompt_tokens=density['foreground_prompt_tokens'],
-            density_ratio=density.get('density_ratio'), trigger_threshold=density['trigger_threshold'],
-            compaction_trigger_fired=density['compaction_trigger_fired']),
-        spend=dict(authorization_id=spend.get('authorization_id'), reservation_key=spend.get('reservation_key'), lane='sleep',
-                   settlement_state=spend['settlement_state'],
-                   spent_usd=None if spend.get('spent_usd') is None else usd_text(usd(spend['spent_usd'])),
-                   spend_complete=spend['spend_complete']))
+        wake_segment=dict(segment_id=segment['segment_id'], session=session, op_seq_range=ops, attempt_range=attempts),
+        notes=dict(base_sha256=value.get('notes_base'), cursor_before=cursor, published_sha256=value.get('notes_sha256')),
+        pinned_inputs_sha256=value.get('pinned_inputs_sha256'), tokens=tokens,
+        started_wall=value['started_wall'], ended_wall=value['ended_wall'])
 
 
 def sleep_consolidation(info: RunInfo, path: Path | None) -> dict:
-    """The configured Sleep consolidation receipt, for a run in its closed Wake range. Sleep runs after the Wake range
-    closes and writes outside every run package; no filesystem path is projected."""
-    blank = dict(source_status='not_configured', sleep_id=None, disposition=None, reason=None, wake_range=None,
-        provenance=None, tokens=None, wake_error_density=None, spend=None)
+    """The configured Sleep consolidation summary, for a run whose session its closed Wake segment belongs to. Sleep
+    writes outside every run package; no filesystem path is projected."""
+    blank = dict(source_status='not_configured', sleep_id=None, disposition=None, reason=None, wake_segment=None,
+        notes=None, pinned_inputs_sha256=None, tokens=None, started_wall=None, ended_wall=None)
     if path is None:
         return blank
     state, value = _document(read_file(path))
@@ -1187,6 +1202,6 @@ def sleep_consolidation(info: RunInfo, path: Path | None) -> dict:
     projected = _sleep_projection(value)
     if projected is None:
         return dict(blank, source_status='unsupported')
-    if info.session not in projected['wake_range']['sessions']:
+    if info.session != projected['wake_segment']['session']:
         return dict(blank, source_status='other_run')
     return dict(source_status='available', **projected)

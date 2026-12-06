@@ -190,14 +190,18 @@ def rate(numerator: float, denominator: float) -> float | None:
 
 
 BASELINE_SCHEMA = 'probe-baseline/1'
-EPISODES_SCHEMA = 'probe-episodes/1'
+EPISODES_SCHEMA = 'probe-episodes/2'
 _EPISODE_KEYS = {'id', 'title', 'fact', 'record', 'observed', 'lost_at', 'probe', 'needed', 'acted_without'}
 
 
 def episodes(document: dict) -> list[dict]:
-    """Validate a `probe-episodes/1` document: named failing probes anchored in sealed frames."""
+    """Validate a `probe-episodes/2` document: named failing probes anchored in sealed frames."""
     if not isinstance(document, dict) or document.get('schema') != EPISODES_SCHEMA:
         raise ProbeError(f'expected {EPISODES_SCHEMA}')
+    return _episode_rows(document, _validate_anchor)
+
+
+def _episode_rows(document, validate_anchor):
     found = document.get('episodes')
     if not isinstance(found, list) or not found:
         raise ProbeError('episodes must be a non-empty list')
@@ -225,14 +229,21 @@ def episodes(document: dict) -> list[dict]:
             anchor = episode[key]
             if anchor is None and key == 'acted_without':
                 continue
-            if not (isinstance(anchor, dict) and isinstance(anchor.get('chunk'), str) and '-' in anchor['chunk']
-                    and (anchor.get('frame') is None or isinstance(anchor['frame'], str))
-                    and set(anchor) <= {'chunk', 'frame', 'text'}
-                    and (anchor.get('text') is None or isinstance(anchor['text'], str))):
-                raise ProbeError(f'{where}: {key} needs a chunk, a frame or null, and optional text')
+            validate_anchor(anchor, f'{where}: {key}')
         if not isinstance(episode['needed'].get('frame'), str):
             raise ProbeError(f'{where}: the needed anchor must name a frame')
     return found
+
+
+def _validate_anchor(anchor, where):
+    from harness.watch_terminal import actor_id_ordinal
+
+    if (not isinstance(anchor, dict) or set(anchor) != {'run', 'actor', 'frame', 'text'}
+            or not isinstance(anchor['run'], str) or not anchor['run']
+            or anchor['frame'] is not None and not isinstance(anchor['frame'], str)
+            or anchor['text'] is not None and not isinstance(anchor['text'], str)):
+        raise ProbeError(f'{where}: expected a run, actor, frame and text')
+    actor_id_ordinal(anchor['actor'], error=ProbeError)
 
 
 def summary(name: str, lineage: Lineage, game_hours: float) -> dict:

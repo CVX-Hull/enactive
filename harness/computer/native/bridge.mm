@@ -19,7 +19,6 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
-#include <unordered_set>
 #include <chrono>
 // The SDK may omit dyld-interposing.h. This is the two-pointer dyld ABI,
 // declared locally rather than vendoring the upstream header.
@@ -122,7 +121,7 @@ struct Bridge {
     int channel=-1; NSString *session=nil, *error=@"";
     bool channelFailed=false, sendFailed=false, receiveDrained=false, dirty=true, terminalTx=false, cleaning=false;
     std::vector<Uint8> tx, rx; size_t txOffset=0, rxNeed=4;
-    NSDictionary *deferredPause=nil; std::unordered_set<std::string> seen;
+    NSDictionary *deferredPause=nil; std::string last_seen;
     // Start bound for the first command event; continuation bound once one is emitted (#396).
     long long expiresMonotonic=0, continueMonotonic=0;
     SDL_Renderer *renderer=nullptr; SDL_Window *window=nullptr; Uint32 windowID=0;
@@ -326,11 +325,13 @@ struct Bridge {
     }
     void claim(id value) {
         require(closed(value,@[@"schema",@"id",@"session",@"kind",@"expires_ms",@"continue_ms",@"input"]) &&
-                identity(value[@"id"]) && [value[@"schema"] isEqual:@"computer-request/3"] &&
+                identity(value[@"id"]) && [value[@"schema"] isEqual:@"computer-request/4"] &&
                 [value[@"session"] isEqual:session] && [@[@"observe",@"input",@"pause"] containsObject:value[@"kind"]] &&
                 number(value[@"expires_ms"],1,MaxInteger) && number(value[@"continue_ms"],1,MaxInteger),"Invalid native request");
         std::string id=[value[@"id"] UTF8String];
-        require(seen.size()<65536 && seen.insert(id).second,"Duplicate request or identity capacity exhausted");
+        // Fixed-width lowercase hex sorts in unsigned 128-bit order.
+        require(id>last_seen,"Native request ID did not strictly increase");
+        last_seen=id;
         long long wall=nowMS(), remaining=[value[@"expires_ms"] longLongValue]-wall;
         long long continuing=[value[@"continue_ms"] longLongValue]-wall;
         require(remaining<=5000,"Request expiry outside five-second bound");

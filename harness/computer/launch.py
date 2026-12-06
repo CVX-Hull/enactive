@@ -12,7 +12,7 @@ import time
 from typing import Any, Callable
 
 from .channel import NativeChannel
-from .protocol import ControlError, canonical
+from .protocol import DEFAULT_STORAGE_POLICY, START_SCHEMA, ControlError, canonical, validate_storage_policy
 
 
 def group_alive(pgid: int) -> bool:
@@ -65,9 +65,10 @@ def close_group(child: subprocess.Popen, *, native: bool = False) -> dict[str, A
 class OwnedTarget:
     """Reserve once, then launch once; no adoption from existing files or PIDs."""
     def __init__(self, directory: Path, session: str, target: dict[str, Any], library: Path,
-                 shared_lock: Path, deadline: float) -> None:
+                 shared_lock: Path, storage: dict[str, Any] | None = None) -> None:
         self.directory,self.session,self.target=directory,session,target
-        self.library,self.shared_lock,self.deadline=library,shared_lock,deadline
+        self.library,self.shared_lock=library,shared_lock
+        self.storage=validate_storage_policy(DEFAULT_STORAGE_POLICY if storage is None else storage)
         self.lock=None
         self.process: subprocess.Popen | None=None
         self.channel: NativeChannel | None=None
@@ -89,8 +90,8 @@ class OwnedTarget:
             fcntl.flock(self.lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
             # The marker survives even a failure before any session DB exists.
             with (self.directory/'started.json').open('x') as stream:
-                stream.write(canonical(dict(schema='computer-start/1',session=self.session,
-                    started_wall=time.time(),deadline_monotonic=self.deadline))+'\n')
+                stream.write(canonical(dict(schema=START_SCHEMA,session=self.session,
+                    started_wall=time.time(),seq=0,settled_through=0,storage=self.storage))+'\n')
             self._reserved=True
         except BaseException:
             self.lock.close();self.lock=None
@@ -99,8 +100,6 @@ class OwnedTarget:
     def start(self) -> NativeChannel:
         if not self._reserved or self._started or self._closed:
             raise ControlError('Only this reserved fresh owner may launch')
-        if time.monotonic()>=self.deadline:
-            raise ControlError('Original deadline exhausted before launch')
         self._started=True
         parent,child=socket.socketpair()
         base=dict(PATH=os.environ.get('PATH','/usr/bin:/bin'),LANG='en_US.UTF-8')
@@ -129,7 +128,7 @@ class OwnedTarget:
     def wait_target(self) -> None:
         if self.channel is None or self.process is None:
             raise ControlError('Owned target has not started')
-        end=min(self.deadline,time.monotonic()+60)
+        end=time.monotonic()+60
         while time.monotonic()<end:
             if self.process.poll() is not None or self.channel.stopped.is_set() or self.channel.fault:
                 raise ControlError('Owned native launch exited or refused control')

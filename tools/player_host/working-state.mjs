@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { closeSync, constants, fsyncSync, linkSync, lstatSync, mkdirSync, mkdtempSync,
+  openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { statusOf, transparentReplacement } from './knowledge.mjs';
 
 const defs = JSON.parse(readFileSync(new URL('../../schemas/player-working-state.schema.json', import.meta.url))).$defs;
@@ -207,6 +209,57 @@ export function validateWorkingState(value) {
 
 export const serializeWorkingState = state => JSON.stringify(validateWorkingState(state));
 export const workingStateSha256 = state => sha(serializeWorkingState(state));
+
+export const serializeBoardCommit = commit => JSON.stringify(commit);
+const commitPath = (directory, ordinal) => join(directory, `v${ordinal}.json`);
+
+function syncDirectory(directory) {
+  const fd = openSync(directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  try { fsyncSync(fd); } finally { closeSync(fd); }
+}
+
+/** Publish a complete immutable commit and sync its directory before returning its pointer. */
+export function persistBoardCommit(directory, ordinal, bytes) {
+  if (!lstatSync(dirname(directory)).isDirectory()) fail('working-state-persist-failed');
+  try {
+    mkdirSync(directory, {mode:0o700});
+    syncDirectory(dirname(directory));
+  } catch (error) {
+    if (error.code !== 'EEXIST' || !lstatSync(directory).isDirectory()) throw error;
+  }
+  const tmp = mkdtempSync(join(directory, '.pending-'));
+  try {
+    const file = join(tmp, 'commit.json');
+    const fd = openSync(file, 'wx', 0o600);
+    try {
+      writeFileSync(fd, bytes);
+      fsyncSync(fd);
+    } finally { closeSync(fd); }
+    linkSync(file, commitPath(directory, ordinal));
+    syncDirectory(directory);
+  } finally { rmSync(tmp, {recursive:true, force:true}); }
+}
+
+/** Successors locate their predecessor at the version of the frozen Board. */
+export function readBoardTip(directory, session, state) {
+  let bytes;
+  let fd;
+  try {
+    fd = openSync(commitPath(directory, state.version), constants.O_RDONLY | constants.O_NOFOLLOW);
+    bytes = readFileSync(fd);
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+  syncDirectory(directory);
+  const record = JSON.parse(bytes);
+  if (record.session !== session || record.ordinal !== state.version
+      || record.state_sha256 !== workingStateSha256(state)
+      || record.state_sha256 !== workingStateSha256(record.state)) fail('invalid-board-tip');
+  return {ordinal:record.ordinal, state_sha256:record.state_sha256, commit_sha256:sha(bytes)};
+}
 export function parseWorkingState(bytes) {
   if (bytes.length > WORKING_STATE_MAX_BYTES + 1) fail('board-capacity');
   const text = new TextDecoder('utf-8', {fatal:true, ignoreBOM:true}).decode(bytes);

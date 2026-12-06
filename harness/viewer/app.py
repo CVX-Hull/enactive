@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 from typing import Any, Callable
 
@@ -47,6 +48,20 @@ def paging(request: Request) -> tuple[int, int]:
             raise ViewError(400, f'bad_{name}', f'{name} must be {low}..{high if high is not None else "any"}')
         return value
     return number('after', 0, 0, None), number('limit', DEFAULT_LIMIT, 1, MAX_LIMIT)
+
+
+def wall_param(request: Request, name: str) -> float | None:
+    """An optional finite, non-negative wall clock query parameter, in seconds."""
+    raw = request.query_params.get(name)
+    if raw is None or raw == '':
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        raise ViewError(400, f'bad_{name}', f'{name} must be a number') from None
+    if not math.isfinite(value) or value < 0:
+        raise ViewError(400, f'bad_{name}', f'{name} must be a finite, non-negative wall clock')
+    return value
 
 
 def create_app(catalog: Catalog, evaluator: LiveEvaluator | None = None, now: Callable[[], float] | None = None,
@@ -127,7 +142,25 @@ def create_app(catalog: Catalog, evaluator: LiveEvaluator | None = None, now: Ca
         return reply(telemetry.telemetry(info, connection))
 
     def board_snapshots(request: Request, info: RunInfo, connection) -> Response:
-        return reply(working_state.snapshots(info))
+        query = request.query_params
+
+        def cursor(name: str, low: int, high: int | None) -> int | None:
+            raw = query.get(name)
+            if raw is None or raw == '':
+                return None
+            try:
+                value = int(raw)
+            except ValueError:
+                raise ViewError(400, f'bad_{name}', f'{name} must be an integer') from None
+            if value < low or (high is not None and value > high):
+                raise ViewError(400, f'bad_{name}', f'{name} must be {low}..{high if high is not None else "any"}')
+            return value
+        return reply(working_state.snapshots(
+            info, commit_after=cursor('commit_after', 0, None),
+            commit_limit=cursor('commit_limit', 1, working_state.COMMIT_SNAPSHOT_LIMIT) or working_state.COMMIT_SNAPSHOT_LIMIT,
+            actor_after=cursor('actor_after', 0, None),
+            actor_limit=cursor('actor_limit', 1, working_state.ACTOR_LIMIT) or working_state.ACTOR_LIMIT,
+            before_wall=wall_param(request, 'before_wall')))
 
     def board_history(request: Request, info: RunInfo, connection) -> Response:
         after, limit = paging(request)
@@ -142,7 +175,24 @@ def create_app(catalog: Catalog, evaluator: LiveEvaluator | None = None, now: Ca
 
     def steps(request: Request, info: RunInfo, connection) -> Response:
         after, limit = paging(request)
-        return reply(views.steps(connection, after, limit))
+        raw = request.query_params.get('before')
+        before = None
+        if raw not in (None, ''):
+            try:
+                before = int(raw)
+            except ValueError:
+                raise ViewError(400, 'bad_before', 'before must be an integer') from None
+            if before < 1:
+                raise ViewError(400, 'bad_before', 'before must be 1..any')
+        source = request.query_params.get('source')
+        if source:
+            # The page around the first step that recorded this frame: a link to a frame opens Watch at its step.
+            after = max(0, views.seq_of_source(connection, source) - limit // 2 - 1)
+        return reply(views.steps(connection, after, limit, before))
+
+    def frame_amendments(request: Request, info: RunInfo, connection) -> Response:
+        after, limit = paging(request)
+        return reply(views.frame_amendments(connection, after, limit))
 
     def frame(request: Request, info: RunInfo, connection) -> Response:
         data = views.frame(catalog, info, connection, request.path_params['source_id'])
@@ -252,6 +302,7 @@ def create_app(catalog: Catalog, evaluator: LiveEvaluator | None = None, now: Ca
         Route(f'{prefix}/runs', plain(runs), methods=['GET']),
         Route(f'{prefix}/run/{{run}}/summary', with_run(summary), methods=['GET']),
         Route(f'{prefix}/run/{{run}}/steps', with_run(steps), methods=['GET']),
+        Route(f'{prefix}/run/{{run}}/frame-amendments', with_run(frame_amendments), methods=['GET']),
         Route(f'{prefix}/run/{{run}}/frame/{{source_id}}', with_run(frame), methods=['GET']),
         Route(f'{prefix}/run/{{run}}/tools', with_run(tools), methods=['GET']),
         Route(f'{prefix}/run/{{run}}/calls', with_run(calls), methods=['GET']),

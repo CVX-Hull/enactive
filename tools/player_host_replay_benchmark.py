@@ -1984,19 +1984,17 @@ print(json.dumps([published(repo, f'v{number}', **labels) for number in range(in
 """
     archived = subprocess.run([sys.executable, '-c', script, str(root / relative), str(root / selection_path), str(end)],
                               cwd=checkout, capture_output=True, text=True, check=True)
-    values = json.loads(archived.stdout)
-    from harness.player.knowledge import SCHEMA
+    # Replay the recorded views through today's renderer: the sealed /4 views are projected to the current reader
+    # shape only by the historical reader, which names every field it synthesizes.
+    from harness.historical.benchmark_knowledge import project_delivered_v4
 
-    for value in values:
-        if value['schema'] != 'delivered-knowledge/4':
-            raise ValueError(f'{admission}: expected the archived delivered-knowledge/4 shape')
-        # Replay the recorded current views through today's renderer. Frozen /4 tags
-        # carry neither Wave 2 certificates nor explicit-read archive bodies.
-        value.update(schema=SCHEMA, archive={'records': []})
-        for entry in value['history']['replaced'].values():
-            entry['by'].sort()
-            entry['premise'] = 'stale' if entry['reason'] == 'corrected' else 'uncertain'
-    return values
+    projected = []
+    for value in json.loads(archived.stdout):
+        try:
+            projected.append(project_delivered_v4(value).document)
+        except ValueError as exc:
+            raise ValueError(f'{admission}: {exc}') from exc
+    return projected
 
 
 def briefing_replay(evidence: Path | None) -> dict:

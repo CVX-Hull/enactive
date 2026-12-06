@@ -21,7 +21,7 @@ def test_delivered_reminder_is_a_notice_for_prompt_composition_pairs(tmp_path):
         if type_ in ('request-start', 'response-complete'):
             fields.setdefault('purpose', 'player')
         if type_ == 'knowledge-delivery':
-            fields.setdefault('delivered_knowledge_schema', 'delivered-knowledge/5')
+            fields.setdefault('delivered_knowledge_schema', 'delivered-knowledge/6')
         return dict(type=type_,monotonic_ms=at,**fields)
     def request(key,at):
         return [event('request-start',at,request_id=key),
@@ -29,7 +29,7 @@ def test_delivered_reminder_is_a_notice_for_prompt_composition_pairs(tmp_path):
                   usage=dict(input=10,output=1,cacheRead=0,cacheWrite=0)),
             event('tool-start',at+2,request_id=key,tool_call_id='call',tool='x',arguments={}),
             event('tool-result',at+3,request_id=key,tool_call_id='call',result={'content':[{'type':'text','text':'x'}]})]
-    events=[event('host-start',0,schema='player-host/14',telemetry_version=14),*request('request-1',1),
+    events=[event('host-start',0,schema='player-host/15',telemetry_version=15),*request('request-1',1),
         event('knowledge-delivery',5,kind='reminder',outcome='delivered',receiving_player_request_id='request-2'),
         *request('request-2',6),
         # A delivered knowledge update is a message the host added too; a refused one added nothing.
@@ -62,9 +62,9 @@ class HostAnalysisTests(unittest.TestCase):
         if kind in ("request-start", "response-complete"):
             fields.setdefault("purpose", "player")
         if kind == "knowledge-delivery":
-            fields.setdefault("delivered_knowledge_schema", "delivered-knowledge/5")
+            fields.setdefault("delivered_knowledge_schema", "delivered-knowledge/6")
         if kind == "host-start":
-            fields = {"schema": "player-host/14", "telemetry_version": 14, **fields}
+            fields = {"schema": "player-host/15", "telemetry_version": 15, **fields}
         return dict(type=kind, monotonic_ms=at, **fields)
 
     def test_reflection_diagnostic_codes_roll_up_and_older_version_14_has_no_recorded_codes(self):
@@ -98,27 +98,27 @@ class HostAnalysisTests(unittest.TestCase):
         self.assertIn(f"| {legacy.resolve()} | not recorded |", rendered)
         self.assertIn(f"| {current.resolve()} | `json_syntax` (2), `wire_shape` (1) |", rendered)
 
-    def test_cut_results_and_reserve_events_roll_up_from_traces_to_runs_and_selection(self):
+    def test_cut_results_and_broker_refusals_roll_up_from_traces_to_runs_and_selection(self):
         e = self.event
-        reserve = dict(actor_id="actor-a", spent_usd="4.7500", spend_limit_usd="5",
-            finish_reserve_usd="0.25", unpriced_bound_usd="0.05")
+        reserve = dict(request_id="request-4", actor_id="actor-a", code="spend-reserve-reached", status=402,
+            purpose="player")
         first = self.trace([e("host-start", 0),
             e("context-cut", 1, outcome="cut", cut_result="target", request_id="request-1"),
             e("context-cut", 2, outcome="cut", cut_result="best_effort", request_id="request-2"),
             e("context-cut", 3, outcome="held-back", cut_result="rescue", request_id="request-3"),
-            e("spend-reserve-reached", 4, **reserve), e("settled", 5)])
+            e("broker-refusal", 4, **reserve), e("settled", 5)])
         second = self.trace([e("host-start", 0), e("context-cut", 1, outcome="cut", cut_result="rescue"),
             e("settled", 2)], name="second.jsonl")
         other_dir = self.root / "other"
         other_dir.mkdir()
         third = self.trace([e("host-start", 0), e("context-cut", 1, outcome="cut", cut_result="target"),
-            e("spend-reserve-reached", 2, **dict(reserve, actor_id="actor-c")), e("settled", 3)], name="other/third.jsonl")
+            e("broker-refusal", 2, **dict(reserve, actor_id="actor-3")), e("settled", 3)], name="other/third.jsonl")
 
         row = analyze_trace(first)
         self.assertEqual(row["context_cuts"], dict(applied=2, held_back=1,
             by_result=dict(target=1, best_effort=1, rescue=0, unrecorded=0)))
-        self.assertEqual(row["spend_reserve_reached"], dict(count=1, events=[dict(reserve, monotonic_ms=4)]))
-        self.assertEqual(analyze_trace(second)["spend_reserve_reached"], dict(count=0, events=[]))
+        self.assertEqual(row["broker_refusals"], dict(count=1, events=[dict(reserve, monotonic_ms=4)]))
+        self.assertEqual(analyze_trace(second)["broker_refusals"], dict(count=0, events=[]))
         report = host_summary([first, second, third])
         self.assertEqual(report["schema"], "host-analysis/1")
         run, other = report["runs"]
@@ -126,11 +126,11 @@ class HostAnalysisTests(unittest.TestCase):
             by_result=dict(target=1, best_effort=1, rescue=1, unrecorded=0)))
         self.assertEqual(other["context_cuts"], dict(applied=1, held_back=0,
             by_result=dict(target=1, best_effort=0, rescue=0, unrecorded=0)))
-        self.assertEqual(run["spend_reserve_reached"], dict(count=1))
-        self.assertEqual(other["spend_reserve_reached"], dict(count=1))
+        self.assertEqual(run["broker_refusals"], dict(count=1))
+        self.assertEqual(other["broker_refusals"], dict(count=1))
         self.assertEqual(report["selection"]["context_cuts"], dict(applied=4, held_back=1,
             by_result=dict(target=2, best_effort=1, rescue=1, unrecorded=0)))
-        self.assertEqual(report["selection"]["spend_reserve_reached"], dict(count=2))
+        self.assertEqual(report["selection"]["broker_refusals"], dict(count=2))
 
     def test_retries_censoring_and_reasoning_are_not_success_or_extra_tokens(self):
         e = self.event
@@ -394,9 +394,9 @@ class HostAnalysisTests(unittest.TestCase):
                        {"schema": "player-host/9", "telemetry_version": 9},
                        {"schema": "player-host/10", "telemetry_version": 10},
                        {"schema": "player-host/11", "telemetry_version": 11},
-                       {"schema": "player-host/14", "telemetry_version": 11},
-                       {"schema": "player-host/14", "telemetry_version": 1},
-                       {"schema": "player-host/14", "telemetry_version": True}):
+                       {"schema": "player-host/15", "telemetry_version": 11},
+                       {"schema": "player-host/15", "telemetry_version": 1},
+                       {"schema": "player-host/15", "telemetry_version": True}):
             row = analyze_trace(self.trace([dict(type="host-start", monotonic_ms=0, **fields)]))
             self.assertEqual(row["coverage"], "unsupported_version")
             self.assertNotIn("requests", row)
@@ -448,9 +448,9 @@ class HostAnalysisTests(unittest.TestCase):
         actor.mkdir(parents=True)
         path = actor / "host.jsonl"
         path.write_text(json.dumps(self.event("host-start", 0)) + "\n")
-        (self.root / "manifest.json").write_text(json.dumps(dict(schema="campaign-run/16", context={}, source_commit="abc")))
-        receipt = dict(schema="campaign-receipt/8", outcome="player_task_complete_unassessed",
-            normal_save_claimed_by_harness=False, driver=dict(schema="player-driver/8", observed_attempts=1,
+        (self.root / "manifest.json").write_text(json.dumps(dict(schema="campaign-run/17", context={}, source_commit="abc")))
+        receipt = dict(schema="campaign-receipt/9", outcome="player_task_complete_unassessed",
+            normal_save_claimed_by_harness=False, driver=dict(schema="player-driver/9", observed_attempts=1,
                 reported_usd="0.004", unpriced_requests=0, unpriced_request_usd="0.25", spent_usd="0.004", spend_complete=True))
         (self.root / "receipt.json").write_text(json.dumps(receipt))
         row = analyze_trace(path)["campaign_evidence"]
@@ -490,11 +490,11 @@ class HostAnalysisTests(unittest.TestCase):
             self.assertEqual((row["coverage"], row["configuration"]["schema"]), ("player_host", "player-host/3"))
             self.assertEqual(row["context_cuts"], dict(applied=1, held_back=0,
                 by_result=dict(target=0, best_effort=0, rescue=0, unrecorded=1)))
-            self.assertEqual(row["spend_reserve_reached"], dict(count=0, events=[]))
+            self.assertEqual(row["broker_refusals"], dict(count=0, events=[]))
             summary = host_summary([run], historical=True)
             for grouped in (summary["runs"][0], summary["selection"]):
                 self.assertEqual(grouped["context_cuts"], row["context_cuts"])
-                self.assertEqual(grouped["spend_reserve_reached"], dict(count=0))
+                self.assertEqual(grouped["broker_refusals"], dict(count=0))
             evidence = row["campaign_evidence"]
             self.assertEqual(evidence["metadata_coverage"], {"manifest.json": "recorded", "receipt.json": "recorded"})
             self.assertEqual(evidence["receipt.json"]["driver"], dict(schema="player-driver/3", outcome=None, attempts_charged=2,

@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // Runs one curator session in the current working directory (the session workspace).
-//   node run.mjs --config <curator-host/2 JSON file>
-// Reads brief.md from the workspace and prompt.md from this package. The proxy URL, the session
-// token and the workbench interpreter come from the environment the sandbox provides
-// (CURATOR_PROXY_URL, CURATOR_PROXY_TOKEN, CURATOR_PYTHON). Telemetry is JSON lines on stdout.
+//   node run.mjs --config <curator-host/3 JSON file>
+// Reads brief.md from the workspace and prompt.md from this package. The configuration carries the spend
+// broker's loopback capability URL (`broker_url`) and an optional correlation `actor_id`; the workbench
+// interpreter comes from the environment the sandbox provides (CURATOR_PYTHON). Telemetry is JSON lines on stdout.
 // Exit codes: 0 when the session finished, PROVIDER_ERROR_EXIT_CODE (75) when the provider failed (close-out then
 // gates only a validated prefix), FLEX_DEFERRED_EXIT_CODE (76) when Flex capacity is unavailable,
 // and 1 for every other failure.

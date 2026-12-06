@@ -21,6 +21,7 @@ _original_run = MCPServer.run
 
 def run(server, *args, **kwargs):
     fixture_handoff = server._tool_manager.get_tool('player_handoff').fn
+    fixture_handoff.__globals__['ACTOR'] = 'actor-3'
     record = fixture_handoff.__globals__['record']
 
     async def player_handoff(summary: str, intent: str, cites: list[str] | None = None) -> CallToolResult:

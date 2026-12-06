@@ -1,6 +1,7 @@
 """Actual loopback service over a receiver double; no native/game acceptance."""
-from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import threading
 import time
@@ -13,6 +14,7 @@ from harness.application import Application
 from harness.player.journal import Journal
 from harness.server import serve
 from harness.player_client import PlayerClient
+from tests.player_service_fixture import write_empty_knowledge
 from test_computer_runtime import make_runtime,key
 
 
@@ -20,7 +22,7 @@ from test_computer_runtime import make_runtime,key
 def service(tmp_path):
     runtime,channel,actor=make_runtime(tmp_path)
     memory=Journal(tmp_path/'player.sqlite3')
-    app=Application(runtime,memory,tmp_path/'contexts',knowledge=Path(__file__).with_name('fixtures')/'empty-delivered-knowledge.json')
+    app=Application(runtime,memory,tmp_path/'contexts',knowledge=write_empty_knowledge(tmp_path))
     server,thread=serve(app,0)
     config=tmp_path/'actor.json';config.write_text(json.dumps(dict(schema='player-adapter/2',
         base_url=f'http://127.0.0.1:{server.server_port}',session=runtime.session,**actor)))
@@ -33,13 +35,14 @@ def actor_call(client, tool, args):
     return client.call(tool,{'intent':'Exercise the fixture '+tool,**args})
 
 
-def post(port,path,value,token=None,origin=None):
+def post(port,path,value,token=None,origin=None,fence_token=None):
     if path == '/api/tool' and isinstance(value.get('arguments'),dict):
         value = dict(value,arguments={'intent':'Exercise the fixture '+value['tool'],**value['arguments']})
     conn=HTTPConnection('127.0.0.1',port,timeout=3)
     headers={'Content-Type':'application/json'}
     if token:headers['Authorization']='Bearer '+token
     if origin:headers['Origin']=origin
+    if fence_token is not None:headers['X-Enactive-Fence-Token']=fence_token
     try:
         conn.request('POST',path,json.dumps(value),headers)
         reply=conn.getresponse();return reply.status,json.loads(reply.read())
@@ -64,6 +67,7 @@ def test_adapter_exact_image_and_duplicate_original_id(service):
 
 def test_operator_pause_does_not_wait_for_player_service_lock(service):
     app,channel,actor,port,client=service
+    assert post(port, '/internal/fence', {})[0] == 404
     with app.serial:
         started=time.monotonic()
         status,value=post(port,'/api/pause',{})
@@ -88,9 +92,9 @@ def test_custodian_serves_only_status_source_pause_and_actor_routes(service):
         assert get(port,path)[0]==404,path
     assert post(port,'/api/investigation',{})[0]==400
     status,body,reply=get(port,'/api/status')
-    assert status==200 and json.loads(body)['schema']=='computer-status/2'
+    assert status==200 and json.loads(body)['schema']=='computer-status/3'
     assert reply.getheader('Content-Security-Policy')=="default-src 'none'; frame-ancestors 'none'"
-    assert get(port,'/api/source/'+app.runtime.session+'-1')[0]==400
+    assert get(port,'/api/source/'+app.runtime.session+'-1')[0]==404
     assert len(channel.calls)==before and not channel.stopped.is_set()
 
 
@@ -188,13 +192,87 @@ def test_idle_adapter_cannot_retire_an_uncertain_writer(service, state):
     app,channel,actor,_,client=service
     runtime=app.runtime
     operation=dict(operation_id='c'*32,actor_id=actor['actor_id'],kind='input',
-        created_wall=time.time(),deadline_monotonic=runtime.deadline)
-    runtime.store.begin(operation, [key()], 1)
-    if state != 'pending':
-        runtime.store.finish(dict(operation,status=state if state != 'unreceipted' else 'completed'))
+        created_wall=time.time())
+    operation['seq'] = runtime.store.begin(operation, [key()], deadline=time.monotonic() + 5)
     if state == 'unreceipted':
         runtime.store.native_intent(operation['operation_id'],'d'*32)
+    if state != 'pending':
+        runtime.store.finish(dict(operation,status=state if state != 'unreceipted' else 'completed'))
     client.close()
     assert channel.stopped.is_set() and runtime.actor_stage(actor['actor_id'])=='active'
     with pytest.raises(ValueError, match='Stopped run'):
         runtime.add_actor()
+
+
+def test_supervised_pause_forwards_arbiter_reply_and_fences_once(service):
+    app, channel, actor, _, _ = service
+    calls = []
+    arbiter_reply = {'schema': 'test-arbiter/1', 'disposition': 'already-terminated'}
+
+    class Arbiter(BaseHTTPRequestHandler):
+        def do_POST(self):
+            calls.append((self.path, json.loads(self.rfile.read(int(self.headers['Content-Length'])))))
+            self.send_response(409)
+            self.end_headers()
+            self.wfile.write(json.dumps(arbiter_reply).encode())
+
+        def log_message(self, *_):
+            pass
+
+    arbiter = ThreadingHTTPServer(('127.0.0.1', 0), Arbiter)
+    arbiter_thread = threading.Thread(target=arbiter.serve_forever, daemon=True)
+    arbiter_thread.start()
+    stopped = threading.Event()
+    url = f'http://127.0.0.1:{arbiter.server_port}/api/pause'
+    server, thread = serve(app, 0, fence_token='supervisor-token',
+                           supervisor_pause_url=url, operator_stopped=stopped)
+    try:
+        port = server.server_port
+        assert post(port, '/api/pause', {'reason': 'operator'}) == (409, arbiter_reply)
+        assert calls == [('/api/pause', {'reason': 'operator'})]
+        assert not channel.stopped.is_set() and not stopped.is_set()
+        for token in (None, 'wrong-token', actor['token']):
+            assert post(port, '/internal/fence', {}, fence_token=token)[0] == 403
+        assert not channel.stopped.is_set() and not stopped.is_set()
+        with app.serial, patch.object(app, 'stop', wraps=app.stop) as stop, ThreadPoolExecutor(2) as pool:
+            def fence(_):
+                return post(port, '/internal/fence', {}, fence_token='supervisor-token')
+            replies = list(pool.map(fence, range(2)))
+        assert replies[0] == replies[1]
+        status, value = replies[0]
+        assert status == 200 and value['schema'] == 'computer-pause/1' and value['stop']['stop_requested']
+        assert stopped.is_set() and channel.stopped.is_set()
+        stop.assert_called_once_with('Operator Pause')
+        assert calls == [('/api/pause', {'reason': 'operator'})]
+        arbiter.shutdown()
+        arbiter.server_close()
+        assert post(port, '/api/pause', {})[0] == 502
+        stop.assert_called_once()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(2)
+        arbiter.shutdown()
+        arbiter.server_close()
+        arbiter_thread.join(2)
+
+
+def test_player_and_spectator_see_eviction_without_fencing_or_replaying(service):
+    app, channel, actor, port, client = service
+    original, png, error = actor_call(client, 'computer_observe', {})
+    source_id = original['source']['source_id']
+    assert actor['actor_id'] == 'actor-1' and png == channel.png and not error
+    store = app.runtime.store
+    store.release_pin('latest_view', actor['actor_id'], source_id)
+    later = time.time() + store.storage['recent_frame_seconds'] + 1
+    assert store.evict_oldest_unpinned(now=later, free_bytes_fn=lambda _: 0)['evicted_count'] == 1
+    before = len(channel.calls)
+    collected, png, error = actor_call(client, 'computer_result', {'operation_id': original['operation_id']})
+    assert collected['status'] == 'completed' and collected['source']['state'] == 'evicted'
+    assert collected['source']['sha256'] == original['source']['sha256']
+    assert png is None and not error
+    view, png, error = actor_call(client, 'player_source', {'source_id': source_id})
+    assert view['status'] == view['reason'] == 'evicted' and png is None and not error
+    result, body, _ = get(port, '/api/source/' + source_id)
+    assert result == 410 and json.loads(body) == {'state': 'evicted'}
+    assert len(channel.calls) == before and not channel.stopped.is_set()

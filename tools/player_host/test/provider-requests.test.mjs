@@ -5,9 +5,9 @@ import { HostError, providerPayload, runHost, sessionAffinityId, validateConfigu
 import { realDelay, model, route, usageRecord, reply, rateLimit, scenario, emptyKnowledge } from './host-scenario.mjs';
 
 test('provider errors are nonzero without leaking exception or key',async t=>{
-  const {result,events}=await scenario(t,[()=>{throw new Error('fixture-key private upstream details');}]);
+  const {result,events}=await scenario(t,[()=>{throw new Error('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa private upstream details');}]);
   assert.equal(result.ok,false); assert.equal(result.reason,'provider-error');
-  assert.ok(!JSON.stringify({result,events}).includes('fixture-key'));
+  assert.ok(!JSON.stringify({result,events}).includes('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'));
 });
 test('request deadline aborts actual provider stream',async t=>{
   const configuration=route(); configuration.request_timeout_seconds=.05;
@@ -85,7 +85,7 @@ test('partial field output and later heartbeat retain diagnostics without renewi
 // Hold a parsed HTTP 200 open until the host cancels that exact request.
 function stalledReply(delta = {content:'unfinished'}, finishReason = null) {
   const chunk = {model:'fixture-backend', choices:[{index:0, delta, finish_reason:finishReason}],
-    usage:{...usageRecord, cost:0.02}};
+    usage:{...usageRecord, cost:'0.02'}};
   return init => new Response(new ReadableStream({start(controller) {
     controller.enqueue(new TextEncoder().encode('data: ' + JSON.stringify(chunk) + '\n\n'));
     init.signal.addEventListener('abort', () => controller.error(new Error('aborted')), {once:true});
@@ -121,21 +121,20 @@ test('an earlier partial input remains fenced when the next inference stalls', a
   assert.equal(events.some(e => e.type === 'provider-retry'), false);
 });
 
-for (const barrier of ['reserve', 'orderly-stop', 'cancel', 'provider-finish', 'usage-only']) {
+for (const barrier of ['orderly-stop', 'cancel', 'provider-finish', 'usage-only']) {
   test(`a partial stream cannot recover across ${barrier}`, async t => {
     const configuration = {...route(), request_timeout_seconds:0.5};
-    if (barrier === 'reserve') configuration.spend_limit_usd = '0.36';
     const controller = new AbortController();
     let control;
     const {events, result, calls, bodies} = await scenario(t, [
       stalledReply(barrier === 'usage-only' ? {} : {content:'unfinished'}, barrier === 'provider-finish' ? 'content_filter' : null),
-    ], {configuration, finishReserveUsd:'0.10', spendReserveWaitMs:5, signal:controller.signal,
+    ], {configuration, spendReserveWaitMs:5, signal:controller.signal,
       controlReady:pipe => { control = pipe; },
       onEvent:event => {
         if (event.type !== 'response-backend') return;
         if (barrier === 'cancel') controller.abort();
         if (barrier === 'orderly-stop') control.write(JSON.stringify({schema:'player-control/1',
-          id:'a'.repeat(32), session:'2'.repeat(32), actor_id:'3'.repeat(32), type:'orderly_stop'}) + '\n');
+          id:'a'.repeat(32), session:'2'.repeat(32), actor_id:'actor-3', type:'orderly_stop'}) + '\n');
       },
     });
     assert.equal(result.reason, {reserve:'spend-reserve-timeout', cancel:'cancelled'}[barrier] ?? 'request-timeout');
@@ -165,8 +164,7 @@ test('diagnostic reasoning bytes follow first nonempty alias without counting du
 });
 test('pre-start refusal emits only the unsuccessful zero-request settlement',async()=>{
   const events=[];
-  const result=await runHost({knowledge:emptyKnowledge(),finishReserveUsd:'0',configuration:{},model:'fixture',effort:'off',timeoutSeconds:5,
-    onEvent:event=>events.push(event),fetch:()=>{throw new Error('No provider call allowed');}});
+  const result=await runHost({knowledge:emptyKnowledge(),configuration:{},model:'fixture',effort:'off',onEvent:event=>events.push(event),fetch:()=>{throw new Error('No provider call allowed');}});
   assert.equal(result.ok,false);assert.equal(result.requests,0);
   assert.deepEqual(events.map(event=>[event.type,event.requests,event.player_requests]),[['settled',0,0]]);
 });
@@ -179,36 +177,6 @@ test('rate-limit diagnostic snapshots remain isolated from retry response counte
   assert.equal(a.last_field_delta_ms,null);assert.equal(b.request_id,'request-2');
   assert.equal(b.provider_events,2);assert.equal(b.content_bytes,2);
   assert.equal(b.tool_argument_bytes,Buffer.byteLength(JSON.stringify({summary:'',board:{mode:'confirm',base_version:0},intent:'State the fixture action',disposition:'task_complete',report:'ok',source_ids:[],control_id:null})));
-});
-test('host deadline interrupts an actually started tool and closes its child',async t=>{
-  // Real initialization cannot consume the controlled deadline. The outer
-  // Python watchdog and this real-timer poll still bound a broken fixture.
-  t.mock.timers.enable({apis:['setTimeout']});
-  const controller=new AbortController();
-  const {result,calls}=await scenario(t,[reply(null,[['mutate',{mode:'wait'}]])],{
-    timeoutSeconds:10,fixtureToolTimeoutSeconds:30,signal:controller.signal,
-    expectedAbort:'host-timeout',advanceCleanupTimers:()=>t.mock.timers.tick(1000),
-    synchronize:async({log})=>{
-      let started=false;
-      try {
-        const deadline=Date.now()+10000;
-        while(Date.now()<deadline) {
-          let recorded=[];
-          try { recorded=(await readFile(log,'utf8')).trim().split('\n').filter(Boolean).map(JSON.parse); }
-          catch(error) { if(error.code!=='ENOENT') throw error; }
-          if(recorded.some(call=>call.tool==='mutate'&&call.phase==='start')) {started=true;break;}
-          await realDelay(20);
-        }
-        assert.ok(started,'fixture tool must start before advancing its host deadline');
-      } finally {
-        if(!started) controller.abort();
-        // Advance the host work/cleanup window before the 30s MCP tool wait.
-        t.mock.timers.tick(10000);
-      }
-    },
-  });
-  assert.equal(result.ok,false);assert.equal(result.reason,'host-timeout');
-  assert.deepEqual(calls.map(call=>[call.tool,call.phase]),[['mutate','start']]);
 });
 test('cancellation aborts provider and closes real child',async t=>{
   const controller=new AbortController();
@@ -241,47 +209,47 @@ test('frozen output cap reaches providers using the max_tokens compatibility fie
   assert.equal(payloads[0].max_completion_tokens,undefined);
 });
 
-test('absent provider usage remains unknown instead of zero, and the unpriced response ends the run',async t=>{
+test('absent provider usage remains unknown instead of zero, and a successful response still allows tool dispatch',async t=>{
   const {result,events,calls}=await scenario(t,[reply(null,[['observe',{}]],false),reply()]);
-  assert.equal(result.ok,false);assert.equal(result.reason,'cost-unreported');assert.equal(result.requests,1);
-  assert.equal(calls.length,0,'no tool is dispatched from a response the host cannot price');
+  assert.equal(result.ok,true);assert.equal(result.requests,2);
+  assert.equal(calls.length,1);
   const completed=events.find(event=>event.type==='response-complete');
   assert.equal(completed.usage_available,false);assert.equal(completed.usage,null);assert.equal(completed.cost_source,null);
 });
 test('HTTP refusal status is retained before SDK rejection without raw error or invented usage',async t=>{
-  const {result,events}=await scenario(t,[new Response(JSON.stringify({error:{message:'fixture-key private provider detail'}}),{status:403,headers:{'content-type':'application/json'}})]);
+  const {result,events}=await scenario(t,[new Response(JSON.stringify({error:{message:'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa private provider detail'}}),{status:403,headers:{'content-type':'application/json'}})]);
   assert.equal(result.ok,false);assert.equal(result.reason,'provider-error');
   assert.deepEqual(events.filter(event=>event.type==='response-headers').map(event=>event.status),[403]);
   const completed=events.find(event=>event.type==='response-complete');
   assert.equal(completed.usage_available,false);assert.equal(completed.usage,null);
-  assert.ok(!JSON.stringify({result,events}).includes('fixture-key'));
+  assert.ok(!JSON.stringify({result,events}).includes('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'));
 });
 test('nonretryable HTTP400 retains bounded normalized identifiers and never retries or logs raw detail',async t=>{
   const {result,events,payloads}=await scenario(t,[new Response(JSON.stringify({error:{code:400,
-    message:'fixture-key private validation detail',metadata:{error_type:'invalid_request_error',
-      provider_code:'invalid_parameter',limit_source:'fixture-key'}}}),{status:400})]);
+    message:'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa private validation detail',metadata:{error_type:'invalid_request_error',
+      provider_code:'invalid_parameter',limit_source:'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'}}}),{status:400})]);
   assert.equal(result.reason,'provider-error');assert.equal(result.requests,1);assert.equal(payloads.length,1);
   const refusal=events.find(e=>e.type==='provider-refusal');
   assert.equal(refusal.status,400);assert.equal(refusal.error_code,'400');
   assert.equal(refusal.error_type,'invalid_request_error');assert.equal(refusal.provider_error_code,'invalid_parameter');
-  assert.equal(refusal.limit_source,null);assert.ok(!JSON.stringify({result,events}).includes('fixture-key'));
+  assert.equal(refusal.limit_source,null);assert.ok(!JSON.stringify({result,events}).includes('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'));
   assert.equal(events.some(e=>e.type==='provider-retry'),false);
 });
 
 test('inspected refusal and provider identities retain bounded IDs without raw text or credentials',async t=>{
-  const {result,events}=await scenario(t,[rateLimit({type:'invalid_request_error',code:'engine_overloaded',message:'fixture-key private detail'})]);
+  const {result,events}=await scenario(t,[rateLimit({type:'invalid_request_error',code:'engine_overloaded',message:'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa private detail'})]);
   assert.equal(result.reason,'provider-error');assert.equal(result.requests,1);
   const refusal=events.find(e=>e.type==='provider-refusal');
   assert.equal(refusal.error_type,'invalid_request_error');assert.equal(refusal.error_code,'engine_overloaded');
-  assert.ok(!JSON.stringify(events).includes('fixture-key'));
-  const bad=new Response('data: '+JSON.stringify({id:'fixture-key',provider:'fixture-key',choices:[{index:0,delta:{content:'ok'},finish_reason:'stop'}],usage:usageRecord})+'\n\ndata: [DONE]\n\n',
-    {headers:{'content-type':'text/event-stream','x-request-id':'fixture-key'}});
+  assert.ok(!JSON.stringify(events).includes('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'));
+  const bad=new Response('data: '+JSON.stringify({id:'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',provider:'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',choices:[{index:0,delta:{content:'ok'},finish_reason:'stop'}],usage:usageRecord})+'\n\ndata: [DONE]\n\n',
+    {headers:{'content-type':'text/event-stream','x-request-id':'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'}});
   const observed=await scenario(t,[bad,reply()]);
   assert.equal(observed.result.ok,true);
   assert.equal(observed.events.find(e=>e.type==='response-headers').provider_request_id,null);
   const progress=observed.events.find(e=>e.type==='response-complete').response_progress;
   assert.equal(progress.response_id,null);assert.equal(progress.reported_provider,null);
-  assert.ok(!JSON.stringify(observed.events).includes('fixture-key'));
+  assert.ok(!JSON.stringify(observed.events).includes('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'));
 });
 
 test('a provider attempt body is checked before any charge and refused with its own reason',()=>{

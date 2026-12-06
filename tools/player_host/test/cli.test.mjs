@@ -11,23 +11,29 @@ import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import { advanceWorkingStateCut, emptyWorkingState, serializeWorkingState, workingStateSha256 } from '../working-state.mjs';
 import { board, node } from './board-fixture.mjs';
-import { emptyKnowledge, png, reply } from './host-scenario.mjs';
+import { brokerRefusal, brokerUrl, emptyKnowledge, png, reply } from './host-scenario.mjs';
 
 const python=process.env.ENACTIVE_TEST_PYTHON;
 const runner=fileURLToPath(new URL('../run.mjs',import.meta.url));
-const fixture=fileURLToPath(new URL('../../../tests/fixtures/player_host_mcp.py',import.meta.url));
+const fixture=fileURLToPath(new URL('./lifecycle-mcp.py',import.meta.url));
 async function cli(t, handle, extraEnv = {}, enabledTools = ['observe'], extraArgs = () => [], setup = () => {}) {
   const dir=await mkdtemp(join(tmpdir(),'pi-host-cli-'));
   t.after(()=>rm(dir,{recursive:true,force:true}));
-  const server=createServer(handle); server.listen(0,'127.0.0.1'); await once(server,'listening');
+  const server=createServer((req, res) => {
+    assert.match(req.url, /^\/cap\/[ab][ab]{63}\/chat\/completions$/);
+    assert.equal(req.headers['x-enactive-actor-id'], 'actor-3');
+    assert.match(req.headers['x-enactive-request-id'], /^request-[1-9][0-9]*$/);
+    assert.equal(req.headers.authorization, undefined);
+    return handle(req, res);
+  }); server.listen(0,'127.0.0.1'); await once(server,'listening');
   t.after(()=>{server.closeAllConnections();server.close();});
   const model={id:'fixture',name:'fixture',api:'openai-completions',provider:'fixture',baseUrl:`http://127.0.0.1:${server.address().port}/v1`,input:['text','image'],reasoning:false,cost:{input:0,output:0,cacheRead:0,cacheWrite:0},contextWindow:10000,maxTokens:100};
-  const route={schema:'player-host/14',reflection:null,endpoint_costs:null,context_cut:null,context_reserve_tokens:512,service_tier:'default',model,api_key_env:'CLI_FIXTURE_KEY',spend_limit_usd:'1',unpriced_request_usd:'0.25',max_context_images:4,context_image_block:1,request_timeout_seconds:5};
+  const route={schema:'player-host/15',reflection:null,endpoint_costs:null,context_cut:null,context_reserve_tokens:512,service_tier:'default',model,broker_url:`http://127.0.0.1:${server.address().port}/cap/${'a'.repeat(64)}`,max_context_images:4,context_image_block:1,request_timeout_seconds:5};
   const mcp={command:resolve(python),args:[fixture,join(dir,'log'),join(dir,'pid')],cwd:dir,enabled:true,required:true,enabled_tools:enabledTools,startup_timeout_sec:3,tool_timeout_sec:1};
   const paths={route:join(dir,'route.json'),mcp:join(dir,'mcp.json'),context:join(dir,'context.txt'),knowledge:join(dir,'delivered-knowledge.json'),prompt:join(dir,'prompt.txt'),final:join(dir,'final.txt'), boardIn:join(dir,'working-state.json'), boardOut:join(dir,'working-state-final.json')};
   await Promise.all([writeFile(paths.route,JSON.stringify(route)),writeFile(paths.mcp,JSON.stringify(mcp)),writeFile(paths.context,'Frozen player guide'),writeFile(paths.prompt,'Offline mission'),writeFile(paths.final,'reserved'),writeFile(paths.boardIn,serializeWorkingState(emptyWorkingState())),writeFile(paths.knowledge,JSON.stringify(emptyKnowledge()))]);
   await setup(paths, dir);
-  const child=spawn(process.execPath,[runner,'run','--config',paths.route,'--mcp-config',paths.mcp,'--context',paths.context,'--prompt',paths.prompt,'--session','2'.repeat(32),'--actor-id','3'.repeat(32),'--pending-control-id','none','--delivered-knowledge',paths.knowledge,'--working-state',paths.boardIn,'--working-state-out',paths.boardOut,'--finish-reserve-usd','0','--model','fixture','--effort','off','--timeout-seconds','10','-o',paths.final,...await extraArgs(dir)],{cwd:dir,env:{PATH:process.env.PATH,CLI_FIXTURE_KEY:'sentinel-private-key',...extraEnv},stdio:['pipe','pipe','pipe']});
+  const child=spawn(process.execPath,[runner,'run','--config',paths.route,'--mcp-config',paths.mcp,'--context',paths.context,'--prompt',paths.prompt,'--session','2'.repeat(32),'--actor-id','actor-3','--pending-control-id','none','--delivered-knowledge',paths.knowledge,'--working-state',paths.boardIn,'--working-state-out',paths.boardOut,'--model','fixture','--effort','off','-o',paths.final,...await extraArgs(dir)],{cwd:dir,env:{PATH:process.env.PATH,CLI_FIXTURE_KEY:'sentinel-private-key',...extraEnv},stdio:['pipe','pipe','pipe']});
   t.after(()=>{if(child.exitCode===null) child.kill('SIGKILL');});
   let stdout='',stderr='';child.stdout.on('data',chunk=>stdout+=chunk);child.stderr.on('data',chunk=>stderr+=chunk);
   child.stdin.on('error',()=>{});
@@ -57,7 +63,7 @@ test('CLI provider API error exits nonzero and redacts response detail',async t=
   assert.equal(await readFile(run.paths.final,'utf8'),'reserved');
 });
 test('CLI writes the driver-reserved final path only after terminal success',async t=>{
-  const run=await cli(t,(_req,res)=>{res.writeHead(200,{'content-type':'text/event-stream'});res.end('data: '+JSON.stringify({id:'fixture',model:'fixture-backend',choices:[{index:0,delta:{role:'assistant',tool_calls:[{index:0,id:'finish',type:'function',function:{name:'player_finish',arguments:JSON.stringify({summary:'',board:{mode:'confirm',base_version:0},intent:'Report the fixture result',disposition:'task_complete',report:'final answer',source_ids:[],control_id:null})}}]},finish_reason:'tool_calls'}],usage:{prompt_tokens:11,completion_tokens:5,total_tokens:16,cost:0.000038}})+'\n\ndata: [DONE]\n\n');});
+  const run=await cli(t,(_req,res)=>{res.writeHead(200,{'content-type':'text/event-stream'});res.end('data: '+JSON.stringify({id:'fixture',model:'fixture-backend',choices:[{index:0,delta:{role:'assistant',tool_calls:[{index:0,id:'finish',type:'function',function:{name:'player_finish',arguments:JSON.stringify({summary:'',board:{mode:'confirm',base_version:0},intent:'Report the fixture result',disposition:'task_complete',report:'final answer',source_ids:[],control_id:null})}}]},finish_reason:'tool_calls'}],usage:{prompt_tokens:11,completion_tokens:5,total_tokens:16,cost:'0.000038'}})+'\n\ndata: [DONE]\n\n');});
   const [code]=await run.finished;
   assert.equal(code,0);assert.equal(await readFile(run.paths.final,'utf8'),'final answer\n');
   const sink=run.read().events.at(-1).event_output;
@@ -66,7 +72,7 @@ test('CLI writes the driver-reserved final path only after terminal success',asy
 });
 
 test('CLI accepts the optional update list once, whether or not the file exists yet, and refuses it repeated or misnamed',async t=>{
-  const finish=(_req,res)=>{res.writeHead(200,{'content-type':'text/event-stream'});res.end('data: '+JSON.stringify({id:'fixture',model:'fixture-backend',choices:[{index:0,delta:{role:'assistant',tool_calls:[{index:0,id:'finish',type:'function',function:{name:'player_finish',arguments:JSON.stringify({summary:'',board:{mode:'confirm',base_version:0},intent:'Report the fixture result',disposition:'task_complete',report:'final answer',source_ids:[],control_id:null})}}]},finish_reason:'tool_calls'}],usage:{prompt_tokens:11,completion_tokens:5,total_tokens:16,cost:0.000038}})+'\n\ndata: [DONE]\n\n');};
+  const finish=(_req,res)=>{res.writeHead(200,{'content-type':'text/event-stream'});res.end('data: '+JSON.stringify({id:'fixture',model:'fixture-backend',choices:[{index:0,delta:{role:'assistant',tool_calls:[{index:0,id:'finish',type:'function',function:{name:'player_finish',arguments:JSON.stringify({summary:'',board:{mode:'confirm',base_version:0},intent:'Report the fixture result',disposition:'task_complete',report:'final answer',source_ids:[],control_id:null})}}]},finish_reason:'tool_calls'}],usage:{prompt_tokens:11,completion_tokens:5,total_tokens:16,cost:'0.000038'}})+'\n\ndata: [DONE]\n\n');};
   const list=dir=>['--knowledge-updates',join(dir,'knowledge-updates.jsonl')];
   const accepted=await cli(t,finish,{},['observe'],list);
   assert.equal((await accepted.finished)[0],0);
@@ -93,7 +99,7 @@ test('CLI completed handoff exits zero, leaves the reserved final path unchanged
   const args={summary:'Retain current context',intent:'Continue the fixture',board:{mode:'confirm',base_version:0}};
   const run=await cli(t,(_req,res)=>{
     requests++;res.writeHead(200,{'content-type':'text/event-stream'});
-    res.end('data: '+JSON.stringify({id:'fixture',model:'fixture-backend',choices:[{index:0,delta:{role:'assistant',tool_calls:[{index:0,id:'handoff-call',type:'function',function:{name:'player_handoff',arguments:JSON.stringify(args)}}]},finish_reason:'tool_calls'}],usage:{prompt_tokens:11,completion_tokens:5,total_tokens:16,cost:0.000038}})+'\n\ndata: [DONE]\n\n');
+    res.end('data: '+JSON.stringify({id:'fixture',model:'fixture-backend',choices:[{index:0,delta:{role:'assistant',tool_calls:[{index:0,id:'handoff-call',type:'function',function:{name:'player_handoff',arguments:JSON.stringify(args)}}]},finish_reason:'tool_calls'}],usage:{prompt_tokens:11,completion_tokens:5,total_tokens:16,cost:'0.000038'}})+'\n\ndata: [DONE]\n\n');
   },{},['player_handoff']);
   const [code]=await run.finished;
   assert.equal(code,0);assert.equal(requests,1);
@@ -114,7 +120,7 @@ async function validateFiles(t, mutate = ()=>{}) {
   const dir=await mkdtemp(join(tmpdir(),'pi-host-validate-'));
   t.after(()=>rm(dir,{recursive:true,force:true}));
   const model={id:'fixture',name:'fixture',api:'openai-completions',provider:'fixture',baseUrl:'http://127.0.0.1:1/v1',input:['text','image'],reasoning:false,cost:{input:0,output:0,cacheRead:0,cacheWrite:0},contextWindow:10000,maxTokens:100};
-  const route={schema:'player-host/14',reflection:null,endpoint_costs:null,context_cut:null,context_reserve_tokens:512,service_tier:'default',model,api_key_env:'CLI_FIXTURE_KEY',spend_limit_usd:'1',unpriced_request_usd:'0.25',max_context_images:4,context_image_block:1,request_timeout_seconds:5};
+  const route={schema:'player-host/15',reflection:null,endpoint_costs:null,context_cut:null,context_reserve_tokens:512,service_tier:'default',model,broker_url:brokerUrl,max_context_images:4,context_image_block:1,request_timeout_seconds:5};
   const mcp={command:resolve(python),args:[fixture],cwd:dir,enabled:true,required:true,enabled_tools:['observe'],startup_timeout_sec:3,tool_timeout_sec:1};
   mutate(route,mcp);
   const paths={route:join(dir,'route.json'),mcp:join(dir,'mcp.json')};
@@ -198,10 +204,14 @@ function assertPrivateTelemetry(run) {
 async function assertCommitFile(run, cause, expected) {
   const events = assertPrivateTelemetry(run);
   const commit = events.find(event => event.type === 'working-state-commit' && event.cause === cause);
-  assert.equal(commit?.version, 1);
+  assert.equal(commit?.ordinal, 1);
   const bytes = await readFile(firstCommit(run.dir));
-  assert.deepEqual(bytes, Buffer.from(serializeWorkingState(expected)));
-  assert.equal(commit.working_state_sha256, createHash('sha256').update(bytes).digest('hex'));
+  assert.deepEqual(JSON.parse(bytes), {session:'2'.repeat(32), actor:'actor-3', ordinal:1, parent_sha256:null, cause,
+    request_id:commit.request_id, tool_call_id:commit.tool_call_id, state_sha256:workingStateSha256(expected), state:expected});
+  assert.equal(commit.commit_sha256, createHash('sha256').update(bytes).digest('hex'));
+  assert.equal(commit.state_sha256, workingStateSha256(expected));
+  assert.deepEqual(events.at(-1).board_tip, {commit_sha256:commit.commit_sha256, ordinal:commit.ordinal, state_sha256:commit.state_sha256});
+  assert.equal(Object.hasOwn(commit, 'state'), false);
   assert.deepEqual(await readdir(commitDir(run.dir)), ['v1.json']);
   assert.equal((await stat(commitDir(run.dir))).mode & 0o777, 0o700);
   assert.equal((await stat(firstCommit(run.dir))).mode & 0o777, 0o600);
@@ -213,17 +223,23 @@ async function assertNoCommitStaging(run) {
   assert.ok((await readdir(run.dir)).every(name => !name.startsWith('.player-working-state-')));
 }
 
-async function cliWithCut(t, {terminal, held = false, stopBeforeFetch = false, obstruct = () => {}} = {}) {
+async function cliWithCut(t, {terminal, held = false, refuseNext = false, obstruct = () => {}} = {}) {
   let requests = 0;
   const run = await cli(t, async (_req, res) => {
     if (++requests <= 2) {
       const usage = {prompt_tokens:11, completion_tokens:5, total_tokens:16,
-        cost:stopBeforeFetch && requests === 2 ? 1 : 0};
+        cost:'0'};
       await serveReply(res, reply(null, [['observe', {}]], usage, undefined, `look-${requests}`));
       return;
     }
     assert.equal(requests, 3);
-    assert.ok(terminal, 'a stopped actor cannot fetch after the cut boundary');
+    if (refuseNext) {
+      const refusal = brokerRefusal('envelope-exhausted');
+      res.writeHead(refusal.status, Object.fromEntries(refusal.headers));
+      res.end(await refusal.text());
+      return;
+    }
+    assert.ok(terminal);
     await serveReply(res, reply(null, [[terminal, {
       board:{mode:'confirm', base_version:held ? 0 : 1},
       ...(terminal === 'player_finish' ? {disposition:'task_complete',report:'Done',source_ids:[],control_id:null} : {}),
@@ -245,11 +261,11 @@ for (const terminal of ['player_handoff', 'player_finish']) {
     const {events, commit} = await assertCommitFile(run, 'cut', advanceWorkingStateCut(privateBoard).state);
     const cut = events.find(event => event.type === 'context-cut' && event.outcome === 'cut');
     const confirmation = events.find(event => event.type === 'working-state-commit' && event.cause === terminal.slice(7));
-    assert.equal(cut.working_state_version, commit.version);
+    assert.equal(cut.working_state_version, commit.ordinal);
     assert.ok(['target', 'best_effort'].includes(cut.cut_result), cut.cut_result);
     assert.ok(events.indexOf(commit) < events.indexOf(cut));
-    assert.equal(confirmation.version, commit.version);
-    assert.deepEqual(await readFile(run.paths.boardOut), await readFile(firstCommit(run.dir)));
+    assert.equal(confirmation, undefined);
+    assert.equal(await readFile(run.paths.boardOut, 'utf8'), serializeWorkingState(JSON.parse(await readFile(firstCommit(run.dir))).state));
   });
 }
 
@@ -262,15 +278,15 @@ test('CLI leaves no intermediate artifact for a held-back cut', async t => {
   await assertNoCommitStaging(run);
 });
 
-test('CLI retains an applied cut when spend stops the next request before fetch', async t => {
-  const run = await cliWithCut(t, {stopBeforeFetch:true});
+test('CLI retains an applied cut when the broker refuses the next request', async t => {
+  const run = await cliWithCut(t, {refuseNext:true});
   assert.equal((await run.finished)[0], 1);
   const {events, commit} = await assertCommitFile(run, 'cut', advanceWorkingStateCut(privateBoard).state);
   const cut = events.find(event => event.type === 'context-cut' && event.outcome === 'cut');
-  assert.equal(cut.working_state_version, commit.version);
-  assert.equal(events.at(-1).reason, 'spend-limit');
-  assert.equal(run.requestCount(), 2);
-  assert.ok(!events.some(event => event.type === 'request-fetch-start' && event.request_id === cut.request_id));
+  assert.equal(cut.working_state_version, commit.ordinal);
+  assert.equal(events.at(-1).reason, 'envelope-exhausted');
+  assert.equal(run.requestCount(), 3);
+  assert.ok(events.some(event => event.type === 'broker-refusal' && event.request_id === cut.request_id));
 });
 
 async function cliWithReflection(t, obstruct = () => {}) {
@@ -285,12 +301,13 @@ async function cliWithReflection(t, obstruct = () => {}) {
       });
       const response = {id:'reflection-fixture', model:'fixture-backend', choices:[
         {index:0, delta:{role:'assistant', content}, finish_reason:'stop'},
-      ], usage:{prompt_tokens:11, completion_tokens:5, total_tokens:16, cost:0}};
+      ], usage:{prompt_tokens:11, completion_tokens:5, total_tokens:16, cost:'0'}};
       await serveReply(res, new Response(`data: ${JSON.stringify(response)}\n\ndata: [DONE]\n\n`));
     } else if (++requests === 1) await serveReply(res, reply(null, [['observe_source', {n:1}]]));
     // Keep the foreground open so a tool or lifecycle fence cannot win the race.
   }, {}, ['observe_source'], undefined, async (paths, dir) => {
-    await configureBoardRun(paths, {reflection:{every_decisions:1, max_requests:1, spend_cap_usd:'0.5', timeout_seconds:3}});
+    await configureBoardRun(paths, {reflection:{every_decisions:1, max_requests:1, timeout_seconds:3},
+      reflection_broker_url:JSON.parse(await readFile(paths.route, 'utf8')).broker_url.replace(/a{64}$/, 'b'.repeat(64))});
     await obstruct(paths, dir);
   });
 }
@@ -361,7 +378,7 @@ for (const [name, prepare, verify] of [
 }
 
 test('CLI marks ancestor Board pins stale for invalid PNGs and symlinked directories', async t => {
-  const delivery = JSON.parse(await readFile(new URL('../../../tests/fixtures/delivered-knowledge-5/valid/wave2-full-delivery.json', import.meta.url)));
+  const delivery = JSON.parse(await readFile(new URL('../../../tests/fixtures/delivered-knowledge-6/valid/wave2-full-delivery.json', import.meta.url)));
   const ids = [...new Set(delivery.facts.filter(fact => Object.hasOwn(fact.scope, 'world')
     && ['same','inherited'].includes(fact.branch_relation) && !fact.unverified_branch)
     .flatMap(fact => fact.citation_source_ids))].slice(0, 5);
@@ -382,7 +399,7 @@ test('CLI marks ancestor Board pins stale for invalid PNGs and symlinked directo
     res.writeHead(200, {'content-type':'text/event-stream'});
     res.end(await reply().text());
   }, {}, ['observe'], undefined, async (paths, dir) => {
-    const actor = join(dir, 'actors', '001');
+    const actor = join(dir, 'actors', 'actor-3');
     const origin = '.runtime/ancestor';
     const linked = '.runtime/linked-ancestor';
     await mkdir(actor, {recursive:true});
@@ -392,7 +409,7 @@ test('CLI marks ancestor Board pins stale for invalid PNGs and symlinked directo
     paths.boardIn = join(actor, 'working-state.json');
     const boardState = board(ids.map((id, i) => node(i + 1, {refs:[{kind:'source_id', id}]})));
     const session_id = ids[0].split('-')[0];
-    const index = {schema:'player-source-index/1', roots:{ancestor:{path:origin, session_id}, linked:{path:linked, session_id}},
+    const index = {schema:'player-source-index/2', roots:{ancestor:{path:origin, session_id}, linked:{path:linked, session_id}},
       sources:Object.fromEntries(ids.map((id, i) => [id, {root:i === 3 ? 'linked' : 'ancestor',
         relpath:`${i === 4 ? 'frames' : 'sources'}/${id}.png`,
         source:{sha256:digests[i]}}]))};
@@ -431,4 +448,59 @@ test('CLI refuses finish and preserves attempted spend when Board persistence fa
   assert.ok(events.at(-1).requests >= 1);
   assert.equal(await readFile(run.paths.final, 'utf8'), 'reserved');
   assert.equal(await readFile(run.paths.boardOut, 'utf8'), 'reserved');
+});
+
+const privateGuidance = 'Private Notes sentinel for the loopback model';
+const noteArgs = dir => ['--inputs-manifest', join(dir,'frozen.json'), '--operational-notes', join(dir,'operational-notes.json')];
+async function writeNotes(paths, dir, corrupt = false) {
+  const note = {schema:'operational-notes/2', lineage_key:'b'.repeat(32), world:'fixture', lineage:'fixture',
+    revision:1, parent_sha256:null, max_tokens:2048, token_count:130, rejection_ledger:[], records:[{
+      id:'fixture-note', polarity:'success', authority_tier:'OBSERVED_VERIFIED', status:'active',
+      precondition:'The fixture presents a green tile', guidance:privateGuidance, provenance:{},
+      temporal_anchor:{session:'2'.repeat(32), op_seq:1, source_id:'2'.repeat(32) + '-1',
+        source_sha256:'b'.repeat(64), observed_wall:1.5, clock_label:null},
+      created_revision:1, last_verified_revision:1,
+    }]};
+  const data = JSON.stringify(note);
+  await writeFile(join(dir, 'operational-notes.json'), corrupt ? '{ corrupt' : data, {mode:0o600});
+  await writeFile(join(dir, 'frozen.json'), JSON.stringify({schema:'player-host-inputs/7', session:'2'.repeat(32),
+    actor_id:'actor-3', knowledge_updates:null, files:{},
+    operational_notes_sha256:createHash('sha256').update(data).digest('hex')}), {mode:0o600});
+  await configureBoardRun(paths, {...cutRoute, model:{contextWindow:40_000}});
+}
+
+test('the CLI checks private Notes bytes before parsing or contacting the broker', async t => {
+  const run = await cli(t, () => assert.fail('Notes mismatch must prevent a broker request'),
+    {}, ['observe'], noteArgs, (paths, dir) => writeNotes(paths, dir, true));
+  assert.equal((await run.finished)[0], 1);
+  assert.equal(run.read().events.at(-1).reason, 'operational-notes-sha256-mismatch');
+});
+
+test('the CLI delivers hash-bound private Notes as a separate part across a context cut', async t => {
+  const payloads = [];
+  const run = await cli(t, async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    payloads.push(JSON.parse(Buffer.concat(chunks)));
+    if (payloads.length <= 2) {
+      await serveReply(res, reply(null, [['observe', {}]], {prompt_tokens:11, completion_tokens:5, total_tokens:16, cost:'0'}));
+    } else {
+      await serveReply(res, reply(null, [['player_finish', {board:{mode:'confirm', base_version:1},
+        disposition:'task_complete', report:'Done', source_ids:[], control_id:null}]]));
+    }
+  }, {}, ['observe'], noteArgs, writeNotes);
+  assert.equal((await run.finished)[0], 0, JSON.stringify(run.read()));
+  const events = run.read().events;
+  assert.ok(events.some(row => row.type === 'context-cut' && row.outcome === 'cut'));
+  const messagesWithNotes = payload => payload.messages.filter(row => JSON.stringify(row).includes(privateGuidance));
+  for (const payload of payloads) {
+    const [part, ...rest] = messagesWithNotes(payload);
+    assert.deepEqual(rest, []);
+    assert.equal(part.role, 'user');
+    assert.match(JSON.stringify(part), /NON-AUTHORITATIVE OPERATIONAL NOTES/);
+    assert.doesNotMatch(JSON.stringify(part), /Offline mission|BEGIN FALLIBLE KNOWLEDGE/);
+    assert.deepEqual(part, messagesWithNotes(payloads[0])[0]);
+  }
+  assert.doesNotMatch(await readFile(run.paths.prompt, 'utf8'), new RegExp(privateGuidance));
+  assert.doesNotMatch(JSON.stringify(events), new RegExp(privateGuidance));
 });

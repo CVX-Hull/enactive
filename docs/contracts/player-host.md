@@ -6,7 +6,7 @@ status: active
 
 # Player host contract
 
-`player-host/14` is the current boundary between the
+`player-host/15` is the current boundary between the
 [campaign driver](../../tools/campaign_player.py) and the program hosting a
 deciding player. The host owns the model/tool loop, player context and ephemeral
 Strategic Board. The finite test driver owns original limits, process-group
@@ -34,31 +34,32 @@ accepts only the current route/MCP configuration, exits zero without credentials
 or network within ten seconds and writes nothing to stdout. The validator gives
 it only `PATH` and `LANG`.
 
-`ARGV run --config ROUTE --mcp-config MCP --context CONTEXT --prompt PATH --session SESSION --actor-id ACTOR --pending-control-id none|ID --delivered-knowledge KNOWLEDGE --finish-reserve-usd USD --model ID --effort EFFORT --timeout-seconds S -o FINAL --working-state STATE --working-state-out STATE_OUT [--knowledge-updates LIST]`
+`ARGV run --config ROUTE --mcp-config MCP --context CONTEXT --prompt PATH --session SESSION --actor-id ACTOR --pending-control-id none|ID --delivered-knowledge KNOWLEDGE --model ID --effort EFFORT --timeout-seconds S -o FINAL --working-state STATE --working-state-out STATE_OUT [--knowledge-updates LIST]`
 hosts one actor. Required flags occur exactly once. `--knowledge-updates` is optional
 and applies only to [live delivery](#a-newer-version-during-play). Unknown, missing
 or repeated flags refuse. Frozen regular files other than knowledge are at most 1 MiB
 each, subject to the tighter Board limit below. Delivered text has no hard cap.
-Session and actor IDs are 32 lowercase hexadecimal characters. Successful direct
+Session IDs are 32 lowercase hexadecimal characters. Actor IDs are
+`actor-<positive decimal ordinal>`, with no leading zero. Successful direct
 reports write the reserved `FINAL` path. `--working-state` supplies the frozen Board
 and `--working-state-out` names its verified lifecycle output.
 
 
 The driver starts a new session with project cwd, stdout JSONL, bounded stderr
-and only `PATH`, `LANG` and the selected credential variable. `S` is the original
-host allowance. SIGINT/SIGTERM and hard deadlines stop independently of a model
+and a minimal process environment. The frozen route carries the host's loopback
+capability URL. `S` is the original host allowance. SIGINT/SIGTERM and hard
+deadlines stop independently of a model
 reply. The driver's stdin pipe remains open for control until settlement. Exit
 zero requires successful settlement, owned MCP closure and any final-file write.
 
 ## Route envelope
 
-The closed route has `schema:"player-host/14"`, `model`, `api_key_env`,
-`spend_limit_usd`, `unpriced_request_usd`, `max_context_images`,
-`context_image_block`, `context_reserve_tokens`, `context_cut`, `request_timeout_seconds`,
-`service_tier`, `endpoint_costs` and required [`reflection`](#reflection).
-The adapter owns its closed `model` fields. The driver reads only model
-ID/name/cost/context/output fields, credential variable, the two
-dollar amounts and tier.
+The closed route has `schema:"player-host/15"`, `model`, `broker_url`,
+`max_context_images`, `context_image_block`, `context_reserve_tokens`,
+`context_cut`, `request_timeout_seconds`, `service_tier`, `endpoint_costs`
+and required [`reflection`](#reflection). An enabled reflection lane also
+requires a distinct `reflection_broker_url`. The adapter validates these URLs
+as scoped loopback HTTP capabilities and owns the closed `model` fields.
 The image block is a positive integer no larger than the image peak.
 `context_reserve_tokens` is a safe integer at least `model.maxTokens` and less
 than `model.contextWindow`. The required `context_cut` is null to disable cuts or
@@ -79,27 +80,17 @@ Each value has finite nonnegative `input`, `output`, `cacheRead` and `cacheWrite
 rates in dollars per million tokens. For each field, that role's `model.cost`
 equals the higher of the two endpoint rates.
 
-A dollar amount is plain decimal text such as `"0.4096"`: digits with an optional
-fraction. A JSON number, an exponent, a sign or a non-finite word is refused. Two
-rules set its length:
+Dollar amounts on the spend and telemetry wire use canonical plain decimal USD,
+such as `"0.4096"`. The provider's billing numbers are decoded as decimals when
+available. [Spend](#spend) defines admission and settlement.
 
-- **A declared amount** (the route's `spend_limit_usd` and `unpriced_request_usd`, and
-  the reflection cap and the package's limit and dollar reserve) has at most twelve whole and eighteen
-  fractional digits. Both route amounts are above zero.
-- **A counted amount** in a trace (`reported_cost_usd`, `counted_cost_usd`,
-  `spent_usd`) has no cap on its digits, because the host writes the provider's own
-  digits, which can be more than eighteen. The driver reads it at any length and sums
-  without rounding. When it gives a successor what remains, it cuts that to eighteen
-  fractional digits, never up.
-
-The driver sets `spend_limit_usd` to the dollars the run has left ([Spend](#spend)).
 A logical foreground request can make up to four pre-output HTTP attempts.
 The initial attempt and up to three shared retries use the same declared endpoint order.
 Once per actor, an initial HTTP 200 stream may reach its request deadline after
 producing content, reasoning or tool arguments and before a provider finish reason. After aborting and accounting for that attempt, the adapter may
 make one inference with a fresh request deadline from the identical serialized
-context. Only a completed reply reaches the agent or its tools. The next attempt
-must fit below the dollar limit with the ending reserve intact.
+context. Only a completed reply reaches the agent or its tools. The broker admits
+the next attempt against the same spend envelope and reserve.
 A prior computer stop, unconfirmed computer operation, pending handoff, accepted
 ending control, cancellation or host timeout prevents recovery. The custodian
 permanently fences native input on Pause, including during final-report grace. Actor,
@@ -121,13 +112,13 @@ actor tool results.
 
 The current adapter reuses its maintained context estimate, reported usage and a text/image
 heuristic floor to warn before capacity becomes critical. With `player_handoff`
-enabled and no accepted orderly stop or spend warning, context and time notices
+enabled and no accepted orderly stop, context and time notices
 report this actor's allowance or hard deadline (noting that the driver issues an
 earlier orderly stop if an admission reserve is reached sooner) and offer a handoff
 within the admission for fresh context without a save or quit. They direct the
 player to `player_finish` if the handoff reports no successor, play is complete, or
 the player cannot continue.
-An accepted orderly stop, spend warning, or disabled handoff produces ending
+An accepted orderly stop or disabled handoff produces ending
 guidance for the whole admission and directs the player to `player_finish`.
 Known excessive context stops before another fetch. Before checking capacity the
 host may [cut a curator-covered prefix](#coverage-gated-context-cut) from the
@@ -137,59 +128,47 @@ oversized results, before admission.
 
 ### Spend
 
-The host stops a run at a dollar limit, from the cost the provider reports for each
-response ([R-OVERSPEND](../risks.md#operating-risks)).
+The supervisor owns the [loopback spend broker](../../tools/spend_broker.py).
+It holds the raw provider credential, the pinned origin and frozen routing. Player,
+reflection, curator and Sleep hosts receive scoped loopback capability URLs.
+The broker applies its frozen routing when the request omits it and refuses requests
+that supply different routing. Pause revokes the capabilities and closes in-flight
+upstreams. A client disconnect closes its own upstream immediately.
 
-- **What the route carries.** `spend_limit_usd` is the dollars this actor may still
-  count. The route's `unpriced_request_usd` is a planning bound for an in-flight
-  request. The package check computes it from the full context window at the largest
-  configured input/cache rate plus the configured output limit at its output rate.
-  On a two-endpoint route those rates cover either declared endpoint. The host
-  uses `unpriced_request_usd` for player in-flight and ending allowances and
-  reserves the [reflection-sized bound](#reflection) for a reflection request.
-- **What counts.** Telemetry records every started HTTP request, including a
-  retry. It adds only a usable provider-reported cost to the dollar total. A
-  refusal, timeout, cutoff or abort without a usable cost keeps an unknown charge
-  and an explicit unpriced attempt. A successful response without such a cost
-  keeps the integration stop below.
-- **The reported cost** comes from the response's usage records. On a route that is not
-  on the caller's own provider key, each record contributes the larger of `cost` and
-  `cost_details.upstream_inference_cost`. On an own-key route (`is_byok: true`), each
-  record must supply both amounts and contributes their sum. When a response carries
-  several records, the largest counts. A malformed record, or a response without a
-  usable amount, leaves the player's cost unknown, never estimated. The curator computes
-  a usable reported amount with the same arithmetic, and both hosts test it against
-  `tests/fixtures/provider-usage-cost.json`
-  ([player route cost pilot (#555)](../acceptance/2026-11-12-provider-cost-pilot-555.md)).
-- **Exact sums.** Amounts are summed as decimals, never as floating-point numbers.
-- **Stop at the limit and reserve handshake.** Before each ordinary-work HTTP attempt
-  (retries included, whenever no accepted `orderly_stop` control is projected into the
-  request), the host stops with reason `spend-limit` when `spent >= spend_limit_usd`,
-  and otherwise admits the attempt only while
-  `spent + pending_and_unpriced_bounds + finish_reserve + unpriced_bound < spend_limit_usd`
-  (equality fails admission). When ordinary admission still fails
-  while `spent < spend_limit_usd`, the host emits one actor-bound `spend-reserve-reached`
-  event and waits up to 2 s for `orderly_stop` on stdin (which the live driver issues
-  immediately unless Pause, deadline, or another stop already fired). Clean expiry of the
-  2 s wait with no `orderly_stop` settles with reason `spend-reserve-timeout` without
-  masking Pause, deadline, `spend-limit` or control-EOF reasons. `finish_reserve` is
-  released **only** for a request whose projected context carries the accepted
-  `control_id` (superseding any unsent or backoff ordinary request when `orderly_stop`
-  arrives). A request already sent finishes; the provider subtotal can pass the limit by
-  the returned charge for a final in-flight player request.
-- **Stop on an unpriced player success.** After a player response that did not fail and whose
-  `reported_cost_usd` is null, the host stops with reason `cost-unreported` and
-  dispatches no tool call from it. This keys on the cost, not on `usage_available`:
-  token counts without a cost stop the run, and a cost without token counts does not.
-- **Spend notice.** The work budget is `spend_limit_usd` less the ending reserve,
-  floored at zero. Its remaining amount subtracts counted spend and is also floored
-  at zero. The host warns on halving steps (`100%`, `50%`, `25%`, `12.5%`) of the
-  warning threshold (the greater of 15% of the work budget and $0.25, capped at the
-  work budget), with no further spend notice below `12.5%`.
-  The first notice reports the remaining amount and directs the player to wrap up
-  the admission with `player_finish`.
-  The driver's ending reserve and `spend-reserve-reached` handshake still trigger its
-  own orderly-stop control ([External control](#external-control)).
+The broker uses one SQLite WAL `spend-authorization/2` envelope across all four
+lanes. The envelope declares `limit_usd`, `finish_reserve_usd` and `expires_at`.
+Before dispatch, the broker reserves the bound from the request and frozen prices.
+Ordinary holds must fit alongside recorded spend, active holds and the protected
+part of the ending reserve. Dispatch rechecks expiry and revocation.
+
+- An ordinary foreground request blocked by the reserve receives HTTP 402
+  `spend-reserve-reached`. The broker publishes the durable finish-up request.
+  The host waits up to two seconds for `orderly_stop` if it has yet to accept the
+  control. If the wait expires, the host settles with `spend-reserve-reached`.
+  The finishing foreground lane can draw the reserve within the overall limit.
+- Reflection, curator and Sleep requests blocked by the reserve receive HTTP 402
+  `reserve-protected`. This refusal leaves the reserve for foreground finish-up.
+- The host classifies the broker refusal header before provider retries and
+  emits `broker-refusal`. Actor and request IDs link host telemetry to the
+  broker's hold and settlement records.
+
+The broker settles any usable authoritative provider cost, including cost-only
+usage and a cost received before a cutoff. The selected adapter interprets the
+provider's usage records. The largest usable charge across the response counts.
+Without an authoritative charge, the broker settles a usable token-based estimate
+or records a diagnosed `missing_usage` settlement. The host's reported-cost
+telemetry records provider charges and explicit unknowns. The broker ledger
+supplies spend admission.
+([R-OVERSPEND](../risks.md#operating-risks),
+[adapter billing rules](../operations/campaign-run.md#provider-reported-cost)).
+
+The broker bounds upstream work with header, semantic-idle and absolute
+deadlines. Player, reflection and curator requests may retry one pre-output stall
+under the original absolute deadline, with a new hold after the first connection
+closes and its hold settles. A Sleep call makes at most one upstream attempt so
+Sleep can account for every attempt in its token budget. The
+persisted route/lane breaker opens after three failures in five minutes and admits
+one probe when its cooldown ends.
 
 The driver reconciles each `request-start` with its cost record and sums returned
 charges. A trace is complete when every attempt has a cost record, including
@@ -201,12 +180,12 @@ admits no successor. The observed subtotal still records only provider charges.
 
 ### Delivered knowledge
 
-Every `campaign-run/16` package carries `delivered-knowledge.json` (`delivered-knowledge/5`),
-`source-index.json` (`player-source-index/1`) and `working-state.json` (`player-working-state/1`),
+Every `campaign-run/17` package carries `delivered-knowledge.json` (`delivered-knowledge/6`),
+`source-index.json` (`player-source-index/2`) and `working-state.json` (`player-working-state/1`),
 including empty files of those formats when no prior knowledge, ancestor frames or Board exist.
-`private_files` is a closed manifest map of `knowledge-full.json` and `units.json` hashes; neither private file is given to the host or application. The application requires the delivered file; every caller supplies it, including an explicit empty file when there is no knowledge. The driver copies the exact bytes of `delivered-knowledge.json` and `working-state.json` into the actor's frozen inputs (`player-host-inputs/6`). It records the finish reserve there too.
+`private_files` is a closed manifest map of `knowledge-full.json` and `units.json` hashes; neither private file is given to the host or application. The application requires the delivered file; every caller supplies it, including an explicit empty file when there is no knowledge. The driver copies the exact bytes of `delivered-knowledge.json` and `working-state.json` into the actor's frozen inputs (`player-host-inputs/7`).
 
-`delivered-knowledge/5` has exactly `schema`, `version`, `commit`, `repository_id`,
+`delivered-knowledge/6` has exactly `schema`, `version`, `commit`, `repository_id`,
 `coverage`, `frame_clocks`, `articles`, `facts`, `history` and `archive`. `commit` is the 40-hexadecimal commit of
 the published version's tag. `repository_id` is the commit of the repository's first
 version `v0`, which every later version of that repository shares. The exporter writes
@@ -251,10 +230,10 @@ other:
   The empty delivery and withholding arms have empty history and `archive.records`.
 
 
-`player-host-inputs/6` (`actors/NNN/frozen.json`) has `schema`, `actor_id`,
-`session`, `finish_reserve_usd`, `files` (the SHA-256 of `actor.json`, `route.json`,
-`mcp.json`, `context.txt`, `prompt.txt`, `delivered-knowledge.json` and `working-state.json`) and
-`knowledge_updates`: `"knowledge-updates.jsonl"` in a run that delivers newer
+`player-host-inputs/7` (`actors/NNN/frozen.json`) has `schema`, `actor_id`,
+`session`, `operational_notes_sha256`, `files` (the SHA-256 of `actor.json`,
+`route.json`, `mcp.json`, `context.txt`, `prompt.txt`, `delivered-knowledge.json`,
+`working-state.json` and `operational-notes.json` when present), and `knowledge_updates`: `"knowledge-updates.jsonl"` in a run that delivers newer
 versions, else `null`.
 
 `private/knowledge-full.json` holds the full selected facts, articles, history and archive before
@@ -265,7 +244,7 @@ package's declared context map), `delivered_sha256` (the SHA-256 of the delivere
 and `excluded_unknown_axis` (count of candidate records excluded because a scope axis
 was absent from `context`). The delivered knowledge is the one player-visible input
 whose contents depend on [operator labels and context](../operations/campaign-run.md#operator-labels).
-Preflight requires the private file to be `delivered-knowledge/5` and checks that
+Preflight requires the private file to be `delivered-knowledge/6` and checks that
 `selection` has those six keys and matches `labels.world`, `labels.lineage`, `context`
 and the verified digest of `delivered-knowledge.json`.
 The delivered file carries the selected content without the selection object.
@@ -320,7 +299,7 @@ monotonically and are never reused. The host increments the document generation
 on each applied cut or modifying commit and increments revisions on affected
 nodes and structural incidences. Situation has its own revision.
 
-For `player-host/14`, the host writes intermediate `cut` and `reflection`
+For `player-host/15`, the host writes intermediate `cut` and `reflection`
 commits to `working-state-commits/v<version>.json` beside `--working-state-out`.
 The directory is created with mode `0700` and each file with mode `0600`. Each
 file holds the exact compact canonical `player-working-state/1` UTF-8 bytes
@@ -333,7 +312,7 @@ finish, including same-version confirmations.
 
 The intermediate directory serves only as private evidence. Admission, driver,
 control and player paths do not read it, and curator snapshots and projections
-exclude it. Evidence readers report its absence in older `player-host/14` runs
+exclude it. Evidence readers report its absence in older `player-host/15` runs
 as `not recorded`. See the [telemetry binding](player-host-telemetry.md#working-state-commit-evidence).
 
 Terminal nodes carry integer `terminal_cut` (null when unfinished or reopened),
@@ -378,13 +357,9 @@ three tiers:
 ### Reflection
 
 The closed route and package both require identical configured `reflection`
-values at preflight: null or `{every_decisions,max_requests,spend_cap_usd,timeout_seconds}`.
+values at preflight, either null or `{every_decisions,max_requests,timeout_seconds}`.
 The integer bounds are 1–1,000 decisions, 1–100 attempts and 1–120 seconds.
-The positive decimal sub-cap fits at least one unpriced bound, stays below
-the package spend limit, and satisfies
-`ending_reserve.usd + unpriced_request_usd + reflection.spend_cap_usd <= spend_limit_usd`
-(equality is allowed). The driver freezes each actor's effective configuration
-after applying the [admission-wide accounting](../operations/campaign-run.md#spend-limit).
+The route carries a distinct capability for the reflection lane.
 
 At most one asynchronous fork uses the same authorized model, route and effort,
 with no retry, tool execution or game input. The host coalesces triggers in order
@@ -429,19 +404,10 @@ including a situation revision only when a situation object is supplied. Valid
 disjoint edits can coexist. A discarded sent fork emits a bounded private code
 for offline diagnosis under the [telemetry contract](player-host-telemetry.md#telemetry).
 
-Before a fork starts, the host reserves a reflection-sized bound against both the
-reflection sub-cap and shared exposure. The request caps output, including
-reasoning, at the lesser of 4,096 tokens and the route's output limit. When this
-cap reduces the output limit and the rate-derived foreground bound equals
-`unpriced_request_usd`, the reflection bound prices the full model context window
-at the highest configured input, cache-read or cache-write rate, plus the capped
-output at the configured output rate. Otherwise, the host reserves
-`unpriced_request_usd`. Shared admission also preserves room for the next
-foreground request at its unpriced bound and for the ending reserve, strictly
-below the limit. Foreground admission includes the in-flight reflection
-reservation. The host counts reported charges
-in full and retains the reflection reservation in its exposure when the charge is
-unpriced. Across actors, the driver uses its admission-wide unpriced accounting.
+The request caps output, including reasoning, at the lesser of 4,096 tokens and
+the route's output limit. The broker prices the hold against the shared envelope
+and protects the ending reserve. Reflection records its reported charge or an
+explicit unknown in host telemetry.
 Foreground input and cuts proceed independently. Lifecycle calls, accepted
 orderly stop, spend reserve, wrap-up, timeout, Pause and takeover fence reflection
 commits immediately. Before `settled`, abort any in-flight attempt and emit its
@@ -458,8 +424,8 @@ say when a package may set the field.
 
 | Step | Owner | Rule |
 | --- | --- | --- |
-| Export | [Curator runner](../components/curator.md#delivery-to-a-running-actor) | After a poll in which it confirmed a version, it writes that version as `delivered-knowledge/5` for the package's world, lineage and context to `RUN/curator-runner/delivered/vN.json`, whole (temporary name, sync, rename). It exports a confirmed publication only, never a restore, and only above the last version it exported. |
-| Adoption | [Driver](../../tools/campaign_player.py) | A thread of its own looks at `RUN/curator-runner/delivered` every tenth of a second, so no read there delays the driver's deadline checks, settlement or handoff. It takes the highest `vN.json` above the version it holds that is `delivered-knowledge/5`, names version `vN` and has the `repository_id` of the version held (any repository after the empty file). For a running actor it copies the bytes to `actors/NNN/knowledge/vN.json`, writes the update list with one more line to a temporary file, synced, and renames it over `actors/NNN/knowledge-updates.jsonl`; only then does the application serve the version and the driver hold it. A version prepared for an actor that has since stopped is decided again. A version that does not verify or cannot be written is reported on the custodian's stderr and never tried again; the list, the application and the next actor stay on the version held. |
+| Export | [Curator runner](../components/curator.md#delivery-to-a-running-actor) | After a poll in which it confirmed a version, it writes that version as `delivered-knowledge/6` for the package's world, lineage and context to `RUN/curator-runner/delivered/vN.json`, whole (temporary name, sync, rename). It exports a confirmed publication only, never a restore, and only above the last version it exported. |
+| Adoption | [Driver](../../tools/campaign_player.py) | A thread of its own looks at `RUN/curator-runner/delivered` every tenth of a second, so no read there delays the driver's deadline checks, settlement or handoff. It takes the highest `vN.json` above the version it holds that is `delivered-knowledge/6`, names version `vN` and has the `repository_id` of the version held (any repository after the empty file). For a running actor it copies the bytes to `actors/NNN/knowledge/vN.json`, writes the update list with one more line to a temporary file, synced, and renames it over `actors/NNN/knowledge-updates.jsonl`; only then does the application serve the version and the driver hold it. A version prepared for an actor that has since stopped is decided again. A version that does not verify or cannot be written is reported on the custodian's stderr and never tried again; the list, the application and the next actor stay on the version held. |
 | Reads | Application | `player_knowledge_read` and `player_knowledge_query` answer from the adopted version as `player-knowledge/5` from then on (full records on read with `state_key` and exact-title-first casefolded fallback; compact hits on query with zero-hit fuzzy fallback). Each result names its `version`. |
 | Delivery | Host | A refresh beside play, at start, every second and after each player response, reads the whole unread lines of `--knowledge-updates` and their files in an isolated helper (bounded per read so one stalled file never blocks later updates or CLI exit) and stages verified candidates above its own. Building a player request reads no file: it adopts the newest staged candidate that fits within context capacity, if any, so a stalled read never delays a request. |
 | Successor | Driver | A successor's `delivered-knowledge.json` is the latest version adopted in the run, taken from memory, or the package's file when none was. Its update list starts empty. |
@@ -472,7 +438,7 @@ of that file and its `coverage` stamp.
 The host verifies a knowledge entry before it adopts it: the line is a closed entry; the
 version number is above the adopted one; `repository_id` is the adopted version's,
 unless that is the empty file; the file's SHA-256 is the entry's; the file is
-`delivered-knowledge/5` in its closed form; and its `version`, `commit`,
+`delivered-knowledge/6` in its closed form; and its `version`, `commit`,
 `repository_id` and `coverage` are the entry's. It tries unread entries newest first
 and stages every candidate that verifies, deciding each on its own, so one malformed
 or oversized entry never hides an older valid one. When the next request is built,
@@ -518,12 +484,12 @@ from that version.
 
 A `coverage-update-entry/1` line has exactly `schema`, `session`, `actor_id`,
 `operation_id`, `version` and `restored`. The session is 32 lowercase hexadecimal
-characters. A publication sets `restored:false` and names a 32-character
-lowercase hexadecimal actor and operation ID and a version `vN` with positive
-safe integer `N`. A restore sets `restored:true` and sets the actor, operation
-and version to null. The refresh stages these lines from the same list. The
-request builder applies them between requests. The host ignores another session's
-entry and publications for another actor.
+characters. A publication sets `restored:false` and names an `actor_id` of the form
+`actor-<positive decimal ordinal>`, a 32-character lowercase hexadecimal `operation_id`,
+and a version `vN` with positive safe integer `N`. A restore sets `restored:true`
+and sets the actor, operation and version to null. The refresh stages these lines
+from the same list. The request builder applies them between requests. The host
+ignores another session's entry and publications for another actor.
 
 The host uses the operation from the highest coverage version at or below its
 adopted knowledge version. The latest line for that version supplies its operation.
@@ -594,15 +560,15 @@ before the cut boundary are dropped when represented by the replacement briefing
 `changes_since`, and any unrepresented notice survives at most one cut before being
 retired on the following cut; `tail-notice` messages before the cut boundary
 and all `context-capacity` notice lines and step tracking reset on a cut (while
-`host-timeout` and `spend-limit` step trackers and any such notices at or after the
+the `host-timeout` step tracker and any such notices at or after the
 cut boundary stay intact), the token estimate disregards pre-cut provider usage, and
-capacity/time/spend warnings are re-evaluated against the new request.
+capacity and time warnings are re-evaluated against the new request.
 [Cut telemetry](player-host-telemetry.md#context-cut) records the decision.
 
 ```mermaid
 flowchart TB
   accTitle: What the player host does on each request
-  accDescr: Between requests the host applies coverage and restore lines and plans staged knowledge updates newest-first jointly with context-cut planning, committing version, cut, image-block eviction and tail notices atomically. Cuts are evaluated only when enabled, no restore was seen and no orderly stop is accepted: a triggered cut tries covered prefixes first (target, best-effort k = E, or covered strict-fit rescue), then falls back to bounded uncovered cuts above the Tier-2 pressure ceiling or on hard-capacity rescue without advancing covered_through_operation_id before holding back or stopping. Before the HTTP call, spend admission checks the limit, ending reserve and unpriced bound, emitting spend-reserve-reached and waiting up to 2 s for orderly_stop when ordinary work can no longer be admitted while spent is below spend_limit_usd. Settlement stops are handoff, player finish, spend-limit, spend-reserve-timeout and cost-unreported. Pause, uncertain input and the driver's deadlines are independent of this loop.
+  accDescr: Between requests, the host projects knowledge updates and context cuts before applying image and context bounds. The broker admits the model call against shared spend. A foreground reserve refusal waits for orderly stop. Pause, uncertain input and the driver's deadlines are independent of this loop.
   R["Request boundary<br/>Apply coverage and restore lines<br/>Plan staged updates newest-first jointly with cuts"] --> Q{"Cuts enabled, no restore seen,<br/>and no orderly stop accepted?"}
   Q -->|"No"| V
   Q -->|"Yes"| T{"Cut trigger armed, or<br/>uncut request fails hard fit?"}
@@ -613,17 +579,16 @@ flowchart TB
   U -->|"Yes"| K
   U -->|"No (when armed)"| H["Held back (edge-reported)<br/>History unchanged, reason recorded"]
   H --> V
-  K --> V["Image-block eviction &amp; tail notices<br/>(context-capacity, host-timeout, spend-limit)"]
+  K --> V["Image-block eviction &amp; tail notices<br/>(context-capacity, host-timeout)"]
   V --> P{"Projected estimate leaves room<br/>for the reply?"}
   P -->|"No"| X["Host stops<br/>No further model call"]
-  P -->|"Yes"| D{"Spend admitted?<br/>Ordinary: spent + reserve + bound &lt; limit<br/>With control_id: spent &lt; limit"}
-  D -->|"No: spend >= limit"| X
-  D -->|"Reserve reached: wait &lt;= 2 s for orderly_stop"| S{"orderly_stop<br/>received?"}
-  S -->|"Yes: release finish_reserve"| R
-  S -->|"No: spend-reserve-timeout"| X
+  P -->|"Yes"| D{"Broker admits the hold?"}
+  D -->|"Other refusal"| X
+  D -->|"Foreground reserve reached"| S{"orderly_stop<br/>received within 2 s?"}
+  S -->|"Yes: project orderly stop"| R
+  S -->|"No: spend-reserve-reached"| X
   D -->|"Yes"| M["Model call"]
-  M -->|"Success without a usable cost:<br/>cost-unreported"| X
-  M -->|"Priced reply"| C["Sequential tool calls"]
+  M -->|"Completed reply"| C["Sequential tool calls"]
   C -->|"Otherwise"| Y["Next request boundary"]
   C -->|"Sealed player_handoff"| E["Host settles<br/>No save or success certificate"]
   C -->|"Accepted player_finish"| E
@@ -684,12 +649,12 @@ handoff successor and a new admission's first actor, with no provider call:
   has one) and name `player_source` as the way to read it again.
 - **Notices** go at the end of the request in which they are first sent, and then stay
   in the retained history there unchanged. A retry resends the same body below the notice step,
-  so it adds no notice. Each notice kind (`context-capacity`, `host-timeout`, `spend-limit`)
+  so it adds no notice. Each notice kind (`context-capacity`, `host-timeout`)
   is emitted only when remaining room crosses fixed halving steps (`100%`, `50%`, `25%`,
   `12.5%`) of its warning threshold, combining simultaneous crossings into one user
-  message and emitting no further notice below `12.5%`. The first context, time and
-  [spend](#spend) notices explain how to wrap up; later step crossings state the current
-  remaining figures. The context threshold is `context_reserve_tokens` before the hard
+  message and emitting no further notice below `12.5%`. The first context and time
+  notices explain how to wrap up. Later step crossings state the remaining figures.
+  The context threshold is `context_reserve_tokens` before the hard
   stop, and a cut resets the context step tracker and re-evaluates against the post-cut
   projection. The time threshold is one tenth of the work allowance, at least a minute
   and at most half. `orderly_stop` and `spend-reserve-reached` carry admission-ending
@@ -723,16 +688,14 @@ the pending 32-character hexadecimal command ID. In the latter case the host wai
 control before MCP connection or provider fetch; a wrong ID or unexpected EOF
 fails. Neither sealing nor exit erases the admission's stop request.
 
-The lease freezes `ending_reserve` for seconds, dollars (`usd`),
-inputs, requests, frames and frame bytes. The driver sends the stop when any of them
-reaches its reserve. Time is the remaining lease work horizon
-(`wall_deadline - 30 - now`). Spend is the remaining limit after reported charges
-and known unpriced exposure. The native identity preflight reserves a separate
-Pause identity. Validators enforce
-bounded fields; the lead must forecast
-that the reserves cover the largest admitted burst and in-flight inference/tool
-delivery delay before admission. Validation is not proof of adequate ending
-capacity. Hard limits, Pause and uncertainty remain independent.
+The first cause publishes a durable `finish-up-request/1` sidecar. The driver
+delivers its ID as the orderly-stop control and bounds the work by the request's
+observation time plus the frozen `finish_up.grace_seconds`, reduced to any earlier
+hard deadline in the request. The broker publishes the request when foreground
+spend reaches the protected envelope reserve, which only the finishing foreground
+lane can draw. The native identity preflight reserves a separate Pause identity.
+Hard limits, Pause and delivery uncertainty remain independent.
+[Finish-up triggers](../operations/campaign-run.md#ending-reserve-and-external-stop)
 
 Orderly finish-up is optional game work under finite authority. Immediate Pause
 fences automation without awaiting a reply or saving. Stopping input does not
@@ -798,8 +761,9 @@ digest, and persists the actor receipt before succession. See [campaign close](.
 
 No coding-agent application prompt, shell/file tools, personal settings, ambient
 resource discovery, replay, reconnect, restore, compaction or model fallback is
-loaded. Only the selected credential variable reaches the host; MCP receives
-only locale/executable lookup. Game input stays within sequential actor tools.
+loaded. The host receives a scoped loopback capability and the broker holds the
+raw provider key. MCP receives only locale and executable lookup. Game input
+stays within sequential actor tools.
 
 ## Conformance
 

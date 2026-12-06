@@ -34,6 +34,15 @@ class ComputerWireTests(unittest.TestCase):
             with self.subTest(header=header), self.assertRaises(protocol.ControlError):
                 protocol.wire_header(header)
 
+    def test_current_request_preserves_fixed_width_native_id_on_wire(self):
+        identity = f'{2**96:032x}'
+        value = dict(schema=protocol.SCHEMA, id=identity, session='b' * 32, kind='pause',
+                     expires_ms=1, continue_ms=1, input=None)
+        packet = protocol.encode_packet('request', value)
+        header = protocol.wire_header(protocol.decode_json(packet[4:]))
+        self.assertEqual(header['value']['schema'], 'computer-request/4')
+        self.assertEqual(protocol.validate_native_id(header['value']['id']), identity)
+
     def test_python_producer_rejects_duplicate_keys(self):
         with self.assertRaises(protocol.ControlError):
             protocol.decode_json(b'{"id":"a","id":"b"}')

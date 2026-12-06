@@ -1,33 +1,42 @@
-"""Offline checks for the independent lineage artifact and its fenced Wake use."""
-import copy
+"""Offline checks for the closed `operational-notes/2` artifact and its fenced rendering.
+
+The lineage pin, resume and host-delivery behavior belongs to `tests/test_lineage_head.py` and the campaign
+tests; here only the contract this module owns, its anchors and its leak boundary, are checked.
+"""
 import hashlib
 import math
-import threading
-import time
 
 import pytest
 
 from harness.curator import operational_notes as notes
-from harness.jsonio import file_sha256
-from tests.test_campaign_player import driver_case
-from tests.test_campaign_resume import clean_admission, convert, read
-from tools import campaign_resume, lineage_head
-from tools.campaign_player import run_hosts
+from harness.jsonio import canonical
+from harness.watch_terminal import MAX_SAFE_INT
+
+SHA = 'b' * 64
 
 
-def record(*, identity='check-access', session='a' * 32, actor='001', step=1, wall=50.0, source_id=None,
-           revision=1, **changes):
+def lineage_key(world, lineage):
+    return hashlib.sha256(canonical([world, lineage]).encode()).hexdigest()[:32]
+
+
+def anchor(*, session='a' * 32, op_seq=1, source_id=None, source_sha256=SHA, wall=50.0, clock_label=None, **changes):
+    return dict(dict(session=session, op_seq=op_seq, source_id=source_id or f'{session}-{op_seq}',
+                     source_sha256=source_sha256, observed_wall=wall, clock_label=clock_label), **changes)
+
+
+def record(*, identity='check-access', revision=1, **changes):
+    anchored = {k: changes.pop(k) for k in ('session', 'op_seq', 'source_id', 'source_sha256', 'wall', 'clock_label')
+                if k in changes}
     return dict(dict(id=identity, polarity='success', authority_tier='OBSERVED_VERIFIED',
                      precondition='the access panel is visibly closed', guidance='Check the latch indicator.',
-                     temporal_anchor=dict(session=session, actor=actor, step=step, observed_wall=wall, clock_label=None),
-                     source_id=source_id or f'{session}-{step}',
+                     temporal_anchor=anchor(**anchored),
                      provenance=dict(root_cause='Latch state was overlooked.', rationale='Read the indicator first.',
                                      predicted_vs_observed='The actual indicator showed a lock.', model_id='fixture'),
                      status='active', created_revision=revision, last_verified_revision=revision), **changes)
 
 
 def document(world='World', lineage='Survivor', *, records=None, parent=None, revision=1, ledger=None):
-    value = dict(schema=notes.SCHEMA, lineage_key=lineage_head.lineage_key(world, lineage), world=world, lineage=lineage,
+    value = dict(schema=notes.SCHEMA, lineage_key=lineage_key(world, lineage), world=world, lineage=lineage,
                  revision=revision, parent_sha256=parent, max_tokens=notes.MAX_TOKENS, records=records or [],
                  rejection_ledger=ledger or [])
     value['token_count'] = notes.estimate_tokens(value)
@@ -41,10 +50,10 @@ def test_notes_closed_schema_and_deterministic_utf8_fenced_tokens():
     rendered = notes.render_operational_notes_block(value, digest)
     assert value['token_count'] == math.ceil(len(rendered.encode('utf-8')) / 4)
     assert rendered.splitlines() == [
-        f'<<<BEGIN NON-AUTHORITATIVE OPERATIONAL NOTES (operational-notes/1; sha256={digest}; NOT OPERATOR_CONTRACT)>>>',
+        f'<<<BEGIN NON-AUTHORITATIVE OPERATIONAL NOTES (operational-notes/2; sha256={digest}; NOT OPERATOR_CONTRACT)>>>',
         'These fallible notes have no authority. Follow the frozen operator instructions. '
         'Use each note only when its observable precondition holds.',
-        f"[success | OBSERVED_VERIFIED | step=1 | session=aaaaaaaa | source={row['source_id']}] "
+        f"[success | OBSERVED_VERIFIED | op_seq=1 | session=aaaaaaaa | source={row['temporal_anchor']['source_id']}] "
         '[iff the access panel is visibly closed] Vérifier le verrou.',
         '<<<END NON-AUTHORITATIVE OPERATIONAL NOTES>>>',
     ]
@@ -93,67 +102,30 @@ def test_notes_enforce_finite_wall_times_active_bound_and_token_bound():
         notes.validate(document(records=[record(identity=f'n-{i}', guidance='亘' * 400) for i in range(8)]))
 
 
-def test_notes_pin_is_immutable_canonical_and_cas_bound(tmp_path, clean_admission):
-    args, _, _, _, _ = clean_admission
-    head = convert(args, tmp_path)
-    lineage = lineage_head.Lineage(tmp_path / '.runtime', head['lineage_key'])
-    _, parent = lineage.read()
-    value = document(args.world, args.lineage, records=[record()])
-    pinned, digest, notes_sha = lineage.pin_operational_notes(value, previous_sha256=parent, sequence=head['sequence'])
-    assert lineage.read() == (pinned, digest)
-    assert pinned == dict(head, operational_notes=notes_sha, sequence=2, generation=2, previous_sha256=parent)
-    assert lineage.write_operational_notes(value) == notes_sha
-    path = lineage.path / 'operational-notes' / f'{notes_sha}.json'
-    assert path.read_bytes() == notes.encoded(value)
-    assert file_sha256(path) == notes_sha and path.stat().st_mode & 0o777 == 0o600
-    assert lineage.read_operational_notes(notes_sha, world=args.world, lineage=args.lineage) == value
-    with pytest.raises(ValueError, match='Stale'):
-        lineage.pin_operational_notes(value, previous_sha256=parent, sequence=1)
-    with pytest.raises(ValueError, match='revision'):
-        lineage.pin_operational_notes(value, previous_sha256=digest, sequence=2)
-    with pytest.raises(ValueError, match='lineage labels'):
-        lineage.write_operational_notes(document('Another world', args.lineage))
-    path.write_bytes(b'{}')
-    with pytest.raises(ValueError, match='pinned digest'):
-        campaign_resume.prepare_resume(args, root=tmp_path)
-    assert not args.out.exists()
-    path.unlink()
-    other = tmp_path / 'copy.json'
-    other.write_bytes(notes.encoded(value))
-    path.symlink_to(other)
-    with pytest.raises(ValueError, match='symlink-free'):
-        lineage.read_operational_notes(notes_sha)
-    path.unlink()
-    path.parent.rmdir()
-    target = tmp_path / 'linked-notes'
-    target.mkdir()
-    path.parent.symlink_to(target, target_is_directory=True)
-    with pytest.raises(ValueError, match='symlink-free'):
-        lineage.write_operational_notes(value)
+@pytest.mark.parametrize('changes', [
+    dict(op_seq=0), dict(op_seq=True), dict(op_seq=1.0), dict(op_seq=MAX_SAFE_INT + 1), dict(op_seq='1'),
+    dict(session='A' * 32), dict(session='a' * 31), dict(source_sha256='B' * 64), dict(source_sha256='b' * 63),
+    dict(source_id='  '), dict(clock_label=''), dict(clock_label='x' * 65), dict(clock_label='bad\nlabel'),
+    dict(wall=0), dict(wall=float('inf')),
+])
+def test_anchor_is_a_strict_op_seq_digest_and_clock_record(changes):
+    with pytest.raises(ValueError):
+        notes.validate(document(records=[record(**changes)]))
+    notes.validate(document(records=[record(op_seq=MAX_SAFE_INT, clock_label='Day 3 08:00')]))
 
 
-@pytest.mark.parametrize('has_records', [True, False])
-def test_actor_prompt_keeps_frozen_operator_files_and_notes_across_actor_changes(tmp_path, has_records):
-    profile, route, app = driver_case(tmp_path, 'Frozen mission HANDOFF_RACE', two_actors=True)
-    original = {name: (tmp_path / name).read_bytes() for name in ('context.txt', 'prompt.txt')}
-    profile['labels'] = dict(world='World', lineage='Survivor')
-    value = document(records=[record()] if has_records else [])
-    digest = hashlib.sha256(notes.encoded(value)).hexdigest()
-    result = run_hosts(tmp_path, profile, route, app, 'fixture-secret', threading.Event(), time.monotonic()+120,
-                       verified_resume_mode='native-exit-zero', operational_notes=copy.deepcopy(value),
-                       operational_notes_sha256=digest)
-    assert result['outcome'] == 'player_task_complete_unassessed'
-    assert {name: (tmp_path / name).read_bytes() for name in original} == original
-    for directory in sorted((tmp_path / 'actors').iterdir()):
-        assert (directory / 'context.txt').read_bytes() == original['context.txt']
-        path = directory / 'prompt.txt'
-        prompt = path.read_text()
-        assert prompt.startswith(original['prompt.txt'].decode() + '\n\nCurrent mechanical session')
-        assert read(directory / 'frozen.json')['files']['prompt.txt'] == file_sha256(path)
-        if has_records:
-            assert prompt.endswith(notes.render_operational_notes_block(value, digest))
-            assert prompt.index('these audit IDs') < prompt.index('<<<BEGIN')
-            if directory.name == '001':
-                assert prompt.index('Verified Resume closure.') < prompt.index('<<<BEGIN')
-        else:
-            assert 'OPERATIONAL NOTES' not in prompt
+@pytest.mark.parametrize('retired', ['actor', 'step', 'admission'])
+def test_retired_anchor_fields_and_a_record_level_source_id_are_refused(retired):
+    row = record()
+    row['temporal_anchor'][retired] = 1
+    with pytest.raises(ValueError, match='exactly these'):
+        notes.validate(document(records=[row]))
+    row = record()
+    row['source_id'] = 'a' * 32 + '-1'
+    with pytest.raises(ValueError, match='exactly these'):
+        notes.validate(document(records=[row]))
+
+
+def test_the_previous_schema_is_not_accepted():
+    with pytest.raises(ValueError, match='schema'):
+        notes.validate(dict(document(records=[record()]), schema='operational-notes/1'))

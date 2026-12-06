@@ -22,6 +22,8 @@ from typing import Callable, Sequence
 from harness.trace.projection import history_mode, history_summary
 
 from .records import EventRow, RequestRow, ToolCallRow
+from harness.money import parse_usd
+
 from .sources import HostEvent, Operation, attempt_purpose, background_requests, is_delivered_exposure
 
 CREATING_TOOLS = ('computer_input', 'computer_observe', 'player_handoff')
@@ -210,8 +212,44 @@ def _result_bytes(result: object) -> int | None:
         if isinstance(part, dict) and isinstance(part.get('text'), str))
 
 
+def complete_request(request: Request, event: HostEvent, *, response_cost=None) -> None:
+    fields = event.fields
+    request.end_ms = event.monotonic_ms
+    request.stop_reason = fields.get('stop_reason')
+    amount = fields.get('reported_cost_usd')
+    request.dollars = (response_cost(fields) if response_cost is not None else
+                       float(parse_usd(amount)) if amount is not None else None)
+    usage = fields.get('usage')
+    if fields.get('usage_available') is True and isinstance(usage, dict):
+        request.usage_available = True
+        request.tokens = int(sum(usage[k] for k in ('input', 'output', 'cacheRead', 'cacheWrite')
+            if _number(usage.get(k))))
+        cost = usage.get('cost') if isinstance(usage.get('cost'), dict) else {}
+        request.input_tokens = int(usage['input']) if _number(usage.get('input')) else None
+        request.output_tokens = int(usage['output']) if _number(usage.get('output')) else None
+        request.cache_read_tokens = int(usage['cacheRead']) if _number(usage.get('cacheRead')) else None
+        request.cache_write_tokens = usage.get('cacheWrite') if _number(usage.get('cacheWrite')) else None
+        request.cache_write_dollars = float(cost['cacheWrite']) if _number(cost.get('cacheWrite')) else None
+
+
+def finish_call(call: ToolCall, event: HostEvent) -> None:
+    fields = event.fields
+    result = fields.get('result')
+    call.finished = True
+    call.end_ms = event.monotonic_ms
+    call.error = isinstance(result, dict) and result.get('isError') is True
+    by = history_mode(call.tool, call.arguments)
+    if by:
+        call.arguments = {'by': by}
+        call.result = history_summary(result, by)
+        call.error = call.result['history']['outcome'] == 'error'
+    else:
+        call.result = _text(result)
+    call.result_bytes = _result_bytes(result)
+
+
 def host_facts(actors: Sequence[str], host: dict[str, Sequence[HostEvent]], *,
-               creating_tools: Sequence[str] = CREATING_TOOLS) -> HostFacts:
+               creating_tools: Sequence[str] = CREATING_TOOLS, response_cost=None) -> HostFacts:
     facts = HostFacts(tuple(actors))
     offset = 0
     for actor in actors:
@@ -254,6 +292,10 @@ def host_facts(actors: Sequence[str], host: dict[str, Sequence[HostEvent]], *,
                     attempts[logical], retry=key in retries, retry_class=classes.get(key), role=role)
                 by_key[key] = by_logical[logical] = request
                 facts.requests.append(request)
+            elif kind == 'broker-refusal':
+                if (request := by_key.get(fields.get('request_id'))) is not None:
+                    request.aborted = True
+                    request.retry_class = 'broker-refusal'
             elif kind == 'provider-retry':
                 if fields.get('stage') == 'started':
                     # Emitted just before the retry attempt's own request-start.
@@ -291,20 +333,7 @@ def host_facts(actors: Sequence[str], host: dict[str, Sequence[HostEvent]], *,
                 elif kind == 'abort':
                     request.aborted = True
                 else:
-                    request.end_ms = event.monotonic_ms
-                    request.stop_reason = fields.get('stop_reason')
-                    usage = fields.get('usage')
-                    if fields.get('usage_available') is True and isinstance(usage, dict):
-                        request.usage_available = True
-                        request.tokens = int(sum(usage[k] for k in ('input', 'output', 'cacheRead', 'cacheWrite')
-                            if _number(usage.get(k))))
-                        cost = usage.get('cost') if isinstance(usage.get('cost'), dict) else {}
-                        request.dollars = float(cost['total']) if _number(cost.get('total')) else None
-                        request.input_tokens = int(usage['input']) if _number(usage.get('input')) else None
-                        request.output_tokens = int(usage['output']) if _number(usage.get('output')) else None
-                        request.cache_read_tokens = int(usage['cacheRead']) if _number(usage.get('cacheRead')) else None
-                        request.cache_write_tokens = usage.get('cacheWrite') if _number(usage.get('cacheWrite')) else None
-                        request.cache_write_dollars = float(cost['cacheWrite']) if _number(cost.get('cacheWrite')) else None
+                    complete_request(request, event, response_cost=response_cost)
             elif kind == 'tool-start':
                 request = request_for(fields.get('request_id'))
                 call = ToolCall(actor, calls, event.wall, event.line, request.decision if request else None,
@@ -319,18 +348,7 @@ def host_facts(actors: Sequence[str], host: dict[str, Sequence[HostEvent]], *,
             elif kind == 'tool-result':
                 call = open_calls.pop((fields.get('request_id'), fields.get('tool_call_id')), None)
                 if call is not None:
-                    result = fields.get('result')
-                    call.finished = True
-                    call.end_ms = event.monotonic_ms
-                    call.error = isinstance(result, dict) and result.get('isError') is True
-                    by = history_mode(call.tool, call.arguments)
-                    if by:
-                        call.arguments = {'by': by}
-                        call.result = history_summary(result, by)
-                        call.error = call.result['history']['outcome'] == 'error'
-                    else:
-                        call.result = _text(result)
-                    call.result_bytes = _result_bytes(result)
+                    finish_call(call, event)
             elif kind == 'tool-refused':
                 facts.refusals.append(event)
                 call = open_calls.pop((fields.get('request_id'), fields.get('tool_call_id')), None)

@@ -17,10 +17,11 @@ const python = process.env.ENACTIVE_TEST_PYTHON;
 const fixture = fileURLToPath(new URL('./lifecycle-mcp.py', import.meta.url));
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j1ioAAAAASUVORK5CYII=';
 const model = { id: 'fixture-model', name: 'Offline fixture', api: 'openai-completions', provider: 'fixture', baseUrl: 'https://fixture.invalid/v1', reasoning: false, input: ['text', 'image'], cost: {input:0, output:0, cacheRead:0, cacheWrite:0}, contextWindow: 100000, maxTokens: 1024, compat: { supportsDeveloperRole:false, supportsStore:false, supportsUsageInStreaming:true } };
-// The dollar limit is far above anything these fixtures count, so only a test that sets its own limit meets it.
-const route = () => ({schema:'player-host/14',reflection:null,endpoint_costs:null,context_cut:null,context_reserve_tokens:4096,service_tier:'default', model:structuredClone(model), api_key_env:'OFFLINE_TEST_KEY', spend_limit_usd:'100', unpriced_request_usd:'0.25', max_context_images:4, context_image_block:1, request_timeout_seconds:2});
+const brokerUrl = `http://127.0.0.1:12345/cap/${'a'.repeat(64)}`;
+const reflectionBrokerUrl = `http://127.0.0.1:12345/cap/${'b'.repeat(64)}`;
+const route = () => ({schema:'player-host/15',reflection:null,endpoint_costs:null,context_cut:null,context_reserve_tokens:4096,service_tier:'default', model:structuredClone(model), broker_url:brokerUrl, max_context_images:4, context_image_block:1, request_timeout_seconds:2});
 // The usage record a fixture response carries unless a test supplies its own: token counts and a reported cost.
-const usageRecord = {prompt_tokens:11,completion_tokens:5,total_tokens:16,cost:0.000038};
+const usageRecord = {prompt_tokens:11,completion_tokens:5,total_tokens:16,cost:'0.000038'};
 function reply(content = 'finished', calls = [], withUsage = true, reasoning, callPrefix = 'call', provider) {
   if (!calls.length && content !== null) calls = [['player_finish',{disposition:'task_complete',report:content.slice(0,8192),source_ids:[],control_id:null}]];
   calls = calls.map(([name,args]) => {
@@ -43,14 +44,22 @@ function rateLimit(error = {type:'rate_limit_error', message:'Rate limit exceede
   return new Response(JSON.stringify({error}), {status:429,
     headers:{'content-type':'application/json', 'retry-after-ms':'0', ...headers}});
 }
+function brokerRefusal(code, status = 402) {
+  return new Response(JSON.stringify({error:{type:'broker_refusal', code, message:'Fixture broker refused the request.'}}),
+    {status, headers:{'x-enactive-broker-refusal':code, 'retry-after-ms':'0'}});
+}
 async function scenario(t, sequence, overrides = {}) {
   assert.ok(python, 'Set ENACTIVE_TEST_PYTHON to a Python with the official mcp package');
   const dir = await mkdtemp(join(tmpdir(),'pi-host-test-'));
   t.after(()=>rm(dir,{recursive:true,force:true}));
   const log = join(dir,'calls.jsonl'), pid = join(dir,'pid');
-  const payloads = [], bodies = [], events = [];
+  const payloads = [], bodies = [], events = [], dispatches = [];
   let index = 0;
-  const fetch = async (_url, init) => {
+  const fetch = async (url, init) => {
+    const headers = new Headers(init.headers);
+    dispatches.push({url, actor:headers.get('x-enactive-actor-id'), id:headers.get('x-enactive-request-id')});
+    assert.equal(headers.get('authorization'), null);
+    assert.equal(init.redirect, 'error');
     bodies.push(init.body);
     const payload = JSON.parse(init.body);
     payloads.push(payload);
@@ -58,7 +67,7 @@ async function scenario(t, sequence, overrides = {}) {
     return typeof item === 'function' ? item(init) : item;
   };
   const mcpConfig = {command:resolve(python),args:[fixture,log,pid],cwd:dir,enabled:true,required:true,enabled_tools:['observe','mutate','integer'],startup_timeout_sec:5,tool_timeout_sec:2,default_tools_approval_mode:'never',tools:{}};
-  const options = {knowledge:emptyKnowledge(),finishReserveUsd:'0',session:'2'.repeat(32),actorId:'3'.repeat(32),pendingControlId:null,control:new PassThrough(),configuration:route(), mcpConfig, context:'Frozen player guide', prompt:'Offline mission', model:model.id, effort:'off', timeoutSeconds:10, env:{OFFLINE_TEST_KEY:'fixture-key', UNRELATED_HOST_SECRET:'must-not-inherit'}, fetch, ...overrides,
+  const options = {knowledge:emptyKnowledge(),session:'2'.repeat(32),actorId:'actor-3',pendingControlId:null,control:new PassThrough(),configuration:route(), mcpConfig, context:'Frozen player guide', prompt:'Offline mission', model:model.id, effort:'off', fetch, ...overrides,
     onEvent:event=>{events.push(event);overrides.onEvent?.(event);}};
   if (overrides.fixtureStartupDelay !== undefined) mcpConfig.args.push(String(overrides.fixtureStartupDelay));
   if (overrides.enabledTools) mcpConfig.enabled_tools=overrides.enabledTools;
@@ -90,6 +99,11 @@ async function scenario(t, sequence, overrides = {}) {
   const childPid = Number(await readFile(pid,'utf8'));
   assert.throws(()=>process.kill(childPid,0), {code:'ESRCH'}, 'owned MCP child must exit before settlement');
   assertRequestMetadata(events, bodies);
+  assert.deepEqual(dispatches, events.filter(event => event.type === 'request-start').map(event => ({
+    url:(event.purpose === 'reflection' ? options.configuration.reflection_broker_url : options.configuration.broker_url)
+      + (options.configuration.model.provider === 'openrouter' ? '/api/v1/chat/completions' : '/chat/completions'),
+    actor:options.actorId, id:event.request_id,
+  })));
   return {result,payloads,bodies,events,calls:calls.filter(call=>!call.forwarded_handoff),
     forwardedHandoffs:calls.filter(call=>call.forwarded_handoff).map(call=>call.forwarded_handoff)};
 }
@@ -112,14 +126,14 @@ const handoffArgs = {intent:'Hand off the unfinished objective',summary:'Retain 
 const handoffTools = ['mutate','player_handoff','computer_result'];
 const handoffId = '1'.repeat(32);
 const sessionId = '2'.repeat(32);
-const actorId = '3'.repeat(32);
+const actorId = 'actor-3';
 const collectArgs = {operation_id:handoffId};
 
-// Closed `delivered-knowledge/5` forms for the fixtures: the empty file, a position on an aliased session (`s01`...)
+// Closed `delivered-knowledge/6` forms for the fixtures: the empty file, a position on an aliased session (`s01`...)
 // and plainly active, unbound records that a test changes with `fields`.
-const emptyKnowledge = () => ({schema:'delivered-knowledge/5',version:null,commit:null,repository_id:null,coverage:null,
+const emptyKnowledge = () => ({schema:'delivered-knowledge/6',version:null,commit:null,repository_id:null,coverage:null,
   frame_clocks:{},articles:[],facts:[],history:{replaced:{},ended:[],retracted:[]},archive:{records:[]}});
-const position = (step, session = 1) => ({session:`s${String(session).padStart(2,'0')}`,actor:'001',step,order:[session,'001',step]});
+const position = (step, session = 1) => ({session:`s${String(session).padStart(2,'0')}`,actor:'actor-1',step,order:[session,1,step + 1]});
 const shared = () => ({tags:[],scope:{game:'example'},branch_relation:null,lifecycle_state:'active',needs_review:false,
   stale_citations:[],unverified_branch:false,links:[],backlinks:[],shadowed_by:[],contradicted_by:[]});
 const article = (id, fields = {}) => ({id,revision:`${id}@v1`,title:id,lead:`Lead of ${id}.`,
@@ -127,5 +141,5 @@ const article = (id, fields = {}) => ({id,revision:`${id}@v1`,title:id,lead:`Lea
 const fact = (id, fields = {}) => ({id,statement_kind:'observation',text:`Claim of ${id}.`,...shared(),
   cited_by_articles:[],citation_source_ids:[`${'a'.repeat(32)}-1`],seen:position(1),...fields});
 
-export { realDelay, python, fixture, png, model, route, usageRecord, reply, rateLimit, scenario, assertRequestMetadata, eventStream,
+export { brokerUrl, reflectionBrokerUrl, realDelay, python, fixture, png, model, route, usageRecord, reply, rateLimit, brokerRefusal, scenario, assertRequestMetadata, eventStream,
   handoffArgs, handoffTools, handoffId, sessionId, actorId, collectArgs, emptyKnowledge, position, article, fact };

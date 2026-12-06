@@ -6,7 +6,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
-import select
 import signal
 import socket
 import subprocess
@@ -18,7 +17,8 @@ from types import SimpleNamespace
 import pytest
 
 from harness.computer.launch import close_group
-from tools import campaign_supervision as guard
+from tools.campaign_supervision import PauseArbiter
+from harness.watch_terminal import write_watch_start_atomic
 from tools import campaign_watch as watch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,7 +32,7 @@ VIEWER_SCRIPT = (
     'class H(http.server.BaseHTTPRequestHandler):\n'
     '    def log_message(self,*a):pass\n'
     '    def do_GET(self):\n'
-    '        d=b\'{"schema":"spectator-view/7"}\'\n'
+    '        d=b\'{"schema":"spectator-view/8"}\'\n'
     '        self.send_response(200);self.send_header("Content-Type","application/json")\n'
     '        self.send_header("Content-Length",str(len(d)));self.end_headers();self.wfile.write(d)\n'
     'http.server.ThreadingHTTPServer(("127.0.0.1",int(sys.argv[1])),H).serve_forever()\n')
@@ -49,10 +49,10 @@ def put(path, value):
 
 
 @contextmanager
-def fixture(tmp_path, *, receiver_pid=None, viewer='thread'):
+def fixture(tmp_path, *, viewer='thread'):
     state = dict(block=False, fetching=threading.Event(), unblock=threading.Event(), paused=False,
                  status_session=SESSION, native=None, reason=None, source_bytes=PNG, pause_body=None,
-                 view=dict(status=200, media='application/json', body=b'{"schema":"spectator-view/7"}',
+                 view=dict(status=200, media='application/json', body=b'{"schema":"spectator-view/8"}',
                            declared=None, delay=0, paths=[]))
     class Upstream(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -60,7 +60,7 @@ def fixture(tmp_path, *, receiver_pid=None, viewer='thread'):
 
         def do_GET(self):
             if self.path == '/api/status':
-                value = dict(schema='computer-status/2', session=state['status_session'],
+                value = dict(schema='computer-status/3', session=state['status_session'],
                     native_returncode=state['native'],
                     stop=dict(stop_requested=state['paused'], reason=state['reason']))
                 data = json.dumps(value).encode()
@@ -133,32 +133,19 @@ def fixture(tmp_path, *, receiver_pid=None, viewer='thread'):
         port_of_viewer = viewing.server_port
     else:
         port_of_viewer = unused_port()
-    stops, stop_tx = socket.socketpair(type=socket.SOCK_DGRAM)
-    wall, mono = time.time(), time.monotonic()
-    manifest = tmp_path/'manifest.json'
-    put(manifest, dict(schema='campaign-run/16', session=SESSION, source_commit=COMMIT))
-    put(tmp_path/'watch-start.json', dict(schema='campaign-watch-start/4', session=SESSION,
-        source_commit=COMMIT, manifest_sha256=sha256(manifest.read_bytes()).hexdigest(), viewer_port=port_of_viewer,
-        started_wall=wall-.1, started_monotonic=mono-.1))
-    put(tmp_path/'started.json', dict(schema='computer-start/1', session=SESSION,
-        started_wall=wall-.1, deadline_monotonic=mono-.1+60))
-    put(tmp_path/'ready.json', dict(schema='computer-ready/1', session=SESSION, pid=123,
-        ready_wall=wall, viewer_url=f'http://127.0.0.1:{server.server_port}/'))
-    process = subprocess.Popen([sys.executable, '-m', 'tools.campaign_watch', str(tmp_path), SESSION,
-        COMMIT, str(server.server_port), str(os.getpid() if receiver_pid is None else receiver_pid),
-        str(stop_tx.fileno()), '--viewer-port', str(port_of_viewer), '--web-root', str(web)],
-        cwd=ROOT, pass_fds=(stop_tx.fileno(),),
-        start_new_session=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    stop_tx.close()
+    manifest = tmp_path / 'manifest.json'
+    put(manifest, dict(schema='campaign-run/17', session=SESSION, source_commit=COMMIT,
+                       lineage=dict(claim_id='c' * 32)))
+    write_watch_start_atomic(tmp_path, dict(schema='campaign-watch-start/5', session=SESSION,
+        claim_id='c' * 32, source_commit=COMMIT, manifest_sha256=sha256(manifest.read_bytes()).hexdigest(),
+        viewer_port=port_of_viewer))
+    arbiter = PauseArbiter(tmp_path, SESSION, lambda: state.update(paused=True))
+    gateway = watch.gateway(tmp_path, SESSION, COMMIT, server.server_port, arbiter.request,
+                            viewer_port=port_of_viewer, web=web)
+    thread = threading.Thread(target=gateway.serve_forever, daemon=True)
+    thread.start()
+    port = gateway.server_port
     try:
-        assert select.select([stops], [], [], 5)[0], 'gateway failed to establish local fixture'
-        port = json.loads(stops.recv(4096))['port']
-        profile = dict(session=SESSION, source_commit=COMMIT, wall_seconds=60, port=server.server_port)
-        result = dict(started_wall=wall-.1, started_monotonic=mono-.1, gateway_url=f'http://127.0.0.1:{port}/')
-        live = SimpleNamespace(poll=lambda: None)
-        def supervise(child=live):
-            result['reason'] = guard.supervise(tmp_path, profile, child, process, live,
-                                              stops, lambda: False, result)
         def reply(path, form=None, origin=True):
             connection = HTTPConnection('127.0.0.1', port, timeout=8)
             try:
@@ -171,212 +158,76 @@ def fixture(tmp_path, *, receiver_pid=None, viewer='thread'):
                 return response, response.read()
             finally:
                 connection.close()
+
         def call(path, form=None, origin=True):
             response, data = reply(path, form, origin)
             return response.status, data
-        yield SimpleNamespace(state=state, call=call, reply=reply, supervise=supervise, result=result,
-                              stops=stops, process=process, port=port, profile=profile,
+        yield SimpleNamespace(state=state, call=call, reply=reply, arbiter=arbiter, port=port,
                               viewer_process=viewer_process, web=web)
     finally:
         state['unblock'].set()
-        close_group(process)
+        gateway.shutdown()
+        gateway.server_close()
+        thread.join(2)
         if viewer_process is not None:
             close_group(viewer_process)
         if viewing is not None:
-            viewing.shutdown(); viewing.server_close()
-        server.shutdown(); server.server_close(); serving.join(2)
-        stops.close()
-        stdout, stderr = process.communicate(timeout=2)
-        assert process.returncode is not None, (stdout, stderr)
+            viewing.shutdown()
+            viewing.server_close()
+        server.shutdown()
+        server.server_close()
+        serving.join(2)
 
 
-def test_gateway_serves_the_page_unchanged_and_accepts_no_mutation_but_pause(tmp_path):
+def test_gateway_serves_page_frames_and_only_pause_mutation(tmp_path):
     with fixture(tmp_path) as f:
-        code, page = f.call('/')
-        assert code == 200 and page == INDEX
-        assert f.call('/recorded/')[0] == 404
-        for path in ('/api/tool', '/record', '/api/status', '/'):
-            assert f.call(path, {})[0] == 403, path
-        assert f.call('/api/pause', {'reason': 'other'}, origin=False)[0] == 403
-        assert f.call('/campaign_watch_ui.js')[0] == 404
-        assert not f.state['paused'] and not select.select([f.stops], [], [], 0)[0]
-        assert sorted(path.name for path in tmp_path.iterdir() if path.name.startswith('watch-')) == ['watch-start.json']
+        assert f.call('/') == (200, INDEX)
+        assert f.call('/api/source/' + SESSION + '-91') == (200, PNG)
+        assert f.call('/api/status')[0] == 200
+        assert f.call('/api/tool', {})[0] == 403
+        assert f.call('/api/pause', {'reason': 'fault'})[0] == 200
+        assert f.state['paused'] and f.state['pause_body'] is None
+        assert f.arbiter.reason == 'fault'
 
 
-def test_pause_binds_the_exact_receiver_rather_than_retained_json(tmp_path):
+@pytest.mark.parametrize('change', [dict(schema='campaign-watch-start/4'), dict(viewer_port=5001),
+    dict(session='c'*32), dict(source_commit='d'*40), dict(claim_id='f'*32),
+    dict(manifest_sha256=sha256(b'{"other":1}').hexdigest())])
+def test_gateway_refuses_old_or_mismatched_watch_start(tmp_path, change):
+    manifest = tmp_path / 'manifest.json'
+    put(manifest, dict(schema='campaign-run/17', session=SESSION, source_commit=COMMIT,
+                       lineage=dict(claim_id='c' * 32)))
+    opening = dict(schema='campaign-watch-start/5', session=SESSION, source_commit=COMMIT, claim_id='c'*32,
+                   manifest_sha256=sha256(manifest.read_bytes()).hexdigest(), viewer_port=5000)
+    put(tmp_path / 'watch-start.json', opening | change)
+    with pytest.raises(ValueError):
+        watch.gateway(tmp_path, SESSION, COMMIT, 1, lambda _: None, viewer_port=5000)
+
+
+@pytest.mark.parametrize(('body', 'reason'), [(dict(reason=k), k) for k in watch.PAUSE_REASONS] +
+    [(value, watch.UNSPECIFIED) for value in ({}, {'reason': 'unknown'}, {'reason': []}, [], 'loop')])
+def test_pause_preserves_bounded_reason(tmp_path, body, reason):
     with fixture(tmp_path) as f:
-        thread = threading.Thread(target=f.supervise); thread.start()
-        # Exact receiver is this fixture server's process, rather than retained JSON.
-        put(tmp_path/'launcher-process.json', dict(pid=1, session='substituted'))
-        pause_code = f.call('/api/pause', {'reason': 'other'})[0]
-        assert pause_code == (200 if sys.platform == 'darwin' else 409)
-        thread.join(3)
-        assert not thread.is_alive() and f.result['reason'] == 'operator_pause'
-        assert f.result.get('pause_reply_forwarded', False) == (sys.platform == 'darwin')
-        assert f.state['paused'] == (sys.platform == 'darwin')
-
-
-def test_uncertain_receiver_never_receives_pause_post(tmp_path):
-    with fixture(tmp_path, receiver_pid=1) as f:
-        thread = threading.Thread(target=f.supervise); thread.start()
-        assert f.call('/api/pause', {'reason': 'other'})[0] == 409
-        thread.join(3)
-        assert not thread.is_alive() and f.result['reason'] == 'operator_pause'
-        assert not f.result.get('pause_reply_forwarded', False) and not f.state['paused']
+        assert f.call('/api/pause', body)[0] == 200
+        assert f.arbiter.reason == reason
 
 
 def test_blocked_source_read_cannot_delay_pause(tmp_path):
     with fixture(tmp_path) as f:
         f.state['block'] = True
-        outcome = []
-        request = threading.Thread(target=lambda: outcome.append(f.call('/api/source/'+SESSION+'-91')[0]))
-        thread = threading.Thread(target=f.supervise); thread.start(); request.start()
+        read = threading.Thread(target=f.call, args=('/api/source/' + SESSION + '-91',))
+        read.start()
         assert f.state['fetching'].wait(1)
-        began = time.monotonic()
-        assert f.call('/api/pause', {'reason': 'fault'})[0] == (200 if sys.platform == 'darwin' else 409)
-        thread.join(3)
-        assert not thread.is_alive() and f.result['reason'] == 'operator_pause'
-        assert time.monotonic()-began < 1.5 and request.is_alive()
+        assert f.call('/api/pause', {'reason': 'fault'})[0] == 200
+        assert read.is_alive()
         f.state['unblock'].set()
-        request.join(6)
-        assert outcome == [200]
-
-
-def wait_ready(f):
-    deadline = time.monotonic() + 5
-    while 'ready_monotonic' not in f.result and time.monotonic() < deadline:
-        time.sleep(.01)
-    assert 'ready_monotonic' in f.result
-
-
-def test_guard_accepts_generic_terminal_without_claiming_normal_native_exit(tmp_path):
-    with fixture(tmp_path) as f:
-        ended = threading.Event()
-        child = SimpleNamespace(poll=lambda: 0 if ended.is_set() else None)
-        thread = threading.Thread(target=lambda: f.supervise(child)); thread.start()
-        wait_ready(f)
-        # Nobody acted on the page; the run ends on the guard's own wall/monotonic mapping.
-        ending_wall = f.result['ready_wall'] + .05
-        report = dict(schema='campaign-receipt/8', session=SESSION, source_commit=COMMIT,
-            started_wall=f.result['started_wall'], ended_wall=ending_wall,
-            elapsed_seconds=ending_wall-f.result['started_wall'],
-            outcome='player_external_stop_complete_unassessed', normal_save_claimed_by_harness=False,
-            native_absence_verified=True, deciding_hosts_quiescent=True, input_authority_revoked=True,
-            cleanup=dict(schema='computer-cleanup/1', session=SESSION, native_absence_verified=True,
-                normal_native_exit_zero=False,
-                native=dict(pid=123, pgid=123, returncode=-15, process_absent=True, group_absent=True)))
-        put(tmp_path/'receipt.json', report); ended.set()
-        thread.join(2)
-        assert not thread.is_alive() and f.result['reason'] == 'custodian_terminal'
-        assert f.result['terminal_coverage_verified']
-        assert f.result['custodian_receipt']['normal_save_claimed_by_harness'] is False
-        assert f.result['custodian_receipt']['cleanup']['normal_native_exit_zero'] is False
-
-
-@pytest.mark.parametrize('marker', ['started.json', 'ready.json'])
-def test_current_marker_writer_can_finish_after_exposing_its_path(tmp_path, marker):
-    with fixture(tmp_path) as f:
-        path = tmp_path/marker
-        payload = path.read_text()
-        path.unlink()  # Only this synthetic fixture, before the guard starts.
-        errors = []
-        def supervise():
-            try:
-                f.supervise()
-            except BaseException as exc:
-                errors.append(repr(exc))
-        thread = threading.Thread(target=supervise)
-        try:
-            with path.open('x') as writer:
-                # Match the real producers' visible pathname before buffered close.
-                thread.start()
-                threading.Event().wait(.15)
-                assert thread.is_alive() and 'reason' not in f.result
-                writer.write(payload)
-            wait_ready(f)
-            assert thread.is_alive() and 'reason' not in f.result
-            f.call('/api/pause', {'reason': 'other'})
-            thread.join(3)
-            assert not thread.is_alive() and not errors and f.result['reason'] == 'operator_pause'
-            assert f.result['ready_monotonic'] <= f.result['pause_requested']
-        finally:
-            if thread.is_alive():
-                f.call('/api/pause', {'reason': 'other'})
-            thread.join(3)
-
-
-def test_receiver_check_binds_exact_connected_socket_and_handle_pid(monkeypatch):
-    called = []
-    connection = SimpleNamespace(sock=SimpleNamespace(getsockname=lambda: ('127.0.0.1', 56789)),
-                                 connect=lambda: called.append('connected'))
-    def sample(argv, **kwargs):
-        assert called == ['connected']
-        assert argv[argv.index('-p')+1] == '1234'
-        return SimpleNamespace(returncode=0, stdout='p1234\nn127.0.0.1:12345->127.0.0.1:56789\n')
-    monkeypatch.setattr(watch.subprocess, 'run', sample)
-    watch.bind_pause_receiver(connection, 12345, 1234)
-    called.clear()
-    with pytest.raises(ValueError, match='did not own'):
-        watch.bind_pause_receiver(connection, 12346, 1234)
-
-
-@pytest.mark.parametrize('change', [
-    dict(schema='campaign-watch-start/1'), dict(schema='campaign-watch-start/2'),
-    dict(schema='campaign-watch-start/3'),
-    dict(schema='campaign-watch-start/3', attention='best-effort', watch_seconds=None),
-    dict(schema='campaign-watch-start/3', attention='required', watch_seconds=45),
-    dict(schema='campaign-watch-start/5'), dict(schema=None), dict(viewer_port=5001), dict(session='c'*32),
-    dict(source_commit='d'*40), dict(manifest_sha256=sha256(b'{"other":1}').hexdigest())])
-def test_gateway_refuses_old_or_mismatched_watch_start(tmp_path, change):
-    manifest = tmp_path/'manifest.json'
-    put(manifest, dict(schema='campaign-run/16', session=SESSION, source_commit=COMMIT))
-    opening = dict(schema='campaign-watch-start/4', session=SESSION, source_commit=COMMIT,
-                   manifest_sha256=sha256(manifest.read_bytes()).hexdigest(), viewer_port=5000)
-    put(tmp_path/'watch-start.json', {**opening, **change})
-    stops, tx = socket.socketpair(type=socket.SOCK_DGRAM)
-    with stops, tx:
-        with pytest.raises(ValueError, match='exclusively reserved'):
-            watch.worker(tmp_path, SESSION, COMMIT, 1, 1, tx, viewer_port=5000)
-        assert not select.select([stops], [], [], 0)[0]  # no listening port was announced
-
-
-def test_pause_forwards_empty_object_and_reports_the_reason_to_the_guard(tmp_path):
-    with fixture(tmp_path) as f:
-        thread = threading.Thread(target=f.supervise); thread.start()
-        assert f.call('/api/pause', {'reason': 'spend'})[0] == (200 if sys.platform == 'darwin' else 409)
-        thread.join(3)
-        assert not thread.is_alive() and f.result['reason'] == 'operator_pause'
-        assert f.result['pause_reason'] == 'spend'
-        if sys.platform == 'darwin':
-            assert f.state['pause_body'] == b'{}'
-
-
-@pytest.mark.parametrize('bad', [{}, {'reason': 'boredom'}, {'reason': 'loop', 'note': 'x'}, {'reason': None}, [],
-    {'reason': ['loop']}, {'reason': ''}, 'loop'])
-def test_pause_is_never_refused_for_a_missing_or_unknown_reason(tmp_path, bad):
-    with fixture(tmp_path) as f:
-        thread = threading.Thread(target=f.supervise); thread.start()
-        assert f.call('/api/pause', bad)[0] == (200 if sys.platform == 'darwin' else 409)
-        thread.join(3)
-        assert not thread.is_alive() and f.result['reason'] == 'operator_pause'
-        assert f.result['pause_reason'] == 'unspecified'
-        if sys.platform == 'darwin':
-            assert f.state['pause_body'] == b'{}'
-
-
-@pytest.mark.parametrize('reason', watch.PAUSE_REASONS)
-def test_every_pause_reason_is_recorded_by_the_guard(tmp_path, reason):
-    with fixture(tmp_path) as f:
-        thread = threading.Thread(target=f.supervise); thread.start()
-        f.call('/api/pause', {'reason': reason})
-        thread.join(3)
-        assert not thread.is_alive() and f.result['pause_reason'] == reason
+        read.join(2)
 
 
 def test_viewer_json_and_png_pass_with_gateway_owned_headers(tmp_path):
     with fixture(tmp_path) as f:
         response, data = f.reply('/api/view/runs?limit=5')
-        assert response.status == 200 and json.loads(data) == {'schema': 'spectator-view/7'}
+        assert response.status == 200 and json.loads(data) == {'schema': 'spectator-view/8'}
         assert f.state['view']['paths'] == ['/api/view/runs?limit=5']
         assert response.getheader('Content-Type') == 'application/json'
         policy = response.getheader('Content-Security-Policy')
@@ -444,36 +295,32 @@ def test_forwarding_only_takes_view_routes(tmp_path, path):
 
 def test_unreachable_viewer_is_unavailable_and_never_blocks_pause_status_or_frames(tmp_path):
     with fixture(tmp_path, viewer='absent') as f:
-        thread = threading.Thread(target=f.supervise); thread.start()
         code, data = f.call('/api/view/runs')
         assert code == 503 and json.loads(data) == {'viewer': 'unavailable'}
         assert f.call('/api/status')[0] == 200
         assert f.call('/api/source/'+SESSION+'-91') == (200, PNG)
-        assert f.call('/api/pause', {'reason': 'fault'})[0] == (200 if sys.platform == 'darwin' else 409)
-        thread.join(3)
-        assert not thread.is_alive() and f.result['reason'] == 'operator_pause'
+        assert f.call('/api/pause', {'reason': 'fault'})[0] == 200
+        assert f.state['paused']
 
 
 def test_killed_viewer_mid_run_leaves_status_frames_and_pause_working(tmp_path):
     with fixture(tmp_path, viewer='process') as f:
-        thread = threading.Thread(target=f.supervise); thread.start()
         deadline = time.monotonic()+5
         while True:
             code, data = f.call('/api/view/runs')
             if code == 200 or time.monotonic() > deadline:
                 break
             time.sleep(.05)
-        assert code == 200 and json.loads(data)['schema'] == 'spectator-view/7'
+        assert code == 200 and json.loads(data)['schema'] == 'spectator-view/8'
         os.killpg(f.viewer_process.pid, signal.SIGKILL)
         f.viewer_process.wait(3)
         assert json.loads(f.call('/api/view/runs')[1]) == {'viewer': 'unavailable'}
-        assert thread.is_alive() and 'reason' not in f.result
+        assert not f.state['paused']
         assert f.call('/api/source/'+SESSION+'-91') == (200, PNG)
         assert f.call('/api/status')[0] == 200
-        assert f.call('/api/pause', {'reason': 'loop'})[0] == (200 if sys.platform == 'darwin' else 409)
-        thread.join(3)
-        assert not thread.is_alive() and f.result['reason'] == 'operator_pause'
-        assert f.result['pause_reason'] == 'loop'
+        assert f.call('/api/pause', {'reason': 'loop'})[0] == 200
+        assert f.state['paused']
+        assert f.arbiter.reason == 'loop'
 
 
 def test_slow_viewer_times_out_without_delaying_pause_or_status(tmp_path):
@@ -484,17 +331,15 @@ def test_slow_viewer_times_out_without_delaying_pause_or_status(tmp_path):
         started = time.monotonic()
         slow.start()
         time.sleep(.3)
-        thread = threading.Thread(target=f.supervise); thread.start()
         began = time.monotonic()
         assert f.call('/api/source/'+SESSION+'-91') == (200, PNG)
         assert f.call('/api/status')[0] == 200
-        assert f.call('/api/pause', {'reason': 'other'})[0] == (200 if sys.platform == 'darwin' else 409)
+        assert f.call('/api/pause', {'reason': 'other'})[0] == 200
         assert time.monotonic()-began < 1.5
         slow.join(6)
         (code, data), finished = outcome[0]
         assert code == 503 and json.loads(data) == {'viewer': 'unavailable'}
         assert 1.8 <= finished-started < 3.5
-        thread.join(3)
 
 
 def test_slow_trickling_viewer_cannot_exceed_the_total_deadline(tmp_path):
@@ -529,8 +374,5 @@ def test_gateway_refuses_a_hash_bound_archive_manifest(tmp_path):
     put(manifest, dict(schema='campaign-run/14', session=SESSION, source_commit=COMMIT))
     put(tmp_path/'watch-start.json', dict(schema='campaign-watch-start/4', session=SESSION, source_commit=COMMIT,
         manifest_sha256=sha256(manifest.read_bytes()).hexdigest(), viewer_port=5000))
-    stops, tx = socket.socketpair(type=socket.SOCK_DGRAM)
-    with stops, tx:
-        with pytest.raises(ValueError, match='current exclusively reserved supervision'):
-            watch.worker(tmp_path, SESSION, COMMIT, 1, 1, tx, viewer_port=5000)
-        assert not select.select([stops], [], [], 0)[0]
+    with pytest.raises(ValueError, match='current exclusively reserved supervision'):
+        watch.gateway(tmp_path, SESSION, COMMIT, 1, lambda _: None, viewer_port=5000)

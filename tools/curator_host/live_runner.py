@@ -1,56 +1,18 @@
-"""The curator runner's process: curator sessions beside a live admission (#845).
-
-The guardian (`tools/campaign_supervision.py --curator-runner CONFIG`) starts it after the
-custodian, outside supervision; it can be run by hand the same way:
-
-    python -m tools.curator_host.live_runner --run RUN --directory RUN/curator-runner --config CONFIG
-
-Its rules are `harness.curator.runner`, its component docs/components/curator.md. This
-module supplies the real parts: the snapshot reader on the live run, a session through the shadow
-runner's `run_one` (one `ModelProxy` per session, which reserves spend before each request), the
-look at the knowledge repository's tags, and signal handling. SIGTERM or SIGINT interrupts a
-session in flight (which seals its own aborted record), closes its proxy and any read, records the
-interruption and exits.
-
-The configuration (`curator-runner-config/3`) is one JSON object; only `schema`, `knowledge_root`,
-`arm` and `cap_usd` are required:
-
-    {"schema": "curator-runner-config/3",
-     "knowledge_root": ".runtime/knowledge/live-845/first-run",   # inside <runtime-root>/knowledge
-     "arm": "terra", "cap_usd": "4.00", "session_cap_usd": "0.60", "service_tier": "flex",
-     "flex_escalation": null,
-     "upstream": "https://openrouter.ai", "prices": "data/curator/openrouter-prices-2026-11-08.json",
-     "trigger_steps": 40, "ceiling_steps": 60, "poll_seconds": 15, "watch_seconds": 5,
-     "hygiene": {"enabled": true, "min_windows": 3, "max_unexamined_steps": 25,
-                 "pass_cap_usd": "0.30", "max_spend_share": "0.10",
-                 "max_requests": 8, "wall_seconds": 150, "max_consecutive_failures": 2},
-     "host": {"effort": "medium", "max_requests": 120, "max_output_tokens": 16384,
-              "request_timeout_seconds": 240, "wall_seconds": 1800, "max_context_images": 16}}
-
-Relative paths are from the project root. The knowledge repository is the configuration's own,
-created at `v0` if absent, never the repository's tracked knowledge. `cap_usd` bounds the
-runner's counted spend across sessions, restarts included; each session's proxy cap is the
-smaller of what remains and `session_cap_usd`. The provider key is resolved as the shadow
-runner resolves it, from the environment or the keychain item mapped in
-`<runtime-root>/credentials.json`; a loopback upstream gets a fixed test key. The host tools are
-resolved when the first session starts, so a runner that never starts one needs none.
-Exit status: 0 when the store closed, 1 when the runner stopped for a failure, 2 when it could not
-start, 130 when interrupted.
-"""
+"""Read settled campaign windows and run the curator through its supervisor-issued capability."""
 from __future__ import annotations
 
 import argparse
-from decimal import Decimal, InvalidOperation
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import signal
-import sqlite3
 import subprocess
 import sys
 import time
+from tempfile import TemporaryDirectory
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
 if __package__ in (None, ''):
@@ -59,64 +21,48 @@ if __package__ in (None, ''):
 from harness.curator import hygiene as curator_hygiene  # noqa: E402
 from harness.curator.gate import journal  # noqa: E402
 from harness.curator.knowledge import KnowledgeError, Repository  # noqa: E402
-from harness.curator.proxy import SSE_RELEASES_PER_SESSION, SseReleaseBudget  # noqa: E402
 from harness.curator.runner import (  # noqa: E402
     FLEX_DEFERRED,
     FlexEscalation,
-    HYGIENE_SUBCAP_EXHAUSTED,
-    SPEND_EXHAUSTED,
     SPEND_REFUSED,
     HygieneSettings,
+    LiveReader,
     Outcome,
     Reading,
     Runner,
     RunnerError,
     Settings,
+    SNAPSHOTS,
     TagLook,
-    staged,
 )
 from harness.curator.session import FLEX_DEFERRED_EXIT_CODE  # noqa: E402
 from harness.curator.window import Window  # noqa: E402
 from harness.evaluation.core.sources import MANIFEST_SCHEMA  # noqa: E402
 from harness.trace.projection import valid_context  # noqa: E402
-from tools import knowledge_export, lineage_head, spend_authorization  # noqa: E402
-from tools.campaign_package import DELIVERED_DIRECTORY, RUNNER_DIRECTORY  # noqa: E402
+from harness.watch_terminal import actor_id_ordinal, read_watch_start  # noqa: E402
+from tools import knowledge_export  # noqa: E402
+from tools.spend_broker import ProviderRoute, validate_broker_url  # noqa: E402
+from tools.curator_host.providers import OPENROUTER  # noqa: E402
+from tools.campaign_package import DELIVERED_DIRECTORY, RUNNER_DIRECTORY, read_lineage_config  # noqa: E402
 from tools.curator_host import runtime as host_runtime  # noqa: E402
 
-CONFIG_SCHEMA = 'curator-runner-config/3'
-REQUIRED = {'schema', 'knowledge_root', 'arm', 'cap_usd'}
-SETTINGS = ('trigger_steps', 'ceiling_steps', 'poll_seconds', 'watch_seconds')
-OPTIONAL = {'session_cap_usd', 'service_tier', 'provider', 'flex_escalation', 'hygiene', 'upstream', 'prices', 'host', *SETTINGS}
+CONFIG_SCHEMA = 'curator-runner-config/4'
+REQUIRED = {'schema', 'knowledge_root', 'arm'}
+SETTINGS = ('trigger_steps', 'ceiling_steps', 'poll_seconds', 'watch_seconds', 'op_page_limit', 'change_page_limit')
+OPTIONAL = {'service_tier', 'provider', 'flex_escalation', 'hygiene', 'upstream', 'prices', 'host', *SETTINGS}
 HOST = ('effort', 'max_requests', 'max_output_tokens', 'request_timeout_seconds', 'wall_seconds',
         'max_context_images')
-HYGIENE_FIELDS = ('enabled', 'min_windows', 'max_unexamined_steps', 'pass_cap_usd', 'max_spend_share',
-                  'max_requests', 'wall_seconds', 'max_consecutive_failures')
+HYGIENE_FIELDS = ('enabled', 'min_windows', 'max_unexamined_steps', 'max_requests', 'wall_seconds',
+                  'max_consecutive_failures')
 ESCALATION_FIELDS = ('after_deferrals', 'cooldown_windows', 'cooldown_seconds')
 FLEX_DEFAULT_TIMEOUT_SECONDS = 960
 MAX_REQUEST_TIMEOUT_SECONDS = 1800
-PREFLIGHT_MIN_PROMPT_TOKENS = 1024
-# A hygiene pass is text-only and short: #1060's 300 curator requests wrote at most 4,935 output
-# tokens (p99 4,052), and the proxy's byte bound on a text-only grooming first prompt was at most
-# 31,068 tokens. Its output limit and preflight prompt are bounded to those, not the ingestion host's.
 HYGIENE_MAX_OUTPUT_TOKENS = 8192
-HYGIENE_PREFLIGHT_PROMPT_TOKENS = 32768
 STOPPED, FAILED, INTERRUPTED = 1, 2, 130
 
 
 class ConfigError(ValueError):
     """The runner's configuration cannot be used."""
-
-
-def _usd(value: object, name: str, *, allow_zero: bool = False) -> Decimal:
-    if not isinstance(value, str):
-        raise ConfigError(f'{name} is a decimal string')
-    try:
-        amount = Decimal(value)
-    except InvalidOperation as exc:
-        raise ConfigError(f'{name} is a decimal string') from exc
-    if not amount.is_finite() or (amount < 0 if allow_zero else amount <= 0):
-        raise ConfigError(f'{name} must be {"non-negative" if allow_zero else "positive"}')
-    return amount
 
 
 def _path(value: object, name: str) -> Path:
@@ -131,16 +77,8 @@ def _hygiene_settings(raw: object) -> HygieneSettings:
         return HygieneSettings()
     if not isinstance(raw, dict) or raw.keys() - set(HYGIENE_FIELDS):
         raise ConfigError(f'hygiene may have {list(HYGIENE_FIELDS)}')
-    kwargs: dict = {}
-    for key in ('enabled', 'min_windows', 'max_unexamined_steps', 'max_requests', 'wall_seconds', 'max_consecutive_failures'):
-        if key in raw:
-            kwargs[key] = raw[key]
-    if 'pass_cap_usd' in raw:
-        kwargs['pass_cap_usd'] = _usd(raw['pass_cap_usd'], 'hygiene.pass_cap_usd')
-    if 'max_spend_share' in raw:
-        kwargs['max_spend_share'] = _usd(raw['max_spend_share'], 'hygiene.max_spend_share', allow_zero=True)
     try:
-        return HygieneSettings(**kwargs)
+        return HygieneSettings(**raw)
     except (ValueError, TypeError) as exc:
         raise ConfigError(str(exc)) from exc
 
@@ -200,68 +138,36 @@ def read_config(path: Path, runtime: Path) -> dict:
     hygiene = _hygiene_settings(data.get('hygiene'))
     try:
         settings = Settings(**{name: data[name] for name in SETTINGS if name in data})
-        upstream = host_runtime.checked_upstream(data.get('upstream', host_runtime.OPENROUTER_ORIGIN))
+        upstream = data.get('upstream', 'https://openrouter.ai')
+        parts = urlsplit(upstream)
+        if (upstream != 'https://openrouter.ai' and
+                not (parts.scheme == 'http' and parts.hostname == '127.0.0.1' and parts.port
+                     and parts.netloc == f'127.0.0.1:{parts.port}' and not (parts.path or parts.query or parts.fragment))):
+            raise ValueError('Select the OpenRouter origin or a loopback stand-in origin')
     except (ValueError, TypeError) as exc:
         raise ConfigError(str(exc)) from exc
-    return dict(knowledge_root=knowledge, arm=data['arm'], cap=_usd(data['cap_usd'], 'cap_usd'),
-                session_cap=_usd(data['session_cap_usd'], 'session_cap_usd') if 'session_cap_usd' in data else None,
+    return dict(knowledge_root=knowledge, arm=data['arm'],
                 service_tier=service_tier, provider=provider, flex_escalation=escalation, hygiene=hygiene, upstream=upstream,
                 prices=_path(data['prices'], 'prices') if 'prices' in data else host_runtime.DEFAULT_PRICES,
                 settings=settings, host=host)
 
 
-def limits(config: dict) -> dict:
-    """The configured spend and hygiene limits the runner's status file reports, USD and shares as exact strings."""
-    hygiene = config['hygiene']
-    return dict(cap_usd=str(config['cap']),
-                session_cap_usd=None if config['session_cap'] is None else str(config['session_cap']),
-                service_tier=config['service_tier'], flex_deferral_limit=None,
-                hygiene=dict(enabled=hygiene.enabled, min_windows=hygiene.min_windows,
-                             max_unexamined_steps=hygiene.max_unexamined_steps,
-                             pass_cap_usd=str(hygiene.pass_cap_usd), max_spend_share=str(hygiene.max_spend_share),
-                             max_requests=hygiene.max_requests, wall_seconds=hygiene.wall_seconds,
-                             host_wall_seconds=hygiene.wall_seconds - 30,
-                             max_consecutive_failures=hygiene.max_consecutive_failures))
+def broker_routes(config: dict, credential) -> dict[str, ProviderRoute]:
+    prices = host_runtime.load_prices(config['prices'])
+    key = credential('OPENROUTER_API_KEY') if config['upstream'] == 'https://openrouter.ai' else 'local-stand-in'
+    selected = {'curator': None}
+    if config['flex_escalation'] is not None:
+        selected['curator-default'] = 'flex-deferred'
+    routes = {}
+    for name, escalation in selected.items():
+        model = session_host_configuration(config, prices, escalation_reason=escalation)['model']
+        routes[name] = ProviderRoute(name, OPENROUTER, config['upstream'], key, {model['id']: prices[model['id']]},
+            routing=model['compat']['openRouterRouting'], max_output_tokens=config['host']['max_output_tokens'],
+            absolute_timeout=config['host']['request_timeout_seconds'])
+    return routes
 
 
-def _session_spend(session: Path) -> Decimal:
-    try:
-        closure = json.loads((session/'proxy-close.json').read_text())
-        if closure.get('receipt_error') is None:
-            return Decimal(closure['spent_snapshot_usd']) + Decimal(closure['pending_reserved_usd'])
-    except (OSError, ValueError, KeyError, TypeError, ArithmeticError):
-        pass
-    start = session/'proxy-start.json'
-    if start.is_file():
-        return _usd(json.loads(start.read_text())['cap_usd'], 'recorded session cap')
-    return Decimal(host_runtime._ledger(session/'proxy-ledger.jsonl')['charged_usd'])
-
-
-def counted_spend(out: Path, *, lineage: str | None = None) -> Decimal:
-    """Every session's spend as its proxy left it, whether or not the session returned: the closing
-    snapshot (spent plus reservations still held) where the proxy closed, else the entire
-    session cap. Ledgers from sessions with no recorded start contain only known charges."""
-    pattern = f'{lineage}/*' if lineage is not None else '*/*'
-    return sum((_session_spend(session) for session in sorted(p for p in out.glob(pattern) if p.is_dir())), Decimal(0))
-
-
-def _prior_sse_releases(out: Path) -> int:
-    """Recover the admission allowance; an uncertain close can have used both session releases."""
-    used = 0
-    for start in out.glob('*/*/proxy-start.json'):
-        session = start.parent
-        try:
-            closure = json.loads((session/'proxy-close.json').read_text())
-            if closure['settled'] is not True:
-                raise ValueError('unsettled proxy')
-            entries = (json.loads(line) for line in (session/'proxy-ledger.jsonl').read_text().splitlines())
-            used += sum(row.get('status') == 200 and row.get('provider_refused') is True for row in entries)
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            used += SSE_RELEASES_PER_SESSION
-    return used
-
-
-def session_host_configuration(config: dict, prices: dict, cap: Decimal, *,
+def session_host_configuration(config: dict, prices: dict, *,
                                text_only: bool = False, max_requests: int | None = None,
                                wall_seconds: int | None = None, max_output_tokens: int | None = None,
                                escalation_reason: str | None = None) -> dict:
@@ -275,7 +181,7 @@ def session_host_configuration(config: dict, prices: dict, cap: Decimal, *,
         max_output_tokens=max_output_tokens if max_output_tokens is not None else host['max_output_tokens'],
         request_timeout_seconds=host['request_timeout_seconds'], wall_seconds=effective_wall - 30,
         max_context_images=0 if text_only else host['max_context_images'],
-        workbench_timeout_seconds=60, budget_usd=float(cap),
+        workbench_timeout_seconds=60,
         service_tier='default' if escalation_reason else config['service_tier'], text_only=text_only,
         provider=config.get('provider'))
 
@@ -287,261 +193,95 @@ def _host_ran(summary: dict) -> bool:
     return log is not None and log.is_file() and log.stat().st_size > 0
 
 
-def _min_session_headroom(prices: dict, arm_name: str, max_output_tokens: int,
-                          prompt_tokens: int = PREFLIGHT_MIN_PROMPT_TOKENS) -> Decimal:
-    """Worst-case reservation floor for a single request of `prompt_tokens` on the configured arm."""
-    return prices[host_runtime.ARMS[arm_name].model].reservation(prompt_tokens, max_output_tokens)
-
-
 def _flex_deferred(summary: dict) -> bool:
     return (summary.get('sandbox', {}).get('returncode') == FLEX_DEFERRED_EXIT_CODE
             or (summary.get('host_end') or {}).get('reason') == FLEX_DEFERRED)
 
 
-def _session_details(summary: dict, path: Path) -> dict:
-    return dict(cost_usd=summary['cost_usd'], summary=str(path),
-                requested_service_tier=summary.get('requested_service_tier'),
-                applied_service_tiers=summary.get('applied_service_tiers', []),
-                escalation_reason=summary.get('escalation_reason'))
-
-
-def budgeted_proxy(spend, *, session_call=None, **kwargs):
-    """Register a bounded proxy before dispatch and retain verified close-out for its admission."""
-    call = host_runtime.run_one if session_call is None else session_call
-    if spend is None:
-        return call(**kwargs)
-    ledger, key = spend
-    path = kwargs['out'] / kwargs['lineage'] / kwargs['name']
-    ledger.start_proxy(key, path, kwargs['cap'], wall_seconds=kwargs['wall_seconds'])
-    try:
-        return call(**kwargs)
-    finally:
-        try:
-            ledger.record_proxy_close(key, path)
-        except (OSError, ValueError, sqlite3.Error, ArithmeticError) as exc:
-            print(f'curator_runner: proxy close-out remains pending: {exc}', file=sys.stderr)
-
-
-def runner_spend(run, directory, config_path, config, runtime, authorization_id, expected_session):
-    manifest_path = run / 'manifest.json'
-    if authorization_id is None and not manifest_path.exists():
-        return None
-    profile, _ = spend_authorization.read_proof(manifest_path)
-    ref = profile.get('spend_authorization')
-    if ref is None and authorization_id is None:
-        return None
-    # Use the same launch identity and byte pin as live delivery.
-    _, _, _, _, session = delivery_target(run, session_id=expected_session)
-    labels = profile['labels']
-    key = lineage_head.lineage_key(labels['world'], labels['lineage'])
-    if ref is not None:
-        spend_authorization.validate_ref(ref)
-        if authorization_id not in (None, ref['authorization_id']):
-            raise ValueError('Supplied authorization differs from the package')
-        frozen = run / 'curator-runner-config.json'
-        frozen_bytes = frozen.read_bytes()
-        if (frozen.is_symlink() or config_path.read_bytes() != frozen_bytes or
-                profile['initial_files'].get(str(frozen)) != hashlib.sha256(frozen_bytes).hexdigest() or
-                directory != run / RUNNER_DIRECTORY):
-            raise ValueError('Runner differs from the frozen curator configuration or directory')
-        ledger = spend_authorization.Ledger(runtime, ref['authorization_id'])
-        row = spend_authorization.curator_request(run, directory, profile, config, key)
-        deadline = ref['deadline_utc']
-    else:
-        if profile.get('lineage_head') is not None:
-            raise ValueError('Resumed curator requires its frozen spend reservation')
-        ledger = spend_authorization.Ledger(runtime, authorization_id)
-        deadline = ledger.status()['deadline_utc']
-        row = (f'{session}-curator', 'curator', key, config['cap'],
-               dict(directory=str(run), session=session, proxy_root=str(directory / 'sessions')))
-        ledger.reserve(*row)
-    ledger.verify([row], deadline=deadline, wall_seconds=0, start=True)
-    return ledger, row[0], session
+def _outcome(summary: dict) -> Outcome:
+    state = summary.get('session_state')
+    error = summary['run_state'] if summary['run_state'] != 'completed' else None
+    sandbox = summary.get('sandbox', {})
+    stop = None
+    transient = error == 'broker-refusal' and bool(
+        {'rate-breaker-open', 'concurrency-limit'} & set(summary.get('broker_refusals', ())))
+    if 'session_id' in summary and (sandbox.get('survivors') or
+            sandbox.get('survivors') is None and _host_ran(summary)):
+        stop = 'cleanup-unconfirmed'
+    elif error == 'broker-refusal' and not transient:
+        stop = SPEND_REFUSED
+    elif error == 'broker-revoked':
+        stop = error
+    elif _flex_deferred(summary):
+        stop = FLEX_DEFERRED
+    return Outcome(state=state, verdicts=tuple(summary.get('verdicts', ())), session_id=summary.get('session_id'),
+        refused=transient and stop is None or state is None and bool(error and error.startswith('error: SessionError:')),
+        stop=stop, error=error,
+        provider_error=sandbox.get('stopped') == 'provider-error',
+        details={k: summary.get(k) for k in ('host_reported_cost_usd', 'requested_service_tier',
+                                             'applied_service_tiers', 'escalation_reason')})
 
 
 class Sessions:
-    """The session call: one `host_runtime.run_one` per window, each through its own proxy under what remains of the cap."""
+    """Run ingestion and hygiene windows with the same scoped curator capability."""
 
-    def __init__(self, directory: Path, config: dict, repo: Repository, key: str, *, spend=None):
-        self.out, self.config, self.repo, self.key = directory/'sessions', config, repo, key
-        self.spend = spend
-        self.config_dir = directory/'host-config'
+    def __init__(self, directory: Path, config: dict, repo: Repository, broker_url: str,
+                 *, default_broker_url: str | None = None, reader: LiveReader | None = None):
+        validate_broker_url(broker_url)
+        if default_broker_url is not None:
+            validate_broker_url(default_broker_url)
+        if config['flex_escalation'] is not None and default_broker_url is None:
+            raise ConfigError('Flex escalation requires a supervisor-issued default capability')
+        self.config, self.repo, self.reader = config, repo, reader
+        self.broker_url, self.default_broker_url = broker_url, default_broker_url
+        self.out, self.config_dir = directory / 'sessions', directory / 'host-config'
+        self.config_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.prices = host_runtime.load_prices(config['prices'])
-        if host_runtime.ARMS[config['arm']].model not in self.prices:
-            raise ConfigError(f'{host_runtime.ARMS[config["arm"]].model} has no frozen price')
-        self.tools = self.model_config = self.config_path = None
-        # Spend counted by earlier runs of this runner for the same admission counts against the cap.
-        self.spent = counted_spend(self.out)
-        self.sse_release_budget = SseReleaseBudget(_prior_sse_releases(self.out))
+        self.tools = None
 
-    def _host(self) -> None:
-        self.tools = host_runtime.host_tools()
-        self.model_config = session_host_configuration(self.config, self.prices, self.config['cap'])
-        self.config_dir.mkdir(parents=True, exist_ok=True)
-        self.config_path = host_runtime._write(self.config_dir/f'{self.config["arm"]}.json', self.model_config)
-
-    def min_headroom(self) -> Decimal:
-        return _min_session_headroom(self.prices, self.config['arm'], self.config['host']['max_output_tokens'])
+    def _run(self, read: Reading, window: Window, label: str, *, escalation_reason: str | None,
+             drain_deadline: float | None = None, hygiene: bool = False) -> Outcome:
+        host = self.config['host']
+        settings = self.config['hygiene']
+        wall = settings.wall_seconds if hygiene else host['wall_seconds']
+        if drain_deadline is not None:
+            wall = min(wall, int(drain_deadline - time.monotonic()))
+        # Reserve the host shutdown margin already included in model configuration.
+        if wall <= 30:
+            return Outcome(state=None, stop='deadline-reached')
+        if self.tools is None:
+            try:
+                self.tools = host_runtime.host_tools()
+            except (host_runtime.CuratorHostError, OSError, subprocess.CalledProcessError) as exc:
+                return Outcome(state=None, stop=f'host-unavailable: {exc}')
+        model_config = session_host_configuration(self.config, self.prices, text_only=hygiene, wall_seconds=wall,
+            max_requests=settings.max_requests if hygiene else None,
+            max_output_tokens=min(host['max_output_tokens'], HYGIENE_MAX_OUTPUT_TOKENS) if hygiene else None,
+            escalation_reason=escalation_reason)
+        summary = host_runtime.run_one(arm_name=self.config['arm'], lineage='hygiene' if hygiene else read.directory.name,
+            name=label, trace=read.directory, repo=self.repo, host=self.tools, config_dir=self.config_dir,
+            model_config=model_config, broker_url=self.default_broker_url if escalation_reason else self.broker_url,
+            actor_id=label, out=self.out, wall_seconds=wall, window=window, live_ingestion=not hygiene,
+            session_kind='hygiene' if hygiene else 'admission', escalation_reason=escalation_reason)
+        return _outcome(summary)
 
     def __call__(self, read: Reading, window: Window, label: str, *, escalation_reason: str | None = None,
                  drain_deadline: float | None = None) -> Outcome:
-        self.spent = counted_spend(self.out)
-        remaining = self.config['cap'] - self.spent
-        cap = min(remaining, self.config['session_cap'] or remaining)
-        min_headroom = self.min_headroom()
-        if cap <= 0 or cap < min_headroom:
-            return Outcome(state=None, stop=SPEND_EXHAUSTED)
-        if self.tools is None:
-            try:
-                self._host()
-            except (host_runtime.CuratorHostError, OSError, subprocess.CalledProcessError) as exc:
-                return Outcome(state=None, stop=f'host-unavailable: {exc}')
-        try:
-            model_config = (session_host_configuration(self.config, self.prices, cap, escalation_reason=escalation_reason)
-                            if escalation_reason else self.model_config)
-            wall_seconds = self.config['host']['wall_seconds']
-            if drain_deadline is not None:
-                wall_seconds = min(wall_seconds, drain_deadline-time.monotonic())
-                if wall_seconds <= 0:
-                    return Outcome(state=None, stop='deadline-reached')
-            summary = budgeted_proxy(self.spend,
-                arm_name=self.config['arm'], lineage=read.directory.name, name=label, trace=read.directory,
-                repo=self.repo,
-                host=self.tools, config_path=self.config_path, config_dir=self.config_dir,
-                model_config=model_config, prices=self.prices, key=self.key, upstream=self.config['upstream'],
-                cap=cap, out=self.out, live_ingestion=True, escalation_reason=escalation_reason,
-                sse_release_budget=self.sse_release_budget,
-                wall_seconds=wall_seconds,
-                max_output_tokens=self.config['host']['max_output_tokens'], window=window)
-        finally:
-            # Counted from what the proxy left, also for a session cut short or whose proxy close failed.
-            self.spent = counted_spend(self.out)
-        proxy = summary['proxy']
-        stop = None
-        if proxy.get('revoked') or proxy.get('breaches'):
-            stop = 'proxy-revoked'
-        elif not proxy.get('settled', True):
-            stop = 'proxy-unsettled'
-        elif 'session_id' in summary and (summary.get('sandbox', {}).get('survivors')
-                                          or (summary.get('sandbox', {}).get('survivors') is None and _host_ran(summary))):
-            # Host processes survived, or the host ran and the sandbox's result is missing. A session that
-            # aborted before its host ran is an ordinary failed session.
-            stop = 'cleanup-unconfirmed'
-        elif self.config['cap'] - self.spent < min_headroom:
-            stop = SPEND_EXHAUSTED
-        elif summary['stopped_by_cap']:
-            stop = SPEND_REFUSED
-        elif _flex_deferred(summary):
-            stop = FLEX_DEFERRED
-        details = _session_details(summary, self.out/read.directory.name/label/'summary.json')
-        error = summary['run_state'] if summary['run_state'] != 'completed' else None
-        provider_error = summary.get('sandbox', {}).get('stopped') == 'provider-error'
-        if 'session_id' not in summary and error and error.startswith('error: SessionError:'):
-            # run_session raises SessionError only when the repository lock refuses a second session.
-            return Outcome(state=None, refused=True, stop=stop, error=error, details=details,
-                           provider_error=provider_error)
-        return Outcome(state=summary.get('session_state'), verdicts=tuple(summary.get('verdicts', ())),
-                       session_id=summary.get('session_id'), stop=stop, error=error, details=details,
-                       provider_error=provider_error)
+        return self._run(read, window, label, escalation_reason=escalation_reason, drain_deadline=drain_deadline)
 
-
-class HygieneSessions:
-    """Interleaved text-only hygiene pass callable with strict spend sub-caps and zero image tools."""
-
-    LINEAGE = 'hygiene'
-
-    def __init__(self, directory: Path, config: dict, repo: Repository, key: str, *, sessions: Sessions | None = None):
-        self.out, self.config, self.repo, self.key = directory/'sessions', config, repo, key
-        self.config_dir = directory/'host-config'
-        self.sessions = sessions
-        self.sse_release_budget = (sessions.sse_release_budget if sessions is not None
-                                   else SseReleaseBudget(_prior_sse_releases(self.out)))
-        self.prices = sessions.prices if sessions is not None else host_runtime.load_prices(config['prices'])
-        self.tools = self.model_config = self.config_path = None
-
-    def _host(self) -> None:
-        self.tools = self.sessions.tools if (self.sessions is not None and self.sessions.tools is not None) else host_runtime.host_tools()
-        self.model_config = self._configuration(self.config['hygiene'].pass_cap_usd)
-        self.config_dir.mkdir(parents=True, exist_ok=True)
-        self.config_path = host_runtime._write(self.config_dir/f'{self.config["arm"]}-hygiene.json', self.model_config)
-
-    def _configuration(self, cap: Decimal, *, escalation_reason: str | None = None) -> dict:
-        hs: HygieneSettings = self.config['hygiene']
-        return session_host_configuration(
-            self.config, self.prices, cap, text_only=True, max_requests=hs.max_requests,
-            wall_seconds=hs.wall_seconds, max_output_tokens=self.max_output_tokens(),
-            escalation_reason=escalation_reason)
-
-    def max_output_tokens(self) -> int:
-        """The hygiene request output limit: the host's, bounded by `HYGIENE_MAX_OUTPUT_TOKENS`."""
-        return min(self.config['host']['max_output_tokens'], HYGIENE_MAX_OUTPUT_TOKENS)
-
-    def min_headroom(self) -> Decimal:
-        """One text-only hygiene request's worst-case reservation, which a pass cap must cover."""
-        return _min_session_headroom(self.prices, self.config['arm'], self.max_output_tokens(),
-                                     HYGIENE_PREFLIGHT_PROMPT_TOKENS)
-
-    def pass_cap(self) -> Decimal:
-        """Spend allowed for the next hygiene pass: at most `pass_cap_usd`, what remains of the hygiene
-        share of the runner's cap (`cap_usd * max_spend_share`, less hygiene spend so far), the
-        session cap when configured, and what remains of the admission cap."""
-        hs: HygieneSettings = self.config['hygiene']
-        total_spent = counted_spend(self.out)
-        total_remaining = self.config['cap'] - total_spent
-        hygiene_spent = counted_spend(self.out, lineage=self.LINEAGE)
-        share_remaining = self.config['cap'] * hs.max_spend_share - hygiene_spent
-        return min(hs.pass_cap_usd, self.config['session_cap'] or hs.pass_cap_usd, share_remaining, total_remaining)
-
-    def available(self) -> bool:
-        cap = self.pass_cap()
-        return cap > 0 and cap >= self.min_headroom()
-
-    def __call__(self, read: Reading, label: str, *, escalation_reason: str | None = None) -> Outcome:
-        hs: HygieneSettings = self.config['hygiene']
-        pass_cap = self.pass_cap()
-        if pass_cap <= 0 or pass_cap < self.min_headroom():
-            return Outcome(state=None, stop=HYGIENE_SUBCAP_EXHAUSTED)
-        if self.tools is None:
-            try:
-                self._host()
-            except (host_runtime.CuratorHostError, OSError, subprocess.CalledProcessError) as exc:
-                return Outcome(state=None, stop=f'host-unavailable: {exc}')
-        try:
-            model_config = (self._configuration(pass_cap, escalation_reason=escalation_reason)
-                            if escalation_reason else self.model_config)
-            summary = budgeted_proxy(self.sessions.spend if self.sessions is not None else None,
-                arm_name=self.config['arm'], lineage=self.LINEAGE, name=label, trace=read.directory,
-                repo=self.repo,
-                host=self.tools, config_path=self.config_path, config_dir=self.config_dir,
-                model_config=model_config, prices=self.prices, key=self.key, upstream=self.config['upstream'],
-                cap=pass_cap, out=self.out, wall_seconds=hs.wall_seconds,
-                escalation_reason=escalation_reason, sse_release_budget=self.sse_release_budget,
-                max_output_tokens=self.max_output_tokens(), window=Window(), session_kind='hygiene')
-        finally:
-            if self.sessions is not None:
-                self.sessions.spent = counted_spend(self.out)
-        proxy = summary['proxy']
-        stop = None
-        if proxy.get('revoked') or proxy.get('breaches'):
-            stop = 'proxy-revoked'
-        elif not proxy.get('settled', True):
-            stop = 'proxy-unsettled'
-        elif 'session_id' in summary and (summary.get('sandbox', {}).get('survivors')
-                                          or (summary.get('sandbox', {}).get('survivors') is None and _host_ran(summary))):
-            stop = 'cleanup-unconfirmed'
-        elif summary['stopped_by_cap']:
-            stop = SPEND_REFUSED
-        elif _flex_deferred(summary):
-            stop = FLEX_DEFERRED
-        details = _session_details(summary, self.out/self.LINEAGE/label/'summary.json')
-        error = summary['run_state'] if summary['run_state'] != 'completed' else None
-        provider_error = summary.get('sandbox', {}).get('stopped') == 'provider-error'
-        if 'session_id' not in summary and error and error.startswith('error: SessionError:'):
-            return Outcome(state=None, refused=True, stop=stop, error=error, details=details,
-                           provider_error=provider_error)
-        return Outcome(state=summary.get('session_state'), verdicts=tuple(summary.get('verdicts', ())),
-                       session_id=summary.get('session_id'), stop=stop, error=error, details=details,
-                       provider_error=provider_error)
+    def hygiene(self, read: Reading, label: str, *, escalation_reason: str | None = None) -> Outcome:
+        previous = self.repo.provenance().get('last_admission')
+        if self.reader is None or previous is None:
+            return Outcome(state=None, refused=True)
+        coverage = previous['coverage']
+        actor, end = coverage.get('actor'), coverage.get('last_step')
+        if coverage['session'] != self.reader.run.name or actor is None or type(end) is not int:
+            return Outcome(state=None, refused=True)
+        start = max(1, end - self.config['settings'].ceiling_steps + 1)
+        with TemporaryDirectory(dir=self.out.parent / SNAPSHOTS) as staging:
+            window = Window(self.reader.run.name, actor, start, end)
+            staged = self.reader.stage(read, window, Path(staging))
+            return self._run(staged, Window(), label, escalation_reason=escalation_reason, hygiene=True)
 
 
 VERSION_FILE = re.compile(r'v(0|[1-9][0-9]*)\.json')
@@ -550,40 +290,29 @@ COVERED_PREFIX_FILE = 'covered-prefix.json'
 COVERED_PREFIX_SCHEMA = 'curator-covered-prefix/1'
 
 
-def delivery_target(run: Path, *, session_id: str | None = None) -> tuple[bool, str | None, str | None, dict, str]:
-    """Whether the package delivers newer versions, its selection target, and the session ID.
-
-    The manifest is trusted only as the supervisor launched it: its bytes must have the SHA-256 that the
-    supervisor's `campaign-watch-start/4` launch record names for the same 32-hex session (and matching any
-    explicitly supplied `session_id`), the checks the trace projection makes before it reads labels
-    (`harness/trace/projection.py`). The bytes checked are the bytes read."""
-    data = (run/'manifest.json').read_bytes()
+def delivery_target(run: Path, *, session_id: str | None = None, root: Path = ROOT) -> tuple:
+    """Read delivery settings only after validating the atomic launch binding."""
+    data = (run / 'manifest.json').read_bytes()
     manifest = json.loads(data)
     if not isinstance(manifest, dict) or manifest.get('schema') != MANIFEST_SCHEMA:
-        raise ValueError(f'{run/"manifest.json"}: not a {MANIFEST_SCHEMA} manifest')
-    session = manifest.get('session')
-    if not isinstance(session, str) or not SESSION_ID_RE.fullmatch(session):
-        raise ValueError(f'{run/"manifest.json"}: missing or invalid session identifier')
-    opening = json.loads((run/'watch-start.json').read_bytes())
-    if not isinstance(opening, dict) or opening.get('schema') != 'campaign-watch-start/4':
-        raise ValueError(f'{run/"watch-start.json"}: unsupported supervisor launch record schema')
-    if opening.get('session') != session:
-        raise ValueError(f'{run/"watch-start.json"}: supervisor launch record session differs from the manifest session')
-    if session_id is not None and session != session_id:
-        raise ValueError(f'{run/"manifest.json"}: manifest session differs from the launched session')
-    if opening.get('manifest_sha256') != hashlib.sha256(data).hexdigest():
-        raise ValueError(f'{run/"manifest.json"}: SHA-256 differs from the supervisor launch record')
+        raise ValueError(f'{run / "manifest.json"}: not a {MANIFEST_SCHEMA} manifest')
+    session = manifest['session']
+    opening = read_watch_start(run, expected_session=session if session_id is None else session_id,
+        expected_claim_id=manifest['lineage']['claim_id'], expected_manifest_sha256=hashlib.sha256(data).hexdigest())
+    if opening['session'] != session or opening['source_commit'] != manifest['source_commit']:
+        raise ValueError('Watch start source or session differs from the manifest')
     if not valid_context(manifest.get('context')):
-        raise ValueError(f'{run/"manifest.json"}: missing or invalid context axes')
+        raise ValueError('Invalid campaign context')
+    config = read_lineage_config(manifest, root=root)
     world, lineage, context = knowledge_export.target_labels(
         manifest['labels']['world'], manifest['labels']['lineage'], manifest['context'])
-    return manifest['live_knowledge_updates'] is True, world, lineage, context, session
+    return config['live_knowledge_updates'], world, lineage, context, session
 
 
 class Delivery:
     """Leaves confirmed versions and the unbroken covered prefix in `<runner directory>/delivered/`.
 
-    The file is the version exported as `delivered-knowledge/5` for the package's target
+    The file is the version exported as `delivered-knowledge/6` for the package's target
     (`tools.knowledge_export.published`), written whole to a temporary name, synced and renamed, so the
     driver only ever sees a complete file. Only a version the runner has confirmed in this admission is
     exported (its tag was seen, an examined session reports it and its stamp is that window), never a
@@ -596,7 +325,6 @@ class Delivery:
         self.directory, self.repository, self.world = Path(directory)/DELIVERED_DIRECTORY, repository, world
         self.lineage, self.context = lineage, context
         self.session = session
-        self.actor_ids: dict[str, str] = {}
         self.last_prefix = None
         present = os.listdir(self.directory) if self.directory.is_dir() else []
         self.last = max((int(m[1]) for name in present if (m := VERSION_FILE.fullmatch(name))), default=-1)
@@ -622,11 +350,8 @@ class Delivery:
         version = 'a confirmed version'
         try:
             with runner.lock:
-                confirmed, _, _ = runner.publications()
-                candidates = [int(c['version'][1:]) for c in confirmed
-                              if runner.versions[c['version']]['restored_from'] is None]
-                candidates.extend(int(v[1:]) for v in getattr(runner, 'hygiene_publications', lambda: [])())
-                number = max(candidates, default=-1)
+                number = max(runner.confirmed_numbers[-1] if runner.confirmed_numbers else -1,
+                             runner.last_hygiene_version if runner.last_hygiene_version is not None else -1)
             if number > self.last:
                 version = f'v{number}'
                 self._write(f'{version}.json', knowledge_export.published(
@@ -648,24 +373,19 @@ class Delivery:
         if self.session is None or not SESSION_ID_RE.fullmatch(self.session):
             return None
         with runner.lock:
-            if runner.last is not None:
-                self.actor_ids.update((a.directory, a.actor_id) for a in runner.last.actors if a.actor_id is not None)
-            confirmed, _, restore = runner.publications()
-            if restore is not None:
+            prefix = runner.covered_prefix()
+            if prefix['restore'] is not None:
                 return dict(schema=COVERED_PREFIX_SCHEMA, session=self.session, actor=None, actor_id=None,
                             operation_id=None, version=None, restored=True)
-            end = runner.coverage()['covered_prefix']['end']
-        if end is None or end['operation'] == 'unknown':
+            end = prefix['end']
+            if end is None or not SESSION_ID_RE.fullmatch(end['operation']) or not runner.confirmed_numbers:
+                return None
+            number = runner.confirmed_numbers[-1]
+        actor_id_ordinal(end['actor_id'])
+        if number > self.last:
             return None
-        actor_id = self.actor_ids.get(end['actor'])
-        if actor_id is None or not SESSION_ID_RE.fullmatch(actor_id) or not SESSION_ID_RE.fullmatch(end['operation']):
-            return None
-        version = next((c['version'] for c in reversed(confirmed)
-                        if (c['window']['actor'], c['window']['last']) == (end['actor'], end['step'])), None)
-        if version is None or int(version[1:]) > self.last:
-            return None
-        return dict(schema=COVERED_PREFIX_SCHEMA, session=self.session, actor=end['actor'], actor_id=actor_id,
-                    operation_id=end['operation'], version=version, restored=False)
+        return dict(schema=COVERED_PREFIX_SCHEMA, session=self.session, actor=end['actor_id'], actor_id=end['actor_id'],
+                    operation_id=end['operation'], version=f'v{number}', restored=False)
 
 
 class DeliveringRunner(Runner):
@@ -675,6 +395,9 @@ class DeliveringRunner(Runner):
         super().__init__(*args, **kwargs)
         self.deliver = deliver
 
+    def status(self) -> dict:
+        return dict(super().status(), session=self.drain_session)
+
     def poll(self) -> bool:
         more = super().poll()
         if self.deliver is not None:
@@ -682,45 +405,20 @@ class DeliveringRunner(Runner):
         return more
 
 
-def parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('--run', required=True, type=Path, help='the live run directory')
-    p.add_argument('--directory', required=True, type=Path, help="the runner's own directory")
-    p.add_argument('--config', required=True, type=Path, help='a curator-runner-config/3 file')
-    p.add_argument('--session', default=None, help='expected 32-hex live session id verified by supervision')
-    p.add_argument('--spend-authorization', help='explicit spend authorization for the curator lane')
-    p.add_argument('--runtime-root', type=Path, default=ROOT/'.runtime')
-    return p
-
-
-def finish_runner_spend(directory, spend):
-    from tools.campaign_resume import atomic_sidecar
-
-    ledger, key, session = spend
-    try:
-        if directory != directory.resolve():
-            raise ValueError('Curator close-out directory must be canonical and symlink-free')
-        try:
-            atomic_sidecar(directory / 'spend-close.json',
-                           dict(schema='curator-spend-close/1', reservation_key=key, session=session), durable=True)
-        except FileExistsError:
-            pass  # settle checks the existing close-out against the bound admission
-        ledger.settle(key)
-        return True
-    except (OSError, ValueError, sqlite3.Error, ArithmeticError) as exc:
-        print(f'curator_runner: spend reservation remains pending: {exc}', file=sys.stderr)
-        return False
-
-
 def main(argv: list[str] | None = None) -> int:
-    args = parser().parse_args(argv)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--run', required=True, type=Path)
+    parser.add_argument('--directory', required=True, type=Path)
+    parser.add_argument('--config', required=True, type=Path)
+    parser.add_argument('--session', required=True)
+    parser.add_argument('--runtime-root', type=Path, default=ROOT / '.runtime')
+    args = parser.parse_args(argv)
     interrupted = []
 
-    def interrupt(signum, frame):
-        if interrupted:
-            return  # the first signal is being handled; the guardian's later ones must not cut its cleanup
-        interrupted.append(signal.Signals(signum).name)
-        raise KeyboardInterrupt
+    def interrupt(signum, _frame):
+        if not interrupted:
+            interrupted.append(signal.Signals(signum).name)
+            raise KeyboardInterrupt
 
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, interrupt)
@@ -728,52 +426,32 @@ def main(argv: list[str] | None = None) -> int:
         try:
             run = args.run.resolve(strict=True)
             config = read_config(args.config, args.runtime_root)
+            directory = args.directory.resolve()
+            if directory != run / RUNNER_DIRECTORY:
+                raise ConfigError('Select the runner directory belonging to the supervised run')
+            enabled, world, lineage, context, session = delivery_target(run, session_id=args.session,
+                                                                         root=args.runtime_root.resolve().parent)
             repo = Repository(config['knowledge_root'], host_runtime.GAME)
             journal(repo)
             repo.ensure()
-            key = host_runtime.route_key(config['upstream'], args.runtime_root)
-            if not key:
-                raise ConfigError(f'{host_runtime.KEY_VARIABLE} is not set and not mapped to a keychain item (docs/setup.md)')
-            directory = args.directory.resolve()
-            deliver = None
-            drain_session = None
-            try:
-                enabled, world, lineage, context, session = delivery_target(run, session_id=args.session)
-                if args.session is not None and json.loads((run/'manifest.json').read_bytes()).get('curator_drain') is not None:
-                    drain_session = session
-                if enabled:
-                    deliver = Delivery(directory, repo.path, world, session=session, lineage=lineage, context=context)
-            except (OSError, ValueError, KeyError, TypeError) as error:
-                # Curation does not depend on delivery: the runner starts and leaves no version for the driver.
-                print(f'curator_runner: delivery to the running actor is off: {type(error).__name__}: {error}',
-                      file=sys.stderr, flush=True)
-            spend = runner_spend(run, directory, args.config, config, args.runtime_root.resolve(),
-                                 args.spend_authorization, args.session)
-            sessions = Sessions(directory, config, repo, key, spend=spend[:2]) if spend is not None else Sessions(directory, config, repo, key)
-            hygiene_sessions = HygieneSessions(directory, config, repo, key, sessions=sessions)
+            directory.mkdir(mode=0o700, exist_ok=True)
+            reader = LiveReader(run, directory, config['settings'])
+            sessions = Sessions(directory, config, repo, os.environ['ENACTIVE_CURATOR_BROKER_URL'],
+                default_broker_url=os.environ.get('ENACTIVE_CURATOR_DEFAULT_BROKER_URL') or None, reader=reader)
+            deliver = Delivery(directory, repo.path, world, session=session, lineage=lineage, context=context) if enabled else None
 
             def hygiene_check():
                 version = repo.published()
                 return curator_hygiene.hygiene_trigger(repo.records(version), provenance=repo.provenance(version))
 
-            runner = DeliveringRunner(
-                directory, run.name, snapshot=staged(run), session_call=sessions,
-                hygiene_call=hygiene_sessions,
-                hygiene_check=hygiene_check,
-                hygiene_settings=config['hygiene'], flex_escalation=config['flex_escalation'], limits=limits(config),
-                look=TagLook(repo), settings=config['settings'], run=run, deliver=deliver, drain_session=drain_session)
-        except (ConfigError, RunnerError, KnowledgeError, host_runtime.CuratorHostError, OSError, ValueError, sqlite3.Error, KeyError, TypeError) as error:
+            runner = DeliveringRunner(directory, run.name, snapshot=reader, stage=reader.stage, session_call=sessions,
+                hygiene_call=sessions.hygiene, hygiene_check=hygiene_check, hygiene_settings=config['hygiene'],
+                flex_escalation=config['flex_escalation'], look=TagLook(repo), settings=config['settings'],
+                run=run, deliver=deliver, drain_session=session)
+        except (ConfigError, RunnerError, KnowledgeError, host_runtime.CuratorHostError, OSError, ValueError, KeyError, TypeError) as error:
             print(f'curator_runner: {error}', file=sys.stderr)
             return FAILED
-        try:
-            reason = runner.run()
-        except KeyboardInterrupt:
-            # Runner.run records a bounded interruption after unwinding the owned session.
-            if spend is not None and runner.state == 'ended':
-                finish_runner_spend(directory, spend)
-            raise
-        if spend is not None and not finish_runner_spend(directory, spend):
-            return STOPPED
+        reason = runner.run()
     except KeyboardInterrupt:
         print(f'curator_runner: interrupted ({", ".join(interrupted) or "KeyboardInterrupt"})', file=sys.stderr)
         return INTERRUPTED

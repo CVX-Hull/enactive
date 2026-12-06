@@ -12,8 +12,9 @@ import threading
 import time
 from typing import Any
 
-from harness.evaluation.core.pipeline import evaluate, existing_state
-from harness.evaluation.core.records import EvaluationError, RecordWriter, record_path
+from harness.evaluation.core.pipeline import evaluate
+from harness.evaluation.core.records import (EvaluationError, RecordIncompatible, open_readonly, read_metadata,
+                                             record_path)
 from harness.evaluation.core.sources import read_manifest
 
 
@@ -35,28 +36,43 @@ class LiveEvaluator:
         session = self.session()
         return None if session is None else record_path(self.root, session, self.binding.binding_id, self.binding.binding_version)
 
+    @staticmethod
+    def recorded(path: Path) -> tuple[str | None, int | None]:
+        """`(state, last_seq)` of the record at `path`, `(None, None)` when there is none or it is not a current
+        record (`RecordIncompatible`: it cannot be continued, so a full pass replaces it). Any other failure to read
+        it is raised: it says nothing about the record, which is kept."""
+        if not path.is_file():
+            return None, None
+        try:
+            connection = open_readonly(path)
+        except RecordIncompatible:
+            return None, None
+        try:
+            metadata = read_metadata(connection)
+        finally:
+            connection.close()
+        state = metadata.get('state')
+        return (state, metadata.get('last_seq')) if state in ('live', 'final') else (None, None)
+
     def step(self) -> None:
-        """One pass: a full live pass the first time (or when the store cannot be continued), else incremental."""
+        """One pass: a full live pass when there is no record (or one no pass can continue), else incremental.
+
+        A failed incremental pass (a source that could not be read just now, a derivation error, a timeout) leaves
+        the record and both of its committed cursors as they were; the next tick continues from them. Readings of
+        frames evicted since they were recorded are only in the record, so it is never rebuilt for such a failure."""
         path = self.record()
         if path is None:
             raise EvaluationError(f'{self.run_dir}: no manifest with a session yet')
-        state = existing_state(path)
+        state, last = self.recorded(path)
         if state == 'final':
             self.status.update(finished=True, error=None)
             self._stop.set()
             return
         if state == 'live':
-            try:
-                with RecordWriter.open(path) as writer:
-                    last = writer.metadata().get('last_seq')
-                evaluate(self.run_dir, self.binding, self.root, after_seq=last, state='live')
-            except EvaluationError:
-                # the live store cannot be continued; rebuild it (never a final store: evaluate refuses that)
-                evaluate(self.run_dir, self.binding, self.root, state='live', replace=True)
+            evaluate(self.run_dir, self.binding, self.root, after_seq=last, state='live')
         else:
             evaluate(self.run_dir, self.binding, self.root, state='live', replace=True)
-        with RecordWriter.open(path) as writer:
-            self.status.update(last_seq=writer.metadata().get('last_seq'))
+        self.status.update(last_seq=self.recorded(path)[1])
 
     def tick(self) -> None:
         try:

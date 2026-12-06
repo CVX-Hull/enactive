@@ -238,7 +238,7 @@ def decision_ranks(steps: Sequence[StepRow]) -> list[int]:
     return ranks
 
 
-def build_timeline(steps: Sequence[StepRow], readings: Sequence[ReadingRow], binding: Binding) -> Timeline:
+def page_readings(steps: Sequence[StepRow], readings: Sequence[ReadingRow]):
     by_seq: dict[int, dict[str, ReadingRow]] = {}
     for reading in readings:
         by_seq.setdefault(reading.seq, {})[reading.reader] = reading
@@ -256,6 +256,11 @@ def build_timeline(steps: Sequence[StepRow], readings: Sequence[ReadingRow], bin
         actions.append(input_row.value if input_row is not None and input_row.value is not None else None)
         map_row = rows.get(READER_MAP)
         change.append(map_row.value if map_row is not None else None)
+    return frames, actions, change, by_seq
+
+
+def build_timeline(steps: Sequence[StepRow], readings: Sequence[ReadingRow], binding: Binding) -> Timeline:
+    frames, actions, change, by_seq = page_readings(steps, readings)
     guarded, episodes = guard_episodes([f.game_time for f in frames], max_jump(binding), [f.identity for f in frames],
         86400 / unit_seconds(binding))
     clock = [value for value, _ in guarded]

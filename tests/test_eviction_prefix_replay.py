@@ -1,11 +1,18 @@
 """The offline replay uses only fixtures written here."""
+from datetime import datetime, timezone
 from decimal import Decimal
 from hashlib import sha256
 import json
+from types import SimpleNamespace
 
 import pytest
 
 from harness.evaluation.core.sources import HostEvent
+from test_evaluation_memory_screen_checks import (  # noqa: F401  (`sealed_index` is a fixture)
+    BASE, SESSION, build_store, change, end_of, opid, poll, restoring, runner_files, schedule, sealed_index, sealed_poll,
+    status_of,
+)
+from tools.memory_screen_checks import schedule_from_runner
 from tools.eviction_prefix_replay import (
     ActorTrace, BillingCalibration, calibrate_billing, common_prefix, estimate_usage, first_change,
     image_projection, main, projection_size, rates_for, read_runs, transition_cost,
@@ -41,8 +48,8 @@ def parts_for(letters, omitted='', cut=False):
     return parts
 
 
-def fixture_route():
-    return dict(schema='player-host/14', max_context_images=3, context_image_block=2,
+def fixture_route(sealed=False):
+    return dict(schema='player-host/14' if sealed else 'player-host/15', max_context_images=3, context_image_block=2,
                 context_cut=dict(high_mark=6000, low_mark=2000, min_free=1),
                 model=dict(contextWindow=10000, maxTokens=1000,
                            cost=dict(input=1, cacheRead=0.05, cacheWrite=1.25, output=5)))
@@ -52,11 +59,23 @@ def usage(write, read=512, uncached=3):
     return dict(cacheWrite=write, cacheRead=read, input=uncached, output=1)
 
 
-def write_run(run):
-    route = fixture_route()
-    actor_dir = run / 'actors' / '001'
+def stamp(wall):
+    return datetime.fromtimestamp(wall, timezone.utc).isoformat()
+
+
+def write_run(run, *, sealed=False, number=1, start=BASE):
+    """One actor's trace of eight requests, the last a retry of the seventh. A current run's actor is `actor-<number>`,
+    a sealed historical run's `00<number>`; each request's `computer_input` makes the operation named
+    `<actor>-<request>`, and request n starts at `start + n`. Returns the operations' names, in order."""
+    route = fixture_route(sealed)
+    actor = f'actor-{number}'
+    actor_dir = run / 'actors' / (f'{number:03d}' if sealed else actor)
     actor_dir.mkdir(parents=True)
     (run / 'route.json').write_text(json.dumps(route))
+    if sealed and not (run / 'manifest.json').exists():
+        (run / 'manifest.json').write_text(json.dumps(dict(schema='campaign-run/15', session=SESSION, context={},
+                                                           source_commit='fixture')))
+    created = []
     rows = []
     previous = []
     previous_id = None
@@ -71,9 +90,9 @@ def write_run(run):
         cost = Decimal('0.03') if purpose == 'player' else Decimal('0.05')
         spent += cost
         emit('response-complete', request_id=request_id, purpose=purpose, usage_available=True, usage=tokens,
-             reported_cost_usd=str(cost), counted_cost_usd=str(cost), spent_usd=str(spent))
+             reported_cost_usd=str(cost), spent_usd=str(spent), **({'counted_cost_usd': str(cost)} if sealed else {}))
 
-    emit('host-start', telemetry_version=14, **{key: route[key] for key in (
+    emit('host-start', telemetry_version=14 if sealed else 15, actor_id=actor, session=SESSION, **{key: route[key] for key in (
         'schema', 'max_context_images', 'context_image_block', 'context_cut')})
     for number, (letters, omitted) in enumerate([
         ('a', ''), ('ab', ''), ('abc', ''), ('abcd', 'ab'), ('abcde', 'ab'), ('abcdef', 'abcd'),
@@ -100,7 +119,8 @@ def write_run(run):
             emit('context-image-projection', request_id=request_id, input_images=len(letters), protected_images=1,
                  retained_images=len(letters) - len(omitted), omitted_images=len(omitted), blocked=False, omissions=preview)
             emit('context-estimate', request_id=request_id, tokens=8500, heuristic_tokens=8500, usage_tokens=0)
-        emit('request-start', request_id=request_id, purpose='player', logical_request_id=logical)
+        emit('request-start', request_id=request_id, purpose='player', logical_request_id=logical,
+             wall_time=stamp(start + number))
         parts = parts_for(letters, omitted, cut=cut)
         # Freeze the delta fixture independently of the replay's prefix-diff function.
         reuse = 0
@@ -118,16 +138,32 @@ def write_run(run):
         if number == 8:
             write = 0
         response(request_id, 'player', usage(write, read=read))
+        if number != 8:
+            name = f'{actor}-{number}'
+            created.append(name)
+            emit('tool-start', request_id=request_id, tool_call_id=f'input-{number}', tool='computer_input',
+                 arguments=dict(actions=[dict(type='key', key='e', modifiers=[])]))
+            emit('tool-result', request_id=request_id, tool_call_id=f'input-{number}', tool='computer_input',
+                 result=dict(content=[dict(type='text', text=json.dumps(dict(operation_id=name if sealed else opid(name))))],
+                             isError=False))
         previous_cached = read + write
         previous, previous_id = parts, request_id
     emit('settled', spent_usd=str(spent))
     (actor_dir / 'host.jsonl').write_text(''.join(json.dumps(row) + '\n' for row in rows))
+    return created
+
+
+def write_current(run, actors=1):
+    """A current run of `actors` actors, 10 seconds apart, with its session store."""
+    created = [write_run(run, number=number, start=BASE + 10 * (number - 1)) for number in range(1, actors + 1)]
+    build_store(run, [SimpleNamespace(actor=f'actor-{number}', created=names) for number, names in enumerate(created, 1)])
+    return run
 
 
 def test_exact_manifest_diff_and_eviction_coincidence(tmp_path):
-    write_run(tmp_path)
+    write_current(tmp_path)
     report = read_runs([tmp_path], details=True)['runs'][0]
-    requests = report['actor_breakdown']['001']['requests']
+    requests = report['actor_breakdown']['actor-1']['requests']
     assert len(requests) == 8
     opening, _, warm, eviction, append, reflection, cut, retry = requests
     assert opening['first_change'] is None
@@ -166,7 +202,7 @@ def test_charge_uses_the_recorded_endpoint_and_warm_reference():
 
 
 def test_candidate_replay_and_hard_limit(tmp_path, capsys):
-    write_run(tmp_path)
+    write_current(tmp_path)
     assert main([str(tmp_path)]) == 0
     output = json.loads(capsys.readouterr().out)
     policies = output['total']['policies']
@@ -231,7 +267,7 @@ def test_billing_calibrates_from_text_and_image_appends():
         (opening, text_append, image_append, after_break), (0, 1, 2, 1), observed,
     )):
         manifests[index] = dict(parts=parts, reused_prefix_parts=prefix, part_count=len(parts))
-        completions[index] = HostEvent('001', index, 'response-complete', None, None,
+        completions[index] = HostEvent('actor-1', index, 'response-complete', None, None,
                                        dict(usage_available=True, usage=response_usage))
 
     calibration = calibrate_billing([ActorTrace((), fixture_route(), manifests, completions)])
@@ -242,3 +278,96 @@ def test_billing_calibrates_from_text_and_image_appends():
     assert estimate_usage(observed[2], -1, 0, calibration, pure_append=True, previous_cached=570) == (10, 3, 570)
     # An estimated negative conversation size still retains the system prompt on a break.
     assert estimate_usage(observed[3], -1, 0, calibration, pure_append=False, previous_cached=570) == (0, 0, 512)
+
+
+# --- a recorded curator coverage schedule: current (`op_seq`) and sealed (actor and step) --------------------------
+
+def scheduled(report, actor, request):
+    return report['runs'][0]['actor_breakdown'][actor]['requests'][request]['scheduled']
+
+
+def test_live_op_seq_schedule_replays_across_a_restore_between_two_polls_after_actor_turnover(tmp_path):
+    run = write_current(tmp_path, actors=2)  # actor-1's requests start at BASE + 1 .., actor-2's at BASE + 11 ..
+    a2, a5, b3 = (end_of('actor-1', 'actor-1-2'), end_of('actor-1', 'actor-1-5'), end_of('actor-2', 'actor-2-3'))
+    restore = restoring(BASE + 16.25)  # published after actor 2 started its sixth request, before the poll that reports it
+    runner_files(run, [poll(BASE + 3.5, a5), poll(BASE + 14.5, b3), poll(BASE + 18, a2, restore)], status_of(BASE + 19, a2, restore))
+    recorded = schedule_from_runner(run)
+    assert [(c['wall'], c['end']['actor_id'], c['end']['op_seq'], c['restore']) for c in recorded['changes']] == [
+        (BASE + 3.5, 'actor-1', 5, False), (BASE + 14.5, 'actor-2', 10, False), (BASE + 16.25, 'actor-1', 2, True)]
+    kept = dict(recorded, changes=recorded['changes'][:2])
+    # actor 2's seventh request (turn 7, with the recorded cut) starts at BASE + 17, after the restore
+    after = read_runs([run], True, recorded)
+    before = read_runs([run], True, kept)
+    assert after['runs'][0]['schedule'] == dict(read=3, applied=3, left_out=0)
+    assert scheduled(before, 'actor-2', 6) == dict(covered_turns=3, uncovered_turns=3, projected_cut='covered', headroom_tokens=500)
+    assert scheduled(after, 'actor-2', 6) == dict(covered_turns=0, uncovered_turns=6, projected_cut='uncovered-fallback',
+                                                  headroom_tokens=500)
+    # the requests before the restore and the other actor are unchanged: the cut at actor 1's seventh request stays covered
+    assert [scheduled(before, 'actor-2', i) for i in range(5)] == [scheduled(after, 'actor-2', i) for i in range(5)]
+    assert scheduled(after, 'actor-1', 6)['projected_cut'] == scheduled(before, 'actor-1', 6)['projected_cut'] == 'covered'
+    observed = lambda report: report['total']['observed']
+    assert observed(before)['scheduled_cut_covered'] == 2 and 'scheduled_cut_uncovered_fallback' not in observed(before)
+    assert (observed(after)['scheduled_cut_covered'], observed(after)['scheduled_cut_uncovered_fallback']) == (1, 1)
+    assert observed(after)['scheduled_applied_cuts_not_covered'] == 1
+    # an operation or an actor the schedule names that the run does not hold is refused or left out, never guessed
+    with pytest.raises(ValueError, match='exactly one run'):
+        read_runs([run, run], False, recorded)
+    with pytest.raises(ValueError, match='is not an actor of the run'):
+        read_runs([run], False, schedule(change(BASE, 'actor-9', 1, 'x')))
+    gone = schedule(dict(wall=BASE + 1, end=dict(actor_id='actor-1', op_seq=99, operation=opid('nowhere')), restore=False))
+    assert read_runs([run], False, gone)['runs'][0]['schedule'] == dict(read=1, applied=0, left_out=1)
+
+
+def test_sealed_schedule_replays_the_previous_row_restore_and_changes_the_projected_cut(tmp_path, sealed_index):
+    run = tmp_path / 'sealed'
+    created = [write_run(run, sealed=True, number=number, start=BASE + 10 * (number - 1)) for number in (1, 2)]
+    assert created[0][1] == 'actor-1-2'
+    end = lambda number, name, step: dict(actor=f'00{number}', step=step, operation=name, ordinal=step)
+    a2, a5, b3 = end(1, 'actor-1-2', 2), end(1, 'actor-1-5', 5), end(2, 'actor-2-3', 3)
+    restore = dict(version='v4', restored='v2', counted_through='v2')
+    status = dict(schema='curator-runner-status/2', updated_wall=BASE + 19, covered_prefix=dict(end=a2, restore=restore))
+    runner_files(run, [sealed_poll(BASE + 3.5, a5), sealed_poll(BASE + 14.5, b3), sealed_poll(BASE + 16.5, b3),
+                       sealed_poll(BASE + 18, a2, restore)], status)
+    recorded = schedule_from_runner(run)
+    # the restore the poll at BASE + 18 first shows is timed by the row before it, at BASE + 16.5
+    assert [(c['wall'], c['end']['actor'], c['end']['step'], c['restore']) for c in recorded['changes']] == [
+        (BASE + 3.5, '001', 5, False), (BASE + 14.5, '002', 3, False), (BASE + 16.5, '001', 2, True)]
+    after = read_runs([run], True, recorded)
+    before = read_runs([run], True, dict(recorded, changes=recorded['changes'][:2]))
+    assert after['runs'][0]['schedule'] == dict(read=3, applied=3, left_out=0)
+    assert scheduled(before, '002', 6)['projected_cut'] == 'covered'
+    assert scheduled(after, '002', 6) == dict(covered_turns=0, uncovered_turns=6, projected_cut='uncovered-fallback',
+                                              headroom_tokens=500)
+    assert after['total']['observed']['scheduled_applied_cuts_not_covered'] == 1
+    assert before['total']['observed'].get('scheduled_applied_cuts_not_covered', 0) == 0
+    # a sealed run's totals are the same with or without a schedule
+    plain = read_runs([run], False)
+    assert plain['total']['spend'] == after['total']['spend'] and plain['total']['policies'] == after['total']['policies']
+
+
+def test_a_current_and_a_sealed_run_are_never_replayed_together_or_with_the_other_kinds_schedule(tmp_path, sealed_index, capsys):
+    current = write_current(tmp_path / 'current')
+    sealed = tmp_path / 'sealed'
+    write_run(sealed, sealed=True)
+    with pytest.raises(ValueError, match='never replayed together'):
+        read_runs([current, sealed], False)
+    mine = schedule(change(BASE, 'actor-1', 1, 'actor-1-1'))
+    with pytest.raises(ValueError, match='current schedule; a sealed historical run takes curator-coverage-schedule/1'):
+        read_runs([sealed], False, mine)
+    theirs = dict(schema='curator-coverage-schedule/1', changes=[])
+    with pytest.raises(ValueError, match='sealed historical schedule; a current run takes curator-coverage-schedule/2'):
+        read_runs([current], False, theirs)
+    # a trace of one kind is not read under the other kind's route
+    (sealed / 'route.json').write_text(json.dumps(fixture_route()))
+    with pytest.raises(ValueError, match='host-start and route disagree on schema'):
+        read_runs([sealed], False)
+    (current / 'route.json').write_text(json.dumps(fixture_route(sealed=True)))
+    with pytest.raises(ValueError, match='expected player-host/15|unsupported host trace version|disagree'):
+        read_runs([current], False)
+    # the command takes the schedule from a file and reports a refusal as an error
+    (current / 'route.json').write_text(json.dumps(fixture_route()))
+    path = tmp_path / 'schedule.json'
+    path.write_text(json.dumps(theirs))
+    with pytest.raises(SystemExit):
+        main([str(current), '--schedule', str(path)])
+    assert 'sealed historical schedule' in capsys.readouterr().err

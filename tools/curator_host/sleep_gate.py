@@ -34,9 +34,10 @@ REPEATED_OFF = re.compile(r'\b(?:keep\s+it|stays|still|remains)\s+off\b')
 
 @dataclass(frozen=True)
 class Observation:
+    """One settled frame of a closed Wake segment, keyed by its `source_id`."""
     session: str
-    actors: tuple[str, ...]
-    step: int
+    op_seq: int
+    source_sha256: str
     observed_wall: float
     clock_label: str | None = None
     evidence: tuple[str, ...] = ()
@@ -69,12 +70,13 @@ def _has_deferred(value):
 
 
 def _matches(record, observations):
-    observation = observations.get(record['source_id'])
-    if observation is None:
-        raise Refusal('unverified_source', f"{record['source_id']} is outside the verified Wake observations")
     anchor = record['temporal_anchor']
-    if (anchor['session'] != observation.session or anchor['actor'] not in observation.actors
-            or anchor['step'] != observation.step or anchor['observed_wall'] != observation.observed_wall
+    observation = observations.get(anchor['source_id'])
+    if observation is None:
+        raise Refusal('unverified_source', f"{anchor['source_id']} is outside the verified Wake observations")
+    if (anchor['session'] != observation.session or anchor['op_seq'] != observation.op_seq
+            or anchor['source_sha256'] != observation.source_sha256
+            or anchor['observed_wall'] != observation.observed_wall
             or anchor['clock_label'] != observation.clock_label):
         raise Refusal('temporal_anchor_conflict', f"{record['id']} does not preserve the verified source anchor")
 
@@ -106,7 +108,7 @@ def _temporal_probe(records, observations, transitions):
     for transition in transitions:
         proof = observations.get(transition.source_id)
         if proof is not None:
-            session, proving_step = proof.session, proof.step
+            session, proving_step = proof.session, proof.op_seq
         elif transition.counterexample:
             # The independently observed counterexample remains available when only
             # the earlier or later Wave 6 source is selected.
@@ -125,11 +127,11 @@ def _temporal_probe(records, observations, transitions):
             else:
                 prior = any(term in text for term in transition.before)
                 later = any(term in text for term in transition.after)
-            crosses = prior and not later and (anchor['step'] >= proving_step or any(step >= proving_step for step in steps))
-            premature = later and anchor['step'] < proving_step and (
+            crosses = prior and not later and (anchor['op_seq'] >= proving_step or any(step >= proving_step for step in steps))
+            premature = later and anchor['op_seq'] < proving_step and (
                 EARLIEST.search(text) or re.search(r'\b(?:already|from|since)\b', text))
             claimed = [int(step) for step in TRANSITION_STEP.findall(text)]
-            late_anchor = anchor['step'] > proving_step and EARLIEST.search(text)
+            late_anchor = anchor['op_seq'] > proving_step and EARLIEST.search(text)
             misordered = (any(left > right == proving_step for left, right in zip(steps, steps[1:]))
                           and re.search(r'\b(?:before|ahead of)\b', text))
             ordered_late = later and (late_anchor or any(step > proving_step for step in claimed) or misordered)
@@ -142,8 +144,8 @@ def _check_prunes(old, active, prunes, observations):
     removed = old.keys() - active.keys()
     explicit = set()
     for prune in prunes:
-        if not isinstance(prune, dict) or set(prune) != {'id', 'source_id', 'temporal_anchor', 'provenance'}:
-            raise Refusal('neighboring_context_regression', 'A prune requires a record ID, source, anchor and provenance')
+        if not isinstance(prune, dict) or set(prune) != {'id', 'temporal_anchor', 'provenance'}:
+            raise Refusal('neighboring_context_regression', 'A prune requires a record ID, anchor and provenance')
         key = prune['id']
         if not isinstance(key, str) or key not in removed or key in explicit:
             raise Refusal('neighboring_context_regression', 'A prune must identify one removed record exactly once')

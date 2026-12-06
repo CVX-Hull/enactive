@@ -1,13 +1,13 @@
-// One curator session on Pi agent-core: a frozen prompt, bounded workspace tools, the model proxy as the
-// only endpoint. See docs/operations/curator-hosts.md. The host never sees the provider key; it
-// presents the per-session proxy token as its API key and writes JSON-lines telemetry without it.
+// One curator session on Pi agent-core: a frozen prompt, bounded workspace tools, the shared loopback spend
+// broker's capability URL as the only endpoint. See docs/operations/curator-hosts.md. The host never sees an
+// upstream key or sets a dollar cap; the broker owns the shared rolling budget. Telemetry never carries the URL.
 import { Agent } from '@earendil-works/pi-agent-core';
 import { Type, AssistantMessageEventStream } from '@earendil-works/pi-ai';
 import { stream } from '@earendil-works/pi-ai/api/openai-completions';
 import { retryProviderRequest } from '@earendil-works/pi-ai/utils/provider-retry';
 import { ToolError, listDir, readFile, runWorkbench, submissionDigests, validateSubmission, viewFrame, writeFile } from './workspace-tools.mjs';
 
-export const SCHEMA = 'curator-host/2';
+export const SCHEMA = 'curator-host/3';
 /** run.mjs's exit code for a `provider-error` stop; harness/curator/session.py's PROVIDER_ERROR_EXIT_CODE. */
 export const PROVIDER_ERROR_EXIT_CODE = 75;
 export const FLEX_DEFERRED_EXIT_CODE = 76;
@@ -17,7 +17,13 @@ const MAX_CONTEXT_IMAGES = 16;
 const MAX_SUMMARY_CHARS = 2000;
 const NARRATION_BYTES = 1024;
 const MAX_SSE_EVENT_CHARS = 32 << 20; // the proxy caps the entire upstream response at 32 MiB
-const RETRY_STATUSES = [502, 503, 504];
+/** The canonical wire form of a USD amount: no sign, exponent, padding or trailing newline (no `m` flag). */
+export const USD_PATTERN = /^(?:0|[1-9][0-9]*)(?:\.[0-9]*[1-9])?$/;
+export const validUsd = value => typeof value === 'string' && USD_PATTERN.test(value);
+const CORRELATION = /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/;
+const REFUSAL_CODE = /^[a-z][a-z0-9-]{0,63}$/;
+const SDK_PLACEHOLDER = 'enactive-loopback'; // Pi's client needs a nonempty credential; the transport strips it.
+const RETRY_STATUSES =[502, 503, 504];
 const MAX_RETRY_DELAY_MS = { default: 60_000, flex: 120_000 };
 const levels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -48,15 +54,17 @@ function retryHeaders(response, maxRetryDelayMs) {
   return new Headers({ 'retry-after': after });
 }
 
-/** The frozen configuration: model, effort and limits. It holds no endpoint, key or header. */
+/** The frozen configuration: model, effort, limits and the broker capability URL. It holds no upstream key. */
 export function validateConfiguration(configuration) {
   requireThat(Buffer.byteLength(JSON.stringify(configuration ?? null)) <= CONFIG_LIMIT_BYTES, 'configuration-too-large');
   closed(configuration, ['schema', 'model', 'effort', 'max_requests', 'request_timeout_seconds', 'wall_seconds',
-    'max_context_images', 'workbench_timeout_seconds', 'budget_usd', 'service_tier', 'text_only']);
+    'max_context_images', 'workbench_timeout_seconds', 'service_tier', 'text_only', 'broker_url', 'actor_id']);
   requireThat(configuration.schema === SCHEMA);
   requireThat(['default', 'flex'].includes(configuration.service_tier));
   requireThat(!Object.hasOwn(configuration, 'text_only') || typeof configuration.text_only === 'boolean');
-  requireThat(typeof configuration.budget_usd === 'number' && Number.isFinite(configuration.budget_usd) && configuration.budget_usd > 0);
+  requireThat(validBrokerUrl(configuration.broker_url), 'invalid-broker-url');
+  requireThat(!Object.hasOwn(configuration, 'actor_id') || (typeof configuration.actor_id === 'string' && CORRELATION.test(configuration.actor_id)),
+    'invalid-actor-id');
   for (const key of ['max_requests', 'request_timeout_seconds', 'wall_seconds', 'workbench_timeout_seconds']) {
     requireThat(positive(configuration[key]));
   }
@@ -93,15 +101,14 @@ export function validateConfiguration(configuration) {
   return configuration;
 }
 
-/** The proxy's loopback origin and the session token, from the sandbox-provided environment. */
-export function proxyFrom(env) {
-  const url = env.CURATOR_PROXY_URL, token = env.CURATOR_PROXY_TOKEN;
-  requireThat(/^http:\/\/127\.0\.0\.1:[0-9]{1,5}$/.test(url ?? ''), 'invalid-proxy-url');
-  requireThat(/^[A-Za-z0-9_-]{16,256}$/.test(token ?? ''), 'missing-proxy-token');
-  return { baseUrl: `${url}/api/v1`, token };
+/** Only the loopback spend broker's capability URL, `http://127.0.0.1:<port>/cap/<64 hex>`, is an endpoint. */
+export function validBrokerUrl(value) {
+  if (typeof value !== 'string') return false;
+  const match = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/cap\/[0-9a-f]{64}$/.exec(value);
+  return match !== null && Number(match[1]) <= 65535;
 }
 
-/* Budget phases, as a share of the session's requests or dollars, whichever is further along. */
+/* Budget phases, as a share of the session's requests. */
 export const WRITE_AT = 0.5;
 export const FINISH_AT = 0.8;
 const READING_TOOLS = new Set(['list_dir', 'read_file', 'view_frame', 'run_workbench']);
@@ -119,16 +126,16 @@ export function withPlacedNotes(messages, placed) {
   return out;
 }
 
-/** The note that ends each request: the budget used so far and what to do now. It stays in the history
- * where it was first sent (see `withPlacedNotes`), so later requests extend this one. Requests and dollars set
+/** The note that ends each request: the request budget used so far and what to do now. It stays in the history
+ * where it was first sent (see `withPlacedNotes`), so later requests extend this one. Requests set
  * the phase (and so the refusal of reading tools); the wall-clock limit only warns, because the host
  * stops when it passes. */
-export function budgetNote({ requests, maxRequests, spent, budget, elapsedSeconds = 0, wallSeconds = Infinity, textOnly = false }) {
-  const share = Math.max(requests / maxRequests, spent / budget);
+export function budgetNote({ requests, maxRequests, elapsedSeconds = 0, wallSeconds = Infinity, textOnly = false }) {
+  const share = requests / maxRequests;
   const readLimit = Math.max(0, maxRequests - 4);
   const readingClosed = share >= FINISH_AT || (textOnly && requests > readLimit);
   const time = Number.isFinite(wallSeconds) ? elapsedSeconds / wallSeconds : 0;
-  const status = `Budget: ${requests} of ${maxRequests} requests used; about $${spent.toFixed(2)} of $${budget.toFixed(2)} spent`
+  const status = `Budget: ${requests} of ${maxRequests} requests used`
     + (Number.isFinite(wallSeconds) ? `; ${Math.floor(elapsedSeconds)} of ${wallSeconds} s of time used.` : '.');
   const clock = time >= FINISH_AT ? ' The time is nearly up: the host stops the session when it runs out. Write your submission or draft with write_file now, check each submission with validate_submission, then call finish.'
     : time >= WRITE_AT ? ' More than half the time is used. Start writing what you have found.' : '';
@@ -246,18 +253,27 @@ function requestFailure(message, status, chunks, sawFinish, accountingComplete) 
 export async function runCurator(options) {
   const configuration = validateConfiguration(options.configuration);
   const env = options.env ?? process.env;
-  const proxy = proxyFrom(env);
   const root = options.cwd ?? process.cwd();
   const started = performance.now();
   const emit = (type, fields = {}) => options.onEvent?.({ type, wall_time: new Date().toISOString(),
     monotonic_ms: Math.round(performance.now() * 1000) / 1000, ...fields });
-  const model = { ...configuration.model, api: 'openai-completions', provider: 'openrouter', baseUrl: proxy.baseUrl };
+  const model = { ...configuration.model, api: 'openai-completions', provider: 'openrouter', baseUrl: `${configuration.broker_url}/api/v1` };
+  const actorId = configuration.actor_id;
   const effort = configuration.effort;
   const textOnly = Boolean(configuration.text_only);
   const maxRetries = textOnly ? 0 : 1;
   const retryFlexSse = !textOnly && configuration.service_tier === 'flex' && env.CURATOR_LIVE_INGESTION === '1';
+  // The workspace tools never see the capability URL: the broker call goes through this one function.
+  const fetchBroker = (actualFetch, url, init, id) => {
+    const headers = new Headers(init.headers);
+    headers.delete('authorization');
+    headers.delete('x-api-key');
+    headers.set('X-Enactive-Request-Id', id);
+    if (actorId !== undefined) headers.set('X-Enactive-Actor-Id', actorId);
+    return actualFetch(url, { ...init, headers, redirect: 'error' });
+  };
   const maxRetryDelayMs = MAX_RETRY_DELAY_MS[configuration.service_tier];
-  let agent, fatal, finished, spendRefused = false, flexDeferred = false, streamRateLimitAt;
+  let agent, fatal, finished, brokerRefused = null, flexDeferred = false, streamRateLimitAt;
   let usedFlexSseRetry = false;
   let requests = 0, toolCalls = 0, requestId, requestTimer, inFlight = false;
   let appliedServiceTier, appendedImages = 0, lastRequestPayloadBytes = 0, pendingAppendedBytes = 0;
@@ -272,10 +288,10 @@ export async function runCurator(options) {
       throw new ToolError('submissions are new, changed or rejected; run validate_submission on the last submission in directory order and fix every rejection before finish');
     }
   };
-  let rawUsage, httpStatus, providerChunks = 0, sawFinish = false, lastPromptTokens = 0, contextWarning = false, spent = 0;
+  let rawUsage, httpStatus, providerChunks = 0, sawFinish = false, lastPromptTokens = 0, contextWarning = false;
   // Notes sent so far, each with the number of history messages it followed (append-only).
   const placedNotes = [];
-  const budget = () => budgetNote({ requests, maxRequests: configuration.max_requests, spent, budget: configuration.budget_usd,
+  const budget = () => budgetNote({ requests, maxRequests: configuration.max_requests,
     elapsedSeconds: (performance.now() - started) / 1000, wallSeconds: configuration.wall_seconds, textOnly });
   const stopped = new AbortController();
   const stop = reason => {
@@ -447,7 +463,7 @@ export async function runCurator(options) {
             return withPlacedNotes(messages, placedNotes);
           } catch { stop('context-projection-failed'); return messages; }
         },
-        finishTurn: () => (fatal || finished || spendRefused || flexDeferred ? { action: 'end' } : undefined),
+        finishTurn: () => (fatal || finished || brokerRefused || flexDeferred ? { action: 'end' } : undefined),
         streamFn: (streamModel, context, streamOptions) => {
           if (fatal) return failureStream(streamModel, fatal);
           if (requests >= configuration.max_requests) { stop('request-limit'); return failureStream(streamModel, fatal); }
@@ -488,7 +504,7 @@ export async function runCurator(options) {
                 emit('request-start', { request_id: id, attempt, payload_bytes: lastRequestPayloadBytes,
                   message_count: payload.messages?.length ?? 0, image_parts: init.body.split('"type":"image_url"').length - 1 });
                 let response;
-                try { response = await actualFetch(url, init); }
+                try { response = await fetchBroker(actualFetch, url, init, id); }
                 catch (error) {
                   httpStatus = null;
                   if (attempt <= maxRetries && !signal.aborted && !fatal) {
@@ -497,11 +513,16 @@ export async function runCurator(options) {
                   throw error;
                 }
                 httpStatus = response.status;
-                const proxySpendRefusal = response.headers.get('x-curator-spend-refused') === '1';
-                if (httpStatus === 429 && proxySpendRefusal) {
-                  // No generation took place. Close cleanly so the gate can check work
-                  // the curator already wrote. The runner can retry an uncovered window.
-                  spendRefused = true;
+                // A broker refusal is classified before any upstream retry logic and is never retried: no
+                // generation took place. A refusal other than revocation closes cleanly so the gate can check
+                // work the curator already wrote; the runner can retry an uncovered window.
+                const refusalHeader = response.headers.get('x-enactive-broker-refusal');
+                if (refusalHeader !== null) {
+                  const code = REFUSAL_CODE.test(refusalHeader) ? refusalHeader : 'broker-refused';
+                  void response.body?.cancel().catch(() => {});
+                  emit('broker-refusal', { request_id: id, actor_id: actorId ?? null, code, status: httpStatus });
+                  if (httpStatus === 402 && code !== 'broker-revoked') brokerRefused = code;
+                  else stop(code === 'broker-revoked' ? 'broker-revoked' : 'broker-refusal');
                   return response;
                 }
                 const flexCapacity = httpStatus === 429 && configuration.service_tier === 'flex';
@@ -514,7 +535,7 @@ export async function runCurator(options) {
                   }
                 }
                 if (flexCapacity) flexDeferred = true;
-                if (httpStatus === 200 && configuration.service_tier === 'flex' && !proxySpendRefusal && response.body
+                if (httpStatus === 200 && configuration.service_tier === 'flex' && response.body
                     && /^text\/event-stream\s*(?:;|$)/i.test(response.headers.get('content-type') ?? '')) {
                   const canRetry = retryFlexSse && !usedFlexSseRetry && attempt <= maxRetries
                     && requests < configuration.max_requests && response.headers.get('x-should-retry') !== 'false';
@@ -535,7 +556,7 @@ export async function runCurator(options) {
                 return response;
               }, { maxRetries, maxRetryDelayMs, signal });
             };
-            return stream(streamModel, context, { ...streamOptions, apiKey: proxy.token, fetch: observedFetch, env: {}, signal,
+            return stream(streamModel, context, { ...streamOptions, apiKey: SDK_PLACEHOLDER, fetch: observedFetch, env: {}, signal,
               maxRetries: 0, cacheRetention: 'short', maxTokens: model.maxTokens, timeoutMs: configuration.request_timeout_seconds * 1000,
               reasoningEffort: effort === 'off' ? undefined : effort,
               // Omission can inherit a workspace tier. Always send the frozen selection.
@@ -572,31 +593,32 @@ export async function runCurator(options) {
         if (inFlight) {
           const usage = rawUsage ?? {};
           const number = value => (typeof value === 'number' && Number.isFinite(value) ? value : null);
-          const failure = spendRefused ? { kind: 'spend-reservation-refused', phase: 'http-error' }
+          // A string amount is accepted only in the canonical wire form.
+          const cost = typeof usage.cost === 'string' ? (validUsd(usage.cost) ? Number(usage.cost) : null) : number(usage.cost);
+          const failure = brokerRefused ? { kind: 'broker-refusal', phase: 'http-error' }
             : flexDeferred ? { kind: 'flex-capacity-deferred', phase: flexStreamError ? 'stream-error' : 'http-error' }
               : requestFailure(message, httpStatus, providerChunks, sawFinish,
-                number(usage.prompt_tokens) !== null && number(usage.completion_tokens) !== null && number(usage.cost) !== null);
+                number(usage.prompt_tokens) !== null && number(usage.completion_tokens) !== null && cost !== null);
           lastPromptTokens = number(usage.prompt_tokens) ?? lastPromptTokens;
-          spent += number(usage.cost) ?? 0;
           emit('request-end', { request_id: requestId, status: httpStatus ?? null, stop_reason: message.stopReason,
             applied_service_tier: appliedServiceTier ?? null,
             usage_reported: number(usage.prompt_tokens) !== null && number(usage.completion_tokens) !== null,
             prompt_tokens: number(usage.prompt_tokens), completion_tokens: number(usage.completion_tokens),
             cached_tokens: number(usage.prompt_tokens_details?.cached_tokens), cache_write_tokens: number(usage.prompt_tokens_details?.cache_write_tokens),
-            reasoning_tokens: number(usage.completion_tokens_details?.reasoning_tokens), cost: number(usage.cost),
+            reasoning_tokens: number(usage.completion_tokens_details?.reasoning_tokens), cost,
             ...(failure ? { failure } : {}) });
         }
         inFlight = false;
-        if (['error', 'aborted', 'length'].includes(message.stopReason) && !fatal && !spendRefused && !flexDeferred) {
+        if (['error', 'aborted', 'length'].includes(message.stopReason) && !fatal && !brokerRefused && !flexDeferred) {
           stop(message.stopReason === 'error' ? 'provider-error' : `provider-${message.stopReason}`);
         }
       });
       await agent.prompt(options.brief);
-      if (spendRefused && !fatal) {
+      if (brokerRefused && !fatal) {
         try { await requireValidatedSubmissions(); }
         catch { stop('unvalidated-submissions'); }
       }
-      if (!fatal && !finished && !spendRefused && !flexDeferred) stop('ended-without-finish');
+      if (!fatal && !finished && !brokerRefused && !flexDeferred) stop('ended-without-finish');
     } finally {
       clearTimeout(requestTimer);
       clearTimeout(wallTimer);
@@ -604,8 +626,8 @@ export async function runCurator(options) {
   } catch (error) {
     if (!fatal) fatal = error instanceof HostError ? error.reason : 'host-failed';
   }
-  const reason = fatal ?? (flexDeferred ? 'flex-capacity-deferred' : spendRefused ? 'spend-reservation-refused' : 'finished');
-  const result = { ok: !fatal && !flexDeferred && (finished !== undefined || spendRefused), reason, requests, tool_calls: toolCalls };
+  const reason = fatal ?? (flexDeferred ? 'flex-capacity-deferred' : brokerRefused ? 'broker-refusal' : 'finished');
+  const result = { ok: !fatal && !flexDeferred && (finished !== undefined || brokerRefused !== null), reason, requests, tool_calls: toolCalls };
   emit('host-end', { ...result, summary_chars: finished ? finished.summary.length : 0, elapsed_ms: Math.round(performance.now() - started) });
   return result;
 }

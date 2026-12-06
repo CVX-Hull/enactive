@@ -2,6 +2,7 @@
 judge events and the standing use measures. No game, no model and no sealed evidence is read. The anchor and the
 prompt-change check are in test_memory_measure_checks.py, the simulation in test_memory_measure_withholding.py."""
 from datetime import datetime, timezone
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -27,13 +28,18 @@ def png(shade: int, size=(8, 8)) -> bytes:
     return stream.getvalue()
 
 
+def session_of(tag: str) -> str:
+    """A 32-hex session id: the tag repeated when it is a hex digit, else a stable digest of it."""
+    return tag * 32 if tag in '0123456789abcdef' else hashlib.sha256(tag.encode()).hexdigest()[:32]
+
+
 def admission(root: Path, name: str, tag: str, shades: list, size=(8, 8)) -> Path:
     """One admission. Each entry of `shades` is one decision: a number presses a key, with a stated intent and a
     cited fact, and returns a frame of that shade (the same shade twice is an unchanged frame); None writes a
     record and returns no frame; 'lost' presses a key whose frame never came back; 'handoff' starts the next actor."""
     run, wall, number, actor = root / name, BASE, 0, 0
     (run / 'sources').mkdir(parents=True)
-    save(run / 'manifest.json', dict(schema='campaign-run/16', context={}, session=tag * 8))
+    save(run / 'manifest.json', dict(schema='campaign-run/17', context={}, session=session_of(tag)))
     groups = [[]]
     for shade in shades:
         if shade == 'handoff':
@@ -42,10 +48,10 @@ def admission(root: Path, name: str, tag: str, shades: list, size=(8, 8)) -> Pat
             groups[-1].append(shade)
     for group in groups:
         actor += 1
-        directory = run / 'actors' / f'{actor:03d}'
+        directory = run / 'actors' / f'actor-{actor}'
         directory.mkdir(parents=True)
-        events = [dict(type='host-start', schema='player-host/14', telemetry_version=14, session=tag * 32,
-            actor_id=(tag + str(actor)) * 16, wall_time=datetime.fromtimestamp(wall, timezone.utc).isoformat(), monotonic_ms=0)]
+        events = [dict(type='host-start', schema='player-host/15', telemetry_version=15, session=session_of(tag),
+            actor_id=f'actor-{actor}', wall_time=datetime.fromtimestamp(wall, timezone.utc).isoformat(), monotonic_ms=0)]
         for shade in group:
             wall, number = wall + 1, number + 1
             common = dict(wall_time=datetime.fromtimestamp(wall, timezone.utc).isoformat(), monotonic_ms=number * 1000.0,
@@ -53,7 +59,7 @@ def admission(root: Path, name: str, tag: str, shades: list, size=(8, 8)) -> Pat
             if shade is None:
                 tool, arguments, result = 'player_memory_append', dict(record=dict(text='SECRET RECORD')), dict(id='5' * 32)
             else:
-                source = f'{tag * 8}-{number}'
+                source = f'{session_of(tag)}-{number}'
                 tool = 'computer_input'
                 arguments = dict(actions=[dict(type='key', key=f'k{number}', modifiers=[])], intent=f'INTENT-MARK {number}',
                     cites=['CITES-MARK'])
@@ -85,11 +91,11 @@ def fact(identity: str, **more) -> dict:
 #: What was delivered to each actor of three admissions, as delivery would write it. Every marker in capitals is
 #: something a blind packet must not hold.
 FACTS = dict(schema='judged-facts/1', admissions={
-    'run-e': {'001': dict(lead=[fact('lead-1'), fact('lead-2')], read=[fact('read-1', from_decision=6)], index=[fact('index-1')],
+    'run-e': {'actor-1': dict(lead=[fact('lead-1'), fact('lead-2')], read=[fact('read-1', from_decision=6)], index=[fact('index-1')],
         withheld=[fact('held-1')], briefing='BRIEFING-MARK lead-1 lead-2', reminders=[dict(decision=3, text='REMINDER-MARK')])},
-    'run-f': {'001': dict(lead=[fact('lead-1'), fact('lead-2')], read=[fact('read-1')], index=[fact('index-1')],
+    'run-f': {'actor-1': dict(lead=[fact('lead-1'), fact('lead-2')], read=[fact('read-1')], index=[fact('index-1')],
         withheld=[fact('held-2')], briefing='BRIEFING-MARK lead-1 lead-2')},
-    'run-g': {'001': dict(lead=[fact('lead-1')], read=[fact('read-2')], withheld=[fact('held-1')])}})
+    'run-g': {'actor-1': dict(lead=[fact('lead-1')], read=[fact('read-2')], withheld=[fact('held-1')])}})
 #: Per admission and fact, (label, holds) of each judge. The first two differ on one label and on one `holds`; the
 #: third judge answers that admission's packet.
 SAME = {('run-e', 'lead-1'): ('in_line', 'held'), ('run-e', 'lead-2'): ('found_again', 'held'),
@@ -166,14 +172,14 @@ def test_tokens_are_estimated_from_pixel_size_and_text_length():
 
 
 def test_cut_keeps_within_the_budget_cuts_only_between_decisions_and_evens_the_parts():
-    frames = [Frame('run', '001', f's{number}', decision, Path('x'), ()) for number, decision in
+    frames = [Frame('run', 'actor-1', f's{number}', decision, Path('x'), ()) for number, decision in
         enumerate([1, 2, 2, 3, 4, 5, 6, 6, 6, 7])]
     parts = cut(frames, lambda frame: 10, 35)
     assert [[frame.decision for frame in part] for part in parts] == [[1, 2, 2], [3, 4, 5], [6, 6, 6], [7]]
     assert all(len(part) * 10 <= 35 for part in parts)
     assert all(a[-1].decision != b[0].decision for a, b in zip(parts, parts[1:]))  # no decision is split
     # six frames of 10 in a budget of 50: two parts of three, not five and a tail of one
-    even = cut([Frame('run', '001', f's{number}', number, Path('x'), ()) for number in range(6)], lambda frame: 10, 50)
+    even = cut([Frame('run', 'actor-1', f's{number}', number, Path('x'), ()) for number in range(6)], lambda frame: 10, 50)
     assert [len(part) for part in even] == [3, 3]
     # one decision larger than the budget is a part by itself, never dropped
     assert [len(part) for part in cut(frames[5:9], lambda frame: 10, 25)] == [1, 3]
@@ -187,7 +193,7 @@ def test_judge_packets_are_cut_to_the_token_budget_and_record_it(tmp_path):
         run.mkdir(parents=True)
     fact_packets(wide, runs, facts, 'use', every=1, seed=1)
     assert [(p['window'], len(p['frames'])) for p in mapping_of(wide)['packets']] == [
-        ('run-e/001:1-8', 7), ('run-f/001:1-5', 5), ('run-g/001:1-3', 3)]
+        ('run-e/actor-1:1-8', 7), ('run-f/actor-1:1-5', 5), ('run-g/actor-1:1-3', 3)]
     budget = 4200
     fact_packets(narrow, runs, facts, 'use', budget=budget, every=1, seed=1)
     mapping = mapping_of(narrow)
@@ -211,13 +217,13 @@ def test_judge_packets_are_cut_to_the_token_budget_and_record_it(tmp_path):
 
 
 def test_a_long_fact_list_is_split_over_packets_of_the_same_window(tmp_path):
-    many = dict(schema='judged-facts/1', admissions={'run-g': {'001': dict(index=[dict(id=f'fact-{number:03d}', text='x' * 300)
+    many = dict(schema='judged-facts/1', admissions={'run-g': {'actor-1': dict(index=[dict(id=f'fact-{number:03d}', text='x' * 300)
         for number in range(40)])}})
     run = tmp_path / 'memory-measure' / 'many'
     run.mkdir(parents=True)
     fact_packets(run, evidence(tmp_path)[2:], save(tmp_path / 'many.json', many), 'use', budget=6000, every=1, seed=3)
     packets = mapping_of(run)['packets']
-    assert len(packets) > 1 and {packet['window'] for packet in packets} == {'run-g/001:1-3'}
+    assert len(packets) > 1 and {packet['window'] for packet in packets} == {'run-g/actor-1:1-3'}
     listed = [identity for packet in packets for identity in packet['facts']]
     assert sorted(listed) == [f'fact-{number:03d}' for number in range(40)]  # every fact once: a pair is judged once
     assert all(packet['estimated_tokens'] <= 6000 for packet in packets)
@@ -233,7 +239,7 @@ def test_annotate_packets_are_cut_to_the_budget_with_the_inputs_before_each_fram
     # run-a: shades 1 2 2 3 - 4 5 6 7 8 at decisions 1-10; the third frame repeats the second, so it is not changed.
     # Its changed frames are those of decisions 1 2 4 6 7 8 9 10; every third is 1, 6 and 9.
     assert index['frames'] == dict(recorded=13, changed=12, kept=5) and index['budget_tokens'] == budget
-    a, b = 'a' * 8, 'b' * 8
+    a, b = 'a' * 32, 'b' * 32
     assert [(p['packet'], p['admission'], p['frames']) for p in index['packets']] == [
         ('packet-01', 'run-a', [f'{a}-1', f'{a}-6']), ('packet-02', 'run-a', [f'{a}-9']), ('packet-03', 'run-b', [f'{b}-1', f'{b}-4'])]
     first = run / 'annotate' / 'packet-01'
@@ -253,10 +259,10 @@ def test_annotate_packets_are_cut_to_the_budget_with_the_inputs_before_each_fram
 
 def test_every_nth_changed_the_changed_rule_and_actor_spans(tmp_path):
     frames, spans = recorded_frames([admission(tmp_path, 'run-x', 'x', [1, 1, 2, None, 2, 'handoff', 3, 3, 4])])
-    assert spans == {'run-x': {'001': (1, 5), '002': (6, 8)}}
+    assert spans == {'run-x': {'actor-1': (1, 5), 'actor-2': (6, 8)}}
     found = frames['run-x']
-    assert [(f.actor, f.decision, f.changed) for f in found] == [('001', 1, True), ('001', 2, False), ('001', 3, True),
-        ('001', 5, False), ('002', 6, True), ('002', 7, False), ('002', 8, True)]
+    assert [(f.actor, f.decision, f.changed) for f in found] == [('actor-1', 1, True), ('actor-1', 2, False), ('actor-1', 3, True),
+        ('actor-1', 5, False), ('actor-2', 6, True), ('actor-2', 7, False), ('actor-2', 8, True)]
     assert found[0].stated == (dict(tool='computer_input', intent='INTENT-MARK 1', cites=['CITES-MARK']),)
     kept = every_nth_changed(found[:4], 2)
     assert [f.decision for f in kept] == [1] and len(kept[0].inputs) == 1
@@ -265,15 +271,15 @@ def test_every_nth_changed_the_changed_rule_and_actor_spans(tmp_path):
     # what one actor sent and said after its last frame is not put before the next actor's first frame
     frames, _ = recorded_frames([admission(tmp_path, 'run-y', 'y', [1, 'lost', 'handoff', 2])])
     first, second = frames['run-y']
-    assert (second.actor, second.decision, len(second.inputs)) == ('002', 3, 1)
+    assert (second.actor, second.decision, len(second.inputs)) == ('actor-2', 3, 1)
     assert second.stated == (dict(tool='computer_input', intent='INTENT-MARK 3', cites=['CITES-MARK']),)
 
 
 # R-FALSE-CLAIM: inherited source lookups must not become frames of the measured start.
-@pytest.mark.parametrize('foreign_session', ['b' * 32, 'a' * 8 + '0'])
+@pytest.mark.parametrize('foreign_session', ['b' * 32, 'a' * 31 + '0'])
 def test_foreign_sources_preserve_pending_fields_and_blind_packets(tmp_path, foreign_session):
     directory = admission(tmp_path / 'evidence', 'run-a', 'a', [1, 'lost', 'lost', 2, 2])
-    host = directory / 'actors' / '001' / 'host.jsonl'
+    host = directory / 'actors' / 'actor-1' / 'host.jsonl'
     events = [json.loads(line) for line in host.read_text().splitlines()]
     source = f'{foreign_session}-1'
     for event in events:
@@ -284,7 +290,7 @@ def test_foreign_sources_preserve_pending_fields_and_blind_packets(tmp_path, for
     host.write_text(''.join(json.dumps(event) + '\n' for event in events))
     expected = recorded_frames([directory])
     facts = save(tmp_path / 'facts.json', dict(schema='judged-facts/1',
-        admissions={'run-a': {'001': dict(lead=[fact('lead')])}}))
+        admissions={'run-a': {'actor-1': dict(lead=[fact('lead')])}}))
     baseline = tmp_path / 'memory-measure' / 'baseline'
     run = tmp_path / 'memory-measure' / 'foreign'
     assert main(['packets', 'blind', str(baseline), '--runs', str(directory), '--facts', str(facts),
@@ -297,7 +303,7 @@ def test_foreign_sources_preserve_pending_fields_and_blind_packets(tmp_path, for
     assert not (directory / 'sources' / f'{source}.png').exists()
     frames, spans = recorded_frames([directory])
     assert (frames, spans) == expected
-    assert [frame.source for frame in frames['run-a']] == [f'aaaaaaaa-{number}' for number in (1, 4, 5)]
+    assert [frame.source for frame in frames['run-a']] == [f'{"a" * 32}-{number}' for number in (1, 4, 5)]
     second = frames['run-a'][1]
     assert describe(second.inputs) == 'k2 k4' and second.input_decisions == (2, 4)
     assert second.stated == (dict(tool='computer_input', intent='INTENT-MARK 2', cites=['CITES-MARK']),
@@ -313,8 +319,8 @@ def test_foreign_sources_preserve_pending_fields_and_blind_packets(tmp_path, for
 
 def test_same_session_source_without_a_file_still_raises(tmp_path):
     directory = admission(tmp_path, 'run-a', 'a', [1])
-    (directory / 'sources' / 'aaaaaaaa-1.png').unlink()
-    with pytest.raises(MeasureError, match='^run-a: frame aaaaaaaa-1 has no file under sources/$'):
+    (directory / 'sources' / f'{"a" * 32}-1.png').unlink()
+    with pytest.raises(MeasureError, match=f'^run-a: frame {"a" * 32}-1 has no file under sources/$'):
         recorded_frames([directory])
 
 
@@ -341,7 +347,7 @@ def test_the_instructions_name_no_kind_of_thing_in_a_game_and_give_the_five_labe
 def test_annotated_facts_are_matched_from_two_lists_and_frozen(tmp_path, capsys):
     run = tmp_path / 'memory-measure' / 'study'
     run.mkdir(parents=True)
-    a, b = 'a' * 8, 'b' * 8
+    a, b = 'a' * 32, 'b' * 32
     index = annotate_packets(run, [admission(tmp_path / 'evidence', 'run-a', 'a', [1, 2, 3, 4]),
         admission(tmp_path / 'evidence', 'run-b', 'b', [10, 11])], every=1)
     assert [(p['packet'], len(p['frames'])) for p in index['packets']] == [('packet-01', 4), ('packet-02', 2)]
@@ -384,9 +390,9 @@ def test_use_packets_show_route_briefing_reminders_and_what_the_player_stated(tm
     assert (mapping['schema'], mapping['kind'], mapping['seed']) == ('judge-mapping/2', 'use', 7)
     assert mapping['facts_sha256'] == memory_measure.file_sha256(tmp_path / 'facts.json')
     assert [(p['window'], p['start'], p['actor'], p['facts']) for p in mapping['packets']] == [
-        ('run-e/001:1-8', 'run-e', '001', {'index-1': 'index', 'lead-1': 'lead', 'lead-2': 'lead', 'read-1': 'read'}),
-        ('run-f/001:1-5', 'run-f', '001', {'index-1': 'index', 'lead-1': 'lead', 'lead-2': 'lead', 'read-1': 'read'}),
-        ('run-g/001:1-3', 'run-g', '001', {'lead-1': 'lead', 'read-2': 'read'})]
+        ('run-e/actor-1:1-8', 'run-e', 'actor-1', {'index-1': 'index', 'lead-1': 'lead', 'lead-2': 'lead', 'read-1': 'read'}),
+        ('run-f/actor-1:1-5', 'run-f', 'actor-1', {'index-1': 'index', 'lead-1': 'lead', 'lead-2': 'lead', 'read-1': 'read'}),
+        ('run-g/actor-1:1-3', 'run-g', 'actor-1', {'lead-1': 'lead', 'read-2': 'read'})]
     assert sorted(p.name for p in (run / 'judge-packets').iterdir()) == sorted(p['packet'] for p in mapping['packets'])
     first = run / 'judge-packets' / mapping['packets'][0]['packet']
     assert sorted(str(p.relative_to(first)) for p in first.rglob('*') if p.is_file()) == sorted(['manifest.json', 'instructions.md',
@@ -400,9 +406,9 @@ def test_use_packets_show_route_briefing_reminders_and_what_the_player_stated(tm
     assert (manifest['schema'], manifest['labels'], manifest['holds']) == ('judge-packet/2', list(judge.USE_LABELS), list(judge.HOLDS))
     assert [(row['frame'], row['decision']) for row in manifest['frames']][:4] == [('f001', 1), ('f002', 2), ('f003', 3), ('f004', 5)]
     assert manifest['frames'][3]['stated_before'] == [dict(tool='computer_input', intent='INTENT-MARK 5', cites=['CITES-MARK'])]
-    assert list(mapping['packets'][0]['frames'].values())[:2] == ['eeeeeeee-1', 'eeeeeeee-2']
+    assert list(mapping['packets'][0]['frames'].values())[:2] == [f'{"e" * 32}-1', f'{"e" * 32}-2']
     for packet in mapping['packets']:  # no admission, source ID, record, report or arm in what a judge reads
-        for hidden in (b'run-e', b'run-f', b'run-g', b'eeeeeeee', b'ffffffff', b'SECRET', b'mapping', b'arm', b'withheld'):
+        for hidden in (b'run-e', b'run-f', b'run-g', b'e' * 32, b'f' * 32, b'SECRET', b'mapping', b'arm', b'withheld'):
             assert hidden not in packet_text(run / 'judge-packets' / packet['packet']).replace(b'harm', b'')
     with pytest.raises(MeasureError, match='made once'):
         fact_packets(run, evidence(tmp_path / 'again'), tmp_path / 'facts.json', 'use')
@@ -468,14 +474,14 @@ def test_judge_packets_are_written_in_shuffled_name_order(tmp_path, monkeypatch)
 @pytest.mark.parametrize('change, message', [
     (lambda value: value.update(schema='judged-facts/0'), 'no other version is read'),
     (lambda value: value['admissions'].update({'run-z': {}}), 'does not select: run-z'),
-    (lambda value: value['admissions']['run-e'].update({'009': {}}), 'must map its actors'),
-    (lambda value: value['admissions']['run-e']['001'].update(index=[fact('lead-1')]), 'listed more than once'),
-    (lambda value: value['admissions']['run-e']['001'].update(annotated=[fact('x')]), 'expected the keys'),
-    (lambda value: value['admissions']['run-e']['001'].update(lead=[dict(id='x', text='')]), 'must be a non-empty string'),
-    (lambda value: value['admissions']['run-e']['001'].update(lead=[dict(id='x', text='t', route='lead')]), 'a fact is'),
-    (lambda value: value['admissions']['run-e']['001'].update(read=[fact('x', from_decision=0)]), 'from_decision'),
-    (lambda value: value['admissions']['run-e']['001'].update(reminders=[dict(text='t')]), 'reminders are'),
-    (lambda value: value.update(admissions={'run-e': {'001': dict(briefing='only')}}), 'names no fact')])
+    (lambda value: value['admissions']['run-e'].update({'actor-9': {}}), 'must map its actors'),
+    (lambda value: value['admissions']['run-e']['actor-1'].update(index=[fact('lead-1')]), 'listed more than once'),
+    (lambda value: value['admissions']['run-e']['actor-1'].update(annotated=[fact('x')]), 'expected the keys'),
+    (lambda value: value['admissions']['run-e']['actor-1'].update(lead=[dict(id='x', text='')]), 'must be a non-empty string'),
+    (lambda value: value['admissions']['run-e']['actor-1'].update(lead=[dict(id='x', text='t', route='lead')]), 'a fact is'),
+    (lambda value: value['admissions']['run-e']['actor-1'].update(read=[fact('x', from_decision=0)]), 'from_decision'),
+    (lambda value: value['admissions']['run-e']['actor-1'].update(reminders=[dict(text='t')]), 'reminders are'),
+    (lambda value: value.update(admissions={'run-e': {'actor-1': dict(briefing='only')}}), 'names no fact')])
 def test_a_facts_file_that_does_not_fit_the_format_is_refused(tmp_path, change, message):
     value = json.loads(json.dumps(FACTS))
     change(value)
@@ -491,7 +497,7 @@ def test_the_held_out_lineage_is_refused(tmp_path, capsys):
     with pytest.raises(MeasureError, match='held-out lineage is not read'):
         recorded_frames([held])
     run = tmp_path / 'memory-measure' / 'study'
-    facts = save(tmp_path / 'facts.json', dict(schema='judged-facts/1', admissions={'run-h': {'001': dict(lead=[fact('x')])}}))
+    facts = save(tmp_path / 'facts.json', dict(schema='judged-facts/1', admissions={'run-h': {'actor-1': dict(lead=[fact('x')])}}))
     assert main(['packets', 'annotate', str(run), '--runs', str(held)]) == 2 and not run.exists()
     assert main(['packets', 'blind', str(run), '--runs', str(held), '--facts', str(facts)]) == 2 and not run.exists()
     assert 'held-out' in capsys.readouterr().err
@@ -549,13 +555,13 @@ def test_events_carry_the_route_the_tooling_set_and_never_one_from_the_answer(tm
 
     events = judge_events(run, 'judge-a', 'model-x', answers(run, 'judge-a', change=claim_a_route))
     assert [(e.window, e.fact, e.route, e.label, e.holds) for e in events][:3] == [
-        ('run-e/001:1-8', 'index-1', 'index', 'did_not_apply', 'cannot_tell'), ('run-e/001:1-8', 'lead-1', 'lead', 'in_line', 'held'),
-        ('run-e/001:1-8', 'lead-2', 'lead', 'found_again', 'held')]
+        ('run-e/actor-1:1-8', 'index-1', 'index', 'did_not_apply', 'cannot_tell'), ('run-e/actor-1:1-8', 'lead-1', 'lead', 'in_line', 'held'),
+        ('run-e/actor-1:1-8', 'lead-2', 'lead', 'found_again', 'held')]
     assert {event.route for event in events} == {'lead', 'read', 'index'}
     packet = mapping_of(run)['packets'][0]
     second = events[1]
     assert (second.cited_frames, second.judge, second.model, second.packet, second.packet_sha256) == (
-        ('eeeeeeee-1',), 'judge-a', 'model-x', packet['packet'], packet['sha256'])
+        (f'{"e" * 32}-1',), 'judge-a', 'model-x', packet['packet'], packet['sha256'])
     line = json.loads((run / 'events' / 'judge-a.jsonl').read_text().splitlines()[0])
     assert (line['schema'], line['kind'], line['source'], line['confidence']) == ('judge-events/2', 'fact_use_verdict', 'judge', None)
     assert 'note' not in line['payload'] and judge.read_events(run / 'events' / 'judge-a.jsonl', judge.FACT_USE) == events
@@ -567,7 +573,7 @@ def test_events_carry_the_route_the_tooling_set_and_never_one_from_the_answer(tm
 @pytest.mark.parametrize('change, message', [
     (lambda value: value['answers'].pop(), 'no answer for'),
     (lambda value: value['answers'][0].update(label='against', frames=['f099']), 'cites a frame outside the packet'),
-    (lambda value: value['answers'][0].update(label='against', frames=['eeeeeeee-1']), 'cites a frame outside the packet'),
+    (lambda value: value['answers'][0].update(label='against', frames=[f'{"e" * 32}-1']), 'cites a frame outside the packet'),
     (lambda value: value['answers'].append(dict(value['answers'][0])), 'answered 2 times'),
     (lambda value: value['answers'][0].update(label='straight'), 'is not one of in_line, against, found_again, did_not_apply, cannot_tell'),
     (lambda value: value['answers'][0].update(label='found_again', frames=[]), 'must cite a frame'),
@@ -625,7 +631,7 @@ def test_nothing_the_judge_produces_reaches_the_curator_trace_or_the_player(tmp_
         planted = (run / name).read_bytes()
         (session / 'memory-measure' / 'study' / name).parent.mkdir(parents=True, exist_ok=True)
         (session / 'memory-measure' / 'study' / name).write_bytes(planted)
-        (session / 'actors' / '001' / Path(name).name).write_bytes(planted)
+        (session / 'actors' / 'actor-1' / Path(name).name).write_bytes(planted)
     project([session], tmp_path / 'trace')
     written = b''.join(p.read_bytes() for p in (tmp_path / 'trace').rglob('*') if p.is_file())
     for word in (b'fact_use_verdict', b'judge', b'memory-use', b'adjudicated'):
@@ -723,7 +729,7 @@ def test_agreement_adjudicates_labels_and_holds_with_a_third_judge_on_disputes(t
     assert rows[('run-f', 'lead-1')]['labels'] == {'judge-a': 'against', 'judge-b': 'in_line', 'judge-c': 'against'}
     # the first two judges differ on `holds` alone: the third sides with one of them, which settles it
     assert (rows[('run-f', 'lead-2')]['label'], rows[('run-f', 'lead-2')]['by'], rows[('run-f', 'lead-2')]['holds']) == ('in_line', 'agreement', 'held')
-    assert rows[('run-e', 'read-1')]['route'] == 'read' and rows[('run-e', 'read-1')]['window'] == 'run-e/001:1-8'
+    assert rows[('run-e', 'read-1')]['route'] == 'read' and rows[('run-e', 'read-1')]['window'] == 'run-e/actor-1:1-8'
     codes = [[judge.USE_LABELS.index(VERDICTS[name][key][0]) for key in VERDICTS['judge-a']] for name in ('judge-a', 'judge-b')]
     assert value['kappa'] == pytest.approx(cohen_kappa(*codes, 5)) and value['agreement'] == pytest.approx(0.9)
     # a third judge whose label matches neither of the first two: its label is taken and the pair is marked
@@ -732,7 +738,7 @@ def test_agreement_adjudicates_labels_and_holds_with_a_third_judge_on_disputes(t
     assert (rows[('run-f', 'lead-1')]['label'], rows[('run-f', 'lead-1')]['by'], alone['third_alone']) == ('found_again', 'third_alone', 1)
     assert main(['agreement', str(run), '--judges', 'judge-a', 'judge-b', '--third', 'judge-d']) == 0
     out = capsys.readouterr().out
-    assert 'third_alone): 1' in out and 'run-f/001:1-5 / lead-1: judge-a against, judge-b in_line, judge-d found_again' in out
+    assert 'third_alone): 1' in out and 'run-f/actor-1:1-5 / lead-1: judge-a against, judge-b in_line, judge-d found_again' in out
     (run / 'events' / 'judge-b.jsonl').write_text('\n'.join((run / 'events' / 'judge-b.jsonl').read_text().splitlines()[:-1]) + '\n')
     with pytest.raises(MeasureError, match='1 pairs lack a verdict'):
         agreement(run, ['judge-a', 'judge-b'], 'judge-c')
@@ -811,7 +817,7 @@ def test_one_start_gives_rates_without_intervals_and_a_blind_run_gives_no_use_me
 @pytest.mark.parametrize('label', judge.APPLIED)
 def test_action_before_delivery_or_read_cannot_count(tmp_path, route, label):
     run = tmp_path / 'memory-measure' / 'timed'
-    facts = dict(schema='judged-facts/1', admissions={'run-e': {'001': {route: [fact('late', from_decision=6)]}}})
+    facts = dict(schema='judged-facts/1', admissions={'run-e': {'actor-1': {route: [fact('late', from_decision=6)]}}})
     fact_packets(run, evidence(tmp_path)[:1], save(tmp_path / 'late.json', facts), 'use', every=1, seed=3)
     packet = mapping_of(run)['packets'][0]
     directory = run / 'judge-packets' / packet['packet']
@@ -846,7 +852,7 @@ def test_blind_ids_and_grouping_are_independent_of_routes_and_unique_per_packet(
     mappings, payloads = [], []
     for number, (lead, withheld) in enumerate((entries, entries[::-1])):
         run = tmp_path / 'memory-measure' / f'blind-{number}'
-        facts = dict(schema='judged-facts/1', admissions={'run-e': {'001': dict(lead=[lead], withheld=[withheld])}})
+        facts = dict(schema='judged-facts/1', admissions={'run-e': {'actor-1': dict(lead=[lead], withheld=[withheld])}})
         mapping = fact_packets(run, runs, save(tmp_path / f'facts-{number}.json', facts), 'blind', budget=4200, every=1, seed=7)
         mappings.append(mapping)
         payloads.append([packet_text(run / 'judge-packets' / packet['packet']) for packet in mapping['packets']])
@@ -883,7 +889,7 @@ def test_token_accounting_matches_every_serialized_file_and_flags_oversize(tmp_p
 
 def test_fixed_delivery_payload_must_leave_a_quarter_of_the_budget_for_facts(tmp_path):
     run = tmp_path / 'memory-measure' / 'fixed'
-    facts = dict(schema='judged-facts/1', admissions={'run-g': {'001': dict(
+    facts = dict(schema='judged-facts/1', admissions={'run-g': {'actor-1': dict(
         lead=[fact(f'fact-{number}') for number in range(20)], briefing='x' * 10500)}})
     with pytest.raises(MeasureError, match='less than a quarter for facts'):
         fact_packets(run, evidence(tmp_path)[2:], save(tmp_path / 'facts.json', facts), 'use', budget=6000)
@@ -948,12 +954,12 @@ def test_actors_with_facts_and_no_kept_frames_are_listed_in_mapping_and_report(t
     run = tmp_path / 'memory-measure' / 'no-frames'
     mapping = fact_packets(run, runs, save(tmp_path / 'facts.json', dict(FACTS,
         admissions={'run-g': FACTS['admissions']['run-g']})), 'use')
-    assert mapping['no_frames'] == ['run-g/001'] and mapping['packets'] == []
+    assert mapping['no_frames'] == ['run-g/actor-1'] and mapping['packets'] == []
     (run / 'events').mkdir()
     for name in ('judge-a', 'judge-b'):
         judge.write_events(run / 'events' / f'{name}.jsonl', [])
     agreement(run, ['judge-a', 'judge-b'])
-    assert measure(run, seed=1, draws=20)['no_frames'] == ['run-g/001']
+    assert measure(run, seed=1, draws=20)['no_frames'] == ['run-g/actor-1']
     assert main(['agreement', str(run), '--judges', 'judge-a', 'judge-b']) == 0
     assert main(['measure', str(run), '--seed', '1', '--draws', '20']) == 0
 
@@ -988,7 +994,7 @@ def test_sampled_inputs_from_before_or_during_a_read_cannot_count(tmp_path, rout
     assert [frame.decision for frame in kept] == [3, 6, 9]
     assert [frame.input_decisions for frame in kept] == [(3,), (4, 5, 6), (7, 8, 9)]
     run = tmp_path / 'memory-measure' / 'sampled-timing'
-    facts = dict(schema='judged-facts/1', admissions={'run-timed': {'001': {route: [fact('timed', from_decision=read_decision)]}}})
+    facts = dict(schema='judged-facts/1', admissions={'run-timed': {'actor-1': {route: [fact('timed', from_decision=read_decision)]}}})
     mapping = fact_packets(run, [admission_dir], save(tmp_path / 'facts.json', facts), 'use', every=3, seed=4)
     packet = mapping['packets'][0]
     assert packet['available_from']['timed'] == 'f003'
@@ -1006,7 +1012,7 @@ def test_sampled_inputs_from_before_or_during_a_read_cannot_count(tmp_path, rout
     value['answers'][0]['frames'] = ['f003']
     save(answer, value)
     event = judge_events(run, 'judge-a', 'model-x', [answer])[0]
-    assert event.cited_frames == ('tttttttt-9',)
+    assert event.cited_frames == (f'{session_of("t")}-9',)
 
 
 def test_input_decisions_survive_missing_and_unchanged_frames(tmp_path):
@@ -1020,10 +1026,10 @@ def test_input_decisions_survive_missing_and_unchanged_frames(tmp_path):
 
 
 def test_serialized_packet_cost_evens_windows_and_preserves_decision_groups():
-    frames = [Frame('run', '001', f's{number}', number, Path('x'), ()) for number in range(1, 7)]
+    frames = [Frame('run', 'actor-1', f's{number}', number, Path('x'), ()) for number in range(1, 7)]
     parts = cut(frames, lambda frame: 0, 60, packet_cost=lambda part, first, last: 10 + len(part) * 10)
     assert [len(part) for part in parts] == [3, 3]  # greedy fitting alone gives five and a short tail of one
-    repeated = [Frame('run', '001', f's{number}', decision, Path('x'), ()) for number, decision in
+    repeated = [Frame('run', 'actor-1', f's{number}', decision, Path('x'), ()) for number, decision in
         enumerate([1, 2, 2, 3, 4, 5, 6, 6, 6, 7])]
     parts = cut(repeated, lambda frame: 0, 45, packet_cost=lambda part, first, last: 10 + len(part) * 10)
     assert all(10 + len(part) * 10 <= 45 for part in parts)
@@ -1034,7 +1040,7 @@ def test_serialized_packet_cost_evens_windows_and_preserves_decision_groups():
 
 def test_actor_windows_are_evened_and_priced_with_the_bounds_actually_written(tmp_path, monkeypatch):
     runs = [admission(tmp_path / 'evidence', 'run-windowed', 'w', [1] * 12 + ['handoff', 2, 3, 4, 5, 6, 7], (750, 400))]
-    facts = save(tmp_path / 'facts.json', dict(schema='judged-facts/1', admissions={'run-windowed': {'002': dict(
+    facts = save(tmp_path / 'facts.json', dict(schema='judged-facts/1', admissions={'run-windowed': {'actor-2': dict(
         lead=[fact('known')], reminders=[dict(decision=16, text='Remember the observation.')])}}))
     wide = tmp_path / 'memory-measure' / 'wide'
     full = fact_packets(wide, runs, facts, 'use', every=1, seed=2)['packets'][0]
@@ -1069,10 +1075,10 @@ def test_facts_without_any_eligible_frame_are_listed_in_mapping_and_report(tmp_p
     read = [fact('too-late', from_decision=8), fact('after-last-frame', from_decision=10)]
     if not only_late:
         read.append(fact('shown', from_decision=5))
-    facts = save(tmp_path / 'facts.json', dict(schema='judged-facts/1', admissions={'run-late': {'001': dict(read=read)}}))
+    facts = save(tmp_path / 'facts.json', dict(schema='judged-facts/1', admissions={'run-late': {'actor-1': dict(read=read)}}))
     run = tmp_path / 'memory-measure' / 'late'
     mapping = fact_packets(run, runs, facts, 'use', every=3)
-    expected = [dict(actor='run-late/001', fact='after-last-frame'), dict(actor='run-late/001', fact='too-late')]
+    expected = [dict(actor='run-late/actor-1', fact='after-last-frame'), dict(actor='run-late/actor-1', fact='too-late')]
     assert mapping['not_shown'] == expected
     assert mapping['no_frames'] == []
     assert {identity for packet in mapping['packets'] for identity in packet['facts']} == (set() if only_late else {'shown'})
@@ -1086,7 +1092,7 @@ def test_facts_without_any_eligible_frame_are_listed_in_mapping_and_report(tmp_p
     report = measure(run, seed=1, draws=20)
     assert report['not_shown'] == expected
     rendered = memory_measure.render_measure(report)
-    assert 'run-late/001 / too-late' in rendered and 'run-late/001 / after-last-frame' in rendered
+    assert 'run-late/actor-1 / too-late' in rendered and 'run-late/actor-1 / after-last-frame' in rendered
     blind = tmp_path / 'memory-measure' / 'blind'
     blind_mapping = fact_packets(blind, runs, facts, 'blind', every=3)
     assert blind_mapping['not_shown'] == []

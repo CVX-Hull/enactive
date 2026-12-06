@@ -110,7 +110,7 @@ Node tests: `cd tools/curator_host && npm test`.
   `8,192` output tokens). Its proxy cap is the smallest of `hygiene.pass_cap_usd`, the
   hygiene share `cap_usd × hygiene.max_spend_share` less hygiene spend so far, the
   configured `session_cap_usd` when set, and what remains of `cap_usd`. Configurable
-  `hygiene` defaults in `curator-runner-config/3` are
+  `hygiene` defaults in `curator-runner-config/4` are
   `min_windows: 3`, `max_unexamined_steps: 25`, `max_requests: 8`, `wall_seconds: 150`
   (`120 s` host wall), `pass_cap_usd: "0.30"`, and `max_spend_share: "0.10"`.
 - The host reads `CURATOR_PROXY_URL` (must be `http://127.0.0.1:<port>`) and presents
@@ -234,7 +234,7 @@ and scientific use requires an approved runtime freeze that includes the explici
 Nothing else Pi sends may be refused: the proxy allowlist and the ledger's refusal count are the check
 (the [#454 record](../acceptance/2026-11-08-curator-shadow-454.md#isolation) holds the runs' result).
 
-**Live route escalation.** A fresh admission uses `curator-runner-config/3`, with
+**Live route escalation.** A fresh session uses `curator-runner-config/4`, with
 `flex_escalation` omitted or `null` by default. On a Flex-capable arm with the
 Flex tier and its automatic provider pin, set `"flex_escalation": {}` to opt in.
 The three closed keys let the operator set the deferral threshold (`after_deferrals`,
@@ -372,51 +372,76 @@ The kernel also limits each process to 1,800 CPU seconds, 64 MiB per file and 25
 
 ## Inter-session Sleep consolidation
 
-After a closed non-overlapping Wake range ends, run Sleep consolidation to produce or
-prune lineage-pinned `operational-notes/1` artifacts and measure offline Wake Error Token
-Density. Boundary grooming (`tools/curator_host/groom.py`, `curator-boundary-grooming/2`)
-and `shadow.py --groom`/`--groom-only` and live `session_kind: "grooming"` are retired;
-live interleaved `hygiene` stays intact.
-
-Model-backed Sleep consolidation requires both `--config CONFIG` and a `spend-authorization/1`
-envelope (`--spend-authorization AUTHORIZATION`), reserving and settling under `lane: "sleep"`.
-Deterministic offline verification uses `--candidate-notes FILE` (optionally paired with
-`--sleep-usage FILE` to replay per-attempt Sleep token usage; omitting `--sleep-usage`
-records `0` Sleep tokens for offline fixture replay) with `$0` spend.
+Sleep consolidates rolling closed Wake segments of the session that holds the lineage's
+active launch claim, producing or pruning lineage-pinned `operational-notes/2` records.
+Each run claims one disjoint segment `{session, op_seq_range, attempt_range}`: operations
+strictly below the store's `settled_through` (through it once the store is sealed), read
+in short bounded pages, and the foreground attempts before the host's attempt frontier.
+Boundary grooming (`tools/curator_host/groom.py`, `curator-boundary-grooming/2`),
+`shadow.py --groom`/`--groom-only`, live `session_kind: "grooming"` and the retired
+admission-list Sleep runner (`--runs RUN [RUN ...] --out OUT`) are gone; live interleaved
+`hygiene` stays intact.
 
 ```sh
-.venv/bin/python -m tools.curator_host.sleep --runs RUN [RUN ...] --out OUT \
-  --config CONFIG --spend-authorization AUTHORIZATION [--cap-usd USD] [--runtime-root PATH]
+.venv/bin/python -m tools.curator_host.sleep --world WORLD --lineage LINEAGE \
+  --run RUN --session SESSION [--evidence-dir RUN/actors] [--out PATH] \
+  [--broker-url URL --model MODEL [--service-tier default|flex]] \
+  [--candidate-notes FILE] [--runtime-root PATH]
 ```
 
-`RUN` paths must be closed, canonical Wake sessions from one `(world, lineage)` in strictly
-increasing admission order that do not overlap any already-consolidated range in
-`.runtime/lineages/<lineage_key>/sleep-ranges.json` (which also persists cumulative Sleep
-attempt token totals across retries and rejections on overlapping sessions). `OUT` must be a
-fresh directory inside `.runtime` outside protected runtime data.
+- `RUN` is the session's store directory and `SESSION` its 32-hex session ID; the lineage
+  head must hold an active launch claim for that session.
+- `--evidence-dir` names the actor directory containing `actor-N/host.jsonl` (default
+  `RUN/actors`). The worker derives the closed operation-to-attempt frontier and verified
+  Wake observations directly from the settled store and incremental host-log byte offsets.
+- `--out` writes the bounded `sleep-consolidation/2` summary JSON (default:
+  `sleep-summary.json` in the lineage Sleep directory).
+- A model-backed attempt needs `--broker-url` and `--model`. The model call goes through
+  the supervisor's loopback spend broker, which charges the shared
+  `spend-authorization/2` envelope under `lane: "sleep"`. The Sleep worker holds no
+  provider key and no game or lineage lock while the model runs. Broker revocation or
+  refusal ends the segment terminally without retrying.
+- `--candidate-notes FILE` gates and publishes a prepared `operational-notes/2` candidate
+  with no model call and `$0` spend, for deterministic offline verification.
+- Without `--model` or `--candidate-notes`, the run abstains with `no_model_configured`.
 
-Read `OUT/sleep-summary.json` (`sleep-consolidation/1`) for `disposition` (`published`,
-`abstained`, `rejected`, `failed`), `reason`, closed `wake_range`, `provenance` digests
-(including frozen custody/safety/protocol manifest hash equality), `tokens` (cumulative
-`RSI Tax < 5%` over foreground Wake tokens with reflection and curator tokens plus their
-independent completeness flags reported separately), offline `wake_error_density` (marked
-incomplete with at most `100` sanitized reasons and suppressing the `>= 5%` compaction
-trigger on any missing manifest, unmatched/ambiguous result join, or unusable/zero
-denominator), deterministic/paired `gate` outcomes (including the Wave 6 step-153
-counterexample probe and bounded rejection ledger), and `spend` settlement state. Exit `0`
-reports `published` or `abstained`, exit `1` reports `rejected` or `failed`, and exit `2`
-reports a preflight refusal.
+Per-session state (claimed segments, leases, incremental host offsets, and cumulative
+Wake and Sleep token totals) lives in a bounded SQLite WAL database at
+`.runtime/lineages/<lineage_key>/sleep/<session>/sleep-state.sqlite3`, which recovers
+expired or interrupted claims transactionally on restart. Cumulative Sleep usage across
+every attempt, retry and rejection stays within the `RSI Tax < 5%` budget
+`floor((W - 1) / 20)` over foreground Wake tokens `W`. Each publication is the six-field
+`operational-notes-head/1` compare-and-swap; it never mutates the claimed parent checkpoint
+in `lineage-head/2`. A worker that returns after close-out, a successor launch or Pause is
+refused by that compare-and-swap.
+
+The command prints the disposition (`published`, `abstained`, `rejected` or `failed`) with
+its reason or Sleep ID, then the claimed `wake_segment` as JSON. Exit `0` reports
+`published`, `abstained` or no closed segment. Exit `1` reports `rejected` or `failed`.
+Exit `2` reports a preflight refusal. The `sleep-consolidation/2` summary that
+`Sleep.consolidate` returns holds the following fields:
+
+- `sleep_id`, `session`, `lineage_key` and `wake_segment`.
+- The notes compare-and-swap: `notes_base`, `notes_cursor_before` and `notes_sha256`.
+- `pinned_inputs_sha256` and the deterministic/paired `gate` outcome.
+- `tokens`: Sleep attempt, retry and rejection totals, foreground Wake tokens with
+  completeness flags, and the `RSI Tax` budget.
+- `started_wall` and `ended_wall`.
+
+A summary refused before Sleep began has no `sleep_id` and no `tokens`. The viewer shows
+one such summary with `--sleep-consolidation FILE`
+([spectator contract](../contracts/spectator-view.md#host-telemetry-and-curator-spend)).
 
 ## Zero-spend Sleep and hygiene verification
 
 `tests/test_operational_notes.py` and `tests/test_sleep_consolidation.py` verify
-`operational-notes/1` validation, `<= 2,048`-token bounds, non-operator `authority_tier`
+`operational-notes/2` validation, `<= 2,048`-token bounds, non-operator `authority_tier`
 enforcement, Wake-boundary fenced prompt rendering, frozen-manifest hash checks, `RSI Tax`
 budget boundaries, offline Wake Error Token Density unique joins and incomplete-coverage
 suppression, deterministic paired probes (including Wave 6 step-153), bounded rejection
 ledgers, and loopback `lane: "sleep"` spend settlement at `$0`.
 `tests/test_curator_host.py`, `tests/test_curator_runner.py`, and
 `tests/test_wave4c_combined_rehearsal.py` cover the real Node host, proxy, gate, live
-interleaved `hygiene`, Seatbelt sandbox, and `sleep-consolidation/1` → `spectator-view/7`
+interleaved `hygiene`, Seatbelt sandbox, and `sleep-consolidation/2` → `spectator-view/8`
 projection using loopback fixtures and no real credentials. Native host unit tests run
 with `npm test` in `tools/curator_host`. No paid run or store-size measurement is implied.

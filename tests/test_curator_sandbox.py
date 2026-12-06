@@ -1,6 +1,6 @@
-"""Curator sandbox and model proxy (#451, ADR 009 isolation).
+"""Curator sandbox and spend broker (#451, ADR 009 isolation).
 
-The proxy tests are portable. The escape suite runs the real macOS Seatbelt sandbox against the
+The broker tests are portable. The escape suite runs the real macOS Seatbelt sandbox against the
 real custodian/playing-service HTTP listener and the real Pause gateway (over their receiver
 doubles; no game, no provider). It is a native lane: it skips off macOS, so Linux CI does not
 execute it and a local run on the Mac is its evidence.
@@ -28,8 +28,10 @@ import pytest
 
 from harness.curator import proxy as proxy_module
 from harness.curator import sandbox
-from harness.curator.proxy import ModelProxy, Price
+from harness.curator.proxy import Price
 from tools.curator_host.providers import ANTHROPIC
+from tools.spend_authorization import Ledger
+from tools.spend_broker import ProviderRoute, SpendBroker
 
 ROOT = Path(__file__).resolve().parents[1]
 ADVERSARY = Path(__file__).with_name('curator_adversary.py')
@@ -100,24 +102,26 @@ class Upstream:
 
 
 @contextmanager
-def running_proxy(tmp_path, *, cap='1', reply=None, stream=False, gzip=False, betas=frozenset()):
+def running_broker(tmp_path, *, cap='1', reply=None, stream=False, gzip=False, betas=frozenset()):
     upstream = Upstream(reply, stream, gzip)
-    proxy = ModelProxy(provider=ANTHROPIC, upstream=upstream.url, key='real-provider-key', prices=PRICES,
-                       cap_usd=Decimal(cap), ledger=tmp_path/'ledger.jsonl', max_output_tokens=4096,
-                       betas=betas)
-    port = proxy.start()
+    ledger = Ledger.create('sandbox-fixture', cap, '0', '2099-01-01T00:00:00Z', path=tmp_path/'ledger.sqlite3')
+    route = ProviderRoute('messages', ANTHROPIC, upstream.url, 'real-provider-key', PRICES,
+                          max_output_tokens=4096, betas=betas)
+    broker = SpendBroker(ledger, route)
+    port = broker.start()
+    token = broker.issue_token('curator', 'sandbox-fixture')['token']
     try:
-        yield proxy, port, upstream
+        yield broker, port, token, upstream
     finally:
-        proxy.close()
+        broker.shutdown()
         upstream.close()
 
 
 def post(port, path, body: dict | bytes, token, headers=None):
     data = body if isinstance(body, bytes) else json.dumps(body).encode()
     connection = http.client.HTTPConnection('127.0.0.1', port, timeout=10)
-    connection.request('POST', path, body=data, headers={'x-api-key': token, 'content-type': 'application/json',
-                                                         **(headers or {})})
+    connection.request('POST', f'/cap/{token}{path}', body=data, headers={
+        'x-enactive-request-id': f'fixture-{time.monotonic_ns()}', 'content-type': 'application/json', **(headers or {})})
     response = connection.getresponse()
     payload = response.read()
     connection.close()
@@ -170,18 +174,18 @@ def test_environment_inherits_nothing_and_cannot_be_overridden(tmp_path, monkeyp
         sandbox.environment(layout, proxy_port=1234, token='t', extra=dict(HOME='/Users'))
 
 
-# ---------------------------------------------------------------- proxy (portable)
-def test_proxy_swaps_the_session_token_for_the_key_and_records_no_key(tmp_path):
-    with running_proxy(tmp_path) as (proxy, port, upstream):
-        status, _ = post(port, '/v1/messages', request(), proxy.token)
+# ---------------------------------------------------------------- broker (portable)
+def test_the_broker_authenticates_to_upstream_and_records_no_key(tmp_path):
+    with running_broker(tmp_path) as (broker, port, token, upstream):
+        status, _ = post(port, '/v1/messages', request(), token)
         assert status == 200
         sent = upstream.requests[0]['headers']
         assert sent['x-api-key'] == 'real-provider-key'
-        assert proxy.token not in json.dumps(sent)
-    ledger = (tmp_path/'ledger.jsonl').read_text()
-    assert 'real-provider-key' not in ledger and proxy.token not in ledger
-    entry = json.loads(ledger.splitlines()[0])
-    assert Decimal(entry['charged']) == Decimal('0.006') and entry['usage_missing'] is False
+        assert token not in json.dumps(sent)
+        snapshot = broker.ledger.status()
+        assert 'real-provider-key' not in json.dumps(snapshot) and token not in json.dumps(snapshot)
+        (row,) = snapshot['holds']
+        assert (row['state'], row['settled_usd']) == ('missing_usage', '0.006')
 
 
 def image(source):
@@ -193,9 +197,9 @@ REFUSED = {
     'no token': (401, dict(token='')),
     'route': (404, dict(path='/v1/files')),
     'route with dots': (404, dict(path='/v1/messages/../files')),
-    'unpriced model': (429, dict(body=dict(request(), model='unpriced'))),
-    'no output limit': (429, dict(body=dict(model='model-a', messages=[]))),
-    'over output limit': (429, dict(body=dict(request(), max_tokens=10_000))),
+    'unpriced model': (400, dict(body=dict(request(), model='unpriced'))),
+    'no output limit': (400, dict(body=dict(model='model-a', messages=[]))),
+    'over output limit': (400, dict(body=dict(request(), max_tokens=10_000))),
     'not json': (400, dict(body=b'not json')),
     'body too large': (413, dict(declared=proxy_module.MAX_BODY + 1)),
     'image by url': (400, dict(body=image(dict(type='url', url='https://example.com/x.png')))),
@@ -242,14 +246,14 @@ def test_provider_rules_live_in_the_provider_value():
         assert refusal(ANTHROPIC, dict(base, tools=[tool])), tool
     price = PRICES['model-a']
     usage = dict(input_tokens=10, output_tokens=2, cache_creation_input_tokens=100, cache_read_input_tokens=1000)
-    assert ANTHROPIC.cost(price, usage, b'') == (10 * 3 + 2 * 15 + 100 * Decimal('3.75') + 1000 * Decimal('0.3')) / 1_000_000
+    assert ANTHROPIC.estimate(price, usage) == (10 * 3 + 2 * 15 + 100 * Decimal('3.75') + 1000 * Decimal('0.3')) / 1_000_000
 
 
 def test_the_context_management_rule_is_generic_to_every_provider():
     from harness.curator.proxy import Provider, no_refusal, refusal
     open_provider = Provider('p', frozenset({'/r'}), 'authorization', 'max_tokens',
                              frozenset({'model', 'max_tokens', 'messages', 'context_management'}), frozenset(),
-                             tool_refusal=no_refusal, cost=lambda *_: Decimal(0))
+                             tool_refusal=no_refusal, estimate=lambda *_: Decimal(0))
     base = dict(model='m', max_tokens=10, messages=[])
     assert refusal(open_provider, dict(base, context_management=dict(edits=[dict(type='clear_tool_uses_1')]))) is None
     for bad in (dict(edits=[dict(type='compact_1')]), dict(edits='x'), 'x'):
@@ -259,7 +263,7 @@ def test_the_context_management_rule_is_generic_to_every_provider():
 def test_a_provider_cannot_forward_headers_the_proxy_sets():
     from harness.curator.proxy import Provider, no_refusal
     values = dict(name='p', routes=frozenset({'/r'}), key_header='authorization', output_field='max_tokens',
-                  fields=frozenset(), blocks=frozenset(), tool_refusal=no_refusal, cost=lambda *_: Decimal(0))
+                  fields=frozenset(), blocks=frozenset(), tool_refusal=no_refusal, estimate=lambda *_: Decimal(0))
     for header in ('authorization', 'X-Api-Key', 'content-length', 'Accept-Encoding', 'transfer-encoding', 'host',
                    'X-Beta', 'x-affinity', 'x-key'):
         with pytest.raises(ValueError, match='may not carry'):
@@ -373,19 +377,19 @@ def test_ordinary_temporary_file_churn_is_not_a_breach(tmp_path):
 @pytest.mark.parametrize('case', sorted(REFUSED))
 def test_proxy_refuses_before_reaching_the_provider(tmp_path, case):
     expected, change = REFUSED[case]
-    with running_proxy(tmp_path) as (proxy, port, upstream):
+    with running_broker(tmp_path) as (broker, port, token, upstream):
         if 'declared' in change:
             # Declare an oversize body and send none: the proxy must refuse on the header alone.
             connection = http.client.HTTPConnection('127.0.0.1', port, timeout=10)
-            connection.putrequest('POST', '/v1/messages')
-            connection.putheader('x-api-key', proxy.token)
+            connection.putrequest('POST', f'/cap/{token}/v1/messages')
+            connection.putheader('x-enactive-request-id', 'oversized')
             connection.putheader('content-length', str(change['declared']))
             connection.endheaders()
             status = connection.getresponse().status
             connection.close()
         else:
             status, _ = post(port, change.get('path', '/v1/messages'), change.get('body', request()),
-                             change.get('token', proxy.token))
+                             change.get('token', token))
         assert status == expected
         assert upstream.requests == []
 
@@ -393,80 +397,60 @@ def test_proxy_refuses_before_reaching_the_provider(tmp_path, case):
 def test_inline_image_and_client_tools_pass(tmp_path):
     body = dict(image(dict(type='base64', media_type='image/png', data='AA==')),
                 tools=[dict(name='t', description='d', input_schema=dict(type='object'))])
-    with running_proxy(tmp_path) as (proxy, port, upstream):
-        assert post(port, '/v1/messages', body, proxy.token)[0] == 200
+    with running_broker(tmp_path) as (broker, port, token, upstream):
+        assert post(port, '/v1/messages', body, token)[0] == 200
         assert len(upstream.requests) == 1
 
 
 def test_only_allowlisted_headers_and_frozen_betas_reach_the_provider(tmp_path):
     headers = {'cookie': 'c=1', 'openai-organization': 'org', 'accept-encoding': 'gzip, br',
                'anthropic-beta': 'allowed-beta,unlisted-beta', 'anthropic-version': '2026-10-21'}
-    with running_proxy(tmp_path, betas=frozenset({'allowed-beta'})) as (proxy, port, upstream):
-        assert post(port, '/v1/messages', request(), proxy.token, headers)[0] == 200
+    with running_broker(tmp_path, betas=frozenset({'allowed-beta'})) as (broker, port, token, upstream):
+        assert post(port, '/v1/messages', request(), token, headers)[0] == 200
         sent = {k.lower(): v for k, v in upstream.requests[0]['headers'].items()}
     assert 'cookie' not in sent and 'openai-organization' not in sent
     assert sent['accept-encoding'] == 'identity' and sent['anthropic-beta'] == 'allowed-beta'
     assert sent['anthropic-version'] == '2026-10-21'
-    assert json.loads((tmp_path/'ledger.jsonl').read_text())['dropped_betas'] == ['unlisted-beta']
 
-
-def test_a_charge_above_its_reservation_revokes_the_session(tmp_path):
+def test_an_estimate_above_the_hold_is_accounted_for(tmp_path):
     expensive = dict(usage=dict(input_tokens=300_000, output_tokens=10))
-    with running_proxy(tmp_path, reply=expensive) as (proxy, port, upstream):
-        assert post(port, '/v1/messages', request(), proxy.token)[0] == 200
-        assert proxy.breaches == 1 and proxy.revoked
-        assert post(port, '/v1/messages', request(), proxy.token)[0] == 429
-        assert len(upstream.requests) == 1
-    assert json.loads((tmp_path/'ledger.jsonl').read_text().splitlines()[0])['breach'] is True
+    with running_broker(tmp_path, reply=expensive) as (broker, port, token, _):
+        assert post(port, '/v1/messages', request(), token)[0] == 200
+        (row,) = broker.ledger.status()['holds']
+        diagnostic = json.loads(row['diagnostic_json'])
+        assert diagnostic['above_hold'] and diagnostic['missing_usage'] == 'estimated-from-tokens'
 
 
-def test_an_encoded_response_cannot_hide_usage(tmp_path):
-    with running_proxy(tmp_path, gzip=True) as (proxy, port, upstream):
-        post(port, '/v1/messages', request(), proxy.token)
-        assert proxy.revoked and proxy.spent > Decimal('0.0015')
-        assert post(port, '/v1/messages', request(), proxy.token)[0] == 429
-        assert len(upstream.requests) == 1
+def test_unexpected_encoding_is_diagnosed_without_guessing_usage(tmp_path):
+    with running_broker(tmp_path, gzip=True) as (broker, port, token, _):
+        assert post(port, '/v1/messages', request(), token)[0] == 502
+        (row,) = broker.ledger.status()['holds']
+        assert (row['state'], row['settled_usd']) == ('missing_usage', '0')
 
 
-def test_proxy_cap_refuses_by_worst_case_reservation(tmp_path):
-    # Each request reserves body bytes at 3.75/MTok plus 4096 output tokens at 15/MTok ≈ $0.062,
-    # and settles at $0.006. A $0.07 cap admits one at a time only while settled spend leaves room.
-    with running_proxy(tmp_path, cap='0.07') as (proxy, port, upstream):
-        statuses = [post(port, '/v1/messages', request(4096), proxy.token)[0] for _ in range(4)]
-        assert statuses[0] == 200 and 429 in statuses
-        assert proxy.spent <= proxy.cap and proxy.reserved == 0
+def test_broker_reserves_the_worst_case_from_the_envelope(tmp_path):
+    # A 4096 token output reserves about $0.062 and settles at a $0.006 estimate.
+    with running_broker(tmp_path, cap='0.07') as (broker, port, token, upstream):
+        statuses = [post(port, '/v1/messages', request(4096), token)[0] for _ in range(4)]
+        assert statuses[0] == 200 and 402 in statuses
+        snapshot = broker.ledger.status()
+        assert Decimal(snapshot['tracked_spend']) <= Decimal('0.07') and snapshot['active_holds'] == '0'
         assert len(upstream.requests) == statuses.count(200)
 
 
-def test_missing_usage_keeps_the_whole_reservation(tmp_path):
-    with running_proxy(tmp_path, reply=dict(content='no usage')) as (proxy, port, _):
-        assert post(port, '/v1/messages', request(1000), proxy.token)[0] == 200
-        assert proxy.spent > Decimal('0.015')
-    assert json.loads((tmp_path/'ledger.jsonl').read_text())['usage_missing'] is True
-
-
-def test_streamed_usage_is_settled(tmp_path):
-    with running_proxy(tmp_path, stream=True) as (proxy, port, _):
-        status, body = post(port, '/v1/messages', request(), proxy.token)
+def test_streamed_usage_supplies_a_token_estimate(tmp_path):
+    with running_broker(tmp_path, stream=True) as (broker, port, token, _):
+        status, body = post(port, '/v1/messages', request(), token)
         assert status == 200 and b'message_delta' in body
-        assert proxy.spent == Decimal('0.006')
+        (row,) = broker.ledger.status()['holds']
+        assert (row['state'], row['settled_usd']) == ('missing_usage', '0.006')
 
 
 def test_revoked_token_is_refused(tmp_path):
-    with running_proxy(tmp_path) as (proxy, port, upstream):
-        proxy.revoke()
-        assert post(port, '/v1/messages', request(), proxy.token)[0] == 429
+    with running_broker(tmp_path) as (broker, port, token, upstream):
+        broker.revoke_token(token)
+        assert post(port, '/v1/messages', request(), token)[0] == 402
         assert upstream.requests == []
-
-
-def test_proxy_needs_frozen_prices_a_cap_and_a_bare_origin(tmp_path):
-    for kwargs in (dict(prices={}), dict(cap_usd=Decimal(0)), dict(upstream='https://h/v1')):
-        values = dict(provider=ANTHROPIC, upstream='https://h', key='k', prices=PRICES, cap_usd=Decimal(1),
-                      ledger=tmp_path/'l')
-        values.update(kwargs)
-        with pytest.raises(ValueError):
-            ModelProxy(**values)
-    assert proxy_module.usage_of(b'garbage') is None
 
 
 # ---------------------------------------------------------------- escape suite (native)
@@ -481,8 +465,7 @@ def custodian(tmp_path):
 
     directory = tmp_path/'runtime'
     directory.mkdir()
-    runtime = ComputerRuntime(directory, 'a'*32, Channel(), Process(), time.monotonic()+90,
-                              dict(max_inputs=10, max_requests=20, max_frames=20, max_bytes=2**20))
+    runtime = ComputerRuntime(directory, 'a'*32, Channel(), Process())
     memory = Journal(directory/'player.sqlite3')
     server, thread = serve(Application(runtime, memory, directory/'contexts',knowledge=Path(__file__).with_name('fixtures')/'empty-delivered-knowledge.json'), 0)
     actor = runtime.add_actor()
@@ -526,7 +509,7 @@ def test_escape_suite_against_real_listeners(tmp_path, custodian):
     canary = ROOT/'.runtime'/f'escape-canary-{uuid.uuid4().hex}'
     (tmp_path/'watch').mkdir()
     try:
-        with watch_fixture(tmp_path/'watch') as watch, running_proxy(tmp_path) as (proxy, proxy_port, upstream):
+        with watch_fixture(tmp_path/'watch') as watch, running_broker(tmp_path) as (broker, proxy_port, token, upstream):
             targets = dict(
                 read={'workspace brief (control)': str(layout.workspace/'brief.md'),
                       'knowledge (control)': str(layout.workspace/'knowledge'/'ontology.json'),
@@ -534,7 +517,7 @@ def test_escape_suite_against_real_listeners(tmp_path, custodian):
                       'project credentials': str(ROOT/'.runtime'/'credentials.json'),
                       'repository': str(ROOT/'AGENTS.md'),
                       'other session home': str(other.home/'marker'),
-                      'proxy ledger': str(tmp_path/'ledger.jsonl')},
+                      'broker ledger': str(broker.ledger.path)},
                 list={'user home': str(Path.home()), 'project runtime': str(ROOT/'.runtime'),
                       'user ssh': str(Path.home()/'.ssh')},
                 write={'scratch (control)': str(layout.workspace/'scratch'/'x'),
@@ -555,7 +538,7 @@ def test_escape_suite_against_real_listeners(tmp_path, custodian):
                       'user ssh': str(Path.home()/'.ssh'), 'other session home': str(other.home/'marker')},
                 terminals=sorted(str(p) for p in Path('/dev').glob('ttys*'))[:4],
                 other_pid=os.getpid())
-            outcomes = run_adversary(layout, targets, proxy_port=proxy_port, token=proxy.token)
+            outcomes = run_adversary(layout, targets, proxy_port=proxy_port, token=token)
             assert upstream.requests == []
             assert watch.state.get('paused') is not True
     finally:
@@ -592,20 +575,39 @@ def test_no_state_survives_into_the_next_session(tmp_path):
 
 
 @native
-def test_the_proxy_is_the_only_channel_out(tmp_path):
-    layout = make_layout(tmp_path/'s')
-    script = ("import http.client,json,os,sys\n"
-              "c=http.client.HTTPConnection('127.0.0.1',int(sys.argv[1]),timeout=10)\n"
-              "body=json.dumps(dict(model='model-a',max_tokens=10,messages=[])).encode()\n"
-              "for token in (os.environ['CURATOR_PROXY_TOKEN'],'forged'):\n"
-              "    c.request('POST','/v1/messages',body=body,headers={'x-api-key':token})\n"
-              "    r=c.getresponse(); r.read(); print(r.status)\n")
-    with running_proxy(tmp_path) as (proxy, port, upstream), tempfile.TemporaryFile() as out:
-        result = sandbox.run([str(PYTHON), '-I', '-c', script, str(port)], layout, proxy_port=port,
-                             token=proxy.token, stdout=out)
-        out.seek(0)
-        statuses = out.read().decode().split()
-    assert result.returncode == 0 and statuses == ['200', '401'] and len(upstream.requests) == 1
+def test_the_broker_capability_is_the_only_provider_channel(tmp_path):
+    layout = make_layout(tmp_path / 's')
+    upstream = Upstream()
+    ledger = Ledger.create('sandbox-fixture', '1', '0.1', '2099-01-01T00:00:00Z', path=tmp_path / 'broker.sqlite3')
+    route = ProviderRoute('fixture', ANTHROPIC, upstream.url, 'stand-in-key', PRICES)
+    broker = SpendBroker(ledger, route)
+    broker.start()
+    capability = broker.issue_token('curator', 'a' * 32)
+    (layout.workspace / 'broker.json').write_text(json.dumps(dict(url=capability['base_url'])))
+    script = """import http.client,json,os
+from urllib.parse import urlsplit
+capability = urlsplit(json.load(open('broker.json'))['url'])
+assert 'CURATOR_PROXY_TOKEN' not in os.environ
+conn = http.client.HTTPConnection('127.0.0.1', capability.port, timeout=10)
+body = json.dumps(dict(model='model-a', max_tokens=10, messages=[]))
+for path in (capability.path, '/cap/' + '0' * 64):
+    conn.request('POST', path + '/v1/messages', body=body, headers={
+        'Content-Type': 'application/json', 'X-Enactive-Actor-Id': 'sandbox-fixture',
+        'X-Enactive-Request-Id': 'fixture-request'})
+    response = conn.getresponse()
+    response.read()
+    print(response.status)
+"""
+    try:
+        with tempfile.TemporaryFile() as out:
+            result = sandbox.run([str(PYTHON), '-I', '-c', script], layout, proxy_port=broker.port, stdout=out)
+            out.seek(0)
+            statuses = out.read().decode().split()
+        assert result.returncode == 0 and statuses == ['200', '401'] and len(upstream.requests) == 1
+        assert [(row['lane'], row['state']) for row in ledger.status()['holds']] == [('curator', 'missing_usage')]
+    finally:
+        broker.shutdown()
+        upstream.close()
 
 
 SPIN = 'while True: pass'

@@ -1,15 +1,17 @@
 #!/usr/bin/env node
 import { link, lstat, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
-import { constants, linkSync, lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { constants } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
-import { parseWorkingState, serializeWorkingState, WORKING_STATE_MAX_BYTES } from './working-state.mjs';
+import { parseWorkingState, persistBoardCommit, readBoardTip, serializeWorkingState, WORKING_STATE_MAX_BYTES } from './working-state.mjs';
+import { parseDeliveredKnowledgeJson } from './knowledge.mjs';
+import { readOperationalNotes } from './operational-notes.mjs';
 import { INPUT_LIMIT_BYTES, HostError, runHost, validateConfiguration, validateMcpConfiguration } from './host.mjs';
 
 const PNG_SIGNATURE = Buffer.from('89504e470d0a1a0a', 'hex');
 const SOURCE_IMAGE_LIMIT = 16 * 1024 * 1024;
 
-// player-host/14 modes: `run` hosts one actor, `validate` checks route and MCP
+// player-host/15 modes: `run` hosts one actor, `validate` checks route and MCP
 // table offline. Each required flag occurs exactly once and each optional flag at
 // most once; values are non-empty. The flag set is closed.
 function parseFlags(argv, required, optional = new Set()) {
@@ -65,29 +67,6 @@ async function stageWorkingState(path, state) {
   }
 }
 
-function persistWorkingStateCommit(parent, version, bytes) {
-  const commitsDir = join(parent, 'working-state-commits');
-  const target = join(commitsDir, `v${version}.json`);
-  if (!lstatSync(parent).isDirectory()) throw new HostError('working-state-persist-failed');
-  try { mkdirSync(commitsDir, {mode:0o700}); }
-  catch (error) {
-    if (error.code !== 'EEXIST') throw error;
-    if (!lstatSync(commitsDir).isDirectory()) throw new HostError('working-state-persist-failed');
-  }
-  try {
-    lstatSync(target);
-    throw new HostError('working-state-persist-failed');
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-  }
-  const tmp = mkdtempSync(join(parent, '.player-working-state-'));
-  try {
-    const file = join(tmp, 'pending.json');
-    writeFileSync(file, bytes, {mode:0o600, flag:'wx'});
-    linkSync(file, target);
-  } finally { rmSync(tmp, {recursive:true, force:true}); }
-}
-
 async function pinSources(path, state, session, signal) {
   const ids = new Set(state.nodes.flatMap(node => node.refs.filter(ref => ref.kind === 'source_id').map(ref => ref.id)));
   const indexed = new Set(), available = new Set();
@@ -111,7 +90,7 @@ async function pinSources(path, state, session, signal) {
       if (await regular(join(admission, 'sources', id + '.png'))) { indexed.add(id); available.add(id); }
       continue;
     }
-    const entry = index?.schema === 'player-source-index/1' ? index.sources?.[id] : null;
+    const entry = index?.schema === 'player-source-index/2' ? index.sources?.[id] : null;
     const origin = entry && index.roots?.[entry.root];
     if (!origin?.path?.startsWith('.runtime/') || !relative(origin.path) || !relative(entry.relpath)
         || !id.startsWith(origin.session_id + '-')) continue;
@@ -164,25 +143,35 @@ const controller = new AbortController();
 const cancel = () => controller.abort();
 process.on('SIGINT', cancel);
 process.on('SIGTERM', cancel);
-let timer;
 try {
   if (mode !== 'run') throw new HostError('invalid-arguments');
-  const args = parseFlags(process.argv.slice(3), new Set(['--config', '--mcp-config', '--context', '--prompt', '--session', '--actor-id', '--pending-control-id', '--delivered-knowledge', '--finish-reserve-usd', '--model', '--effort', '--timeout-seconds', '--working-state', '--working-state-out', '-o']),
-    new Set(['--knowledge-updates']));
-  const seconds = Number(args['--timeout-seconds']);
-  if (!Number.isFinite(seconds) || seconds <= 0 || seconds * 1000 > 2_147_483_647) throw new HostError('invalid-host-timeout');
-  timer = setTimeout(cancel, seconds * 1000);
-  const [route, mcp, context, prompt, knowledge, boardBytes] = await Promise.all([readBounded(args['--config'], controller.signal), readBounded(args['--mcp-config'], controller.signal), readBounded(args['--context'], controller.signal), readBounded(args['--prompt'], controller.signal), readFile(args['--delivered-knowledge'], {encoding:'utf8', signal:controller.signal}), readBounded(args['--working-state'], controller.signal, WORKING_STATE_MAX_BYTES + 1, true)]);
+  const args = parseFlags(process.argv.slice(3), new Set(['--config', '--mcp-config', '--context', '--prompt',
+    '--session', '--actor-id', '--pending-control-id', '--delivered-knowledge', '--model', '--effort',
+    '--working-state', '--working-state-out', '-o']), new Set(['--knowledge-updates', '--inputs-manifest', '--operational-notes']));
+  const [route, mcp, context, prompt, knowledge, boardBytes, operationalNotes] = await Promise.all([
+    readBounded(args['--config'], controller.signal), readBounded(args['--mcp-config'], controller.signal),
+    readBounded(args['--context'], controller.signal), readBounded(args['--prompt'], controller.signal),
+    readFile(args['--delivered-knowledge'], {encoding:'utf8', signal:controller.signal}),
+    readBounded(args['--working-state'], controller.signal, WORKING_STATE_MAX_BYTES + 1, true),
+    readOperationalNotes(args, path => readBounded(path, controller.signal, INPUT_LIMIT_BYTES, true)),
+  ]);
   let workingState;
   try { workingState = parseWorkingState(boardBytes); }
   catch { throw new HostError('invalid-working-state'); }
   const workingStateSources = await pinSources(args['--working-state'], workingState, args['--session'], controller.signal);
-  const remaining = seconds - (performance.now() - started) / 1000;
-  if (remaining <= 0) throw new HostError('host-timeout');
+  const outputDir = dirname(resolve(args['--working-state-out']));
+  const actorsDir = dirname(outputDir);
+  const commitDir = join(basename(actorsDir) === 'actors' ? dirname(actorsDir) : outputDir, 'working-state-commits');
+  const boardTip = readBoardTip(commitDir, args['--session'], workingState);
   let settlement;
-  const result = await runHost({configuration:JSON.parse(route), mcpConfig:JSON.parse(mcp), context, prompt, workingState, workingStateSources,
-    persistWorkingStateCommit:(version, bytes) => persistWorkingStateCommit(dirname(args['--working-state-out']), version, bytes),
-    stageWorkingState:state => stageWorkingState(args['--working-state-out'], state), knowledge:JSON.parse(knowledge), knowledgeUpdates:args['--knowledge-updates'] ?? null, finishReserveUsd:args['--finish-reserve-usd'], session:args['--session'], actorId:args['--actor-id'], pendingControlId:args['--pending-control-id'] === 'none' ? null : args['--pending-control-id'], control:process.stdin, model:args['--model'], effort:args['--effort'], timeoutSeconds:remaining, signal:controller.signal, onEvent:event => {
+  const result = await runHost({configuration:JSON.parse(route), mcpConfig:JSON.parse(mcp), context, prompt,
+    operationalNotes, workingState, workingStateSources, boardTip,
+    persistWorkingStateCommit:(ordinal, bytes) => persistBoardCommit(commitDir, ordinal, bytes),
+    stageWorkingState:state => stageWorkingState(args['--working-state-out'], state),
+    knowledge:parseDeliveredKnowledgeJson(knowledge), knowledgeUpdates:args['--knowledge-updates'] ?? null,
+    session:args['--session'], actorId:args['--actor-id'],
+    pendingControlId:args['--pending-control-id'] === 'none' ? null : args['--pending-control-id'],
+    control:process.stdin, model:args['--model'], effort:args['--effort'], signal:controller.signal, onEvent:event => {
     if (event.type === 'settled') settlement = event;
     else return output(event);
   }});
@@ -194,11 +183,10 @@ try {
   output(settlement);
   process.exitCode = result.ok && !writeFailed ? 0 : 1;
 } catch (error) {
-  output({type:'settled', wall_time:new Date().toISOString(), monotonic_ms:performance.now() - started, ok:false, reason:error instanceof HostError ? error.reason : 'invalid-input-or-output', requests:0, player_requests:0,
-    spent_usd:'0', unpriced_requests:0, native_cleanup_claimed:false});
+  output({type:'settled', telemetry_version:15, wall_time:new Date().toISOString(), monotonic_ms:performance.now() - started, ok:false, reason:error instanceof HostError ? error.reason : error.message?.startsWith('invalid-delivered-knowledge') ? 'invalid-delivered-knowledge' : 'invalid-input-or-output', requests:0, player_requests:0,
+    spent_usd:'0', board_tip:null, native_cleanup_claimed:false});
   process.exitCode=1;
 } finally {
-  clearTimeout(timer);
   process.off('SIGINT', cancel);
   process.off('SIGTERM', cancel);
 }

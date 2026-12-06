@@ -63,3 +63,35 @@ class ComputerProtocolTests(unittest.TestCase):
             source(dict(value, read_wall=2))
         with self.assertRaises(ControlError):
             source(dict(value, source_id='c' * 32 + '-1'))
+
+    def test_current_schema_names_actor_ordinals_and_native_ids(self):
+        from harness.computer import protocol
+
+        self.assertEqual(
+            (protocol.SCHEMA, protocol.OPERATION_SCHEMA, protocol.START_SCHEMA,
+             protocol.READY_SCHEMA, protocol.STATUS_SCHEMA, protocol.SESSION_SCHEMA),
+            ('computer-request/4', 'computer-operation/2', 'computer-start/2',
+             'computer-ready/2', 'computer-status/3', 'computer-session/2'))
+        self.assertEqual(protocol.actor_id_ordinal('actor-1024'), 1024)
+        for actor in ('actor-0', 'actor-01', 'actor-+1', 'actor-1\n', 'actor-١', 1):
+            with self.subTest(actor=actor), self.assertRaises(ControlError):
+                protocol.actor_id_ordinal(actor)
+        for identity in ('a' * 31, 'a' * 33, 'A' * 32, 'a' * 32 + '\n', 1):
+            with self.subTest(identity=identity), self.assertRaises(ControlError):
+                protocol.validate_native_id(identity)
+        self.assertEqual(protocol.validate_native_id('f' * 32), 'f' * 32)
+
+    def test_storage_policy_is_closed_and_rejects_invalid_numbers(self):
+        from harness.computer import protocol
+
+        policy = protocol.validate_storage_policy(protocol.DEFAULT_STORAGE_POLICY)
+        self.assertEqual(policy, protocol.DEFAULT_STORAGE_POLICY)
+        self.assertIsNot(policy, protocol.DEFAULT_STORAGE_POLICY)
+        for invalid in (
+            dict(policy, extra=1), dict(policy, floor_bytes=-1), dict(policy, finish_bytes=0),
+            dict(policy, floor_bytes=False), dict(policy, finish_bytes=1.5),
+            dict(policy, recent_frame_seconds=float('inf')), dict(policy, recent_frame_seconds=float('nan')),
+            dict(policy, recent_frame_seconds=-1), dict(policy, pin_all_frames=1),
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ControlError):
+                protocol.validate_storage_policy(invalid)

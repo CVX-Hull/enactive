@@ -53,7 +53,7 @@ for (const [name, width, scheme, mobile] of CONFIGS) {
         }
         if (route === '#curator') {
           assert.equal(await page.$eval('#cur-wal', node => node.open), false);
-          assert.match(await flat(page, '#cur-runner'), /Stop reason flex-capacity-deferred Last read error SnapshotError: read timed out Consecutive Flex deferrals 3 Unexamined tail 20 steps as of the last read/);
+          assert.match(await flat(page, '#cur-runner'), /Rate breaker closed · 0 failures Hygiene idle · 2 windows pending Drain none requested/);
         }
         if (route === '#diagnostics/requests') {
           await S.until(page, () => document.querySelector('.working-state-diagnostics [data-board-event="working-state-reflection-diagnostic"]'));
@@ -97,7 +97,7 @@ for (const width of [1440, 1160]) {
       assert.equal(bar.clipped, false, 'no pill is cut off');
       assert.equal(await page.$eval('#runpick', s => getComputedStyle(s).whiteSpace), 'nowrap');
       assert.deepEqual(await page.$$eval('#runpick optgroup', g => g.map(x => x.label)), ['Lineage reflection-aid', 'Lineage ceiling-line']);
-      assert.match(await page.$eval('#pill-spend', n => n.title), /^Loop spend \$\d\.\d\d \(partial\)\. Player \+ reflection \$\d\.\d\d of a \$5\.00 limit\. Player \+ reflection: \$\d\.\d\d · Curator ingestion: \$0\.98 · Interleaved hygiene: \$0\.25 · Sleep consolidation: unavailable$/);
+      assert.match(await page.$eval('#pill-spend', n => n.title), /^Loop spend \$\d\.\d\d \(partial\)\. Player \+ reflection \$\d\.\d\d of a \$5\.00 limit\. Player \+ reflection: \$\d\.\d\d · Curator ingestion: \$0\.98 · Interleaved hygiene: \$0\.25$/);
       assert.match(await flat(page, '#pill-context'), /^35\.0k tok 5 cuts WAIT \d+s$/);
       assert.equal(await page.$eval('#wait-badge', n => getComputedStyle(n).animationName), 'pulse', 'a held wait pulses');
       assert.equal(await flat(page, '#pill-curator').then(t => t.replace(/^Head /, '')), 'v6 lag 20');
@@ -107,7 +107,7 @@ for (const width of [1440, 1160]) {
       const prompt = words => S.until(page, w => document.getElementById('pill-context').innerText.replace(/\s+/g, ' ').startsWith(w), words);
       await page.click('#feed-hold'); await prompt('32.8k tok p50 · 5 cuts');
       await page.click('#feed-hold'); await prompt('35.0k tok 5 cuts');
-      await page.click('#feed-back'); await prompt('32.8k tok p50 · 5 cuts');
+      await click(page, '#feed-back'); await prompt('32.8k tok p50 · 5 cuts');
       await page.click('#backlive'); await prompt('35.0k tok 5 cuts');
       await page.click('[data-nav="memory"]'); await prompt('35.0k tok 5 cuts');
       for (const [tab, name] of [['memory', 'Memory'], ['curator', 'Curator'], ['diagnostics', 'Diagnostics'], ['watch', 'Watch']]) {
@@ -373,7 +373,7 @@ test('a scrubbed frame shows the Board recorded at or before it, and a frame bef
       }
       if (pathname.endsWith('/working-state')) {
         return req.respond({status: 200, contentType: 'application/json', body: JSON.stringify({
-          schema: 'spectator-view/7', available: true, snapshots_omitted: 1, intermediate_commits_without_bytes: 0,
+          schema: 'spectator-view/8', available: true, snapshots_omitted: 1, intermediate_commits_without_bytes: 0,
           snapshots: [
             {source: 'commit', actor: actor2, actor_index: 2, sealed_at: 'cut', wall_time: 1793941100,
               schema: 'player-working-state/1', version: 3, cut_count: 2, situation: 'Earlier non-conflicting Board.',
@@ -441,7 +441,7 @@ test('a scrubbed frame shows the Board recorded at or before it, and a frame bef
     conflictOnlyPage.on('request', req => {
       if (new URL(req.url()).pathname.endsWith('/working-state')) {
         return req.respond({status: 200, contentType: 'application/json', body: JSON.stringify({
-          schema: 'spectator-view/7', available: true, snapshots_omitted: 0,
+          schema: 'spectator-view/8', available: true, snapshots_omitted: 0,
           intermediate_commits_without_bytes: 1,
           snapshots: [
             {source: 'commit', actor: actor2, actor_index: 2, sealed_at: 'cut', wall_time: 1793941480,
@@ -481,7 +481,7 @@ test('a scrubbed frame shows the Board recorded at or before it, and a frame bef
     zeroSnapshotsPage.on('request', req => {
       if (new URL(req.url()).pathname.endsWith('/working-state')) {
         return req.respond({status: 200, contentType: 'application/json', body: JSON.stringify({
-          schema: 'spectator-view/7', available: true, snapshots_omitted: 0,
+          schema: 'spectator-view/8', available: true, snapshots_omitted: 0,
           intermediate_commits_without_bytes: 1, snapshots: [],
           commits: {total: 1, shown: 0, omitted: 0, statuses: [
             {actor: actor2, actor_index: 2, version: 4, cause: 'cut', working_state_sha256: 'c'.repeat(64), wall_time: null, status: 'absent', included: false},
@@ -508,6 +508,45 @@ test('a scrubbed frame shows the Board recorded at or before it, and a frame bef
     assert.equal(await flat(zeroSnapshotsPage, '.board-select option[value="-1"]'), 'No snapshot for this focus');
     assert.deepEqual(zeroSnapshotsPage.problems, []);
   } finally { await zeroSnapshotsPage.close(); }
+});
+
+test('a scrubbed frame reads the Board from an earlier page when the newest page left the earlier actors out', {timeout: 45000}, async () => {
+  // Pass 4 R3 #9: the newest Board page shows only the newest actor, whose opening is untimed and who has no commit, so
+  // it omits no commit of its own; it states the earlier actors it left out. A scrubbed frame then reads the
+  // `before_wall` page, whose snapshots carry `wall_time`, and shows the commit recorded at or before it.
+  const page = await openPage(`${fx.url}#watch`);
+  const earlier = [];
+  try {
+    const board = (fields) => ({schema: 'player-working-state/1', cut_count: 0, nodes: [], tombstones: [], diff_from_previous: null,
+      sealed_at: null, commit: null, ...fields});
+    await page.setRequestInterception(true);
+    page.on('request', req => {
+      const url = new URL(req.url());
+      if (!url.pathname.endsWith('/working-state')) return req.continue();
+      const before = url.searchParams.get('before_wall');
+      if (before !== null) earlier.push(Number(before));
+      const sha = (before === null ? 'c' : 'd').repeat(64);
+      const snapshots = before === null
+        ? [board({source: 'actor-opening', actor: 'a3', actor_index: 3, wall_time: null, version: 7, situation: 'Newest actor opening.',
+          working_state_sha256: sha})]
+        : [board({source: 'commit', actor: 'a1', actor_index: 1, sealed_at: 'cut', wall_time: 1, version: 2, cut_count: 1,
+          situation: 'Earlier actor Board.', working_state_sha256: sha,
+          commit: {version: 2, cause: 'cut', digest: sha, verification: 'verified', wall_time: 1}})];
+      return req.respond({status: 200, contentType: 'application/json', body: JSON.stringify({
+        schema: 'spectator-view/8', available: true, snapshots, snapshots_omitted: 0, intermediate_commits_without_bytes: 0,
+        actors: before === null ? {total: 3, shown: 1, omitted: 2, previous: 2, next: null} : {total: 3, shown: 1, omitted: 0, previous: null, next: 1},
+        commits: {total: before === null ? 0 : 2, shown: before === null ? 0 : 1, omitted: 0, statuses: [], statuses_omitted: 0,
+          previous: null, next: null}})});
+    });
+    await page.reload();
+    await S.ready(page);
+    await scrub(page, 25);
+    await click(page, '#working-state-dock > .disclosure > summary');
+    await S.until(page, () => /Earlier actor Board\./.test(document.querySelector('.board-situation')?.innerText || ''));
+    assert.ok(earlier.length > 0, 'the earlier page was read');
+    assert.equal(await page.$eval('[data-board-source]', node => node.getAttribute('data-board-source')), 'commit');
+    assert.deepEqual(page.problems, []);
+  } finally { await page.close(); }
 });
 
 test('Strategic Board snapshots, reflection details and closed request context work on a phone', {timeout: 45000}, async () => {
@@ -757,7 +796,7 @@ test('a run without a trace is an honest blank in Memory and Curator, and its ba
   } finally { await page.close(); }
 });
 
-test('Curator identifies tier escalation and released reservations in the session drawer', {timeout: 30000}, async () => {
+test('Curator identifies tier escalation and recorded broker refusals in the session drawer', {timeout: 30000}, async () => {
   const page = await openPage(`${fx.url}#watch`, {width: 1440});
   try {
     await S.ready(page);
@@ -772,10 +811,6 @@ test('Curator identifies tier escalation and released reservations in the sessio
         escalation_reason: 'consecutive-flex-deferrals'});
       if (route.endsWith('/curator')) annotate(body.sessions.find(row => row.id === escalated));
       else if (body.session.id === escalated) annotate(body.session);
-      else if (body.session.id === deferred) {
-        const row = body.ledger.find(entry => entry.response_error?.code === 429);
-        Object.assign(row, {charged: '0', provider_refused: true});
-      }
       return request.respond({status: 200, contentType: 'application/json', body: JSON.stringify(body)});
     });
     await go(page, '#curator');
@@ -786,33 +821,49 @@ test('Curator identifies tier escalation and released reservations in the sessio
     await page.keyboard.press('Escape');
     await S.until(page, () => !document.querySelector('#cur-session-drawer'));
     await page.click(`[data-session="${deferred}"] button`);
-    await S.until(page, () => document.querySelector('#cur-ledger td'));
-    assert.match(await flat(page, '#cur-ledger'), /200 429 \/ rate_limit_exceeded \$0\.00 · released/);
+    await S.until(page, () => document.querySelector('#cur-broker p'));
+    assert.match(await flat(page, '#cur-broker'), /Broker refusals rate-breaker-open/);
+    assert.match(await flat(page, '#cur-session-drawer'), /Response errors 429 \/ rate_limit_exceeded/);
+    assert.equal(await page.$('#cur-ledger'), null, 'the retired proxy ledger is not shown');
     assert.deepEqual(page.problems, []);
   } finally { await page.close(); }
 });
+
+/** An attached `sleep-consolidation/2` projection (`spectator-view/8`), as the viewer serves one for its own session. */
+const SLEEP_V2 = {source_status: 'available', sleep_id: 'c'.repeat(32), disposition: 'published', reason: null,
+  wake_segment: {segment_id: 'e'.repeat(32), session: 'a'.repeat(32), op_seq_range: [1, 11], attempt_range: [1, 12]},
+  notes: {base_sha256: null, cursor_before: 0, published_sha256: '4'.repeat(64)}, pinned_inputs_sha256: '5'.repeat(64),
+  tokens: {wake_foreground_tokens: 1000, wake_usage_complete: true, sleep_tokens: 40, sleep_attempts: 2, sleep_retries: 1, sleep_rejections: 0,
+    sleep_usage_complete: true, rsi_tax_budget_tokens: 49, rsi_tax_limit_ratio: 0.05}, started_wall: 1, ended_wall: 2};
 
 test('Curator: operations, sessions with a detail drawer, honest limits and run-filtered verdicts', {timeout: 45000}, async () => {
   const page = await openPage(`${fx.url}#curator`, {width: 1440});
   try {
     await S.ready(page);
+    // The shared fixture server attaches its archived run's Sleep summary; serve it in the current `/2` projection.
+    await page.setRequestInterception(true);
+    page.on('request', async request => {
+      if (!/\/curator$/.test(new URL(request.url()).pathname)) return request.continue();
+      const body = await (await fetch(request.url())).json();
+      if (body.sleep_consolidation?.source_status === 'available') body.sleep_consolidation = SLEEP_V2;
+      request.respond({status: 200, contentType: 'application/json', body: JSON.stringify(body)});
+    });
     await S.until(page, () => document.querySelectorAll('#cur-sessions tbody tr').length === 5);
     assert.equal(await page.$eval('#app section[data-view]', n => n.getAttribute('aria-label')), 'Curator');
-    assert.match(await flat(page, '#cur-runner'), /Coverage & runner stopped for the rest of the admission curator-runner-status\/2 Cadence 20 \/ 60 steps Lag 20 operations Backlog 20 steps Latest version v7 → Memory Confirmed v6 → Memory/);
-    assert.match(await flat(page, '#cur-spend'), /\$1\.23 proxy-accounted · 4\/5 settled incomplete Ingestion \$0\.98 · 3 sessions Interleaved hygiene \$0\.25 · 2 sessions Hygiene share 20\.6% Tiers applied flex 4 · default 1 Flex 429 deferrals 1/);
-    assert.match(await flat(page, '#cur-limits'), /^Run cap \$5\.00 Session cap \$1\.00 Service tier flex Hygiene share cap 40%$/);
-    assert.match(await flat(page, '#cur-hygiene'), /2 passes 0 consecutive failures · 0 failed in all Enabled yes Host wall watch 7 m 00 s Pass cap \$0\.20/);
+    assert.match(await flat(page, '#cur-runner'), /Coverage & runner stopped for the rest of the admission curator-runner-status\/3 Examined 160 operations Unexamined 20 operations Latest version v7 → Memory Publications 7 Rate breaker closed · 0 failures/);
+    assert.match(await flat(page, '#cur-spend'), /\$1\.23 host-reported · 4\/5 settled incomplete Ingestion \$0\.98 · 3 sessions Interleaved hygiene \$0\.25 · 2 sessions Hygiene share 20\.6% Tiers applied flex 4 · default 1 Flex 429 deferrals 1/);
+    assert.equal(await page.$('#cur-limits'), null, 'the retired per-run and per-session caps are not shown');
+    assert.match(await flat(page, '#cur-hygiene'), /2 passes 0 consecutive failures · 0 failed in all State idle Last version 6 Windows pending 2 Rate breaker closed/);
     // The sessions table is above the fold.
     assert.ok(await page.$eval('#cur-sessions', n => n.getBoundingClientRect().top < innerHeight));
     const deferred = await flat(page, '[data-session="session-h-002-1"]');
     assert.match(deferred, /h-002-1 Hygiene text only 56 s \$0\.13 default 1 deferral 429 · 200 1 unchanged none flex-capacity-deferred \(failed\)/);
     await page.click('[data-session="session-h-002-1"] button.link');
-    await S.until(page, () => /^#curator\?run=[0-9a-f]+&csess=session-h-002-1$/.test(location.hash) && document.querySelector('#cur-ledger table'));
+    await S.until(page, () => /^#curator\?run=[0-9a-f]+&csess=session-h-002-1$/.test(location.hash) && document.querySelector('#cur-broker'));
     const drawer = await flat(page, '#cur-session-drawer');
-    for (const pattern of [/Tokens prompt 36,000/, /Tool calls Calls 14 Failed 1/, /knowledge query 6/, /Sandbox Stopped flex-capacity-deferred/, /HTTP 429 · 200/, /Pending reservation \$0\.00/])
+    for (const pattern of [/Tokens prompt 36,000/, /Tool calls Calls 14 Failed 1/, /knowledge query 6/, /Sandbox Stopped flex-capacity-deferred/, /HTTP 429 · 200/,
+      /Broker refusals rate-breaker-open/, /Response errors 429 \/ rate_limit_exceeded/])
       assert.match(drawer, pattern);
-    assert.match(await flat(page, '#cur-ledger'), /200 429 \/ rate_limit_exceeded/);
-    assert.match(await flat(page, '#cur-ledger'), /6 rows, 2 not shown\./);
     assert.ok(await page.evaluate(() => document.getElementById('cur-session-drawer').getBoundingClientRect().top >= document.querySelector('header.ctl').getBoundingClientRect().bottom), 'below the bar');
     await page.keyboard.press('Escape');
     await S.until(page, () => /^#curator(\?run=[0-9a-f]+)?$/.test(location.hash) && !document.getElementById('cur-session-drawer'));
@@ -823,22 +874,19 @@ test('Curator: operations, sessions with a detail drawer, honest limits and run-
     assert.match(await flat(page, '#cur-gates'), /Drafts Filtered to this run's sessions \(1 of 5 lineage total\)/);
     assert.equal(await page.$eval('#cur-gates a[href="#runs/archive"]', a => a.textContent), 'All runs → Archive');
     await page.click('#cur-wal > summary');
-    await S.until(page, () => document.querySelector('#cur-wal dl'));
-    assert.match(await flat(page, '#cur-wal'), /Hold 12 ms Transaction 34 ms Staging 210 ms/);
-    assert.ok(await page.$eval('.snapshot-timings', dl => [...dl.querySelectorAll('dt')].every(dt =>
-      dt.nextElementSibling.getBoundingClientRect().left - dt.getBoundingClientRect().left < 150)));
+    await S.until(page, () => document.querySelector('#cur-wal .runnerbox'));
+    assert.equal(await page.$('.snapshot-timings'), null, 'the retired snapshot timings are not shown');
     await click(page, '.runnerbox > summary');
-    assert.match(await flat(page, '[data-runner-facts]'), /Stop reason flex-capacity-deferred Last read error SnapshotError: read timed out Consecutive Flex deferrals 3 Unexamined tail 20 steps as of the last read/);
+    assert.match(await flat(page, '[data-runner-facts]'), /Covered prefix ends at actor-1 · operation 160 \(op-160\) of 180 settled Examined operations 160 Unconfirmed operations 0 Unexamined operations 20 Latest version v7 · 7 publications Baseline published no Rate breaker closed · 0 failures Hygiene idle · 2 windows pending Drain none requested/);
     await page.click('#cur-sleep > summary');
     await S.until(page, () => document.getElementById('cur-sleep-none'));
-    // A recorded status may omit limits: none are shown, and the Sleep consolidation receipt of that run is.
+    // A recorded run shows its own ended status, and the Sleep consolidation receipt of that run.
     await S.pick(page, 'ceil08');
-    await S.until(page, () => document.getElementById('cur-limits-none'));
-    assert.match(await text(page, '#cur-limits-none'), /^No configured limits recorded \(curator-runner-status\/2\)\.$/);
+    await S.until(page, () => /ended/.test(document.getElementById('cur-runner')?.innerText || ''));
     assert.equal(await page.$('#cur-limits'), null);
-    assert.match(await flat(page, '#cur-hygiene'), /consecutive failures not recorded/);
+    assert.match(await flat(page, '#cur-hygiene'), /State disabled Last version none Windows pending 0 Rate breaker closed/);
     await page.click('#cur-sleep > summary');
-    await S.until(page, () => /Disposition published .*Wake error-token density incomplete · a: missing_actor_trace · trigger 5\.00% not fired/.test(document.getElementById('cur-sleep')?.innerText.replace(/\s+/g, ' ') || ''));
+    await S.until(page, () => /Disposition published Wake segment operations 1–11 · attempts 1–12 Operational notes none → 444444444444… · cursor 0 .*Sleep tokens 40 · 2 attempts · 1 retry · 0 rejections RSI Tax budget 49 tokens of a 5\.00% limit/.test(document.getElementById('cur-sleep')?.innerText.replace(/\s+/g, ' ') || ''));
     assert.equal(await flat(page, '#cur-hygiene-share'), '0 / 2 recorded sessions');
     assert.match(await flat(page, '#cur-gates > summary'), /1 verdict in session summaries · 1 draft created in sessions/);
     if (!(await page.$eval('#cur-gates', d => d.open))) await page.click('#cur-gates > summary');
@@ -850,12 +898,11 @@ test('Curator: operations, sessions with a detail drawer, honest limits and run-
     await page.keyboard.press('Escape');
     await S.until(page, () => !document.querySelector('#cur-session-drawer'));
     await page.click('[data-session="fixture:002-166-205-0123abcd"] button');
-    await S.until(page, () => document.querySelector('#cur-proxy dd')?.innerText.includes('HTTP 200'));
+    await S.until(page, () => document.querySelector('#cur-broker'));
     assert.match(await flat(page, '[data-session="fixture:002-166-205-0123abcd"]'), /summary missing/, 'a stopped run without summary.json is not labelled window pending');
     assert.doesNotMatch(await flat(page, '[data-session="fixture:002-166-205-0123abcd"]'), /window pending/);
-    assert.match(await flat(page, '#cur-session-drawer'), /Kind Window Window summary missing.*Proxy HTTP responses 8 × HTTP 200.*Pending reservation \$0\.00/);
-    assert.match(await flat(page, '#cur-ledger'), /fixture\/curator-model 200 — \$0\.01 flex not recorded/);
-    assert.doesNotMatch(await flat(page, '#cur-session-drawer'), /0E-8|pending_reserved_usd|Proxy none/);
+    assert.match(await flat(page, '#cur-session-drawer'), /Kind Window Window summary missing.*Cost — Settled no.*No broker refusal recorded/);
+    assert.doesNotMatch(await flat(page, '#cur-session-drawer'), /0E-8|Proxy|ledger/i);
     assert.deepEqual(page.problems, []);
   } finally { await page.close(); }
 });
@@ -870,7 +917,7 @@ test('Diagnostics: four cards, honest spend parts, the context chart, costliest 
     const spend = await flat(page, '#kpi-spend');
     assert.match(spend, /^Loop spend \$\d\.\d\d player \+ reflection \+ curator partial recorded host trace host open curator incomplete unpriced Player \+ reflection subtotal provider-reported \$\d\.\d\d of \$5\.00/);
     assert.match(spend, /Player priced subtotal \$\d\.\d\d Reflection priced subtotal \$0\.02 Unpriced or in flight 0 player · 1 reflection/);
-    assert.match(spend, /Curator ingestion proxy-accounted \$0\.98 Interleaved hygiene proxy-accounted \$0\.25 Curator total \$1\.23 · 4\/5 settled Sleep consolidation proxy-accounted recorded outside admission Configured-rate estimate \$3\.98/);
+    assert.match(spend, /Curator ingestion host-reported \$0\.98 Interleaved hygiene host-reported \$0\.25 Curator total \$1\.23 · 4\/5 settled Sleep consolidation not itemized no summary attached Configured-rate estimate \$3\.98/);
     assert.doesNotMatch(spend, /recall|\$0\.00/i, 'no recall row on a run that made no recall request, and no silent zero');
     assert.match(await page.$eval('#kpi-spend [data-exact]', n => n.dataset.exact), /^\d\.\d{4}$/, 'the exact provider text is kept');
     assert.match(await flat(page, '#kpi-context'), /32\.8k tok p50 prompt · max 49\.9k · latest 35\.0k .*Player cache hit share 93\.1% Reflection cache hit share 75\.0% Applied cuts 5 · 4 covered · 1 uncovered · 1 rescue Held back 2 Coverage waits 2 · longest \d+ s · peak 63\.2k tok · 1 holding now Tail notices 2 Knowledge deliveries 11 · head v6/);
@@ -926,7 +973,7 @@ test('Diagnostics: four cards, honest spend parts, the context chart, costliest 
       assert.ok(tools[tool], `${tool} has a label`);
     await S.pick(page, 'aidA2');
     await S.until(page, () => /no host trace for this run/.test(document.getElementById('kpi-context')?.innerText || ''));
-    assert.match(await flat(page, '#kpi-spend'), /— no provider-reported cost.*Player provider-reported Unavailable.*no session recorded.*recorded outside admission/i);
+    assert.match(await flat(page, '#kpi-spend'), /— no provider-reported cost.*Player provider-reported Unavailable.*no session recorded.*no summary attached/i);
     assert.doesNotMatch(await text(page, '#kpi-spend'), /Spend reserve/);
     assert.match(await text(page, '#kpi-routing'), /answering endpoint not recorded/);
     assert.deepEqual(page.problems, []);
@@ -937,12 +984,12 @@ test('Diagnostics: each part of the spend keeps its basis, and a combined figure
   const page = await openPage(`${fx.url}#diagnostics`, {width: 1440});
   const closedPlayer = {reported_cost_usd: '3.6427473', spent_usd: '3.6427473', spend_complete: true, reflection_requests: 0,
     unpriced_requests: 0, unpriced_player_requests: 0, unpriced_reflection_requests: 0};
-  const closedCurator = {sessions_total: 2, sessions_settled: 2, sessions_unsettled: 0, spent_usd: '1.5', unsettled_requests: 0, spend_complete: true,
+  const closedCurator = {sessions_total: 2, sessions_settled: 2, sessions_unsettled: 0, spent_usd: '1.5', spend_complete: true,
     ingestion_usd: '1.2', hygiene_usd: '0.3', hygiene_share: 0.2, ingestion_sessions: 1, hygiene_sessions: 1, applied_tiers: {flex: 2}, deferrals: 0};
-  const groomed = {source_status: 'available', sleep_id: 'sleep-a', disposition: 'published', reason: null,
-    spend: {authorization_id: 'auth-1', reservation_key: 'res-1', lane: 'sleep', settlement_state: 'settled', spent_usd: '0.36140535', spend_complete: true}};
-  const absent = {source_status: 'not_configured', sleep_id: null, disposition: null, reason: null, wake_range: null, provenance: null, tokens: null,
-    wake_error_density: null, spend: null};
+  // A `sleep-consolidation/2` summary states no amount: Sleep charges the shared envelope and is never a part of this figure.
+  const groomed = SLEEP_V2;
+  const absent = {source_status: 'not_configured', sleep_id: null, disposition: null, reason: null, wake_segment: null, notes: null,
+    pinned_inputs_sha256: null, tokens: null, started_wall: null, ended_wall: null};
   let player, curator, sleep;
   try {
     await S.ready(page);
@@ -959,17 +1006,16 @@ test('Diagnostics: each part of the spend keeps its basis, and a combined figure
       await S.until(page, ({big, partial, pattern}) => document.querySelector('#kpi-spend .big').textContent === big && !!document.getElementById('spend-partial') === partial
         && new RegExp(pattern, 'i').test(document.getElementById('kpi-spend').innerText.replace(/\s+/g, ' ')), want);
     };
-    await shows(closedPlayer, closedCurator, groomed, '$5.50', false, 'player \\+ curator \\+ sleep consolidation .*Curator ingestion proxy-accounted \\$1\\.20 Interleaved hygiene proxy-accounted \\$0\\.30 .*Sleep consolidation proxy-accounted \\$0\\.36 · published · settled');
-    await shows(closedPlayer, closedCurator, absent, '$5.14', true, 'Sleep consolidation proxy-accounted recorded outside admission');
-    await shows(closedPlayer, closedCurator, {...absent, source_status: 'other_run'}, '$5.14', true, 'recorded outside admission');
-    await shows(closedPlayer, closedCurator, {...absent, source_status: 'malformed'}, '$5.14', true, 'receipt unreadable');
-    await shows(closedPlayer, closedCurator, {...groomed, spend: {...groomed.spend, spent_usd: null, spend_complete: false, settlement_state: 'unsettled'}, disposition: 'failed'}, '$5.14', true, 'unavailable · failed · unsettled');
-    await shows(closedPlayer, closedCurator, {...groomed, spend: {...groomed.spend, spend_complete: false, settlement_state: 'pending'}}, '$5.50', true, '\\$0\\.36 · published · pending · unsettled · authorization auth-1 · envelope res-1');
-    await shows(closedPlayer, {...closedCurator, spent_usd: null, ingestion_usd: null, hygiene_usd: null, spend_complete: false, sessions_settled: 0}, groomed, '$4.00', true, 'Curator ingestion proxy-accounted Unavailable .*Curator total Unavailable · 0/2 settled');
-    await shows(closedPlayer, {...closedCurator, hygiene_usd: null, hygiene_sessions: 0}, groomed, '$5.50', false, 'Interleaved hygiene proxy-accounted none · no hygiene pass');
-    await shows(closedPlayer, null, groomed, '$4.00', true, 'Curator ingestion proxy-accounted no session recorded');
-    await shows({...closedPlayer, spend_complete: false, unpriced_requests: 1, unpriced_player_requests: 1}, closedCurator, groomed, '$5.50', true, 'player open .*Player subtotal provider-reported \\$3\\.64 .*Unpriced or in flight 1 player');
-    await shows({...closedPlayer, reported_cost_usd: null}, closedCurator, groomed, '—', true, 'no combined figure .*Player provider-reported Unavailable .*\\$1\\.50 .*\\$0\\.36');
+    await shows(closedPlayer, closedCurator, groomed, '$5.14', false, 'player \\+ curator .*Curator ingestion host-reported \\$1\\.20 Interleaved hygiene host-reported \\$0\\.30 .*Sleep consolidation not itemized published · 40 tokens · charged to the shared envelope');
+    await shows(closedPlayer, closedCurator, absent, '$5.14', false, 'Sleep consolidation not itemized no summary attached');
+    await shows(closedPlayer, closedCurator, {...absent, source_status: 'other_run'}, '$5.14', false, 'no summary attached');
+    await shows(closedPlayer, closedCurator, {...absent, source_status: 'malformed'}, '$5.14', false, 'summary unreadable');
+    await shows(closedPlayer, closedCurator, {...groomed, sleep_id: null, tokens: null, disposition: 'rejected', reason: 'claim_paused_terminal'}, '$5.14', false, 'Sleep consolidation not itemized rejected · charged to the shared envelope');
+    await shows(closedPlayer, {...closedCurator, spent_usd: null, ingestion_usd: null, hygiene_usd: null, spend_complete: false, sessions_settled: 0}, groomed, '$3.64', true, 'Curator ingestion host-reported Unavailable .*Curator total Unavailable · 0/2 settled');
+    await shows(closedPlayer, {...closedCurator, hygiene_usd: null, hygiene_sessions: 0}, groomed, '$5.14', false, 'Interleaved hygiene host-reported none · no hygiene pass');
+    await shows(closedPlayer, null, groomed, '$3.64', true, 'Curator ingestion host-reported no session recorded');
+    await shows({...closedPlayer, spend_complete: false, unpriced_requests: 1, unpriced_player_requests: 1}, closedCurator, groomed, '$5.14', true, 'player open .*Player subtotal provider-reported \\$3\\.64 .*Unpriced or in flight 1 player');
+    await shows({...closedPlayer, reported_cost_usd: null}, closedCurator, groomed, '—', true, 'no combined figure .*Player provider-reported Unavailable .*\\$1\\.50');
     assert.doesNotMatch(await text(page, '#kpi-spend'), /\$0\.00/);
     // The bar shows an unavailable curator figure as that, never as nothing spent.
     await shows(closedPlayer, {...closedCurator, spent_usd: null, spend_complete: false}, absent, '$3.64', true, 'Unavailable');
@@ -1299,7 +1345,7 @@ test('recorded reader refreshes actors and public reports while staying on the p
       let body;
       if (!url.searchParams.get('actor')) {
         emptySeen ||= phase === 0;
-        body = {schema: 'spectator-view/7', actors: phase ? fixture.actors : [], actors_omitted: 0, actor: null, request_id: null};
+        body = {schema: 'spectator-view/8', actors: phase ? fixture.actors : [], actors_omitted: 0, actor: null, request_id: null};
       } else {
         body = structuredClone(fixture);
         if (phase === 2) { body.hints[0].text = 'A later public hint'; body.requests.push('request-2'); }
@@ -1333,7 +1379,7 @@ test('All runs Archive opens configured draft manifests and gate results with th
   const gate = {index: 0, operation_id: 'b'.repeat(32), operation: 'submission', status: 'published', base_version: 'v1',
     restored_from: null, version: 'v2', submission: markup, session: 'session-3', from_drafts: [archived.id],
     from_drafts_omitted: 1, diagnostics: []};
-  const schema = 'spectator-view/7';
+  const schema = 'spectator-view/8';
   const sources = {schema, items: [{label: 'fixture'}], total: 1, next: null, limit: 500};
   let digest = 'a'.repeat(64);
   const pages = [];
@@ -1434,8 +1480,8 @@ test('curator results select and show escaped recorded detail on a phone', {time
     await page.setRequestInterception(true);
     page.on('request', request => {
       const url = new URL(request.url());
-      const body = url.pathname.endsWith('/curator-sources/result-sources') ? {schema: 'spectator-view/7', items: [{label: 'fixture'}], total: 1, next: null, limit: 500}
-        : url.pathname.endsWith('/curator-sources/results') ? {schema: 'spectator-view/7', source: 'fixture', source_status: 'available', snapshot: {sha256: digest, bytes: 123}, items: [row], total: 1, next: null, limit: 25} : null;
+      const body = url.pathname.endsWith('/curator-sources/result-sources') ? {schema: 'spectator-view/8', items: [{label: 'fixture'}], total: 1, next: null, limit: 500}
+        : url.pathname.endsWith('/curator-sources/results') ? {schema: 'spectator-view/8', source: 'fixture', source_status: 'available', snapshot: {sha256: digest, bytes: 123}, items: [row], total: 1, next: null, limit: 25} : null;
       if (body) request.respond({status: 200, contentType: 'application/json', body: JSON.stringify(body)});
       else request.continue();
     });
@@ -1460,20 +1506,12 @@ test('curator results select and show escaped recorded detail on a phone', {time
 
 test('curator runner status shows a present, a missing and a partly written file as such', {timeout: 60000}, async () => {
   const page = await openPage(`${fx.url}#watch`, {width: 390, height: 900, mobile: true});
-  const place = (step, ordinal) => ({actor: 'actor-a', step, operation: `op-${step}`, ordinal});
-  const walls = {began: 1700000000, ended: 1700000001};
-  const stamp = {session: 'run', actor: 'actor-a', last_step: 25};
-  const unknownRow = Object.fromEntries(['label', 'window', 'session_id', 'outcome', 'advanced', 'started_wall', 'ended_wall'].map(k => [k, 'unknown']));
-  const status = {session: 'run', state: 'polling', updated_wall: 1700000002, stop_reason: null, look_error: null, status_schema: 'curator-runner-status/2',
-    settings: {trigger_steps: 20, ceiling_steps: 60, poll_seconds: 5, watch_seconds: 600}, snapshot: 'unknown', limits: null,
-    position: {...place(30, 30), read_wall: walls}, as_of: {...place(30, 30), read_wall: walls}, after_last_read: 'unknown',
-    current: null, covered_prefix: {end: place(25, 25), restore: {version: 'v3', restored_from: 'v0', counted_through: 'v2'}},
-    lag: 'unknown', stamp_distance: 'unknown', backlog: 5,
-    last_confirmed: {version: 'v1', label: 'actor-a-1-25-x', window: {session: 'run', actor: 'actor-a', first: 1, last: 25}, coverage: stamp, baseline: false},
-    latest_version: {version: 'v3', coverage: null, baseline: false}, failures: {sessions: 0, snapshots: 0, hygiene: 0, flex_deferrals: 0}, unconfirmed: 0,
-    examined: {items: [{label: 'actor-a-1-25-x', window: {session: 'run', actor: 'actor-a', first: 1, last: 25}, session_id: 's',
-      outcome: 'accepted', advanced: true, started_wall: 1699999990, ended_wall: 1e20}, unknownRow], total: 2, omitted: 0},
-    unexamined: {items: null, total: null, omitted: null}};
+  const op = seq => ({actor_id: 'actor-a', op_seq: seq, operation: `op-${seq}`});
+  const status = {session: 'run', state: 'polling', updated_wall: 1700000002, status_schema: 'curator-runner-status/3',
+    covered_prefix: {settled_through: 30, end: op(25), restore: {seq: 3, wall: 1700000001, target_version: 3}},
+    examined_ops: 25, unconfirmed_ops: 'unknown', unexamined_ops: 5, latest_version: 3, publication_count: 3, baseline_published: false,
+    drain: {state: 'draining', target_settled_through: 30, target_last_operation: op(30), deadline_wall: 1700000100, examined_ops: 25, confirmed_covered_ops: 20},
+    hygiene: {state: 'waiting', last_version: null, pending_count: 1}, rate_breaker: {state: 'half_open', failures: 1, open_until_wall: null}};
   let state = 'available';
   const asked = [];
   try {
@@ -1491,24 +1529,21 @@ test('curator runner status shows a present, a missing and a partly written file
     await go(page, '#curator');
     await S.until(page, () => /Coverage & runner/.test(document.getElementById('cur-runner')?.innerText || '') && /polling/.test(document.getElementById('cur-runner').innerText));
     assert.ok(asked.every(p => p === `/api/view/run/${S.SESSIONS.ceil09}/curator`), 'the selected run\'s own curator is asked for');
-    assert.match(await flat(page, '#cur-runner'), /Lag unknown operations Backlog 5 steps Latest version v3 → Memory Confirmed v1 → Memory/);
-    assert.match(await text(page, '#cur-limits-none'), /No configured limits recorded/);
+    assert.match(await flat(page, '#cur-runner'), /Examined 25 operations Unexamined 5 operations Latest version v3 → Memory Publications 3 Rate breaker half_open · 1 failures/);
+    assert.equal(await page.$('#cur-limits-none'), null);
     await page.click('#cur-wal > summary');
     await S.until(page, () => document.querySelector('#cur-wal .runnerbox'));
     await page.$eval('#cur-wal .runnerbox', d => { d.open = true; });
     await S.until(page, () => document.querySelector('[data-runner-facts]'));
     const facts = await page.$$eval('[data-runner-facts] dt', dts => Object.fromEntries(dts.map(dt => [dt.textContent, dt.nextElementSibling.textContent])));
-    assert.match(facts['Play has reached'], /actor actor-a · step 30 · operation op-30 · finished operation 30/);
-    assert.match(facts['As of'], /2023-11-14T22:13:21Z/);
-    assert.equal(facts['After the last read'], 'unknown');
-    assert.match(facts['Covered prefix ends at'], /step 25 .*· unknown past the restore of v3 to v0 \(versions counted through v2\)/);
-    assert.equal(facts['Lag (finished operations after the covered prefix)'], 'unknown');
-    assert.equal(facts["Backlog (finished steps beyond the curator's cursor)"], '5');
-    assert.equal(facts['Last confirmed version'], 'v1 · stamp: session run · actor actor-a · last step 25 · baseline: no');
-    assert.equal(facts['Latest version seen'], 'v3 · stamp: no stamp · baseline: no');
-    const table = await page.$eval('#cur-wal table.data', n => n.innerText);
-    assert.match(table, /actor actor-a · steps 1–25\s+accepted\s+yes\s+2023-11-14T22:13:10Z\s+unknown/);
-    assert.match(table, /unknown\s+unknown\s+unknown\s+unknown\s+unknown/);
+    assert.match(facts['Covered prefix ends at'], /actor-a · operation 25 \(op-25\) of 30 settled · restore 3 to v3 at 2023-11-14T22:13:21Z/);
+    assert.equal(facts['Examined operations'], '25');
+    assert.equal(facts['Unconfirmed operations'], 'unknown');
+    assert.equal(facts['Unexamined operations'], '5');
+    assert.equal(facts['Latest version'], 'v3 · 3 publications');
+    assert.equal(facts['Baseline published'], 'no');
+    assert.equal(facts['Drain'], 'draining · target 30 settled · 20 confirmed covered of 25 examined');
+    assert.equal(facts['Rate breaker'], 'half_open · 1 failures');
     assert.equal(await S.overflow(page), 0);
     await S.shot(page, 'curator-runner-status-phone');
     // The card stays mounted; each later poll alone must clear the figures.
@@ -1518,7 +1553,7 @@ test('curator runner status shows a present, a missing and a partly written file
       await S.until(page, t => document.querySelector('#cur-runner [data-runner-status]')?.textContent.includes(t), words, 15000);
       assert.equal(await page.$eval('#cur-runner', n => n.dataset.kept), 'yes', 'the card was not remounted');
       assert.equal(await page.$('[data-runner-facts]'), null, `${next} shows no figures`);
-      assert.doesNotMatch(await text(page, '#cur-runner'), /\bLag\b|Backlog|Latest version|Cadence/);
+      assert.doesNotMatch(await text(page, '#cur-runner'), /Unexamined|Latest version|Publications|Examined/);
       await S.shot(page, `curator-runner-status-${next}`);
     }
     assert.deepEqual(page.problems, []);
@@ -1539,14 +1574,14 @@ test('curator paging and refresh keep empty, changed and failed sources distinct
       let body, status = 200;
       if (url.pathname.endsWith('/curator-sources/result-sources')) {
         const later = url.searchParams.get('after') === '500';
-        body = {schema: 'spectator-view/7', items: (later ? ['last'] : labels).map(label => ({label})), total: 501, next: later ? null : 500, limit: 500};
+        body = {schema: 'spectator-view/8', items: (later ? ['last'] : labels).map(label => ({label})), total: 501, next: later ? null : 500, limit: 500};
       } else if (url.pathname.endsWith('/curator-sources/results')) {
         const source = url.searchParams.get('source'), old = url.searchParams.get('snapshot');
         if (source === 'failed' && fail) { failedRequests++; status = 503; body = {viewer: 'unavailable'}; }
-        else if (old && old !== digest) { status = 409; body = {schema: 'spectator-view/7', error: 'source_changed'}; }
+        else if (old && old !== digest) { status = 409; body = {schema: 'spectator-view/8', error: 'source_changed'}; }
         else {
           const state = ['empty', 'missing', 'malformed'].includes(source) ? source : 'available';
-          body = {schema: 'spectator-view/7', source, source_status: state, snapshot: ['missing'].includes(source) ? null : {sha256: digest, bytes: 123},
+          body = {schema: 'spectator-view/8', source, source_status: state, snapshot: ['missing'].includes(source) ? null : {sha256: digest, bytes: 123},
             items: state === 'available' ? [row] : [], total: state === 'available' ? 1 : 0, next: null, limit: 25};
         }
       }
@@ -1609,10 +1644,10 @@ test('curator session selects a receipt and resets detail when its snapshot chan
     await page.setRequestInterception(true);
     page.on('request', request => {
       const url = new URL(request.url());
-      if (url.pathname.endsWith('/curator-sources/session-sources')) return request.respond({status: 200, contentType: 'application/json', body: JSON.stringify({schema: 'spectator-view/7', items: [{label: 'receipt'}], total: 1, next: null, limit: 500})});
+      if (url.pathname.endsWith('/curator-sources/session-sources')) return request.respond({status: 200, contentType: 'application/json', body: JSON.stringify({schema: 'spectator-view/8', items: [{label: 'receipt'}], total: 1, next: null, limit: 500})});
       if (url.pathname.endsWith('/curator-sources/session')) {
-        if (changed && url.searchParams.has('snapshot')) return request.respond({status: 409, contentType: 'application/json', body: JSON.stringify({schema: 'spectator-view/7', error: 'source_changed'})});
-        return request.respond({status: 200, contentType: 'application/json', body: JSON.stringify({schema: 'spectator-view/7', source: 'receipt', source_status: 'available', snapshot: {sha256: digest, bytes: 20}, header: {id: 's1', inputs: {session_kind: 'admission'}, pinned: {}, budgets: {cap_usd: '2'}, lifecycle: {state: 'sealed'}, resources: {}, published_after: 'v1'}, drafts: null, items: [row], total: 1, next: null, limit: 25})});
+        if (changed && url.searchParams.has('snapshot')) return request.respond({status: 409, contentType: 'application/json', body: JSON.stringify({schema: 'spectator-view/8', error: 'source_changed'})});
+        return request.respond({status: 200, contentType: 'application/json', body: JSON.stringify({schema: 'spectator-view/8', source: 'receipt', source_status: 'available', snapshot: {sha256: digest, bytes: 20}, header: {id: 's1', inputs: {session_kind: 'admission'}, pinned: {}, budgets: {cap_usd: '2'}, lifecycle: {state: 'sealed'}, resources: {}, published_after: 'v1'}, drafts: null, items: [row], total: 1, next: null, limit: 25})});
       }
       request.continue();
     });
@@ -1682,6 +1717,224 @@ test('Watch Fit mode never crops a 960x640 canvas, keeps stage badge off canvas,
     await page.keyboard.press('Escape');
     await S.until(page, () => document.querySelector('details.src-details')?.open === false);
     assert.equal(await S.overflow(page), 0);
+    assert.deepEqual(page.problems, []);
+  } finally { await page.close(); }
+});
+
+test('A poll that starts while a jump is pending never joins its tail page to the jumped window (#1191)', {timeout: 60000}, async () => {
+  // Pass 4 R2 #7: the jump's page is held until a poll has started its tail read from the old window; the jump lands
+  // first and the tail page second. The tail page belongs to the window the poll started from, so it is dropped.
+  let total = 3000, holdJump = null, holdTail = null, releaseJump, releaseTail;
+  const page = await openPage(`${fx.url}#watch`, {width: 1440});
+  try {
+    await S.ready(page);
+    const session = await page.evaluate(async () => (await import('/app/data.js')).store.runId);
+    const step = seq => ({seq, decision: seq, wall: 1793940000 + seq, kind: 'input', mode: 'in_play', game_time: null, source_id: null,
+      frame_changed: null, dollars: 0, keys: ['key:j'], frame_availability: null});
+    await page.setRequestInterception(true);
+    page.on('request', async request => {
+      const url = new URL(request.url());
+      if (!url.pathname.startsWith(`/api/view/run/${session}/`)) return request.continue();
+      const tail = url.pathname.slice(`/api/view/run/${session}/`.length), q = url.searchParams;
+      if (tail === 'summary') {
+        const body = await (await fetch(request.url())).json();
+        return request.respond({status: 200, contentType: 'application/json', body: JSON.stringify({...body, latest_step_seq: total})});
+      }
+      if (tail !== 'steps') return request.continue();
+      const limit = Number(q.get('limit') || 100);
+      let first, last;
+      if (q.get('before')) { last = Math.min(total, Number(q.get('before')) - 1); first = Math.max(1, last - limit + 1); }
+      else { first = Number(q.get('after') || 0) + 1; last = Math.min(total, first + limit - 1); }
+      if (holdJump && !q.get('before') && first < 1000) await holdJump;          // the jump's page
+      if (holdTail && !q.get('before') && first > 3000) await holdTail;          // a poll's tail read from the old window
+      const items = [];
+      for (let seq = first; seq <= last; seq++) items.push(step(seq));
+      return request.respond({status: 200, contentType: 'application/json', body: JSON.stringify({schema: 'spectator-view/8', items, limit,
+        next: last < total && items.length ? last : null, previous: first > 1 && items.length ? first : null,
+        first_seq: 1, last_seq: total, total, amended_through: 0})});
+    });
+    await page.evaluate(async () => { const d = await import('/app/data.js'); d.set({steps: [], stepsExtent: null}); });
+    await S.until(page, async () => { const {store} = await import('/app/data.js'); return store.steps.at(-1)?.seq === 3000; });
+    holdJump = new Promise(resolve => { releaseJump = resolve; });
+    holdTail = new Promise(resolve => { releaseTail = resolve; });
+    total = 3100;
+    await page.evaluate(async () => { (await import('/app/data.js')).setCursorSeq(60); });
+    // Wait until a poll has asked for the tail of the old window, then let the jump land before the tail page.
+    await S.until(page, async () => (await import('/app/data.js')).store.cursor === 60);
+    await new Promise(resolve => setTimeout(resolve, 2500));
+    releaseJump();
+    await S.until(page, async () => { const {store} = await import('/app/data.js'); return store.steps[0]?.seq <= 60 && store.steps.at(-1)?.seq >= 60; });
+    releaseTail();
+    holdJump = holdTail = null;
+    await new Promise(resolve => setTimeout(resolve, 2500));
+    const seqs = await page.evaluate(async () => (await import('/app/data.js')).store.steps.map(s => s.seq));
+    assert.ok(seqs.includes(60) && seqs.every((seq, i) => i === 0 || seq === seqs[i - 1] + 1), `a contiguous window around 60: ${seqs.slice(0, 3)}…${seqs.slice(-3)}`);
+    assert.ok(seqs.at(-1) < 3000, `no tail page joined: ${seqs.at(-1)}`);
+    assert.deepEqual(page.problems, []);
+  } finally { await page.close(); }
+});
+
+test('Watch holds a bounded step window of a long run, pages across its edges, and shows an evicted frame as evicted (#1191)', {timeout: 60000}, async () => {
+  // A run of TOTAL steps (more than the window), served by sequence with the `spectator-view/8` step page: `after` or
+  // `before`, the run's extent and `amended_through`. A frame evicted after its step loaded arrives as an amendment.
+  const TOTAL = 9000, png = fs.readFileSync(path.join(__dirname, 'fixtures/spectator/frame.png'));
+  let total = TOTAL, amended = 0, evictedSeq = null;
+  const served = [], frames = [];
+  const page = await openPage(`${fx.url}#watch`, {width: 1440});
+  try {
+    await S.ready(page);
+    const session = await page.evaluate(async () => (await import('/app/data.js')).store.runId);
+    const step = seq => ({seq, decision: seq, wall: 1793940000 + seq, kind: 'input', mode: 'in_play', game_time: null, source_id: `${session}-${seq}`,
+      frame_changed: true, dollars: 0, keys: ['key:j'], frame_availability: seq === evictedSeq ? 'evicted' : 'retained'});
+    await page.setRequestInterception(true);
+    page.on('request', async request => {
+      const url = new URL(request.url());
+      if (!url.pathname.startsWith(`/api/view/run/${session}/`)) return request.continue();
+      const tail = url.pathname.slice(`/api/view/run/${session}/`.length), q = url.searchParams;
+      const reply = body => request.respond({status: 200, contentType: 'application/json', body: JSON.stringify({schema: 'spectator-view/8', ...body})});
+      if (tail === 'summary') {
+        const body = await (await fetch(request.url())).json();
+        return request.respond({status: 200, contentType: 'application/json', body: JSON.stringify({...body, latest_step_seq: total, started_wall: 1793940001})});
+      }
+      if (tail === 'steps') {
+        const limit = Number(q.get('limit') || 100);
+        let first, last;
+        if (q.get('before')) { last = Math.min(total, Number(q.get('before')) - 1); first = Math.max(1, last - limit + 1); }
+        else { first = Number(q.get('after') || 0) + 1; last = Math.min(total, first + limit - 1); }
+        served.push([q.get('before') ? 'before' : 'after', first, last]);
+        const items = [];
+        for (let seq = first; seq <= last; seq++) items.push(step(seq));
+        return reply({items, limit, next: last < total && items.length ? last : null, previous: first > 1 && items.length ? first : null,
+          first_seq: 1, last_seq: total, total, amended_through: amended});
+      }
+      if (tail.startsWith('frame-amendments')) {
+        const after = Number(q.get('after') || 0);
+        return reply({items: amended > after ? [{amended, seq: evictedSeq, source_id: `${session}-${evictedSeq}`, frame_availability: 'evicted'}] : [],
+          limit: 500, amended_through: amended, next: null});
+      }
+      const frame = /^frame\/(.+)$/.exec(tail);
+      if (frame) {
+        frames.push(decodeURIComponent(frame[1]));
+        return request.respond({status: 200, contentType: 'image/png', body: png});
+      }
+      return request.continue();
+    });
+    const data = () => page.evaluate(async () => {
+      const {store} = await import('/app/data.js');
+      return {length: store.steps.length, first: store.steps[0]?.seq, last: store.steps.at(-1)?.seq, extent: store.stepsExtent, cursor: store.cursor};
+    });
+    // A new selection reads the newest page only: never the whole history.
+    await page.evaluate(async () => { const d = await import('/app/data.js'); d.set({steps: [], stepsExtent: null}); });
+    await S.until(page, async () => { const {store} = await import('/app/data.js'); return store.steps.at(-1)?.seq === 9000; });
+    let held = await data();
+    assert.ok(held.length <= 2000 && held.last === TOTAL && held.extent.total === TOTAL, JSON.stringify(held));
+    assert.ok(!served.some(([kind, first]) => kind === 'after' && first === 1), 'the first page is never step 1 of a long run');
+    // The run grows by far more than the window while followed: the window keeps the newest 2,000 steps.
+    total = TOTAL + 3500;
+    await S.until(page, async () => { const {store} = await import('/app/data.js'); return store.steps.at(-1)?.seq === 12500; }, null, 20000);
+    held = await data();
+    assert.equal(held.length, 2000);
+    assert.equal(held.first, 12500 - 1999);
+    // A jump into history reads the page around the step, and the window stays bounded.
+    await scrub(page, 5000);
+    await S.until(page, async () => { const {store} = await import('/app/data.js'); return store.steps[0]?.seq <= 5000 && store.steps.at(-1)?.seq >= 5000; });
+    held = await data();
+    assert.ok(held.length <= 2000 && held.cursor === 5000 && held.first > 1 && held.last < 12500, JSON.stringify(held));
+    assert.match(await flat(page, '#tl-position'), /of 12,500$/);
+    // Stepping back past the window's first step reads the page before it.
+    await scrub(page, held.first);
+    await S.until(page, first => new RegExp(`Step ${first}(?!\\d)`).test(document.getElementById("playinfo")?.innerText || ""), held.first);
+    assert.equal(await page.$eval('#feed-back', b => b.disabled), false, 'the first step of the window is not the run\'s first');
+    await click(page, '#feed-back');
+    await S.until(page, first => new RegExp(`Step ${first - 1}(?!\\d)`).test(document.getElementById("playinfo")?.innerText || ""), held.first);
+    const back = await data();
+    assert.ok(back.first < held.first && back.length <= 2000 && back.cursor === held.first - 1, JSON.stringify(back));
+    // The run kept growing meanwhile; a window in history stays where it is.
+    assert.ok(back.last < 12500);
+    // A frame on screen that is evicted after its step loaded is shown as evicted, and is never requested again.
+    await scrub(page, 60);
+    await S.until(page, () => /step 60 /.test(document.getElementById('feed-meta')?.innerText || ''));
+    const before = frames.length;
+    evictedSeq = 60; amended = 1;
+    await S.until(page, () => document.getElementById('feed-unavailable')?.dataset.availability === 'evicted', null, 15000);
+    assert.match(await flat(page, '#feed-evicted'), /^Frame evicted: step 60's pixels were reclaimed/);
+    assert.equal(await page.$('#feed-retained'), null, 'an evicted frame is not a failed decode');
+    assert.equal(await page.$eval('#feed', c => c.hidden), true, 'no other frame is shown in its place');
+    await scrub(page, 61);
+    await S.until(page, () => /step 61 /.test(document.getElementById('feed-meta')?.innerText || ''));
+    await scrub(page, 60);
+    await S.until(page, () => document.getElementById('feed-unavailable')?.dataset.availability === 'evicted');
+    assert.ok(!frames.slice(before).includes(`${session}-60`), 'the evicted frame was not requested after its amendment');
+    assert.deepEqual(page.problems, []);
+  } finally { await page.close(); }
+});
+
+for (const finalized of [false, true]) test(finalized
+  ? 'A delayed jump refetches its page after finalization resets the amendment watermark (#1191)'
+  : 'A delayed jump page read before an applied eviction never shows that frame as retained again (#1191)', {timeout: 60000}, async () => {
+  // Hold a navigation page with step 60's retained frame until a poll applies its eviction. In the finalized case
+  // the new record already has the eviction in the step page and has no live amendments to return.
+  const png = fs.readFileSync(path.join(__dirname, 'fixtures/spectator/frame.png'));
+  const total = 3000;
+  let amended = 0, evictedSeq = null, holdJump = null, releaseJump, jumpReads = 0;
+  const page = await openPage(`${fx.url}#watch`, {width: 1440});
+  try {
+    await S.ready(page);
+    const session = await page.evaluate(async () => (await import('/app/data.js')).store.runId);
+    const step = seq => ({seq, decision: seq, wall: 1793940000 + seq, kind: 'input', mode: 'in_play', game_time: null, source_id: `${session}-${seq}`,
+      frame_changed: true, dollars: 0, keys: ['key:j'], frame_availability: seq === evictedSeq ? 'evicted' : 'retained'});
+    await page.setRequestInterception(true);
+    page.on('request', async request => {
+      const url = new URL(request.url());
+      if (!url.pathname.startsWith(`/api/view/run/${session}/`)) return request.continue();
+      const tail = url.pathname.slice(`/api/view/run/${session}/`.length), q = url.searchParams;
+      const reply = body => request.respond({status: 200, contentType: 'application/json', body: JSON.stringify({schema: 'spectator-view/8', ...body})});
+      if (tail === 'summary') {
+        const body = await (await fetch(request.url())).json();
+        return request.respond({status: 200, contentType: 'application/json', body: JSON.stringify({...body, latest_step_seq: total, started_wall: 1793940001})});
+      }
+      if (tail === 'steps') {
+        const limit = Number(q.get('limit') || 100);
+        let first, last;
+        if (q.get('before')) { last = Math.min(total, Number(q.get('before')) - 1); first = Math.max(1, last - limit + 1); }
+        else { first = Number(q.get('after') || 0) + 1; last = Math.min(total, first + limit - 1); }
+        const items = [];
+        for (let seq = first; seq <= last; seq++) items.push(step(seq));
+        const body = {items, limit, next: last < total && items.length ? last : null, previous: first > 1 && items.length ? first : null,
+          first_seq: 1, last_seq: total, total, amended_through: amended};        // read now, answered later when held
+        if (!q.get('before') && first < 1000 && limit === 500) {
+          jumpReads++;
+          if (holdJump) await holdJump;
+        }
+        return reply(body);
+      }
+      if (tail.startsWith('frame-amendments')) {
+        const after = Number(q.get('after') || 0);
+        return reply({items: amended > after ? [{amended, seq: evictedSeq, source_id: `${session}-${evictedSeq}`, frame_availability: 'evicted'}] : [],
+          limit: 500, amended_through: amended, next: null});
+      }
+      if (/^frame\//.test(tail)) return request.respond({status: 200, contentType: 'image/png', body: png});
+      return request.continue();
+    });
+    await page.evaluate(async () => { const d = await import('/app/data.js'); d.set({steps: [], stepsExtent: null}); });
+    await S.until(page, async () => { const {store} = await import('/app/data.js'); return store.steps.at(-1)?.seq === 3000; });
+    holdJump = new Promise(resolve => { releaseJump = resolve; });
+    await page.evaluate(async () => { (await import('/app/data.js')).setCursorSeq(60); });
+    for (let wait = 0; !jumpReads && wait < 100; wait++) await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(jumpReads, 1, 'the jump page was read before the eviction');
+    evictedSeq = 60; amended = 1;
+    await S.until(page, async () => (await import('/app/data.js')).store.amendedThrough === 1, null, 15000);
+    if (finalized) amended = 0;
+    releaseJump();
+    holdJump = null;
+    await S.until(page, async () => { const {store} = await import('/app/data.js'); return store.steps[0]?.seq <= 60 && store.steps.at(-1)?.seq >= 60; });
+    const availability = () => page.evaluate(async () => (await import('/app/data.js')).store.steps.find(s => s.seq === 60)?.frame_availability);
+    assert.equal(await availability(), 'evicted');
+    assert.equal(jumpReads, finalized ? 2 : 1);
+    assert.equal(await page.evaluate(async () => (await import('/app/data.js')).store.amendedThrough), finalized ? 0 : 1);
+    await S.until(page, () => document.getElementById('feed-unavailable')?.dataset.availability === 'evicted', null, 15000);
+    await new Promise(resolve => setTimeout(resolve, 2500));         // later polls keep it evicted
+    assert.equal(await availability(), 'evicted');
     assert.deepEqual(page.problems, []);
   } finally { await page.close(); }
 });

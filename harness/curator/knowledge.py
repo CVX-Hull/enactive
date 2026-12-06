@@ -19,7 +19,7 @@ from typing import BinaryIO
 
 from harness.jsonio import strict_loads
 
-SCHEMA = 'curator-knowledge/6'
+SCHEMA = 'curator-knowledge/7'
 BRANCH = 'main'
 IDENTITY = ('-c', 'user.name=enactive-gate', '-c', 'user.email=gate@localhost',
             '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', '-c', 'core.hooksPath=/dev/null')

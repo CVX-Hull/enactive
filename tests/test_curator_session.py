@@ -21,8 +21,8 @@ from harness.curator import sandbox
 from harness.curator.knowledge import Repository
 from harness.curator.session import SessionConfig, SessionError, run_session
 from harness.curator.window import Window
-from tests.curator_trace import SESSION_ID, frame_id, make_long_session, record_package
-from tests.test_trace_projection import make_session
+from tests.test_curator_gate import current_contracts  # noqa: F401  (the autouse fixture applies the current contracts)
+from tests.test_trace_projection import SESSION_ID, frame_id, make_long_session, make_session, record_package
 
 PYTHON = Path(os.path.realpath(sys.executable))
 PYTHON_ROOT = Path(sys.base_prefix).resolve()
@@ -37,9 +37,9 @@ frame = sorted(k[7:-4] for k in manifest['files'] if k.startswith('frames/'))[0]
 version = open('brief.md').read().split('`')[1]
 cite = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] != '-' else frame
 os.makedirs('submissions/s1')
-json.dump(dict(schema='curator-submission/4', base_version=version, summary='first fact',
+json.dump(dict(schema='curator-submission/5', base_version=version, summary='first fact',
                from_drafts=[d for d in os.listdir('drafts')],
-               changes=[dict(op='add_fact', fact=dict(schema='curator-fact/7', record='fact', id='f1',
+               changes=[dict(op='add_fact', fact=dict(schema='curator-fact/8', record='fact', id='f1',
                                                       statement_kind='observation', tags=['container'],
                                                       text='the cupboard holds bottles',
                                                       scope={}, links=[], citations=[cite],
@@ -77,6 +77,7 @@ def test_a_scripted_session_submits_a_fact_and_leaves_a_draft(tmp_path, world):
     repo, trace = world
     record = run_session(repo, trace, host(tmp_path, 'both', SUBMIT + DRAFT))
     assert record['manifest']['lifecycle']['state'] == 'sealed'
+    assert set(record['manifest']['budgets']) == {'wall_seconds', 'memory_bytes', 'disk_bytes'}
     assert [v['status'] for v in record['verdicts']] == ['published'] and record['published_after'] == 'v1'
     assert [f['text'] for f in repo.facts('v1')] == ['the cupboard holds bottles']
     assert record['drafts']['created'] == ['plan']
@@ -89,12 +90,13 @@ def test_a_scripted_session_submits_a_fact_and_leaves_a_draft(tmp_path, world):
 def test_a_scripted_session_publishes_verified_world_provenance(tmp_path, world):
     repo, traces = world
     trace, = traces
-    labels = dict(world='pond', lineage='survivor', admission=1)
-    record_package(trace, labels=labels)
+    labels = dict(world='pond', lineage='survivor')
+    record_package(trace, labels=labels, parent='4' * 64)
     record = run_session(repo, traces, host(tmp_path, 'world', SUBMIT.replace("scope={}", "scope={}, binds=['world']")))
     assert [v['status'] for v in record['verdicts']] == ['published'], record
     assert repo.facts()[0]['scope'] == dict(game='testgame', world='pond')
-    assert repo.provenance()['sessions'] == {SESSION_ID: dict(name=trace.name, context={}, **labels)}
+    assert repo.provenance()['sessions'] == {SESSION_ID: dict(name=trace.name, context={}, parent_checkpoint_sha256='4' * 64,
+                                                              session_ordinal=1, **labels)}
 
 
 def test_out_of_window_citations_are_rejected_and_reported_in_the_next_brief(tmp_path, world):
@@ -327,7 +329,7 @@ def test_a_failure_before_the_host_runs_is_sealed_as_aborted(tmp_path, world):
 @pytest.mark.parametrize('version', [9, 14])
 def test_live_curator_refuses_obsolete_campaign_evidence_before_starting_host(tmp_path, world, version):
     repo, traces = world
-    record_package(traces[0], schema=f'campaign-run/{version}', labels=dict(world='pond', lineage=None, admission=None))
+    record_package(traces[0], schema=f'campaign-run/{version}', labels=dict(world='pond', lineage=None))
     record = run_session(repo, traces, host(tmp_path, 'would-publish', SUBMIT))
     lifecycle = record['manifest']['lifecycle']
     assert lifecycle['state'] == 'aborted'
@@ -403,7 +405,7 @@ manifest = json.load(open('trace/manifest.json'))
 print('WINDOW', json.dumps(manifest.get('window')))
 print('FRAMES', json.dumps(sorted(os.listdir('trace/frames'))))
 print('ACTORS', json.dumps(sorted(os.listdir('trace/s1'))))
-print('STEPS', json.dumps([json.loads(l)['seq'] for l in open('trace/s1/001/steps.jsonl')]))
+print('STEPS', json.dumps([json.loads(l)['seq'] for l in open('trace/s1/actor-1/steps.jsonl')]))
 '''
 
 
@@ -418,32 +420,32 @@ def _log(repo, record) -> str:
 
 def test_a_window_session_is_given_only_its_steps_and_frames_and_the_brief_says_so(tmp_path, long_world):
     repo, trace = long_world
-    window = Window('s1', '001', 4, 6)
+    window = Window('s1', 'actor-1', 4, 6)
     record = run_session(repo, trace, host(tmp_path, 'show', SHOW_TRACE), window=window)
     log = _log(repo, record)
     assert record['manifest']['lifecycle']['state'] == 'sealed', record['manifest']['lifecycle']
-    assert 'STEPS [4, 5, 6]' in log and 'ACTORS ["001"]' in log
-    assert json.loads(log.split('FRAMES ')[1].splitlines()[0]) == [f'{frame_id(1, n)}.png' for n in (4, 5, 6)]
+    assert 'STEPS [4, 5, 6]' in log and 'ACTORS ["actor-1"]' in log
+    assert json.loads(log.split('FRAMES ')[1].splitlines()[0]) == [f'{frame_id(n)}.png' for n in (4, 5, 6)]
     assert json.loads(log.split('WINDOW ')[1].splitlines()[0])['last'] == 6
     brief = (repo.state/'sessions'/record['manifest']['id']/'brief.md').read_text()
-    assert 'steps 4 to 6 of 12 of actor `001`' in brief
+    assert 'steps 4 to 6 of 12 of actor `actor-1`' in brief
     assert record['manifest']['inputs']['window'] == window.record() and record['manifest']['inputs']['window_frames'] == 3
 
 
 def test_a_window_session_cannot_cite_a_frame_outside_its_range_and_publishes_its_coverage(tmp_path, long_world):
     repo, trace = long_world
-    window = Window('s1', '001', 4, 6)
-    outside = run_session(repo, trace, host(tmp_path, 'outside', SUBMIT, frame_id(1, 3)), window=window)
+    window = Window('s1', 'actor-1', 4, 6)
+    outside = run_session(repo, trace, host(tmp_path, 'outside', SUBMIT, frame_id(3)), window=window)
     verdict = outside['verdicts'][0]
     assert verdict['status'] == 'rejected' and repo.published() == 'v0'
-    assert any(f'citation {frame_id(1, 3)!r} is outside the trace window' in d for d in verdict['diagnostics'])
-    other_actor = run_session(repo, trace, host(tmp_path, 'other', SUBMIT, frame_id(2, 5)), window=window)
+    assert any(f'citation {frame_id(3)!r} is outside the trace window' in d for d in verdict['diagnostics'])
+    other_actor = run_session(repo, trace, host(tmp_path, 'other', SUBMIT, frame_id(17)), window=window)
     assert other_actor['verdicts'][0]['status'] == 'rejected'
     inside = run_session(repo, trace, host(tmp_path, 'inside', SUBMIT), window=window)
     assert inside['verdicts'][0]['status'] == 'published' and repo.published() == 'v1'
     assert json.loads(subprocess.run(['git', 'show', 'v1:coverage.json'], cwd=repo.path, capture_output=True,
                                      text=True, check=True).stdout) == dict(
-        schema='curator-coverage/2', session='s1', actor='001', last_step=6)
+        schema='curator-coverage/2', session='s1', actor='actor-1', last_step=6)
     assert inside['manifest']['inputs']['coverage']['last_step'] == 6
 
 
@@ -461,14 +463,14 @@ def test_a_whole_admission_session_is_the_full_window_and_stamps_no_actor(tmp_pa
 def test_a_window_that_does_not_fit_its_trace_aborts_the_session_before_the_host_runs(tmp_path, long_world, monkeypatch):
     repo, trace = long_world
     monkeypatch.setattr(sandbox, 'run', lambda *a, **k: pytest.fail('the host must not start'))
-    record = run_session(repo, trace, host(tmp_path, 'idle', IDLE), window=Window('s1', '001', 13, 20))
+    record = run_session(repo, trace, host(tmp_path, 'idle', IDLE), window=Window('s1', 'actor-1', 13, 20))
     life = record['manifest']['lifecycle']
     assert life['state'] == 'aborted' and any('starts at 13' in e for e in life['errors'])
 
 
 def test_citations_accumulate_across_windows_of_one_admission(tmp_path, long_world):
     repo, trace = long_world
-    first = run_session(repo, trace, host(tmp_path, 'first', SUBMIT), window=Window('s1', '001', 1, 2))
+    first = run_session(repo, trace, host(tmp_path, 'first', SUBMIT), window=Window('s1', 'actor-1', 1, 2))
     assert first['verdicts'][0]['status'] == 'published', first
     # The next window proposes a distinct fact using the same tag.
     second_code = SUBMIT + '''
@@ -477,9 +479,9 @@ data = json.load(open(p))
 data['changes'][0]['fact']['id'] = 'f2'
 json.dump(data, open(p, 'w'))
 '''
-    second = run_session(repo, trace, host(tmp_path, 'second', second_code), window=Window('s1', '001', 3, 4))
+    second = run_session(repo, trace, host(tmp_path, 'second', second_code), window=Window('s1', 'actor-1', 3, 4))
     assert second['verdicts'][0]['status'] == 'published', second
-    assert repo.provenance()['last_admission']['citations'] == [frame_id(1, 1), frame_id(1, 3)]
+    assert repo.provenance()['last_admission']['citations'] == [frame_id(1), frame_id(3)]
     assert repo.provenance()['last_admission']['coverage']['last_step'] == 4
 
 
@@ -504,10 +506,10 @@ def test_provider_error_seals_only_the_longest_validated_prefix(tmp_path, world,
         for i in range(1, 4):
             directory = workspace/'submissions'/f'{i:02}'
             directory.mkdir()
-            fact = dict(schema='curator-fact/7', record='fact', id=f'f{i}', statement_kind='observation',
+            fact = dict(schema='curator-fact/8', record='fact', id=f'f{i}', statement_kind='observation',
                         tags=[], scope={}, links=[], citations=[frame], text='Observed.')
             (directory/'submission.json').write_text(json.dumps(dict(
-                schema='curator-submission/4', base_version=f'v{i - 1}', summary='valid prefix',
+                schema='curator-submission/5', base_version=f'v{i - 1}', summary='valid prefix',
                 changes=[dict(op='add_fact', fact=fact)])))
         for identifier in ('02', '01'):
             result = validate(workspace, identifier)

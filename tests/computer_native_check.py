@@ -52,9 +52,14 @@ class Peer:
         self.buffer = bytearray()
         self.results = []
         self.target = None
+        self.id_counter = 0
+
+    def allocate_id(self):
+        self.id_counter += 1
+        return f'{self.id_counter:032x}'
 
     def request_packet(self, kind, value=None, *, identity=None, continue_seconds=None, expire_seconds=4):
-        identity = identity or uuid.uuid4().hex
+        identity = self.allocate_id() if identity is None else identity
         expires = int((time.time() + expire_seconds) * 1000)
         continuation = expires if continue_seconds is None else int((time.time() + continue_seconds) * 1000)
         value = dict(schema=protocol.SCHEMA, id=identity, session=self.session, kind=kind,
@@ -355,19 +360,19 @@ def stall_checks(options):
         assert after['disposition'] == 'delivered', after
         assert not any(r['type'] == 768 and r.get('key') == 97 for r in records(case / 'events.jsonl'))
         (case / 'check.json').write_text(json.dumps(dict(stale=value, after=after), indent=2) + '\n')
-    for name, change, error in (('refuse-request-2', dict(schema='computer-request/2'), 'Invalid native request'),
+    for name, change, error in (('refuse-request-3', dict(schema='computer-request/3'), 'Invalid native request'),
                                 ('refuse-continuation', None, 'fifteen-second')):
         case = options.output / name
         with fixture(options, case, lifetime=3000) as (peer, child):
             # Unsupported versions and bounds refuse: protocol fault, permanent Pause, no event.
             peer.observe()
-            identity = uuid.uuid4().hex
+            identity = peer.allocate_id()
             value = dict(schema=protocol.SCHEMA, id=identity, session=peer.session, kind='input',
                          expires_ms=int(time.time() * 1000) + 4000, continue_ms=int(time.time() * 1000) + 20000,
                          input=key('RIGHT'))
             if change:
                 value.update(change)
-                del value['continue_ms']
+                value['continue_ms'] = value['expires_ms']
             peer.channel.sendall(protocol.encode_packet('request', value))
             while not peer.target or not peer.target['paused']:
                 peer.packet()
@@ -489,18 +494,26 @@ def channel_checks(options):
         before = max((r.get('heartbeat', 0) for r in records(case / 'events.jsonl')), default=0)
         wait_for(lambda: max((r.get('heartbeat', 0) for r in records(case / 'events.jsonl')), default=0) > before)
         assert child.poll() is None, 'Fixture ended before peer-close loop witness'
-    case = options.output / 'duplicate'
-    with fixture(options, case, lifetime=2500) as (peer, child):
-        peer.observe()
-        original = peer.request('input', key('a'))
-        peer.collect(original)
-        peer.request('input', key('RIGHT'), identity=original)
-        while not peer.target or not peer.target['paused']:
-            peer.packet()
-        assert 'Duplicate' in peer.target['error']
-        time.sleep(.2)
-        assert not any(r.get('key') == 1073741903 for r in records(case / 'events.jsonl'))
-        assert sum(r['id'] == original for r in peer.results) == 1
+    for case_name in ('duplicate', 'decreasing', 'uppercase', 'short'):
+        case = options.output / case_name
+        with fixture(options, case, lifetime=2500) as (peer, child):
+            peer.observe()
+            peer.id_counter = 65535
+            original = peer.request('input', key('a'))
+            assert original == f'{65536:032x}'
+            peer.collect(original)
+            next_id = peer.request('input', key('b'))
+            assert next_id > original and peer.collect(next_id)[0]['disposition'] == 'delivered'
+            invalid = {'duplicate': next_id, 'decreasing': original,
+                       'uppercase': 'F' * 32, 'short': 'f' * 31}[case_name]
+            peer.request('input', key('RIGHT'), identity=invalid)
+            while not peer.target or not peer.target['paused']:
+                peer.packet()
+            error = 'did not strictly increase' if case_name in ('duplicate', 'decreasing') else 'Invalid native request'
+            assert error in peer.target['error']
+            time.sleep(.2)
+            assert not any(r.get('key') == 1073741903 for r in records(case / 'events.jsonl'))
+            assert sum(r['id'] == invalid for r in peer.results) == int(case_name in ('duplicate', 'decreasing'))
 
 
 def arguments():

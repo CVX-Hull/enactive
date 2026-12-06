@@ -44,7 +44,7 @@ async def observe_source(n: int = 0) -> CallToolResult:
     source_id = f"{'a' * 32}-{n}"
     # As the tool server serves an observe: the model reads the short result, and the host reads the full record.
     shown = {"schema": "player-computer-result/2", "status": "completed", "source_id": source_id, "width": 1, "height": 1}
-    full = {"schema": "player-computer-operation/1", "status": "completed", "source": {"source_id": source_id}}
+    full = {"schema": "player-computer-operation/2", "status": "completed", "source": {"source_id": source_id}}
     image = base64.b64encode(f"fixture-image-{n}".encode()).decode()
     return CallToolResult(content=[TextContent(type="text", text=json.dumps(shown)),
                                    ImageContent(type="image", data=image, mimeType="image/png")], structuredContent=full)
@@ -67,8 +67,8 @@ async def mutate(mode: str, index: int = 0) -> str:
 async def computer_input(intent: str) -> CallToolResult:
     """One original input with a partial native delivery."""
     record({"tool": "computer_input", "phase": "partial"})
-    receipt = dict(schema="player-computer-operation/1", kind="input", status="partial",
-                   actor_id="3" * 32, session="2" * 32)
+    receipt = dict(schema="player-computer-operation/2", kind="input", status="partial",
+                   actor_id="actor-3", session="2" * 32)
     return CallToolResult(content=[TextContent(type="text", text=json.dumps(receipt))], structuredContent=receipt)
 
 
@@ -111,25 +111,25 @@ async def fixture_remember(snapshot_id: str, intent: Annotated[dict, WithJsonSch
 
 OPERATION = "1" * 32
 SESSION = "2" * 32
-ACTOR = "3" * 32
+ACTOR = "actor-3"
 
 
 def handoff_receipt(mode):
     issued = dict(schema="player-handoff/1", operation_id=OPERATION, session=SESSION,
         actor_id=ACTOR, context_id="4" * 32, context_sha256="5" * 64,
         sealed_wall=123456.0, grants_authority=False)
-    value = dict(schema="player-computer-operation/1", operation_id=OPERATION,
+    value = dict(schema="player-computer-operation/2", operation_id=OPERATION,
         session=SESSION, actor_id=ACTOR, kind="handoff", status="sealed",
         created_wall=123450.0, receipts=[], source=None, reason=None, handoff=issued)
     if mode == "refused":
-        return dict(schema="player-computer-operation/1", operation_id=OPERATION,
+        return dict(schema="player-computer-operation/2", operation_id=OPERATION,
             session=SESSION, actor_id=ACTOR, kind="handoff", status="refused", handoff=None)
     if mode == "retired-result":
         value.update(schema="player-computer-result/1")
     if mode in ("pending", "another-pending"):
         value.update(status="pending", handoff=None)
         if mode == "another-pending":
-            value["operation_id"] = "6" * 32
+            value["operation_id"] = "actor-2"
     if mode == "transport-uncertain":
         return dict(schema="player-transport/2", operation_id=OPERATION,
             session=SESSION, actor_id=ACTOR, kind="handoff", status="unknown",
@@ -141,7 +141,7 @@ def handoff_receipt(mode):
     if mode == "not-admitted":
         return dict(error="Correct this draft; no submission")
     if mode == "foreign":
-        issued["session"] = "6" * 32
+        issued["session"] = "actor-2"
     if mode == "old":
         issued["schema"] = "player-handoff/0"
     if mode == "legacy":
@@ -151,11 +151,11 @@ def handoff_receipt(mode):
     if mode == "context":
         issued["context_sha256"] = "invalid"
     if mode == "actor":
-        value["actor_id"] = "6" * 32
+        value["actor_id"] = "actor-2"
     if mode == "operation":
-        value["operation_id"] = "6" * 32
+        value["operation_id"] = "actor-2"
     if mode == "session":
-        value["session"] = "6" * 32
+        value["session"] = "actor-2"
     if mode == "authority":
         issued["grants_authority"] = True
     if mode == "sealed-wall":

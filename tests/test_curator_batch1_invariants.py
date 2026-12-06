@@ -9,7 +9,7 @@ import pytest
 from harness.curator import check, hygiene
 from harness.curator.gate import gate, restore
 from harness.curator.knowledge import Repository
-from tests.synthetic_knowledge_repo import position
+from tests.test_curator_gate import current_contracts, position  # noqa: F401  (the autouse fixture applies the current contracts)
 
 SEALED = 'a' * 32
 F1 = f'{SEALED}-1'
@@ -22,9 +22,9 @@ FRAMES = {
     F3: position('s1', 30),
     F4: position('s1', 40),
 }
-LABELS = {SEALED: {'name': 's1', 'world': 'camp-world', 'lineage': 'main', 'admission': 1,
+LABELS = {SEALED: {'name': 's1', 'world': 'camp-world', 'lineage': 'main', 'parent_checkpoint_sha256': None, 'session_ordinal': 1,
                    'context': {'ruleset': 'standard', 'mode': 'campaign'}}}
-COV = {'schema': 'curator-coverage/2', 'session': 's1', 'actor': '001', 'last_step': 40}
+COV = {'schema': 'curator-coverage/2', 'session': 's1', 'actor': 'actor-1', 'last_step': 40}
 
 
 def _repo(tmp_path: Path) -> Repository:
@@ -34,12 +34,12 @@ def _repo(tmp_path: Path) -> Repository:
 
 
 def _fact(fid: str, *, citations=(F1,), **extra) -> dict:
-    return dict(schema='curator-fact/7', record='fact', id=fid, statement_kind='observation',
+    return dict(schema='curator-fact/8', record='fact', id=fid, statement_kind='observation',
                 tags=['camp'], text=f'Claim {fid}.', scope={}, links=[], citations=list(citations)) | extra
 
 
 def _article(slug: str, facts: list[str], **extra) -> dict:
-    return dict(schema='curator-fact/7', record='article', slug=slug, title=f'Title {slug}',
+    return dict(schema='curator-fact/8', record='article', slug=slug, title=f'Title {slug}',
                 lead=f'Lead {slug}.', body=[{'text': f'Body {slug}.', 'facts': list(facts)}],
                 tags=['camp'], links=[]) | extra
 
@@ -49,7 +49,7 @@ def _submit(repo: Repository, tmp_path: Path, changes: list[dict], *, name: str 
     base = base or repo.published()
     folder = tmp_path / 'sub' / name
     folder.mkdir(parents=True, exist_ok=True)
-    body = dict(schema='curator-submission/4', base_version=base, summary=name, changes=changes, **top)
+    body = dict(schema='curator-submission/5', base_version=base, summary=name, changes=changes, **top)
     (folder / 'submission.json').write_text(json.dumps(body), encoding='utf-8')
     return gate(repo, folder, session_id=f'sess-{name}', window_frames=FRAMES, coverage=COV,
                 session_kind=session_kind, session_labels=LABELS)
@@ -300,16 +300,16 @@ def test_b1_fork_changed_and_restore_keyed_uniqueness(tmp_path):
         fk1: position('fork-s1', 12, order_index=2),
         fk2: position('fork2-s1', 12, order_index=3),
     }
-    labels_main = {s_main: {'name': 'main-s1', 'world': 'w', 'lineage': 'main', 'admission': 1, 'context': {}}}
+    labels_main = {s_main: {'name': 'main-s1', 'world': 'w', 'lineage': 'main', 'parent_checkpoint_sha256': None, 'session_ordinal': 1, 'context': {}}}
     labels_fork = {
         s_fork: {
-            'name': 'fork-s1', 'world': 'w', 'lineage': 'fork', 'admission': 1, 'context': {},
+            'name': 'fork-s1', 'world': 'w', 'lineage': 'fork', 'parent_checkpoint_sha256': None, 'session_ordinal': 2, 'context': {},
             'branch': {'parent': 'main', 'fork_at': position('main-s1', 10, order_index=1), 'fork_version': 'v1'},
         },
     }
     labels_fork2 = {
         s_fork2: {
-            'name': 'fork2-s1', 'world': 'w', 'lineage': 'fork2', 'admission': 1, 'context': {},
+            'name': 'fork2-s1', 'world': 'w', 'lineage': 'fork2', 'parent_checkpoint_sha256': None, 'session_ordinal': 3, 'context': {},
             'branch': {'parent': 'main', 'fork_at': position('main-s1', 10, order_index=1), 'fork_version': 'v1'},
         },
     }
@@ -317,10 +317,10 @@ def test_b1_fork_changed_and_restore_keyed_uniqueness(tmp_path):
     def run(changes, name, labels, cov_sess, cov_step):
         folder = tmp_path / 'b1' / name
         folder.mkdir(parents=True, exist_ok=True)
-        body = dict(schema='curator-submission/4', base_version=repo.published(), summary=name, changes=changes)
+        body = dict(schema='curator-submission/5', base_version=repo.published(), summary=name, changes=changes)
         (folder / 'submission.json').write_text(json.dumps(body), encoding='utf-8')
         return gate(repo, folder, session_id=f's-{name}', window_frames=frames,
-                    coverage={'schema': 'curator-coverage/2', 'session': cov_sess, 'actor': '001', 'last_step': cov_step},
+                    coverage={'schema': 'curator-coverage/2', 'session': cov_sess, 'actor': 'actor-1', 'last_step': cov_step},
                     session_kind='admission', session_labels=labels)
 
     # v1: main adds door-open (key door-k) at step 5.
@@ -387,21 +387,21 @@ def test_b1_fork_changed_and_restore_keyed_uniqueness(tmp_path):
         r2: position('r-s1', 5, order_index=1),
         r3: position('r-s1', 12, order_index=1),
     }
-    r_labels_1 = {sr: {'name': 'r-s1', 'world': 'w', 'lineage': 'main', 'admission': 1, 'context': {}}}
+    r_labels_1 = {sr: {'name': 'r-s1', 'world': 'w', 'lineage': 'main', 'parent_checkpoint_sha256': None, 'session_ordinal': 1, 'context': {}}}
     f_add1 = tmp_path / 'r-sub1'
     f_add1.mkdir()
     (f_add1 / 'submission.json').write_text(json.dumps({
-        'schema': 'curator-submission/4', 'base_version': 'v0', 'summary': 'r1',
+        'schema': 'curator-submission/5', 'base_version': 'v0', 'summary': 'r1',
         'changes': [{'op': 'add_fact', 'fact': _fact('lamp-on', statement_kind='state', state_key='lamp-k',
                                                      binds=['world'], text='Lamp is on.', citations=[r2])}],
     }))
     assert gate(repo_r, f_add1, session_id='rs1', window_frames=r_frames,
-                coverage={'schema': 'curator-coverage/2', 'session': 'r-s1', 'actor': '001', 'last_step': 5},
+                coverage={'schema': 'curator-coverage/2', 'session': 'r-s1', 'actor': 'actor-1', 'last_step': 5},
                 session_kind='admission', session_labels=r_labels_1)['status'] == 'published'
     # Restore back to step 2 at step 10 erases step 5 (`lamp-on`); fresh post-restore reading `lamp-off` at step 12 succeeds!
     r_labels_2 = {
         sr: {
-            'name': 'r-s1', 'world': 'w', 'lineage': 'main', 'admission': 1, 'context': {},
+            'name': 'r-s1', 'world': 'w', 'lineage': 'main', 'parent_checkpoint_sha256': None, 'session_ordinal': 1, 'context': {},
             'restores': [{
                 'lineage': 'main',
                 'saved_at': position('r-s1', 2, order_index=1),
@@ -414,12 +414,12 @@ def test_b1_fork_changed_and_restore_keyed_uniqueness(tmp_path):
     f_add2 = tmp_path / 'r-sub2'
     f_add2.mkdir()
     (f_add2 / 'submission.json').write_text(json.dumps({
-        'schema': 'curator-submission/4', 'base_version': 'v1', 'summary': 'r2',
+        'schema': 'curator-submission/5', 'base_version': 'v1', 'summary': 'r2',
         'changes': [{'op': 'add_fact', 'fact': _fact('lamp-off', statement_kind='state', state_key='lamp-k',
                                                      binds=['world'], text='Lamp is off.', citations=[r3])}],
     }))
     res_restore = gate(repo_r, f_add2, session_id='rs2', window_frames=r_frames,
-                       coverage={'schema': 'curator-coverage/2', 'session': 'r-s1', 'actor': '001', 'last_step': 12},
+                       coverage={'schema': 'curator-coverage/2', 'session': 'r-s1', 'actor': 'actor-1', 'last_step': 12},
                        session_kind='admission', session_labels=r_labels_2)
     assert res_restore['status'] == 'published', res_restore
     d_restored = knowledge_export.published(repo_r, repo_r.published(), world='w', lineage='main')
@@ -437,9 +437,9 @@ def test_b1_fork_changed_and_restore_keyed_uniqueness(tmp_path):
         ff3: position('f-s1', 25, order_index=2),
     }
     m_labels = {
-        sm1: {'name': 'm-s1', 'world': 'w', 'lineage': 'main', 'admission': 1, 'context': {}},
+        sm1: {'name': 'm-s1', 'world': 'w', 'lineage': 'main', 'parent_checkpoint_sha256': None, 'session_ordinal': 1, 'context': {}},
         sm2: {
-            'name': 'f-s1', 'world': 'w', 'lineage': 'fork', 'admission': 1, 'context': {},
+            'name': 'f-s1', 'world': 'w', 'lineage': 'fork', 'parent_checkpoint_sha256': None, 'session_ordinal': 2, 'context': {},
             'branch': {'parent': 'main', 'fork_at': position('m-s1', 10, order_index=1), 'fork_version': 'v0'},
         },
     }
@@ -447,10 +447,10 @@ def test_b1_fork_changed_and_restore_keyed_uniqueness(tmp_path):
     def run_m(changes, name, step):
         folder = tmp_path / 'k1' / name
         folder.mkdir(parents=True, exist_ok=True)
-        body = dict(schema='curator-submission/4', base_version=repo_m.published(), summary=name, changes=changes)
+        body = dict(schema='curator-submission/5', base_version=repo_m.published(), summary=name, changes=changes)
         (folder / 'submission.json').write_text(json.dumps(body), encoding='utf-8')
         return gate(repo_m, folder, session_id=f'sm-{name}', window_frames=m_frames,
-                    coverage={'schema': 'curator-coverage/2', 'session': 'f-s1', 'actor': '001', 'last_step': step},
+                    coverage={'schema': 'curator-coverage/2', 'session': 'f-s1', 'actor': 'actor-1', 'last_step': step},
                     session_kind='admission', session_labels=m_labels)
 
     # Route A: multi-lineage keyed fact transitioned via changed.

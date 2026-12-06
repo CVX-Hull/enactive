@@ -1,79 +1,71 @@
-// Curator: what the live curator did for this run. Its runner's cadence and coverage, what it spent by kind of session
+// Curator: what the live curator did for this run. Its runner's coverage, what it spent by kind of session
 // and tier, the health of its interleaved hygiene, every session it ran with a drawer for one, and the run's own gate
-// verdicts and drafts. Limits are shown where the runner recorded them.
+// verdicts and drafts.
 import {html, useEffect, useRef, useState, Panel, Pv, Waiting, Insufficient, Disclosure, Table, count, label, plural, pct, secs, usd2, bytes} from './ui.js';
 import {store, runPath, useView} from './data.js';
 import {RunnerDetail, RUNNER_STATES, RUNNER_STATUS, known} from './records.js';
 
 const KINDS = {admission: 'Window', hygiene: 'Hygiene'};
 const isNumber = v => typeof v === 'number' && Number.isFinite(v);
-const ms = v => (isNumber(v) ? `${Math.round(v * 1000)} ms` : known({v}, 'v'));
-const wall = v => (isNumber(v) ? new Date(v * 1000).toISOString().replace('.000Z', 'Z') : 'unknown');
 /** Links name their run, so one opened from another run's page or a pasted URL shows the run it describes. */
 const runQuery = () => (store.runId ? `run=${encodeURIComponent(store.runId)}&` : '');
 const versionLink = v => (v && v !== 'unknown' ? html`<a href=${`#memory?${runQuery()}version=${encodeURIComponent(v)}`}>${v} → Memory</a>` : html`<span>${v === null ? 'none' : 'unknown'}</span>`);
 
 const digest = v => (v ? html`<span title=${v}>${v.slice(0, 12)}…</span>` : 'none');
+const wall = v => (isNumber(v) ? new Date(v * 1000).toISOString().replace('.000Z', 'Z') : 'unknown');
 const ratio = v => (isNumber(v) ? `${(v * 100).toFixed(2)}%` : 'none');
 
-/** One Sleep consolidation receipt, read-only: the closed Wake range, its disposition, provenance, token totals, Wake error density and spend settlement. */
+/** One rolling Sleep summary (`sleep-consolidation/2`), read-only: the closed Wake segment it consolidated, its
+ *  disposition, the operational-notes compare-and-swap and its token totals. A summary refused before Sleep began
+ *  carries no Sleep identity and no token totals. Sleep spend is charged to the shared envelope, not itemized here. */
 function SleepReceipt({sleep}) {
   if (sleep.source_status !== 'available') {
-    return html`<p class="note" id="cur-sleep-none">${sleep.source_status === 'not_configured' || sleep.source_status === 'other_run' ? 'No receipt for this run is attached: Sleep consolidation is recorded outside the run.' : `Receipt ${label(sleep.source_status)}.`}</p>`;
+    return html`<p class="note" id="cur-sleep-none">${sleep.source_status === 'not_configured' || sleep.source_status === 'other_run' ? 'No summary for this run is attached: Sleep consolidation is recorded outside the run.' : `Summary ${label(sleep.source_status)}.`}</p>`;
   }
-  const {wake_range: range, provenance: prov, tokens, wake_error_density: density, spend} = sleep;
+  const {wake_segment: segment, notes, tokens} = sleep;
+  const [first, last] = segment.op_seq_range, [from, to] = segment.attempt_range;
   return html`<dl class="kv" id="cur-sleep-receipt">
     <dt>Disposition</dt><dd>${sleep.disposition}${sleep.reason ? ` · ${label(sleep.reason)}` : ''}</dd>
-    <dt>Wake range</dt><dd>${plural(range.sessions.length, 'session')} · admissions ${range.admissions.join(', ')} · ${range.first_session}..${range.last_session} · ${range.non_overlapping ? 'non-overlapping' : 'overlapping'}</dd>
-    <dt>Lineage head</dt><dd>${digest(prov.lineage_head_before_sha256)} → ${digest(prov.lineage_head_after_sha256)}</dd>
-    <dt>Operational notes</dt><dd>${digest(prov.operational_notes_before_sha256)} → ${digest(prov.operational_notes_after_sha256)}</dd>
-    <dt>Frozen manifest</dt><dd>${prov.frozen_manifest_unchanged ? 'unchanged' : 'changed or unchecked'} · ${digest(prov.frozen_manifest_before_sha256)}</dd>
-    <dt>Wake tokens</dt><dd>foreground ${count(tokens.wake_foreground_tokens)}${tokens.wake_usage_complete ? '' : ' (incomplete)'} · reflection ${count(tokens.wake_reflection_tokens)}${tokens.wake_reflection_usage_complete ? '' : ' (incomplete)'} · curator ${count(tokens.wake_curator_tokens)}${tokens.wake_curator_usage_complete ? '' : ' (incomplete)'}</dd>
+    <dt>Wake segment</dt><dd id="cur-sleep-segment">operations ${first}–${last} · ${to < from ? 'no foreground attempt' : `attempts ${from}–${to}`}</dd>
+    <dt>Operational notes</dt><dd>${digest(notes.base_sha256)} → ${digest(notes.published_sha256)}${notes.cursor_before === null ? '' : ` · cursor ${notes.cursor_before}`}</dd>
+    <dt>Pinned inputs</dt><dd>${digest(sleep.pinned_inputs_sha256)}</dd>
+    ${tokens ? html`<dt>Wake tokens</dt><dd>foreground ${count(tokens.wake_foreground_tokens)}${tokens.wake_usage_complete ? '' : ' (incomplete)'}</dd>
     <dt>Sleep tokens</dt><dd>${count(tokens.sleep_tokens)} · ${plural(tokens.sleep_attempts, 'attempt')} · ${plural(tokens.sleep_retries, 'retry')} · ${plural(tokens.sleep_rejections, 'rejection')}${tokens.sleep_usage_complete ? '' : ' · incomplete'}</dd>
-    <dt>RSI Tax</dt><dd>${ratio(tokens.rsi_tax_ratio)} of a ${ratio(tokens.rsi_tax_limit_ratio)} limit · budget ${count(tokens.rsi_tax_budget_tokens)} tokens · ${tokens.rsi_tax_within_budget ? 'within budget' : 'not within budget'}</dd>
-    <dt>Wake error-token density</dt><dd id="cur-sleep-density">${density.complete ? `${ratio(density.density_ratio)} · ${count(density.error_tokens)} / ${count(density.foreground_prompt_tokens)} tokens` : `incomplete · ${density.incomplete_reasons.join('; ') || 'no reason recorded'}`} · trigger ${ratio(density.trigger_threshold)} ${density.compaction_trigger_fired ? 'fired' : 'not fired'}</dd>
-    <dt>Spend</dt><dd>${spend.spent_usd === null ? 'unrecorded' : usd2(spend.spent_usd)} · ${spend.settlement_state}${spend.spend_complete ? '' : ' · unsettled'}${spend.authorization_id ? ` · authorization ${spend.authorization_id}` : ''}${spend.reservation_key ? ` · envelope ${spend.reservation_key}` : ''}</dd></dl>`;
+    <dt>RSI Tax</dt><dd>budget ${count(tokens.rsi_tax_budget_tokens)} tokens of a ${ratio(tokens.rsi_tax_limit_ratio)} limit</dd>`
+      : html`<dt>Tokens</dt><dd>none: refused before Sleep began</dd>`}
+    <dt>Ran</dt><dd>${wall(sleep.started_wall)} → ${wall(sleep.ended_wall)}</dd></dl>`;
 }
 
 function Stat({name, children, id}) {
   return html`<div class="stat" id=${id}><span class="name">${name}</span><span class="val num">${children}</span></div>`;
 }
 
-/** Card 1: the runner's state and cadence, how far its coverage lags play, and the versions it has confirmed. */
+/** Card 1: the runner's state, how far its coverage trails the settled prefix, and the versions it has published. */
 function RunnerCard({runner}) {
   const s = runner.status;
   if (!s) return html`<section class="kpi panel interp" id="cur-runner" aria-label="Coverage and runner"><h3>Coverage & runner</h3><div class="big">—</div>
     <p class="note" data-runner-status>Status file: ${RUNNER_STATUS[runner.source_status] || 'state unknown.'}</p></section>`;
-  const set = s.settings && s.settings !== 'unknown' ? s.settings : {};
-  const latest = s.latest_version && s.latest_version !== 'unknown' ? s.latest_version.version : s.latest_version;
-  const confirmed = s.last_confirmed === null ? null : s.last_confirmed && s.last_confirmed !== 'unknown' ? s.last_confirmed.version : 'unknown';
+  const latest = typeof s.latest_version === 'number' ? `v${s.latest_version}` : s.latest_version;
   return html`<section class="kpi panel interp" id="cur-runner" aria-label="Coverage and runner"><h3>Coverage & runner</h3>
-    <div class="big">${RUNNER_STATES[s.state] || 'state unknown'}</div><div class="sub">${s.current && s.current !== 'unknown' ? (KINDS[s.current.session_kind] ? `in a ${KINDS[s.current.session_kind].toLowerCase()} session` : 'in a session') : s.status_schema}</div>
-    <dl class="kv"><dt>Cadence</dt><dd>${known(set, 'trigger_steps')} / ${known(set, 'ceiling_steps')} steps</dd>
-      <dt>Lag</dt><dd>${known(s, 'lag')} operations</dd><dt>Backlog</dt><dd>${known(s, 'backlog')} steps</dd>
-      <dt>Latest version</dt><dd>${versionLink(latest)}</dd><dt>Confirmed</dt><dd>${versionLink(confirmed)}</dd>
+    <div class="big">${RUNNER_STATES[s.state] || 'state unknown'}</div><div class="sub">${s.status_schema}</div>
+    <dl class="kv"><dt>Examined</dt><dd>${known(s, 'examined_ops')} operations</dd><dt>Unexamined</dt><dd>${known(s, 'unexamined_ops')} operations</dd>
+      <dt>Latest version</dt><dd>${versionLink(latest)}</dd><dt>Publications</dt><dd>${known(s, 'publication_count')}</dd>
       <${RunnerDetail} data=${runner} compact /></dl></section>`;
 }
 
 /** Card 2: ingestion against interleaved hygiene, the tiers sessions ran at, and flex deferrals; limits when recorded. */
-function SpendCard({spend, runner}) {
-  const limits = runner.status ? runner.status.limits : null;
+function SpendCard({spend}) {
   const tiers = spend ? Object.entries(spend.applied_tiers || {}) : [];
   return html`<section class="kpi panel interp" id="cur-spend" aria-label="Spend and tier"><h3>Spend & tier</h3>
-    <div class="big num">${spend ? usd2(spend.spent_usd) : '—'}</div><div class="sub">${spend ? `proxy-accounted · ${spend.sessions_settled}/${spend.sessions_total} settled` : 'no curator session recorded'}</div>
-    ${spend ? html`<div class="chips">${spend.spend_complete ? html`<${Pv} source="recorded" detail="proxy" />` : html`<span class="state watch">incomplete</span>`}</div>
+    <div class="big num">${spend ? usd2(spend.spent_usd) : '—'}</div><div class="sub">${spend ? `host-reported · ${spend.sessions_settled}/${spend.sessions_total} settled` : 'no curator session recorded'}</div>
+    ${spend ? html`<div class="chips">${spend.spend_complete ? html`<${Pv} source="recorded" detail="session summaries" />` : html`<span class="state watch">incomplete</span>`}</div>
     <dl class="kv"><dt>Ingestion</dt><dd>${usd2(spend.ingestion_usd)} · ${plural(spend.ingestion_sessions, 'session')}</dd>
       <dt>Interleaved hygiene</dt><dd>${usd2(spend.hygiene_usd)} · ${plural(spend.hygiene_sessions, 'session')}</dd>
       <dt>Hygiene share</dt><dd id="cur-hygiene-share">${spend.hygiene_share == null
         ? `${count(spend.hygiene_sessions)} / ${count(spend.sessions_total)} recorded sessions` : pct(spend.hygiene_share, 1)}</dd>
       <dt>Tiers applied</dt><dd>${tiers.length ? tiers.map(([t, n]) => `${t} ${n}`).join(' · ') : 'none recorded'}</dd>
       <dt>Flex 429 deferrals</dt><dd>${spend.deferrals === null || spend.deferrals === undefined ? 'unknown' : `${count(spend.deferrals)}${spend.deferrals_complete === false ? ' (partial)' : ''}`}</dd></dl>` : null}
-    ${runner.status ? html`<dl class="kv" id="cur-flex"><dt>Runner Flex deferrals</dt><dd>${runner.status.failures && runner.status.failures !== 'unknown' ? known(runner.status.failures, 'flex_deferrals') : 'unknown'}</dd>
-      <dt>Escalation and cooldown policy</dt><dd>not recorded</dd></dl>` : null}
-    ${limits && limits !== 'unknown' ? html`<dl class="kv limits" id="cur-limits"><dt>Run cap</dt><dd>${usd2(limits.cap_usd)}</dd><dt>Session cap</dt><dd>${usd2(limits.session_cap_usd)}</dd>
-      <dt>Service tier</dt><dd>${known(limits, 'service_tier')}</dd>
-      ${limits.hygiene && limits.hygiene !== 'unknown' ? html`<dt>Hygiene share cap</dt><dd>${isNumber(Number(limits.hygiene.max_spend_share)) ? pct(Number(limits.hygiene.max_spend_share)) : 'unknown'}</dd>` : null}</dl>`
-      : html`<p class="note" id="cur-limits-none">No configured limits recorded${runner.status ? ` (${runner.status.status_schema})` : ''}.</p>`}</section>`;
+  </section>`;
 }
 
 /** Card 3: interleaved hygiene passes, their failures, and their per-pass watch where the runner recorded one. */
@@ -83,14 +75,14 @@ function HygieneCard({spend, sessions, runner}) {
   const failed = spend && typeof spend.hygiene_failed === 'number'
     ? spend.hygiene_failed
     : passes.filter(r => !r.flex_deferred && (r.host_end?.ok === false || r.session_state === 'failed')).length;
-  const hygiene = s && s.limits && s.limits !== 'unknown' && s.limits.hygiene && s.limits.hygiene !== 'unknown' ? s.limits.hygiene : null;
-  const failures = s && s.failures && s.failures !== 'unknown' ? s.failures : null;
+  const hygiene = s && s.hygiene && s.hygiene !== 'unknown' ? s.hygiene : null;
+  const breaker = s && s.rate_breaker && s.rate_breaker !== 'unknown' ? s.rate_breaker : null;
   return html`<section class="kpi panel interp" id="cur-hygiene" aria-label="Hygiene health"><h3>Hygiene health</h3>
     <div class="big num" id="cur-hygiene-passes">${(n => `${count(n)} ${n === 1 ? 'pass' : 'passes'}`)(spend ? spend.hygiene_sessions : passes.length)}</div>
-    <div class="sub">${failures && failures.hygiene !== null ? `${known(failures, 'hygiene')} consecutive failures` : 'consecutive failures not recorded'} · ${failed} failed in all</div>
-    <dl class="kv">${hygiene ? html`<dt>Enabled</dt><dd>${hygiene.enabled === true ? 'yes' : hygiene.enabled === false ? 'no' : 'unknown'}</dd><dt>Host wall watch</dt><dd>${isNumber(hygiene.host_wall_seconds) ? secs(hygiene.host_wall_seconds) : 'unknown'}</dd>
-        <dt>Pass cap</dt><dd>${usd2(hygiene.pass_cap_usd)}</dd><dt>Failure limit</dt><dd>${known(hygiene, 'max_consecutive_failures')}</dd>` : html`<dt>Watch</dt><dd>not recorded</dd>`}
-      <dt>Session failures</dt><dd>${failures ? known(failures, 'sessions') : 'unknown'}</dd><dt>Snapshot failures</dt><dd>${failures ? known(failures, 'snapshots') : 'unknown'}</dd></dl></section>`;
+    <div class="sub">${breaker ? `${known(breaker, 'failures')} consecutive failures` : 'consecutive failures not recorded'} · ${failed} failed in all</div>
+    <dl class="kv">${hygiene ? html`<dt>State</dt><dd>${known(hygiene, 'state')}</dd><dt>Last version</dt><dd>${hygiene.last_version === null ? 'none' : known(hygiene, 'last_version')}</dd>
+        <dt>Windows pending</dt><dd>${known(hygiene, 'pending_count')}</dd>` : html`<dt>Watch</dt><dd>not recorded</dd>`}
+      <dt>Rate breaker</dt><dd>${breaker ? known(breaker, 'state') : 'unknown'}</dd></dl></section>`;
 }
 
 // A missing summary can still arrive only while the run is live and the curator runner has not stopped or ended.
@@ -123,30 +115,9 @@ function SessionsTable({sessions, selected, open, omitted, awaitSummary}) {
     ${omitted ? html`<p class="note">${count(omitted)} earlier sessions are not listed.</p>` : null}`;
 }
 
-const PROXY_COUNTS = [['entries', 'Ledger rows'], ['forwarded', 'Forwarded'], ['refusals', 'Refusals'],
-  ['usage_missing', 'Missing usage'], ['unsettled_requests', 'Unsettled requests'], ['breaches', 'Cap breaches']];
-const PROXY_AMOUNTS = [['charged_usd', 'Charged'], ['max_reserved_usd', 'Largest reservation'], ['pending_reserved_usd', 'Pending reservation']];
-const PROXY_FLAGS = [['cap_refused', 'Cap refusal'], ['settled', 'Settled'], ['revoked', 'Revoked']];
-
-function ProxyDetail({proxy}) {
-  const http = Object.entries(proxy.http_responses || {});
-  const figures = [...PROXY_COUNTS.map(([key, name]) => [key, name, count]),
-    ...PROXY_AMOUNTS.map(([key, name]) => [key, name, usd2]),
-    ...PROXY_FLAGS.map(([key, name]) => [key, name, value => value ? 'yes' : 'no'])]
-    .filter(([key]) => proxy[key] != null);
-  if (!http.length && !figures.length && !proxy.receipt_error && !proxy.refusal_reasons?.length) {
-    return html`<p class="note">No proxy accounting recorded.</p>`;
-  }
-  return html`<dl class="kv wide">
-    ${http.length ? html`<dt>HTTP responses</dt><dd>${http.map(([code, n]) => `${count(n)} × HTTP ${code}`).join(' · ')}</dd>` : null}
-    ${figures.map(([key, name, format]) => html`<dt>${name}</dt><dd>${format(proxy[key])}</dd>`)}
-    ${proxy.receipt_error ? html`<dt>Receipt error</dt><dd>${label(proxy.receipt_error)}</dd>` : null}
-    ${proxy.refusal_reasons?.length ? html`<dt>Refusal reasons</dt><dd>${proxy.refusal_reasons.map(label).join(' · ')}</dd>` : null}</dl>`;
-}
-
 const DRAFT_ACTIONS = ['created', 'renewed', 'refused'];
 
-/** One session's recorded figures and its bounded proxy ledger, fetched when it is opened. */
+/** One session's recorded figures from its curator-host summary, fetched when it is opened. */
 function SessionDrawer({run, id, close, awaitSummary}) {
   const box = useRef(null);
   // Polled only while the run and curator runner can still write updates for this session; a stopped run or settled
@@ -171,7 +142,7 @@ function SessionDrawer({run, id, close, awaitSummary}) {
     <div class="drawerbody">${!s ? html`<${Waiting} store=${store} what="the session" error=${error} />` : html`
       <section><h3>Session <${Pv} source="recorded" /></h3><dl class="kv wide"><dt>Session ID</dt><dd class="mono wrapany">${s.session_id || '—'}</dd>
         <dt>Kind</dt><dd>${KINDS[s.session_kind] || 'not recorded'}</dd><dt>Window</dt><dd>${windowText(s, awaitSummary)}</dd><dt>Started</dt><dd>${wall(s.started_wall)}</dd><dt>Duration</dt><dd>${secs(s.wall_seconds)}</dd>
-        <dt>Cost</dt><dd>${usd2(s.cost_usd)}${s.cap_usd ? ` of a ${usd2(s.cap_usd)} cap` : ''}</dd><dt>Settled</dt><dd>${s.settled ? 'yes' : `no · ${s.unsettled_requests} open`}</dd>
+        <dt>Cost</dt><dd>${usd2(s.cost_usd)}</dd><dt>Settled</dt><dd>${s.settled ? 'yes' : 'no'}</dd>
         ${s.requested_service_tier ? html`<dt>Requested tier</dt><dd>${s.requested_service_tier}</dd>` : null}
         ${s.applied_service_tiers?.length ? html`<dt>Applied tiers</dt><dd>${s.applied_service_tiers.join(', ')}</dd>` : null}
         ${s.escalation_reason ? html`<dt>Escalation reason</dt><dd>${escalationText(s.escalation_reason)}</dd>` : null}
@@ -188,14 +159,9 @@ function SessionDrawer({run, id, close, awaitSummary}) {
         ? html`<ul class="plain">${DRAFT_ACTIONS.flatMap(k => (s.drafts[k] || []).map(d => html`<li class="wrapany"><b>${label(k)}</b>
           ${` · ${typeof d === 'string' ? d : d?.id || d?.draft_id || 'Draft ID not recorded'}`}${d?.reason ? ` · ${label(d.reason)}` : ''}</li>`))}</ul>`
         : html`<p class="note">No draft activity recorded.</p>`}</section>
-      <section id="cur-proxy"><h3>Proxy</h3><${ProxyDetail} proxy=${s.proxy} /></section>
-      ${s.response_errors?.length ? html`<section><h3>Response errors</h3><ul class="plain">${s.response_errors.map(error => html`<li class="wrapany">${responseErrorText(error)}</li>`)}</ul></section>` : null}
-      <section id="cur-ledger"><h3>Proxy ledger <${Pv} source="recorded" detail="proxy-ledger.jsonl" /></h3>
-        <${Table} columns=${[{title: 'Model', render: r => r.model || 'not recorded'}, {title: 'HTTP', num: true, render: r => r.status ?? '—'},
-          {title: 'Response error', wrap: true, render: r => r.response_error ? responseErrorText(r.response_error) : '—'},
-          {title: 'Charged', num: true, render: r => r.status === 200 && r.provider_refused ? `${usd2(r.charged)} · released` : usd2(r.charged)},
-          {title: 'Tier', render: r => r.applied_service_tier || r.service_tier || '—'}, {title: 'Latency (ms)', num: true, render: r => (isNumber(r.latency_ms) ? Math.round(r.latency_ms) : 'not recorded')}]} rows=${data.ledger} empty="No ledger rows recorded." />
-        <p class="note">${count(data.ledger_total)} rows${data.ledger_omitted ? `, ${count(data.ledger_omitted)} not shown` : ''}.</p></section>`}</div></aside>`;
+      <section id="cur-broker"><h3>Broker refusals</h3>${s.broker_refusals?.length
+        ? html`<p class="wrapany">${s.broker_refusals.map(label).join(' · ')}</p>` : html`<p class="note">No broker refusal recorded.</p>`}</section>
+      ${s.response_errors?.length ? html`<section><h3>Response errors</h3><ul class="plain">${s.response_errors.map(error => html`<li class="wrapany">${responseErrorText(error)}</li>`)}</ul></section>` : null}`}</div></aside>`;
 }
 
 const responseErrorText = error => [error.code, error.type].filter(value => value != null).join(' / ');
@@ -225,8 +191,6 @@ export function CuratorTab({csess}) {
   const runner = data.runner, status = runner.status;
   const awaitSummary = canAwaitSummary(live, runner);
   const empty = !data.sessions.length && !status;
-  const snapshot = status && status.snapshot && status.snapshot !== 'unknown' ? status.snapshot : null;
-  const unexamined = status && status.unexamined && Array.isArray(status.unexamined.items) ? status.unexamined.items : null;
   const gates = data.gate_verdicts, drafts = data.drafts;
   const sessionVerdicts = data.session_verdicts;
   const sessionDrafts = data.session_drafts;
@@ -235,14 +199,11 @@ export function CuratorTab({csess}) {
   const draftNote = drafts.source_status === 'not_configured' ? `${plural(sessionDrafts.created, 'draft')} created in sessions` : `${plural(drafts.total, 'draft')} from configured sources`;
   return html`<section class="grid" data-view="curator" aria-label="Curator">
     ${empty ? html`<${Panel} title="Curator" span="s12"><div class="insuf" id="curator-empty" role="status">No curator data for this run.</div><span hidden data-runner-status>${runner.source_status}</span><//>` : html`
-    <div class="kpis three s12"><${RunnerCard} runner=${runner} /><${SpendCard} spend=${data.spend} runner=${runner} /><${HygieneCard} spend=${data.spend} sessions=${data.sessions} runner=${runner} /></div>
-    <${Panel} title="Sessions" note=${`${plural(data.sessions.length, 'session')} · window and hygiene · open one for its ledger`} span="s12" className="sessions">
+    <div class="kpis three s12"><${RunnerCard} runner=${runner} /><${SpendCard} spend=${data.spend} /><${HygieneCard} spend=${data.spend} sessions=${data.sessions} runner=${runner} /></div>
+    <${Panel} title="Sessions" note=${`${plural(data.sessions.length, 'session')} · window and hygiene · open one for its detail`} span="s12" className="sessions">
       <div class="sessionswrap"><${SessionsTable} sessions=${data.sessions} selected=${csess} open=${open} omitted=${data.sessions_omitted} awaitSummary=${awaitSummary} />
         ${csess ? html`<${SessionDrawer} run=${run} id=${csess} close=${close} awaitSummary=${awaitSummary} key=${csess} />` : null}</div><//>`}
-    <${Disclosure} id="cur-wal" title="Snapshot timings and unexamined ranges" note="how long each WAL snapshot held the store">${() => html`<${Panel} span="s12">
-      ${snapshot ? html`<dl class="kv snapshot-timings"><dt>Hold</dt><dd>${ms(snapshot.hold_seconds)}</dd><dt>Transaction</dt><dd>${ms(snapshot.transaction_seconds)}</dd><dt>Staging</dt><dd>${ms(snapshot.staging_seconds)}</dd>
-        <dt>Read</dt><dd>${snapshot.read_wall && snapshot.read_wall !== 'unknown' ? wall(snapshot.read_wall.ended) : 'unknown'}</dd></dl>` : html`<p class="note">No snapshot timings recorded.</p>`}
-      <h3>Left unexamined</h3>${unexamined === null ? html`<p class="note">Written only once the runner stops or ends.</p>` : unexamined.length ? html`<ul class="plain">${unexamined.map(r => html`<li>actor ${known(r, 'actor')} · steps ${known(r, 'first')}–${known(r, 'last')}</li>`)}</ul>` : html`<p class="note">None.</p>`}
+    <${Disclosure} id="cur-wal" title="Runner status" note="the curator runner's bounded status, read without a lock">${() => html`<${Panel} span="s12">
       <details class="runnerbox"><summary>Every runner status figure</summary><${RunnerDetail} data=${runner} /></details><//>`}<//>
     <${Disclosure} id="cur-sleep" title="Sleep consolidation" note="after the Wake range closes, outside its packages">${() => html`<${Panel} span="s12"><${SleepReceipt} sleep=${data.sleep_consolidation} /><//>`}<//>
     <${Disclosure} id="cur-gates" title="Gate verdicts and drafts" note=${`${gateNote} · ${draftNote}`}>${() => html`<${GateRows} gates=${gates} drafts=${drafts} sessionVerdicts=${sessionVerdicts} sessionDrafts=${sessionDrafts} />`}<//></section>`;

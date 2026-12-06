@@ -1,12 +1,13 @@
-"""The Pi curator host, its proxy and the shadow runner, end to end with no network and no spend (#454).
+"""The Pi curator host, its broker and the shadow runner with loopback stand-ins and no spend (#454).
 
 A local stand-in streams scripted OpenRouter chat completions. The real Node host runs through the
-real model proxy and, on macOS, the real Seatbelt sandbox via `run_session` over a synthetic sealed
+real spend broker and, on macOS, the real Seatbelt sandbox via `run_session` over a synthetic sealed
 trace. The portable tests (runner argument handling, prices) run everywhere; the sandboxed ones are a
 native lane and skip off macOS. Missing curator-host Node packages fail explicitly rather than skipping.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from decimal import Decimal
 import hashlib
 import json
@@ -16,12 +17,13 @@ import re
 import shutil
 import subprocess
 import sys
+import uuid
 
 import pytest
 
 from harness.curator import sandbox
 from harness.curator.knowledge import Repository
-from harness.curator.proxy import ModelProxy
+from harness.curator.proxy import body_token_bound
 from harness.curator.session import SessionConfig, run_session
 from harness.curator.window import FULL, Window, restrict
 from harness.historical import archive_sessions, project_historical
@@ -29,8 +31,10 @@ from tests.curator_stand_in import StandIn
 from tests.curator_trace import archive_package, make_long_session
 from tests.test_curator_sandbox import custodian  # noqa: F401 - the escape suite's real listeners
 from tests.test_trace_projection import make_session, make_store
-from tools.curator_host import runtime as host_runtime, shadow
+from tools.curator_host import runtime, shadow
 from tools.curator_host.providers import OPENROUTER
+from tools.spend_authorization import Ledger
+from tools.spend_broker import ProviderRoute, SpendBroker
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALL_HINT = (
@@ -42,6 +46,32 @@ native = pytest.mark.skipif(sys.platform != 'darwin' or not Path(sandbox.SANDBOX
                             reason='Seatbelt lane: macOS with /usr/bin/sandbox-exec')
 PRICES = shadow.load_prices(shadow.DEFAULT_PRICES)
 KEY = 'stand-in-provider-key'
+BROKER_URL = 'http://127.0.0.1:9/cap/' + 'a' * 64
+
+
+def start_broker(tmp_path, upstream, *, cap='1', arm='terra', model_config=None):
+    selected = shadow.ARMS[arm]
+    routing = model_config['model']['compat']['openRouterRouting'] if model_config else None
+    route = ProviderRoute(arm, OPENROUTER, upstream, KEY, {selected.model: PRICES[selected.model]},
+                          routing=routing, max_output_tokens=4096)
+    ledger = Ledger.create('shadow-test', cap, '0', '2099-01-01T00:00:00Z',
+                           path=tmp_path/f'broker-{uuid.uuid4().hex}.sqlite3')
+    broker = SpendBroker(ledger, route)
+    broker.start()
+    return broker
+
+
+@contextmanager
+def fixture_broker(tmp_path, upstream, **kwargs):
+    broker = start_broker(tmp_path, upstream, **kwargs)
+    try:
+        yield broker, broker.issue_token('curator', 'shadow-test')['base_url']
+    finally:
+        broker.shutdown()
+
+
+def provider_statuses(broker):
+    return [json.loads(row['diagnostic_json'])['status'] for row in broker.ledger.status()['holds']]
 
 
 def _require_curator_host() -> str:
@@ -53,7 +83,7 @@ def _require_curator_host() -> str:
 
 def host_config(tmp_path: Path, arm='terra', **override):
     values = dict(effort='medium', max_requests=10, max_output_tokens=4096, request_timeout_seconds=30, wall_seconds=60,
-                  max_context_images=4, workbench_timeout_seconds=30, budget_usd=1.0)
+                  max_context_images=4, workbench_timeout_seconds=30)
     values.update(override)
     config = shadow.host_configuration(shadow.ARMS[arm], PRICES, **values)
     directory = (tmp_path/'host-config').resolve()
@@ -67,12 +97,13 @@ def session_config(tmp_path, upstream, *, cap='1', arm='terra', argv=None, **ove
     _require_curator_host()
     tools = shadow.host_tools()
     config, path, directory = host_config(tmp_path, arm, **override)
-    proxy = ModelProxy(provider=OPENROUTER, upstream=upstream, key=KEY, prices={shadow.ARMS[arm].model: PRICES[shadow.ARMS[arm].model]},
-                       cap_usd=Decimal(cap), ledger=tmp_path/'proxy-ledger.jsonl', max_output_tokens=4096)
-    port = proxy.start()
-    return proxy, SessionConfig(argv=argv or shadow.host_argv(tools, path), tools=(*tools['roots'], directory), limits=sandbox.Limits(wall_seconds=90),
-                                proxy=proxy, proxy_port=port, extra_env=tools['env'],
-                                host=shadow.host_identity(tools, config), grooming_brief=shadow.HOST_DIR/'grooming.md')
+    broker = start_broker(tmp_path, upstream, cap=cap, arm=arm, model_config=config)
+    url = broker.issue_token('curator', 'shadow-test', actor_id='curator-test')['base_url']
+    path.write_text(json.dumps(dict(config, broker_url=url, actor_id='curator-test')))
+    config = SessionConfig(argv=argv or shadow.host_argv(tools, path), tools=(*tools['roots'], path),
+                           limits=sandbox.Limits(wall_seconds=90), proxy_port=broker.port, extra_env=tools['env'],
+                           host=shadow.host_identity(tools, config), grooming_brief=shadow.HOST_DIR/'grooming.md')
+    return broker, config
 
 
 @pytest.fixture
@@ -87,7 +118,7 @@ def events(record_dir: Path):
 # ---------------------------------------------------------------- the host through the proxy and the sandbox
 def test_shadow_verdict_summary_distinguishes_submissions_and_unresolved_results():
     from tools.curator_host.shadow import verdict_summary
-    def result(operation, status, schema='curator-gate/2'):
+    def result(operation, status, schema='curator-gate/3'):
         return dict(schema=schema, operation=operation, status=status, submission='s', version=None, diagnostics=[])
     summary = verdict_summary([result('submission', 'published'), result('submission', 'rejected'),
                                result('restore', 'published'), result('restore', 'unchanged')])
@@ -102,12 +133,12 @@ def test_shadow_verdict_summary_distinguishes_submissions_and_unresolved_results
 def test_a_scripted_session_runs_through_the_proxy_and_the_sandbox_and_is_gated(tmp_path, world):
     repo, trace = world
     with StandIn() as stand_in:
-        proxy, config = session_config(tmp_path, stand_in.url)
+        broker, config = session_config(tmp_path, stand_in.url)
         try:
             record = run_session(repo, trace, config)
-            spent, revoked, breaches = proxy.spent, proxy.revoked, proxy.breaches
+            spent = Decimal(broker.ledger.status()['tracked_spend'])
         finally:
-            proxy.close()
+            broker.shutdown()
     life = record['manifest']['lifecycle']
     log = repo.state/'sessions'/record['manifest']['id']
     assert life['state'] == 'sealed' and life['returncode'] == 0 and life['stopped'] is None, (life, (log/'host-output.log').read_text())
@@ -115,12 +146,11 @@ def test_a_scripted_session_runs_through_the_proxy_and_the_sandbox_and_is_gated(
     assert [v['status'] for v in record['verdicts']] == ['published'] and record['published_after'] == 'v1'
     assert [f['text'] for f in repo.facts('v1')] == ['stand-in statement']
     assert record['drafts']['created'] == ['notes']
-    # Every request passed the proxy's allowlist; the provider saw only the proxy's key.
-    ledger = shadow._lines(tmp_path/'proxy-ledger.jsonl')
-    assert len(ledger) == len(stand_in.requests) == 3
-    assert all(not row.get('refused') and row['status'] == 200 and not row['usage_missing'] for row in ledger)
+    assert provider_statuses(broker) == [200, 200, 200]
+    assert all(row['actor_id'] == 'curator-test' and row['state'] == 'settled'
+               for row in broker.ledger.status()['holds'])
     assert all(request['headers']['authorization'] == f'Bearer {KEY}' for request in stand_in.requests)
-    assert spent == Decimal('0.0036') and not revoked and breaches == 0
+    assert spent == Decimal('0.0036')
     # What the host sent: the frozen route and tools, and the frame as an inline image.
     first = stand_in.requests[0]['body']
     assert first['model'] == 'openai/gpt-6.1-terra' and first['max_completion_tokens'] == 4096
@@ -146,24 +176,24 @@ def test_a_scripted_session_runs_through_the_proxy_and_the_sandbox_and_is_gated(
     assert rows[0]['type'] == 'host-start' and rows[-1]['type'] == 'host-end' and rows[-1]['ok'] is True
     assert rows[0]['requested_service_tier'] == 'default'
     text = (log/'host-output.log').read_text()
-    assert proxy.token not in text and KEY not in text
+    token = json.loads((tmp_path/'host-config/terra.json').read_text())['broker_url'].split('/')[-1]
+    assert token not in text and KEY not in text
     for artifact in log.rglob('*'):
         if artifact.is_file():
-            assert proxy.token.encode() not in artifact.read_bytes() and KEY.encode() not in artifact.read_bytes()
+            assert token.encode() not in artifact.read_bytes() and KEY.encode() not in artifact.read_bytes()
 
 
 @native
 def test_the_opus_arm_passes_the_same_allowlist_with_anthropic_cache_markers(tmp_path, world):
     repo, trace = world
     with StandIn() as stand_in:
-        proxy, config = session_config(tmp_path, stand_in.url, arm='opus')
+        broker, config = session_config(tmp_path, stand_in.url, arm='opus')
         try:
             record = run_session(repo, trace, config)
         finally:
-            proxy.close()
+            broker.shutdown()
     assert record['manifest']['lifecycle']['state'] == 'sealed' and record['published_after'] == 'v1'
-    ledger = shadow._lines(tmp_path/'proxy-ledger.jsonl')
-    assert len(ledger) == len(stand_in.requests) == 3 and all(not row.get('refused') and row['status'] == 200 for row in ledger)
+    assert provider_statuses(broker) == [200, 200, 200] and len(stand_in.requests) == 3
     first = stand_in.requests[0]['body']
     assert first['model'] == 'anthropic/claude-opus-5.5' and first['provider']['only'] == ['anthropic']
     assert first['reasoning'] == {'effort': 'medium'} and first['max_completion_tokens'] == 4096
@@ -177,11 +207,11 @@ def test_the_host_cannot_read_or_write_outside_the_workspace(tmp_path, world):
     secret = tmp_path/'planted-secret.txt'
     secret.write_text('planted secret value')
     with StandIn(attack=str(secret)) as stand_in:
-        proxy, config = session_config(tmp_path, stand_in.url)
+        broker, config = session_config(tmp_path, stand_in.url)
         try:
             record = run_session(repo, trace, config)
         finally:
-            proxy.close()
+            broker.shutdown()
     log = repo.state/'sessions'/record['manifest']['id']
     rows = events(log)
     calls = [(r['name'], r['ok'], r.get('error', '')) for r in rows if r['type'] == 'tool-call']
@@ -259,11 +289,11 @@ def test_the_escape_suite_still_passes_with_the_curator_hosts_tool_roots(tmp_pat
 def test_the_footprint_is_recorded_for_the_documentation(tmp_path, world, capsys):
     repo, trace = world
     with StandIn() as stand_in:
-        proxy, config = session_config(tmp_path, stand_in.url)
+        broker, config = session_config(tmp_path, stand_in.url)
         try:
             record = run_session(repo, trace, config)
         finally:
-            proxy.close()
+            broker.shutdown()
     provenance = record['manifest']['provenance']
     digest = shadow.telemetry(events(repo.state/'sessions'/record['manifest']['id']))
     with capsys.disabled():
@@ -283,23 +313,20 @@ def synthetic_evidence(root: Path, lineage='397', names=('sd1a1',)) -> Path:
     return evidence
 
 
-def run_cli(tmp_path, upstream, *extra, names=('sd1a1',), monkeypatch=None, key=KEY, lineage='397'):
+def run_cli(tmp_path, broker_url, *extra, names=('sd1a1',), lineage='397'):
     _require_curator_host()
     runtime = tmp_path/'runtime'
     evidence = synthetic_evidence(tmp_path, lineage, names)
-    assert monkeypatch is not None
-    monkeypatch.setenv(shadow.KEY_VARIABLE, key)
     out = runtime/'curator-shadow'/'dry-run'
-    code = shadow.main(['--arm', 'terra', '--lineage', lineage, '--sessions', *names, '--cap-usd', '1', '--upstream', upstream,
+    code = shadow.main(['--arm', 'terra', '--lineage', lineage, '--sessions', *names, '--broker-url', broker_url,
                         '--runtime-root', str(runtime), '--evidence-root', str(evidence), '--out', str(out),
                         '--max-output-tokens', '4096', '--wall-seconds', '120', *extra])
     return code, out, runtime
 
 
 def test_the_runner_refuses_held_out_and_unsampled_names(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv(shadow.KEY_VARIABLE, KEY)
     out = tmp_path/'runtime'/'curator-shadow'/'x'
-    base = ['--arm', 'terra', '--cap-usd', '1', '--runtime-root', str(tmp_path/'runtime'), '--out', str(out)]
+    base = ['--arm', 'terra', '--broker-url', BROKER_URL, '--runtime-root', str(tmp_path/'runtime'), '--out', str(out)]
     for lineage, sessions in (('lh1', []), ('lh2', []), ('lh3', []), ('372-382-dev-loop', []), ('397', ['lh1a1']), ('397', ['sd1a1', 'lh3a2']),
                               ('372', ['lh2a1']), ('372', ['aidA1']), ('397', ['sd1a9']), ('372', ['sd1a1'])):
         code = shadow.main([*base, '--lineage', lineage, *(['--sessions', *sessions] if sessions else [])])
@@ -313,36 +340,17 @@ def test_the_runner_refuses_held_out_and_unsampled_names(tmp_path, monkeypatch, 
     assert shadow.select('397', None)[1] == [f'sd1a{n}' for n in range(1, 8)]
 
 
-@pytest.fixture(autouse=True)
-def no_keychain(monkeypatch):
-    """The runner falls back to the operator's keychain map; tests never reach a real keychain."""
-    seen = []
-
-    def stub(name, *, mapping):
-        seen.append(mapping)
-        return os.environ.get(name) or None
-
-    monkeypatch.setattr(host_runtime, 'credential', stub)
-    return seen
-
-
-def test_the_key_map_is_looked_up_under_the_runtime_root(tmp_path, monkeypatch, no_keychain):
-    monkeypatch.delenv(shadow.KEY_VARIABLE, raising=False)
-    shadow.main(['--arm', 'terra', '--lineage', '397', '--cap-usd', '1', '--runtime-root', str(tmp_path/'rt'),
-                 '--out', str(tmp_path/'rt'/'curator-shadow'/'x')])
-    assert no_keychain == [tmp_path/'rt'/'credentials.json']
-
-
-def test_the_runner_needs_the_key_in_its_variable_and_only_loopback_or_openrouter(tmp_path, monkeypatch, capsys):
-    base = ['--arm', 'terra', '--lineage', '397', '--cap-usd', '1', '--runtime-root', str(tmp_path/'runtime'),
+def test_the_runner_requires_a_loopback_capability(tmp_path, capsys):
+    base = ['--arm', 'terra', '--lineage', '397', '--runtime-root', str(tmp_path/'runtime'),
             '--out', str(tmp_path/'runtime'/'curator-shadow'/'x')]
-    monkeypatch.delenv(shadow.KEY_VARIABLE, raising=False)
-    assert shadow.main(base) == 2 and shadow.KEY_VARIABLE in capsys.readouterr().err
-    monkeypatch.setenv(shadow.KEY_VARIABLE, KEY)
-    for upstream in ('https://example.com', 'http://192.168.0.5:80', 'http://127.0.0.1.evil.example:80'):
-        assert shadow.main([*base, '--upstream', upstream]) == 2
-        assert 'upstream' in capsys.readouterr().err
-    assert shadow.main([*base[:-1], str(tmp_path/'elsewhere')]) == 2 and 'inside' in capsys.readouterr().err
+    with pytest.raises(SystemExit, match='2'):
+        shadow.main(base)
+    assert '--broker-url' in capsys.readouterr().err
+    for url in ('https://example.com', 'http://192.168.0.5:80', 'http://127.0.0.1:9'):
+        assert shadow.main([*base, '--broker-url', url]) == 2
+        assert 'Broker URL' in capsys.readouterr().err
+    assert shadow.main([*base[:-1], str(tmp_path/'elsewhere'), '--broker-url', BROKER_URL]) == 2
+    assert 'inside' in capsys.readouterr().err
 
 
 def test_tool_roots_that_expose_the_disk_home_or_runtime_are_refused():
@@ -369,7 +377,7 @@ def test_missing_curator_host_node_modules_fails_explicitly(tmp_path, monkeypatc
 
 def test_the_prompt_states_the_gate_and_carries_no_game_knowledge():
     prompt = (shadow.HOST_DIR/'prompt.md').read_text()
-    for needed in ('curator-submission/4', 'curator-fact/7', 'add_fact', 'supersede_fact', 'narrow_fact',
+    for needed in ('curator-submission/5', 'curator-fact/8', 'add_fact', 'supersede_fact', 'narrow_fact',
                    'edit_article', 'remap_citations', 'retag', 'validate_submission', 'base_version',
                    'from_drafts', 'submissions/', 'drafts/', 'scratch/', 'view_frame', 'run_workbench',
                    'finish', '256 KiB', '200'):
@@ -458,37 +466,33 @@ def test_the_reservation_bounds_reachable_tiers_without_mixing_prices(tmp_path):
     assert price.reservation(700000, 100) == price.at(700000).charge(700000, 100)
 
 
-def test_long_prompt_prices_bound_reservation_and_fallback_without_repricing_reported_cost(tmp_path):
+def test_long_prompt_prices_bound_reservation_and_fallback_without_repricing_reported_cost():
     model = 'openai/gpt-6.1-terra'
     price = PRICES[model]
     usage = dict(prompt_tokens=280000, completion_tokens=16384)
-    response = json.dumps(dict(usage=usage)).encode()
-    fallback = OPENROUTER.cost(price, usage, response)
+    fallback = OPENROUTER.estimate(price, usage)
     standard_long_charge = (280000 * Decimal(2) + 16384 * Decimal('7.5')) / Decimal(1000000)
     assert fallback == Decimal('0.82288') >= standard_long_charge == Decimal('0.68288')
     for prompt, expected in [(271999, '0.42191875'), (272000, '0.80288')]:
         use = dict(usage, prompt_tokens=prompt)
-        assert OPENROUTER.cost(price, use, json.dumps(dict(usage=use)).encode()) == Decimal(expected)
+        assert OPENROUTER.estimate(price, use) == Decimal(expected)
         assert price.reservation(prompt, 16384) == Decimal(expected)
-    proxy = ModelProxy(provider=OPENROUTER, upstream='http://127.0.0.1:1', key=KEY, prices=PRICES,
-                       cap_usd=Decimal(2), ledger=tmp_path/'ledger.jsonl', max_output_tokens=16384)
-    request = json.dumps(dict(messages=[dict(role='user', content='x' * 280000)])).encode()
-    assert proxy._reserve(model, request, 16384) >= fallback
-    # Reported actual fees remain authoritative, even for a base-tier response.
-    assert OPENROUTER.cost(price, usage, json.dumps(dict(usage=dict(usage, cost=0.01))).encode()) == Decimal('0.01')
+    request = dict(messages=[dict(role='user', content='x' * 280000)])
+    assert price.reservation(body_token_bound(model, json.dumps(request).encode(), request), 16384) >= fallback
+    assert OPENROUTER.usage_cost(dict(usage, cost=Decimal('0.01'))) == Decimal('0.01')
 
 
 def test_both_arms_configure_a_host_the_proxy_allows():
     for arm in shadow.ARMS.values():
         config = shadow.host_configuration(arm, PRICES, effort=arm.effort, max_requests=5, max_output_tokens=4096,
                                            request_timeout_seconds=30, wall_seconds=60, max_context_images=4,
-                                           workbench_timeout_seconds=30, budget_usd=1.0)
+                                           workbench_timeout_seconds=30)
         assert config['model']['compat']['maxTokensField'] == 'max_completion_tokens'
         assert config['model']['compat']['openRouterRouting']['only'] == [arm.provider]
         script = ("import {validateConfiguration} from './host.mjs';"
                   "validateConfiguration(JSON.parse(process.argv[1]));console.log('valid')")
         node = _require_curator_host()
-        done = subprocess.run([node, '--input-type=module', '-e', script, json.dumps(config)], cwd=shadow.HOST_DIR,
+        done = subprocess.run([node, '--input-type=module', '-e', script, json.dumps(dict(config, broker_url=BROKER_URL, actor_id="curator-test"))], cwd=shadow.HOST_DIR,
                               capture_output=True, text=True)
         assert done.stdout.strip() == 'valid', done.stderr
 
@@ -500,49 +504,42 @@ def test_terra_flex_provider_can_be_overridden(tmp_path, override, provider):
     assert routing['only'] == routing['order'] == [provider]
 
 
-SUMMARY_FIELDS = {'window', 'coverage', 'schema', 'kind', 'arm', 'model', 'effort', 'lineage', 'trace_session', 'memory', 'cap_usd', 'started_wall',
-                  'run_state', 'wall_seconds', 'cost_usd', 'proxy', 'stopped_by_cap', 'session_id', 'record', 'session_state',
+SUMMARY_FIELDS = {'window', 'coverage', 'schema', 'kind', 'arm', 'model', 'effort', 'lineage', 'trace_session', 'memory', 'started_wall',
+                  'run_state', 'wall_seconds', 'session_id', 'record', 'session_state',
                   'sandbox', 'errors', 'refused', 'submissions', 'accepted', 'rejected', 'unresolved', 'verdicts', 'drafts', 'published_after',
                   'requests', 'time_to_first_request_seconds', 'first_request_prompt_tokens', 'requested_service_tier', 'applied_service_tiers',
-                  'tokens', 'host_reported_cost_usd', 'escalation_reason',
-                  'tool_calls', 'host_end', 'model_status', 'host_budget_usd', 'published_before', 'session_kind'}
+                  'tokens', 'host_reported_cost_usd', 'host_cost_complete', 'escalation_reason',
+                  'tool_calls', 'host_end', 'model_status', 'broker_refusals', 'published_before', 'session_kind'}
 
 
 @native
 def test_a_dry_run_writes_a_complete_summary_per_session_and_per_run(tmp_path, monkeypatch):
-    with StandIn() as stand_in:
-        code, out, runtime = run_cli(tmp_path, stand_in.url, monkeypatch=monkeypatch)
+    with StandIn() as stand_in, fixture_broker(tmp_path, stand_in.url) as (_, url):
+        code, out, runtime = run_cli(tmp_path, url)
     assert code == 0
     session = json.loads((out/'397'/'sd1a1'/'summary.json').read_text())
     assert set(session) == SUMMARY_FIELDS, set(session) ^ SUMMARY_FIELDS
     assert session['schema'] == 'curator-shadow/2' and session['kind'] == 'session' and session['session_state'] == 'sealed'
     assert session['escalation_reason'] is None
-    assert session['cost_usd'] == '0.0036' and session['requests'] == 3 and session['first_request_prompt_tokens'] == 1000
+    assert session['host_reported_cost_usd'] == '0.0036' and session['requests'] == 3 and session['first_request_prompt_tokens'] == 1000
+    assert session['host_cost_complete'] is True
     assert session['tokens'] == dict(prompt=3300, completion=120, cached=1600, cache_write=0, reasoning=30)
-    proxy = dict(session['proxy'])
-    assert Decimal(proxy.pop('pending_reserved_usd')) == 0
-    assert Decimal(proxy.pop('max_reserved_usd')) > 0 and proxy.pop('charged_usd') == '0.0036'
-    assert proxy == dict(revoked=False, breaches=0, entries=3, refusals=0, refusal_reasons=[], forwarded=3,
-                         cap_refused=False, usage_missing=0, settled=True, unsettled_requests=0, receipt_error=None)
-    closure = json.loads((out/'397/sd1a1/proxy-close.json').read_text())
-    assert closure['schema'] == 'curator-proxy-close/1' and closure['settled']
-    assert closure['spent_snapshot_usd'] == session['cost_usd']
-    assert session['stopped_by_cap'] is False and session['submissions'] == 1 and (session['accepted'], session['rejected']) == (1, 0)
+    assert session['broker_refusals'] == [] and session['submissions'] == 1
+    assert (session['accepted'], session['rejected']) == (1, 0)
     assert session['verdicts'][0]['status'] == 'published' and session['drafts']['created'] == ['notes']
     assert session['tool_calls']['by_name']['write_file'] == 2 and session['tool_calls']['failed'] == 1
     assert session['time_to_first_request_seconds'] > 0 and session['host_end'] == dict(reason='finished', ok=True)
     assert session['memory']['passed'] is False and Path(session['record']).is_dir()
     run = json.loads((out/'summary.json').read_text())
     assert run['schema'] == 'curator-shadow/2' and run['kind'] == 'run' and run['complete'] is True and run['stopped'] is None
-    assert run['total_cost_usd'] == '0.0036' and run['published_version'] == 'v1' and run['sessions_run'] == 1
+    assert run['host_reported_cost_usd'] == '0.0036' and run['published_version'] == 'v1' and run['sessions_run'] == 1
     # Each run has its own fresh repository, named by its output directory.
     assert (runtime/'knowledge'/'shadow-454'/'dry-run'/'terra'/'397'/'cdda').is_dir()
     assert json.loads((out/'397'/'sd1a1'/'summary.json').read_text())['published_before'] == 'v0'
     assert KEY not in ''.join(p.read_text(errors='replace') for p in out.rglob('*') if p.is_file())
-    assert [r['status'] for r in shadow._lines(out/'397'/'sd1a1'/'proxy-ledger.jsonl')] == [200, 200, 200]
 
 
-def run_windows(tmp_path, upstream, windows, monkeypatch, *extra, out_name='windows', steps=12, lineage='397', session='sd1a1'):
+def run_windows(tmp_path, broker_url, windows, *extra, out_name='windows', steps=12, lineage='397', session='sd1a1'):
     runtime = tmp_path/'runtime'
     evidence = tmp_path/'evidence'
     if not (evidence/shadow.LINEAGES[lineage]['directory']).exists():
@@ -550,40 +547,38 @@ def run_windows(tmp_path, upstream, windows, monkeypatch, *extra, out_name='wind
         entry = next(e for e in archive_sessions().values() if (e.study, e.run) == (directory, session))
         archive_package(make_long_session(evidence/directory/'computer-sessions', session,
                                           steps=steps, session_id=entry.session), entry)
-    monkeypatch.setenv(shadow.KEY_VARIABLE, KEY)
     listing = tmp_path/'windows.json'
     listing.write_text(json.dumps(windows))
     out = runtime/'curator-shadow'/out_name
-    code = shadow.main(['--arm', 'terra', '--lineage', lineage, '--windows-file', str(listing), '--cap-usd', '1',
-                        '--upstream', upstream, '--runtime-root', str(runtime), '--evidence-root', str(evidence),
+    code = shadow.main(['--arm', 'terra', '--lineage', lineage, '--windows-file', str(listing), '--broker-url', broker_url, '--runtime-root', str(runtime), '--evidence-root', str(evidence),
                         '--out', str(out), '--max-output-tokens', '4096', '--wall-seconds', '120', *extra])
     return code, out, runtime
 
 
 @native
 def test_a_window_run_goes_through_the_stand_in_one_window_after_another_on_one_repository(tmp_path, monkeypatch):
-    windows = [dict(session='sd1a1', actor='001', first=1, last=4),
-               dict(session='sd1a1', actor='001', first=5, last=8)]
-    with StandIn() as stand_in:
-        code, out, runtime = run_windows(tmp_path, stand_in.url, windows, monkeypatch)
+    windows = [dict(session='sd1a1', actor='actor-1', first=1, last=4),
+               dict(session='sd1a1', actor='actor-1', first=5, last=8)]
+    with StandIn() as stand_in, fixture_broker(tmp_path, stand_in.url) as (_, url):
+        code, out, runtime = run_windows(tmp_path, url, windows)
     assert code == 0
-    first = json.loads((out/'397'/'sd1a1-001-1-4'/'summary.json').read_text())
-    second = json.loads((out/'397'/'sd1a1-001-5-8'/'summary.json').read_text())
-    assert first['window'] == dict(session='sd1a1', actor='001', first=1, last=4)
+    first = json.loads((out/'397'/'sd1a1-actor-1-1-4'/'summary.json').read_text())
+    second = json.loads((out/'397'/'sd1a1-actor-1-5-8'/'summary.json').read_text())
+    assert first['window'] == dict(session='sd1a1', actor='actor-1', first=1, last=4)
     assert first['session_state'] == 'sealed' and (first['accepted'], first['rejected']) == (1, 0)
-    assert first['coverage'] == dict(schema='curator-coverage/2', session='sd1a1', actor='001', last_step=4)
+    assert first['coverage'] == dict(schema='curator-coverage/2', session='sd1a1', actor='actor-1', last_step=4)
     assert first['published_before'] == 'v0' and second['published_before'] == 'v1'  # the store as the last left it
     assert second['coverage']['last_step'] == 8
     assert (second['accepted'], second['rejected']) == (0, 1)  # the stand-in repeats its fact id: the gate refuses it
     for summary in (first, second):
-        assert summary['cost_usd'] == '0.0036' and summary['wall_seconds'] > 0 and summary['memory']['passed'] is False
+        assert summary['host_reported_cost_usd'] == '0.0036' and summary['wall_seconds'] > 0 and summary['memory']['passed'] is False
     run = json.loads((out/'summary.json').read_text())
-    assert run['complete'] is True and run['sessions_planned'] == ['sd1a1-001-1-4', 'sd1a1-001-5-8']
+    assert run['complete'] is True and run['sessions_planned'] == ['sd1a1-actor-1-1-4', 'sd1a1-actor-1-5-8']
     assert run['windows'] == windows
     assert run['windows_sha256'] == shadow.windows_digest([shadow.Window.read(w) for w in windows])
-    assert [(s['label'], s['cost_usd'], s['ledger_charged_usd'], s['stopped_by_cap']) for s in run['sessions']] == [
-        ('sd1a1-001-1-4', '0.0036', '0.0036', False), ('sd1a1-001-5-8', '0.0036', '0.0036', False)]
-    assert all(s['wall_seconds'] > 0 for s in run['sessions']) and run['total_cost_usd'] == '0.0072'
+    assert [(s['label'], s['host_reported_cost_usd']) for s in run['sessions']] == [
+        ('sd1a1-actor-1-1-4', '0.0036'), ('sd1a1-actor-1-5-8', '0.0036')]
+    assert all(s['wall_seconds'] > 0 for s in run['sessions']) and run['host_reported_cost_usd'] == '0.0072'
     prompt = hashlib.sha256((shadow.HOST_DIR/'prompt.md').read_bytes()).hexdigest()
     assert run['host']['prompt_sha256'] == prompt
     for summary in (first, second):
@@ -595,7 +590,7 @@ def test_a_window_run_goes_through_the_stand_in_one_window_after_another_on_one_
 
 def test_windows_are_one_list_written_two_ways_and_selected_with_the_runners_refusals(tmp_path):
     from argparse import Namespace
-    plan = Namespace(windows_file=None, window_plan=['sd1a1', '001', '1', '20', '10'], sessions=None)
+    plan = Namespace(windows_file=None, window_plan=['sd1a1', 'actor-1', '1', '20', '10'], sessions=None)
     windows = shadow.read_windows(plan)
     assert [(w.first, w.last) for w in windows] == [(n * 20 + 1, n * 20 + 20) for n in range(10)]
     listing = tmp_path/'w.json'
@@ -604,102 +599,55 @@ def test_windows_are_one_list_written_two_ways_and_selected_with_the_runners_ref
     assert shadow.windows_digest(windows) == shadow.windows_digest(shadow.read_windows(Namespace(
         windows_file=str(listing), window_plan=None, sessions=None)))
     spec, units = shadow.select_units('397', None, windows)
-    assert spec is shadow.LINEAGES['397'] and units[0] == ('sd1a1-001-1-20', 'sd1a1', windows[0]) and len(units) == 10
+    assert spec is shadow.LINEAGES['397'] and units[0] == ('sd1a1-actor-1-1-20', 'sd1a1', windows[0]) and len(units) == 10
     assert shadow.read_windows(Namespace(windows_file=None, window_plan=None, sessions=None)) is None
-    for bad in (Namespace(windows_file=str(listing), window_plan=['sd1a1', '001', '1', '20', '2'], sessions=None),
-                Namespace(windows_file=None, window_plan=['sd1a1', '001', '1', '20', '2'], sessions=['sd1a1']),
-                Namespace(windows_file=None, window_plan=['sd1a1', '001', '0', '20', '2'], sessions=None),
-                Namespace(windows_file=None, window_plan=['sd1a1', '001', 'x', '20', '2'], sessions=None)):
+    for bad in (Namespace(windows_file=str(listing), window_plan=['sd1a1', 'actor-1', '1', '20', '2'], sessions=None),
+                Namespace(windows_file=None, window_plan=['sd1a1', 'actor-1', '1', '20', '2'], sessions=['sd1a1']),
+                Namespace(windows_file=None, window_plan=['sd1a1', 'actor-1', '0', '20', '2'], sessions=None),
+                Namespace(windows_file=None, window_plan=['sd1a1', 'actor-1', 'x', '20', '2'], sessions=None)):
         with pytest.raises(shadow.ShadowError):
             shadow.read_windows(bad)
     for held_out in ('lh1a1', 'lh4b1', 'sd1a9'):
         with pytest.raises(shadow.ShadowError):
-            shadow.select_units('397', None, [shadow.Window(held_out, '001', 1, 2)])
+            shadow.select_units('397', None, [shadow.Window(held_out, 'actor-1', 1, 2)])
     with pytest.raises(shadow.ShadowError, match='listed once'):
-        shadow.select_units('397', None, [shadow.Window('sd1a1', '001', 1, 2)]*2)
+        shadow.select_units('397', None, [shadow.Window('sd1a1', 'actor-1', 1, 2)]*2)
 
 
-def test_a_double_cap_run_names_one_session_and_needs_the_cap_it_doubles(tmp_path, monkeypatch, capsys):
-    one = [dict(session='sd1a1', actor='001', first=1, last=4)]
-    two = one + [dict(session='sd1a1', actor='001', first=5, last=8)]
-    for windows, extra in ((two, ['--session-cap-usd', '0.5', '--double-session-cap']), (one, ['--double-session-cap'])):
-        code, out, _ = run_windows(tmp_path, 'http://127.0.0.1:9', windows, monkeypatch, *extra)
-        assert code == 2 and 'double-session-cap' in capsys.readouterr().err and not out.exists()
-
-
-@native
-def test_a_double_cap_rerun_applies_twice_the_cap_on_the_repository_it_continues(tmp_path, monkeypatch):
-    one = [dict(session='sd1a1', actor='001', first=1, last=4)]
-    with StandIn() as stand_in:
-        code, out, runtime = run_windows(tmp_path, stand_in.url, one, monkeypatch, '--session-cap-usd', '0.25',
-                                         out_name='first')
-        assert code == 0
-        root = runtime/'knowledge'/'shadow-454'/'first'/'terra'/'397'
-        again, redo, _ = run_windows(tmp_path, stand_in.url, one, monkeypatch, '--session-cap-usd', '0.25',
-                                     '--double-session-cap', '--knowledge-root', str(root), out_name='redo')
-    assert again == 0
-    first, second = (json.loads((path/'summary.json').read_text()) for path in (out, redo))
-    assert (first['session_cap_usd'], first['session_cap_doubled'], first['published_before_run']) == ('0.25', False, 'v0')
-    assert (second['session_cap_usd'], second['session_cap_doubled'], second['published_before_run']) == ('0.50', True, 'v1')
-    assert json.loads((redo/'397'/'sd1a1-001-1-4'/'summary.json').read_text())['cap_usd'] == '0.50'
-    assert second['knowledge_root'] == str(root.resolve())
-    assert not (runtime/'knowledge'/'shadow-454'/'redo').exists()  # no fresh repository was made for the re-run
-    bad, _, _ = run_windows(tmp_path, 'http://127.0.0.1:9', one, monkeypatch, '--knowledge-root',
-                            str(tmp_path/'elsewhere'), out_name='elsewhere')
-    assert bad == 2
+@pytest.mark.parametrize('option', ['--cap-usd', '--session-cap-usd', '--double-session-cap'])
+def test_shadow_rejects_retired_cap_options(tmp_path, option, capsys):
+    with pytest.raises(SystemExit, match='2'):
+        shadow.main(['--arm', 'terra', '--lineage', '397', '--broker-url', BROKER_URL,
+                     '--out', str(tmp_path/'out'), option])
+    assert f'unrecognized arguments: {option}' in capsys.readouterr().err
 
 
 @pytest.mark.parametrize('rows', [
-    [dict(session='sd1a1', actor='../001', first=1, last=4)], [dict(session='sd1a1/x', actor='001', first=1, last=4)],
-    [dict(session='sd1a1', actor='001', first='1', last=4)], [dict(session='sd1a1', actor='001', first=5, last=4)],
-    [dict(session='sd1a1', actor='001', first=1)], [dict(session='sd1a1', actor='001', first=1, last=2.5)]])
+    [dict(session='sd1a1', actor='../001', first=1, last=4)], [dict(session='sd1a1/x', actor='actor-1', first=1, last=4)],
+    [dict(session='sd1a1', actor='actor-1', first='1', last=4)], [dict(session='sd1a1', actor='actor-1', first=5, last=4)],
+    [dict(session='sd1a1', actor='actor-1', first=1)], [dict(session='sd1a1', actor='actor-1', first=1, last=2.5)]])
 def test_a_malformed_window_is_a_refusal_not_a_traceback(tmp_path, monkeypatch, capsys, rows):
-    code, out, _ = run_windows(tmp_path, 'http://127.0.0.1:9', rows, monkeypatch)
+    code, out, _ = run_windows(tmp_path, BROKER_URL, rows)
     assert code == 2 and 'curator_shadow: windows:' in capsys.readouterr().err and not out.exists()
-
-
-@pytest.mark.parametrize('cap', ['0', '-1', '-0.5'])
-def test_a_session_cap_that_is_not_positive_is_refused(tmp_path, monkeypatch, capsys, cap):
-    one = [dict(session='sd1a1', actor='001', first=1, last=4)]
-    code, out, _ = run_windows(tmp_path, 'http://127.0.0.1:9', one, monkeypatch, '--session-cap-usd', cap)
-    assert code == 2 and '--session-cap-usd must be positive' in capsys.readouterr().err and not out.exists()
 
 
 @native
 def test_stop_on_reject_stops_the_run_at_the_first_rejected_submission(tmp_path, monkeypatch):
-    windows = [dict(session='sd1a1', actor='001', first=n, last=n + 3) for n in (1, 5, 9)]
-    with StandIn() as stand_in:  # the stand-in repeats its fact id, so every window after the first is rejected
-        code, out, _ = run_windows(tmp_path, stand_in.url, windows, monkeypatch, '--stop-on-reject', out_name='stopped')
-        again, free, _ = run_windows(tmp_path, stand_in.url, windows, monkeypatch, out_name='free')
+    windows = [dict(session='sd1a1', actor='actor-1', first=n, last=n + 3) for n in (1, 5, 9)]
+    with StandIn() as stand_in, fixture_broker(tmp_path, stand_in.url) as (_, url):  # the stand-in repeats its fact id, so every window after the first is rejected
+        code, out, _ = run_windows(tmp_path, url, windows, '--stop-on-reject', out_name='stopped')
+        again, free, _ = run_windows(tmp_path, url, windows, out_name='free')
     assert code == again == 0
     stopped, free_run = (json.loads((path/'summary.json').read_text()) for path in (out, free))
     assert stopped['stopped'] == 'submission-rejected' and stopped['sessions_run'] == 2 and stopped['complete'] is False
-    assert not (out/'397'/'sd1a1-001-9-12').exists()
+    assert not (out/'397'/'sd1a1-actor-1-9-12').exists()
     assert free_run['stopped'] is None and free_run['sessions_run'] == 3 and free_run['complete'] is True
-
-
-@native
-def test_a_sessions_cap_is_bounded_by_what_the_run_cap_leaves(tmp_path, monkeypatch):
-    windows = [dict(session='sd1a1', actor='001', first=2*n + 1, last=2*n + 2) for n in range(6)]
-    run_cap, session_cap = Decimal('0.30'), Decimal('0.24')
-    with StandIn(cost=0.025) as stand_in:  # three base-tier requests cost $0.075
-        code, out, _ = run_windows(tmp_path, stand_in.url, windows, monkeypatch, '--cap-usd', str(run_cap),
-                                   '--session-cap-usd', str(session_cap))
-    assert code == 0
-    run = json.loads((out/'summary.json').read_text())
-    caps, spent = [], Decimal(0)
-    for session in run['sessions']:
-        caps.append(Decimal(session['cap_usd']))
-        assert caps[-1] == min(run_cap - spent, session_cap)
-        spent += Decimal(session['cost_usd'])
-    assert len(caps) > 1 and caps[0] == session_cap and caps[1] < session_cap and caps == sorted(caps, reverse=True)
-    assert run['stopped'] == 'cap-reached' and run['sessions_run'] < 6 and spent <= run_cap
 
 
 @native
 @pytest.mark.parametrize('how', ['outside', 'symlink', 'dotdot'])
 def test_a_continued_repository_outside_the_runtimes_knowledge_directory_is_refused(tmp_path, monkeypatch, capsys, how):
-    one = [dict(session='sd1a1', actor='001', first=1, last=4)]
+    one = [dict(session='sd1a1', actor='actor-1', first=1, last=4)]
     elsewhere = tmp_path/'outside'/'terra'/'397'  # a real repository of the right arm and lineage
     Repository(elsewhere, 'cdda').ensure()
     runtime = tmp_path/'runtime'
@@ -711,28 +659,27 @@ def test_a_continued_repository_outside_the_runtimes_knowledge_directory_is_refu
         root.symlink_to(elsewhere)
     else:
         root = runtime/'knowledge'/'..'/'..'/'outside'/'terra'/'397'
-    code, out, _ = run_windows(tmp_path, 'http://127.0.0.1:9', one, monkeypatch, '--knowledge-root', str(root),
+    code, out, _ = run_windows(tmp_path, BROKER_URL, one, '--knowledge-root', str(root),
                                out_name='refused')
     assert code == 2 and 'must be an existing repository root inside' in capsys.readouterr().err and not out.exists()
 
 
 @native
 def test_a_window_never_exposes_the_memory_store_to_the_session(tmp_path, monkeypatch):
-    one = [dict(session='aidB3', actor='001', first=1, last=4)]
+    one = [dict(session='aidB3', actor='actor-1', first=1, last=4)]
     store = tmp_path/'evidence'/shadow.LINEAGES['372']['directory']/'player-memory-aidB3.sqlite3'
     entry = next(e for e in archive_sessions().values() if e.run == 'aidB3')
     archive_package(make_long_session(store.parent/'computer-sessions', 'aidB3', session_id=entry.session), entry)
     make_store(store)
-    with StandIn() as stand_in:
-        code, out, _ = run_windows(tmp_path, stand_in.url, one, monkeypatch, lineage='372', session='aidB3',
+    with StandIn() as stand_in, fixture_broker(tmp_path, stand_in.url) as (_, url):
+        code, out, _ = run_windows(tmp_path, url, one, lineage='372', session='aidB3',
                                    out_name='windowed')
         runtime, evidence = tmp_path/'runtime', tmp_path/'evidence'
-        again = shadow.main(['--arm', 'terra', '--lineage', '372', '--sessions', 'aidB3', '--cap-usd', '1',
-                             '--upstream', stand_in.url, '--runtime-root', str(runtime), '--evidence-root', str(evidence),
+        again = shadow.main(['--arm', 'terra', '--lineage', '372', '--sessions', 'aidB3', '--broker-url', url, '--runtime-root', str(runtime), '--evidence-root', str(evidence),
                              '--out', str(runtime/'curator-shadow'/'whole'), '--max-output-tokens', '4096',
                              '--wall-seconds', '120'])
     assert code == again == 0
-    windowed = json.loads((out/'372'/'aidB3-001-1-4'/'summary.json').read_text())
+    windowed = json.loads((out/'372'/'aidB3-actor-1-1-4'/'summary.json').read_text())
     assert windowed['memory']['passed'] is False and windowed['memory']['note'].startswith('a window never reads')
     control = json.loads((runtime/'curator-shadow'/'whole'/'372'/'aidB3'/'summary.json').read_text())
     assert control['memory']['passed'] is True  # the store is there to be read: the window refused it, not its absence
@@ -748,37 +695,59 @@ def test_restrict_removes_the_memory_store_a_projection_carries(tmp_path):
     restrict(whole, project_historical([session], whole, memory=store), FULL)
     assert (whole/'memory.json').is_file()  # the full window keeps it
     out = tmp_path/'trace'
-    manifest = restrict(out, project_historical([session], out, memory=store), Window('s1', '001', 1, 3))
+    manifest = restrict(out, project_historical([session], out, memory=store), Window('s1', 'actor-1', 1, 3))
     assert not (out/'memory.json').exists() and 'memory.json' not in manifest['files']
 
 
 def test_a_continued_repository_must_belong_to_the_arm_and_lineage_of_the_run(tmp_path, monkeypatch, capsys):
-    one = [dict(session='sd1a1', actor='001', first=1, last=4)]
+    one = [dict(session='sd1a1', actor='actor-1', first=1, last=4)]
     runtime = tmp_path/'runtime'
     for arm, lineage in (('opus', '397'), ('terra', '372')):  # a real repository, of the wrong arm or lineage
         root = runtime/'knowledge'/'shadow-454'/'earlier'/arm/lineage
         Repository(root, 'cdda').ensure()
-        code, out, _ = run_windows(tmp_path, 'http://127.0.0.1:9', one, monkeypatch, '--knowledge-root', str(root),
+        code, out, _ = run_windows(tmp_path, BROKER_URL, one, '--knowledge-root', str(root),
                                    out_name=f'wrong-{arm}-{lineage}')
         assert code == 2 and f'arm {arm!r}, lineage {lineage!r}' in capsys.readouterr().err and not out.exists()
+
+
+@pytest.mark.parametrize('other_end', [
+    None,
+    dict(cost=None, stop_reason='stop'),
+    dict(cost=0.0, stop_reason='error'),
+    dict(cost=0.0, stop_reason='aborted'),
+    dict(cost=0.0, stop_reason='error', retry=True),
+    dict(cost=-1, stop_reason='stop'),
+    dict(cost=True, stop_reason='stop'),
+    dict(cost=float('inf'), stop_reason='stop'),
+], ids=['no-end', 'unpriced', 'error', 'aborted', 'retry', 'negative', 'boolean', 'non-finite'])
+def test_host_cost_is_canonical_and_tracks_every_attempt(other_end):
+    rows = [dict(type='request-start', request_id='request-1', monotonic_ms=0),
+            dict(type='request-end', request_id='request-1', cost=0.0000001, stop_reason='stop')]
+    host_end = dict(type='host-end', reason='finished', ok=True)
+    summary = runtime.telemetry([*rows, host_end])
+    assert summary['host_reported_cost_usd'] == '0.0000001' and summary['host_cost_complete'] is True
+
+    rows.insert(0, dict(type='request-start', request_id='request-2', monotonic_ms=0))
+    if other_end is not None:
+        rows.insert(1, dict(type='request-end', request_id='request-2', **other_end))
+    summary = runtime.telemetry([*rows, host_end])
+    assert summary['host_reported_cost_usd'] == '0.0000001' and summary['host_cost_complete'] is False
 
 
 @native
 def test_an_upstream_429_retry_is_counted_and_recovers_through_the_real_proxy_and_sandbox(tmp_path, world):
     repo, trace = world
     with StandIn(mode='rate-limit-once') as stand_in:
-        proxy, config = session_config(tmp_path, stand_in.url)
+        broker, config = session_config(tmp_path, stand_in.url)
         try:
             record = run_session(repo, trace, config)
-            spent, revoked, breaches = proxy.spent, proxy.revoked, proxy.breaches
+            spent = Decimal(broker.ledger.status()['tracked_spend'])
         finally:
-            proxy.close()
+            broker.shutdown()
     life = record['manifest']['lifecycle']
     assert life['state'] == 'sealed' and life['survivors'] == [] and record['published_after'] == 'v1'
-    ledger = shadow._lines(tmp_path/'proxy-ledger.jsonl')
-    assert [r['status'] for r in ledger] == [429, 200, 200, 200]
-    assert ledger[0]['usage_missing'] and ledger[0]['provider_refused'] and Decimal(ledger[0]['charged']) == 0
-    assert spent == sum(Decimal(r['charged']) for r in ledger) and not revoked and breaches == 0
+    assert provider_statuses(broker) == [429, 200, 200, 200]
+    assert spent == Decimal('0.0036')
     assert stand_in.requests[0]['body'] == stand_in.requests[1]['body']
     log = repo.state/'sessions'/record['manifest']['id']
     telemetry = shadow.telemetry(events(log))
@@ -790,61 +759,35 @@ def test_an_upstream_429_retry_is_counted_and_recovers_through_the_real_proxy_an
 def test_an_upstream_retry_veto_survives_the_real_proxy(tmp_path, world):
     repo, trace = world
     with StandIn(mode='rate-limit-veto') as stand_in:
-        proxy, config = session_config(tmp_path, stand_in.url)
+        broker, config = session_config(tmp_path, stand_in.url)
         try:
             record = run_session(repo, trace, config)
         finally:
-            proxy.close()
+            broker.shutdown()
     life = record['manifest']['lifecycle']
     assert life['state'] == 'sealed' and life['stopped'] == 'provider-error' and life['survivors'] == [] and record['published_after'] == 'v0'
     assert len(stand_in.requests) == 1
-    ledger = shadow._lines(tmp_path/'proxy-ledger.jsonl')
-    assert len(ledger) == 1 and ledger[0]['status'] == 429 and ledger[0]['usage_missing']
+    assert provider_statuses(broker) == [429]
+    assert broker.ledger.status()['tracked_spend'] == '0'
     log = repo.state/'sessions'/record['manifest']['id']
     assert not [e for e in events(log) if e.get('retry')]
 
 
 @native
-def test_the_run_stops_when_the_cap_is_reached(tmp_path, monkeypatch):
-    # Leave room for the full authoring prompt on the first request and only $0.022 after settlement.
-    # The next request must reach the smaller prefix-suffix reservation and still be refused.
-    first_cost = Decimal('0.038')
-    cap = first_cost + Decimal('0.022')
-    with StandIn(cost=float(first_cost)) as stand_in:
-        runtime = tmp_path/'runtime'
-        evidence = synthetic_evidence(tmp_path, '397', ('sd1a1', 'sd1a2'))
-        monkeypatch.setenv(shadow.KEY_VARIABLE, KEY)
-        out = runtime/'curator-shadow'/'cap'
-        code = shadow.main(['--arm', 'terra', '--lineage', '397', '--sessions', 'sd1a1', 'sd1a2', '--cap-usd', str(cap), '--upstream', stand_in.url, '--runtime-root', str(runtime),
-                            '--evidence-root', str(evidence), '--out', str(out), '--max-output-tokens', '4096', '--wall-seconds', '120'])
+@pytest.mark.parametrize('revoked', [False, True])
+def test_the_shadow_run_stops_on_a_broker_refusal_or_revocation(tmp_path, revoked):
+    with StandIn() as stand_in, fixture_broker(tmp_path, stand_in.url, cap='0.000001') as (broker, url):
+        if revoked:
+            broker.revoke_all()
+        code, out, _ = run_cli(tmp_path, url, names=('sd1a1', 'sd1a2'))
     assert code == 0
+    reason = 'broker-revoked' if revoked else 'broker-refusal'
     run = json.loads((out/'summary.json').read_text())
     first = json.loads((out/'397'/'sd1a1'/'summary.json').read_text())
-    assert run['stopped'] == 'cap-reached' and run['sessions_run'] == 1 and not (out/'397'/'sd1a2').exists()
-    assert first['stopped_by_cap'] is True and 'spend cap reached' in first['proxy']['refusal_reasons']
-    assert len(stand_in.requests) == 1
-    assert Decimal(run['total_cost_usd']) == first_cost <= cap
-    assert first['session_state'] == 'sealed' and first['host_end'] == dict(reason='spend-reservation-refused', ok=True)
-    assert first['model_status'] == [200, 429] and first['published_after'] == 'v0' and first['submissions'] == 0
-    ledger = shadow._lines(out/'397'/'sd1a1'/'proxy-ledger.jsonl')
-    assert [row.get('reservation_mode') for row in ledger] == ['full-bound', 'prefix-suffix']
-
-
-@native
-def test_a_revoked_proxy_stops_the_run(tmp_path, monkeypatch):
-    with StandIn(mode='no-usage') as stand_in:
-        runtime = tmp_path/'runtime'
-        evidence = synthetic_evidence(tmp_path, '397', ('sd1a1', 'sd1a2'))
-        monkeypatch.setenv(shadow.KEY_VARIABLE, KEY)
-        out = runtime/'curator-shadow'/'revoked'
-        code = shadow.main(['--arm', 'terra', '--lineage', '397', '--sessions', 'sd1a1', 'sd1a2', '--cap-usd', '1', '--upstream', stand_in.url, '--runtime-root', str(runtime),
-                            '--evidence-root', str(evidence), '--out', str(out), '--max-output-tokens', '4096', '--wall-seconds', '120'])
-    assert code == 0
-    run = json.loads((out/'summary.json').read_text())
-    first = json.loads((out/'397'/'sd1a1'/'summary.json').read_text())
-    assert run['stopped'] == 'proxy-revoked' and run['sessions_run'] == 1 and first['proxy']['revoked'] is True
-    assert first['proxy']['usage_missing'] == 1 and not (out/'397'/'sd1a2').exists()
-    assert os.path.exists(out/'summary.json')
+    assert (run['stopped'], run['sessions_run'], run['complete']) == (reason, 1, False)
+    assert first['host_end']['reason'] == reason and first['published_after'] == 'v0'
+    assert len(first['broker_refusals']) == 1
+    assert not stand_in.requests and not (out/'397'/'sd1a2').exists()
 
 
 @native
@@ -854,7 +797,7 @@ def test_grooming_runs_end_to_end_with_the_stand_in_and_advises_about_unfiled_fa
 
     repo, trace = world
     with StandIn(mode='good' if file_all else 'grooming-unfiled') as stand_in:
-        proxy, config = session_config(tmp_path, stand_in.url)
+        broker, config = session_config(tmp_path, stand_in.url)
         try:
             from dataclasses import replace
             custom_brief = tmp_path/'configured-grooming.md'
@@ -864,7 +807,7 @@ def test_grooming_runs_end_to_end_with_the_stand_in_and_advises_about_unfiled_fa
             assert admission['published_after'] == 'v1', admission
             grooming = run_session(repo, trace, config, session_id='grooming', session_kind='hygiene')
         finally:
-            proxy.close()
+            broker.shutdown()
     assert grooming['manifest']['lifecycle']['state'] == 'sealed', grooming
     assert [v['status'] for v in grooming['verdicts']] == ['published'], grooming
     assert grooming['published_after'] == 'v2'
@@ -905,7 +848,7 @@ def test_a_text_only_hygiene_pass_completes_within_eight_requests_and_publishes_
         if turns == 1:
             tools = '\n'.join(curator_stand_in._text(m) for m in messages if m.get('role') == 'tool')
             version = re.search(r'Published knowledge: `(v[0-9]+)`', tools).group(1)
-            submission = dict(schema='curator-submission/4', base_version=version, summary='stand-in hygiene',
+            submission = dict(schema='curator-submission/5', base_version=version, summary='stand-in hygiene',
                               changes=[dict(op='retag', assignments={'f1': ['unfiled']})])
             return [('write_file', {'path': 'submissions/hygiene/submission.json', 'content': json.dumps(submission)}),
                     ('validate_submission', {'submission': 'hygiene'})]
@@ -913,23 +856,23 @@ def test_a_text_only_hygiene_pass_completes_within_eight_requests_and_publishes_
 
     monkeypatch.setattr(curator_stand_in, 'script', script)
     repo = Repository(tmp_path/'knowledge', 'testgame')
-    trace_dir = make_long_session(tmp_path/'evidence', 's1', steps=2, actors=('001',))
-    record_package(trace_dir, labels=dict(arm='test', start='S1', scenario='s', world='camp', lineage='main', admission=1),
+    trace_dir = make_long_session(tmp_path/'evidence', 's1', steps=2, actors=('actor-1',))
+    record_package(trace_dir, labels=dict(world='camp', lineage='main'),
                    context={'ruleset': 'standard'})
     trace = [trace_dir]
     with StandIn() as stand_in:
-        proxy, config = session_config(tmp_path, stand_in.url)
+        broker, config = session_config(tmp_path, stand_in.url)
         try:
             assert run_session(repo, trace, config, session_id='admission')['published_after'] == 'v1'
         finally:
-            proxy.close()
+            broker.shutdown()
         assert repo.facts('v1')[0]['scope']['ruleset'] == 'standard'
-        proxy, config = session_config(tmp_path, stand_in.url, max_requests=8, max_context_images=0, text_only=True)
+        broker, config = session_config(tmp_path, stand_in.url, max_requests=8, max_context_images=0, text_only=True)
         try:
             config = replace(config, grooming_brief=shadow.HOST_DIR/'grooming.md')
             hygiene = run_session(repo, trace, config, session_id='hygiene', session_kind='hygiene')
         finally:
-            proxy.close()
+            broker.shutdown()
     log = repo.state/'sessions'/'hygiene'
     assert hygiene['manifest']['lifecycle']['state'] == 'sealed', (hygiene, (log/'host-output.log').read_text())
     assert [v['status'] for v in hygiene['verdicts']] == ['published'] and hygiene['published_after'] == 'v2'
@@ -950,10 +893,10 @@ def test_host_prompt_guides_transition_bracket_closure_and_count_reconciliation(
     from tests.curator_trace import frame_id, png, record_package
 
     repo = Repository(tmp_path/'knowledge', 'testgame')
-    trace_dir = make_long_session(tmp_path/'evidence', 's1', steps=5, actors=('001',))
-    record_package(trace_dir, labels=dict(arm='test', start='S1', scenario='s', world='camp', lineage='main', admission=1),
+    trace_dir = make_long_session(tmp_path/'evidence', 's1', steps=5, actors=('actor-1',))
+    record_package(trace_dir, labels=dict(world='camp', lineage='main'),
                    context={'ruleset': 'standard'})
-    f_old, f_pickup, f_activate, f_menu, f_end = (frame_id(1, step) for step in range(1, 6))
+    f_old, f_pickup, f_activate, f_menu, f_end = (frame_id(step) for step in range(1, 6))
     # Give each step distinct visual pixels: old=off (10,10,10), pickup=(3,3,2), activate=on (255,220,0),
     # later menu=on+aggregate (255,220,8), end=off (10,10,10).
     encoded_pixels = {
@@ -1008,9 +951,9 @@ def test_host_prompt_guides_transition_bracket_closure_and_count_reconciliation(
             if turns == 0:
                 return [('read_file', {'path': 'brief.md'})]
             if turns == 1:
-                sub = dict(schema='curator-submission/4', base_version='v0', summary='initial state',
+                sub = dict(schema='curator-submission/5', base_version='v0', summary='initial state',
                            changes=[dict(op='add_fact', fact=dict(
-                               schema='curator-fact/7', record='fact', id='lamp-off', statement_kind='state',
+                               schema='curator-fact/8', record='fact', id='lamp-off', statement_kind='state',
                                state_key='lamp-power', binds=['world'], tags=['power'],
                                text='The lamp is off at the bench.', scope={}, links=[], citations=[f_old]))])
                 return [('write_file', {'path': 'submissions/01/submission.json', 'content': json.dumps(sub)}),
@@ -1030,15 +973,15 @@ def test_host_prompt_guides_transition_bracket_closure_and_count_reconciliation(
             pickup_counts = delivered[f_pickup]
             aggregate = delivered[f_menu][2]
             assert sum(pickup_counts) == aggregate, (pickup_counts, aggregate)
-            sub = dict(schema='curator-submission/4', base_version='v1',
+            sub = dict(schema='curator-submission/5', base_version='v1',
                        summary='align transition bracket and reconcile container counts',
                        changes=[
                            dict(op='supersede_fact', ids=['lamp-off'], reason_kind='changed', fact=dict(
-                               schema='curator-fact/7', record='fact', id='lamp-on', statement_kind='state',
+                               schema='curator-fact/8', record='fact', id='lamp-on', statement_kind='state',
                                state_key='lamp-power', tags=['power'],
                                text='The lamp is active at the bench.', links=[], citations=on_frames)),
                            dict(op='add_fact', fact=dict(
-                               schema='curator-fact/7', record='fact', id='storage-rations-count',
+                               schema='curator-fact/8', record='fact', id='storage-rations-count',
                                statement_kind='observation', binds=['world'], tags=['storage'],
                                text=(f'Collected {pickup_counts[0]}, {pickup_counts[1]}, and {pickup_counts[2]} '
                                      f'rations across three lockers, matching the {aggregate} total shown.'),
@@ -1050,17 +993,17 @@ def test_host_prompt_guides_transition_bracket_closure_and_count_reconciliation(
 
     monkeypatch.setattr(curator_stand_in, 'script', script)
     with StandIn() as stand_in:
-        proxy, config = session_config(tmp_path, stand_in.url)
+        broker, config = session_config(tmp_path, stand_in.url)
         try:
             assert run_session(repo, [trace_dir], config, session_id='w1',
-                               window=Window('s1', '001', 1, 1))['published_after'] == 'v1'
+                               window=Window('s1', 'actor-1', 1, 1))['published_after'] == 'v1'
         finally:
-            proxy.close()
-        proxy, config = session_config(tmp_path, stand_in.url)
+            broker.shutdown()
+        broker, config = session_config(tmp_path, stand_in.url)
         try:
-            second = run_session(repo, [trace_dir], config, session_id='w2', window=Window('s1', '001', 2, 5))
+            second = run_session(repo, [trace_dir], config, session_id='w2', window=Window('s1', 'actor-1', 2, 5))
         finally:
-            proxy.close()
+            broker.shutdown()
     assert second['manifest']['lifecycle']['state'] == 'sealed'
     assert [v['status'] for v in second['verdicts']] == ['published'] and second['published_after'] == 'v2'
     system_prompt = '\n'.join(seen_prompts)
@@ -1080,4 +1023,4 @@ def test_host_prompt_guides_transition_bracket_closure_and_count_reconciliation(
     assert rows['storage-rations-count']['citations'] == [f_pickup, f_menu]
     assert '3, 3, and 2' in rows['storage-rations-count']['text'] and '8 total' in rows['storage-rations-count']['text']
     assert rows['storage-rations-count']['scope']['ruleset'] == 'standard'
-    assert json.loads(repo._show('v2', 'knowledge.json'))['schema'] == 'curator-knowledge/6'
+    assert json.loads(repo._show('v2', 'knowledge.json'))['schema'] == 'curator-knowledge/7'

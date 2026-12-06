@@ -14,7 +14,9 @@ and read-only tag-exported `#998 v101`.
   kept cites is skipped, and the walk stops at 10 records.
 
 In the sealed delivered-knowledge/2 projection, the old ID stands in for the slug, links resolve by article title,
-and the old type becomes a tag to keep its weight of two.
+and the old type becomes a tag to keep its weight of two. Every sealed `/2` and `/3` projection to the current
+reader shape lives in `harness.historical.benchmark_knowledge`, which names each synthesized field apart from the
+sealed record; this tool never stamps an old shape as the current schema.
 
 The paired coverage-skip comparison runs on the labelled direct-answer subset in DIRECT_ANSWERS: explicit questions,
 separate from the 30 #924 queries. Each label names gold facts and a detail string; the script checks that the
@@ -42,6 +44,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if __package__ in (None, ''):
     sys.path.insert(0, str(ROOT))
 
+from harness.historical.benchmark_knowledge import project_delivered_v2, project_delivered_v3  # noqa: E402
 from harness.jsonio import canonical  # noqa: E402
 from harness.player import knowledge as production  # noqa: E402
 
@@ -51,10 +54,6 @@ METHODS = ('prod_bm25', 'bm25_1hop', 'bm25_1hop_skip')
 PORTER2 = 'bm25_1hop_porter2'
 FOLDING_PAIRS = (('zombie', 'zombies'), ('speed', 'speeds'), ('focus', 'focused'),
                  ('spring', 'springs'), ('bleed', 'bleeding'))
-LEGACY_CLAIM_KINDS = {
-    'instance_state': 'state', 'interface': 'observation', 'entity_property': 'observation',
-    'mechanic': 'observation', 'strategy': 'inference',
-}
 CORPORA = {
     'v91': 'seven-day-896-b-admission-10/run/curator-runner/delivered/v91.json',
     'v17': 'live-validation-run-889/run/curator-runner/delivered/v17.json',
@@ -174,97 +173,25 @@ DIRECT_ANSWERS = (
 )
 
 
-def _project_v3_to_current(snapshot: dict) -> dict:
-    """Project a sealed retrieval benchmark input to the current reader contract."""
-    if snapshot['schema'] != 'delivered-knowledge/3':
-        raise ValueError('expected sealed delivered-knowledge/3 benchmark input')
-    value = copy.deepcopy(snapshot)
-    value.update(schema=production.SCHEMA, frame_clocks={}, archive={'records': []})
-    for entry in value['history']['replaced'].values():
-        entry['by'].sort()
-        entry['premise'] = 'stale' if entry['reason'] == 'corrected' else 'uncertain'
-    for record in value['articles'] + value['facts']:
-        record.pop('condition_unverified', None)
-    for fact in value['facts']:
-        fact['statement_kind'] = LEGACY_CLAIM_KINDS[fact.pop('claim_kind')]
-        if fact['statement_kind'] == 'state':
-            fact['state_key'] = f"legacy-key-{fact['id']}"
-        fact.pop('evidence_basis', None)
-        when = fact.pop('when', None)
-        if when and when['note'].strip():
-            fact['when'] = when['note']
-    return value
-
-
 class Corpus:
-    """Historical delivered-knowledge/2 corpus with a benchmark-only production reader projection."""
+    """A sealed delivered-knowledge/2 corpus, read through the production reader over its benchmark-only projection
+    (`harness.historical.benchmark_knowledge`); the sealed records themselves are kept apart, unchanged."""
 
     def __init__(self, name: str, value: dict, where: str = 'delivered knowledge'):
-        if (not isinstance(value, dict) or value.get('schema') != 'delivered-knowledge/2'
-                or not isinstance(value.get('articles'), list) or not isinstance(value.get('facts'), list)):
-            raise ValueError(f'{where}: expected sealed delivered-knowledge/2 benchmark input')
+        self.derived, self.records = project_delivered_v2(value, where)
         self.name = name
         self.version = value['version']
         self.article_count = len(value['articles'])
         self.fact_count = len(value['facts'])
-        self.records = value['articles'] + value['facts']
         self.position = {r['id']: i for i, r in enumerate(self.records)}
         self.article = [('body' in r) for r in self.records]
-        self.links = self.unresolved_links = 0
-        self.knowledge = production.Knowledge.from_dict(self._project(value), where)
+        self.links, self.unresolved_links = self.derived.links, self.derived.unresolved_links
+        self.knowledge = self.derived.knowledge(where)
         self.neighbours = self.knowledge._neighbours
         self.cites = [frozenset(self.position[f] for claim in r.get('body', ()) for f in claim['facts'])
                       for r in self.records]
         self.citing = [[self.position[slug] for slug in r.get('cited_by_articles', ())]
                        for r in self.knowledge.records]
-
-    def _project(self, value: dict) -> dict:
-        """Resolve title links and keep legacy type terms at their original weight via tags."""
-        aliases: dict[str, str] = {}
-
-        def alias(position: dict) -> dict:
-            return dict(position, session=aliases.setdefault(position['session'], f's{len(aliases) + 1:02}'))
-
-        def common(record: dict, *, bound: bool = False) -> dict:
-            scope = {'game': 'cdda', 'world': None} if bound else {'game': 'cdda'}
-            return dict(id=record['id'], tags=[], scope=scope, branch_relation='same' if bound else None,
-                        lifecycle_state='active', needs_review=False, unverified_branch=False,
-                        stale_citations=[], links=[], backlinks=[], shadowed_by=[], contradicted_by=[])
-
-        titles = {a['title']: a['id'] for a in value['articles']}
-        articles, facts = [], []
-        for old in value['articles']:
-            article = dict(common(old), revision=f"{old['id']}@{self.version}", title=old['title'], lead=old['lead'],
-                           body=old['body'], last_confirmed=alias(old['last_confirmed']))
-            targets = []
-            for title in old.get('links', ()):
-                self.links += 1
-                target = titles.get(title)
-                if target is None:
-                    self.unresolved_links += 1
-                elif target != old['id']:
-                    targets.append(target)
-            article['links'] = [dict(rel='see_also', target=target) for target in dict.fromkeys(targets)]
-            articles.append(article)
-        for n, old in enumerate(value['facts'], 1):
-            bound = old['type'] == 'world_observation'
-            fact = dict(common(old, bound=bound), statement_kind='state' if bound else 'observation',
-                        tags=[old['type'].replace('_', '-')], text=old['text'], seen=alias(old['seen']),
-                        cited_by_articles=[], citation_source_ids=[f'{n:032x}-1'])
-            if 'subject' in old:
-                fact['subject'] = old['subject']
-            if bound:
-                fact['state_key'] = f"legacy-v2-key-{n}"
-            facts.append(fact)
-        by_id = {record['id']: record for record in articles + facts}
-        for article in articles:
-            for link in article['links']:
-                by_id[link['target']]['backlinks'].append(dict(rel=link['rel'], source=article['id']))
-            for identity in dict.fromkeys(f for claim in article['body'] for f in claim['facts']):
-                by_id[identity]['cited_by_articles'].append(article['id'])
-        return dict(production.empty(), version=self.version, commit=value['commit'],
-                    repository_id=value['repository_id'], coverage=alias(value['coverage']) if value['coverage'] else None,
-                    articles=articles, facts=facts)
 
     @classmethod
     def load(cls, name: str, path: Path) -> 'Corpus':
@@ -679,8 +606,8 @@ def load_corpora_998(admission: Path) -> dict[str, production.Knowledge]:
     path = run / 'curator-runner' / 'delivered' / 'v97.json'
     selection = json.loads((run / 'private' / 'knowledge-full.json').read_text(encoding='utf-8'))['selection']
     latest = export_sealed_v3_tag(admission / 'knowledge' / 'cdda' / 'cdda', 'v101', selection)
-    return {'998_v97': production.Knowledge.from_dict(_project_v3_to_current(json.loads(path.read_text(encoding='utf-8'))), str(path)),
-            '998_v101': production.Knowledge.from_dict(_project_v3_to_current(latest))}
+    return {'998_v97': project_delivered_v3(json.loads(path.read_text(encoding='utf-8'))).knowledge(str(path)),
+            '998_v101': project_delivered_v3(latest).knowledge()}
 
 
 def benchmark(evidence: Path, repeat: int, *, porter2=None, include_998=True) -> dict:
