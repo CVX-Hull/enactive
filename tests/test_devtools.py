@@ -12,7 +12,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from tools import check, ci
+from tools import check, ci, documents
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -195,6 +195,7 @@ class DevToolTests(unittest.TestCase):
 
         with patch.object(check, "ROOT", self.root), \
                 patch.object(check, "check_documents", return_value=[]), \
+                patch.object(documents, "check_all", return_value=[]), \
                 patch.object(check.shutil, "which", return_value="/fixture/node"), \
                 patch.object(check, "run", side_effect=record), redirect_stdout(output):
             result = check.main(arguments)
@@ -217,10 +218,12 @@ class DevToolTests(unittest.TestCase):
                     targets = ["tests"] if profile == "full" else list(ci.COMPONENT_TESTS[profile])
                     self.assertEqual(len(tests), 1)
                     self.assertEqual(tests[0][-len(targets):], targets)
-                self.assertEqual(ran("tests/test_viewer.cjs"), profile not in structural | {"editorial"})
-                for common in ("ruff check", "lint-imports", "tools.documents", "tools.evidence verify",
+                self.assertEqual(ran("tests/test_viewer.cjs"), profile in {"full", "viewer"})
+                for common in ("ruff check", "lint-imports", "tools.evidence verify --index-only",
                                "git diff --check", "git diff --cached --check"):
                     self.assertTrue(ran(common), common)
+                self.assertEqual(sum("--experimental-vm-modules" in command for command in executed), 1)
+                self.assertIn("record indexes: passed", output)
                 self.assertEqual("Portable checks passed." in output, profile == "full")
                 if profile in {"editorial", *components}:
                     self.assertIn("Full regression" if profile != "editorial" else "full regression", output)
@@ -229,7 +232,7 @@ class DevToolTests(unittest.TestCase):
                 self.assertIn("real gameplay", output)
 
     def test_a_lane_runs_only_its_part_of_the_profile_and_never_reports_the_whole_profile(self):
-        structure = ("ruff check", "lint-imports", "tools.documents", "tools.evidence verify --full",
+        structure = ("ruff check", "lint-imports", "tools.evidence verify --index-only",
                      "git diff --cached --check")
         adapter = [sys.executable, "-m", "pytest", "-q", *ci.ADAPTER_TESTS]
         for profile in ("full", "editorial", "main", *ci.COMPONENT_TESTS):
@@ -253,8 +256,8 @@ class DevToolTests(unittest.TestCase):
                     if lane == "adapter":
                         self.assertEqual(executed, [adapter])
                     elif lane == "browser":
-                        self.assertEqual(executed, [["/fixture/node", f"tests/{suite}.cjs"]
-                                                    for suite in ci.BROWSER_SUITES])
+                        self.assertCountEqual(executed, [["/fixture/node", f"tests/{suite}.cjs"]
+                                                         for suite in ci.BROWSER_SUITES])
                     elif profile in ("editorial", "main"):
                         self.assertEqual(tests, [])
                     else:
@@ -272,6 +275,26 @@ class DevToolTests(unittest.TestCase):
         # Without a lane the full profile keeps the adapter suite in its one pytest command.
         _, executed, _ = self.checker_commands([])
         self.assertFalse(any(part.startswith("--ignore") for command in executed for part in command))
+
+    def test_full_evidence_and_cold_import_lint_are_explicit_local_options(self):
+        with patch.dict(os.environ, {"CI": ""}):
+            _, routine, _ = self.checker_commands(["--fast"])
+            _, explicit, _ = self.checker_commands(["--fast", "--verify-evidence-full", "--no-cache"])
+        with patch.dict(os.environ, {"CI": "true"}):
+            _, hosted, _ = self.checker_commands(["--fast"])
+        self.assertIn([sys.executable, "-m", "tools.evidence", "verify", "--full"], explicit)
+        self.assertTrue(any("--cache-dir" in command for command in routine))
+        self.assertTrue(any("--no-cache" in command for command in explicit))
+        self.assertTrue(any("--no-cache" in command for command in hosted))
+
+    def test_the_scale_option_enables_the_soak_in_the_python_lane(self):
+        with patch.object(check, "_structural"), patch.object(check, "run") as run:
+            with redirect_stdout(io.StringIO()) as output:
+                check.main(["--lane", "structure-and-python", "--scale"])
+            command = run.call_args.args[0]
+            self.assertIn("loadfile", command)
+            self.assertEqual(run.call_args.kwargs["env"], {"ENACTIVE_RUN_SCALE": "1"})
+            self.assertIn("including the 72-hour soak", output.getvalue())
 
     def test_a_failing_lane_command_propagates_without_a_passed_line(self):
         for lane in ci.LANES:

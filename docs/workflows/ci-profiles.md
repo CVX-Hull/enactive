@@ -9,13 +9,13 @@ status: active
 ```mermaid
 flowchart TB
   accTitle: Proportional checks on pull requests, structural checks on main
-  accDescr: Main-targeting pull requests first check for a non-empty Models: line, then use documentation consistency, explicit component consumer tests, or full portable regression from the complete diff. The selected profile runs as lane jobs, and the required controller job passes only if every one of them succeeded, so a failure blocks protected merge. Main's ruleset requires the pull request to be up to date with main, so a squash merge gives main the tree the pull request's run tested, and a push to main runs the structural checks only. Native and gameplay acceptance remain separate.
+  accDescr: Main-targeting pull requests first check for a non-empty Models: line, then use documentation consistency, records or viewer consumer tests, or full portable regression from the complete diff. The selected profile runs as lane jobs, and the required controller job passes only if every one of them succeeded, so a failure blocks protected merge. Main's ruleset requires the pull request to be up to date with main, so a squash merge gives main the tree the pull request's run tested, and a push to main runs the structural checks only. Native and gameplay acceptance remain separate.
   P["Main-targeting PR<br/>complete original comparison"] --> MCheck{"Non-empty Models: line?"}
   MCheck -- No --> MFail["Fail lane job<br/>blocks merge"]
   MCheck -- Yes --> E{"Eligible editorial paths?"}
   E -- Yes --> D["Strict structure and documents"]
-  E -- No --> B{"One explicit component?"}
-  B -- Yes --> T["Consumer and boundary tests<br/>plus viewer logic"]
+  E -- No --> B{"One explicit records or viewer boundary?"}
+  B -- Yes --> T["Records or viewer checks<br/>with scoped consumer tests"]
   B -- No or unknown --> F["Strict full regression<br/>and viewer tests"]
   D --> C["Required controller job<br/>any lane job not succeeding blocks merge"]
   F --> C
@@ -55,7 +55,7 @@ selects full, and a checker or execution failure fails its job.
 
 | Lane job | What it runs | Profiles in which it does work |
 | --- | --- | --- |
-| `structure-and-python` | The structural checks, then the profile's Python tests: in the full profile the complete pytest collection except `tests/test_player_host_adapter.py`, in the viewer profile that profile's tests | All; tests in full and viewer |
+| `structure-and-python` | The structural checks, then the profile's Python tests: in the full profile the complete pytest collection except `tests/test_player_host_adapter.py`, in the viewer and records profiles their selected tests | All. Tests in full, viewer and records |
 | `adapter` | `tests/test_player_host_adapter.py`, which runs the player-host Node suite | Full |
 | `browser` | One browser suite on each of three runners: viewer, investigation and investigation session | Full, viewer |
 
@@ -80,7 +80,7 @@ The lanes run as separate jobs because that roughly halved a full run in a
 
 Every hosted profile runs selected Ruff (including parse errors), import contracts, JavaScript
 syntax, document links and checks (`tools/documents.py`), the run ledger, evidence
-verification, generated run tables and whitespace. On `pull_request` events (`opened`,
+index and manifest verification, generated run tables and whitespace. On `pull_request` events (`opened`,
 `synchronize`, `reopened` and `edited`, so description edits immediately re-evaluate the
 check), `tools/ci.py` also verifies that the pull request description carries a non-empty
 `Models:` line (presence only; never restricts the model chosen) before selecting the
@@ -89,20 +89,22 @@ hosted profile.
 
 | Profile | Runs on | Additional checks | Supported claim |
 | --- | --- | --- | --- |
-| Full (also the default local command) | A pull request with any change outside the other profiles | Complete pytest collection on four xdist processes with work stealing and the 20 slowest durations, and every suite of the `browser` lane | Full portable regression; native build and gameplay remain separate |
+| Full (also the default local command) | A pull request with any change outside the other profiles | Portable pytest suite (four xdist workers in hosted CI; up to eight locally) and all three browser suites. The 72-hour soak runs on its storage, projection and curator runner paths. | Full portable regression; native build and gameplay remain separate |
 | Editorial | A pull request changing only eligible documents | None | Document and structural validation only |
-| Viewer | A pull request confined to the viewer allowlist, optionally with eligible documents | Server and fixed boundary smoke on four xdist processes grouped by file, and the browser suites | Contained viewer and boundary regression; no browser layout or full regression claim |
+| Records | A pull request confined to the records allowlist and eligible documents | Run ledger, retained evidence, document and record-index checks, delegation and host-neutrality tests, and viewer API catalog coverage | Record and consumer validation |
+| Viewer | A pull request confined to viewer paths, optionally with eligible documents and the coding-agent attempts ledger | Viewer API, frames, campaign watch, routine scale viewer projection, isolation, runtime purge, attempts ledger and boundary tests, plus all three browser suites | Contained viewer and boundary regression |
 | Main | Every push to main | None; tests already ran on this tree | The tree main received is the pull request head whose run passed |
 
 The [testing guide](../testing.md) maps test responsibilities, overlap and upkeep.
-`tools/ci.py` owns the exact source allowlists and test targets; the checker consumes
-that same manifest. Worker crashes fail the run without restart or silent serial
-fallback.
+`tools/ci.py` defines the path rules and test targets used by the checker. The workflow
+supplies the host-specific role directories. Worker crashes fail the run without
+restart or silent serial fallback.
 
 **The local command.** `tools/check.py` without `--lane` runs a whole profile on one
 machine, and only that is a full local pass. In the full and viewer profiles it runs
-pytest and the browser suites at once and fails after both end if either failed; each
-one's output is printed whole, and interrupting the checker kills both. With `--lane`
+pytest and the three browser suites concurrently. It waits for all four, prints each
+command's output together, and fails if any command fails. Interrupting the checker
+kills active lane commands. The records profile runs its Python tests. With `--lane`
 it runs one lane job's part of the profile (the browser lane takes `--suite` for one
 suite) and reports that lane only.
 
@@ -116,12 +118,34 @@ and schemas do not. Structural checks cannot prove prose or prompt
 semantics: review compares changed guidance with contracts and source and selects any
 needed native or player evidence.
 
-**Viewer eligibility.** A regular diff confined to the explicit viewer allowlist,
-optionally with eligible documents. Other source or test helpers, state, persistence,
+**Records eligibility.** A regular diff may include the coding-agent attempts ledger,
+model routing, the current runs and run-metrics ledgers, the evidence index and
+top-level checksum manifests, and role Markdown directly under `.agents/roles/`
+or the two host-specific agent directories listed in the
+[workflow](../../.github/workflows/check.yml). It may also include eligible editorial
+paths. Executable delegation configuration and host settings require full.
+
+**Viewer eligibility.** A regular diff may include `web/`, `harness/viewer/`,
+`harness/spectator_assets.py`, and the listed browser tests and spectator fixtures.
+Eligible editorial paths and the coding-agent attempts ledger can accompany those
+viewer changes. Other source or test helpers, state, persistence,
 authority, native code, schemas, dependencies, validation machinery or unknown paths
 select full. Do not infer transitive impact or use labels to widen an allowlist;
 extending one needs reviewed consumer coverage and measured benefit. Browser layout
 changes keep proportionate rendered review; a synthetic DOM cannot qualify them.
+
+**Hosted dependencies.** The structural lane installs the Markdown anchor workspace
+from the root lockfile. The browser job installs Puppeteer from that lockfile.
+The pinned cache action reuses the Python virtual environment and pip downloads
+by Python version and lockfile. npm downloads use the relevant package lockfiles,
+and Chrome uses the root package lockfile and runner architecture.
+
+**Scale tests.** A pull request touching `harness/computer/store.py`,
+`harness/trace/snapshot.py` or `harness/curator/runner.py` enables the 72-hour
+synthetic soak in the full Python lane. The normal Python suite for other full
+pull requests retains the small-store query-plan, eviction, WAL, Sleep and
+amendment pagination assertions. Use [the local scale command](../testing.md#select-checks-from-the-changed-responsibility)
+to run the soak on demand.
 
 **Main pushes.** Strict up-to-date protection makes every pull request head contain
 main's tip before it can merge, and serializes merges; a squash merge then gives main

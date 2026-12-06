@@ -2,7 +2,6 @@
 import json
 from pathlib import Path
 import shutil
-import subprocess
 import sys
 import threading
 
@@ -121,17 +120,6 @@ def test_campaign_rehearsal_uses_private_notes_and_bounded_actor_settlements(tmp
         if file.is_file():
             assert all(text.encode() not in file.read_bytes() for text in (first_text, next_text))
     assert not list(out.rglob('operational-notes.json'))
-
-
-@pytest.mark.skipif(not PLAYER_HOST_READY, reason='requires Node and the player-host dependencies')
-def test_player_host_handoff_reflection_and_broker_refusal_scenarios():
-    completed = subprocess.run(
-        [NODE, '--test', 'tools/player_host/test/reflection.test.mjs', 'tools/player_host/test/handoff.test.mjs',
-         'tools/player_host/test/spend-notice.test.mjs'],
-        cwd=ROOT, capture_output=True, text=True, timeout=90,
-        env=dict(PATH=f'{Path(NODE).parent}:/usr/bin:/bin', LANG='en_US.UTF-8', ENACTIVE_TEST_PYTHON=sys.executable),
-    )
-    assert completed.returncode == 0, completed.stdout + completed.stderr
 
 
 @pytest.mark.skipif(sys.platform != 'darwin' or not (ROOT / 'tools/curator_host/node_modules').is_dir(),

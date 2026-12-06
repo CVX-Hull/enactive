@@ -28,8 +28,12 @@ own mandatory checks. This page explains selection, not a passing-run inventory.
 
 For a development checkpoint, run `.venv/bin/python tools/check.py --fast` and
 relevant focused tests. The default `.venv/bin/python tools/check.py` runs full
-portable regression. Use the explicit CI profiles only under the policy; exact
-commands/membership stay in the existing runner and shared manifest. Broad
+portable regression with the routine test suite. Add `--scale` to include the
+72-hour synthetic soak of 262,144 operations and 4,096 PNGs. For just the scale
+test file, run `ENACTIVE_RUN_SCALE=1 .venv/bin/python -m pytest -q
+tests/test_continuous_play_scale.py`. Small-store checks still cover the query plan,
+eviction and amendment pagination, along with WAL and Sleep integration.
+Use the explicit CI profiles under the protected CI policy. Broad
 source changes require full regression before merge. Checks never install packages.
 The hosted check runs a profile as separate
 [lane jobs](workflows/ci-profiles.md#jobs-of-the-check): the structural checks with the
@@ -38,8 +42,13 @@ run one lane's part locally, for example
 `.venv/bin/python tools/check.py --lane browser --suite test_viewer`; a lane run is not
 a full pass.
 When the checker prints a failure log path, open it under `.runtime/check-logs/`.
-The [cleanup procedure](operations/evidence-cleanup.md) explains retention and
-how to cite a log.
+Routine checks, including the pre-commit hook, validate the tracked evidence index
+and manifests and check each indexed study directory when the store is present.
+Run `python -m tools.evidence verify` for the retained file set, total bytes, and
+read-only permissions. Run `python -m tools.evidence verify --full` or add
+`--verify-evidence-full` to the checker to also hash every retained file.
+The [cleanup procedure](operations/evidence-cleanup.md) explains when to verify
+the full store and how to cite a log.
 
 A schema change needs ingress/version/negative cases at each affected consumer.
 A player/test-context change also needs typed nested result projection with opaque

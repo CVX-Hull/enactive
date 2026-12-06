@@ -10,6 +10,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
+env:
+  # Direct Markdown role files only. JSON/TOML host settings and executable configuration require full validation.
+  RECORDS_HOST_ROLE_DIRS: .claude/agents .codex/agents
 # Each lane is its own job on its own runner. Every lane job always runs: it selects the profile for itself,
 # installs only what its part of that profile needs, and its last step reports that it has nothing to do when
 # the profile does not use the lane. No lane job carries a job-level condition, so a skipped lane is never
@@ -22,7 +25,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - id: python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: '3.14'
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -31,18 +35,28 @@ jobs:
       - name: Select strict validation profile
         id: validation
         run: python tools/ci.py
-      - run: python -m venv .venv
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            .venv
+            .cache/pip
+          key: python-v1-ubuntu-24.04-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('requirements-dev.lock') }}
+      - run: test -x .venv/bin/python || python -m venv .venv
       - run: .venv/bin/python -m pip install --cache-dir .cache/pip --require-hashes -r requirements-dev.lock
-      - run: npm --userconfig /dev/null --cache "$PWD/.cache/npm" ci --ignore-scripts --no-audit --no-fund
-      # Two Python test files skip their cases when a host's packages are missing, so every profile that runs
-      # tests installs both hosts.
-      - if: steps.validation.outputs.profile != 'main' && steps.validation.outputs.profile != 'editorial'
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .cache/npm
+          key: npm-v1-${{ runner.os }}-${{ (steps.validation.outputs.profile == 'full' || steps.validation.outputs.profile == 'viewer') && 'hosts' || 'anchors' }}-${{ hashFiles('package-lock.json', 'tools/player_host/package-lock.json', 'tools/curator_host/package-lock.json') }}
+      - run: npm --userconfig /dev/null --cache "$PWD/.cache/npm" ci --workspace tools/anchors --include-workspace-root=false --ignore-scripts --no-audit --no-fund
+      # Runtime-facing Python suites can skip cases without the host packages.
+      - if: steps.validation.outputs.profile == 'full' || steps.validation.outputs.profile == 'viewer'
         run: npm --userconfig /dev/null --cache "$PWD/.cache/npm" --prefix tools/player_host ci --ignore-scripts --no-audit --no-fund
-      - if: steps.validation.outputs.profile != 'main' && steps.validation.outputs.profile != 'editorial'
+      - if: steps.validation.outputs.profile == 'full' || steps.validation.outputs.profile == 'viewer'
         run: npm --userconfig /dev/null --cache "$PWD/.cache/npm" --prefix tools/curator_host ci --ignore-scripts --no-audit --no-fund
       - name: Run the structure-and-python lane of the ${{ steps.validation.outputs.profile }} profile
         env:
           VALIDATION_PROFILE: ${{ steps.validation.outputs.profile }}
+          ENACTIVE_RUN_SCALE: ${{ steps.validation.outputs.scale }}
         run: .venv/bin/python tools/check.py --profile "$VALIDATION_PROFILE" --lane structure-and-python
   adapter:
     runs-on: ubuntu-24.04
@@ -51,16 +65,31 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - id: python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: '3.14'
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '22'
       - name: Select strict validation profile
         id: validation
         run: python tools/ci.py
-      - run: python -m venv .venv
+      - if: steps.validation.outputs.profile == 'full'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+      - if: steps.validation.outputs.profile == 'full'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            .venv
+            .cache/pip
+          key: python-v1-ubuntu-24.04-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('requirements-dev.lock') }}
+      - if: steps.validation.outputs.profile == 'full'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .cache/npm
+          key: npm-v1-${{ runner.os }}-${{ hashFiles('tools/player_host/package-lock.json') }}
+      - if: steps.validation.outputs.profile == 'full'
+        run: test -x .venv/bin/python || python -m venv .venv
       - if: steps.validation.outputs.profile == 'full'
         run: .venv/bin/python -m pip install --cache-dir .cache/pip --require-hashes -r requirements-dev.lock
       - if: steps.validation.outputs.profile == 'full'
@@ -68,7 +97,10 @@ jobs:
       - name: Run the adapter lane of the ${{ steps.validation.outputs.profile }} profile
         env:
           VALIDATION_PROFILE: ${{ steps.validation.outputs.profile }}
-        run: .venv/bin/python tools/check.py --profile "$VALIDATION_PROFILE" --lane adapter
+        run: |
+          python_bin=python
+          if [ "$VALIDATION_PROFILE" = full ]; then python_bin=.venv/bin/python; fi
+          "$python_bin" tools/check.py --profile "$VALIDATION_PROFILE" --lane adapter
   browser:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -83,18 +115,29 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: '3.14'
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '22'
       - name: Select strict validation profile
         id: validation
         run: python tools/ci.py
-      - if: steps.validation.outputs.profile != 'main' && steps.validation.outputs.profile != 'editorial'
-        run: npm --userconfig /dev/null --cache "$PWD/.cache/npm" ci --ignore-scripts --no-audit --no-fund
-      - if: steps.validation.outputs.profile != 'main' && steps.validation.outputs.profile != 'editorial'
+      - if: steps.validation.outputs.profile == 'full' || steps.validation.outputs.profile == 'viewer'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+      - if: steps.validation.outputs.profile == 'full' || steps.validation.outputs.profile == 'viewer'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .cache/npm
+          key: npm-v1-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - if: steps.validation.outputs.profile == 'full' || steps.validation.outputs.profile == 'viewer'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .cache/puppeteer
+          key: chrome-v1-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+      - if: steps.validation.outputs.profile == 'full' || steps.validation.outputs.profile == 'viewer'
+        run: npm --userconfig /dev/null --cache "$PWD/.cache/npm" ci --workspaces=false --ignore-scripts --no-audit --no-fund
+      - if: steps.validation.outputs.profile == 'full' || steps.validation.outputs.profile == 'viewer'
         run: node_modules/.bin/puppeteer browsers install chrome
       - name: Allow the project Chrome sandbox on this disposable runner
-        if: steps.validation.outputs.profile != 'main' && steps.validation.outputs.profile != 'editorial'
+        if: steps.validation.outputs.profile == 'full' || steps.validation.outputs.profile == 'viewer'
         run: |
           chrome_path=$(node --input-type=module -e "import puppeteer from 'puppeteer'; process.stdout.write(await puppeteer.executablePath())")
           test -x "$chrome_path"

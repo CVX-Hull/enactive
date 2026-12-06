@@ -40,6 +40,7 @@ class Change:
 class Plan:
     profile: str
     reason: str
+    scale: bool = False
 
 
 # The checker inspects these root documents and every Markdown file in docs/.
@@ -50,14 +51,27 @@ SMOKE_TESTS = (
     "tests/test_player_application.py",
     "tests/test_server.py",
 )
+CODING_AGENT_ATTEMPTS = "data/evaluation/coding-agent-attempts.jsonl"
+RECORDS_PATHS = {
+    CODING_AGENT_ATTEMPTS, "docs/operations/model-routing.md", "data/evaluation/runs.jsonl",
+    "data/evaluation/run-metrics.jsonl", "data/evidence/index.json",
+}
+RECORDS_SUFFIXES = {"data/evidence": ".sha256", ".agents/roles": ".md"}
+SCALE_PATHS = {"harness/computer/store.py", "harness/trace/snapshot.py", "harness/curator/runner.py"}
 # Explicit demonstrated boundaries, not inferred dependency-impact analysis.
 COMPONENT_PATHS = {
     # Entries ending in "/" cover that whole tree (the spectator page, its modules and vendored libraries).
-    "viewer": {"web/", "tests/test_viewer.cjs", "tests/test_investigation.cjs", "tests/test_investigation_session.cjs",
-               "tests/fixtures/spectator/"},
+    "viewer": {"web/", "harness/viewer/", "harness/spectator_assets.py", "tests/test_viewer.cjs",
+               "tests/test_investigation.cjs", "tests/test_investigation_session.cjs", "tests/fixtures/spectator/"},
 }
 COMPONENT_TESTS = {
-    "viewer": ("tests/test_cli.py", *SMOKE_TESTS),
+    "viewer": ("tests/test_cli.py", *SMOKE_TESTS, "tests/test_viewer_api.py", "tests/test_viewer_frame.py",
+               "tests/test_campaign_watch.py", "tests/test_continuous_play_scale.py", "tests/test_player_isolation.py",
+               "tests/test_historical_isolation.py", "tests/test_legacy_runtime_purge.py",
+               "tests/test_coding_agent_attempts.py"),
+    "records": ("tests/test_coding_agent_attempts.py", "tests/test_coding_agent_config.py", "tests/test_run_ledger.py",
+                "tests/test_evidence.py", "tests/test_delegate.py", "tests/test_host_neutrality.py",
+                "tests/test_record_indexes.py", "tests/test_documents.py", "tests/test_viewer_api.py"),
 }
 # The hosted check runs each lane as its own job. Every lane job always runs and selects the profile for
 # itself; a lane the profile does not list reports that it has nothing to do. A profile without a row is
@@ -66,6 +80,7 @@ COMPONENT_TESTS = {
 PROFILE_LANES = {
     "full": ("structure-and-python", "adapter", "browser"),
     "viewer": ("structure-and-python", "browser"),
+    "records": ("structure-and-python",),
     "editorial": ("structure-and-python",),
     "main": ("structure-and-python",),
 }
@@ -88,15 +103,25 @@ def editorial(path: str) -> bool:
     return path.startswith("docs/assets/") and value.suffix in _ASSETS
 
 
-def component(changes: list[Change]) -> str | None:
+def component(changes: list[Change], *, host_role_dirs: tuple[str, ...] = ()) -> str | None:
     if not changes or any(not change.regular for change in changes):
         return None
     paths = {change.path for change in changes if not editorial(change.path)}
+    if paths and all(records_path(path, host_role_dirs) for path in paths):
+        return "records"
+    paths.discard(CODING_AGENT_ATTEMPTS)
     for name, allowed in COMPONENT_PATHS.items():
         covered = lambda path: path in allowed or any(entry.endswith("/") and path.startswith(entry) for entry in allowed)
         if paths and all(covered(path) for path in paths):
             return name
     return None
+
+
+def records_path(path: str, host_role_dirs: tuple[str, ...]) -> bool:
+    value = PurePosixPath(path)
+    parent = value.parent.as_posix()
+    return (path in RECORDS_PATHS or RECORDS_SUFFIXES.get(parent) == value.suffix
+            or parent in host_role_dirs and value.suffix == ".md")
 
 
 def _sha(value) -> str:
@@ -135,7 +160,8 @@ class Repository:
         return result
 
 
-def choose(repository: Repository, event_name: str, event: dict, sha: str) -> Plan:
+def choose(repository: Repository, event_name: str, event: dict, sha: str, *,
+           host_role_dirs: tuple[str, ...] = ()) -> Plan:
     head = _sha(sha)
     if repository.git("rev-parse", "HEAD") != head:
         # Full checks cannot repair validation of the wrong checkout.
@@ -152,15 +178,16 @@ def choose(repository: Repository, event_name: str, event: dict, sha: str) -> Pl
         changes = repository.changes(pr["base"]["sha"], pr["head"]["sha"], merge_base=True)
         if changes and all(change.regular and editorial(change.path) for change in changes):
             return Plan("editorial", "Complete comparison contains only eligible editorial paths")
-        if selected := component(changes):
+        if selected := component(changes, host_role_dirs=host_role_dirs):
             return Plan(selected, f"Complete comparison is contained in the explicit {selected} boundary")
-        return Plan("full", "Cross-cutting, validation or unknown PR changes")
+        return Plan("full", "Cross-cutting, validation or unknown PR changes",
+                    any(change.path in SCALE_PATHS for change in changes))
     except (EvidenceUnavailable, subprocess.SubprocessError, OSError, UnicodeError,
             json.JSONDecodeError, KeyError, TypeError) as error:
         # Expected missing/invalid read evidence never grants a reduced lane.
         # Execution failures remain outside this selector and fail the job.
         detail = str(error) if isinstance(error, EvidenceUnavailable) else type(error).__name__
-        return Plan("full", f"{detail}; full validation required")
+        return Plan("full", f"{detail}; full validation required", scale=True)
 
 
 _COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
@@ -197,16 +224,19 @@ def main() -> None:
     if event_name == "pull_request" and (message := check_pr_models_line(event)):
         raise SystemExit(message)
     repository = Repository(ROOT)
-    plan = choose(repository, event_name, event, os.environ["GITHUB_SHA"])
+    host_role_dirs = tuple(os.environ.get("RECORDS_HOST_ROLE_DIRS", "").split())
+    plan = choose(repository, event_name, event, os.environ["GITHUB_SHA"], host_role_dirs=host_role_dirs)
     print(json.dumps(asdict(plan), indent=2))
     if destination := os.environ.get("GITHUB_OUTPUT"):
         with Path(destination).open("a") as stream:
-            stream.write(f"profile={plan.profile}\n")
+            stream.write(f"profile={plan.profile}\nscale={int(plan.scale)}\n")
     if destination := os.environ.get("GITHUB_STEP_SUMMARY"):
         with Path(destination).open("a") as stream:
             stream.write(f"### Portable validation: {plan.profile}\n\n{plan.reason}.\n\n")
             if plan.profile == "main":
                 stream.write("Tests ran on the pull request; this push runs the structural checks only.\n")
+            if plan.scale:
+                stream.write("The Python lane includes the 72-hour synthetic scale tests.\n")
             stream.write("Selected checks must pass; native/gameplay qualification is separate.\n")
 
 

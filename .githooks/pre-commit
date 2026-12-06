@@ -1,5 +1,5 @@
 #!/bin/sh
-# Fast check with the project environment: this checkout's .venv, or, from a git worktree
+# Fast check, including the evidence index and manifests, with this checkout's .venv or, from a worktree
 # (which has none), the main checkout's.
 set -eu
 cd "$(git rev-parse --show-toplevel)"

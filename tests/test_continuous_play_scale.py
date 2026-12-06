@@ -13,6 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import hashlib
 import json
+import os
 from pathlib import Path
 import sqlite3
 import statistics
@@ -36,6 +37,8 @@ PUBLICATIONS = OPERATIONS // 2  # one native publication on every second operati
 FRAME_EVERY = 64
 WALL0 = 1_700_000_000.0  # the synthetic clock's origin; one operation is one synthetic second
 METRICS: dict[str, object] = {}
+SCALE_ONLY = pytest.mark.skipif(os.environ.get('ENACTIVE_RUN_SCALE') != '1',
+                                reason='enable with tools/check.py --scale')
 
 
 def synthetic_wall(seq: int) -> float:
@@ -49,8 +52,9 @@ class Big:
     build_seconds: float
 
 
-def build_big_store(directory: Path) -> Big:
-    """Fill the real store with the 72-hour run in a handful of bulk transactions."""
+def build_store(directory: Path, actors: int = ACTORS) -> Big:
+    """Fill the real store in a handful of bulk transactions."""
+    operations = actors * PER_ACTOR
     began = time.perf_counter()
     store = SessionStore(directory, SESSION, dict(floor_bytes=0, finish_bytes=0, recent_frame_seconds=300,
                                                   pin_all_frames=False))
@@ -58,19 +62,19 @@ def build_big_store(directory: Path) -> Big:
 
     pixels = png_bytes(F('in_play', 3600))
     digest = hashlib.sha256(pixels).hexdigest()
-    for seq in range(FRAME_EVERY, OPERATIONS + 1, FRAME_EVERY):
+    for seq in range(FRAME_EVERY, operations + 1, FRAME_EVERY):
         (directory / 'sources' / f'{SESSION}-{seq}.png').write_bytes(pixels)
     db = store.connection
     with db:
         db.executemany('INSERT INTO actors VALUES(?,?,?,?)', (
-            (f'actor-{n}', actor_id_ordinal(f'actor-{n}'), f'{n:064x}', 'active' if n == ACTORS else 'quiescent')
-            for n in range(1, ACTORS + 1)))
+            (f'actor-{n}', actor_id_ordinal(f'actor-{n}'), f'{n:064x}', 'active' if n == actors else 'quiescent')
+            for n in range(1, actors + 1)))
         db.executemany(
             'INSERT INTO operations(seq,id,actor,kind,created_wall,deadline,input_json,final_json,status,settled) '
             "VALUES(?,?,?,'observe',?,?,'[]',?,'completed',1)",
             ((seq, f'{seq:032x}', f'actor-{(seq - 1) // PER_ACTOR + 1}', synthetic_wall(seq), synthetic_wall(seq) + 30,
-              canonical(dict(status='completed', seq=seq))) for seq in range(1, OPERATIONS + 1)))
-        frames = [seq for seq in range(2, OPERATIONS + 1, 2)]
+              canonical(dict(status='completed', seq=seq))) for seq in range(1, operations + 1)))
+        frames = [seq for seq in range(2, operations + 1, 2)]
         db.executemany(
             'INSERT INTO sources(id,op_seq,created_wall,metadata,bytes) VALUES(?,?,?,?,?)',
             ((f'{SESSION}-{seq}', seq, synthetic_wall(seq),
@@ -80,7 +84,7 @@ def build_big_store(directory: Path) -> Big:
             'INSERT INTO native_intents(id,operation,op_seq,receipt,source,timing) VALUES(?,?,?,?,?,?)',
             ((f'{seq:032x}', f'{seq:032x}', seq, canonical(dict(id=f'{seq:032x}', disposition='delivered')),
               f'{SESSION}-{seq}' if seq % FRAME_EVERY == 0 else None, '{}') for seq in frames))
-        db.execute('UPDATE session_state SET settled_through=?', (OPERATIONS,))
+        db.execute('UPDATE session_state SET settled_through=?', (operations,))
     db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
     return Big(directory, store, time.perf_counter() - began)
 
@@ -88,7 +92,7 @@ def build_big_store(directory: Path) -> Big:
 @pytest.fixture(scope='module')
 def big(tmp_path_factory):
     directory = tmp_path_factory.mktemp('seventy-two-hours').resolve()
-    built = build_big_store(directory)
+    built = build_store(directory)
     METRICS['build_seconds'] = round(built.build_seconds, 2)
     yield built
     built.store.connection.close()
@@ -106,6 +110,7 @@ def median_seconds(call, repeats=15) -> float:
 # ----------------------------------------------------------------------------------------- checkpoint 1
 
 
+@SCALE_ONLY
 def test_the_synthetic_run_has_the_required_scale_and_actor_ordinals(big):
     db = sqlite3.connect(big.directory / 'session.sqlite3')
     try:
@@ -124,17 +129,30 @@ def test_the_synthetic_run_has_the_required_scale_and_actor_ordinals(big):
     METRICS.update(operations=OPERATIONS, publications=counts['publications'], actors=1024)
 
 
-def test_the_operations_page_is_a_primary_key_range_scan_never_a_history_scan(big):
-    db = sqlite3.connect((big.directory / 'session.sqlite3').resolve().as_uri() + '?mode=ro', uri=True)
+def test_the_operations_page_is_a_primary_key_range_scan_never_a_history_scan(tmp_path, monkeypatch):
+    from tests.test_trace_stores import Run
+
+    run = Run(tmp_path)
+    for _ in range(3):
+        run.settle()
+    query = snapshot._query
+    plans = []
+
+    def explain(db, sql, parameters=()):
+        if 'from operations' in sql.lower():
+            plans.extend(row[3] for row in query(db, 'EXPLAIN QUERY PLAN ' + sql, parameters)[1])
+        return query(db, sql, parameters)
+
+    monkeypatch.setattr(snapshot, '_query', explain)
     try:
-        plan = ' '.join(row[3] for row in db.execute(
-            'EXPLAIN QUERY PLAN SELECT seq, id FROM operations WHERE seq > ? AND seq <= ? ORDER BY seq ASC LIMIT ?',
-            (1, 2, 3)))
+        page = read_page(run.directory, 1, 0, op_page_limit=1)
+        assert [row['seq'] for row in page.operations] == [2]
     finally:
-        db.close()
-    assert 'USING INTEGER PRIMARY KEY' in plan and 'SCAN' not in plan.replace('SEARCH', '')
+        run.store.connection.close()
+    assert plans and all('USING INTEGER PRIMARY KEY' in plan and 'SCAN' not in plan for plan in plans), plans
 
 
+@SCALE_ONLY
 def test_per_poll_cost_is_constant_early_and_late_including_a_restart_with_an_unread_backlog(big):
     early = median_seconds(lambda: read_page(big.directory, 0, 0))
     late = median_seconds(lambda: read_page(big.directory, OPERATIONS - 300, 0))
@@ -189,6 +207,7 @@ def make_runner(directory: Path, big: Big, session_call, **kwargs):
                   settings=settings, clock=Clock(), sleep=lambda seconds: None, run=big.directory, **kwargs), reader
 
 
+@SCALE_ONLY
 def test_runner_polls_status_bytes_and_construction_time_stay_constant_across_a_thousand_actors(big, tmp_path):
     windows = []
 
@@ -226,6 +245,7 @@ def test_runner_polls_status_bytes_and_construction_time_stay_constant_across_a_
     assert (runner.directory / 'status.json').stat().st_size < 1500
 
 
+@SCALE_ONLY
 def test_a_thousand_actor_drain_succeeds_with_a_live_brokered_curator_request_after_custodian_exit(big, tmp_path):
     from tests.test_sleep_consolidation import stand_in  # noqa: PLC0415
     from tools.curator_host import sleep_model  # noqa: PLC0415
@@ -279,7 +299,7 @@ def test_python_rejects_fractional_and_unsafe_sighting_literals(literal):
         validate_sighting_order(order)
 
 
-def test_actor_10_follows_actor_2_in_python_and_node_and_ordinals_survive_publish_restore_publish(tmp_path):
+def test_actor_10_follows_actor_2_in_python_and_node():
     ordered = sorted((f'actor-{n}' for n in range(1, ACTORS + 1)), key=actor_id_ordinal)
     assert ordered[:3] == ['actor-1', 'actor-2', 'actor-3'] and ordered[-1] == 'actor-1024'
     assert 'actor-10' < 'actor-2' and [1, 10, 1] > [1, 2, 999]  # lexical text order is not the sighting order
@@ -295,19 +315,6 @@ def test_actor_10_follows_actor_2_in_python_and_node_and_ordinals_survive_publis
         found = run_node(script)
         assert found['order'] > 0
         assert all('sighting order requires' in message for message in found['refused'].values()), found
-    # The curator gate suite owns the `current_contracts` schema fixture, so its publish -> restore -> publish
-    # ordinal high-water oracle runs in its own pytest process rather than being re-implemented here.
-    run_suite('tests/test_curator_gate.py::test_publish_restore_publish_never_reuses_a_session_ordinal',
-              'tests/test_curator_gate.py::test_actor_10_follows_actor_2_in_the_numeric_order_and_never_lexically')
-
-
-def run_suite(*nodes: str) -> None:
-    import subprocess  # noqa: PLC0415
-    import sys  # noqa: PLC0415
-    from tools import campaign_resume  # noqa: PLC0415
-    done = subprocess.run([sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider', *nodes],
-                          cwd=campaign_resume.ROOT, capture_output=True, text=True, timeout=300)
-    assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-1000:]
 
 
 def run_node(script: str) -> dict:
@@ -494,34 +501,6 @@ def test_recent_unpinned_frames_that_prevent_headroom_trigger_finish_up_instead_
 
 
 # ---- checkpoint 5: spend broker, reserve R, best-effort recovery, Pause revocation, cross-runtime USD --------
-
-from tests import test_spend_broker as broker_suite  # noqa: E402
-from tests.test_spend_broker import stack, tls_material  # noqa: E402, F401  (the suite's broker and TLS fixtures)
-
-
-def test_foreground_reaching_the_reserve_finishes_up_and_unlocks_it_only_for_the_finishing_actor(stack, tmp_path):
-    broker_suite.test_foreground_reaching_the_reserve_requests_finish_up_and_unlocks_it_only_for_itself(stack, tmp_path)
-
-
-def test_a_missing_usage_is_recovered_best_effort_and_never_wedges_the_envelope(stack):
-    broker_suite.test_missing_usage_settles_diagnostically_and_never_wedges_the_envelope(stack)
-
-
-def test_a_new_broker_releases_the_orphaned_holds_of_a_crashed_instance(stack):
-    broker_suite.test_a_new_broker_recovers_the_holds_of_a_crashed_instance(stack)
-
-
-def test_pause_between_the_last_revocation_check_and_the_dial_never_dials_and_releases_the_hold(stack):
-    broker_suite.test_pause_between_the_last_check_and_the_dial_prevents_dialing(stack)
-
-
-def test_pause_during_the_tls_handshake_cancels_it_and_releases_the_pre_dispatch_hold(stack, tls_material):
-    broker_suite.test_pause_during_the_tls_handshake_cancels_it_and_releases_the_hold(stack, tls_material)
-
-
-def test_pause_mid_stream_revokes_every_token_and_cancels_the_upstream_at_once(stack):
-    broker_suite.test_pause_mid_stream_revokes_tokens_and_cancels_the_upstream(stack)
-
 
 def test_pause_revokes_the_sleep_lane_like_every_other_and_sleep_reports_the_refusal_without_retrying(tmp_path):
     from tests.test_sleep_consolidation import stand_in  # noqa: PLC0415
@@ -714,30 +693,6 @@ def test_scale_terminal_rename_and_a_losing_pause_keep_one_bounded_disposition(t
     assert (run / 'receipt.json').stat().st_size < 1024
 
 
-@pytest.mark.parametrize('scenario', ['staging', 'rename-commits', 'rename-fails', 'after-failure', 'directory-fsync',
-    'private-fence', 'sealing', 'planned-drain', 'relay-and-marker-failure', 'receiptless'])
-def test_pause_arbiter_checkpoints_use_the_production_supervisor(tmp_path, monkeypatch, scenario):
-    from tests import test_campaign_supervision as supervision  # noqa: PLC0415
-
-    cases = {
-        'staging': lambda: supervision.test_pause_during_staging_and_second_pause_during_aborted_unlink(tmp_path, monkeypatch),
-        'rename-commits': lambda: supervision.test_pause_in_committing_clean_fires_immediately_then_rename_decides(
-            tmp_path, monkeypatch, True),
-        'rename-fails': lambda: supervision.test_pause_in_committing_clean_fires_immediately_then_rename_decides(
-            tmp_path, monkeypatch, False),
-        'after-failure': lambda: supervision.test_pause_can_win_after_replace_failure_without_a_concurrent_request(
-            tmp_path, monkeypatch),
-        'directory-fsync': lambda: supervision.test_successful_rename_is_committed_before_directory_fsync_and_reader_can_retry(
-            tmp_path, monkeypatch),
-        'private-fence': lambda: supervision.test_supervised_direct_pause_uses_shared_arbiter_and_private_fence_applies_once(
-            tmp_path),
-    }
-    if scenario in cases:
-        cases[scenario]()
-    else:
-        supervision.test_supervision_reaps_before_paused_terminal_and_binds_the_final_receipt(tmp_path, monkeypatch, scenario)
-
-
 # ---- checkpoint 7: rolling Sleep over the 72-hour session -----------------------------------------------
 
 from tests.test_sleep_consolidation import MODEL as SLEEP_MODEL  # noqa: E402, F401
@@ -745,6 +700,7 @@ from tools import lineage_head as lineage_heads  # noqa: E402
 from tools.curator_host import sleep as sleep_worker  # noqa: E402
 
 
+@SCALE_ONLY
 def test_rolling_sleep_claims_sixty_four_disjoint_closed_segments_below_settled_through_in_constant_time(big, tmp_path):
     """Sleep over the 72-hour store: strictly below `settled_through`, never overlapping, `O(1)` per segment."""
     from harness.curator import operational_notes as notes  # noqa: PLC0415
@@ -803,32 +759,6 @@ def test_rolling_sleep_claims_sixty_four_disjoint_closed_segments_below_settled_
     assert pointer['notes_cursor'] == ranges[32][1] and (pointer['session_id'], pointer['claim_id']) == (SESSION, 'b' * 32)
     METRICS.update(sleep_segments=len(segments), sleep_segment_early_ms=round(early * 1000, 2),
                    sleep_segment_late_ms=round(late * 1000, 2))
-
-
-def test_sleep_publication_rules_hold_beside_the_scale_producers(tmp_path):
-    """Section 5 checkpoint 7 against the real lineage, store and broker: the Sleep suite's scenarios, run here."""
-    from tests import test_sleep_consolidation as suite  # noqa: PLC0415
-    sentinel = suite.test_sleep_published_private_notes_never_reach_received_text_or_projected_traces
-    scenarios = {
-        'publish': lambda fx, root: suite.test_active_sleep_publishes_to_the_notes_head_without_touching_the_claimed_checkpoint(fx),
-        'pinned': lambda fx, root: suite.test_a_pinned_inputs_mismatch_is_rejected_and_the_head_is_unchanged(fx),
-        'sentinel-start': lambda fx, root: sentinel(fx, root, False),
-        'sentinel-handoff': lambda fx, root: sentinel(fx, root, True),
-        'delayed': suite.test_a_delayed_worker_is_rejected_after_close_out_and_after_a_successor_launch,
-        'paused': suite.test_a_paused_terminal_head_refuses_every_sleep_publication,
-    }
-    for name, scenario in scenarios.items():
-        root = tmp_path / name
-        root.mkdir()
-        fixture = suite.Fixture(root)
-        try:
-            scenario(fixture, root)
-        finally:
-            fixture.close()
-    (tmp_path / 'race').mkdir()
-    suite.test_concurrent_sleep_publishers_have_one_winner_and_tokens_are_counted_once(tmp_path / 'race')
-    (tmp_path / 'tax').mkdir()
-    suite.test_rsi_tax_counts_every_attempt_retry_and_rejection_and_stays_below_five_percent(tmp_path / 'tax')
 
 
 def test_scale_restart_drains_both_cursors_and_projects_the_brokered_sleep_summary(tmp_path, monkeypatch):
@@ -1035,7 +965,8 @@ def test_scale_restart_drains_both_cursors_and_projects_the_brokered_sleep_summa
         upstream.close()
 
 
-def test_the_72_hour_drain_waits_for_an_amendment_backlog_that_outlasts_the_operations(big, tmp_path):
+@pytest.mark.parametrize('large', [pytest.param(False, id='small'), pytest.param(True, marks=SCALE_ONLY, id='72-hour')])
+def test_drain_waits_for_an_amendment_backlog_that_outlasts_the_operations(large, tmp_path, request):
     """Pass 4 R2 #14: the 262,144-operation, 1,024-actor store with 1,200 frames evicted, read by the maintained curator
     (`TagLook`, `LiveReader`, `Runner`) at one amendment a page, so the amendment backlog (1,200 pages) outlasts the
     operation backlog (1,024 pages). The drain does not end when the examined cursor reaches the target: it ends
@@ -1046,24 +977,33 @@ def test_the_72_hour_drain_waits_for_an_amendment_backlog_that_outlasts_the_oper
     from harness.curator.runner import TagLook
     from tests.test_curator_gate import seeded
 
+    actors, frame_count = (ACTORS, 1200) if large else (3, 5)
+    operations = actors * PER_ACTOR
+    if large:
+        store_dir = request.getfixturevalue('big').directory
+    else:
+        store_dir = tmp_path / 'small-store'
+        store_dir.mkdir()
+        tiny = build_store(store_dir, actors)
+        tiny.store.connection.close()
     run_dir = tmp_path / 'run'
     run_dir.mkdir()
-    source = sqlite3.connect((big.directory / 'session.sqlite3').resolve().as_uri() + '?mode=ro', uri=True)
+    source = sqlite3.connect((store_dir / 'session.sqlite3').resolve().as_uri() + '?mode=ro', uri=True)
     copy = sqlite3.connect(run_dir / 'session.sqlite3')
     try:
         source.backup(copy)
-        frames = [row for row in copy.execute('SELECT id, op_seq FROM sources ORDER BY op_seq LIMIT 1200')]
+        frames = [row for row in copy.execute('SELECT id, op_seq FROM sources ORDER BY op_seq LIMIT ?', (frame_count,))]
         with copy:
             copy.executemany("UPDATE sources SET state='evicted' WHERE id=?", ((identity,) for identity, _ in frames))
             copy.executemany("INSERT INTO changes(kind,source_id,op_seq,changed_wall,detail_json) VALUES('evict_source',?,?,?,'{}')",
-                             ((identity, seq, synthetic_wall(OPERATIONS) + n) for n, (identity, seq) in enumerate(frames)))
+                             ((identity, seq, synthetic_wall(operations) + n) for n, (identity, seq) in enumerate(frames)))
         final_change = copy.execute('SELECT MAX(seq) FROM changes').fetchone()[0]
     finally:
         copy.close()
         source.close()
-    assert len(frames) == 1200 and final_change == len(frames)
+    assert len(frames) == frame_count and final_change == len(frames)
     change_page = 1
-    assert final_change // change_page > OPERATIONS // PER_ACTOR      # amendment pages outlast operation pages
+    assert final_change // change_page > operations // PER_ACTOR      # amendment pages outlast operation pages
 
     knowledge = tmp_path / 'knowledge'
     knowledge.mkdir()
@@ -1082,8 +1022,8 @@ def test_the_72_hour_drain_waits_for_an_amendment_backlog_that_outlasts_the_oper
 
     runner = Runner(directory, SESSION, snapshot=reader, session_call=curate, look=look, settings=settings, clock=Clock(),
                     sleep=lambda seconds: None, run=run_dir, drain_session=SESSION)
-    write_drain_request(directory / 'drain-request.json', SESSION, OPERATIONS,
-                        dict(actor_id=f'actor-{ACTORS}', op_seq=OPERATIONS, operation=f'{OPERATIONS:032x}'), None)
+    write_drain_request(directory / 'drain-request.json', SESSION, operations,
+                        dict(actor_id=f'actor-{actors}', op_seq=operations, operation=f'{operations:032x}'), None)
     reached, polls, poll_seconds = None, 0, []
     while True:
         previous = reader.model.cursors()
@@ -1093,19 +1033,20 @@ def test_the_72_hour_drain_waits_for_an_amendment_backlog_that_outlasts_the_oper
         current = reader.model.cursors()
         polls += 1
         assert 0 <= current[0] - previous[0] <= PER_ACTOR and 0 <= current[1] - previous[1] <= change_page
-        if reached is None and runner.cursor >= OPERATIONS:
+        if reached is None and runner.cursor >= operations:
             reached = polls
-        if runner.cursor >= OPERATIONS and current[1] < final_change:
+        if runner.cursor >= operations and current[1] < final_change:
             assert more and runner.state != 'ended', 'the drain ended with amendments still unread'
         if not more:
             break
-    assert runner.reason == 'drained' and runner.cursor == OPERATIONS and reader.model.cursors() == (OPERATIONS, final_change)
-    assert len(windows) == ACTORS and reached is not None and polls - reached >= final_change // change_page - reached - 1
+    assert runner.reason == 'drained' and runner.cursor == operations and reader.model.cursors() == (operations, final_change)
+    assert len(windows) == actors and reached is not None and polls - reached >= final_change // change_page - reached - 1
     assert reader.model.db.execute("SELECT COUNT(*) FROM sources WHERE state='evicted'").fetchone()[0] == len(frames)
-    first, last = statistics.median(poll_seconds[:100]), statistics.median(poll_seconds[-100:])
-    assert last <= 3 * first + 0.02                                    # an hour-72 poll costs what an hour-0 poll does
     reader.model.close()
-    METRICS.update(amendment_drain_polls=polls, operations_examined_at_poll=reached)
+    if large:
+        first, last = statistics.median(poll_seconds[:100]), statistics.median(poll_seconds[-100:])
+        assert last <= 3 * first + 0.02  # an hour-72 poll costs what an hour-0 poll does
+        METRICS.update(amendment_drain_polls=polls, operations_examined_at_poll=reached)
 
     # The viewer over an evaluation record of the same scale: one page of steps or amendments costs the same early and
     # late, and reads the steps' extent from the record's metadata, never by counting the table.
@@ -1114,35 +1055,39 @@ def test_the_72_hour_drain_waits_for_an_amendment_backlog_that_outlasts_the_oper
     record = tmp_path / 'record.sqlite3'
     base = dict(core_version=4, binding_id='fake', binding_version=3, game_time_unit='seconds', run='run',
                 run_dir=str(run_dir), session=SESSION, arm=None, memory_store=None, state='live', created_wall=WALL0,
-                last_seq=OPERATIONS, first_in_play_seq=None, inputs={})
+                last_seq=operations, first_in_play_seq=None, inputs={})
+    amendment_batch = 64 if large else 2
     with RecordWriter.create(record, base, replace=True) as writer, writer.transaction():
         writer.append_steps((StepRow(seq, f'{seq:032x}', f'actor-{(seq - 1) // PER_ACTOR + 1}', 'observe', synthetic_wall(seq),
                                      seq, None, None, None, 'in_play', f'{SESSION}-{seq}' if seq % FRAME_EVERY == 0 else None,
                                      None, None, 'retained' if seq % FRAME_EVERY == 0 else None)
-                             for seq in range(1, OPERATIONS + 1)), [])
-        for batch in range(0, len(frames), 64):
-            writer.amend_evicted(identity for identity, _ in frames[batch:batch + 64])
+                             for seq in range(1, operations + 1)), [])
+        for batch in range(0, len(frames), amendment_batch):
+            writer.amend_evicted(identity for identity, _ in frames[batch:batch + amendment_batch])
     connection = open_readonly(record)
     try:
-        early = median_seconds(lambda: views.steps(connection, 0, 100))
-        late = median_seconds(lambda: views.steps(connection, 0, 100, before=OPERATIONS + 1))
-        assert late <= 3 * early + 0.005
-        page = views.steps(connection, 0, 100, before=OPERATIONS + 1)
-        assert (page['first_seq'], page['last_seq'], page['total']) == (1, OPERATIONS, OPERATIONS)
-        assert page['amended_through'] == -(-len(frames) // 64)
+        if large:
+            early = median_seconds(lambda: views.steps(connection, 0, 100))
+            late = median_seconds(lambda: views.steps(connection, 0, 100, before=operations + 1))
+            assert late <= 3 * early + 0.005
+        page = views.steps(connection, 0, 100, before=operations + 1)
+        assert (page['first_seq'], page['last_seq'], page['total']) == (1, operations, operations)
+        assert page['amended_through'] == -(-len(frames) // amendment_batch)
         after, seen = 0, 0
+        page_limit = 100 if large else 2
         while True:
-            amendments = views.frame_amendments(connection, after, 100)
+            amendments = views.frame_amendments(connection, after, page_limit)
             assert len(amendments['items']) <= 128
             seen += len(amendments['items'])
             if amendments['next'] is None:
                 break
             after = amendments['next']
-        assert seen == len(frames)
+        assert after > 0 and seen == len(frames)
     finally:
         connection.close()
 
 
+@SCALE_ONLY
 def test_the_synthetic_72_hour_run_report():
     """The metrics this fixture measured, printed with `-s`; skipped when the scale tests did not run first."""
     if not {'early_poll_ms', 'status_bytes', 'sleep_segments'} <= METRICS.keys():

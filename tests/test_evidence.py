@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import closing
 import json
+import hashlib
 import sqlite3
 import stat
 import subprocess
@@ -270,5 +271,31 @@ def test_the_command_records_a_found_store_then_fails_when_it_goes(tmp_path, mon
 
 
 def test_tracked_manifests_match_their_index():
-    errors, _ = verify(full=False, store=evidence.ROOT / '.no-store-in-tests', manifests=evidence.MANIFESTS)
+    errors, _ = verify(full=False, index_only=True, store=evidence.ROOT / '.no-store-in-tests',
+                       manifests=evidence.MANIFESTS)
     assert errors == []
+
+
+def test_index_only_checks_manifest_content_and_presence_without_listing_raw_files(tmp_path, monkeypatch):
+    run, _ = sources(tmp_path)
+    where = stores(tmp_path)
+    seal('s1', [('.', run, '.runtime/x@abc1234')], CITED, 'test', **where)
+    monkeypatch.setattr(evidence, 'listing', lambda path: pytest.fail(f'walked the raw store: {path}'))
+    assert verify(full=False, index_only=True, **where) == ([], [])
+    manifest = where['manifests'] / 's1.sha256'
+    index_file = where['manifests'] / 'index.json'
+    index = evidence.read_index(where['manifests'])
+    original = manifest.read_bytes()
+    for data, message in ((b'invalid\n', 'not a relative shasum line'),
+                          (original.splitlines(keepends=True)[0], 'manifest lists 1 files')):
+        manifest.write_bytes(data)
+        index['studies']['s1']['manifest_sha256'] = hashlib.sha256(data).hexdigest()
+        index_file.write_text(json.dumps(index))
+        errors, _ = verify(full=False, index_only=True, **where)
+        assert len(errors) == 1 and message in errors[0]
+    manifest.write_bytes(original)
+    index['studies']['s1']['manifest_sha256'] = hashlib.sha256(original).hexdigest()
+    index_file.write_text(json.dumps(index))
+    (where['store'] / 's1').rename(where['store'] / 'moved')
+    errors, _ = verify(full=False, index_only=True, **where)
+    assert len(errors) == 1 and 'missing from the store' in errors[0]
