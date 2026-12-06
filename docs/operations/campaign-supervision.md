@@ -217,9 +217,11 @@ without blocking `_planned`). An exception during the initial custodian reap is 
 `reason` so the final reap can still run and reach terminal publication; if the final custodian reap
 itself raises or the final receipt read rejects an invalid receipt before publication, no terminal
 sidecar is published (though the `finally` block still persists `paused_terminal` if Pause won,
-permanently fencing the lineage; without a winning Pause, an `active` claim stays in place — and
-`campaign_resume recover` clears only stranded `starting` or pre-spawn `active` claims, not post-spawn
-active claims). Once closeout reaches terminal publication without Pause winning, any non-planned
+permanently fencing the lineage; without a winning Pause, an `active` claim stays in place, and
+when no terminal sidecar exists `campaign_resume recover` refuses once `pause-requested.json`,
+`session.sqlite3`, `receipt.json`, or any `actors/` symlink or actor directory exists —
+`native-process.json` alone does not block it once `supervisor-live.lock`, gateway/viewer ports,
+and process checks are clear). Once closeout reaches terminal publication without Pause winning, any non-planned
 outcome publishes `failed_pre_actor` (zero actor dirs) or `failed_post_actor`. The supervisor commits
 the planned terminal, checkpoints the Board and advances the lineage head under the game lock before
 its final cleanup reaps auxiliary processes (viewer and `caffeinate`); if reaping an owned auxiliary
