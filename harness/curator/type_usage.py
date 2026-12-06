@@ -39,7 +39,9 @@ def nearest(tags) -> list[tuple[str, str, tuple[str, ...], int]]:
     return pairs[:MAX_PAIRS]
 
 
-def section(records: list[dict]) -> list[str]:
+def section(records: list[dict], *, majority: bool = True) -> list[str]:
+    """The tag and subject lists. `majority=False` omits the `majority >N/2` flags for a session whose
+    hygiene worklist already reports majority tags and subjects."""
     active = [record for record in records if current(record)]
     total = len(active)
     used = counts(records)
@@ -53,7 +55,7 @@ def section(records: list[dict]) -> list[str]:
     rows = []
     for name, n in sorted(used.items()):
         flags = []
-        if total >= 2 and n * 2 > total:
+        if majority and total >= 2 and n * 2 > total:
             flags.append('majority >N/2')
         if name in scope_tokens:
             flags.append('overlaps scope')
@@ -75,7 +77,7 @@ def section(records: list[dict]) -> list[str]:
         lines += ['', '### Subjects', '']
         subj_rows = []
         for name, n in sorted(subjects.items(), key=lambda kv: (-kv[1], kv[0])):
-            flag = ' [majority >N/2]' if facts_total >= 2 and n * 2 > facts_total else ''
+            flag = ' [majority >N/2]' if majority and facts_total >= 2 and n * 2 > facts_total else ''
             subj_rows.append(f'- {name!r}: {n}/{facts_total}{flag}')
         lines.extend(subj_rows[:25])
 

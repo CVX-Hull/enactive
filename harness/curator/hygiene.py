@@ -684,7 +684,7 @@ def worklist_section(records: list[dict], *, provenance: dict | None = None, ver
         'Potential contradictions',
         [
             f"- {refs(sorted({identity for pair in item['pairs'] for identity in pair}))} disagree "
-            f"on `{item['state_key'] or item['subject']}` ({item['proposition']}). "
+            f"on {(item['state_key'] or item['subject'])!r} (proposition {item['proposition']!r}). "
             f"Affected records: {refs(item['dependents'])}. Awaiting observation or evidenced boundary review."
             for item in report['potential_contradictions']
         ],
@@ -702,7 +702,7 @@ def worklist_section(records: list[dict], *, provenance: dict | None = None, ver
         'Changed-reading inspection cues',
         [
             *(f"- `{item['previous']}` → `{item['successor']}` on `{item['state_key']}` carries "
-              f"{item['containment']:.0%} of predecessor words. Missing terms: {', '.join(item['missing'])}."
+              f"{item['containment']:.0%} of predecessor words. Missing terms: {', '.join(repr(word) for word in item['missing'])}."
               for item in report['content_loss']),
             *(f"- `{item['state_key']}` ({item['world']}) has {item['changes']} changed transition"
               f"{'s' if item['changes'] != 1 else ''}."

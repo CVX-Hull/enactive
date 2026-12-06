@@ -826,7 +826,7 @@ def test_grooming_runs_end_to_end_with_the_stand_in_and_advises_about_unfiled_fa
     assert articles[0]['last_confirmed'] == facts['f1']['seen']
     assert repo.provenance()['last_admission']['citations'] == facts['f1']['citations']
     messages = [m for request in stand_in.requests for m in request['body']['messages']]
-    assert any('Grooming instructions' in str(m) for m in messages if m['role'] == 'tool')
+    assert any('Hygiene instructions' in str(m) for m in messages if m['role'] == 'tool')
     assert any('grooming_boundary_frames' in str(m) for m in messages if m['role'] == 'tool')
 
 

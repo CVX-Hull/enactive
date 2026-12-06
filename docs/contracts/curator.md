@@ -290,7 +290,7 @@ unexpected keys are refused.
 | `edit_article` | `slug` and targeted patches (`set_title`, `set_lead`, `set_scope`, `add_claims`, `replace_claims`, `remove_claims`, `add_links`, `remove_links`, `add_tags`, `remove_tags`) |
 | `remap_citations` | `from` (non-empty list of distinct fact IDs), `to` fact ID, `in` list of article slugs |
 | `retire_article` | `slug`, `reason`, `reason_kind` (`wrong` or `editorial`) |
-| `retag` | `assignments` (map of current fact ID or article slug to new tag list); grooming/hygiene only, at most once per submission |
+| `retag` | `assignments` (map of current fact ID or article slug to new tag list); `hygiene` only, at most once per submission |
 
 - **Targets and one revision per slug.** Each fact target is changed at most once per
   submission. Article edits, revisions and `remap_citations` targeting the same `slug`
@@ -310,8 +310,8 @@ unexpected keys are refused.
   and may drop or repoint a `depends_on` link that is stale on its target (before or after
   the batch's fact changes). For a `contested` target, a 1→1 `restated` link repair is
   permitted only when the statement fields stay unchanged, at least one stale `depends_on`
-  link is dropped or repointed, and the replacement remains `contested`. In grooming and
-  `hygiene` sessions, a 1→1 `restated` supersession that keeps the target's `text`,
+  link is dropped or repointed, and the replacement remains `contested`. In `hygiene`
+  sessions, a 1→1 `restated` supersession that keeps the target's `text`,
   `statement_kind`, `state_key`, `anchor` and `when` must change something (`subject`,
   `tags`, `depiction_source_id`, a link or a new frame), and one that changes links adds no
   citations. A `corrected` supersession must change at least one of those five fields
@@ -349,7 +349,7 @@ lists that stage's diagnostics:
 3. **Candidate.** Operations apply together to a copy: targets are current, IDs and slugs
    are unused across compatible tagged history (including post-restore reservations),
    declared axes and world bindings match cited sessions, scope lattice and carry-over
-   rules hold, `old_text`/`old_facts` guards match, and `retag` appears only in grooming.
+   rules hold, `old_text`/`old_facts` guards match, and `retag` appears only in hygiene.
 4. **References, fixed point and filing.** Claims cite compatible current facts, links
    resolve to current records, titles and slugs are unique, and the lifecycle fixed point
    converges cleanly. Grooming files every current unbound fact in at least one current
@@ -423,8 +423,8 @@ version, and a restore [invalidates the covered prefix](../components/curator.md
 
 One session runs at a time per repository, under an exclusive lock. The host runs in the
 [curator sandbox](../research-curator-sandbox.md). A session is an `admission` session,
-which extracts knowledge from a trace, or a `grooming` session, which reorganizes the
-store.
+which extracts knowledge from a trace, or a `hygiene` session, which reorganizes the
+store text-only (see [Admission and hygiene](#admission-and-grooming)).
 
 ### Workspace
 
@@ -433,7 +433,7 @@ store.
 | `trace/` | The [trace projection](measurement-tools.md#trace-projection), narrowed to the session's window | No |
 | `knowledge/` | `knowledge.json`, `provenance.json`, optional `coverage.json`, compact `index.md` (articles + per-world `state_key` index), and per-record `records/<id>.json` (no bulk `current-facts.jsonl` or `facts.jsonl`; full pinned backing snapshot is mounted read-only outside the workspace for `validate_submission` and `run_workbench(["knowledge", ...])`) | No |
 | `brief.md` | Software-written: window, declared axes, drafts, worklist, recent gate results and tag list | No |
-| `grooming.md` | The grooming instructions, in grooming sessions | No |
+| `grooming.md` | The hygiene instructions, in hygiene sessions | No |
 | `workbench/` | Staged validator copy (`harness/curator`, `harness/trace`, `schemas` and `jsonschema` runtime) | No |
 | `submissions/`, `drafts/`, `scratch/` | Proposals, open and stale drafts, temporary files | Yes |
 
@@ -470,7 +470,8 @@ projection in place; the full window changes nothing.
 - **Dropped.** Other actors, handoff packets, the memory and journal stores and the
   actor's final report, because each reports beyond the range.
 - **Recorded.** `trace/manifest.json` gains `window` (session, actor, first, last as
-  clamped, `steps_available`) and what was dropped, and its hashes are of the narrowed
+  clamped, `steps_available` as the actor's whole step count; `first` and `last` are
+  canonical `seq` values, not positions among those steps) and what was dropped, and its hashes are of the narrowed
   trace. The session brief surfaces up to four opening frames in step order for
   checking continuity before sampling the rest of the window under the host image cap.
 - **Refused.** A window that starts after the actor's last step aborts the session
@@ -568,7 +569,7 @@ Session boundaries freeze the tier. Eligible interleaved text-only hygiene
 inherits `default` during the cooldown, with zero retries. Hygiene changes
 neither the expiry nor the completed ingestion window count. The runner
 re-probes `flex` at the next session boundary once either cooldown limit is
-reached. The admission and session spend caps still apply.
+reached. The shared spend broker's rolling budget still applies.
 
 Session summaries and examined end details record the frozen
 `requested_service_tier`, observed `applied_service_tiers` and nullable
@@ -585,7 +586,7 @@ earlier of the configured drain allowance and the original wall deadline less th
 closeout reserve. The runner verifies that sealed prefix against the closed store.
 An in-flight session can settle within the same deadline. The runner then considers
 each actor ended so short tails can produce covering windows. It applies the original
-curator cap and Flex policy and starts no hygiene pass in drain.
+Flex policy and starts no hygiene pass in drain.
 
 `curator-runner-status/3` records a drain disposition of `drained`,
 `deadline-reached`, `budget-reached`, `provider-limited` or `interrupted`, with
@@ -597,13 +598,9 @@ confirmed coverage when a window publishes nothing.
 
 The runner atomically replaces `curator-runner/status.json` at polls and session
 boundaries. The `curator-runner-status/3` file records progress as of its last
-successful read. The live host's `limits` records configured `cap_usd`, nullable
-`session_cap_usd`, `service_tier`, nullable `flex_deferral_limit` and `hygiene`
-settings. `flex_deferral_limit` is `null` when Flex deferrals trigger backoff.
-The hygiene fields are `enabled`, `min_windows`, `max_unexamined_steps`,
-`pass_cap_usd`, `max_spend_share`, `max_requests`, `wall_seconds`,
-`host_wall_seconds` and `max_consecutive_failures`. Money and shares are decimal
-strings. `host_wall_seconds` is the hygiene wall limit minus 30 seconds.
+successful read. The status file carries no configured limits; the runner configuration's `hygiene` fields are
+`enabled`, `min_windows`, `max_unexamined_steps`, `max_requests`, `wall_seconds` and
+`max_consecutive_failures`.
 
 `failures` includes `sessions`, `snapshots`, `hygiene` and `flex_deferrals`.
 `hygiene` counts consecutive failed hygiene outcomes, skipping sessions that did

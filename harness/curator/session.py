@@ -162,20 +162,22 @@ def brief(repo: Repository, version: str, trace_manifest: dict, drafts: list[dic
     window = trace_manifest.get('window')
     if window:
         lines += ['', f"This trace is a window: steps {window['first']} to {window['last']} of "
-                      f"{window['steps_available']} of actor `{window['actor']}`, and nothing else. Frames outside "
-                      'it are not in the trace and cannot be cited. The step numbers are `seq` in `steps.jsonl`.']
+                      f"actor `{window['actor']}`, which has {window['steps_available']} steps in all, and nothing else. "
+                      'Frames outside it are not in the trace and cannot be cited. The step numbers are the store\'s '
+                      'canonical `seq` in `steps.jsonl`, not positions among this actor\'s steps.']
         opening = opening_frames(window_frames or {})
         if opening:
             lines += ['', 'Inspect these opening frames in order before spending the image budget on later steps:',
                       *(f"- Step {position['step']}: `{frame}`" for frame, position in opening)]
     if session_kind == 'hygiene':
-        lines += ['', 'Read `grooming.md` for this session. The trace contains the last admission\'s cited '
+        lines += ['', 'Follow `grooming.md` for this session; a text-only host already includes it in your instructions, '
+                  'and it is also in the workspace. The trace contains the last admission\'s cited '
                   'frames and the first and last framed operations of each actor.']
     lines += ['', 'Read `knowledge/index.md` and targeted `knowledge/records/<id>.json` files. '
               'Use `run_workbench(["knowledge", "search", "<query>"])` to find records or '
               '`run_workbench(["knowledge", "get", "<id>"])` to fetch a specific record.']
-    lines += ['', 'Frames are in `trace/frames/`; `python -m harness.trace.workbench --help` lists tools '
-              '(run from `workbench/`).', '', '## Drafts', '']
+    lines += ['', 'Frames are in `trace/frames/`. `run_workbench(["--help"])` lists the trace analysis commands.',
+              '', '## Drafts', '']
     lines += [f"- `{d['id']}` ({d['lifecycle']['state']}, untouched for {d['lifecycle'].get('untouched_sessions', 0)} "
               f"sessions) in `drafts/{d['id']}/`" for d in drafts] or ['None.']
     verdicts = gate_journal(repo)[-10:]
@@ -188,7 +190,7 @@ def brief(repo: Repository, version: str, trace_manifest: dict, drafts: list[dic
               'Player hints in the selected trace tool calls are fallible public reports, not published facts. '
               'Check their source evidence before proposing knowledge. No additional operator hints.']
     records = repo.records(version)
-    lines += ['', *_axes_section(trace_manifest, records), '', *type_usage.section(records)]
+    lines += ['', *_axes_section(trace_manifest, records), '', *type_usage.section(records, majority=session_kind != 'hygiene')]
     if session_kind == 'hygiene':
         lines += ['', *_grooming_worklist(records), '',
                   *hygiene.worklist_section(records, provenance=repo.provenance(version), version=version, history=history)]
@@ -229,7 +231,7 @@ def _grooming_worklist(records: list[dict]) -> list[str]:
                 names.update(check.cited_facts(row))
             references = f' (references {", ".join(sorted(names))})' if names else ''
             advisory.append(f'- `{identity}` ({row["lifecycle_state"]}): {", ".join(notes)}{references}')
-    return ['## Grooming worklist', '', 'Review stale support under Unresolved review in the hygiene worklist.',
+    return ['## Store worklist', '', 'Review stale support under Unresolved review in the hygiene worklist.',
             '', '### Advisory', '', *(advisory or ['None.'])]
 
 

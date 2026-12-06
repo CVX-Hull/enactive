@@ -1,6 +1,6 @@
-# Grooming instructions
+# Hygiene instructions
 
-Start from the brief's **Grooming worklist** and **Hygiene worklist** instead of scanning the whole
+Start from the brief's **Store worklist** and **Hygiene worklist** instead of scanning the whole
 store. They list records and advisory candidates deterministically from active records. Use
 `knowledge/index.md` for the compact article list and per-world `state_key` index. Read individual
 records from `knowledge/records/<id>.json` or with `run_workbench(["knowledge", "get", "<id>"])`.
@@ -8,31 +8,24 @@ Use `run_workbench(["knowledge", "search", "<query>"])` for `bm25_1hop` search.
 Treat facts as descriptive hypotheses (Kinds 1–5 only; never Kind 6 recommendations or Kind 7
 directives/plans).
 
-## Session kind boundaries
+## Session boundaries
 
-- **`hygiene` (interleaved autonomous grooming):** text-only, strictly non-destructive cleanup.
-  `view_frame` is unavailable. The gate
-  rejects retiring any active world-bound fact, running `corrected` or `changed` supersession,
-  narrowing world-bound parents or creating world-bound, keyed or anchored children with
-  `narrow_fact`, merging or altering keyed or world-bound facts, or dropping any active world-bound
-  fact from world articles. Only unkeyed game-wide facts with identical `scope`, `statement_kind`, `anchor`,
-  and byte-equal `when`—and with zero inbound fact-ID `depends_on` reading pins—are eligible for
-  autonomous N→1 `restated` merges. In the hygiene worklist, review the listed text-repair owners
-  for stale support, and leave findings marked "Awaiting observation" for fresh evidence or
-  evidenced boundary review.
-- **`grooming` (between admissions):** may also resolve `contested` records with cited evidence
-  and perform full structural cleanup, while preserving the same safe-merge invariants on N→1
-  merges and introducing zero new stale citations. Use two or three batches of at most four
-  frames when a repair needs images. The session has a 16-image-part cap, and the request byte
-  budget may be reached sooner. Pixel-identical frames and frames beyond the cap return text
-  pointers. Earlier images stay in context.
+`hygiene` is text-only, strictly non-destructive cleanup: no frame can be viewed. The gate
+rejects retiring any active world-bound fact, running `corrected` or `changed` supersession,
+narrowing world-bound parents or creating world-bound, keyed or anchored children with
+`narrow_fact`, merging or altering keyed or world-bound facts, or dropping any active world-bound
+fact from world articles. Only unkeyed game-wide facts with identical `scope`, `statement_kind`, `anchor`,
+and byte-equal `when`—and with zero inbound fact-ID `depends_on` reading pins—are eligible for
+autonomous N→1 `restated` merges. In the hygiene worklist, review the listed text-repair owners
+for stale support, and leave findings marked "Awaiting observation" for fresh evidence or
+evidenced boundary review.
 
 ## Must clear
 
 Every current record with non-empty `stale_citations` cites or `depends_on` a record (or ended
-`state_key`) that is no longer current. Boundary `grooming` fails while any `stale_citations`
-remain; interleaved `hygiene` cannot alter keyed or world-bound facts, so it leaves those repairs
-for boundary grooming. Neither `grooming` nor `hygiene` may introduce a new stale citation.
+`state_key`) that is no longer current. `hygiene` cannot alter keyed or world-bound facts, so it
+repairs stale support only on unkeyed game-wide records and leaves the rest as findings. It may
+not introduce a new stale citation.
 
 - A `restated` supersession or safe N→1 restated merge: verify the replacement preserves meaning,
   then use `remap_citations` (`"from": ["<old_id>", ...]`, `"to": "<new_id>"`, `"in": [<slugs>]`)
@@ -43,7 +36,7 @@ for boundary grooming. Neither `grooming` nor `hygiene` may introduce a new stal
 - A retired fact (`wrong` or `ended`): remove or rewrite the claim so it cites only current facts,
   or retire the article (never silently dropping other still-active world facts).
 - A stale `depends_on` link: repoint or drop it (`edit_article` for an article; a 1→1 `restated`
-  supersession for a fact, keyed or world-bound included outside `hygiene`). Copy the fact's
+  supersession for an unkeyed game-wide fact). Copy the fact's
   `text`, `statement_kind`, `state_key`, `anchor` and `when` unchanged, give `"citations": []`
   so the citations carry over exactly, keep its live `depends_on` and `contradicts` links (for a
   `contested` fact, include the `contradicts` link so the replacement stays `contested`), and remap
@@ -56,7 +49,7 @@ for boundary grooming. Neither `grooming` nor `hygiene` may introduce a new stal
   historical fact intact.
 - Never use `corrected` for a link repair. A correction must change what the fact says relative to
   every superseded target, and the gate refuses one that keeps `text`, `statement_kind`,
-  `state_key`, `anchor` and `when` equal to any target. In grooming and hygiene, a 1→1 `restated`
+  `state_key`, `anchor` and `when` equal to any target. In hygiene, a 1→1 `restated`
   supersession that changes nothing, or that changes links and adds frames, is also refused.
 
 ## Advisory and structural hygiene
