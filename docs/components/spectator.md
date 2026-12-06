@@ -27,12 +27,14 @@ flowchart LR
     V["Viewer, harness.viewer"]
     E["Evaluator records"]
     S["Run package files<br/>actors/*/host.jsonl, delivered knowledge,<br/>curator-runner"]
+    L["Lineage Sleep summary<br/>sleep/&lt;session&gt;/sleep-summary.json"]
   end
   G -->|"Relayed reads, verified empty POST /api/pause"| C
   G -->|"Pause datagram"| D
   G -->|"Bounded GET /api/view/*"| V
   V -->|"Reads"| E
   V -->|"Reads"| S
+  V -->|"Reads"| L
 ```
 
 This diagram answers “Why can the viewer fail without affecting Pause or the live

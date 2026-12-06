@@ -91,7 +91,10 @@ export async function viewerGet(path, schema = API) {
 function markViewer(ok) {
   if (ok) {
     if (!store.viewerOk || !store.viewerSeen) { set({viewerOk: true, viewerSeen: true, lastOk: Date.now()}); announce(); } else store.lastOk = Date.now();
-  } else if (store.viewerOk || !store.viewerSeen) { set({viewerOk: false, viewerSeen: true}); announce(); }
+  } else {
+    outageSinceSettle = true;
+    if (store.viewerOk || !store.viewerSeen) { set({viewerOk: false, viewerSeen: true}); announce(); }
+  }
 }
 
 export const runPath = (run, tail) => `run/${encodeURIComponent(run)}/${tail}`;
@@ -178,37 +181,38 @@ async function pollSteps(run, token) {
     // First read of a run: when it fits in one page, start at the beginning (`after=0`); otherwise jump to the newest page.
     const latest = store.summary && Number.isInteger(store.summary.latest_step_seq) ? store.summary.latest_step_seq : null;
     const body = await viewerGet(runPath(run, latest === null || latest <= LIMIT ? `steps?after=0&limit=${LIMIT}` : `steps?before=${latest + 1}&limit=${LIMIT}`));
-    if (!current() || store.steps.length) return null;
+    if (!current() || store.steps.length) return {amended: null, done: false};
     set({steps: bounded(body.items || [], true), stepsExtent: extentOf(body), amendedThrough: body.amended_through ?? 0});
-    return null;
+    return {amended: null, done: true};
   }
   if (store.cursor !== null && !windowAtHead()) {
     // A window in history stays where the owner put it; only the run's extent is refreshed. A followed window catches
     // up with the run a few pages per poll.
     const body = await viewerGet(runPath(run, `steps?after=${last}&limit=1`));
-    if (!current()) return null;
+    if (!current()) return {amended: null, done: false};
     set({stepsExtent: extentOf(body)});
-    return body.amended_through ?? null;
+    return {amended: body.amended_through ?? null, done: true};
   }
   const found = await pages(runPath(run, 'steps'), last, token, Math.ceil(STEP_WINDOW / LIMIT));
-  if (!found || !current()) return null;
+  if (!found || !current()) return {amended: null, done: false};
   set({steps: found.items.length ? bounded(store.steps.concat(found.items), store.cursor === null) : store.steps, stepsExtent: extentOf(found.last)});
-  return found.last ? found.last.amended_through ?? null : null;
+  return {amended: found.last ? found.last.amended_through ?? null : null, done: Boolean(found.done)};
 }
 /** Evictions settled after steps were read, read only when a step page states a newer amendment than the page holds:
  *  a frame evicted after its step loaded then shows as evicted, never as a broken image. */
 async function pollAmendments(run, token, target) {
   let after = store.amendedThrough;
-  if (!Number.isInteger(target) || target <= after) return;
+  if (!Number.isInteger(target) || target <= after) return true;
   for (let page = 0; page < 8; page++) {
     const body = await viewerGet(runPath(run, `frame-amendments?after=${after}&limit=${LIMIT}`));
-    if (token !== generation) return;
+    if (token !== generation) return false;
     const changed = new Map((body.items || []).map(item => [item.seq, item.frame_availability]));
     const steps = changed.size ? store.steps.map(s => (changed.has(s.seq) ? {...s, frame_availability: changed.get(s.seq)} : s)) : store.steps;
     after = body.next ?? body.amended_through ?? after;
     set({steps, amendedThrough: after});
-    if (body.next === null || body.next === undefined) return;
+    if (body.next === null || body.next === undefined) return true;
   }
+  return after >= target;
 }
 /** Bring a navigation page up to the window's amendment number before installing it. The final record may have
  *  folded live amendments into its step rows and reset the watermark. If catch-up stalls, refetch the same page once.
@@ -287,15 +291,20 @@ export async function stepOfSource(sourceId) {
 /** Resolves true once the selected run is not live and everything it has is held, so polling it can stop. */
 async function pollRunOnce(run, token) {
   const summary = await viewerGet(runPath(run, 'summary'));
-  if (token !== generation) return;
+  if (token !== generation) return false;
   set({summary});
-  const amended = await pollSteps(run, token);
-  if (token !== generation) return;
-  await pollAmendments(run, token, amended);
+  const stepResult = await pollSteps(run, token);
+  if (token !== generation) return false;
+  const amendmentsDone = await pollAmendments(run, token, stepResult.amended);
+  if (token !== generation) return false;
   announce();
   await pollFeed(run, token, summary);
-  // A run the viewer reports as not live (final or unfinished) whose feed has been read whole no longer changes.
-  return token === generation && summary.live === false && store.feedFinalized === summary.state;
+  const parked = store.cursor !== null && !windowAtHead();
+  const latest = Number.isInteger(summary.latest_step_seq) ? summary.latest_step_seq : null;
+  const stepsCaughtUp = stepResult.done && (parked || latest === null || latest === 0 || lastSeq() >= latest);
+  // A run the viewer reports as not live (final or unfinished) stops polling only once its followed step window,
+  // frame amendments, and whole feed are all caught up.
+  return token === generation && summary.live === false && store.feedFinalized === summary.state && stepsCaughtUp && amendmentsDone;
 }
 
 let feedPolls = 0;
@@ -344,11 +353,16 @@ let runsTimer = null, runTimer = null;
 let loopInFlight = false;
 /** True once the selected run is settled: its poll is not rescheduled until `loadRuns` finds a reason to resume it. */
 let loopSettled = false;
+/** Set whenever any viewer route sees an outage; cleared when `loop` refreshes the selected run. */
+let outageSinceSettle = false;
+/** Map a summary's `(live, state)` onto the catalog's `runs[].state` vocabulary (`live` / `final` / `unfinished`). */
+const summaryCatalogState = s => (s.live ? 'live' : s.state === 'final' ? 'final' : 'unfinished');
 async function loadRuns() {
+  const wasOk = store.viewerOk;
   try {
     const listing = await pages('runs', 0, generation);
     const runs = listing ? listing.items : store.runs || [];
-    const recovered = !store.viewerOk;
+    const recovered = !wasOk || outageSinceSettle;
     const patch = {runs};
     if (listing) Object.assign(patch, {runsTotal: listing.last.total ?? runs.length, skippedNonCurrent: listing.last.skipped_non_current || 0});
     const live = runs.find(r => r.state === 'live');
@@ -359,10 +373,11 @@ async function loadRuns() {
     }
     set(patch);
     announce();
-    // A stopped poll of a settled run resumes when another run is chosen, the viewer lists the run in a new state (an
-    // unfinished run that went live), or the viewer comes back from an outage.
+    // A stopped poll of a settled run resumes when another run is chosen, the catalog reports a different liveness
+    // state than the held summary, or the viewer comes back from an outage.
     const entry = runs.find(r => r.session === store.runId);
-    if (loopSettled && !loopInFlight && (patch.runId !== undefined || recovered || (entry && store.summary && entry.state !== store.summary.state))) {
+    if (loopSettled && !loopInFlight && (patch.runId !== undefined || recovered
+        || (entry && store.summary && entry.state !== summaryCatalogState(store.summary)))) {
       clearTimeout(runTimer); void loop();
     }
   } catch { /* viewerGet marked the outage */ }
@@ -372,6 +387,7 @@ async function loop() {
   if (loopInFlight) return;
   loopInFlight = true;
   loopSettled = false;
+  outageSinceSettle = false;
   clearTimeout(runTimer);
   try {
     if (store.runId) {

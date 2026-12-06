@@ -28,10 +28,17 @@ const SLEEP = {not_configured: 'no summary attached', other_run: 'no summary att
 export function spendParts(s) {
   const host = s.host_telemetry, curator = s.curator_spend, receipt = s.custodian_receipt && s.custodian_receipt.accounting;
   const traced = !!host && host.reported_cost_usd !== null;
-  const counted = host && host.unpriced_requests != null ? host : receipt;
-  const open = counted?.unpriced_requests ?? counted?.unreported_attempts ?? 0;
-  const unpriced = {player: counted?.unpriced_player_requests ?? open, reflection: host?.unpriced_reflection_requests ?? 0};
-  const settled = host && host.spend_complete !== null ? host.spend_complete : receipt ? true : null;
+  const hostOpen = host && host.unpriced_requests != null ? host.unpriced_requests : null;
+  const receiptOpen = receipt ? (receipt.unreported_attempts ?? receipt.unpriced_requests ?? null) : null;
+  const open = Math.max(hostOpen ?? 0, receiptOpen ?? 0);
+  const unpriced = {
+    player: hostOpen != null ? (host.unpriced_player_requests ?? hostOpen) : open,
+    reflection: host?.unpriced_reflection_requests ?? 0,
+  };
+  const receiptComplete = receipt ? (typeof receipt.complete === 'boolean' ? receipt.complete : receiptOpen === 0) : null;
+  const settled = host && host.spend_complete !== null
+    ? (host.spend_complete && receiptComplete !== false)
+    : receiptComplete;
   const reflectionRequests = host?.reflection_requests ?? 0;
   const player = {usd: traced ? host.reported_cost_usd : receipt ? receipt.reported_usd : null, closed: settled === true && !open};
   const live = {usd: curator ? curator.spent_usd : null, closed: !!curator && curator.spend_complete};

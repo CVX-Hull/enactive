@@ -4076,3 +4076,28 @@ def test_working_state_playhead_pages_actors_after_the_last_commit(tmp_path):
     assert body['actors'] == dict(total=130, shown=64, omitted=1, previous=1, next=65)
     [snapshot] = [row for row in body['snapshots'] if row['source'] == 'actor-opening']
     assert (snapshot['actor_index'], snapshot['wall_time'], snapshot['working_state_sha256']) == (65, begun, sha)
+
+
+def test_malformed_sleep_receipts_return_unsupported_without_crashing(tmp_path):
+    from harness.viewer.telemetry import _sleep_projection
+
+    valid = dict(
+        schema='sleep-consolidation/2', session=SESSION, sleep_id='b' * 32, disposition='published', reason=None,
+        wake_segment=dict(segment_id='c' * 32, session=SESSION, op_seq_range=[1, 5], attempt_range=[1, 2]),
+        notes_base=None, notes_cursor_before=0, notes_sha256='d' * 64, pinned_inputs_sha256='e' * 64,
+        spend_usd='0.01', started_wall=1.0, ended_wall=2.0,
+        tokens=dict(wake_foreground_tokens=1000, sleep_tokens=50, sleep_attempts=1, sleep_retries=0,
+                    sleep_rejections=0, rsi_tax_budget_tokens=100, wake_usage_complete=True,
+                    sleep_usage_complete=True, rsi_tax_limit_ratio=0.1, rsi_tax_ratio=0.05,
+                    rsi_tax_within_budget=True),
+    )
+    assert _sleep_projection(valid)['spend_usd'] == '0.01'
+    # Unhashable array disposition must return None, never TypeError.
+    assert _sleep_projection(valid | dict(disposition=['published'])) is None
+    # Huge JSON integers in rsi_tax_ratio or wall times must return None cleanly without OverflowError.
+    assert _sleep_projection(valid | dict(tokens=valid['tokens'] | dict(rsi_tax_ratio=10 ** 400))) is None
+    assert _sleep_projection(valid | dict(tokens=valid['tokens'] | dict(rsi_tax_limit_ratio=10 ** 400))) is None
+    # Omitted rsi_tax_ratio must be rejected (explicit null is allowed).
+    without_ratio = {k: v for k, v in valid['tokens'].items() if k != 'rsi_tax_ratio'}
+    assert _sleep_projection(valid | dict(tokens=without_ratio)) is None
+    assert _sleep_projection(valid | dict(tokens=valid['tokens'] | dict(rsi_tax_ratio=None)))['tokens']['rsi_tax_ratio'] is None

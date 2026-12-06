@@ -512,12 +512,14 @@ projection contains `outcome` (the terminal lifecycle outcome: `completed`,
 sources. Input acknowledgement, save persistence and wrapper cleanup each require
 their own evidence.
 
-`custodian_receipt.accounting` is `null` when receipt accounting is missing,
-incomplete or invalid. When `spend_complete` is true and the amounts and counts
-are valid, the projection gives equal `reported_usd` and `spent_usd` as exact
-decimal strings and `unpriced_requests` as a count. Diagnostics uses the host trace's figure and this one where there is no trace,
-and shows a subtotal and the unpriced counts when some charges remain unknown.
-The evaluator's `dollars` field remains the configured-rate estimate.
+`custodian_receipt.accounting` is `null` when receipt accounting is missing or
+invalid. When present, the projection gives `reported_usd` (an exact decimal
+string), `observed_attempts`, `unreported_attempts` (non-negative integers) and
+`complete` (boolean). Diagnostics uses the host trace's figure and this one
+where there is no trace, preserves receipt-reported gaps if a partial trace
+reports fewer, treats `complete: false` as open, and shows a subtotal and the
+unpriced counts when some charges remain unknown. The evaluator's `dollars`
+field remains the configured-rate estimate.
 
 ### Recorded knowledge and public reports
 

@@ -1132,8 +1132,15 @@ def _sleep_hex(value) -> bool:
     return isinstance(value, str) and re.fullmatch(r'[0-9a-f]{32}', value, re.ASCII) is not None
 
 
+def _finite_nonneg(value) -> bool:
+    """True for a strict int >= 0 within IEEE-754 finite range, or finite float >= 0 (never OverflowError)."""
+    if type(value) is int:
+        return 0 <= value <= 10 ** 300
+    return type(value) is float and math.isfinite(value) and value >= 0
+
+
 def _sleep_wall(value) -> bool:
-    return type(value) in (int, float) and math.isfinite(value) and value >= 0
+    return _finite_nonneg(value)
 
 
 def _sleep_range(value, *, empty: bool) -> list | None:
@@ -1154,10 +1161,12 @@ def _sleep_tokens(value) -> dict | None:
             or not all(type(value.get(key)) is bool for key in TOKEN_FLAGS)):
         return None
     limit = value.get('rsi_tax_limit_ratio')
-    if type(limit) not in (int, float) or not math.isfinite(limit) or not 0 < limit < 1:
+    if type(limit) is not float or not math.isfinite(limit) or not 0 < limit < 1:
         return None
-    ratio = value.get('rsi_tax_ratio')
-    if ratio is not None and (type(ratio) not in (int, float) or not math.isfinite(ratio) or ratio < 0):
+    if 'rsi_tax_ratio' not in value:
+        return None
+    ratio = value['rsi_tax_ratio']
+    if ratio is not None and not _finite_nonneg(ratio):
         return None
     if type(value.get('rsi_tax_within_budget')) is not bool:
         return None
@@ -1170,7 +1179,8 @@ def _sleep_projection(value) -> dict | None:
 
     A summary refused before Sleep began (its launch claim was superseded or fenced) has no `sleep_id` and no
     `tokens`; every other summary carries both."""
-    if not isinstance(value, dict) or value.get('schema') != SLEEP_SCHEMA or value.get('disposition') not in SLEEP_DISPOSITIONS:
+    if (not isinstance(value, dict) or value.get('schema') != SLEEP_SCHEMA
+            or not isinstance(value.get('disposition'), str) or value['disposition'] not in SLEEP_DISPOSITIONS):
         return None
     session, reason = value.get('session'), value.get('reason')
     if not _sleep_hex(session) or (reason is not None and _sleep_text(reason) is None):

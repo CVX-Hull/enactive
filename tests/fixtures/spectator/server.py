@@ -88,13 +88,12 @@ class State:
                     target=dict(pid=4242, window_id=7, paused=False, takeover_generation=0),
                     stop=dict(stop_requested=paused, native_pause_confirmed=False,
                               reason='Operator Pause' if paused else None),
-                    remaining=dict(custodian_seconds=2400, inputs=312, requests=800, frames=900, frame_bytes=10 ** 9),
+                    seq=91, settled_through=91,
+                    storage=dict(retained_frames=91, evicted_frames=0, retained_bytes=440349,
+                                 policy=dict(max_retained_frames=4000, max_retained_bytes=536870912)),
                     actors=[dict(actor_id='actor-1', stage='retired'), dict(actor_id='actor-2', stage='active')],
                     last_operation=dict(kind='input', operation_id='op-91', status='ok', reason=None),
-                    latest_source=source, native_returncode=None,
-                    host=dict(index=2, model='terra-1', provider='openrouter', host_seconds_remaining=2300,
-                              observed_attempts=61, latest_response_wall=now - 5),
-                    player_claims=[])
+                    latest_source=source, native_returncode=None)
 
 
 def summary_of(state: State, run: str, session: str, shown: list[dict], traced: bool) -> dict:
@@ -293,13 +292,13 @@ def make_handler(state: State):
                     body['custodian_receipt'] = dict(outcome='player_external_stop_complete_unassessed',
                         normal_native_exit_zero=True, native_absence_verified=True,
                         deciding_hosts_quiescent=None, input_authority_revoked=False,
-                        accounting=dict(reported_usd='1.64493095', spent_usd='1.64493095',
-                                        unpriced_requests=1))
+                        accounting=dict(reported_usd='1.64493095', observed_attempts=10,
+                                        unreported_attempts=1, complete=False))
                 if run in ('aidA3', 'aidA4'):
                     body['custodian_receipt'] = dict(outcome='incomplete', accounting=None)
                 if run == 'aidA3':
-                    body['custodian_receipt']['accounting'] = dict(reported_usd='0', spent_usd='0',
-                        unpriced_requests=0)
+                    body['custodian_receipt']['accounting'] = dict(reported_usd='0', observed_attempts=1,
+                        unreported_attempts=0, complete=True)
                 body['decisions'] = state.steps[visible - 1]['decision']
                 body['findings'] = [f for f in body['findings'] if f['seq_start'] <= state.steps[visible - 1]['seq']]
                 self.json(200, body); return
