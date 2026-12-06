@@ -392,7 +392,8 @@ class WorkflowPolicyTests(unittest.TestCase):
         needs = {
             "structure-and-python": (lockfile, "ci --workspace tools/anchors --include-workspace-root=false"),
             "adapter": (lockfile, "python -m venv .venv", "--prefix tools/player_host ci --ignore-scripts"),
-            "browser": ("ci --workspaces=false", "puppeteer browsers install chrome", "Allow the project Chrome sandbox"),
+            "browser": (lockfile, "python -m venv .venv", "ci --workspaces=false", "puppeteer browsers install chrome",
+                        "Allow the project Chrome sandbox"),
         }
         for lane, texts in needs.items():
             for profile in self.profiles:
@@ -411,12 +412,16 @@ class WorkflowPolicyTests(unittest.TestCase):
             steps = self.jobs[lane]["steps"]
             caches = [step for step in steps if step.get("uses", "").startswith("actions/cache@")]
             paths = {path: step for step in caches for path in step["with"]["path"].split()}
-            expected = {".cache/npm", ".cache/puppeteer"} if lane == "browser" else {".venv", ".cache/pip", ".cache/npm"}
+            expected = {".venv", ".cache/pip", ".cache/npm", ".cache/puppeteer"} if lane == "browser" else {".venv", ".cache/pip", ".cache/npm"}
             self.assertEqual(set(paths), expected)
             for step in caches:
                 self.assertRegex(step["uses"], r"^actions/cache@[0-9a-f]{40}$")
-                self.assertIn("requirements-dev.lock" if ".venv" in step["with"]["path"] else "package-lock.json",
-                              step["with"]["key"])
+                if ".venv" in step["with"]["path"]:
+                    self.assertIn("requirements-dev.lock", step["with"]["key"])
+                    self.assertIn("steps.python.outputs.python-version", step["with"]["key"])
+                    self.assertTrue(any(s.get("id") == "python" for s in steps), lane)
+                else:
+                    self.assertIn("package-lock.json", step["with"]["key"])
                 for profile in self.profiles:
                     self.assertEqual(runs_in(step, profile), lane in ci.PROFILE_LANES[profile])
         self.assertEqual(self.jobs["structure-and-python"]["steps"][-1]["env"]["ENACTIVE_RUN_SCALE"],

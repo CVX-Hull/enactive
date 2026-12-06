@@ -1,104 +1,154 @@
-// Shared test support: start the fixture server, drive the page with puppeteer, collect console errors.
+// Start the real stack, drive its page with sandboxed Chrome, and record browser failures.
 const {spawn} = require('node:child_process');
+const {once} = require('node:events');
+const readline = require('node:readline');
 const path = require('node:path');
 const fs = require('node:fs');
+const {setTimeout: delay} = require('node:timers/promises');
 
-const SERVER = path.join(__dirname, 'server.py');
-// Screenshots stay project-local and git-ignored unless SPECTATOR_SHOTS names another directory.
-const SHOTS = process.env.SPECTATOR_SHOTS || path.join(__dirname, '..', '..', '..', '.runtime', 'spectator-shots');
+const ROOT = path.join(__dirname, '..', '..', '..');
+const venvPython = path.join(ROOT, '.venv', 'bin', 'python');
+const SHOTS = process.env.SPECTATOR_SHOTS;
 
-function startFixture() {
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.env.PYTHON || 'python3', ['-I', SERVER], {stdio: ['ignore', 'pipe', 'inherit']});
-    let buffer = '';
-    const timer = setTimeout(() => { child.kill(); reject(new Error('fixture server did not start')); }, 8000);
-    child.stdout.on('data', chunk => {
-      buffer += chunk;
-      const line = buffer.split('\n')[0];
-      if (!buffer.includes('\n')) return;
-      clearTimeout(timer);
-      const {url} = JSON.parse(line);
-      const origin = url.replace(/\/$/, '');
-      const post = (route) => fetch(origin + route, {method: 'POST'}).then(r => r.json());
-      resolve({url, origin, stop: () => child.kill(),
-        state: () => fetch(origin + '/__fixture/state').then(r => r.json()),
-        viewer: mode => post(`/__fixture/viewer?mode=${mode}`), advance: n => post(`/__fixture/advance?n=${n}`)});
-    });
-    child.on('exit', code => { clearTimeout(timer); reject(new Error(`fixture server exited early (${code})`)); });
-  });
+async function startFixture() {
+  const python = process.env.PYTHON || (fs.existsSync(venvPython) ? venvPython : 'python3');
+  const child = spawn(python, ['-m', 'tests.fixtures.spectator.real_stack'],
+    {cwd: ROOT, stdio: ['pipe', 'pipe', 'inherit']});
+  const lines = readline.createInterface({input: child.stdout});
+  const closed = once(child, 'close');
+  const stop = async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await closed;
+  };
+  const stopOnExit = () => child.kill();
+  process.once('exit', stopOnExit);
+  child.once('close', () => process.removeListener('exit', stopOnExit));
+  let timer;
+  try {
+    const line = await Promise.race([
+      once(lines, 'line'),
+      closed.then(([code, signal]) => { throw new Error(`Fixture exited before readiness (${code ?? signal})`); }),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Fixture did not start in 30 seconds')), 30000);
+      }),
+    ]);
+    const {url, control, sessions, hostile} = JSON.parse(line[0]);
+    const origin = new URL(url).origin;
+    const json = async (route, method = 'GET') => {
+      const response = await fetch(route, {method, signal: AbortSignal.timeout(10000)});
+      const body = await response.json();
+      if (!response.ok) throw new Error(`${method} ${route}: HTTP ${response.status} ${JSON.stringify(body)}`);
+      return body;
+    };
+    const post = route => json(control + '/__ctl/' + route, 'POST');
+    return {url, origin, sessions, hostile, stop, get: route => json(origin + route),
+      view: (run, route) => json(`${origin}/api/view/run/${sessions[run]}/${route}`),
+      state: () => json(control + '/__ctl/state'), viewer: mode => post(`viewer?mode=${mode}`),
+      advance: n => post(`advance?n=${n}`), finalize: () => post('finalize'),
+      amendEviction: seq => post(`amend_eviction?seq=${seq}`),
+      pauseMode: mode => post(`pause_mode?mode=${mode}`),
+      custodianDown: () => post('custodian?mode=down')};
+  } catch (error) {
+    await stop().catch(() => {});
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    lines.close();
+    child.stdout.resume();
+  }
 }
 
 async function launch() {
-  const puppeteer = require('puppeteer');
-  return puppeteer.launch({headless: true, args: ['--no-sandbox']});
+  return require('puppeteer').launch({headless: true});
 }
 
-/** Open a page, recording console errors, page errors and failed same-origin requests (except expected 503s). */
-async function open(browser, url, {width = 1280, height = 900, scheme = 'light', mobile = false} = {}) {
+/** Track browser failures and production requests, allowing only deliberately induced viewer outages. */
+async function open(browser, url, {width = 1440, height = 900, scheme = 'light', mobile = false, expect503 = false} = {}) {
   const page = await browser.newPage();
-  await page.setViewport({width, height, deviceScaleFactor: 1, isMobile: mobile, hasTouch: mobile});
-  await page.emulateMediaFeatures([{name: 'prefers-color-scheme', value: scheme}]);
-  const problems = [];
-  // The gateway's policy has no 'unsafe-inline': any violation is a test failure.
-  await page.evaluateOnNewDocument(() => document.addEventListener('securitypolicyviolation',
-    e => console.error(`CSP violation: ${e.violatedDirective} ${e.blockedURI}`)));
-  // A failed HTTP load is reported twice (console and response); keep the response, which names the URL.
-  page.on('console', m => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) problems.push(`console: ${m.text()}`); });
-  page.on('pageerror', e => problems.push(`pageerror: ${e.message}`));
-  page.on('requestfailed', r => problems.push(`requestfailed: ${r.url()} ${r.failure() && r.failure().errorText}`));
-  page.expect503 = false;     // set while a test deliberately turns the viewer off
-  page.on('response', r => {
-    const url = new URL(r.url());
-    if (r.status() < 400 || url.pathname === '/favicon.ico') return;
-    if (r.status() === 503 && page.expect503 && url.pathname.startsWith('/api/view/')) return;
-    problems.push(`http ${r.status()}: ${url.pathname}`);
-  });
-  page.problems = problems;
-  await page.goto(url, {waitUntil: 'load'});
-  return page;
+  try {
+    await page.setViewport({width, height, deviceScaleFactor: 1, isMobile: mobile, hasTouch: mobile});
+    await page.emulateMediaFeatures([{name: 'prefers-color-scheme', value: scheme}]);
+    await page.evaluateOnNewDocument(() => document.addEventListener('securitypolicyviolation',
+      e => console.error(`CSP violation: ${e.violatedDirective} ${e.blockedURI}`)));
+    const origin = new URL(url).origin;
+    page.problems = [];
+    page.expect503 = expect503;
+    page.on('request', request => {
+      const target = new URL(request.url());
+      if (target.origin !== origin) page.problems.push(`external request: ${request.url()}`);
+    });
+    // The response listener independently checks HTTP statuses.
+    page.on('console', m => {
+      if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) page.problems.push(`console: ${m.text()}`);
+    });
+    page.on('pageerror', e => page.problems.push(`pageerror: ${e.message}`));
+    page.on('requestfailed', r => page.problems.push(`requestfailed: ${r.url()} ${r.failure()?.errorText}`));
+    page.on('response', response => {
+      const {pathname} = new URL(response.url());
+      const status = response.status();
+      if (status < 400 || (status === 503 && page.expect503 && pathname.startsWith('/api/view/'))
+          || (status === 503 && page.expectPause503 && pathname === '/api/pause')
+          || (status === 503 && page.expectClosedCustodian && pathname === '/api/status')) return;
+      page.problems.push(`http ${status}: ${pathname}`);
+    });
+    await page.goto(url, {waitUntil: 'load'});
+    return page;
+  } catch (error) {
+    await page.close();
+    throw error;
+  }
 }
 
 async function shot(page, name) {
+  if (!SHOTS) return;
   fs.mkdirSync(SHOTS, {recursive: true});
   await page.screenshot({path: path.join(SHOTS, `${name}.png`), fullPage: true});
 }
 
-const settle = (page, ms = 400) => new Promise(r => setTimeout(r, ms));
-/** The error for a wait that ran out, with what the page had recorded, so a failure under load is diagnosable (#421). */
-async function stalled(page, fn, timeout) {
-  const state = await page.evaluate(() => ({ready: document.readyState, app: (document.getElementById('app') || {}).childElementCount}))
-    .catch(error => ({unreadable: error.message}));
-  return new Error(`condition not met in ${timeout} ms: ${fn}\npage: ${JSON.stringify(state)}\n`
-    + `problems: ${JSON.stringify(page.problems || [])}`);
-}
-/** Poll a predicate in the page. (page.waitForFunction proved unreliable for this page's predicates.) */
-async function until(page, fn, arg, timeout = 10000) {
-  const end = Date.now() + timeout;
-  for (;;) {
-    if (await page.evaluate(fn, arg).catch(() => false)) return;
-    if (Date.now() > end) throw await stalled(page, fn, timeout);
-    await settle(page, 100);
-  }
-}
-async function ready(page) {
-  await until(page, () => document.getElementById('connection') && document.getElementById('connection').dataset.state === 'ok'
-    && document.getElementById('frame') && !document.getElementById('frame').hidden && document.getElementById('frame').naturalWidth > 0);
-  await settled(page);
-}
-/** The tab in the address has its data: Watch its timeline and story, the others their first panel. */
-async function settled(page) {
-  await until(page, () => document.querySelector('#app .panel, #app .insuf'));
-  const hash = new URL(page.url()).hash;
-  if (hash === '' || hash.startsWith('#watch')) await until(page, () => document.querySelector('#tl') && document.querySelector('#story .card'));
-}
-const SESSIONS = Object.fromEntries(JSON.parse(fs.readFileSync(path.join(__dirname, 'runs.json'), 'utf8')).items.map(r => [r.run, r.session]));
-/** Choose a fixture run in the picker, whose values are sessions, once the run list has it. */
-async function pick(page, run) {
-  await until(page, s => [...(document.getElementById('runpick')?.options || [])].some(o => o.value === s), SESSIONS[run]);
-  return page.select('#runpick', SESSIONS[run]);
-}
-async function overflow(page) {
-  return page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+async function waitFor(predicate, description, timeout = 9000) {
+  const start = performance.now();
+  do {
+    if (await predicate()) return;
+    await delay(40);
+  } while (performance.now() - start < timeout);
+  throw new Error(`Condition not met in ${timeout} ms: ${description}`);
 }
 
-module.exports = {startFixture, launch, open, shot, settle, ready, settled, until, stalled, overflow, pick, SESSIONS, SHOTS};
+async function until(page, fn, arg, timeout) {
+  try {
+    await waitFor(() => page.evaluate(fn, arg), fn, timeout);
+  } catch (error) {
+    const state = await page.evaluate(() => ({hash: location.hash, app: document.getElementById('app')?.innerText.slice(0, 600)}))
+      .catch(problem => ({unreadable: problem.message}));
+    throw new Error(`${error.message}\nPage: ${JSON.stringify(state)}\nProblems: ${JSON.stringify(page.problems)}`, {cause: error});
+  }
+}
+
+const visible = (page, selector) => until(page, s => {
+  const element = document.querySelector(s);
+  return element && element.getBoundingClientRect().height > 0;
+}, selector);
+const text = (page, selector) => page.$eval(selector, n => n.innerText.replace(/\s+/g, ' ').trim());
+const go = async (page, hash, selector) => {
+  await page.evaluate(h => { location.hash = h; }, hash);
+  await visible(page, selector);
+};
+
+async function ready(page) {
+  await until(page, () => document.querySelector('#connection[data-state="ok"]') &&
+    document.querySelector('#frame:not([hidden])')?.naturalWidth > 0);
+  await visible(page, '#story .card');
+}
+
+async function pick(page, fx, run) {
+  const session = fx.sessions[run];
+  await until(page, s => [...(document.getElementById('runpick')?.options || [])].some(o => o.value === s), session);
+  await page.select('#runpick', session);
+  await until(page, async s => (await import('/app/data.js')).store.summary?.session === s, session);
+}
+
+async function noOverflow(page) {
+  return page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1);
+}
+
+module.exports = {startFixture, launch, open, shot, until, waitFor, visible, text, go, ready, pick, noOverflow};

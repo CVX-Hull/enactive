@@ -171,4 +171,8 @@ def gateway(package: Path, session: str, source_commit: str, upstream: int, paus
             status, result = pause(self.pause_reason())
             self.reply_json(status, **result)
 
-    return ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    class GatewayServer(ThreadingHTTPServer):
+        # Browsers open many parallel ES module connections on initial load; avoid socketserver's backlog=5 drops.
+        request_queue_size = 128
+
+    return GatewayServer(('127.0.0.1', 0), Handler)
