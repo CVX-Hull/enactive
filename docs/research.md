@@ -17,13 +17,16 @@ and state exact read scope honestly.
 
 ### Proposed investigation
 
-The [Strategic Planning architecture discovery](design/strategic-planning-architecture.md)
+The [Strategic Planning architecture](design/strategic-planning-architecture.md)
 synthesizes the five-campaign Strategic Board audit (`#1128`, `#1142`, `#1156`,
 `smoke-pre-1170`, discarded `#1170` Session 1), 2026 primary literature (cutoff
 **2026-12-06**, prioritizing H2 2026 sources), and cross-family architectural critique for
-[`#1223`](https://github.com/CVX-Hull/enactive/issues/1223), presenting concrete owner
-options for a single coordinated [`#1227`](https://github.com/CVX-Hull/enactive/issues/1227)
-working-state cutover.
+[`#1223`](https://github.com/CVX-Hull/enactive/issues/1223). The owner settled the approved
+target (`1A′ + 2A + 3A + 4A′` plus narrow independent-read batching guidance under
+sequential dispatch) on 6 December 2026
+([owner decision](decisions/owner-decisions.md#strategic-planning-working-state-cutover-1223-2026-12-06));
+current enforced runtime remains `player-working-state/1` until the single coordinated
+[`#1227`](https://github.com/CVX-Hull/enactive/issues/1227) cutover lands.
 
 [Structured recurrence and representation search](design/structured-recurrence-research.md)
 asks whether generic memory and update/read mechanisms improve play across diverse
