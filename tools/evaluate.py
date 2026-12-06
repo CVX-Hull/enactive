@@ -212,7 +212,7 @@ def table(rows: list[dict]) -> str:
     order = {'pilot': 0, 'pre-loop': 1, 'ceiling': 2, 'zoom-aid': 3, 'game-help-aid': 4, 'reflection-aid': 5}
     lines.sort(key=lambda line: (order.get(line[1], 9), str(line[0])))
     header = f'| {" | ".join(columns)} |\n| {" | ".join("---" if k < 4 else "---:" for k in range(len(columns)))} |'
-    cell = lambda item: '—' if item is None or item == '' else str(item).replace('|', r'\|').replace('\r', ' ').replace('\n', ' ')
+    cell = lambda item: '—' if item is None or item == '' else str(item).replace('\\', '\\\\').replace('|', r'\|').replace('\r', ' ').replace('\n', ' ')
     return '\n'.join([header, *(f'| {" | ".join(cell(item) for item in line)} |' for line in lines)])
 
 

@@ -465,10 +465,11 @@ gets no row, and no further run is made until the lead resolves it.
 `run_ledger totals --study ISSUE --envelope USD` applies the
 [actual-spend admission rule](../operator-permissions.md#finite-gameplay-budget-delegation),
 with `--forecast-largest USD` standing in for the largest run before any completes; when any
-recorded receipt in the study is incomplete (`spend_complete: false` or
-`unreported_attempts > 0`) or `unaccounted` (post-actor receipt with `spend: null`), it
-preserves `provider_usd` as a lower bound and withholds admission (`headroom_usd: null`,
-`admit: false`).
+recorded run in the study has incomplete receipt accounting (`spend_complete: false` or
+`unreported_attempts > 0`, where `provider_usd` is preserved as a lower bound) or
+`unaccounted` accounting (no receipt spend where an actor may have incurred charges; see the
+[run ledger contract](../contracts/run-ledger.md#tracked-run-ledger-and-metrics-snapshot)), it
+withholds admission (`headroom_usd: null`, `admit: false`).
 This tracked study record is separate from the runtime spend authority.
 
 Never reopen the selected package, delete markers to retry, replay uncertain input

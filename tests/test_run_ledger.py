@@ -284,11 +284,12 @@ def test_current_evaluation_records_project_overlay_labels_into_metrics_snapshot
     assert evaluate_main(['evaluate-table', str(record_path), '--snapshot', str(snapshot)]) == 0
     rows = read_snapshot(snapshot)
     assert len(rows) == 1 and rows[0]['arm'] == expected_arm and rows[0]['start'] == expected_start
-    # Pipe characters in arm values stay verbatim in the snapshot and are escaped in Markdown cells.
+    # Backslashes and pipes stay verbatim in snapshots and render distinctly without splitting Markdown cells.
     if expected_arm == 'long-horizon':
-        piped = [dict(rows[0], arm='A|B')]
-        rendered = table(piped)
-        assert '| 2026-12-05_run | A\\|B | S4 |' in rendered
+        rendered_pipe = table([dict(rows[0], arm='A|B')])
+        rendered_escaped = table([dict(rows[0], arm=r'A\|B')])
+        assert '| 2026-12-05_run | A\\|B | S4 |' in rendered_pipe
+        assert '| 2026-12-05_run | A\\\\\\|B | S4 |' in rendered_escaped
 
 
 def test_campaign_package_and_ledger_share_bounded_package_name_rule(tmp_path):
@@ -305,6 +306,7 @@ def test_campaign_package_and_ledger_share_bounded_package_name_rule(tmp_path):
         with pytest.raises(ControlError, match='Package directory name'):
             freeze_manifest(bad_dir, {}, {}, root=tmp_path)
     assert run_name(tmp_path / '.runtime' / 'computer-sessions' / 'run') == 'run'
+    assert run_name(tmp_path / '.runtime' / 'evidence' / 'computer-sessions' / 'run') == 'computer-sessions'
 
 
 def archived_total(rows: list[dict], study: int) -> Decimal:

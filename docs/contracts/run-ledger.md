@@ -19,9 +19,10 @@ Development-run quantities live as data in git, and pages render them or cite th
 | `run-metrics.jsonl` | One [`run-metrics/2`](../../schemas/run-metrics.schema.json) row per session and evaluator core and binding version: the headline metric values, copied verbatim from the evaluation record | `tools/evaluate.py evaluate-table RECORDS --snapshot data/evaluation/run-metrics.jsonl` |
 
 - **Origin.** The run name is the package directory's name (a bounded identifier matching
-  `^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$` and never the reserved payload name `run`, enforced by
-  `tools/campaign_package.py` and the ledger schema), or the bundle's name (also capped at
-  80 characters in `tools/evidence.py`) for a sealed `<bundle>/run`. The study's short label
+  `^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$` in both `tools/campaign_package.py` and the ledger
+  schema, with the payload name `run` additionally reserved by `tools/campaign_package.py`),
+  or the bundle's name (also capped at 80 characters in `tools/evidence.py`) for a sealed
+  `<bundle>/run`. The study's short label
   defaults to the run name. `arm` and `start` come from the manifest's `experiment_overlay`
   (`experiment-overlay/2`). Both are `null` for ordinary continuous-play runs. See
   [evaluation records](evaluation-record.md#inputs).
