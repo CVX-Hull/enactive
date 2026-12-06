@@ -55,7 +55,7 @@ _STATE_DDL = (
 FROZEN_FILES = (
     'harness/curator/operational_notes.py', 'tools/curator_host/sleep.py', 'tools/curator_host/sleep_gate.py',
     'tools/curator_host/sleep_model.py', 'tools/curator_host/wake_metrics.py', 'tools/lineage_head.py',
-    'docs/player-guide.md',
+    'docs/player-guide.md', 'tools/player_host/operational-notes.mjs',
 )
 NOTES_DIRECTORY = 'operational-notes'
 STATE_DIRECTORY = 'sleep'

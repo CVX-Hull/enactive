@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+import sys
 import unicodedata
 
 from harness.jsonio import canonical
@@ -30,7 +31,13 @@ _BRACKET_MAP = str.maketrans({
     '\u2039': '<', '\u3008': '<', '\u27e8': '<', '\u2329': '<', '\u00ab': '<',
     '\u203a': '>', '\u3009': '>', '\u27e9': '>', '\u232a': '>', '\u00bb': '>',
 })
-_LINE_BREAKS = frozenset('\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029')
+# Shared default-ignorable code points stripped identically in Python and Node.
+_DEFAULT_IGNORABLE = re.compile(
+    '[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f'
+    '\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f'
+    '\ufeff\uffa0\ufff0-\ufff8\U0001bca0-\U0001bca3\U0001d173-\U0001d17a'
+    '\U000e0000-\U000e0fff]'
+)
 
 
 def is_hex(value, length):
@@ -46,14 +53,14 @@ def _text(value, limit=None, *, rendered=False, reserved=False):
     if not isinstance(value, str) or not value.strip() or (limit is not None and len(value) > limit):
         raise ValueError('Invalid Operational Notes text')
     value.encode('utf-8')
-    if rendered and (_LINE_BREAKS.intersection(value) or any(c in value for c in '[]')):
+    if rendered and any(ch in '[]' or unicodedata.category(ch) in ('Cc', 'Zl', 'Zp') for ch in value):
         raise ValueError('Operational Notes render on one scoped line per record')
     if rendered or reserved:
-        folded = unicodedata.normalize('NFKC', value).casefold()
+        folded = _DEFAULT_IGNORABLE.sub('', unicodedata.normalize('NFKC', value).lower())
         compact = ''.join(
             ch for ch in folded if not ch.isspace() and unicodedata.category(ch) != 'Cf'
         ).translate(_BRACKET_MAP)
-        alnum = ''.join(ch for ch in folded if ch.isalnum())
+        alnum = re.sub(r'[^a-z0-9]', '', folded)
         if '<<<' in compact or '>>>' in compact or 'nonauthoritative' in alnum or 'operatorcontract' in alnum:
             raise ValueError('Operational Notes contain a reserved fence or authority marker')
 
@@ -64,7 +71,7 @@ def _integer(value, low, high=None):
 
 
 def _wall(value):
-    if type(value) not in (float, int) or not 0 < value < math.inf:
+    if type(value) not in (float, int) or not 0 < value <= sys.float_info.max:
         raise ValueError('Expected a finite positive Operational Notes wall time')
 
 
@@ -88,6 +95,8 @@ def _block(records_text, digest):
 
 
 def estimate_tokens(document):
+    if not document['records']:
+        return 0
     return math.ceil(len(_block(_records_text(document['records']), '0' * 64).encode('utf-8')) / 4)
 
 
@@ -108,11 +117,13 @@ def _validate_record(record, revision):
     if not is_hex32(anchor['session']):
         raise ValueError('Invalid Operational Notes source session')
     _integer(anchor['op_seq'], 1, MAX_SAFE_INT)
-    _text(anchor['source_id'], rendered=True)
+    _text(anchor['source_id'], 128, rendered=True)
     if not is_hex64(anchor['source_sha256']):
         raise ValueError('Invalid Operational Notes source digest')
-    if anchor['clock_label'] is not None and not valid_clock_label(anchor['clock_label']):
-        raise ValueError('Invalid Operational Notes clock label')
+    if anchor['clock_label'] is not None:
+        if not valid_clock_label(anchor['clock_label']):
+            raise ValueError('Invalid Operational Notes clock label')
+        _text(anchor['clock_label'], rendered=True)
     _wall(anchor['observed_wall'])
     provenance = record['provenance']
     _closed(provenance, 'root_cause rationale predicted_vs_observed model_id')
@@ -136,7 +147,7 @@ def validate(document, *, lineage_key=None, world=None, lineage=None):
     ):
         raise ValueError('Operational Notes differ from their lineage labels')
     revision = document['revision']
-    _integer(revision, 1)
+    _integer(revision, 1, MAX_SAFE_INT)
     parent = document['parent_sha256']
     if (revision == 1 and parent is not None) or (revision > 1 and not is_hex(parent, 64)):
         raise ValueError('Invalid Operational Notes parent digest')
@@ -151,8 +162,7 @@ def validate(document, *, lineage_key=None, world=None, lineage=None):
         _validate_record(record, revision)
     if len({record['id'] for record in records}) != len(records):
         raise ValueError('Operational Notes record IDs must be unique')
-    if (estimate_tokens(document) != document['token_count']
-            or len(_records_text(records).encode('utf-8')) > MAX_TOKENS * 4):
+    if estimate_tokens(document) != document['token_count']:
         raise ValueError('Operational Notes token count differs from the rendered budget')
     for entry in rejections:
         _closed(entry, 'fingerprint reason_code detail sleep_id recorded_wall')
@@ -161,6 +171,7 @@ def validate(document, *, lineage_key=None, world=None, lineage=None):
                 or not isinstance(entry['detail'], str) or len(entry['detail']) > 240):
             raise ValueError('Invalid Operational Notes rejection entry')
         _text(entry['sleep_id'])
+        entry['detail'].encode('utf-8')
         _wall(entry['recorded_wall'])
     return document
 
@@ -173,4 +184,6 @@ def render_operational_notes_block(document, digest):
     validate(document)
     if hashlib.sha256(encoded(document)).hexdigest() != digest:
         raise ValueError('Operational Notes digest differs from the document')
+    if not document['records']:
+        return None
     return _block(_records_text(document['records']), digest)

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, writeFile, rm, stat, symlink } from 'node:fs/promises';
@@ -9,6 +9,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
+import { readOperationalNotes } from '../operational-notes.mjs';
 import { advanceWorkingStateCut, emptyWorkingState, serializeWorkingState, workingStateSha256 } from '../working-state.mjs';
 import { board, node } from './board-fixture.mjs';
 import { brokerRefusal, brokerUrl, emptyKnowledge, png, reply } from './host-scenario.mjs';
@@ -452,20 +453,63 @@ test('CLI refuses finish and preserves attempted spend when Board persistence fa
 
 const privateGuidance = 'Private Notes sentinel for the loopback model';
 const noteArgs = dir => ['--inputs-manifest', join(dir,'frozen.json'), '--operational-notes', join(dir,'operational-notes.json')];
+const noteManifest = data => JSON.stringify({schema:'player-host-inputs/7', session:'2'.repeat(32),
+  actor_id:'actor-3', knowledge_updates:null, files:{},
+  operational_notes_sha256:createHash('sha256').update(data).digest('hex')});
+
+test('the startup reader applies the shared Operational Notes cases to published bytes', async t => {
+  const cases = JSON.parse(await readFile(new URL('../../../tests/fixtures/operational-notes-adversarial.json',
+    import.meta.url), 'utf8'));
+  const published = JSON.parse(execFileSync(python, ['-c', `
+import hashlib, json
+from harness.curator import operational_notes as notes
+from tests.test_operational_notes import ADVERSARIAL, adversarial_bytes, adversarial_document
+out = {}
+for name, case in ADVERSARIAL.items():
+    doc = adversarial_document(case)
+    raw = adversarial_bytes(doc)
+    digest = hashlib.sha256(raw).hexdigest()
+    expected = notes.render_operational_notes_block(doc, digest) if case['accept'] else None
+    out[name] = {
+        'raw': raw.hex(),
+        'expected': expected,
+        'expected_sha256': None if expected is None else hashlib.sha256(expected.encode('utf-8')).hexdigest(),
+    }
+print(json.dumps(out))
+`], {cwd:new URL('../../../', import.meta.url), encoding:'utf8'}));
+  for (const [name, {accept, empty}] of Object.entries(cases)) {
+    await t.test(name, async () => {
+      const {raw, expected, expected_sha256} = published[name];
+      const bytes = Buffer.from(raw, 'hex');
+      const read = () => readOperationalNotes({
+        '--inputs-manifest':'manifest', '--operational-notes':'notes',
+        '--session':'2'.repeat(32), '--actor-id':'actor-3',
+      }, path => path === 'manifest' ? Buffer.from(noteManifest(bytes)) : bytes);
+      if (!accept) await assert.rejects(read, {message:'invalid-operational-notes'});
+      else if (empty) assert.equal(await read(), null);
+      else {
+        const rendered = await read();
+        assert.equal(rendered, expected);
+        assert.equal(createHash('sha256').update(rendered, 'utf8').digest('hex'), expected_sha256);
+      }
+    });
+  }
+});
+
 async function writeNotes(paths, dir, corrupt = false) {
-  const note = {schema:'operational-notes/2', lineage_key:'b'.repeat(32), world:'fixture', lineage:'fixture',
-    revision:1, parent_sha256:null, max_tokens:2048, token_count:130, rejection_ledger:[], records:[{
+  const lineageKey = createHash('sha256').update(JSON.stringify(['fixture', 'fixture'])).digest('hex').slice(0, 32);
+  const note = {schema:'operational-notes/2', lineage_key:lineageKey, world:'fixture', lineage:'fixture',
+    revision:1, parent_sha256:null, max_tokens:2048, token_count:136, rejection_ledger:[], records:[{
       id:'fixture-note', polarity:'success', authority_tier:'OBSERVED_VERIFIED', status:'active',
-      precondition:'The fixture presents a green tile', guidance:privateGuidance, provenance:{},
+      precondition:'The fixture presents a green tile', guidance:privateGuidance,
+      provenance:{root_cause:'Missed tile', rationale:'Check color', predicted_vs_observed:'Green tile', model_id:'fixture'},
       temporal_anchor:{session:'2'.repeat(32), op_seq:1, source_id:'2'.repeat(32) + '-1',
         source_sha256:'b'.repeat(64), observed_wall:1.5, clock_label:null},
       created_revision:1, last_verified_revision:1,
     }]};
   const data = JSON.stringify(note);
   await writeFile(join(dir, 'operational-notes.json'), corrupt ? '{ corrupt' : data, {mode:0o600});
-  await writeFile(join(dir, 'frozen.json'), JSON.stringify({schema:'player-host-inputs/7', session:'2'.repeat(32),
-    actor_id:'actor-3', knowledge_updates:null, files:{},
-    operational_notes_sha256:createHash('sha256').update(data).digest('hex')}), {mode:0o600});
+  await writeFile(join(dir, 'frozen.json'), noteManifest(data), {mode:0o600});
   await configureBoardRun(paths, {...cutRoute, model:{contextWindow:40_000}});
 }
 

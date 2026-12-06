@@ -4,7 +4,11 @@ The lineage pin, resume and host-delivery behavior belongs to `tests/test_lineag
 tests; here only the contract this module owns, its anchors and its leak boundary, are checked.
 """
 import hashlib
+import json
 import math
+from pathlib import Path
+import shutil
+import subprocess
 
 import pytest
 
@@ -13,6 +17,8 @@ from harness.jsonio import canonical
 from harness.watch_terminal import MAX_SAFE_INT
 
 SHA = 'b' * 64
+ROOT = Path(__file__).resolve().parents[1]
+ADVERSARIAL = json.loads((ROOT / 'tests/fixtures/operational-notes-adversarial.json').read_bytes())
 
 
 def lineage_key(world, lineage):
@@ -41,6 +47,86 @@ def document(world='World', lineage='Survivor', *, records=None, parent=None, re
                  rejection_ledger=ledger or [])
     value['token_count'] = notes.estimate_tokens(value)
     return value
+
+
+def adversarial_document(case):
+    fields = {
+        key: value['repeat'][0] * value['repeat'][1] if isinstance(value, dict) and 'repeat' in value else value
+        for key, value in case.get('fields', {}).items()
+    }
+    value = document(world='世界', lineage='Café')
+    if 'bulk_tail' in case:
+        value['records'] = [record(identity=f'n-{i}', guidance='😀' * 400) for i in range(4)]
+        value['records'].append(record(identity='n-4', guidance='😀' * case['bulk_tail'] + case.get('suffix', '')))
+    elif not case.get('empty'):
+        value['records'] = [record(**fields)]
+    try:
+        value['token_count'] = notes.estimate_tokens(value)
+    except UnicodeEncodeError:
+        # Match Node's 3-byte lone-surrogate length so Node fails on isWellFormed(), not token_count.
+        assert not case['accept']
+        rendered = notes._block(notes._records_text(value['records']), '0' * 64)
+        value['token_count'] = math.ceil(len(rendered.encode('utf-8', 'surrogatepass')) / 4)
+    value.update(case.get('changes', {}))
+    return value
+
+
+def adversarial_bytes(value):
+    try:
+        return notes.encoded(value)
+    except UnicodeEncodeError:
+        # The publisher cannot emit this document. Inject an escaped surrogate at startup.
+        return (json.dumps(value, ensure_ascii=True) + '\n').encode('ascii')
+
+
+@pytest.mark.parametrize('name', ADVERSARIAL)
+@pytest.mark.skipif(not shutil.which('node') or not (ROOT / 'tools/player_host/node_modules').is_dir(),
+                    reason='requires Node and the player-host dependencies')
+def test_python_published_notes_match_the_startup_reader(name):
+    case = ADVERSARIAL[name]
+    value = adversarial_document(case)
+    data = adversarial_bytes(value)
+    digest = hashlib.sha256(data).hexdigest()
+    result = subprocess.run(['node', '--input-type=module', '-e', """
+        import { readFileSync } from 'node:fs';
+        import { createHash } from 'node:crypto';
+        import { readOperationalNotes } from './tools/player_host/operational-notes.mjs';
+        const bytes = readFileSync(0);
+        const manifest = Buffer.from(JSON.stringify({
+          schema:'player-host-inputs/7', session:'session', actor_id:'actor',
+          operational_notes_sha256:createHash('sha256').update(bytes).digest('hex'),
+        }));
+        try {
+          const rendered = await readOperationalNotes({
+            '--inputs-manifest':'manifest', '--operational-notes':'notes',
+            '--session':'session', '--actor-id':'actor',
+          }, path => path === 'manifest' ? manifest : bytes);
+          process.stdout.write(JSON.stringify({rendered, proof:rendered === null ? null :
+            createHash('sha256').update(rendered).digest('hex')}));
+        } catch (error) {
+          if (error.message !== 'invalid-operational-notes') throw error;
+          process.stdout.write('null');
+        }
+    """], cwd=ROOT, input=data, capture_output=True, check=True, timeout=10)
+    observed = json.loads(result.stdout)
+    if not case['accept']:
+        with pytest.raises(ValueError):
+            notes.render_operational_notes_block(value, digest)
+        assert observed is None
+        if name == 'full-block-over-byte-cap':
+            records = notes._records_text(value['records'])
+            assert len(records.encode()) < 8192 < len(notes._block(records, digest).encode())
+        return
+    rendered = notes.render_operational_notes_block(value, digest)
+    if rendered is None:
+        assert value['records'] == [] and value['token_count'] == 0
+        assert observed == {'rendered': None, 'proof': None}
+    else:
+        expected_bytes = rendered.encode('utf-8')
+        assert observed['rendered'].encode('utf-8') == expected_bytes
+        assert observed['proof'] == hashlib.sha256(expected_bytes).hexdigest()
+        if name == 'full-byte-cap':
+            assert len(expected_bytes) == 8192
 
 
 def test_notes_closed_schema_and_deterministic_utf8_fenced_tokens():
@@ -133,9 +219,6 @@ def test_the_previous_schema_is_not_accepted():
 
 @pytest.mark.parametrize('scenario', ['handoff-with-new-notes', 'turnover', 'recover', 'finish-up'])
 def test_campaign_rehearsal_uses_private_notes_and_bounded_actor_settlements(tmp_path, monkeypatch, scenario):
-    import json
-    from pathlib import Path
-    import shutil
     import threading
 
     from harness.application import Application
@@ -236,7 +319,9 @@ def test_campaign_rehearsal_uses_private_notes_and_bounded_actor_settlements(tmp
         assert frozen['schema'] == 'player-host-inputs/7' and frozen['operational_notes_sha256'] == expected
         assert file_sha256(directory / 'operational-notes.json') == expected
         proof = json.loads((directory / 'notes-proof.json').read_bytes())['rendered_sha256']
-        assert isinstance(proof, str) and len(proof) == 64
+        value = json.loads((directory / 'operational-notes.json').read_bytes())
+        rendered = notes.render_operational_notes_block(value, expected)
+        assert proof == hashlib.sha256(rendered.encode('utf-8')).hexdigest()
         public_prompt = (directory / 'prompt.txt').read_bytes()
         received = (out / run.name / actor / 'received.txt').read_bytes()
         assert public_prompt == received

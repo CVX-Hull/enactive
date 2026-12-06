@@ -643,11 +643,19 @@ and a bounded `rejection_ledger` (at most `64` entries). Every record carries `i
 `polarity` (`success` or `failure`), host-validated `authority_tier` (`OBSERVED_VERIFIED`
 or `AGENT_HYPOTHESIS`; `OPERATOR_CONTRACT` is strictly rejected and reserved for frozen
 operator text), `[iff <precondition>]` observable-context scoping, concise `guidance`,
-explicit `temporal_anchor` (`session`, `actor`, `step`, `clock_label`, `observed_wall`),
-verified `source_id`, and provenance (`root_cause`, `rationale`,
-`predicted_vs_observed`, `model_id`). At actor start and handoff, the player host
-renders the separately frozen Notes as a non-authoritative model input that survives
-context cuts. The curator's public-file allowlist excludes the Notes. Staging carries
+explicit `temporal_anchor` (`session`, `op_seq`, `source_id`, `source_sha256`,
+`clock_label`, `observed_wall`), and provenance (`root_cause`, `rationale`,
+`predicted_vs_observed`, `model_id`). Rendered fields stay single-line without `[`, `]`,
+control characters, or line/paragraph separators, allow single `<` and `>`, and reject
+reserved fence (`<<<`, `>>>`) or authority markers after compatibility normalization and
+default-ignorable stripping within code-point bounds (`precondition` 200, `guidance` 400,
+`source_id` 128, `clock_label` 64). At actor start and handoff, the player host
+renders the separately frozen Notes inside the `; NOT OPERATOR_CONTRACT` fence as a
+non-authoritative model input that survives context cuts. The token count is the full
+rendered block's UTF-8 byte length divided by four and rounded up, or zero with no
+rendered input when the record list is empty. Python publication validation is the
+authoritative gate; the player-host startup reader enforces the same rules as a second
+line of defence. The curator's public-file allowlist excludes the Notes. Staging carries
 a private guard containing only Notes prose from designated fields. The projection
 redacts that prose from tool arguments and refuses other observed leaks. Public lineage
 labels and temporal anchor identifiers retain their normal meaning in the projection.
