@@ -166,8 +166,8 @@ const hasAdmission = r => r.labels?.admission !== null && r.labels?.admission !=
 // Only numbered historical admissions collapse to `<lineage> · aNN`; unnumbered lineage runs keep their full run name so runs stay distinct.
 const lineageInPicker = r => Boolean(r.labels?.lineage) && hasAdmission(r) && runName(r) !== r.run;
 
-// Any run carrying a lineage label widens the picker so its lineage or run name is not truncated.
-const lineageLabelled = r => Boolean(r.labels?.lineage);
+// Widen the picker when a lineage-labelled run carries a long run or lineage identifier.
+const lineageLabelled = r => Boolean(r.labels?.lineage) && (r.run.length > 12 || r.labels.lineage.length > 12);
 
 function runOption(r) {
   const admission = hasAdmission(r) ? ` · a${String(r.labels.admission).padStart(2, '0')}` : '';
