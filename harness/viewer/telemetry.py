@@ -30,8 +30,7 @@ from typing import Any
 from jsonschema import Draft202012Validator
 
 from harness.contracts import PLAYER_WORKING_STATE, SLEEP_CONSOLIDATION as SLEEP_SCHEMA
-from harness.evaluation.core.host import HostFacts, ToolCall, host_facts
-from harness.evaluation.core.live_host import verified_pre_dispatch_refusal
+from harness.evaluation.core.host import HostFacts, ToolCall, host_facts, verified_pre_dispatch_refusal
 from harness.evaluation.core.metrics import nearest_rank
 from harness.evaluation.core.records import EvaluationError
 from harness.evaluation.core.sources import (CURRENT_INPUTS, MANIFEST_SCHEMA, MAX_JSON_FILE_BYTES, HOST_TELEMETRY, HostCursor, HostEvent,

@@ -212,13 +212,17 @@ def _result_bytes(result: object) -> int | None:
         if isinstance(part, dict) and isinstance(part.get('text'), str))
 
 
+def verified_pre_dispatch_refusal(fields: dict) -> bool:
+    return (fields.get('cost_source') == 'pre-dispatch-refusal'
+            and fields.get('upstream_dispatched') is False
+            and fields.get('reported_cost_usd') == '0')
+
+
 def complete_request(request: Request, event: HostEvent, *, response_cost=None) -> None:
     fields = event.fields
     request.end_ms = event.monotonic_ms
     request.stop_reason = fields.get('stop_reason')
-    if (fields.get('cost_source') == 'pre-dispatch-refusal'
-            and fields.get('upstream_dispatched') is False
-            and fields.get('reported_cost_usd') == '0'):
+    if verified_pre_dispatch_refusal(fields):
         request.pre_dispatch_refusal = True
     if response_cost is not None:
         request.dollars = response_cost(fields)

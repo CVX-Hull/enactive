@@ -209,7 +209,7 @@ test('dense frames omit the oldest pixels while coverage is pending, then trigge
     chunk('IDAT', deflateSync(pixels)), chunk('IEND', Buffer.alloc(0))]);
   assert.ok(image.length >= 200_000 && image.length <= 300_000);
 
-  const maxPayloadBytes = 750_000;
+  const maxPayloadBytes = 790_000;
   const {events, payloads} = await play(t, async (n, {publish}) => {
     if (n === 4) await publish(publication(3));
     return n === 5 ? reply() : observe(n, 1, 16);
@@ -231,6 +231,26 @@ test('dense frames omit the oldest pixels while coverage is pending, then trigge
   assert.deepEqual([cut.request_id, cut.triggers, cut.covered_through_operation_id, cut.uncovered_turns],
     ['request-5', ['wire_bytes'], operationId(3), 0]);
   assert.equal(requests[4].image_parts, 1);
+  assert.ok(requests[4].payload_bytes <= Math.floor(maxPayloadBytes * 0.70));
+
+  // Byte-cut hysteresis: with 5 images over the 85% watermark (~1.7 MiB on a 1.65 MiB ceiling), cutting to <= 70%
+  // removes 2 turns (down to 3 images, <= 1.155 MiB) instead of 1 (4 images, < 1.4025 MiB), so the next frame
+  // (4 images, ~1.36 MiB) stays below 85% instead of triggering back-to-back cuts.
+  const hysteresisMax = 1_650_000;
+  const h = await play(t, async (n, {publish}) => {
+    if (n === 5) await publish(publication(4));
+    if (n === 6) await publish(publication(5));
+    return n === 7 ? reply() : observe(n, 1, 16);
+  }, {maxImages:12, maxPayloadBytes:hysteresisMax, observationImage:image.toString('base64'),
+    routeOverrides:{request_timeout_seconds:8}, cutOverrides:{min_free:1}});
+  const hRequests = h.events.filter(event => event.type === 'request-start');
+  const hCuts = cutEvents(h.events).filter(event => event.outcome === 'cut');
+  assert.equal(hCuts.length, 1);
+  assert.equal(hCuts[0].request_id, 'request-6');
+  assert.equal(hRequests[5].image_parts, 3);
+  assert.ok(hRequests[5].payload_bytes <= Math.floor(hysteresisMax * 0.70));
+  assert.equal(hRequests[6].image_parts, 4);
+  assert.ok(hRequests[6].payload_bytes < Math.floor(hysteresisMax * 0.85));
 });
 
 async function assertPersistedCut({commits, events, result}, cut) {

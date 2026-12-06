@@ -26,7 +26,7 @@ from harness.contracts import (
 )
 from harness.computer.protocol import ControlError,canonical,read_json
 from harness.curator.operational_notes import validate as validate_operational_notes
-from harness.evaluation.core.live_host import verified_pre_dispatch_refusal
+from harness.evaluation.core.host import verified_pre_dispatch_refusal
 from harness.finish_up import finish_up_requested, read_finish_up_request, sync_directory
 from harness.money import format_usd, parse_usd
 from harness.watch_terminal import actor_id_ordinal

@@ -22,6 +22,8 @@ export const INPUT_LIMIT_BYTES = 1_048_576;
 export const CONTROL_LIMIT_BYTES = 4096;
 export const DEFAULT_MAX_PAYLOAD_BYTES = 20 << 20;
 const BYTE_CUT_WATERMARK_RATIO = 0.85;
+const BYTE_CUT_TARGET_RATIO = 0.70;
+const WIRE_ENVELOPE_MARGIN = 64 * 1024;
 const identity = value => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
 export const validActorId = value => typeof value === 'string' && /^actor-[1-9][0-9]*$/.test(value)
   && Number.isSafeInteger(Number(value.slice(6)));
@@ -243,7 +245,8 @@ export function projectImageContext(messages, maxImages, block, sourceOf = () =>
   // Complete ordered record for the context manifest; the summary caps its preview.
   const omittedDetails = new Map();
   const removableImages = images.length - protectedImages;
-  for (let index = 0; index < removableImages && (index < omittedCount || projectedBytes > maxPayloadBytes); index++) {
+  const projectionLimit = maxPayloadBytes > WIRE_ENVELOPE_MARGIN ? maxPayloadBytes - WIRE_ENVELOPE_MARGIN : maxPayloadBytes;
+  for (let index = 0; index < removableImages && (index < omittedCount || projectedBytes > projectionLimit); index++) {
     const image = images[index];
     const decoded = Buffer.from(image.part.data, 'base64');
     const sha256 = createHash('sha256').update(decoded).digest('hex');
@@ -1567,6 +1570,7 @@ export async function runHost(options) {
     const systemPrompt = options.context + (client.instructions ? '\n\nMCP server instructions:\n' + client.instructions : '');
     const fixedBytes = Buffer.byteLength(JSON.stringify({systemPrompt, tools}));
     const byteWatermark = Math.floor(maxPayloadBytes * BYTE_CUT_WATERMARK_RATIO);
+    const byteTarget = Math.floor(maxPayloadBytes * BYTE_CUT_TARGET_RATIO);
     const project = messages => projectImageContext(messages, configuration.max_context_images,
       configuration.context_image_block, sourceOf, maxPayloadBytes, fixedBytes);
     const fits = (tokens, outputTokens = model.maxTokens) => tokens + outputTokens < model.contextWindow;
@@ -1783,7 +1787,7 @@ export async function runHost(options) {
             if (evaluateNormal) {
               const meetsTargets = plan.estimate.tokens - briefingTokens <= cfg.low_mark
                 && plan.projection.summary.input_images <= imageTarget
-                && (!demand.includes('wire_bytes') || (!plan.projection.bytePressure && plan.projection.projectedBytes < byteWatermark));
+                && (!demand.includes('wire_bytes') || (!plan.projection.bytePressure && plan.projection.projectedBytes <= byteTarget));
               if (allowTarget && meetsTargets && plan.fits) result ??= plan;
               if (allowBestEffort && !result && plan.fits && reduces
                   && (bestEffortAny || k === candidateTurns.length)) {
@@ -2004,8 +2008,7 @@ export async function runHost(options) {
           if (controlSupersedes(requestControlId)) addAcceptedControl();
           let reserveRefused = false;
           const canRetry = response => !stalled && attempts <= MAX_PRE_OUTPUT_RETRIES
-            && !fatal && !requestSignal.aborted && response?.status !== 413
-            && response?.headers.get('x-enactive-broker-refusal') !== 'body-size'
+            && !fatal && !requestSignal.aborted
             && response?.headers.get('x-should-retry') !== 'false';
           // End the failed attempt before rechecking spend and entering backoff.
           const retry = async (attemptId, retryClass, status, headers) => {
