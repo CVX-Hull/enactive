@@ -285,25 +285,18 @@ def _short_usd(value: Decimal, limit: int = 48) -> str:
     return text if len(text) <= limit else f'{text[:limit - 1]}…'
 
 
-def _read_ledger_status(ledger, remaining: float) -> dict:
-    try:
-        return ledger.status(timeout=remaining)
-    except TypeError:
-        return ledger.status()
-
-
 def _wait_session_holds_terminal(ledger, session: str, *, clock=time, timeout: float = 2.0) -> tuple[dict, bool]:
     """Wait briefly after broker shutdown for daemon handler threads to finish settling player holds.
 
     Returns `(ledger_status, timed_out)`. Each ledger read receives the remaining monotonic budget so a
-    contended SQLite lock cannot stretch closeout past `timeout`."""
+    contended SQLite lock or long scan cannot stretch closeout past `timeout`."""
     import sqlite3
     deadline = clock.monotonic() + timeout
     remaining = deadline - clock.monotonic()
     if remaining <= 0:
         return dict(holds=[]), True
     try:
-        status = _read_ledger_status(ledger, remaining)
+        status = ledger.status(timeout=remaining)
     except sqlite3.OperationalError:
         return dict(holds=[]), True
     while any(hold['session'] == session and hold['lane'] in ('player', 'reflection')
@@ -316,7 +309,7 @@ def _wait_session_holds_terminal(ledger, session: str, *, clock=time, timeout: f
         if remaining <= 0:
             return status, True
         try:
-            status = _read_ledger_status(ledger, remaining)
+            status = ledger.status(timeout=remaining)
         except sqlite3.OperationalError:
             return status, True
     return status, clock.monotonic() > deadline

@@ -240,7 +240,7 @@ def test_supervision_reaps_before_paused_terminal_and_binds_the_final_receipt(tm
     lineage = Lineage(tmp_path / '.runtime', profile['lineage']['key'])
     caps = CAPS | {'curator': CAPS['player'], 'sleep': CAPS['player']}
     broker = SimpleNamespace(revoke_all=Mock(), shutdown=Mock(), _thread=SimpleNamespace(is_alive=lambda: True),
-                             ledger=SimpleNamespace(status=lambda: dict(holds=[])))
+                             ledger=SimpleNamespace(status=lambda timeout=None: dict(holds=[])))
     addr_ready, child_sealed, relay_failed = [threading.Event() for _ in range(3)]
     children = {}
     finishing = phase in ('clean', 'clean-fsync-failure', 'clean-game-lock-contention')
@@ -442,7 +442,7 @@ def test_unexpected_exception_still_cleans_up_and_releases_the_supervisor_lock(t
     run, profile = package(tmp_path)
     lineage = Lineage(tmp_path / '.runtime', profile['lineage']['key'])
     broker = SimpleNamespace(revoke_all=Mock(), shutdown=Mock(), _thread=SimpleNamespace(is_alive=lambda: True),
-                             ledger=SimpleNamespace(status=lambda: dict(holds=[])))
+                             ledger=SimpleNamespace(status=lambda timeout=None: dict(holds=[])))
     monkeypatch.setattr(guard, 'ROOT', tmp_path)
     monkeypatch.setattr(guard, 'read_lineage_config', lambda _: lineage.read_config())
     monkeypatch.setattr(guard, 'preflight', lambda _: (profile, {}, {}))
@@ -479,7 +479,7 @@ def test_clean_closeout_refuses_advancement_when_broker_and_receipt_spend_diverg
         spend=dict(reported_usd='0', observed_attempts=1, unreported_attempts=1, complete=False))
     holds = [dict(session=SESSION, lane='player', state='settled', settled_usd='0.05', diagnostic_json='{}')]
     broker = SimpleNamespace(revoke_all=Mock(), shutdown=Mock(), _thread=SimpleNamespace(is_alive=lambda: True),
-                             ledger=SimpleNamespace(status=lambda: dict(holds=holds)))
+                             ledger=SimpleNamespace(status=lambda timeout=None: dict(holds=holds)))
     monkeypatch.setattr(guard, 'ROOT', tmp_path)
     monkeypatch.setattr(guard, 'read_lineage_config', lambda _: lineage.read_config())
     monkeypatch.setattr(guard, 'preflight', lambda _: (profile, {}, {}))

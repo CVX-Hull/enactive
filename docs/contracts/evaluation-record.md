@@ -258,7 +258,7 @@ size or layout changes (this follows the custom-code table in
 
 ## Metrics, version 1
 
-Core 4 reports current journal activity with `knowledge.reads`,
+The current core reports current journal activity with `knowledge.reads`,
 `knowledge.deliveries`, `context.uncovered_cuts` and `source.ancestor_reads`.
 Lineage stitching reports knowledge carry as `lineage.knowledge_carry`.
 

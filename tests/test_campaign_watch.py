@@ -403,7 +403,7 @@ def test_spend_reconciliation_catches_zero_and_partial_undercounts_with_exact_pr
     assert reconcile_session_spend(in_flight, SESSION, dict(spend=dict(reported_usd='0')))['diverged']
     # Waiter polls until a still-settling reflection hold transitions to settled.
     states = [_ledger_status(('reflection', 'dispatched', '0')), _ledger_status(('reflection', 'settled', '0.02'))]
-    fake_ledger = type('L', (), {'status': lambda self: states.pop(0) if len(states) > 1 else states[0]})()
+    fake_ledger = type('L', (), {'status': lambda self, timeout=None: states.pop(0) if len(states) > 1 else states[0]})()
     settled, timed_out = _wait_session_holds_terminal(fake_ledger, SESSION, timeout=0.5)
     assert not timed_out and reconcile_session_spend(settled, SESSION, dict(spend=dict(reported_usd='0.02')))['diverged'] is False
     # A snapshot returned after the monotonic deadline expires fails reconciliation.

@@ -160,10 +160,13 @@ class Ledger:
 
     @contextmanager
     def _transaction(self, *, timeout: float | None = None):
+        deadline = None if timeout is None else time.monotonic() + max(0.0, timeout)
         busy_ms = 5000 if timeout is None else max(1, int(timeout * 1000))
         with closing(sqlite3.connect(self.path.as_uri() + '?mode=rw', uri=True, isolation_level=None,
                                      timeout=busy_ms / 1000.0)) as db:
             db.row_factory = sqlite3.Row
+            if deadline is not None:
+                db.set_progress_handler(lambda: time.monotonic() >= deadline, 1000)
             db.execute('PRAGMA foreign_keys = ON')
             db.execute(f'PRAGMA busy_timeout = {busy_ms}')
             db.execute('PRAGMA synchronous = FULL')
