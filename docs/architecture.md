@@ -149,18 +149,19 @@ is not game success.
 ```mermaid
 sequenceDiagram
   accTitle: Current basic input and original collection
-  accDescr: The client assigns an original ID before HTTP submission. One writer validates the complete basic sequence and reserves storage for its capture. The adapter hands SDL events to the game and captures actual pixels. Delivery is not game success. Unknown or partial input permanently stops further input; collection preserves original IDs without replay. Pause bypasses the writer.
+  accDescr: The client assigns an original ID before HTTP submission. One writer validates the complete basic sequence, dispatches to the adapter, and after receiving actual pixels reserves storage (evicting oldest unpinned frames if needed) before persisting the capture. Delivery is not game success. Unknown or partial input permanently stops further input; collection preserves original IDs without replay. Pause bypasses the writer.
   participant P as Player and client
   participant C as Mechanical custodian
   participant N as SDL adapter
   participant G as Windowed game
   P->>C: Original ID and basic actions
-  C->>C: Validate sequence and reserve storage
+  C->>C: Validate sequence
   C->>N: Original native IDs and expiry
   Note over C,N: Keys and text have no image or game-phase gate<br/>Pointer binds issued-source geometry
   N->>G: Bounded SDL event handoff
   G-->>N: Actual presented pixels
   N-->>C: Exact receipt and capture
+  C->>C: Reserve storage, evict unpinned frames if needed, persist capture
   C-->>P: Projected result, original evidence and source<br/>No global deadline or remaining resources
   Note over P,G: Delivered is not consumed or successful
   alt Partial or unknown input

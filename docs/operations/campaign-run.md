@@ -165,11 +165,13 @@ value outside them before any native effect.
 | `storage` | `floor_bytes` and `finish_bytes` (integers, `0 <= floor_bytes <= finish_bytes`), `recent_frame_seconds` (finite, non-negative) and `pin_all_frames` (Boolean). Defaults are 512 MiB, 1 GiB, 300 s and `false`. Eviction acts on `finish_bytes`; `floor_bytes` is validated and carried but no code path reads it. |
 | `finish_up` | `grace_seconds` 1–1800: how long a finishing actor may run after a [finish-up request](#ending-reserve-and-external-stop) before the custodian stops it. |
 
-The session store (`computer-session/2`, SQLite WAL) caps its journal and WAL at 64 MiB and
-truncates the WAL when it seals. Before each capture the runtime reserves room for the PNG,
-its staging copy and metadata, then evicts the oldest retained frames, never one that is
-unsettled, newer than `recent_frame_seconds` or held by an active `frame_pins` row (in
-flight, latest view or, with `pin_all_frames`, study pin), until the volume's free space,
+The session store (`computer-session/2`, SQLite WAL) sets `PRAGMA journal_size_limit` to
+64 MiB (a post-checkpoint truncation limit, not a hard WAL ceiling while a reader pins WAL
+frames), runs opportunistic `wal_checkpoint(TRUNCATE)`, and truncates the WAL when it seals.
+After each native capture returns and before writing the PNG to the store, the runtime reserves
+room for the actual PNG, its staging copy and metadata, then evicts the oldest retained frames,
+never one that is unsettled, newer than `recent_frame_seconds` or held by an active `frame_pins`
+row (in flight, latest view or, with `pin_all_frames`, study pin), until the volume's free space,
 less the WAL, reaches `finish_bytes`. If eviction exhausts every eligible frame first, the
 runtime requests an orderly finish-up with cause `disk-pressure` once, and play continues
 through its grace. This addresses [R-RUNAWAY-RUN](../risks.md#operating-risks) without a
@@ -496,10 +498,12 @@ and becomes `active` once it is published (a two-phase launch). `paused_terminal
 Emergency Pause and refuses every later launch, advance and Resume on that lineage. The head's
 `notes_tip`, when non-null, is the 64-hex SHA-256 of a verified content-addressed `operational-notes/2`
 artifact under `.runtime/lineages/KEY/operational-notes/<sha256>.json`, and an active claim's
-progress sits in `notes-head.json` (`operational-notes-head/1`). Resume validates the revision, and
-`tools/campaign_run.py` + `tools/campaign_player.py` render it at Wake boundaries into a
-fenced non-authoritative block in actor `prompt.txt` (leaving package `context.txt` and
-`prompt.txt` pure `OPERATOR_CONTRACT`).
+progress sits in `notes-head.json` (`operational-notes-head/1`). `tools/campaign_player.py`
+freezes the verified revision as a separate `operational-notes.json` actor input, and
+`tools/player_host/host.mjs` renders it as a separate fenced non-authoritative user message
+alongside `prompt.txt` (leaving package `context.txt` and `prompt.txt` pure `OPERATOR_CONTRACT`,
+while `trace-projection/4` omits `operational-notes.json` and redacts Notes phrases from
+projected player prose).
 
 ```sh
 python -m tools.campaign_resume request-finish-up --run .runtime/computer-sessions/PREDECESSOR
@@ -507,15 +511,22 @@ python -m tools.campaign_resume resume --run .runtime/computer-sessions/PREDECES
 ```
 
 `request-finish-up` records a canonical, durable `finish-up-request/1` in the run (the first cause
-wins; terminal or Pause evidence refuses it). `resume` verifies, under the lineage and shared game locks, the predecessor's sealed terminal and
-that the head's checkpoint is that session, then prints the
-successor `lineage` binding (`key`, `config_sha256`, `parent_checkpoint_sha256`, `claim_id`) as JSON.
-It refuses a `paused` terminal, a `paused_terminal` claim and an existing launch claim.
+wins; terminal or Pause evidence refuses it). Launch claims follow three distinct steps:
 
-The package's `lineage` binding names the head's configuration and checkpoint digests and the claim ID.
-The claim binds one successor session and package path to the parent digest, survives preparation, and
-is consumed before launch. A prepared successor already occupies that parent. Never remove a
-claim or launch marker to rearm a package. Whenever both locks are needed, acquire
+1. `resume` verifies, under the lineage and shared game locks, the predecessor's sealed terminal
+   and that the head's checkpoint is that session, then prints a proposed successor `lineage`
+   binding (`key`, `config_sha256`, `parent_checkpoint_sha256`, `claim_id`) as JSON without
+   acquiring a claim. It refuses a `paused` terminal, a `paused_terminal` claim and an existing
+   launch claim.
+2. `tools/campaign_package.freeze_manifest` writes `manifest.json` and `lineage-config/1` without
+   acquiring a launch claim; multiple candidate packages may be prepared against the same parent
+   checkpoint.
+3. The supervisor (`tools/campaign_supervision.py`) acquires the exclusive two-phase launch claim
+   (`starting` before `watch-start.json` is published, then `active`) at launch under the shared
+   game lock and lineage lock, binding one successor session and package path to that parent
+   checkpoint and refusing any competing package.
+
+Never remove a claim or launch marker to rearm a package. Whenever both locks are needed, acquire
 the shared game lock before the lineage lock. This addresses
 [R-REPEATED-INPUT and R-SAVE-LOSS](../risks.md#operating-risks) at the
 cost of an inventory recheck and one package-bound launch claim per checkpoint.

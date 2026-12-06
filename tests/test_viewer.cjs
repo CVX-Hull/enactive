@@ -1137,32 +1137,47 @@ test('Watch and the Step Inspector recognize working-state telemetry without a s
   } finally { await page.close(); }
 });
 
-test('All runs: current lineages use run names and creation order', {timeout: 30000}, async () => {
+test('All runs: current lineages group by world and lineage without fabricated order', {timeout: 30000}, async () => {
   const page = await openPage('about:blank', {width: 1440});
   try {
     const catalog = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures/spectator/runs.json'), 'utf8'));
-    const fixtures = ['ceil09', 'ceil07', 'ceil08'];
-    const names = ['canal', 'market', 'bridge'];
-    const walls = [300, 100, 200];
-    catalog.items = fixtures.map((name, i) => {
-      const run = catalog.items.find(r => r.run === name);
-      return {...run, run: names[i], labels: {world: run.labels.world, lineage: 'current-line'},
-        versions: {...run.versions, created_wall: walls[i]}};
-    });
+    const c9 = catalog.items.find(r => r.run === 'ceil09');
+    const c7 = catalog.items.find(r => r.run === 'ceil07');
+    const c8 = catalog.items.find(r => r.run === 'ceil08');
+    catalog.items = [
+      {...c9, run: 'canal', labels: {world: 'world-alpha', lineage: 'shared-line'}, versions: {...c9.versions, created_wall: 100}},
+      {...c7, run: 'bridge', labels: {world: 'world-alpha', lineage: 'shared-line'}, versions: {...c7.versions, created_wall: 300}},
+      {...c8, run: 'market', labels: {world: 'world-beta', lineage: 'shared-line'}, versions: {...c8.versions, created_wall: 200}},
+    ];
     await page.setRequestInterception(true);
     page.on('request', request => new URL(request.url()).pathname === '/api/view/runs'
       ? request.respond({status: 200, contentType: 'application/json', body: JSON.stringify(catalog)}) : request.continue());
     await page.goto(`${fx.url}#runs/lineage`, {waitUntil: 'load'});
-    const progression = '[data-lineage="current-line"]';
-    await S.until(page, selector => document.querySelector(selector), progression);
-    assert.equal(await flat(page, progression), 'market → bridge → canal');
-    assert.match(await flat(page, '.lineage'), /Lineage current-line 3 runs · one live/);
-    const details = '#lineage-current-line';
+    const alpha = '[data-lineage="shared-line"][data-world="world-alpha"]';
+    const beta = '[data-lineage="shared-line"][data-world="world-beta"]';
+    await S.until(page, selector => document.querySelector(selector), alpha);
+    assert.ok(await page.$(beta), 'separate worlds with the same lineage name render separately');
+    assert.equal(await flat(page, alpha), 'bridge canal');
+    assert.equal(await flat(page, beta), 'market');
+    assert.equal(await page.$$eval(`${alpha} .arrow`, arrows => arrows.length), 0);
+    assert.match(await flat(page, `.lineage:has(${alpha})`), /Lineage shared-line world-alpha · 2 runs · one live/);
+    assert.match(await flat(page, `.lineage:has(${beta})`), /Lineage shared-line world-beta · 1 run/);
+    const details = '#lineage-world-alpha-shared-line';
     await click(page, `${details} > summary`);
-    await S.until(page, selector => document.querySelectorAll(`${selector} tbody button.link`).length === 3, details);
+    await S.until(page, selector => document.querySelectorAll(`${selector} tbody button.link`).length === 2, details);
     assert.equal(await text(page, `${details} thead th:first-child`), 'Run');
     assert.deepEqual(await page.$$eval(`${details} tbody button.link`, buttons => buttons.map(b => b.textContent)),
-      ['market', 'bridge', 'canal']);
+      ['bridge', 'canal']);
+    assert.deepEqual(await page.$$eval(`${details} tbody tr td:nth-child(4)`, cells => cells.map(c => c.textContent)),
+      ['—', '—']);
+    const mixedOrder = await page.evaluate(async () => {
+      const {compareLineageRuns} = await import('/app/allruns.js');
+      const a = {run: 'a', session: 's1', labels: {admission: 2}, versions: {created_wall: 100}};
+      const b = {run: 'b', session: 's2', labels: {}, versions: {created_wall: 200}};
+      const c = {run: 'c', session: 's3', labels: {admission: 1}, versions: {created_wall: 300}};
+      return [[c, b, a], [a, c, b], [b, a, c]].map(list => [...list].sort(compareLineageRuns).map(r => r.run));
+    });
+    assert.deepEqual(mixedOrder, [['c', 'a', 'b'], ['c', 'a', 'b'], ['c', 'a', 'b']]);
     assert.deepEqual(page.problems, []);
   } finally { await page.close(); }
 });

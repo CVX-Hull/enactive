@@ -14,13 +14,14 @@ visible computer observations while a user watches and can stop automation. The
 operator-initiated pause and resume carrying over game knowledge and prior goals)
 and the non-blocking latency constraints. Emergency Pause permanently fences automation
 and terminates the supervised admission; it is strictly terminal and never resumes. CLI Request
-finish-up (`finish-up-request/1`) asks the deciding player to wrap up. Clean-stop CLI Resume reads
-the lineage's atomic-CAS head under `.runtime/lineages/<key>/` (`lineage-head/2` beside its
-`lineage-config/1`), draws on one rolling spend envelope in
-`.runtime/spend-authorizations/<id>/ledger.sqlite3` (`spend-authorization/2`, settled by the
-supervisor-owned spend broker with no per-admission slices or background sub-caps),
-and packages a fresh admission with verified checkpoint bytes, published
-knowledge, pinned operational notes and a receipt-bound Strategic Board.
+finish-up (`finish-up-request/1`) asks the deciding player to wrap up. Clean-stop CLI Resume verifies the predecessor against the
+lineage's atomic-CAS head under `.runtime/lineages/<key>/` (`lineage-head/2` beside its
+`lineage-config/1`) and prints the proposed lineage binding for packaging a fresh run (with
+verified checkpoint bytes, published knowledge, pinned operational notes and a receipt-bound
+Strategic Board); at launch the supervisor acquires the exclusive two-phase launch claim and
+draws on one rolling spend envelope in `.runtime/spend-authorizations/<id>/ledger.sqlite3`
+(`spend-authorization/2`, settled by the supervisor-owned spend broker with no per-admission
+slices or background sub-caps).
 [Pause and timeout](operations/pause-timeout.md) ·
 [Campaign procedure](operations/campaign-run.md#clean-stop-resume). CDDA is the first actual
 target; no second game or unattended survival service is qualified.

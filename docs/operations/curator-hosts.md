@@ -257,10 +257,7 @@ is recorded; it leaves no surviving process. The check is the escape suite
 (`tests/curator_adversary.py` through `tests/test_curator_sandbox.py`) run with these roots in
 the layout; the [#454 record](../acceptance/2026-11-08-curator-shadow-454.md#isolation) holds its last result.
 
-**Image cap, byte budget and cache stability.** The broker counts each inline image as a bounded
-number of input tokens (`IMAGE_TOKENS`), not its base64 bytes, at the arm's highest reachable input
-price, and uses strict prefix-suffix reservation whenever request headers and prior messages match
-the last settled request byte for byte (falling back to the full bound on any precondition miss).
+**Image cap, byte budget and cache stability.** On every attempt, the broker computes a full-request hold against the shared rolling envelope, counting each inline image as a bounded number of input tokens (`IMAGE_TOKENS`), not its base64 bytes, at the arm's highest reachable input price.
 The host enforces a hard per-session cap of `--max-context-images` (default `16`) and a pre-append
 serialized request-body guard (`REQUEST_BODY_BUDGET_BYTES = 7,500,000`, below the broker's 8 MiB
 `MAX_BODY`), plus exact pixel-hash duplicate short-circuiting. Mid-session image eviction is
@@ -290,7 +287,8 @@ byte for byte, so:
     ([#489 record](../acceptance/2026-11-08-context-stability-489.md#follow-up-the-cause-found)).
   - **Time.** The note includes the time used against the wall-clock limit, and warns past half and
     four fifths of it.
-  - **Phase.** Only requests and dollars set the phase that refuses reading tools.
+  - **Phase.** Request count (and text-only mode, which closes reading tools four requests before
+    `maxRequests`) sets the phase that refuses reading tools; wall-clock time only warns.
   - **Context.** Once the prompt passes three quarters of the context window, every later note
     includes a context warning with the room left, before the capacity stop.
 - **Proof.** All checks run with no provider call.
@@ -383,9 +381,12 @@ admission-list Sleep runner (`--runs RUN [RUN ...] --out OUT`) are gone; live in
 Per-session state (claimed segments, leases, incremental host offsets, and cumulative
 Wake and Sleep token totals) lives in a bounded SQLite WAL database at
 `.runtime/lineages/<lineage_key>/sleep/<session>/sleep-state.sqlite3`, which recovers
-expired or interrupted claims transactionally on restart. Cumulative Sleep usage across
-every attempt, retry and rejection stays within the `RSI Tax < 5%` budget
-`floor((W - 1) / 20)` over foreground Wake tokens `W`. Each publication is the six-field
+expired or interrupted claims transactionally on restart. Before dispatching a model call,
+admission checks the estimated attempt bound against remaining `RSI Tax < 5%` headroom
+(`floor((W - 1) / 20)` over foreground Wake tokens `W`) and abstains if it would not fit;
+after the call returns, reported tokens are booked into cumulative Sleep usage across
+attempts, retries and rejections even on overshoot, and publication is rejected
+(`rsi_tax_exceeded`) if cumulative Sleep tokens exceed that budget. Each publication is the six-field
 `operational-notes-head/1` compare-and-swap; it never mutates the claimed parent checkpoint
 in `lineage-head/2`. A worker that returns after close-out, a successor launch or Pause is
 refused by that compare-and-swap.
