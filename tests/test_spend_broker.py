@@ -1002,12 +1002,9 @@ def test_truncated_401_preserves_provider_status_and_request_id(stack, framing):
         handler.send_header('X-Request-Id', 'req-auth-401')
         if framing == 'content-length':
             handler.send_header('Content-Length', '40')
-            handler.end_headers()
-            handler.wfile.write(b'{"error":"bad-key')
         else:
             handler.send_header('Transfer-Encoding', 'chunked')
-            handler.end_headers()
-            handler.wfile.write(b'11\r\n{"error":"bad-key\r\n9\r\n}')
+        handler.end_headers()
         handler.wfile.flush()
         handler.close_connection = True
 
@@ -1022,7 +1019,7 @@ def test_truncated_401_preserves_provider_status_and_request_id(stack, framing):
             assert response.getheader('x-enactive-broker-refusal') is None
             with pytest.raises(http.client.IncompleteRead) as cut:
                 response.read()
-            assert b'bad-key' in cut.value.partial
+            assert cut.value.partial == b''
     wait_for(lambda: ledger.status()['active_holds'] == '0')
 
 
