@@ -11,18 +11,29 @@ import {Archive} from './records.js';
 export const RUNS_SECTIONS = [['lineage', 'Lineage'], ['compare', 'Compare'], ['explore', 'Explore'], ['changes', 'Changes'], ['failures', 'Failures'], ['archive', 'Archive']];
 
 const admissionOf = r => (r.labels && typeof r.labels.admission === 'number' ? r.labels.admission : null);
-const admissionText = n => (n === null ? '—' : `a${String(n).padStart(2, '0')}`);
+const admissionText = n => `a${String(n).padStart(2, '0')}`;
 const openRun = r => { selectRun(r.session); location.hash = '#watch'; };
 
-/** One admission, with the figures only its own summary states: loop spend, the head version and the last working state. */
-function AdmissionRow({run, previous}) {
+function compareLineageRuns(a, b) {
+  const first = admissionOf(a);
+  const second = admissionOf(b);
+  if (first !== null && second !== null && first !== second) return first - second;
+  const aWall = a.versions?.created_wall ?? Infinity;
+  const bWall = b.versions?.created_wall ?? Infinity;
+  return (aWall - bWall) || runName(a).localeCompare(runName(b)) || a.session.localeCompare(b.session);
+}
+
+/** One run, with the loop spend, head version and last working state from its own summary. */
+function LineageRow({run, previous}) {
   const {data, error} = useView(runPath(run.session, 'summary'), run.state === 'live' ? 10000 : 0);
   const p = data ? spendParts(data) : null;
   const host = data && data.host_telemetry;
   const delivered = host?.knowledge_deliveries?.latest_version || host?.knowledge_updates?.latest_version;
   const head = delivered || data?.published_knowledge_head;
   const board = data?.working_state?.latest || data?.working_state?.initial;
-  return html`<tr data-admission=${run.session}><td><button type="button" class="link" onClick=${() => openRun(run)}>${admissionText(admissionOf(run))} · ${runName(run)}</button></td>
+  const admission = admissionOf(run);
+  const name = runName(run);
+  return html`<tr data-admission=${run.session}><td><button type="button" class="link" onClick=${() => openRun(run)}>${admission === null ? name : `${admissionText(admission)} · ${name}`}</button></td>
     <td>${run.state === 'live' ? html`<span class="state clear">live</span>` : label(run.state)}${run.outcome.lost ? html` <span class="state alert">lost</span>` : null}</td>
     <td class="num">${fmtH(run.outcome.hours)}</td><td class="num">${previous === null ? '—' : fmtH(previous)}</td>
     <td class="num">${!data ? (error ? 'unavailable' : '…') : p.sum !== null ? usd2(p.sum) : `~${usd2(data.dollars)} est`}</td>
@@ -30,11 +41,11 @@ function AdmissionRow({run, previous}) {
     <td>${board ? workingStateText(board) : '—'}</td></tr>`;
 }
 
-function LineageTable({runs}) {
+function LineageTable({runs, itemLabel}) {
   let hours = 0;
   const rows = runs.map(r => { const before = hours; hours += r.outcome.hours || 0; return {r, cumulative: before + (r.outcome.hours || 0)}; });
-  return html`<div class="scroll s12"><table class="data lineage-table"><thead><tr><th>Admission</th><th>State</th><th class="num">Game h</th><th class="num">Cumulative h</th><th class="num">Loop spend</th><th>Head version</th><th>Working state</th></tr></thead>
-    <tbody>${rows.map(({r, cumulative}) => html`<${AdmissionRow} run=${r} previous=${cumulative} key=${r.session} />`)}</tbody></table></div>`;
+  return html`<div class="scroll s12"><table class="data lineage-table"><thead><tr><th>${itemLabel}</th><th>State</th><th class="num">Game h</th><th class="num">Cumulative h</th><th class="num">Loop spend</th><th>Head version</th><th>Working state</th></tr></thead>
+    <tbody>${rows.map(({r, cumulative}) => html`<${LineageRow} run=${r} previous=${cumulative} key=${r.session} />`)}</tbody></table></div>`;
 }
 
 function Lineage() {
@@ -53,14 +64,20 @@ function Lineage() {
   return html`<section class="grid s12" data-section="lineage" aria-label="Lineage">
     ${skipped ? html`<p class="note s12" id="runs-skipped">${plural(skipped, 'run store')} from an older evaluator core ${skipped === 1 ? 'is' : 'are'} not listed.</p>` : null}
     ${lineages.size ? [...lineages.entries()].map(([name, list]) => {
-      const sorted = [...list].sort((a, b) => (admissionOf(a) ?? 0) - (admissionOf(b) ?? 0));
+      const sorted = [...list].sort(compareLineageRuns);
+      const numbered = sorted.every(r => admissionOf(r) !== null);
+      const item = numbered ? 'admission' : 'run';
+      const itemLabel = numbered ? 'Admission' : 'Run';
       const hours = sorted.reduce((a, r) => a + (r.outcome.hours || 0), 0);
       const estimate = sorted.reduce((a, r) => a + (r.dollars || 0), 0);
       const live = sorted.some(r => r.state === 'live');
-      return html`<${Panel} title=${`Lineage ${name}`} note=${`${plural(sorted.length, 'admission')}${live ? ' · one live' : ''}`} span="s12" className="lineage">
-        <p class="progression" data-lineage=${name}>${sorted.map((r, i) => html`${i ? html`<span class="arrow" aria-hidden="true">→</span>` : null}<button type="button" class=${`adm ${r.state}`} title=${`${runName(r)} · ${r.state}`} onClick=${() => openRun(r)}>${admissionText(admissionOf(r))}</button>`)}</p>
+      return html`<${Panel} title=${`Lineage ${name}`} note=${`${plural(sorted.length, item)}${live ? ' · one live' : ''}`} span="s12" className="lineage">
+        <p class="progression" data-lineage=${name}>${sorted.map((r, i) => {
+          const admission = admissionOf(r);
+          return html`${i ? html`<span class="arrow" aria-hidden="true">→</span>` : null}<button type="button" class=${`adm ${r.state}`} title=${`${runName(r)} · ${r.state}`} onClick=${() => openRun(r)}>${admission === null ? runName(r) : admissionText(admission)}</button>`;
+        })}</p>
         <dl class="kv lineage-facts"><dt>Cumulative game hours</dt><dd>${fmtH(hours)} <${Pv} source="derived" /></dd><dt>Configured-rate estimate</dt><dd>${usd2(estimate)}</dd></dl>
-        <${Disclosure} id=${`lineage-${name}`} title="Admissions" note="loop spend, head knowledge version and last working state, read from each admission's summary">${() => html`<${LineageTable} runs=${sorted} />`}<//><//>`;
+        <${Disclosure} id=${`lineage-${name}`} title=${`${itemLabel}s`} note=${`loop spend, head knowledge version and last working state, read from each ${item}'s summary`}>${() => html`<${LineageTable} runs=${sorted} itemLabel=${itemLabel} />`}<//><//>`;
     }) : html`<${Panel} title="Lineages" span="s12"><${Insufficient}>No run in this catalog belongs to a lineage.<//><//>`}
     ${single.length ? html`<${Panel} title="Runs outside a lineage" note=${plural(single.length, 'run')} span="s12"><p class="chips" id="single-runs">${single.map(r => html`<button type="button" class="factpill" onClick=${() => openRun(r)}>${runName(r)}${r.state === 'live' ? ' · live' : ''}</button>`)}</p><//>` : null}
     <p class="note s12">${count(store.runsTotal || runs.length)} runs listed by the viewer.</p></section>`;
