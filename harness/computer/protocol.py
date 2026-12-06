@@ -28,6 +28,7 @@ DEFAULT_STORAGE_POLICY = dict(floor_bytes=512 * 1024 * 1024, finish_bytes=1024 *
 # is emitted, the rest may follow until the operation deadline less this margin.
 # Both bounds end at least the margin before the deadline, so the native side
 # stops emitting before the custodian stops collecting (#396).
+MAX_COMBINED_WAIT_SECONDS = 12
 START_SECONDS = 5.
 COLLECTION_MARGIN_SECONDS = .25
 MAX_HEADER_BYTES = 65536
@@ -217,8 +218,8 @@ def validate_actions(actions: object) -> list[dict[str, Any]]:
                 raise ControlError("Unsupported pointer button")
         else:
             validate_input(action)
-    if sum(a["seconds"] for a in actions if a["type"] == "wait") > 15:
-        raise ControlError("Combined waits exceed the original 15-second operation bound")
+    if sum(a["seconds"] for a in actions if a["type"] == "wait") > MAX_COMBINED_WAIT_SECONDS:
+        raise ControlError("Combined waits exceed the 12-second budget inside the 14.75-second operation horizon")
     return actions
 
 

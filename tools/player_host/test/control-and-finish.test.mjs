@@ -1,11 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { tmpdir } from 'node:os';
+import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { McpClient } from '@earendil-works/pi-mcp';
 import { runHost } from '../host.mjs';
-import { realDelay, python, fixture, model, route, usageRecord, reply, scenario, handoffArgs, handoffTools, emptyKnowledge } from './host-scenario.mjs';
+import { realDelay, python, fixture, model, route, usageRecord, reply, scenario, handoffArgs, handoffTools, emptyKnowledge, png } from './host-scenario.mjs';
+import { knowledge } from './delivery-scenario.mjs';
+import { appendFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { join } from 'node:path';
 
 const stopCommand = {schema:'player-control/1',id:'a'.repeat(32),session:'2'.repeat(32),actor_id:'actor-3',type:'orderly_stop'};
 
@@ -96,7 +102,7 @@ test('accepted stop overrides handoff advice in a context-capacity notice', asyn
     });
   assert.equal(result.reason, 'external_stop_complete');
   const notice = payloads[0].messages.at(-1).content[0].text;
-  assert.match(notice, /Host context capacity.*accepted stop ends this session. Finish up with player_finish/);
+  assert.match(notice, /Host context capacity.*Follow your frozen assignment's ending actions/);
   assert.doesNotMatch(notice, /player_handoff/);
 });
 test('pending control supersedes the unsent pre-control batch without cancelling a dispatched call',async t=>{
@@ -187,4 +193,150 @@ test('control during transport backoff supersedes only the unsent retry', async 
   assert.deepEqual(events.filter(event => event.type === 'response-complete').map(event => event.request_id),
     ['request-1', 'request-2']);
   assert.equal(events.some(event => event.type === 'provider-retry' && event.stage === 'started'), false);
+});
+
+// Production-capture compound-state matrix: the real player guide and the real tool schemas (dumped from
+// harness/player_tools.py) drive the host; only the MCP transport and the provider are stubbed.
+const repoRoot = fileURLToPath(new URL('../../..', import.meta.url));
+const realTools = () => Object.entries(JSON.parse(execFileSync(resolve(python),['-c',
+  'import json;from harness.player_tools import tool_specs as t;print(json.dumps({k:[v[0],v[1]] for k,v in t().items()}))'],
+  {cwd:repoRoot,encoding:'utf8'}))).map(([name,[description,inputSchema]])=>({name,description,inputSchema}));
+const uncertainInput = {content:[{type:'text',text:'partial'}],structuredContent:{schema:'player-computer-operation/2',kind:'input',
+  status:'partial',actor_id:stopCommand.actor_id,session:stopCommand.session,operation_id:'1'.repeat(32)}};
+const retired = /host-timeout|final actor|Save & Quit|Save\/Quit|spend-reserve-reached/;
+const completedInput = {content:[{type:'text',text:'input done'}],structuredContent:{schema:'player-computer-operation/2',kind:'input',
+  status:'completed',actor_id:stopCommand.actor_id,session:stopCommand.session,operation_id:'2'.repeat(32)}};
+async function production(t,sequence,{configuration=route(),onEvent,onStart,pendingControlId=null,inputResult=uncertainInput,observations=false,knowledgeUpdates,beforeFetch}={}) {
+  const defs=realTools(),dispatched=[];let observed=0;
+  t.mock.method(McpClient.prototype,'connect',async()=>{});
+  t.mock.method(McpClient.prototype,'close',async()=>{});
+  t.mock.method(McpClient.prototype,'listTools',async()=>defs);
+  t.mock.method(McpClient.prototype,'callTool',async name=>{
+    dispatched.push(name);
+    if(name==='computer_input')return inputResult;
+    if(name==='computer_observe'&&observations){
+      const n=++observed;
+      return {content:[{type:'text',text:`Observation ${n}`},{type:'image',data:png,mimeType:'image/png'}],
+        structuredContent:{schema:'player-computer-operation/2',kind:'observe',status:'completed',actor_id:stopCommand.actor_id,
+          session:stopCommand.session,operation_id:n.toString(16).padStart(32,'0'),source:{source_id:`${stopCommand.session}-${n}`}}};
+    }
+    return {content:[{type:'text',text:`${name} ok`}]};
+  });
+  const control=new PassThrough(),events=[],payloads=[];let index=0;
+  onStart?.(control,events,payloads);
+  const result=await runHost({knowledge:knowledgeUpdates?knowledge('v1'):emptyKnowledge(),knowledgeUpdates,session:stopCommand.session,actorId:stopCommand.actor_id,pendingControlId,control,
+    configuration,context:await readFile(resolve(repoRoot,'docs/player-guide.md'),'utf8'),prompt:'Offline mission',model:model.id,effort:'off',
+    mcpConfig:{command:resolve(python),args:[],cwd:tmpdir(),enabled:true,required:true,enabled_tools:defs.map(def=>def.name),startup_timeout_sec:2,tool_timeout_sec:2},
+    fetch:async(_url,init)=>{payloads.push(JSON.parse(init.body));await beforeFetch?.(payloads.length);return sequence[index++];},
+    onEvent:event=>{events.push(event);onEvent?.(event,control,payloads);}});
+  return {result,events,payloads,dispatched};
+}
+const send = control => control.write(JSON.stringify(stopCommand)+'\n');
+const refusals = events => events.filter(event=>event.type==='tool-refused').map(event=>[event.tool,event.reason]);
+const finishStop = () => reply(null,[['player_finish',finishArgs('external_stop_complete',stopCommand.id)]]);
+
+const OBLIGATION = 'Follow your frozen assignment\'s ending actions when authority and time permit, then call player_finish with disposition external_stop_complete and the control_id. Ordinary tools stay available unless another active gate bars them. No new handoff is admitted. This never certifies persistence or exit.';
+const obligation = new RegExp(OBLIGATION.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'));
+const finishDescription = payload => (payload.tools.find(tool => (tool.function?.name ?? tool.name) === 'player_finish').function?.description
+  ?? payload.tools.find(tool => tool.name === 'player_finish').description);
+test('production prompt and stop notices carry one obligation and no retired wording',async t=>{
+  const configuration={...route(),model:{...model,contextWindow:20000},context_reserve_tokens:18000};
+  const {result,payloads}=await production(t,[finishStop()],{configuration,onEvent:(event,control)=>{if(event.type==='mcp-connected')send(control);}});
+  assert.equal(result.reason,'external_stop_complete');
+  const text=JSON.stringify(payloads[0]);
+  assert.doesNotMatch(text,retired);
+  assert.match(text,/untrusted screen data/);
+  assert.match(text,/ending actions when authority and time permit/);
+  const texts=payloads[0].messages.map(message=>typeof message.content==='string'?message.content:(message.content??[]).map(part=>part.text??'').join(''));
+  const control=texts.find(value=>value.startsWith('Automation control: orderly stop requested.'));
+  const notice=payloads[0].messages.at(-1).content[0].text;
+  assert.match(control,obligation);
+  assert.match(notice,new RegExp(`Orderly stop is active \\(control_id: a{32}\\)\\. ${obligation.source}`));
+  assert.match(notice,new RegExp(`Host context capacity is approaching\\. ${obligation.source}`));
+  assert.match(finishDescription(payloads[0]),obligation);
+  assert.doesNotMatch(text,/does not require Save/);
+});
+test('stop refusal carries the shared obligation',async t=>{
+  const {payloads}=await production(t,[reply(null,[['computer_observe',{}],['computer_observe',{}]]),finishStop()],{onEvent:(event,control)=>{if(event.type==='tool-start')send(control);}});
+  const refused=payloads[1].messages.filter(message=>message.role==='tool').map(message=>JSON.stringify(message.content)).join('\n');
+  assert.match(refused,/Undelivered: the accepted automation stop supersedes/);
+  assert.ok(refused.includes(OBLIGATION));
+});
+test('stop (a): an unsent multi-call batch is refused without claiming only one call',async t=>{
+  const {events,payloads,dispatched}=await production(t,[
+    reply(null,[['computer_observe',{}],['computer_observe',{}],['player_handoff',handoffArgs]]),finishStop()],{onEvent:(event,control)=>{
+    if(event.type==='tool-start')send(control);}});
+  assert.deepEqual(dispatched,['computer_observe']);
+  assert.deepEqual(refusals(events),[['computer_observe','orderly-stop'],['player_handoff','orderly-stop']]);
+  const second=JSON.stringify(payloads[1].messages);
+  assert.match(second,/other unsent calls from the same batch may be refused too/);
+  assert.doesNotMatch(second,/\bonly\b.*this call/i);
+});
+test('stop (b): an uncertain input barrier is reported before the stop refusal and never promises open tools',async t=>{
+  const {events,payloads,dispatched}=await production(t,[
+    reply(null,[['computer_input',{actions:[{type:'key',key:'ESC',modifiers:[]}]}],['computer_observe',{}],['player_handoff',handoffArgs]]),
+    reply(null,[['computer_result',{operation_id:'1'.repeat(32)}]]),finishStop()],{onEvent:(event,control)=>{
+    if(event.type==='tool-result'&&event.tool==='computer_input')send(control);}});
+  assert.deepEqual(dispatched,['computer_input','computer_result']);
+  assert.deepEqual(refusals(events),[['computer_observe','uncertain-input'],['player_handoff','uncertain-input']]);
+  const refused=payloads[1].messages.filter(message=>message.role==='tool').slice(1).map(message=>JSON.stringify(message.content));
+  assert.equal(refused.length,2);
+  for(const text of refused){
+    assert.match(text,/Not sent: an earlier computer_input in this turn has a partial or unknown delivery\. Collect it with computer_result/);
+    assert.doesNotMatch(text,/Ordinary tools (?:remain|stay) available/);
+  }
+});
+test('stop (c): context-capacity notice defers to the stop and omits handoff advice',async t=>{
+  const configuration={...route(),model:{...model,contextWindow:20000},context_reserve_tokens:18000};
+  const {payloads}=await production(t,[finishStop()],{configuration,onEvent:(event,control)=>{if(event.type==='mcp-connected')send(control);}});
+  const notice=payloads[0].messages.at(-1).content[0].text;
+  assert.match(notice,/Orderly stop is active \(control_id: a{32}\)/);
+  assert.match(notice,obligation);
+  assert.doesNotMatch(notice,/player_handoff|host-timeout/);
+});
+test('stop (c2): an earlier capacity warning qualifies handoff advice and never contradicts the later stop',async t=>{
+  const configuration={...route(),model:{...model,contextWindow:20000},context_reserve_tokens:18000};
+  const {result,payloads}=await production(t,[reply(null,[['computer_observe',{}]]),finishStop()],{configuration,onEvent:(event,control)=>{
+    if(event.type==='tool-result'&&event.tool==='computer_observe')send(control);}});
+  assert.equal(result.reason,'external_stop_complete');
+  const all=JSON.stringify(payloads[1].messages);
+  assert.match(all,/Use player_handoff to continue with fresh context while no orderly stop is active/);
+  assert.match(all,/Orderly stop is active/);
+  const last=payloads[1].messages.at(-1).content[0].text;
+  assert.doesNotMatch(last,/player_handoff/);
+  assert.match(last,obligation);
+});
+test('stop (d): a demonstrably due context cut is fenced while the stop is visible',async t=>{
+  const coverage=n=>({schema:'coverage-update-entry/1',session:stopCommand.session,actor_id:stopCommand.actor_id,
+    operation_id:n.toString(16).padStart(32,'0'),version:'v1',restored:false});
+  const run=async stop=>{
+    const dir=await mkdtemp(join(tmpdir(),'player-stop-cut-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+    const list=join(dir,'knowledge-updates.jsonl');await mkdir(dir,{recursive:true});await appendFile(list,'');
+    const publish=async n=>{await appendFile(list,JSON.stringify(coverage(n))+'\n');await realDelay(1200);};
+    const observe=()=>reply(null,[['computer_observe',{}]],{...usageRecord,prompt_tokens:2495,total_tokens:2500});
+    const sequence=[observe(),observe(),observe(),observe(),finishStop()];
+    const configuration={...route(),context_cut:{high_mark:90_000,low_mark:80_000,min_free:1},max_context_images:1};
+    return production(t,sequence,{configuration,observations:true,knowledgeUpdates:list,beforeFetch:n=>n===2||n===3?publish(n-1):undefined,
+      onEvent:(event,control)=>{if(stop&&event.type==='tool-result'&&event.request_id==='request-3')send(control);}});
+  };
+  const baseline=await run(false);
+  const cuts=value=>value.events.filter(event=>event.type==='context-cut'&&event.outcome==='cut');
+  assert.ok(cuts(baseline).length>=1,'cut is due without the stop '+JSON.stringify(baseline.events.filter(event=>/cut|knowledge/.test(event.type))));
+  const stopped=await run(true);
+  assert.equal(cuts(stopped).length,0);
+  assert.ok(stopped.payloads.at(-1).messages.some(message=>JSON.stringify(message).includes('Automation control: orderly stop requested')));
+  assert.ok(!stopped.payloads.some(payload=>payload.messages.some(message=>JSON.stringify(message.content).startsWith('"BEGIN CONTEXT CUT')||JSON.stringify(message.content).startsWith('[{"type":"text","text":"BEGIN CONTEXT CUT'))));
+});
+test('stop (e)(f): an inherited stop gates startup, refuses a new handoff, then eligible input leads to the finish',async t=>{
+  let sentAt=null;
+  const {result,events,dispatched,payloads}=await production(t,[
+    reply(null,[['player_handoff',handoffArgs]]),reply(null,[['computer_input',{actions:[{type:'key',key:'ESC',modifiers:[]}]}]]),finishStop()],{
+    pendingControlId:stopCommand.id,inputResult:completedInput,onStart:(control,seenEvents,seenPayloads)=>{
+      setTimeout(()=>{sentAt={events:seenEvents.map(event=>event.type),payloads:seenPayloads.length};send(control);},40);}});
+  assert.deepEqual(sentAt,{events:['host-start'],payloads:0});
+  assert.equal(result.reason,'external_stop_complete');assert.equal(result.control_id,stopCommand.id);
+  assert.deepEqual(refusals(events),[['player_handoff','orderly-stop']]);
+  assert.deepEqual(dispatched,['computer_input']);
+  assert.ok(events.some(event=>event.type==='tool-result'&&event.tool==='computer_input'));
+  assert.equal(payloads.length,3);
 });

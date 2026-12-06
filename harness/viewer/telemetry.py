@@ -55,7 +55,7 @@ UNKNOWN_ENDPOINT = 'unknown'
 CUT_OUTCOMES = {'cut': 'applied', 'held-back': 'held_back', 'applied': 'applied'}
 CUT_RESULTS = ('target', 'best_effort', 'rescue')
 CUT_DETAIL_FIELDS = ('cut_result', 'cumulative_removed_turns', 'briefing_tokens', 'source_ids_count', 'uncovered_turns')
-TAIL_NOTICE_KINDS = ('context-capacity', 'host-timeout', 'spend-limit', 'orderly_stop')
+TAIL_NOTICE_KINDS = ('context-capacity', 'orderly_stop')
 
 
 def count(value: object) -> int | None:

@@ -648,13 +648,23 @@ class HostAnalysisTests(unittest.TestCase):
             steps.append(step)
         return steps
 
-    def test_spend_notice_is_projected_and_excluded_from_prompt_growth_pairs(self):
+    def test_stop_notice_is_projected_and_excluded_from_prompt_growth_pairs(self):
         steps = self.steps(3)
-        steps[1]["notice_here"] = "spend-limit"
+        steps[1]["notice_here"] = "orderly_stop"
         report = analyze_trace(self.chain(steps))
-        self.assertEqual(report["requests"][1]["tail_notice_kinds"], ["spend-limit"])
+        self.assertEqual(report["requests"][1]["tail_notice_kinds"], ["orderly_stop"])
         self.assertEqual(report["prompt_composition"]["left_out"]["notice_added"], 1)
         self.assertEqual(report["prompt_composition"]["pairs"], 1)
+
+    def test_historical_analysis_keeps_retired_notice_kinds_but_current_analysis_projects_live_ones(self):
+        steps = self.steps(3)
+        steps[1]["notice_here"] = "host-timeout"
+        path = self.chain(steps)
+        self.assertEqual(analyze_trace(path, historical=True)["requests"][1]["tail_notice_kinds"], ["host-timeout"])
+        self.assertEqual(analyze_trace(path)["requests"][1]["tail_notice_kinds"], [])
+        for kind in ("context-capacity", "orderly_stop"):
+            steps[1]["notice_here"] = kind
+            self.assertEqual(analyze_trace(self.chain(steps))["requests"][1]["tail_notice_kinds"], [kind])
 
     def test_the_usage_fit_recovers_the_cost_of_each_part_from_reported_usage_alone(self):
         steps = self.steps(images=lambda index: index % 3, per_image=730, constant=15)

@@ -36,7 +36,7 @@ _FEEDBACK = {
     'Input must be an object', 'Unsupported basic key', 'Invalid modifiers',
     'Text must be 1..31 UTF8 bytes without controls', 'Unsupported pointer button',
     'Unknown basic input', 'Invalid bounded wait', 'Choose 1..32 basic operations',
-    'Combined waits exceed the original 15-second operation bound',
+    'Combined waits exceed the 12-second budget inside the 14.75-second operation horizon',
     'Pointer requires a source issued to this actor', 'Pointer exceeds original full-image coordinates',
     'Input requires actions and optional source_id',
     'Actor sealed; original collection/read only', 'Actor is not the active writer',
