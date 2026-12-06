@@ -65,7 +65,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), Handler).serve_forever()
 """
-# Prepended to a custodian double: publish `ready.json` and serve `computer-status/3`, then hold until release.
+# Prepended to a custodian double: publish `ready.json` and serve `computer-status/3` + `/api/source/<id>`, then hold until release.
 CUSTODIAN_READY = """import json, os, pathlib, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 _session = os.environ['FIXTURE_SESSION']
@@ -73,11 +73,26 @@ _port = int(os.environ['FIXTURE_PORT'])
 _run = pathlib.Path(os.environ['FIXTURE_RUN'])
 _release = pathlib.Path(os.environ['ENACTIVE_ADMISSION_RELEASE_FILE'])
 _expected = dict(session=_session, token=os.environ['ENACTIVE_ADMISSION_RELEASE_TOKEN'])
+_stop_req = os.environ.get('FIXTURE_STOP_REQUESTED', '0') == '1'
+_native_rc = int(os.environ['FIXTURE_NATIVE_RC']) if os.environ.get('FIXTURE_NATIVE_RC') else None
+_png = b'\\x89PNG\\r\\n\\x1a\\nfixture'
 class _Status(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
     def do_GET(self):
-        body = json.dumps(dict(schema='computer-status/3', session=_session)).encode()
+        if self.path.startswith('/api/source/'):
+            self.send_response(200)
+            self.send_header('Content-Type', 'image/png')
+            self.send_header('Content-Length', str(len(_png)))
+            self.end_headers()
+            self.wfile.write(_png)
+            return
+        body = json.dumps(dict(
+            schema='computer-status/3', session=_session,
+            target=dict(window_id=1),
+            stop=dict(stop_requested=_stop_req),
+            native_returncode=_native_rc,
+        )).encode()
         self.send_response(200)
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(body)))
@@ -106,11 +121,15 @@ def viewer_double(argv, kwargs, code=VIEWER_DOUBLE):
     return subprocess.Popen([sys.executable, '-c', code, argv[argv.index('--port') + 1]], **kwargs)
 
 
-def custodian_double(run, profile, code, args, kwargs, *, status=True, ready_marker=True):
+def custodian_double(run, profile, code, args, kwargs, *, status=True, ready_marker=True,
+                     stop_requested=False, native_returncode=None):
     env = kwargs['env'] | dict(FIXTURE_PORT=str(profile['port']), FIXTURE_SESSION=profile['session'],
                                FIXTURE_RUN=str(run), FIXTURE_STATUS='1' if status else '0',
                                FIXTURE_READY_MARKER='1' if ready_marker else '0',
+                               FIXTURE_STOP_REQUESTED='1' if stop_requested else '0',
                                FIXTURE_RELEASED=str(run / 'released'))
+    if native_returncode is not None:
+        env['FIXTURE_NATIVE_RC'] = str(native_returncode)
     return subprocess.Popen([sys.executable, '-c', CUSTODIAN_READY + code, *args], **dict(kwargs, env=env))
 
 
@@ -793,6 +812,9 @@ while True:
             response = status.getresponse()
             body = json.loads(response.read())
             assert response.status == 200 and body['schema'] == 'computer-status/3'
+            status.request('GET', f'/api/source/{SESSION}-1')
+            frame_resp = status.getresponse()
+            assert frame_resp.status == 200 and frame_resp.read() == b'\x89PNG\r\n\x1a\nfixture'
             status.request('GET', '/api/view/runs')
             assert status.getresponse().status == 503  # the viewer is gone; only its reads degrade
         finally:
@@ -847,16 +869,32 @@ def test_pause_or_signal_at_admission_commit_publishes_neither_file(tmp_path):
     assert arbiter2.admit(committed2) is False
     committed2.assert_not_called()
 
+    # R2 #1 regression: a signal arriving during check_ready still wins before commit_admission.
+    dir3 = tmp_path / 'signal-during-check'
+    dir3.mkdir()
+    arbiter3 = guard.PauseArbiter(dir3, SESSION, Mock())
+    cancelled = threading.Event()
+    committed3 = Mock()
+    assert arbiter3.admit(committed3, cancelled=cancelled.is_set, check_ready=cancelled.set) is False
+    committed3.assert_not_called()
+    assert arbiter3.won() is True
 
-def test_custodian_status_without_ready_marker_never_passes_readiness(tmp_path, monkeypatch):
-    """P2 #3 regression: HTTP /api/status alone without `ready.json` fails pre-admission readiness."""
+
+@pytest.mark.parametrize('fault', ['no-marker', 'stop-requested', 'dead-native'])
+def test_custodian_status_requires_ready_marker_and_healthy_native_target(tmp_path, monkeypatch, fault):
+    """P2 #3 / R2 #3 regression: missing ready.json, stop_requested=True, or dead native fails readiness."""
     run, profile, lineage, _, _ = _handshake(tmp_path, monkeypatch)
 
     def spawn(argv, **kwargs):
         if 'harness.viewer' in argv:
             return viewer_double(argv, kwargs)
         if 'tools.campaign_run' in argv:
-            return custodian_double(run, profile, '', [], kwargs, status=True, ready_marker=False)
+            return custodian_double(
+                run, profile, '', [], kwargs, status=True,
+                ready_marker=fault != 'no-marker',
+                stop_requested=fault == 'stop-requested',
+                native_returncode=1 if fault == 'dead-native' else None,
+            )
         pytest.fail(f'Unexpected launch: {argv}')
 
     terminal = guard.run_supervised(run, popen=spawn, readiness_timeout_seconds=1.5)

@@ -182,6 +182,8 @@ class PauseArbiter:
         """Atomically arbitrate pre-admission release against Emergency Pause and cancellation."""
         cancel_won = teardown = False
         with self._arbiter_lock:
+            if self.state == State.OPEN and check_ready is not None:
+                check_ready()
             if self.state == State.OPEN and cancelled is not None and cancelled():
                 self.state = State.PAUSE_WON
                 self.reason = UNSPECIFIED
@@ -191,8 +193,6 @@ class PauseArbiter:
             elif self.state != State.OPEN:
                 return False
             else:
-                if check_ready is not None:
-                    check_ready()
                 commit_admission()
                 return True
         if teardown:
@@ -697,9 +697,16 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
         if not _ready_marker(directory, profile['session'], profile['port']):
             return False
         value = _probe_json(gateway.server_port, '/api/status', timeout)
-        return value is not None and (value.get('schema'), value.get('session')) == (COMPUTER_STATUS, profile['session'])
+        if value is None or (value.get('schema'), value.get('session')) != (COMPUTER_STATUS, profile['session']):
+            return False
+        stop = value.get('stop')
+        target = value.get('target')
+        return (value.get('native_returncode') is None
+                and type(stop) is dict and stop.get('stop_requested') is False
+                and type(target) is dict and type(target.get('window_id')) is int and target['window_id'] > 0)
 
     staged_admission = admission_file.with_suffix('.json.tmp')
+    staged_sleep = sleep_capability.with_suffix('.tmp')
     try:
         broker, caps, expires = _broker(profile, route, config, directory, root=effective_root,
                                         upstream_override=upstream_override)
@@ -740,37 +747,42 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
                              lambda _timeout: _runner_polled(directory / RUNNER_DIRECTORY, profile['session'],
                                                              min_began_wall=runner_started),
                              [('Curator runner', runner), ('Custodian', child), ('Viewer', viewer)])
+            if released:
+                released = ready('custodian status recheck', custodian_ready,
+                                 [('Curator runner', runner), ('Custodian', child), ('Viewer', viewer)])
         admitted = False
         if released:
             admission_file.parent.mkdir(parents=True, exist_ok=True)
-            fd = os.open(staged_admission, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-            try:
+            for staged_path, payload in (
+                    (staged_admission, (canonical(dict(session=profile['session'], token=admission_token)) + '\n').encode()),
+                    (staged_sleep, (caps['sleep'] + '\n').encode())):
+                fd = os.open(staged_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
                 with os.fdopen(fd, 'wb') as stream:
-                    stream.write((canonical(dict(session=profile['session'], token=admission_token)) + '\n').encode())
+                    stream.write(payload)
                     stream.flush()
                     os.fsync(stream.fileno())
-            except BaseException:
-                staged_admission.unlink(missing_ok=True)
-                raise
             owned_all = [('Custodian', child), ('Viewer', viewer)] + ([('Curator runner', runner)] if config is not None else [])
 
             def commit_admission():
                 nonlocal sleep_published
-                os.replace(staged_admission, admission_file)
-                sync_directory(admission_file.parent)
+                # Open broker dispatch BEFORE exposing the release file so Actor 1 cannot race into 403 admission-pending.
                 if hasattr(broker, 'open_admission'):
                     broker.open_admission()
-                atomic_sidecar(sleep_capability, (caps['sleep'] + '\n').encode())
+                os.replace(staged_admission, admission_file)
+                os.replace(staged_sleep, sleep_capability)
                 sleep_published = True
 
             try:
                 admitted = arbiter.admit(commit_admission, cancelled=interrupted.is_set,
                                          check_ready=lambda: check_owned('admission release', owned_all))
+                if admitted:
+                    sync_directory(admission_file.parent)
             finally:
-                try:
-                    staged_admission.unlink(missing_ok=True)
-                except OSError:
-                    pass
+                for staged_path in (staged_admission, staged_sleep):
+                    try:
+                        staged_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
         if admitted:
             if Path('/usr/bin/caffeinate').is_file():
                 wake = launch('wake', ['/usr/bin/caffeinate', '-di', '-w', str(child.pid)])
@@ -803,10 +815,16 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
         _terminate(child)
     paused_recorded = False
     try:
-        _reap(child, grace=REAP_GRACE_SECONDS)
-        _reap_orphaned_native(directory, profile['session'], _receipt(directory, profile, digest))
-        _terminate(runner)
         try:
+            _reap(child, grace=REAP_GRACE_SECONDS)
+        except (OSError, ValueError) as exc:
+            reason = reason or f'Custodian cleanup failed: {str(exc)[:240]}'
+        try:
+            _reap_orphaned_native(directory, profile['session'], _receipt(directory, profile, digest))
+        except (OSError, ValueError) as exc:
+            reason = reason or f'Native cleanup failed: {str(exc)[:240]}'
+        try:
+            _terminate(runner)
             _reap(runner, grace=2)
             if runner is not None:
                 try:
@@ -815,11 +833,14 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
                     pass
         except (OSError, ValueError) as exc:
             reason = reason or f'Curator cleanup failed: {str(exc)[:240]}'
-        shutdown = shutdown_broker()
-        if shutdown is not None:
-            shutdown.join(5)
-            if shutdown.is_alive() and not arbiter.won():
-                reason = 'Spend broker shutdown did not complete'
+        try:
+            shutdown = shutdown_broker()
+            if shutdown is not None:
+                shutdown.join(5)
+                if shutdown.is_alive() and not arbiter.won():
+                    reason = reason or 'Spend broker shutdown did not complete'
+        except (OSError, ValueError) as exc:
+            reason = reason or f'Broker shutdown failed: {str(exc)[:240]}'
         receipt = _receipt(directory, profile, digest)
         if interrupted.is_set() and not arbiter.won():
             arbiter.request(UNSPECIFIED)
@@ -880,7 +901,7 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
                     cleanup_errors.append(exc)
             for sig, handler in previous.items():
                 signal.signal(sig, handler)
-            for path in (*([sleep_capability] if sleep_published else []), admission_file, staged_admission):
+            for path in (*([sleep_capability] if sleep_published else []), admission_file, staged_admission, staged_sleep):
                 try:
                     path.unlink(missing_ok=True)
                 except OSError as exc:

@@ -48,13 +48,15 @@ PLAYER_STACK = (NODE is not None and (ROOT / 'tools/player_host/node_modules').i
                 and (ROOT / '.venv/bin/python').is_file())
 
 
-def _browser_available() -> bool:
+def _browser_available(profile_dir: Path) -> bool:
     """True only when Puppeteer resolves AND its installed Chrome executable is actually present on disk."""
     if NODE is None:
         return False
+    profile_dir.mkdir(parents=True, exist_ok=True)
     probe = subprocess.run(
         [NODE, '-e', 'Promise.resolve(require("puppeteer").executablePath()).then(p => process.stdout.write(p || ""))'],
-        cwd=ROOT, capture_output=True, text=True, check=False)
+        cwd=ROOT, env=dict(os.environ, PUPPETEER_TMP_DIR=str(profile_dir)),
+        capture_output=True, text=True, check=False)
     return probe.returncode == 0 and bool(probe.stdout.strip()) and Path(probe.stdout.strip()).is_file()
 
 
@@ -337,8 +339,8 @@ const [S, url, userDataDir] = [require(process.argv[1]), process.argv[2], proces
     await page.$eval('#working-state-dock > details', n => { n.open = true; });
     await S.visible(page, '[data-board-sha]');
     result.board = await S.text(page, '[data-board-progression]');
-    await S.go(page, '#memory', '#app');
-    result.memory = await S.text(page, '#app');
+    await S.go(page, '#memory', '#delivery-diff');
+    result.memory = await S.text(page, '#delivery-diff');
     await S.go(page, '#curator', '#cur-sleep');
     await page.$eval('#cur-sleep', n => { n.open = true; });
     await S.visible(page, '#cur-sleep-tax');
@@ -366,7 +368,8 @@ def spectate(url: str, profile_dir: Path) -> dict:
 
 @live_stack
 def test_live_path_dress_rehearsal_end_to_end(tmp_path, monkeypatch):
-    use_browser = _browser_available()
+    profile_dir = tmp_path / 'chrome-profile'
+    use_browser = _browser_available(profile_dir)
     if os.environ.get('ENACTIVE_REQUIRE_BROWSER') == '1':
         assert use_browser, 'ENACTIVE_REQUIRE_BROWSER=1 requires Puppeteer and an installed Chrome binary'
     player = Player()
@@ -393,7 +396,7 @@ def test_live_path_dress_rehearsal_end_to_end(tmp_path, monkeypatch):
                 summary = json.loads(summary_path.read_bytes())
                 status, view = get(ports[0], '/api/view/runs')
                 assert status == 200 and view['schema'] == SPECTATOR_VIEW
-                return summary, (spectate(f'http://127.0.0.1:{ports[0]}/', tmp_path / 'chrome-profile')
+                return summary, (spectate(f'http://127.0.0.1:{ports[0]}/', profile_dir)
                                  if use_browser else None)
             finally:
                 player.release.set()
@@ -407,7 +410,8 @@ def test_live_path_dress_rehearsal_end_to_end(tmp_path, monkeypatch):
         assert seen['problems'] == [] and seen['frame'] == [960, 640, False]
         assert 'Pause permanently ends this run' in seen['sheet']
         assert 'v0' in seen['board'] and 'v1' in seen['board']
-        assert seen['memory'].strip() and 'undefined' not in seen['memory']
+        assert any(marker in seen['memory'] for marker in ('v0', 'Opening', 'No delivery', 'No version')), seen['memory']
+        assert 'undefined' not in seen['memory']
         assert re.search(r'\$0\.0\d*[1-9]', seen['spend']), seen['spend']
         assert seen['sleep'][1] == summary['spend_usd']
         assert '$' in seen['sleepSpend'] and 'undefined' not in seen['sleepSpend']
@@ -510,10 +514,16 @@ def test_macos_seatbelt_and_compiled_sdl_dress_rehearsal(tmp_path, monkeypatch):
                       if (r / '.runtime/Cataclysm.app/Contents/Resources').is_dir()), None)
     head_sha = _head()
     build_dir = next((r / '.runtime/computer-builds' / head_sha for r in roots
-                      if (r / '.runtime/computer-builds' / head_sha / 'fixture').is_file()
+                      if (r / '.runtime/computer-builds' / head_sha / 'build.json').is_file()
+                      and (r / '.runtime/computer-builds' / head_sha / 'fixture').is_file()
                       and (r / '.runtime/computer-builds' / head_sha / 'bridge.dylib').is_file()), None)
     if build_dir is None or resources is None:
         pytest.skip(f'no compiled macOS SDL build for exact HEAD {head_sha[:8]} or prepared Cataclysm.app resources')
+    build_meta = json.loads((build_dir / 'build.json').read_bytes())
+    assert build_meta['schema'] == 'computer-build/1'
+    assert build_meta['source_commit'] == head_sha and build_meta['source_dirty'] is False
+    assert file_sha256(build_dir / 'fixture') == build_meta['outputs']['fixture']
+    assert file_sha256(build_dir / 'bridge.dylib') == build_meta['outputs']['bridge.dylib']
 
     # Stage read-only copies of the exact-HEAD compiled fixture & bridge.dylib inside tmp_path for explicit-root preflight.
     staged = tmp_path / '.runtime/staged-build'
