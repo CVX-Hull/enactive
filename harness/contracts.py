@@ -1,0 +1,132 @@
+"""Current contract identifiers shared by producers and the spectator."""
+
+import argparse
+import json
+from pathlib import Path
+import sys
+
+SPECTATOR_VIEW = 'spectator-view/8'
+COMPUTER_STATUS = 'computer-status/3'
+COMPUTER_SOURCE = 'computer-source/1'
+COMPUTER_PAUSE = 'computer-pause/1'
+COMPUTER_REQUEST = 'computer-request/4'
+COMPUTER_OPERATION = 'computer-operation/2'
+COMPUTER_START = 'computer-start/2'
+COMPUTER_READY = 'computer-ready/2'
+COMPUTER_SESSION = 'computer-session/2'
+COMPUTER_WIRE = 'computer-wire/1'
+COMPUTER_TARGET = 'computer-target/2'
+COMPUTER_RECEIPT = 'computer-receipt/2'
+CAMPAIGN_RUN = 'campaign-run/17'
+PLAYER_DRIVER = 'player-driver/9'
+CAMPAIGN_RECEIPT = 'campaign-receipt/9'
+PLAYER_HOST = 'player-host/15'
+PLAYER_HOST_INPUTS = 'player-host-inputs/7'
+DELIVERED_KNOWLEDGE = 'delivered-knowledge/6'
+PLAYER_KNOWLEDGE = 'player-knowledge/5'
+PLAYER_SOURCE_READ = 'player-source-read/2'
+PLAYER_JOURNAL = 'player-journal/2'
+PLAYER_WORKING_STATE = 'player-working-state/1'
+PLAYER_HINT = 'player-hint/1'
+PLAYER_SERVICE_RESULT = 'player-service-result/2'
+CURATOR_RUNNER_STATUS = 'curator-runner-status/3'
+CURATOR_RUNNER_POLL = 'curator-runner-poll/2'
+CURATOR_RUNNER_VERSION = 'curator-runner-version/2'
+CURATOR_RUNNER_EXAMINED = 'curator-runner-examined/2'
+CURATOR_RUNNER_STOPPED = 'curator-runner-stopped/1'
+CURATOR_GATE = 'curator-gate/3'
+CURATOR_COVERAGE = 'curator-coverage/2'
+SLEEP_CONSOLIDATION = 'sleep-consolidation/2'
+SLEEP_PINNED_INPUTS = 'sleep-pinned-inputs/1'
+CONTAINER_INDEX = 'container-index/1'
+CONTAINER_MANIFEST = 'container-manifest/1'
+SEALED_PROBE_EPISODES = 'sealed-probe-episodes/1'
+SEALED_PROBE_SOURCE = 'probe-episodes/1'  # Source schema of decoded sealed episodes.
+LIVE_PROBE_EPISODES = 'probe-episodes/2'
+
+CONTRACTS: dict[str, str] = dict(
+    SPECTATOR_VIEW=SPECTATOR_VIEW,
+    COMPUTER_STATUS=COMPUTER_STATUS,
+    COMPUTER_SOURCE=COMPUTER_SOURCE,
+    COMPUTER_PAUSE=COMPUTER_PAUSE,
+    COMPUTER_REQUEST=COMPUTER_REQUEST,
+    COMPUTER_OPERATION=COMPUTER_OPERATION,
+    COMPUTER_START=COMPUTER_START,
+    COMPUTER_READY=COMPUTER_READY,
+    COMPUTER_SESSION=COMPUTER_SESSION,
+    COMPUTER_WIRE=COMPUTER_WIRE,
+    COMPUTER_TARGET=COMPUTER_TARGET,
+    COMPUTER_RECEIPT=COMPUTER_RECEIPT,
+    CAMPAIGN_RUN=CAMPAIGN_RUN,
+    PLAYER_DRIVER=PLAYER_DRIVER,
+    CAMPAIGN_RECEIPT=CAMPAIGN_RECEIPT,
+    PLAYER_HOST=PLAYER_HOST,
+    PLAYER_HOST_INPUTS=PLAYER_HOST_INPUTS,
+    DELIVERED_KNOWLEDGE=DELIVERED_KNOWLEDGE,
+    PLAYER_KNOWLEDGE=PLAYER_KNOWLEDGE,
+    PLAYER_SOURCE_READ=PLAYER_SOURCE_READ,
+    PLAYER_JOURNAL=PLAYER_JOURNAL,
+    PLAYER_WORKING_STATE=PLAYER_WORKING_STATE,
+    PLAYER_HINT=PLAYER_HINT,
+    PLAYER_SERVICE_RESULT=PLAYER_SERVICE_RESULT,
+    CURATOR_RUNNER_STATUS=CURATOR_RUNNER_STATUS,
+    CURATOR_RUNNER_POLL=CURATOR_RUNNER_POLL,
+    CURATOR_RUNNER_VERSION=CURATOR_RUNNER_VERSION,
+    CURATOR_RUNNER_EXAMINED=CURATOR_RUNNER_EXAMINED,
+    CURATOR_RUNNER_STOPPED=CURATOR_RUNNER_STOPPED,
+    CURATOR_GATE=CURATOR_GATE,
+    CURATOR_COVERAGE=CURATOR_COVERAGE,
+    SLEEP_CONSOLIDATION=SLEEP_CONSOLIDATION,
+    SLEEP_PINNED_INPUTS=SLEEP_PINNED_INPUTS,
+    CONTAINER_INDEX=CONTAINER_INDEX,
+    CONTAINER_MANIFEST=CONTAINER_MANIFEST,
+    SEALED_PROBE_EPISODES=SEALED_PROBE_EPISODES,
+    SEALED_PROBE_SOURCE=SEALED_PROBE_SOURCE,
+    LIVE_PROBE_EPISODES=LIVE_PROBE_EPISODES,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+GENERATED_PATH = Path('web/app/contracts.js')
+HEADER = '// Generated from harness/contracts.py — run: python -m harness.contracts --write'
+
+
+def render_js() -> bytes:
+    mapping = json.dumps(CONTRACTS, indent=2)
+    exports = '\n'.join(f'export const {name} = CONTRACTS.{name};' for name in CONTRACTS)
+    return f'{HEADER}\nexport const CONTRACTS = Object.freeze({mapping});\n\n{exports}\n'.encode('utf-8')
+
+
+def check_generated(root: Path = ROOT) -> str | None:
+    expected = render_js()
+    path = root / GENERATED_PATH
+    remedy = 'Run: python -m harness.contracts --write'
+    try:
+        actual = path.read_bytes()
+    except FileNotFoundError:
+        return f'{GENERATED_PATH} is missing. {remedy}'
+    if actual == expected:
+        return None
+    actual_lines = actual.decode('utf-8', errors='replace').splitlines(keepends=True)
+    expected_lines = expected.decode('utf-8').splitlines(keepends=True)
+    for number, (old, new) in enumerate(zip(actual_lines, expected_lines), start=1):
+        if old != new:
+            return f'{GENERATED_PATH}:{number} differs from harness/contracts.py. {remedy}\n- {old!r}\n+ {new!r}'
+    return f'{GENERATED_PATH} has {len(actual_lines)} lines, expected {len(expected_lines)}. {remedy}'
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--write', action='store_true', help='regenerate the JavaScript module')
+    mode.add_argument('--check', action='store_true', help='check that the generated module is current')
+    args = parser.parse_args()
+    if args.write:
+        (ROOT / GENERATED_PATH).write_bytes(render_js())
+    elif error := check_generated():
+        print(error, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

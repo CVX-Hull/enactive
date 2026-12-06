@@ -8,7 +8,7 @@ from pathlib import Path
 
 from jsonschema import Draft202012Validator
 
-SCHEMA = 'player-working-state/1'
+from harness.contracts import PLAYER_WORKING_STATE as SCHEMA
 MAX_BYTES = 32_768
 AUTHORED_BYTES = 32_000
 TERMINAL = ('done', 'dropped')

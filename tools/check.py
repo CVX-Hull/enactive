@@ -7,6 +7,7 @@ from html.parser import HTMLParser
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -22,6 +23,7 @@ REQUIRED_DOCS = ("README.md", "AGENTS.md", "NOTICE.md", "CONTRIBUTING.md", "SECU
                  "docs/environment.md", "docs/research.md", "docs/setup.md")
 if __package__ in (None, ""):
     sys.path.insert(0, str(ROOT))
+from harness.contracts import CONTRACTS, GENERATED_PATH, check_generated
 from tools.ci import ADAPTER_TESTS, BROWSER_SUITES, COMPONENT_TESTS, LANES, PROFILE_LANES
 
 
@@ -458,9 +460,49 @@ for (const path of process.argv.slice(1)) {
 """
 
 
+_BARE_CONTRACT_PY = re.compile(r"""(['"])([a-z]+(?:-[a-z]+)+/[0-9]+)\1""")
+_BARE_CONTRACT_JS = re.compile(r"""(['"`])([a-z]+(?:-[a-z]+)+/[0-9]+)\1""")
+_REJECTION_COMMENT = re.compile(r"//\s*allow-bare-contract-literal\s*$")
+
+
+def _strip_js_comments(text: str) -> str:
+    """Replace JS comments with spaces while preserving line count and allow-marker comments."""
+    def _keep_newlines(match: re.Match[str]) -> str:
+        raw = match.group(0)
+        if _REJECTION_COMMENT.match(raw):
+            return raw
+        return re.sub(r"[^\n]", " ", raw)
+    return re.sub(r"/\*[\s\S]*?\*/|//[^\n]*", _keep_newlines, text)
+
+
+def check_contract_literals(root: Path) -> list[str]:
+    """Catch duplicated schema IDs at the live spectator boundary (R-TECH-DEBT)."""
+    browser_tests = set((root / 'tests').glob('*.cjs'))
+    files = {*browser_tests, *(root / 'web/app').glob('*.js'), *(root / 'harness/viewer').rglob('*.py')}
+    current = set(CONTRACTS.values())
+    errors = []
+    for path in sorted(files - {root / GENERATED_PATH}):
+        raw = path.read_text(encoding='utf-8')
+        text = raw if path.suffix == '.py' else _strip_js_comments(raw)
+        pattern = _BARE_CONTRACT_PY if path.suffix == '.py' else _BARE_CONTRACT_JS
+        for number, line in enumerate(text.splitlines(), start=1):
+            for match in pattern.finditer(line):
+                schema = match[2]
+                if path in browser_tests and schema not in current and _REJECTION_COMMENT.search(line, match.end()):
+                    continue
+                errors.append(f'{path.relative_to(root)}:{number}: bare contract literal {schema!r}. Import its current constant.')
+    return errors
+
+
 def _structural(*, evidence_full: bool, no_cache: bool) -> str:
     """Run the structural checks every profile runs; return the Node executable they found."""
     _document_parsers()  # a Python without the lockfile is told so before anything runs
+    if error := check_generated(ROOT):
+        raise ValueError(error)
+    if errors := check_contract_literals(ROOT):
+        raise ValueError("\n".join(errors))
+    if not _quiet:
+        print("Generated spectator contracts and schema literals: passed", flush=True)
     import_linter = Path(sys.executable).parent / "lint-imports"
     if not import_linter.is_file():
         raise ValueError(f"Import Linter is missing beside {sys.executable}; use the project .venv with requirements-dev.lock installed (see docs/setup.md)")

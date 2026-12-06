@@ -20,6 +20,7 @@ import time
 from typing import Callable
 from uuid import uuid4
 
+from harness.contracts import SLEEP_CONSOLIDATION as SCHEMA, SLEEP_PINNED_INPUTS
 from harness.curator import operational_notes as notes
 from harness.jsonio import canonical, strict_loads
 from harness.trace import snapshot
@@ -28,7 +29,6 @@ from harness.trace.stores import STORE_CLOSING_MARKER
 from tools import campaign_resume as boundary, lineage_head
 from tools.curator_host import sleep_gate, sleep_model, wake_metrics
 
-SCHEMA = 'sleep-consolidation/2'
 STATE_SCHEMA = 1
 HISTORY_LIMIT = 64
 PENDING_LIMIT = 16
@@ -115,7 +115,7 @@ def pinned_inputs(binding: Binding, root: Path = boundary.ROOT) -> str:
         if path != path.resolve(strict=True) or not path.is_file():
             raise ValueError(f'{name}: frozen Sleep input is not a canonical regular file')
         files[name] = hashlib.sha256(path.read_bytes()).hexdigest()
-    return _digest(dict(schema='sleep-pinned-inputs/1', session=binding.session, claim_id=binding.claim_id,
+    return _digest(dict(schema=SLEEP_PINNED_INPUTS, session=binding.session, claim_id=binding.claim_id,
                         manifest_sha256=binding.manifest_sha256,
                         parent_checkpoint_sha256=binding.parent_checkpoint_sha256, files=files))
 

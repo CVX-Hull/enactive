@@ -19,6 +19,7 @@ import sys
 import threading
 import time
 
+from harness.contracts import COMPUTER_PAUSE, PLAYER_DRIVER
 from harness.computer.launch import close_group
 from harness.computer.protocol import read_json
 from harness.curator.proxy import Price
@@ -141,7 +142,7 @@ class PauseArbiter:
         if state == State.CLEAN_COMMITTED:
             return 409, dict(error='already-terminated')
         if state == State.PAUSE_WON and self._durable_pause.wait(PAUSE_REPLY_SECONDS):
-            return 200, dict(schema='computer-pause/1', session=self.session, stop=dict(stop_requested=True))
+            return 200, dict(schema=COMPUTER_PAUSE, session=self.session, stop=dict(stop_requested=True))
         return 503, dict(error='Pause disposition is not yet durable')
 
     def won(self) -> bool:
@@ -409,7 +410,7 @@ def _planned(receipt, child, directory):
     if file_sha256(driver_path) != driver_ref['sha256'] or file_sha256(save_path) != save['sha256']:
         return False
     driver = read_json(driver_path, 262144)
-    return (driver.get('schema') == 'player-driver/9' and driver.get('session') == receipt['session']
+    return (driver.get('schema') == PLAYER_DRIVER and driver.get('session') == receipt['session']
             and driver.get('outcome') == receipt['outcome'] and driver['actor_count'] == driver_ref['actor_count']
             and driver['settled_through'] == seal['settled_through'] and file_sha256(index) == driver['actor_index_sha256'])
 

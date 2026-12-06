@@ -19,6 +19,8 @@ from typing import Sequence
 
 import uvicorn
 
+from harness.contracts import SLEEP_CONSOLIDATION
+
 from .app import LOOPBACK_HOSTS, create_app
 from .curator import parse_sources
 from .frame import FrameSources, read_sealed_episodes
@@ -43,7 +45,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument('--curator-runner-status', type=Path, default=None, metavar='FILE',
                         help="the curator runner's status.json, read without a lock at each request")
     parser.add_argument('--sleep-consolidation', type=Path, default=None, metavar='FILE',
-                        help="one sleep-consolidation/2 summary, shown only for the run whose session its Wake segment belongs to")
+                        help=f"one {SLEEP_CONSOLIDATION} summary, shown only for the run whose session its Wake segment belongs to")
     parser.add_argument('--sealed-episodes', type=Path, default=None, metavar='FILE',
                         help='sealed probe episodes decoded by `python -m harness.historical.probes --out FILE`')
     arguments = parser.parse_args(argv)

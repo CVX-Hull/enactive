@@ -9,6 +9,12 @@ root_package = "harness"
 include_external_packages = true
 
 [[tool.importlinter.contracts]]
+name = "Shared contract identifiers are a pure leaf"
+type = "forbidden"
+source_modules = ["harness.contracts"]
+forbidden_modules = ["harness.*", "tools", "http", "urllib", "socket", "subprocess"]
+
+[[tool.importlinter.contracts]]
 name = "Computer authority remains independent of player semantics and adapters"
 type = "forbidden"
 source_modules = ["harness.computer"]

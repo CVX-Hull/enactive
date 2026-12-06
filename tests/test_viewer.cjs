@@ -5,6 +5,7 @@ const {test, before, after} = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const contracts = require('../web/app/contracts.js');
 const S = require('./fixtures/spectator/support.cjs');
 
 const ROUTES = ['#watch', '#memory', '#memory?version=v2', '#memory/articles', '#memory/facts', '#memory/usage?version=v0', '#curator', '#curator?csess=session-h-002-1',
@@ -373,14 +374,14 @@ test('a scrubbed frame shows the Board recorded at or before it, and a frame bef
       }
       if (pathname.endsWith('/working-state')) {
         return req.respond({status: 200, contentType: 'application/json', body: JSON.stringify({
-          schema: 'spectator-view/8', available: true, snapshots_omitted: 1, intermediate_commits_without_bytes: 0,
+          schema: contracts.SPECTATOR_VIEW, available: true, snapshots_omitted: 1, intermediate_commits_without_bytes: 0,
           snapshots: [
             {source: 'commit', actor: actor2, actor_index: 2, sealed_at: 'cut', wall_time: 1793941100,
-              schema: 'player-working-state/1', version: 3, cut_count: 2, situation: 'Earlier non-conflicting Board.',
+              schema: contracts.PLAYER_WORKING_STATE, version: 3, cut_count: 2, situation: 'Earlier non-conflicting Board.',
               nodes: [], tombstones: [], working_state_sha256: priorSha, diff_from_previous: null,
               commit: {version: 3, cause: 'cut', digest: priorSha, verification: 'verified', wall_time: 1793941100}},
             {source: 'commit', actor: actor2, actor_index: 2, sealed_at: 'cut', wall_time: 1793941480,
-              schema: 'player-working-state/1', version: 4, cut_count: 3, situation: 'Conflicting v4 digest.',
+              schema: contracts.PLAYER_WORKING_STATE, version: 4, cut_count: 3, situation: 'Conflicting v4 digest.',
               nodes: [], tombstones: [], working_state_sha256: conflictSha, diff_from_previous: null,
               commit: {version: 4, cause: 'cut', digest: conflictSha, verification: 'verified', wall_time: 1793941480}},
           ],
@@ -441,11 +442,11 @@ test('a scrubbed frame shows the Board recorded at or before it, and a frame bef
     conflictOnlyPage.on('request', req => {
       if (new URL(req.url()).pathname.endsWith('/working-state')) {
         return req.respond({status: 200, contentType: 'application/json', body: JSON.stringify({
-          schema: 'spectator-view/8', available: true, snapshots_omitted: 0,
+          schema: contracts.SPECTATOR_VIEW, available: true, snapshots_omitted: 0,
           intermediate_commits_without_bytes: 1,
           snapshots: [
             {source: 'commit', actor: actor2, actor_index: 2, sealed_at: 'cut', wall_time: 1793941480,
-              schema: 'player-working-state/1', version: 4, cut_count: 3, situation: 'Conflicting v4 digest.',
+              schema: contracts.PLAYER_WORKING_STATE, version: 4, cut_count: 3, situation: 'Conflicting v4 digest.',
               nodes: [], tombstones: [], working_state_sha256: conflictSha, diff_from_previous: null,
               commit: {version: 4, cause: 'cut', digest: conflictSha, verification: 'verified', wall_time: 1793941480}},
           ],
@@ -481,7 +482,7 @@ test('a scrubbed frame shows the Board recorded at or before it, and a frame bef
     zeroSnapshotsPage.on('request', req => {
       if (new URL(req.url()).pathname.endsWith('/working-state')) {
         return req.respond({status: 200, contentType: 'application/json', body: JSON.stringify({
-          schema: 'spectator-view/8', available: true, snapshots_omitted: 0,
+          schema: contracts.SPECTATOR_VIEW, available: true, snapshots_omitted: 0,
           intermediate_commits_without_bytes: 1, snapshots: [],
           commits: {total: 1, shown: 0, omitted: 0, statuses: [
             {actor: actor2, actor_index: 2, version: 4, cause: 'cut', working_state_sha256: 'c'.repeat(64), wall_time: null, status: 'absent', included: false},
@@ -517,7 +518,7 @@ test('a scrubbed frame reads the Board from an earlier page when the newest page
   const page = await openPage(`${fx.url}#watch`);
   const earlier = [];
   try {
-    const board = (fields) => ({schema: 'player-working-state/1', cut_count: 0, nodes: [], tombstones: [], diff_from_previous: null,
+    const board = (fields) => ({schema: contracts.PLAYER_WORKING_STATE, cut_count: 0, nodes: [], tombstones: [], diff_from_previous: null,
       sealed_at: null, commit: null, ...fields});
     await page.setRequestInterception(true);
     page.on('request', req => {
@@ -533,7 +534,7 @@ test('a scrubbed frame reads the Board from an earlier page when the newest page
           situation: 'Earlier actor Board.', working_state_sha256: sha,
           commit: {version: 2, cause: 'cut', digest: sha, verification: 'verified', wall_time: 1}})];
       return req.respond({status: 200, contentType: 'application/json', body: JSON.stringify({
-        schema: 'spectator-view/8', available: true, snapshots, snapshots_omitted: 0, intermediate_commits_without_bytes: 0,
+        schema: contracts.SPECTATOR_VIEW, available: true, snapshots, snapshots_omitted: 0, intermediate_commits_without_bytes: 0,
         actors: before === null ? {total: 3, shown: 1, omitted: 2, previous: 2, next: null} : {total: 3, shown: 1, omitted: 0, previous: null, next: 1},
         commits: {total: before === null ? 0 : 2, shown: before === null ? 0 : 1, omitted: 0, statuses: [], statuses_omitted: 0,
           previous: null, next: null}})});
@@ -715,6 +716,7 @@ test('Memory: articles, facts, citations and a frame that opens Watch', {timeout
   try {
     await S.ready(page);
     await S.until(page, () => document.querySelector('#versions [aria-current="true"] b')?.textContent === 'v2' && document.querySelector('[data-reading]'));
+    assert.ok((await text(page, '.browser > header .note')).includes(`${contracts.DELIVERED_KNOWLEDGE} · current records`));
     assert.equal(await page.$eval('#kb-view-articles', b => b.getAttribute('aria-pressed')), 'true', 'a version with articles opens on them');
     assert.match(await flat(page, '#delivery-diff'), /LIVE DELTA v2 delivered after v1 Jump to step #60 1 corrections · 2 state changes · 3 added facts · 4 article changes/i);
     assert.equal((await flat(page, '#delivery-diff')).match(/4 article changes/g).length, 1);
@@ -1281,7 +1283,7 @@ test('Run picker shows lineage IDs and scrolled navigation, lineage and step det
   } finally { await page.close(); }
 });
 
-test('campaign-run/17 lineage runs without admission or arm stay distinct in the run picker', {timeout: 45000}, async () => {
+test('Lineage runs without admission or arm stay distinct in the run picker', {timeout: 45000}, async () => {
   const page = await openPage(`${fx.url}#watch`);
   try {
     await S.ready(page);
@@ -1303,7 +1305,7 @@ test('campaign-run/17 lineage runs without admission or arm stay distinct in the
     await S.ready(page);
     const sessions = Object.keys(renames);
     const texts = await page.$$eval('#runpick option', (options, ids) => ids.map(id => options.find(o => o.value === id)?.text), sessions);
-    assert.ok(texts.every(Boolean), `every campaign-run/17 run appears in #runpick: ${JSON.stringify(texts)}`);
+    assert.ok(texts.every(Boolean), `every ${contracts.CAMPAIGN_RUN} run appears in #runpick: ${JSON.stringify(texts)}`);
     assert.equal(new Set(texts).size, texts.length, `distinct labels even with shared >12-char prefix: ${JSON.stringify(texts)}`);
     for (const text of texts) assert.doesNotMatch(text, /no arm/);
     assert.ok(texts[0].startsWith('continuous-1170-run-one'), texts[0]);
@@ -1473,7 +1475,7 @@ test('recorded reader refreshes actors and public reports while staying on the p
       let body;
       if (!url.searchParams.get('actor')) {
         emptySeen ||= phase === 0;
-        body = {schema: 'spectator-view/8', actors: phase ? fixture.actors : [], actors_omitted: 0, actor: null, request_id: null};
+        body = {schema: contracts.SPECTATOR_VIEW, actors: phase ? fixture.actors : [], actors_omitted: 0, actor: null, request_id: null};
       } else {
         body = structuredClone(fixture);
         if (phase === 2) { body.hints[0].text = 'A later public hint'; body.requests.push('request-2'); }
@@ -1507,7 +1509,7 @@ test('All runs Archive opens configured draft manifests and gate results with th
   const gate = {index: 0, operation_id: 'b'.repeat(32), operation: 'submission', status: 'published', base_version: 'v1',
     restored_from: null, version: 'v2', submission: markup, session: 'session-3', from_drafts: [archived.id],
     from_drafts_omitted: 1, diagnostics: []};
-  const schema = 'spectator-view/8';
+  const schema = contracts.SPECTATOR_VIEW;
   const sources = {schema, items: [{label: 'fixture'}], total: 1, next: null, limit: 500};
   let digest = 'a'.repeat(64);
   const pages = [];
@@ -1608,8 +1610,8 @@ test('curator results select and show escaped recorded detail on a phone', {time
     await page.setRequestInterception(true);
     page.on('request', request => {
       const url = new URL(request.url());
-      const body = url.pathname.endsWith('/curator-sources/result-sources') ? {schema: 'spectator-view/8', items: [{label: 'fixture'}], total: 1, next: null, limit: 500}
-        : url.pathname.endsWith('/curator-sources/results') ? {schema: 'spectator-view/8', source: 'fixture', source_status: 'available', snapshot: {sha256: digest, bytes: 123}, items: [row], total: 1, next: null, limit: 25} : null;
+      const body = url.pathname.endsWith('/curator-sources/result-sources') ? {schema: contracts.SPECTATOR_VIEW, items: [{label: 'fixture'}], total: 1, next: null, limit: 500}
+        : url.pathname.endsWith('/curator-sources/results') ? {schema: contracts.SPECTATOR_VIEW, source: 'fixture', source_status: 'available', snapshot: {sha256: digest, bytes: 123}, items: [row], total: 1, next: null, limit: 25} : null;
       if (body) request.respond({status: 200, contentType: 'application/json', body: JSON.stringify(body)});
       else request.continue();
     });
@@ -1635,7 +1637,7 @@ test('curator results select and show escaped recorded detail on a phone', {time
 test('curator runner status shows a present, a missing and a partly written file as such', {timeout: 60000}, async () => {
   const page = await openPage(`${fx.url}#watch`, {width: 390, height: 900, mobile: true});
   const op = seq => ({actor_id: 'actor-a', op_seq: seq, operation: `op-${seq}`});
-  const status = {session: 'run', state: 'polling', updated_wall: 1700000002, status_schema: 'curator-runner-status/3',
+  const status = {session: 'run', state: 'polling', updated_wall: 1700000002, status_schema: contracts.CURATOR_RUNNER_STATUS,
     covered_prefix: {settled_through: 30, end: op(25), restore: {seq: 3, wall: 1700000001, target_version: 3}},
     examined_ops: 25, unconfirmed_ops: 'unknown', unexamined_ops: 5, latest_version: 3, publication_count: 3, baseline_published: false,
     drain: {state: 'draining', target_settled_through: 30, target_last_operation: op(30), deadline_wall: 1700000100, examined_ops: 25, confirmed_covered_ops: 20},
@@ -1702,14 +1704,14 @@ test('curator paging and refresh keep empty, changed and failed sources distinct
       let body, status = 200;
       if (url.pathname.endsWith('/curator-sources/result-sources')) {
         const later = url.searchParams.get('after') === '500';
-        body = {schema: 'spectator-view/8', items: (later ? ['last'] : labels).map(label => ({label})), total: 501, next: later ? null : 500, limit: 500};
+        body = {schema: contracts.SPECTATOR_VIEW, items: (later ? ['last'] : labels).map(label => ({label})), total: 501, next: later ? null : 500, limit: 500};
       } else if (url.pathname.endsWith('/curator-sources/results')) {
         const source = url.searchParams.get('source'), old = url.searchParams.get('snapshot');
         if (source === 'failed' && fail) { failedRequests++; status = 503; body = {viewer: 'unavailable'}; }
-        else if (old && old !== digest) { status = 409; body = {schema: 'spectator-view/8', error: 'source_changed'}; }
+        else if (old && old !== digest) { status = 409; body = {schema: contracts.SPECTATOR_VIEW, error: 'source_changed'}; }
         else {
           const state = ['empty', 'missing', 'malformed'].includes(source) ? source : 'available';
-          body = {schema: 'spectator-view/8', source, source_status: state, snapshot: ['missing'].includes(source) ? null : {sha256: digest, bytes: 123},
+          body = {schema: contracts.SPECTATOR_VIEW, source, source_status: state, snapshot: ['missing'].includes(source) ? null : {sha256: digest, bytes: 123},
             items: state === 'available' ? [row] : [], total: state === 'available' ? 1 : 0, next: null, limit: 25};
         }
       }
@@ -1772,10 +1774,10 @@ test('curator session selects a receipt and resets detail when its snapshot chan
     await page.setRequestInterception(true);
     page.on('request', request => {
       const url = new URL(request.url());
-      if (url.pathname.endsWith('/curator-sources/session-sources')) return request.respond({status: 200, contentType: 'application/json', body: JSON.stringify({schema: 'spectator-view/8', items: [{label: 'receipt'}], total: 1, next: null, limit: 500})});
+      if (url.pathname.endsWith('/curator-sources/session-sources')) return request.respond({status: 200, contentType: 'application/json', body: JSON.stringify({schema: contracts.SPECTATOR_VIEW, items: [{label: 'receipt'}], total: 1, next: null, limit: 500})});
       if (url.pathname.endsWith('/curator-sources/session')) {
-        if (changed && url.searchParams.has('snapshot')) return request.respond({status: 409, contentType: 'application/json', body: JSON.stringify({schema: 'spectator-view/8', error: 'source_changed'})});
-        return request.respond({status: 200, contentType: 'application/json', body: JSON.stringify({schema: 'spectator-view/8', source: 'receipt', source_status: 'available', snapshot: {sha256: digest, bytes: 20}, header: {id: 's1', inputs: {session_kind: 'admission'}, pinned: {}, budgets: {cap_usd: '2'}, lifecycle: {state: 'sealed'}, resources: {}, published_after: 'v1'}, drafts: null, items: [row], total: 1, next: null, limit: 25})});
+        if (changed && url.searchParams.has('snapshot')) return request.respond({status: 409, contentType: 'application/json', body: JSON.stringify({schema: contracts.SPECTATOR_VIEW, error: 'source_changed'})});
+        return request.respond({status: 200, contentType: 'application/json', body: JSON.stringify({schema: contracts.SPECTATOR_VIEW, source: 'receipt', source_status: 'available', snapshot: {sha256: digest, bytes: 20}, header: {id: 's1', inputs: {session_kind: 'admission'}, pinned: {}, budgets: {cap_usd: '2'}, lifecycle: {state: 'sealed'}, resources: {}, published_after: 'v1'}, drafts: null, items: [row], total: 1, next: null, limit: 25})});
       }
       request.continue();
     });
@@ -1877,7 +1879,7 @@ test('A poll that starts while a jump is pending never joins its tail page to th
       if (holdTail && !q.get('before') && first > 3000) await holdTail;          // a poll's tail read from the old window
       const items = [];
       for (let seq = first; seq <= last; seq++) items.push(step(seq));
-      return request.respond({status: 200, contentType: 'application/json', body: JSON.stringify({schema: 'spectator-view/8', items, limit,
+      return request.respond({status: 200, contentType: 'application/json', body: JSON.stringify({schema: contracts.SPECTATOR_VIEW, items, limit,
         next: last < total && items.length ? last : null, previous: first > 1 && items.length ? first : null,
         first_seq: 1, last_seq: total, total, amended_through: 0})});
     });
@@ -1919,7 +1921,7 @@ test('Watch holds a bounded step window of a long run, pages across its edges, a
       const url = new URL(request.url());
       if (!url.pathname.startsWith(`/api/view/run/${session}/`)) return request.continue();
       const tail = url.pathname.slice(`/api/view/run/${session}/`.length), q = url.searchParams;
-      const reply = body => request.respond({status: 200, contentType: 'application/json', body: JSON.stringify({schema: 'spectator-view/8', ...body})});
+      const reply = body => request.respond({status: 200, contentType: 'application/json', body: JSON.stringify({schema: contracts.SPECTATOR_VIEW, ...body})});
       if (tail === 'summary') {
         const body = await (await fetch(request.url())).json();
         return request.respond({status: 200, contentType: 'application/json', body: JSON.stringify({...body, latest_step_seq: total, started_wall: 1793940001})});
@@ -2016,7 +2018,7 @@ for (const finalized of [false, true]) test(finalized
       const url = new URL(request.url());
       if (!url.pathname.startsWith(`/api/view/run/${session}/`)) return request.continue();
       const tail = url.pathname.slice(`/api/view/run/${session}/`.length), q = url.searchParams;
-      const reply = body => request.respond({status: 200, contentType: 'application/json', body: JSON.stringify({schema: 'spectator-view/8', ...body})});
+      const reply = body => request.respond({status: 200, contentType: 'application/json', body: JSON.stringify({schema: contracts.SPECTATOR_VIEW, ...body})});
       if (tail === 'summary') {
         const body = await (await fetch(request.url())).json();
         return request.respond({status: 200, contentType: 'application/json', body: JSON.stringify({...body, latest_step_seq: total, started_wall: 1793940001})});

@@ -8,12 +8,11 @@ import math
 from pathlib import Path
 import re
 
+from harness.contracts import CURATOR_COVERAGE, DELIVERED_KNOWLEDGE as SCHEMA, PLAYER_KNOWLEDGE as RESULT
 from harness.watch_terminal import MAX_SAFE_INT, validate_sighting_order
 
 from .contracts import PlayerError
 
-SCHEMA = 'delivered-knowledge/6'
-RESULT = 'player-knowledge/5'
 SNIPPET_LIMIT = 240
 HIT_CITED_BY_LIMIT = 3
 STATUS_MARKERS = ('contested', 'unverified_branch', 'needs_review')
@@ -146,7 +145,7 @@ def _distinct(value: object, allowed=None, *, nonempty: bool = False) -> bool:
 
 def _coverage(value: object) -> bool:
     return value is None or (
-        isinstance(value, dict) and set(value) == COVERAGE_FIELDS and value['schema'] == 'curator-coverage/2'
+        isinstance(value, dict) and set(value) == COVERAGE_FIELDS and value['schema'] == CURATOR_COVERAGE
         and _matches(ALIAS, value['session']) and (value['actor'] is None or _nonblank(value['actor']))
         and (value['last_step'] is None or _safe_nonneg_int(value['last_step'])))
 

@@ -8,14 +8,20 @@ import math
 from pathlib import Path
 import re
 
+from harness.contracts import (
+    COMPUTER_OPERATION as OPERATION_SCHEMA,
+    COMPUTER_READY as READY_SCHEMA,
+    COMPUTER_RECEIPT,
+    COMPUTER_REQUEST as SCHEMA,
+    COMPUTER_SESSION as SESSION_SCHEMA,
+    COMPUTER_SOURCE,
+    COMPUTER_START as START_SCHEMA,
+    COMPUTER_STATUS as STATUS_SCHEMA,
+    COMPUTER_TARGET,
+    COMPUTER_WIRE as WIRE_SCHEMA,
+)
 from harness.jsonio import canonical, strict_loads
 
-SCHEMA = "computer-request/4"
-OPERATION_SCHEMA = "computer-operation/2"
-START_SCHEMA = "computer-start/2"
-READY_SCHEMA = "computer-ready/2"
-STATUS_SCHEMA = "computer-status/3"
-SESSION_SCHEMA = "computer-session/2"
 DEFAULT_STORAGE_POLICY = dict(floor_bytes=512 * 1024 * 1024, finish_bytes=1024 * 1024 * 1024,
                               recent_frame_seconds=300, pin_all_frames=False)
 # A request's first command event must be emitted within START_SECONDS. Once one
@@ -24,7 +30,6 @@ DEFAULT_STORAGE_POLICY = dict(floor_bytes=512 * 1024 * 1024, finish_bytes=1024 *
 # stops emitting before the custodian stops collecting (#396).
 START_SECONDS = 5.
 COLLECTION_MARGIN_SECONDS = .25
-WIRE_SCHEMA = "computer-wire/1"
 MAX_HEADER_BYTES = 65536
 MAX_FRAME_BYTES = 64 * 1024 * 1024
 GEOMETRY_KEYS = {"width", "height", "window_width", "window_height", "viewport"}
@@ -147,7 +152,7 @@ def frame(value: object) -> dict[str, Any]:
 
 def state(value: object, *, session: str, pid: int) -> dict[str, Any]:
     closed(value, {"schema", "session", "pid", "window_id", "paused", "takeover_generation", "latest_frame", "error"})
-    if value["schema"] != "computer-target/2" or value["session"] != session or value["pid"] != pid:
+    if value["schema"] != COMPUTER_TARGET or value["session"] != session or value["pid"] != pid:
         raise ControlError("Target/session identity differs")
     integer(value["window_id"], 0, 2**32 - 1)
     integer(value["takeover_generation"], 0, 2**53 - 1)
@@ -160,7 +165,7 @@ def state(value: object, *, session: str, pid: int) -> dict[str, Any]:
 
 def receipt(value: object, *, identity: str, session: str) -> dict[str, Any]:
     closed(value, {"schema", "id", "session", "disposition", "emitted_events", "reason", "frame"})
-    if value["schema"] != "computer-receipt/2" or value["id"] != identity or value["session"] != session:
+    if value["schema"] != COMPUTER_RECEIPT or value["id"] != identity or value["session"] != session:
         raise ControlError("Receipt identity differs")
     if value["disposition"] not in ("delivered", "rejected", "partial", "unknown"):
         raise ControlError("Invalid delivery disposition")
@@ -243,7 +248,7 @@ SOURCE_KEYS = {'schema', 'source_id', 'session', 'capture_id', 'sha256', 'media_
 def source(value: object) -> dict[str, Any]:
     """Immutable captured-image provenance, never game truth or custody."""
     closed(value, SOURCE_KEYS)
-    if (value['schema'] != 'computer-source/1' or not isinstance(value['session'], str)
+    if (value['schema'] != COMPUTER_SOURCE or not isinstance(value['session'], str)
             or re.fullmatch('[0-9a-f]{32}', value['session']) is None):
         raise ControlError('Unsupported source contract')
     integer(value['capture_id'], 1, 2**53 - 1)

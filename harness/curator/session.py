@@ -26,6 +26,7 @@ import stat
 import time
 import uuid
 
+from harness.contracts import CONTAINER_MANIFEST
 from harness.trace.projection import project
 from harness.trace.sidecar import validate
 
@@ -297,7 +298,7 @@ def _stage_workbench(workspace: Path) -> None:
     (curator / '__init__.py').write_text('')
     for name in ('check.py', 'validate.py', 'hygiene.py', 'search.py', 'temporal.py'):
         shutil.copyfile(Path(__file__).with_name(name), curator / name)
-    for name in ('jsonio.py', 'watch_terminal.py', 'finish_up.py'):  # `check` validates sighting order with the shared module
+    for name in ('contracts.py', 'jsonio.py', 'watch_terminal.py', 'finish_up.py'):  # `check` validates sighting order with the shared module
         shutil.copyfile(Path(__file__).resolve().parents[1] / name, harness / name)
     schemas = workbench / 'schemas'
     schemas.mkdir()
@@ -436,7 +437,7 @@ def _run(repo: Repository, trace_sessions: list[Path], config: SessionConfig, pr
         _stage_workbench(workspace)
         dependencies = dependency_roots()
         manifest = dict(
-            schema='container-manifest/1', id=session_id, kind='curator-session', owner_role='curator',
+            schema=CONTAINER_MANIFEST, id=session_id, kind='curator-session', owner_role='curator',
             inputs=dict(session_kind=session_kind, trace_sessions=[p.name for p in trace_sessions], window_frames=len(window_frames), window=window.record(), coverage=coverage,
                         drafts=[d['id'] for d in open_drafts]),
             pinned=dict(knowledge_version=version, trace_manifest_sha256=_sha(workspace/'trace'/'manifest.json'),
@@ -582,7 +583,7 @@ def _close_out(repo, session_id, record_dir, workspace, manifest, result, errors
         errors.append(f'close-out: published version: {_error(exc)}')
     aborted = aborted or bool(errors)
     if manifest is None:
-        manifest = dict(schema='container-manifest/1', id=session_id, kind='curator-session', owner_role='curator',
+        manifest = dict(schema=CONTAINER_MANIFEST, id=session_id, kind='curator-session', owner_role='curator',
                         inputs={}, pinned={}, budgets={}, lifecycle=dict(state='aborted'), provenance={},
                         retention=dict(policy='session record kept; workspace deleted'))
     stopped_label = ('provider-error' if provider_error

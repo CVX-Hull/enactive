@@ -12,6 +12,7 @@ import re
 import time
 import uuid
 
+from harness.contracts import CURATOR_COVERAGE as COVERAGE, CURATOR_GATE as VERDICT
 from harness.jsonio import strict_loads
 from harness.watch_terminal import MAX_SAFE_INT
 
@@ -19,8 +20,6 @@ from . import check, temporal
 from .check import DRAFT_ID, FACT as FACT, SUBMISSION as SUBMISSION, VERSION as _VERSION, current as current
 from .knowledge import SCHEMA, KnowledgeError, Repository, _git, _knowledge_metadata
 
-VERDICT = 'curator-gate/3'
-COVERAGE = 'curator-coverage/2'
 _COVERAGE_KEYS = {'schema', 'session', 'actor', 'last_step'}
 
 _RESULT_KEYS = {'schema', 'operation', 'operation_id', 'status', 'base_version', 'restored_from',

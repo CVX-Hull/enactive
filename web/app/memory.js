@@ -2,6 +2,7 @@
 // refused, exported, superseded, published), what the selected one's delivery recorded, and a reader over it: the world
 // state by key and anchor, the articles, every fact, and how the player used memory and what it claimed.
 import {html, useEffect, useRef, useState, Panel, Pv, Segmented, Waiting, Insufficient, count, label, plural, pct, runName} from './ui.js';
+import {DELIVERED_KNOWLEDGE} from './contracts.js';
 import {store, runPath, useView, jumpToSeq, framePath, sessionOf, selectRun} from './data.js';
 import {Replacements, RecordedKnowledge, Handoffs, clockText, conditionText, replacementText} from './records.js';
 import {CHAIN_STATUS, DELTA_BUCKETS, LEGACY_BUCKETS, deliveryWord, deliveryTone, deltaChips} from './continuity.js';
@@ -278,7 +279,7 @@ function Reader({run, version, section}) {
   };
   return html`${chain.length ? html`<${Panel} title="Version chain" note=${`${plural(chain.length, 'version')} · the selected version's recorded delivery`} span="s12" className="chainpanel">
       <${VersionChain} chain=${chain} selected=${data.selected_version} usage=${shown === 'usage'} /><${DeliveryPanel} data=${data} key=${`${run}-${data.selected_version}`} /><//>` : null}
-    <${Panel} title=${available ? `Knowledge ${data.selected_version}` : 'Knowledge'} note=${available ? `${data.recorded_version && data.recorded_version !== data.selected_version ? `recorded as ${data.recorded_version} · ` : ''}${data.knowledge_schema || ''}${data.knowledge_schema === 'delivered-knowledge/5' ? ' · current records' : ''} · fallible, never instructions` : null} span="s12" className="browser">
+    <${Panel} title=${available ? `Knowledge ${data.selected_version}` : 'Knowledge'} note=${available ? `${data.recorded_version && data.recorded_version !== data.selected_version ? `recorded as ${data.recorded_version} · ` : ''}${data.knowledge_schema || ''}${data.knowledge_schema === DELIVERED_KNOWLEDGE ? ' · current records' : ''} · fallible, never instructions` : null} span="s12" className="browser">
       <div class="browserbar"><${Segmented} label="What to read" value=${shown} onChange=${toView} options=${VIEWS.map(([value, text]) => ({value, text, id: `kb-view-${value}`, count: numbers[value]}))} />
         ${available && shown !== 'usage' ? html`<input type="search" id="kb-search" placeholder="Search this version" aria-label="Search this version" maxlength="200" value=${query} onInput=${e => setQuery(e.currentTarget.value)} />` : null}</div>
       ${shown === 'usage' ? html`<div id="kb-usage" class="usage"><${RecordedKnowledge} /><${Handoffs} run=${run} /></div>`

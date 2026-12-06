@@ -5,9 +5,14 @@ from dataclasses import dataclass
 import json
 from pathlib import Path
 
+from harness.contracts import (
+    CONTAINER_INDEX as INDEX_SCHEMA,
+    SEALED_PROBE_EPISODES as SEALED_EPISODES_SCHEMA,
+    SEALED_PROBE_SOURCE as SEALED_SOURCE_SCHEMA,
+)
 from harness.evaluation.core.probes import ProbeError, _episode_rows, episodes as validate_episodes
 from harness.trace.snapshot import committed_source_state
-from harness.trace.sidecar import INDEX_SCHEMA, ManifestError, validate
+from harness.trace.sidecar import ManifestError, validate
 
 from .catalog import Catalog, RunInfo, ViewError
 from . import views
@@ -32,13 +37,6 @@ class FrameSources:
     sealed_episodes: tuple[dict, ...] = ()
 
 
-#: The derived inspection record `python -m harness.historical.probes --out FILE` writes: the tracked sealed
-#: `probe-episodes/1` documents, already decoded by the isolated historical reader to the structured
-#: `{run, actor, frame, text}` anchors the live `probe-episodes/2` route serves. The viewer never decodes `/1` itself.
-SEALED_EPISODES_SCHEMA = 'sealed-probe-episodes/1'
-SEALED_SOURCE_SCHEMA = 'probe-episodes/1'
-
-
 def _sealed_anchor(anchor, where):
     if (not isinstance(anchor, dict) or set(anchor) != {'run', 'actor', 'frame', 'text'}
             or not all(isinstance(anchor[key], str) and anchor[key] for key in ('run', 'actor'))
@@ -47,8 +45,11 @@ def _sealed_anchor(anchor, where):
 
 
 def read_sealed_episodes(path: Path) -> tuple[dict, ...]:
-    """The decoded sealed lineages of one `sealed-probe-episodes/1` file, each checked to the structured anchor shape;
-    any other file, version or shape is refused whole (a ValueError), never shown half-read."""
+    """Read the historical reader's export of decoded sealed lineages.
+
+    Each anchor has the same `{run, actor, frame, text}` shape as a live episode anchor.
+    Refuse the whole file with a ValueError if its schema or shape differs.
+    """
     from .curator import read_file
     state, _, data = read_file(path)
     if state != 'available':

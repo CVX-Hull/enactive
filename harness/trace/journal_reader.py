@@ -5,9 +5,10 @@ import json
 from pathlib import Path
 import sqlite3
 
+from harness.contracts import PLAYER_HINT, PLAYER_JOURNAL as SCHEMA
+
 from .stores import SealedStoreError, sealed
 
-SCHEMA = 'player-journal/2'
 HINT_FIELDS = ('schema', 'id', 'actor_id', 'created_wall', 'text', 'source_ids', 'intent', 'cites')
 
 
@@ -49,7 +50,7 @@ def read_connection(db: sqlite3.Connection, path: Path) -> dict:
     hints = []
     for hid, document in db.execute('SELECT id, document FROM hints ORDER BY rowid'):
         doc = _object(document, f'hint {hid}')
-        if doc.get('schema') != 'player-hint/1' or doc.get('id') != hid:
+        if doc.get('schema') != PLAYER_HINT or doc.get('id') != hid:
             raise StoreError(f'hint {hid}: unsupported schema or mismatched id')
         hints.append({key: doc[key] for key in HINT_FIELDS if key in doc})
     return dict(schema=SCHEMA, sources=sources, calls=calls, hints=hints)

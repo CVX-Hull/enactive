@@ -11,6 +11,7 @@ from urllib.request import Request, urlopen
 import uuid
 
 from .computer.protocol import OPERATION_SCHEMA, ControlError, canonical, closed, decode_json, read_json
+from .contracts import COMPUTER_SOURCE, PLAYER_SOURCE_READ
 
 from .watch_terminal import actor_id_ordinal, is_hex32
 
@@ -122,11 +123,11 @@ class PlayerClient:
             self._handoff(name,args,value)
             return value,None,False
         self._handoff(name,args,value)
-        if value.get('schema') == 'player-source-read/2':
+        if value.get('schema') == PLAYER_SOURCE_READ:
             if value.get('status') != 'available':
                 return value, None, False
             metadata = value.get('source')
-            if not isinstance(metadata, dict) or metadata.get('schema') != 'computer-source/1':
+            if not isinstance(metadata, dict) or metadata.get('schema') != COMPUTER_SOURCE:
                 raise ControlError('Unsupported player source metadata')
             try:
                 png = self._post('/api/player-source', {'source_id': metadata['source_id']}, image=True, maximum=IMAGE_LIMIT)
@@ -134,17 +135,17 @@ class PlayerClient:
                     reason = png.get('reason') if isinstance(png, dict) else None
                     if reason not in ('unknown-or-out-of-scope', 'missing', 'integrity-failed', 'image-limit', 'evicted'):
                         reason = 'missing'
-                    return dict(schema='player-source-read/2', status=reason if reason in ('evicted', 'missing') else 'unavailable',
+                    return dict(schema=PLAYER_SOURCE_READ, status=reason if reason in ('evicted', 'missing') else 'unavailable',
                                 source_id=value['source_id'], reason=reason, read_wall=value['read_wall']), None, False
                 if hashlib.sha256(png).hexdigest() != metadata['sha256']:
-                    return dict(schema='player-source-read/2', status='unavailable', source_id=value['source_id'],
+                    return dict(schema=PLAYER_SOURCE_READ, status='unavailable', source_id=value['source_id'],
                                 reason='integrity-failed', read_wall=value['read_wall']), None, False
             except ControlError as exc:
                 reason = 'image-limit' if 'byte capacity' in str(exc) else 'integrity-failed'
-                return dict(schema='player-source-read/2', status='unavailable', source_id=value['source_id'],
+                return dict(schema=PLAYER_SOURCE_READ, status='unavailable', source_id=value['source_id'],
                             reason=reason, read_wall=value['read_wall']), None, False
             except (OSError, ValueError):
-                return dict(schema='player-source-read/2', status='unavailable', source_id=value['source_id'],
+                return dict(schema=PLAYER_SOURCE_READ, status='unavailable', source_id=value['source_id'],
                             reason='missing', read_wall=value['read_wall']), None, False
             return value, png, False
         metadata=value.get('source')

@@ -5,6 +5,7 @@ const {test, before, after, beforeEach, afterEach} = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const {COMPUTER_SOURCE, COMPUTER_STATUS} = require('../web/app/contracts.js');
 const S = require('./fixtures/spectator/support.cjs');
 
 const SESSION = 'c6c09be0b7d43fba2839147651a4f6a5';
@@ -35,6 +36,9 @@ async function until(fn, arg, timeout = 8000) {
 
 test('the control strip shows the session, status freshness, source details and a decoded frame', async () => {
   await start();
+  const status = await (await fetch(`${fx.origin}/api/status`)).json();
+  assert.equal(status.schema, COMPUTER_STATUS);
+  assert.equal(status.latest_source.schema, COMPUTER_SOURCE);
   const facts = await page.evaluate(() => {
     const read = id => document.getElementById(id);
     const shell = read('frame').parentElement;
@@ -197,7 +201,9 @@ test('without the viewer page at all, the strip shows its frame in full, its sta
 
 test('the control strip reads only /api/status and /api/source; the viewer never feeds it', async () => {
   const source = fs.readFileSync(path.join(__dirname, '../web/app/control.js'), 'utf8');
-  assert.doesNotMatch(source, /api\/view|viewerGet|data\.js|^import /m);
+  assert.doesNotMatch(source, /api\/view|viewerGet|data\.js/m);
+  const imports = [...source.matchAll(/^import .* from ['"]([^'"]+)['"];/gm)].map(match => match[1]);
+  assert.deepEqual(imports, ['./contracts.js']);
   const fetches = [...source.matchAll(/(?:getJSON|fetch)\(\s*[`'"]([^`'"]+)/g)].map(m => m[1]);
   for (const target of fetches) assert.match(target, /^\/api\/(status|source\/|pause)/, `unexpected control-path fetch ${target}`);
   await start();
@@ -428,7 +434,7 @@ test('the page works under the gateway policy: CSP header present and nothing vi
   assert.equal(html.match(/<!-- live only -->/g).length, html.match(/<!-- end live only -->/g).length);
   // The gateway serves only the page, /app/* and /vendor/*.
   assert.equal((await fetch(`${fx.origin}/style.css`)).status, 404);
-  for (const asset of ['/app/app.css', '/app/main.js', '/app/control.js', '/vendor/echarts.js', '/vendor/preact.js']) {
+  for (const asset of ['/app/app.css', '/app/main.js', '/app/control.js', '/app/contracts.js', '/vendor/echarts.js', '/vendor/preact.js']) {
     assert.equal((await fetch(fx.origin + asset)).status, 200, asset);
   }
 });

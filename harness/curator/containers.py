@@ -19,6 +19,7 @@ import re
 import shutil
 import stat
 
+from harness.contracts import CONTAINER_MANIFEST
 from harness.trace.sidecar import validate
 
 STALE_AFTER = 3
@@ -212,7 +213,7 @@ class Drafts:
         """Replace a draft's files with the staged copy and mark it open (created or renewed)."""
         existing = (self.root/draft_id/'manifest.json').is_file()
         manifest = self._manifest(draft_id) if existing else dict(
-            schema='container-manifest/1', id=draft_id, kind='draft', owner_role='curator',
+            schema=CONTAINER_MANIFEST, id=draft_id, kind='draft', owner_role='curator',
             inputs=dict(created_by_session=session_id), pinned={}, budgets=dict(max_bytes=MAX_DRAFT_BYTES),
             lifecycle={}, provenance=dict(sessions=[]), retention=dict(
                 policy=f'stale after {STALE_AFTER} untouched sessions, abandoned after {ABANDON_AFTER} more'))

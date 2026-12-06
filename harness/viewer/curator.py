@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import stat
 
+from harness.contracts import CURATOR_COVERAGE, CURATOR_GATE
 from harness.evaluation.core.sources import MAX_JSON_FILE_BYTES
 from harness.jsonio import strict_loads
 from harness.trace.sidecar import ManifestError, validate
@@ -51,7 +52,7 @@ def valid(row, number: int | None) -> bool:
     no journal place and so no restore record), by exactly the gate's own rules
     (`harness.curator.gate._validate_verdict`, which the viewer may not import; a test checks the two agree): a
     restore record's `seq` is its row's position and its `target_version` is the number of `restored_from`."""
-    if not isinstance(row, dict) or set(row) != KEYS or row['schema'] != 'curator-gate/3':
+    if not isinstance(row, dict) or set(row) != KEYS or row['schema'] != CURATOR_GATE:
         return False
     op, status = row['operation'], row['status']
     text = lambda v: isinstance(v, str) and bool(v.strip())
@@ -406,7 +407,7 @@ def session_projection(record: object) -> tuple[dict, dict | None, list]:
                      or window['first'] < 1 or window['last'] < window['first']))):
         raise ValueError('window')
     coverage = inputs.get('coverage')
-    if 'coverage' in inputs and (not isinstance(coverage, dict) or set(coverage) != {'schema', 'session', 'actor', 'last_step'} or coverage['schema'] != 'curator-coverage/2' or not string(coverage['session']) or not _optional(coverage, 'actor', string) or not _optional(coverage, 'last_step', integer)):
+    if 'coverage' in inputs and (not isinstance(coverage, dict) or set(coverage) != {'schema', 'session', 'actor', 'last_step'} or coverage['schema'] != CURATOR_COVERAGE or not string(coverage['session']) or not _optional(coverage, 'actor', string) or not _optional(coverage, 'last_step', integer)):
         raise ValueError('coverage')
     verdicts = record['verdicts']
     drafts = record['drafts']
@@ -443,7 +444,7 @@ def session_projection(record: object) -> tuple[dict, dict | None, list]:
         if k in life and life[k] is not None: header['lifecycle'][k] = _text_list(life[k])
     if 'survivors' in life: header['lifecycle']['survivor_count'] = len(life['survivors']) if life['survivors'] is not None else None
     if window is not None: header['inputs']['window'] = fields(window, ('session', 'actor', 'first', 'last'))
-    if coverage is not None: header['inputs']['coverage'] = dict(schema='curator-coverage/2', **fields(coverage, ('session', 'actor', 'last_step')))
+    if coverage is not None: header['inputs']['coverage'] = dict(schema=CURATOR_COVERAGE, **fields(coverage, ('session', 'actor', 'last_step')))
     report = None if not drafts else {k: _text_list(drafts[k]) for k in keys[:-1]}
     if report is not None:
         report['refused'] = dict(items=[fields(v, ('id', 'reason')) for v in drafts['refused'][:LIST_LIMIT]], omitted=max(0, len(drafts['refused']) - LIST_LIMIT))

@@ -41,7 +41,7 @@ async function stageWorkbench(root) {
   await writeNodeFile(join(root, 'workbench/harness/__init__.py'), '');
   await writeNodeFile(join(curator, '__init__.py'), '');
   for (const name of ['check.py', 'validate.py', 'temporal.py']) await copyFile(join(REPOSITORY, 'harness/curator', name), join(curator, name));
-  for (const name of ['jsonio.py', 'watch_terminal.py', 'finish_up.py']) {
+  for (const name of ['contracts.py', 'jsonio.py', 'watch_terminal.py', 'finish_up.py']) {
     await copyFile(join(REPOSITORY, 'harness', name), join(root, 'workbench/harness', name));
   }
   for (const name of ['curator-fact.schema.json', 'curator-submission.schema.json']) {

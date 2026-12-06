@@ -4,6 +4,8 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import asdict
 
+from harness.contracts import PLAYER_SOURCE_READ
+
 from .host import (CREATING_TOOLS, LARGE_REWRITE_CACHE_TOKENS, UNCERTAIN_DELIVERY, HostFacts, Request, ToolCall,
                    complete_request, finish_call, record_ids)
 from .metrics import _row
@@ -287,7 +289,7 @@ class LiveHost:
                      **({'history': call.history} if call.history else {}))), timed=True, wall=call.wall)
         if call.tool == 'player_source' and isinstance(call.result, dict):
             origin = call.result.get('origin')
-            if (call.result.get('schema') == 'player-source-read/2' and isinstance(origin, dict)
+            if (call.result.get('schema') == PLAYER_SOURCE_READ and isinstance(origin, dict)
                     and isinstance(origin.get('admission'), str) and origin['admission'] not in ('', 'current')):
                 self.counts['ancestors'] += 1
         for row in HostFacts((), calls=[call]).tool_rows():
