@@ -228,7 +228,7 @@ _lane_lock = threading.Lock()
 _quiet = False
 
 
-def run(command: list[str], *, lane: str | None = None, **kwargs) -> None:
+def run(command: list[str], *, lane: str | None = None, env: dict[str, str] | None = None, **kwargs) -> None:
     """Run one command, keeping its full output in a check log.
 
     Without a lane, output streams to the terminal. In a lane (run beside other lanes), the output is
@@ -246,7 +246,7 @@ def run(command: list[str], *, lane: str | None = None, **kwargs) -> None:
             failed = False
             return
         path = _log_path(command)
-        environment = {**os.environ, "PYTHONUNBUFFERED": "1"}  # keep stdout/stderr order as on a terminal
+        environment = {**os.environ, **(env or {}), "PYTHONUNBUFFERED": "1"}
         with path.open("xb") as log:
             process = subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                        env=environment, **kwargs)
@@ -292,7 +292,7 @@ def run(command: list[str], *, lane: str | None = None, **kwargs) -> None:
                     print(note, flush=True)
 
 
-def run_lanes(lanes: dict[str, list[list[str]]]) -> None:
+def run_lanes(lanes: dict[str, list[list[str]]], *, env: dict[str, str] | None = None) -> None:
     """Run each lane's commands in order, all lanes at once; fail after every lane ends if any failed.
 
     An interrupt (or any error) in the checker itself kills every running lane command and starts no
@@ -305,7 +305,7 @@ def run_lanes(lanes: dict[str, list[list[str]]]) -> None:
             for command in commands:
                 if stopped.is_set():
                     return
-                run(command, lane=name)
+                run(command, lane=name, env=env)
         except BaseException as error:  # reported once every lane has ended
             failures.append(error)
 
@@ -347,18 +347,20 @@ def main(argv: list[str] | None = None) -> int:
         _quiet = False
 
 
-def pytest_command(profile: str, lane: str | None = None) -> list[str]:
+def pytest_command(profile: str, lane: str | None = None, *, scale: bool = False) -> list[str]:
     """The pytest command of a profile that runs tests: the whole of it, or the part one hosted lane runs."""
     if lane == "adapter":
         return [sys.executable, "-m", "pytest", "-q", *ADAPTER_TESTS]
     targets = ("tests",) if profile == "full" else COMPONENT_TESTS[profile]
     # The adapter lane runs these files on its own runner, so the Python lane leaves them out.
     without = [f"--ignore={path}" for path in ADAPTER_TESTS] if lane and profile == "full" else []
-    return [sys.executable, "-m", "pytest", "-q", "-n", "4", "--dist", "worksteal" if profile == "full" else "loadfile",
+    workers = min(os.cpu_count() or 4, 8) if lane is None else 4
+    distribution = "worksteal" if profile == "full" and not scale else "loadfile"
+    return [sys.executable, "-m", "pytest", "-q", "-n", str(workers), "--dist", distribution,
             "--max-worker-restart=0", "--durations=20", *without, *targets]
 
 
-def _lane(profile: str, lane: str, suite: str | None) -> str:
+def _lane(profile: str, lane: str, suite: str | None, *, scale: bool, evidence_full: bool, no_cache: bool) -> str:
     """Run one hosted lane's part of a profile; return what ran, or that the profile has nothing for it."""
     if profile not in PROFILE_LANES:
         raise ValueError(f"Profile {profile} has no row in the lane table of tools/ci.py; refusing to treat "
@@ -366,12 +368,14 @@ def _lane(profile: str, lane: str, suite: str | None) -> str:
     if lane not in PROFILE_LANES[profile]:
         return f"Lane {lane} has nothing to do in the {profile} profile; nothing was run."
     if lane == "structure-and-python":
-        _structural(fast=False)
+        _structural(evidence_full=evidence_full, no_cache=no_cache)
         ran = "structural checks only"
         if profile == "full" or profile in COMPONENT_TESTS:
-            run(pytest_command(profile, lane))
+            run(pytest_command(profile, lane, scale=scale), env={"ENACTIVE_RUN_SCALE": "1"} if scale else None)
             ran = ("structural checks and the Python tests except " + ", ".join(ADAPTER_TESTS) if profile == "full"
-                   else f"structural checks and the {profile} component and boundary smoke tests")
+                   else f"structural checks and the {profile} tests")
+            if profile == "full":
+                ran += " (including the 72-hour soak)" if scale else " (routine suite)"
     elif lane == "adapter":
         run(pytest_command(profile, lane))
         ran = ", ".join(ADAPTER_TESTS)
@@ -379,10 +383,12 @@ def _lane(profile: str, lane: str, suite: str | None) -> str:
         node = shutil.which("node")
         if node is None:
             raise ValueError("Node.js is required for the browser suites; use an existing/local runtime")
-        suites = (suite,) if suite else BROWSER_SUITES
-        for name in suites:
-            run([node, f"tests/{name}.cjs"])
-        ran = ("browser suite " if suite else "browser suites ") + ", ".join(suites)
+        if suite:
+            run([node, f"tests/{suite}.cjs"])
+            ran = f"browser suite {suite}"
+        else:
+            run_lanes({name: [[node, f"tests/{name}.cjs"]] for name in BROWSER_SUITES})
+            ran = "browser suites " + ", ".join(BROWSER_SUITES)
     return (f"Lane {lane} of the {profile} profile passed: {ran}. Only this lane's part of the profile ran "
             "here; native build and real gameplay were not run.")
 
@@ -400,7 +406,10 @@ def _check(argv: list[str] | None = None) -> str:
     parser.add_argument("--lane", choices=LANES,
                         help="Run only this hosted lane's part of the profile; without it the whole profile runs")
     parser.add_argument("--suite", choices=BROWSER_SUITES,
-                        help="With --lane browser: run this one suite instead of all of them in turn")
+                        help="With --lane browser: run this one suite instead of the full browser lane")
+    parser.add_argument("--verify-evidence-full", action="store_true", help="Hash every retained evidence file")
+    parser.add_argument("--no-cache", action="store_true", help="Run Import Linter without its local cache")
+    parser.add_argument("--scale", action="store_true", help="Include the 72-hour synthetic scale tests")
     parser.add_argument("--quiet", action="store_true",
                         help="Print one closing line on success, or the failing command with its full output; "
                              "the check logs keep everything either way")
@@ -409,14 +418,19 @@ def _check(argv: list[str] | None = None) -> str:
         parser.error("--lane selects part of a profile and cannot be combined with --fast")
     if args.suite and args.lane != "browser":
         parser.error("--suite applies only with --lane browser")
+    if args.scale and (args.fast or args.profile != "full" or args.lane not in (None, "structure-and-python")):
+        parser.error("--scale requires the full profile and its Python tests")
+    scale = args.scale or os.environ.get("ENACTIVE_RUN_SCALE") == "1"
     _quiet = args.quiet
     if args.lane:
-        return _lane(args.profile, args.lane, args.suite)
-    node = _structural(fast=args.fast)
-    structural = args.fast or args.profile == "main"
-    if not structural and args.profile != "editorial":
-        run_lanes({"browser": [[node, f"tests/{suite}.cjs"] for suite in BROWSER_SUITES],
-                   "pytest": [pytest_command(args.profile)]})
+        return _lane(args.profile, args.lane, args.suite, scale=scale,
+                     evidence_full=args.verify_evidence_full, no_cache=args.no_cache)
+    node = _structural(evidence_full=args.verify_evidence_full, no_cache=args.no_cache)
+    if not args.fast and (args.profile == "full" or args.profile in COMPONENT_TESTS):
+        lanes = {"pytest": [pytest_command(args.profile, scale=scale)]}
+        if "browser" in PROFILE_LANES[args.profile]:
+            lanes.update({suite: [[node, f"tests/{suite}.cjs"]] for suite in BROWSER_SUITES})
+        run_lanes(lanes, env={"ENACTIVE_RUN_SCALE": "1"} if scale else None)
     if args.fast:
         return "Fast checkpoint checks passed. Behavioral tests, viewer tests, native build and real gameplay were not run."
     if args.profile == "main":
@@ -425,11 +439,26 @@ def _check(argv: list[str] | None = None) -> str:
     if args.profile == "editorial":
         return "Editorial checks passed. Runtime tests, viewer tests, full regression, native build and real gameplay were not run."
     if args.profile in COMPONENT_TESTS:
-        return f"{args.profile.capitalize()} component and boundary smoke tests passed. Full regression, native build and real gameplay were not run."
-    return "Portable checks passed. Native build and real gameplay were not tested."
+        return f"{args.profile.capitalize()} profile checks passed. Full regression, native build and real gameplay were not run."
+    soak = "72-hour soak included." if scale else "72-hour soak is opt-in."
+    return f"Portable checks passed. {soak} Native build and real gameplay were not tested."
 
 
-def _structural(*, fast: bool) -> str:
+_MODULE_SYNTAX = """
+const { readFileSync } = require('node:fs');
+const { SourceTextModule } = require('node:vm');
+for (const path of process.argv.slice(1)) {
+    try {
+        new SourceTextModule(readFileSync(path, 'utf8'), { identifier: path });
+    } catch (error) {
+        console.error(path + ': ' + error.message);
+        process.exitCode = 1;
+    }
+}
+"""
+
+
+def _structural(*, evidence_full: bool, no_cache: bool) -> str:
     """Run the structural checks every profile runs; return the Node executable they found."""
     _document_parsers()  # a Python without the lockfile is told so before anything runs
     import_linter = Path(sys.executable).parent / "lint-imports"
@@ -437,23 +466,28 @@ def _structural(*, fast: bool) -> str:
         raise ValueError(f"Import Linter is missing beside {sys.executable}; use the project .venv with requirements-dev.lock installed (see docs/setup.md)")
     run([sys.executable, "-m", "ruff", "check", "--config", "pyproject.toml",  # E9 covers parse errors
          "harness", "tools", "tests"])
-    run([str(import_linter), "--config", "pyproject.toml", "--no-cache", "--no-logo"])
+    cache = ["--no-cache"] if no_cache or os.environ.get("CI") else ["--cache-dir", ".runtime/import-linter"]
+    run([str(import_linter), "--config", "pyproject.toml", *cache, "--no-logo"])
     node = shutil.which("node")
     if node is None:
         raise ValueError("Node.js is required for JavaScript syntax checks; use an existing/local runtime")
-    for path in sorted((ROOT / "web").rglob("*.js")):
-        run([node, "--check", "--input-type=module"], input=path.read_bytes())
+    modules = sorted((ROOT / "web").rglob("*.js"))
     for host in (ROOT / "tools" / "player_host", ROOT / "tools" / "curator_host"):
-        for path in sorted((*host.glob("*.mjs"), *host.glob("test/*.mjs"))):
-            run([node, "--check", str(path)])
+        modules.extend(sorted((*host.glob("*.mjs"), *host.glob("test/*.mjs"))))
+    run([node, "--experimental-vm-modules", "--disable-warning=ExperimentalWarning", "--input-type=commonjs",
+         "-e", _MODULE_SYNTAX, "--", *(str(path.relative_to(ROOT)) for path in modules)])
     errors = check_documents(ROOT)
     if errors:
         raise ValueError("\n".join(errors))
     if not _quiet:
         print("Required documents, current Markdown fragments and responsibility navigation: passed", flush=True)
-    run([sys.executable, "-m", "tools.documents"])
+    from tools.documents import check_all
+    if errors := check_all(ROOT):
+        raise ValueError("Document checks failed:\n" + "\n".join(errors))
+    if not _quiet:
+        print("Document metadata, active-page structure, the data rule, risk IDs and record indexes: passed", flush=True)
     run([sys.executable, "-m", "tools.run_ledger", "check"])
-    run([sys.executable, "-m", "tools.evidence", "verify"] + ([] if fast else ["--full"]))
+    run([sys.executable, "-m", "tools.evidence", "verify", "--full" if evidence_full else "--index-only"])
     from tools.evaluate import has_blocks
     generated = sorted(str(path.relative_to(ROOT)) for path in (ROOT / "docs").rglob("*.md")
                        if has_blocks(path.read_text()))

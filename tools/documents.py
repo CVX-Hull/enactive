@@ -337,13 +337,17 @@ def check_indexes(root: Path) -> list[str]:
             for index in INDEXES if not (root / index).is_file() or (root / index).read_text() != render_index(root, index)]
 
 
+def check_all(root: Path) -> list[str]:
+    return check_metadata(root) + check_structure(root) + check_data(root) + check_risks(root) + check_indexes(root)
+
+
 def main(argv: list[str] | None = None) -> int:
     write = (argv if argv is not None else sys.argv[1:]) == ["--write"]
     if write:
         for index in INDEXES:
             (ROOT / index).write_text(render_index(ROOT, index))
         print("Generated the dated-record indexes.")
-    errors = check_metadata(ROOT) + check_structure(ROOT) + check_data(ROOT) + check_risks(ROOT) + check_indexes(ROOT)
+    errors = check_all(ROOT)
     if errors:
         print("Document checks failed:\n" + "\n".join(errors), file=sys.stderr)
         return 1

@@ -214,11 +214,14 @@ def seal(study: str, sources: list[tuple[str, Path, str]], cited_by: list[str], 
 
 
 def verify(*, full: bool, store: Path, manifests: Path = MANIFESTS, root: Path = ROOT,
-           expected: bool = False) -> tuple[list[str], list[str]]:
+           expected: bool = False, index_only: bool = False) -> tuple[list[str], list[str]]:
     """(errors, notes). Each indexed study's manifest must match its recorded hash and its citing records must
     exist; a present study must hold exactly the manifest's files with the indexed total bytes and no write
-    permission, and with --full every file's hash. With `expected`, an absent store is an error."""
+    permission, and with --full every file's hash. With `index_only`, inspect study directories and
+    tracked metadata only. With `expected`, an absent store is an error."""
     errors, notes = [], []
+    if index_only and not (manifests / 'index.json').is_file():
+        return ['index.json: evidence index is missing'], []
     index = read_index(manifests)
     stray = {p.stem for p in manifests.glob('*.sha256')} - set(index['studies'])
     errors += [f'{name}.sha256 has no index entry' for name in sorted(stray)]
@@ -237,6 +240,9 @@ def verify(*, full: bool, store: Path, manifests: Path = MANIFESTS, root: Path =
         except EvidenceError as error:  # one bad manifest must not hide the other studies
             errors.append(f'{study}: {error}')
             continue
+        if index_only and len(manifest) != entry['files']:
+            errors.append(f'{study}: manifest lists {len(manifest)} files, sealed {entry["files"]}')
+            continue
         target = store / study
         if not store.is_dir():
             if expected:
@@ -247,6 +253,8 @@ def verify(*, full: bool, store: Path, manifests: Path = MANIFESTS, root: Path =
             continue
         if not target.is_dir():
             errors.append(f'{study}: sealed evidence is missing from the store (the store is its only copy)')
+            continue
+        if index_only:
             continue
         present = listing(target)
         extra, absent = sorted(set(present) - set(manifest)), sorted(set(manifest) - set(present))
@@ -280,7 +288,9 @@ def main(argv: list[str] | None = None) -> int:
     sealing.add_argument('--cited-by', action='append', required=True, help='a tracked record citing this evidence')
     sealing.add_argument('--note', required=True)
     checking = commands.add_parser('verify', help='check present studies against their manifests')
-    checking.add_argument('--full', action='store_true', help='hash every file')
+    depth = checking.add_mutually_exclusive_group()
+    depth.add_argument('--full', action='store_true', help='hash every file')
+    depth.add_argument('--index-only', action='store_true', help='check the index, manifests and study directories')
     arguments = parser.parse_args(argv)
     try:
         if arguments.command == 'seal':
@@ -302,12 +312,13 @@ def main(argv: list[str] | None = None) -> int:
             except EvidenceError as error:  # e.g. a sandbox that cannot write the clone's configuration
                 print(f'Evidence: note: {error}; the next run with access records it', file=sys.stderr)
             expected = True
-        errors, notes = verify(full=arguments.full, store=store, expected=expected)
+        errors, notes = verify(full=arguments.full, store=store, expected=expected, index_only=arguments.index_only)
         for note in notes:
             print(f'Evidence: {note}')
         if errors:
             raise EvidenceError('\n'.join(errors))
-        print('Evidence store and manifests: consistent.')
+        print('Evidence index, manifests and study directories: consistent.' if arguments.index_only
+              else 'Evidence store and manifests: consistent.')
         return 0
     except (EvidenceError, OSError, KeyError, json.JSONDecodeError, UnicodeError) as error:
         print(f'Evidence: {error}', file=sys.stderr)

@@ -7,7 +7,9 @@
     "node": ">=22.13.0"
   },
   "devDependencies": {
-    "github-slugger": "2.0.0",
     "puppeteer": "25.14.0"
-  }
+  },
+  "workspaces": [
+    "tools/anchors"
+  ]
 }

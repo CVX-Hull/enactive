@@ -113,14 +113,61 @@ class ProfileTests(unittest.TestCase):
             with self.subTest(name=name): self.assertFalse(ci.editorial(name))
 
     def test_component_complete_comparisons_run_selected_scope_on_a_pr(self):
-        for path in ("web/app/app.css", "web/app/main.js"):
+        for path in ("web/app/app.css", "web/app/main.js", "harness/viewer/views.py", "harness/spectator_assets.py"):
             self.git("reset", "--hard", self.main)
             self.write(path, "Changed")
             self.write("docs/architecture.md", "Current explanation")
+            self.write("data/evaluation/coding-agent-attempts.jsonl", "Attempt record")
             after = self.commit("contained")
             with self.subTest(path=path):
                 self.assertEqual(ci.choose(self.repository, "pull_request", self.pr(base=self.main, head=after),
                                            after).profile, "viewer")
+
+    def test_records_comparison_keeps_only_explicit_records_and_editorial_paths(self):
+        workflow = yaml.load((ci.ROOT / ci.WORKFLOW).read_text(), Loader=yaml.BaseLoader)
+        host_role_dirs = tuple(workflow["env"]["RECORDS_HOST_ROLE_DIRS"].split())
+        self.assertEqual(set(host_role_dirs), {".claude/agents", ".codex/agents"})
+        records = (
+            "data/evaluation/coding-agent-attempts.jsonl", "data/evaluation/runs.jsonl",
+            "data/evaluation/run-metrics.jsonl", "docs/operations/model-routing.md",
+            "data/evidence/index.json", "data/evidence/a-study.sha256",
+            ".agents/roles/worker.md", ".claude/agents/worker.md", ".codex/agents/worker.md",
+        )
+        for path in (*records, "docs/architecture.md"):
+            self.write(path, "Changed")
+        after = self.commit("records and explanation")
+        self.assertEqual(ci.choose(self.repository, "pull_request", self.pr(base=self.main, head=after),
+                                   after, host_role_dirs=host_role_dirs).profile, "records")
+        for path in records:
+            with self.subTest(path=path):
+                self.assertEqual(ci.component([ci.Change(path, "100644", "100644")],
+                                              host_role_dirs=host_role_dirs), "records")
+                self.assertIsNone(ci.component([ci.Change(path, "100644", "120000")],
+                                               host_role_dirs=host_role_dirs))
+        for path in (".agents/delegates.json", ".claude/settings.json", ".claude/settings.local.json",
+                     ".agents/roles/worker.py", ".codex/agents/worker.toml", ".unknown/agents/worker.md",
+                     "data/evidence/other.txt",
+                     "data/evidence/nested/a.sha256", "harness/computer/runtime.py", "tools/check.py"):
+            self.write(path, "Executable or unknown")
+            self.git("add", "-f", path)  # Even a usually ignored settings file is full if it enters a PR.
+            mixed = self.commit("mixed scope")
+            with self.subTest(path=path):
+                self.assertEqual(ci.choose(self.repository, "pull_request", self.pr(base=after, head=mixed),
+                                           mixed, host_role_dirs=host_role_dirs).profile, "full")
+                self.assertEqual(ci.choose(self.repository, "pull_request", self.pr(base=self.main, head=mixed),
+                                           mixed, host_role_dirs=host_role_dirs).profile, "full")
+            self.git("reset", "--hard", after)
+
+    def test_storage_projection_and_runner_changes_request_the_scale_tests(self):
+        for path in ("harness/computer/store.py", "harness/trace/snapshot.py", "harness/curator/runner.py",
+                     "harness/computer/runtime.py"):
+            self.git("reset", "--hard", self.main)
+            self.write(path, "Changed")
+            after = self.commit("implementation change")
+            with self.subTest(path=path):
+                plan = ci.choose(self.repository, "pull_request", self.pr(base=self.main, head=after), after)
+                self.assertEqual(plan.profile, "full")
+                self.assertEqual(plan.scale, path != "harness/computer/runtime.py")
 
     def test_component_cannot_hide_crosscutting_files_renames_or_nonregular_objects(self):
         def change(path, after="100644"):
@@ -129,7 +176,10 @@ class ProfileTests(unittest.TestCase):
                       ("web/app/main.js", "harness/server.py"),
                       ("harness/movement.py", "tests/test_controller.py"),
                       ("harness/movement.py", "schemas/gameplay.schema.json"),
-                      ("web/app/app.css", "tools/check.py"), ("web/app/app.css", "unknown")):
+                      ("web/app/app.css", "tools/check.py"), ("web/app/app.css", "unknown"),
+                      ("harness/viewer/views.py", "data/evaluation/runs.jsonl"),
+                      ("harness/viewer/views.py", ".agents/roles/worker.md"),
+                      ("web/app/main.js", ".agents/delegates.json"), ("web/app/main.js", ".claude/settings.json")):
             with self.subTest(paths=paths): self.assertIsNone(ci.component([change(p) for p in paths]))
         self.assertIsNone(ci.component([change("web/app/main.js", "120000")]))
         self.assertIsNone(ci.component([]))
@@ -155,7 +205,7 @@ class ProfileTests(unittest.TestCase):
                 GITHUB_STEP_SUMMARY=str(directory / "summary"))
             with patch.dict(os.environ, environment), patch.object(ci, "Repository", return_value=self.repository):
                 ci.main()
-            self.assertEqual((directory / "output").read_text(), "profile=main\n")
+            self.assertEqual((directory / "output").read_text(), "profile=main\nscale=0\n")
             self.assertIn("Tests ran on the pull request", (directory / "summary").read_text())
 
     def test_deleted_editorial_file_and_odd_filename_use_native_complete_diff(self):
@@ -233,12 +283,12 @@ class ModelsLineTests(unittest.TestCase):
     def test_main_passes_pull_request_with_models(self):
         message, output = self.run_main("pull_request", _pull_request_body("Models: lead A"))
         self.assertIsNone(message)
-        self.assertEqual(output, "profile=full\n")
+        self.assertEqual(output, "profile=full\nscale=0\n")
 
     def test_main_ignores_models_for_push(self):
         message, output = self.run_main("push", dict(ref="refs/heads/main"))
         self.assertIsNone(message)
-        self.assertEqual(output, "profile=full\n")
+        self.assertEqual(output, "profile=full\nscale=0\n")
 
 
 _PROFILE = "steps.validation.outputs.profile"
@@ -338,25 +388,39 @@ class WorkflowPolicyTests(unittest.TestCase):
         self.assertIn('--suite "$BROWSER_SUITE"', browser["steps"][-1]["run"])
 
     def test_a_lane_installs_what_its_work_needs_in_every_profile_that_gives_it_work(self):
-        lockfile, root_packages = "--require-hashes -r requirements-dev.lock", '.cache/npm" ci --ignore-scripts'
+        lockfile = "--require-hashes -r requirements-dev.lock"
         needs = {
-            "structure-and-python": (lockfile, root_packages),
-            "adapter": (lockfile, "--prefix tools/player_host ci --ignore-scripts"),
-            "browser": (root_packages, "puppeteer browsers install chrome", "Allow the project Chrome sandbox"),
+            "structure-and-python": (lockfile, "ci --workspace tools/anchors --include-workspace-root=false"),
+            "adapter": (lockfile, "python -m venv .venv", "--prefix tools/player_host ci --ignore-scripts"),
+            "browser": ("ci --workspaces=false", "puppeteer browsers install chrome", "Allow the project Chrome sandbox"),
         }
         for lane, texts in needs.items():
             for profile in self.profiles:
-                if lane in ci.PROFILE_LANES[profile]:
-                    for text in texts:
-                        with self.subTest(lane=lane, profile=profile, install=text):
-                            self.assertTrue(runs_in(self.installs(lane, text), profile))
-        # Two Python test files skip their cases without a host's packages; a lane that left an install
-        # out would pass while running fewer tests.
-        for profile in ("full", *ci.COMPONENT_TESTS):
+                for text in texts:
+                    with self.subTest(lane=lane, profile=profile, install=text):
+                        self.assertEqual(runs_in(self.installs(lane, text), profile), lane in ci.PROFILE_LANES[profile])
+        # The full and viewer Python tests can skip cases without the host packages.
+        for profile in self.profiles:
             for host in ("player_host", "curator_host"):
                 with self.subTest(profile=profile, host=host):
                     install = self.installs("structure-and-python", f"--prefix tools/{host} ci --ignore-scripts")
-                    self.assertTrue(runs_in(install, profile))
+                    self.assertEqual(runs_in(install, profile), profile in ("full", "viewer"))
+
+    def test_dependency_caches_are_pinned_and_match_their_lane_and_lockfile(self):
+        for lane in ci.LANES:
+            steps = self.jobs[lane]["steps"]
+            caches = [step for step in steps if step.get("uses", "").startswith("actions/cache@")]
+            paths = {path: step for step in caches for path in step["with"]["path"].split()}
+            expected = {".cache/npm", ".cache/puppeteer"} if lane == "browser" else {".venv", ".cache/pip", ".cache/npm"}
+            self.assertEqual(set(paths), expected)
+            for step in caches:
+                self.assertRegex(step["uses"], r"^actions/cache@[0-9a-f]{40}$")
+                self.assertIn("requirements-dev.lock" if ".venv" in step["with"]["path"] else "package-lock.json",
+                              step["with"]["key"])
+                for profile in self.profiles:
+                    self.assertEqual(runs_in(step, profile), lane in ci.PROFILE_LANES[profile])
+        self.assertEqual(self.jobs["structure-and-python"]["steps"][-1]["env"]["ENACTIVE_RUN_SCALE"],
+                         "${{ steps.validation.outputs.scale }}")
 
 
 if __name__ == "__main__":
