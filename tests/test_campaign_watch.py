@@ -376,3 +376,68 @@ def test_gateway_refuses_a_hash_bound_archive_manifest(tmp_path):
         manifest_sha256=sha256(manifest.read_bytes()).hexdigest(), viewer_port=5000))
     with pytest.raises(ValueError, match='current exclusively reserved supervision'):
         watch.gateway(tmp_path, SESSION, COMMIT, 1, lambda _: None, viewer_port=5000)
+
+
+def _ledger_status(*holds):
+    rows = []
+    for entry in holds:
+        lane, state, usd = entry[:3]
+        diag = entry[3] if len(entry) > 3 else {}
+        rows.append(dict(session=SESSION, lane=lane, state=state, settled_usd=usd,
+                         diagnostic_json=json.dumps(diag)))
+    return dict(holds=rows)
+
+
+def test_spend_reconciliation_catches_zero_and_partial_undercounts_with_exact_precision_and_bounded_reason():
+    from tools.campaign_supervision import _wait_session_holds_terminal, reconcile_session_spend
+    status = _ledger_status(('player', 'settled', '0.000038'), ('reflection', 'settled', '0.01'), ('curator', 'settled', '5'))
+    zero = reconcile_session_spend(status, SESSION, dict(spend=dict(reported_usd='0')))
+    assert zero['diverged'] and zero['broker_comparable_usd'] == '0.010038' and zero['receipt_reported_usd'] == '0'
+    partial = reconcile_session_spend(status, SESSION, dict(spend=dict(reported_usd='0.01')))
+    assert partial['diverged'] and partial['broker_comparable_usd'] == '0.010038' and partial['receipt_reported_usd'] == '0.01'
+    exact = _ledger_status(('player', 'settled', '1'), ('player', 'settled', '0.000000000000000000000000000001'))
+    exact_res = reconcile_session_spend(exact, SESSION, dict(spend=dict(reported_usd='0.5')))
+    assert exact_res['diverged'] and exact_res['broker_comparable_usd'] == '1.000000000000000000000000000001'
+    # Unsettled in-flight hold fails reconciliation instead of silently passing.
+    in_flight = _ledger_status(('reflection', 'dispatched', '0'))
+    assert reconcile_session_spend(in_flight, SESSION, dict(spend=dict(reported_usd='0')))['diverged']
+    # Waiter polls until a still-settling reflection hold transitions to settled.
+    states = [_ledger_status(('reflection', 'dispatched', '0')), _ledger_status(('reflection', 'settled', '0.02'))]
+    fake_ledger = type('L', (), {'status': lambda self, timeout=None: states.pop(0) if len(states) > 1 else states[0]})()
+    settled, timed_out = _wait_session_holds_terminal(fake_ledger, SESSION, timeout=0.5)
+    assert not timed_out and reconcile_session_spend(settled, SESSION, dict(spend=dict(reported_usd='0.02')))['diverged'] is False
+    # A snapshot returned after the monotonic deadline expires fails reconciliation.
+    ticks = iter([0.0, 0.5, 2.5])
+    slow_clock = type('C', (), {'monotonic': staticmethod(lambda: next(ticks)), 'sleep': staticmethod(lambda _: None)})()
+    slow_status, slow_timed_out = _wait_session_holds_terminal(fake_ledger, SESSION, clock=slow_clock, timeout=2.0)
+    assert slow_timed_out and reconcile_session_spend(slow_status, SESSION, dict(spend=dict(reported_usd='0.02')), timed_out=slow_timed_out)['diverged']
+    huge = _ledger_status(('player', 'settled', '1' + '0' * 1000))
+    huge_res = reconcile_session_spend(huge, SESSION, dict(spend=dict(reported_usd='0')))
+    assert huge_res['diverged'] and len(huge_res['reason']) <= 240
+
+
+def test_spend_reconciliation_passes_matching_estimate_only_non200_and_double_precision_holds():
+    from tools.campaign_supervision import reconcile_session_spend
+    status = _ledger_status(('player', 'settled', '0.004', {'status': 200}),
+                            ('player', 'settled', '0.006', {'status': 200}),
+                            ('player', 'settled', '0.02', {'accounting_error': 'ValueError', 'status': 200}),
+                            ('player', 'settled', '0.05', {'status': 503}))
+    # Both SSE 503 (host omits 0.05 -> 0.01) and JSON 502 (host includes 0.05 -> 0.06) pass; out-of-range fails.
+    matching = reconcile_session_spend(status, SESSION, dict(spend=dict(reported_usd='0.01')))
+    assert not matching['diverged'] and matching['reason'] is None
+    assert matching['broker_comparable_usd'] == '0.01' and matching['broker_comparable_max_usd'] == '0.06'
+    assert matching['broker_accounting_error_usd'] == '0.02' and matching['broker_non_200_usd'] == '0.05'
+    assert matching['broker_actual_usd'] == '0.08'
+    json_error = _ledger_status(('player', 'settled', '0.25', {'status': 502}),
+                                ('player', 'settled', '0.000038', {'status': 200}))
+    assert not reconcile_session_spend(json_error, SESSION, dict(spend=dict(reported_usd='0.250038')))['diverged']
+    assert not reconcile_session_spend(json_error, SESSION, dict(spend=dict(reported_usd='0.000038')))['diverged']
+    assert reconcile_session_spend(json_error, SESSION, dict(spend=dict(reported_usd='0.5')))['diverged']
+    # IEEE-754 double rounding beyond 15 digits does not false-positive against Python Decimal.
+    double_rounded = _ledger_status(('player', 'settled', '0.10000000000000001', {'status': 200}))
+    assert not reconcile_session_spend(double_rounded, SESSION, dict(spend=dict(reported_usd='0.1')))['diverged']
+    estimated = _ledger_status(('player', 'missing_usage', '0.5'), ('curator', 'settled', '2'))
+    assert not reconcile_session_spend(estimated, SESSION, dict(spend=dict(reported_usd='0')))['diverged']
+    assert not reconcile_session_spend(estimated, SESSION, dict(spend=None))['diverged']
+    other = dict(holds=[dict(session='b' * 32, lane='player', state='settled', settled_usd='1', diagnostic_json='{}')])
+    assert not reconcile_session_spend(other, SESSION, dict(spend=dict(reported_usd='0')))['diverged']

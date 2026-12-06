@@ -29,12 +29,12 @@ const background = (value, usage = true, {raw = false, stop = 'stop', delta = {}
       delta:{role:'assistant',content:text,...delta},finish_reason:null}]},
     error ? {error} : {id:'reflection-fixture',model:'fixture-backend',
       choices:[{index:0,delta:{},message,finish_reason:stop}],
-      ...(usage ? {usage:usage === true ? {prompt_tokens:1,completion_tokens:2,cost:'0.03'} : usage} : {})},
+      ...(usage ? {usage:usage === true ? {prompt_tokens:1,completion_tokens:2,cost:0.03} : usage} : {})},
   ];
   return new Response(parts.map(chunk=>'data: '+JSON.stringify(chunk)+'\n\n').join('')+'data: [DONE]\n\n',
     {headers:{'content-type':'text/event-stream'}});
 };
-const look = (tokens = 16) => reply(null,[['mutate',{mode:'ok'}]],{prompt_tokens:tokens-4,completion_tokens:4,cost:'0'});
+const look = (tokens = 16) => reply(null,[['mutate',{mode:'ok'}]],{prompt_tokens:tokens-4,completion_tokens:4,cost:0});
 const eventOf = (events,type) => events.filter(event=>event.type===type);
 const isFork = payload => payload.tool_choice === 'none';
 function expectReferenceEligibility(knowledge, index) {

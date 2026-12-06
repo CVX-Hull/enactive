@@ -266,3 +266,16 @@ def test_player_host_12_undelivered_exposures_compact_query_hits_and_filtered_re
         HostEvent('a1', 2, 'knowledge-delivery', 2.0, 1.0, dict(type='knowledge-delivery',delivered_knowledge_schema='delivered-knowledge/6', kind='briefing', text='legacy', receiving_player_request_id='request-1'), exposed=True),
     )
     assert len(host_facts(['a1'], {'a1': hist_events}).deliveries) == 1
+
+
+@pytest.mark.parametrize('reported', [None, '0.5', '0'])
+def test_a_requests_dollars_are_the_configured_rate_estimate_whatever_the_provider_reported(reported):
+    from harness.evaluation.core.sources import HostEvent
+    fields = dict(request_id='request-1', stop_reason='stop', usage_available=True,
+                  usage=dict(input=1, output=0, cacheRead=0, cacheWrite=0, cost=dict(total=.1, cacheWrite=.04)))
+    if reported is not None:
+        fields['reported_cost_usd'] = reported
+    facts = host_facts(['a'], {'a': [HostEvent('a', 1, 'request-start', 1, 0, dict(request_id='request-1'), purpose='player'),
+                                     HostEvent('a', 2, 'response-complete', 2, 1, fields)]})
+    (request,) = facts.requests
+    assert request.dollars == pytest.approx(.1) and request.cache_write_dollars == pytest.approx(.04)

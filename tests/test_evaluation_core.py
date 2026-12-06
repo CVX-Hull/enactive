@@ -172,12 +172,6 @@ class Run:
             fields.setdefault('purpose', 'player')
         if not self.historical and event_type == 'knowledge-delivery':
             fields.setdefault('delivered_knowledge_schema', 'delivered-knowledge/6')
-        if not self.historical and event_type == 'response-complete':
-            from decimal import Decimal
-            from harness.money import format_usd
-            amount = ((fields.get('usage') or {}).get('cost') or {}).get('total')
-            if amount is not None:
-                fields.setdefault('reported_cost_usd', format_usd(Decimal(str(amount))))
         self.monotonic += 1
         value = dict(type=event_type, monotonic_ms=self.monotonic, **fields)
         if wall is not None:
@@ -359,7 +353,7 @@ def run_and_evaluate(tmp_path: Path, build=main_scenario, **options) -> Path:
 def test_record_follows_the_contract_tables(tmp_path):
     path = run_and_evaluate(tmp_path)
     assert path == record_path(tmp_path / 'evaluations', SESSION, 'fake', 3)
-    assert CORE_VERSION == 4
+    assert CORE_VERSION == 5
     assert path.name == f'{CORE_VERSION}-fake-3.sqlite3'
     connection = open_readonly(path)
     tables = {r[0]: [c[1] for c in connection.execute(f'PRAGMA table_info({r[0]})')]

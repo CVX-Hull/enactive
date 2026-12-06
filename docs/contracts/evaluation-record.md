@@ -106,7 +106,7 @@ Its `metadata.state` is `live` or `final`.
   `continuity` events and the four `lineage.*` metrics (continuity, elapsed time, the day
   check and knowledge carry) into every admission's store. Stitching again after re-scoring an
   admission restores them.
-- **Current versions.** Core 4 (`CORE_VERSION = 4`) and CDDA binding 3. Binding 3
+- **Current versions.** Core 5 (`CORE_VERSION = 5`) and CDDA binding 3. Binding 3
   includes `severe_needs` and reads game screens the player works in as `ui`
   (mode reader version 2). The existing `core=2` and `core=3` rows in
   `data/evaluation/run-metrics.jsonl` remain the inputs for dated tables that select
@@ -258,7 +258,7 @@ size or layout changes (this follows the custom-code table in
 
 ## Metrics, version 1
 
-Core 4 reports current journal activity with `knowledge.reads`,
+The current core reports current journal activity with `knowledge.reads`,
 `knowledge.deliveries`, `context.uncovered_cuts` and `source.ancestor_reads`.
 Lineage stitching reports knowledge carry as `lineage.knowledge_carry`.
 

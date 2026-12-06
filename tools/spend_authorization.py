@@ -159,11 +159,16 @@ class Ledger:
         return ledger
 
     @contextmanager
-    def _transaction(self):
-        with closing(sqlite3.connect(self.path.as_uri() + '?mode=rw', uri=True, isolation_level=None)) as db:
+    def _transaction(self, *, timeout: float | None = None):
+        deadline = None if timeout is None else time.monotonic() + max(0.0, timeout)
+        busy_ms = 5000 if timeout is None else max(1, int(timeout * 1000))
+        with closing(sqlite3.connect(self.path.as_uri() + '?mode=rw', uri=True, isolation_level=None,
+                                     timeout=busy_ms / 1000.0)) as db:
             db.row_factory = sqlite3.Row
+            if deadline is not None:
+                db.set_progress_handler(lambda: time.monotonic() >= deadline, 1000)
             db.execute('PRAGMA foreign_keys = ON')
-            db.execute('PRAGMA busy_timeout = 5000')
+            db.execute(f'PRAGMA busy_timeout = {busy_ms}')
             db.execute('PRAGMA synchronous = FULL')
             if db.execute('PRAGMA journal_mode').fetchone()[0] != 'wal':
                 raise ValueError('Spend authorization requires SQLite WAL')
@@ -208,9 +213,9 @@ class Ledger:
                 finish = _usd_context(finish, amount).add(finish, amount)
         return dict(tracked_spend=tracked, active_holds=active, finish_spent_or_held=finish)
 
-    def status(self, *, now: float | None = None) -> dict:
+    def status(self, *, now: float | None = None, timeout: float | None = None) -> dict:
         now = time.time() if now is None else now
-        with self._transaction() as db:
+        with self._transaction(timeout=timeout) as db:
             envelope = self._envelope(db)
             totals = self._totals(db, envelope)
             holds = [dict(row) for row in db.execute('SELECT * FROM holds WHERE envelope_id = ? ORDER BY created_wall, hold_id',

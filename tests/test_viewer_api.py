@@ -2144,9 +2144,22 @@ def test_telemetry_series_marks_cuts_at_their_requests_and_keeps_both_costs(miss
     assert [r['index'] for r in body['requests']] == [0, 1, 2, 3] and body['requests'][0]['estimated_dollars'] == 0.01 and body['requests'][0]['actor'] == actor
     assert [(c['outcome'], c['request_id'], c['index'], c['seq']) for c in body['cuts']] == [('held_back', 'request-2', 1, 1), ('applied', 'request-3', 2, 2)]
     assert body['response_by_endpoint'] == {'Endpoint A': 3, 'Endpoint B': 1}
-    assert body['spend'] == dict(player_reported_usd='0.0082000005', player_estimated_usd=pytest.approx(0.0082000005), spend_complete=True,
+    assert body['spend'] == dict(player_reported_usd='0.0082000005', player_estimated_usd=pytest.approx(0.04), spend_complete=True,
         missing_usage=0, curator_spent_usd='1.62685395', curator_spend_complete=False, curator_sessions_settled=2,
         curator_sessions_total=3, player_reported_cost_usd='0.0082000005', reflection_reported_cost_usd=None)
+
+
+def test_a_trace_without_reported_costs_keeps_its_configured_rate_estimate(mission):
+    client, directory, _, _ = mission
+    trace = directory / 'actors' / 'actor-1' / 'host.jsonl'
+    events = [json.loads(line) for line in trace.read_text().splitlines()]
+    for event in events:
+        event.pop('reported_cost_usd', None)
+    trace.write_text(''.join(json.dumps(event) + '\n' for event in events))
+    body = client.get('/api/view/run/mission/telemetry').json()
+    assert body['spend']['player_estimated_usd'] == pytest.approx(0.04) and body['spend']['player_reported_usd'] is None
+    assert body['spend']['spend_complete'] is not True
+    assert all(r['reported_cost_usd'] is None and r['estimated_dollars'] == 0.01 for r in body['requests'])
 
 
 def test_current_cut_reserve_and_tail_notice_telemetry(tmp_path, monkeypatch):

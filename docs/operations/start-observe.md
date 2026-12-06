@@ -100,11 +100,11 @@ After supervisor shutdown, start the recorded viewer from the project checkout.
 
 Open `http://127.0.0.1:8765/recorded/`. `--root` holds evaluation databases in
 session-named subdirectories. `--runs` names a parent directory of campaign
-packages with their manifests and original sources. The viewer lists Core 4
+packages with their manifests and original sources. The viewer lists Core 5
 stores and reports the number of sessions skipped for having only non-current
 stores. For a sealed admission,
 point `--runs` to the parent of its package and use a session-named copy of its
-Core 4 final evaluation files under a separate evaluation root. In the redesigned
+Core 5 final evaluation files under a separate evaluation root. In the redesigned
 browser, **Watch** opens the selected run's screen, timeline and Story Feed.
 Use **Memory** for knowledge, **Curator** for runner progress and Sleep consolidation, and
 **Diagnostics** for spend and request telemetry.

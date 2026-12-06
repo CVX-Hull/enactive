@@ -22,7 +22,6 @@ from typing import Callable, Sequence
 from harness.trace.projection import history_mode, history_summary
 
 from .records import EventRow, RequestRow, ToolCallRow
-from harness.money import parse_usd
 
 from .sources import HostEvent, Operation, attempt_purpose, background_requests, is_delivered_exposure
 
@@ -216,15 +215,16 @@ def complete_request(request: Request, event: HostEvent, *, response_cost=None) 
     fields = event.fields
     request.end_ms = event.monotonic_ms
     request.stop_reason = fields.get('stop_reason')
-    amount = fields.get('reported_cost_usd')
-    request.dollars = (response_cost(fields) if response_cost is not None else
-                       float(parse_usd(amount)) if amount is not None else None)
+    if response_cost is not None:
+        request.dollars = response_cost(fields)
     usage = fields.get('usage')
     if fields.get('usage_available') is True and isinstance(usage, dict):
         request.usage_available = True
         request.tokens = int(sum(usage[k] for k in ('input', 'output', 'cacheRead', 'cacheWrite')
             if _number(usage.get(k))))
         cost = usage.get('cost') if isinstance(usage.get('cost'), dict) else {}
+        if response_cost is None:  # the configured-rate estimate; the provider's reported cost is a separate field
+            request.dollars = float(cost['total']) if _number(cost.get('total')) else None
         request.input_tokens = int(usage['input']) if _number(usage.get('input')) else None
         request.output_tokens = int(usage['output']) if _number(usage.get('output')) else None
         request.cache_read_tokens = int(usage['cacheRead']) if _number(usage.get('cacheRead')) else None

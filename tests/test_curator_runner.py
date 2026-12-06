@@ -479,6 +479,31 @@ def test_read_refusals_and_failures(world):
     assert not other.poll() and other.reason == 'read refused: no-read-lock'
 
 
+def test_a_runner_polling_a_run_before_play_begins_waits_and_a_store_without_the_lock_stops_it(world):
+    from harness.trace.snapshot import STORE, STORE_READ_LOCK, admitted
+
+    def runner_of(target: World) -> Runner:
+        def real_admission(*args, **kwargs):
+            with admitted(target.directory):
+                return target.snapshot(*args, **kwargs)
+        target.play(1, 1)
+        return Runner(target.directory, RUN, snapshot=real_admission, session_call=target.session, look=target.look,
+                      settings=target.settings, clock=target.clock, sleep=lambda seconds: None)
+
+    runner = runner_of(world)
+    assert runner.poll() and polls(world)[-1]['outcome'] == 'refused:no-store'
+    assert runner.poll() and polls(world)[-1]['outcome'] == 'refused:no-store'
+    (world.directory/STORE).write_bytes(b'')
+    (world.directory/STORE_READ_LOCK).write_bytes(b'')
+    world.outcomes = ['nothing']
+    assert runner.poll() and polls(world)[-1]['outcome'] != 'refused:no-store' and runner.reason is None
+
+    other = World(world.directory.parent/'unlocked')
+    stopped = runner_of(other)
+    (other.directory/STORE).write_bytes(b'')
+    assert not stopped.poll() and stopped.reason == 'read refused: no-read-lock'
+
+
 def test_three_consecutive_failed_or_over_bound_reads_stop_the_runner(world):
     world.failure = [SnapshotError('unreadable'), BoundExceeded('slow'), SnapshotError('again')]
     runner = world.runner()

@@ -337,6 +337,92 @@ def test_json_cost_and_token_accounting_are_independent(stack, usage, state, set
     assert json.loads(row['diagnostic_json']).get('missing_usage') == missing
 
 
+# The player host (Node) and the curator read provider cost by the same rule, so all three consumers run one
+# file of usage records (#555, #1206): tools/player_host/test/reported-cost.test.mjs,
+# tests/test_curator_openrouter.py and this suite.
+SHARED_COSTS = json.loads((Path(__file__).parent/'fixtures'/'provider-usage-cost.json').read_text())['cases']
+SHARED_COST_CONSUMERS = ('tools/player_host/test/reported-cost.test.mjs', 'tests/test_curator_openrouter.py',
+                         'tests/test_spend_broker.py')
+
+
+def test_every_consumer_of_the_shared_usage_cost_records_still_reads_them():
+    import ast
+    import re
+    root = Path(__file__).parent.parent
+    expected_count = len(json.loads((root/'tests'/'fixtures'/'provider-usage-cost.json').read_text())['cases'])
+    assert expected_count >= 20 and len(SHARED_COSTS) == expected_count
+    # Python suites: AST must verify a module-level json.loads(...) of provider-usage-cost.json,
+    # a pytest.mark.parametrize decorator whose second argument is literally that loaded Name,
+    # and a real call to the suite's parser inside that test function body.
+    python_consumers = (
+        ('tests/test_curator_openrouter.py', 'reported_cost'),
+        ('tests/test_spend_broker.py', 'post'),
+    )
+    for rel, required_call in python_consumers:
+        tree = ast.parse((root/rel).read_text())
+        loaders = {
+            target.id for node in tree.body if isinstance(node, ast.Assign)
+            for target in node.targets if isinstance(target, ast.Name)
+            and 'provider-usage-cost.json' in ast.unparse(node.value)
+            and any(isinstance(call, ast.Call) and ast.unparse(call.func) == 'json.loads'
+                    for call in ast.walk(node.value))
+        }
+        assert loaders, f'{rel} does not load provider-usage-cost.json via json.loads'
+        matched = []
+        for fn in tree.body:
+            if not (isinstance(fn, ast.FunctionDef) and fn.name.startswith('test_')):
+                continue
+            uses_loader = any(
+                isinstance(dec, ast.Call) and ast.unparse(dec.func) == 'pytest.mark.parametrize'
+                and len(dec.args) >= 2 and isinstance(dec.args[1], ast.Name) and dec.args[1].id in loaders
+                for dec in fn.decorator_list
+            )
+            calls_parser = any(
+                isinstance(call, ast.Call) and (
+                    (isinstance(call.func, ast.Name) and call.func.id == required_call)
+                    or (isinstance(call.func, ast.Attribute) and call.func.attr == required_call)
+                )
+                for call in ast.walk(fn)
+            )
+            if uses_loader and calls_parser:
+                matched.append(fn.name)
+        assert matched, f'{rel} has no parametrized test calling {required_call} over its loaded shared usage records'
+    # Node suite: strip JS comments and string literals before checking executable readFile -> loop -> reportedCostUsd([usage]).
+    node_raw = (root/'tools'/'player_host'/'test'/'reported-cost.test.mjs').read_text()
+    node_code = re.sub(r'/\*[\s\S]*?\*/|//[^\n]*', '', node_raw)
+    loader_match = re.search(r'const\s+(\w+)\s*=\s*JSON\.parse\(\s*await\s+readFile\([^)]*provider-usage-cost\.json', node_code)
+    assert loader_match, 'reported-cost.test.mjs does not load provider-usage-cost.json via readFile'
+    var = re.escape(loader_match.group(1))
+    loop_match = re.search(rf'for\s*\(\s*const\s+\{{[^}}]*\busage\b[^}}]*\}}\s+of\s+{var}\.cases\)\s*\{{([\s\S]*?)\}}', node_code)
+    assert loop_match
+    js_str = re.compile(r"'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\"|`(?:\\.|[^`\\])*`", re.DOTALL)
+    loop_no_strings = js_str.sub('', loop_match.group(1))
+    assert re.search(r'\breportedCostUsd\(\s*\[\s*usage\s*\]\s*\)', loop_no_strings)
+    # Regression: escaped quotes and line continuations inside JS string literals must not spoof the parser call.
+    spoofed = js_str.sub('', "void 'before \\'\\\n reportedCostUsd([usage]) after';")
+    assert not re.search(r'\breportedCostUsd\(\s*\[\s*usage\s*\]\s*\)', spoofed)
+
+
+@pytest.mark.parametrize('case', SHARED_COSTS, ids=[case['name'] for case in SHARED_COSTS])
+def test_the_broker_settles_the_shared_usage_records_as_the_other_parsers_read_them(stack, case):
+    def reply(handler, _number):
+        Upstream.reply(handler, json.dumps(dict(usage=case['usage'])).encode(), content_type='application/json')
+
+    ledger, broker, _ = stack(Upstream(reply), limit='1000')
+    assert post(broker, broker.issue_token('curator', 'c-session'))[0] == 200
+    (row,) = holds(ledger)
+    diagnostic = json.loads(row['diagnostic_json'])
+    if case['curator'] == 'error':
+        assert 'accounting_error' in diagnostic
+        assert row['state'] == 'missing_usage'
+    elif case['curator'] is None:
+        assert 'accounting_error' not in diagnostic
+        assert row['state'] == 'missing_usage'
+    else:
+        assert (row['state'], row['settled_usd']) == ('settled', case['curator'])
+        assert 'accounting_error' not in diagnostic
+
+
 @pytest.mark.parametrize(('usage', 'state', 'settled'), [
     (b'{"prompt_tokens":1000000,"completion_tokens":1000000}', 'missing_usage', '200'),
     (b'{"cost":0.0042}', 'settled', '0.0042'),

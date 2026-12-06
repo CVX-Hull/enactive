@@ -527,9 +527,9 @@ def test_a_wire_usd_amount_is_the_same_canonical_string_in_python_and_node(tmp_p
     assert is_canonical_usd('0') and is_canonical_usd('0.025')
     found = run_node_with_dependencies(tmp_path, (
         "import {reportedCostUsd} from './tools/player_host/host.mjs';"
-        "console.log(JSON.stringify({bad: ['0\\n', '01', '1.0', '+1', '1e-3', 0.25].map(cost => reportedCostUsd([{cost}])),"
-        " good: reportedCostUsd([{cost: '0.025'}])}));"))
-    assert found['bad'] == [None] * 6 and found['good'] == '0.025'
+        "console.log(JSON.stringify({bad: ['0\\n', '01', '1.0', '+1', '1e-3', '0.025'].map(cost => reportedCostUsd([{cost}])),"
+        " good: [0.025, 0.25, 3.8e-5].map(cost => reportedCostUsd([{cost}]))}));"))
+    assert found['bad'] == [None] * 6 and found['good'] == ['0.025', '0.25', '0.000038']
 
 
 def run_node_with_dependencies(tmp_path: Path, script: str) -> dict:
@@ -1053,7 +1053,8 @@ def test_drain_waits_for_an_amendment_backlog_that_outlasts_the_operations(large
     from harness.evaluation.core.records import RecordWriter, StepRow, open_readonly
     from harness.viewer import views
     record = tmp_path / 'record.sqlite3'
-    base = dict(core_version=4, binding_id='fake', binding_version=3, game_time_unit='seconds', run='run',
+    from harness.evaluation.core.records import CORE_VERSION  # noqa: PLC0415
+    base = dict(core_version=CORE_VERSION, binding_id='fake', binding_version=3, game_time_unit='seconds', run='run',
                 run_dir=str(run_dir), session=SESSION, arm=None, memory_store=None, state='live', created_wall=WALL0,
                 last_seq=operations, first_in_play_seq=None, inputs={})
     amendment_batch = 64 if large else 2

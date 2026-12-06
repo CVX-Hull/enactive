@@ -462,7 +462,7 @@ def test_binding_skips_unreadable_records_and_retains_reasons_when_none_readable
     assert 'not an evaluation record' in skipped[1]['reason']
     assert all(row['admission'] == 'admission-a' and row['record'] for row in skipped)
     with records.RecordWriter.create(root / session / '4-fixture-1.sqlite3',
-            dict(session=session, core_version=4)):
+            dict(session=session, core_version=records.CORE_VERSION)):
         pass
     result = pm.measure(run, draws=20, records_root=root)
     assert result['binding_reason'] is None

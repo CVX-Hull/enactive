@@ -21,7 +21,7 @@ const brokerUrl = `http://127.0.0.1:12345/cap/${'a'.repeat(64)}`;
 const reflectionBrokerUrl = `http://127.0.0.1:12345/cap/${'b'.repeat(64)}`;
 const route = () => ({schema:'player-host/15',reflection:null,endpoint_costs:null,context_cut:null,context_reserve_tokens:4096,service_tier:'default', model:structuredClone(model), broker_url:brokerUrl, max_context_images:4, context_image_block:1, request_timeout_seconds:2});
 // The usage record a fixture response carries unless a test supplies its own: token counts and a reported cost.
-const usageRecord = {prompt_tokens:11,completion_tokens:5,total_tokens:16,cost:'0.000038'};
+const usageRecord = {prompt_tokens:11,completion_tokens:5,total_tokens:16,cost:0.000038};
 function reply(content = 'finished', calls = [], withUsage = true, reasoning, callPrefix = 'call', provider) {
   if (!calls.length && content !== null) calls = [['player_finish',{disposition:'task_complete',report:content.slice(0,8192),source_ids:[],control_id:null}]];
   calls = calls.map(([name,args]) => {

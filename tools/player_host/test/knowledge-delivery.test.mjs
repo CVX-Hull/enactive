@@ -97,7 +97,7 @@ for (const terminal of ['pre-headers', '503', 'length', 'cost-unreported', 'retr
     const {events} = await mockDelivery(t, knowledge(), payload => {
       attempts++;
       if (terminal === 'length') return eventStream('data: '+JSON.stringify({id:'length', model:'fixture', choices:[{index:0, delta:{content:'Incomplete'}, finish_reason:'length'}],
-        usage:{...usageRecord, cost:'0.01'}})+'\n\ndata: [DONE]\n\n');
+        usage:{...usageRecord, cost:0.01}})+'\n\ndata: [DONE]\n\n');
       if (terminal === 'cost-unreported') return reply('Done', [], false);
       if (terminal === 'pre-headers') throw Error('fixture rejection');
       if (terminal === 'retry-success' && attempts === 2) return reply();

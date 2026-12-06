@@ -75,7 +75,7 @@ def adapter(request) -> Adapter:
     return request.param
 
 
-RESPONSE_COST_USD = "0.004"
+RESPONSE_COST_USD = 0.004
 
 
 def route(adapter: Adapter, base_url: str, *, schema="player-host/15") -> dict:
@@ -98,7 +98,7 @@ def text_response(text: str) -> tuple:
              usage=dict(prompt_tokens=11, completion_tokens=5, total_tokens=16, cost=RESPONSE_COST_USD))))
 
 
-def tool_response(name: str, arguments: dict, *, cost: str = RESPONSE_COST_USD) -> tuple:
+def tool_response(name: str, arguments: dict, *, cost: float = RESPONSE_COST_USD) -> tuple:
     if name in ('player_finish', 'player_handoff'):
         arguments = {'intent':'Report the task disposition', 'summary':'Seal the current working state',
                      'board':dict(mode='confirm', base_version=0), **arguments}
@@ -507,7 +507,7 @@ def test_incomplete_stream_recovery_in_same_host(adapter, host_factory, repeat_s
 
 def test_a_successful_response_without_a_cost_can_finish_and_reports_unknown_cost(adapter, host_factory):
     finish = tool_response("player_finish", dict(disposition="task_complete", report="Done.", source_ids=[], control_id=None))
-    unpriced = ("sse", finish[1].replace(b', "cost": "0.004"', b''))
+    unpriced = ("sse", finish[1].replace(b', "cost": 0.004', b''))
     hosted = host_factory([unpriced])
     assert hosted.start().wait() == 0
     assert hosted.settled()["reason"] == "task_complete"
