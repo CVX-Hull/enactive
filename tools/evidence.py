@@ -39,7 +39,7 @@ SCHEMA = 'evidence-index/1'
 EXCLUDE_NAMES = frozenset({'Cataclysm.app', 'credentials.json', '.env', '.venv', '__pycache__', 'node_modules',
                            '.DS_Store'})
 EXCLUDE_SUFFIXES = ('.lock', '-shm', '-wal')
-STUDY = re.compile(r'[a-z0-9][a-z0-9-]*')
+STUDY = re.compile(r'[a-z0-9][a-z0-9-]{0,79}')
 LINE = re.compile(r'([0-9a-f]{64})  ([^\x00-\x20\x7f\\][^\x00-\x1f\x7f\\]*)')
 
 
@@ -160,7 +160,7 @@ def seal(study: str, sources: list[tuple[str, Path, str]], cited_by: list[str], 
     """Copy each source's children (or the single file) into store/study/SUBDIR, then seal it. Each source is
     (SUBDIR, PATH, ORIGIN), where ORIGIN is a repository-relative description such as `.runtime/x@commit`."""
     if not STUDY.fullmatch(study):
-        raise EvidenceError(f'study name {study!r} must be lower-case letters, digits and hyphens')
+        raise EvidenceError(f'study name {study!r} must be at most 80 lower-case letters, digits and hyphens')
     index = read_index(manifests)
     target, manifest = store / study, manifests / f'{study}.sha256'
     if study in index['studies'] or target.exists() or manifest.exists():

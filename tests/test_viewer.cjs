@@ -542,9 +542,10 @@ test('a scrubbed frame reads the Board from an earlier page when the newest page
     await S.ready(page);
     await scrub(page, 25);
     await click(page, '#working-state-dock > .disclosure > summary');
-    await S.until(page, () => /Earlier actor Board\./.test(document.querySelector('.board-situation')?.innerText || ''));
+    // One predicate reads both nodes atomically so a live poll re-rendering the Board dock cannot split them.
+    await S.until(page, () => /Earlier actor Board\./.test(document.querySelector('.board-situation')?.innerText || '')
+      && document.querySelector('[data-board-source]')?.getAttribute('data-board-source') === 'commit');
     assert.ok(earlier.length > 0, 'the earlier page was read');
-    assert.equal(await page.$eval('[data-board-source]', node => node.getAttribute('data-board-source')), 'commit');
     assert.deepEqual(page.problems, []);
   } finally { await page.close(); }
 });
@@ -1276,6 +1277,38 @@ test('Run picker shows lineage IDs and scrolled navigation, lineage and step det
         && top('#lineage-wave2-validation-1128') >= bottom('#runs-nav');
     }));
     assert.equal(await S.overflow(page), 0);
+    assert.deepEqual(page.problems, []);
+  } finally { await page.close(); }
+});
+
+test('campaign-run/17 lineage runs without admission or arm stay distinct in the run picker', {timeout: 45000}, async () => {
+  const page = await openPage(`${fx.url}#watch`);
+  try {
+    await S.ready(page);
+    const catalog = await page.evaluate(async () => (await fetch('/api/view/runs')).json());
+    const renames = {
+      [S.SESSIONS.aidA1]: 'continuous-1170-run-one',
+      [S.SESSIONS.aidA2]: 'continuous-1170-run-two',
+      [S.SESSIONS.ceil07]: 'run-short',
+    };
+    for (const run of catalog.items) {
+      if (!renames[run.session]) continue;
+      run.labels = {world: 'cdda-main', lineage: 'continuous-1170'};
+      run.run = renames[run.session];
+    }
+    await page.setRequestInterception(true);
+    page.on('request', req => new URL(req.url()).pathname === '/api/view/runs'
+      ? req.respond({status: 200, contentType: 'application/json', body: JSON.stringify(catalog)}) : req.continue());
+    await page.reload({waitUntil: 'load'});
+    await S.ready(page);
+    const sessions = Object.keys(renames);
+    const texts = await page.$$eval('#runpick option', (options, ids) => ids.map(id => options.find(o => o.value === id)?.text), sessions);
+    assert.ok(texts.every(Boolean), `every campaign-run/17 run appears in #runpick: ${JSON.stringify(texts)}`);
+    assert.equal(new Set(texts).size, texts.length, `distinct labels even with shared >12-char prefix: ${JSON.stringify(texts)}`);
+    for (const text of texts) assert.doesNotMatch(text, /no arm/);
+    assert.ok(texts[0].startsWith('continuous-1170-run-one'), texts[0]);
+    assert.ok(texts[1].startsWith('continuous-1170-run-two'), texts[1]);
+    assert.ok(texts[2].startsWith('run-short'), texts[2]);
     assert.deepEqual(page.problems, []);
   } finally { await page.close(); }
 });

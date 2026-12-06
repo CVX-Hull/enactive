@@ -162,7 +162,7 @@ def headline(path: Path) -> dict:
     labels = meta.get('labels') or {}
     return dict(schema='run-metrics/2', session=meta['session'], run=meta.get('run', ''),
         core_version=int(meta['core_version']), binding_id=meta['binding_id'], binding_version=int(meta['binding_version']),
-        arm=labels.get('arm', meta.get('arm', '')) or '', start=labels.get('start', ''),
+        arm=labels.get('arm') or meta.get('arm') or '', start=labels.get('start') or '',
         decisions=connection.execute('SELECT COALESCE(MAX(decision), 0) FROM steps').fetchone()[0],
         metrics={name: metrics[(name, '')].value for name in HEADLINE_METRICS if (name, '') in metrics})
 
@@ -212,7 +212,7 @@ def table(rows: list[dict]) -> str:
     order = {'pilot': 0, 'pre-loop': 1, 'ceiling': 2, 'zoom-aid': 3, 'game-help-aid': 4, 'reflection-aid': 5}
     lines.sort(key=lambda line: (order.get(line[1], 9), str(line[0])))
     header = f'| {" | ".join(columns)} |\n| {" | ".join("---" if k < 4 else "---:" for k in range(len(columns)))} |'
-    cell = lambda item: '—' if item is None or item == '' else str(item)
+    cell = lambda item: '—' if item is None or item == '' else str(item).replace('\\', '\\\\').replace('|', r'\|').replace('\r', ' ').replace('\n', ' ')
     return '\n'.join([header, *(f'| {" | ".join(cell(item) for item in line)} |' for line in lines)])
 
 

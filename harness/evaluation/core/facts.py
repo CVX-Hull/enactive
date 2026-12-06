@@ -6,7 +6,12 @@ LABEL_KEYS = ('arm', 'start', 'scenario', 'lineage', 'world')
 
 
 def run_facts(manifest: dict, host: Mapping[str, Sequence[HostEvent]], actors: Sequence[str]) -> dict:
-    labels = manifest.get('labels') or {}
+    labels = dict(manifest.get('labels') or {})
+    overlay = manifest.get('experiment_overlay')
+    if isinstance(overlay, dict):
+        for key in ('arm', 'start', 'scenario'):
+            if key in overlay:
+                labels[key] = overlay[key]
     files = manifest.get('files') or {}
     start = host[actors[0]][0].fields if actors and host.get(actors[0]) else {}
     return dict(labels={key: labels.get(key) for key in LABEL_KEYS}, manifest_schema=manifest.get('schema'),

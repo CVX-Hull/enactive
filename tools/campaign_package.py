@@ -32,6 +32,7 @@ FIELDS = {'schema', 'session', 'source_commit', 'files', 'initial_files', 'nativ
 RUNNER_DIRECTORY = 'curator-runner'
 DELIVERED_DIRECTORY = 'delivered'
 PRINTABLE_ASCII = re.compile('[ -~]+')
+PACKAGE_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,79}')
 EXPECTED_SAVE_MANIFEST = 'expected-save-manifest.jsonl'
 SAVE_MANIFEST = 'save-manifest.jsonl'
 RECOVERY_FIELDS = {'consecutive_failures', 'backoff_seconds', 'failures_per_hour'}
@@ -82,6 +83,8 @@ def freeze_manifest(directory: Path, selected: dict, config: dict, *, root: Path
     directory = directory.resolve(strict=True)
     if not directory.is_relative_to(root / '.runtime/computer-sessions'):
         raise ControlError('Select a project-local computer session package')
+    if directory.name == 'run' or PACKAGE_NAME.fullmatch(directory.name) is None:
+        raise ControlError('Package directory name must be a bounded identifier ([A-Za-z0-9][A-Za-z0-9._-]{0,79}) and not "run"')
     closed(selected, FIELDS - {'schema', 'lineage', 'storage', 'recovery', 'finish_up'})
     labels(selected['labels'])
     key = lineage_key(selected['labels']['world'], selected['labels']['lineage'])
@@ -147,6 +150,8 @@ def _preflight(directory: Path) -> tuple[dict, dict, dict, str]:
     directory=directory.resolve(strict=True)
     if not directory.is_relative_to(ROOT/'.runtime/computer-sessions') or directory.is_symlink():
         raise ControlError('Select a fresh explicit project-local computer session package')
+    if directory.name == 'run' or PACKAGE_NAME.fullmatch(directory.name) is None:
+        raise ControlError('Package directory name must be a bounded identifier ([A-Za-z0-9][A-Za-z0-9._-]{0,79}) and not "run"')
     manifest = local_file(str(directory/'manifest.json'))
     manifest_limit = 1048576
     with manifest.open('rb') as stream:

@@ -69,7 +69,7 @@ its read, `store-closed` when the run directory holds the custodian's `receipt.j
 `interrupted` on a signal. *Stops* for the rest of the run: `2 consecutive failed sessions` (the rate
 breaker opens), `3 consecutive snapshots failed or passed their bound`,
 `read refused: no-read-lock` (no reader is configured), `error: <type>`, or a session's own stop reason:
-`proxy-revoked`, `spend-reservation-refused`, `proxy-unsettled`, `cleanup-unconfirmed` and
+`broker-revoked`, `spend-reservation-refused`, `cleanup-unconfirmed` and
 `host-unavailable: <why>`.
 
 **Coverage.** A version is confirmed when its tag was seen, an examined session's verdicts report
@@ -124,7 +124,7 @@ SESSION_FAILURES = 2  # consecutive failed sessions that open the rate breaker a
 FLEX_BACKOFF_SECONDS = (30, 60, 120, 240, 300)
 FLEX_ESCALATION_REASON = 'consecutive-flex-deferrals'
 SNAPSHOT_FAILURES = 3  # consecutive snapshots that failed or passed their bound
-HARD_STOP_REASONS = ('proxy-revoked', 'proxy-unsettled', 'cleanup-unconfirmed')
+HARD_STOP_REASONS = ('broker-revoked', 'cleanup-unconfirmed')
 PENDING_RANGES = 16  # confirmed windows kept beyond a gap in the covered prefix; further ones are not counted
 BREAKER_STATES = ('closed', 'open', 'half_open')
 
