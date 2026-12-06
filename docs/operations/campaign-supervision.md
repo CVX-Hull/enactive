@@ -181,7 +181,8 @@ The supervisor holds `supervisor-live.lock` in the run directory for its whole l
 locks: the head records a `starting` claim, the supervisor publishes `watch-start.json`, and the claim
 becomes `active`. A crash between the phases leaves a claim that `campaign_resume recover` clears only
 after the shared game lock, `supervisor-live.lock`, loopback gateway/viewer port probes, and
-artifact checks in [clean-stop Resume](campaign-run.md#clean-stop-resume) pass.
+(on `starting` claims or unpublished terminals) the pre-spawn artifact checks in
+[clean-stop Resume](campaign-run.md#clean-stop-resume) pass.
 
 Pause is arbitrated before any I/O. The first of a clean terminal commit and an Emergency Pause wins; the
 terminal rename is the clean commit point. A Pause that wins revokes every broker capability, shuts the broker
@@ -219,7 +220,7 @@ without blocking `_planned`). An exception during the initial custodian reap is 
 itself raises or the final receipt read rejects an invalid receipt before publication, no terminal
 sidecar is published (though the `finally` block still persists `paused_terminal` if Pause won,
 permanently fencing the lineage; without a winning Pause, an `active` claim stays in place, and
-when no terminal sidecar exists `campaign_resume recover` refuses once `pause-requested.json`,
+when no terminal sidecar exists [`campaign_resume recover`](campaign-run.md#clean-stop-resume) refuses once `pause-requested.json`,
 `session.sqlite3`, `receipt.json`, or any non-directory `actors` path or nonempty `actors/`
 directory — including actor directories, stray files, or symlinks — exists; `native-process.json`
 alone does not block recovery once the shared game lock, `supervisor-live.lock`, and loopback
@@ -233,7 +234,7 @@ refusal stays visible.
 | Close-out state | Recovery |
 | --- | --- |
 | Verified clean terminal with deferred lineage advancement | The supervisor waits briefly for the game lock after publishing the terminal. If advancement still fails, the terminal and receipt remain available and the claim stays active. Once the supervisor exits and the game lock is free, use [campaign resume advance](campaign-run.md#clean-stop-resume) to verify the evidence and advance the checkpoint. |
-| Stranded `starting` or pre-spawn `active` claim after a supervisor crash | [campaign resume recover](campaign-run.md#clean-stop-resume) clears it once the shared game lock, `supervisor-live.lock`, loopback gateway/viewer port probes, and pre-spawn artifact checks pass. |
+| Stranded `starting` or pre-spawn `active` claim after a supervisor crash | [campaign resume recover](campaign-run.md#clean-stop-resume) clears it once the shared game lock, `supervisor-live.lock`, and loopback gateway/viewer port probes pass, together with the pre-spawn artifact absence checks on `starting` claims or unpublished terminals (an `active` claim with a verified matching `failed_pre_actor` terminal skips the artifact-absence check). |
 | Verified zero-actor `failed_pre_actor` terminal holding a claim | [campaign resume abandon](campaign-run.md#clean-stop-resume) releases it; prepare a fresh package. |
 | `paused` terminal | No recovery: the lineage is permanently fenced. Start a fresh lineage. |
 
