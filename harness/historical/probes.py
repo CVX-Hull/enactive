@@ -3,16 +3,13 @@ import hashlib
 from pathlib import Path
 import re
 
+from harness.contracts import SEALED_PROBE_EPISODES as SEALED_EPISODES_SCHEMA
 from harness.evaluation.core.probes import ProbeError, _episode_rows
 from harness.evaluation.core.records import loads
 
 _DIGESTS = {'397': 'ff8cb2576a01b4bc259de11e522184f5c4530df390b2b832e27573ea50d29c0f'}
 #: Where the tracked sealed probe evidence lives, one `<lineage>/episodes.json` per registered lineage.
 PROBES = Path(__file__).resolve().parents[2] / 'data' / 'evaluation' / 'probes'
-
-
-#: The derived inspection record this reader writes for the viewer (`harness.viewer.frame.read_sealed_episodes`).
-SEALED_EPISODES_SCHEMA = 'sealed-probe-episodes/1'
 
 
 def sealed_documents(root: Path = PROBES) -> tuple[dict, ...]:

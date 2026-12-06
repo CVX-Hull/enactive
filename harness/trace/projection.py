@@ -53,6 +53,7 @@ import sqlite3
 from typing import Literal
 import uuid
 
+from harness.contracts import CAMPAIGN_RUN as LIVE_PACKAGE_SCHEMA, PLAYER_HOST, PLAYER_KNOWLEDGE
 from harness.jsonio import strict_loads
 from harness.watch_terminal import is_hex64, list_actor_dirs, validate_watch_start
 
@@ -60,8 +61,7 @@ from . import journal_reader
 from .manifest import ProjectionError, SCHEMA
 from .stores import STAGED_SCHEMA, STAGED_USER_VERSION, STORE_SCHEMA, STORE_USER_VERSION, SealedStoreError, sealed
 
-LIVE_PACKAGE_SCHEMA = 'campaign-run/17'
-LIVE_HOST = ('player-host/15', 15)
+LIVE_HOST = (PLAYER_HOST, 15)
 HISTORY_MODES = ('history_id', 'history_key', 'history_topic')
 PRIVATE_TOOLS = ('player_agenda', 'working_state_reflection')
 PRIVATE_EVENTS = ('player-agenda', 'working-state-commit', 'working-state-reflection',
@@ -129,7 +129,7 @@ def history_summary(result, by: str) -> dict:
         if not isinstance(recorded, dict):
             value = next((v for v in _result_values(result) if isinstance(v, dict)), result)
             records = value.get('records')
-            if (value.get('schema') == 'player-knowledge/5' and value.get('resolution') == 'history'
+            if (value.get('schema') == PLAYER_KNOWLEDGE and value.get('resolution') == 'history'
                     and value.get('grants_authority') is False and value.get('resolved_from') is None
                     and isinstance(value.get('identity'), str) and isinstance(records, list)
                     and all(isinstance(record, dict) for record in records)):

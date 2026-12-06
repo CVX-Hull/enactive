@@ -57,6 +57,7 @@ import sqlite3
 import time
 import uuid
 
+from harness.contracts import PLAYER_HOST_INPUTS as FROZEN_SCHEMA
 from harness.watch_terminal import MAX_SAFE_INT, actor_id_ordinal
 
 from .projection import NOTES_FILES, NOTES_GUARD, SECRET_FILES, _private_event, _result, history_mode, history_summary, notes_text
@@ -66,7 +67,6 @@ from .stores import (READ_HOLD_BOUND_SECONDS, STAGED_SCHEMA, STAGED_USER_VERSION
 TRANSACTION_BOUND_SECONDS = 1.5  # the read transaction is cancelled here, from the lock's taking
 STORE = 'session.sqlite3'
 READ_MODEL = 'read-model.sqlite3'
-FROZEN_SCHEMA = 'player-host-inputs/7'
 FROZEN_INPUTS = ('prompt.txt', 'context.txt')
 PRIVATE_FROZEN_INPUT = 'working-state.json'
 RUN_FILES = ('manifest.json', 'watch-start.json')

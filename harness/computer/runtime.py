@@ -14,6 +14,8 @@ import time
 from typing import Any
 import uuid
 
+from harness.contracts import COMPUTER_SOURCE
+
 from .channel import NativeChannel
 from .protocol import (
     COLLECTION_MARGIN_SECONDS, GEOMETRY_KEYS, MAX_HEADER_BYTES, OPERATION_SCHEMA, READY_SCHEMA,
@@ -186,7 +188,7 @@ class ComputerRuntime:
                  received_wall: float | None) -> dict[str, Any]:
         if received_wall is None:
             raise ControlError('Original native receipt time is unavailable')
-        metadata = dict(schema='computer-source/1', source_id=f"{self.session}-{frame['capture_id']}",
+        metadata = dict(schema=COMPUTER_SOURCE, source_id=f"{self.session}-{frame['capture_id']}",
             session=self.session, capture_id=frame['capture_id'], sha256=hashlib.sha256(png).hexdigest(),
             media_type='image/png', presented_ms=frame['presented_ms'], received_wall=received_wall,
             **{k:frame[k] for k in GEOMETRY_KEYS})

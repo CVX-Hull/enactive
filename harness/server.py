@@ -9,6 +9,7 @@ from urllib.parse import unquote, urlsplit
 
 from .computer.protocol import ControlError, canonical, closed, decode_json
 from .computer.runtime import request_identity
+from .contracts import COMPUTER_PAUSE
 
 
 class LocalServer(ThreadingHTTPServer):
@@ -38,7 +39,7 @@ def serve(application, port: int, *, operator_stopped: threading.Event | None = 
             if pause_result is None:
                 if operator_stopped is not None:
                     operator_stopped.set()
-                pause_result = dict(schema='computer-pause/1', session=application.runtime.session,
+                pause_result = dict(schema=COMPUTER_PAUSE, session=application.runtime.session,
                                     stop=application.stop('Operator Pause'))
             return pause_result
 

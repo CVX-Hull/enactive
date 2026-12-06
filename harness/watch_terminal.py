@@ -16,13 +16,13 @@ import stat
 from typing import Any
 
 from harness.finish_up import sync_directory
+from harness.contracts import CAMPAIGN_RECEIPT as RECEIPT_SCHEMA
 from harness.jsonio import canonical, file_sha256, strict_loads
 
 WATCH_START_FILE = 'watch-start.json'
 WATCH_TERMINAL_FILE = 'watch-terminal.json'
 PAUSE_REQUESTED_FILE = 'pause-requested.json'
 RECEIPT_FILE = 'receipt.json'
-RECEIPT_SCHEMA = 'campaign-receipt/9'
 
 WATCH_START_SCHEMA = 'campaign-watch-start/5'
 WATCH_TERMINAL_SCHEMA = 'campaign-watch-terminal/5'

@@ -11,6 +11,7 @@ from urllib.request import Request, urlopen
 import uuid
 
 from .computer.protocol import OPERATION_SCHEMA, ControlError, canonical, closed, decode_json, read_json
+from .contracts import COMPUTER_SOURCE
 
 from .watch_terminal import actor_id_ordinal, is_hex32
 
@@ -126,7 +127,7 @@ class PlayerClient:
             if value.get('status') != 'available':
                 return value, None, False
             metadata = value.get('source')
-            if not isinstance(metadata, dict) or metadata.get('schema') != 'computer-source/1':
+            if not isinstance(metadata, dict) or metadata.get('schema') != COMPUTER_SOURCE:
                 raise ControlError('Unsupported player source metadata')
             try:
                 png = self._post('/api/player-source', {'source_id': metadata['source_id']}, image=True, maximum=IMAGE_LIMIT)

@@ -7,8 +7,8 @@ from pathlib import Path
 
 from harness.contracts import (
     CONTAINER_INDEX as INDEX_SCHEMA,
-    PROBE_EPISODES as SEALED_SOURCE_SCHEMA,
     SEALED_PROBE_EPISODES as SEALED_EPISODES_SCHEMA,
+    SEALED_PROBE_SOURCE as SEALED_SOURCE_SCHEMA,
 )
 from harness.evaluation.core.probes import ProbeError, _episode_rows, episodes as validate_episodes
 from harness.trace.snapshot import committed_source_state

@@ -41,7 +41,7 @@ SLEEP_PINNED_INPUTS = 'sleep-pinned-inputs/1'
 CONTAINER_INDEX = 'container-index/1'
 CONTAINER_MANIFEST = 'container-manifest/1'
 SEALED_PROBE_EPISODES = 'sealed-probe-episodes/1'
-PROBE_EPISODES = 'probe-episodes/1'  # Source schema of decoded sealed episodes.
+SEALED_PROBE_SOURCE = 'probe-episodes/1'  # Source schema of decoded sealed episodes.
 LIVE_PROBE_EPISODES = 'probe-episodes/2'
 
 CONTRACTS: dict[str, str] = dict(
@@ -81,7 +81,7 @@ CONTRACTS: dict[str, str] = dict(
     CONTAINER_INDEX=CONTAINER_INDEX,
     CONTAINER_MANIFEST=CONTAINER_MANIFEST,
     SEALED_PROBE_EPISODES=SEALED_PROBE_EPISODES,
-    PROBE_EPISODES=PROBE_EPISODES,
+    SEALED_PROBE_SOURCE=SEALED_PROBE_SOURCE,
     LIVE_PROBE_EPISODES=LIVE_PROBE_EPISODES,
 )
 

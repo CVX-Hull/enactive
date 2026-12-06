@@ -189,8 +189,9 @@ def rate(numerator: float, denominator: float) -> float | None:
     return None if not denominator else numerator / denominator
 
 
+from harness.contracts import LIVE_PROBE_EPISODES as EPISODES_SCHEMA
+
 BASELINE_SCHEMA = 'probe-baseline/1'
-EPISODES_SCHEMA = 'probe-episodes/2'
 _EPISODE_KEYS = {'id', 'title', 'fact', 'record', 'observed', 'lost_at', 'probe', 'needed', 'acted_without'}
 
 

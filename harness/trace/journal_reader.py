@@ -5,9 +5,10 @@ import json
 from pathlib import Path
 import sqlite3
 
+from harness.contracts import PLAYER_JOURNAL as SCHEMA
+
 from .stores import SealedStoreError, sealed
 
-SCHEMA = 'player-journal/2'
 HINT_FIELDS = ('schema', 'id', 'actor_id', 'created_wall', 'text', 'source_ids', 'intent', 'cites')
 
 

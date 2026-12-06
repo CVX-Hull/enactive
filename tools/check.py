@@ -460,19 +460,33 @@ for (const path of process.argv.slice(1)) {
 """
 
 
-_BARE_CONTRACT = re.compile(r"""(['"])([a-z]+(?:-[a-z]+)+/[0-9]+)\1""")
+_BARE_CONTRACT_PY = re.compile(r"""(['"])([a-z]+(?:-[a-z]+)+/[0-9]+)\1""")
+_BARE_CONTRACT_JS = re.compile(r"""(['"`])([a-z]+(?:-[a-z]+)+/[0-9]+)\1""")
 _REJECTION_COMMENT = re.compile(r"//\s*allow-bare-contract-literal\s*$")
+
+
+def _strip_js_comments(text: str) -> str:
+    """Replace JS comments with spaces while preserving line count and allow-marker comments."""
+    def _keep_newlines(match: re.Match[str]) -> str:
+        raw = match.group(0)
+        if _REJECTION_COMMENT.match(raw):
+            return raw
+        return re.sub(r"[^\n]", " ", raw)
+    return re.sub(r"/\*[\s\S]*?\*/|//[^\n]*", _keep_newlines, text)
 
 
 def check_contract_literals(root: Path) -> list[str]:
     """Catch duplicated schema IDs at the live spectator boundary (R-TECH-DEBT)."""
-    browser_tests = {root / 'tests' / f'{suite}.cjs' for suite in BROWSER_SUITES}
+    browser_tests = set((root / 'tests').glob('*.cjs'))
     files = {*browser_tests, *(root / 'web/app').glob('*.js'), *(root / 'harness/viewer').rglob('*.py')}
     current = set(CONTRACTS.values())
     errors = []
     for path in sorted(files - {root / GENERATED_PATH}):
-        for number, line in enumerate(path.read_text(encoding='utf-8').splitlines(), start=1):
-            for match in _BARE_CONTRACT.finditer(line):
+        raw = path.read_text(encoding='utf-8')
+        text = raw if path.suffix == '.py' else _strip_js_comments(raw)
+        pattern = _BARE_CONTRACT_PY if path.suffix == '.py' else _BARE_CONTRACT_JS
+        for number, line in enumerate(text.splitlines(), start=1):
+            for match in pattern.finditer(line):
                 schema = match[2]
                 if path in browser_tests and schema not in current and _REJECTION_COMMENT.search(line, match.end()):
                     continue

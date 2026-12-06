@@ -19,6 +19,11 @@ import time
 
 from harness.computer.channel import NATIVE_EOF_REASON
 from harness.computer.launch import close_group
+from harness.contracts import (
+    PLAYER_DRIVER as DRIVER_SCHEMA,
+    PLAYER_HOST as HOST_SCHEMA,
+    PLAYER_HOST_INPUTS,
+)
 from harness.computer.protocol import ControlError,canonical,read_json
 from harness.curator.operational_notes import validate as validate_operational_notes
 from harness.finish_up import finish_up_requested, read_finish_up_request, sync_directory
@@ -32,9 +37,6 @@ from tools.player_working_state import read_board_commit, serialize_working_stat
 from tools.spend_broker import validate_broker_url
 from tools.configure_player_tools import ROOT,configuration
 from tools.source_index import read_board
-
-DRIVER_SCHEMA = 'player-driver/9'
-HOST_SCHEMA = 'player-host/15'
 
 #: An actor's append-only list of adopted versions and covered-prefix updates, beside its frozen inputs.
 UPDATES_FILE='knowledge-updates.jsonl'
@@ -673,7 +675,7 @@ def run_hosts(directory: Path, profile: dict, route: dict, application, capabili
                         atomic_sidecar(target / name, data, durable=True)
                     frozen = target / 'frozen.json'
                     inputs = ('actor.json', 'route.json', 'mcp.json', 'context.txt', 'prompt.txt', *atomically_frozen)
-                    atomic_sidecar(frozen, dict(schema='player-host-inputs/7', session=session, actor_id=actor_id,
+                    atomic_sidecar(frozen, dict(schema=PLAYER_HOST_INPUTS, session=session, actor_id=actor_id,
                         operational_notes_sha256=notes_sha, knowledge_updates=UPDATES_FILE if live_updates else None,
                         files={name: file_sha256(target / name) for name in inputs}), durable=True)
 

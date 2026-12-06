@@ -12,6 +12,7 @@ import stat
 import tempfile
 import time
 
+from harness.contracts import CAMPAIGN_RUN as MANIFEST_SCHEMA
 from harness.computer.protocol import START_SCHEMA, read_json
 from harness.finish_up import (
     CAUSE_OPERATOR, FINISH_UP_REQUEST as FINISH_UP_REQUEST, FINISH_UP_SCHEMA as FINISH_UP_SCHEMA,
@@ -27,7 +28,6 @@ from tools.player_working_state import MAX_COMMIT_BYTES, read_board_commit
 
 ROOT = Path(__file__).resolve().parents[1]
 SESSIONS = Path('.runtime/computer-sessions')
-MANIFEST_SCHEMA = 'campaign-run/17'
 FINGERPRINT = 'userdir-fingerprint.json'
 EXPECTED_FINGERPRINT = 'expected-userdir-fingerprint.json'
 WORKING_STATE_PROVENANCE = 'working-state-provenance.json'

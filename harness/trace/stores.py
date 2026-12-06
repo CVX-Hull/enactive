@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import sqlite3
 
+from harness.contracts import COMPUTER_SESSION as STORE_SCHEMA
 from harness.jsonio import strict_loads
 from harness.watch_terminal import MAX_SAFE_INT, actor_id_ordinal
 
@@ -18,7 +19,6 @@ from harness.watch_terminal import MAX_SAFE_INT, actor_id_ordinal
 # lock, and a reader's whole hold of the shared lock fits that bound.
 STORE_READ_LOCK = 'store-read.lock'
 STORE_CLOSING_MARKER = 'store-closing.json'
-STORE_SCHEMA = 'computer-session/2'
 STORE_USER_VERSION = 2
 # The curator stages only projection inputs. This store carries no custody or paging state.
 STAGED_SCHEMA = 'curator-window-store/1'

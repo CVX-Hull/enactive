@@ -10,6 +10,18 @@ import sqlite3
 import stat
 from typing import Iterator
 
+from harness.contracts import (
+    CAMPAIGN_RECEIPT as RECEIPT_SCHEMA,
+    CAMPAIGN_RUN as MANIFEST_SCHEMA,
+    COMPUTER_OPERATION as OPERATION_SCHEMA,
+    COMPUTER_SESSION as SESSION_SCHEMA,
+    DELIVERED_KNOWLEDGE,
+    PLAYER_DRIVER as DRIVER_SCHEMA,
+    PLAYER_HOST as HOST_SCHEMA,
+    PLAYER_HOST_INPUTS,
+    PLAYER_JOURNAL as JOURNAL_SCHEMA,
+    PLAYER_KNOWLEDGE,
+)
 from harness.finish_up import read_finish_up_request
 from harness.jsonio import file_sha256
 from harness.money import is_canonical_usd
@@ -19,18 +31,11 @@ from harness.watch_terminal import (WATCH_START_SCHEMA as WATCH_START_SCHEMA, is
 
 from .records import EvaluationError, connect_readonly, loads
 
-SESSION_SCHEMA = 'computer-session/2'
-OPERATION_SCHEMA = 'computer-operation/2'
 #: The current campaign input versions.
-HOST_SCHEMA = 'player-host/15'
 HOST_TELEMETRY = 15
-MANIFEST_SCHEMA = 'campaign-run/17'
-CURRENT_INPUTS = ('player-host-inputs/7', 'delivered-knowledge/6', 'player-knowledge/5')
-RECEIPT_SCHEMA = 'campaign-receipt/9'
-DRIVER_SCHEMA = 'player-driver/9'
+CURRENT_INPUTS = (PLAYER_HOST_INPUTS, DELIVERED_KNOWLEDGE, PLAYER_KNOWLEDGE)
 WATCH_TERMINAL_SCHEMA = 'campaign-watch-terminal/5'
 CONTEXT_SCHEMA = 'player-handoff-context/2'
-JOURNAL_SCHEMA = 'player-journal/2'
 DEV_RUN_SCHEMA = 'dev-run/4'
 RUN_METRICS_SCHEMA = 'run-metrics/2'
 BUSY_TIMEOUT_SECONDS = 1.0

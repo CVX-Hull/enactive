@@ -16,10 +16,10 @@ import hashlib
 import json
 from pathlib import Path
 
+from harness.contracts import CONTAINER_INDEX as INDEX_SCHEMA, CONTAINER_MANIFEST as SCHEMA
+
 from .stores import sealed
 
-SCHEMA = 'container-manifest/1'
-INDEX_SCHEMA = 'container-index/1'
 KINDS = {
     'actor-session': ('sealed',),
     'curator-session': ('created', 'active', 'closed', 'sealed', 'aborted'),

@@ -81,3 +81,28 @@ def test_delivered_reader_accepts_current_publications_and_rejects_version_one(t
     obsolete = dict(schema='curator-runner-version/1', version='v3', baseline=True)
     (runner / 'versions.jsonl').write_text(''.join(json.dumps(row) + '\n' for row in (current, obsolete)))
     assert _published(tmp_path) == {'v2': current}
+
+
+def test_every_contract_constant_is_imported_by_a_live_module():
+    root = Path(contracts.__file__).resolve().parents[1]
+    sources = [
+        p.read_text(encoding='utf-8')
+        for base in ('harness', 'tools', 'web/app')
+        for p in sorted((root / base).rglob('*'))
+        if p.is_file() and p.suffix in ('.py', '.js') and p.resolve() not in (
+            Path(contracts.__file__).resolve(), (root / contracts.GENERATED_PATH).resolve()
+        )
+    ]
+    joined = '\n'.join(sources)
+    unused = [name for name in contracts.CONTRACTS if name not in joined]
+    assert unused == []
+
+
+def test_backtick_template_contract_literal_is_caught(tmp_path):
+    (tmp_path / 'web/app').mkdir(parents=True)
+    (tmp_path / 'harness/viewer').mkdir(parents=True)
+    (tmp_path / 'tests').mkdir(parents=True)
+    (tmp_path / 'web/app/sample.js').write_text("const s = `computer-status/2`;\n")
+    assert check_contract_literals(tmp_path) == [
+        "web/app/sample.js:1: bare contract literal 'computer-status/2'. Import its current constant."
+    ]
