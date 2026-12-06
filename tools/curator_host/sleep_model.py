@@ -13,7 +13,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import asdict, dataclass
 import http.client
-from itertools import chain, zip_longest
+from itertools import chain
 import json
 import math
 import re
@@ -117,21 +117,41 @@ def _spread(rows):
             intervals.extend(((left, middle), (middle, right)))
 
 
+def _interleave(*iterables):
+    """Yield unseen items round-robin across streams so no single group starves full-span coverage."""
+    seen, streams = set(), deque(iter(stream) for stream in iterables)
+    while streams:
+        stream = streams.popleft()
+        for row in stream:
+            if row[0] not in seen:
+                seen.add(row[0])
+                yield row
+                streams.append(stream)
+                break
+
+
+def _dedupe(rows, key):
+    kept, signatures = [], set()
+    for row in rows:
+        signature = key(row)
+        if signature not in signatures:
+            signatures.add(signature)
+            kept.append(row)
+    return kept
+
+
 def _observation_order(observations, transition_sources):
-    """Transition sources, then mechanical and fallible evidence alternately, each spread across the segment."""
+    """Transitions, unique mechanical/fallible evidence, and full-span spread interleaved across the segment."""
     ordered = sorted(observations.items(), key=lambda row: (row[1].op_seq, row[0]))
-    mechanical, content = [], set()
-    for row in _spread([row for row in ordered if row[1].mechanically_grounded]):
-        signature = (row[1].verified_evidence, row[1].nearby_operations)
-        if signature not in content:
-            content.add(signature)
-            mechanical.append(row)
-    fallible = list(_spread([row for row in ordered if row[1].fallible_evidence]))
+    mechanical = _dedupe(_spread([row for row in ordered if row[1].mechanically_grounded]),
+                         lambda row: (row[1].verified_evidence, row[1].nearby_operations))
+    fallible = _dedupe(_spread([row for row in ordered if row[1].fallible_evidence]),
+                       lambda row: (row[1].fallible_evidence, row[1].nearby_operations))
+    primary = _interleave(_spread([row for row in ordered if row[0] in transition_sources]),
+                          mechanical, fallible, _spread(ordered))
     seen = set()
-    for row in chain(_spread([row for row in ordered if row[0] in transition_sources]),
-                     chain.from_iterable(zip_longest(mechanical, fallible)),
-                     _spread([row for row in ordered if row[1].grounded]), _spread(ordered)):
-        if row is not None and row[0] not in seen:
+    for row in chain(primary, _spread([row for row in ordered if row[1].grounded]), _spread(ordered)):
+        if row[0] not in seen:
             seen.add(row[0])
             yield row
 
@@ -171,8 +191,9 @@ def request_body(settings: ModelSettings, seed, observations, transitions, token
     body = dict(model=settings.model, stream=False, max_completion_tokens=min_completion,
                 service_tier=settings.service_tier, response_format=RESPONSE_FORMAT,
                 messages=[dict(role='system', content=SYSTEM)])
+    # When routing is unset, SpendBroker injects the route's pinned provider routing (with require_parameters=True).
     if settings.routing is not None:
-        body['provider'] = settings.routing
+        body['provider'] = {**settings.routing, 'require_parameters': True}
     notes = [dict(_cited(record), op_seq=record['temporal_anchor']['op_seq']) for record in seed['records']]
     selected, supplied_transitions = {}, []
 

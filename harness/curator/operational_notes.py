@@ -136,7 +136,7 @@ def _validate_record(record, revision):
     _integer(record['last_verified_revision'], record['created_revision'], revision)
 
 
-def validate(document, *, lineage_key=None, world=None, lineage=None):
+def validate(document, *, lineage_key=None, world=None, lineage=None, check_size=True):
     _closed(document, 'schema lineage_key world lineage revision parent_sha256 max_tokens token_count '
                       'records rejection_ledger')
     if document['schema'] != SCHEMA or not is_hex(document['lineage_key'], 32):
@@ -176,7 +176,8 @@ def validate(document, *, lineage_key=None, world=None, lineage=None):
         _text(entry['sleep_id'])
         entry['detail'].encode('utf-8')
         _wall(entry['recorded_wall'])
-    encoded(document)
+    if check_size:
+        encoded(document)
     return document
 
 

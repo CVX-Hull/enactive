@@ -249,7 +249,7 @@ def evaluate(candidate, *, current, digest, world, lineage, lineage_key, observa
         if type(resolved) is not bool or not isinstance(prunes, list):
             raise Refusal('invalid_operational_notes', 'Invalid Sleep proposal metadata')
         try:
-            notes.validate(document, world=world, lineage=lineage, lineage_key=lineage_key)
+            notes.validate(document, world=world, lineage=lineage, lineage_key=lineage_key, check_size=False)
             if (document['parent_sha256'], document['revision'], document['rejection_ledger']) != (digest, revision, history):
                 raise ValueError('Proposal must extend the pinned revision and carry its rejection ledger verbatim')
         except ValueError as exc:
@@ -257,9 +257,15 @@ def evaluate(candidate, *, current, digest, world, lineage, lineage_key, observa
         active = {record['id']: record for record in document['records']}
         changes = _changed_records(old, active, revision)
         if not resolved:
+            if changes or old.keys() != active.keys() or prunes:
+                raise Refusal('invalid_operational_notes', 'Unresolved Sleep proposal must not propose edits or prunes')
             return None, 'abstained', 'noisy_or_unresolved_evidence', '', gate
         if not changes and old.keys() == active.keys() and not prunes:
             return None, 'abstained', 'no_op_unchanged', '', gate
+        try:
+            notes.encoded(document)
+        except ValueError as exc:
+            raise Refusal('invalid_operational_notes', str(exc)) from exc
 
         gate['probes_run'] += 1
         for record in changes:
@@ -282,4 +288,4 @@ def evaluate(candidate, *, current, digest, world, lineage, lineage_key, observa
 
 
 def _fingerprint(delta):
-    return hashlib.sha256(canonical(delta, sort_keys=True).encode()).hexdigest()
+    return hashlib.sha256(canonical(delta, sort_keys=True).encode('utf-8', errors='surrogatepass')).hexdigest()

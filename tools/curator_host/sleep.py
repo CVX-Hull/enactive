@@ -463,8 +463,14 @@ class Sleep:
         if disposition == 'rejected' and reason != 'duplicate_rejected_fingerprint':
             entry = dict(fingerprint=gate['candidate_fingerprint'], reason_code=reason, detail=detail[:240],
                          sleep_id=summary['sleep_id'], recorded_wall=time.time())
-            document = dict(seed, rejection_ledger=[*seed['rejection_ledger'], entry][-notes.MAX_REJECTIONS:])
-            document['token_count'] = notes.estimate_tokens(document)
+            candidate_doc = dict(seed, rejection_ledger=[*seed['rejection_ledger'], entry][-notes.MAX_REJECTIONS:])
+            candidate_doc['token_count'] = notes.estimate_tokens(candidate_doc)
+            try:
+                notes.encoded(candidate_doc)
+            except ValueError:
+                document = None
+            else:
+                document = candidate_doc
         if document is None:
             return disposition, reason, attempt
         digest = store_notes(self.lineage, document)

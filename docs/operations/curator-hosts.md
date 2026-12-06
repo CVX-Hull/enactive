@@ -397,8 +397,9 @@ admission-list Sleep runner (`--runs RUN [RUN ...] --out OUT`) are gone; live in
   `context` frames and transitions. Its at most 32 observations are spread evenly across
   the segment's `op_seq` span after transition sources, alternating mechanical and
   fallible evidence.
-- `--candidate-notes FILE` gates and publishes a prepared `operational-notes/2` candidate
-  with no model call and `$0` spend, for deterministic offline verification.
+- `--candidate-notes FILE` gates and publishes a prepared closed `notes`, `prunes`,
+  `evidence_resolved` JSON envelope with no model call and `$0` spend, for deterministic
+  offline verification.
 - Without `--model` or `--candidate-notes`, the run abstains with `no_model_configured`.
 
 Per-session state (claimed segments, leases, incremental host offsets, and cumulative

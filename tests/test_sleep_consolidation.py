@@ -1492,3 +1492,101 @@ def test_an_off_schema_reply_is_a_retryable_model_failure(fx, monkeypatch, reply
     assert (summary['disposition'], summary['reason']) == ('failed', 'sleep_model_failed')
     assert summary['tokens']['sleep_tokens'] == 40 and fx.lineage.read_notes_head() is None
     assert worker.claim_segment().row() == segment.row()  # released for a retry
+
+
+@pytest.mark.parametrize('distinct', [False, True], ids=['identical-front-loaded', 'distinct-front-loaded'])
+def test_front_loaded_fallible_evidence_never_starves_late_segment_coverage(distinct):
+    observations = {
+        f's-{seq}': sleep_gate.Observation(
+            session='1' * 32, op_seq=seq, source_sha256='2' * 64, observed_wall=float(seq),
+            fallible_evidence=(f'intent-{seq}' if distinct else 'repeated-intent',) if seq <= 32 else (),
+        )
+        for seq in range(1, 158)
+    }
+    seed = dict(schema=notes.SCHEMA, lineage_key='0' * 32, world=WORLD, lineage=LABEL, revision=1,
+                parent_sha256=None, max_tokens=notes.MAX_TOKENS, token_count=0, records=[], rejection_ledger=[])
+    wire, _ = sleep_model.request_body(sleep_model.ModelSettings(MODEL, routing={'only': ['openai']}),
+                                       seed, observations, [], 200_000)
+    payload = json.loads(wire)
+    assert payload['provider'] == {'only': ['openai'], 'require_parameters': True}
+    packet = json.loads(payload['messages'][1]['content'])
+    supplied_seqs = sorted(row['op_seq'] for row in (*packet['observations'], *packet['context']))
+    assert len(supplied_seqs) == sleep_model.MAX_PROMPT_OBSERVATIONS
+    assert supplied_seqs[0] == 1 and supplied_seqs[-1] == 157
+    assert any(60 <= seq <= 110 for seq in supplied_seqs)
+
+
+def test_unresolved_edits_and_lone_surrogates_are_rejected_cleanly(fx):
+    worker = fx.worker()
+    segment = worker.claim_segment()
+    source = f'{fx.session}-3'
+    _, _, (_, disposition, reason, _, _) = materialize_case(
+        fx, worker, segment, compact(resolved=False, upserts=[upsert(source)]))
+    assert (disposition, reason) == ('rejected', 'invalid_operational_notes')
+
+    _, _, (_, bad_disp, bad_reason, _, gate) = materialize_case(
+        fx, worker, segment, compact(upserts=[upsert(source, guidance='bad\ud800text')]))
+    assert (bad_disp, bad_reason) == ('rejected', 'invalid_operational_notes')
+    assert gate['candidate_fingerprint'] is not None
+
+
+def test_exact_cap_revision_abstains_noop_and_finishes_rejection_without_retry(fx, monkeypatch):
+    from tools import campaign_player  # noqa: PLC0415
+
+    worker = fx.worker(broker_url='unused', settings=sleep_model.ModelSettings(MODEL))
+    segment = worker.claim_segment()
+    source = f'{fx.session}-3'
+    observation = segment.observations[source]
+    base_doc = worker._seed(None, None)
+    base_doc['records'] = [dict(
+        id='exact-cap-note', status='active', polarity='success', authority_tier='AGENT_HYPOTHESIS',
+        precondition='frame is ready', guidance='check once',
+        temporal_anchor=dict(session=fx.session, op_seq=3, source_id=source, source_sha256=observation.source_sha256,
+                             observed_wall=observation.observed_wall, clock_label=observation.clock_label),
+        provenance=dict(root_cause='r', rationale='x', predicted_vs_observed='p', model_id=MODEL),
+        created_revision=1, last_verified_revision=1,
+    )]
+    base_doc['token_count'] = notes.estimate_tokens(base_doc)
+    pad = notes.MAX_PERSISTED_BYTES - len(notes.encoded(base_doc))
+    base_doc['records'][0]['provenance']['rationale'] = 'x' * (1 + pad)
+    assert len(notes.encoded(base_doc)) == notes.MAX_PERSISTED_BYTES
+
+    # Campaign adoption refuses a digest-matched 262,145-byte file (trailing whitespace).
+    oversized = notes.encoded(base_doc) + b' '
+    oversized_digest = hashlib.sha256(oversized).hexdigest()
+    notes_dir = fx.lineage.path / 'operational-notes'
+    notes_dir.mkdir(parents=True, exist_ok=True)
+    (notes_dir / f'{oversized_digest}.json').write_bytes(oversized)
+    fake_pointer = dict(session_id=fx.session, claim_id=CLAIM, parent_checkpoint_sha256=None,
+                        notes_sha256=oversized_digest)
+    monkeypatch.setattr(fx.lineage, 'read_notes_head', lambda: fake_pointer)
+    profile = dict(session=fx.session, lineage=dict(claim_id=CLAIM, parent_checkpoint_sha256=None),
+                   labels=dict(world=WORLD, lineage=LABEL))
+    with pytest.raises(campaign_player.ControlError):
+        campaign_player._notes_for_actor(fx.lineage, profile)
+    monkeypatch.undo()
+
+    # Publish the exact-cap revision as current head, then verify no-op abstains cleanly and rejection finishes segment.
+    head_digest = sleep.store_notes(fx.lineage, base_doc)
+    binding, base = sleep.read_binding(fx.lineage, fx.session)
+    pin = worker.pin_inputs(binding)
+    fx.lineage.publish_operational_notes(
+        session_id=fx.session, claim_id=CLAIM, parent_checkpoint_sha256=binding.parent_checkpoint_sha256,
+        notes_base=base.notes_sha256, expected_cursor=base.cursor, pinned_inputs_sha256=pin,
+        new_notes_sha256=head_digest, new_notes_cursor=1, expected_pinned_inputs_sha256=pin)
+    observations = worker.evidence(segment.observations)
+    noop_candidate = sleep_model.materialize(compact(), seed=worker._seed(base_doc, head_digest),
+                                             supplied=observations, model=MODEL)
+    _, noop_disp, noop_reason, _, _ = sleep_gate.evaluate(
+        noop_candidate, current=base_doc, digest=head_digest, world=WORLD, lineage=LABEL,
+        lineage_key=fx.lineage.key, observations=observations, supplied=observations)
+    assert (noop_disp, noop_reason) == ('abstained', 'no_op_unchanged')
+
+    with worker.state.locked(CLAIM) as db:
+        db.execute('UPDATE progress SET wake_tokens=10000000')
+    bad_reply = compact(upserts=[upsert('missing-source')])
+    monkeypatch.setattr(sleep_model, 'call', lambda *args, **kwargs: sleep_model.Reply(bad_reply, 40, None, spend_usd='0'))
+    summary = worker.consolidate(segment)
+    assert (summary['disposition'], summary['reason']) == ('rejected', 'invalid_operational_notes')
+    assert fx.lineage.read_notes_head()['notes_sha256'] == head_digest
+    assert worker.claim_segment() is None  # segment consumed rather than retried forever
