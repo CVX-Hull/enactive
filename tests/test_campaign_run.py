@@ -2,19 +2,22 @@
 import hashlib
 import json
 from pathlib import Path
+import signal
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
 
-from harness.computer.protocol import DEFAULT_STORAGE_POLICY, ControlError
+from harness.computer.channel import NATIVE_EOF_REASON
+from harness.computer.protocol import DEFAULT_STORAGE_POLICY, OPERATION_SCHEMA, ControlError
 from harness.computer.store import SessionStore
 from harness.jsonio import file_sha256
 from harness.player.knowledge import empty
 from harness.player.source_index import empty_source_index
-from harness.trace.stores import DRAIN_REQUEST, read_drain_request
-from tools import campaign_package as packages, campaign_run
-from tools.campaign_resume import atomic_sidecar
+from harness.trace.stores import DRAIN_REQUEST, read_drain_request, sealed
+from tools import campaign_package as packages, campaign_run, campaign_supervision as supervision
+from tools.campaign_player import settled_tail
+from tools.campaign_resume import atomic_sidecar, read_closeout_driver, settled_closeout
 from tools.configure_player_tools import configuration
 from tools.knowledge_export import export
 from tools.lineage_head import Lineage, lineage_key
@@ -156,7 +159,37 @@ def test_save_stream_is_ordered_and_exactly_hash_bound(tmp_path):
     assert json.loads(path.read_bytes().splitlines()[0])['sha256'] == hashlib.sha256(b'x').hexdigest()
 
 
-def test_custodian_seals_store_and_references_bounded_driver_and_drain(tmp_path, monkeypatch):
+def store_operation(store, n, *, actor='actor-1', kind='input', status='completed', delivered=(True,),
+                    reason='Basic operations completed; application effect is not certified'):
+    """One original operation as the runtime records it: a lost native delivery keeps no receipt."""
+    operation = dict(schema=OPERATION_SCHEMA, operation_id=f'{n:032x}', session=SESSION, actor_id=actor, kind=kind,
+                     status='pending', created_wall=100., receipts=[], source=None, storage=store.storage,
+                     reason='Original operation in progress', handoff=None)
+    operation['seq'] = store.begin(operation, [], deadline=500.)
+    for index, receipted in enumerate(delivered):
+        native = f'{n * 16 + index:032x}'
+        store.native_intent(operation['operation_id'], native)
+        if receipted:
+            store.native_result(native, dict(schema='computer-receipt/2', id=native, session=SESSION, frame=None,
+                disposition='delivered', emitted_events=1, reason='SDL events emitted'), None)
+    store.finish(dict(operation, status=status, reason=reason))
+    return operation
+
+
+def quit_eof(store, *, kind='input', delivered=(False,), reason=NATIVE_EOF_REASON, gap=False):
+    """The #1170 shape: settled play, then actor-2's Quit input cut off by the game's own exit."""
+    store.add_actor('actor-1', '1' * 64)
+    store_operation(store, 1, actor='actor-1')
+    store.set_actor_stage('actor-1', 'quiescent')
+    store.add_actor('actor-2', '2' * 64)
+    store_operation(store, 2, actor='actor-2', kind='observe',
+                    **(dict(status='unknown', delivered=(False,), reason=NATIVE_EOF_REASON) if gap else {}))
+    store_operation(store, 3, actor='actor-2', kind=kind, status='unknown', delivered=delivered, reason=reason)
+
+
+def custodian(tmp_path, monkeypatch, *, operations=None, last_actor='actor-1024', origin=NATIVE_EOF_REASON,
+              returncode=0, pause=False):
+    """Run the custodian over a synthetic target whose real store `operations` populates."""
     curator = dict(schema='curator-runner-config/4', arm='terra',
                    knowledge_root=str(tmp_path / '.runtime/knowledge/stand-in'))
     directory, profile = package(tmp_path, curator=curator)
@@ -175,7 +208,9 @@ def test_custodian_seals_store_and_references_bounded_driver_and_drain(tmp_path,
 
     class Target:
         receipt = None
-        channel = SimpleNamespace(stopped=Mock(is_set=lambda: True))
+        channel = SimpleNamespace(stopped=Mock(is_set=lambda: True), stop=lambda _reason: None,
+                                  stopped_by_native_eof=(origin == NATIVE_EOF_REASON),
+                                  stop_origin=lambda: dict(requested_wall=1., requested_monotonic=1., reason=origin))
         process = SimpleNamespace(pid=44)
 
         def reserve(self):
@@ -188,8 +223,8 @@ def test_custodian_seals_store_and_references_bounded_driver_and_drain(tmp_path,
             pass
 
         def close(self, before_unlock):
-            self.receipt = dict(native_absence_verified=True, normal_native_exit_zero=True,
-                                native=dict(returncode=0, signals=[]))
+            self.receipt = dict(native_absence_verified=True, normal_native_exit_zero=returncode == 0,
+                                native=dict(returncode=returncode, signals=[]))
             before_unlock(self.receipt)
             return self.receipt
 
@@ -197,6 +232,9 @@ def test_custodian_seals_store_and_references_bounded_driver_and_drain(tmp_path,
         def __init__(self, directory, session, channel, process, *, storage):
             assert storage == profile['storage']
             self.store = SessionStore(directory, session, storage)
+            if operations is not None:
+                operations(self.store)
+            runtimes.append(self)
 
         def ready(self, port):
             return dict(schema='computer-ready/2', session=SESSION, pid=44, viewer_url=f'http://127.0.0.1:{port}/')
@@ -209,14 +247,21 @@ def test_custodian_seals_store_and_references_bounded_driver_and_drain(tmp_path,
 
     def hosts(*_, diagnostics, **_options):
         diagnostics.update(deciding_hosts_quiescent=True, spend=dict(reported_usd='0', complete=True))
-        return dict(schema='player-driver/9', session=SESSION, outcome='orderly_stop', actor_count=1024,
-                    board_tip=None, finish_up=None, actor_index_sha256='1' * 64,
-                    last_actor=dict(actor_id='actor-1024'), operation_tail=None, settled_through=0)
+        if pause:
+            signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+        store = runtimes[0].store
+        index = directory / 'actors.jsonl'
+        index.write_bytes(b'')
+        return dict(schema='player-driver/10', session=SESSION, outcome='orderly_stop', actor_count=1024,
+                    board_tip=None, finish_up=None, actor_index_sha256=file_sha256(index),
+                    last_actor=dict(actor_id=last_actor), operation_tail=settled_tail(store),
+                    settled_through=store.settled_through(), terminal_unacknowledged_input=None)
 
     def target_factory(*args, storage):
         assert args[4] == Path(profile['shared_lock']) and storage == profile['storage']
         return Target()
 
+    runtimes = []
     serve = Mock(return_value=(Mock(), Mock()))
     for key, value in dict(OwnedTarget=target_factory, ComputerRuntime=Runtime, Application=Mock(), run_hosts=hosts, serve=serve).items():
         monkeypatch.setattr(campaign_run, key, value)
@@ -225,10 +270,86 @@ def test_custodian_seals_store_and_references_bounded_driver_and_drain(tmp_path,
     assert {k: serve.call_args.kwargs[k] for k in ('fence_token', 'supervisor_pause_url')} == dict(
         fence_token='fence', supervisor_pause_url='http://127.0.0.1:12345/api/pause')
     assert receipt == json.loads((directory / 'receipt.json').read_bytes())
-    assert receipt['schema'] == 'campaign-receipt/9' and receipt['outcome'] == 'orderly_stop'
+    return directory, receipt, json.loads((directory / 'driver.json').read_bytes())
+
+
+def test_custodian_seals_store_and_references_bounded_driver_and_drain(tmp_path, monkeypatch):
+    directory, receipt, driver = custodian(tmp_path, monkeypatch)
+    assert driver['terminal_unacknowledged_input'] is None and driver['operation_tail'] is None
+    assert receipt['schema'] == 'campaign-receipt/10' and receipt['outcome'] == 'orderly_stop'
     assert receipt['driver_ref'] == dict(ref='driver.json', actor_count=1024, sha256=file_sha256(directory / 'driver.json'))
     assert receipt['store_seal'] == dict(session=SESSION, sealed=True, settled_through=0, wal_bytes=0)
     assert receipt['save_evidence_ref']['sha256'] == file_sha256(directory / campaign_run.SAVE_MANIFEST)
     request = read_drain_request(directory / 'curator-runner' / DRAIN_REQUEST, SESSION)
     assert request['schema'] == 'curator-drain-request/2' and request['settled_through'] == 0
     assert request['last_operation'] is None and request['drain_deadline_wall'] > receipt['ended_at']
+
+
+def planned(directory, receipt):
+    """Whether supervision would publish the receipt's clean outcome and advance the lineage."""
+    return supervision._planned(receipt, SimpleNamespace(returncode=0), directory)
+
+
+@pytest.mark.parametrize('delivered', [(False,), (True, False)], ids=['unacknowledged-input', 'lost-observation'])
+def test_quit_input_cut_off_by_normal_exit_preserves_orderly_stop_without_a_receipt(tmp_path, monkeypatch, delivered):
+    # The game saved and exited 0 while handling actor-2's Quit: its input (or the
+    # observation after it) has no native receipt, and the channel EOF fenced input first.
+    directory, receipt, driver = custodian(tmp_path, monkeypatch, last_actor='actor-2',
+                                           operations=lambda store: quit_eof(store, delivered=delivered))
+    tail = dict(actor_id='actor-2', op_seq=3, operation=f'{3:032x}')
+    assert receipt['outcome'] == driver['outcome'] == 'orderly_stop' and receipt['pause'] is False
+    assert driver['operation_tail'] == tail
+    assert driver['terminal_unacknowledged_input'] == dict(tail, kind='input', status='unknown',
+                                                           reason=NATIVE_EOF_REASON, native_exit_zero=True)
+    # Nothing is fabricated: the input stays unsettled and the prefix, seal and drain stop before it.
+    assert driver['settled_through'] == receipt['store_seal']['settled_through'] == 2
+    with sealed(directory / 'session.sqlite3') as db:
+        assert db.execute('SELECT seq, settled FROM operations ORDER BY seq').fetchall() == [(1, 1), (2, 1), (3, 0)]
+        assert db.execute('SELECT op_seq FROM native_intents WHERE receipt IS NULL').fetchall() == [(3,)]
+    request = read_drain_request(directory / 'curator-runner' / DRAIN_REQUEST, SESSION)
+    assert request['settled_through'] == 2 and request['last_operation']['op_seq'] == 2
+    assert planned(directory, receipt)
+    assert read_closeout_driver(directory, receipt) == driver
+
+
+@pytest.mark.parametrize('case', [
+    dict(operations=lambda store: quit_eof(store, gap=True)),
+    dict(operations=quit_eof, last_actor='actor-3'),
+    dict(operations=lambda store: quit_eof(store, kind='observe')),
+    dict(operations=lambda store: quit_eof(store, reason='Native delivery unresolved; original collection only')),
+    dict(operations=quit_eof, origin='Finish-up grace expired'),
+    dict(operations=quit_eof, returncode=1),
+], ids=['earlier-gap', 'other-actor', 'observe-tail', 'non-eof-reason', 'non-eof-fence', 'abnormal-exit'])
+def test_any_other_unsettled_tail_downgrades_the_closeout(tmp_path, monkeypatch, case):
+    directory, receipt, driver = custodian(tmp_path, monkeypatch, **dict(dict(last_actor='actor-2'), **case))
+    assert receipt['outcome'] == driver['outcome'] == 'incomplete'
+    assert driver['terminal_unacknowledged_input'] is None
+    assert driver['settled_through'] == receipt['store_seal']['settled_through'] < driver['operation_tail']['op_seq']
+    assert not (directory / 'curator-runner' / DRAIN_REQUEST).exists()
+    assert not planned(directory, receipt)
+
+
+def test_pause_during_quit_stays_interrupted(tmp_path, monkeypatch):
+    directory, receipt, driver = custodian(tmp_path, monkeypatch, last_actor='actor-2', operations=quit_eof,
+                                           pause=True)
+    assert receipt['outcome'] == driver['outcome'] == 'interrupted' and receipt['pause'] is True
+    assert driver['terminal_unacknowledged_input'] is None
+    assert not planned(directory, receipt)
+
+
+def test_settled_closeout_refuses_a_tampered_terminal_input_record(tmp_path, monkeypatch):
+    directory, receipt, driver = custodian(tmp_path, monkeypatch, last_actor='actor-2', operations=quit_eof)
+    assert settled_closeout(driver, receipt)
+    record = driver['terminal_unacknowledged_input']
+    for changed in (dict(driver, terminal_unacknowledged_input=dict(record, op_seq=4)),
+                    dict(driver, terminal_unacknowledged_input=dict(record, reason='Operator Pause')),
+                    dict(driver, terminal_unacknowledged_input=dict(record, kind='observe')),
+                    dict(driver, terminal_unacknowledged_input=dict(record, native_exit_zero=False)),
+                    dict(driver, terminal_unacknowledged_input=dict(record, extra=True)),
+                    dict(driver, settled_through=3),
+                    dict(driver, last_actor=dict(driver['last_actor'], actor_id='actor-1'))):
+        assert not settled_closeout(changed, receipt)
+    for changed in (dict(receipt, pause=True), dict(receipt, save_evidence_ref=None),
+                    dict(receipt, custody=dict(receipt['custody'], normal_native_exit_zero=False)),
+                    dict(receipt, store_seal=dict(receipt['store_seal'], settled_through=1))):
+        assert not settled_closeout(driver, changed)

@@ -37,7 +37,7 @@ def package(root: Path, name: str = 'lh9a1', *, receipt: bool = True, outcome: s
     sha = None
     if receipt:
         receipt_outcome = 'incomplete' if outcome == 'failed_pre_actor' else 'player_cannot_continue_unassessed'
-        body = json.dumps(dict(schema='campaign-receipt/9', session=session, manifest_sha256=digest,
+        body = json.dumps(dict(schema='campaign-receipt/10', session=session, manifest_sha256=digest,
             started_at=STARTED, ended_at=ENDED, outcome=receipt_outcome, spend=spend)).encode()
         (directory / 'receipt.json').write_bytes(body)
         sha = hashlib.sha256(body).hexdigest()
@@ -51,7 +51,7 @@ def package(root: Path, name: str = 'lh9a1', *, receipt: bool = True, outcome: s
 def row(**changes) -> dict:
     base = dict(schema='dev-run/4', study=999, run='lh9a1', label='lh9a1', arm='long-horizon', start='S1',
         lineage='L9', session=SESSION, source_commit=COMMIT, ended='2026-11-07T08:06:59Z',
-        outcome='player_cannot_continue_unassessed', attempts=10, unreported_attempts=0, spend_complete=True,
+        outcome='orderly_stop', attempts=10, unreported_attempts=0, spend_complete=True,
         wall_seconds=100, spend_usd='1', provider_usd='1', accounting_basis='receipt')
     return base | changes
 
@@ -99,7 +99,7 @@ def test_a_bound_early_exit_receipt_without_spend_records_terminal_only_accounti
     ledger = write(tmp_path / 'runs.jsonl')
     directory = package(tmp_path / 'packages', outcome='failed_pre_actor', spend=None, experiment_overlay=None)
     assert main(['--ledger', str(ledger), 'record', str(directory), '--study', '999']) == 0
-    assert read_ledger(ledger) == [row(arm=None, start=None, outcome='incomplete', accounting_basis='terminal-only',
+    assert read_ledger(ledger) == [row(arm=None, start=None, outcome='failed_pre_actor', accounting_basis='terminal-only',
                                       attempts=None, unreported_attempts=None, spend_complete=None,
                                       spend_usd=None, provider_usd=None)]
 
@@ -109,7 +109,7 @@ def test_post_actor_receipt_without_spend_is_unaccounted_and_withholds_admission
     directory = package(tmp_path / 'packages', outcome='failed_post_actor', spend=None, experiment_overlay=None)
     assert main(['--ledger', str(ledger), 'record', str(directory), '--study', '999']) == 0
     recorded = read_ledger(ledger)
-    assert recorded == [row(arm=None, start=None, accounting_basis='unaccounted',
+    assert recorded == [row(arm=None, start=None, outcome='failed_post_actor', accounting_basis='unaccounted',
                             attempts=None, unreported_attempts=None, spend_complete=None,
                             spend_usd=None, provider_usd=None)]
     summary = totals(recorded, 999, Decimal('30'))
@@ -159,7 +159,7 @@ def test_record_derives_a_row_and_refuses_repeats_and_unverified_packages(tmp_pa
     assert main(['--ledger', str(ledger), 'record', str(unfinished / 'lh9a2'), '--study', '999']) == 1
     assert 'a verified terminal and its receipt are required' in capsys.readouterr().err
     tampered = package(tmp_path / 'tampered', 'lh9a3', session='d' * 32)
-    (tampered / 'receipt.json').write_text(json.dumps(dict(schema='campaign-receipt/9', session='d' * 32)))
+    (tampered / 'receipt.json').write_text(json.dumps(dict(schema='campaign-receipt/10', session='d' * 32)))
     assert main(['--ledger', str(ledger), 'record', str(tampered), '--study', '999']) == 1
     assert 'receipt_sha256' in capsys.readouterr().err
     # Closed receipt spend validation: canonical USD, strict integer counts, bool complete, no extra/missing keys.
@@ -188,6 +188,16 @@ def test_record_defaults_the_label_and_refuses_earlier_package_versions(tmp_path
     directory = package(tmp_path / 'packages', spend=RECEIPT_SPEND | dict(reported_usd='0'))
     assert main(['--ledger', str(ledger), 'record', str(directory), '--study', '999']) == 0
     assert read_ledger(ledger)[0] == row(spend_usd='0', provider_usd='0')
+    # Supervisory terminal outcomes (paused or failed_post_actor) binding an earlier receipt keep the terminal outcome and receipt spend.
+    for term_outcome in ('paused', 'failed_post_actor'):
+        pkg_dir = package(tmp_path / f'{term_outcome}_pkg', name=f'{term_outcome}_pkg',
+                          session=('c0' if term_outcome == 'paused' else 'd0') * 16,
+                          spend=RECEIPT_SPEND | dict(reported_usd='0.1'))
+        term_path = pkg_dir / 'watch-terminal.json'
+        term_path.write_text(json.dumps(json.loads(term_path.read_text()) | dict(
+            outcome=term_outcome, pause_requested=(term_outcome == 'paused'))))
+        derived = run_ledger.package_row(pkg_dir, study=999, label=f'{term_outcome}_pkg')
+        assert derived['outcome'] == term_outcome and derived['spend_usd'] == '0.1'
     for name, file, schema, message in (('lh9a2', 'manifest.json', 'campaign-run/16', 'campaign-run/16 is read only'),
                                         ('lh9a3', 'receipt.json', 'campaign-receipt/8', 'receipt_sha256')):
         other = package(tmp_path / name, name=name, session='f0' * 16)

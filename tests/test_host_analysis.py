@@ -1,5 +1,6 @@
 """Deterministic diagnostic fixtures; no provider, native or quality qualification."""
 import argparse
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -448,20 +449,55 @@ class HostAnalysisTests(unittest.TestCase):
         actor.mkdir(parents=True)
         path = actor / "host.jsonl"
         path.write_text(json.dumps(self.event("host-start", 0)) + "\n")
-        (self.root / "manifest.json").write_text(json.dumps(dict(schema="campaign-run/17", context={}, source_commit="abc")))
-        receipt = dict(schema="campaign-receipt/9", outcome="player_task_complete_unassessed",
-            normal_save_claimed_by_harness=False, driver=dict(schema="player-driver/9", observed_attempts=1,
-                reported_usd="0.004", unpriced_requests=0, unpriced_request_usd="0.25", spent_usd="0.004", spend_complete=True))
+        session = "a" * 32
+        (self.root / "manifest.json").write_text(json.dumps(dict(schema="campaign-run/17", session=session, context={}, source_commit="abc")))
+        driver_bytes = json.dumps(dict(
+            schema="player-driver/10", session=session, outcome="orderly_stop", actor_count=1, settled_through=1,
+            operation_tail=None, terminal_unacknowledged_input=None)).encode()
+        (self.root / "driver.json").write_bytes(driver_bytes)
+        driver_sha = hashlib.sha256(driver_bytes).hexdigest()
+        receipt = dict(schema="campaign-receipt/10", session=session, outcome="orderly_stop",
+            custody=dict(native_absence_verified=True, normal_native_exit_zero=True,
+                         deciding_hosts_quiescent=True, input_authority_revoked=True),
+            spend=dict(reported_usd="0.004", observed_attempts=1, unreported_attempts=0, complete=True),
+            driver_ref=dict(ref="driver.json", sha256=driver_sha, actor_count=1))
         (self.root / "receipt.json").write_text(json.dumps(receipt))
         row = analyze_trace(path)["campaign_evidence"]
-        self.assertEqual(row["receipt.json"]["outcome"], "player_task_complete_unassessed")
-        self.assertFalse(row["receipt.json"]["normal_save_claimed_by_harness"])
-        self.assertEqual(row["receipt.json"]["driver"]["observed_attempts"], 1)
-        self.assertEqual((row["receipt.json"]["driver"]["spent_usd"], row["receipt.json"]["driver"]["spend_complete"]), ("0.004", True))
-        # The driver record the dollar limit replaced is refused beside a current receipt, as any other version is.
-        for old in ("player-driver/3", "player-driver/1"):
-            receipt["driver"]["schema"] = old
-            (self.root / "receipt.json").write_text(json.dumps(receipt))
+        self.assertEqual(row["metadata_coverage"]["receipt.json"], "recorded")
+        self.assertEqual(row["receipt.json"]["outcome"], "orderly_stop")
+        self.assertTrue(row["receipt.json"]["normal_native_exit_zero"])
+        self.assertEqual(row["receipt.json"]["spend"]["observed_attempts"], 1)
+        self.assertEqual((row["receipt.json"]["spend"]["reported_usd"], row["receipt.json"]["spend"]["complete"]), ("0.004", True))
+        self.assertEqual(row["receipt.json"]["driver"]["schema"], "player-driver/10")
+        # A driver with mismatched digest or wrong session/outcome/actor_count is rejected as invalid.
+        tampered = json.dumps(dict(
+            schema="player-driver/10", session="b" * 32, outcome="orderly_stop", actor_count=1, settled_through=1,
+            operation_tail=None, terminal_unacknowledged_input=None)).encode()
+        (self.root / "driver.json").write_bytes(tampered)
+        row = analyze_trace(path)["campaign_evidence"]
+        self.assertEqual(row["metadata_coverage"]["receipt.json"], "invalid")
+        self.assertNotIn("driver", row["receipt.json"])
+        # Even with matching digest, a wrong-session or boolean actor_count driver is rejected.
+        receipt_bad_session = dict(receipt, driver_ref=dict(ref="driver.json", sha256=hashlib.sha256(tampered).hexdigest(), actor_count=1))
+        (self.root / "receipt.json").write_text(json.dumps(receipt_bad_session))
+        row = analyze_trace(path)["campaign_evidence"]
+        self.assertEqual(row["metadata_coverage"]["receipt.json"], "invalid")
+        self.assertNotIn("driver", row["receipt.json"])
+        bool_count = json.dumps(dict(
+            schema="player-driver/10", session=session, outcome="orderly_stop", actor_count=True, settled_through=1,
+            operation_tail=None, terminal_unacknowledged_input=None)).encode()
+        (self.root / "driver.json").write_bytes(bool_count)
+        receipt_bool = dict(receipt, driver_ref=dict(ref="driver.json", sha256=hashlib.sha256(bool_count).hexdigest(), actor_count=1))
+        (self.root / "receipt.json").write_text(json.dumps(receipt_bool))
+        row = analyze_trace(path)["campaign_evidence"]
+        self.assertEqual(row["metadata_coverage"]["receipt.json"], "invalid")
+        self.assertNotIn("driver", row["receipt.json"])
+        # An obsolete driver record is refused beside a current receipt.
+        for old in ("player-driver/9", "player-driver/3", "player-driver/1"):
+            old_bytes = json.dumps(dict(schema=old, session=session, outcome="orderly_stop", actor_count=1)).encode()
+            (self.root / "driver.json").write_bytes(old_bytes)
+            receipt_old = dict(receipt, driver_ref=dict(ref="driver.json", sha256=hashlib.sha256(old_bytes).hexdigest(), actor_count=1))
+            (self.root / "receipt.json").write_text(json.dumps(receipt_old))
             row = analyze_trace(path)["campaign_evidence"]
             self.assertEqual(row["metadata_coverage"]["receipt.json"], "unsupported_driver_version")
             self.assertNotIn("driver", row["receipt.json"])

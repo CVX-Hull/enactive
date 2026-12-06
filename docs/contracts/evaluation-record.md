@@ -32,7 +32,7 @@ The evaluator reads one run directory read-only:
   the unchanged custody and audit record. ADR006 leaves `harness/application.py`
   and this record free of Board semantics;
 - `manifest.json` (`campaign-run/17` or an indexed sealed archive tuple), including its operator labels and `context`;
-- `receipt.json` (`campaign-receipt/9`, with `player-driver/9`) and
+- `receipt.json` (`campaign-receipt/10`, with `player-driver/10`) and
   `watch-terminal.json` (`campaign-watch-terminal/5`), when recorded;
 - the run's `player-journal/2` public call and hint store.
 

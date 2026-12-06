@@ -220,7 +220,7 @@ visible; arbitrary OS hangs, abrupt supervisor death and native application resp
 
 A planned terminal needs a clean custodian exit, a `completed` or `orderly_stop` receipt outcome, every
 custody flag true (`deciding_hosts_quiescent`, `native_absence_verified`, `input_authority_revoked`,
-`normal_native_exit_zero`), `pause: false`, a sealed store, a matching `player-driver/9` record and
+`normal_native_exit_zero`), `pause: false`, a sealed store, a matching `player-driver/10` record and
 verified `save-manifest.jsonl` + `actors.jsonl` hashes, timely spend-broker shutdown, and no
 supervisor-recorded `reason` (such as a caught initial reap failure or curator-runner reap failure;
 by contrast, a custodian failure to write the curator drain request is recorded in `curator_drain_error`
@@ -257,7 +257,7 @@ game's clock. Apply save/reload/exit criteria in their separately frozen lane.
 | Artifact | Current version and meaning |
 | --- | --- |
 | `watch-start.json` | `campaign-watch-start/5`, exactly `{schema, session, claim_id, manifest_sha256, viewer_port, source_commit}`: the exclusive reservation before any child, binding the session, the lineage launch claim, the manifest digest, the planned `viewer_port` (which the gateway must match) and the source commit, published as one complete file. A prior or partial marker refuses; never delete one to rearm. |
-| `watch-terminal.json` | `campaign-watch-terminal/5`, exactly `{schema, session, claim_id, manifest_sha256, outcome, ended_at, receipt_sha256, receipt_ref, pause_requested, reason}`. `outcome` is `completed`, `orderly_stop`, `failed_pre_actor`, `failed_post_actor`, `paused` or `cancelled_starting`; `receipt_sha256` and `receipt_ref` bind the custodian's `campaign-receipt/9` when there is one. Only `completed` and `orderly_stop` may advance the lineage head; `paused` leaves the session permanently terminal. |
+| `watch-terminal.json` | `campaign-watch-terminal/5`, exactly `{schema, session, claim_id, manifest_sha256, outcome, ended_at, receipt_sha256, receipt_ref, pause_requested, reason}`. `outcome` is `completed`, `orderly_stop`, `failed_pre_actor`, `failed_post_actor`, `paused` or `cancelled_starting`; `receipt_sha256` and `receipt_ref` bind the custodian's `campaign-receipt/10` when there is one. Only `completed` and `orderly_stop` may advance the lineage head; `paused` leaves the session permanently terminal. |
 | `private/sleep-broker-url` | The `sleep` lane's capability URL, published for the Sleep worker while the broker serves and removed at teardown. |
 | `viewer-stdout.txt`, `viewer-stderr.txt` | The viewer's own output, created exclusively by the supervisor; diagnostics only. |
 | `supervisor-live.lock` | Held by the supervisor for its whole run; the lock file may remain after exit. While it is held, `campaign_resume recover` and `advance` refuse. |
@@ -266,7 +266,7 @@ game's clock. Apply save/reload/exit criteria in their separately frozen lane.
 
 Supervision and the gateway refuse watch records of any other version.
 
-Current `computer-start/2`, `computer-ready/2` and `campaign-receipt/9` must match
+Current `computer-start/2`, `computer-ready/2` and `campaign-receipt/10` must match
 the fresh owned custodian/session/source and chronology. A substituted receipt/manifest, a receipt that fails its bound digests or unresolved cleanup
 cannot certify supervision success. No wrapper receipt accepts gameplay or restores
 custody.

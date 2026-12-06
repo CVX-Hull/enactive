@@ -56,6 +56,7 @@ class NativeChannel:
         self._target: dict[str, Any] | None = None
         self._fault: str | None = None
         self.stop_reason: str | None = None
+        self._stop_cause: str | None = None
         self.stop_started_wall: float | None = None
         self._stop_started_monotonic: float | None = None
         self._reader = threading.Thread(target=self._receive, name='native-pixels', daemon=True)
@@ -111,7 +112,7 @@ class NativeChannel:
         except OSError:
             pass
 
-    def _latch_stop(self, reason: str) -> None:
+    def _latch_stop(self, reason: str, *, cause: str = 'other') -> None:
         """Publish the first cause before fencing; no condition lock or I/O.
 
         Native receipt/state handlers may already hold the condition. This short
@@ -122,7 +123,14 @@ class NativeChannel:
                 self._stop_started_monotonic = time.monotonic()
                 self.stop_started_wall = time.time()
                 self.stop_reason = reason[:600]
+                self._stop_cause = cause
             self.stopped.set()
+
+    @property
+    def stopped_by_native_eof(self) -> bool:
+        """True only when the receive-thread EOF branch latched the first fence."""
+        with self._stop_origin_lock:
+            return self._stop_cause == 'native_eof'
 
     def stop(self, reason: str) -> dict[str, Any]:
         """Fence first; never wait on the executor, evidence store or reader."""
@@ -170,13 +178,13 @@ class NativeChannel:
         with self._stop_origin_lock:
             return dict(requested_wall=self.stop_started_wall,requested_monotonic=self._stop_started_monotonic,reason=self.stop_reason)
 
-    def _fail(self, reason: str) -> None:
+    def _fail(self, reason: str, *, cause: str = 'fault') -> None:
         with self._condition:
             if self._fault is None:
                 self._fault = reason[:600]
             # A waiting request can now report this fault. Publish its fence
             # before the request can latch its fallback stop reason.
-            self._latch_stop(reason)
+            self._latch_stop(reason, cause=cause)
             self._condition.notify_all()
         self.stop(reason)
 
@@ -305,7 +313,7 @@ class NativeChannel:
                     continue
                 if not chunk:
                     if not self.closed.is_set():
-                        self._fail(NATIVE_EOF_REASON)
+                        self._fail(NATIVE_EOF_REASON, cause='native_eof')
                     return
                 buffer.extend(chunk)
                 if len(buffer) > MAX_FRAME_BYTES + MAX_HEADER_BYTES + 65540:

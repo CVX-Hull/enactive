@@ -80,7 +80,7 @@
       "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
     },
     "outcome": {
-      "description": "The bound receipt's outcome, verbatim; the terminal's outcome when no receipt was sealed.",
+      "description": "The terminal lifecycle outcome from watch-terminal.json, verbatim.",
       "type": "string",
       "minLength": 1
     },

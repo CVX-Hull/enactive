@@ -37,7 +37,7 @@ lineage. Preserve the previous stores and draws as sealed evidence. Build new ex
 | Curator host and runner | `curator-window-store/1`, `curator-host/3`, `curator-drain-request/2`, `curator-runner-status/3`, `curator-runner-poll/2` |
 | Delivery and reads | `delivered-knowledge/6`, `player-knowledge/5`, `player-source-index/2`, `player-source-read/2`, `knowledge-update-entry/1`, `coverage-update-entry/1` |
 | Computer boundary | `computer-session/2`, `computer-request/4`, `computer-operation/2`, `computer-start/2`, `computer-ready/2`, `computer-status/3`, `player-journal/2` |
-| Closure and spectator | `campaign-receipt/9`, `player-driver/9`, `campaign-watch-start/5`, `campaign-watch-terminal/5`, `spectator-view/8`, `trace-projection/4` |
+| Closure and spectator | `campaign-receipt/10`, `player-driver/10`, `campaign-watch-start/5`, `campaign-watch-terminal/5`, `spectator-view/8`, `trace-projection/4` |
 | Evaluation records | `dev-run/4`, `run-metrics/2`, `probe-episodes/2` |
 | Actor projection | `player-computer-result/2`, `player-computer-operation/2`, `player-error/2`, `player-transport/2` |
 

@@ -119,6 +119,9 @@ function RoutingCard({s, tools}) {
 }
 
 const RECEIPT_DISPOSITIONS = {
+  completed: 'Completed', orderly_stop: 'Orderly stop', paused: 'Paused',
+  cancelled_starting: 'Cancelled before start',
+  failed_pre_actor: 'Failed before actor admission', failed_post_actor: 'Failed after actor admission',
   incomplete: 'Incomplete', interrupted: 'Interrupted', player_task_complete_unassessed: 'Player reported task complete (unassessed)',
   player_cannot_continue_unassessed: 'Player reported unable to continue (unassessed)',
   player_external_stop_complete_unassessed: 'Player reported external stop complete (unassessed)'

@@ -9,13 +9,16 @@ from decimal import Decimal, InvalidOperation
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import re
+import stat
 import sys
 
 import numpy as np
 
 from harness.computer.protocol import ControlError, read_json
+from harness.jsonio import strict_loads
 from harness.evaluation.core.metrics import nearest_rank
 from harness.evaluation.core.records import EvaluationError
 from harness.evaluation.core.sources import (DRIVER_SCHEMA, MANIFEST_SCHEMA, RECEIPT_SCHEMA,
@@ -410,14 +413,62 @@ def campaign_evidence(path: Path, entry=None) -> dict:
                 else:
                     result[relative] = {key: value.get(key) for key in keys}
                     coverage = "recorded"
-                    if relative == "receipt.json" and value.get("driver") is not None:
-                        driver = value["driver"]
-                        if not isinstance(driver, dict) or driver.get("schema") != versions["driver"]:
-                            coverage = "unsupported_driver_version"
-                        else:
-                            result[relative]["driver"] = {key: driver.get(key) for key in
-                                (DRIVER_KEYS + ("observed_attempts", "observed_recall_attempts") + DRIVER_SPEND_KEYS if driver["schema"] == DRIVER_SCHEMA else
-                                 DRIVER_KEYS + ("attempts_charged",) + tuple(key for key in DRIVER_SPEND_KEYS if key in entry.combination.fields["driver"]))}
+                    if relative == "receipt.json":
+                        if entry is None:
+                            custody = value.get("custody") if isinstance(value.get("custody"), dict) else {}
+                            for key in ("native_absence_verified", "normal_native_exit_zero",
+                                        "deciding_hosts_quiescent", "input_authority_revoked"):
+                                if key in custody:
+                                    result[relative][key] = custody[key]
+                            if isinstance(value.get("spend"), dict):
+                                result[relative]["spend"] = value["spend"]
+                            driver_ref = value.get("driver_ref")
+                            if driver_ref is not None:
+                                if (not isinstance(driver_ref, dict) or driver_ref.get("ref") != "driver.json"
+                                        or not isinstance(driver_ref.get("sha256"), str)
+                                        or len(driver_ref["sha256"]) != 64):
+                                    coverage = "invalid"
+                                else:
+                                    driver_path = root / "driver.json"
+                                    driver_limit = 1024 * 1024
+                                    try:
+                                        fd = os.open(driver_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+                                        try:
+                                            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                                                driver_bytes = None
+                                            else:
+                                                with os.fdopen(fd, "rb", closefd=False) as stream:
+                                                    driver_bytes = stream.read(driver_limit + 1)
+                                        finally:
+                                            os.close(fd)
+                                    except OSError:
+                                        driver_bytes = None
+                                    if (driver_bytes is None or len(driver_bytes) > driver_limit
+                                            or hashlib.sha256(driver_bytes).hexdigest() != driver_ref["sha256"]):
+                                        coverage = "invalid"
+                                    else:
+                                        driver = strict_loads(driver_bytes.decode("utf-8"))
+                                        if not isinstance(driver, dict) or driver.get("schema") != versions["driver"]:
+                                            coverage = "unsupported_driver_version"
+                                        elif (driver.get("session") != value.get("session")
+                                                or driver.get("outcome") != value.get("outcome")
+                                                or type(driver.get("actor_count")) is not int
+                                                or type(driver_ref.get("actor_count")) is not int
+                                                or driver["actor_count"] != driver_ref["actor_count"]):
+                                            coverage = "invalid"
+                                        else:
+                                            result[relative]["driver"] = {
+                                                key: driver.get(key) for key in (
+                                                    "schema", "outcome", "actor_count", "settled_through",
+                                                    "operation_tail", "terminal_unacknowledged_input")
+                                            }
+                        elif value.get("driver") is not None:
+                            driver = value["driver"]
+                            if not isinstance(driver, dict) or driver.get("schema") != versions["driver"]:
+                                coverage = "unsupported_driver_version"
+                            else:
+                                result[relative]["driver"] = {key: driver.get(key) for key in
+                                    (DRIVER_KEYS + ("attempts_charged",) + tuple(key for key in DRIVER_SPEND_KEYS if key in entry.combination.fields["driver"]))}
             except (ValueError, OSError, UnicodeError, RecursionError):
                 coverage = "invalid"
         result["metadata_coverage"][relative] = coverage

@@ -1915,11 +1915,11 @@ def test_idle_reconciliation_passes_keep_the_counts_and_coverage_they_amend(tmp_
 
 def write_terminal(directory: Path, outcome: str, *, reason: str | None = None, receipt: bool = True,
                    session: str = SESSION) -> None:
-    """The supervisor's `campaign-watch-terminal/5` and the `campaign-receipt/9` it binds."""
+    """The supervisor's `campaign-watch-terminal/5` and the `campaign-receipt/10` it binds."""
     manifest = hashlib.sha256((directory / 'manifest.json').read_bytes()).hexdigest()
     sha = None
     if receipt:
-        (directory / 'receipt.json').write_text(json.dumps(dict(schema='campaign-receipt/9', session=session,
+        (directory / 'receipt.json').write_text(json.dumps(dict(schema='campaign-receipt/10', session=session,
                                                                 manifest_sha256=manifest)))
         sha = hashlib.sha256((directory / 'receipt.json').read_bytes()).hexdigest()
     (directory / 'watch-terminal.json').write_text(json.dumps(dict(
@@ -2140,7 +2140,7 @@ def test_historical_end_facts_read_only_the_indexed_receipt_and_terminal_version
         receipt.write_text(json.dumps(dict(old_receipt, driver=dict(driver, schema=found))))
         with pytest.raises(EvaluationError, match=rf'receipt\.json: unsupported driver record version.*{found}'):
             read_historical_end_facts(directory, archived)
-    for found in ('campaign-receipt/2', 'campaign-receipt/4', 'campaign-receipt/9', None):
+    for found in ('campaign-receipt/2', 'campaign-receipt/4', 'campaign-receipt/9', 'campaign-receipt/10', None):
         receipt.write_text(json.dumps(dict(schema=found, outcome='complete')))
         with pytest.raises(EvaluationError, match=rf'receipt\.json.*{found}'):
             read_historical_end_facts(directory, archived)
@@ -3294,7 +3294,7 @@ def test_receipt_requires_a_manifest_session_even_without_a_terminal(tmp_path):
     directory = run.finish()
     run.manifest.pop('session')
     (directory / 'manifest.json').write_text(json.dumps(run.manifest))
-    (directory / 'receipt.json').write_text(json.dumps(dict(schema='campaign-receipt/9', outcome='complete')))
+    (directory / 'receipt.json').write_text(json.dumps(dict(schema='campaign-receipt/10', outcome='complete')))
 
     # The retired session-less manifest is refused as a current one, before any receipt is read.
     with pytest.raises(EvaluationError, match=r'manifest\.json: (missing|invalid).*session'):

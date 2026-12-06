@@ -34,7 +34,7 @@ from harness.watch_terminal import (
     verify_watch_terminal_on_disk,
 )
 from tools.campaign_package import ROOT, RUNNER_DIRECTORY, SAVE_MANIFEST, preflight, read_lineage_config
-from tools.campaign_resume import atomic_sidecar, checkpoint_board
+from tools.campaign_resume import CLEAN_CUSTODY, atomic_sidecar, checkpoint_board, read_closeout_driver
 from tools.campaign_watch import UNSPECIFIED, gateway as watch_gateway
 from tools.lineage_head import Lineage, hold_supervisor_live
 from tools.spend_authorization import LIVE_STATES, Ledger, _usd_context
@@ -149,7 +149,7 @@ class PauseArbiter:
         with self._arbiter_lock:
             return self.state == State.PAUSE_WON
 
-    def publish_clean(self, value: dict) -> bool:
+    def publish_clean(self, value: dict, *, cancelled: Callable[[], bool] | None = None) -> bool:
         terminal = self.directory / WATCH_TERMINAL_FILE
         staged = terminal.with_suffix('.json.tmp')
         try:
@@ -157,10 +157,20 @@ class PauseArbiter:
                 stream.write((canonical(value) + '\n').encode())
                 stream.flush()
                 os.fsync(stream.fileno())
+            cancel_won = False
             with self._arbiter_lock:
-                aborted = self.state != State.OPEN
-                if not aborted:
-                    self.state = State.COMMITTING_CLEAN
+                if self.state == State.OPEN and cancelled is not None and cancelled():
+                    self.state = State.PAUSE_WON
+                    self.reason = UNSPECIFIED
+                    cancel_won = True
+                    aborted = True
+                else:
+                    aborted = self.state != State.OPEN
+                    if not aborted:
+                        self.state = State.COMMITTING_CLEAN
+            if cancel_won:
+                self.paused.set()
+                threading.Thread(target=self._record_pause, name='pause-marker', daemon=True).start()
             if aborted:
                 return False
             try:
@@ -397,22 +407,19 @@ def _receipt(directory, profile, digest):
 def _planned(receipt, child, directory):
     if not receipt or child is None or child.returncode != 0 or receipt['outcome'] not in ADVANCE_ELIGIBLE_OUTCOMES:
         return False
-    custody, driver_ref, save, seal = (receipt.get(key) for key in ('custody', 'driver_ref', 'save_evidence_ref', 'store_seal'))
-    if (not isinstance(custody, dict) or not all(custody.get(key) is True for key in
-                ('deciding_hosts_quiescent', 'native_absence_verified', 'input_authority_revoked',
-                 'normal_native_exit_zero')) or receipt.get('pause') is not False or not isinstance(seal, dict) or seal.get('sealed') is not True
-            or not driver_ref or driver_ref.get('ref') != 'driver.json'
+    custody, save, seal = (receipt.get(key) for key in ('custody', 'save_evidence_ref', 'store_seal'))
+    if (not isinstance(custody, dict) or not all(custody.get(key) is True for key in CLEAN_CUSTODY)
+            or receipt.get('pause') is not False or not isinstance(seal, dict) or seal.get('sealed') is not True
             or not save or save.get('ref') != SAVE_MANIFEST):
         return False
-    driver_path, save_path, index = directory / driver_ref['ref'], directory / save['ref'], directory / 'actors.jsonl'
-    if any(path.is_symlink() or not path.is_file() for path in (driver_path, save_path, index)):
+    save_path = directory / save['ref']
+    if save_path.is_symlink() or not save_path.is_file() or file_sha256(save_path) != save['sha256']:
         return False
-    if file_sha256(driver_path) != driver_ref['sha256'] or file_sha256(save_path) != save['sha256']:
+    try:
+        read_closeout_driver(directory, receipt)
+    except (OSError, ValueError):
         return False
-    driver = read_json(driver_path, 262144)
-    return (driver.get('schema') == PLAYER_DRIVER and driver.get('session') == receipt['session']
-            and driver.get('outcome') == receipt['outcome'] and driver['actor_count'] == driver_ref['actor_count']
-            and driver['settled_through'] == seal['settled_through'] and file_sha256(index) == driver['actor_index_sha256'])
+    return True
 
 
 def run_supervised(directory: Path, **options) -> dict:
@@ -582,6 +589,8 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
             if shutdown.is_alive() and not arbiter.won():
                 reason = 'Spend broker shutdown did not complete'
         receipt = _receipt(directory, profile, digest)
+        if interrupted.is_set() and not arbiter.won():
+            arbiter.request(UNSPECIFIED)
         if not arbiter.won():
             planned = reason is None and _planned(receipt, child, directory)
             if planned and broker is not None:
@@ -595,23 +604,26 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
             outcome = receipt['outcome'] if planned else (
                 'failed_post_actor' if list_actor_dirs(directory) else 'failed_pre_actor')
             terminal = _terminal(directory, profile, digest, receipt, outcome, reason, clock)
-            try:
-                committed = arbiter.publish_clean(terminal)
-            except OSError:
-                if arbiter.state == State.CLEAN_COMMITTED:
-                    raise  # the reader must sync the directory before advancement
-                arbiter.paused.wait(PAUSE_REPLY_SECONDS)
-                if not arbiter.won():
-                    raise
-                committed = False
-            if committed and planned:
-                _, bound = verify_watch_terminal_on_disk(directory, expected_session=profile['session'],
-                    expected_claim_id=profile['lineage']['claim_id'], expected_manifest_sha256=digest)
-                driver = read_json(directory / 'driver.json', 262144)
-                with lineage.game_locked(timeout=GAME_LOCK_WAIT_SECONDS):
-                    board_commit = checkpoint_board(lineage, directory, profile['session'], driver)
-                    lineage.advance_on_closeout(directory, closeout_sha256=file_sha256(directory / WATCH_TERMINAL_FILE),
-                        save_manifest_sha256=bound['save_evidence_ref']['sha256'], board_commit=board_commit)
+            if interrupted.is_set() and not arbiter.won():
+                arbiter.request(UNSPECIFIED)
+            if not arbiter.won():
+                try:
+                    committed = arbiter.publish_clean(terminal, cancelled=interrupted.is_set)
+                except OSError:
+                    if arbiter.state == State.CLEAN_COMMITTED:
+                        raise  # the reader must sync the directory before advancement
+                    arbiter.paused.wait(PAUSE_REPLY_SECONDS)
+                    if not arbiter.won():
+                        raise
+                    committed = False
+                if committed and planned:
+                    _, bound = verify_watch_terminal_on_disk(directory, expected_session=profile['session'],
+                        expected_claim_id=profile['lineage']['claim_id'], expected_manifest_sha256=digest)
+                    driver = read_closeout_driver(directory, bound, expected_outcome=terminal['outcome'], verify_save=True)
+                    with lineage.game_locked(timeout=GAME_LOCK_WAIT_SECONDS):
+                        board_commit = checkpoint_board(lineage, directory, profile['session'], driver)
+                        lineage.advance_on_closeout(directory, closeout_sha256=file_sha256(directory / WATCH_TERMINAL_FILE),
+                            save_manifest_sha256=bound['save_evidence_ref']['sha256'], board_commit=board_commit)
         if arbiter.won():
             terminal = _terminal(directory, profile, digest, receipt, 'paused', arbiter.reason, clock)
             try:

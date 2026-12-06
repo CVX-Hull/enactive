@@ -83,7 +83,7 @@ def test_campaign_rehearsal_uses_private_notes_and_bounded_actor_settlements(tmp
         thread.join(2)
         runtime.close()
         memory.close()
-    assert driver['schema'] == 'player-driver/9' and driver['actor_count'] == compiled['actors']
+    assert driver['schema'] == 'player-driver/10' and driver['actor_count'] == compiled['actors']
     assert driver['outcome'] == ('orderly_stop' if scenario == 'finish-up' else 'completed')
     assert driver['actor_index_sha256'] == file_sha256(run / 'actors.jsonl')
     assert diagnostic['deciding_hosts_quiescent'] is True
