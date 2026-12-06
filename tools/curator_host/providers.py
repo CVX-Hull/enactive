@@ -53,7 +53,8 @@ ANTHROPIC = Provider(
 # - `plugins` (`web` is live web search), `models` and `route` (fallback models), `prompt`, `debug`
 #   and `user` are left out of the allowlist;
 # - `image_url` accepts remote URLs, so only `data:` URLs pass.
-# The fields are those the project's curator host serializer sends for an OpenRouter model.
+# The fields are those the project's curator host serializer sends for an OpenRouter model, plus the
+# strict JSON Schema `response_format` that Sleep sends for its compact proposal.
 
 # Provider preferences that only choose among backends for the requested model.
 ROUTING = frozenset({'order', 'only', 'ignore', 'allow_fallbacks', 'require_parameters', 'data_collection', 'zdr'})
@@ -208,7 +209,7 @@ def _openrouter_error(body: bytes) -> dict | None:
 OPENROUTER = Provider(
     'openrouter', frozenset({'/api/v1/chat/completions'}), 'authorization', 'max_completion_tokens',
     frozenset({'model', 'messages', 'stream', 'stream_options', 'max_completion_tokens', 'temperature', 'top_p',
-               'tools', 'tool_choice', 'reasoning', 'provider', 'store', 'service_tier'}),
+               'tools', 'tool_choice', 'reasoning', 'provider', 'store', 'service_tier', 'response_format'}),
     frozenset({'text', 'image_url', 'function', 'reasoning.text', 'reasoning.summary', 'reasoning.encrypted'}),
     tool_refusal=_openrouter_tool, estimate=_openrouter_estimate, usage_cost=_openrouter_usage_cost,
     request_refusal=_openrouter_request,

@@ -384,6 +384,19 @@ admission-list Sleep runner (`--runs RUN [RUN ...] --out OUT`) are gone; live in
   `spend-authorization/3` envelope under `lane: "sleep"`. The Sleep worker holds no
   provider key and no game or lineage lock while the model runs. Broker revocation or
   refusal ends the segment terminally without retrying.
+- The model answers only a strict JSON Schema `sleep_proposal` (OpenRouter
+  `response_format` with `strict: true`): `evidence_resolved`, `upserts` (`id`, `polarity`,
+  `authority_tier`, `precondition`, `guidance`, `source_id`, `provenance`) and `prunes`
+  (`id`, `source_id`, `provenance`). The host materializes that delta into the closed
+  `notes`, `prunes`, `evidence_resolved` gate envelope: it copies every seed field and the
+  rejection ledger, sets revisions, builds each `temporal_anchor` from the cited supplied
+  observation, sets `model_id` and computes `token_count`. Citations must name a source the
+  packet supplied as citable; any other source is refused as `unverified_source`. A reply
+  off the schema fails the attempt as `sleep_model_failed` and releases the segment.
+- The prompt packet lists the active records, citable grounded `observations`, ungrounded
+  `context` frames and transitions. Its at most 32 observations are spread evenly across
+  the segment's `op_seq` span after transition sources, alternating mechanical and
+  fallible evidence.
 - `--candidate-notes FILE` gates and publishes a prepared `operational-notes/2` candidate
   with no model call and `$0` spend, for deterministic offline verification.
 - Without `--model` or `--candidate-notes`, the run abstains with `no_model_configured`.
@@ -391,7 +404,11 @@ admission-list Sleep runner (`--runs RUN [RUN ...] --out OUT`) are gone; live in
 Per-session state (claimed segments, leases, incremental host offsets, and cumulative
 Wake and Sleep token totals) lives in a bounded SQLite WAL database at
 `.runtime/lineages/<lineage_key>/sleep/<session>/sleep-state.sqlite3`, which recovers
-expired or interrupted claims transactionally on restart. Before dispatching a model call,
+expired or interrupted claims transactionally on restart. A computer tool result that
+is a `player-error/2` refusal with `submission: "none"` names no stored operation, so it
+never holds a Wake batch open; a submitted, uncertain or unsettled operation does. A
+persisted `operational-notes/2` revision is at most 262,144 bytes; the publisher, Sleep's
+reader and the player-host startup reader refuse a larger file. Before dispatching a model call,
 admission checks the estimated attempt bound against remaining `RSI Tax < 5%` headroom
 (`floor((W - 1) / 20)` over foreground Wake tokens `W`) and abstains if it would not fit;
 after the call returns, reported tokens are booked into cumulative Sleep usage across

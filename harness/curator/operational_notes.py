@@ -21,6 +21,9 @@ SCHEMA = 'operational-notes/2'
 MAX_TOKENS = 2048
 MAX_RECORDS = 32
 MAX_REJECTIONS = 64
+# Canonical persisted bytes of one revision (256 KiB), shared with the player-host startup reader. It sits far
+# above a full 2,048-token rendered block plus a full rejection ledger, and bounds the unrendered provenance.
+MAX_PERSISTED_BYTES = 262_144
 AUTHORITY_TIERS = frozenset(('OPERATOR_CONTRACT', 'OBSERVED_VERIFIED', 'AGENT_HYPOTHESIS'))
 REJECTION_REASONS = frozenset((
     'deferred_rsi_mode_refused', 'invalid_operational_notes', 'unverified_source',
@@ -173,11 +176,16 @@ def validate(document, *, lineage_key=None, world=None, lineage=None):
         _text(entry['sleep_id'])
         entry['detail'].encode('utf-8')
         _wall(entry['recorded_wall'])
+    encoded(document)
     return document
 
 
 def encoded(document):
-    return (canonical(document, sort_keys=True) + '\n').encode('utf-8')
+    """The canonical persisted bytes, refused above `MAX_PERSISTED_BYTES`."""
+    raw = (canonical(document, sort_keys=True) + '\n').encode('utf-8')
+    if len(raw) > MAX_PERSISTED_BYTES:
+        raise ValueError('Operational Notes exceed the persisted byte bound')
+    return raw
 
 
 def render_operational_notes_block(document, digest):

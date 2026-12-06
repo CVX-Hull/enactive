@@ -148,7 +148,7 @@ def store_notes(lineage: lineage_head.Lineage, document: dict) -> str:
 def read_notes(lineage: lineage_head.Lineage, digest: str | None, *, world: str, label: str) -> dict | None:
     if digest is None:
         return None
-    raw = boundary._bytes(notes_path(lineage, digest), 4 * 1024 * 1024)
+    raw = boundary._bytes(notes_path(lineage, digest), notes.MAX_PERSISTED_BYTES)
     if hashlib.sha256(raw).hexdigest() != digest:
         raise ValueError('Operational Notes revision differs from its digest')
     return notes.validate(strict_loads(raw), lineage_key=lineage.key, world=world, lineage=label)
@@ -439,7 +439,7 @@ class Sleep:
         if self.evidence is not None:
             observations = self.evidence(observations)
         summary['input_diagnostics']['observation_count'] = len(observations)
-        attempt = None
+        attempt, supplied = None, None
         if candidate is _MODEL_PROPOSAL:
             if self.broker_url is None or self.settings is None:
                 return 'abstained', 'no_model_configured', None
@@ -447,7 +447,8 @@ class Sleep:
                 return 'abstained', 'wake_usage_unusable_or_zero', None
             if not transitions and not any(item.grounded for item in observations.values()):
                 return 'abstained', 'noisy_or_unresolved_evidence', None
-            attempt, candidate, failure = self._model(segment, binding, seed, observations, transitions, summary)
+            attempt, candidate, supplied, failure = self._model(segment, binding, seed, observations, transitions,
+                                                                summary)
             if failure is not None:
                 return ('abstained' if failure in ('sleep_prompt_exceeds_rsi_budget', 'rsi_tax_budget_exhausted')
                         else 'failed'), failure, attempt
@@ -457,7 +458,7 @@ class Sleep:
                     return 'rejected', 'rsi_tax_exceeded', attempt
         document, disposition, reason, detail, gate = sleep_gate.evaluate(
             candidate, current=previous, digest=base.notes_sha256, world=self.world, lineage=self.label,
-            lineage_key=self.lineage.key, observations=observations, transitions=transitions)
+            lineage_key=self.lineage.key, observations=observations, transitions=transitions, supplied=supplied)
         summary['gate'] = gate
         if disposition == 'rejected' and reason != 'duplicate_rejected_fingerprint':
             entry = dict(fingerprint=gate['candidate_fingerprint'], reason_code=reason, detail=detail[:240],
@@ -490,15 +491,17 @@ class Sleep:
         with self.state.locked(binding.claim_id) as db:
             remaining = remaining_budget(progress(db))
         if remaining <= 0:
-            return None, None, 'rsi_tax_budget_exhausted'
+            return None, None, None, 'rsi_tax_budget_exhausted'
         prepared = sleep_model.prepare(self.settings, seed=seed, observations=observations,
                                        transitions=transitions, token_budget=remaining)
         if prepared is None:
-            return None, None, 'sleep_prompt_exceeds_rsi_budget'
+            return None, None, None, 'sleep_prompt_exceeds_rsi_budget'
         body, bound = prepared
         request = json.loads(body)
         packet = json.loads(request['messages'][1]['content'])
-        seqs = [entry['op_seq'] for entry in packet['observations']]
+        # Only the citable observations the model was shown can anchor its proposal.
+        supplied = {entry['source_id']: observations[entry['source_id']] for entry in packet['observations']}
+        seqs = [entry['op_seq'] for entry in (*packet['observations'], *packet['context'])]
         summary['input_diagnostics'].update(
             supplied_observation_count=len(seqs), supplied_op_seq_range=[min(seqs), max(seqs)] if seqs else None,
             supplied_transition_count=len(packet['transitions']), prompt_bytes=len(body),
@@ -507,7 +510,7 @@ class Sleep:
         with self.state.locked(binding.claim_id) as db:
             self._renew(db, segment)
             if bound > remaining_budget(progress(db)):
-                return None, None, 'rsi_tax_budget_exhausted'
+                return None, None, None, 'rsi_tax_budget_exhausted'
             retries = db.execute('SELECT attempt_count FROM segments WHERE id=?', (segment.segment_id,)).fetchone()[0]
             db.execute('UPDATE segments SET attempt_count=attempt_count+1 WHERE id=?', (segment.segment_id,))
             db.execute('INSERT INTO attempts VALUES(?,?,?,?,?)', (attempt, segment.segment_id, bound, 'reserved', 0))
@@ -534,7 +537,10 @@ class Sleep:
             if sleep_model.terminal_refusal(failure):
                 db.execute("UPDATE attempts SET phase='done' WHERE id=?", (attempt,))
                 finish_segment(db, segment.segment_id, 'failed', failure)
-        return attempt, reply.candidate, failure
+        if failure is not None:
+            return attempt, None, supplied, failure
+        candidate = sleep_model.materialize(reply.candidate, seed=seed, supplied=supplied, model=self.settings.model)
+        return attempt, candidate, supplied, 'sleep_model_failed' if candidate is None else None
 
     def _finish(self, binding, segment, attempt, disposition, reason):
         """Settle the owned lease once. Broker refusal consumes its range."""

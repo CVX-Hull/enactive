@@ -68,30 +68,50 @@ def adversarial_document(case):
         rendered = notes._block(notes._records_text(value['records']), '0' * 64)
         value['token_count'] = math.ceil(len(rendered.encode('utf-8', 'surrogatepass')) / 4)
     value.update(case.get('changes', {}))
+    if 'persisted_bytes' in case:
+        # Pad unrendered provenance so the canonical file is exactly this long.
+        provenance = value['records'][0]['provenance']
+        provenance['root_cause'] = 'x'
+        provenance['root_cause'] += 'x' * (case['persisted_bytes'] - len(canonical_bytes(value)))
     return value
+
+
+def canonical_bytes(value):
+    """The publisher's canonical bytes without its persisted byte bound."""
+    return (canonical(value, sort_keys=True) + '\n').encode('utf-8')
 
 
 def adversarial_bytes(value):
     try:
-        return notes.encoded(value)
+        return canonical_bytes(value)
     except UnicodeEncodeError:
         # The publisher cannot emit this document. Inject an escaped surrogate at startup.
         return (json.dumps(value, ensure_ascii=True) + '\n').encode('ascii')
 
 
-@pytest.mark.parametrize('name', ADVERSARIAL)
+# The persisted-size cases join the reader parity check here but stay out of the shared fixture: its Node
+# consumer receives every case's bytes hex-encoded through one bounded child-process buffer.
+PERSISTED = {
+    'full-persisted-byte-cap': dict(accept=True, persisted_bytes=notes.MAX_PERSISTED_BYTES),
+    'persisted-over-byte-cap': dict(accept=False, persisted_bytes=notes.MAX_PERSISTED_BYTES + 1),
+}
+
+
+@pytest.mark.parametrize('name', ADVERSARIAL | PERSISTED)
 @pytest.mark.skipif(not shutil.which('node') or not (ROOT / 'tools/player_host/node_modules').is_dir(),
                     reason='requires Node and the player-host dependencies')
 def test_python_published_notes_match_the_startup_reader(name):
-    case = ADVERSARIAL[name]
+    case = (ADVERSARIAL | PERSISTED)[name]
     value = adversarial_document(case)
     data = adversarial_bytes(value)
     digest = hashlib.sha256(data).hexdigest()
     result = subprocess.run(['node', '--input-type=module', '-e', """
-        import { readFileSync } from 'node:fs';
         import { createHash } from 'node:crypto';
         import { readOperationalNotes } from './tools/player_host/operational-notes.mjs';
-        const bytes = readFileSync(0);
+        // A synchronous read of a large stdin pipe can fail with EAGAIN; stream it instead.
+        const chunks = [];
+        for await (const chunk of process.stdin) chunks.push(chunk);
+        const bytes = Buffer.concat(chunks);
         const manifest = Buffer.from(JSON.stringify({
           schema:'player-host-inputs/8', session:'session', actor_id:'actor',
           operational_notes_sha256:createHash('sha256').update(bytes).digest('hex'),
@@ -116,6 +136,10 @@ def test_python_published_notes_match_the_startup_reader(name):
         if name == 'full-block-over-byte-cap':
             records = notes._records_text(value['records'])
             assert len(records.encode()) < 8192 < len(notes._block(records, digest).encode())
+        if name == 'persisted-over-byte-cap':
+            assert len(data) == notes.MAX_PERSISTED_BYTES + 1
+            with pytest.raises(ValueError, match='persisted byte bound'):
+                notes.encoded(value)
         return
     rendered = notes.render_operational_notes_block(value, digest)
     if rendered is None:
@@ -127,6 +151,8 @@ def test_python_published_notes_match_the_startup_reader(name):
         assert observed['proof'] == hashlib.sha256(expected_bytes).hexdigest()
         if name == 'full-byte-cap':
             assert len(expected_bytes) == 8192
+        if name == 'full-persisted-byte-cap':
+            assert len(data) == notes.MAX_PERSISTED_BYTES and notes.encoded(value) == data
 
 
 def test_notes_closed_schema_and_deterministic_utf8_fenced_tokens():

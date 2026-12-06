@@ -60,8 +60,30 @@ def notes_proposal(document):
     return dict(notes=document, prunes=[], evidence_resolved=True)
 
 
+def compact(*, upserts=(), prunes=(), resolved=True):
+    """A model reply in the strict `sleep_proposal` schema."""
+    return dict(evidence_resolved=resolved, upserts=list(upserts), prunes=list(prunes))
+
+
+def provenance(**changes):
+    return dict(dict(root_cause='Latch state was overlooked.', rationale='Read the indicator first.',
+                     predicted_vs_observed='The actual indicator showed a lock.'), **changes)
+
+
+def upsert(source_id, *, identity='check-access', **changes):
+    return dict(dict(id=identity, polarity='success', authority_tier='AGENT_HYPOTHESIS',
+                     precondition='the access panel is visibly closed', guidance='Check the latch indicator.',
+                     source_id=source_id, provenance=provenance()), **changes)
+
+
+def supplied_rows(packet):
+    """Every supplied observation, citable or context, in `op_seq` order."""
+    return sorted((*packet['observations'], *packet['context']), key=lambda row: (row['op_seq'], row['source_id']))
+
+
 def completion_floor(seed):
-    return math.ceil(len(canonical(notes_proposal(seed)).encode('utf-8')) / 4) + sleep_model.MIN_COMPLETION_TOKENS
+    return math.ceil(len(canonical(compact(upserts=[sleep_model._cited(row) for row in seed['records']])).encode(
+        'utf-8')) / 4) + sleep_model.MIN_COMPLETION_TOKENS
 
 
 class Fixture:
@@ -385,9 +407,8 @@ def model_fixture(tmp_path, *, wake=usage(40_000, 10_000), tokens=(30, 10), **kw
     fixture = Fixture(tmp_path, count=12, wake=wake)
     probe = fixture.worker()
     segment = probe.claim_segment()
-    seed_candidate = fixture.candidate(probe, segment)
-    upstream, broker, url = stand_in(tmp_path, tokens=tokens,
-                                    content=notes_proposal(seed_candidate), **kwargs)
+    reply = compact(upserts=[upsert(f'{fixture.session}-{segment.op_seq_range[1]}')])
+    upstream, broker, url = stand_in(tmp_path, tokens=tokens, content=reply, **kwargs)
     # Release the probe claim so the brokered worker consumes the identical segment.
     with probe.state.locked(CLAIM) as db:
         db.execute("UPDATE segments SET status='released' WHERE id=?", (segment.segment_id,))
@@ -541,9 +562,10 @@ def test_sleep_budget_scales_with_the_existing_seed(fx, monkeypatch, room):
     def model(_url, body, **kwargs):
         request = json.loads(body)
         packet = json.loads(request['messages'][1]['content'])
-        assert packet['next_revision'] == seed and packet['observations']
+        assert packet['notes'] == [dict(sleep_model._cited(row), op_seq=row['temporal_anchor']['op_seq'])
+                                   for row in seed['records']] and packet['observations']
         dispatched.append(request['max_completion_tokens'])
-        return sleep_model.Reply(notes_proposal(seed), prompt_tokens + floor, None, spend_usd='0')
+        return sleep_model.Reply(compact(), prompt_tokens + floor, None, spend_usd='0')
 
     monkeypatch.setattr(sleep_model, 'call', model)
     summary = worker.consolidate(segment)
@@ -590,21 +612,24 @@ def test_prompt_packing_preserves_segment_boundaries_and_salient_middle_evidence
     reordered, _ = sleep_model.prepare(settings, observations=dict(reversed(list(observations.items()))), **options)
     assert wire == reordered
     packet = json.loads(json.loads(wire)['messages'][1]['content'])
-    seqs = [row['op_seq'] for row in packet['observations']]
-    assert seqs == sorted(seqs) and len(seqs) == 32
+    seqs = [row['op_seq'] for row in supplied_rows(packet)]
+    assert len(seqs) == 32 and len(set(seqs)) == 32
     assert {1, 12, 21, 30, 64} <= set(seqs)
+    # Only grounded observations are citable; ungrounded frames are context without evidence fields.
+    assert [row['op_seq'] for row in packet['observations']] == [12, 21]
+    assert all('verified_evidence' not in row and 'fallible_evidence' not in row for row in packet['context'])
     assert packet['transitions'][0]['source_id'] == 'source-30'
     assert sleep_model.prepare(settings, seed=document(), observations={}, transitions=(transition,),
                                token_budget=30_000) is None
 
     def bound(_model, _wire, request):
-        return 100 * len(json.loads(request['messages'][1]['content'])['observations'])
+        return 100 * len(supplied_rows(json.loads(request['messages'][1]['content'])))
 
     monkeypatch.setattr(sleep_model, '_prompt_bound', bound)
     budget = completion_floor(options['seed']) + 300
     wire, _ = sleep_model.prepare(settings, observations=observations, **(options | {'token_budget': budget}))
     packet = json.loads(json.loads(wire)['messages'][1]['content'])
-    assert [row['op_seq'] for row in packet['observations']] == [12, 21, 30]
+    assert [row['op_seq'] for row in supplied_rows(packet)] == [12, 21, 30]
 
 
 def test_a_broker_refusal_is_reported_distinctly_and_never_retried(tmp_path):
@@ -796,17 +821,11 @@ def test_sleep_publishes_an_existing_notes_prune_from_the_closed_proposal_envelo
     later = worker.claim_segment()
     source, observation = next(iter(later.observations.items()))
     later.observations[source] = replace(observation, fallible_evidence=('The earlier scope is obsolete here.',))
-    after = worker._seed(initial, tip)
-    after['records'] = []
-    prune = dict(id=initial['records'][0]['id'], provenance=initial['records'][0]['provenance'],
-                 temporal_anchor=dict(session=fx.session, op_seq=observation.op_seq, source_id=source,
-                                      source_sha256=observation.source_sha256, observed_wall=observation.observed_wall,
-                                      clock_label=observation.clock_label))
-    proposal = dict(notes=after, prunes=[prune], evidence_resolved=True)
+    proposal = compact(prunes=[dict(id=initial['records'][0]['id'], source_id=source, provenance=provenance())])
 
     def model(_url, body, **kwargs):
         packet = json.loads(json.loads(body)['messages'][1]['content'])
-        assert packet['next_revision']['records'] == initial['records']
+        assert [row['id'] for row in packet['notes']] == [row['id'] for row in initial['records']]
         reply = dict(choices=[dict(message=dict(content=json.dumps(proposal)))])
         return sleep_model.Reply(sleep_model._proposal(reply), 40, None, spend_usd='0')
 
@@ -968,16 +987,20 @@ def test_grounded_empty_seed_joins_settled_store_and_closed_trace_on_reclaim(tmp
 
         def model(_url, body, **kwargs):
             packet = json.loads(json.loads(body)['messages'][1]['content'])
-            assert packet['next_revision']['records'] == []
+            assert packet['notes'] == []
             item = next(row for row in packet['observations'] if row['source_id'] == source)
             assert item['verified_evidence'] == list(observation.verified_evidence)
             assert item['fallible_evidence'] == list(observation.fallible_evidence)
             assert typed.encode() not in body and private.encode() not in body
-            return sleep_model.Reply(proposal, 40, None, spend_usd='0')
+            return sleep_model.Reply(compact(upserts=[upsert(source)]), 40, None, spend_usd='0')
 
         monkeypatch.setattr(sleep_model, 'call', model)
         summary = worker.consolidate(segment)
         assert summary['disposition'] == 'published' and summary['tokens']['sleep_attempts'] == 1
+        published = sleep.read_notes(fixture.lineage, summary['notes_sha256'], world=WORLD, label=LABEL)
+        # The host materialized the record: copied revision fields, the supplied anchor and its own model ID.
+        assert published['records'] == [dict(candidate['records'][0], provenance=dict(
+            candidate['records'][0]['provenance'], model_id=MODEL))]
         assert set(summary['input_diagnostics']) == {
             'observation_count', 'supplied_observation_count', 'supplied_op_seq_range',
             'transition_count', 'supplied_transition_count', 'prompt_bytes', 'max_completion_tokens'}
@@ -1047,7 +1070,7 @@ def test_wake_notes_filter_requires_the_declared_frozen_digest(fx, pin, tmp_path
         assert worker.claim_segment().observations
 
 
-def test_default_output_cap_fits_a_full_64_entry_rejection_ledger_and_deduplicates_bad_envelopes():
+def test_a_full_rejection_ledger_stays_host_owned_and_bad_envelopes_deduplicate():
     ledger = [dict(fingerprint=f'{i:064x}', reason_code='invalid_operational_notes', detail='x' * 240,
                    sleep_id=f'sleep-{i}', recorded_wall=1000.0 + i) for i in range(notes.MAX_REJECTIONS)]
     seed = dict(document(records=[]), rejection_ledger=ledger)
@@ -1057,8 +1080,13 @@ def test_default_output_cap_fits_a_full_64_entry_rejection_ledger_and_deduplicat
     prepared = sleep_model.prepare(sleep_model.ModelSettings('model'), seed=seed,
                                    observations={'src-1': observation}, transitions=(), token_budget=200_000)
     assert prepared is not None
-    _, max_tokens = prepared
-    assert max_tokens > 2048
+    wire, _ = prepared
+    # Neither the prompt nor the completion floor carries the ledger; materialization copies it verbatim.
+    assert ledger[0]['fingerprint'].encode() not in wire and b'rejection_ledger' not in wire
+    assert sleep_model.completion_floor(seed) == sleep_model.completion_floor(document(records=[]))
+    materialized = sleep_model.materialize(compact(resolved=False), seed=seed, supplied={'src-1': observation},
+                                           model='model')
+    assert materialized['notes'] == seed
     bad = {'notes': seed}
     _, disp1, reason1, _, gate1 = sleep_gate.evaluate(
         bad, current=seed, digest='c' * 64, world=WORLD, lineage=LABEL, lineage_key=seed['lineage_key'],
@@ -1154,7 +1182,7 @@ def test_sleep_cli_derives_closed_wake_evidence_and_writes_the_summary(tmp_path,
     write_production_trace(fixture)
     seed = fixture.worker()._seed(None, None)
     assert seed['records'] == [] and seed['token_count'] == 0
-    upstream, broker, url = stand_in(tmp_path, content=dict(notes=seed, prunes=[], evidence_resolved=False))
+    upstream, broker, url = stand_in(tmp_path, content=compact(resolved=False))
     replies = []
     call = sleep_model.call
 
@@ -1193,9 +1221,15 @@ def test_sleep_cli_derives_closed_wake_evidence_and_writes_the_summary(tmp_path,
             assert summary['spend_usd'] == '0.0001' and summary['tokens']['sleep_tokens'] == 40
             assert summary['gate']['passed'] is False
             request, = upstream.seen
+            # The real broker forwards the strict JSON Schema response format upstream unchanged.
+            assert request['body']['response_format'] == sleep_model.RESPONSE_FORMAT
+            assert request['body']['response_format']['json_schema']['strict'] is True
             packet = json.loads(request['body']['messages'][1]['content'])
+            assert packet['context'] == [] and packet['notes'] == []
             assert {row['op_seq'] for row in packet['observations']} == set(range(1, 12))
-            assert all(not row['verified_evidence'] and row['fallible_evidence'] and row['session'] == fixture.session
+            # Host-owned anchor fields never reach the model.
+            assert all(not row['verified_evidence'] and row['fallible_evidence']
+                       and not {'session', 'source_sha256', 'observed_wall'} & row.keys()
                        for row in packet['observations'])
             diagnostics = summary['input_diagnostics']
             assert diagnostics['observation_count'] == diagnostics['supplied_observation_count'] == 11
@@ -1264,3 +1298,197 @@ def test_sleep_updates_and_retains_a_bounded_wal_history(tmp_path, monkeypatch):
         assert worker.state.path.name == 'sleep-state.sqlite3'
     finally:
         fixture.close()
+
+
+# ---------------------------------------------------------------------------------- unwedging and packing
+
+
+@pytest.mark.parametrize('submission', ['none', 'uncertain'])
+def test_a_no_submit_refusal_never_becomes_a_wake_barrier_and_sleep_reaches_the_successor(tmp_path, submission):
+    """`player-error/2` with `submission: "none"` names an operation the store never received (#1238)."""
+    fixture = Fixture(tmp_path, count=0)
+    run = fixture.run
+    actors = run.directory/'actors'
+
+    def batch(request, identity, *, tool='computer_observe', result=None):
+        return [dict(type='request-start', request_id=request, purpose='player'), response(request, usage()),
+                dict(type='tool-result', tool=tool, request_id=request, tool_call_id=f'call-{request}',
+                     result=result or dict(isError=False, structuredContent=dict(
+                         schema='player-computer-operation/2', operation_id=identity, status='completed')))]
+
+    def header(actor):
+        return dict(type='host-start', schema='player-host/16', telemetry_version=16, actor_id=actor,
+                    session=fixture.session)
+
+    try:
+        for _ in range(3):
+            run.settle('actor-1', frame=True)
+        run.store.set_actor_stage('actor-1', 'quiescent')
+        for _ in range(3):
+            run.settle('actor-2', frame=True)
+        refusal = dict(isError=True, structuredContent=dict(
+            schema='player-error/2', error='request_error', reason='Unsupported basic key',
+            operation_id='f' * 32, submission=submission, input_replayed=False))
+        write_trace(actors/'actor-1'/'host.jsonl', [
+            header('actor-1'), *batch('request-73', 'op-1'),
+            *batch('request-74', None, tool='computer_input', result=refusal),
+            *batch('request-75', 'op-2'), *batch('request-76', 'op-3'), dict(type='settled')])
+        write_trace(actors/'actor-2'/'host.jsonl', [
+            header('actor-2'), *batch('request-1', 'op-4'), *batch('request-2', 'op-5'), *batch('request-3', 'op-6'),
+            dict(type='request-start', request_id='request-4', purpose='player')])
+        worker = sleep.Sleep(fixture.lineage, run.directory, session=fixture.session, world=WORLD, label=LABEL)
+        first = worker.claim_segment()
+        if submission == 'uncertain':
+            # A possibly stored operation stays a barrier until the store shows it settled.
+            assert first.op_seq_range == (1, 1) and worker.claim_segment() is None
+            return
+        assert (first.op_seq_range, first.attempt_range) == ((1, 3), (1, 4))
+        second = worker.claim_segment()
+        assert (second.op_seq_range, second.attempt_range) == ((4, 5), (5, 6))
+        assert {item.op_seq for item in second.observations.values()} == {4, 5}
+        assert worker.claim_segment() is None  # op-6 waits below settled_through
+        assert worker.state.read()['wake_attempts'] == 6
+    finally:
+        fixture.close()
+
+
+def test_a_long_grounded_segment_packs_observations_across_its_whole_span(tmp_path, monkeypatch):
+    fixture = Fixture(tmp_path, count=71)
+    try:
+        worker = fixture.worker(broker_url='unused', settings=sleep_model.ModelSettings(MODEL))
+        segment = worker.claim_segment()
+        assert segment.op_seq_range == (1, 70) and len(segment.observations) == 70
+        with worker.state.locked(CLAIM) as db:
+            db.execute('UPDATE progress SET wake_tokens=10000000')
+        seen = []
+
+        def model(_url, body, **kwargs):
+            seen.extend(row['op_seq'] for row in json.loads(json.loads(body)['messages'][1]['content'])['observations'])
+            return sleep_model.Reply(compact(resolved=False), 40, None, spend_usd='0')
+
+        monkeypatch.setattr(sleep_model, 'call', model)
+        summary = worker.consolidate(segment)
+        assert summary['reason'] == 'noisy_or_unresolved_evidence'
+        diagnostics = summary['input_diagnostics']
+        assert diagnostics['supplied_observation_count'] == sleep_model.MAX_PROMPT_OBSERVATIONS == len(seen)
+        assert diagnostics['supplied_op_seq_range'] == [1, 70]
+        # Early, middle and late play each get a fair share, with no long uncovered stretch.
+        assert all(sum(low <= seq <= high for seq in seen) >= 9 for low, high in ((1, 23), (24, 47), (48, 70)))
+        assert max(right - left for left, right in zip(seen, seen[1:])) <= 5
+    finally:
+        fixture.close()
+
+
+def test_the_proposal_schema_is_strict_and_closed():
+    request = sleep_model.RESPONSE_FORMAT
+    assert request['type'] == 'json_schema' and request['json_schema']['name'] == 'sleep_proposal'
+    assert request['json_schema']['strict'] is True
+
+    def objects(schema):
+        if schema['type'] == 'object':
+            yield schema
+            for field in schema['properties'].values():
+                yield from objects(field)
+        elif schema['type'] == 'array':
+            yield from objects(schema['items'])
+
+    closed = list(objects(sleep_model.PROPOSAL_SCHEMA))
+    assert len(closed) == 5 and all(
+        schema['additionalProperties'] is False and schema['required'] == list(schema['properties'])
+        for schema in closed)
+    assert set(sleep_model.PROPOSAL_SCHEMA['properties']) == {'evidence_resolved', 'upserts', 'prunes'}
+    for retired in ('lineage_key', 'parent_sha256', 'rejection_ledger', 'token_count', 'temporal_anchor', 'model_id'):
+        assert retired not in json.dumps(sleep_model.PROPOSAL_SCHEMA) and retired not in sleep_model.SYSTEM
+    assert 'response_format' in OPENROUTER.fields
+
+
+def materialize_case(fx, worker, segment, reply, *, current=None, digest=None, supplied=None):
+    seed = worker._seed(current, digest)
+    observations = worker.evidence(segment.observations)
+    supplied = observations if supplied is None else {source: observations[source] for source in supplied}
+    candidate = sleep_model.materialize(reply, seed=seed, supplied=supplied, model=MODEL)
+    result = sleep_gate.evaluate(candidate, current=current, digest=digest, world=WORLD, lineage=LABEL,
+                                 lineage_key=fx.lineage.key, observations=observations, supplied=supplied)
+    return seed, candidate, result
+
+
+def test_host_materialization_builds_the_exact_gate_envelope(fx):
+    worker = fx.worker()
+    segment = worker.claim_segment()
+    source = f'{fx.session}-3'
+    observation = segment.observations[source]
+    seed, candidate, (document_, disposition, reason, _, _) = materialize_case(
+        fx, worker, segment, compact(upserts=[upsert(source)]))
+    assert (disposition, reason) == ('published', None) and document_ is candidate['notes']
+    assert candidate['prunes'] == [] and candidate['evidence_resolved'] is True
+    assert {key: value for key, value in document_.items() if key not in ('records', 'token_count')} == {
+        key: value for key, value in seed.items() if key not in ('records', 'token_count')}
+    record_, = document_['records']
+    assert record_['temporal_anchor'] == dict(
+        session=fx.session, op_seq=3, source_id=source, source_sha256=observation.source_sha256,
+        observed_wall=observation.observed_wall, clock_label=observation.clock_label)
+    assert record_['provenance'] == dict(provenance(), model_id=MODEL)
+    assert (record_['status'], record_['created_revision'], record_['last_verified_revision']) == ('active', 1, 1)
+    assert document_['token_count'] == notes.estimate_tokens(document_) > 0
+
+    # An edit keeps its creation revision; a changed scope, a pruned and re-upserted record or a duplicate is refused.
+    current = notes.validate(document_)
+    digest = hashlib.sha256(notes.encoded(current)).hexdigest()
+    prune = dict(id='check-access', source_id=source, provenance=provenance())
+    for reply, expected in (
+            (compact(upserts=[upsert(source, guidance='Read the indicator twice.')]), ('published', None)),
+            (compact(upserts=[upsert(source, precondition='the panel is open')]),
+             ('rejected', 'neighboring_context_regression')),
+            (compact(upserts=[upsert(source)], prunes=[prune]), ('rejected', 'neighboring_context_regression')),
+            (compact(upserts=[upsert(source, identity='new-note'), upsert(source, identity='new-note')]),
+             ('rejected', 'invalid_operational_notes')),
+            (compact(prunes=[dict(prune, id='missing-note')]), ('rejected', 'neighboring_context_regression')),
+            (compact(prunes=[prune]), ('published', None))):
+        _, candidate, result = materialize_case(fx, worker, segment, reply, current=current, digest=digest)
+        assert result[1:3] == expected, reply
+        if expected[0] == 'published':
+            assert result[0]['revision'] == 2 and result[0]['parent_sha256'] == digest
+    edited = materialize_case(fx, worker, segment, compact(upserts=[upsert(source, guidance='Read it twice.')]),
+                              current=current, digest=digest)[2][0]['records'][0]
+    assert (edited['created_revision'], edited['last_verified_revision']) == (1, 2)
+
+
+@pytest.mark.parametrize('case', ['unknown-source', 'unsupplied-source', 'over-budget', 'verified-without-evidence'])
+def test_materialized_proposals_fail_cleanly_at_the_gate(fx, case):
+    worker = fx.worker()
+    segment = worker.claim_segment()
+    source = f'{fx.session}-3'
+    supplied = {source: segment.observations[source]}
+    if case == 'over-budget':
+        reply = compact(upserts=[upsert(source, identity=f'n-{index}', guidance='亘' * 400) for index in range(8)])
+    elif case == 'verified-without-evidence':
+        reply = compact(upserts=[upsert(source, authority_tier='OBSERVED_VERIFIED')])
+    else:
+        reply = compact(upserts=[upsert('not-a-source' if case == 'unknown-source' else f'{fx.session}-4')])
+    _, candidate, (document_, disposition, reason, _, gate) = materialize_case(
+        fx, worker, segment, reply, supplied=supplied)
+    expected = 'invalid_operational_notes' if case == 'over-budget' else 'unverified_source'
+    assert (document_, disposition, reason) == (None, 'rejected', expected)
+    assert gate['candidate_fingerprint'] is not None
+    if case == 'over-budget':
+        assert candidate['notes']['token_count'] > notes.MAX_TOKENS
+
+
+@pytest.mark.parametrize('reply', [
+    dict(notes=None, prunes=[], evidence_resolved=False),
+    compact(upserts=[dict(upsert('x'), temporal_anchor={})]),
+    compact(upserts=[upsert('x', polarity='neutral')]),
+    dict(compact(), evidence_resolved='true'),
+    compact(prunes=[dict(id='x', source_id='x')]),
+], ids=['full-envelope', 'extra-field', 'enum', 'boolean', 'missing-provenance'])
+def test_an_off_schema_reply_is_a_retryable_model_failure(fx, monkeypatch, reply):
+    worker = fx.worker(broker_url='unused', settings=sleep_model.ModelSettings(MODEL))
+    segment = worker.claim_segment()
+    with worker.state.locked(CLAIM) as db:
+        db.execute('UPDATE progress SET wake_tokens=1000000')
+    assert sleep_model.materialize(reply, seed=worker._seed(None, None), supplied={}, model=MODEL) is None
+    monkeypatch.setattr(sleep_model, 'call', lambda *args, **kwargs: sleep_model.Reply(reply, 40, None, spend_usd='0'))
+    summary = worker.consolidate(segment)
+    assert (summary['disposition'], summary['reason']) == ('failed', 'sleep_model_failed')
+    assert summary['tokens']['sleep_tokens'] == 40 and fx.lineage.read_notes_head() is None
+    assert worker.claim_segment().row() == segment.row()  # released for a retry

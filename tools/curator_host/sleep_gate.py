@@ -202,8 +202,12 @@ def _fingerprint_record(record, old, revision):
             if key not in expected or type(value) is not int or value != expected[key]}
 
 
-def evaluate(candidate, *, current, digest, world, lineage, lineage_key, observations, transitions=()):
-    """Return the proposal, disposition, reason, detail and exact gate counters."""
+def evaluate(candidate, *, current, digest, world, lineage, lineage_key, observations, transitions=(), supplied=None):
+    """Return the proposal, disposition, reason, detail and exact gate counters.
+
+    Record and prune citations must come from `supplied`, the observations a model was shown (default: all
+    closed `observations`); the temporal probe still reads every closed observation."""
+    citable = observations if supplied is None else supplied
     gate = dict(passed=False, probes_run=0, probes_passed=0, reason_codes=[],
                 rejection_ledger_size=len(current['rejection_ledger']) if current else 0, candidate_fingerprint=None)
     old = {record['id']: record for record in current['records']} if current else {}
@@ -259,7 +263,7 @@ def evaluate(candidate, *, current, digest, world, lineage, lineage_key, observa
 
         gate['probes_run'] += 1
         for record in changes:
-            _matches(record, observations)
+            _matches(record, citable)
         gate['probes_passed'] += 1
 
         gate['probes_run'] += 1
@@ -267,7 +271,7 @@ def evaluate(candidate, *, current, digest, world, lineage, lineage_key, observa
         gate['probes_passed'] += 1
 
         gate['probes_run'] += 1
-        _check_prunes(old, active, prunes, observations)
+        _check_prunes(old, active, prunes, citable)
         gate['probes_passed'] += 1
     except Refusal as exc:
         gate['candidate_fingerprint'] = _fingerprint(delta)
