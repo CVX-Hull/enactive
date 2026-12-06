@@ -211,14 +211,18 @@ A planned terminal needs a clean custodian exit, a `completed` or `orderly_stop`
 custody flag true (`deciding_hosts_quiescent`, `native_absence_verified`, `input_authority_revoked`,
 `normal_native_exit_zero`), `pause: false`, a sealed store, a matching `player-driver/9` record and
 verified `save-manifest.jsonl` + `actors.jsonl` hashes, timely spend-broker shutdown, and no
-pre-commit cleanup failure on the custodian/curator-drain path. An exception during the initial
-custodian reap is caught and recorded in `reason` so the final reap can still run and reach terminal
-publication; if the final custodian reap itself raises or the final receipt read rejects an invalid
-receipt before publication, no terminal is published and the launch claim stays unresolved for
-recovery. Once closeout reaches terminal publication without Pause winning, any non-planned outcome
-publishes `failed_pre_actor` (zero actor dirs) or `failed_post_actor`. The supervisor commits the
-planned terminal, checkpoints the Board and advances the lineage head under the game lock before its
-final cleanup reaps auxiliary processes (viewer and `caffeinate`); if reaping an owned auxiliary
+supervisor-recorded `reason` (such as a caught initial reap failure or curator-runner reap failure;
+by contrast, a custodian failure to write the curator drain request is recorded in `curator_drain_error`
+without blocking `_planned`). An exception during the initial custodian reap is caught and recorded in
+`reason` so the final reap can still run and reach terminal publication; if the final custodian reap
+itself raises or the final receipt read rejects an invalid receipt before publication, no terminal
+sidecar is published (though the `finally` block still persists `paused_terminal` if Pause won,
+permanently fencing the lineage; without a winning Pause, an `active` claim stays in place — and
+`campaign_resume recover` clears only stranded `starting` or pre-spawn `active` claims, not post-spawn
+active claims). Once closeout reaches terminal publication without Pause winning, any non-planned
+outcome publishes `failed_pre_actor` (zero actor dirs) or `failed_post_actor`. The supervisor commits
+the planned terminal, checkpoints the Board and advances the lineage head under the game lock before
+its final cleanup reaps auxiliary processes (viewer and `caffeinate`); if reaping an owned auxiliary
 group later raises, the committed terminal and advanced checkpoint remain intact while the cleanup
 refusal stays visible.
 

@@ -192,12 +192,12 @@ to freeze `source-index.json` (`player-source-index/2`). The command also writes
 `working-state.json`: an empty `player-working-state/1` when `--prior-working-state` is
 omitted (a fresh lineage, or a parent checkpoint whose `board_commit` is null), or a bare
 `player-working-state/1` JSON file passed through `--prior-working-state` when the parent
-checkpoint's `board_commit` is non-null. `tools.player_working_state.read_board_commit(...)`
-verifies the commit envelope under `.runtime/lineages/KEY/board-commits/<board_commit>.json`
-and returns the bare Board dict directly, so serialize it with
-`serialize_working_state(read_board_commit(...))` (or pass the predecessor's actor-local
-`working-state-final.json` whose SHA-256 equals that commit's `state_sha256`; do not pass the
-commit envelope itself, which fails bare-Board validation; see [Resume](#clean-stop-resume)).
+checkpoint's `board_commit` is non-null. Verify `.runtime/lineages/KEY/board-commits/<board_commit>.json`
+with `tools.player_working_state.read_board_commit(path, session=envelope['session'], tip={'ordinal': envelope['ordinal'], 'commit_sha256': board_commit, 'state_sha256': envelope['state_sha256']})`
+(the same binding the custodian uses, including when closeout carried an earlier session's commit
+forward) and serialize the returned bare Board dict with `serialize_working_state(...)` (or pass
+the originating actor-local `working-state-final.json` whose SHA-256 equals `state_sha256`; do not
+pass the commit envelope itself, which fails bare-Board validation; see [Resume](#clean-stop-resume)).
 Current live ancestor
 discovery accepts current packages only. Freeze all hashes in `files` and
 `private_files`. Preflight verifies private selection against `labels.world`,
@@ -447,8 +447,8 @@ frozen game-persistence or exit criterion to its own evidence lane, using
 The separately persisted `driver.json` summary (`player-driver/9`, bound by `receipt.json`'s
 `driver_ref`) is a bounded root summary
 (`session`, `outcome`, `finish_up`, `actor_count`, `last_actor`, `actor_index_sha256`,
-`board_tip`, `operation_tail`, `settled_through`). Per-actor records live in `actors.jsonl`, whose digest the
-summary binds, and in `actors/actor-<N>/driver-receipt.json`, so the receipt stays within the
+`board_tip`, `operation_tail`, `settled_through`). `actors.jsonl` indexes each actor's ID, receipt path, and digest (bound by `actor_index_sha256`),
+while each full per-actor record lives in `actors/actor-<N>/driver-receipt.json`, so the receipt stays within the
 supervisor's read bound however many actors the run uses. No receipt alone accepts gameplay.
 Preserve failures and unrun lanes.
 
@@ -536,10 +536,12 @@ wins; terminal or Pause evidence refuses it). Launch claims follow three distinc
    launch claim. For a resumed package, copy the predecessor's `save-manifest.jsonl` to
    `expected-save-manifest.jsonl` (frozen in `initial_files`). If the parent checkpoint's
    `board_commit` is non-null, verify `.runtime/lineages/KEY/board-commits/<board_commit>.json`
-   and write its bare Board via `serialize_working_state(read_board_commit(...))` (passing the
-   commit envelope itself fails validation), then pass that bare Board file to
-   `tools.source_index --prior-working-state`; if `board_commit` is null, omit
-   `--prior-working-state` so an empty `player-working-state/1` is written.
+   using `read_board_commit(path, session=envelope['session'], tip={'ordinal': envelope['ordinal'], 'commit_sha256': board_commit, 'state_sha256': envelope['state_sha256']})`
+   (matching the custodian's binding even when closeout carried a prior session's Board forward
+   and the immediate predecessor had `board_tip: null`), write its bare Board via
+   `serialize_working_state(...)` (passing the commit envelope itself fails validation), and
+   pass that bare Board file to `tools.source_index --prior-working-state`; if `board_commit`
+   is null, omit `--prior-working-state` so an empty `player-working-state/1` is written.
 2. `tools/campaign_package.freeze_manifest` writes `manifest.json` (generating its own fresh
    `lineage.claim_id`) and `lineage-config/1` without acquiring a launch claim; multiple candidate
    packages may be prepared against the same parent checkpoint.

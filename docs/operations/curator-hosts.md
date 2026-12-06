@@ -170,7 +170,8 @@ settled, and its accounting lives in the envelope ledger, not in a per-session s
 - **Runner stop.** On live broker sessions (`tools/curator_host/live_runner.py`), the adapter emits
   `broker-revoked`, `spend-reservation-refused`, or `cleanup-unconfirmed` as stop reasons (plus
   `flex-capacity-deferred` for non-real-time deferrals). `examined.jsonl` records each session's stop
-  reason, `stopped.json` records why the runner stopped, and `status.json` carries current state and
+  reason, `stopped.json` is written when the runner enters state `stopped` to record why it stopped,
+  and `status.json` carries current state (including `ended` on a normal closeout/drain) and
   aggregate counts. An ingestion session stops the runner on `broker-revoked`,
   `spend-reservation-refused`, or `cleanup-unconfirmed`; a hygiene pass counts
   `spend-reservation-refused` as a failed hygiene pass (disabling hygiene after
