@@ -40,7 +40,15 @@ class Observation:
     source_sha256: str
     observed_wall: float
     clock_label: str | None = None
-    evidence: tuple[str, ...] = ()
+    verified_evidence: tuple[str, ...] = ()
+    fallible_evidence: tuple[str, ...] = ()
+    mechanically_grounded: bool = False
+    frame_changed: bool | None = None
+    nearby_operations: tuple[str, ...] = ()
+
+    @property
+    def grounded(self) -> bool:
+        return self.mechanically_grounded or bool(self.fallible_evidence)
 
 
 @dataclass(frozen=True)
@@ -73,7 +81,11 @@ def _matches(record, observations):
     anchor = record['temporal_anchor']
     observation = observations.get(anchor['source_id'])
     if observation is None:
-        raise Refusal('unverified_source', f"{anchor['source_id']} is outside the verified Wake observations")
+        raise Refusal('unverified_source', 'Source is outside the closed Wake observations')
+    if record['authority_tier'] == 'OBSERVED_VERIFIED' and not observation.verified_evidence:
+        raise Refusal('unverified_source', 'Source has no verified mechanical or frame evidence')
+    if not (observation.verified_evidence or observation.fallible_evidence):
+        raise Refusal('unverified_source', 'Source has no Wake evidence')
     if (anchor['session'] != observation.session or anchor['op_seq'] != observation.op_seq
             or anchor['source_sha256'] != observation.source_sha256
             or anchor['observed_wall'] != observation.observed_wall

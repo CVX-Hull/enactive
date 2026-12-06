@@ -669,7 +669,14 @@ one session and inclusive operation and foreground attempt ranges. The worker jo
 settled operations strictly below the live watermark with completed player-host
 request batches. A later foreground request or actor settlement closes a batch.
 The worker verifies retained source bytes against the store's digests and supplies
-the matching operation observations to the model.
+bounded operation observations to the model. It keeps actions, settlement, receipts
+and verified frames separate from fallible actor intents, errors and reports.
+Typed input contributes its length. An `OBSERVED_VERIFIED` proposal must cite an
+observation with verified evidence. Actor interpretations use `AGENT_HYPOTHESIS`.
+Retained frames alone leave Sleep abstained. The request packs evidence across the
+segment and requires evidence plus at least 256 completion tokens to fit the
+remaining RSI allowance. The model returns a closed `notes`, `prunes`,
+`evidence_resolved` envelope. Every removed record needs one evidenced prune.
 
 `tools.curator_host.sleep --run RUN --session SESSION --world WORLD --lineage LINEAGE`
 reads actor logs under `RUN/actors`. `--evidence-dir` names a separate directory with
@@ -678,8 +685,9 @@ the same actor layout. Model work uses `--broker-url` and `--model` through the 
 verification. The six-field Notes CAS binds the active lineage claim, Notes base and
 cursor, and frozen input digests. It refuses publication after close-out or Pause.
 
-The `sleep-state.sqlite3` WAL database commits the segment cursor, claim lease, and
-token ledger transactionally. Expired claims can reopen the same range. An undispatched
+The `sleep-state.sqlite3` WAL database commits the segment cursor, closed actor-log
+byte range, claim lease and token ledger transactionally. Expired claims can reopen
+the same range. An undispatched
 reservation releases its tokens. If dispatch may have spent tokens, the ledger retains
 the reservation until usage is known. Completed or broker-refused ranges stay consumed.
 Rolling counters survive pruning of completed segment and attempt history. The cumulative allowance for attempts, retries and rejections is
@@ -694,6 +702,8 @@ deterministic `gate` result when evaluated. `notes_sha256` identifies a publishe
 revision when the attempt changes the head. `spend_usd` reports a canonical USD amount
 when available, or null for a model call whose charge is unknown. The broker maintains
 the authoritative spend settlement. A broker refusal or revocation consumes the segment.
+The `input_diagnostics` object records available and supplied observation and transition
+counts, the supplied operation sequence range, request byte count and completion limit.
 
 ## Drafts
 

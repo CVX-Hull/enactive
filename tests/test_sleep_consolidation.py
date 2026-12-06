@@ -6,17 +6,20 @@ No game, no provider: the model is a local stand-in behind the real `SpendBroker
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import hashlib
 import json
 from pathlib import Path
+import subprocess
 from threading import Barrier
 
 import pytest
 
 from harness.curator import operational_notes as notes
 from harness.curator.proxy import Price
+from harness.contracts import PLAYER_HOST_INPUTS
 from tests.test_lineage_head import config
 from tests.test_operational_notes import document, record
 from tests.test_spend_broker import Upstream
@@ -368,14 +371,15 @@ def model_fixture(tmp_path, *, wake=usage(40_000, 10_000), tokens=(30, 10), **kw
     probe = fixture.worker()
     segment = probe.claim_segment()
     seed_candidate = fixture.candidate(probe, segment)
-    upstream, broker, url = stand_in(tmp_path, tokens=tokens, content=dict(notes=seed_candidate, evidence_resolved=True), **kwargs)
+    upstream, broker, url = stand_in(tmp_path, tokens=tokens,
+                                    content=dict(notes=seed_candidate, prunes=[], evidence_resolved=True), **kwargs)
     # Release the probe claim so the brokered worker consumes the identical segment.
     with probe.state.locked(CLAIM) as db:
         db.execute("UPDATE segments SET status='released' WHERE id=?", (segment.segment_id,))
     worker = fixture.worker(broker_url=url, settings=sleep_model.ModelSettings(MODEL),
-                            evidence=lambda observations: {key: sleep_gate.Observation(
-                                item.session, item.op_seq, item.source_sha256, item.observed_wall, None,
-                                ('The latch indicator showed a lock.',)) for key, item in observations.items()})
+                            evidence=lambda observations: {key: replace(item,
+                                fallible_evidence=('Actor reports checking the latch.',))
+                                for key, item in observations.items()})
     return fixture, worker, broker, upstream
 
 
@@ -467,6 +471,71 @@ def test_a_tiny_wake_abstains_before_spend(tmp_path):
     broker.shutdown()
     upstream.close()
     fixture.close()
+
+
+def test_a_packet_that_only_fits_without_evidence_abstains_before_dispatch(fx, monkeypatch):
+    worker = fx.worker(broker_url='unused', settings=sleep_model.ModelSettings(MODEL))
+    segment = worker.claim_segment()
+    source, item = next(iter(segment.observations.items()))
+    segment.observations = {source: replace(item, fallible_evidence=('Look for the access panel.',))}
+
+    packed_counts = []
+
+    def bound(_model, _wire, request):
+        packet = json.loads(request['messages'][1]['content'])
+        count = len(packet['observations'])
+        packed_counts.append(count)
+        return 30 + 1_000 * count
+
+    monkeypatch.setattr(sleep_model, '_prompt_bound', bound)
+    dispatched = []
+    monkeypatch.setattr(sleep_model, 'call', lambda *args, **kwargs: dispatched.append(args))
+    summary = worker.consolidate(segment)
+    assert (summary['disposition'], summary['reason'], summary['spend_usd']) == (
+        'abstained', 'sleep_prompt_exceeds_rsi_budget', '0')
+    assert not dispatched and summary['tokens']['sleep_attempts'] == 0
+    assert packed_counts == [0, 1]
+    assert summary['input_diagnostics']['supplied_observation_count'] == 0
+
+
+def test_tight_rsi_budget_reserves_exactly_the_completion_floor(fx):
+    worker = fx.worker()
+    segment = worker.claim_segment()
+    source, item = next(iter(segment.observations.items()))
+    observations = {source: replace(item, fallible_evidence=('Check the visible access panel.',))}
+    floor = sleep_model.MIN_COMPLETION_TOKENS
+    seed = worker._seed(None, None)
+    options = dict(seed=seed, observations=observations, transitions=())
+    floor_settings = sleep_model.ModelSettings(MODEL, max_output_tokens=floor)
+    _, exact_budget = sleep_model.prepare(floor_settings, **options, token_budget=20_000)
+    settings = sleep_model.ModelSettings(MODEL)
+    wire, reserved = sleep_model.prepare(settings, **options, token_budget=exact_budget)
+    assert json.loads(wire)['max_completion_tokens'] == floor and reserved == exact_budget
+    assert sleep_model.prepare(settings, **options, token_budget=exact_budget - 1) is None
+    assert sleep_model.prepare(replace(settings, max_output_tokens=floor - 1), **options,
+                               token_budget=20_000) is None
+
+
+def test_prompt_packing_preserves_segment_boundaries_and_salient_middle_evidence():
+    observations = {f'source-{seq}': sleep_gate.Observation(
+        'a' * 32, seq, 'b' * 64, 100. - seq, verified_evidence=('Frame retained.',))
+        for seq in range(1, 65)}
+    observations['source-12'] = replace(observations['source-12'], verified_evidence=('Actions: key UP',),
+                                         mechanically_grounded=True)
+    observations['source-21'] = replace(observations['source-21'], fallible_evidence=('Call refused.',))
+    transition = sleep_gate.Transition('source-30', ('closed',), ('open',))
+    settings = sleep_model.ModelSettings(MODEL)
+    options = dict(seed=document(), transitions=(transition,), token_budget=30_000)
+    wire, _ = sleep_model.prepare(settings, observations=observations, **options)
+    reordered, _ = sleep_model.prepare(settings, observations=dict(reversed(list(observations.items()))), **options)
+    assert wire == reordered
+    packet = json.loads(json.loads(wire)['messages'][1]['content'])
+    seqs = [row['op_seq'] for row in packet['observations']]
+    assert seqs == sorted(seqs) and len(seqs) == 32
+    assert {1, 12, 21, 30, 64} <= set(seqs)
+    assert packet['transitions'][0]['source_id'] == 'source-30'
+    assert sleep_model.prepare(settings, seed=document(), observations={}, transitions=(transition,),
+                               token_budget=30_000) is not None
 
 
 def test_a_broker_refusal_is_reported_distinctly_and_never_retried(tmp_path):
@@ -579,8 +648,10 @@ def test_wave_six_step_153_counterexample(guide, op_seq, source):
     session = sleep_gate.WAVE_SIX_SESSION
     row = record(session=session, op_seq=op_seq, source_id=f'{session}-{source}', guidance=guide)
     doc = document(records=[row])
-    anchors = {row['temporal_anchor']['source_id']: sleep_gate.Observation(session, op_seq, 'b' * 64, 50.),
-               sleep_gate.WAVE_SIX_PROOF: sleep_gate.Observation(session, 153, 'b' * 64, 49.)}
+    anchors = {row['temporal_anchor']['source_id']: sleep_gate.Observation(
+        session, op_seq, 'b' * 64, 50., verified_evidence=('Frame retained.',)),
+        sleep_gate.WAVE_SIX_PROOF: sleep_gate.Observation(
+            session, 153, 'b' * 64, 49., verified_evidence=('Frame retained.',))}
     _, disposition, reason, _, gate = sleep_gate.evaluate(doc, current=None, digest=None, world=doc['world'],
         lineage=doc['lineage'], lineage_key=doc['lineage_key'], observations=anchors)
     assert (disposition, reason) == ('rejected', 'step_153_counterexample_failed')
@@ -602,7 +673,8 @@ def test_note_revision_integrity_and_verified_revisions(changes, disposition, re
     changed = dict(prior, **changes)
     records = [prior, changed] if changed['id'] != prior['id'] else [changed]
     doc = document(records=records, parent=digest, revision=2)
-    anchors = {prior['temporal_anchor']['source_id']: sleep_gate.Observation('a' * 32, 1, 'b' * 64, 50.)}
+    anchors = {prior['temporal_anchor']['source_id']: sleep_gate.Observation(
+        'a' * 32, 1, 'b' * 64, 50., verified_evidence=('Frame retained.',))}
     result, state, reported, _, gate = sleep_gate.evaluate(doc, current=current, digest=digest, world=doc['world'],
         lineage=doc['lineage'], lineage_key=doc['lineage_key'], observations=anchors)
     assert (state, reported) == (disposition, reason)
@@ -618,15 +690,75 @@ def test_an_explicit_verified_prune_and_an_unverified_source(fx):
     after = document(WORLD, LABEL, records=[], parent=digest, revision=2)
     prune = {key: old[key] for key in ('id', 'temporal_anchor', 'provenance')}
     seen = {old['temporal_anchor']['source_id']: sleep_gate.Observation(
-        fx.session, 3, old['temporal_anchor']['source_sha256'], old['temporal_anchor']['observed_wall'])}
+        fx.session, 3, old['temporal_anchor']['source_sha256'], old['temporal_anchor']['observed_wall'],
+        verified_evidence=('Frame retained.',))}
     document_, disposition, reason, _, _ = sleep_gate.evaluate(
-        dict(notes=after, prunes=[prune]), current=before, digest=digest, world=WORLD, lineage=LABEL,
+        dict(notes=after, prunes=[prune], evidence_resolved=True), current=before, digest=digest, world=WORLD, lineage=LABEL,
         lineage_key=before['lineage_key'], observations=seen)
     assert (disposition, reason) == ('published', None) and document_ == after
     _, disposition, reason, _, _ = sleep_gate.evaluate(
-        dict(notes=after, prunes=[prune]), current=before, digest=digest, world=WORLD, lineage=LABEL,
+        dict(notes=after, prunes=[prune], evidence_resolved=True), current=before, digest=digest, world=WORLD, lineage=LABEL,
         lineage_key=before['lineage_key'], observations={})
     assert (disposition, reason) == ('rejected', 'neighboring_context_regression')
+
+
+def test_sleep_publishes_an_existing_notes_prune_from_the_closed_proposal_envelope(fx, monkeypatch):
+    worker = fx.worker(broker_url='unused', settings=sleep_model.ModelSettings(MODEL))
+    first = worker.claim_segment()
+    initial = fx.candidate(worker, first)
+    assert worker.consolidate(first, candidate=initial)['disposition'] == 'published'
+    tip = fx.lineage.read_notes_head()['notes_sha256']
+    fx.settle(2)
+    later = worker.claim_segment()
+    source, observation = next(iter(later.observations.items()))
+    later.observations[source] = replace(observation, fallible_evidence=('The earlier scope is obsolete here.',))
+    after = worker._seed(initial, tip)
+    after['records'] = []
+    prune = dict(id=initial['records'][0]['id'], provenance=initial['records'][0]['provenance'],
+                 temporal_anchor=dict(session=fx.session, op_seq=observation.op_seq, source_id=source,
+                                      source_sha256=observation.source_sha256, observed_wall=observation.observed_wall,
+                                      clock_label=observation.clock_label))
+    proposal = dict(notes=after, prunes=[prune], evidence_resolved=True)
+
+    def model(_url, body, **kwargs):
+        packet = json.loads(json.loads(body)['messages'][1]['content'])
+        assert packet['next_revision']['records'] == initial['records']
+        reply = dict(choices=[dict(message=dict(content=json.dumps(proposal)))])
+        return sleep_model.Reply(sleep_model._proposal(reply), 40, None, spend_usd='0')
+
+    with worker.state.locked(CLAIM) as db:
+        db.execute('UPDATE progress SET wake_tokens=1000000')
+    monkeypatch.setattr(sleep_model, 'call', model)
+    summary = worker.consolidate(later)
+    assert summary['disposition'] == 'published' and summary['notes_base'] == tip
+    published = sleep.read_notes(fx.lineage, summary['notes_sha256'], world=WORLD, label=LABEL)
+    assert published['records'] == [] and published['revision'] == 2 and published['parent_sha256'] == tip
+
+
+def test_sleep_published_revision_reaches_the_node_wake_startup_reader_byte_exactly(fx):
+    worker = fx.worker()
+    segment = worker.claim_segment()
+    candidate = fx.candidate(worker, segment, guidance='Check the café’s visible latch.')
+    summary = worker.consolidate(segment, candidate=candidate)
+    assert summary['disposition'] == 'published'
+    digest = fx.lineage.read_notes_head()['notes_sha256']
+    assert digest == summary['notes_sha256']
+    manifest = fx.tmp_path/'frozen.json'
+    manifest.write_text(json.dumps(dict(schema=PLAYER_HOST_INPUTS, session=fx.session, actor_id='actor-2',
+                                        operational_notes_sha256=digest)))
+    delivered = subprocess.run(['node', '--input-type=module', '-e', """
+        import { readFile } from 'node:fs/promises';
+        import { readOperationalNotes } from './tools/player_host/operational-notes.mjs';
+        const [manifest, notes, session] = process.argv.slice(1);
+        process.stdout.write(await readOperationalNotes({
+          '--inputs-manifest': manifest, '--operational-notes': notes,
+          '--session': session, '--actor-id': 'actor-2',
+        }, readFile));
+    """, str(manifest), str(sleep.notes_path(fx.lineage, digest)), fx.session],
+        cwd=Path(__file__).resolve().parents[1], check=True, capture_output=True, timeout=15)
+    assert delivered.stdout == notes.render_operational_notes_block(candidate, digest).encode()
+    assert delivered.stdout.startswith(b'<<<BEGIN NON-AUTHORITATIVE OPERATIONAL NOTES')
+    assert delivered.stdout.endswith(b'<<<END NON-AUTHORITATIVE OPERATIONAL NOTES>>>')
 
 
 def test_the_retired_sleep_one_surface_is_gone():
@@ -670,21 +802,152 @@ def test_default_frozen_inputs_exist_and_the_pin_binds_the_claim():
     assert sleep.pinned_inputs(binding) == sleep.pinned_inputs(binding) != sleep.pinned_inputs(other)
 
 
-def write_production_trace(fixture):
+def write_production_trace(fixture, *, intent='Check the visible latch.', extra=None):
     directory = fixture.run.directory/'actors'/'actor-1'
     rows = [dict(type='host-start', schema='player-host/15', telemetry_version=15,
                  actor_id='actor-1', session=fixture.session)]
     for op_seq in range(1, fixture.run.count + 1):
         request = f'request-{op_seq}'
+        call = f'call-{op_seq}'
+        tool = 'computer_input' if extra is not None and op_seq == 1 else 'computer_observe'
         rows.extend([
             dict(type='request-start', request_id=request, purpose='player'),
             response(request, usage(40_000, 10_000)),
-            dict(type='tool-result', tool='computer_observe', request_id=request, result=dict(
+            dict(type='tool-start', tool=tool, request_id=request, tool_call_id=call, arguments=dict(intent=intent)),
+            dict(type='tool-result', tool=tool, request_id=request, tool_call_id=call, result=dict(
                 isError=False, structuredContent=dict(schema='player-computer-operation/2',
                                                       operation_id=f'op-{op_seq}', status='completed'))),
         ])
+        if extra is not None and op_seq == 1:
+            rows.extend(dict(event, request_id=request) for event in extra)
     # The last attempt has no subsequent foreground request and is still open.
     write_trace(directory/'host.jsonl', rows)
+
+
+def test_grounded_empty_seed_joins_settled_store_and_closed_trace_on_reclaim(tmp_path, monkeypatch):
+    fixture = Fixture(tmp_path, count=0)
+    actor_dir = fixture.run.directory/'actors'/'actor-1'
+    typed = 'typed private prose'
+    private = 'Private note guidance'
+    begin = fixture.run.store.begin
+    actions = [
+        dict(type='key', key='UP', modifiers=['SHIFT']),
+        dict(type='click', button='left', x=12, y=14),
+        dict(type='wait', seconds=0.5),
+        dict(type='text', text=typed),
+    ]
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(fixture.run.store, 'begin',
+                          lambda operation, _, **kwargs: begin(dict(operation, kind='input'), actions, **kwargs))
+            _, identity, source = fixture.run.begin(frame=True)
+        fixture.run.store.finish(dict(operation_id=identity, actor_id='actor-1', status='completed',
+                                      receipts=[dict(disposition='delivered', emitted_events=2)]))
+        fixture.settle(2)
+        write_production_trace(fixture, extra=[
+            dict(type='tool-refused', tool='computer_input', tool_call_id='blocked', reason='uncertain-input'),
+            dict(type='tool-result', tool='computer_input', tool_call_id='error', result=dict(
+                isError=True, structuredContent=dict(reason='Input exceeds bounds'))),
+            dict(type='tool-start', tool='computer_observe', tool_call_id='private', arguments=dict(intent=private)),
+            dict(type='player-finish', report='The access panel is open.', source_ids=[source]),
+        ])
+        (actor_dir/'operational-notes.json').write_bytes(notes.encoded(document(records=[record(guidance=private)])))
+        worker = sleep.Sleep(fixture.lineage, fixture.run.directory, session=fixture.session, world=WORLD, label=LABEL,
+                             broker_url='unused', settings=sleep_model.ModelSettings(MODEL))
+        first = worker.claim_segment()
+        with worker.state.locked(CLAIM) as db:
+            sleep.finish_segment(db, first.segment_id, 'failed', 'sleep_model_failed', release=True)
+        segment = worker.claim_segment()
+        assert segment.segment_id == first.segment_id and segment.observations == first.observations
+        observation = segment.observations[source]
+        verified = ' '.join(observation.verified_evidence)
+        fallible = ' '.join(observation.fallible_evidence)
+        assert all(text in verified for text in ('input settled as completed', "key SHIFT+'UP'", 'click (12, 14)',
+                                                 'wait 0.5s', f'type {len(typed)} code points', 'delivered (2 events)'))
+        assert all(text in fallible for text in ('intent: Check the visible latch.', 'refused: uncertain-input',
+                                                  'reported an error: Input exceeds bounds',
+                                                  'Actor finish report: The access panel is open.'))
+        assert 'Check the visible latch.' not in verified and private not in fallible
+
+        candidate = fixture.candidate(worker, segment, seq=1)
+        proposal = dict(notes=candidate, prunes=[], evidence_resolved=True)
+        gate_args = dict(current=None, digest=None, world=WORLD, lineage=LABEL, lineage_key=fixture.lineage.key)
+        for unverified in (replace(observation, verified_evidence=(), mechanically_grounded=False),
+                           replace(observation, verified_evidence=(), fallible_evidence=(), mechanically_grounded=False)):
+            assert sleep_gate.evaluate(proposal, observations={source: unverified}, **gate_args)[1:3] == (
+                'rejected', 'unverified_source')
+        candidate['records'][0]['authority_tier'] = 'AGENT_HYPOTHESIS'
+        candidate['token_count'] = notes.estimate_tokens(candidate)
+        assert sleep_gate.evaluate(proposal, observations={source: observation}, **gate_args)[1:3] == ('published', None)
+
+        def model(_url, body, **kwargs):
+            packet = json.loads(json.loads(body)['messages'][1]['content'])
+            assert packet['next_revision']['records'] == []
+            item = next(row for row in packet['observations'] if row['source_id'] == source)
+            assert item['verified_evidence'] == list(observation.verified_evidence)
+            assert item['fallible_evidence'] == list(observation.fallible_evidence)
+            assert typed.encode() not in body and private.encode() not in body
+            return sleep_model.Reply(proposal, 40, None, spend_usd='0')
+
+        monkeypatch.setattr(sleep_model, 'call', model)
+        summary = worker.consolidate(segment)
+        assert summary['disposition'] == 'published' and summary['tokens']['sleep_attempts'] == 1
+        assert set(summary['input_diagnostics']) == {
+            'observation_count', 'supplied_observation_count', 'supplied_op_seq_range',
+            'transition_count', 'supplied_transition_count', 'prompt_bytes', 'max_completion_tokens'}
+    finally:
+        fixture.close()
+
+
+def test_retained_frames_without_semantic_wake_evidence_abstain(fx, monkeypatch):
+    write_production_trace(fx, intent=None)
+    worker = sleep.Sleep(fx.lineage, fx.run.directory, session=fx.session, world=WORLD, label=LABEL,
+                         broker_url='unused', settings=sleep_model.ModelSettings(MODEL))
+    segment = worker.claim_segment()
+    assert segment.observations and all(item.verified_evidence and not item.grounded
+                                        for item in segment.observations.values())
+    dispatched = []
+    monkeypatch.setattr(sleep_model, 'call', lambda *args, **kwargs: dispatched.append(args))
+    summary = worker.consolidate(segment)
+    assert (summary['disposition'], summary['reason'], summary['spend_usd']) == (
+        'abstained', 'noisy_or_unresolved_evidence', '0')
+    assert not dispatched and summary['tokens']['sleep_attempts'] == 0
+
+
+def test_handoff_without_its_own_frame_preserves_the_distinction_between_settlement_and_report(tmp_path):
+    fixture = Fixture(tmp_path, count=1)
+    context = 'd' * 32
+    report = 'I left the access panel open.'
+    payload = json.dumps(dict(context_id=context, session=fixture.session, actor_id='actor-1', summary=report)).encode()
+    context_dir = fixture.run.directory/'contexts'
+    context_dir.mkdir()
+    (context_dir/f'{context}.json').write_bytes(payload)
+    digest = hashlib.sha256(payload).hexdigest()
+    handoff = dict(session=fixture.session, actor_id='actor-1', context_id=context, context_sha256=digest)
+    try:
+        operation = dict(operation_id='op-2', actor_id='actor-1', kind='handoff', created_wall=1002.)
+        fixture.run.store.begin(operation, None, deadline=1e12)
+        fixture.run.store.finish(dict(operation, status='sealed', handoff=handoff), seal_actor=True)
+        fixture.run.store.seal_and_close()
+        write_production_trace(fixture, intent=None)
+        write_trace(fixture.run.directory/'actors'/'actor-1'/'host.jsonl', [
+            dict(type='request-start', request_id='last', purpose='player'),
+            response('last', usage(40_000, 10_000)),
+            dict(type='tool-result', tool='player_handoff', tool_call_id='seal', request_id='last', result=dict(
+                isError=False, structuredContent=dict(operation_id='op-2', status='sealed'))),
+            dict(type='handoff', request_id='last', tool_call_id='seal', handoff_id='op-2', **handoff),
+            dict(type='settled'),
+        ])
+        worker = sleep.Sleep(fixture.lineage, fixture.run.directory, session=fixture.session, world=WORLD, label=LABEL)
+        segment = worker.claim_segment()
+        assert segment.op_seq_range == (1, 2)
+        observation, = segment.observations.values()
+        assert observation.op_seq == 1 and observation.grounded
+        assert observation.fallible_evidence == (f'Later handoff at op_seq 2: Actor reported handoff: {report}',)
+        assert observation.nearby_operations[0].startswith('op_seq 2: handoff settled as sealed.')
+        assert report not in ' '.join((*observation.verified_evidence, *observation.nearby_operations))
+    finally:
+        fixture.close()
 
 
 @pytest.mark.parametrize('recollected', ['op-1', 'op-3', 'unknown'])
@@ -732,7 +995,7 @@ def test_sleep_cli_derives_closed_wake_evidence_and_writes_the_summary(tmp_path,
     write_production_trace(fixture)
     seed = fixture.worker()._seed(None, None)
     assert seed['records'] == [] and seed['token_count'] == 0
-    upstream, broker, url = stand_in(tmp_path, content=dict(notes=seed, evidence_resolved=False))
+    upstream, broker, url = stand_in(tmp_path, content=dict(notes=seed, prunes=[], evidence_resolved=False))
     replies = []
     call = sleep_model.call
 
@@ -773,7 +1036,12 @@ def test_sleep_cli_derives_closed_wake_evidence_and_writes_the_summary(tmp_path,
             request, = upstream.seen
             packet = json.loads(request['body']['messages'][1]['content'])
             assert {row['op_seq'] for row in packet['observations']} == set(range(1, 12))
-            assert all(row['evidence'] and row['session'] == fixture.session for row in packet['observations'])
+            assert all(row['verified_evidence'] and row['fallible_evidence'] and row['session'] == fixture.session
+                       for row in packet['observations'])
+            diagnostics = summary['input_diagnostics']
+            assert diagnostics['observation_count'] == diagnostics['supplied_observation_count'] == 11
+            assert diagnostics['supplied_op_seq_range'] == [1, 11]
+            assert diagnostics['prompt_bytes'] > 0 and diagnostics['max_completion_tokens'] > 0
     finally:
         broker.shutdown()
         upstream.close()
