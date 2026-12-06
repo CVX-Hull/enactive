@@ -17,6 +17,14 @@ and state exact read scope honestly.
 
 ### Proposed investigation
 
+The [Strategic Planning architecture discovery](design/strategic-planning-architecture.md)
+synthesizes the five-campaign Strategic Board audit (`#1128`, `#1142`, `#1156`,
+`smoke-pre-1170`, discarded `#1170` Session 1), 2026 primary literature (cutoff
+**2026-12-06**, prioritizing H2 2026 sources), and cross-family architectural critique for
+[`#1223`](https://github.com/CVX-Hull/enactive/issues/1223), presenting concrete owner
+options for a single coordinated [`#1227`](https://github.com/CVX-Hull/enactive/issues/1227)
+working-state cutover.
+
 [Structured recurrence and representation search](design/structured-recurrence-research.md)
 asks whether generic memory and update/read mechanisms improve play across diverse
 CDDA starts. It specifies competing representations, whole-world/lineage splits,

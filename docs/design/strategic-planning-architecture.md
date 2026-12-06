@@ -1,0 +1,171 @@
+---
+owner: lead
+status: proposed
+review_trigger: 'Owner settles #1223 Strategic Planning design choices or #1227 cutover begins'
+date: '2026-12-06'
+scope: Strategic Planning architecture, player working-state contract, foreground authorship, tail delivery, and offline steering evaluation for issue 1223
+---
+
+# Strategic Planning architecture and working-state discovery
+
+## At a glance
+
+- **Question.** What smallest game-neutral (`P-GENERALITY`) working-state representation, authorship loop, tail delivery mechanism, and offline steering gate replace the `player-working-state/1` Strategic Board after five live campaigns showed boilerplate checklists, `60%` `base_revs_footprint` discards, and `10–44` turn invisibility gaps?
+- **Evidence (cutoff `2026-12-06`).** Directly verified codebase and five-campaign raw artifact audit (`51235701`), 55 directly read 2026 primary literature sources (prioritizing H2 2026 arXiv/EMNLP/NeurIPS/COLM), and two rounds of clean-context cross-family architectural critique.
+- **Status.** Proposed discovery note for [issue `#1223`](https://github.com/CVX-Hull/enactive/issues/1223); changes no runtime behavior. Once the owner settles the four open decisions below, a single coordinated [`S-MIGRATION`](../standards/migration.md) cutover lands in [`#1227`](https://github.com/CVX-Hull/enactive/issues/1227).
+
+## Decision summary
+
+| # | Open boundary | Recommended option (`S-MIGRATION` Principle 3) | Alternatives | Cross-family stance |
+| --- | --- | --- | --- | --- |
+| **1** | Representation | **1A:** Flat capped list (`≤6` items: `≤1 active`, rest `parked` with mandatory `blocker {stop_when, recheck_when}`), per-item typed `refs` checked on every row, host-kept 1-cut `recent_closed` (`≤6`), and bounded `situation` (`≤1,200 B`). Drop tree, `join`, `group`, `after`, bands, `rev`. | **1B:** Flat list with `active \| queued \| blocked` (`≤8`); **1C:** Single nullable `commitment`; **1D:** Prose-only `situation` (control arm). | Converged on flat `≤1 active` + `blocker` + per-row `refs`; minor split only on `parked`-only (1A) vs. allowing `queued` (1B). |
+| **2** | Authorship & readiness | **2A:** Single foreground writer (`update_plan`, full replacement, host-diffed) + deduplicated 1–2 line event-driven tail notices (premise change, stall, pre-cut empty/stale, resume degraded). Retire async reflection fork and pre-game timer (`every_decisions`). | **2B:** Hybrid foreground + async reflection fork floor; **2C:** Pure voluntary foreground tool (zero nudges). | Converged in Round 2 on **2A** (removing async reflection, dual-writer arbitration, and pre-game timer). |
+| **3** | Delivery & batching | **3A:** Strictly append-only tail delivery (tool result + deduplicated event notices; fold into opening briefing only at real cuts/handoffs/Resume; never mutate prefix) + allow same-turn batching under sequential execution. | **3B:** Same tail delivery, but enforce a hard solo-turn refusal on `update_plan` (always or on degraded active premise). | Converged on append-only tail delivery and routine batching; minor split on hard solo-turn gate for degraded-active resolution. |
+| **4** | Lifecycle `$defs` & offline eval | **4A:** Remove duplicated `11,193 B` Board edit grammar from `player_handoff` and `player_finish` (seal current committed state; decouple `summary` from `situation`) + two-layer offline validation (`$0` transport/retrieval/retrospective replay + bounded single-step `do_context` counterfactual steering probes). | **4B:** Remove lifecycle `$defs`, run `$0` Layer 1 only, validate adoption/steering live. | Converged on **4A** (removing lifecycle `$defs` and using paired `do_context` probes above a same-plan `do_resample` control floor). |
+
+## Fixed constraints (settled — not reopened)
+
+- **`P-GENERALITY` and `ADR 006`:** Strictly basic computer observation and control; zero game-specific planning hooks, screen parsers, or domain ontologies in the working-state substrate ([computer-control contract](../contracts/computer-control.md)).
+- **`S-MIGRATION` Principle 3:** Judge options purely on technical suitability, elegance, and actual requirements — never legacy continuity, diff size, or schema-bump avoidance ([`S-MIGRATION`](../standards/migration.md)).
+- **Live spectator parity:** Every upstream working-state contract change migrates `harness/viewer/`, `web/app/`, and shared real-stack fixtures together ([spectator view contract](../contracts/spectator-view.md)).
+- **Four `#1223` invariants:** (1) the model never hand-computes CAS `base_revs` footprints; (2) initial planning waits for real game evidence rather than a raw pre-game turn count; (3) static assignment / end-of-session closeout boilerplate never seeds active plan items; (4) committed plan changes become visible to the foreground actor before dependent decisions.
+
+## Directly verified campaign and codebase evidence
+
+All counts below were derived directly from repository source at `51235701` and raw retained artifacts for `#1128` (`.runtime/evidence/wave2-validation-1128-admission-0{1,2,3}/`), `#1142` (`.runtime/evidence/wave4-validation-1142-admission-01/`), `#1156` (`.runtime/evidence/wave6-validation-1156-admission-01/`), `smoke-pre-1170` (`.runtime/archive/smoke-pre-1170-2026-12-06/`), and discarded `#1170` Session 1 (`.runtime/archive/aborted-1170-s01-51235701-2026-12-06/`).
+
+### 1. Five-campaign Strategic Board utilization and failures
+
+| Campaign | Reflection triggers | Applied / Unchanged / Discarded / Skipped | Unused features (`join:"or"`, `group`, `reparent`, `re-band`, gameplay `blocked`) | `premise_degraded` triggers -> outcome | Reflection commit -> next foreground visibility gap (turns) |
+| --- | ---: | --- | ---: | --- | --- |
+| `#1128` (`a01–a03`) | 34 | 23 / 0 / 0 / 11 (`budget`) | `0` across all 5 (`2` post-play finish `blocked` only) | `0` | `1–44` turns (`v35` unseen until `tail-notice`) |
+| `#1142` (`a01`) | 8 | 5 / 3 / 0 / 0 | `0` across all 5 | `0` | `3–39` turns (until next cut) |
+| `#1156` (`a01`) | 14 | 9 / 0 / 3 (`base_revs_footprint`) / 2 (`budget`) | `0` across all 5 | `1` (`req-207`) -> discarded, never cleared | `6–44` turns (until next cut) |
+| `smoke-pre-1170` | 4 | 3 / 0 / 1 (`fenced`) / 0 | `0` across all 5 | `0` | `10` (cut), `31` & `19` (`tail-notice` only) |
+| `#1170` Session 1 | 10 | 3 / 1 / 6 (`base_revs_footprint`) / 0 | `0` across all 5 | `1` (`req-145`) -> discarded, cleared 21 turns later | `39` (cut), `19` (cut), `19` (`tail-notice` only) |
+
+- **Zero race conditions caused the `base_revs_footprint` discards:** In every discarded `#1170` Session 1 fork (`req-37, 58, 79, 100, 124, 145`), `base_version` equaled the live Board version at completion. Rejections came purely from exact-footprint equality (`requiredIds === baseRevs` in `tools/player_host/working-state.mjs:533-623`), where implicit parent/`after` touches caused the model to miscount `base_revs`.
+- **Generic checklist vs. rich `situation` prose:** Across `#1170` Session 1 and `#1156`, `nodes` stayed anchored to boilerplate echoed from `prompt.txt` at `request-21` (`"Establish and sustain the survivor"`, `"Make survival progress and resume useful work after rest when feasible"`, `"Capture save details, save to title, and quit normally"`), while genuine operational plans (scouting constraints, missing cotton sheet for makeshift bandage, bottle counts, flashlight battery, basement retreat after south moaning) lived only in `situation` prose.
+- **Zero-stopword `boardSeeds()` pollution:** `tools/player_host/knowledge.mjs:628-635` (`tokenTerms`) strips 4 suffixes with zero stopword filtering. Concatenating boilerplate node titles (`boardSeeds().text`) into BM25 overflow ranking (`knowledge.mjs:825-827`) matched `30/33` records in `#1156` `v6` (`14` matched solely on `'and'`) and `20/26` in `#1170` Session 1 `v3`, promoting unrelated setup/NPC rows while pushing medical and ration records into `unlisted`.
+- **Why `#1084` `player_agenda` got `0/874` calls:** Direct git inspection of `cab8f419` (`tools/player_host/agenda.mjs`, `host.mjs`, `docs/player-guide.md`) confirms `player_agenda` was a polymorphic op-dispatched schema (`op: read | upsert | set_status | clear_completed`, custom regex `id`, 10 optional parameters) presented as optional with zero pre-cut, stall, or lifecycle nudges — only a passive `"player_agenda is empty"` line inside opening and cut headers.
+
+### 2. Payload geometry, batching, KV-cache behavior, and replay reconstructability
+
+- **Tool schema bloat (`19,256 B` total across 11 tools):** `player_handoff` (`5,360 B`, `4,964 B` parameters) and `player_finish` (`5,833 B`, `5,315 B` parameters) total **`11,193 B` (`58.13%` of all player tool schemas)**, duplicating all 21 `$defs` keys (`4,704 B`) from `schemas/player-working-state.schema.json`.
+- **Single-tool turn behavior empirically observed:** Across `#1170` Session 1 (`182`), `smoke-pre-1170` (`73`), and `#1156` (`217`), **`472 / 472` (`100%`)** foreground player turns emitted exactly one tool call (`0/472` multi-tool turns), even though `tools/player_host/host.mjs:2061` enables sequential multi-tool execution (`toolExecution: 'sequential'`). Latency on `#1170` Session 1 foreground turns was `3.70 s` p50 / `5.74 s` p90 completion (`10` reflection forks cost `$0.07304` reported, `7.38 s` median).
+- **Exact `#1170` Session 1 `cacheWrite` distribution (`192` requests, `$0.92103845` reported):**
+  - Append-only turns (`172` `midcut_append` + `1` `midcut_tail_notice` at `req-190` preserving `195/195` prior parts with `50,040` `cacheRead` / `914` `cacheWrite`) preserved exact prefix caching on **`173 / 173`** requests.
+  - **`context_cut`** (`3` reqs) collapsed `cacheRead` to the `7,475`-token system+tools prefix (`49,692` `cacheWrite`, `13.09%` of total, `$0.0642`).
+  - **`midcut_image_evict`** (`5` reqs: `projectImageContext` in `tools/player_host/host.mjs:218-257` mutating old tool messages in-place when retained images exceed `39`) collapsed `cacheRead` to `7,475` on `5/5` events (`143,556` `cacheWrite`, **`37.83%` of total**, `$0.1848` — `2.89×` larger than `context_cut` and `6.18×` larger than all `10` reflections combined). *(Flagged as a side finding outside `#1223`'s scope for `#1226`/follow-up cache work.)*
+- **Offline `do_context` decision-window reconstructability:** Verified bit-for-bit `context-manifest` SHA-256 reconstruction of `opening`, `3/3` cuts, `1/1` `tail-notice`, `175/175` (`#1170` s01) and `209/209` (`#1156`) PNG frames, `412/413` and `657/658` tool calls, and `317/317` and `486/486` tool results — making **`179/182` (`#1170` s01)** and **`216/217` (`#1156`)** visible decision transcripts deterministically reconstructable for counterfactual working-state swapping. *(Exact gap: provider encrypted/summary `reasoning_details` are scrubbed from telemetry on `180/182` turns, so offline probes run fresh reasoning from the identical visible prefix and compare arms against a same-plan `do_resample` baseline.)*
+- **Curator and evaluation isolation:** Confirmed `harness/curator/`, `tools/curator_host/`, and `harness/evaluation/` never read Board `nodes` or `situation` (curator privacy projections explicitly strip working state; evaluation accounts only for reflection request cost/purpose).
+
+## 2026 primary literature evidence (cutoff `2026-12-06`)
+
+Two independent open-horizon discovery tracks downloaded and directly read 55 primary sources (prioritizing H2 2026 arXiv full-texts, EMNLP/NeurIPS/COLM 2026 papers, and 2026 engineering reports; pre-2026 sources treated strictly as historical baselines). Search-snippet leads that failed primary verification (e.g., unmeasured projections in `arXiv:2604.21816` Sec. 6.1, misattributed snippet citations for `2608.08466`, wrong snippet IDs, and JS-shell pages) were excluded from the evidence base below.
+
+| ID | Primary source | Date | Direct read scope | Key empirical finding & negative result | Transfer to Enactive |
+| --- | --- | --- | --- | --- | --- |
+| `S01` | [HarnessTax, arXiv:2612.05657v1](https://arxiv.org/html/2612.05657) | 2026-12 | Full §§1–9 + App. B.2.4 | Across 11,887 runs (8 models), a 4-tool minimal harness hits the cost–success Pareto frontier (harness SD 1.8 pp vs. model SD 15.9 pp). Unused tool schemas consume 9–31% of cost; subagents inflate cost 3.0–14.2× with negative pooled gain (`-7.3%`/`-8.0%`); early compaction raises cost 1.47–1.70× and drops success 13–24 pp. | Omit unused schemas (`11.2 KB` lifecycle `$defs`), avoid multi-tier subagent/reflector overhead, avoid premature cuts. |
+| `S08` | [Action-Space Shaping, arXiv:2609.34971v2](https://arxiv.org/html/2609.34971) | 2026-10 | Setup, §§5.1–5.2, repro | Across 11 models (2,748 queries + 4 benchmarks), schema shape swings identical action spaces 0%→97%: merging tools drops median success `-19 pp`, **nested merged schemas cost every model `19–73 pp`**, and cross-call stateful protocols are hardest. | Directly explains `#1084` `player_agenda` non-use and `#1170` `base_revs` op-patch discards; use one flat full-replacement tool. |
+| `S09` | [Right Values, Wrong Places, arXiv:2608.25358v2](https://arxiv.org/html/2608.25358) | 2026-10 | Intro, results, real-data val | Nested JSON causes silent whole-record parent misplacement (`98.6%` of traceable errors), eliminated by flat record-level schemas. | Drop parent/child tree nesting and `reparent` entirely. |
+| `S19` | [Capacity, Not Format, arXiv:2606.09410v1](https://arxiv.org/html/2606.09410) | 2026-06 | Intro, §4 Table 3, §5.5 lim | Format penalties spike near capability boundaries: heavy JSON `34%` vs. light API JSON `51%`; forced function calls collapse to `10%`; unconstrained thinking before tool calls recovers `80–87%`. | Keep tool arguments flat/light, never force `tool_choice`, preserve thinking before action/plan calls. |
+| `S15` | [Useful Memories Become Faulty, arXiv:2605.12978v2](https://arxiv.org/html/2605.12978) | 2026-08 | Setup, §4 Table 2, concl | Streaming LLM memory rewrites collapse non-monotonically below no-memory (`100%→54%` on ARC-AGI even from ground-truth solutions). | Reject continuous unverified background plan/memory rewriting. |
+| `S18` | [Supersede, arXiv:2606.27472v1](https://arxiv.org/html/2606.27472) | 2026-06 | §§5–7 discussion & lim | Bounded self-maintained memory drops frontier models `92%→77%` (`68%→28%` at 24× length, zero recovery from larger memory) because old entries persist un-superseded. | Cap active/parked list tightly so updates explicitly drop/supersede obsolete items. |
+| `S05` | [Experience Rot, arXiv:2611.20922v1](https://arxiv.org/html/2611.20922) | 2026-11 | Setup, §§4–7, lim | Under silent environment drift, accumulated agent experience drops success `63%→23%` with `347/348` false success reports. | Anchor carried commitments to explicit observable conditions and fresh live-screen verification. |
+| `S02` | [Context Has a Price, arXiv:2611.22238v1](https://arxiv.org/html/2611.22238) | 2026-11 | Setup, results, lim | Across >20,000 runs, mutating/pruning prior context saves `19–36%` uncached but **increases cost `+38–116%` under `0.1×` prefix caching**. | Keep prefix immutable between cuts; append working-state updates strictly at conversation tail. |
+| `B01` | [SCoR, EMNLP 2026](https://aclanthology.org/2026.emnlp-main.1634/) | 2026-10 | Full text + App. A–B.1 | Pure screenshot GUI baseline `42.39%`: action-level planner crashes to `24.56%` (`-42.1%`), subgoal todo-list without context hygiene hurts (`37.48%`, `-11.6%`), while sparse boundary resets + local subtask jump to `50.54%` prompted / `53.16%` trained. | Never micromanage low-level inputs from a separate planner; keep working state concise and tied to clean context boundaries. |
+| `B02` | [openJiuwen, arXiv:2611.36988](https://arxiv.org/abs/2611.36988) | 2026-11 | Full text | `93.5%` on OSWorld-Verified (`+10.1 pp` over vendor harness); removing state/context management loses `-6.6 pp` (`w=1`) and `-5.5 pp` (`w=∞`); portable levers are bounded frame window, ephemeral tail working-state recitation, and harness-tracked repeat-failure counters. | Supports append-only tail recitation and game-neutral repeat-failure / stall notices (do not import its shell tools). |
+| `B05` | [When Action History Overrides Vision, arXiv:2612.05412](https://arxiv.org/abs/2612.05412) | 2026-12 | Full text | Conditioning multimodal game agents on 3 pre-transition actions drops transition accuracy `51.5–93.4 pp`; in `80/80` CoT traces models explicitly noted the screen changed yet still decoded repeated stale actions. | Confirms why stall/repeat-failure notices and mode-boundary hygiene matter alongside planning text. |
+| `B09` | [StaleWorld / DCM, arXiv:2611.40585](https://arxiv.org/abs/2611.40585) | 2026-11 | Intro, theory, Tables 1–4 | Under silent drift, retrieval collapses `-65.0 pts` (`100%` stale acceptances); derivation certificates + witness-diff repair (`was v_old, now v_new`) eliminate stale acceptances (`0/4,615`) and cut irreversible wrong-target actions `143→1`. | Directly validates keeping typed `refs` + witness-diff invalidation notices using player-visible curator/source witnesses. |
+| `B10` | [PlanFence, arXiv:2609.03340v2](https://arxiv.org/html/2609.03340) | 2026-09 | Full text | `27/30` runs held fresh memory yet `15/28` executed stale plans; linking plans to recorded input versions lifts conflict detection `0/30→30/30` and live completion `0/30→30/30` (`1.5–7.1×` faster than eager sync). | Keep explicit version-stamped `refs` on working-state items; pure prose cannot achieve derivation currency. |
+| `B11` | [STALE, arXiv:2605.06527](https://arxiv.org/abs/2605.06527) | 2026-05 | Protocol, Table 2, analysis | Frontier models cap at `55.2%` on implicit memory conflicts; off-the-shelf memory frameworks achieve `0.0–1.0%` premise resistance even when updated evidence is retrieved (`77.5%` retrieved, `3.3%` superseded). | Outdated plan items and degraded premises must be explicitly surfaced and superseded, never left coexisting quietly. |
+| `B12` | [Look Before You Leap, arXiv:2605.16143](https://arxiv.org/abs/2605.16143) | 2026-05 | Full main text | Shallow/premature exploration summaries actively hurt downstream tasks (`-0.7` to `-2.2 pp`), whereas grounded high-coverage summaries add `+8.6 pp`. | Confirms removing premature `decisions === 20` setup-phase plan seeding (`B13` COLM 2026 `arXiv:2606.22936v2` corroborates premature commitment lock-in). |
+| `B16` | [Do LLM Agents Execute Declared Plans?, arXiv:2609.38108](https://arxiv.org/abs/2609.38108) | 2026-09 | Method, RQ1–RQ2 Tables 1–5 | Passive `Plan+ReAct` preserves declared plans in `22–45%` of runs, collapsing to `0–12.7%` past 8–10 steps; **LLM-judge plan quality correlates at `\|r\| ≤ 0.181` with task success**. | Reject passive decoupled plans and reject LLM-judge plan-rubric evaluation. |
+| `B18` | [AgenticJevNav, arXiv:2611.19912](https://arxiv.org/abs/2611.19912) | 2026-11 | Full text | Event-driven review (blocked/failed action or 2 low-progress segments) beats fixed periodic timers (`73.33%` vs. `65.00%` SR, `-33%` calls); authoritative beats advisory (`0.591` vs. `0.525` SPL). | Replace periodic cadence with event-driven triggers + deterministic cooldown/dedup (`B14` `arXiv:2611.19663`, `B17` `arXiv:2608.01428`). |
+| `B20` | [The Replay Gap, arXiv:2608.08239](https://arxiv.org/abs/2608.08239) | 2026-08 | Full text + App. A–B | Multi-step static log-stitching fails `0/5` (`74–77%` first-step fork divergence, only `3.2–8.0%` valid states); serving nondeterminism at `T=0` reaches `50–96%`. | Never evaluate planning via static multi-step log-stitching; use single-step frozen-observation `do_context` probes minus same-plan `do_resample` control noise (`B21` `arXiv:2606.08275`, `B24` `arXiv:2610.33432`, `B25` `arXiv:2609.33875`). |
+
+## Open boundary decisions and concrete options
+
+### Decision 1 — Working-state representation
+
+**What breaks if we drop the tree (`nodes`, `join`, `group`, `after`, `band`, `rev`, `reparent`, `re-band`)?** Direct code inspection shows nothing in live play depends on tree structure: `join:"or"`, `group`, `reparent`, `re-band`, and gameplay `blocked` had `0` live uses; `boardSeeds()` needs only active/parked text and exact `refs`; `premise_degraded` needs only per-item `refs`; `harness/viewer/` and `web/app/` simplify cleanly; and 95 lines of lifecycle 3-way merge (`working-state.mjs:653-748`) disappear completely. By contrast, dropping **all** structure (pure prose) breaks mechanical derivation-currency checks (`B09`/`B10`/`B11`), exact `world_situation` pin protection (`knowledge.mjs:756-760`), and structured `blocker {stop_when, recheck_when}` continuity across cuts (`#1088` showed `16/16` repeat reads followed context boundaries).
+
+- **Option 1A (Recommended) — Tiny flat list (`≤6` items, `≤1 active`, `parked` requires `blocker`) + per-row typed `refs` + 1-cut `recent_closed` + bounded `situation`:**
+  - `schema`, `revision`, `next_id` (host-owned).
+  - `situation`: bounded prose (`≤1,200 B`) for current tactical context.
+  - `items` (`0..6`, empty valid): host-assigned `id`, `text` (`1..160 B`), `status: "active" | "parked"` (at most `1` `active`), `blocker: {stop_when, recheck_when}` (`1..160 B` each — `null` when `active`, **required** when `parked`), `refs` (`0..4` earned `fact_id`, `state_key` existence/value, or `source_id` pins with host-stamped readings).
+  - `recent_closed`: host-kept ring of last `≤6` removed/completed items (`{id, text, closed_as: "done" | "dropped"}`), surviving one applied cut so finished dead-ends remain visible without polluting live items.
+  - **Premise evaluation on every non-terminal row:** Check `refs` per reference on both the `active` item and every `parked` item whenever a new knowledge snapshot is adopted or at Resume. A degraded active ref emits a premise-degraded notice; a changed `parked` ref emits a `"recheck parked item <id>"` notice, solving both stale execution (`B09`/`B10`) and never-retried blocked goals.
+  - **Why `parked`-only beats `queued`:** Requiring `blocker {stop_when, recheck_when}` on every non-active item structurally blocks open-ended compliance checklists (`"Make survival progress"`, `"Rest when needed"`).
+- **Option 1B — Flat list with `active | queued | blocked` (`≤8`: `≤1 active`, `≤3 queued`, `≤4 blocked`) + `recent_closed`:** Allows unblocked follow-up goals without inventing a blocker, at a modest risk of re-inviting generic checklist rows into `queued`.
+- **Option 1C — Single nullable `commitment` + `recheck_when` + `≤4 refs` + `situation`:** Minimalist single-front shape; loses typed `blocker`/`refs` tracking for a paused goal whenever the survivor pivots to an urgent interruption (water, threat, shelter).
+- **Option 1D — Bounded prose-only `situation`:** Zero structured fields; fails silent-drift derivation checks (`B09`/`B10`/`B11`). Keep as the offline replay baseline control arm, not the live contract.
+
+### Decision 2 — Authorship loop, edit model, and initial readiness
+
+Both cross-family critiques initially diverged (foreground-only vs. hybrid async floor), then **independently converged in Round 2 on Option 2A** after weighing the 2026 continuous-rewriting collapse evidence (`S15`, `S18`, `S05`), `S01` HarnessTax, `B16`/`B18` decoupled-plan failure, `#1084` `player_agenda`'s zero-nudge polymorphic history, and `S-MIGRATION` Principle 3.
+
+```mermaid
+flowchart LR
+  accTitle: Recommended single-writer foreground planning loop
+  accDescr: The deciding player reads screen observations, curated knowledge and any deduplicated event-driven tail notices, then acts with basic computer tools and optional full-replacement update_plan calls. The host validates, diffs and persists working state, returning the committed view in the tool result and folding it into the opening briefing only at real context cuts, handoffs or clean Resume.
+  Obs["Screen observation and<br/>curated knowledge delta"] --> Actor["Foreground deciding player"]
+  Notices["Host event-driven tail notices<br/>(premise change, stall, pre-cut empty/stale)"] --> Actor
+  Actor -->|"computer_input / observe"| Game["Game"]
+  Actor -->|"update_plan (full replacement)"| Host["Player host validator &amp; differ"]
+  Host -->|"Committed view in tool result<br/>(append-only tail)"| Actor
+  Host -->|"Fold at cut / handoff / Resume"| Briefing["Next segment opening briefing"]
+  Host -->|"Canonical commits"| Spectator["Spectator viewer &amp; continuity"]
+```
+
+- **Option 2A (Recommended) — Single foreground writer (`update_plan`, full replacement) + deduplicated event-driven tail notices; retire async reflection and pre-game timer:**
+  - **One flat tool:** `update_plan({situation, items, closed?})` replaces the bounded authored fields in one call. Kept items echo their host `id`; new items omit `id` for host assignment; omitted prior items are diffed by the host into `recent_closed` (default `done` unless listed in optional `closed` as `dropped`, and echoed back in the tool result so accidental drops are immediately visible). Zero op-patches, zero `$new` temps, zero `base_revs`, zero dual-writer merge or reflection broker route.
+  - **Game-neutral event-driven tail notices (1–2 lines, deduplicated until underlying condition changes):**
+    1. *Premise changed:* an `active` item's ref degraded (`ok → uncertain/stale`) or a `parked` item's ref changed (recheck cue), naming the exact item, ref, and witness diff.
+    2. *Stall / repeated failure:* `K` consecutive settled identical tool failures or unchanged captures (exact `sha256` equality or near-duplicate check — verify screen-capture determinism in `#1227` before picking the exact predicate; `P-GENERALITY`-clean).
+    3. *Pre-cut boundary:* first context-capacity warning step while working state is empty or unchanged for `N` decisions.
+    4. *Resume:* carried `refs` degraded against the receiving knowledge snapshot.
+  - **No pre-game timer:** Delete `every_decisions` entirely. `update_plan` is available from turn 1 with concise guidance to write only when an observation establishes a concrete commitment or blocker worth carrying forward. Event notices self-gate mechanically (earned refs require adopted evidence; stalls require repeated inputs; capacity requires filled context).
+  - **Accepted risk & empirical exit check:** Voluntary adoption could still under-fire despite event notices (though `#1084` lacked both a flat full-replacement tool and event notices). Measure notice→`update_plan` uptake in offline probes and the first bounded live run; revisit only if uptake is near zero.
+- **Option 2B — Hybrid (foreground `update_plan` + async reflection fork strictly as cut/stall floor, foreground wins via single host-derived version):** Insures against a model ignoring every notice up to a cut, at the cost of retaining the separate reflection route, spend/broker accounting, fencing, stale-proposal discard logic, and `S15`/`S18` decoupled-rewriter risk.
+- **Option 2C — Pure voluntary foreground `update_plan` (zero event notices):** Simplest host code, highest risk of repeating `#1084`'s `0/874` non-use.
+
+### Decision 3 — Foreground delivery, same-turn batching, and KV-cache economics
+
+- **Option 3A (Recommended) — Strictly append-only tail delivery + allow same-turn batching (`toolExecution: 'sequential'`):**
+  - Return the normalized committed working state in `update_plan`'s tool result (immediate visibility before the next decision; `~0.3–1K` tokens, `~$0.0004–$0.0013` write).
+  - Append event/premise notices at the conversation tail after complete tool results (reusing `withPlacedNotices` placement across retries; `~160–400` tokens, `~$0.0002–$0.0005` write vs. `~$0.051` prefix-rewrite penalty at `40K` context). Fold latest working state into `messages[1]` only at real context cuts, handoffs, or Resume; never mutate earlier messages (`S02`).
+  - Keep `toolExecution: 'sequential'` and do not forbid batching `update_plan` with independent reads/actions: because premise notices are already in context before the model generates its turn, and `update_plan` returns no new world observation, a hard solo-turn refusal adds `~3.7 s` latency with no demonstrated risk (`docs/standards/authority.md#control-review`). Provide prompt ordering guidance to place `update_plan` before `computer_input` if batched, while designing latency/cost budgets assuming single-call turns (`472/472` observed).
+- **Option 3B — Append-only tail delivery + hard solo-turn refusal** (always, or specifically when resolving a degraded active commitment before gameplay input): guarantees committed-state confirmation precedes dependent input even if a future model batches calls, at the cost of an extra inference round (`~3.7 s` p50) whenever batching occurs.
+
+### Decision 4 — Lifecycle `$defs` removal and offline steering evaluation
+
+- **Option 4A (Recommended) — Drop Board edit grammar from `player_handoff` / `player_finish` + two-layer offline validation before any live `#1170` run:**
+  - **Drop `11,193 B` duplicated lifecycle schemas:** `player_handoff(summary, intent, cites?)` and `player_finish` keep their custody/audit arguments and atomically seal the already-committed working state; `tools/campaign_player.py` verifies `working_state_sha256` against the authoritative commit rather than requiring `final.situation == handoff.summary`. Removes `58.13%` of tool-schema bytes (`~2.5–3K` stable prefix tokens) and lets clean stop/handoff succeed even when no active plan was warranted.
+  - **Layer 1 (`$0`, deterministic, mandatory in `#1227`):**
+    1. Production-serializer transport & prefix-stability replay (append-only `update_plan`, event/premise notices, retry placement, cut fold, handoff/Resume, curator privacy exclusion, spectator live & as-of playhead parity).
+    2. `boardSeeds()` retrieval replay with stopword filtering (`knowledge.mjs:628-635`) verified against `#1156` and `#1170` Session 1 snapshots so boilerplate tokens cannot demote medical/food records.
+    3. Sealed-trace retrospective checks (prompt-echo lift and `#1170` Session 1 visibility-gap baseline).
+  - **Layer 2 (bounded single-step `do_context` counterfactual steering probes, pre-registered before live `#1170` spend):**
+    - Sample `~32–48` high-leverage decision windows by lineage from reconstructed archived traces (`179/182` `#1170` s01 and `216/217` `#1156` windows verified bit-for-bit on visible transcript + PNGs) covering blocked prerequisites, competing goals, premise invalidation, and post-cut recovery.
+    - Compare randomized arms in fresh contexts: `no working state`, `prompt-echo boilerplate`, `bounded prose situation`, and `Option 1A flat typed state` across **utility/steering (`q_rel`)**, **emergency/UI invariance (`q_irr`)**, and **stale-premise resistance (`q_risk`)**, plus spontaneous `update_plan` adoption on triggered windows — **subtracting the same-plan `do_resample` serving-noise floor** (`B20`, `B21`, `B24`) and scoring concrete first-action classes rather than LLM-judge plan rubrics (`B16` `|r| ≤ 0.181`). Can run at `$0` on a subscription/local model for sanity checks or as a small `C-SPEND`-approved (`~$2–$6`) pinned-route gate before full `#1170` spend.
+- **Option 4B — Drop lifecycle `$defs` + Layer 1 (`$0`) only:** Faster path to live `#1170`, but leaves foreground adoption and causal steering unverified until live budget is spent.
+
+## Coordinated `S-MIGRATION` cutover surface (`#1227`)
+
+Approved options land in one coordinated migration in [`#1227`](https://github.com/CVX-Hull/enactive/issues/1227) (zero parallel paths or legacy flags; `player-working-state/1` registered strictly read-only under `harness/historical/archive.py`):
+
+| Layer | Coordinated migration scope |
+| --- | --- |
+| **Schemas & shared registry** | `schemas/player-working-state.schema.json` (`player-working-state/2`), `harness/contracts.py`, generated `web/app/contracts.js` (`player-host/16`, `spectator-view/10`, frozen-input/provenance versions). |
+| **Player host & retrieval** | `tools/player_host/{working-state.mjs, host.mjs, knowledge.mjs, run.mjs}`: replace tree/op-patch/reflection fork with `update_plan`, event-driven tail notices, per-row premise checks, stopword-filtered `boardSeeds()`, and lean lifecycle tool schemas. |
+| **Campaign & driver tooling** | `tools/player_working_state.py`, `campaign_{package,player,run,resume,supervision}.py`, `lineage_head.py`, `source_index.py`, `host_analysis.py`, `eviction_prefix_replay.py`, `spend_{authorization,broker}.py` (remove reflection slot if Option 2A lands). |
+| **Curator privacy & historical** | `harness/trace/{projection.py, snapshot.py}` (exclude `update_plan` and plan notices from curator traces); register `player-working-state/1` read-only in `harness/historical/archive.py`; update `tools/memory_measure.py`. |
+| **Spectator parity** | `harness/viewer/{working_state.py, telemetry.py, views.py, feed.py, knowledge.py, app.py}` and `web/app/{records.js, watch.js, continuity.js, diagnostics.js, inspector.js, allruns.js}`: render flat `active`/`parked` items, `recent_closed`, per-ref premise state, and `update_plan` commit causes (live + time-bound playhead). |
+| **Tests & current docs** | Migrate `tools/player_host/test/`, `tests/test_viewer*`, `tests/fixtures/spectator/real_stack.py`, `docs/contracts/{player-host,player-host-telemetry,spectator-view,evaluation-record}.md`, `docs/player-guide.md`, and mark `docs/design/strategic-working-memory.md` superseded by the new contract once `#1227` lands. |
+
+## Side findings and remaining uncertainties
+
+- **Mid-cut image eviction `cacheWrite` spike (out of `#1223` scope):** In `#1170` Session 1, in-place image eviction (`host.mjs:218-257`) drove `37.83%` of all `cacheWrite` (`143,556` tokens / `$0.1848` across `5` turns). Track separately in `#1226` / context-cache follow-up rather than conflating with Strategic Planning.
+- **Unverified empirical parameters to confirm in `#1227`:** (1) exact foreground `update_plan` adoption rate under event-driven tail notices (exit criterion: revisit only if near zero); (2) whether unchanged CDDA frames have byte-identical `sha256` (e.g., cursor blink or clock tick) before fixing the stall-notice equality predicate.
