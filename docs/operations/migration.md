@@ -16,28 +16,28 @@ Before changing a deployment:
 
 1. Close writers and verify exact owned native/host/MCP cleanup. Never migrate under a live actor/game.
 2. Preserve original saves, SQLite/JSON/PNG, configuration, source checkpoint and binary bytes as inert evidence. Keep failed/abandoned chains intact.
-3. Select current coherent source, current adapter/native bytes and normal project-local input settings. Freeze a fresh explicit `campaign-run/17` package under `.runtime/computer-sessions/`.
+3. Select current coherent source, current adapter/native bytes and normal project-local input settings. Freeze a fresh explicit `campaign-run/18` package under `.runtime/computer-sessions/`.
 4. Use a fresh `computer-session/2` store and launch marker. A selected partial directory refuses even with no DB; do not delete markers to rearm it.
 5. Select a `player-journal/2` store (`user_version=2`); a supported journal can span fresh native-child sessions. Unsupported or unrecognized nonempty stores are refused before native launch without conversion.
 6. Requalify the affected native/gameplay boundary. Earlier test/demo results remain bound to their source and cannot qualify the replacement.
 
 The cap-free continuous-play contracts deploy together: the player host, the spend
 broker, the curator host and runner, the lineage lifecycle and the evaluator. Start a
-fresh world, a fresh curator repository at `v0`, a fresh journal, an empty Board and a fresh
+fresh world, a fresh curator repository at `v0`, a fresh journal, an empty plan and a fresh
 lineage. Preserve the previous stores and draws as sealed evidence. Build new exports and
 `withholding-study-draw/2` draws through the
 [knowledge export procedure](campaign-run.md#freeze-delivered-knowledge).
 
 | Surface | Live versions |
 | --- | --- |
-| Admission and host | `campaign-run/17`, `player-host/15` with telemetry 15, `player-host-inputs/7` |
-| Lineage, spend and finish-up | `lineage-head/2`, `lineage-config/1`, `operational-notes-head/1`, `spend-authorization/2` (rolling envelope held by the supervisor-owned `tools/spend_broker.py`), `finish-up-request/1` |
-| Strategic Board and Resume | `player-working-state/1`, `player-working-state-provenance/1` |
+| Admission and host | `campaign-run/18`, `player-host/16` with telemetry 16, `player-host-inputs/8` |
+| Lineage, spend and finish-up | `lineage-head/3`, `lineage-config/2`, `operational-notes-head/1`, `spend-authorization/3` (rolling envelope held by the supervisor-owned `tools/spend_broker.py`), `finish-up-request/1` |
+| Working state and Resume | `player-working-state/2` |
 | Curator store and submissions | `curator-knowledge/7`, `curator-fact/8`, `curator-submission/5`, `curator-gate/3`, `operational-notes/2`, `sleep-consolidation/2` |
 | Curator host and runner | `curator-window-store/1`, `curator-host/3`, `curator-drain-request/2`, `curator-runner-status/3`, `curator-runner-poll/2` |
 | Delivery and reads | `delivered-knowledge/6`, `player-knowledge/5`, `player-source-index/2`, `player-source-read/2`, `knowledge-update-entry/1`, `coverage-update-entry/1` |
 | Computer boundary | `computer-session/2`, `computer-request/4`, `computer-operation/2`, `computer-start/2`, `computer-ready/2`, `computer-status/3`, `player-journal/2` |
-| Closure and spectator | `campaign-receipt/10`, `player-driver/10`, `campaign-watch-start/5`, `campaign-watch-terminal/5`, `spectator-view/9`, `trace-projection/4` |
+| Closure and spectator | `campaign-receipt/11`, `player-driver/11`, `campaign-watch-start/5`, `campaign-watch-terminal/5`, `spectator-view/10`, `trace-projection/4` |
 | Evaluation records | `dev-run/4`, `run-metrics/2`, `probe-episodes/2` |
 | Actor projection | `player-computer-result/2`, `player-computer-operation/2`, `player-error/2`, `player-transport/2` |
 
@@ -47,7 +47,10 @@ it can index the current actor logs from their original contents.
 
 Use `--working-state` and `--working-state-out` for live host invocation.
 The [Resume procedure](campaign-run.md#clean-stop-resume) requires exact
-receipt-bound Board bytes. It removes `--allow-telemetry-agenda-fallback`.
+receipt-bound plan bytes. It removes `--allow-telemetry-agenda-fallback`.
+Sessions and lineages sealed before the `update_plan` cutover (`player-working-state/1`,
+`player-host/15`, `campaign-run/17`) never Resume or advance: start a fresh lineage, and
+inspect the sealed sessions only through the read-only historical readers.
 Isolated read-only [historical readers](../contracts/evaluation-record.md#implementation-rules)
 (`harness/historical/`, invoked via `tools/evaluate.py --historical`)
 accept only individually indexed sessions with their exact version tuples, including
@@ -75,10 +78,10 @@ manifests are refused rather than converted
 ## Lineage checkpoints
 
 There is no conversion of an older checkpoint. `python -m tools.lineage_head key --world W
---lineage L` prints a lineage's key. A lineage starts from a fresh `lineage-config/1` and
-`lineage-head/2` under `.runtime/lineages/<key>/`, and the head moves by one compare-and-swap
+--lineage L` prints a lineage's key. A lineage starts from a fresh `lineage-config/2` and
+`lineage-head/3` under `.runtime/lineages/<key>/`, and the head moves by one compare-and-swap
 per clean closeout (`advance_on_closeout`), only from a sealed `completed` or `orderly_stop`
-terminal whose receipt, Board, knowledge and operational-notes tips verify. A head, receipt
+terminal whose receipt, plan, knowledge and operational-notes tips verify. A head, receipt
 (`campaign-receipt/8` and older), driver (`player-driver/8` and older) or manifest
 (`campaign-run/16` and older) of a retired version is refused, never converted or upgraded.
 Unsettled attached spend, unresolved delivery, missing checkpoint evidence or a hash mismatch

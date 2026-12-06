@@ -5,10 +5,10 @@ import {store, set, framePath, selectedRun, setCursorIndex, setCursorSeq, cursor
   recordedPage, runPath, useView, memoryHref, windowAtHead, windowHasEarlier} from './data.js';
 import {findingText, vitalBadges} from './supervise.js';
 import {Inspector} from './inspector.js';
-import {BoardHistory, BoardReader, BriefingText, ReflectionDetails, snapshotAt} from './records.js';
+import {CommitHistory, PlanReader, BriefingText, premiseCounts, snapshotAt} from './records.js';
 import {isAlertEntry, isReadTool, isKnowledgeTool, toolLabel, cutTone, uncoveredCut, deliveryWord, deliveryTone, deltaChips,
   versionAt, actorNumbers, sourceReadText, hasWorkingState, workingStateAt, workingStateText,
-  workingStateLabel, changedNodesText, reflectionsText} from './continuity.js';
+  workingStateLabel, commitCauseText, commitCausesText, noticeKindsText} from './continuity.js';
 
 export {isAlertEntry};
 
@@ -38,7 +38,7 @@ function forPlayer(event) {
   if (target.closest('input, select, textarea, [contenteditable], #tl, #pause, form, [role="dialog"]')) return false;
   return !(event.key === ' ' && target.closest('button, a, summary, [tabindex]'));
 }
-let boardFocusCount = 0;
+let planFocusCount = 0;
 /** The story entry of the step on screen. */
 export const entryOfSeq = seq => store.feed.find(e => e.entry_kind === 'step' && e.seq === seq && e.exact_step) || store.feed.find(e => e.entry_kind === 'step' && e.seq === seq) || null;
 
@@ -346,8 +346,8 @@ function WorkingStateDock({displayed}) {
   const stepAt = store.steps[cursorIndex()];
   const liveRun = selectedRun()?.state === 'live';
   const following = store.cursor === null && liveRun && !store.held;
-  // Both the dock header and the Board reader align to the frame actually painted on the canvas: when a step has no
-  // frame, fails to decode, or Hold freezes the picture, the Board stays with the pixels on screen.
+  // Both the dock header and the plan reader align to the frame actually painted on the canvas: when a step has no
+  // frame, fails to decode, or Hold freezes the picture, the plan stays with the pixels on screen.
   const currentSession = store.summary?.session ?? store.runId;
   const paintedHistory = displayed && !displayed.following && displayed.session === currentSession;
   const paintedLive = !following && displayed?.following && (!displayed.session || displayed.session === currentSession);
@@ -360,51 +360,52 @@ function WorkingStateDock({displayed}) {
     : paintedLive ? (liveStep ? {seq: liveStep.seq, wall: liveStep.wall} : liveWall !== null ? {seq: null, wall: liveWall} : null)
     : framed ? {seq: framed.seq, wall: framed.wall} : null;
   const seq = live ? null : frame?.seq ?? null;
-  // Keep the latest Board page mounted so scrubbing never collapses the dock; fetch an older `before_wall` page only
-  // when the Board at the focused commit or painted frame may lie before the loaded page: commits of the shown actors
+  // Keep the latest plan page mounted so scrubbing never collapses the dock; fetch an older `before_wall` page only
+  // when the plan at the focused commit or painted frame may lie before the loaded page: commits of the shown actors
   // were omitted, or no timed loaded snapshot is at or before it while earlier actors were left out of the page or a
   // timed snapshot exists at all (untimed opening snapshots place nothing in time).
-  const latestBoard = useView(runPath(store.runId, 'working-state'), store.summary?.live ? 5000 : 0);
-  const wantWall = typeof store.boardFocus?.wall === 'number' ? store.boardFocus.wall
+  const latestPlan = useView(runPath(store.runId, 'working-state'), store.summary?.live ? 5000 : 0);
+  const wantWall = typeof store.planFocus?.wall === 'number' ? store.planFocus.wall
     : !live && typeof frame?.wall === 'number' ? frame.wall : null;
-  const latestSnaps = latestBoard.data?.snapshots || [];
+  const latestSnaps = latestPlan.data?.snapshots || [];
   const timed = latestSnaps.filter(s => typeof s.wall_time === 'number');
-  const needEarlier = wantWall !== null && !!latestBoard.data?.available && (
-    (latestBoard.data.commits?.omitted || 0) > 0
-    || (!timed.some(s => s.wall_time <= wantWall) && ((latestBoard.data.actors?.omitted || 0) > 0 || timed.length > 0)));
-  const earlierBoard = useView(needEarlier ? runPath(store.runId, `working-state?before_wall=${wantWall}`) : null, 0);
-  const boardView = needEarlier && earlierBoard.data ? earlierBoard : latestBoard;
+  const needEarlier = wantWall !== null && !!latestPlan.data?.available && (
+    (latestPlan.data.commits?.omitted || 0) > 0
+    || (!timed.some(s => s.wall_time <= wantWall) && ((latestPlan.data.actors?.omitted || 0) > 0 || timed.length > 0)));
+  const earlierPlan = useView(needEarlier ? runPath(store.runId, `working-state?before_wall=${wantWall}`) : null, 0);
+  const planView = needEarlier && earlierPlan.data ? earlierPlan : latestPlan;
   const {state, change} = workingStateAt(seq, store.feed, store.summary, null, frame?.wall);
   const version = versionAt(seq, store.feed, frame?.wall);
-  const changed = change && changedNodesText(change);
-  const snapshots = boardView.data?.snapshots || [];
+  const snapshots = planView.data?.snapshots || [];
   const covered = new Set(snapshots.map(item => item.working_state_sha256));
-  const commitRow = change && (boardView.data?.commits?.statuses || []).find(r => r.actor === change.actor
-    && r.version === change.version && r.working_state_sha256 === change.working_state_sha256);
-  const unverifiedTrace = !!(boardView.data?.available && change && !covered.has(change.working_state_sha256)
+  const commitRow = change && (planView.data?.commits?.statuses || []).find(r => r.actor === change.actor
+    && r.revision === change.revision && r.working_state_sha256 === change.working_state_sha256);
+  const unverifiedTrace = !!(planView.data?.available && change && !covered.has(change.working_state_sha256)
     && (!commitRow || commitRow.status !== 'verified'));
   const alignedIdx = frame && typeof frame.wall === 'number' ? snapshotAt(snapshots, frame.wall) : snapshots.length - 1;
-  const verifiedBoard = snapshots[alignedIdx] || null;
+  const verifiedPlan = snapshots[alignedIdx] || null;
   const traceNote = unverifiedTrace
-    ? ` · recorded trace metadata (bytes ${commitRow?.status || 'unverified'}${verifiedBoard ? `; verified Board v${verifiedBoard.version}` : ''})`
+    ? ` · recorded trace metadata (bytes ${commitRow?.status || 'unverified'}${verifiedPlan ? `; verified plan r${verifiedPlan.revision}` : ''})`
     : '';
+  const active = verifiedPlan?.items.find(item => item.status === 'active');
+  const counts = premiseCounts(verifiedPlan);
   return html`<section class="dock panel interp" id="working-state-dock" aria-label="Working state">
     <header><h2>Working state</h2><span class="note num">${seq !== null ? `as of step ${seq}` : live ? 'latest' : paintedLive ? 'as of live capture' : ''}</span><span class="gap"></span>
       ${version ? html`<a class="spill head" id="dock-version" href=${memoryHref(version)}>${version} → Memory</a>` : null}</header>
-    <p class="num">${workingStateText(state)}${change ? ` · ${label(change.cause)}` : ''}${changed ? ` · ${changed}` : ''}${traceNote}</p>
-    <p class="note" id="watch-reflections">Reflections in this run · ${reflectionsText(store.summary?.working_state)}</p>
-    <${BoardReader} run=${store.runId} key=${store.runId} focus=${store.boardFocus} asOf=${frame} view=${boardView} />
-    <${Disclosure} title="Board commits and reflections" id="watch-board-events" key=${store.runId}>
-      ${() => html`<${BoardHistory} run=${store.runId} />`}<//>
+    <p class="num" id="watch-plan-state">${workingStateText(state)}${change ? ` · ${commitCauseText(change.cause)}` : ''}${traceNote}</p>
+    ${verifiedPlan ? html`<p id="watch-plan-active">${active ? html`<span class="state clear">active</span> ${active.text}` : html`<span class="note">No active item.</span>`}
+      ${counts.uncertain || counts.stale ? html` <span class="state watch" data-plan-degraded>${[counts.uncertain && `${counts.uncertain} uncertain`, counts.stale && `${counts.stale} stale`].filter(Boolean).join(' · ')}</span>` : null}</p>` : null}
+    <p class="note" id="watch-plan-commits">Commits in this run · ${commitCausesText(store.summary?.working_state)}</p>
+    <${PlanReader} run=${store.runId} key=${store.runId} focus=${store.planFocus} asOf=${frame} view=${planView} />
+    <${Disclosure} title="Plan commits" id="watch-plan-events" key=${store.runId}>
+      ${() => html`<${CommitHistory} run=${store.runId} />`}<//>
   </section>`;
 }
 
 function WorkingStateCard({entry}) {
   const sha = entry.working_state_sha256;
-  const details = entry.event === 'working-state-commit' ? [workingStateText(entry), changedNodesText(entry)].filter(Boolean).join(' · ')
-    : entry.event === 'working-state-reflection' ? [entry.reason && label(entry.reason), ...(entry.triggers || []).map(label)].filter(Boolean).join(' · ')
-    : entry.event === 'working-state-reflection-diagnostic' ? entry.code
-    : entry.version == null ? null : [`version ${entry.version}`, ...(entry.kinds || []).length ? [(entry.kinds || []).map(label).join(', ')] : []].join(' · ');
+  const details = entry.event === 'working-state-commit' ? `revision ${entry.revision}`
+    : entry.event === 'tail-notice' ? noticeKindsText(entry.kinds) : null;
   return html`<span class="mtitle">${workingStateLabel(entry)}</span>
     ${details ? html`<span class="num">${details}</span>` : null}
     ${sha ? html`<span class="meta mono wrapany" title=${sha}>SHA-256 ${sha.slice(0, 12)}</span>` : null}`;
@@ -444,7 +445,7 @@ function CutCard({entry}) {
     <span class="cardrow"><span class="num">${kilo(entry.tokens_before)} → ${kilo(entry.tokens_after)} tokens${saved === null ? '' : ` (−${kilo(saved)})`}</span>
       ${uncoveredCut(entry) ? html`<span class="state watch uncovered" title="Turns removed that no briefing covered (#1037)">${plural(entry.uncovered_turns, 'uncovered turn')} · #1037</span>` : null}</span>
     <span class="meta num">${entry.removed_turns ?? '—'} turns cut · ${entry.images_before ?? '—'} → ${entry.images_after ?? '—'} imgs${(entry.triggers || []).length ? ` · ${entry.triggers.map(label).join(', ')}` : ''}</span>
-    ${entry.working_state_version != null ? html`<span class="meta num">Board version ${entry.working_state_version} · ${plural(entry.working_state_cut_count, 'cut')}</span>` : null}
+    ${entry.working_state_revision != null ? html`<span class="meta num">Plan revision ${entry.working_state_revision} · ${plural(entry.working_state_cut_count, 'cut')}</span>` : null}
     ${b ? html`<span class="joined"><span class="jtitle">Post-cut briefing</span><span class="num">${b.briefing_tokens === null ? 'tokens unrecorded' : `${kilo(b.briefing_tokens)} tok`} · ${b.source_ids_count == null ? 'source count unrecorded' : plural(b.source_ids_count, 'source')}${b.summary ? ` · ${b.summary}` : ''}</span></span>`
       : html`<span class="meta">No briefing joined to this cut.</span>`}`;
 }
@@ -486,7 +487,7 @@ function FindingCard({entry, numbers}) {
 const CARDS = {step: StepCard, context_cut: CutCard, coverage_wait: WaitCard, knowledge_delivery: DeliveryCard, working_state: WorkingStateCard, finding: FindingCard};
 const KLASS = e => (e.entry_kind === 'step' ? `step${isAlertEntry(e) ? ' bad' : ''}${isReadTool(e.tool) ? ' read' : ''}`
   : e.entry_kind === 'context_cut' ? `cut ${cutTone(e)}` : e.entry_kind === 'coverage_wait' ? `wait${e.active ? ' active' : ''}`
-  : e.entry_kind === 'knowledge_delivery' ? `memory ${deliveryTone(e.delivery_kind)}` : e.entry_kind === 'working_state' ? 'board'
+  : e.entry_kind === 'knowledge_delivery' ? `memory ${deliveryTone(e.delivery_kind)}` : e.entry_kind === 'working_state' ? 'plan'
   : e.finding_kind === 'handoff' ? 'handoff' : `alert ${e.finding_kind === 'death' || e.finding_kind === 'custody_stop' ? 'severe' : ''}`);
 
 function StoryFeed() {
@@ -543,12 +544,10 @@ function StoryFeed() {
             <div class="acts">${entry.entry_kind === 'step' ? html`<button type="button" class="inspect" aria-label=${`Inspect step ${entry.seq ?? ''}`} onClick=${() => { if (entry.seq !== null) setCursorSeq(entry.seq); set({inspect: entry.id}); }}>Inspect</button>` : null}
               ${canReadBriefing ? html`<button type="button" class="inspect" data-briefing=${entry.briefing.delivery_id} aria-expanded=${expanded}
                 aria-controls=${expanded ? `briefing-${entry.id}` : null} onClick=${() => setBriefing(expanded ? null : entry.id)}>Briefing</button>` : null}
-              ${entry.entry_kind === 'working_state' && entry.event === 'working-state-commit' && ['cut', 'reflection'].includes(entry.cause) ? html`<button type="button" class="inspect" data-board-commit=${entry.id}
-                aria-label=${`Open the Board of commit v${entry.version}`} onClick=${() => { set({boardFocus: {actor: entry.actor, version: entry.version, wall: entry.wall, sha: entry.working_state_sha256, nonce: ++boardFocusCount}}); setTimeout(() => document.getElementById('working-state-dock')?.scrollIntoView({block: 'nearest'}), 0); }}>Open Board</button>` : null}
+              ${entry.entry_kind === 'working_state' && entry.event === 'working-state-commit' ? html`<button type="button" class="inspect" data-plan-commit=${entry.id}
+                aria-label=${`Open the plan of commit r${entry.revision}`} onClick=${() => { set({planFocus: {actor: entry.actor, revision: entry.revision, wall: entry.wall, sha: entry.working_state_sha256, nonce: ++planFocusCount}}); setTimeout(() => document.getElementById('working-state-dock')?.scrollIntoView({block: 'nearest'}), 0); }}>Open plan</button>` : null}
               ${version ? html`<a class="inspect" data-version=${version} href=${memoryHref(version)}>${version} → Memory</a>` : null}</div>
-            ${expanded ? html`<${CutBriefing} entry=${entry} />` : null}
-            ${entry.event === 'working-state-reflection-diagnostic' ? html`<details class="story-reflection">
-              <summary>Reflection details</summary><${ReflectionDetails} event=${entry} /></details>` : null}</li>`;
+            ${expanded ? html`<${CutBriefing} entry=${entry} />` : null}</li>`;
         })}
         ${to < rows.length ? html`<li class="more"><button type="button" class="btn" onClick=${() => setExtra({...extra, older: extra.older + MORE})}>${count(rows.length - to)} older</button></li>` : null}
         ${rows.length ? null : html`<li class="more note" role="status">${needle ? 'No entry matches.' : 'Nothing of this kind in this run.'}</li>`}

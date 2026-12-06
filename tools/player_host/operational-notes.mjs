@@ -45,7 +45,7 @@ export async function readOperationalNotes(args, read) {
   try {
     const manifest = decode(await read(manifestPath));
     expected = manifest.operational_notes_sha256;
-    if (manifest.schema !== 'player-host-inputs/7' || manifest.session !== args['--session']
+    if (manifest.schema !== 'player-host-inputs/8' || manifest.session !== args['--session']
         || manifest.actor_id !== args['--actor-id']
         || (path ? !hex(expected, 64) : expected !== null)) throw new Error();
   } catch { throw new HostError('invalid-inputs-manifest'); }

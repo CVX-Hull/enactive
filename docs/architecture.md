@@ -52,7 +52,7 @@ The text equivalent is below.
 | --- | --- | --- |
 | Deciding player / player host | Ongoing user objective, visual interpretation, game choices and fallible claims; direct finish reports, explicit provider/context/tools; the host adopts knowledge updates and applies coverage-gated context cuts between requests | [Player interface](components/player-interface.md) |
 | Test controller / driver | Operator-only spend envelope and finish-up triggers, external finish-up request, verified succession, adoption of delivered versions and exact owned process cleanup; no game-save guarantee | [Campaign procedure](operations/campaign-run.md) |
-| Strategic Board | Host-owned `player-working-state/1` for goal and situation continuity, with bounded optional reflection | [Host contract](contracts/player-host.md#strategic-board) |
+| Working state | Host-owned `player-working-state/2`: a flat capped plan the player rewrites with foreground `update_plan`, plus a `situation` carried by `summary` at handoff and finish | [Host contract](contracts/player-host.md#working-state) |
 | Player journal and knowledge | Public calls, hints, source provenance and curated delivery; no custody | [Memory and learning](components/player-interface.md#journal-and-knowledge) |
 | Composition service | Connects player proposals to the computer port; retains service requests and context snapshots | [Execution](components/execution.md) |
 | Computer custodian | Exact child/socket/lock handles, serialized operations, the session store and actor capabilities | [Native control](components/native-control.md) |
@@ -123,17 +123,17 @@ capacity and applies coverage lines internally to govern cuts. On a route with
 Neither the runner's exit nor a missing update stops
 play. After a closed non-overlapping Wake range ends, the operator can run
 [inter-session Sleep consolidation](operations/curator-hosts.md#inter-session-sleep-consolidation)
-to pin lineage `operational-notes/2` through `operational-notes-head/1` and `lineage-head/2` for later Wake-boundary
+to pin lineage `operational-notes/2` through `operational-notes-head/1` and `lineage-head/3` for later Wake-boundary
 fenced prompt adoption without submitting to the curator gate.
 
 Fresh session stores live under `.runtime/computer-sessions/`. A selected player
 journal may span fresh native-child sessions.
 
 The campaign tools keep the active clean checkpoint and its immutable
-`lineage-head/2` history (beside its `lineage-config/1`) under `.runtime/lineages/<key>/`.
+`lineage-head/3` history (beside its `lineage-config/2`) under `.runtime/lineages/<key>/`.
 Preparing or releasing a successor claim uses the shared game lock before the lineage lock. A
 separate SQLite WAL ledger at `.runtime/spend-authorizations/<id>/ledger.sqlite3` holds the single
-rolling `spend-authorization/2` envelope, which the supervisor-owned `tools/spend_broker.py`
+rolling `spend-authorization/3` envelope, which the supervisor-owned `tools/spend_broker.py`
 draws on by transient holds for every lane. A frozen package binds the envelope and, for a
 successor, the claimed parent head.
 See [clean-stop Resume](operations/campaign-run.md#clean-stop-resume) and
@@ -223,7 +223,7 @@ Current coupling. None of it is in the shared player code. The entries inside
 | Game download, verification, patching and installing the built adapter | [`tools/setup.py`](../tools/setup.py), [`tools/patch_game.py`](../tools/patch_game.py), [`tools/prepare_game.py`](../tools/prepare_game.py) | [Setup](setup.md) |
 | CDDA screen readers and the only registered evaluation binding | [`harness/evaluation/cdda/`](../harness/evaluation/cdda), `BINDINGS` in the viewer and in [`tools/evaluate.py`](../tools/evaluate.py) | [Evaluation contract](contracts/evaluation-record.md) |
 | CDDA-class vocabulary in the game-neutral evaluation core (modes including `dead`, threat buckets) | [`harness/evaluation/core/binding.py`](../harness/evaluation/core/binding.py) | [Evaluation contract](contracts/evaluation-record.md) |
-| CDDA vitals (`hunger`, `thirst`, `weariness`, `pain`, `vital.limb.*`) hard-coded in the viewer's `NEEDS_READERS` and metric-to-reader map, and in the spectator page's game-state panel | [`harness/viewer/views.py`](../harness/viewer/views.py), [`web/app/supervise.js`](../web/app/supervise.js) | [Evaluation contract](contracts/spectator-view.md#spectator-view-api-spectator-view9) |
+| CDDA vitals (`hunger`, `thirst`, `weariness`, `pain`, `vital.limb.*`) hard-coded in the viewer's `NEEDS_READERS` and metric-to-reader map, and in the spectator page's game-state panel | [`harness/viewer/views.py`](../harness/viewer/views.py), [`web/app/supervise.js`](../web/app/supervise.js) | [Evaluation contract](contracts/spectator-view.md#spectator-view-api-spectator-view10) |
 | macOS SDL adapter loaded into the game process | [`harness/computer/native/`](../harness/computer/native) | [Native control](components/native-control.md) |
 | Adapter injection through `DYLD_INSERT_LIBRARIES` | [`harness/computer/launch.py`](../harness/computer/launch.py) | [Native control](components/native-control.md) |
 | CDDA-specific play guidance | [Player guide](player-guide.md) | Player guide |
@@ -239,13 +239,12 @@ cannot become a resumable handoff.
 
 ## Run ownership and operator takeover
 
-The host carries the Strategic Board across cuts, custody handoffs and verified
+The host carries the working state across cuts, custody handoffs and verified
 Resume. The harness application and `player-handoff-context/2` retain their
 mechanical custody and audit responsibilities under ADR006. The host wraps
-handoff and verifies the Board locally. The driver verifies actor-final bytes
+handoff and verifies the plan locally. The driver verifies actor-final bytes
 against the terminal digest and persists the receipt before succession.
-Background reflection takes holds from the shared spend envelope and fences at
-lifecycle transitions. [Host contract](contracts/player-host.md#settlement-and-handoff)
+The host holds no second model request: `update_plan` is the only writer between cuts. [Host contract](contracts/player-host.md#settlement-and-handoff)
 
 Handoff persists a canonical bounded context, then seals the actor. A sealed token
 can collect originals and read retained knowledge, but cannot capture anew or
@@ -256,14 +255,14 @@ requires no save, menu or identity check. [Run procedure](operations/campaign-ru
 ```mermaid
 flowchart TB
   accTitle: Current actor custody and permanent stop
-  accDescr: One custodian keeps the same native process and serialized writer across actors. A handoff seals the writer. An idle adapter can retire its writer. Verified succession requires an absent old host and MCP group and verified Board bytes. The broker admits model calls against one shared envelope. A durable finish-up request carries one control ID through a sealed handoff. Pause revokes broker capabilities and permanently fences input.
+  accDescr: One custodian keeps the same native process and serialized writer across actors. A handoff seals the writer. An idle adapter can retire its writer. Verified succession requires an absent old host and MCP group and verified plan bytes. The broker admits model calls against one shared envelope. A durable finish-up request carries one control ID through a sealed handoff. Pause revokes broker capabilities and permanently fences input.
   C["One custodian<br/>Exact target and session"] --> A["One active actor capability"]
   A -->|"Basic input"| W["One serialized mechanical writer"]
   A -->|"Handoff"| H["Persist canonical context<br/>Seal actor"]
   A -->|"Idle adapter EOF"| R["Retire writer if deliveries are settled"]
-  H --> Q{"Verified handoff or pre-dispatch abort<br/>Verified Board and absent old group?"}
+  H --> Q{"Verified handoff or pre-dispatch abort<br/>Verified plan and absent old group?"}
   R -->|"Pre-dispatch abort"| Q
-  Q -->|"Custody remains healthy"| N["Fresh successor capability<br/>Verified Board and latest adopted knowledge"]
+  Q -->|"Custody remains healthy"| N["Fresh successor capability<br/>Verified plan and latest adopted knowledge"]
   A -->|"Model call via scoped capability"| M["Loopback spend broker<br/>Shared envelope and protected finish-up reserve"]
   M -->|"Foreground reaches reserve"| T["Durable finish-up request<br/>One retained control ID and bounded grace"]
   T -->|"If handoff already sealed"| B["Successor gate before MCP or fetch<br/>Receive matching inherited control"]
@@ -282,7 +281,7 @@ The driver retains one stop ID and gates a handoff successor before MCP/fetch.
 A verified pre-dispatch abort may also admit a successor when the idle writer retired,
 the native process and custody remain healthy, and the shared envelope can admit
 another model call. Any pending finish-up ends transport recovery.
-The same Board and knowledge rules apply to both succession paths.
+The same plan and knowledge rules apply to both succession paths.
 [Exact host control](contracts/player-host.md#external-control) and the
 [recovery procedure](operations/player-host.md#recovering-a-pre-dispatch-abort)
 own those checks.
@@ -301,9 +300,9 @@ governs storage, preservation of evidence and coherent rollback.
 | --- | --- |
 | Packet/input/custody | Strict schema, socket/backpressure, writer/deadline and uncertainty assertions over the `computer-session/2` store (settled prefix, append-only `changes`, frame pins and oldest-unpinned eviction); [native control](components/native-control.md#assurance-and-evidence) adds compiled behavior. |
 | Journal and hints | Player and composition assertions for provenance, hint isolation and original IDs; [memory](components/player-interface.md#journal-and-knowledge). |
-| Host/driver | Contract conformance and adapter/MCP fixtures, origin-bound handoff, attempt accounting, process-group quiescence, live knowledge adoption, Board continuation and fenced reflection accounting, same-lineage `player-source-read/2`, `spend-reserve-reached` handshake and `context_cut` decisions; `#896` (`77` cuts, `A4`/`A9` handoffs on `/11`), `#963` (`26` cuts on `/12`) and `#998` (four admissions on `/12`) ran live on older schemas. The current `campaign-run/17`, `player-host/15` (`player-host-inputs/7`), `player-driver/10`, `campaign-receipt/10` and `lineage-head/2` continuous-play boundary, with model requests through the `spend-authorization/2` loopback spend broker, needs its own live handoff, finish-up and `spend-reserve-reached` evidence ([player interface](components/player-interface.md#assurance-and-evidence)). |
+| Host/driver | Contract conformance and adapter/MCP fixtures, origin-bound handoff, attempt accounting, process-group quiescence, live knowledge adoption, plan continuation, whole-response `update_plan` gating, same-lineage `player-source-read/2`, `spend-reserve-reached` handshake and `context_cut` decisions; `#896` (`77` cuts, `A4`/`A9` handoffs on `/11`), `#963` (`26` cuts on `/12`) and `#998` (four admissions on `/12`) ran live on older schemas. The current `campaign-run/18`, `player-host/16` (`player-host-inputs/8`), `player-driver/11`, `campaign-receipt/11` and `lineage-head/3` continuous-play boundary, with model requests through the `spend-authorization/3` loopback spend broker, needs its own live handoff, finish-up and `spend-reserve-reached` evidence ([player interface](components/player-interface.md#assurance-and-evidence)). |
 | Spectator/operation | Control-path checks and Pause independent of the viewer, `campaign-watch-start/5` and `campaign-watch-terminal/5` binding, capability revocation on Pause, provenance labels and viewer-unavailable behaviour; [spectator](components/spectator.md#assurance-and-evidence). |
-| Evaluator/viewer | Synthetic-run evaluator tests, including a live pass that reads only appended host-trace bytes and touches no derived row on an idle or eviction-only tick, held-out reader validation, `spectator-view/9` viewer API tests (typed frame availability, eviction amendments, bounded step pages and the `sleep-consolidation/2` projection), sandboxed browser tests of the real gateway, custodian, viewer and bounded step window over temporary test runs; [evaluation contract](contracts/evaluation-record.md). |
+| Evaluator/viewer | Synthetic-run evaluator tests, including a live pass that reads only appended host-trace bytes and touches no derived row on an idle or eviction-only tick, held-out reader validation, `spectator-view/10` viewer API tests (typed frame availability, eviction amendments, bounded step pages and the `sleep-consolidation/2` projection), sandboxed browser tests of the real gateway, custodian, viewer and bounded step window over temporary test runs; [evaluation contract](contracts/evaluation-record.md). |
 | Curator, live and shadow | Sandbox escape suite (macOS), projection secret guards, gate/close-out negative tests, spend-broker capability and settlement tests, snapshot staging, runner windows, live delivery, rolling Sleep (`sleep-consolidation/2`, `operational-notes/2`) and cut coverage; [#889](acceptance/2026-11-22-live-validation-run-889.md) and [#896](acceptance/2026-11-22-seven-day-campaign-896.md) cover `curator-knowledge/3`, while [#963](acceptance/2026-11-25-wave3-wave4-live-validation-963.md) and [#998](acceptance/2026-11-26-multi-day-standard-build-campaign-998.md) cover one-actor `curator-knowledge/4`; sealed `#1060` and `#1084` evidence uses `curator-knowledge/5` and `delivered-knowledge/4`. The current `curator-knowledge/7`, `delivered-knowledge/6`, `curator-runner-config/4` and `curator-host/3` boundary needs its own live evidence; [curator](components/curator.md#assurance-and-evidence). |
 
 The [testing guide](testing.md) selects lanes. [Production outcome evidence](acceptance/2026-10-29-computer-control.md)

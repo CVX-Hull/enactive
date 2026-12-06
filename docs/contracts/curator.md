@@ -633,7 +633,7 @@ for reading archived status files.
 Bounded Dual-Polarity Operational Notes are stored outside `curator-knowledge/7` as
 immutable content-addressed canonical JSON files under
 `.runtime/lineages/<lineage_key>/operational-notes/<sha256>.json`, cryptographically
-pinned by digest in `lineage-head/2`'s `operational_notes` field (`tools/lineage_head.py`).
+pinned by digest in `lineage-head/3`'s `operational_notes` field (`tools/lineage_head.py`).
 Each document carries `schema: "operational-notes/2"`, `lineage_key`, `world`, `lineage`,
 `revision`, `parent_sha256`, `max_tokens: 2048`, deterministic `token_count <= 2048`,
 at most `32` individually pruned active `records` (never rolling-summarized prose blobs),
@@ -834,7 +834,7 @@ A change to a format here migrates its readers and writers in the same change
 | `tools/curator_host/host.mjs`, `run.mjs`, `workspace-tools.mjs` | Curator host tool set (`validate_submission`), atomic writes and `provider-error` exit `75` |
 | `tools/curator_host/runtime.py`, `shadow.py`, `sleep.py`, `sleep_gate.py`, `sleep_model.py`, `wake_metrics.py`, `harness/curator/operational_notes.py` | Gate results, `operational-notes/2`, `sleep-consolidation/2` summaries and offline Wake error-token density |
 | `tools/curator_host/prompt.md`, `grooming.md` | Restate the `curator-submission/5` and `curator-fact/8` shapes to the curator (including interleaved `hygiene`) |
-| `tools/knowledge_export.py`, `tools/campaign_package.py`, `tools/lineage_head.py`, `tools/campaign_player.py` | Scoped selection, public history, archive, blinding aliases, `delivered-knowledge/6`, `campaign-run/17`, `lineage-head/2` `operational_notes` pins and Wake-boundary fenced prompt rendering |
+| `tools/knowledge_export.py`, `tools/campaign_package.py`, `tools/lineage_head.py`, `tools/campaign_player.py` | Scoped selection, public history, archive, blinding aliases, `delivered-knowledge/6`, `campaign-run/18`, `lineage-head/3` `operational_notes` pins and Wake-boundary fenced prompt rendering |
 | `harness/player/`, `tools/player_host/` | Delivered `delivered-knowledge/6` validation, `player-knowledge/5` reads and compact query hits, ranking and projections |
 | `tools/memory_screen_checks.py` | Fact and article records of every version |
-| `harness/viewer/`, `tools/campaign_watch.py` | Gate results, close-out receipts, coverage stamps, `sleep-consolidation/2` (`spectator-view/9`) and delivered snapshots |
+| `harness/viewer/`, `tools/campaign_watch.py` | Gate results, close-out receipts, coverage stamps, `sleep-consolidation/2` (`spectator-view/10`) and delivered snapshots |

@@ -35,13 +35,6 @@ RESPONSE_LIMITS_MS = {"within_2s": 2000, "within_5s": 5000}
 UNSUPPORTED_COVERAGE = {"empty": "empty", "format": "unsupported_format", "version": "unsupported_version"}
 CUT_RESULTS = ("target", "best_effort", "rescue")
 REFUSAL_FIELDS = ("request_id", "actor_id", "code", "status", "purpose", "monotonic_ms")
-REFLECTION_DIAGNOSTIC_CODES = ("tool_output", "oversized_output", "incomplete_stop", "json_syntax", "wire_shape",
-    "base_revs_footprint", "unearned_ref", "board_stale", "invalid_board", "other_semantic", "fenced")
-
-
-def reflection_diagnostic_summary(counts):
-    return {"status": "recorded", "by_code": dict(sorted(counts.items()))} if counts else {
-        "status": "not recorded", "by_code": None}
 
 
 def number(value):
@@ -500,7 +493,6 @@ def analyze_trace(path: Path, tokenizers=None, *, historical=False) -> dict:
     cut_results = dict.fromkeys((*CUT_RESULTS, "unrecorded"), 0)
     held_back_cuts = 0
     broker_refusals = []
-    reflection_diagnostics = Counter()
     rows, tools, tool_intervals = {}, {}, []
     counts = Counter()
     start = terminal = previous = None
@@ -514,10 +506,14 @@ def analyze_trace(path: Path, tokenizers=None, *, historical=False) -> dict:
         if historical:
             from harness.historical import iter_historical_host, run_archive_entry
             archived = run_archive_entry(run_root(path))
+            from harness.historical.evaluation import ReflectionDiagnostics
+            diagnostics = ReflectionDiagnostics()
         events = iter_historical_host(path, path.parent.name, archived) if archived else iter_host(path, path.parent.name)
         for parsed in events:
             event, line_number = parsed.fields, parsed.line
             kind, at = parsed.type, event.get("monotonic_ms")
+            if archived is not None:
+                diagnostics.observe(kind, event, rows, path, line_number)
             counts[kind] += 1
             if terminal is not None:
                 raise ControlError(f"Event after host settlement: {path}:{line_number}")
@@ -551,10 +547,7 @@ def analyze_trace(path: Path, tokenizers=None, *, historical=False) -> dict:
                 if isinstance(identity, str):
                     notices.add(identity)
                     if isinstance(kinds, list):
-                        # Sealed history keeps its recorded kinds; live hosts emit only these two.
-                        known = (("context-capacity", "host-timeout", "spend-limit", "orderly_stop") if historical
-                                 else ("context-capacity", "orderly_stop"))
-                        tail_notices[identity] = [kind for kind in kinds if kind in known]
+                        tail_notices[identity] = [name for name in kinds if isinstance(name, str)]
             elif kind == "context-cut":
                 outcome = event.get("outcome")
                 if outcome == "cut":
@@ -567,12 +560,6 @@ def analyze_trace(path: Path, tokenizers=None, *, historical=False) -> dict:
                     held_back_cuts += 1
             elif kind == "broker-refusal":
                 broker_refusals.append({key: event.get(key) for key in REFUSAL_FIELDS})
-            elif kind == "working-state-reflection-diagnostic":
-                code, identity = event.get("code"), event.get("request_id")
-                if (code not in REFLECTION_DIAGNOSTIC_CODES or not isinstance(identity, str)
-                        or rows.get(identity, {}).get("purpose") != "reflection"):
-                    raise ControlError(f"Invalid reflection diagnostic: {path}:{line_number}")
-                reflection_diagnostics[code] += 1
             elif kind == "request-start":
                 identity = event.get("request_id")
                 if not isinstance(identity, str) or not identity or identity in rows or len(rows) >= MAX_REQUESTS:
@@ -737,7 +724,7 @@ def analyze_trace(path: Path, tokenizers=None, *, historical=False) -> dict:
             ("projection_ms", "input_images", "omitted_images", "retained_images")},
         "context_cuts": dict(applied=sum(cut_results.values()), held_back=held_back_cuts, by_result=cut_results),
         "broker_refusals": dict(count=len(broker_refusals), events=broker_refusals),
-        "reflection_diagnostics": reflection_diagnostic_summary(reflection_diagnostics),
+        **({"reflection_diagnostics": diagnostics.summary()} if archived is not None else {}),
         "event_output": output_sink, "campaign_evidence": campaign_evidence(path, archived), "requests": list(rows.values())}
 
 
@@ -757,13 +744,11 @@ def host_summary(paths: list[Path], tokenizers=None, *, historical=False) -> dic
         by_run.setdefault(str(run_root(Path(r["path"]))), []).append(r)
     # The pairs are inputs to the pooled fits; the report carries each trace's own fit, not its raw pairs.
     def summarize_group(group):
-        diagnostics = Counter()
-        recorded = 0
-        for r in group:
-            codes = r["reflection_diagnostics"]["by_code"]
-            if codes is not None:
-                diagnostics.update(codes)
-                recorded += 1
+        reports = [r["reflection_diagnostics"] for r in group if "reflection_diagnostics" in r]
+        historical_summary = {}
+        if reports:
+            from harness.historical.evaluation import summarize_reflection_diagnostics
+            historical_summary["reflection_diagnostics"] = summarize_reflection_diagnostics(reports)
         return {"traces": len(group), "response_by_prompt": response_by_requests(row for r in group for row in r["requests"]),
             "response_by_endpoint": response_by_endpoint(row for r in group for row in r["requests"]),
             "prompt_composition": compositions(group, resolved),
@@ -773,8 +758,7 @@ def host_summary(paths: list[Path], tokenizers=None, *, historical=False) -> dic
                 by_result={result: sum(r["context_cuts"]["by_result"][result] for r in group)
                     for result in (*CUT_RESULTS, "unrecorded")}),
             "broker_refusals": dict(count=sum(r["broker_refusals"]["count"] for r in group)),
-            "reflection_diagnostics": {**reflection_diagnostic_summary(diagnostics),
-                "recorded_traces": recorded, "not_recorded_traces": len(group) - recorded}}
+            **historical_summary}
 
     runs = [{"run": run, **summarize_group(group)} for run, group in sorted(by_run.items())]
     selection = summarize_group(hosts)
@@ -837,14 +821,15 @@ def markdown(report: dict) -> str:
             return "not recorded"
         return ", ".join(f"`{code}` ({count})" for code, count in summary["by_code"].items())
 
-    diagnostics = selection["reflection_diagnostics"]
-    lines += ["", "## Reflection diagnostics", "",
-        f"Codes were recorded in {diagnostics['recorded_traces']} selected traces and "
-        f"were not recorded in {diagnostics['not_recorded_traces']} selected traces.", "",
-        "| Trace | Diagnostic codes |", "| --- | --- |"]
-    lines += [f"| {trace_label(row)} | {diagnostics_text(row['reflection_diagnostics'])} |"
-        for row in report["traces"] if row["coverage"] == "player_host"]
-    lines.append(f"| Selection | {diagnostics_text(diagnostics)} |")
+    if "reflection_diagnostics" in selection:
+        diagnostics = selection["reflection_diagnostics"]
+        lines += ["", "## Reflection diagnostics", "",
+            f"Codes were recorded in {diagnostics['recorded_traces']} selected traces and "
+            f"were not recorded in {diagnostics['not_recorded_traces']} selected traces.", "",
+            "| Trace | Diagnostic codes |", "| --- | --- |"]
+        lines += [f"| {trace_label(row)} | {diagnostics_text(row['reflection_diagnostics'])} |"
+            for row in report["traces"] if "reflection_diagnostics" in row]
+        lines.append(f"| Selection | {diagnostics_text(diagnostics)} |")
     lines += ["", f"## Prompt composition, {selection['traces']} selected traces", "", *composition_text(selection["prompt_composition"])]
     return "\n".join(lines) + "\n"
 

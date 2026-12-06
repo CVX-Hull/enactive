@@ -20,7 +20,7 @@ from tools.curator_host import sleep, sleep_gate, sleep_model
 ROOT = Path(__file__).resolve().parents[1]
 HOST_TESTS = ROOT / "tools/player_host/test"
 CURATOR = ROOT / "tools/curator_host"
-RETIRED = re.compile(r"\b(?:host-timeout|spend-reserve-reached|trace/memory\.json|player_agenda|workbench\s+CLI)\b", re.I)
+RETIRED = re.compile(r"\b(?:host-timeout|spend-reserve-reached|trace/memory\.json|player_agenda|workbench\s+CLI|Strategic Board|base_revs|working-state-reflection)\b", re.I)
 
 
 def node_json(script, *args):
@@ -45,7 +45,7 @@ def test_player_guide_names_and_argument_keys_match_the_live_registry(player_wir
     wire = tools_in(opening)
     registry = tool_specs()
     guide = (ROOT / "docs/player-guide.md").read_text()
-    rows = dict(re.findall(r"^\| `((?:player|computer)_\w+)` \| ([^\n]+?) \|$", guide, re.M))
+    rows = dict(re.findall(r"^\| `((?:player|computer|update)_\w+)` \| ([^\n]+?) \|$", guide, re.M))
     assert rows.keys() == wire.keys()
     assert registry.keys() <= wire.keys()
     for name, (_, schema) in registry.items():
@@ -54,12 +54,14 @@ def test_player_guide_names_and_argument_keys_match_the_live_registry(player_wir
     # values may be mentioned in the same row.
     for name, description in rows.items():
         for key in re.findall(r"\b(?:required|with(?: required)?|and) `([a-z_]+)`", description):
-            if key in {"board", "summary"} or "with required" in description:
+            if key in {"summary", "situation", "items", "closed", "reaffirm_refs"} or "with required" in description:
                 assert key in wire[name]["properties"], (name, key)
     for name in ("player_handoff", "player_finish"):
-        assert set(re.findall(r"`(board|summary)`", rows[name])) == {"board", "summary"}
-        assert {"board", "summary", "intent"} <= set(wire[name]["required"])
-    assert set(re.findall(r"`((?:player|computer)_\w+)`", guide)) <= wire.keys()
+        assert "board" not in wire[name]["properties"]
+        assert set(re.findall(r"`(board|summary)`", rows[name])) == {"summary"}
+        assert {"summary", "intent"} <= set(wire[name]["required"])
+    assert {"situation", "items", "intent"} <= set(wire["update_plan"]["required"])
+    assert set(re.findall(r"`((?:player|computer|update)_\w+)`", guide)) <= wire.keys()
     assert set(re.findall(r"`by: \"(history_\w+)\"`", guide)) <= set(
         wire["player_knowledge_read"]["properties"]["by"]["enum"]
     )

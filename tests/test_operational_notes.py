@@ -93,7 +93,7 @@ def test_python_published_notes_match_the_startup_reader(name):
         import { readOperationalNotes } from './tools/player_host/operational-notes.mjs';
         const bytes = readFileSync(0);
         const manifest = Buffer.from(JSON.stringify({
-          schema:'player-host-inputs/7', session:'session', actor_id:'actor',
+          schema:'player-host-inputs/8', session:'session', actor_id:'actor',
           operational_notes_sha256:createHash('sha256').update(bytes).digest('hex'),
         }));
         try {
@@ -292,7 +292,7 @@ def test_campaign_rehearsal_uses_private_notes_and_bounded_actor_settlements(tmp
         thread.join(2)
         runtime.close()
         memory.close()
-    assert driver['schema'] == 'player-driver/10' and driver['actor_count'] == compiled['actors']
+    assert driver['schema'] == 'player-driver/11' and driver['actor_count'] == compiled['actors']
     assert driver['outcome'] == ('orderly_stop' if scenario == 'finish-up' else 'completed')
     assert driver['actor_index_sha256'] == file_sha256(run / 'actors.jsonl')
     assert diagnostic['deciding_hosts_quiescent'] is True
@@ -304,10 +304,24 @@ def test_campaign_rehearsal_uses_private_notes_and_bounded_actor_settlements(tmp
     assert driver['last_actor'] == index[-1]
     if scenario == 'recover':
         assert json.loads((run / index[0]['ref']).read_bytes())['recovery']['successor_index'] == 2
-        assert driver['board_tip'] is None
     else:
-        assert driver['board_tip']['ordinal'] == compiled['actors'] - 1
         assert driver['operation_tail']['op_seq'] == driver['settled_through'] == compiled['actors'] - 1
+    tip = driver['board_tip']
+    ordinal = compiled['actors'] - len(compiled['failActors'])
+    final_actor = run / 'actors' / index[-1]['actor_id']
+    final_state = final_actor / 'working-state-final.json'
+    commit = run / 'working-state-commits' / f'v{ordinal}.json'
+    finish_commit = json.loads(commit.read_bytes())
+    events = [json.loads(line) for line in (final_actor / 'host.jsonl').read_bytes().splitlines()]
+    [finish] = [event for event in events if event['type'] == 'player-finish']
+    [commit_event] = [event for event in events if event['type'] == 'working-state-commit']
+    assert tip == dict(ordinal=ordinal, state_sha256=file_sha256(final_state), commit_sha256=file_sha256(commit))
+    assert finish_commit['ordinal'] == finish_commit['state']['revision'] == commit_event['ordinal'] == ordinal
+    assert finish_commit['cause'] == commit_event['cause'] == 'finish'
+    assert (finish_commit['state_sha256'] == commit_event['state_sha256']
+            == finish['working_state_sha256'] == tip['state_sha256'])
+    assert finish_commit['state'] == json.loads(final_state.read_bytes())
+    assert finish_commit['state']['situation'] == f"Continue from synthetic actor {compiled['actors']}"
     if scenario == 'finish-up':
         control = [json.loads((run / 'actors' / row['actor_id'] / 'control.json').read_bytes()) for row in index]
         assert {row['id'] for row in control} == {driver['finish_up']['finish_up_id']}
@@ -316,7 +330,7 @@ def test_campaign_rehearsal_uses_private_notes_and_bounded_actor_settlements(tmp
     for actor, expected in [('actor-1', initial), ('actor-2', updated)]:
         directory = run / 'actors' / actor
         frozen = json.loads((directory / 'frozen.json').read_bytes())
-        assert frozen['schema'] == 'player-host-inputs/7' and frozen['operational_notes_sha256'] == expected
+        assert frozen['schema'] == 'player-host-inputs/8' and frozen['operational_notes_sha256'] == expected
         assert file_sha256(directory / 'operational-notes.json') == expected
         proof = json.loads((directory / 'notes-proof.json').read_bytes())['rendered_sha256']
         value = json.loads((directory / 'operational-notes.json').read_bytes())

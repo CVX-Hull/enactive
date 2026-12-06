@@ -8,7 +8,7 @@ for (const fail of [false,true]) test(`actual provider payload preserves full te
   const {result,payloads,events,calls} = await scenario(t,[reply(null,[['observe',{fail}]]),reply()]);
   assert.equal(result.ok,true);
   assert.equal(calls.length,1);
-  assert.deepEqual(payloads[0].tools.map(t=>t.function.name), ['observe','mutate','integer','player_finish']);
+  assert.deepEqual(payloads[0].tools.map(t=>t.function.name), ['observe','mutate','integer','player_finish','update_plan']);
   assert.equal(payloads[0].tools[2].function.parameters.properties.value.type,'integer');
   assert.equal(payloads[0].max_completion_tokens,model.maxTokens);
   const serialized = JSON.stringify(payloads[1]);
@@ -44,7 +44,7 @@ test('request metadata hashes exact serialized bodies without retaining forwarde
   const trace=events.filter(e=>e.type==='request-start');
   assert.equal(payloads[1].messages.find(m=>m.role==='assistant').reasoning_content,reasoning);
   assert.ok(JSON.stringify(payloads[1]).includes(png));
-  assert.equal(events.find(e=>e.type==='host-start').telemetry_version,15);
+  assert.equal(events.find(e=>e.type==='host-start').telemetry_version,16);
   assert.deepEqual(events.filter(e=>e.type==='assistant-text').map(e=>[e.text,e.omitted_bytes]),[['Visible plan',0],['finished',0]]);
   for(const secret of [reasoning,png,'fixture-key','UNRELATED_HOST_SECRET','Frozen player guide','Offline mission']) {
     assert.ok(!JSON.stringify(events).includes(secret));

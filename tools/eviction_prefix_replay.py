@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay the image projections of current (player-host/15, telemetry 15) and sealed historical (player-host/13 and
+"""Replay the image projections of current (player-host/16, telemetry 16) and sealed historical (player-host/13 and
 /14) runs without a provider or the game. A run is read as the kind its manifest says: a current run's actors
 `actor-<N>` in numeric order, a sealed run through `harness/historical/`; one command never mixes the two kinds.
 `--schedule FILE` (`curator-coverage-schedule/2` for a current run, `/1` for a sealed one; one run) replays each
@@ -351,6 +351,7 @@ class ActorTrace:
     route: dict
     manifests: dict
     completions: dict
+    archived: bool = False
     coverage: list[int] | None = None  # covered turns at each foreground request, from a recorded schedule
 
     @property
@@ -399,7 +400,7 @@ def response_accounting(events, starts, settled, sealed):
     its `reported_cost_usd` (canonical USD, `null` when the provider reported none); a sealed one also records the
     `counted_cost_usd` it must match."""
     spend = Counter()
-    large_reflections = Counter()
+    observed = Counter()
     running = Decimal(0)
     for event in events:
         if event.type != 'response-complete':
@@ -416,14 +417,12 @@ def response_accounting(events, starts, settled, sealed):
         purpose = start.purpose or attempt_purpose(start.fields)
         spend[purpose] += counted
         spend['responses_without_reported_cost'] += row['reported_cost_usd'] is None
-        usage = row['usage'] if row.get('usage_available') else None
-        if purpose == 'reflection' and usage is not None and usage['cacheWrite'] > LARGE_WRITE:
-            large_reflections['large_reflection_responses'] += 1
-            large_reflections['large_reflection_write_tokens'] += usage['cacheWrite']
-            large_reflections['large_reflection_reported_usd'] += counted
+        if sealed:
+            from harness.historical.replay import account_background
+            account_background(observed, purpose, row, counted, LARGE_WRITE)
     if running != Decimal(settled['spent_usd']):
         raise ValueError('response spend does not reconcile with settlement')
-    return spend, large_reflections
+    return spend, observed
 
 
 def transition_cost(usage, rates, warm):
@@ -461,7 +460,7 @@ def read_actor(path, route, archive):
     expected = {key for key, event in starts.items() if (event.purpose or attempt_purpose(event.fields)) == 'player'}
     if not expected or expected != manifests.keys():
         raise ValueError('foreground request starts and exact manifests differ')
-    return ActorTrace(events, route, manifests, indexed(events, 'response-complete'))
+    return ActorTrace(events, route, manifests, indexed(events, 'response-complete'), archived=sealed)
 
 
 def scheduled_cut(route, context, cut, briefing_tokens, turn, covered):
@@ -490,21 +489,25 @@ def analyze_actor(actor, calibration):
     estimates = indexed(events, 'context-estimate')
     cuts = indexed(events, 'context-cut')
     telemetry = events[0].fields['telemetry_version']
-    spend, observed_totals = response_accounting(events, starts, events[-1].fields, telemetry in (13, 14))
+    spend, observed_totals = response_accounting(events, starts, events[-1].fields, actor.archived)
 
     policies = new_policies(route)
     content = defaultdict(list)
     rows = []
     previous, previous_sent, previous_omitted = [], set(), set()
     previous_id, previous_logical = None, None
-    reflections, reflection_commits, reflection_in_flight = set(), [], set()
+    archive_replay = None
+    if actor.archived:
+        from harness.historical.replay import BackgroundReplay
+        archive_replay = BackgroundReplay()
+    plan_updates = 0
     deliveries = defaultdict(list)
     for event in events:
         row = event.fields
         if event.type == 'knowledge-delivery' and row.get('outcome') == 'delivered':
             deliveries[row['receiving_player_request_id']].append(row)
     first_briefing = next((r for r in deliveries[next(iter(manifests))] if r['kind'] == 'briefing'), None)
-    briefing_tokens = tokens(chars(first_briefing['text'])) if first_briefing else 0
+    briefing_tokens = tokens(chars(first_briefing.get('text', ''))) if first_briefing else 0
     warm = {}
     turn_of = {}  # each logical foreground request's turn (from 0), as a recorded schedule counts turns
     for event in events:
@@ -515,16 +518,10 @@ def analyze_actor(actor, calibration):
             refs = tuple(image_ref(item) for item in items if item.get('type') == 'image_reference')
             if refs:
                 content[(row['tool_call_id'], refs)].append(items)
-        elif event.type == 'working-state-commit' and row.get('cause') == 'reflection':
-            reflection_commits.append(request_id)
-        elif event.type in ('request-start', 'response-complete') and request_id not in manifests:
-            start = starts[request_id]
-            if (start.purpose or attempt_purpose(start.fields)) == 'reflection':
-                reflections.add(request_id)
-                if event.type == 'request-start':
-                    reflection_in_flight.add(request_id)
-                else:
-                    reflection_in_flight.discard(request_id)
+        elif event.type == 'working-state-commit' and row.get('cause') == 'update_plan':
+            plan_updates += 1
+        if archive_replay is not None:
+            archive_replay.observe(event)
         if event.type != 'context-manifest' or request_id not in manifests:
             continue
 
@@ -595,8 +592,10 @@ def analyze_actor(actor, calibration):
         event_class = 'append-or-retry'
         if introduced_omissions:
             event_class = 'image-eviction'
-            if reflection_commits:
-                event_class += '+reflection'
+            if archive_replay is not None:
+                event_class += archive_replay.eviction_label
+            if plan_updates:
+                event_class += '+plan-update'
             if cut_applied:
                 event_class += '+cut'
             if updates:
@@ -615,8 +614,8 @@ def analyze_actor(actor, calibration):
                       evicted_image_bytes=sum(p['bytes'] for p in images if image_key(p) in evicted),
                       retained_images=len(sent), omitted_images=len(omitted),
                       sent_image_delta=len(sent) - len(previous_sent),
-                      reflection_activity=sorted(reflections), reflection_commits=reflection_commits,
-                      reflection_in_flight=sorted(reflection_in_flight),
+                      plan_updates=plan_updates,
+                      **(archive_replay.details() if archive_replay is not None else {}),
                       knowledge_updates=updates,
                       cut=dict(outcome=cut['outcome'], triggers=cut['triggers'],
                                **{k: cut[k] for k in ('cut_result', 'uncovered_turns', 'images_before',
@@ -634,8 +633,8 @@ def analyze_actor(actor, calibration):
         observed_totals['cuts_triggered_by_image_peak_only'] += cut_applied and cut['triggers'] == ['image_peak']
         if introduced_omissions:
             observed_totals['eviction_responses'] += bool(response)
-            observed_totals['eviction_reflection_activity'] += bool(reflections or reflection_in_flight)
-            observed_totals['eviction_reflection_in_flight'] += bool(reflection_in_flight)
+            if archive_replay is not None:
+                archive_replay.record_eviction(observed_totals)
             observed_totals['eviction_held_cut'] += bool(cut and cut['outcome'] == 'held-back')
             observed_totals['evicted_images'] += len(evicted)
             if response.get('reported_cost_usd') is not None:
@@ -653,12 +652,15 @@ def analyze_actor(actor, calibration):
                     if response.get('reported_cost_usd') is not None:
                         observed_totals['large_eviction_reported_usd'] += Decimal(response['reported_cost_usd'])
         if (usage is not None and usage['cacheRead'] > 0 and previous and reuse == len(previous)
-                and not retry and not introduced_omissions and not reflection_commits and not updates):
+                and not retry and not introduced_omissions and not updates
+                and (archive_replay is None or not archive_replay.eviction_label)):
             warm[reference_key] = (request_id, usage)
 
         previous, previous_id, previous_logical = observed, request_id, logical
         previous_sent, previous_omitted = sent, omitted
-        reflections, reflection_commits = set(), []
+        plan_updates = 0
+        if archive_replay is not None:
+            archive_replay.next_request()
 
     return dict(telemetry_version=telemetry, observed=observed_totals,
                 spend=spend, policies={p.name: p.totals for p in policies}, requests=rows,
@@ -684,12 +686,16 @@ def totals_for(actors):
                 else:
                     target[key] += value
     result = {}
-    total_spend = spend['player'] + spend['reflection']
+    total_spend = sum(amount for kind, amount in spend.items() if kind != 'responses_without_reported_cost')
+    percent_key, total_key = 'percent_reported_spend_saved', 'reported_spend_usd'
+    if any(actor['telemetry_version'] != HOST_TELEMETRY for actor in actors):
+        from harness.historical.replay import ARCHIVE_SPEND_KEYS
+        percent_key, total_key = ARCHIVE_SPEND_KEYS
     for name, row in policies.items():
         result[name] = dict(row, mean_retained_images=round(Decimal(row['retained_image_sum']) / row['requests'], 3),
-                            percent_player_plus_reflection_saved=round(100 * row['usd_saved'] / total_spend, 5)
-                            if total_spend else None)
-    spend['player_plus_reflection'] = total_spend
+                            **{percent_key: round(100 * row['usd_saved'] / total_spend, 5)
+                               if total_spend else None})
+    spend[total_key] = total_spend
     return dict(foreground_attempts=sum(len(a['requests']) for a in actors),
                 actors=len(actors), spend=spend, observed=observed, policies=result)
 

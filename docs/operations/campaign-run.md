@@ -10,7 +10,7 @@ One [campaign custodian](../../tools/campaign_run.py) owns fresh mechanical targ
 store/server lifetime and final cleanup. The [driver](../../tools/campaign_player.py)
 rotates the frozen [player host](../contracts/player-host.md)/MCP groups under one
 original lease. The [package validator](../../tools/campaign_package.py) is authoritative
-for the closed `campaign-run/17` admission. Admission is that package check alone: it reads
+for the closed `campaign-run/18` admission. Admission is that package check alone: it reads
 no game phase or identity, and no semantic mission service exists.
 
 A run is launched through [the maintained supervisor](campaign-supervision.md),
@@ -30,7 +30,7 @@ Its manifest binds the exact clean source commit and SHA256 of eight required in
 other than `delivered-knowledge.json` are each at most 1 MiB. Create the knowledge file in the
 [export step](#freeze-delivered-knowledge), including for empty knowledge, alongside the
 frozen same-lineage `player-source-index/2` (`source-index.json`) and starting
-`player-working-state/1` (`working-state.json`, empty when starting fresh).
+`player-working-state/2` (`working-state.json`, empty when starting fresh).
 It also freezes native executable/adapter bytes, bounded initial target files,
 shared-lock path, explicit `player-journal/2` store (`player_store`), player host argv, effort,
 loopback port, the per-operation `operation_bounds`, the `recovery` rate breakers, the
@@ -38,9 +38,9 @@ loopback port, the per-operation `operation_bounds`, the `recovery` rate breaker
 (`key`, `config_sha256`, `parent_checkpoint_sha256`, `claim_id`), the `authorization` reference
 (`id`, `policy_sha256`) to the [spend envelope](#spend-authorization), the optional
 `experiment_overlay` and the operator-only [`labels`](#operator-labels) (`world` and `lineage`).
-The immutable `lineage-config/1` that the lineage key selects holds the settings that outlive one
+The immutable `lineage-config/2` that the lineage key selects holds the settings that outlive one
 package: whether [newer knowledge versions reach a running actor](#live-knowledge-updates)
-(`live_knowledge_updates`), the `reflection` value, the optional `curator` runner binding with its
+(`live_knowledge_updates`), the optional `curator` runner binding with its
 `drain_seconds`, the `persistence` mode, and the same `storage`, `recovery` and `finish_up` values the
 package repeats. Source/directory mismatch refuses before launch.
 The [player ports contract](../contracts/player-ports.md#player-journal)
@@ -52,15 +52,15 @@ and normal input configuration. The target receives only the permitted environme
 and inherited mechanical descriptors, not provider credentials.
 The custodian creates `.runtime/logs/` before launch for the prepared wrapper's log.
 
-`route.json` uses current `player-host/15` with text/image input and explicit
+`route.json` uses current `player-host/16` with text/image input and explicit
 provider/effort/price metadata and image peak and block, chosen against the
 provider's image limit (background LLM recall is retired). Set `endpoint_costs` for
 the player as specified by the [route envelope](../contracts/player-host.md#route-envelope). Set
 `context_cut` to `null` or the closed object with
 `high_mark`, `low_mark` and `min_free` described in the [host procedure](player-host.md).
 The route carries no spend limit and no provider key: the supervisor's broker supplies scoped
-loopback capability URLs, and the route's `reflection` value must equal the frozen lineage
-configuration's ([Spend envelope](#spend-limit)). Freeze the
+loopback capability URLs ([Spend envelope](#spend-limit)).
+Freeze the
 [selected route](player-host.md) for ordinary runs. Diagnostic or qualification
 packages may freeze another conforming route and name it in their record.
 `mcp-template.json` must equal the current generated profile with `@ACTOR_CONFIG@`.
@@ -121,7 +121,7 @@ successor binding), and `authorization.policy_sha256` is the `policy_sha256` of 
 
 ```json
 {
-  "schema": "campaign-run/17",
+  "schema": "campaign-run/18",
   "session": "NEW_32_LOWERCASE_HEX_ID",
   "source_commit": "EXACT_40_HEX_CLEAN_HEAD",
   "labels": {"world": "WORLD_LABEL", "lineage": "LINEAGE_LABEL"},
@@ -189,15 +189,15 @@ and blinds all raw world and lineage labels before drawing units. `--empty --pac
 coverage and takes the same selection options. Then run
 `python -m tools.source_index --package DIR [--world WORLD --lineage LINEAGE] [--extra-run PRIOR_RUN ...] [--prior-working-state FILE]`
 to freeze `source-index.json` (`player-source-index/2`). The command also writes
-`working-state.json`: an empty `player-working-state/1` when `--prior-working-state` is
+`working-state.json`: an empty `player-working-state/2` when `--prior-working-state` is
 omitted (a fresh lineage, or a parent checkpoint whose `board_commit` is null), or a bare
-`player-working-state/1` JSON file passed through `--prior-working-state` when the parent
+`player-working-state/2` JSON file passed through `--prior-working-state` when the parent
 checkpoint's `board_commit` is non-null. Verify `.runtime/lineages/KEY/board-commits/<board_commit>.json`
 with `tools.player_working_state.read_board_commit(path, session=envelope['session'], tip={'ordinal': envelope['ordinal'], 'commit_sha256': board_commit, 'state_sha256': envelope['state_sha256']})`
 (the same binding the custodian uses, including when closeout carried an earlier session's commit
-forward) and serialize the returned bare Board dict with `serialize_working_state(...)` (or pass
+forward) and serialize the returned bare working state dict with `serialize_working_state(...)` (or pass
 the originating actor-local `working-state-final.json` whose SHA-256 equals `state_sha256`; do not
-pass the commit envelope itself, which fails bare-Board validation; see [Resume](#clean-stop-resume)).
+pass the commit envelope itself, which fails bare working-state validation; see [Resume](#clean-stop-resume)).
 Current live ancestor
 discovery accepts current packages only. Freeze all hashes in `files` and
 `private_files`. Preflight verifies private selection against `labels.world`,
@@ -217,7 +217,7 @@ for shared facts and article units.
 
 ### Live knowledge updates
 
-`live_knowledge_updates` is a required Boolean in the frozen `lineage-config/1`, and an
+`live_knowledge_updates` is a required Boolean in the frozen `lineage-config/2`, and an
 `experiment_overlay` must repeat the same value. With `false`, every
 actor plays the frozen version for the whole lineage session. With `true`, on each poll the
 driver adopts the highest newer version the
@@ -227,11 +227,11 @@ fit within context capacity (suppressing empty updates and refusing oversized on
 context capacity), and any successor starts from the driver's latest adopted version. The
 [host contract](../contracts/player-host.md#a-newer-version-during-play) specifies
 adoption, verification and the message the player receives.
-Live delivery also sends the runner's verified coverage to the actor. On `player-host/15`
+Live delivery also sends the runner's verified coverage to the actor. On `player-host/16`
 with context cuts enabled, the host prefers curator-covered turns at `high_mark` /
 `image_peak` and activates a bounded deterministic uncovered-cut fallback above the
 derived Tier-2 pressure ceiling or on strict hard-fit rescue without advancing
-`covered_through_operation_id` (preserving the Strategic Board, `recent_intents`, omitted
+`covered_through_operation_id` (preserving the plan, `recent_intents`, omitted
 `source_ids` and unchanged disk WAL ingestion;
 [host contract](../contracts/player-host.md#coverage-gated-context-cut)). Play
 continues through ordinary image eviction and handoff while coverage is unavailable or
@@ -259,9 +259,7 @@ approved envelope against the frozen package before paid play.
 The host contract defines [spend accounting and stops](../contracts/player-host.md#spend). The
 provider may bill attempts with unknown charges. The driver sums the cost records the hosts return
 and reports unreported attempts separately; read the counted figures from the receipt's `spend`
-block ([Start and close](#start-and-close)). Freeze matching `reflection` values in the lineage
-configuration and the route, null when disabled; the reflection lane draws on the same envelope
-and has no sub-cap ([host reflection](../contracts/player-host.md#reflection)).
+block ([Start and close](#start-and-close)).
 
 The credit limit the owner sets on the provider key is the hard cap, and the code
 cannot read it. The [operator permissions](../operator-permissions.md#finite-gameplay-budget-delegation)
@@ -295,7 +293,7 @@ spectator use these values to describe the run; the lineage key is the hash of t
 
 Strings are printable ASCII only (space through `~`), with no control or non-ASCII
 characters, and neither label is null. A missing field, extra field or out-of-bound value refuses the
-package before effects, like the rest of the manifest. Preflight accepts only `campaign-run/17`.
+package before effects, like the rest of the manifest. Preflight accepts only `campaign-run/18`.
 Study arm, start code and scenario live in the optional [experiment overlay](#experiment-overlay).
 
 The required top-level `context` object (`{}` by default) declares 0 to 8 **run-wide
@@ -314,7 +312,7 @@ player-visible input is determining the
 Freeze `experiment_overlay` as null for ordinary play. A study can bind
 `experiment-overlay/2` with `plan_id`, `arm`, `start`, `scenario`, `lineage_key`,
 `live_knowledge_updates`, `withholding` and `stop`. The lineage key and the knowledge-update
-value must match the manifest and the frozen `lineage-config/1`. An optional withholding
+value must match the manifest and the frozen `lineage-config/2`. An optional withholding
 value pins the SHA-256 of the draw in the private units record and rules out live
 knowledge updates; any package whose `private/units.json` holds a study draw
 (`knowledge-units/2` or `draw_sha256`) must bind `experiment_overlay` with `withholding`
@@ -375,22 +373,22 @@ before starting native. The driver writes its close-out to `driver.json`.
 Both the driver and the custodian receipt carry the exact package references.
 The custodian writes `ready.json` after starting
 its service. The driver creates exclusive per-actor inputs/host traces and
-operator-only resource notes. `frozen.json` is `player-host-inputs/7`.
+operator-only resource notes. `frozen.json` is `player-host-inputs/8`.
 With [live knowledge updates](#live-knowledge-updates) each actor directory also
 holds `knowledge-updates.jsonl` and the adopted versions under `knowledge/`.
 The driver passes the frozen `working-state.json` through `--working-state` and
 reserves actor `working-state-final.json` through `--working-state-out`. At handoff
 it checks the sealed actor/session, handoff ID, context ID, context digest, final
-Board validity and digest, and equality of the Board situation and sealed context
+plan validity and digest, and equality of the plan situation and sealed context
 summary. Apply the same checks to an interrupted seal collected by
-`computer_result`. The successor gets those exact Board bytes, evaluated against
+`computer_result`. The successor gets those exact plan bytes, evaluated against
 its adopted knowledge, alongside the unchanged mission. The context stays with
 custody and audit. Verify host/MCP quiescence and persist `driver-receipt.json`
 before launching the successor. Receipt persistence failure marks the run
 incomplete and blocks succession.
 
 A verified direct finish likewise requires exact actor-local `working-state-final.json`
-bytes matching the terminal digest. The player host writes Board commit envelopes under
+bytes matching the terminal digest. The player host writes plan commit envelopes under
 `working-state-commits/v<ordinal>.json`; the driver verifies them and records the latest
 `board_tip` (`ordinal`, `commit_sha256`, `state_sha256`) in `driver.json`. On clean closeout,
 `checkpoint_board` copies the verified commit envelope to
@@ -420,7 +418,7 @@ for or adopts unrelated processes. Normal native exit zero is sampled before
 forced cleanup. Save-to-menu, player save/success claims, native exit and absence
 are separate evidence.
 
-`receipt.json` (`campaign-receipt/10`) reports the outcome, custody (driver quiescence, native
+`receipt.json` (`campaign-receipt/11`) reports the outcome, custody (driver quiescence, native
 absence, input revocation, normal native exit), the `driver_ref`, `store_seal` and
 `save_evidence_ref` bindings, whether Pause was requested, and the run's spend. Its `spend`
 block is closed:
@@ -439,12 +437,12 @@ A direct finish yields `player_task_complete_unassessed`,
 `player_cannot_continue_unassessed` or
 `player_external_stop_complete_unassessed`. After a native-channel EOF fence,
 the driver requires a verified signal-free native exit with code 0 to record
-any of these outcomes and seal the admission's final Board. An earlier non-cleanup permanent
+any of these outcomes and seal the admission's final plan. An earlier non-cleanup permanent
 fence remains `interrupted` through adapter closure.
 Generic stop control can succeed without a normal native exit. Apply any separately
 frozen game-persistence or exit criterion to its own evidence lane, using
 [the settlement contract](../contracts/player-host.md#settlement-and-handoff).
-The separately persisted `driver.json` summary (`player-driver/10`, bound by `receipt.json`'s
+The separately persisted `driver.json` summary (`player-driver/11`, bound by `receipt.json`'s
 `driver_ref`) is a bounded root summary
 (`session`, `outcome`, `finish_up`, `actor_count`, `last_actor`, `actor_index_sha256`,
 `board_tip`, `operation_tail`, `settled_through`, `terminal_unacknowledged_input`).
@@ -505,12 +503,12 @@ unknown entry records native-channel EOF, none is partial, and native exited wit
 code 0 and no signals. The lock-captured save manifest must be bound to the sealed custodian
 receipt (`save_evidence_ref`).
 
-A lineage's `lineage-head/2` is created with its `lineage-config/1` and moves only by closeout
+A lineage's `lineage-head/3` is created with its `lineage-config/2` and moves only by closeout
 (see [lineage checkpoints](migration.md#lineage-checkpoints)); there is no conversion of a
 retained predecessor. After a claimed run closes cleanly, the supervisor advances
 the head (`advance_on_closeout`); if that advancement was deferred, run
 `campaign_resume advance` (below). Advancement verifies the retained closeout records
-(terminal, receipt, driver record, save manifest and final Board commit) and preserves native
+(terminal, receipt, driver record, save manifest and final plan commit) and preserves native
 saves without touching them; before native launch of the successor, the custodian
 (`tools/campaign_run.py`) verifies the live userdir save inventory against
 `expected-save-manifest.jsonl` and the parent checkpoint's `save_manifest_sha256`, and verifies
@@ -522,12 +520,12 @@ lineage configuration's `persistence` object has no further live effect.
 The lineage key is the first 32 hex characters of SHA-256 over canonical JSON
 `[world, lineage]`. Print it with
 `python -m tools.lineage_head key --world WORLD --lineage LINEAGE`.
-Under `.runtime/lineages/KEY/`, `config.json` is the immutable `lineage-config/1`, `head.json` is the
-active `lineage-head/2` and `lineage.lock` serializes changes. The head holds the configuration digest, the
+Under `.runtime/lineages/KEY/`, `config.json` is the immutable `lineage-config/2`, `head.json` is the
+active `lineage-head/3` and `lineage.lock` serializes changes. The head holds the configuration digest, the
 latest `checkpoint` and its digest (null until the first clean closeout), and at most one launch
 `claim`. A checkpoint pins the clean `session`, its parent checkpoint digest, the closeout (terminal)
-digest, the save-manifest digest, and the Board commit, knowledge commit, notes tip and source
-catalog tip where present. Board commits are kept under `board-commits/`. A launch claim binds one
+digest, the save-manifest digest, and the plan commit, knowledge commit, notes tip and source
+catalog tip where present. Plan commits are kept under `board-commits/`. A launch claim binds one
 successor session, claim ID and manifest digest and is in state `starting`, `active` or
 `paused_terminal`. A `starting` claim is written before the supervisor publishes `watch-start.json`
 and becomes `active` once it is published (a two-phase launch). `paused_terminal` is written by
@@ -557,13 +555,13 @@ wins; terminal or Pause evidence refuses it). Launch claims follow three distinc
    `expected-save-manifest.jsonl` (frozen in `initial_files`). If the parent checkpoint's
    `board_commit` is non-null, verify `.runtime/lineages/KEY/board-commits/<board_commit>.json`
    using `read_board_commit(path, session=envelope['session'], tip={'ordinal': envelope['ordinal'], 'commit_sha256': board_commit, 'state_sha256': envelope['state_sha256']})`
-   (matching the custodian's binding even when closeout carried a prior session's Board forward
-   and the immediate predecessor had `board_tip: null`), write its bare Board via
+   (matching the custodian's binding even when closeout carried a prior session's plan forward
+   and the immediate predecessor had `board_tip: null`), write its bare working state via
    `serialize_working_state(...)` (passing the commit envelope itself fails validation), and
-   pass that bare Board file to `tools.source_index --prior-working-state`; if `board_commit`
-   is null, omit `--prior-working-state` so an empty `player-working-state/1` is written.
+   pass that bare working state file to `tools.source_index --prior-working-state`; if `board_commit`
+   is null, omit `--prior-working-state` so an empty `player-working-state/2` is written.
 2. `tools/campaign_package.freeze_manifest` writes `manifest.json` (generating its own fresh
-   `lineage.claim_id`) and `lineage-config/1` without acquiring a launch claim; multiple candidate
+   `lineage.claim_id`) and `lineage-config/2` without acquiring a launch claim; multiple candidate
    packages may be prepared against the same parent checkpoint.
 3. The supervisor (`tools/campaign_supervision.py`) acquires the exclusive two-phase launch claim
    (`starting` before `watch-start.json` is published, then `active`) at launch under the shared
@@ -581,7 +579,7 @@ cost of an inventory recheck and one package-bound launch claim per checkpoint.
 | --- | --- |
 | `python -m tools.campaign_resume abandon --package SUCCESSOR` | Release an active claim after a verified `failed_pre_actor` terminal. Refuses a different terminal outcome or evidence that contradicts zero-actor close-out. |
 | `python -m tools.campaign_resume recover --package PACKAGE` | Clear a stranded `starting` claim or an `active` claim when no terminal sidecar exists (or a matching `cancelled_starting`/`failed_pre_actor` terminal already exists). Refuses while the shared game lock or `supervisor-live.lock` is held, while the loopback gateway or published viewer port is listening, and — on `starting` or an unpublished terminal — if `pause-requested.json`, `session.sqlite3`, `receipt.json`, or any non-directory `actors` path or nonempty `actors/` directory (actor directories, stray files, or symlinks) exists (`native-process.json` alone does not block recovery). |
-| `python -m tools.campaign_resume advance --run RUN` | Complete deferred checkpoint advancement after a verified `completed` or `orderly_stop` terminal. Refuses while the supervisor holds `supervisor-live.lock`, or if terminal, receipt, driver or Board evidence fails verification. Repeating the command for the current checkpoint while no successor claim exists returns `already_advanced`. |
+| `python -m tools.campaign_resume advance --run RUN` | Complete deferred checkpoint advancement after a verified `completed` or `orderly_stop` terminal. Refuses while the supervisor holds `supervisor-live.lock`, or if terminal, receipt, driver or plan evidence fails verification. Repeating the command for the current checkpoint while no successor claim exists returns `already_advanced`. |
 
 All three commands refuse while the shared game lock is held. The supervisor holds
 `supervisor-live.lock` for its full run lifetime. The lock file may remain after
@@ -594,7 +592,7 @@ explicit `--curator-runner` file is optional and must match the frozen
 
 ### Spend authorization
 
-Create the SQLite WAL envelope (`spend-authorization/2`) before freezing a package that names it. The
+Create the SQLite WAL envelope (`spend-authorization/3`) before freezing a package that names it. The
 envelope lives under `.runtime/spend-authorizations/AUTHORIZATION/ledger.sqlite3`:
 
 ```sh
@@ -603,7 +601,7 @@ python -m tools.spend_authorization create AUTHORIZATION --lineage-key LINEAGE_K
 ```
 
 One rolling envelope (`limit_usd`, `finish_reserve_usd`, `expires_at`) serves the foreground
-player, reflection, live curator and hygiene, and Sleep with no per-admission slices and no
+player, live curator and hygiene, and Sleep with no per-admission slices and no
 background sub-caps. The supervisor resolves the provider credential from the environment or
 the mapped keychain item and hands it only to its own loopback broker (`tools/spend_broker.py`),
 which injects it on each upstream request; hosts receive only scoped capability URLs. Every upstream request takes a transient hold first and settles best-effort (exact provider
@@ -614,7 +612,7 @@ reserve intact, and only the finishing foreground may draw it. Wire dollars are 
 text and arithmetic is exact. `status`, `revoke` and `recover` inspect, stop and reconcile an
 envelope.
 
-Construct the unstarted `campaign-run/17` package with explicit world and lineage labels. The
+Construct the unstarted `campaign-run/18` package with explicit world and lineage labels. The
 package's `authorization` reference pins the envelope ID and its `policy_sha256`; the supervisor
 refuses a launch whose envelope is revoked, expired or bound to another lineage key or policy
 digest. The envelope's `expires_at` is also a finish-up trigger: within `finish_up.grace_seconds` of

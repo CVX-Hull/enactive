@@ -264,11 +264,10 @@ def supervise_while(observe, run: Path, ports: list[int], **options) -> dict:
 
 
 class Player:
-    """The deciding player's script: move and hand off, then hold for the spectator checks, then Quit."""
+    """The deciding player's script: move, record its plan, hand off, then hold for the spectator checks, then Quit."""
 
-    BOARD = dict(mode='edit', base_version=0, base_revs=[], ops=[dict(
-        op='add', temp='t1', title='Survey the fixture window', parent=None, join=None, status='in_progress',
-        band='committed', group=None, after=[], blocker=None, refs=[])])
+    PLAN = dict(intent='Record the survey plan before handing off', situation='Moved once in the fixture window.',
+                items=[dict(text='Survey the fixture window', status='active')])
 
     def __init__(self):
         self.release = threading.Event()
@@ -284,11 +283,12 @@ class Player:
                 [('computer_observe', {'intent': 'Look at the fixture window'})],
                 [('computer_input', {'actions': [dict(type='key', key='j', modifiers=[])], 'intent': 'Move once'})],
                 [('computer_observe', {'intent': 'See the effect of the move'})],
-                [('player_handoff', {'summary': 'Moved once in the fixture window.', 'board': self.BOARD,
+                [('update_plan', self.PLAN)],
+                [('player_handoff', {'summary': 'Moved once in the fixture window.',
                                      'intent': 'Hand off with the survey plan'})],
             ][turn]
         if self.quit_sent:
-            return [('player_finish', {'summary': 'Saved and quit the fixture.', 'board': dict(mode='confirm', base_version=1),
+            return [('player_finish', {'summary': 'Saved and quit the fixture.',
                                        'intent': 'Finish after the game saved and quit', 'disposition': 'task_complete',
                                        'report': 'Moved once, then saved and quit.', 'source_ids': [], 'control_id': None})]
         if turn > 0 and self.release.wait(2):
@@ -337,8 +337,9 @@ const [S, url, userDataDir] = [require(process.argv[1]), process.argv[2], proces
     await page.click('#sheetcancel');
     await S.until(page, () => document.getElementById('sheet').hidden);
     await page.$eval('#working-state-dock > details', n => { n.open = true; });
-    await S.visible(page, '[data-board-sha]');
-    result.board = await S.text(page, '[data-board-progression]');
+    await S.visible(page, '[data-plan-sha]');
+    result.plan = await S.text(page, '[data-plan-progression]');
+    result.dock = await S.text(page, '#working-state-dock');
     await S.go(page, '#memory', '#delivery-diff[data-kind="opening_briefing"]');
     result.memory = await S.text(page, '#delivery-diff');
     await S.go(page, '#curator', '#cur-sleep');
@@ -409,7 +410,8 @@ def test_live_path_dress_rehearsal_end_to_end(tmp_path, monkeypatch):
     if seen is not None:
         assert seen['problems'] == [] and seen['frame'] == [960, 640, False]
         assert 'Pause permanently ends this run' in seen['sheet']
-        assert 'v0' in seen['board'] and 'v1' in seen['board']
+        assert 'r0' in seen['plan'] and 'r1' in seen['plan'], seen['plan']
+        assert not re.search(r'\b(?:undefined|NaN|null)\b|reflection|Board', seen['dock']), seen['dock']
         assert 'Opening briefing' in seen['memory'] and 'delivered' in seen['memory'].lower(), seen['memory']
         assert 'undefined' not in seen['memory']
         assert re.search(r'\$0\.0\d*[1-9]', seen['spend']), seen['spend']
@@ -420,7 +422,8 @@ def test_live_path_dress_rehearsal_end_to_end(tmp_path, monkeypatch):
     assert bound == terminal and receipt['outcome'] == 'completed' and Decimal(receipt['spend']['reported_usd']) > 0
     driver = json.loads((run / 'driver.json').read_bytes())
     assert driver['terminal_unacknowledged_input']['reason'].startswith('Native')
-    assert driver['actor_count'] == 2 and driver['board_tip']['ordinal'] == 2  # the handoff edit, then the finish
+    # The plan update, the handoff that carries its summary, then the finish.
+    assert driver['actor_count'] == 2 and driver['board_tip']['ordinal'] == 3
     assert (tmp_path / '.runtime/user/save/fixture.sav').read_text() == 'j\nq\n'
     assert not supervisor_live(run) and not (run / 'private/sleep-broker-url').exists()
     assert all(process.poll() is not None and not group_alive(process.pid) for process in launched.values())
@@ -445,7 +448,7 @@ def test_macos_seatbelt_curator_dress_rehearsal(tmp_path, monkeypatch):
             [('computer_input', {'actions': [dict(type='key', key='j', modifiers=[])], 'intent': 'Move once'})],
             [('computer_observe', {'intent': 'See the effect of the move'})],
             [('computer_input', {'actions': [dict(type='key', key='q', modifiers=[])], 'intent': 'Save and quit'})],
-            [('player_finish', {'summary': 'Saved and quit the fixture.', 'board': Player.BOARD,
+            [('player_finish', {'summary': 'Saved and quit the fixture.',
                                 'intent': 'Finish after the game saved and quit', 'disposition': 'task_complete',
                                 'report': 'Moved once, then saved and quit.', 'source_ids': [], 'control_id': None})],
         ][turn]
@@ -545,7 +548,7 @@ def test_macos_seatbelt_and_compiled_sdl_dress_rehearsal(tmp_path, monkeypatch):
             [('computer_input', {'actions': [dict(type='key', key='RIGHT', modifiers=[])], 'intent': 'Send RIGHT'})],
             [('computer_observe', {'intent': 'Observe updated SDL frame'})],
             [('computer_input', {'actions': [dict(type='key', key='ESC', modifiers=[])], 'intent': 'Exit SDL fixture'})],
-            [('player_finish', {'summary': 'Exited the SDL fixture cleanly.', 'board': Player.BOARD,
+            [('player_finish', {'summary': 'Exited the SDL fixture cleanly.',
                                 'intent': 'Finish after normal SDL exit', 'disposition': 'task_complete',
                                 'report': 'Observed SDL frame, pressed RIGHT, exited via ESC.',
                                 'source_ids': [], 'control_id': None})],

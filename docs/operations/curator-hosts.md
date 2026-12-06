@@ -107,7 +107,7 @@ Node tests: `cd tools/curator_host && npm test`.
   endpoint, and it holds no key.
 - An interleaved hygiene pass clamps its request output limit to
   `min(host.max_output_tokens, 8,192)`. It sets no dollar cap: its spend is drawn from the shared
-  rolling `spend-authorization/2` envelope, which the broker holds and settles. Configurable
+  rolling `spend-authorization/3` envelope, which the broker holds and settles. Configurable
   `hygiene` fields in `curator-runner-config/4` are `enabled`, `min_windows: 3`,
   `max_unexamined_steps: 25`, `max_requests: 8`, `wall_seconds: 150` (`120 s` host wall) and
   `max_consecutive_failures: 2`, the defaults of `HygieneSettings` in `harness/curator/runner.py`.
@@ -196,7 +196,7 @@ the `default` price file's highest tier reachable by the request's prompt-token 
 `$1 / $5 / $0.05 / $1.25` per MTok below `272,000` tokens, and `$2 / $7.50 / $0.10 / $2.50` per
 MTok at or above `272,000` tokens), and missing-cost fallback estimates from the response's actual token usage at the tier matching
 its prompt tokens; when usage itself is absent, the broker records a zero-dollar `missing_usage`
-row (`spend-authorization/2`), leaving the actual charge unknown rather than estimating from the
+row (`spend-authorization/3`), leaving the actual charge unknown rather than estimating from the
 worst reachable tier. Reported actual fees remain
 authoritative; old receipts are not repriced. The [#1047 `flex` probe](../acceptance/2026-11-27-flex-tier-probe-1047.md)
 confirmed on 27 November 2026 that pinned `openai/flex` with `service_tier: "flex"` applies `flex`
@@ -381,7 +381,7 @@ admission-list Sleep runner (`--runs RUN [RUN ...] --out OUT`) are gone; live in
   `sleep-summary.json` in the lineage Sleep directory).
 - A model-backed attempt needs `--broker-url` and `--model`. The model call goes through
   the supervisor's loopback spend broker, which charges the shared
-  `spend-authorization/2` envelope under `lane: "sleep"`. The Sleep worker holds no
+  `spend-authorization/3` envelope under `lane: "sleep"`. The Sleep worker holds no
   provider key and no game or lineage lock while the model runs. Broker revocation or
   refusal ends the segment terminally without retrying.
 - `--candidate-notes FILE` gates and publishes a prepared `operational-notes/2` candidate
@@ -398,7 +398,7 @@ after the call returns, reported tokens are booked into cumulative Sleep usage a
 attempts, retries and rejections even on overshoot, and publication is rejected
 (`rsi_tax_exceeded`) if cumulative Sleep tokens exceed that budget. Each publication is the six-field
 `operational-notes-head/1` compare-and-swap; it never mutates the claimed parent checkpoint
-in `lineage-head/2`. A worker that returns after close-out, a successor launch or Pause is
+in `lineage-head/3`. A worker that returns after close-out, a successor launch or Pause is
 refused by that compare-and-swap.
 
 The command prints the disposition (`published`, `abstained`, `rejected` or `failed`) with
@@ -428,6 +428,6 @@ suppression, deterministic paired probes (including Wave 6 step-153), bounded re
 ledgers, and loopback `lane: "sleep"` spend settlement at `$0`.
 `tests/test_curator_host.py`, `tests/test_curator_runner.py`, and
 `tests/test_live_path_dress_rehearsal.py` cover the real Node host, broker, gate, live
-interleaved `hygiene`, Seatbelt sandbox, planned tail drain, and `sleep-consolidation/2` → `spectator-view/9`
+interleaved `hygiene`, Seatbelt sandbox, planned tail drain, and `sleep-consolidation/2` → `spectator-view/10`
 projection using loopback fixtures and no real credentials. Native host unit tests run
 with `npm test` in `tools/curator_host`. No paid run or store-size measurement is implied.

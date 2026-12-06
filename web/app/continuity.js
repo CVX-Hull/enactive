@@ -1,11 +1,11 @@
 // What the story feed says about the player's continuity: actors and handoffs, context cuts and coverage waits, memory
-// deliveries, the Strategic Board and its reads. Pure functions over the feed, the summary and the handoffs; shared by
+// deliveries, the working plan and its reads. Pure functions over the feed, the summary and the handoffs; shared by
 // Watch, the Step Inspector, Memory and Diagnostics so that each names a thing the same way.
 import {label, actorNumber, plural} from './ui.js';
 
 export const TOOL_LABELS = {computer_input: 'input', computer_observe: 'observe', computer_result: 'collect result',
   player_knowledge_query: 'knowledge query', player_knowledge_read: 'knowledge read', player_source: 'source re-read',
-  player_hint: 'hint', player_handoff: 'handoff', player_finish: 'finish'};
+  player_hint: 'hint', player_handoff: 'handoff', player_finish: 'finish', update_plan: 'plan update'};
 export const toolLabel = tool => TOOL_LABELS[tool] || label(tool || 'recorded step');
 export const isKnowledgeTool = tool => tool === 'player_knowledge_query' || tool === 'player_knowledge_read';
 export const isReadTool = tool => isKnowledgeTool(tool) || tool === 'player_source';
@@ -45,11 +45,11 @@ export function actorNumbers(feed, handoffs = []) {
 const before = (e, seq) => e.seq === null || e.seq === undefined || seq === null || e.seq <= seq;
 
 export function hasWorkingState(summary) {
-  return !!summary?.working_state || summary?.host_telemetry?.telemetry_version === 15;
+  return !!summary?.working_state;
 }
 
 /** Latest recorded commit up to the selected step or story entry; a frame's `wall` also excludes a commit recorded after
- *  that frame, the same rule the Board reader applies to its snapshots, so the dock and the reader never disagree. */
+ *  that frame, the same rule the plan reader applies to its snapshots, so the dock and the reader never disagree. */
 export function workingStateAt(seq, feed, summary, order = null, wall = null) {
   let state = summary?.working_state?.initial ?? null;
   let change = null;
@@ -63,27 +63,46 @@ export function workingStateAt(seq, feed, summary, order = null, wall = null) {
   return {state, change};
 }
 
+/** A plan's lifecycle metadata (`revision` and, when recorded, its item counts) or a commit mark (`revision` only). */
 export function workingStateText(state) {
-  return state ? [`version ${state.version}`, state.active_count == null ? null : `${state.active_count} active`,
-    state.cut_count == null ? null : plural(state.cut_count, 'cut'),
-    state.tombstone_count == null ? null : plural(state.tombstone_count, 'tombstone')].filter(Boolean).join(' · ') : 'No state recorded';
+  if (!state) return 'No state recorded';
+  const parts = [`revision ${state.revision}`];
+  if (state.item_count != null) {
+    parts.push(plural(state.item_count, 'item'));
+    if (state.item_count) parts.push(`${state.active_count} active · ${state.parked_count} parked`);
+  }
+  if (state.recent_closed_count) parts.push(`${state.recent_closed_count} recently closed`);
+  if (state.cut_count != null) parts.push(plural(state.cut_count, 'cut'));
+  return parts.join(' · ');
 }
 
-export const changedNodesText = entry => entry.changed_nodes == null ? null : `${plural(entry.changed_nodes, 'node')} changed`;
-
-export function reflectionsText(board) {
-  const outcomes = Object.entries(board?.reflections || {});
-  return outcomes.length ? outcomes.map(([outcome, count]) => `${count} ${label(outcome)}`).join(' · ') : 'No outcomes recorded';
+/** A snapshot's items and cuts, as the plan reader states them. */
+export function planCountsText(plan) {
+  const active = plan.items.filter(item => item.status === 'active').length;
+  return [`revision ${plan.revision}`, plural(plan.items.length, 'item'),
+    plan.items.length ? `${active} active · ${plan.items.length - active} parked` : null,
+    plan.recent_closed.length ? `${plan.recent_closed.length} recently closed` : null,
+    plural(plan.cut_count, 'cut')].filter(Boolean).join(' · ');
 }
+
+export const COMMIT_CAUSES = {update_plan: 'plan update', cut: 'cut', handoff: 'handoff', finish: 'finish'};
+export const commitCauseText = cause => COMMIT_CAUSES[cause] || label(cause || 'commit');
+
+/** The run's commits by cause, in the host's order; causes never recorded are left out. */
+export function commitCausesText(summary) {
+  const counts = summary?.commits_by_cause || {};
+  const parts = Object.keys(COMMIT_CAUSES).filter(cause => counts[cause]).map(cause => `${counts[cause]} ${commitCauseText(cause)}`);
+  return parts.length ? parts.join(' · ') : 'No commits recorded';
+}
+
+export const noticeKindsText = kinds => (kinds || []).map(kind => kind.replaceAll('-', ' ')).join(', ');
 
 export function workingStateLabel(entry) {
   return ({
-    'working-state-commit': `Board commit · ${label(entry.cause)}`,
-    'working-state-reflection': `Reflection · ${label(entry.outcome)}`,
-    'working-state-reflection-diagnostic': 'Reflection rejection',
-    'tail-notice': 'Board in tail notice',
-    'handoff': 'Board sealed at handoff',
-    'player-finish': 'Board sealed at finish',
+    'working-state-commit': `Plan commit · ${commitCauseText(entry.cause)}`,
+    'tail-notice': 'Plan notice',
+    'handoff': 'Plan sealed at handoff',
+    'player-finish': 'Plan sealed at finish',
   })[entry.event] || 'Working state';
 }
 

@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from harness.contracts import SPECTATOR_VIEW
 from harness.evaluation.core.pipeline import evaluate
 from harness.evaluation.core.sources import MANIFEST_SCHEMA
 from harness.trace.sidecar import INDEX_SCHEMA, SCHEMA
@@ -25,7 +26,7 @@ from tools.curator_host.runtime import telemetry
 
 SESSION = 'a' * 32
 ABSENT = 'e' * 32
-FRAME = 'spectator-view/9'
+FRAME = SPECTATOR_VIEW
 ROUTES = ['/api/view/archive/containers', '/api/view/archive/episodes']
 
 

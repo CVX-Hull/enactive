@@ -38,14 +38,13 @@ from tests.test_computer_channel import native_receipt
 from tests.test_computer_runtime import Process
 from tests.test_evaluation_core import CLAIM, F, FakeBinding, Run, iso, key, png_bytes
 from tests.test_viewer_api import (SESSION, article_record, bind_opening_delivery, bind_receipt, commit_record,
-                                   delivered_document, draft_manifest, fact_record, host_summary, published,
-                                   sleep_receipt, write_draft)
+                                   delivered_document, draft_manifest, fact_record, host_summary, plan_bytes, plan_item,
+                                   published, sleep_receipt, write_draft)
 from tools.campaign_resume import atomic_sidecar
 from tools.campaign_supervision import PauseArbiter, _fence, _terminal, free_loopback_port
 from tools.campaign_watch import gateway
 from tools.curator_host.sleep import Sleep
 from tools.lineage_head import Lineage, lineage_key
-from tools.player_working_state import empty_working_state, serialize_working_state
 
 ROOT = Path(__file__).resolve().parents[3]
 SOURCE = 'f' * 40
@@ -207,21 +206,24 @@ class LiveRun:
         self.emit('host-start', schema=PLAYER_HOST, telemetry_version=int(PLAYER_HOST.split('/')[-1]),
                   actor_id=ACTOR, session=SESSION)
         atomic_sidecar(self.trace.parent / 'actor.json', dict(schema='player-adapter/2', actor_id=ACTOR))
-        active = serialize_working_state(dict(empty_working_state(), situation='At the trailhead.'))
-        board = directory / 'working-state.json'
-        board.write_bytes(active)
-        (self.trace.parent / board.name).write_bytes(active)
-        atomic_sidecar(self.trace.parent / 'frozen.json', dict(schema=PLAYER_HOST_INPUTS, actor_id=ACTOR,
-                       session=SESSION, files={board.name: digest(board)}))
+        reach = plan_item(1, 'Reach the trailhead.')
+        active = plan_bytes(0, 'At the trailhead.', items=[reach])
+        plan = directory / 'working-state.json'
+        plan.write_bytes(active)
+        (self.trace.parent / plan.name).write_bytes(active)
         (self.trace.parent / 'context.txt').write_text('Fixture guide. Survey the trail.')
         (self.trace.parent / 'prompt.txt').write_text('Record a water source.')
         run_labels = labels('live')
         lineage = dict(CLAIM, key=lineage_key(run_labels['world'], run_labels['lineage']))
         self.manifest = dict(schema=CAMPAIGN_RUN, session=SESSION, source_commit=SOURCE,
                              labels=run_labels, context={}, lineage=lineage, spend_limit_usd='5.00',
-                             files={board.name: digest(board)})
+                             files={plan.name: digest(plan)})
         atomic_sidecar(directory / 'manifest.json', self.manifest)
         opening = opening_delivery(directory, SESSION)
+        delivery = directory / 'delivered-knowledge.json'
+        (self.trace.parent / delivery.name).write_bytes(delivery.read_bytes())
+        atomic_sidecar(self.trace.parent / 'frozen.json', dict(schema=PLAYER_HOST_INPUTS, actor_id=ACTOR,
+                       session=SESSION, files={plan.name: digest(plan), delivery.name: digest(delivery)}))
         latest = directory / 'curator-runner' / 'delivered' / 'v2.json'
         latest.parent.mkdir(parents=True)
         atomic_sidecar(latest, dict(opening, version='v2'))
@@ -229,17 +231,29 @@ class LiveRun:
                   kind='briefing', outcome='delivered', version='v1', receiving_player_request_id='request-1',
                   article_ids=['article-water'], fact_ids=['fact-water'])
         self.advance(2)
-        board_bytes = serialize_working_state(dict(empty_working_state(), version=1, situation='Water is east of the trail.'))
-        commit, event = commit_record(ACTOR, 1, board_bytes, request='request-2')
+        # The player replaces its plan with `update_plan`: the reached goal closes as done, the water goal becomes
+        # active on the delivered fact, and the ridge is parked behind an observable recheck condition.
+        items = [plan_item(2, 'Fill the canteen at the stream.', refs=[dict(kind='fact_id', id='fact-water')]),
+                 plan_item(3, 'Scout the ridge.', 'parked', recheck='The fog lifts.', stop='The ridge path is washed out.')]
+        updated = plan_bytes(1, 'Water is east of the trail.', items=items,
+                             recent_closed=[dict(id='p1', text='Reach the trailhead.', closed_as='done', cut_age=0)])
+        commit, event = commit_record(ACTOR, 1, updated, request='request-2', tool='call-plan')
         commits = directory / 'working-state-commits'
         commits.mkdir()
         (commits / 'v1.json').write_bytes(commit)
         self.emit('working-state-commit', **event)
+        cut = plan_bytes(2, 'Water is east of the trail.', items=items, cut_count=1,
+                         recent_closed=[dict(id='p1', text='Reach the trailhead.', closed_as='done', cut_age=1)])
+        commit, event = commit_record(ACTOR, 2, cut, cause='cut', parent=event['commit_sha256'])
+        (commits / 'v2.json').write_bytes(commit)
+        self.emit('working-state-commit', **event)
+        self.emit('context-cut', request_id='request-3', triggers=['high_mark'], outcome='cut', cut_result='target',
+                  removed_turns=1, tokens_before=2000, tokens_after=1000, knowledge_version='v2', uncovered_turns=0,
+                  working_state_revision=2, working_state_cut_count=1)
         self.emit('knowledge-delivery', delivered_knowledge_schema=DELIVERED_KNOWLEDGE,
                   kind='update', outcome='delivered', version='v2', previous_version='v1',
                   receiving_player_request_id='request-3', article_ids=['article-water'], fact_ids=['fact-water'])
-        self.emit('context-cut', request_id='request-3', triggers=['high_mark'], outcome='cut', cut_result='target',
-                  removed_turns=1, tokens_before=2000, tokens_after=1000, knowledge_version='v1', uncovered_turns=0)
+        self.emit('tail-notice', request_id='request-3', kinds=['parked-recheck'], tokens=40)
         self.advance(2)
 
     def emit(self, event_type, **fields):

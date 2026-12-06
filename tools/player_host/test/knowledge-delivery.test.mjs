@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { board, node } from './board-fixture.mjs';
+import { plan, item } from './plan-fixture.mjs';
 import assert from 'node:assert/strict';
 import { readdir, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -145,9 +145,8 @@ test('briefing orients the player to automatic delivery and all on-demand tools,
     assert.equal(data.leads.find(row => row.id === 'article-a').lead, injection);
     assert.match(text, /Live same-scope screen overrides memory\. Off-screen memory stays valid\. Descriptive memory never drops active goals\./);
     for (const word of ['changes_since', 'mid-segment', 'player_knowledge_query', 'player_knowledge_read', 'state_key',
-      'player_source', 'depiction_source_id', 'player_hint', 'Strategic Board']) assert.ok(data.capabilities.includes(word), word);
+      'player_source', 'depiction_source_id', 'player_hint', 'update_plan']) assert.ok(data.capabilities.includes(word), word);
   }
-  assert.equal(payloadOf(openingBriefing(value, {includeCapabilities:false})).capabilities, undefined);
 });
 
 test('coverage, tag, link and verified one-to-one fact restatement churn yield zero substantive delivery', () => {
@@ -250,7 +249,7 @@ test('overflow ranking walks weighted Unicode matches, citations and state-key d
   assert.ok(ranked.indexOf('article-a') < ranked.indexOf('routine-64'), 'state-key hop ranks the older article');
   assert.ok(ranked.indexOf('article-b') < ranked.indexOf('routine-64'), 'citation hop ranks the older article');
   assert.ok(!ranked.includes('fact-alone'));
-  const workingState = board([node(1,{title:'Éclairs'})]);
+  const workingState = plan([item(1,{text:'Éclairs'})]);
   for (const make of [openingBriefing, cutBriefing]) {
     const briefing = make(value, {workingState, reservedChars:2000});
     assert.ok(briefing.text.length + 2000 <= CUT_BRIEFING_CHARS);
@@ -272,7 +271,7 @@ test('the cut delta ceiling preserves the protected view and the entire map cens
     ...Array.from({length:40}, (_, n) => fact(`routine-${n}`, {tags:['mechanics'], seen:position(n + 5)})));
   contest(value, 'world-clock', 'bad-map');
   validateKnowledge(value);
-  const workingState = board([node(1,{title:'Check baseline',refs:[{kind:'state_key',id:'clock',track:'existence'},{kind:'fact_id',id:'fact-b'}]})]);
+  const workingState = plan([item(1,{text:'Check baseline',refs:[{kind:'state_key',id:'clock',track:'existence'},{kind:'fact_id',id:'fact-b'}]})]);
   const options = {workingState, recentReadIds:['fact-b'], recentIntents:['Check baseline']};
   const normal = payloadOf(cutBriefing(value, options));
   const briefing = cutBriefing(value, {...options, reservedChars:CUT_DELTA_CHARS});

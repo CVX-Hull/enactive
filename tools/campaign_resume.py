@@ -33,8 +33,9 @@ ROOT = Path(__file__).resolve().parents[1]
 SESSIONS = Path('.runtime/computer-sessions')
 FINGERPRINT = 'userdir-fingerprint.json'
 EXPECTED_FINGERPRINT = 'expected-userdir-fingerprint.json'
-WORKING_STATE_PROVENANCE = 'working-state-provenance.json'
-WORKING_STATE_PROVENANCE_SCHEMA = 'player-working-state-provenance/1'
+RETIRED_REFLECTION_FIELDS = frozenset({
+    'reflection_requests_used', 'reflection_reported_usd', 'reflection_unpriced_requests',
+})
 _FINGERPRINT_SCHEMA = 'userdir-fingerprint/1'
 _FINGERPRINT_FIELDS = {
     'schema', 'session', 'captured_wall', 'captured_under_lock', 'userdir_relpath',
@@ -45,7 +46,7 @@ ACTOR_INDEX = 'actors.jsonl'
 #: Custody facts every clean receipt reports as true.
 CLEAN_CUSTODY = ('deciding_hosts_quiescent', 'native_absence_verified', 'input_authority_revoked',
                  'normal_native_exit_zero')
-#: The closed `player-driver/10` record of a terminal input cut off by normal native exit.
+#: The closed `player-driver/11` record of a terminal input cut off by normal native exit.
 TERMINAL_INPUT_FIELDS = frozenset({'actor_id', 'op_seq', 'operation', 'kind', 'status', 'reason',
                                    'native_exit_zero'})
 
@@ -156,7 +157,11 @@ def _read_bounded_regular(path: Path, limit: int) -> bytes:
 
 def read_closeout_driver(directory: Path, receipt: dict, *, expected_outcome: str | None = None,
                          verify_save: bool = False) -> dict:
-    """Read the `player-driver/10` summary a clean receipt binds and verify its settled tail and sealed store."""
+    """Read the `player-driver/11` summary a clean receipt binds and verify its settled tail and sealed store."""
+    from harness.contracts import CAMPAIGN_RECEIPT
+
+    if receipt.get('schema') != CAMPAIGN_RECEIPT or RETIRED_REFLECTION_FIELDS & receipt.keys():
+        raise ValueError(f'Receipt is not a current {CAMPAIGN_RECEIPT} record')
     if expected_outcome is not None and receipt.get('outcome') != expected_outcome:
         raise ValueError(f'Receipt outcome {receipt.get("outcome")!r} disagrees with terminal {expected_outcome!r}')
     if receipt.get('outcome') not in ADVANCE_ELIGIBLE_OUTCOMES:
@@ -178,8 +183,10 @@ def read_closeout_driver(directory: Path, receipt: dict, *, expected_outcome: st
     driver = strict_loads(driver_bytes.decode('utf-8'))
     if (not isinstance(driver, dict) or driver.get('schema') != DRIVER_SCHEMA or driver.get('session') != receipt.get('session')
             or driver.get('outcome') != receipt.get('outcome') or driver.get('actor_count') != driver_ref.get('actor_count')
-            or file_sha256(index) != driver.get('actor_index_sha256')):
+            or RETIRED_REFLECTION_FIELDS & driver.keys()
+            or 'board_tip' not in driver or file_sha256(index) != driver.get('actor_index_sha256')):
         raise ValueError(f'Driver record is not the {DRIVER_SCHEMA} summary of this receipt')
+    validate_board_tip(driver['board_tip'])
     if not settled_closeout(driver, receipt):
         raise ValueError('Driver operation tail does not permit clean advancement')
     if driver.get('terminal_unacknowledged_input') is not None:
@@ -426,12 +433,21 @@ def abandon(package: Path, *, root: Path = ROOT) -> dict:
         return lineage.abandon_pre_actor(package)
 
 
+def validate_board_tip(tip):
+    if tip is not None and (
+            not isinstance(tip, dict) or set(tip) != {'ordinal', 'commit_sha256', 'state_sha256'}
+            or type(tip['ordinal']) is not int or not 1 <= tip['ordinal'] < 2**53
+            or not all(_hex(tip[field], 64) for field in ('commit_sha256', 'state_sha256'))):
+        raise ValueError('Invalid working-state board tip')
+    return tip
+
+
 def checkpoint_board(lineage, directory, session, driver):
     """Keep a content-addressed Board commit available to the next session."""
-    tip = driver['board_tip']
+    tip = validate_board_tip(driver['board_tip'])
     if tip is None:
         head, _ = lineage.read()
-        return head['checkpoint']['board_commit'] if head['checkpoint'] else None
+        return head['checkpoint']['board_tip'] if head['checkpoint'] else None
     source = directory / 'working-state-commits' / f'v{tip["ordinal"]}.json'
     read_board_commit(source, session=session, tip=tip)
     with source.open('rb') as stream:
@@ -452,7 +468,7 @@ def checkpoint_board(lineage, directory, session, driver):
         if target.is_symlink() or file_sha256(target) != identity:
             raise ValueError('Existing lineage Board commit differs from its digest')
         sync_directory(parent)
-    return identity
+    return tip
 
 
 def _port_listening(port) -> bool:
@@ -508,10 +524,10 @@ def advance_deferred_cli(run: Path, *, root: Path = ROOT) -> dict:
         if terminal['outcome'] not in ADVANCE_ELIGIBLE_OUTCOMES or receipt is None:
             raise ValueError(f'Cannot advance from {terminal["outcome"]} terminal')
         driver = read_closeout_driver(run, receipt, expected_outcome=terminal['outcome'], verify_save=True)
-        board_commit = checkpoint_board(lineage, run, profile['session'], driver)
+        board_tip = checkpoint_board(lineage, run, profile['session'], driver)
         head = lineage.advance_on_closeout(
             run, closeout_sha256=terminal_sha256,
-            save_manifest_sha256=receipt['save_evidence_ref']['sha256'], board_commit=board_commit)
+            save_manifest_sha256=receipt['save_evidence_ref']['sha256'], board_tip=board_tip)
         return dict(action='advanced', checkpoint_sha256=head['checkpoint_sha256'])
 
 

@@ -26,29 +26,65 @@ const go = (hash, selector) => S.go(page, hash, selector);
 const disclosure = selector => page.$eval(selector, n => { n.open = true; });
 const requests = async () => (await fx.state()).requests;
 
-test('Watch opens verified Strategic Board snapshots and the host Board history', async () => {
+test('Watch shows the verified flat plan with premises, recent closures and its commits', async () => {
   await open({width: 390, height: 800, mobile: true});
   const dock = '#working-state-dock';
+  await S.visible(page, '#watch-plan-active');
+  assert.match(await text('#watch-plan-active'), /active Fill the canteen at the stream\./);
+  assert.match(await text('#watch-plan-commits'), /1 plan update · 1 cut/);
   await disclosure(`${dock} > details`);
-  await S.visible(page, '[data-board-sha]');
-  assert.match(await text('[data-board-progression]'), /v0 → v1/);
-  assert.match(await text('[data-board-sha]'), /^[a-f0-9]{64}$/);
-  assert.equal(await text('.board-situation'), 'Water is east of the trail.');
-  await page.select('[aria-label="Board snapshot"]', '0');
-  await S.visible(page, '[data-board-source="opening"]');
-  assert.equal(await text('.board-situation'), 'At the trailhead.');
+  await S.visible(page, '[data-plan-sha]');
+  assert.match(await text('[data-plan-progression]'), /r0 → r1 → r2/);
+  assert.match(await text('[data-plan-sha]'), /^[a-f0-9]{64}$/);
+  assert.equal(await text('.plan-situation'), 'Water is east of the trail.');
+  assert.match(await text('[data-plan-counts]'), /revision 2 · 2 items · 1 active · 1 parked · 1 recently closed · 1 cut/);
+  // The active item comes first; its fact reference carries the premise the host's rules give it against v2.
+  assert.deepEqual(await page.$$eval('[data-plan-item]', rows => rows.map(r => [r.dataset.planItem, r.dataset.status])),
+    [['p2', 'active'], ['p3', 'parked']]);
+  assert.equal(await text('[data-plan-ref="fact_id:fact-water"] [data-premise]'), 'ok');
+  assert.match(await text('[data-plan-premise-basis]'), /knowledge v2 · 1 ok/);
+  assert.equal(await text('[data-plan-item="p3"] [data-plan-recheck]'), 'The fog lifts.');
+  assert.equal(await text('[data-plan-item="p3"] [data-plan-stop]'), 'The ridge path is washed out.');
+  assert.match(await text('[data-plan-closed="p1"]'), /done Reach the trailhead\. p1 · before the last cut/);
+  await page.select('[aria-label="Plan snapshot"]', '0');
+  await S.visible(page, '[data-plan-source="opening"]');
+  assert.equal(await text('.plan-situation'), 'At the trailhead.');
 
-  await disclosure('#watch-board-events');
-  const history = '[data-board-event="working-state-commit"]';
+  await disclosure('#watch-plan-events');
+  const history = '[data-plan-event="working-state-commit"]';
   await S.visible(page, history);
-  assert.match(await text(`${history} summary`), /cut.*v1/i);
-  await disclosure(history);
-  assert.match(await text(history), /Actor actor-1 Request ID request-2 Ordinal 1/);
-  assert.doesNotMatch(await text('#watch-board-events'), /v(?:undefined|null)\b/);
+  assert.deepEqual(await page.$$eval(`${history} summary`, rows => rows.map(r => r.textContent.trim())),
+    ['Plan commit · plan update r1', 'Plan commit · cut r2']);
+  await disclosure(`${history}[data-cause="update_plan"]`);
+  assert.match(await text(`${history}[data-cause="update_plan"]`), /Actor actor-1 Request ID request-2 Revision 1 Tool call call-plan/);
+  for (const selector of [dock, '#story']) assert.doesNotMatch(await text(selector), /\b(?:undefined|NaN|null)\b|reflection|Board/i);
   const state = await fx.view('live', 'working-state');
-  assert.deepEqual(state.commits.statuses.map(r => [r.version, r.status, r.included]), [[1, 'verified', true]]);
+  assert.deepEqual(state.commits.statuses.map(r => [r.revision, r.cause, r.status, r.included]),
+    [[1, 'update_plan', 'verified', true], [2, 'cut', 'verified', true]]);
   assert.equal(await S.noOverflow(page), true);
-  await S.shot(page, 'watch-board-phone');
+  await S.shot(page, 'watch-plan-phone');
+});
+
+test('a plan commit in the story opens its own plan, and the playhead shows the plan as of the painted frame', async () => {
+  await open();
+  const commit = '#story [aria-label="Open the plan of commit r1"]';
+  await S.visible(page, commit);
+  assert.match(await text('#story'), /Plan notice\s*parked recheck/);
+  await page.click(commit);
+  await S.visible(page, '[data-plan-focus]');
+  assert.match(await text('[data-plan-focus]'), /Opened from the plan commit r1 in Continuity\./);
+  assert.match(await text('[data-plan-counts]'), /revision 1 · 2 items/);
+  await page.click('[data-plan-focus] button');
+  await page.waitForFunction(() => !document.querySelector('[data-plan-focus]'));
+  // The first recorded frame predates every commit: the dock and the reader both show the opening plan as of it.
+  await page.evaluate(async () => (await import('/app/data.js')).setCursorSeq(1));
+  await S.until(page, () => /as of step 1(?!\d)/.test(document.querySelector('#working-state-dock header')?.innerText || ''));
+  await disclosure('#working-state-dock > details');
+  await S.until(page, () => /Plan as of the frame at step 1(?!\d)/.test(document.querySelector('[data-plan-asof]')?.innerText || ''));
+  assert.match(await text('#watch-plan-state'), /^revision 0 · 1 item · 1 active · 0 parked · 0 cuts$/);
+  assert.match(await text('[data-plan-counts]'), /^revision 0 · 1 item · 1 active · 0 parked · 0 cuts$/);
+  assert.match(await text('#watch-plan-active'), /active Reach the trailhead\./);
+  assert.doesNotMatch(await text('#working-state-dock'), /\b(?:undefined|NaN|null)\b/);
 });
 
 test('Step Inspector shows the real tool and its mechanical receipt and lazily loads Request Context', async () => {

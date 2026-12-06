@@ -31,7 +31,7 @@ spending or new admission. General unattended operation remains unqualified.
 ```mermaid
 flowchart TB
   accTitle: Supervised processes, input custody and spend of one campaign run
-  accDescr: The guardian runs the gateway and the loopback spend broker as threads of its own process, watches for broker failure and envelope expiry, and launches each child in its own process group. Before Actor 1 is admitted and before the broker opens dispatch or publishes the Sleep capability, the guardian enforces a bounded pre-admission readiness handshake: viewer /api/view/runs through the gateway, custodian ready.json plus /api/status through the gateway, and any configured curator runner's first fresh store poll. Failure or timeout before release ends as failed_pre_actor at $0; Pause can win at any point. Once the guardian commits the private admission-release file atomically against Pause, ADR 008 mid-run isolation applies: loss of the custodian or native game ends the run (while a verified pre-dispatch player-host abort can recover with a successor actor inside the same lease under the package's rolling recovery breakers), whereas viewer, keep-awake helper, and curator runner exits never stop play. The custodian runs the driver and owns the game and the single input writer. It starts the player host, which owns its MCP child. Only the spend broker holds provider keys. The guardian issues scoped capability URLs, never a raw key, for the player and reflection lanes through the custodian, for the curator runner, and for Sleep. Every model request goes through the broker, which holds and settles it against the one shared rolling spend-authorization/2 envelope. No process starts or settles a per-lane slice. Pause revokes every capability.
+  accDescr: The guardian runs the gateway and the loopback spend broker as threads of its own process, watches for broker failure and envelope expiry, and launches each child in its own process group. Before Actor 1 is admitted and before the broker opens dispatch or publishes the Sleep capability, the guardian enforces a bounded pre-admission readiness handshake: viewer /api/view/runs through the gateway, custodian ready.json plus /api/status through the gateway, and any configured curator runner's first fresh store poll. Failure or timeout before release ends as failed_pre_actor at $0; Pause can win at any point. Once the guardian commits the private admission-release file atomically against Pause, ADR 008 mid-run isolation applies: loss of the custodian or native game ends the run (while a verified pre-dispatch player-host abort can recover with a successor actor inside the same lease under the package's rolling recovery breakers), whereas viewer, keep-awake helper, and curator runner exits never stop play. The custodian runs the driver and owns the game and the single input writer. It starts the player host, which owns its MCP child. Only the spend broker holds provider keys. The guardian issues scoped capability URLs, never a raw key, for the player lane through the custodian, for the curator runner, and for Sleep. Every model request goes through the broker, which holds and settles it against the one shared rolling spend-authorization/3 envelope. No process starts or settles a per-lane slice. Pause revokes every capability.
   U["Operator"] -->|"Pause with a reason"| W
   U -->|"Signal"| G
   subgraph GP["Guardian process, campaign_supervision.py"]
@@ -52,7 +52,7 @@ flowchart TB
     X["Sandboxed curator host<br/>Own group, capability URL only"]
   end
   G -->|"Starts, revokes every<br/>capability on Pause"| B
-  G -->|"Launches and closes,<br/>passes player and reflection capabilities"| C
+  G -->|"Launches and closes,<br/>passes the player capability"| C
   G -->|"Launches and closes"| K
   G -->|"Launches and closes"| V
   G -->|"Launches when lineage config names a curator,<br/>passes the curator capability"| L
@@ -65,7 +65,7 @@ flowchart TB
   L -->|"One session at a time"| X
   H -->|"Model requests"| B
   X -->|"Model requests"| B
-  D["Spend ledger, spend-authorization/2<br/>.runtime/spend-authorizations/ID/ledger.sqlite3"]
+  D["Spend ledger, spend-authorization/3<br/>.runtime/spend-authorizations/ID/ledger.sqlite3"]
   B -->|"Holds and settles each request<br/>in the shared rolling envelope"| D
 ```
 
@@ -79,9 +79,9 @@ and those whose exit does not. Only the custodian sends automated game input.
 Only the supervisor-owned [spend broker](../../tools/spend_broker.py) holds provider
 keys. The guardian resolves them from the environment or the mapped keychain items and
 pins each upstream origin and route. It issues scoped loopback capability URLs, never a
-key, to four lanes:
+key, to three lanes:
 
-- `player` and `reflection`, through the custodian (`ENACTIVE_CAMPAIGN_CAPABILITIES`) to
+- `player`, through the custodian (`ENACTIVE_CAMPAIGN_CAPABILITIES`) to
   each player host;
 - `curator`, to the curator runner, whose sandboxed host uses it;
 - `sleep`, published in `private/sleep-broker-url` for the
@@ -91,7 +91,7 @@ key, to four lanes:
   a configured curator or an OpenRouter player route (a direct player route admits only
   `/chat/completions`, which the broker rejects for Sleep's `/api/v1/chat/completions` path).
 
-Every request takes a hold from the one shared rolling `spend-authorization/2` envelope
+Every request takes a hold from the one shared rolling `spend-authorization/3` envelope
 and settles best-effort against it: the exact provider cost when reported, otherwise a
 `missing_usage` settlement using a token-based estimate when usable token counts are available
 or `$0` when neither cost nor usage is available. The envelope
@@ -104,11 +104,11 @@ and viewer hold no key. The sections below own [launch](#freeze-launch-and-inspe
 
 ## Freeze, launch and inspect
 
-1. Prepare the exact clean source and fresh `campaign-run/17` package through the
+1. Prepare the exact clean source and fresh `campaign-run/18` package through the
    [campaign procedure](campaign-run.md). Resolve scope, the spend envelope, storage
    and recovery bounds and stop rules before admission. Preserve original
    saves and failed chains; old experiment launchers stay historical evidence.
-   Freeze the Board and matching route and lineage-configuration reflection values. On Resume,
+   Freeze the plan. On Resume,
    check the [verified closure and digest](campaign-run.md#clean-stop-resume).
 2. Supply the selected route's credential: export its environment variable, or
    map it to your own keychain item in the git-ignored `.runtime/credentials.json`
@@ -228,7 +228,7 @@ visible; arbitrary OS hangs, abrupt supervisor death and native application resp
 
 A planned terminal needs a clean custodian exit, a `completed` or `orderly_stop` receipt outcome, every
 custody flag true (`deciding_hosts_quiescent`, `native_absence_verified`, `input_authority_revoked`,
-`normal_native_exit_zero`), `pause: false`, a sealed store, a matching `player-driver/10` record and
+`normal_native_exit_zero`), `pause: false`, a sealed store, a matching `player-driver/11` record and
 verified `save-manifest.jsonl` + `actors.jsonl` hashes, timely spend-broker shutdown, and no
 supervisor-recorded `reason` (such as a caught initial reap failure or curator-runner reap failure;
 by contrast, a custodian failure to write the curator drain request is recorded in `curator_drain_error`
@@ -243,7 +243,7 @@ directory — including actor directories, stray files, or symlinks — exists; 
 alone does not block recovery once the shared game lock, `supervisor-live.lock`, and loopback
 gateway/viewer port probes are clear). Once closeout reaches terminal publication without Pause winning, any non-planned
 outcome publishes `failed_pre_actor` (zero actor dirs) or `failed_post_actor`. The supervisor commits
-the planned terminal, checkpoints the Board and advances the lineage head under the game lock before
+the planned terminal, checkpoints the plan and advances the lineage head under the game lock before
 its final cleanup reaps auxiliary processes (viewer and `caffeinate`); if reaping an owned auxiliary
 group later raises, the committed terminal and advanced checkpoint remain intact while the cleanup
 refusal stays visible.
@@ -265,7 +265,7 @@ game's clock. Apply save/reload/exit criteria in their separately frozen lane.
 | Artifact | Current version and meaning |
 | --- | --- |
 | `watch-start.json` | `campaign-watch-start/5`, exactly `{schema, session, claim_id, manifest_sha256, viewer_port, source_commit}`: the exclusive reservation before any child, binding the session, the lineage launch claim, the manifest digest, the planned `viewer_port` (which the gateway must match) and the source commit, published as one complete file. A prior or partial marker refuses; never delete one to rearm. |
-| `watch-terminal.json` | `campaign-watch-terminal/5`, exactly `{schema, session, claim_id, manifest_sha256, outcome, ended_at, receipt_sha256, receipt_ref, pause_requested, reason}`. `outcome` is `completed`, `orderly_stop`, `failed_pre_actor`, `failed_post_actor`, `paused` or `cancelled_starting`; `receipt_sha256` and `receipt_ref` bind the custodian's `campaign-receipt/10` when there is one. Only `completed` and `orderly_stop` may advance the lineage head; `paused` leaves the session permanently terminal. |
+| `watch-terminal.json` | `campaign-watch-terminal/5`, exactly `{schema, session, claim_id, manifest_sha256, outcome, ended_at, receipt_sha256, receipt_ref, pause_requested, reason}`. `outcome` is `completed`, `orderly_stop`, `failed_pre_actor`, `failed_post_actor`, `paused` or `cancelled_starting`; `receipt_sha256` and `receipt_ref` bind the custodian's `campaign-receipt/11` when there is one. Only `completed` and `orderly_stop` may advance the lineage head; `paused` leaves the session permanently terminal. |
 | `private/sleep-broker-url` | The `sleep` lane's capability URL, published for the Sleep worker while the broker serves and removed at teardown. |
 | `viewer-stdout.txt`, `viewer-stderr.txt` | The viewer's own output, created exclusively by the supervisor; diagnostics only. |
 | `supervisor-live.lock` | Held by the supervisor for its whole run; the lock file may remain after exit. While it is held, `campaign_resume recover` and `advance` refuse. |
@@ -274,7 +274,7 @@ game's clock. Apply save/reload/exit criteria in their separately frozen lane.
 
 Supervision and the gateway refuse watch records of any other version.
 
-Current `computer-start/2`, `computer-ready/2` and `campaign-receipt/10` must match
+Current `computer-start/2`, `computer-ready/2` and `campaign-receipt/11` must match
 the fresh owned custodian/session/source and chronology. A substituted receipt/manifest, a receipt that fails its bound digests or unresolved cleanup
 cannot certify supervision success. No wrapper receipt accepts gameplay or restores
 custody.

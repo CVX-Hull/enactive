@@ -72,10 +72,10 @@ mid-run fail-isolation does not weaken either: once play is live, a viewer failu
 <a id="spectator-view-api-spectator-view5"></a>
 <a id="spectator-view-api-spectator-view6"></a>
 
-## Spectator view API (`spectator-view/9`)
+## Spectator view API (`spectator-view/10`)
 
 All viewer routes are read-only and use `GET`. Every JSON response from the viewer
-under `/api/view/*`, including errors, carries `"schema": "spectator-view/9"`. The frame
+under `/api/view/*`, including errors, carries `"schema": "spectator-view/10"`. The frame
 route returns PNG on success. The 4 MiB cap applies to both formats. Use the session ID
 for `<run>`. Paginated lists accept `after` and `limit` (1–500).
 
@@ -90,9 +90,9 @@ use the viewer JSON error envelope and the viewer's `no-store` and
 | `/api/view/runs` | One summary per known run: facts, state (`live` only for the run this viewer evaluates; `unfinished` for any other run whose store is still `live`, because its final pass never ran; otherwise `final`; `versions.state` and the summary's `state` stay the store's own `live` or `final`), outcome (hours, died, `censor_reason`), decisions, dollars, headline metrics, versions. Scans record stores read-only and caches the catalog. Skips stores with a non-current core. `skipped_non_current` counts sessions with older or otherwise non-current stores and no current Core 5 store. |
 | `/api/view/run/<run>/summary` | Facts, evaluator outcome, recorded `custodian_receipt`, Pause conditions (below), game state with provenance, findings, ladder, metrics with `source`, `count`, `denominator`, `missing`, and reader coverage with held-out validation status. [`evaluator_freshness`, `latest_step_seq`, working-state lifecycle, `host_telemetry`, `curator_spend` and `sleep_consolidation`](#host-telemetry-and-curator-spend) |
 | `/api/view/run/<run>/feed?after=&limit=` | The [story feed](#story-feed): steps, context cuts, coverage waits, knowledge deliveries, working-state events and findings in one order |
-| `/api/view/run/<run>/telemetry` | The [request series](#request-telemetry), context cuts, coverage waits, costly requests, recent Board events, curator sessions, handoffs, service tiers and spend |
-| `/api/view/run/<run>/working-state` | [Verified Strategic Board snapshots](#strategic-board-snapshots) in lifecycle order and differences between persisted versions |
-| `/api/view/run/<run>/working-state/events?after=&limit=` | Paginated commits and reflection outcomes and diagnostics in actor and trace order |
+| `/api/view/run/<run>/telemetry` | The [request series](#request-telemetry), context cuts, coverage waits, costly requests, recent plan commits, curator sessions, handoffs, service tiers and spend |
+| `/api/view/run/<run>/working-state` | [Verified working-state snapshots](#working-state-snapshots) in lifecycle order and differences between persisted revisions |
+| `/api/view/run/<run>/working-state/events?after=&limit=` | Paginated `update_plan`, `cut`, `handoff` and `finish` commits in actor and trace order |
 | `/api/view/run/<run>/delivered-knowledge?version=&q=&scope=&kind=&needs_review=&after=&limit=` | The [knowledge versions exported for the player](#delivered-knowledge) and one version's articles and facts |
 | `/api/view/run/<run>/steps?after=&before=&source=&limit=` | Steps: `seq`, `decision`, `wall`, `kind`, `mode`, `game_time`, `source_id`, `frame_changed`, `dollars`, `keys`, `frame_availability`; the page also states the record's extent (`first_seq`, `last_seq`, `total`, kept in the record's metadata, never counted per page), `previous` and `amended_through`, all read in one read transaction of the record |
 | `/api/view/run/<run>/frame-amendments?after=&limit=` | Steps whose frame an eviction amended after amendment `after`, with `next` and `amended_through`, read in one read transaction of the record. Watch brings a step page whose `amended_through` is older than the amendments it has applied up to them before showing it, so an evicted frame never reads as retained again |
@@ -100,7 +100,7 @@ use the viewer JSON error envelope and the viewer's `no-store` and
 | `/api/view/run/<run>/tools` | Per-tool aggregates (calls, p50 and p95 latency, refused, errors, result bytes) and transitions `[from, to, n]` |
 | `/api/view/run/<run>/calls?tool=&status=&after=&limit=` | Tool-call rows, each with the step it produced (and its frame) where one exists |
 | `/api/view/run/<run>/requests?after=&limit=` | Request rows, plus eviction and handoff markers |
-| `/api/view/run/<run>/context/<request_id>` | Ordered parts replayed from the foreground manifest (`exact: true`), reconstructed foreground parts when absent (`exact: false`), or recorded reflection metadata with its closed-trace limit |
+| `/api/view/run/<run>/context/<request_id>` | Ordered parts replayed from the foreground manifest (`exact: true`), or reconstructed foreground parts when absent (`exact: false`) |
 | `/api/view/run/<run>/knowledge?actor=&request=&entry=&after=&limit=` | Actor/request selection, recorded knowledge selection/delivery, verified frozen snapshot entries, explicit reads and public reports, linked mechanical results and separately labelled evaluator outcome |
 | `/api/view/run/<run>/handoffs` | Handoffs with position, decisions to resume, carry ratio, carry size and working-state continuation metadata |
 | `/api/view/improve/changes` | Change records with per-run target, uptake and guard values for each arm, and bootstrap intervals |
@@ -132,56 +132,55 @@ verification results by run directory, source ID, expected digest and file stat
 The summary reports `latest_step_seq` (the maximum sequence in the store, or null)
 and `evaluator_freshness` (`running`, `passes`, `last_seq`, `last_pass_wall`, `error`,
 `finished`, or null when no evaluator status applies). For current runs the viewer
-shows bounded working-state lifecycle metadata, including versions, cut counts,
-commit causes, `changed_nodes`, and the final digest. `working_state.reflections`
-counts terminal reflection outcomes across the run, including skips. Watch
-shows the recorded Board state at the playhead and labels reflection counts
-as run-wide. Watch and Diagnostics show recorded reflection outcomes and
-allowlisted rejection details from the [host telemetry](player-host-telemetry.md#telemetry). Current
+shows bounded working-state lifecycle metadata: the initial state, the latest commit and
+final digest, `commits_count`, `commits_by_cause` (`update_plan`, `cut`, `handoff`,
+`finish`) and `plan_notices`. Watch shows the recorded plan at the playhead. Current
 handoffs show the recorded working-state digest. The handoff detail shows
-recorded carry text when present and omits the empty text block when a Board
+recorded carry text when present and omits the empty text block when a plan
 digest is available. Missing events remain unavailable.
 
-### Strategic Board snapshots
+### Working-state snapshots
 
-The snapshot route reads canonical `player-working-state/1` bytes in the current
+The snapshot route reads canonical `player-working-state/2` bytes in the current
 run format. `available` indicates a supported run manifest. `snapshots` lists
-only readable, schema-valid Boards whose bytes match the recorded SHA-256. For
+only readable, schema-valid states whose bytes match the recorded SHA-256. For
 the admission opening and actor openings, the binding is the run manifest or
 that actor's frozen inputs. An actor-final snapshot matches that actor's
-handoff or finish event. An admission-final snapshot matches the final actor's
-finish and the admission's working-state provenance. The reads are rooted,
-bounded to 32 KiB plus an optional newline and reject symlinks.
+handoff or finish event. State reads are rooted, bounded to 16 KiB plus an
+optional newline and reject symlinks.
 
-Each snapshot has `source` (`opening`, `actor-opening`, `commit`, `actor-final` or
-`admission-final`), the actor and its ordinal when applicable, `sealed_at`, a
+Each snapshot has `source` (`opening`, `actor-opening`, `commit` or `actor-final`),
+the actor and its ordinal when applicable, `sealed_at`, a
 `wall_time` when the trace recorded one, `commit` (null except for a `commit`
-snapshot) and `version`, `cut_count`, `situation`, active `nodes`, `tombstones` and the
-`working_state_sha256` of the original bytes. Nodes include title, status, kind,
-priority, parent, dependencies, group, blocker stop and recheck conditions and
-the typed references that record premises. Free text passes through the
+snapshot), `schema`, `revision`, `cut_count`, `situation`, flat `items`, `recent_closed` and the
+`working_state_sha256` of the original bytes. Each item has `id`, `text`, `status`
+(`active` or `parked`), `recheck_when`, optional `stop_when` and its typed `refs`,
+each with the premise status evaluated against the knowledge the actor held at that
+time. Cut commits use the applied cut event's `knowledge_version`. Actor openings
+use the actor's digest-bound frozen `delivered-knowledge.json`. Free text passes through the
 viewer's host-path withholding. `diff_from_previous` identifies the earlier
-snapshot with different bytes by `from_index` and lists added, removed and
-changed active nodes with the changed fields. `situation_changed` indicates a
-situation text change. Copies with the same digest keep their individual source
+snapshot with different bytes by `from_index` and lists added, removed (with
+`closed_as`) and changed items with the changed fields, plus newly closed rows.
+`situation_changed` indicates a situation text change. Copies with the same digest keep their individual source
 labels. The comparison never reconstructs content: it compares persisted bytes only.
 
-A `commit` snapshot is one persisted `actors/<NNN>/working-state-commits/v<N>.json`
-for a recorded `working-state-commit` event with cause `cut` or `reflection`. It
-is read with the same rooted, bounded, digest-bound verification and carries
-`commit` = `{version, cause, digest, verification: "verified", wall_time}`. The list is in
+A `commit` snapshot reads a session-level `working-state-commits/v<N>.json`
+for a recorded `working-state-commit` event with cause `update_plan`, `cut`,
+`handoff` or `finish`. The bounded, rooted read verifies both the commit and
+its state against recorded digests. The snapshot carries
+`commit` = `{revision, cause, digest, verification: "verified", wall_time}`. The list is in
 story order: `opening`, then for each actor its `actor-opening`, its verified commits
-by version, its `actor-final`, and a final `admission-final`. Commit snapshots
-appear before any terminal event exists, so a live run shows its Board as it changes.
+by revision, and its `actor-final`. Commit snapshots
+appear before any terminal event exists, so a live run shows its plan as it changes.
 
-`commits` reports every recorded cut and reflection commit: `total`, `shown`,
+`commits` reports recorded plan commits with `total`, `shown`,
 `omitted` (verified commits whose body is withheld to bound the response; at most the
 newest 24 carry a body, and the serialized response stays within its byte budget below
-the gateway's 4 MiB cap), and `statuses`, each row `{actor, actor_index, version, cause,
-working_state_sha256, wall_time, status, included}` with `status` `verified`, `absent`
+the gateway's 4 MiB cap), and `statuses`, each row `{actor, actor_index, revision, cause,
+working_state_sha256, commit_sha256, wall_time, status, included}` with `status` `verified`, `absent`
 (no file) or `rejected` (a symlink, a digest mismatch or non-canonical or invalid bytes),
-capped at 400 rows with `statuses_omitted`. Identical `(version, working_state_sha256)`
-repeats collapse to one row; conflicting digests for the same actor and version are each
+capped at 400 rows with `statuses_omitted`. Identical `(actor, revision, commit_sha256)`
+repeats collapse to one row. Conflicting digests for the same actor and revision are each
 checked against the file so a bad mark cannot hide verified bytes and the conflict stays
 visible. When lifecycle snapshots alone still exceed the response byte budget, the oldest
 lifecycle snapshots are omitted first, `snapshots_omitted` counts them, and diffs are
@@ -194,11 +193,11 @@ the newest 64) and the commits of those actors in recorded order (`commit_after`
 `commit_limit`; by default the newest 24), with `actors` and `commits` stating
 `previous` and `next` cursors. `actors` also states `total`, `shown` and `omitted`, the
 earlier actors the page leaves out; their commits precede every shown one, so a page
-can omit no commit of its own while earlier Boards exist. `before_wall` selects the page
+can omit no commit of its own while earlier plans exist. `before_wall` selects the page
 ending at the last actor active at or before that wall clock and includes only commits of
-those actors recorded at or before it. Watch can read the verified Board at its playhead
+those actors recorded at or before it. Watch can read the verified plan at its playhead
 even if the active actor has yet to record a commit.
-Watch reads that page whenever the Board it needs may precede the newest page: commits
+Watch reads that page whenever the plan it needs may precede the newest page: commits
 were omitted, or no loaded snapshot with a `wall_time` is at or before the wanted wall
 while earlier actors were left out or any loaded snapshot is timed (untimed opening
 snapshots place nothing in time). The commit index is built once per host projection,
@@ -206,10 +205,8 @@ and a page selects its commits from it without sorting the run's history. An inv
 cursor or wall is `400`.
 
 The full event history uses offset paging and exposes `items`, `next` and
-`total`. A reflection outcome or diagnostic keeps its own event row. When
-recorded, the viewer joins the allowlisted `rejection_code`, `reason`,
-`base_version`, triggers and reservation by actor and `request_id`. A skipped
-reflection can have a null request ID. Raw reflection traffic stays private.
+`total`. Each commit keeps its own event row with its `cause`, `request_id` and
+`tool_call_id`.
 
 ### Trace and spend sources
 
@@ -229,15 +226,13 @@ the same limits and may not itself be a symlink; its directories are the operato
 
 `host_telemetry` has:
 
-- **Spend.** `reported_cost_usd` sums reported charges across purposes and
-  `spent_usd` sums the host totals. `player_reported_cost_usd` and
-  `reflection_reported_cost_usd` sum the priced responses of each purpose.
+- **Spend.** `reported_cost_usd` sums reported charges and
+  `spent_usd` sums the host totals.
   Amounts are exact decimal strings or `null` when unavailable.
   The viewer reconciles using the declared `purpose`, actor and request ID.
-  `player_requests` and `reflection_requests` count the two purposes.
-  For current traces, `unpriced_requests` covers both purposes and
-  `unpriced_player_requests` and `unpriced_reflection_requests` count the
-  starts of each purpose without a priced response; they are counts, never `null`,
+  `player_requests` counts player request starts.
+  For current traces, `unpriced_requests` counts the
+  starts without a priced response; it is a count, never `null`,
   and a trace with no cost field counts every start. A settlement count above
   the observed total remains unattributed. The custodian receipt's `accounting`
   states the same gap as `unreported_attempts` of `observed_attempts`, which
@@ -254,23 +249,20 @@ the same limits and may not itself be a symlink; its directories are the operato
 - **Routing.** `response_by_endpoint` counts responses by `reported_provider`, with
   `unknown` for a response without a label. It is empty when the trace records none.
   `latest_provider` is the label of the response that completed last by its own time.
-  `reflection_route` gives the last completed reflection response's answering
-  `endpoint`, configured `provider` and recorded `model`, with null for absent
-  fields or a null object when no reflection response is recorded. Diagnostics
-  labels an absent answering endpoint as not recorded and names the route provider when available.
+  Diagnostics labels an absent answering endpoint as not recorded and names the route provider when available.
 - **Context.** `context_cuts` has `applied`, `held_back` and the `latest` applied cut.
   `uncovered_cuts` counts applied cuts with positive `uncovered_turns`.
   `uncovered_turns_total` sums those recorded turns across applied cuts.
   `by_result` counts applied cuts with each recorded result (`target`, `best_effort`
   and `rescue`). The latest cut includes the four result and count fields listed in
   [Story feed](#story-feed). `tail_notices.count` counts notice events and `by_kind`
-  counts each recorded occurrence of `context-capacity`,
-  `orderly_stop`, including repeated kinds in one event. Traces without reserve or
+  counts each recorded occurrence of `context-capacity`, `orderly_stop`,
+  `premise-degraded`, `parked-recheck`, `resume-degraded`, `stall-detected` and
+  `pre-cut-watermark`, including repeated kinds in one event. Traces without reserve or
   tail-notice events have zero counts.
   `token_summary` has the latest, median (`p50_prompt_tokens`) and largest prompt of the
   player's own requests. `cache_hit_share` covers every response with usage.
-  `player_cache_hit_share` and `reflection_cache_hit_share` use the respective
-  purpose. Each divides cache reads by prompt tokens (`input + cacheRead + cacheWrite`).
+  It divides cache reads by prompt tokens (`input + cacheRead + cacheWrite`).
 - **Knowledge.** `knowledge_updates` has the `count` of versions delivered during play and
   the `latest_version` the player holds. `knowledge_deliveries` summarizes the
   delivery kinds in the [story feed](#story-feed). `coverage_waits` summarizes
@@ -362,7 +354,7 @@ request number; neither replaces the other.
 | `context_cut` | Applied cuts with `outcome: "applied"`, `triggers`, `knowledge_version`, tokens and images before and after, `removed_turns`, `uncovered_turns` and `reason`. They can also record `cut_result` (`target`, `best_effort`, `rescue`), `cumulative_removed_turns`, `briefing_tokens` and `source_ids_count`. Unrecorded values are null. |
 | `coverage_wait` | A span opens on a held-back cut. A repeated reason and covered-operation edge extends the same wait. A different edge, an applied cut, actor settlement, a handoff to a successor actor or the end of the last actor's trace closes the observed span (`ended_by` is `superseded`, `cut`, `settled`, `handoff` or `trace_end`). It remains `active` only at `trace_end`. Fields include `start_request_id`, `end_request_id`, `duration_seconds`, `requests` and `peak_tokens`. |
 | `knowledge_delivery` | `delivery_kind` is `opening_briefing`, `post_cut_briefing`, `update`, `empty_suppressed`, `refused` or `undelivered`. The row carries version and request IDs, outcome, lead/index counts, and recorded delta counts and preview. |
-| `working_state` | `event` identifies a Board commit, reflection outcome, reflection rejection diagnostic, tail notice, handoff or finish. A commit includes `changed_nodes`. A diagnostic includes `request_id`, the allowlisted `code` and the matching outcome fields when recorded. |
+| `working_state` | `event` identifies a plan commit (`update_plan`, `cut`, `handoff` or `finish` cause), tail notice, handoff or finish. A commit includes its `ordinal` and digests. |
 | `finding` | `finding_kind` (`stall`, `death`, `custody_stop`, `handoff` or `run_end`), `seq_end`, `source`, `payload` |
 
 An applied cut joins a delivered post-cut briefing using the cut's request ID and
@@ -381,8 +373,8 @@ calls and findings only, with no intent, cost, cut or update.
 
 ### Request telemetry
 
-`requests` lists each response with `purpose` (`player` or `reflection`), its `index`, `seq` (the latest step at or
-before it, or `null` for a reflection or an unplaced response), token counts,
+`requests` lists each response with `purpose` (`player`), its `index`, `seq` (the latest step at or
+before it, or `null` for an unplaced response), token counts,
 `reported_cost_usd` and, separately, the configured-rate `estimated_dollars`. `cuts` lists
 context cuts at the `index` of the request that carried each, with the cut fields from
 the story feed. Over 2,000 requests the
@@ -392,29 +384,21 @@ lists reserve events with the same actor and amount fields as the summary, plus
 `wall` and the latest `seq` at or before that time, or `null`. Both event lists
 keep up to the last 1,000 entries in actor and trace order. The reserve list reports
 `spend_reserve_reached_omitted`. `tail_notices` repeats the summary counts, with zeros
-when no trace is available. `working_state_events` lists the last 100 Board
-commits and reflection outcomes and diagnostics in actor and trace order, with
+when no trace is available. `working_state_events` lists the last 100 plan
+commits in actor and trace order, with
 `actor`, `line`, `wall` and `working_state_events_omitted` for the count left out.
 `host_diagnostics` lists up to the last 1,000 recorded `provider-refusal` and
 `context-cut-overflow` events in actor and trace order (bounded to identifiers,
 allowlisted classes and counts, with `actor`, `line`, `wall`, `seq` and no body,
 message or id list), with `host_diagnostics_omitted` for the count left out.
-`spend` carries the purpose-specific reported amounts and unpriced counts,
-the combined host reported subtotal (`player_reported_usd`), the limit and
+`spend` carries the player reported amount and unpriced count
+(`player_reported_usd`), the limit and
 the curator figures.
 `top_costliest` ranks up to 15 requests before thinning, using reported cost or
 the configured estimate when reported cost is unavailable. `coverage_waits` lists recent
 spans and exposes `coverage_waits_omitted`. `curator_sessions` contains compact session
 rows. `handoffs` marks actor transitions and `service_tiers` repeats the player tier
 summary.
-
-For a reflection, the context route returns `purpose: reflection`,
-`context_limit: closed_reflection`, `exact: false` and empty parts. The fork has
-no foreground `context-manifest`, and closed telemetry withholds its prompt and
-output bodies. The `reflection` object supplies recorded token counts,
-reported spend, the configured-rate estimate, reservation, base version, outcome,
-reason and rejection code when available. The viewer never reconstructs a
-reflection from foreground inputs.
 
 ### Delivered knowledge
 
@@ -478,13 +462,11 @@ Watch may hide the duplicate only after painting the same capture of the same
 session. A new undecoded capture, scrubbing, holding, or leaving the live view
 brings the control frame back. Pause targets the live control session.
 
-The spend figures distinguish player and reflection (reported charges), live
+The spend figures distinguish player (reported charges), live
 curator (host-reported session cost) and Sleep consolidation (its own host-reported `spend_usd` and observed RSI Tax, charged to
 the shared envelope and never added to the loop subtotal).
-Diagnostics labels the combined host figure **Player + reflection** when a run
-sends reflection requests. It shows the player and reflection priced subtotals,
-unpriced counts and cache shares separately, and a Purpose column on the
-costliest requests table. The loop figure identifies its components and marks
+Diagnostics shows the player priced subtotal, unpriced count and cache share, and
+a costliest requests table. The loop figure identifies its components and marks
 partial accounting when records are missing or unsettled.
 
 ### Recorded browser entry
@@ -499,7 +481,7 @@ native captures and Pause. See the [recorded viewer procedure](../operations/sta
 ### Recorded custodian receipt
 
 `custodian_receipt` projects the verified `campaign-watch-terminal/5` and, when
-present, its bound `campaign-receipt/10` when the catalogued directory's current
+present, its bound `campaign-receipt/11` when the catalogued directory's current
 manifest and terminal agree with the summary's session and source commit (a
 verified terminal with no bound receipt still projects its outcome, reason and
 `pause_requested`, with custody booleans and `accounting` set to `null`). A
@@ -541,7 +523,7 @@ request ID; hints and finish claims remain actor-wide. An unknown actor/request 
 - `snapshot_status` is `verified`, `unavailable`, `hash_unavailable` or
   `hash_mismatch`. Entries are served only after the actor's version-matched
   `frozen.json` names this actor/session and its `delivered-knowledge.json` digest
-  matches. Current `campaign-run/17` uses `player-host-inputs/7` with
+  matches. Current `campaign-run/18` uses `player-host-inputs/8` with
   `delivered-knowledge/6`.
   Missing/mismatched bytes are never presented as the frozen contents.
   The snapshot is the version the actor started with, never one adopted during play.
@@ -777,7 +759,7 @@ body and error message. Host paths are withheld.
 The Archive page shows the tracked container inventory and forgetting probes.
 The container and probe roots default to `data/containers` and
 `data/evaluation/probes`. Tests can override them with `create_app(frame_sources=)`.
-The viewer's run routes read current `campaign-run/17` sessions. Explicit offline
+The viewer's run routes read current `campaign-run/18` sessions. Explicit offline
 tools use [the historical readers](measurement-tools.md#trace-projection) to inspect
 indexed sealed runs.
 

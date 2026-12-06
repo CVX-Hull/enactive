@@ -1,6 +1,8 @@
 """Read and evaluate indexed evidence using its registered record versions."""
 from __future__ import annotations
 
+from collections import Counter
+
 from decimal import Decimal, InvalidOperation
 from dataclasses import dataclass, replace as replace_event
 from functools import partial
@@ -606,3 +608,39 @@ def evaluate_historical(run_dir, binding, root, memory_store=None, replace=False
         build_host_facts=historical_host_facts, extra_event_deriver=partial(_retired_tool_events, memory=inputs.memory),
         extend_metrics=partial(_extend_metrics, inputs=inputs),
         extend_facts=partial(_extend_facts, manifest=inputs.manifest, labels=labels, inputs=inputs))
+
+
+REFLECTION_DIAGNOSTIC_CODES = ("tool_output", "oversized_output", "incomplete_stop", "json_syntax", "wire_shape",
+    "base_revs_footprint", "unearned_ref", "board_stale", "invalid_board", "other_semantic", "fenced")
+
+
+def reflection_diagnostic_summary(counts):
+    return {"status": "recorded", "by_code": dict(sorted(counts.items()))} if counts else {
+        "status": "not recorded", "by_code": None}
+
+class ReflectionDiagnostics:
+    def __init__(self):
+        self.counts = Counter()
+
+    def observe(self, kind, event, requests, path, line):
+        if kind != "working-state-reflection-diagnostic":
+            return
+        code, identity = event.get("code"), event.get("request_id")
+        if (code not in REFLECTION_DIAGNOSTIC_CODES or not isinstance(identity, str)
+                or requests.get(identity, {}).get("purpose") != "reflection"):
+            raise EvaluationError(f"Invalid reflection diagnostic: {path}:{line}")
+        self.counts[code] += 1
+
+    def summary(self):
+        return reflection_diagnostic_summary(self.counts)
+
+
+def summarize_reflection_diagnostics(reports):
+    counts = Counter()
+    recorded = 0
+    for report in reports:
+        if report["by_code"] is not None:
+            counts.update(report["by_code"])
+            recorded += 1
+    return {**reflection_diagnostic_summary(counts),
+            "recorded_traces": recorded, "not_recorded_traces": len(reports) - recorded}

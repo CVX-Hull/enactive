@@ -391,7 +391,7 @@ def read_board(path: Path) -> tuple[bytes, dict]:
 
 def board_source_pins(board: dict, index: SourceIndex, knowledge: dict, *, session: str) -> dict[str, set[str]]:
     """Keep carried pins intact and authorize only eligible, verified ancestor PNGs."""
-    identities = {ref['id'] for node in board['nodes'] for ref in node['refs'] if ref['kind'] == 'source_id'}
+    identities = {ref['id'] for item in board['items'] for ref in item['refs'] if ref['kind'] == 'source_id'}
     pins = classify_source_pins(identities, session=session, indexed=index.sources, knowledge=knowledge)
     for identity in sorted(pins['retrievable']):
         try:
@@ -438,7 +438,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     import argparse
 
     parser = argparse.ArgumentParser(
-        description='Build frozen source-index.json (player-source-index/2) and working-state.json (player-working-state/1) for a campaign package.'
+        description='Build frozen source-index.json (player-source-index/2) and working-state.json (player-working-state/2) for a campaign package.'
     )
     parser.add_argument('--package', type=Path, required=True, help='Target package directory')
     parser.add_argument('--root', type=Path, default=Path(__file__).resolve().parents[1], help='Project root directory')

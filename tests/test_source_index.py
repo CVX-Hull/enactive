@@ -31,7 +31,7 @@ ID = SESSION + '-1'
 
 
 def _make_closed_run(root: Path, name: str, *, session=SESSION, world='world', lineage='lineage',
-                     schema='campaign-run/17', states=('retained', 'evicted', 'retained')) -> Path:
+                     schema='campaign-run/18', states=('retained', 'evicted', 'retained')) -> Path:
     run = root / '.runtime' / 'computer-sessions' / name
     run.mkdir(parents=True)
     atomic_sidecar(run / 'manifest.json', dict(schema=schema, session=session,
@@ -150,7 +150,7 @@ def test_read_verified_does_not_traverse_and_checks_hash(tmp_path, fault, reason
 ])
 def test_explicit_ancestor_requires_current_bound_terminal_and_sealed_store(tmp_path, fault, message):
     run = _make_closed_run(tmp_path, 'ancestor', states=(), world='other' if fault == 'other-scope' else 'world',
-                           schema='campaign-run/16' if fault == 'old' else 'campaign-run/17')
+                           schema='campaign-run/17' if fault == 'old' else 'campaign-run/18')
     if fault == 'no-terminal':
         (run / 'watch-terminal.json').unlink()
     elif fault == 'pause-marker':
@@ -200,11 +200,9 @@ def test_deleted_live_root_can_repoint_to_sealed_current_evidence(tmp_path):
 def test_cli_freezes_board_and_evicted_pins_are_provenance_not_retrieval(tmp_path, capsys):
     run = _make_closed_run(tmp_path, 'ancestor')
     evicted = SESSION + '-2'
-    node = dict(id='b1', rev=1, title='Check camp', parent=None, join=None, status='open',
-                band='committed', group=None, after=[], blocker=None,
-                refs=[dict(kind='source_id', id=identity) for identity in (ID, evicted)],
-                retained_after=[], retained_children=[], terminal_cut=None)
-    board = dict(empty_working_state(), next_id=2, nodes=[node])
+    item = dict(id='p1', text='Check camp', status='active', recheck_when=None, stop_when=None,
+                refs=[dict(kind='source_id', id=identity) for identity in (ID, evicted)])
+    board = dict(empty_working_state(), revision=1, next_id=2, items=[item])
     board_bytes = serialize_working_state(board)
     prior = run / 'working-state-final.json'
     prior.write_bytes(board_bytes)

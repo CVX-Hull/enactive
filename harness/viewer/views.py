@@ -23,7 +23,7 @@ from harness.evaluation.core.sources import RECEIPT_SCHEMA, read_host, read_mani
 
 from .catalog import MAX_RESPONSE_BYTES, Catalog, RunInfo, ViewError
 from .curator import read_rooted, rooted_status
-from .telemetry import Captured, read as read_telemetry, reflection_context
+from .telemetry import Captured, read as read_telemetry
 from . import pause
 
 SOURCE_ID = re.compile(r'^[A-Za-z0-9._-]{1,128}$')
@@ -479,20 +479,12 @@ def context(catalog: Catalog, info: RunInfo, connection: sqlite3.Connection, req
     owners = [a for (a,) in connection.execute('SELECT actor FROM requests WHERE request_id=? ORDER BY rowid', (request_id,))]
     if actor is not None:
         owners = [a for a in owners if a == actor]
-        if not owners:
-            # Request telemetry can arrive before the evaluator indexes the response.
-            host = read_telemetry(info)
-            response = host.by_request.get((actor, request_id)) if host else None
-            if response is not None and response.purpose == 'reflection':
-                owners = [actor]
     if not owners:
         raise ViewError(404, 'unknown_request', request_id)
     if len(owners) > 1:
         raise ViewError(409, 'ambiguous_request', ','.join(owners))
     events = host_events(catalog, info, owners[0])
     value = ctx.request_context(catalog.need_run_dir(info), owners[0], events, request_id)
-    if value.get('purpose') == 'reflection':
-        value.update(context_limit='closed_reflection', reflection=reflection_context(read_telemetry(info), owners[0], request_id))
     kinds: dict[str, int] = {}
     for part in value['parts']:
         kinds[part['kind']] = kinds.get(part['kind'], 0) + (part.get('bytes') or 0)
@@ -518,7 +510,7 @@ def handoffs(catalog: Catalog, info: RunInfo, connection: sqlite3.Connection) ->
     items = []
     run_dir = info.run_dir
     host = read_telemetry(info)
-    board_digests = {(mark.actor, mark.fields.get('context_id')): mark.fields['working_state_sha256']
+    state_digests = {(mark.actor, mark.fields.get('context_id')): mark.fields['working_state_sha256']
                      for mark in host.working_state_events if mark.fields['event'] == 'handoff'} if host else {}
     for index, (seq, payload, decision, wall) in enumerate(rows):
         value = loads(payload)
@@ -533,7 +525,7 @@ def handoffs(catalog: Catalog, info: RunInfo, connection: sqlite3.Connection) ->
         resume = info.metrics.get(('handoff.decisions_to_resume', str(index)))
         ratio = info.metrics.get(('handoff.carry_ratio', str(index)))
         items.append(dict(index=index, seq=seq, decision=decision, wall=wall, actor=value.get('actor'), context_id=context_id,
-            context_sha256=value.get('context_sha256'), working_state_sha256=board_digests.get((value.get('actor'), context_id)),
+            context_sha256=value.get('context_sha256'), working_state_sha256=state_digests.get((value.get('actor'), context_id)),
             decisions_to_resume=None if resume is None else resume.value,
             carry_ratio=None if ratio is None else ratio.value, carry_bytes=carry))
     return dict(handoffs=items)

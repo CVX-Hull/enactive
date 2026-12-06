@@ -49,8 +49,8 @@ class Trace:
     def __init__(self, actor: str, start: float, sealed: bool = False) -> None:
         self.actor, self.wall, self.requests, self.images, self.omitted = actor, start, 0, 0, 0
         self.sealed, self.created = sealed, []  # `created`: the operations the calls made, in order
-        self.events = [dict(type='host-start', schema='player-host/14' if sealed else 'player-host/15',
-            telemetry_version=14 if sealed else 15, session=SESSION, actor_id=actor, wall_time=self.iso(), monotonic_ms=0)]
+        self.events = [dict(type='host-start', schema='player-host/14' if sealed else 'player-host/16',
+            telemetry_version=14 if sealed else 16, session=SESSION, actor_id=actor, wall_time=self.iso(), monotonic_ms=0)]
 
     def opid(self, name: str | None) -> str | None:
         return name if name is None or self.sealed else opid(name)
@@ -299,8 +299,6 @@ def test_recorded_deliveries_are_written_at_the_receiving_request_and_cut_with_i
     trace.operate('op-5')
     trace.operate('op-6')
     trace.deliver('update', 'request-7', 'x' * 4000, outcome='delivered')
-    trace.events.append(dict(type='request-start', purpose='reflection', request_id='recall-1'))
-    trace.deliver('reminder', 'recall-1', 'x' * 4000)
     run_dir = tmp_path / 'run'
     trace.write(run_dir / 'actors' / 'actor-1')
     build_store(run_dir, [trace])

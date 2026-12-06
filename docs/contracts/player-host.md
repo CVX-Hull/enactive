@@ -6,10 +6,10 @@ status: active
 
 # Player host contract
 
-`player-host/15` is the current boundary between the
+`player-host/16` is the current boundary between the
 [campaign driver](../../tools/campaign_player.py) and the program hosting a
 deciding player. The host owns the model/tool loop, player context and ephemeral
-Strategic Board. The finite test driver owns original limits, process-group
+[working state](#working-state). The finite test driver owns original limits, process-group
 closure and verified succession.
 The player receives its user objective and actual tool interface; experiment
 countdowns and actor limits stay outside its context.
@@ -38,10 +38,10 @@ it only `PATH` and `LANG`.
 hosts one actor. Required flags occur exactly once. `--knowledge-updates` is optional
 and applies only to [live delivery](#a-newer-version-during-play). Unknown, missing
 or repeated flags refuse. Frozen regular files other than knowledge are at most 1 MiB
-each, subject to the tighter Board limit below. Delivered text has no hard cap.
+each, subject to the tighter working-state limit below. Delivered text has no hard cap.
 Session IDs are 32 lowercase hexadecimal characters. Actor IDs are
 `actor-<positive decimal ordinal>`, with no leading zero. Successful direct
-reports write the reserved `FINAL` path. `--working-state` supplies the frozen Board
+reports write the reserved `FINAL` path. `--working-state` supplies the frozen plan
 and `--working-state-out` names its verified lifecycle output.
 
 
@@ -54,12 +54,11 @@ zero requires successful settlement, owned MCP closure and any final-file write.
 
 ## Route envelope
 
-The closed route has `schema:"player-host/15"`, `model`, `broker_url`,
+The closed route has `schema:"player-host/16"`, `model`, `broker_url`,
 `max_context_images`, `context_image_block`, `context_reserve_tokens`,
-`context_cut`, `request_timeout_seconds`, `service_tier`, `endpoint_costs`
-and required [`reflection`](#reflection). An enabled reflection lane also
-requires a distinct `reflection_broker_url`. The adapter validates these URLs
-as scoped loopback HTTP capabilities and owns the closed `model` fields.
+`context_cut`, `request_timeout_seconds`, `service_tier` and `endpoint_costs`.
+It names a single player lane. The adapter validates the URL
+as a scoped loopback HTTP capability and owns the closed `model` fields.
 The image block is a positive integer no larger than the image peak.
 `context_reserve_tokens` is a safe integer at least `model.maxTokens` and less
 than `model.contextWindow`. The required `context_cut` is null to disable cuts or
@@ -130,13 +129,13 @@ oversized results, before admission.
 
 The supervisor owns the [loopback spend broker](../../tools/spend_broker.py).
 It holds the raw provider credential, the pinned origin and frozen routing. Player,
-reflection, curator and Sleep hosts receive scoped loopback capability URLs.
+curator and Sleep hosts receive scoped loopback capability URLs.
 The broker applies its frozen routing when the request omits it and refuses requests
 that supply different routing. Pause revokes the capabilities and closes in-flight
 upstreams. A client disconnect closes its own upstream immediately.
 
-The broker uses one SQLite WAL `spend-authorization/2` envelope across all four
-lanes. The envelope declares `limit_usd`, `finish_reserve_usd` and `expires_at`.
+The broker uses one SQLite WAL `spend-authorization/3` envelope across its three
+lanes (`player`, `curator`, `sleep`). The envelope declares `limit_usd`, `finish_reserve_usd` and `expires_at`.
 Before dispatch, the broker reserves the bound from the request and frozen prices.
 Ordinary holds must fit alongside recorded spend, active holds and the protected
 part of the ending reserve. Dispatch rechecks expiry and revocation.
@@ -146,7 +145,7 @@ part of the ending reserve. Dispatch rechecks expiry and revocation.
   The host waits up to two seconds for `orderly_stop` if it has yet to accept the
   control. If the wait expires, the host settles with `spend-reserve-reached`.
   The finishing foreground lane can draw the reserve within the overall limit.
-- Reflection, curator and Sleep requests blocked by the reserve receive HTTP 402
+- Curator and Sleep requests blocked by the reserve receive HTTP 402
   `reserve-protected`. This refusal leaves the reserve for foreground finish-up.
 - The host classifies the broker refusal header before provider retries and
   emits `broker-refusal`. Actor and request IDs link host telemetry to the
@@ -163,7 +162,7 @@ supplies spend admission.
 [adapter billing rules](../operations/campaign-run.md#provider-reported-cost)).
 
 The broker bounds upstream work with header, semantic-idle and absolute
-deadlines. Player, reflection and curator requests may retry one pre-output stall
+deadlines. Player and curator requests may retry one pre-output stall
 under the original absolute deadline, with a new hold after the first connection
 closes and its hold settles. A Sleep call makes at most one upstream attempt so
 Sleep can account for every attempt in its token budget. The
@@ -180,10 +179,10 @@ admits no successor. The observed subtotal still records only provider charges.
 
 ### Delivered knowledge
 
-Every `campaign-run/17` package carries `delivered-knowledge.json` (`delivered-knowledge/6`),
-`source-index.json` (`player-source-index/2`) and `working-state.json` (`player-working-state/1`),
-including empty files of those formats when no prior knowledge, ancestor frames or Board exist.
-`private_files` is a closed manifest map of `knowledge-full.json` and `units.json` hashes; neither private file is given to the host or application. The application requires the delivered file; every caller supplies it, including an explicit empty file when there is no knowledge. The driver copies the exact bytes of `delivered-knowledge.json` and `working-state.json` into the actor's frozen inputs (`player-host-inputs/7`).
+Every `campaign-run/18` package carries `delivered-knowledge.json` (`delivered-knowledge/6`),
+`source-index.json` (`player-source-index/2`) and `working-state.json` (`player-working-state/2`),
+including empty files of those formats when no prior knowledge, ancestor frames or plan exist.
+`private_files` is a closed manifest map of `knowledge-full.json` and `units.json` hashes; neither private file is given to the host or application. The application requires the delivered file; every caller supplies it, including an explicit empty file when there is no knowledge. The driver copies the exact bytes of `delivered-knowledge.json` and `working-state.json` into the actor's frozen inputs (`player-host-inputs/8`).
 
 `delivered-knowledge/6` has exactly `schema`, `version`, `commit`, `repository_id`,
 `coverage`, `frame_clocks`, `articles`, `facts`, `history` and `archive`. `commit` is the 40-hexadecimal commit of
@@ -230,7 +229,7 @@ other:
   The empty delivery and withholding arms have empty history and `archive.records`.
 
 
-`player-host-inputs/7` (`actors/NNN/frozen.json`) has `schema`, `actor_id`,
+`player-host-inputs/8` (`actors/NNN/frozen.json`) has `schema`, `actor_id`,
 `session`, `operational_notes_sha256`, `files` (the SHA-256 of `actor.json`,
 `route.json`, `mcp.json`, `context.txt`, `prompt.txt`, `delivered-knowledge.json`,
 `working-state.json` and `operational-notes.json` when present), and `knowledge_updates`: `"knowledge-updates.jsonl"` in a run that delivers newer
@@ -269,67 +268,106 @@ omissions within each counting domain.
 | --- | --- |
 | System, tools and mission objective | Stable prefix. The mission text stays outside retrieval ranking. |
 | Memory Map | Allow 1,200 characters for envelope, map and overflow routing. Count game-wide and world-bound topics separately, and distinguish unlisted articles, standalone facts and filed facts. A citation alone does not list a fact. |
-| Strategic Board | Reserve 4,000 characters for active commitments, frontier, priority bands, badges, blockers and recent tombstones. Preserve editable IDs and revisions in the bounded view. |
-| World Situation | Protect at least 800 characters with a 6,000-character target. Prefer exact Board pins, exception flags and current world readings ahead of mechanics. Use ID-only rows and explicit overflow when prose cannot fit. |
-| Tactical Working Set | Fill remaining space with leads and standalone index rows. Under pressure use deterministic `bm25_1hop` with current Board refs, frontier and blocker text, recent validated intents and current read IDs. Clip row text to 240 characters and deduplicate overflow IDs. |
+| Working state | Reserve 4,000 characters for the situation, the active and parked items with their recheck cues and per-ref premise status, and `recent_closed`. Preserve item IDs and the revision in the bounded view. |
+| World Situation | Protect at least 800 characters with a 6,000-character target. Prefer exact plan pins, exception flags and current world readings ahead of mechanics. Use ID-only rows and explicit overflow when prose cannot fit. |
+| Tactical Working Set | Fill remaining space with leads and standalone index rows. Under pressure use deterministic `bm25_1hop` with current plan refs, stopword-filtered item text and cues, recent validated intents and current read IDs. Clip row text to 240 characters and deduplicate overflow IDs. |
 | Append-only tail deltas | Coalesce substantive changes and suppress empty updates. At a cut, give corrections first use of flexible space while preserving protected tiers. |
 
 The envelope labels its contents fallible and grants no authority. The [player guide](../player-guide.md#delivered-knowledge-and-working-state)
 owns screen-versus-memory precedence. Historical reads and archive bodies contribute
-no pins, retrieval seeds, automatic placements or reflection input. Opening, cut
-and lifecycle notices expose the latest committed Board without replaying a notice
+no pins, retrieval seeds or automatic placements. Opening, cut
+and lifecycle notices expose the latest committed plan without replaying a notice
 during retry. Image limits, selection, projection, accounting, eviction and the
 provider image envelope follow the policy retained by [#1102](https://github.com/CVX-Hull/enactive/issues/1102).
 
-### Strategic Board
+<a id="strategic-board"></a>
 
-The host owns `player-working-state/1`, replacing `player_agenda`. The closed state
-holds `schema`, `cut_count`, `version`, `next_id`, `situation`, `situation_rev`,
-`nodes` and `tombstones`. The situation is up to 2,048 UTF-8 bytes. Authored
-mutations fit 32,000 compact UTF-8 JSON bytes, leaving mechanical cut headroom
-under the 32,768-byte hard cap (32,769 with an optional final LF). The AND-OR goal
-forest has depth at most 3, at most 24 active nodes, 48 total nodes and 24 tombstones.
-Each node holds up to eight references and eight live plus retained prerequisites.
-Titles and group labels are bounded to 120 and 48 Unicode scalar values. A blocked
-leaf needs `stop_when` and `recheck_when` cues of up to 240 scalar values each.
-Root groups are display-only. Priority bands are `critical`, `committed`,
-`opportunistic` and `deferred`.
-Each parent holds up to 24 live plus retained child edges. Node IDs increase
-monotonically and are never reused. The host increments the document generation
-on each applied cut or modifying commit and increments revisions on affected
-nodes and structural incidences. Situation has its own revision.
+### Working state
 
-For `player-host/15`, the host writes intermediate `cut` and `reflection`
-commits to `working-state-commits/v<version>.json` beside `--working-state-out`.
-The directory is created with mode `0700` and each file with mode `0600`. Each
-file holds the exact compact canonical `player-working-state/1` UTF-8 bytes
-without a trailing LF. The host publishes the file atomically, once per version,
-before changing the Board or emitting commit or applied-cut telemetry. A write
-failure, including a symlink at the output parent or commit directory or an
-existing target, stops the host with `working-state-persist-failed`.
-`working-state-final.json` is the sole lifecycle Board output for handoff and
-finish, including same-version confirmations.
+The host owns `player-working-state/2`, the player's only strategic memory. The closed
+state holds `schema`, `cut_count`, `revision`, `next_id`, `situation`, `items` and
+`recent_closed`, and its compact serialization stays within 16,384 UTF-8 bytes.
 
-The intermediate directory serves only as private evidence. Admission, driver,
-control and player paths do not read it, and curator snapshots and projections
-exclude it. Evidence readers report its absence in older `player-host/15` runs
-as `not recorded`. See the [telemetry binding](player-host-telemetry.md#working-state-commit-evidence).
+- `situation` is prose of up to 1,200 UTF-8 bytes for the current tactical context.
+- `items` holds zero to six rows. The host assigns each `id` (`p<N>`), never reuses
+  one and keeps rows in ID order. Each row has `text` (1–160 bytes), `status`
+  (`active` or `parked`, at most one `active`), `recheck_when`, `stop_when` and up to
+  six `refs`. An `active` row has null `recheck_when` and `stop_when`. A `parked` row
+  requires an observable `recheck_when`; `stop_when` is optional and records why an
+  attempt failed. An empty `items` list is valid.
+- `recent_closed` holds the newest six removed rows as `{id, text, closed_as, cut_age}`,
+  where `closed_as` is `done`, `dropped` or `omitted` and `cut_age` is 0 or 1. An
+  applied cut raises age 0 to 1 and drops older rows.
+- `revision` increases by one on every commit. `cut_count` counts applied cuts.
 
-Terminal nodes carry integer `terminal_cut` (null when unfinished or reopened),
-even when their tombstones have been evicted. Applied cuts are the age clock.
-Starting at two cuts old, prune expired terminal nodes bottom-up and carry their
-done or dropped contributions to surviving parent and prerequisite edges. A
-derived-terminal branch with unfinished OR alternatives retains its structural
-age and can reopen through a retained node. Unfinished moot alternatives still
-count against the active cap. Retained done prerequisites satisfy their edges;
-retained drops require an explicit rewrite.
+**`update_plan`.** The foreground player is the single writer. One call replaces the
+authored fields: `{intent, situation, items, closed?, reaffirm_refs?}`. A kept row echoes
+its `id`; a new row omits it. `closed` lists `{id, status}` with `done` or `dropped` for
+rows the player completes or abandons. A prior row neither kept nor closed becomes
+`omitted`, which the result echoes so an accidental omission never reads as completion.
+Refs are `fact_id`, `source_id` or `state_key` (`existence` or `value`) pins the player
+has earned; the host stamps their readings, so the player never computes revisions or
+footprints. A retained, unchanged ref keeps its prior stamp, and only `reaffirm_refs`
+or a replacement ref recertifies it after review. A commit returns the normalized view
+with per-ref premise status in the tool result. A rejected call leaves the state
+unchanged and returns `{error, diagnostic}` with a bounded non-secret code (such as
+`situation-too-long`, `too-many-active`, `missing-recheck-when`, `text-too-long`,
+`unknown-id`, `unearned-ref`, or `state-too-large`). Telemetry records only `intent` as the arguments.
 
-Seven deterministic passes are linear in Board nodes and incidences: structural
-validation (including mixed parent/prerequisite cycles), premise propagation,
-readiness and frontier, one-way priority inheritance, completion and rollback,
-bounded serialization, and retrieval seeds. The [graph rules](../design/strategic-working-memory.md#deterministic-host-computations)
-define their ordering and propagation. A badge prompts rechecking and cannot drop
-a goal or authorize an action. `fact_id` pins and value-stamped `state_key` pins
+**Whole-response gate.** Before dispatching any call, the host inspects the whole
+assistant response. When it contains `update_plan` with `computer_input`,
+`player_handoff` or `player_finish`, in either order, the host runs `update_plan` and
+the read-only calls and refuses the paired call undelivered with `plan-update-barrier`
+(`tool-refused`, `dispatched:false`), so the player sees the committed or rejected plan
+before it acts. An uncertain input or an accepted stop takes precedence with its own
+refusal. Tools still execute sequentially.
+
+**Premise evaluation.** The host evaluates every row's refs individually
+(`ok < uncertain < stale`) at snapshot adoption, handoff and Resume. A `source_id` pin
+proves provenance and availability only; tracking a changed condition needs a `fact_id`
+or `state_key` pin. A tail notice names the row and ref and the witness difference when
+an `active` ref degrades or when a `parked` ref's reading or status changes.
+
+**Tail notices.** Event notices of one or two lines append after complete tool results
+and repeat only when the underlying condition changes. Earlier messages never change.
+The kinds are `premise-degraded`, `parked-recheck`, `resume-degraded` (carried refs
+degraded on opening), `stall-detected` (three consecutive identical tool errors or
+`computer_input` calls leaving the capture unchanged), `pre-cut-watermark`,
+`context-capacity` and the stop notice. `pre-cut-watermark` fires once per segment
+before a cut triggers, at 80% of `high_mark` or of the image peak, when `items` is empty
+or no plan update has followed twelve successful decisions. A request that crosses a
+threshold directly cuts without a stale warning. Cuts, handoffs and clean Resume fold
+the latest plan into the opening briefing.
+
+**Lifecycle floor.** `player_handoff` and `player_finish` carry `summary` (up to 1,200
+bytes, blank allowed) and `intent` and no item edits. The host writes `summary` into
+`situation` as a `handoff` or `finish` commit, so prose continuity survives even with
+empty `items`. The finish `report` stays operator-facing. The host persists the pending
+commit and forwards only `{summary, intent, ?cites}` to MCP. It commits on the exact
+matching successful seal from the direct result or `computer_result`. A definite refusal
+discards the pending commit, and an uncertain transport keeps it bound to the original
+operation for collection. The mechanical `player-handoff-context/2` remains a custody
+and audit record that never carries plan items. The driver verifies its context hash and
+summary, the seal and actor identities, quiescence and the actor-final plan digest, then
+persists the actor receipt before succession. See [campaign close](../operations/campaign-run.md#start-and-close).
+
+**Commit evidence.** Every commit writes one immutable envelope to
+`working-state-commits/v<revision>.json` beside `--working-state-out` before the host
+changes state or emits telemetry. The directory has mode `0700`, each file `0600`, and
+the host syncs them. The envelope holds `session`, `actor`, `ordinal`, `parent_sha256`,
+`cause` (`update_plan`, `cut`, `handoff` or `finish`), `request_id`, `tool_call_id`,
+`state_sha256` and `state`. A write failure, symlink or existing target settles the host
+with `working-state-persist-failed`. Successors locate their predecessor's `board_tip` at
+the revision of the frozen plan, and curator snapshots and projections exclude the
+directory, `update_plan` and plan notices. Evidence readers report its absence in older
+runs as `not recorded`. See the [telemetry binding](player-host-telemetry.md#working-state-commit-evidence).
+
+**Retrieval seeds.** `boardSeeds()` takes the `fact_id` and `state_key` ref IDs of the
+rows, the active row first, and the stopword-filtered text of their `text`, `recheck_when`
+and `stop_when`; with no rows it uses `situation`.
+
+A premise status prompts rechecking and cannot drop a row or authorize an action.
+`fact_id` pins and value-stamped `state_key` pins
 use the same transparent equivalence test as delta suppression: a replacement
 requires producer `premise:"ok"`, with endpoint flags evaluated separately.
 A value stamp matches the complete current eligible reading set one to one by
@@ -345,7 +383,7 @@ A new `source_id` pin must be earned through a successful ordinary source or
 computer result or a verified continuation. Classify carried source pins in
 three tiers:
 
-1. Retain every stored pin in the Board.
+1. Retain every stored pin in the plan.
 2. Verify provenance against the current mechanical session or frozen same-lineage
    source index. A previous-session pin also requires a citation by an eligible
    current same/inherited world-bound record. Render fallible provenance with
@@ -353,66 +391,6 @@ three tiers:
 3. Authorize retrieval via the existing source-ID-only `initial_agenda_refs`
    parameter only for eligible pins whose PNG exists in the frozen index. A
    missing PNG leaves the pin in place with a stale badge.
-
-### Reflection
-
-The closed route and package both require identical configured `reflection`
-values at preflight, either null or `{every_decisions,max_requests,timeout_seconds}`.
-The integer bounds are 1–1,000 decisions, 1–100 attempts and 1–120 seconds.
-The route carries a distinct capability for the reflection lane.
-
-At most one asynchronous fork uses the same authorized model, route and effort,
-with no retry, tool execution or game input. The host coalesces triggers in order
-`cut_pending`, `decision_interval`, `premise_degraded`. Decisions count completed
-logical foreground responses entering the loop. Starting a `cut_pending` request
-resets the decision count and clears any queued interval from the preceding
-cadence. A skipped cut reflection leaves the count intact. Premise degradation
-triggers when a critical or committed ready frontier moves from ok to uncertain
-or stale.
-
-The fork sees a recent same-context foreground prefix, an immutable Board
-snapshot, and a compact reference index of the adopted knowledge. The index lists
-delivered fact IDs, state keys, short fact labels and status markers, and older
-fact IDs with a delivered replacement. When there are no delivered facts or the
-index exceeds available context capacity, the fork uses the opening briefing.
-The fork returns one structured `player-working-state-reflection/1` batch. The
-prompt asks for a no-op unless nodes or a material strategic posture or constraint
-change. It guides the fork to decompose distinct subgoals with prerequisite edges,
-record verified blockers with stop and recheck cues, and attach earned references
-to the goals that rely on them, including goals already on the Board. The
-prompt gives the exact no-op JSON with the snapshot version substituted for
-`base_version`. For example, at version 7 it gives
-`{"schema":"player-working-state-reflection/1","base_version":7,"base_revs":[],"ops":[],"situation":null}`.
-This returns `unchanged` even if the current situation has advanced. A situation
-object uses the snapshot `base_rev` and up to 2,048 UTF-8 bytes of `text`. Echoing
-the same text with a matching situation revision and empty `ops` also returns
-`unchanged`.
-
-`base_revs` lists exactly the existing nodes in the edit footprint, in numeric ID
-order (`b1`, `b2`, …, `b10`). It includes edited or dropped nodes, affected
-parents and `after` prerequisite endpoints, and unfinished descendants and
-affected dependents of a subtree drop. Omit untouched nodes and temporary IDs.
-Use an empty list for no-ops, situation-only edits, and new roots without existing
-endpoints. New or replacement references use `ref_input` fields (`kind`, `id` and
-`track` for a state key) and only evidence earned by the snapshot. The host
-supplies the stored Board reference stamp.
-
-The host requires a provider `stop` completion with one JSON batch, unique JSON
-object keys, no tool calls, and at most 32,768 output bytes. It applies the batch
-atomically against the actor and knowledge epoch and the exact touched revisions,
-including a situation revision only when a situation object is supplied. Valid
-disjoint edits can coexist. A discarded sent fork emits a bounded private code
-for offline diagnosis under the [telemetry contract](player-host-telemetry.md#telemetry).
-
-The request caps output, including reasoning, at the lesser of 4,096 tokens and
-the route's output limit. The broker prices the hold against the shared envelope
-and protects the ending reserve. Reflection records its reported charge or an
-explicit unknown in host telemetry.
-Foreground input and cuts proceed independently. Lifecycle calls, accepted
-orderly stop, spend reserve, wrap-up, timeout, Pause and takeover fence reflection
-commits immediately. Before `settled`, abort any in-flight attempt and emit its
-final cost and reflection outcome. No events follow settlement. See the
-[telemetry projection](player-host-telemetry.md#telemetry).
 
 ### A newer version during play
 
@@ -466,7 +444,7 @@ ignoring tag/link/coverage churn and producer-certified equivalent restatements)
   tail message delimited `BEGIN FALLIBLE KNOWLEDGE UPDATE (vN)` and
   `END FALLIBLE KNOWLEDGE UPDATE (vN)` around one JSON line, labelled as fallible data
   granting no authority, with explicit `overflow` (`omitted_count`, `read_ids`) if clipped.
-  When the delta overflows its budget, changes matching active Board references
+  When the delta overflows its budget, changes matching active plan references
   are considered first across buckets, followed by the usual bucket and row order.
   From an empty store the line carries `index`, budgeted under the same 24,000-character
   tiered cap as an actor-start briefing.
@@ -528,14 +506,14 @@ searches covered turns `k` from `1` through `E` first, and if none suffices sear
 turns `k` from `E + 1` through the cuttable prefix for the smallest strict-fit prefix that
 strictly reduces tokens before falling back to a `context-capacity` stop. Uncovered cuts keep
 `covered_through_operation_id` strictly at the curator's actual verified coverage frontier
-(never advancing `covered_prefix`), preserve the Board, `recent_intents` and all omitted
+(never advancing `covered_prefix`), preserve the plan, `recent_intents` and all omitted
 `source_ids`, and leave curator disk WAL and `host.jsonl` ingestion unchanged. Image block
 eviction still applies after each decision.
 
 The cut preserves the system prompt and tools. It replaces the first user
 message with the frozen mission prompt and a fresh fallible briefing from the adopted
 version. The briefing and the marker's serialized `changes_since` field share the
-24,000-character envelope. Within the delta, changes matching active Board
+24,000-character envelope. Within the delta, changes matching active plan
 references are considered first across buckets, followed by the usual bucket and row order.
 The marker's `changes_since.overflow` carries the exact `omitted_count` and a bounded
 list of `read_ids` usable with `player_knowledge_read`.
@@ -554,7 +532,7 @@ contiguous same-prefix numeric runs losslessly compacted as `start..end` and the
 dominant shared prefix (`>= 2` matching IDs) factored into `source_id_prefix` when no
 verbatim numeric ID would collide with stripped suffixes, leaving other IDs verbatim),
 optional `changes_since` (bounded substantive delta since the previous cut boundary `vB`,
-omitted when empty), and the bounded Board projection after cut aging and pruning.
+omitted when empty), and the bounded plan projection after cut aging and pruning.
 The marker directs the player to `player_source` for those frames. Both
 messages stay byte-identical within the segment until the next cut. Earlier mid-segment knowledge update notices
 before the cut boundary are dropped when represented by the replacement briefing or
@@ -631,12 +609,12 @@ handoff successor and a new admission's first actor, with no provider call:
   native exit zero without a forced signal from explicit operator attestation
   of save-to-title persistence. Both modes report the verified userdir
   fingerprint match. The note scopes predecessor-only shutdown tasks and
-  unknown quit-delivery blockers on the carried Strategic Board to the closed
+  unknown quit-delivery blockers on the carried plan to the closed
   admission. It forbids replay of prior input and directs the actor to observe
-  the current screen, reassess actionable survival goals, and update the Board
-  through its ordinary lifecycle. The package prompt stays byte-identical and
-  the Board carries over byte for byte. Later actors in the same admission
-  receive their own handoff context and Board. Current-session delivery and
+  the current screen, reassess actionable survival goals, and update the plan
+  with `update_plan`. The package prompt stays byte-identical and
+  the plan carries over byte for byte. Later actors in the same admission
+  receive their own handoff context and plan. Current-session delivery and
   stop rules apply throughout the admission.
 - **Session affinity.** The host gives its provider serializer one session identifier
   per mechanical session, a digest of the session ID that every actor of the session
@@ -659,8 +637,7 @@ handoff successor and a new admission's first actor, with no provider call:
   stop, and a cut resets the context step tracker and re-evaluates against the post-cut
   projection. `orderly_stop` carries admission-ending
   guidance. A lifecycle tail adds the latest
-  Board version and editable revisions with the same edit guidance as the handoff
-  and finish tool descriptions, and fences reflection before exposure.
+  plan revision and its `situation` guidance, matching the handoff and finish tool descriptions.
   The accepted control carries its ID and one finish obligation, defined once in the host:
   follow the frozen assignment's ending actions when authority and time permit, then finish
   with `player_finish` (`external_stop_complete`, echoing `control_id`). Ordinary tools remain
@@ -719,7 +696,7 @@ references of 1 to 128 characters each. Disposition is `task_complete`,
 `control_id` to the directly received command's ID. Other dispositions require
 null. The report and references remain fallible claims.
 
-The host validates and atomically persists the actor-final Board before accepting
+The host validates and atomically persists the actor-final plan before accepting
 finish, and refuses while a handoff is unresolved. Only direct validated tool
 execution accepts this signal. Remembered text,
 nested results and arbitrary tool JSON cannot impersonate it. No later tool or
@@ -733,33 +710,10 @@ Player claims, host settlement, stopped automation, game persistence, normal
 native exit and owned absence remain separate facts.
 
 **Lifecycle transaction.** The host wraps the discovered MCP `player_handoff`
-schema as `{summary,board,intent,?cites}`. Both lifecycle tools use `summary`
-(up to 2,048 UTF-8 bytes, blank allowed) as the Board situation. The separate
-finish `report` stays operator-facing. `board` either confirms a displayed
-`base_version` or submits an atomic edit with `base_version`, `base_revs` and
-1–24 operations (`add`, `update`, `complete`, `drop`, `reparent`, `re-band`).
-Edit batches fit 32,768 serialized bytes. New nodes use batch-local temporary
-IDs to refer to prior adds within that batch.
-The same edit grammar applies to reflection, which can also update situation.
-Revisions cover exactly the existing read/write footprint, including affected
-parents and prerequisite endpoints and all unfinished descendants and affected
-dependents of a subtree drop. The host owns allocated IDs, ages and stamps.
-
-The host validates lifecycle edits against the snapshot shown to the player.
-Lifecycle wins on overlapping node, edge and situation footprints. Preserve
-valid disjoint reflection work where caps allow, reconcile cuts by stable IDs
-and retained edges, and reject stale lifecycle or custody changes. Allocate
-from the current ID high-water mark. A race with an unseen reflection alone
-cannot refuse an otherwise legal handoff.
-
-The host fences reflection and persists a pending Board before forwarding only
-`{summary,intent,?cites}` to MCP. It commits on the exact matching successful seal
-from the direct result or existing `computer_result` collection. A definite
-refusal discards the pending Board. Uncertain transport keeps it bound to the
-original operation for collection. The mechanical `player-handoff-context/2`
-remains a custody and audit record. The driver verifies its original context
-hash and summary, actor and seal identities, quiescence and actor-final Board
-digest, and persists the actor receipt before succession. See [campaign close](../operations/campaign-run.md#start-and-close).
+schema as `{summary,intent,?cites}` and `player_finish` with the same `summary` and
+`intent`. Neither carries item edits; the [lifecycle floor](#working-state) defines how
+`summary` becomes `situation`, how the pending commit is bound to the seal and what the
+driver verifies before succession.
 
 ## Isolation
 

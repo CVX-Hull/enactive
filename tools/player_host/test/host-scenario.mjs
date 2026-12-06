@@ -18,8 +18,7 @@ const fixture = fileURLToPath(new URL('./lifecycle-mcp.py', import.meta.url));
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j1ioAAAAASUVORK5CYII=';
 const model = { id: 'fixture-model', name: 'Offline fixture', api: 'openai-completions', provider: 'fixture', baseUrl: 'https://fixture.invalid/v1', reasoning: false, input: ['text', 'image'], cost: {input:0, output:0, cacheRead:0, cacheWrite:0}, contextWindow: 100000, maxTokens: 1024, compat: { supportsDeveloperRole:false, supportsStore:false, supportsUsageInStreaming:true } };
 const brokerUrl = `http://127.0.0.1:12345/cap/${'a'.repeat(64)}`;
-const reflectionBrokerUrl = `http://127.0.0.1:12345/cap/${'b'.repeat(64)}`;
-const route = () => ({schema:'player-host/15',reflection:null,endpoint_costs:null,context_cut:null,context_reserve_tokens:4096,service_tier:'default', model:structuredClone(model), broker_url:brokerUrl, max_context_images:4, context_image_block:1, request_timeout_seconds:2});
+const route = () => ({schema:'player-host/16',endpoint_costs:null,context_cut:null,context_reserve_tokens:4096,service_tier:'default', model:structuredClone(model), broker_url:brokerUrl, max_context_images:4, context_image_block:1, request_timeout_seconds:2});
 // The usage record a fixture response carries unless a test supplies its own: token counts and a reported cost.
 const usageRecord = {prompt_tokens:11,completion_tokens:5,total_tokens:16,cost:0.000038};
 function reply(content = 'finished', calls = [], withUsage = true, reasoning, callPrefix = 'call', provider) {
@@ -27,7 +26,7 @@ function reply(content = 'finished', calls = [], withUsage = true, reasoning, ca
   calls = calls.map(([name,args]) => {
     if (name === 'player_handoff' || name === 'player_finish') {
       const {mode, ...fields} = args;
-      return [name, {summary:'', board:{mode:'confirm', base_version:0},
+      return [name, {summary:'',
         intent:mode === undefined ? 'State the fixture action' : `Fixture handoff mode: ${mode}`, ...fields,
         ...(mode !== undefined ? {intent:`Fixture handoff mode: ${mode}`} : {})}];
     }
@@ -100,7 +99,7 @@ async function scenario(t, sequence, overrides = {}) {
   assert.throws(()=>process.kill(childPid,0), {code:'ESRCH'}, 'owned MCP child must exit before settlement');
   assertRequestMetadata(events, bodies);
   assert.deepEqual(dispatches, events.filter(event => event.type === 'request-start').map(event => ({
-    url:(event.purpose === 'reflection' ? options.configuration.reflection_broker_url : options.configuration.broker_url)
+    url:options.configuration.broker_url
       + (options.configuration.model.provider === 'openrouter' ? '/api/v1/chat/completions' : '/chat/completions'),
     actor:options.actorId, id:event.request_id,
   })));
@@ -141,5 +140,5 @@ const article = (id, fields = {}) => ({id,revision:`${id}@v1`,title:id,lead:`Lea
 const fact = (id, fields = {}) => ({id,statement_kind:'observation',text:`Claim of ${id}.`,...shared(),
   cited_by_articles:[],citation_source_ids:[`${'a'.repeat(32)}-1`],seen:position(1),...fields});
 
-export { brokerUrl, reflectionBrokerUrl, realDelay, python, fixture, png, model, route, usageRecord, reply, rateLimit, brokerRefusal, scenario, assertRequestMetadata, eventStream,
+export { brokerUrl, realDelay, python, fixture, png, model, route, usageRecord, reply, rateLimit, brokerRefusal, scenario, assertRequestMetadata, eventStream,
   handoffArgs, handoffTools, handoffId, sessionId, actorId, collectArgs, emptyKnowledge, position, article, fact };

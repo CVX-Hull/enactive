@@ -10,7 +10,7 @@ from .host import (CREATING_TOOLS, LARGE_REWRITE_CACHE_TOKENS, UNCERTAIN_DELIVER
                    complete_request, finish_call, record_ids)
 from .metrics import _row
 from .records import EventRow, dumps
-from .sources import HostEvent, attempt_purpose, is_delivered_exposure
+from .sources import HostEvent, is_delivered_exposure
 
 
 def _request_counts(request):
@@ -69,10 +69,6 @@ class LiveHost:
             for event in events:
                 fields, kind = event.fields, event.type
                 key = fields.get('request_id')
-                receiving = fields.get('receiving_player_request_id') or key
-                if (isinstance(receiving, str) and self.rows.writer.purposes(actor).get(receiving) == 'reflection'
-                        and (kind.startswith(('context-', 'tool-', 'knowledge-')) or kind == 'provider-retry')):
-                    continue
                 if kind == 'host-start':
                     self.state.setdefault('first_actor', actor)
                     self.state.setdefault('opening', {name: fields[name] for name in ('model', 'provider', 'effort', 'provider_routing')
@@ -87,14 +83,13 @@ class LiveHost:
                     logical = fields.get('logical_request_id') or key
                     identity = dumps([actor, logical])
                     previous = self.rows.get('logical', identity)
-                    role = attempt_purpose(fields)
                     decision = previous['decision'] if previous else None
-                    if role == 'player' and decision is None:
+                    if decision is None:
                         self.state['decisions'] = decision = self.state.get('decisions', 0) + 1
                     attempt = previous['attempt'] + 1 if previous else 1
                     pending_retry = self.rows.get('retry', dumps([actor, key]))
-                    requests[key] = Request(key, logical, actor, decision if role == 'player' else None,
-                                            event.monotonic_ms, event.wall, attempt, retry=bool(pending_retry), role=role)
+                    requests[key] = Request(key, logical, actor, decision,
+                                            event.monotonic_ms, event.wall, attempt, retry=bool(pending_retry))
                     self.rows.put('logical', identity, dict(key=key, attempt=attempt, decision=decision))
                 elif kind == 'provider-retry':
                     request = request_for(key, logical=fields.get('stage') == 'started')

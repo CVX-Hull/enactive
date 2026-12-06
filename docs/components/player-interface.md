@@ -46,7 +46,7 @@ governs reopening the journal across native sessions. Capacity or source
 registration failure is reported; healthy basic control remains available. Digest
 mismatch refuses source consumption. Unknown or partial physical delivery stops
 further input and is never replayed. The mechanical handoff retains its sealed summary as a custody and audit record.
-Under ADR006 the application remains Board-free.
+Under ADR006 the application remains free of working-state semantics.
 
 Journal and application tests cover the supported formats and composition. They do
 not establish learning benefit. Sealed historical evidence retains its original scope.
@@ -64,12 +64,12 @@ runtime. After play, the evaluator reads [delivery evidence](../contracts/measur
 
 ## Context and failure boundaries
 
-The [Strategic Board](../contracts/player-host.md#strategic-board)
-(`player-working-state/1`) replaces `player_agenda`. The host carries it across
+The [working state](../contracts/player-host.md#working-state)
+(`player-working-state/2`) is a flat capped plan the deciding player rewrites with the
+foreground `update_plan` tool. The host carries it across
 cuts, verified handoffs and clean Resume, outside curator memory. The host wraps
-handoff and owns finish, including confirmation or edits to the Board. The
-[reflection fork](../contracts/player-host.md#reflection) updates it asynchronously
-inside the admission's spend sub-cap.
+handoff and owns finish; both carry `summary`, which becomes the plan's `situation`
+even when `items` is empty. No background writer or second model request updates it.
 
 Initial context consists of the guide, frozen objective and actual selected tool
 schema. The objective is ongoing; experiment countdowns and final-actor policy

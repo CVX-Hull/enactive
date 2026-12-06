@@ -591,8 +591,8 @@ def poll(run: Path, model: ReadModel, **kwargs) -> Position:
 
 # --------------------------------------------------------------------------------------- windowing
 
-PRIVATE_FIELDS = frozenset(('agenda', 'affects_agenda', 'board', 'strategic_board', 'affects_board',
-                            'working_state', 'working_state_version', 'working_state_cut_count', 'working_state_sha256'))
+PRIVATE_FIELDS = frozenset(('working_state', 'working_state_revision', 'working_state_cut_count',
+                            'working_state_sha256', 'board_tip'))
 
 _STAGED_SCHEMA = f'''
 CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -706,14 +706,12 @@ def _without_private(value):
 
 
 def _scrub_log(lines):
-    reflections = {event['request_id'] for _, event in lines if event and event.get('type') == 'request-start'
-                   and event.get('purpose') == 'reflection' and isinstance(event.get('request_id'), str)}
     private_calls, history_calls = set(), {}
     for line, event in lines:
         if event is None:
             yield line, event
             continue
-        if _private_event(event, private_calls, reflections):
+        if _private_event(event, private_calls):
             continue
         cleaned = _without_private(event)
         kind, tool = event.get('type'), event.get('tool')

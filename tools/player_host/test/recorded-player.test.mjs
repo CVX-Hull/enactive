@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { PassThrough } from 'node:stream';
 import { createHash } from 'node:crypto';
 import { runHost } from '../host.mjs';
-import { emptyWorkingState, workingStateSchema } from '../working-state.mjs';
+import { emptyWorkingState } from '../working-state.mjs';
 import { brokerUrl, brokerRefusal, emptyKnowledge } from './host-scenario.mjs';
 
 const python = process.env.ENACTIVE_TEST_PYTHON;
@@ -25,10 +25,10 @@ const model = {id:'recorded-offline-model',name:'Offline fixture',api:'openai-co
   baseUrl:'https://fixture.invalid/v1',reasoning:false,input:['text','image'],
   cost:{input:0,output:0,cacheRead:0,cacheWrite:0},contextWindow:1000000,maxTokens:1024,
   compat:{supportsDeveloperRole:false,supportsStore:false,supportsUsageInStreaming:true}};
-const configuration = () => ({schema:'player-host/15',reflection:null,endpoint_costs:null,context_cut:null,service_tier:'default',model:structuredClone(model),
+const configuration = () => ({schema:'player-host/16',endpoint_costs:null,context_cut:null,service_tier:'default',model:structuredClone(model),
   broker_url:brokerUrl,max_context_images:30,context_image_block:1,
   context_reserve_tokens:4096,request_timeout_seconds:2});
-const finish = ['player_finish',{summary:'',board:{mode:'confirm',base_version:0},intent:'Report the recorded assessment',disposition:'task_complete',report:'Recorded assessment reply',source_ids:[],control_id:null}];
+const finish = ['player_finish',{summary:'',intent:'Report the recorded assessment',disposition:'task_complete',report:'Recorded assessment reply',source_ids:[],control_id:null}];
 const proposal = ['computer_input',{intent:'Propose a bounded recorded action',actions:[{type:'key',key:'x',modifiers:[]}]}];
 
 // Same maintained SDK mocking pattern as host-scenario.mjs: scripted Responses,
@@ -117,14 +117,11 @@ test('actual host keeps current schemas and all 30 original images, refusing a p
   assert.deepEqual(result,{ok:false,reason:'envelope-exhausted',requests:3,player_requests:3,finalText:'',control_id:null,workingState:emptyWorkingState()});
   assert.equal(payloads.length,3);
   const tools = payloads[0].tools.map(tool=>tool.function);
-  assert.equal(tools.length,Object.keys(expected).length+1,'host adds the finish tool');
+  assert.equal(tools.length,Object.keys(expected).length+2,'host adds finish and update_plan');
   for (const [name,[description,parameters]] of Object.entries(expected)) {
     const actual = tools.find(tool=>tool.name===name);
-    if (name === 'player_handoff') assert.deepEqual(actual.parameters,workingStateSchema('handoff_arguments'));
-    else {
-      assert.equal(actual.description,description);
-      assert.deepEqual(actual.parameters,parameters);
-    }
+    if (name !== 'player_handoff') assert.equal(actual.description,description);
+    assert.deepEqual(actual.parameters,parameters);
   }
   assert.ok(tools.some(tool=>tool.name==='player_finish'));
   assert.equal(continuationImages(payloads[0]).length,0);

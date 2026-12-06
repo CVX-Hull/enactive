@@ -210,8 +210,7 @@ test('an accepted orderly stop wakes the backoff and sends a fresh logical reque
 
   const notice = events.find(event=>event.type==='tail-notice' && event.kinds.includes('orderly_stop'));
   assert.equal(notice.request_id,'request-2');
-  assert.equal(notice.working_state_version,0);
-  assert.match(notice.working_state_sha256,/^[0-9a-f]{64}$/);
+  assert.deepEqual(notice.kinds, ['orderly_stop']);
   assert.ok(events.filter(event=>event.type==='request-start'||event.type==='response-complete')
     .every(event=>event.purpose==='player'));
 });

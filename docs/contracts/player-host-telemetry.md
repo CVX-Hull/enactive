@@ -18,73 +18,49 @@ Telemetry records `knowledge-delivery` with `kind` (`briefing` or `update`), exp
 - `refused` (`update` only): pre-request refusal before placement; carries `version`, `previous_version`, `coverage` and `reason` with no `receiving_player_request_id`, `text` or `fact_ids`. `reason` is one of `invalid-entry` (the line failed both supported schemas, with null `version` and `coverage`), `not-newer`, `superseded` (a newer listed version verified), `repository-mismatch`, `file-unreadable`, `sha256-mismatch`, `invalid-delivered-knowledge`, `entry-mismatch`, `context-capacity`, or `update-check-failed` for an unexpected exception, with `error_name` (and null `version` and `coverage` outside per-entry request planning, or the entry's `version` and `coverage` during planning).
 
 The telemetry projection retains selected current rows and their IDs.
-`knowledge-undelivered` records unsent update text at actor end. Keep Board prose,
-raw refs, edits, reflection input/output and historical bodies out of these events
+`knowledge-undelivered` records unsent update text at actor end. Keep plan prose,
+raw refs, `update_plan` arguments other than `intent` and historical bodies out of these events
 and all request and tool projections. Current telemetry retires `player-agenda`.
 
 ## Telemetry
 
-Stdout is JSONL telemetry version 15. The driver rejects other versions for live
+Stdout is JSONL telemetry version 16. The driver rejects other versions for live
 accounting. Each line has `type`. The driver ignores event kinds it does not
 account for, and observers project only known kinds.
 
 | Event | Contract |
 | --- | --- |
-| `host-start` | Exactly once and first after admitted inputs, with `telemetry_version:15` and `schema:"player-host/15"`. It records `session_affinity_id` and the route's `context_cut`, including null when cuts are disabled, and effective `reflection` configuration or null. `provider_routing` records the configured routing policy with one or two tags in both `only` and `order`, or null on a direct route. `endpoint_costs` records the frozen rates per declared endpoint on a two-endpoint route and is null otherwise. |
-| `tail-notice` | One per request that actually placed a notice (`100%`, `50%`, `25%`, `12.5%` of the warning threshold; earlier notices stay in the history without a new event): `request_id`, `kinds` (`context-capacity`, `orderly_stop`) and the context `tokens` estimate. `working_state_version` and `working_state_sha256` are populated only when the notice includes the lifecycle Board projection; otherwise both are null. The driver ignores this event. |
+| `host-start` | Exactly once and first after admitted inputs, with `telemetry_version:16` and `schema:"player-host/16"`. It records `session_affinity_id` and the route's `context_cut`, including null when cuts are disabled. `provider_routing` records the configured routing policy with one or two tags in both `only` and `order`, or null on a direct route. `endpoint_costs` records the frozen rates per declared endpoint on a two-endpoint route and is null otherwise. |
+| `tail-notice` | One per request that actually placed a notice (`100%`, `50%`, `25%`, `12.5%` of the warning threshold; earlier notices stay in the history without a new event): `request_id`, `kinds` (`context-capacity`, `orderly_stop`, `premise-degraded`, `parked-recheck`, `resume-degraded`, `stall-detected`, `pre-cut-watermark`) and the context `tokens` estimate. Event notices deduplicate until their condition changes. The driver ignores this event. |
 | `broker-refusal` | One per upstream request the spend broker refuses: `code` (the broker's refusal code, such as `spend-reserve-reached`, `broker-revoked` or `unpriced-model`), a bounded `message`, `request_id`, `actor_id`, `purpose` and the HTTP `status`. A revoked capability (`broker-revoked`) stops the host. Consumed by the live driver to issue `orderly_stop` when ordinary-work admission fails before the host's 2 s wait expires. |
-| `request-start` | Every observed HTTP start, including retries and failures, with one contiguous sequence `request-1` onward and `purpose:"player"\|"reflection"`. Use the same purpose on completion. Reflection has no player context manifest or game tool call. |
+| `request-start` | Every observed HTTP start, including retries and failures, with one contiguous sequence `request-1` onward and `purpose:"player"`. Use the same purpose on completion. |
 | `context-cut` | One per triggered [cut decision](#context-cut) (edge-reported per `(reason, coverage_frontier)` state for holds), before the next player request's image projection. |
 | `context-cut-overflow` | Emitted before that attempt's `request-start` on the first HTTP attempt carrying an applied cut whose `changes_since.overflow` is non-null: `request_id`, `from_version`, `to_version`, and `overflow` (exact `changes_since.overflow` `{omitted_count, read_ids}`). Omitted when the delta fit or if the cut stops before send; carries no working-state prose or flags. Added under a now-retired additive evidence-only exception; older sealed traces may omit the event or carry `overflow: null`. |
 | `context-manifest` | Exactly one per player HTTP attempt, retries included, after that attempt's `request-start` and before its `request-fetch-start`, with the same `request_id`. It is the exact ordered list of parts of the payload actually sent, as digests only, delta-encoded (below). For a sealed archive trace without this event, the evaluator reports the manifest as `absent`. |
 | `provider-refusal` | A bounded player refusal diagnostic with `request_id`, HTTP `status` and `body_read`. Every failed stream start, including a terminal attempt, emits this event with `stream_start_error:true` and `body_read:true`. Stream-start diagnostics use the parsed first error object when available. `refusal_class` is `credits-or-limit`, `moderation`, `auth`, `upstream-provider` or `unknown`. `provider_name` is a sanitized label from refusal metadata or null. `error_type`, `error_code`, `provider_error_code`, `limit_source` and `reason` are sanitized identifiers or null. The event excludes raw messages, refusal bodies and credentials. Older archived traces can omit `refusal_class` and `provider_name`. |
-| `response-complete` | One per HTTP attempt of either purpose, a failed or aborted one included. It carries the start's `request_id` and `purpose`. Top-level `reported_provider` is the first usable, sanitized `provider` label in the response stream, or null when unavailable. Player events also retain it in `response_progress`. `usage_available` distinguishes unknown usage. `usage.cost` is an estimate from the route's configured rates, labelled `cost_source:"configured-rates"`; it is not counted. `reported_cost_usd` is the cost the provider itself reported for the response, as canonical decimal text in US dollars, or `null` when the response carried no usable cost; a missing or malformed cost stays unknown and is never estimated. `spent_usd` is the running provider subtotal, which is the counted spend. |
+| `response-complete` | One per HTTP attempt, a failed or aborted one included. It carries the start's `request_id` and `purpose`. Top-level `reported_provider` is the first usable, sanitized `provider` label in the response stream, or null when unavailable. Player events also retain it in `response_progress`. `usage_available` distinguishes unknown usage. `usage.cost` is an estimate from the route's configured rates, labelled `cost_source:"configured-rates"`; it is not counted. `reported_cost_usd` is the cost the provider itself reported for the response, as canonical decimal text in US dollars, or `null` when the response carried no usable cost; a missing or malformed cost stays unknown and is never estimated. `spent_usd` is the running provider subtotal, which is the counted spend. |
 | `tool-result` | The MCP result as the host received it, with each image replaced by an `image_reference`. The operation payload follows the [tool server's result formats](player-ports.md#mcp-projection-and-envelopes). Readers take the full record from `structuredContent` when present and from JSON text otherwise, including for sealed traces with text-only records. |
-| `working-state-commit` | One per applied state change or accepted lifecycle confirmation. Fields: `actor_id`, `cause` (`cut`, `reflection`, `handoff`, `finish`), `base_version`, `version`, `cut_count`, `active_count`, `tombstone_count`, `changed_nodes`, `working_state_sha256`, nullable `request_id` and `tool_call_id`. Keep the originating lifecycle tool ID on a collected seal. |
-| `working-state-reflection` | One final outcome per attempted or budget-declined reservation. Fields: `actor_id`, nullable `request_id`, ordered `triggers`, `base_version`, `outcome` (`applied`, `unchanged`, `discarded`, `failed`, `skipped`), `reason` (null, `budget`, `timeout`, `provider`, `invalid_batch`, `stale`, `fenced`) and `reserved_usd`. A skip has null request ID and a `"0"` bound. |
-| `working-state-reflection-diagnostic` | Emitted once after the terminal `discarded` outcome of a sent fork, with `type`, `wall_time`, `monotonic_ms`, `request_id` and `code` only. The code is one of the values below. The driver ignores it. Player-facing and curator and public trace projections exclude it. Added under a now-retired additive evidence-only exception; offline host analysis reports codes when present and `not recorded` when absent, including for older telemetry version 14 traces. |
+| `working-state-commit` | One per applied state change or accepted lifecycle confirmation. Fields: `actor_id`, `cause` (`update_plan`, `cut`, `handoff`, `finish`), `ordinal` (the plan revision), `state_sha256`, `commit_sha256`, nullable `request_id` and `tool_call_id`. Keep the originating lifecycle tool ID on a collected seal. |
 | `player-finish` | At most one accepted disposition/report/source references/control identity, mutually exclusive with accepted handoff. Includes `working_state_sha256`. |
 | `handoff` | At most one originating actor/session/operation/context/digest issuance with `grants_authority:false`. Includes `working_state_sha256`. |
-| `settled` | Last, with `ok`, reason, control identity where applicable, `requests` (both purposes), `player_requests` (foreground only), and `spent_usd`. A pre-start refusal emits only unsuccessful settlement with zero requests. |
+| `settled` | Last, with `ok`, reason, control identity where applicable, `requests`, `player_requests` and `spent_usd`. A pre-start refusal emits only unsuccessful settlement with zero requests. |
 
 Every event retains `type`, `monotonic_ms` and `wall_time`. The sole attempt
-discriminator is `purpose`; `request_role` is retired. Before settlement, the host
-closes a fenced or timed-out in-flight reflection with one cost record (with a null
-reported cost if unavailable) and one terminal reflection outcome. The driver reconciles
-both purposes before accepting closure.
+discriminator is `purpose`, always `player`; `request_role` is retired. The driver
+reconciles every request with its cost record before accepting closure.
 
 Failed stream starts without a usable charge count no spend and record a null reported cost, including when the host observes zero provider
 events. See the [stream-start decision](../decisions/owner-decisions.md#player-stream-start-retry-and-diagnostics-1154).
 
-Reflection diagnostic codes carry no response bodies, exception messages, IDs
-other than the request ID, or Board or historical prose.
-
-| Code | Rejection |
-| --- | --- |
-| `tool_output` | The fork returned a tool call. |
-| `oversized_output` | The text or serialized batch exceeded 32,768 bytes. |
-| `incomplete_stop` | The provider began a completion without an explicit `stop` finish reason. |
-| `json_syntax` | Malformed JSON or duplicate object keys. |
-| `wire_shape` | The batch violates the closed wire shape, including a copied host stamp or an oversized situation string. |
-| `base_revs_footprint` | Missing, extra, duplicate or misordered node revision entries. |
-| `unearned_ref` | A reference could not be pinned using the fork's evidence. |
-| `board_stale` | The batch's base version or a revision is stale, or the host adopted a new knowledge epoch. |
-| `invalid_board` | The edit would violate a Board invariant, including graph acyclicity. |
-| `other_semantic` | The batch was otherwise rejected during validation or application, such as for an unknown endpoint or a Board capacity limit. |
-| `fenced` | The host closed the sent fork under a lifecycle or external control fence. |
-
 ### Working-state commit evidence
 
-In telemetry version 15, `working-state-commit.working_state_sha256` for a
-`cut` or `reflection` hashes the exact canonical UTF-8 bytes in
-`working-state-commits/v<version>.json`. An applied `context-cut` refers to
-the same file through `working_state_version`, even if the next request stops
-before fetch. A held cut writes no file. On a persistence failure, the host
-settles with `working-state-persist-failed` before emitting the corresponding
-commit or cut event. A failed reflection still closes its accounting and records
-`outcome: "failed"` with `reason: null`; settlement carries the stop reason.
-This private directory follows the [Strategic Board contract](player-host.md#strategic-board).
-Evidence readers report absence in older telemetry version 14 runs as `not recorded`.
+In telemetry version 16, `working-state-commit.commit_sha256` is the SHA-256 of the
+exact bytes of `working-state-commits/v<ordinal>.json`, and `state_sha256` is the
+digest of the committed `player-working-state/2` state it holds. Each envelope names
+its `cause` and its parent commit digest. On a persistence failure, the host settles
+with `working-state-persist-failed` before emitting the commit event. Evidence readers
+report absence in older runs as `not recorded`. The private directory follows the
+[working-state contract](player-host.md#working-state).
 
 Terminal `working_state_sha256` is the 64-lowercase-hex SHA-256 of the exact compact
 actor-final file. The terminal events copy verbatim into the actor driver receipt,
@@ -97,7 +73,7 @@ journal projection use the same closed redactions. `tool-start.arguments` is
 Preserve tool name and request/tool IDs. The count is 0–10 and `outcome` is
 `ok` or `error`; errors use null version, zero count and false `more`. The decision
 stream receives the full result. Handoff logs only sanitized forwarded fields,
-and lifecycle Board arguments stay private.
+and lifecycle `summary` stays private.
 
 
 Stop reasons the [host contract](player-host.md) adds to a failed settlement: `spend-limit`, `spend-reserve-timeout` and
@@ -108,7 +84,7 @@ Stop reasons the [host contract](player-host.md) adds to a failed settlement: `s
 A `context-cut` event carries the next `request_id`, the `triggers` in order
 (`high_mark`, `image_peak`), `covered_through_operation_id` (null without
 eligible coverage), the adopted `knowledge_version`, `tokens_before` and
-`images_before`, `working_state_version` and `working_state_cut_count` (both null on a refused cut). The request may still stop before fetch. Token fields are
+`images_before`, `working_state_revision` and `working_state_cut_count` (both null on a refused cut). The request may still stop before fetch. Token fields are
 approximate. `images_before` and `images_after` count images in the active
 history before ordinary image eviction, while `tokens_before` uses the pre-cut
 context estimate (provider-anchored when prompt usage is available) and
@@ -133,7 +109,7 @@ eviction and any new tail notice until the next response reports usage.
   `below-min-free` when eligible covered turns are below `min_free`,
   `insufficient-cover` when no candidate prefix meets targets and even the full covered
   prefix (`k = E`) does not fit and strictly reduce estimated tokens, or
-  `working-state-cut-invalid` when advancing the Board's cut clock fails Board validation.
+  `working-state-cut-invalid` when advancing the plan's cut clock fails validation.
   `available_turns` is zero for `uncovered`, and the eligible turn count otherwise.
 
 ### Context manifest

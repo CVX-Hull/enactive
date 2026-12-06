@@ -1,15 +1,16 @@
-// A synthetic actor decision stream with real Notes input and Board persistence,
+// A synthetic actor decision stream with real Notes input and working-state persistence,
 // plus `--sealed-briefings` replay for `tools/player_host_replay_benchmark.py`.
 import assert from 'node:assert/strict';
 import {createHash, randomUUID} from 'node:crypto';
 import {readFile, writeFile} from 'node:fs/promises';
 import {dirname, join} from 'node:path';
 import {createInterface} from 'node:readline';
+import {CONTRACTS} from '../../web/app/contracts.js';
 import {readOperationalNotes} from '../../tools/player_host/operational-notes.mjs';
-import {persistBoardCommit, readBoardTip, parseWorkingState, serializeWorkingState,
-  serializeBoardCommit, workingStateSha256} from '../../tools/player_host/working-state.mjs';
+import {persistWorkingStateCommit, readBoardTip, parseWorkingState, prepareLifecycleWorkingState, serializeWorkingState,
+  serializeWorkingStateCommit, workingStateSha256} from '../../tools/player_host/working-state.mjs';
 import {emptyKnowledge} from '../../tools/player_host/test/host-scenario.mjs';
-import {board as boardFixture, node as nodeFixture} from '../../tools/player_host/test/board-fixture.mjs';
+import {item as planItem, plan as planFixture} from '../../tools/player_host/test/plan-fixture.mjs';
 import {CUT_DELTA_CHARS, openingBriefing, cutBriefing, cutKnowledge, cutMarker, updateDelivery, validateKnowledge} from '../../tools/player_host/knowledge.mjs';
 import {withPlacedNotices} from '../../tools/player_host/host.mjs';
 
@@ -21,7 +22,7 @@ function sealedBriefingReplay(schedule) {
   for (const [index, value] of schedule.entries()) {
     validateKnowledge(value);
     const pin = value.facts.find(fact => fact.state_key);
-    const state = boardFixture(pin ? [nodeFixture(1, {refs:[{kind:'fact_id', id:pin.id}]})] : []);
+    const state = planFixture(pin ? [planItem(1, {status:'active', recheck_when:null, refs:[{kind:'fact_id', id:pin.id}]})] : []);
     const ranking = {workingState:state, recentIntents:['Verify the current situation'],
       recentReadIds:value.articles.slice(0, 2).map(row => row.id)};
     const opening = openingBriefing(value, {workingState:state});
@@ -86,22 +87,23 @@ const actor = flags['--actor-id'];
 const session = flags['--session'];
 const actorDir = dirname(flags['--prompt']);
 const run = dirname(dirname(actorDir));
-const [settings, config, custody, boardBytes, notes] = await Promise.all([
+const [settings, , custody, stateBytes, notes] = await Promise.all([
   readFile(join(run, 'fixture-rehearsal.json'), 'utf8').then(JSON.parse),
   readFile(flags['--config'], 'utf8').then(JSON.parse),
   readFile(join(actorDir, 'actor.json'), 'utf8').then(JSON.parse),
   readFile(flags['--working-state']),
   readOperationalNotes(flags, readFile),
 ]);
-const emit = (type, fields) => console.log(JSON.stringify({type, actor_id:actor, session, telemetry_version:15,
+const telemetryVersion = Number(CONTRACTS.PLAYER_HOST.split('/')[1]);
+const emit = (type, fields) => console.log(JSON.stringify({type, actor_id:actor, session, telemetry_version:telemetryVersion,
   wall_time:new Date().toISOString(), monotonic_ms:performance.now(), ...fields}));
 const sha = data => createHash('sha256').update(data).digest('hex');
 
 await writeFile(join(actorDir, 'notes-proof.json'), JSON.stringify({rendered_sha256:notes === null ? null : sha(notes)}));
-emit('host-start', {schema:'player-host/15', reflection:config.reflection});
-let board = parseWorkingState(boardBytes);
+emit('host-start', {schema:CONTRACTS.PLAYER_HOST});
+let state = parseWorkingState(stateBytes);
 const commits = join(run, 'working-state-commits');
-let tip = readBoardTip(commits, session, board);
+let tip = readBoardTip(commits, session, state);
 const ordinal = Number(actor.slice('actor-'.length));
 const fail = settings.failActors?.includes(ordinal);
 const handoff = !fail && ordinal < settings.actors;
@@ -128,6 +130,17 @@ if (flags['--pending-control-id'] !== 'none') {
   }
   rl.close();
 }
+function commitLifecycle(cause) {
+  state = prepareLifecycleWorkingState(state, summary);
+  const record = {session, actor, ordinal:state.revision, parent_sha256:tip?.commit_sha256 ?? null,
+    cause, request_id:'request-1', tool_call_id:`fixture-${cause}`,
+    state_sha256:workingStateSha256(state), state};
+  const bytes = serializeWorkingStateCommit(record);
+  persistWorkingStateCommit(commits, state.revision, bytes);
+  tip = {ordinal:state.revision, state_sha256:record.state_sha256, commit_sha256:sha(bytes)};
+  emit('working-state-commit', {cause, request_id:record.request_id, tool_call_id:record.tool_call_id, ...tip});
+}
+
 if (handoff) {
   const op = randomUUID().replaceAll('-', '');
   const response = await fetch(custody.base_url + '/api/tool', {
@@ -138,23 +151,16 @@ if (handoff) {
   const result = await response.json();
   assert.equal(response.status, 200, JSON.stringify(result));
   assert.equal(result.value.operation_id, op);
-  board = {...board, situation:summary, situation_rev:board.version + 1, version:board.version + 1};
-  // Canonical state order is the host's serialized order.
-  board = JSON.parse(serializeWorkingState(board));
-  const record = {session, actor, ordinal:board.version, parent_sha256:tip?.commit_sha256 ?? null,
-    cause:'handoff', request_id:'request-1', tool_call_id:'fixture-handoff',
-    state_sha256:workingStateSha256(board), state:board};
-  const bytes = serializeBoardCommit(record);
-  persistBoardCommit(commits, board.version, bytes);
-  tip = {ordinal:board.version, state_sha256:record.state_sha256, commit_sha256:sha(bytes)};
-  emit('working-state-commit', {cause:record.cause, request_id:record.request_id, tool_call_id:record.tool_call_id, ...tip});
-  emit('handoff', {...result.value.handoff, handoff_id:op, working_state_sha256:record.state_sha256, grants_authority:false});
+  commitLifecycle('handoff');
+  emit('handoff', {...result.value.handoff, handoff_id:op, working_state_sha256:tip.state_sha256, grants_authority:false});
+} else {
+  commitLifecycle('finish');
 }
-await writeFile(flags['--working-state-out'], serializeWorkingState(board));
+await writeFile(flags['--working-state-out'], serializeWorkingState(state));
 const disposition = controlId ? 'external_stop_complete' : 'task_complete';
 if (!handoff) {
-  emit('player-finish', {disposition, control_id:controlId, report:'Synthetic completion',
-    working_state_sha256:workingStateSha256(board)});
+  emit('player-finish', {request_id:'request-1', tool_call_id:'fixture-finish', disposition, control_id:controlId,
+    report:'Synthetic completion', working_state_sha256:tip.state_sha256});
 }
 emit('settled', {ok:true, reason:handoff ? 'handoff' : disposition, requests:1, player_requests:1,
   spent_usd:'0', board_tip:tip, control_id:controlId});

@@ -2,57 +2,64 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$ref": "#/$defs/state",
   "$defs": {
-    "uint": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
-    "posuint": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
-    "id": {"type": "string", "pattern": "^b[1-9][0-9]*(?![\\s\\S])"},
-    "temp": {"type": "string", "pattern": "^t[1-9][0-9]{0,2}(?![\\s\\S])"},
-    "public_id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,63}(?![\\s\\S])"},
-    "frame_id": {"type": "string", "pattern": "^[0-9a-f]{32}-[1-9][0-9]*(?![\\s\\S])"},
-    "hex32": {"type": "string", "pattern": "^[a-f0-9]{32}(?![\\s\\S])"},
-    "hex64": {"type": "string", "pattern": "^[a-f0-9]{64}(?![\\s\\S])"},
-    "usd": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,11})(\\.[0-9]{1,18})?(?![\\s\\S])"},
-    "band": {"enum": ["critical", "committed", "opportunistic", "deferred"]},
-    "join": {"enum": ["and", "or", null]},
-    "leaf_status": {"enum": ["open", "in_progress", "blocked", "done", "dropped"]},
-    "terminal": {"enum": ["done", "dropped"]},
-    "start_status": {"enum": ["open", "in_progress", "blocked", null]},
-    "title": {"type": "string", "minLength": 1, "maxLength": 120},
-    "group": {"oneOf": [{"type": "string", "minLength": 1, "maxLength": 48}, {"type": "null"}]},
-    "blocker": {
-      "oneOf": [
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["stop_when", "recheck_when"],
-          "properties": {
-            "stop_when": {"type": "string", "minLength": 1, "maxLength": 240},
-            "recheck_when": {"type": "string", "minLength": 1, "maxLength": 240}
-          }
-        },
-        {"type": "null"}
-      ]
+    "uint": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
     },
-    "node_ref": {"oneOf": [{"$ref": "#/$defs/id"}, {"$ref": "#/$defs/temp"}]},
-    "terminal_edge": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["id", "status"],
-      "properties": {"id": {"$ref": "#/$defs/id"}, "status": {"$ref": "#/$defs/terminal"}}
+    "posuint": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^p[1-9][0-9]*(?![\\s\\S])"
+    },
+    "public_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,63}(?![\\s\\S])"
+    },
+    "frame_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}-[1-9][0-9]*(?![\\s\\S])"
+    },
+    "hex32": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{32}(?![\\s\\S])"
+    },
+    "hex64": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}(?![\\s\\S])"
     },
     "reading": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "digest"],
-      "properties": {"id": {"$ref": "#/$defs/public_id"}, "digest": {"$ref": "#/$defs/hex64"}}
+      "required": [
+        "id",
+        "digest"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/public_id"
+        },
+        "digest": {
+          "$ref": "#/$defs/hex64"
+        }
+      }
     },
     "stamp": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["readings"],
+      "required": [
+        "readings"
+      ],
       "properties": {
         "readings": {
           "type": "array",
-          "items": {"$ref": "#/$defs/reading"},
+          "items": {
+            "$ref": "#/$defs/reading"
+          },
           "minItems": 1,
           "maxItems": 8,
           "uniqueItems": true
@@ -64,34 +71,77 @@
         {
           "type": "object",
           "additionalProperties": false,
-          "required": ["kind", "id"],
-          "properties": {"kind": {"const": "fact_id"}, "id": {"$ref": "#/$defs/public_id"}}
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["kind", "id"],
-          "properties": {"kind": {"const": "source_id"}, "id": {"$ref": "#/$defs/frame_id"}}
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["kind", "id", "track"],
+          "required": [
+            "kind",
+            "id"
+          ],
           "properties": {
-            "kind": {"const": "state_key"},
-            "id": {"$ref": "#/$defs/public_id"},
-            "track": {"const": "existence"}
+            "kind": {
+              "const": "fact_id"
+            },
+            "id": {
+              "$ref": "#/$defs/public_id"
+            }
           }
         },
         {
           "type": "object",
           "additionalProperties": false,
-          "required": ["kind", "id", "track", "stamp"],
+          "required": [
+            "kind",
+            "id"
+          ],
           "properties": {
-            "kind": {"const": "state_key"},
-            "id": {"$ref": "#/$defs/public_id"},
-            "track": {"const": "value"},
-            "stamp": {"$ref": "#/$defs/stamp"}
+            "kind": {
+              "const": "source_id"
+            },
+            "id": {
+              "$ref": "#/$defs/frame_id"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "id",
+            "track"
+          ],
+          "properties": {
+            "kind": {
+              "const": "state_key"
+            },
+            "id": {
+              "$ref": "#/$defs/public_id"
+            },
+            "track": {
+              "const": "existence"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "id",
+            "track",
+            "stamp"
+          ],
+          "properties": {
+            "kind": {
+              "const": "state_key"
+            },
+            "id": {
+              "$ref": "#/$defs/public_id"
+            },
+            "track": {
+              "const": "value"
+            },
+            "stamp": {
+              "$ref": "#/$defs/stamp"
+            }
           }
         }
       ]
@@ -101,420 +151,537 @@
         {
           "type": "object",
           "additionalProperties": false,
-          "required": ["kind", "id"],
-          "properties": {"kind": {"const": "fact_id"}, "id": {"$ref": "#/$defs/public_id"}}
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["kind", "id"],
-          "properties": {"kind": {"const": "source_id"}, "id": {"$ref": "#/$defs/frame_id"}}
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["kind", "id", "track"],
+          "required": [
+            "kind",
+            "id"
+          ],
           "properties": {
-            "kind": {"const": "state_key"},
-            "id": {"$ref": "#/$defs/public_id"},
-            "track": {"enum": ["existence", "value"]}
+            "kind": {
+              "const": "fact_id"
+            },
+            "id": {
+              "$ref": "#/$defs/public_id"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "id"
+          ],
+          "properties": {
+            "kind": {
+              "const": "source_id"
+            },
+            "id": {
+              "$ref": "#/$defs/frame_id"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "id",
+            "track"
+          ],
+          "properties": {
+            "kind": {
+              "const": "state_key"
+            },
+            "id": {
+              "$ref": "#/$defs/public_id"
+            },
+            "track": {
+              "enum": [
+                "existence",
+                "value"
+              ]
+            }
           }
         }
       ]
     },
-    "node": {
+    "situation": {
+      "type": "string",
+      "maxLength": 1200
+    },
+    "item_text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160
+    },
+    "intent": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^[^\\r\\n\\v\\f\\u001c-\\u001e\\u0085\\u2028\\u2029]+(?![\\s\\S])"
+    },
+    "item": {
       "type": "object",
       "additionalProperties": false,
       "required": [
         "id",
-        "rev",
-        "title",
-        "parent",
-        "join",
+        "text",
         "status",
-        "band",
-        "group",
-        "after",
-        "blocker",
-        "refs",
-        "retained_after",
-        "retained_children",
-        "terminal_cut"
+        "recheck_when",
+        "stop_when",
+        "refs"
       ],
       "properties": {
-        "id": {"$ref": "#/$defs/id"},
-        "rev": {"$ref": "#/$defs/posuint"},
-        "title": {"$ref": "#/$defs/title"},
-        "parent": {"oneOf": [{"$ref": "#/$defs/id"}, {"type": "null"}]},
-        "join": {"$ref": "#/$defs/join"},
-        "status": {"oneOf": [{"$ref": "#/$defs/leaf_status"}, {"type": "null"}]},
-        "band": {"$ref": "#/$defs/band"},
-        "group": {"$ref": "#/$defs/group"},
-        "after": {
-          "type": "array",
-          "items": {"$ref": "#/$defs/id"},
-          "maxItems": 8,
-          "uniqueItems": true
+        "id": {
+          "$ref": "#/$defs/id"
         },
-        "blocker": {"$ref": "#/$defs/blocker"},
+        "text": {
+          "$ref": "#/$defs/item_text"
+        },
+        "status": {
+          "enum": [
+            "active",
+            "parked"
+          ]
+        },
+        "recheck_when": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/item_text"
+            }
+          ]
+        },
+        "stop_when": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/item_text"
+            }
+          ]
+        },
         "refs": {
           "type": "array",
-          "items": {"$ref": "#/$defs/ref"},
-          "maxItems": 8,
-          "uniqueItems": true
-        },
-        "retained_after": {
-          "type": "array",
-          "items": {"$ref": "#/$defs/terminal_edge"},
-          "maxItems": 8,
-          "uniqueItems": true
-        },
-        "retained_children": {
-          "type": "array",
-          "items": {"$ref": "#/$defs/terminal_edge"},
-          "maxItems": 24,
-          "uniqueItems": true
-        },
-        "terminal_cut": {"oneOf": [{"$ref": "#/$defs/uint"}, {"type": "null"}]}
-      },
-      "allOf": [
-        {
-          "if": {"properties": {"status": {"$ref": "#/$defs/terminal"}}},
-          "then": {"properties": {"terminal_cut": {"$ref": "#/$defs/uint"}}}
-        },
-        {
-          "if": {"properties": {"status": {"enum": ["open", "in_progress", "blocked"]}}},
-          "then": {"properties": {"terminal_cut": {"type": "null"}}}
+          "maxItems": 6,
+          "items": {
+            "$ref": "#/$defs/ref"
+          }
         }
-      ],
-      "$comment": "For branches with null authored status, the reader checks terminal_cut against derived completion."
-    },
-    "tombstone": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["id", "rev", "title", "status", "terminal_cut"],
-      "properties": {
-        "id": {"$ref": "#/$defs/id"},
-        "rev": {"$ref": "#/$defs/posuint"},
-        "title": {"$ref": "#/$defs/title"},
-        "status": {"$ref": "#/$defs/terminal"},
-        "terminal_cut": {"$ref": "#/$defs/uint"}
+      },
+      "if": {
+        "properties": {
+          "status": {
+            "const": "parked"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "recheck_when"
+        ],
+        "properties": {
+          "recheck_when": {
+            "$ref": "#/$defs/item_text"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "recheck_when": {
+            "type": "null"
+          },
+          "stop_when": {
+            "type": "null"
+          }
+        }
       }
     },
-    "situation": {"type": "string", "maxLength": 2048, "description": "At most 2048 UTF-8 bytes."},
+    "recent_closed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "text",
+        "closed_as",
+        "cut_age"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "text": {
+          "$ref": "#/$defs/item_text"
+        },
+        "closed_as": {
+          "enum": [
+            "done",
+            "dropped",
+            "omitted"
+          ]
+        },
+        "cut_age": {
+          "enum": [
+            0,
+            1
+          ],
+          "type": "integer"
+        }
+      }
+    },
     "state": {
       "type": "object",
       "additionalProperties": false,
       "required": [
         "schema",
         "cut_count",
-        "version",
+        "revision",
         "next_id",
         "situation",
-        "situation_rev",
-        "nodes",
-        "tombstones"
+        "items",
+        "recent_closed"
       ],
       "properties": {
-        "schema": {"const": "player-working-state/1"},
-        "cut_count": {"$ref": "#/$defs/uint"},
-        "version": {"$ref": "#/$defs/uint"},
-        "next_id": {"$ref": "#/$defs/posuint"},
-        "situation": {"$ref": "#/$defs/situation"},
-        "situation_rev": {"$ref": "#/$defs/uint"},
-        "nodes": {
-          "type": "array",
-          "items": {"$ref": "#/$defs/node"},
-          "maxItems": 48,
-          "uniqueItems": true
+        "schema": {
+          "const": "player-working-state/2"
         },
-        "tombstones": {
-          "type": "array",
-          "items": {"$ref": "#/$defs/tombstone"},
-          "maxItems": 24,
-          "uniqueItems": true
-        }
-      }
-    },
-    "board_commit": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["session", "actor", "ordinal", "parent_sha256", "cause", "request_id",
-                   "tool_call_id", "state_sha256", "state"],
-      "properties": {
-        "session": {"$ref": "#/$defs/hex32"},
-        "actor": {"type": "string", "pattern": "^actor-[1-9][0-9]*(?![\\s\\S])"},
-        "ordinal": {"$ref": "#/$defs/posuint"},
-        "parent_sha256": {"oneOf": [{"$ref": "#/$defs/hex64"}, {"type": "null"}]},
-        "cause": {"enum": ["cut", "reflection", "handoff", "finish"]},
-        "request_id": {"type": ["string", "null"]},
-        "tool_call_id": {"type": ["string", "null"]},
-        "state_sha256": {"$ref": "#/$defs/hex64"},
-        "state": {"$ref": "#/$defs/state"}
-      }
-    },
-    "board_tip": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["ordinal", "state_sha256", "commit_sha256"],
-      "properties": {
-        "ordinal": {"$ref": "#/$defs/posuint"},
-        "state_sha256": {"$ref": "#/$defs/hex64"},
-        "commit_sha256": {"$ref": "#/$defs/hex64"}
-      }
-    },
-    "base_revs": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["id", "rev"],
-        "properties": {"id": {"$ref": "#/$defs/id"}, "rev": {"$ref": "#/$defs/posuint"}}
-      },
-      "maxItems": 48,
-      "uniqueItems": true
-    },
-    "patch": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [],
-      "properties": {
-        "title": {"$ref": "#/$defs/title"},
-        "join": {"$ref": "#/$defs/join"},
-        "status": {"$ref": "#/$defs/start_status"},
-        "group": {"$ref": "#/$defs/group"},
-        "after": {
-          "type": "array",
-          "items": {"$ref": "#/$defs/node_ref"},
-          "maxItems": 8,
-          "uniqueItems": true
+        "cut_count": {
+          "$ref": "#/$defs/uint"
         },
-        "blocker": {"$ref": "#/$defs/blocker"},
-        "refs": {
-          "type": "array",
-          "items": {"$ref": "#/$defs/ref_input"},
-          "maxItems": 8,
-          "uniqueItems": true
+        "revision": {
+          "$ref": "#/$defs/uint"
         },
-        "forget_children": {
-          "type": "array",
-          "items": {"$ref": "#/$defs/id"},
-          "minItems": 1,
-          "maxItems": 24,
-          "uniqueItems": true
-        }
-      },
-      "minProperties": 1
-    },
-    "edit": {
-      "oneOf": [
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "op",
-            "temp",
-            "title",
-            "parent",
-            "join",
-            "status",
-            "band",
-            "group",
-            "after",
-            "blocker",
-            "refs"
-          ],
-          "properties": {
-            "op": {"const": "add"},
-            "temp": {"$ref": "#/$defs/temp"},
-            "title": {"$ref": "#/$defs/title"},
-            "parent": {"oneOf": [{"$ref": "#/$defs/node_ref"}, {"type": "null"}]},
-            "join": {"$ref": "#/$defs/join"},
-            "status": {"$ref": "#/$defs/start_status"},
-            "band": {"$ref": "#/$defs/band"},
-            "group": {"$ref": "#/$defs/group"},
-            "after": {
-              "type": "array",
-              "items": {"$ref": "#/$defs/node_ref"},
-              "maxItems": 8,
-              "uniqueItems": true
-            },
-            "blocker": {"$ref": "#/$defs/blocker"},
-            "refs": {
-              "type": "array",
-              "items": {"$ref": "#/$defs/ref_input"},
-              "maxItems": 8,
-              "uniqueItems": true
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["op", "id", "patch"],
-          "properties": {
-            "op": {"const": "update"},
-            "id": {"$ref": "#/$defs/id"},
-            "patch": {"$ref": "#/$defs/patch"}
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["op", "id"],
-          "properties": {"op": {"const": "complete"}, "id": {"$ref": "#/$defs/id"}}
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["op", "id"],
-          "properties": {"op": {"const": "drop"}, "id": {"$ref": "#/$defs/id"}}
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["op", "id", "parent"],
-          "properties": {
-            "op": {"const": "reparent"},
-            "id": {"$ref": "#/$defs/id"},
-            "parent": {"oneOf": [{"$ref": "#/$defs/node_ref"}, {"type": "null"}]}
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["op", "id", "band"],
-          "properties": {
-            "op": {"const": "re-band"},
-            "id": {"$ref": "#/$defs/id"},
-            "band": {"$ref": "#/$defs/band"}
-          }
-        }
-      ]
-    },
-    "lifecycle": {
-      "oneOf": [
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["mode", "base_version"],
-          "properties": {"mode": {"const": "confirm"}, "base_version": {"$ref": "#/$defs/uint"}}
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["mode", "base_version", "base_revs", "ops"],
-          "properties": {
-            "mode": {"const": "edit"},
-            "base_version": {"$ref": "#/$defs/uint"},
-            "base_revs": {"$ref": "#/$defs/base_revs"},
-            "ops": {
-              "type": "array",
-              "items": {"$ref": "#/$defs/edit"},
-              "minItems": 1,
-              "maxItems": 24
-            }
-          }
-        }
-      ]
-    },
-    "reflection_batch": {
-      "type": "object",
-      "description": "For no changes, use the snapshot version, empty base_revs and ops arrays, and null situation.",
-      "additionalProperties": false,
-      "required": ["schema", "base_version", "base_revs", "ops", "situation"],
-      "properties": {
-        "schema": {"const": "player-working-state-reflection/1"},
-        "base_version": {"$ref": "#/$defs/uint", "description": "Board version shown in the fork snapshot."},
-        "base_revs": {"$ref": "#/$defs/base_revs", "description": "Revisions for exactly the existing nodes touched by ops, in numeric node ID order. Empty when no existing nodes are touched."},
-        "ops": {
-          "type": "array",
-          "items": {"$ref": "#/$defs/edit"},
-          "minItems": 0,
-          "maxItems": 24
+        "next_id": {
+          "$ref": "#/$defs/posuint"
         },
         "situation": {
-          "description": "Null leaves situation untouched and requires no situation revision.",
-          "oneOf": [
-            {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["base_rev", "text"],
-              "properties": {
-                "base_rev": {"$ref": "#/$defs/uint"},
-                "text": {"$ref": "#/$defs/situation"}
-              }
-            },
-            {"type": "null"}
-          ]
+          "$ref": "#/$defs/situation"
+        },
+        "items": {
+          "type": "array",
+          "maxItems": 6,
+          "items": {
+            "$ref": "#/$defs/item"
+          }
+        },
+        "recent_closed": {
+          "type": "array",
+          "maxItems": 6,
+          "items": {
+            "$ref": "#/$defs/recent_closed"
+          }
         }
       }
     },
-    "reflection_config": {
-      "oneOf": [
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["every_decisions", "max_requests", "spend_cap_usd", "timeout_seconds"],
-          "properties": {
-            "every_decisions": {"type": "integer", "minimum": 1, "maximum": 1000},
-            "max_requests": {"type": "integer", "minimum": 1, "maximum": 100},
-            "spend_cap_usd": {"$ref": "#/$defs/usd"},
-            "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 120}
+    "commit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session",
+        "actor",
+        "ordinal",
+        "parent_sha256",
+        "cause",
+        "request_id",
+        "tool_call_id",
+        "state_sha256",
+        "state"
+      ],
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/hex32"
+        },
+        "actor": {
+          "type": "string",
+          "pattern": "^actor-[1-9][0-9]*(?![\\s\\S])"
+        },
+        "ordinal": {
+          "$ref": "#/$defs/posuint"
+        },
+        "parent_sha256": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/hex64"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cause": {
+          "enum": [
+            "update_plan",
+            "cut",
+            "handoff",
+            "finish"
+          ]
+        },
+        "request_id": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tool_call_id": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state_sha256": {
+          "$ref": "#/$defs/hex64"
+        },
+        "state": {
+          "$ref": "#/$defs/state"
+        }
+      }
+    },
+    "update_plan_arguments": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "intent",
+        "situation",
+        "items"
+      ],
+      "properties": {
+        "intent": {
+          "$ref": "#/$defs/intent"
+        },
+        "situation": {
+          "$ref": "#/$defs/situation"
+        },
+        "items": {
+          "type": "array",
+          "maxItems": 6,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "text",
+              "status"
+            ],
+            "properties": {
+              "id": {
+                "$ref": "#/$defs/id"
+              },
+              "text": {
+                "$ref": "#/$defs/item_text"
+              },
+              "status": {
+                "enum": [
+                  "active",
+                  "parked"
+                ]
+              },
+              "recheck_when": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/$defs/item_text"
+                  }
+                ]
+              },
+              "stop_when": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/$defs/item_text"
+                  }
+                ]
+              },
+              "refs": {
+                "type": "array",
+                "maxItems": 6,
+                "items": {
+                  "$ref": "#/$defs/ref_input"
+                }
+              }
+            },
+            "if": {
+              "properties": {
+                "status": {
+                  "const": "parked"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "recheck_when"
+              ],
+              "properties": {
+                "recheck_when": {
+                  "$ref": "#/$defs/item_text"
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "recheck_when": {
+                  "type": "null"
+                },
+                "stop_when": {
+                  "type": "null"
+                }
+              }
+            }
           }
         },
-        {"type": "null"}
-      ]
-    },
-    "source_refs": {
-      "type": "array",
-      "items": {"type": "string", "minLength": 1, "maxLength": 128},
-      "maxItems": 16,
-      "uniqueItems": true
-    },
-    "intent": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 512,
-      "pattern": "^[^\\r\\n\\v\\f\\u0085\\u2028\\u2029]+(?![\\s\\S])"
+        "closed": {
+          "type": "array",
+          "maxItems": 6,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "status"
+            ],
+            "properties": {
+              "id": {
+                "$ref": "#/$defs/id"
+              },
+              "status": {
+                "enum": [
+                  "done",
+                  "dropped"
+                ]
+              }
+            }
+          }
+        },
+        "reaffirm_refs": {
+          "type": "array",
+          "maxItems": 12,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "item_id",
+              "kind",
+              "id"
+            ],
+            "properties": {
+              "item_id": {
+                "$ref": "#/$defs/id"
+              },
+              "kind": {
+                "enum": [
+                  "fact_id",
+                  "state_key",
+                  "source_id"
+                ]
+              },
+              "id": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      }
     },
     "handoff_arguments": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["summary", "board", "intent"],
+      "required": [
+        "summary",
+        "intent"
+      ],
       "properties": {
-        "summary": {"$ref": "#/$defs/situation"},
-        "board": {"$ref": "#/$defs/lifecycle"},
-        "intent": {"$ref": "#/$defs/intent"},
-        "cites": {"$ref": "#/$defs/source_refs"}
+        "summary": {
+          "type": "string",
+          "maxLength": 1200
+        },
+        "intent": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?=.*\\S)[^\\r\\n]+$"
+        },
+        "cites": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "maxItems": 16,
+          "uniqueItems": true
+        }
       }
     },
     "finish_arguments": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["summary", "board", "intent", "disposition", "report", "source_ids", "control_id"],
+      "required": [
+        "disposition",
+        "report",
+        "source_ids",
+        "control_id",
+        "summary",
+        "intent"
+      ],
       "properties": {
-        "summary": {"$ref": "#/$defs/situation"},
-        "board": {"$ref": "#/$defs/lifecycle"},
-        "intent": {"$ref": "#/$defs/intent"},
-        "disposition": {"enum": ["task_complete", "cannot_continue", "external_stop_complete"]},
-        "report": {"type": "string", "maxLength": 8192},
-        "source_ids": {"$ref": "#/$defs/source_refs"},
-        "control_id": {"oneOf": [{"$ref": "#/$defs/hex32"}, {"type": "null"}]},
-        "cites": {"$ref": "#/$defs/source_refs"}
-      }
-    },
-    "provenance": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["schema", "session", "actor_id", "actor_index", "kind", "working_state_sha256"],
-      "properties": {
-        "schema": {"const": "player-working-state-provenance/1"},
-        "session": {"$ref": "#/$defs/hex32"},
-        "actor_id": {"type": "string", "minLength": 1, "maxLength": 128},
-        "actor_index": {"$ref": "#/$defs/posuint"},
-        "kind": {"const": "finish"},
-        "working_state_sha256": {"$ref": "#/$defs/hex64"}
+        "disposition": {
+          "enum": [
+            "task_complete",
+            "cannot_continue",
+            "external_stop_complete"
+          ]
+        },
+        "report": {
+          "type": "string",
+          "maxLength": 8192
+        },
+        "source_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "maxItems": 16,
+          "uniqueItems": true
+        },
+        "control_id": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}(?![\\s\\S])"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 1200
+        },
+        "intent": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^[^\\r\\n\\v\\f\\u001c-\\u001e\\u0085\\u2028\\u2029]+(?![\\s\\S])"
+        }
       }
     }
   }

@@ -1,4 +1,4 @@
-"""`spend-authorization/2`: one rolling pool, protected finish-up reserve, hold recovery, persisted breaker."""
+"""`spend-authorization/3`: one rolling pool, protected finish-up reserve, hold recovery, persisted breaker."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -36,14 +36,14 @@ def totals(ledger):
     return {name: status[name] for name in ('tracked_spend', 'active_holds', 'finish_spent_or_held')}
 
 
-def test_create_writes_schema_two_wal_and_canonical_money(tmp_path):
+def test_create_writes_schema_three_wal_and_canonical_money(tmp_path):
     ledger = make(tmp_path, '10', '2.5')
     status = ledger.status()
-    assert status['schema'] == 'spend-authorization/2'
+    assert status['schema'] == 'spend-authorization/3'
     assert (status['limit_usd'], status['finish_reserve_usd']) == ('10', '2.5')
     assert totals(ledger) == dict(tracked_spend='0', active_holds='0', finish_spent_or_held='0')
     with sqlite3.connect(ledger.path) as db:
-        assert db.execute('PRAGMA user_version').fetchone()[0] == 2
+        assert db.execute('PRAGMA user_version').fetchone()[0] == 3
         assert db.execute('PRAGMA journal_mode').fetchone()[0] == 'wal'
         assert {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")} >= {
             'envelopes', 'holds', 'rate_breakers'}
@@ -91,10 +91,10 @@ def test_expiry_is_a_strict_utc_rfc3339_timestamp(tmp_path, stamp):
 
 def test_every_lane_draws_from_one_pool_with_no_sub_caps(tmp_path):
     ledger = make(tmp_path, '10', '0')
-    admitted = [hold(ledger, lane, '2.5', session=f's{index}') for index, lane in enumerate(sorted(spend.LANES))]
+    admitted = [hold(ledger, lane, '3', session=f's{index}') for index, lane in enumerate(sorted(spend.LANES))]
     assert all(decision.admitted for decision in admitted)
-    assert totals(ledger)['active_holds'] == '10'
-    refused = hold(ledger, 'curator', '0.1')
+    assert totals(ledger)['active_holds'] == '9'
+    refused = hold(ledger, 'curator', '1.1')
     assert not refused.admitted and refused.code == 'envelope-exhausted'
     # A single lane can use the whole envelope: there are no per-lane or per-admission slices.
     solo = make(tmp_path / 'solo', '10', '0')
@@ -106,7 +106,7 @@ def test_ordinary_requests_leave_the_protected_reserve_intact(tmp_path):
     assert hold(ledger, 'curator', '8').admitted
     refused = hold(ledger, 'player', '0.5')
     assert (refused.admitted, refused.code) == (False, 'spend-reserve-reached')
-    for lane in ('reflection', 'curator', 'sleep'):
+    for lane in ('curator', 'sleep'):
         assert hold(ledger, lane, '0.5', session='other').code == 'reserve-protected'
     assert totals(ledger)['finish_spent_or_held'] == '0'
 
@@ -114,7 +114,7 @@ def test_ordinary_requests_leave_the_protected_reserve_intact(tmp_path):
 def test_only_the_finishing_foreground_may_draw_the_reserve(tmp_path):
     ledger = make(tmp_path, '10', '2')
     assert hold(ledger, 'curator', '8').admitted
-    for lane in ('reflection', 'curator', 'sleep'):
+    for lane in ('curator', 'sleep'):
         assert hold(ledger, lane, '0.5', finish_up=True).code == 'finish-up-foreground-only'
     first = hold(ledger, 'player', '1.5', finish_up=True)
     assert first.admitted
@@ -138,10 +138,9 @@ def test_finish_up_draw_still_cannot_exceed_the_overall_limit(tmp_path):
 
 def test_player_side_holds_are_limited_to_three_per_session(tmp_path):
     ledger = make(tmp_path, '100', '0')
-    held = [hold(ledger, lane, '1') for lane in ('player', 'player', 'reflection')]
+    held = [hold(ledger, 'player', '1') for _ in range(3)]
     assert all(decision.admitted for decision in held)
     assert hold(ledger, 'player', '1').code == 'concurrency-limit'
-    assert hold(ledger, 'reflection', '1').code == 'concurrency-limit'
     assert hold(ledger, 'curator', '1').admitted and hold(ledger, 'player', '1', session='other').admitted
     ledger.release_pre_dispatch(held[0].hold_id)
     assert hold(ledger, 'player', '1').admitted
@@ -343,7 +342,7 @@ def test_cli_creates_reports_revokes_and_recovers(tmp_path, capsys):
     assert spend.main([*base, 'create', 'auth-1', '--lineage-key', LINEAGE, '--limit-usd', '3',
                        '--finish-reserve-usd', '1', '--expires-at', expiry()]) == 0
     created = json.loads(capsys.readouterr().out)
-    assert created['schema'] == 'spend-authorization/2' and created['limit_usd'] == '3'
+    assert created['schema'] == 'spend-authorization/3' and created['limit_usd'] == '3'
     assert spend.main([*base, 'revoke', 'auth-1']) == 0
     assert json.loads(capsys.readouterr().out)['revoked'] is True
     assert spend.main([*base, 'recover', 'auth-1']) == 0
@@ -357,3 +356,24 @@ def test_a_version_one_ledger_is_rejected(tmp_path):
         db.execute('PRAGMA user_version = 1')
     with pytest.raises(ValueError):
         Ledger(ledger.path).status()
+
+
+@pytest.mark.parametrize('stale', ['sqlite-version', 'envelope-schema'])
+def test_live_ledger_rejects_previous_format(tmp_path, stale):
+    ledger = make(tmp_path)
+    with sqlite3.connect(ledger.path) as db:
+        if stale == 'sqlite-version':
+            db.execute('PRAGMA user_version = 2')
+        else:
+            db.execute("UPDATE envelopes SET schema = 'spend-authorization/2'")
+    with pytest.raises(ValueError):
+        ledger.status()
+
+
+def test_retired_reflection_lane_is_rejected_by_api_and_database(tmp_path):
+    ledger = make(tmp_path)
+    with pytest.raises(ValueError, match='Unsupported spend lane'):
+        hold(ledger, 'reflection')
+    hold(ledger)
+    with sqlite3.connect(ledger.path) as db, pytest.raises(sqlite3.IntegrityError):
+        db.execute("UPDATE holds SET lane = 'reflection'")

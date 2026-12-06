@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import pytest
 
 from harness.computer.launch import close_group
+from harness.contracts import CAMPAIGN_RUN, SPECTATOR_VIEW
 from tools.campaign_supervision import PauseArbiter
 from harness.watch_terminal import write_watch_start_atomic
 from tools import campaign_watch as watch
@@ -27,12 +28,13 @@ COMMIT = 'b'*40
 PNG = b'synthetic immutable source bytes'
 INDEX = (b'<html><head></head><body><button id="pause">Pause</button>'
          b'<div class="frame-shell"></div></body></html>')
+VIEW_BODY = json.dumps(dict(schema=SPECTATOR_VIEW), separators=(',', ':')).encode()
 VIEWER_SCRIPT = (
     'import http.server,sys\n'
     'class H(http.server.BaseHTTPRequestHandler):\n'
     '    def log_message(self,*a):pass\n'
     '    def do_GET(self):\n'
-    '        d=b\'{"schema":"spectator-view/9"}\'\n'
+    f'        d={VIEW_BODY!r}\n'
     '        self.send_response(200);self.send_header("Content-Type","application/json")\n'
     '        self.send_header("Content-Length",str(len(d)));self.end_headers();self.wfile.write(d)\n'
     'http.server.ThreadingHTTPServer(("127.0.0.1",int(sys.argv[1])),H).serve_forever()\n')
@@ -52,7 +54,7 @@ def put(path, value):
 def fixture(tmp_path, *, viewer='thread'):
     state = dict(block=False, fetching=threading.Event(), unblock=threading.Event(), paused=False,
                  status_session=SESSION, native=None, reason=None, source_bytes=PNG, pause_body=None,
-                 view=dict(status=200, media='application/json', body=b'{"schema":"spectator-view/9"}',
+                 view=dict(status=200, media='application/json', body=VIEW_BODY,
                            declared=None, delay=0, paths=[]))
     class Upstream(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -134,7 +136,7 @@ def fixture(tmp_path, *, viewer='thread'):
     else:
         port_of_viewer = unused_port()
     manifest = tmp_path / 'manifest.json'
-    put(manifest, dict(schema='campaign-run/17', session=SESSION, source_commit=COMMIT,
+    put(manifest, dict(schema=CAMPAIGN_RUN, session=SESSION, source_commit=COMMIT,
                        lineage=dict(claim_id='c' * 32)))
     write_watch_start_atomic(tmp_path, dict(schema='campaign-watch-start/5', session=SESSION,
         claim_id='c' * 32, source_commit=COMMIT, manifest_sha256=sha256(manifest.read_bytes()).hexdigest(),
@@ -195,9 +197,9 @@ def test_gateway_serves_page_frames_and_only_pause_mutation(tmp_path):
     dict(manifest_sha256=sha256(b'{"other":1}').hexdigest())])
 def test_gateway_refuses_old_or_mismatched_watch_start(tmp_path, change):
     manifest = tmp_path / 'manifest.json'
-    put(manifest, dict(schema='campaign-run/17', session=SESSION, source_commit=COMMIT,
+    put(manifest, dict(schema=CAMPAIGN_RUN, session=SESSION, source_commit=COMMIT,
                        lineage=dict(claim_id='c' * 32)))
-    opening = dict(schema='campaign-watch-start/5', session=SESSION, source_commit=COMMIT, claim_id='c'*32,
+    opening =dict(schema='campaign-watch-start/5', session=SESSION, source_commit=COMMIT, claim_id='c'*32,
                    manifest_sha256=sha256(manifest.read_bytes()).hexdigest(), viewer_port=5000)
     put(tmp_path / 'watch-start.json', opening | change)
     with pytest.raises(ValueError):
@@ -227,7 +229,7 @@ def test_blocked_source_read_cannot_delay_pause(tmp_path):
 def test_viewer_json_and_png_pass_with_gateway_owned_headers(tmp_path):
     with fixture(tmp_path) as f:
         response, data = f.reply('/api/view/runs?limit=5')
-        assert response.status == 200 and json.loads(data) == {'schema': 'spectator-view/9'}
+        assert response.status == 200 and json.loads(data) == {'schema': SPECTATOR_VIEW}
         assert f.state['view']['paths'] == ['/api/view/runs?limit=5']
         assert response.getheader('Content-Type') == 'application/json'
         policy = response.getheader('Content-Security-Policy')
@@ -311,7 +313,7 @@ def test_killed_viewer_mid_run_leaves_status_frames_and_pause_working(tmp_path):
             if code == 200 or time.monotonic() > deadline:
                 break
             time.sleep(.05)
-        assert code == 200 and json.loads(data)['schema'] == 'spectator-view/9'
+        assert code == 200 and json.loads(data)['schema'] == SPECTATOR_VIEW
         os.killpg(f.viewer_process.pid, signal.SIGKILL)
         f.viewer_process.wait(3)
         assert json.loads(f.call('/api/view/runs')[1]) == {'viewer': 'unavailable'}
@@ -390,7 +392,7 @@ def _ledger_status(*holds):
 
 def test_spend_reconciliation_catches_zero_and_partial_undercounts_with_exact_precision_and_bounded_reason():
     from tools.campaign_supervision import _wait_session_holds_terminal, reconcile_session_spend
-    status = _ledger_status(('player', 'settled', '0.000038'), ('reflection', 'settled', '0.01'), ('curator', 'settled', '5'))
+    status = _ledger_status(('player', 'settled', '0.000038'), ('player', 'settled', '0.01'), ('curator', 'settled', '5'))
     zero = reconcile_session_spend(status, SESSION, dict(spend=dict(reported_usd='0')))
     assert zero['diverged'] and zero['broker_comparable_usd'] == '0.010038' and zero['receipt_reported_usd'] == '0'
     partial = reconcile_session_spend(status, SESSION, dict(spend=dict(reported_usd='0.01')))
@@ -399,10 +401,10 @@ def test_spend_reconciliation_catches_zero_and_partial_undercounts_with_exact_pr
     exact_res = reconcile_session_spend(exact, SESSION, dict(spend=dict(reported_usd='0.5')))
     assert exact_res['diverged'] and exact_res['broker_comparable_usd'] == '1.000000000000000000000000000001'
     # Unsettled in-flight hold fails reconciliation instead of silently passing.
-    in_flight = _ledger_status(('reflection', 'dispatched', '0'))
+    in_flight = _ledger_status(('player', 'dispatched', '0'))
     assert reconcile_session_spend(in_flight, SESSION, dict(spend=dict(reported_usd='0')))['diverged']
-    # Waiter polls until a still-settling reflection hold transitions to settled.
-    states = [_ledger_status(('reflection', 'dispatched', '0')), _ledger_status(('reflection', 'settled', '0.02'))]
+    # Waiter polls until a still-settling player hold transitions to settled.
+    states = [_ledger_status(('player', 'dispatched', '0')), _ledger_status(('player', 'settled', '0.02'))]
     fake_ledger = type('L', (), {'status': lambda self, timeout=None: states.pop(0) if len(states) > 1 else states[0]})()
     settled, timed_out = _wait_session_holds_terminal(fake_ledger, SESSION, timeout=0.5)
     assert not timed_out and reconcile_session_spend(settled, SESSION, dict(spend=dict(reported_usd='0.02')))['diverged'] is False

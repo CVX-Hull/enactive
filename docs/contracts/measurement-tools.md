@@ -23,6 +23,7 @@ their numbers for latency and delivery counts.
 | `control-summary` | `control-analysis/1` | Per `computer-session/2` database: original native dispositions and the timing distributions between intent, send and receipt. |
 | `python -m tools.memory_measure` | files under `.runtime/memory-measure/<run>/`; text, or `--json` | The [memory measure's](#memory-measure-commands) packets, judge answers, agreement and use measures. It calls no model and spends nothing. |
 | `python -m tools.process_measures` | files under `.runtime/memory-measure/<run>/`; text, or `--json` | The game-neutral process measures: `milestones packets` and `milestones events` freeze each admission's milestones; `packets`, `events`, `agreement` and `measure` judge windows and report `process-measures/2`. It calls no model and spends nothing; see [process measures](#process-measures-process-measures2). |
+| `python -m tools.strategic_planning_probe` | JSON `strategic-planning-probe/1`; `dry-run` and `score` | The `$0` offline Layer 2 `do_context` probe from the [Strategic Planning gate](../design/strategic-planning-architecture.md). `dry-run` validates windows and prints the seeded trial plan; `score` replays recorded fixture responses. It rejects development lineages (`1156`, `1170-s01`) as held-out evidence, builds the `no_working_state`, `prompt_echo`, `prose_1d`, `flat_1a_prime`, `multi_front_1b` and successor-handoff arms, advances an `update_plan`-only response one host tool-result turn (non-action scores `0` and stays in the denominator), and classifies `q_rel`, `q_irr`, `q_risk`, adoption, boilerplate and handoff recovery as `pass`, `fail` or `inconclusive` from lineage-clustered bootstrap bounds. It opens no connection and calls no model. |
 | `python -m tools.memory_reads` | text, or `--json` | For sealed historical traces, per memory read (`player_memory_query`, `player_memory_read`, `player_memory_context`) in `player-host` traces: the records returned, whether the reading actor already held each, each record's age, and the actor's calls before and after, with later calls that type a record's words, fetch a source it cites or name it marked as references. It lists and counts; it does not judge use. |
 | `python -m tools.memory_screen_checks` | text, or `--json`; `schedule` writes `curator-coverage-schedule/2` (`/1` for a sealed historical run) | Four [subcommands](#memory-screen-checks) for the [coverage-gated cut](player-host.md#coverage-gated-context-cut): `store`, `replay`, `cut` and `schedule`. |
 
@@ -166,13 +167,13 @@ labels, the `parent_checkpoint_sha256` of the lineage binding, the run-wide `con
 the `label_check` and `label_error` diagnostics.
 
 Live trace projection (`harness/trace/projection.py`) accepts only current
-`campaign-run/17` manifests and never reads `data/evaluation/archive-sessions.json`.
+`campaign-run/18` manifests and never reads `data/evaluation/archive-sessions.json`.
 It reads `manifest.json` and `watch-start.json` directly, checks both session
 IDs against the store and the manifest bytes against the SHA-256 in the
 `campaign-watch-start/5` record (which carries no labels of its own), and supplies `world` and
 `lineage` from the manifest's closed `labels`, `parent_checkpoint_sha256` from top-level
 `lineage`, and run-wide axes from top-level `context`. A retired manifest or a host trace whose header differs from
-`player-host/15` with telemetry version 15 raises `ProjectionError`. The live
+`player-host/16` with telemetry version 16 raises `ProjectionError`. The live
 projector accepts only the current journal as an optional store and projects it
 to `journal.json`.
 
@@ -197,7 +198,7 @@ diagnostics are null on success.
 A step whose frame the store evicted or lost carries `frame: null` and a `frame_state` of `evicted` or `missing`; its `frame_source` still names the source. Only the public actor files are copied (`prompt.txt` as `received.txt`, `context.txt` as `guide.txt`, `player-final.txt` as `final.txt`). Private Operational Notes text is redacted from player-written prose and fails the guard if it appears in the received prompt, the guide or any other projected plain-text file, and a hit on any custody or route value or key-like string publishes nothing.
 
 Explicit history calls use the [closed telemetry redaction](player-host-telemetry.md#telemetry)
-in the curator journal as well. Live curator staging uses current `campaign-run/17`
+in the curator journal as well. Live curator staging uses current `campaign-run/18`
 evidence only and is strictly isolated from `harness/historical/` and
 `data/evaluation/archive-sessions.json` under [S-MIGRATION](../standards/migration.md).
 
@@ -250,7 +251,7 @@ only over a run of its own kind and a mixed pair is refused.
 
 `python -m tools.eviction_prefix_replay RUN... [--details] [--schedule FILE]` replays the
 image projection and eviction policies over the recorded requests of current
-(`player-host/15`, telemetry 15, an optional `campaign-run/17` manifest, actors in numeric
+(`player-host/16`, telemetry 16, an optional `campaign-run/18` manifest, actors in numeric
 `actor-<N>` order) or sealed historical (`player-host/13` and `/14`) runs, never mixed in one
 command. Costs are the provider-reported canonical USD of each response. With `--schedule`
 over exactly one run, each request's covered turns at its start give, for each recorded cut
@@ -331,7 +332,7 @@ fact. The player never sees the private inputs.
 The facts builder verifies the [private selection](player-host.md#delivered-knowledge)
 against the package world, lineage, context and delivered file digest. It binds
 the delivered version to the admitted manifest, including `delivered-knowledge/6`
-on `campaign-run/17` and the original schemas for the
+on `campaign-run/18` and the original schemas for the
 [closed offline archive](evaluation-record.md#implementation-rules). The frozen-arm
 builder refuses packages with live updates because an adopted version can deliver
 facts outside the frozen file. Public withholding arms emit empty `history`
@@ -348,7 +349,7 @@ and `archive.records`, including draws with zero withheld units.
 - A fact has one route for an actor; an id listed twice is refused.
 - The route is the first delivered lead or full read exposure in time, with `index` only if neither occurs. Only `knowledge-delivery` events with `outcome: "delivered"` (or admitted archived `/5`, `/8`, `/9`, `/11` briefings/reminders without `outcome`) credit `lead` exposure; compact `player-knowledge/5` query `hits` are ignored by `build_facts` (neither promoting to `read` nor pre-populating `index`), while full current `player_knowledge_read` results credit `read`. Explicit `history_id`, `history_key` and `history_topic` calls are classified as historical reads, outside current fact exposure, retained recall and ranking. Withheld facts come from `private/units.json`.
 - `from_decision` is optional: the last player decision completed before that same
-  exposure. Briefing leads and index lines have none. Reflection and archived recall requests have
+  exposure. Briefing leads and index lines have none. Archived recall requests have
   `decision: null` and never advance this numbering.
 - The `available_from` frame of a fact is the first kept frame whose carried inputs all
   come from decisions strictly after `from_decision`. A use packet leaves the fact out of

@@ -1,6 +1,6 @@
-"""Supervisor-owned loopback spend broker (`spend-authorization/2`).
+"""Supervisor-owned loopback spend broker (`spend-authorization/3`).
 
-One local HTTP server shared by the foreground player, reflection, live curator/hygiene and Sleep.
+One local HTTP server shared by the foreground player, live curator/hygiene and Sleep.
 It holds the upstream provider credential and pins the upstream origin and routing; hosts receive only
 scoped capability URLs (`http://127.0.0.1:<port>/cap/<token>`). Every request takes a hold from the
 single rolling envelope (`tools/spend_authorization.py`), is forwarded over a revocable nonblocking
@@ -42,7 +42,7 @@ from harness.curator.proxy import (FORWARD_HEADERS, MAX_BODY, MAX_RESPONSE, READ
                                    token_usage, usage_events)
 from harness.finish_up import CAUSE_SPEND_RESERVE, read_finish_up_request, request_finish_up
 from harness.money import format_usd
-from tools.spend_authorization import DispatchRefused, Ledger
+from tools.spend_authorization import LANES, DispatchRefused, Ledger
 
 REFUSAL_HEADER = 'X-Enactive-Broker-Refusal'
 ACTOR_HEADER = 'X-Enactive-Actor-Id'
@@ -74,10 +74,8 @@ def validate_broker_url(url: str) -> tuple[str, int, str]:
 
 
 def session_affinity(session: str, lane: str) -> str:
-    """Stable per-session prompt-cache key; the player and its reflection share one, so successor
-    actors keep cache locality. Derived from the mechanical session id, never random."""
-    family = 'player' if lane in ('player', 'reflection') else lane
-    return f'{family}-' + hashlib.sha256(f'enactive-session-affinity/1:{family}:{session}'.encode()).hexdigest()[:32]
+    """Derive the stable prompt-cache key from the lane and mechanical session ID."""
+    return f'{lane}-' + hashlib.sha256(f'enactive-session-affinity/1:{lane}:{session}'.encode()).hexdigest()[:32]
 
 
 @dataclass(frozen=True)
@@ -388,7 +386,7 @@ class SpendBroker:
     # -- capabilities and revocation ---------------------------------------------------------
     def issue_token(self, lane: str, session: str, *, actor_id: str | None = None, session_dir: Path | None = None,
                     route: str | None = None) -> dict:
-        if lane not in ('player', 'reflection', 'curator', 'sleep'):
+        if lane not in LANES:
             raise ValueError(f'Unsupported lane {lane!r}')
         if route is None:
             if len(self.routes) != 1:

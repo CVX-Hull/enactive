@@ -675,7 +675,7 @@ def test_scale_terminal_rename_and_a_losing_pause_keep_one_bounded_disposition(t
 
     run, profile = package(tmp_path)
     digest = file_sha256(run / 'manifest.json')
-    receipt = dict(schema='campaign-receipt/10', session=SESSION, manifest_sha256=digest,
+    receipt = dict(schema='campaign-receipt/11', session=SESSION, manifest_sha256=digest,
         started_at=WALL0, ended_at=synthetic_wall(OPERATIONS), outcome='orderly_stop',
         custody=dict(deciding_hosts_quiescent=True), pause=False,
         driver_ref=dict(ref='driver.json', sha256='a' * 64, actor_count=ACTORS),
@@ -730,8 +730,14 @@ def test_rolling_sleep_claims_sixty_four_disjoint_closed_segments_below_settled_
         segments.append(segment)
         assert segment.observations
         if len(segments) in (1, 33):  # publish two consecutive revisions through the real CAS
+            from dataclasses import replace  # noqa: PLC0415
             source = max(segment.observations)
             observation = segment.observations[source]
+            grounded = replace(segment, observations={
+                **segment.observations,
+                source: replace(observation, mechanically_grounded=True,
+                                verified_evidence=('Closed Wake operation frame verified.',)),
+            })
             base = sleep_worker.read_binding(lineage, SESSION)[1]
             previous = sleep_worker.read_notes(lineage, base.notes_sha256, world=WORLD, label=LABEL)
             seed = worker._seed(previous, base.notes_sha256)
@@ -741,7 +747,9 @@ def test_rolling_sleep_claims_sixty_four_disjoint_closed_segments_below_settled_
                 op_seq=observation.op_seq, source_id=source, source_sha256=observation.source_sha256,
                 wall=observation.observed_wall)]
             seed['token_count'] = notes.estimate_tokens(seed)
-            assert worker.consolidate(segment, candidate=seed)['disposition'] == 'published'
+            assert worker.consolidate(
+                grounded, candidate=dict(notes=seed, prunes=[], evidence_resolved=True)
+            )['disposition'] == 'published'
         else:
             assert worker.consolidate(segment)['reason'] == 'noisy_or_unresolved_evidence'
     ranges = [segment.op_seq_range for segment in segments]
@@ -754,7 +762,7 @@ def test_rolling_sleep_claims_sixty_four_disjoint_closed_segments_below_settled_
     assert sum(segment.wake_tokens for segment in segments[-1:]) == (attempts[-1][1]) * 500  # incremental, not rescanned
     early, late = statistics.median(seconds[:8]), statistics.median(seconds[-8:-1])
     assert late <= 3 * early + 0.05  # a segment costs its own pages, never the history before it
-    assert lineage.read()[0] == before  # lineage-head/2 never changed: Sleep only moved notes-head.json
+    assert lineage.read()[0] == before  # lineage-head/3 never changed: Sleep only moved notes-head.json
     pointer = lineage.read_notes_head()
     assert pointer['notes_cursor'] == ranges[32][1] and (pointer['session_id'], pointer['claim_id']) == (SESSION, 'b' * 32)
     METRICS.update(sleep_segments=len(segments), sleep_segment_early_ms=round(early * 1000, 2),

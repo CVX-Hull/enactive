@@ -44,7 +44,7 @@ with `live_knowledge_updates`. Otherwise the actor uses its frozen knowledge exp
 ```mermaid
 flowchart LR
   accTitle: Curator pipeline from live trace to delivered knowledge
-  accDescr: During play a bounded snapshot under a shared read lock is projected and a runner session examines one window, submitting to the gate which alone publishes a repository version tag. Facts and articles carry declared scopes and typed links. A confirmed live version is exported for the running actor with the unbroken covered prefix, and a restore invalidates that prefix. After a closed non-overlapping Wake range ends, Sleep consolidation evaluates sealed Wake evidence and atomically pins operational-notes/2 via lineage-head/2 without submitting to the curator gate; those non-authoritative notes are adopted at the next Wake boundary.
+  accDescr: During play a bounded snapshot under a shared read lock is projected and a runner session examines one window, submitting to the gate which alone publishes a repository version tag. Facts and articles carry declared scopes and typed links. A confirmed live version is exported for the running actor with the unbroken covered prefix, and a restore invalidates that prefix. After a closed non-overlapping Wake range ends, Sleep consolidation evaluates sealed Wake evidence and atomically pins operational-notes/2 via lineage-head/3 without submitting to the curator gate; those non-authoritative notes are adopted at the next Wake boundary.
   subgraph L["During an admission: curator runner"]
     S["Live write-ahead-log store<br/>Bounded snapshot under store-read.lock"] --> P["trace-projection/4<br/>Allowlisted, secret-guarded"]
     P --> W["Window session in the sandbox<br/>v1 to vN"]
@@ -61,7 +61,7 @@ flowchart LR
   D --> A["Driver to running actor"]
   C --> A
   K -->|"Exported into a later package"| F["Frozen delivered-knowledge.json"]
-  Q -->|"Deterministic gate and CAS"| N["Lineage operational-notes/2<br/>notes_tip in lineage-head/2"]
+  Q -->|"Deterministic gate and CAS"| N["Lineage operational-notes/2<br/>notes_tip in lineage-head/3"]
   N -.->|"Wake-boundary fenced block"| A
 ```
 
@@ -83,7 +83,7 @@ actor uses the covered prefix.
 | [Workbench](../../harness/trace/workbench.py), [images](../../harness/trace/images.py) | Read-only JSON lines from the [workbench commands](#workbench-and-sidecars) |
 | [Sidecars](../../harness/trace/sidecar.py) | `container-manifest/1` and `container-index/1` beside sealed evidence (`data/containers/`), which is never rewritten |
 | [Sandbox](../../harness/curator/sandbox.py) | Default-deny Seatbelt profile and polling supervisor: writes only in the workspace's writable directories, one loopback port, and bounded memory, processes, time and size of the session's own files. It does not watch or protect the rest of the disk ([what is bounded](../operations/curator-hosts.md#what-the-sandbox-bounds)). [Research and residual risks](../research-curator-sandbox.md) |
-| [Spend broker](../../tools/spend_broker.py), [request rules](../../harness/curator/proxy.py) | The supervisor-owned loopback broker holds the provider key, pins the upstream origin and routing, takes a hold from the shared `spend-authorization/2` envelope for every request and settles it best-effort; the curator receives a scoped capability URL. `harness/curator/proxy.py` is its stateless part: a provider-neutral `Provider` value, request allowlists, prices and usage decoding. |
+| [Spend broker](../../tools/spend_broker.py), [request rules](../../harness/curator/proxy.py) | The supervisor-owned loopback broker holds the provider key, pins the upstream origin and routing, takes a hold from the shared `spend-authorization/3` envelope for every request and settles it best-effort; the curator receives a scoped capability URL. `harness/curator/proxy.py` is its stateless part: a provider-neutral `Provider` value, request allowlists, prices and usage decoding. |
 | [Providers](../../tools/curator_host/providers.py) (an adapter) | Model service adapters define routes, key and forwarding headers, request validation and conversion of reported usage to dollars. Provider and model identities stay in the curator host's adapters; the broker receives them from its caller. |
 | [Knowledge repository](../../harness/curator/knowledge.py), [gate](../../harness/curator/gate.py), [check](../../harness/curator/check.py) | One Git repository per game. Pure checks validate submissions before and at the gate ([checks](../contracts/curator.md#gate-and-pre-validation)), and the gate handles [operator restore](../contracts/curator.md#operator-restore). |
 | [Windows](../../harness/curator/window.py) | A range of one actor's steps as the whole of a session's trace, and the coverage stamp the gate publishes with each version. Windowed admission and hygiene projections remove the journal JSON. Only retained tool calls can carry hints. [Window rules](../contracts/curator.md#windows-of-decisions) and [coverage stamp](../contracts/curator.md#coverage-stamp-curator-coverage2) |
@@ -92,7 +92,7 @@ actor uses the covered prefix.
 | [Shadow runner](../../tools/curator_host/shadow.py) | Replays sealed traces offline from the seven-day development lineage (#397) and the development-loop sample (#372) under a dollar cap. The runner refuses the held-out lineages (#382, #522) by name. The lead knows #382's from operating them and reviewing admission summaries. The [curator memory study](../design/curator-memory-study-protocol-revised.md#limitations) records that exposure. |
 | [Curator runner](../../harness/curator/runner.py) | Window triggers, the durable record of examined ranges, publication watching, covered prefix and lag, stops, and status. [Runner windows](#runner-windows) |
 | [Runner process](../../tools/curator_host/live_runner.py) (an adapter) | The process the guardian starts when the lineage configuration names a curator: its `curator-runner-config/4` file (defaulting `flex`-capable arms to `service_tier: "flex"` on their pinned non-real-time endpoint), sessions through the [shared session runtime](../../tools/curator_host/runtime.py) over the supervisor-owned spend broker (including tier-configurable routing and bounded interleaved hygiene passes), its own knowledge repository, signal handling and [delivery to a running actor](#delivery-to-a-running-actor) |
-| [Sleep consolidation](../../tools/curator_host/sleep.py) (an adapter) | Consolidates a closed non-overlapping Wake range into lineage-pinned `operational-notes/2` under frozen-manifest, `<5%` RSI Tax, and deterministic/paired regression gates, charging `spend-authorization/2` (`lane='sleep'`). Writes a `sleep-consolidation/2` receipt (`sleep-summary.json`). |
+| [Sleep consolidation](../../tools/curator_host/sleep.py) (an adapter) | Consolidates a closed non-overlapping Wake range into lineage-pinned `operational-notes/2` under frozen-manifest, `<5%` RSI Tax, and deterministic/paired regression gates, charging `spend-authorization/3` (`lane='sleep'`). Writes a `sleep-consolidation/2` receipt (`sleep-summary.json`). |
 
 ## Projection and evidence readers
 

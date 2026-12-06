@@ -48,7 +48,7 @@ def test_live_imports_and_default_evaluation_leave_offline_modules_unloaded(tmp_
     from tests.test_evaluation_core import main_scenario
 
     run = main_scenario(tmp_path / 'run')
-    assert json.loads((run / 'manifest.json').read_text())['schema'] == 'campaign-run/17'
+    assert json.loads((run / 'manifest.json').read_text())['schema'] == 'campaign-run/18'
     code = f"""
 import sys, importlib
 from argparse import Namespace
@@ -72,7 +72,7 @@ def test_spend_refuses_the_retired_grooming_lane(tmp_path):
     from tests.test_spend_authorization import hold, make
     from tools import spend_authorization
 
-    assert spend_authorization.LANES == frozenset(('player', 'reflection', 'curator', 'sleep'))
+    assert spend_authorization.LANES == frozenset(('player', 'curator', 'sleep'))
     ledger = make(tmp_path)
     with pytest.raises(ValueError, match="Unsupported spend lane 'grooming'"):
         hold(ledger, lane='grooming')

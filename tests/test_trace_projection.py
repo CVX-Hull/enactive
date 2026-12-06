@@ -2,7 +2,7 @@
 
 The synthetic fixtures are portable and shared by the other trace and curator tests: `make_session`,
 `make_long_session` and `record_package` build the shape a sealed run has now (canonical `operations.seq`,
-numeric `actor-<N>` directories, `campaign-run/17` with `campaign-watch-start/5`). Historical `/1` stores,
+numeric `actor-<N>` directories, `campaign-run/18` with `campaign-watch-start/5`). Historical `/1` stores,
 packages and labels are read only under `harness/historical/` and are tested there.
 """
 from __future__ import annotations
@@ -34,7 +34,7 @@ TOKEN = 'secret-custody-token-0123456789abcdef'
 BASE_URL = 'http://127.0.0.1:52341'
 ROUTE_KEY = 'provider-route-key-should-never-appear'
 NOTES_SENTINEL = 'private operational note sentinel: press the amber latch twice'
-PACKAGE = 'campaign-run/17'
+PACKAGE = 'campaign-run/18'
 
 
 def png(color) -> bytes:
@@ -106,7 +106,7 @@ def make_session(root: Path, name='s1', *, session_id=SESSION_ID) -> Path:
     (actor_dir/'host-process.json').write_text(json.dumps(dict(pid=1, argv=['host', TOKEN])))
     (actor_dir/'prompt.txt').write_text('Play the game.')
     events = [
-        dict(type='host-start', schema='player-host/15', telemetry_version=15),
+        dict(type='host-start', schema='player-host/16', telemetry_version=16),
         dict(type='tool-start', tool_call_id='c1', tool='computer_input',
              arguments=dict(actions=[dict(type='key', key='RIGHT', modifiers=[])], authorization=TOKEN)),
         dict(type='tool-result', tool_call_id='c1', tool='computer_input', wall_time='t',
@@ -140,7 +140,7 @@ def make_long_session(root: Path, name: str = 's1', steps: int = 12, actors: tup
         (actor_dir/'frozen.json').write_text(json.dumps(dict(actor_id=directory)))
         (actor_dir/'prompt.txt').write_text(f'Play the game as {directory}.')
         (actor_dir/'player-final.txt').write_text(f'Actor {directory} report: everything, including the end.')
-        events = [dict(type='host-start', schema='player-host/15', telemetry_version=15)]
+        events = [dict(type='host-start', schema='player-host/16', telemetry_version=16)]
         for step in range(1, steps + 1):
             seq += 1
             sid, op = frame_id(seq, session_id), f'op-{seq}'
@@ -177,43 +177,34 @@ def all_bytes(root: Path) -> bytes:
     return b''.join(p.read_bytes() for p in root.rglob('*') if p.is_file())
 
 
-def test_projection_omits_agenda_files_calls_and_telemetry(tmp_path):
+def test_projection_omits_plan_files_calls_and_telemetry(tmp_path):
     session = make_session(tmp_path)
     actor = session/'actors'/'actor-1'
-    private = ('frozen-agenda-text', 'final-agenda-text', 'private-ancestry', 'private-thread-text')
-    files = (actor/'agenda.json', actor/'agenda-final.json', session/'source-index.json')
-    for path, value in zip(files, private[:3], strict=True):
-        path.write_text(json.dumps({'private': value}))
+    commits = session/'working-state-commits'
+    commits.mkdir()
+    files = (actor/'working-state.json', actor/'working-state-final.json',
+             session/'working-state-provenance.json', commits/'v1.json')
+    private = 'private plan sentinel'
+    for path in files:
+        path.write_text(json.dumps({'private': private}))
     events = [
-        dict(type='tool-start', tool='player_agenda', tool_call_id='agenda-edit', arguments={'text': private[3]}),
-        dict(type='tool-result', tool_call_id='agenda-edit', result={'structuredContent': {'id': private[3]}}),
-        dict(type='tool-start', tool='player_agenda', tool_call_id='unfinished-agenda', arguments={'text': private[3]}),
-        dict(type='tool-refused', tool='player_agenda', tool_call_id='refused-agenda', reason=private[3]),
-        dict(type='player-agenda', threads=[private[3]]),
+        dict(type='tool-start', tool='update_plan', tool_call_id='plan-edit', arguments={'situation': private}),
+        dict(type='tool-result', tool_call_id='plan-edit', result={'structuredContent': {'situation': private}}),
+        dict(type='tool-start', tool='update_plan', tool_call_id='unfinished-plan', arguments={'situation': private}),
+        dict(type='tool-refused', tool='update_plan', tool_call_id='refused-plan', reason=private),
+        dict(type='working-state-commit', situation=private),
+        dict(type='tail-notice', kinds=['pre-cut-watermark'], text=private),
     ]
+    assert all(_private_event(event, set()) for event in events if 'tool_call_id' not in event)
     with (actor/'host.jsonl').open('a') as stream:
         stream.write('\n' + ''.join(json.dumps(e) + '\n' for e in events))
     out = tmp_path/'trace'
     package = project([session], out)
-    assert {'agenda.json', 'agenda-final.json', 'source-index.json'} <= set(package['never_projected'])
+    assert {'working-state.json', 'working-state-final.json', 'working-state-provenance.json',
+            'working-state-commits'} <= set(package['never_projected'])
     data = all_bytes(out)
-    assert all(value.encode() not in data for value in (*private, 'player_agenda', 'player-agenda', 'agenda-edit'))
-
-
-def test_reflection_diagnostic_is_private_without_a_request_join(tmp_path):
-    session = make_session(tmp_path)
-    diagnostic = dict(type='working-state-reflection-diagnostic', request_id='request-2',
-                      code='unearned_ref', monotonic_ms=10, wall_time='2026-12-01T00:00:00.000Z')
-    assert _private_event(diagnostic, set(), set())
-    with (session/'actors'/'actor-1'/'host.jsonl').open('a') as stream:
-        stream.write('\n' + json.dumps(diagnostic) + '\n')
-    out = tmp_path/'trace'
-    manifest = project([session], out)
-    assert manifest['schema'] == 'trace-projection/4'
-    assert manifest['secret_guard'] == 'passed'
-    data = all_bytes(out)
-    assert diagnostic['type'].encode() not in data
-    assert diagnostic['code'].encode() not in data
+    assert all(value.encode() not in data for value in
+               (private, 'update_plan', 'plan-edit', 'tail-notice'))
 
 
 def test_projection_keeps_what_the_actor_saw_and_drops_every_secret(tmp_path):
@@ -724,10 +715,9 @@ def test_explicit_history_is_closed_in_trace_and_journal(tmp_path, by):
     events = [
         dict(type='tool-start', request_id='request-1', tool_call_id='history-call', tool='player_knowledge_read', arguments=args),
         dict(type='tool-result', request_id='request-1', tool_call_id='history-call', result=dict(structuredContent=result)),
-        dict(type='request-start', request_id='request-2', purpose='reflection'),
-        dict(type='tool-start', request_id='request-2', tool_call_id='private-reflection', tool='player_hint',
-             arguments=dict(text=private)),
-        dict(type='working-state-reflection', request_id='request-2', result=private),
+        dict(type='tool-start', request_id='request-2', tool_call_id='private-plan', tool='update_plan',
+             arguments=dict(situation=private)),
+        dict(type='working-state-commit', request_id='request-2', state=private),
     ]
     with (actor/'host.jsonl').open('a') as stream:
         stream.write('\n' + ''.join(json.dumps(event) + '\n' for event in events))
@@ -751,7 +741,7 @@ def test_bare_computer_sessions_have_no_package_labels(tmp_path):
     assert entry['actors'][0]['frames'] == 1
 
 
-@pytest.mark.parametrize('schema,telemetry', [('player-host/15', 3), ('player-host/14', 15), ('player-host/14', 14)])
+@pytest.mark.parametrize('schema,telemetry', [('player-host/16', 3), ('player-host/15', 15), ('player-host/14', 14)])
 def test_current_package_rejects_unsupported_host_telemetry(tmp_path, schema, telemetry):
     session = make_session(tmp_path)
     record_package(session, labels=dict(world=None, lineage=None))

@@ -27,7 +27,7 @@ def read(path: Path) -> dict:
 @pytest.fixture
 def running(tmp_path):
     run = tmp_path / resume.SESSIONS / 'running'
-    put(run / 'manifest.json', dict(schema='campaign-run/17', session=SESSION))
+    put(run / 'manifest.json', dict(schema='campaign-run/18', session=SESSION))
     put(run / 'started.json', dict(schema=START_SCHEMA, session=SESSION))
     return run
 
@@ -91,7 +91,7 @@ def launched(tmp_path):
     config_sha256 = lineage.write_config(config(lineage.key))
     run = tmp_path / resume.SESSIONS / 'predecessor'
     put(run / 'manifest.json', dict(
-        schema='campaign-run/17', session=SESSION, lineage=dict(key=lineage.key, claim_id=CLAIM,
+        schema='campaign-run/18', session=SESSION, lineage=dict(key=lineage.key, claim_id=CLAIM,
         config_sha256=config_sha256, parent_checkpoint_sha256=None),
     ))
     digest = file_sha256(run / 'manifest.json')
@@ -124,7 +124,7 @@ def test_resume_freezes_binding_only_after_verified_advance(tmp_path, launched):
     assert lineage.read()[0] == head
 
     successor = run.with_name('stale')
-    put(successor / 'manifest.json', dict(schema='campaign-run/17', session='a1' * 16,
+    put(successor / 'manifest.json', dict(schema='campaign-run/18', session='a1' * 16,
                                          lineage=binding | {'parent_checkpoint_sha256': None}))
     with pytest.raises(ValueError, match='current lineage and checkpoint'):
         lineage.launch_start_two_phase(
@@ -406,7 +406,7 @@ def test_recover_cli_clears_starting_claim_and_refuses_a_listening_port(tmp_path
     config_sha256 = lineage.write_config(config(lineage.key))
     run = tmp_path / resume.SESSIONS / 'starting'
     put(run / 'manifest.json', dict(
-        schema='campaign-run/17', session=SESSION, lineage=dict(
+        schema='campaign-run/18', session=SESSION, lineage=dict(
             key=lineage.key, claim_id=CLAIM, config_sha256=config_sha256, parent_checkpoint_sha256=None)))
 
     def crash():

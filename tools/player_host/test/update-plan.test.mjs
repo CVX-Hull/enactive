@@ -1,0 +1,417 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { PassThrough } from 'node:stream';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { McpClient } from '@earendil-works/pi-mcp';
+import { PLAN_STALE_DECISIONS, runHost } from '../host.mjs';
+import { rankOverflowEntries } from '../knowledge.mjs';
+import {
+  advanceWorkingStateCut, applyUpdatePlan, boardEvidence, boardSeeds, diffPremiseEvaluations, emptyWorkingState,
+  evaluateWorkingState, serializeWorkingState, workingStateSchema,
+} from '../working-state.mjs';
+import { listUpdate } from './delivery-scenario.mjs';
+import { actorId, emptyKnowledge, fact, model, realDelay, reply, route, sessionId, usageRecord } from './host-scenario.mjs';
+import { item, plan } from './plan-fixture.mjs';
+
+const intent = 'Check the current route';
+const args = (items = [], fields = {}) => ({intent, situation:'At the junction', items, ...fields});
+const active = (fields = {}) => ({text:'Check the passage', status:'active', ...fields});
+const parked = (fields = {}) => ({text:'Return to the passage', status:'parked', recheck_when:'When the door opens', ...fields});
+const factRef = id => ({kind:'fact_id', id});
+const valueRef = {kind:'state_key', id:'passage', track:'value'};
+const evidence = boardEvidence(emptyKnowledge());
+const initial = emptyWorkingState();
+const update = fields => ['update_plan', args([active()], fields)];
+const input = ['computer_input', {actions:[]}];
+const observe = ['computer_observe', {}];
+const read = ['player_knowledge_read', {id_or_title:'passage'}];
+const handoff = ['player_handoff', {summary:'The door is open now'}];
+const finish = ['player_finish', {disposition:'task_complete', report:'Finished', source_ids:[], control_id:null,
+  summary:'The passage was inspected'}];
+
+const delivery = (version, facts) => ({...emptyKnowledge(), version, commit:'c'.repeat(40), repository_id:'d'.repeat(40),
+  coverage:{schema:'curator-coverage/2',session:'s01',actor:null,last_step:4}, facts});
+const reading = text => fact('reading', {statement_kind:'state', state_key:'passage', text,
+  scope:{game:'example', world:null}, branch_relation:'same'});
+const resultText = message => typeof message.content === 'string' ? message.content
+  : message.content.map(part => part.text ?? '').join('');
+const bytes = value => JSON.stringify(value);
+const notices = (events, kind) => events.filter(event => event.type === 'tail-notice' && event.kinds.includes(kind));
+
+function operation(kind, n, sha256 = 'a'.repeat(64)) {
+  return {content:[{type:'text', text:`Capture ${n}`}], structuredContent:{
+    schema:'player-computer-operation/2', kind, status:'completed', actor_id:actorId, session:sessionId,
+    operation_id:n.toString(16).padStart(32,'0'), source:{source_id:`${sessionId}-${n}`, sha256},
+  }};
+}
+
+async function replay(t, responses, {workingState, knowledge = emptyKnowledge(), toolResult, cut = null,
+  images = 6, publish = false, initialControl, handoffResult, persistCommit} = {}) {
+  const dir = await mkdtemp(`${tmpdir()}/enactive-update-plan-`);
+  t.after(() => rm(dir,{recursive:true, force:true}));
+  t.mock.method(McpClient.prototype, 'connect', async () => {});
+  t.mock.method(McpClient.prototype, 'close', async () => {});
+  t.mock.method(McpClient.prototype, 'listTools', async () => [
+    {name:'computer_input',inputSchema:{type:'object',properties:{actions:{type:'array'},intent:{type:'string'}},required:['actions','intent']}},
+    {name:'computer_observe',inputSchema:{type:'object',properties:{intent:{type:'string'}},required:['intent']}},
+    {name:'player_knowledge_read',inputSchema:{type:'object',properties:{id_or_title:{type:'string'},intent:{type:'string'}},
+      required:['id_or_title','intent']}},
+    {name:'player_handoff',inputSchema:{...workingStateSchema('handoff_arguments'), properties:{
+      ...workingStateSchema('handoff_arguments').properties,summary:{type:'string',maxLength:8192}}}},
+  ]);
+  const calls = [];
+  t.mock.method(McpClient.prototype, 'callTool', async (name, params) => {
+    calls.push({name, params});
+    return toolResult?.(name, calls.length) ?? (name === 'player_handoff' ? handoffResult
+      : name.startsWith('computer_') ? operation(name.slice(9), calls.length)
+      : {content:[{type:'text',text:'Knowledge read'}]});
+  });
+  const payloads = [], events = [], commits = [];
+  const control = new PassThrough();
+  if (initialControl) control.write(JSON.stringify(initialControl) + '\n');
+  const configuration = {...route(), context_cut:cut, max_context_images:images};
+  const result = await runHost({configuration, knowledge, workingState, session:sessionId, actorId,
+    pendingControlId:initialControl?.id ?? null, control, context:'Frozen fixture guide', prompt:'Inspect the passage',
+    persistWorkingStateCommit:persistCommit ?? ((ordinal, bytes) => commits.push({ordinal, record:JSON.parse(bytes)})),
+    knowledgeUpdates:publish ? `${dir}/actors/actor-1/knowledge-updates.jsonl` : null,
+    model:model.id, effort:'off', mcpConfig:{command:process.execPath,args:[],cwd:dir,enabled:true,required:true,
+      enabled_tools:['computer_input','computer_observe','player_knowledge_read','player_handoff'],
+      startup_timeout_sec:2,tool_timeout_sec:2},
+    onEvent(event) { events.push(event); },
+    fetch:async (_url, init) => {
+      const payload = JSON.parse(init.body);
+      payloads.push(payload);
+      const response = responses[payloads.length - 1];
+      assert.ok(response, `Unexpected request ${payloads.length}`);
+      return typeof response === 'function' ? response(dir, payload) : response;
+    }});
+  assert.equal(result.ok, persistCommit === undefined,
+    JSON.stringify(events.filter(event => ['abort','tool-refused','settled'].includes(event.type))));
+  return {result, calls, payloads, events, commits};
+}
+
+test('flat replacement validates bounds, closes explicitly, and echoes omissions for one cut', () => {
+  const source = boardEvidence(delivery('v1', Array.from({length:7}, (_, n) => fact(`fact-${n}`))));
+  const refs = Array.from({length:7}, (_, n) => factRef(`fact-${n}`));
+  for (const invalid of [
+    args([active(), active()]), args(Array.from({length:7},() => parked())),
+    args([parked({recheck_when:null})]), args([active({recheck_when:'Later'})]), args([active({stop_when:'Later'})]),
+    args([parked({stop_when:' '})]), args([parked({recheck_when:'é'.repeat(81)})]),
+    args([active({text:' '})]), args([active({text:'é'.repeat(81)})]),
+    args([active({refs})]), args([active({refs:[refs[0],refs[0]]})]),
+    args([active({refs:[factRef('unknown')]})]), args([active({refs:[{...valueRef, stamp:{readings:[]}}]})]),
+    args([], {situation:'é'.repeat(601)}), args([], {intent:'  '}), args([], {intent:'two\nlines'}),
+    args([active({id:'p99'})]), args([], {closed:[{id:'p99',status:'done'}]}),
+  ]) assert.throws(() => applyUpdatePlan(initial, invalid, source), Error);
+
+  const first = applyUpdatePlan(initial, args([active({text:'é'.repeat(80), refs:refs.slice(0,6)}),
+    parked(), parked({stop_when:'If blocked by water'}), parked(), parked(), parked()],
+  {situation:'é'.repeat(600)}), source).state;
+  assert.equal(first.items.length,6);
+  assert.equal(first.items[1].stop_when,null);
+  assert.equal(first.next_id,7);
+  for (const invalid of [
+    args([active({id:'p1'}),parked({id:'p1'})]),
+    args([active({id:'p1'})], {closed:[{id:'p1',status:'done'}]}),
+    args([], {closed:[{id:'p1',status:'done'},{id:'p1',status:'dropped'}]}),
+  ]) assert.throws(() => applyUpdatePlan(first, invalid, source), /invalid-plan-item-id/);
+  const {state, omitted} = applyUpdatePlan(first, args([active({id:'p5'}), parked()],
+    {closed:[{id:'p1',status:'done'},{id:'p2',status:'dropped'}]}), source);
+  assert.deepEqual(state.items.map(item => item.id), ['p5','p7']);
+  assert.deepEqual(omitted, ['p6','p4','p3']);
+  assert.deepEqual(state.recent_closed.map(({id, closed_as, cut_age}) => [id,closed_as,cut_age]),
+    [['p6','omitted',0],['p4','omitted',0],['p3','omitted',0],['p2','dropped',0],['p1','done',0]]);
+  const next = applyUpdatePlan(state, args(), source).state;
+  assert.equal(next.recent_closed.length,6);
+  assert.ok(!next.recent_closed.some(item => item.id === 'p1'));
+  const cut = advanceWorkingStateCut(next);
+  assert.deepEqual([cut.revision,cut.cut_count], [4,1]);
+  assert.ok(cut.recent_closed.every(row => row.cut_age === 1));
+  assert.deepEqual(advanceWorkingStateCut(cut).recent_closed,[]);
+});
+
+test('the canonical state cap applies even when every individual row fits', () => {
+  const keys = Array.from({length:6}, (_, index) => `key-${index}`);
+  const facts = keys.flatMap(state_key => Array.from({length:8}, (_, index) =>
+    fact(`${state_key}-reading-${index}`, {state_key})));
+  const refs = keys.map(id => ({kind:'state_key', id, track:'value'}));
+  assert.throws(() => applyUpdatePlan(initial,args(Array.from({length:6},() => parked({refs}))),
+    boardEvidence(delivery('v1',facts))), /working-state-capacity/);
+});
+
+test('successive closures evict the oldest rows regardless of plan ID', () => {
+  const keep = (...ids) => ids.map(n => parked({id:`p${n}`}));
+  const drop = (...ids) => ids.map(n => ({id:`p${n}`, status:'dropped'}));
+  const replace = (state, items, closed = []) => applyUpdatePlan(state, args(items, {closed}), evidence).state;
+  const first = replace(initial, Array.from({length:6}, () => parked()));
+  const second = replace(first, [...keep(1, 2), parked(), parked(), parked()], drop(3, 4, 5, 6));
+  const third = replace(second, keep(7, 8, 9), drop(1, 2));
+  assert.deepEqual(third.recent_closed.map(row => row.id), ['p2', 'p1', 'p6', 'p5', 'p4', 'p3']);
+  const fourth = replace(third, keep(9), drop(7, 8));
+  assert.deepEqual(fourth.recent_closed.map(row => row.id), ['p8', 'p7', 'p2', 'p1', 'p6', 'p5']);
+  const canonical = serializeWorkingState(fourth);
+  const python = execFileSync(process.env.ENACTIVE_TEST_PYTHON, ['-c', `
+import json, sys
+from tools.player_working_state import serialize_working_state
+sys.stdout.buffer.write(serialize_working_state(json.load(sys.stdin)))
+`], {cwd:fileURLToPath(new URL('../../..', import.meta.url)), input:canonical, encoding:'utf8'});
+  assert.equal(python, canonical);
+});
+
+test('parked existence and fact pins recheck on status changes, while value pins also track readings', () => {
+  const opening = boardEvidence(delivery('v1', [reading('Door closed'), fact('fixed')]));
+  const existence = {...valueRef, track:'existence'};
+  const state = applyUpdatePlan(initial, args([
+    parked({refs:[existence, factRef('fixed')]}), parked({refs:[valueRef]}),
+  ]), opening).state;
+  const first = evaluateWorkingState(state, opening);
+  const changed = boardEvidence(delivery('v2', [
+    {...reading('Door open'), id:'reading-new'}, fact('fixed', {text:'Updated wording'}),
+  ]));
+  const second = evaluateWorkingState(state, changed);
+  assert.equal(second[0].status, 'ok');
+  assert.deepEqual(diffPremiseEvaluations(first, second).map(row => [row.kind, row.ref.track]),
+    [['parked-recheck', 'value']]);
+  assert.deepEqual(diffPremiseEvaluations(second, evaluateWorkingState(state, evidence)).map(row => row.ref.track ?? row.ref.kind),
+    ['fact_id', 'existence', 'value']);
+});
+
+test('retention preserves value stamps and degradation even when a parked row becomes active', () => {
+  const before = boardEvidence(delivery('v1',[reading('Door closed'), fact('old')]));
+  const changed = delivery('v2',[reading('Door open'), fact('new')]);
+  changed.history.replaced.old = {by:['new'], premise:'stale'};
+  const after = boardEvidence(changed);
+  const first = applyUpdatePlan(initial,args([parked({refs:[valueRef,factRef('old')]})]),before).state;
+  const promoted = args([active({id:'p1', refs:[valueRef,factRef('old')]})]);
+  const result = applyUpdatePlan(first,promoted,after);
+  assert.deepEqual(result.state.items[0].refs,first.items[0].refs);
+  assert.deepEqual(result.evaluation[0].refs.map(row => row.status),['stale','uncertain']);
+  const reaffirmed = applyUpdatePlan(result.state,{...promoted,reaffirm_refs:[
+    {item_id:'p1',kind:'state_key',id:'passage'}, {item_id:'p1', ...factRef('old')},
+  ]},after);
+  assert.equal(reaffirmed.evaluation[0].status,'ok');
+  assert.equal(reaffirmed.state.items[0].refs[0].id,'new');
+  assert.notEqual(reaffirmed.state.items[0].refs[1].stamp.readings[0].digest,first.items[0].refs[1].stamp.readings[0].digest);
+  assert.throws(() => applyUpdatePlan(first,{...promoted,reaffirm_refs:[{item_id:'p2',...factRef('old')}]},after),
+    /invalid-plan-reaffirmation/);
+
+  const current = changed.facts[0];
+  const revised = boardEvidence(delivery('v3',[{...current,text:'Door removed'}]));
+  const parkedBefore = evaluateWorkingState(first,after), parkedAfter = evaluateWorkingState(first,revised);
+  assert.ok(diffPremiseEvaluations(parkedBefore,parkedAfter).some(event => event.kind === 'parked-recheck'
+    && event.ref.kind === 'state_key' && event.previous_status === 'uncertain' && event.status === 'uncertain'));
+});
+
+for (const [name, calls, barredIndex, rejected] of [
+  ['plan before input',[update(),input],1,false],
+  ['input before plan',[input,update()],0,false],
+  ['paired handoff',[update(),handoff],1,false],
+  ['paired finish',[update(),finish],1,false],
+  ['action before a rejected plan',[input,update({items:[active(),active()]})],0,true],
+]) {
+  test(`whole-response barrier handles ${name}`, async t => {
+    const {calls:dispatched, payloads, events, commits} = await replay(t,[
+      reply(null,calls,true,undefined,'paired'), reply(null,[finish]),
+    ]);
+    assert.deepEqual(dispatched,[]);
+    assert.deepEqual(commits.map(commit => commit.record.cause),rejected ? ['finish'] : ['update_plan','finish']);
+    const refused = events.find(event => event.tool_call_id === `paired-${barredIndex}` && event.type === 'tool-refused');
+    assert.deepEqual([refused.reason,refused.dispatched],['plan-update-barrier',false]);
+    const result = payloads[1].messages.find(message => message.tool_call_id === `paired-${barredIndex}`);
+    assert.match(resultText(result), /update_plan cannot be paired/);
+  });
+}
+
+test('independent reads and observations may follow an update without rewriting the provider prefix', async t => {
+  const carried = plan([item(1)]);
+  const {calls, payloads, events} = await replay(t,[
+    reply(null,[update(),read,observe],true,undefined,'batch'),
+    reply(null,[update({items:[]})],true,undefined,'empty'), reply(null,[finish]),
+  ],{workingState:carried});
+  assert.deepEqual(calls.map(call => call.name),['player_knowledge_read','computer_observe']);
+  assert.deepEqual(payloads[0].tools,payloads[1].tools);
+  assert.equal(bytes(payloads[1].messages.slice(0,payloads[0].messages.length)),bytes(payloads[0].messages));
+  assert.equal(bytes(payloads[2].messages.slice(0,payloads[1].messages.length)),bytes(payloads[1].messages));
+  const planResult = JSON.parse(resultText(payloads[1].messages.find(message => message.tool_call_id === 'batch-0')));
+  assert.deepEqual(planResult.omitted,['p1']);
+  assert.deepEqual(planResult.working_state.items.map(item => item.id),['p2']);
+  assert.ok(events.some(event => event.type === 'working-state-commit' && event.cause === 'update_plan'));
+  const tools = payloads[0].tools.filter(tool => ['player_handoff','player_finish','update_plan'].includes(tool.function.name));
+  assert.equal(tools.length,3);
+  const bytesNew = Buffer.byteLength(tools.map(tool => JSON.stringify(tool)).join(''));
+  assert.ok(bytesNew < 5_000, `${bytesNew} B versus the former 11,193 B`);
+  for (const {function:{name,parameters}} of tools.filter(tool => tool.function.name !== 'update_plan')) {
+    assert.ok(!parameters.$defs, name);
+    assert.deepEqual(Object.keys(parameters.properties).sort(), (name === 'player_handoff'
+      ? ['cites','intent','summary'] : ['control_id','disposition','intent','report','source_ids','summary']));
+  }
+});
+
+test('three repeated errors and then three unchanged captures each emit one append-only stall notice', async t => {
+  const failures = [1,2,3,4].map(n => reply(null,[read],true,undefined,`err-${n}`));
+  const captures = [1,2,3,4,5].map(n => reply(null,[input],true,undefined,`input-${n}`));
+  const {events,payloads} = await replay(t,[...failures,reply(null,[observe]),...captures,reply(null,[finish])],{
+    toolResult:(name,n) => name === 'player_knowledge_read'
+      ? {isError:true,content:[{type:'text',text:'Read unavailable'}]}
+      : operation(name.slice(9),n),
+  });
+  assert.deepEqual(notices(events,'stall-detected').map(event => event.request_id), ['request-4','request-9']);
+  for (const index of [3,8]) {
+    const prior = payloads[index - 1].messages;
+    assert.equal(bytes(payloads[index].messages.slice(0,prior.length)),bytes(prior));
+    assert.match(resultText(payloads[index].messages.at(-1)), /^Stall detected:/);
+  }
+});
+
+test('pre-cut watermark appears once and a single request jumping past the mark cuts without it', async t => {
+  const use = total => ({...usageRecord,prompt_tokens:total-5,total_tokens:total});
+  await t.test('approach and cut', async sub => {
+    const {events} = await replay(sub,[
+      reply(null,[read],use(10_000)), reply(null,[read],use(17_000)),
+      reply(null,[read],use(17_000)), reply(null,[read],use(40_000)), reply(null,[finish]),
+    ],{cut:{low_mark:5_000,high_mark:20_000,min_free:1}});
+    assert.deepEqual(notices(events,'pre-cut-watermark').map(event => event.request_id),['request-3']);
+    assert.ok(events.some(event => event.type === 'context-cut' && event.outcome === 'cut' && event.request_id === 'request-5'));
+  });
+  await t.test('jump past', async sub => {
+    const {events} = await replay(sub,[
+      reply(null,[read],use(10_000)), reply(null,[read],use(40_000)), reply(null,[finish]),
+    ],{cut:{low_mark:5_000,high_mark:20_000,min_free:1}});
+    assert.deepEqual(notices(events,'pre-cut-watermark'),[]);
+    assert.ok(events.some(event => event.type === 'context-cut' && event.outcome === 'cut' && event.request_id === 'request-3'));
+  });
+});
+
+test('a populated plan gets a watermark after twelve decisions and a fresh update resets the clock', async t => {
+  const use = {...usageRecord,prompt_tokens:16_995,total_tokens:17_000};
+  const readAgain = n => reply(null,[read],use,undefined,`read-${n}`);
+  const early = Array.from({length:PLAN_STALE_DECISIONS - 1},(_, index) => readAgain(index));
+  const {events} = await replay(t,[...early,reply(null,[update()],use,undefined,'refresh'),
+    ...Array.from({length:PLAN_STALE_DECISIONS},(_, index) => readAgain(index + 20)),reply(null,[finish])],
+  {workingState:plan([item(1)]),cut:{low_mark:5_000,high_mark:20_000,min_free:1}});
+  assert.deepEqual(notices(events,'pre-cut-watermark').map(event => event.request_id),
+    [`request-${2 * PLAN_STALE_DECISIONS + 1}`]);
+});
+
+test('adopted knowledge drives per-row premise changes, with one opening warning for carried degradation', async t => {
+  const opening = delivery('v1',[reading('Door closed'),fact('active-fact'),fact('parked-fact')]);
+  const initial = applyUpdatePlan(emptyWorkingState(),args([
+    active({refs:[factRef('active-fact')]}),
+    parked({refs:[factRef('parked-fact'),valueRef]}),
+  ]),boardEvidence(opening)).state;
+  const v2 = delivery('v2',[reading('Door open')]);
+  const v3 = delivery('v3',[reading('Door removed'),fact('parked-fact')]);
+  const publish = value => async dir => {
+    await listUpdate(dir,value);
+    await realDelay(1200);
+    return reply(null,[read],true,undefined,value.version);
+  };
+  const {events,payloads} = await replay(t,[
+    publish(v2), reply(null,[read],true,undefined,'same'), publish(v3),
+    reply(null,[read],true,undefined,'same-again'), reply(null,[finish]),
+  ],{workingState:initial,knowledge:opening,publish:true});
+  assert.deepEqual(notices(events,'premise-degraded').map(event => event.request_id),['request-2']);
+  assert.deepEqual(notices(events,'parked-recheck').map(event => event.request_id),['request-2','request-4']);
+  assert.match(resultText(payloads[1].messages.at(-1)), /p1: fact_id active-fact: ok .* → stale/);
+  assert.match(resultText(payloads[1].messages.at(-1)), /Recheck parked item p2: fact_id parked-fact: ok .* → stale/);
+  assert.match(resultText(payloads[3].messages.at(-1)), /p2: fact_id parked-fact: stale .* → ok/);
+  assert.match(resultText(payloads[3].messages.at(-1)), /p2: state_key passage: uncertain .* → uncertain/);
+});
+
+test('opening a carried plan makes a degraded premise visible once', async t => {
+  const carried = plan([item(1,{refs:[factRef('absent')]})]);
+  const {events,payloads} = await replay(t,[reply(null,[read]),reply(null,[finish])],{workingState:carried});
+  assert.deepEqual(notices(events,'resume-degraded').map(event => event.request_id),['request-1']);
+  assert.match(resultText(payloads[0].messages.at(-1)), /Carried premise degraded on opening for p1/);
+});
+
+test('retained plan text and situation seed retrieval without generic English matches', () => {
+  const snapshot = delivery('v1',[
+    fact('noise',{subject:'And when after',text:'And when after the other thing'}),
+    fact('signal',{subject:'Lantern',text:'A lantern is available'}),
+    fact('another',{subject:'And after',text:'And after the next event'}),
+  ]);
+  const rank = text => rankOverflowEntries(snapshot,text).map(item => item.id);
+  assert.deepEqual(rank('and when after'),rank(''));
+  assert.deepEqual(rank('Lantern and when after'),rank('Lantern'));
+  assert.equal(rank('Lantern')[0],'signal');
+  for (const state of [plan([item(1,{text:'Lantern and recheck after',recheck_when:'When the bell sounds'})]),
+    plan([], {situation:'Lantern and when after'})]) {
+    assert.equal(rank(boardSeeds(state).text)[0],'signal');
+  }
+});
+
+test('an accepted orderly stop still bars a finish paired with update_plan', async t => {
+  const initialControl = {schema:'player-control/1', id:'c'.repeat(32), session:sessionId, actor_id:actorId, type:'orderly_stop'};
+  const stopFinish = ['player_finish',{...finish[1],disposition:'external_stop_complete',control_id:initialControl.id}];
+  const {events, result, commits} = await replay(t,[
+    reply(null,[stopFinish,update()],true,undefined,'paired-stop'),
+    reply(null,[stopFinish],true,undefined,'finish-stop'),
+  ],{initialControl});
+  assert.equal(result.reason,'external_stop_complete');
+  assert.deepEqual(commits.map(({record}) => record.cause),['update_plan','finish']);
+  assert.equal(events.find(event => event.type === 'tool-refused' && event.tool_call_id === 'paired-stop-0').reason,
+    'plan-update-barrier');
+});
+
+test('paired actions report the barrier even when both calls have invalid arguments', async t => {
+  const {calls, events, payloads} = await replay(t,[
+    reply(null,[['computer_input',{}],['update_plan',{intent}]],true,undefined,'invalid'),
+    reply(null,[finish]),
+  ]);
+  assert.deepEqual(calls,[]);
+  assert.equal(events.find(event => event.type === 'tool-refused' && event.tool_call_id === 'invalid-0').reason,
+    'plan-update-barrier');
+  assert.match(resultText(payloads[1].messages.find(message => message.tool_call_id === 'invalid-0')), /cannot be paired/);
+  assert.match(resultText(payloads[1].messages.find(message => message.tool_call_id === 'invalid-1')), /"diagnostic":"invalid-arguments"/);
+});
+
+test('update_plan refusals provide bounded diagnostics from argument and transition validation', async t => {
+  const {payloads} = await replay(t, [
+    reply(null, [update({situation:'é'.repeat(601)}), ['update_plan', args([parked({recheck_when:''})])],
+      ['update_plan', args([active({id:'p99'})])], ['update_plan', args([active({refs:[factRef('hidden')]})])]],
+    true, undefined, 'diagnostic'),
+    reply(null, [finish]),
+  ]);
+  for (const [index, diagnostic] of ['situation-too-long', 'missing-recheck-when', 'unknown-id', 'unearned-ref'].entries()) {
+    const message = payloads[1].messages.find(row => row.tool_call_id === `diagnostic-${index}`);
+    assert.equal(JSON.parse(resultText(message)).diagnostic, diagnostic);
+  }
+});
+
+test('a failed plan commit takes precedence over the paired input barrier', async t => {
+  const {calls, events, result} = await replay(t, [reply(null, [update(), input], true, undefined, 'failed')],
+    {persistCommit() { throw new Error('Disk write failed'); }});
+  assert.deepEqual(calls, []);
+  assert.equal(result.reason, 'working-state-persist-failed');
+  assert.ok(events.some(event => event.type === 'tool-refused' && event.reason === result.reason));
+  assert.ok(!events.some(event => event.reason === 'plan-update-barrier'));
+});
+
+test('handoff and finish carry summary with both empty and populated plans', async t => {
+  const operation_id = 'e'.repeat(32);
+  const origin = {session:sessionId,actor_id:actorId,operation_id};
+  const handoffResult = {content:[{type:'text',text:'Handoff sealed'}],structuredContent:{
+    schema:'player-computer-operation/2',kind:'handoff',status:'sealed',...origin,
+    handoff:{schema:'player-handoff/1',grants_authority:false,...origin,
+      context_id:'d'.repeat(32),context_sha256:'f'.repeat(64),sealed_wall:1},
+  }};
+  for (const terminal of [handoff,finish]) {
+    for (const workingState of [emptyWorkingState(),plan([item(1)],{cut_count:1,revision:2,
+      recent_closed:[{id:'p2',text:'Prior check',closed_as:'done',cut_age:1}]})]) {
+      await t.test(`${terminal[0]} with ${workingState.items.length} items`, async sub => {
+        const {calls, commits, result} = await replay(sub,[reply(null,[terminal])],{workingState,handoffResult});
+        const expected = {...workingState,situation:terminal[1].summary,revision:workingState.revision + 1};
+        assert.deepEqual(result.workingState,expected);
+        assert.deepEqual(commits.map(({ordinal,record}) => [ordinal,record.cause,record.state]),
+          [[expected.revision,terminal[0].slice(7),expected]]);
+        if (terminal === handoff) assert.deepEqual(calls.map(({params}) => params),
+          [{summary:terminal[1].summary,intent:'State the fixture action'}]);
+        else assert.deepEqual(calls,[]);
+      });
+    }
+  }
+});

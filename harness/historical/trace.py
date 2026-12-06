@@ -44,7 +44,7 @@ def project_historical(sessions, out, *, memory=None, journal=None, index=None):
         host = versions['host'], versions['host_telemetry']
         return (fields, entry.combination.inputs is not None, host,
                 _arguments if host[0] == 'player-host/14' else _archived_arguments,
-                (*HANDOFF_FIELDS, 'summary'))
+                (*HANDOFF_FIELDS, 'summary'), _private_filter())
 
     def write_memory(target):
         try:
@@ -59,6 +59,32 @@ def project_historical(sessions, out, *, memory=None, journal=None, index=None):
                     write_artifacts=write_memory if memory is not None else None,
                     read_journal=_read_journal,
                     read_steps=_steps, read_actors=_actors, read_labels=_labels)
+
+
+def _private_filter():
+    requests, calls = set(), set()
+
+    def omit(event):
+        kind, request = event.get('type'), event.get('request_id')
+        if kind == 'host-start':
+            requests.clear()
+            calls.clear()
+        if event.get('purpose') == 'reflection':
+            if isinstance(request, str):
+                requests.add(request)
+            return True
+        if request in requests or kind in ('player-agenda', 'working-state-reflection',
+                                           'working-state-reflection-diagnostic'):
+            return True
+        if kind in ('tool-start', 'tool-result', 'tool-refused'):
+            key = request, event.get('tool_call_id')
+            if event.get('tool') in ('player_agenda', 'working_state_reflection'):
+                calls.add(key)
+                return True
+            return key in calls
+        return False
+
+    return omit
 
 
 _ARCHIVED_TOOL_FIELDS = {

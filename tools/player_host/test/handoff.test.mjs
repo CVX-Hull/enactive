@@ -2,17 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { advanceWorkingStateCut, emptyWorkingState, workingStateSha256 } from '../working-state.mjs';
 import { McpClient } from '@earendil-works/pi-mcp';
-import { board, node } from './board-fixture.mjs';
+import { plan, item } from './plan-fixture.mjs';
 import { reply, route, scenario, handoffArgs, handoffTools, handoffId, sessionId, actorId, collectArgs, usageRecord } from './host-scenario.mjs';
 
 test('completed handoff fences later batch inputs and ends even after an earlier ordinary tool',async t=>{
   const {result,payloads,calls,events,forwardedHandoffs}=await scenario(t,[reply('not a final gameplay report',[
     ['mutate',{mode:'ok',index:1}],['player_handoff',handoffArgs],['mutate',{mode:'ok',index:2}]
   ])],{enabledTools:handoffTools});
-  assert.deepEqual(result,{ok:true,reason:'handoff',requests:1,player_requests:1,finalText:'',control_id:null,workingState:{...emptyWorkingState(), version:1, situation_rev:1, situation:handoffArgs.summary}});
+  assert.deepEqual(result,{ok:true,reason:'handoff',requests:1,player_requests:1,finalText:'',control_id:null,workingState:{...emptyWorkingState(), revision:1, situation:handoffArgs.summary}});
   assert.equal(payloads.length,1);
   assert.deepEqual(forwardedHandoffs,[handoffArgs]);
-  assert.doesNotMatch(JSON.stringify(events), /Retain current context|base_version.{0,8}confirm/);
+  assert.doesNotMatch(JSON.stringify(events), /Retain current context/);
   assert.deepEqual(calls.filter(c=>c.tool==='mutate').map(c=>[c.phase,c.index]),[['start',1],['end',1]]);
   assert.equal(events.filter(e=>e.type==='handoff').length,1);
   const receipt=events.find(e=>e.type==='tool-result'&&e.tool==='player_handoff').result;
@@ -24,27 +24,21 @@ test('direct handoff settles without another model turn',async t=>{
   assert.equal(result.reason,'handoff');assert.equal(result.ok,true);assert.equal(result.requests,1);
   assert.deepEqual(calls.map(c=>c.tool),['player_handoff']);
 });
-test('oversized UTF-8 summaries and Board footprint diagnostics reach the actor as bounded errors', async t => {
-  const oversized = 'é'.repeat(1025);
-  const initial = board([node(1)],{version:1});
-  const confirm = {mode:'confirm',base_version:1};
+test('oversized UTF-8 summaries reach the actor as bounded errors', async t => {
+  const oversized = 'é'.repeat(601);
   const finish = {disposition:'task_complete',report:'Done',source_ids:[],control_id:null};
   const {result,payloads,events,calls} = await scenario(t,[
-    reply(null,[['player_handoff',{summary:oversized,board:confirm}]],true,undefined,'long'),
-    reply(null,[['player_finish',{...finish,summary:oversized,board:confirm}]],true,undefined,'long-finish'),
-    reply(null,[['player_handoff',{summary:'',board:{mode:'edit',base_version:1,base_revs:[],
-      ops:[{op:'update',id:'b1',patch:{title:'Changed'}}]}}]],true,undefined,'footprint'),
-    reply(null,[['player_finish',{...finish,summary:'é'.repeat(1024),board:confirm}]]),
-  ],{enabledTools:handoffTools,workingState:initial});
+    reply(null,[['player_handoff',{summary:oversized}]],true,undefined,'long'),
+    reply(null,[['player_finish',{...finish,summary:oversized}]],true,undefined,'long-finish'),
+    reply(null,[['player_finish',{...finish,summary:'é'.repeat(600)}]]),
+  ],{enabledTools:handoffTools,workingState:plan([item(1)],{revision:1})});
   assert.equal(result.ok,true);
-  assert.equal(Buffer.byteLength(result.workingState.situation),2048);
-  const refusals = events.filter(event => event.type === 'tool-refused');
-  assert.deepEqual(refusals.map(({reason,dispatched})=>[reason,dispatched]),
-    [['summary-too-long',false],['summary-too-long',false],['board-stale',false]]);
-  for (const [id,expected] of [['long-0',{error:'summary-too-long'}],['long-finish-0',{error:'summary-too-long'}],
-    ['footprint-0',{error:'board-stale',diagnostic:'base_revs_footprint'}]]) {
+  assert.equal(Buffer.byteLength(result.workingState.situation),1200);
+  assert.deepEqual(events.filter(event => event.type === 'tool-refused').map(({reason,dispatched})=>[reason,dispatched]),
+    [['summary-too-long',false],['summary-too-long',false]]);
+  for (const id of ['long-0','long-finish-0']) {
     const {content} = payloads.at(-1).messages.find(message => message.tool_call_id === id);
-    assert.ok(content.includes(JSON.stringify(expected)),content);
+    assert.ok(content.includes(JSON.stringify({error:'summary-too-long'})),content);
   }
   assert.equal(calls.length,0);
 });
@@ -62,57 +56,34 @@ test('only this host pending or uncertain handoff can settle through collection'
     assert.equal(commit.state_sha256,workingStateSha256(result.workingState));
   });
 });
-const lifecycleBoards = {
-  confirm:{mode:'confirm', base_version:4},
-  reopen:{mode:'edit', base_version:4, base_revs:[{id:'b1', rev:4}],
-    ops:[{op:'update', id:'b1', patch:{status:'open'}}]},
-};
-for (const [choice, lifecycleBoard] of Object.entries(lifecycleBoards)) {
-  test(`collecting a pending handoff keeps an intervening cut with a ${choice} lifecycle Board`, async t => {
-    const initial = board([node(1, {rev:4, status:'done', terminal_cut:0}), node(2, {after:['b1']})],
-      {version:4, cut_count:1});
-    const staged = [], discarded = [], persisted = [];
-    const {result, events} = await scenario(t, [
-      reply(null, [['mutate', {mode:'ok', index:1}]], true, undefined, 'earlier'),
-      reply(null, [['player_handoff', {...handoffArgs, mode:'pending', board:lifecycleBoard}]],
-        {...usageRecord, prompt_tokens:40_000, total_tokens:40_005}, undefined, 'pending'),
-      reply(null, [['computer_result', collectArgs]], true, undefined, 'collect'),
-    ], {enabledTools:handoffTools, workingState:initial,
-      configuration:{...route(), context_cut:{high_mark:20_000, low_mark:5_000, min_free:1}},
-      stageWorkingState:async state => {
-        staged.push(state);
-        return {discard:async () => discarded.push(state), commit:async () => persisted.push(state)};
-      }});
-    assert.equal(result.reason, 'handoff');
-    const cut = events.find(event => event.type === 'context-cut' && event.outcome === 'cut');
-    assert.equal(cut?.request_id, 'request-3');
-    assert.equal(cut.working_state_cut_count, 2);
-    assert.equal(result.workingState.cut_count, 2);
-    assert.equal(result.workingState.version, cut.working_state_version + 1);
-    assert.equal(result.workingState.situation, handoffArgs.summary);
-    assert.equal(staged.length, 2);
-    assert.deepEqual(discarded, [staged[0]]);
-    assert.deepEqual(persisted, [result.workingState]);
-    const compacted = advanceWorkingStateCut(initial).state;
-    const cutCommit = events.find(event => event.type === 'working-state-commit' && event.cause === 'cut');
-    assert.equal(cutCommit?.state_sha256, workingStateSha256(compacted));
-    assert.deepEqual(compacted.nodes.map(node => node.id), ['b2']);
-    if (choice === 'reopen') {
-      assert.deepEqual(result.workingState.nodes.map(node => node.id), ['b1', 'b2']);
-      const [reopened] = persisted[0].nodes;
-      assert.equal(staged[0].nodes[0].rev, 5);
-      assert.equal(reopened.rev, 5);
-      assert.equal(reopened.status, 'open');
-      assert.equal(reopened.terminal_cut, null);
-    } else {
-      const [remaining] = result.workingState.nodes;
-      assert.deepEqual(result.workingState.nodes.map(node => node.id), ['b2']);
-      assert.deepEqual(remaining.after, []);
-      assert.deepEqual(remaining.retained_after, [{id:'b1', status:'done'}]);
-    }
-    assert.equal(events.find(event => event.type === 'handoff').working_state_sha256, workingStateSha256(persisted[0]));
-  });
-}
+test('collecting a pending handoff keeps the latest state after an intervening cut', async t => {
+  const initial = plan([item(2)], {revision:4, cut_count:1,
+    recent_closed:[{id:'p1', text:'Finished', closed_as:'done', cut_age:1}]});
+  const staged = [], discarded = [], persisted = [];
+  const {result, events} = await scenario(t, [
+    reply(null, [['mutate', {mode:'ok', index:1}]], true, undefined, 'earlier'),
+    reply(null, [['player_handoff', {...handoffArgs, mode:'pending'}]],
+      {...usageRecord, prompt_tokens:40_000, total_tokens:40_005}, undefined, 'pending'),
+    reply(null, [['computer_result', collectArgs]], true, undefined, 'collect'),
+  ], {enabledTools:handoffTools, workingState:initial,
+    configuration:{...route(), context_cut:{high_mark:20_000, low_mark:5_000, min_free:1}},
+    stageWorkingState:async state => {
+      staged.push(state);
+      return {discard:async () => discarded.push(state), commit:async () => persisted.push(state)};
+    }});
+  assert.equal(result.reason, 'handoff');
+  const cut = events.find(event => event.type === 'context-cut' && event.outcome === 'cut');
+  assert.equal(cut?.request_id, 'request-3');
+  assert.equal(cut.working_state_cut_count, 2);
+  const compacted = advanceWorkingStateCut(initial);
+  assert.deepEqual(result.workingState, {...compacted, revision:cut.working_state_revision + 1, situation:handoffArgs.summary});
+  assert.equal(staged.length, 2);
+  assert.deepEqual(discarded, [staged[0]]);
+  assert.deepEqual(persisted, [result.workingState]);
+  const cutCommit = events.find(event => event.type === 'working-state-commit' && event.cause === 'cut');
+  assert.equal(cutCommit?.state_sha256, workingStateSha256(compacted));
+  assert.equal(events.find(event => event.type === 'handoff').working_state_sha256, workingStateSha256(persisted[0]));
+});
 
 test('a fresh successor can inspect issuance without ending its host',async t=>{
   const {result,events}=await scenario(t,[

@@ -135,9 +135,9 @@ def reconstruct_context(run_dir: Path, actor: str, events: Sequence[HostEvent], 
 def request_context(run_dir: Path, actor: str, events: Sequence[HostEvent], request_id: str) -> dict:
     """The exact replayed parts if the host recorded a manifest for `request_id`, else a reconstruction."""
     purpose = background_requests(events).get(request_id)
-    if purpose == 'reflection':
+    if purpose is not None:
         return dict(exact=False, actor=actor, request_id=request_id, parts=[], part_count=0,
-                    omitted_image_indexes=[], missing=['reflection_context_not_recorded'], purpose=purpose)
+                    omitted_image_indexes=[], missing=[f'{purpose}_context_not_recorded'], purpose=purpose)
     manifests = replay_manifests(events)
     if request_id in manifests:
         value = manifests[request_id]

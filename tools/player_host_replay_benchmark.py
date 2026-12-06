@@ -2009,16 +2009,10 @@ def briefing_replay(evidence: Path | None) -> dict:
                 files.extractall(checkout, filter='data')
             schedules = {name: _sealed_briefing_schedule(evidence.resolve(), checkout, *spec)
                          for name, spec in SEALED_BRIEFING_SCHEDULES.items()}
-    synthetic_runner = ROOT / 'tools/player_host/test/briefing-replay.mjs'
-    synthetic = subprocess.run(['node', str(synthetic_runner)], input='{}', text=True,
-                               stdout=subprocess.PIPE, check=True)
-    metrics = json.loads(synthetic.stdout)
-    if schedules:
-        sealed_runner = ROOT / 'tests/fixtures/combined_rehearsal_replay.mjs'
-        sealed = subprocess.run(['node', str(sealed_runner), '--sealed-briefings'], input=json.dumps(schedules),
-                                text=True, stdout=subprocess.PIPE, check=True)
-        metrics.update(json.loads(sealed.stdout))
-    return metrics
+    runner = ROOT / 'tools/player_host/test/briefing-replay.mjs'
+    result = subprocess.run(['node', str(runner)], input=json.dumps(schedules), text=True,
+                            stdout=subprocess.PIPE, check=True)
+    return json.loads(result.stdout)
 
 
 def main(argv: list[str] | None = None) -> int:

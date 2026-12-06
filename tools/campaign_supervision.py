@@ -352,7 +352,7 @@ def _broker(profile, route, config, directory, *, root: Path = ROOT, upstream_ov
     broker.start()
     caps = {}
     for lane, route_name, enabled in (
-            ('player', 'player', True), ('reflection', 'player', route['reflection'] is not None),
+            ('player', 'player', True),
             ('curator', 'curator', config is not None), ('sleep', 'curator' if config else 'player', True)):
         if enabled:
             caps[lane] = broker.issue_token(lane, profile['session'], session_dir=directory,
@@ -405,7 +405,7 @@ def _wait_session_holds_terminal(ledger, session: str, *, clock=time, timeout: f
         status = ledger.status(timeout=remaining)
     except sqlite3.OperationalError:
         return dict(holds=[]), True
-    while any(hold['session'] == session and hold['lane'] in ('player', 'reflection')
+    while any(hold['session'] == session and hold['lane'] == 'player'
               and hold['state'] in LIVE_STATES for hold in status['holds']):
         remaining = deadline - clock.monotonic()
         if remaining <= 0:
@@ -422,11 +422,11 @@ def _wait_session_holds_terminal(ledger, session: str, *, clock=time, timeout: f
 
 
 def reconcile_session_spend(ledger_status: dict, session: str, receipt: dict, *, timed_out: bool = False) -> dict:
-    """Compare the broker's settled provider charges for the player lanes with the custodian receipt's reported USD.
+    """Compare the broker's settled provider charges for the player lane with the custodian receipt's reported USD.
 
     The broker (Python `Decimal`) and player host (JS IEEE-754 double `JSON.parse`) read the same HTTP 200
     provider responses through separate parsers. Unsettled live holds or a timed-out ledger read fail
-    reconciliation. Settled HTTP 200 player/reflection holds without `accounting_error` form a lower bound
+    reconciliation. Settled HTTP 200 player holds without `accounting_error` form a lower bound
     (`broker_comparable_usd`), and adding settled non-200 HTTP error holds (which the host counts when JSON
     and omits when SSE) forms an upper bound (`broker_comparable_max_usd`). Receipt `reported_usd` must lie
     within `[broker_comparable_usd - tol, broker_comparable_max_usd + tol]` (collapsing to exact equality
@@ -434,7 +434,7 @@ def reconcile_session_spend(ledger_status: dict, session: str, receipt: dict, *,
     HTTP 200 charge beside a zero receipt always fails."""
     comparable, error_holds, non_200_holds, live_holds = [], [], [], 0
     for hold in ledger_status['holds']:
-        if hold['session'] != session or hold['lane'] not in ('player', 'reflection'):
+        if hold['session'] != session or hold['lane'] != 'player':
             continue
         if hold['state'] in LIVE_STATES:
             live_holds += 1
@@ -463,7 +463,7 @@ def reconcile_session_spend(ledger_status: dict, session: str, receipt: dict, *,
         reason = 'Spend reconciliation failed: ledger closeout read exceeded the settlement deadline'
     elif live_holds:
         diverged = True
-        reason = f'Spend reconciliation failed: {live_holds} player/reflection broker hold(s) did not settle before closeout'
+        reason = f'Spend reconciliation failed: {live_holds} player broker hold(s) did not settle before closeout'
     elif spend is None:
         diverged = broker_comparable > 0
         reason = (f'Spend reconciliation failed: broker settled {_short_usd(broker_comparable)} USD '
@@ -731,7 +731,7 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
         released = ready('viewer', viewer_ready, [('Viewer', viewer)])
         if released:
             child = launch('custodian', [sys.executable, '-m', 'tools.campaign_run', '--run', str(directory)],
-                dict(ENACTIVE_CAMPAIGN_CAPABILITIES=json.dumps({k: caps[k] for k in ('player', 'reflection') if k in caps}),
+                dict(ENACTIVE_CAMPAIGN_CAPABILITIES=json.dumps({'player': caps['player']}),
                      ENACTIVE_PAUSE_URL=url + '/api/pause', ENACTIVE_FENCE_TOKEN=token,
                      ENACTIVE_ADMISSION_RELEASE_FILE=str(admission_file),
                      ENACTIVE_ADMISSION_RELEASE_TOKEN=admission_token))
@@ -899,9 +899,9 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
                         expected_claim_id=profile['lineage']['claim_id'], expected_manifest_sha256=digest)
                     driver = read_closeout_driver(directory, bound, expected_outcome=terminal['outcome'], verify_save=True)
                     with lineage.game_locked(timeout=GAME_LOCK_WAIT_SECONDS):
-                        board_commit = checkpoint_board(lineage, directory, profile['session'], driver)
+                        board_tip = checkpoint_board(lineage, directory, profile['session'], driver)
                         lineage.advance_on_closeout(directory, closeout_sha256=file_sha256(directory / WATCH_TERMINAL_FILE),
-                            save_manifest_sha256=bound['save_evidence_ref']['sha256'], board_commit=board_commit)
+                            save_manifest_sha256=bound['save_evidence_ref']['sha256'], board_tip=board_tip)
         if arbiter.won():
             terminal = _terminal(directory, profile, digest, receipt, 'paused', arbiter.reason, clock)
             try:

@@ -39,7 +39,7 @@ def package(root, *, world='fixture-world', lineage='fixture-lineage', context=N
     hashes = export(directory, empty() if knowledge is None else knowledge, seed,
                     world=world, lineage=lineage, context=context)
     values = {
-        'route.json': dict(schema='player-host/15', reflection=None, endpoint_costs=None, service_tier='default',
+        'route.json': dict(schema='player-host/16', endpoint_costs=None, service_tier='default',
             broker_url=CAPS['player'], context_reserve_tokens=200, context_cut=None, request_timeout_seconds=120,
             model=dict(id='fixture', provider='openrouter', baseUrl='https://openrouter.ai/api/v1',
                        contextWindow=1000, maxTokens=100, cost=dict(input=.45, cacheRead=.45, cacheWrite=.45, output=1.8))),
@@ -63,15 +63,15 @@ def package(root, *, world='fixture-world', lineage='fixture-lineage', context=N
         atomic_sidecar(path, curator)
         curator_settings = dict(config_sha256=file_sha256(path), drain_seconds=drain_seconds)
         initial[str(path)] = curator_settings['config_sha256']
-    config = dict(schema='lineage-config/1', lineage_key=key, world=world, live_knowledge_updates=live,
-                  reflection=None, curator=curator_settings, persistence={}, storage=storage, recovery=recovery,
+    config = dict(schema='lineage-config/2', lineage_key=key, world=world, live_knowledge_updates=live,
+                  curator=curator_settings, persistence={}, storage=storage, recovery=recovery,
                   finish_up=finish_up)
     digest = Lineage(root / '.runtime', key).write_config(config)
 
     def pin(path):
         return dict(path=str(path), sha256=file_sha256(path))
 
-    profile = dict(schema='campaign-run/17', context=context or {}, session=SESSION, source_commit=COMMIT,
+    profile = dict(schema='campaign-run/18', context=context or {}, session=SESSION, source_commit=COMMIT,
         labels=dict(lineage=lineage, world=world),
         files={filename: file_sha256(directory / filename) for filename in (*values, 'delivered-knowledge.json', 'working-state.json')},
         private_files={filename: hashes['private/' + filename] for filename in ('knowledge-full.json', 'units.json')},
@@ -253,7 +253,7 @@ def custodian(tmp_path, monkeypatch, *, operations=None, last_actor='actor-1024'
         store = runtimes[0].store
         index = directory / 'actors.jsonl'
         index.write_bytes(b'')
-        return dict(schema='player-driver/10', session=SESSION, outcome='orderly_stop', actor_count=1024,
+        return dict(schema='player-driver/11', session=SESSION, outcome='orderly_stop', actor_count=1024,
                     board_tip=None, finish_up=None, actor_index_sha256=file_sha256(index),
                     last_actor=dict(actor_id=last_actor), operation_tail=settled_tail(store),
                     settled_through=store.settled_through(), terminal_unacknowledged_input=None)
@@ -281,7 +281,7 @@ def custodian(tmp_path, monkeypatch, *, operations=None, last_actor='actor-1024'
 def test_custodian_seals_store_and_references_bounded_driver_and_drain(tmp_path, monkeypatch):
     directory, receipt, driver = custodian(tmp_path, monkeypatch)
     assert driver['terminal_unacknowledged_input'] is None and driver['operation_tail'] is None
-    assert receipt['schema'] == 'campaign-receipt/10' and receipt['outcome'] == 'orderly_stop'
+    assert receipt['schema'] == 'campaign-receipt/11' and receipt['outcome'] == 'orderly_stop'
     assert receipt['driver_ref'] == dict(ref='driver.json', actor_count=1024, sha256=file_sha256(directory / 'driver.json'))
     assert receipt['store_seal'] == dict(session=SESSION, sealed=True, settled_through=0, wal_bytes=0)
     assert receipt['save_evidence_ref']['sha256'] == file_sha256(directory / campaign_run.SAVE_MANIFEST)
