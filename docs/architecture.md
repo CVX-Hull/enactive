@@ -98,7 +98,11 @@ operator records retain them. No game-specific save or Quit step gates stopping.
 
 An optional [test supervisor](operations/campaign-supervision.md) wraps
 the custodian. Nobody is required to watch: an orderly finish-up or the operator's Pause
-stop a run. It owns the loopback spend broker, the lineage launch claim and exact newly
+stop a run. Before admitting Actor 1 or opening broker dispatch, it runs a bounded
+pre-admission readiness handshake verifying viewer reads through the gateway, custodian
+readiness and `/api/status`, and any configured curator runner's first fresh store poll,
+then commits admission release atomically against Pause; once admitted, ADR 008 mid-run
+isolation governs viewer and curator exits. It owns the loopback spend broker, the lineage launch claim and exact newly
 launched child groups; a separate gateway
 forwards spectator reads and the Pause request. It adds no player input
 producer or native custody. Supervision, host settlement and game outcomes stay

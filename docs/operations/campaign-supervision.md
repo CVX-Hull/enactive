@@ -31,21 +31,21 @@ spending or new admission. General unattended operation remains unqualified.
 ```mermaid
 flowchart TB
   accTitle: Supervised processes, input custody and spend of one campaign run
-  accDescr: The guardian runs the gateway and the loopback spend broker as threads of its own process, watches for broker failure and envelope expiry, and launches each child in its own process group. The custodian and its game/host tree are supervised: loss of the custodian or native game ends the run, while a verified pre-dispatch player-host abort can recover with a successor actor inside the same lease under the package's rolling recovery breakers. The viewer, keep-awake helper, and optional curator runner (launched when the frozen lineage configuration names a curator) are not supervised, and their exit never stops play. The custodian runs the driver and owns the game and the single input writer. It starts the player host, which owns its MCP child. Only the spend broker holds provider keys. The guardian issues scoped capability URLs, never a raw key, for the player and reflection lanes through the custodian, for the curator runner, and for Sleep. Every model request goes through the broker, which holds and settles it against the one shared rolling spend-authorization/2 envelope. No process starts or settles a per-lane slice. Pause revokes every capability.
+  accDescr: The guardian runs the gateway and the loopback spend broker as threads of its own process, watches for broker failure and envelope expiry, and launches each child in its own process group. Before Actor 1 is admitted and before the broker opens dispatch or publishes the Sleep capability, the guardian enforces a bounded pre-admission readiness handshake: viewer /api/view/runs through the gateway, custodian ready.json plus /api/status through the gateway, and any configured curator runner's first fresh store poll. Failure or timeout before release ends as failed_pre_actor at $0; Pause can win at any point. Once the guardian commits the private admission-release file atomically against Pause, ADR 008 mid-run isolation applies: loss of the custodian or native game ends the run (while a verified pre-dispatch player-host abort can recover with a successor actor inside the same lease under the package's rolling recovery breakers), whereas viewer, keep-awake helper, and curator runner exits never stop play. The custodian runs the driver and owns the game and the single input writer. It starts the player host, which owns its MCP child. Only the spend broker holds provider keys. The guardian issues scoped capability URLs, never a raw key, for the player and reflection lanes through the custodian, for the curator runner, and for Sleep. Every model request goes through the broker, which holds and settles it against the one shared rolling spend-authorization/2 envelope. No process starts or settles a per-lane slice. Pause revokes every capability.
   U["Operator"] -->|"Pause with a reason"| W
   U -->|"Signal"| G
   subgraph GP["Guardian process, campaign_supervision.py"]
-    G["Guardian<br/>Broker and envelope watch, Pause receipt, owned cleanup"]
+    G["Guardian<br/>Pre-admission gate, broker watch, Pause receipt, owned cleanup"]
     W["Gateway thread, campaign_watch.py<br/>Page, passive reads, Pause"]
-    B["Spend broker thread, spend_broker.py<br/>Holds the provider keys"]
+    B["Spend broker thread, spend_broker.py<br/>Holds provider keys; closed until admission"]
   end
   subgraph S["Supervised run: custodian/game loss ends it; verified pre-dispatch host aborts may recover"]
-    C["Custodian and driver, campaign_run.py<br/>Own group, single input writer"]
+    C["Custodian and driver, campaign_run.py<br/>Own group; waits for admission release before Actor 1"]
     N["Game, OwnedTarget<br/>Own group"]
     H["Player host<br/>Own group, capability URL only"]
     M["stdio MCP adapter<br/>In the host's group"]
   end
-  subgraph R["Not supervised: exit never stops play"]
+  subgraph R["Pre-admission checked; post-admission isolated (ADR 008: exit never stops play)"]
     V["Viewer, harness.viewer<br/>Own group, read-only"]
     K["Keep-awake, caffeinate<br/>Own group"]
     L["Curator runner<br/>Own group, capability URL only"]
@@ -161,14 +161,22 @@ and viewer hold no key. The sections below own [launch](#freeze-launch-and-inspe
    the cause is in the run directory's `viewer-stderr.txt`. Its exit is never a stop.
    See [viewer procedures](start-observe.md#viewer-procedures) for run navigation.
 
-   Readiness and isolation are separate. Before Actor 1 is admitted, supervised launch
-   requires the viewer and any configured curator to pass a bounded startup check, and a
-   startup failure ends as `failed_pre_actor` at `$0`
-   ([#1211](https://github.com/CVX-Hull/enactive/issues/1211) implements the handshake).
+   Readiness and isolation are separate. Before Actor 1 is admitted and before
+   `private/sleep-broker-url` is published, supervised launch runs a bounded pre-admission
+   readiness handshake under one monotonic deadline: it starts the viewer first and probes
+   current-schema `GET /api/view/runs` through the gateway, launches the custodian (which
+   waits after writing `ready.json` for the supervisor's private admission-release file) and
+   probes `GET /api/status` (`computer-status/3`) through the gateway, and—when a curator is
+   configured—starts `curator-runner` and waits for `curator-runner/status.json` and
+   `curator-runner/polls.jsonl` to record a live runner with a successful store poll
+   (`outcome: "read"`). Emergency Pause can win at any point during the
+   wait (`paused_terminal`); any child exit, probe failure or timeout before release terminates
+   and reaps all owned groups and records `failed_pre_actor` at `$0` (releasable via `abandon`).
    Every supervised viewer is started with `--sleep-consolidation` naming the session's
-   canonical `sleep/<session>/sleep-summary.json` under the lineage. Once play is live,
-   [ADR 008](../decisions/008-evaluation-and-spectator.md)'s mid-run fail-isolation
-   applies as described above. Until those issues land, the code does not yet perform the check.
+   canonical `sleep/<session>/sleep-summary.json` under the lineage. Once the supervisor writes
+   the admission-release file and play is live,
+   [ADR 008](../decisions/008-evaluation-and-spectator.md)'s mid-run fail-isolation applies as
+   described above: viewer or curator exit never stops play, `/api/status`, frames or Pause.
 5. Use the page's **Pause** for immediate control and choose its reason (loop,
    fault, spend or other). The page asks for a reason, but the gateway never refuses a
    stop over one: it stops first, then records the reason as given, or `unspecified`

@@ -14,6 +14,7 @@ import time
 from harness.application import Application
 from harness.computer.channel import NATIVE_EOF_REASON
 from harness.computer.launch import OwnedTarget
+from harness.computer.protocol import read_json
 from harness.computer.runtime import ComputerRuntime
 from harness.finish_up import sync_directory
 from harness.jsonio import canonical, file_sha256, strict_loads
@@ -35,6 +36,8 @@ from tools.lineage_head import Lineage
 from tools.source_index import board_source_pins, read_board
 from tools.spend_broker import validate_broker_url
 from tools.player_working_state import MAX_COMMIT_BYTES, read_board_commit
+
+ADMISSION_POLL_SECONDS = 0.05
 
 
 def _save_rows(userdir):
@@ -121,21 +124,39 @@ def _terminal_input(directory, driver, settled_through):
     return verify_terminal_input_in_store(directory, driver, settled_through)
 
 
+def _await_admission(path: Path, session: str, token: str, stopped: threading.Event) -> None:
+    """Hold Actor 1 until the supervisor releases admission; Pause or a signal can win first."""
+    expected = dict(session=session, token=token)
+    while not stopped.is_set():
+        try:
+            if read_json(path, 4096) == expected:
+                return
+        except (OSError, ValueError):
+            pass  # not yet published, or a symlink, oversize or malformed file that never releases
+        stopped.wait(ADMISSION_POLL_SECONDS)
+    raise ValueError('Cancelled before actor admission')
+
+
 def run_campaign(directory: Path, *, capabilities: dict, fence_token: str | None = None,
-                 supervisor_pause_url: str | None = None) -> dict:
+                 supervisor_pause_url: str | None = None, admission_release_file: Path | None = None,
+                 admission_release_token: str | None = None, root: Path | None = None) -> dict:
     directory = directory.resolve(strict=True)
+    effective_root = ROOT if root is None else root.resolve(strict=True)
     manifest_sha = file_sha256(directory / 'manifest.json')
-    profile, route, target = preflight(directory)
-    config = read_lineage_config(profile)
+    profile, route, target = preflight(directory, root=root)
+    config = read_lineage_config(profile, root=root)
     session = profile['session']
     if (set(capabilities) != ({'player', 'reflection'} if route['reflection'] is not None else {'player'})
             or (fence_token is None) != (supervisor_pause_url is None)):
         raise ValueError('Campaign lacks the selected broker or Pause capabilities')
+    if ((admission_release_file is None) != (admission_release_token is None)
+            or (admission_release_file is None) != (supervisor_pause_url is None)):
+        raise ValueError('Supervised campaign requires admission release file and token; standalone takes neither')
     for capability in capabilities.values():
         validate_broker_url(capability)
     if file_sha256(directory / 'manifest.json') != manifest_sha:
         raise ValueError('Manifest changed after preflight')
-    lineage = Lineage(ROOT / '.runtime', profile['lineage']['key'])
+    lineage = Lineage(effective_root / '.runtime', profile['lineage']['key'])
     owner = OwnedTarget(directory, session, target, Path(profile['library']['path']),
                         Path(profile['shared_lock']), storage=profile['storage'])
     runtime = memory = server = server_thread = None
@@ -200,7 +221,7 @@ def run_campaign(directory: Path, *, capabilities: dict, fence_token: str | None
         owner.wait_target()
         if stopped.is_set():
             raise ValueError('Cancelled before actor admission')
-        source_index = SourceIndex.from_file(directory / 'source-index.json', root_dir=ROOT,
+        source_index = SourceIndex.from_file(directory / 'source-index.json', root_dir=effective_root,
             expected_world=profile['labels']['world'], expected_lineage=profile['labels']['lineage'], check_labels=True)
         pins = board_source_pins(board, source_index, Knowledge(directory / 'delivered-knowledge.json').value,
                                  session=session)
@@ -209,6 +230,8 @@ def run_campaign(directory: Path, *, capabilities: dict, fence_token: str | None
         server, server_thread = serve(application, profile['port'], operator_stopped=stopped,
                                        fence_token=fence_token, supervisor_pause_url=supervisor_pause_url)
         atomic_sidecar(directory / 'ready.json', runtime.ready(profile['port']), durable=True)
+        if admission_release_file is not None:
+            _await_admission(admission_release_file, session, admission_release_token, stopped)
         updates = directory / RUNNER_DIRECTORY / DELIVERED_DIRECTORY if config['live_knowledge_updates'] else None
         driver = run_hosts(directory, profile, route, application, capabilities, stopped, updates,
             native_exit_zero=close_native, board_bytes=board_bytes, lineage=lineage, diagnostics=diagnostics,
@@ -277,12 +300,15 @@ def run_campaign(directory: Path, *, capabilities: dict, fence_token: str | None
     return receipt
 
 
-def main(argv=None) -> int:
+def main(argv=None, *, root: Path | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--run', type=Path, required=True)
     args = parser.parse_args(argv)
+    release = os.environ.get('ENACTIVE_ADMISSION_RELEASE_FILE')
     receipt = run_campaign(args.run, capabilities=json.loads(os.environ['ENACTIVE_CAMPAIGN_CAPABILITIES']),
-        fence_token=os.environ.get('ENACTIVE_FENCE_TOKEN'), supervisor_pause_url=os.environ.get('ENACTIVE_PAUSE_URL'))
+        fence_token=os.environ.get('ENACTIVE_FENCE_TOKEN'), supervisor_pause_url=os.environ.get('ENACTIVE_PAUSE_URL'),
+        admission_release_file=Path(release) if release else None,
+        admission_release_token=os.environ.get('ENACTIVE_ADMISSION_RELEASE_TOKEN') or None, root=root)
     print(json.dumps(receipt))
     return 0 if receipt['outcome'] in ADVANCE_ELIGIBLE_OUTCOMES else 1
 

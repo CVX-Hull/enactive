@@ -138,7 +138,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .cache/npm
-          key: npm-v1-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          key: npm-v1-${{ runner.os }}-browser-${{ hashFiles('package-lock.json', 'tools/player_host/package-lock.json') }}
       - if: steps.validation.outputs.profile == 'full' || steps.validation.outputs.profile == 'viewer'
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -146,6 +146,8 @@ jobs:
           key: chrome-v1-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
       - if: steps.validation.outputs.profile == 'full' || steps.validation.outputs.profile == 'viewer'
         run: npm --userconfig /dev/null --cache "$PWD/.cache/npm" ci --workspaces=false --ignore-scripts --no-audit --no-fund
+      - if: steps.validation.outputs.profile == 'full' || steps.validation.outputs.profile == 'viewer'
+        run: npm --userconfig /dev/null --cache "$PWD/.cache/npm" --prefix tools/player_host ci --ignore-scripts --no-audit --no-fund
       - if: steps.validation.outputs.profile == 'full' || steps.validation.outputs.profile == 'viewer'
         run: node_modules/.bin/puppeteer browsers install chrome
       - name: Allow the project Chrome sandbox on this disposable runner

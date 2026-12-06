@@ -392,7 +392,8 @@ class WorkflowPolicyTests(unittest.TestCase):
         needs = {
             "structure-and-python": (lockfile, "ci --workspace tools/anchors --include-workspace-root=false"),
             "adapter": (lockfile, "python -m venv .venv", "--prefix tools/player_host ci --ignore-scripts"),
-            "browser": (lockfile, "python -m venv .venv", "ci --workspaces=false", "puppeteer browsers install chrome",
+            "browser": (lockfile, "python -m venv .venv", "ci --workspaces=false",
+                        "--prefix tools/player_host ci --ignore-scripts", "puppeteer browsers install chrome",
                         "Allow the project Chrome sandbox"),
         }
         for lane, texts in needs.items():

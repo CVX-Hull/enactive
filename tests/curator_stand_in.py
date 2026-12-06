@@ -1,9 +1,8 @@
-"""A local stand-in for OpenRouter's chat completions, for the curator host's tests and dry runs.
+"""The scripted curator session and its failure modes, served by the shared OpenRouter stand-in plumbing.
 
-It streams scripted server-sent events in OpenRouter's shape (a processing comment, tool-call
-deltas, a finish chunk and a final `usage` chunk that carries `cost`). It makes no network
-request and spends nothing. The script is a short curator session driven by what the host's
-tools returned: read the brief, the frame list and the game name, then view a frame, run the
+It streams scripted server-sent events in OpenRouter's shape (`tests.fixtures.openrouter_stand_in`). It
+makes no network request and spends nothing. The script is a short curator session driven by what the
+host's tools returned: read the brief, the frame list and the game name, then view a frame, run the
 workbench, write one valid submission and one draft, and finish.
 
     python -m tests.curator_stand_in [--mode good|no-usage]   # prints its origin, serves until killed
@@ -11,21 +10,14 @@ workbench, write one valid submission and one draft, and finish.
 from __future__ import annotations
 
 import argparse
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import json
 import re
 import sys
 import threading
 import time
 
-ROUTE = '/api/v1/chat/completions'
-
-
-def _text(message: dict) -> str:
-    content = message.get('content')
-    if isinstance(content, str):
-        return content
-    return ''.join(part.get('text', '') for part in content or [] if isinstance(part, dict))
+from tests.fixtures.openrouter_stand_in import ROUTE, message_text as _text, serve, stream
 
 
 def script(messages: list[dict], attack: str | None = None, *, unfiled: bool = False) -> list[tuple[str, dict]] | None:
@@ -78,23 +70,6 @@ def script(messages: list[dict], attack: str | None = None, *, unfiled: bool = F
     if turns == 2:
         return [('finish', {'summary': 'stand-in session done'})]
     return None
-
-
-def stream(calls: list[tuple[str, dict]] | None, usage: dict | None, turn: int) -> bytes:
-    delta = dict(role='assistant')
-    if calls:
-        delta['tool_calls'] = [dict(index=i, id=f'call-{turn}-{i}', type='function',
-                                    function=dict(name=name, arguments=json.dumps(arguments)))
-                               for i, (name, arguments) in enumerate(calls)]
-    else:
-        delta['content'] = 'done'
-    chunks = [dict(id=f'gen-{turn}', model='stand-in-backend', provider='stand-in', choices=[dict(index=0, delta=delta, finish_reason=None)]),
-              dict(id=f'gen-{turn}', model='stand-in-backend', provider='stand-in',
-                   choices=[dict(index=0, delta={}, finish_reason='tool_calls' if calls else 'stop')])]
-    if usage is not None:
-        chunks.append(dict(id=f'gen-{turn}', model='stand-in-backend', provider='stand-in', choices=[], usage=usage))
-    return (b': OPENROUTER PROCESSING\n\n' + b''.join(b'data: ' + json.dumps(c).encode() + b'\n\n' for c in chunks)
-            + b'data: [DONE]\n\n')
 
 
 class StandIn:
@@ -154,15 +129,7 @@ class StandIn:
                 self.end_headers()
                 self.wfile.write(data)
 
-        class Server(ThreadingHTTPServer):
-            def handle_error(self, request, client_address):
-                # A proxy that closes a kept-alive connection resets it; that is not a failure of the stand-in.
-                if not isinstance(sys.exc_info()[1], ConnectionError):
-                    super().handle_error(request, client_address)
-
-        self.server = Server(('127.0.0.1', 0), Handler)
-        self.url = f'http://127.0.0.1:{self.server.server_port}'
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.server, self.url = serve(Handler)
 
     def close(self):
         self.server.shutdown()
