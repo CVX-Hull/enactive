@@ -1,7 +1,7 @@
-"""Single-pool rolling spend authorization (`spend-authorization/2`, SQLite WAL).
+"""Single-pool rolling spend authorization (`spend-authorization/3`, SQLite WAL).
 
 One envelope (`limit_usd`, `finish_reserve_usd`, `expires_at`) is shared by the foreground player,
-reflection, live curator/hygiene and Sleep with no per-admission slices and no background sub-caps.
+live curator/hygiene and Sleep with no per-admission slices and no background sub-caps.
 Every upstream request takes a transient *hold* first; the spend broker (`tools/spend_broker.py`)
 settles it best-effort. A hold that never settles (broker crash, dropped stream) is recovered
 diagnostically and never wedges or revokes the envelope. All wire USD is canonical decimal text
@@ -25,10 +25,10 @@ import time
 from harness.jsonio import canonical, strict_loads
 from harness.money import format_usd, parse_usd
 
-SCHEMA = 'spend-authorization/2'
-USER_VERSION = 2
-LANES = frozenset(('player', 'reflection', 'curator', 'sleep'))
-PLAYER_SIDE_LANES = ('player', 'reflection')
+SCHEMA = 'spend-authorization/3'
+USER_VERSION = 3
+LANES = frozenset(('player', 'curator', 'sleep'))
+PLAYER_SIDE_LANES = ('player',)
 MAX_PLAYER_SIDE_CONCURRENT_HOLDS = 3
 LIVE_STATES = ('held', 'dispatched')
 SETTLED_STATES = ('settled', 'missing_usage')
@@ -51,7 +51,7 @@ CREATE TABLE envelopes (
 CREATE TABLE holds (
     hold_id TEXT PRIMARY KEY, envelope_id TEXT NOT NULL REFERENCES envelopes(id),
     session TEXT NOT NULL,
-    lane TEXT NOT NULL CHECK (lane IN ('player', 'reflection', 'curator', 'sleep')),
+    lane TEXT NOT NULL CHECK (lane IN ('player', 'curator', 'sleep')),
     actor_id TEXT, request_id TEXT, broker_instance_id TEXT NOT NULL, hold_usd TEXT NOT NULL,
     finish_up INTEGER NOT NULL DEFAULT 0,
     state TEXT NOT NULL CHECK (state IN ('held', 'dispatched', 'settled', 'released', 'missing_usage')),
@@ -257,7 +257,7 @@ class Ledger:
         if finish_up and lane != 'player':
             return 'finish-up-foreground-only', 'Only the foreground player may draw the finish-up reserve'
         if lane in PLAYER_SIDE_LANES:
-            count = db.execute("SELECT COUNT(*) FROM holds WHERE envelope_id = ? AND session = ? AND lane IN ('player', 'reflection')"
+            count = db.execute("SELECT COUNT(*) FROM holds WHERE envelope_id = ? AND session = ? AND lane = 'player'"
                                " AND state IN ('held', 'dispatched')", (envelope['id'], session)).fetchone()[0]
             if count >= MAX_PLAYER_SIDE_CONCURRENT_HOLDS:
                 return 'concurrency-limit', 'Too many concurrent player-side holds'

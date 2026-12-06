@@ -236,26 +236,26 @@ def test_a_sleep_capability_uses_frozen_routing_if_the_host_omits_it(stack):
 # -- accounting ------------------------------------------------------------------------------------
 def test_all_lanes_share_one_pool_and_the_correlation_ids_are_persisted(stack):
     upstream = Upstream()
-    ledger, broker, route = stack(upstream, units=4)
+    ledger, broker, route = stack(upstream, units=3)
     unit = unit_hold(route)
     upstream.cost = unit / 2
-    for lane in ('player', 'reflection', 'curator', 'sleep'):
+    for lane in ('player', 'curator', 'sleep'):
         capability = broker.issue_token(lane, f'{lane}-session')
         status, _, _ = post(broker, capability, headers={'x-enactive-actor-id': f'actor-{lane}',
                                                          'x-enactive-request-id': f'request-{lane}'})
         assert status == 200
     rows = {row['lane']: row for row in holds(ledger)}
     assert {lane: (row['actor_id'], row['request_id'], row['state']) for lane, row in rows.items()} == {
-        lane: (f'actor-{lane}', f'request-{lane}', 'settled') for lane in rows} and len(rows) == 4
+        lane: (f'actor-{lane}', f'request-{lane}', 'settled') for lane in rows} and len(rows) == 3
     assert all(is_canonical_usd(row['hold_usd']) and is_canonical_usd(row['settled_usd']) for row in rows.values())
-    assert ledger.status()['tracked_spend'] == format_usd(unit * 2)
+    assert ledger.status()['tracked_spend'] == format_usd(unit * Decimal('1.5'))
     # One lane may take everything left; there is no slice or sub-cap to hit first.
     sleeper = broker.issue_token('sleep', 'sleep-session')
-    for _ in range(3):
+    for _ in range(2):
         assert post(broker, sleeper)[0] == 200
     status, headers, data = post(broker, sleeper)
     assert status == 402 and refusal_code(headers, data) == 'envelope-exhausted'
-    assert len(upstream.seen) == 7
+    assert len(upstream.seen) == 5
 
 
 def test_correlation_headers_are_required_and_validated(stack):
@@ -280,7 +280,7 @@ def test_foreground_reaching_the_reserve_requests_finish_up_and_unlocks_it_only_
     directory.mkdir()
     player = broker.issue_token('player', SESSION, session_dir=directory)
     background = {lane: broker.issue_token(lane, f'{lane}-s', session_dir=directory)
-                  for lane in ('reflection', 'curator', 'sleep')}
+                  for lane in ('curator', 'sleep')}
     for _ in range(2):
         assert post(broker, background['curator'])[0] == 200
     for lane, capability in background.items():
@@ -490,14 +490,15 @@ def test_player_session_affinity_is_stable_across_successor_actors_and_never_ran
     ledger, broker, _ = stack(upstream)
     first = broker.issue_token('player', SESSION, actor_id='actor-1')
     successor = broker.issue_token('player', SESSION, actor_id='actor-2')
-    reflection = broker.issue_token('reflection', SESSION)
+    with pytest.raises(ValueError, match='Unsupported lane'):
+        broker.issue_token('reflection', SESSION)
     elsewhere = broker.issue_token('player', 'b' * 32)
     curator = broker.issue_token('curator', SESSION)
-    for capability in (first, successor, reflection, elsewhere, curator):
+    for capability in (first, successor, elsewhere, curator):
         assert post(broker, capability)[0] == 200
     keys = [seen['headers']['x-session-id'] for seen in upstream.seen]
-    assert keys[0] == keys[1] == keys[2] == session_affinity(SESSION, 'player')
-    assert len({*keys}) == 3 and keys[3] != keys[0] and keys[4] != keys[0]
+    assert keys[0] == keys[1] == session_affinity(SESSION, 'player')
+    assert len({*keys}) == 3 and keys[2] != keys[0] and keys[3] != keys[0]
     restarted = SpendBroker(ledger, broker.routes['router'])
     restarted.start()
     try:

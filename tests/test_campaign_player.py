@@ -19,7 +19,7 @@ from tools.configure_player_tools import configuration
 from tools.player_working_state import empty_working_state, serialize_working_state
 
 
-START=dict(type='host-start',telemetry_version=15,schema='player-host/15',reflection=None)
+START=dict(type='host-start',telemetry_version=16,schema='player-host/16')
 
 
 def cost(request, amount, purpose='player'):
@@ -34,9 +34,11 @@ def finished(tmp_path,rows):
     finally:events.close()
 
 
-def test_host_events_refuse_obsolete_agenda(tmp_path):
-    with pytest.raises(ControlError, match='Obsolete'):
-        finished(tmp_path, [START, dict(type='player-agenda', agenda={})])
+@pytest.mark.parametrize('header', [dict(START, schema='player-host/15', telemetry_version=15),
+                                    dict(START, reflection=None)])
+def test_host_events_refuse_retired_headers(tmp_path, header):
+    with pytest.raises(ControlError, match='Unsupported'):
+        finished(tmp_path, [header])
 
 
 def test_pre_start_refusal_has_complete_zero_spend(tmp_path):
@@ -48,6 +50,7 @@ def test_pre_start_refusal_has_complete_zero_spend(tmp_path):
 @pytest.mark.parametrize('start, response', [
     ({}, {'purpose': 'player'}),
     ({'purpose': 'bogus'}, {'purpose': 'player'}),
+    ({'purpose': 'reflection'}, {'purpose': 'reflection'}),
     ({'purpose': 'player', 'request_role': 'player'}, {'purpose': 'player'}),
     ({'purpose': 'player'}, {}),
     ({'purpose': 'player'}, {'purpose': 'reflection'}),
@@ -376,3 +379,41 @@ def test_spoofed_native_eof_reason_string_cannot_impersonate_real_channel_eof():
     finally:
         channel.close()
         right.close()
+
+
+def test_selected_board_walks_update_cut_and_handoff_commits_with_empty_items(tmp_path):
+    from tools.campaign_player import _final_board, _selected_board
+    from tools.player_working_state import working_state_sha256
+
+    directory = tmp_path / 'working-state-commits'
+    directory.mkdir()
+    session, actor = 'a' * 32, 'actor-1'
+    initial = empty_working_state()
+    final = None
+    parent = None
+    events = []
+    for revision, cause in enumerate(('update_plan', 'cut', 'handoff'), start=1):
+        final = dict(initial, revision=revision, cut_count=int(revision >= 2), situation='Resume from here')
+        payload = dict(session=session, actor=actor, ordinal=revision, parent_sha256=parent, cause=cause,
+                       request_id=f'request-{revision}' if cause != 'cut' else None,
+                       tool_call_id=f'call-{revision}' if cause != 'cut' else None,
+                       state_sha256=working_state_sha256(final), state=final)
+        raw = json.dumps(payload, separators=(',', ':')).encode()
+        (directory / f'v{revision}.json').write_bytes(raw)
+        parent = hashlib.sha256(raw).hexdigest()
+        tip = dict(ordinal=revision, commit_sha256=parent, state_sha256=payload['state_sha256'])
+        events.append(dict(actor_id=actor, cause=cause, request_id=payload['request_id'],
+                           tool_call_id=payload['tool_call_id'], **tip))
+    selected = SimpleNamespace(commits=events, settled={'board_tip': tip})
+    initial_bytes = serialize_working_state(initial)
+    final_bytes = serialize_working_state(final)
+    assert _selected_board(tmp_path, {'session': session}, actor, selected, initial_bytes, None) == (final_bytes, tip)
+    (tmp_path / 'working-state-final.json').write_bytes(final_bytes)
+    _, state = _final_board(tmp_path, {'working_state_sha256': tip['state_sha256']})
+    assert state['items'] == [] and state['situation'] == 'Resume from here'
+    with pytest.raises(ControlError, match='terminal digest'):
+        _final_board(tmp_path, {'working_state_sha256': '0' * 64})
+
+    events[1]['cause'] = 'update_plan'
+    with pytest.raises(ValueError, match='differs from the host event'):
+        _selected_board(tmp_path, {'session': session}, actor, selected, initial_bytes, None)

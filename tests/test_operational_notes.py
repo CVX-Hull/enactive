@@ -93,7 +93,7 @@ def test_python_published_notes_match_the_startup_reader(name):
         import { readOperationalNotes } from './tools/player_host/operational-notes.mjs';
         const bytes = readFileSync(0);
         const manifest = Buffer.from(JSON.stringify({
-          schema:'player-host-inputs/7', session:'session', actor_id:'actor',
+          schema:'player-host-inputs/8', session:'session', actor_id:'actor',
           operational_notes_sha256:createHash('sha256').update(bytes).digest('hex'),
         }));
         try {
@@ -292,7 +292,7 @@ def test_campaign_rehearsal_uses_private_notes_and_bounded_actor_settlements(tmp
         thread.join(2)
         runtime.close()
         memory.close()
-    assert driver['schema'] == 'player-driver/10' and driver['actor_count'] == compiled['actors']
+    assert driver['schema'] == 'player-driver/11' and driver['actor_count'] == compiled['actors']
     assert driver['outcome'] == ('orderly_stop' if scenario == 'finish-up' else 'completed')
     assert driver['actor_index_sha256'] == file_sha256(run / 'actors.jsonl')
     assert diagnostic['deciding_hosts_quiescent'] is True
@@ -316,7 +316,7 @@ def test_campaign_rehearsal_uses_private_notes_and_bounded_actor_settlements(tmp
     for actor, expected in [('actor-1', initial), ('actor-2', updated)]:
         directory = run / 'actors' / actor
         frozen = json.loads((directory / 'frozen.json').read_bytes())
-        assert frozen['schema'] == 'player-host-inputs/7' and frozen['operational_notes_sha256'] == expected
+        assert frozen['schema'] == 'player-host-inputs/8' and frozen['operational_notes_sha256'] == expected
         assert file_sha256(directory / 'operational-notes.json') == expected
         proof = json.loads((directory / 'notes-proof.json').read_bytes())['rendered_sha256']
         value = json.loads((directory / 'operational-notes.json').read_bytes())

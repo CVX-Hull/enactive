@@ -112,7 +112,7 @@ def read_runs(runs: list[Path], clock, before: int, after: int) -> dict:
             authors[actor] = f'{run.name}/{directory.name}'
             for event in events:  # what the model wrote besides its tool calls: counted by the host, never kept
                 progress = event.fields.get('response_progress') if event.type == 'response-complete' else None
-                if isinstance(progress, dict) and event.fields.get('purpose') != 'reflection':
+                if isinstance(progress, dict) and (event.purpose or event.fields.get('purpose')) == 'player':
                     responses += 1
                     with_text += bool(progress.get('content_bytes'))
                     with_reasoning += bool(progress.get('reasoning_bytes'))

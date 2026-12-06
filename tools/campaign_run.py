@@ -35,7 +35,7 @@ from tools.campaign_resume import (
 from tools.lineage_head import Lineage
 from tools.source_index import board_source_pins, read_board
 from tools.spend_broker import validate_broker_url
-from tools.player_working_state import MAX_COMMIT_BYTES, read_board_commit
+from tools.player_working_state import MAX_COMMIT_BYTES, empty_working_state, read_board_commit
 
 ADMISSION_POLL_SECONDS = 0.05
 
@@ -95,9 +95,9 @@ def _require_launch(directory, profile, manifest_sha, lineage, *, supervised):
             digest.update(line)
         if digest.hexdigest() != parent['save_manifest_sha256'] or file_sha256(expected) != digest.hexdigest():
             raise ValueError('Prepared saves differ from the frozen parent checkpoint')
-        if parent['board_commit'] is not None:
-            _, board = read_board(directory / 'working-state.json')
-            digest = parent['board_commit']
+        _, board = read_board(directory / 'working-state.json')
+        if (tip := parent['board_tip']) is not None:
+            digest = tip['commit_sha256']
             path = lineage.path / 'board-commits' / f'{digest}.json'
             if path.parent.is_symlink() or path.is_symlink():
                 raise ValueError('Parent Board commit must be a regular lineage file')
@@ -106,9 +106,10 @@ def _require_launch(directory, profile, manifest_sha, lineage, *, supervised):
             if len(raw) > MAX_COMMIT_BYTES:
                 raise ValueError('Parent Board commit exceeds the bound')
             value = strict_loads(raw)
-            tip = dict(ordinal=board['version'], commit_sha256=digest, state_sha256=value['state_sha256'])
             if read_board_commit(path, session=value['session'], tip=tip) != board:
                 raise ValueError('Frozen Board differs from the parent commit')
+        elif board != empty_working_state():
+            raise ValueError('Parent checkpoint without a Board tip requires an empty working state')
 
 
 def _drain(directory, session, watermark, deadline):
@@ -146,7 +147,7 @@ def run_campaign(directory: Path, *, capabilities: dict, fence_token: str | None
     profile, route, target = preflight(directory, root=root)
     config = read_lineage_config(profile, root=root)
     session = profile['session']
-    if (set(capabilities) != ({'player', 'reflection'} if route['reflection'] is not None else {'player'})
+    if (set(capabilities) != {'player'}
             or (fence_token is None) != (supervisor_pause_url is None)):
         raise ValueError('Campaign lacks the selected broker or Pause capabilities')
     if ((admission_release_file is None) != (admission_release_token is None)

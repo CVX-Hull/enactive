@@ -160,7 +160,7 @@ class Run:
         actor = f'actor-{int(name, 16) if name and not name.startswith("actor-") else len(self.actors) + 1}'
         self.store.add_actor(actor, hashlib.sha256(actor.encode()).hexdigest())
         self.actors.append(actor)
-        self.host[actor] = [self.event(actor, 'host-start', schema='player-host/5' if self.historical else 'player-host/15', telemetry_version=5 if self.historical else 15, actor_id=actor,
+        self.host[actor] = [self.event(actor, 'host-start', schema='player-host/5' if self.historical else 'player-host/16', telemetry_version=5 if self.historical else 16, actor_id=actor,
             session=self.session)]
         return actor
 
@@ -280,7 +280,7 @@ class Run:
             (directory / 'actor.json').write_text(json.dumps(dict(schema='player-adapter/1' if self.historical else 'player-adapter/2', actor_id=actor)))
             (directory / 'context.txt').write_text('GUIDE')
             (directory / 'prompt.txt').write_text(f'ASSIGNMENT {index}')
-        self.manifest = dict(schema='campaign-run/7' if self.historical else 'campaign-run/17', session=self.session,
+        self.manifest = dict(schema='campaign-run/7' if self.historical else 'campaign-run/18', session=self.session,
                              source_commit='fixture', **({} if self.historical else {'context': {}, 'lineage': CLAIM}), **manifest)
         if memory is not None:
             self.manifest['player_store'] = str(memory)
@@ -1200,34 +1200,15 @@ def test_large_rewrite_attribution_resets_per_actor_and_handles_unknown_base_fal
     assert metrics['host.large_rewrite_share_by_cause', 'cut'].count == 1
 
 
-def test_reflection_counts_cost_without_entering_player_latency_retries_or_context(tmp_path):
-    from harness.evaluation.core.context import replay_manifests, request_context
-    from harness.evaluation.core.sources import read_host
-
+@pytest.mark.parametrize('bad_event', ['request-start', 'response-complete'])
+def test_live_evaluation_rejects_reflection_attempts(tmp_path, bad_event):
     run = Run(tmp_path/'run')
     actor = run.actor()
     run.step(actor, 'input', [key('j')], F('in_play', 3600))
-    reflection = 'request-7'
-    run.host[actor].extend([
-        run.event(actor, 'request-start', request_id=reflection, purpose='reflection'),
-        run.event(actor, 'context-manifest', request_id=reflection, base_request_id='never-recorded'),
-        run.event(actor, 'response-complete', request_id=reflection, purpose='reflection', stop_reason='error',
-                  usage_available=True, usage=Run.usage(total=0.5)),
-        run.event(actor, 'abort', request_id=reflection),
-    ])
+    run.host[actor].append(run.event(actor, bad_event, request_id='request-7', purpose='reflection'))
     run.finish()
-    metrics = metrics_of(evaluate(run.directory, FakeBinding(), tmp_path/'records'))
-    for key_, expected in (('response.p50', 200), ('first_chunk.p50', 100)):
-        row = metrics['host.latency', key_]
-        assert row.count == row.denominator == 1 and row.value == expected
-    retry = metrics['host.retry_share']
-    assert retry.denominator == 1 and retry.value == dict(value=0, retries=0, aborts=0, non_tool_stops=0)
-    spend = metrics['host.dollars_per_decision']
-    assert (spend.count, spend.denominator, spend.value['value']) == (2, 1, pytest.approx(0.51))
-    _, events = read_host(run.directory/'actors'/'actor-1'/'host.jsonl', '001')
-    assert reflection not in replay_manifests(events)
-    value = request_context(run.directory, actor, events, reflection)
-    assert value['purpose'] == 'reflection' and not value['parts']
+    with pytest.raises(EvaluationError, match='invalid attempt purpose'):
+        evaluate(run.directory, FakeBinding(), tmp_path/'records')
 
 
 def test_pace_routine_is_missing_with_fewer_than_five_intervals(tmp_path):
@@ -1616,19 +1597,19 @@ def test_unsupported_input_versions_are_errors(tmp_path):
         evaluate(directory, FakeBinding(), tmp_path / 'e1')
     # The versions the dollar limit replaced are refused like any other old version: this session is not archived.
     (directory / 'manifest.json').write_text(json.dumps(dict(schema='campaign-run/5', session=SESSION)))
-    with pytest.raises(EvaluationError, match=r'manifest\.json.*campaign-run/5.*expected campaign-run/17'):
+    with pytest.raises(EvaluationError, match=r'manifest\.json.*campaign-run/5.*expected campaign-run/18'):
         evaluate(directory, FakeBinding(), tmp_path / 'e1')
     # The manifest version before delivery of a newer knowledge version to a running actor is refused too.
     (directory / 'manifest.json').write_text(json.dumps(dict(schema='campaign-run/11', session=SESSION)))
     with pytest.raises(EvaluationError, match=r"manifest\.json.*unsupported manifest version 'campaign-run/11'"):
         evaluate(directory, FakeBinding(), tmp_path / 'e1')
-    (directory / 'manifest.json').write_text(json.dumps(dict(schema='campaign-run/17', context={}, session=SESSION)))
+    (directory / 'manifest.json').write_text(json.dumps(dict(schema='campaign-run/18', context={}, session=SESSION)))
     host = directory / 'actors' / 'actor-1' / 'host.jsonl'
     original = host.read_text()
     # An older trace, the immediately previous version included, is not read for a session the index does not list.
     for telemetry in (3, 8, 9, 10, 11, 12, 13, 14):
         schema = f'player-host/{telemetry}'
-        host.write_text(original.replace('"schema": "player-host/15", "telemetry_version": 15', f'"schema": "{schema}", "telemetry_version": {telemetry}'))
+        host.write_text(original.replace('"schema": "player-host/16", "telemetry_version": 16', f'"schema": "{schema}", "telemetry_version": {telemetry}'))
         assert host.read_text() != original
         with pytest.raises(EvaluationError, match=rf'host\.jsonl.*{schema}'):
             evaluate(directory, FakeBinding(), tmp_path / 'e2')
@@ -1915,11 +1896,11 @@ def test_idle_reconciliation_passes_keep_the_counts_and_coverage_they_amend(tmp_
 
 def write_terminal(directory: Path, outcome: str, *, reason: str | None = None, receipt: bool = True,
                    session: str = SESSION) -> None:
-    """The supervisor's `campaign-watch-terminal/5` and the `campaign-receipt/10` it binds."""
+    """The supervisor's `campaign-watch-terminal/5` and the `campaign-receipt/11` it binds."""
     manifest = hashlib.sha256((directory / 'manifest.json').read_bytes()).hexdigest()
     sha = None
     if receipt:
-        (directory / 'receipt.json').write_text(json.dumps(dict(schema='campaign-receipt/10', session=session,
+        (directory / 'receipt.json').write_text(json.dumps(dict(schema='campaign-receipt/11', session=session,
                                                                 manifest_sha256=manifest)))
         sha = hashlib.sha256((directory / 'receipt.json').read_bytes()).hexdigest()
     (directory / 'watch-terminal.json').write_text(json.dumps(dict(
@@ -2063,7 +2044,7 @@ def test_an_unknown_delivery_never_settles_and_the_supervisor_terminal_classifie
 def test_live_end_facts_read_the_verified_terminal_and_the_finish_up_request(tmp_path):
     from harness.evaluation.core.sources import read_end_facts
     session = 'f' * 32
-    current = dict(schema='campaign-run/17', context={}, session=session, lineage=CLAIM)
+    current = dict(schema='campaign-run/18', context={}, session=session, lineage=CLAIM)
     directory = tmp_path / 'end'
     directory.mkdir()
     (directory / 'manifest.json').write_text(json.dumps(current))
@@ -2103,7 +2084,7 @@ def test_live_end_facts_read_the_verified_terminal_and_the_finish_up_request(tmp
     with pytest.raises(EvaluationError, match=r'watch-terminal\.json.*receipt\.json but file is missing'):
         read_end_facts(directory, current)
     # A terminal beside a retired manifest is refused before any file is read.
-    with pytest.raises(EvaluationError, match='campaign-run/16.*expected campaign-run/17'):
+    with pytest.raises(EvaluationError, match='campaign-run/16.*expected campaign-run/18'):
         read_end_facts(directory, dict(current, schema='campaign-run/16'))
 
 
@@ -2140,7 +2121,7 @@ def test_historical_end_facts_read_only_the_indexed_receipt_and_terminal_version
         receipt.write_text(json.dumps(dict(old_receipt, driver=dict(driver, schema=found))))
         with pytest.raises(EvaluationError, match=rf'receipt\.json: unsupported driver record version.*{found}'):
             read_historical_end_facts(directory, archived)
-    for found in ('campaign-receipt/2', 'campaign-receipt/4', 'campaign-receipt/9', 'campaign-receipt/10', None):
+    for found in ('campaign-receipt/2', 'campaign-receipt/4', 'campaign-receipt/9', 'campaign-receipt/11', None):
         receipt.write_text(json.dumps(dict(schema=found, outcome='complete')))
         with pytest.raises(EvaluationError, match=rf'receipt\.json.*{found}'):
             read_historical_end_facts(directory, archived)
@@ -2623,7 +2604,7 @@ def test_a_current_run_with_a_v2_terminal_is_an_error(tmp_path, monkeypatch):
     archive_of(tmp_path, monkeypatch, {SESSION: dict(run='old01')})
     directory = ended_run(tmp_path / 'current', files={'watch-terminal.json': dict(
         schema='campaign-watch-terminal/2', reason='operator_pause')})
-    assert json.loads((directory / 'manifest.json').read_text())['schema'] == 'campaign-run/17'
+    assert json.loads((directory / 'manifest.json').read_text())['schema'] == 'campaign-run/18'
     with pytest.raises(EvaluationError, match='watch-terminal.json.*campaign-watch-terminal/5'):
         evaluate(directory, FakeBinding(), tmp_path / 'evals')
 
@@ -2717,7 +2698,7 @@ def test_run_facts_labels_and_host_rows(tmp_path):
     assert (facts['guide_sha256'], facts['assignment_sha256']) == ('g' * 64, 'p' * 64)
     # A current run records the frozen bindings that replaced the per-package limits.
     assert (facts['manifest_schema'], facts['lineage'], facts['authorization'], facts['operation_bounds']) == (
-        'campaign-run/17', CLAIM, AUTHORIZATION, LIMITS)
+        'campaign-run/18', CLAIM, AUTHORIZATION, LIMITS)
     assert (facts['storage'], facts['recovery'], facts['finish_up']) == (STORAGE, RECOVERY, dict(grace_seconds=60))
     assert not {'limits', 'spend_allowance_usd', 'declared_ceiling_usd', 'prior_reserved_usd'} & set(facts)
     assert read_metadata(connection)['labels'] == facts['labels'] and read_metadata(connection)['arm'] == 'X'
@@ -2846,7 +2827,7 @@ def test_input_digests_are_the_sha256_of_each_file(tmp_path):
 
 def test_the_host_parser_reads_z_times_and_names_unsupported_traces(tmp_path):
     from harness.evaluation.core.sources import HostTraceUnsupported, read_host
-    start = dict(type='host-start', schema='player-host/15', telemetry_version=15, actor_id='actor-1', monotonic_ms=0,
+    start = dict(type='host-start', schema='player-host/16', telemetry_version=16, actor_id='actor-1', monotonic_ms=0,
         wall_time='2026-11-07T01:02:03.500Z')
     path = tmp_path / 'host.jsonl'
     path.write_text(json.dumps(start) + '\n' + json.dumps(dict(type='settled', monotonic_ms=1, wall_time='not a time')) + '\n')
@@ -2858,7 +2839,7 @@ def test_the_host_parser_reads_z_times_and_names_unsupported_traces(tmp_path):
             ([dict(start, schema='player-host/8', telemetry_version=8)], 'version'),
             ([dict(start, schema='player-host/11', telemetry_version=11)], 'version'),
             ([dict(start, schema='player-host/14', telemetry_version=14)], 'version'),
-            ([dict(start, telemetry_version=3)], 'version'), ([dict(start, telemetry_version=15.0)], 'version')):
+            ([dict(start, telemetry_version=3)], 'version'), ([dict(start, telemetry_version=16.0)], 'version')):
         path.write_text(''.join(json.dumps(line) + '\n' for line in lines))
         with pytest.raises(HostTraceUnsupported) as error:
             read_host(path, 'hint')
@@ -3294,7 +3275,7 @@ def test_receipt_requires_a_manifest_session_even_without_a_terminal(tmp_path):
     directory = run.finish()
     run.manifest.pop('session')
     (directory / 'manifest.json').write_text(json.dumps(run.manifest))
-    (directory / 'receipt.json').write_text(json.dumps(dict(schema='campaign-receipt/10', outcome='complete')))
+    (directory / 'receipt.json').write_text(json.dumps(dict(schema='campaign-receipt/11', outcome='complete')))
 
     # The retired session-less manifest is refused as a current one, before any receipt is read.
     with pytest.raises(EvaluationError, match=r'manifest\.json: (missing|invalid).*session'):

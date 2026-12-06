@@ -52,7 +52,7 @@ def test_live_readers_never_open_the_historical_index(tmp_path, monkeypatch, mal
     actor = run.actor()
     run.step(actor, 'observe', [], F('in_play', 3600))
     directory = run.finish()
-    assert read_manifest(directory)['schema'] == 'campaign-run/17'
+    assert read_manifest(directory)['schema'] == 'campaign-run/18'
     assert read_run(directory).actors == (actor,)
     root = tmp_path / 'evaluation'
     assert evaluate(directory, FakeBinding(), root).is_file()
@@ -81,7 +81,7 @@ def test_live_readers_never_open_the_historical_index(tmp_path, monkeypatch, mal
     live.store.connection.close()
 
 
-@pytest.mark.parametrize('schema', ['campaign-run/16', 'campaign-run/15', 'campaign-run/14', 'campaign-run/10'])
+@pytest.mark.parametrize('schema', ['campaign-run/17', 'campaign-run/16', 'campaign-run/15', 'campaign-run/14', 'campaign-run/10'])
 def test_live_evaluation_and_projection_reject_old_manifests(tmp_path, schema):
     from harness.evaluation.core.pipeline import evaluate
     from harness.evaluation.core.sources import EvaluationError, read_manifest, read_run
@@ -169,7 +169,7 @@ def test_evaluate_cli_requires_historical_selection(tmp_path, monkeypatch, capsy
     root = tmp_path / 'evals'
     arguments = ['evaluate-run', str(run), '--root', str(root)]
     assert main(arguments, binding=FakeBinding()) == 1
-    assert 'expected campaign-run/17' in capsys.readouterr().err
+    assert 'expected campaign-run/18' in capsys.readouterr().err
     assert main([*arguments, '--historical'], binding=FakeBinding()) == 0
     record = json.loads(capsys.readouterr().out)
     assert record['session'] == SESSION

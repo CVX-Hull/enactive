@@ -33,7 +33,7 @@ from harness.watch_terminal import (DRIVER_SCHEMA as DRIVER_SCHEMA, RECEIPT_SCHE
 from .records import EvaluationError, connect_readonly, loads
 
 #: The current campaign input versions.
-HOST_TELEMETRY = 15
+HOST_TELEMETRY = 16
 CURRENT_INPUTS = (PLAYER_HOST_INPUTS, DELIVERED_KNOWLEDGE, PLAYER_KNOWLEDGE)
 WATCH_TERMINAL_SCHEMA = 'campaign-watch-terminal/5'
 CONTEXT_SCHEMA = 'player-handoff-context/2'
@@ -339,7 +339,7 @@ def iter_host(path: Path, actor_hint: str, *, partial_tail: bool = False,
               session: str | None = None) -> Iterator[HostEvent]:
     """Stream one current player host trace."""
     return _iter_host(path, actor_hint, partial_tail=partial_tail, session=session,
-                      expected=(HOST_SCHEMA, HOST_TELEMETRY), inputs=CURRENT_INPUTS, purpose_contract='explicit_reflection')
+                      expected=(HOST_SCHEMA, HOST_TELEMETRY), inputs=CURRENT_INPUTS, purpose_contract='player_only')
 
 
 def _iter_host(path, actor_hint, *, partial_tail, session, expected, inputs, purpose_contract) -> Iterator[HostEvent]:
@@ -372,7 +372,7 @@ class _HostDecoder:
     at a time with the same result."""
 
     def __init__(self, path, actor_hint, *, session, expected, inputs, purpose_contract, cursor=None, purposes=None):
-        if purpose_contract not in ('legacy_implicit', 'explicit_reflection'):
+        if purpose_contract not in ('player_only', 'legacy_implicit', 'explicit_reflection'):
             raise ValueError(f'unknown attempt purpose contract {purpose_contract!r}')
         self.path, self.session, self.expected, self.inputs = path, session, expected, inputs
         self.purpose_contract = purpose_contract
@@ -415,10 +415,13 @@ class _HostDecoder:
                 self.actor = event['actor_id']
         elif not isinstance(event.get('type'), str):
             raise EvaluationError(f'{path}:{number}: expected an event with a type')
-        if self.purpose_contract == 'explicit_reflection' and event['type'] in ('request-start', 'response-complete'):
+        if self.purpose_contract == 'player_only' and event['type'] == 'host-start' and 'reflection' in event:
+            raise EvaluationError(f'{path}:{number}: invalid current host header')
+        if self.purpose_contract != 'legacy_implicit' and event['type'] in ('request-start', 'response-complete'):
             purpose = event.get('purpose')
             key = event.get('request_id')
-            if (purpose not in ('player', 'reflection') or 'request_role' in event
+            allowed = ('player',) if self.purpose_contract == 'player_only' else ('player', 'reflection')
+            if (purpose not in allowed or 'request_role' in event
                     or not isinstance(key, str)):
                 raise EvaluationError(f'{path}:{number}: invalid attempt purpose or request ID')
             if event['type'] == 'request-start':
@@ -483,7 +486,7 @@ def read_host_tail(stream, name: str, actor_hint: str, cursor: HostCursor = Host
     if size is not None and size < cursor.offset:
         raise EvaluationError(f'{name}: host trace shrank below its decoded offset {cursor.offset}')
     decoder = _HostDecoder(name, actor_hint, session=session, expected=(HOST_SCHEMA, HOST_TELEMETRY),
-                           inputs=CURRENT_INPUTS, purpose_contract='explicit_reflection', cursor=cursor, purposes=purposes)
+                           inputs=CURRENT_INPUTS, purpose_contract='player_only', cursor=cursor, purposes=purposes)
     stream.seek(cursor.offset)
     offset, number, events, provisional, read_bytes = cursor.offset, cursor.line, [], None, 0
     offsets = []
@@ -576,7 +579,7 @@ def is_pre_store_terminal(run_dir: Path, terminal: dict | None) -> bool:
 
 def read_end_facts(run_dir: Path, manifest: dict) -> EndFacts:
     """How a current run ended: the supervisor's `campaign-watch-terminal/5`, verified against the
-    `campaign-receipt/10` it binds (whose `driver_ref` names the `player-driver/10` summary), and the first
+    `campaign-receipt/11` it binds (whose `driver_ref` names the `player-driver/11` summary), and the first
     `finish-up-request/1`. A run with no terminal has not ended."""
     _require_current_manifest(run_dir / 'manifest.json', manifest)
     watch, receipt = read_terminal(run_dir, manifest)

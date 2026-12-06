@@ -57,7 +57,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
     def do_GET(self):
-        body = json.dumps(dict(schema='spectator-view/9', items=[])).encode()
+        body = json.dumps(dict(schema='spectator-view/10', items=[])).encode()
         self.send_response(200)
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(body)))
@@ -382,7 +382,7 @@ def test_supervision_reaps_before_paused_terminal_and_binds_the_final_receipt(tm
     finishing = phase in ('clean', 'clean-fsync-failure', 'clean-game-lock-contention')
     clean = finishing or phase == 'planned-drain'
     expected = 'orderly_stop' if clean else 'interrupted'
-    receipt = dict(schema='campaign-receipt/10', session=SESSION, manifest_sha256=digest, outcome=expected,
+    receipt = dict(schema='campaign-receipt/11', session=SESSION, manifest_sha256=digest, outcome=expected,
         custody=dict(native_absence_verified=True, normal_native_exit_zero=True, deciding_hosts_quiescent=True,
                      input_authority_revoked=True), pause=not clean,
         store_seal=dict(sealed=True, settled_through=0), driver_ref=None, save_evidence_ref=None)
@@ -390,7 +390,7 @@ def test_supervision_reaps_before_paused_terminal_and_binds_the_final_receipt(tm
         driver = run / 'driver.json'
         index = run / 'actors.jsonl'
         index.touch()
-        atomic_sidecar(driver, dict(schema='player-driver/10', session=SESSION, board_tip=None,
+        atomic_sidecar(driver, dict(schema='player-driver/11', session=SESSION, board_tip=None,
             outcome='orderly_stop', actor_count=0, actor_index_sha256=file_sha256(index), settled_through=0,
             last_actor=None, operation_tail=None, terminal_unacknowledged_input=None))
         save = run / 'save-manifest.jsonl'
@@ -604,12 +604,12 @@ def test_clean_closeout_refuses_advancement_when_broker_and_receipt_spend_diverg
     driver = run / 'driver.json'
     index = run / 'actors.jsonl'
     index.touch()
-    atomic_sidecar(driver, dict(schema='player-driver/10', session=SESSION, board_tip=None,
+    atomic_sidecar(driver, dict(schema='player-driver/11', session=SESSION, board_tip=None,
         outcome='orderly_stop', actor_count=0, actor_index_sha256=file_sha256(index), settled_through=0,
         operation_tail=None, terminal_unacknowledged_input=None))
     save = run / 'save-manifest.jsonl'
     save.touch()
-    receipt = dict(schema='campaign-receipt/10', session=SESSION, manifest_sha256=digest, outcome='orderly_stop',
+    receipt = dict(schema='campaign-receipt/11', session=SESSION, manifest_sha256=digest, outcome='orderly_stop',
         custody=dict(native_absence_verified=True, normal_native_exit_zero=True, deciding_hosts_quiescent=True,
                      input_authority_revoked=True), pause=False,
         store_seal=dict(sealed=True, settled_through=0),
@@ -649,7 +649,7 @@ def test_clean_closeout_refuses_advancement_when_broker_and_receipt_spend_diverg
 def test_planned_closeout_admits_only_a_verified_terminal_quit_input(tmp_path, driver_changes, receipt_changes,
                                                                      returncode, planned):
     run = tmp_path / 'run'
-    put(run / 'manifest.json', dict(schema='campaign-run/17', session=SESSION))
+    put(run / 'manifest.json', dict(schema='campaign-run/18', session=SESSION))
     sealed_with_driver(run, settled_through=68, tail=QUIT_TAIL, terminal_input=quit_eof_record(),
                        driver_changes=driver_changes, receipt_changes=receipt_changes)
     receipt = json.loads((run / 'receipt.json').read_bytes())

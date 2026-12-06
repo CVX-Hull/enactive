@@ -30,7 +30,7 @@ def test_delivered_reminder_is_a_notice_for_prompt_composition_pairs(tmp_path):
                   usage=dict(input=10,output=1,cacheRead=0,cacheWrite=0)),
             event('tool-start',at+2,request_id=key,tool_call_id='call',tool='x',arguments={}),
             event('tool-result',at+3,request_id=key,tool_call_id='call',result={'content':[{'type':'text','text':'x'}]})]
-    events=[event('host-start',0,schema='player-host/15',telemetry_version=15),*request('request-1',1),
+    events=[event('host-start',0,schema='player-host/16',telemetry_version=16),*request('request-1',1),
         event('knowledge-delivery',5,kind='reminder',outcome='delivered',receiving_player_request_id='request-2'),
         *request('request-2',6),
         # A delivered knowledge update is a message the host added too; a refused one added nothing.
@@ -41,7 +41,6 @@ def test_delivered_reminder_is_a_notice_for_prompt_composition_pairs(tmp_path):
         *request('request-4',14),
         event('knowledge-delivery',15,kind='update',outcome='refused',reason='sha256-mismatch'),
         event('knowledge-delivery',15,kind='update',outcome='empty-suppressed',version='v2'),
-        event('player-agenda',15,request_id='request-4',tool_call_id='agenda',op='read'),
         *request('request-5',16),event('settled',20)]
     path=tmp_path/'host.jsonl';path.write_text(''.join(json.dumps(e)+'\n' for e in events))
     value=analyze_trace(path)['prompt_composition']
@@ -65,10 +64,10 @@ class HostAnalysisTests(unittest.TestCase):
         if kind == "knowledge-delivery":
             fields.setdefault("delivered_knowledge_schema", "delivered-knowledge/6")
         if kind == "host-start":
-            fields = {"schema": "player-host/15", "telemetry_version": 15, **fields}
+            fields = {"schema": "player-host/16", "telemetry_version": 16, **fields}
         return dict(type=kind, monotonic_ms=at, **fields)
 
-    def test_reflection_diagnostic_codes_roll_up_and_older_version_14_has_no_recorded_codes(self):
+    def test_historical_reflection_diagnostic_codes_roll_up_when_present(self):
         e = self.event
 
         def rejection(index, code=None):
@@ -81,23 +80,26 @@ class HostAnalysisTests(unittest.TestCase):
                 events.append(e("working-state-reflection-diagnostic", at + 3, code=code, **request))
             return events
 
-        legacy = self.trace([e("host-start", 0), *rejection(1), e("settled", 20)], "legacy.jsonl")
-        current = self.trace([e("host-start", 0), *rejection(1, "json_syntax"), *rejection(2, "wire_shape"),
-            *rejection(3, "json_syntax"), e("settled", 20)], "current.jsonl")
+        session = "302f07e3e84b502cfe9822e8ab997ffe"
+        (self.root / "manifest.json").write_text(json.dumps(dict(schema="campaign-run/15", session=session, context={})))
+        header = e("host-start", 0, schema="player-host/14", telemetry_version=14, session=session)
+        legacy = self.trace([header, *rejection(1), e("settled", 20)], "legacy.jsonl")
+        recorded = self.trace([header, *rejection(1, "json_syntax"), *rejection(2, "wire_shape"),
+            *rejection(3, "json_syntax"), e("settled", 20)], "recorded.jsonl")
         old_summary = {"status": "not recorded", "by_code": None}
         new_summary = {"status": "recorded", "by_code": {"json_syntax": 2, "wire_shape": 1}}
-        self.assertEqual(analyze_trace(legacy)["reflection_diagnostics"], old_summary)
-        self.assertEqual(analyze_trace(current)["reflection_diagnostics"], new_summary)
-        self.assertEqual(host_summary([legacy])["selection"]["reflection_diagnostics"],
+        self.assertEqual(analyze_trace(legacy, historical=True)["reflection_diagnostics"], old_summary)
+        self.assertEqual(analyze_trace(recorded, historical=True)["reflection_diagnostics"], new_summary)
+        self.assertEqual(host_summary([legacy], historical=True)["selection"]["reflection_diagnostics"],
             {**old_summary, "recorded_traces": 0, "not_recorded_traces": 1})
-        report = host_summary([legacy, current])
+        report = host_summary([legacy, recorded], historical=True)
         summary = {**new_summary, "recorded_traces": 1, "not_recorded_traces": 1}
         self.assertTrue(report["complete"])
         self.assertEqual(report["selection"]["reflection_diagnostics"], summary)
         self.assertEqual(report["runs"][0]["reflection_diagnostics"], summary)
         rendered = markdown(report)
         self.assertIn(f"| {legacy.resolve()} | not recorded |", rendered)
-        self.assertIn(f"| {current.resolve()} | `json_syntax` (2), `wire_shape` (1) |", rendered)
+        self.assertIn(f"| {recorded.resolve()} | `json_syntax` (2), `wire_shape` (1) |", rendered)
 
     def test_cut_results_and_broker_refusals_roll_up_from_traces_to_runs_and_selection(self):
         e = self.event
@@ -202,7 +204,6 @@ class HostAnalysisTests(unittest.TestCase):
                       usage_available=True, usage={"input": 100, "cacheRead": 0, "cacheWrite": 0, "output": 10, "cost": {"total": 0.008}},
                       reported_cost_usd=None),
             *response("request-4", 11_000, 100, reported_provider="Failed", stop_reason="error"),
-            *response("request-6", 12_000, 100, purpose="reflection", reported_provider="Recall"),
             e("request-start", 13_000, request_id="request-5"), e("settled", 14_000)])
         second = self.trace([e("host-start", 0), *response("request-1", 1, 3_000, reported_provider="Secondary",
                                                            usage_available=True, usage={"input": 100, "cacheRead": 0, "cacheWrite": 0, "output": 10, "cost": {"total": 0.008}},
@@ -212,7 +213,7 @@ class HostAnalysisTests(unittest.TestCase):
         trace = report["traces"][0]
         self.assertIn("primary", trace["configuration"]["endpoint_costs"])
         self.assertEqual([r["reported_provider"] for r in trace["requests"]],
-            ["Secondary", "Primary", None, "Failed", "Recall", None])
+            ["Secondary", "Primary", None, "Failed", None])
         self.assertEqual([r["endpoint"] for r in trace["response_by_endpoint"]], ["Primary", "Secondary", "unknown"])
         self.assertEqual(trace["response_by_endpoint"][1]["response_ms"]["n"], 1)
         endpoint_rows = report["selection"]["response_by_endpoint"]
@@ -395,9 +396,9 @@ class HostAnalysisTests(unittest.TestCase):
                        {"schema": "player-host/9", "telemetry_version": 9},
                        {"schema": "player-host/10", "telemetry_version": 10},
                        {"schema": "player-host/11", "telemetry_version": 11},
-                       {"schema": "player-host/15", "telemetry_version": 11},
-                       {"schema": "player-host/15", "telemetry_version": 1},
-                       {"schema": "player-host/15", "telemetry_version": True}):
+                       {"schema": "player-host/16", "telemetry_version": 11},
+                       {"schema": "player-host/16", "telemetry_version": 1},
+                       {"schema": "player-host/16", "telemetry_version": True}):
             row = analyze_trace(self.trace([dict(type="host-start", monotonic_ms=0, **fields)]))
             self.assertEqual(row["coverage"], "unsupported_version")
             self.assertNotIn("requests", row)
@@ -450,13 +451,13 @@ class HostAnalysisTests(unittest.TestCase):
         path = actor / "host.jsonl"
         path.write_text(json.dumps(self.event("host-start", 0)) + "\n")
         session = "a" * 32
-        (self.root / "manifest.json").write_text(json.dumps(dict(schema="campaign-run/17", session=session, context={}, source_commit="abc")))
+        (self.root / "manifest.json").write_text(json.dumps(dict(schema="campaign-run/18", session=session, context={}, source_commit="abc")))
         driver_bytes = json.dumps(dict(
-            schema="player-driver/10", session=session, outcome="orderly_stop", actor_count=1, settled_through=1,
+            schema="player-driver/11", session=session, outcome="orderly_stop", actor_count=1, settled_through=1,
             operation_tail=None, terminal_unacknowledged_input=None)).encode()
         (self.root / "driver.json").write_bytes(driver_bytes)
         driver_sha = hashlib.sha256(driver_bytes).hexdigest()
-        receipt = dict(schema="campaign-receipt/10", session=session, outcome="orderly_stop",
+        receipt = dict(schema="campaign-receipt/11", session=session, outcome="orderly_stop",
             custody=dict(native_absence_verified=True, normal_native_exit_zero=True,
                          deciding_hosts_quiescent=True, input_authority_revoked=True),
             spend=dict(reported_usd="0.004", observed_attempts=1, unreported_attempts=0, complete=True),
@@ -468,10 +469,10 @@ class HostAnalysisTests(unittest.TestCase):
         self.assertTrue(row["receipt.json"]["normal_native_exit_zero"])
         self.assertEqual(row["receipt.json"]["spend"]["observed_attempts"], 1)
         self.assertEqual((row["receipt.json"]["spend"]["reported_usd"], row["receipt.json"]["spend"]["complete"]), ("0.004", True))
-        self.assertEqual(row["receipt.json"]["driver"]["schema"], "player-driver/10")
+        self.assertEqual(row["receipt.json"]["driver"]["schema"], "player-driver/11")
         # A driver with mismatched digest or wrong session/outcome/actor_count is rejected as invalid.
         tampered = json.dumps(dict(
-            schema="player-driver/10", session="b" * 32, outcome="orderly_stop", actor_count=1, settled_through=1,
+            schema="player-driver/11", session="b" * 32, outcome="orderly_stop", actor_count=1, settled_through=1,
             operation_tail=None, terminal_unacknowledged_input=None)).encode()
         (self.root / "driver.json").write_bytes(tampered)
         row = analyze_trace(path)["campaign_evidence"]
@@ -484,7 +485,7 @@ class HostAnalysisTests(unittest.TestCase):
         self.assertEqual(row["metadata_coverage"]["receipt.json"], "invalid")
         self.assertNotIn("driver", row["receipt.json"])
         bool_count = json.dumps(dict(
-            schema="player-driver/10", session=session, outcome="orderly_stop", actor_count=True, settled_through=1,
+            schema="player-driver/11", session=session, outcome="orderly_stop", actor_count=True, settled_through=1,
             operation_tail=None, terminal_unacknowledged_input=None)).encode()
         (self.root / "driver.json").write_bytes(bool_count)
         receipt_bool = dict(receipt, driver_ref=dict(ref="driver.json", sha256=hashlib.sha256(bool_count).hexdigest(), actor_count=1))
@@ -656,13 +657,9 @@ class HostAnalysisTests(unittest.TestCase):
         self.assertEqual(report["prompt_composition"]["left_out"]["notice_added"], 1)
         self.assertEqual(report["prompt_composition"]["pairs"], 1)
 
-    def test_historical_analysis_keeps_retired_notice_kinds_but_current_analysis_projects_live_ones(self):
+    def test_report_preserves_plan_notice_kinds(self):
         steps = self.steps(3)
-        steps[1]["notice_here"] = "host-timeout"
-        path = self.chain(steps)
-        self.assertEqual(analyze_trace(path, historical=True)["requests"][1]["tail_notice_kinds"], ["host-timeout"])
-        self.assertEqual(analyze_trace(path)["requests"][1]["tail_notice_kinds"], [])
-        for kind in ("context-capacity", "orderly_stop"):
+        for kind in ("context-capacity", "orderly_stop", "pre-cut-watermark", "premise-degraded"):
             steps[1]["notice_here"] = kind
             self.assertEqual(analyze_trace(self.chain(steps))["requests"][1]["tail_notice_kinds"], [kind])
 

@@ -28,7 +28,7 @@ from harness.computer.protocol import ControlError,canonical,read_json
 from harness.curator.operational_notes import validate as validate_operational_notes
 from harness.finish_up import finish_up_requested, read_finish_up_request, sync_directory
 from harness.money import format_usd, parse_usd
-from harness.watch_terminal import DRIVER_SCHEMA, actor_id_ordinal
+from harness.watch_terminal import actor_id_ordinal
 from harness.jsonio import file_sha256,strict_loads
 from harness.player.knowledge import Knowledge,version_number
 from tools.campaign_resume import atomic_sidecar
@@ -321,7 +321,7 @@ class HostEvents:
     """Reconcile reported charges and unpriced attempts with a complete host settlement."""
     def __init__(self,path: Path):
         self.stream=path.open('rb');self.buffer=b''
-        self.requests={};self.settled=None;self.handoff=None;self.player_finish=None;self.last_response_wall=None
+        self.requests=set();self.settled=None;self.handoff=None;self.player_finish=None;self.last_response_wall=None
         self.usage={};self.error=None;self.started=False
         self.open_tools=set()
         self.tool_requests=set()
@@ -342,7 +342,7 @@ class HostEvents:
 
     def _count(self, value: dict) -> None:
         identity = value.get('request_id')
-        if (identity not in self.requests or identity in self.costs or value.get('purpose') != self.requests[identity]
+        if (identity not in self.requests or identity in self.costs or value.get('purpose') != 'player'
                 or 'request_role' in value or 'reported_cost_usd' not in value):
             raise ControlError('Host cost record lacks its matching request or purpose')
         reported = value['reported_cost_usd']
@@ -386,11 +386,9 @@ class HostEvents:
             if not self.started and kind != 'host-start' and not (kind == 'settled' and value.get('ok') is False):
                 raise ControlError('Host event lacks current origin')
             if kind=='host-start':
-                if (self.started or type(value.get('telemetry_version')) is not int or value['telemetry_version']!=15
-                        or value.get('schema')!=HOST_SCHEMA or 'reflection' not in value):raise ControlError('Unsupported/repeated current host trace')
+                if (self.started or type(value.get('telemetry_version')) is not int or value['telemetry_version']!=16
+                        or value.get('schema')!=HOST_SCHEMA or 'reflection' in value):raise ControlError('Unsupported/repeated current host trace')
                 self.started=True
-            elif kind=='player-agenda':
-                raise ControlError('Obsolete player-agenda event')
             elif kind in ('tool-start','tool-result'):
                 key=tuple(value.get(field) for field in ('request_id','tool_call_id','tool'))
                 if (not all(isinstance(part,str) and part for part in key) or key[0] not in self.requests
@@ -410,16 +408,15 @@ class HostEvents:
             elif kind=='request-start':
                 identity=value.get('request_id')
                 purpose=value.get('purpose')
-                if (identity != f'request-{len(self.requests)+1}' or purpose not in ('player', 'reflection')
+                if (identity != f'request-{len(self.requests)+1}' or purpose != 'player'
                         or 'request_role' in value):
                     raise ControlError('Host request lacks current origin or purpose')
-                self.requests[identity]=purpose
+                self.requests.add(identity)
             elif kind=='response-complete':
                 self._count(value)
-                if value['purpose'] == 'player':
-                    self.successful_response |= value.get('stop_reason') in ('stop', 'toolUse', 'length')
-                    try:self.last_response_wall=datetime.fromisoformat(value['wall_time']).timestamp()
-                    except (KeyError,ValueError,TypeError):pass
+                self.successful_response |= value.get('stop_reason') in ('stop', 'toolUse', 'length')
+                try:self.last_response_wall=datetime.fromisoformat(value['wall_time']).timestamp()
+                except (KeyError,ValueError,TypeError):pass
                 if value.get('usage_available') is True:
                     usage=value.get('usage')
                     rates=usage.get('cost',{}) if isinstance(usage,dict) else None
@@ -442,8 +439,8 @@ class HostEvents:
     def finish(self) -> dict:
         while self.read():pass
         observed=self.observations()
-        counts=dict(requests=len(self.requests),player_requests=sum(p == 'player' for p in self.requests.values()))
-        valid=(not self.buffer and self.settled is not None and self.requests.keys()==self.costs.keys()
+        counts=dict(requests=len(self.requests),player_requests=len(self.requests))
+        valid=(not self.buffer and self.settled is not None and self.requests==self.costs.keys()
                and (self.started or self.settled.get('ok') is False)
                and all(type(self.settled.get(name)) is int and self.settled[name]==count for name,count in counts.items())
                and self._host_agrees())
@@ -563,7 +560,7 @@ def _notes_for_actor(lineage: Lineage, profile: dict, *, standalone=False) -> tu
 def _selected_board(directory, profile, actor_id, events, board_bytes, tip):
     """Walk this actor's announced commits once and check its settlement pointer."""
     initial = strict_loads(board_bytes)
-    ordinal = initial['version']
+    ordinal = initial['revision']
     for event in events.commits:
         ordinal += 1
         if event.get('actor_id') != actor_id or event.get('ordinal') != ordinal:
@@ -651,11 +648,6 @@ def run_hosts(directory: Path, profile: dict, route: dict, application, capabili
                     write_new(actor_file, dict(schema='player-adapter/2', base_url=f"http://127.0.0.1:{profile['port']}",
                                                session=session, **actor))
                     actor_route = dict(route, broker_url=capabilities['player'])
-                    actor_route.pop('reflection_broker_url', None)
-                    if requested is not None:
-                        actor_route['reflection'] = None
-                    elif actor_route['reflection'] is not None:
-                        actor_route['reflection_broker_url'] = capabilities['reflection']
                     write_new(target / 'route.json', actor_route)
                     write_new(target / 'mcp.json', configuration(str(actor_file)))
                     write_new(target / 'context.txt', (directory / 'context.txt').read_text(), text=True)

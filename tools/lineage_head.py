@@ -24,18 +24,18 @@ from harness.watch_terminal import (
 )
 from tools import campaign_resume as boundary
 
-LINEAGE_HEAD_SCHEMA = 'lineage-head/2'
-LINEAGE_CONFIG_SCHEMA = 'lineage-config/1'
+LINEAGE_HEAD_SCHEMA = 'lineage-head/3'
+LINEAGE_CONFIG_SCHEMA = 'lineage-config/2'
 SUPERVISOR_LIVE_LOCK = 'supervisor-live.lock'
 NOTES_HEAD_SCHEMA = OPERATIONAL_NOTES_HEAD_SCHEMA
 _CONFIG_FIELDS = {
-    'schema', 'lineage_key', 'world', 'live_knowledge_updates', 'reflection', 'curator',
+    'schema', 'lineage_key', 'world', 'live_knowledge_updates', 'curator',
     'persistence', 'storage', 'recovery', 'finish_up',
 }
 _HEAD_FIELDS = {'schema', 'lineage_key', 'config_sha256', 'checkpoint_sha256', 'checkpoint', 'claim'}
 _CHECKPOINT_FIELDS = {
     'session', 'parent_checkpoint_sha256', 'closeout_sha256', 'save_manifest_sha256',
-    'board_commit', 'knowledge_commit', 'notes_tip', 'source_catalog_tip',
+    'board_tip', 'knowledge_commit', 'notes_tip', 'source_catalog_tip',
 }
 _CLAIM_FIELDS = {'claim_id', 'session', 'manifest_sha256', 'state', 'started_wall', 'reason'}
 
@@ -70,8 +70,8 @@ def validate_lineage_config(value: object) -> dict:
         raise ValueError('Lineage world must be a nonempty label')
     if type(value['live_knowledge_updates']) is not bool:
         raise ValueError('live_knowledge_updates must be Boolean')
-    for field in ('reflection', 'curator', 'persistence', 'recovery'):
-        optional = field in ('reflection', 'curator')
+    for field in ('curator', 'persistence', 'recovery'):
+        optional = field == 'curator'
         if not isinstance(value[field], dict) and not (optional and value[field] is None):
             raise ValueError(f'Invalid lineage {field} settings')
     validate_storage_policy(value['storage'])
@@ -101,9 +101,10 @@ def validate_head(value: object) -> dict:
         for field in ('closeout_sha256', 'save_manifest_sha256'):
             if not is_hex64(checkpoint[field]):
                 raise ValueError(f'Invalid checkpoint {field}')
-        for field in _CHECKPOINT_FIELDS - {'session', 'closeout_sha256', 'save_manifest_sha256'}:
+        for field in _CHECKPOINT_FIELDS - {'session', 'closeout_sha256', 'save_manifest_sha256', 'board_tip'}:
             if checkpoint[field] is not None and not is_hex64(checkpoint[field]):
                 raise ValueError(f'Invalid checkpoint {field}')
+        boundary.validate_board_tip(checkpoint['board_tip'])
         if value['checkpoint_sha256'] != _sha256(checkpoint):
             raise ValueError('Checkpoint digest does not match the checkpoint')
 
@@ -390,7 +391,7 @@ class Lineage:
             self._write_head(dict(head, claim=None))
             return {'action': outcome}
 
-    def advance_on_closeout(self, run_dir, *, closeout_sha256, save_manifest_sha256, board_commit=None,
+    def advance_on_closeout(self, run_dir, *, closeout_sha256, save_manifest_sha256, board_tip=None,
                             knowledge_commit=None, source_catalog_tip=None) -> dict:
         run_dir = self._run_directory(run_dir)
         with self.locked():
@@ -404,7 +405,7 @@ class Lineage:
             checkpoint = dict(
                 session=claim['session'], parent_checkpoint_sha256=head['checkpoint_sha256'],
                 closeout_sha256=closeout_sha256, save_manifest_sha256=save_manifest_sha256,
-                board_commit=board_commit, knowledge_commit=knowledge_commit, source_catalog_tip=source_catalog_tip,
+                board_tip=board_tip, knowledge_commit=knowledge_commit, source_catalog_tip=source_catalog_tip,
                 notes_tip=notes['notes_sha256'] if notes is not None else parent['notes_tip'] if parent else None,
             )
             return self._write_head(dict(head, checkpoint=checkpoint, checkpoint_sha256=_sha256(checkpoint), claim=None))

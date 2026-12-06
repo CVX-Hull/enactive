@@ -61,7 +61,7 @@ def local_file(value: str, *, root: Path | None = None) -> Path:
 
 
 def host_argv(host) -> list[str]:
-    """Validate the closed `player-host/15` adapter selection and return its argv."""
+    """Validate the closed `player-host/16` adapter selection and return its argv."""
     closed(host,{'argv'})
     argv=host['argv']
     if (type(argv) is not list or not 1<=len(argv)<=8
@@ -275,8 +275,8 @@ def _preflight(directory: Path, *, root: Path | None = None) -> tuple[dict, dict
     route=read_json(directory/'route.json',1048576)
     if type(route) is not dict or route.get('schema')!=HOST_SCHEMA:
         raise ControlError('Unsupported player host route; old routes are inert history')
-    if route.get('reflection') != config['reflection']:
-        raise ControlError('Route reflection must match frozen lineage reflection')
+    if {'reflection', 'reflection_broker_url'} & route.keys():
+        raise ControlError('Unsupported reflection field in current player host route')
     template=read_json(directory/'mcp-template.json',1048576)
     if template!=configuration('@ACTOR_CONFIG@'):raise ControlError('Only the current explicit actor MCP profile is supported')
     target=read_json(directory/'target.json',1048576)

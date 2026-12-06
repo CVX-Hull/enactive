@@ -29,7 +29,7 @@ def package(root: Path, name: str = 'lh9a1', *, receipt: bool = True, outcome: s
     """A finished package: its manifest, the supervisor's terminal and the receipt it binds."""
     directory = root / name
     directory.mkdir(parents=True)
-    manifest = json.dumps(dict(schema='campaign-run/17', context={}, session=session, source_commit=COMMIT,
+    manifest = json.dumps(dict(schema='campaign-run/18', context={}, session=session, source_commit=COMMIT,
         labels=dict(world='cdda-main', lineage='L9'), experiment_overlay=experiment_overlay,
         lineage=dict(key='k' * 8, config_sha256='d' * 64, parent_checkpoint_sha256=None, claim_id=CLAIM))).encode()
     (directory / 'manifest.json').write_bytes(manifest)
@@ -37,7 +37,7 @@ def package(root: Path, name: str = 'lh9a1', *, receipt: bool = True, outcome: s
     sha = None
     if receipt:
         receipt_outcome = 'incomplete' if outcome == 'failed_pre_actor' else 'player_cannot_continue_unassessed'
-        body = json.dumps(dict(schema='campaign-receipt/10', session=session, manifest_sha256=digest,
+        body = json.dumps(dict(schema='campaign-receipt/11', session=session, manifest_sha256=digest,
             started_at=STARTED, ended_at=ENDED, outcome=receipt_outcome, spend=spend)).encode()
         (directory / 'receipt.json').write_bytes(body)
         sha = hashlib.sha256(body).hexdigest()
@@ -159,7 +159,7 @@ def test_record_derives_a_row_and_refuses_repeats_and_unverified_packages(tmp_pa
     assert main(['--ledger', str(ledger), 'record', str(unfinished / 'lh9a2'), '--study', '999']) == 1
     assert 'a verified terminal and its receipt are required' in capsys.readouterr().err
     tampered = package(tmp_path / 'tampered', 'lh9a3', session='d' * 32)
-    (tampered / 'receipt.json').write_text(json.dumps(dict(schema='campaign-receipt/10', session='d' * 32)))
+    (tampered / 'receipt.json').write_text(json.dumps(dict(schema='campaign-receipt/11', session='d' * 32)))
     assert main(['--ledger', str(ledger), 'record', str(tampered), '--study', '999']) == 1
     assert 'receipt_sha256' in capsys.readouterr().err
     # Closed receipt spend validation: canonical USD, strict integer counts, bool complete, no extra/missing keys.
@@ -275,7 +275,7 @@ def test_current_evaluation_records_project_overlay_labels_into_metrics_snapshot
 ):
     from harness.evaluation.core.facts import run_facts
     from harness.evaluation.core.records import RecordWriter
-    manifest = dict(schema='campaign-run/17', session=SESSION, source_commit=COMMIT,
+    manifest = dict(schema='campaign-run/18', session=SESSION, source_commit=COMMIT,
                     labels=dict(world='cdda-main', lineage='L9'), experiment_overlay=overlay,
                     files={}, lineage=dict(key='k' * 8, config_sha256='d' * 64, parent_checkpoint_sha256=None, claim_id=CLAIM))
     facts = run_facts(manifest, {}, ())

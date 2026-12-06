@@ -33,9 +33,9 @@ def prepare_actor(run: Run, actor_id: str = 'actor-1', *, operations: int = 6, f
     (directory/'working-state.json').write_text(json.dumps(dict(private='working state thread')))
     names = ('actor.json', 'route.json', 'context.txt', 'prompt.txt', 'working-state.json')
     (directory/'frozen.json').write_text(json.dumps(dict(
-        schema='player-host-inputs/7', actor_id=actor_id, session=run.session,
+        schema='player-host-inputs/8', actor_id=actor_id, session=run.session,
         files={n: hashlib.sha256((directory/n).read_bytes()).hexdigest() for n in names})))
-    events = [dict(type='host-start', schema='player-host/15', telemetry_version=15, actor_id=actor_id)]
+    events = [dict(type='host-start', schema='player-host/16', telemetry_version=16, actor_id=actor_id)]
     for number in range(1, operations + 1):
         events += [dict(type='tool-start', tool_call_id=f'c{number}', tool='computer_input', arguments=dict(actions=[])),
                    dict(type='tool-result', tool_call_id=f'c{number}', tool='computer_input', wall_time='t',
@@ -94,24 +94,25 @@ def test_the_staged_directory_never_holds_custody_private_state_or_the_actors_se
     assert b'working state thread' not in data
 
 
-def test_private_agenda_and_working_state_events_are_scrubbed_from_the_staged_host_log(live):
+def test_private_plan_events_are_scrubbed_from_the_staged_host_log(live):
     run, model, tmp_path = live
-    secret = 'private-agenda-thread'
+    secret = 'private-plan-situation'
     path = run.directory/'actors'/'actor-1'/'host.jsonl'
     header, _, rest = path.read_text().partition('\n')
     with path.open('w') as stream:
         stream.write(header + '\n')
         stream.writelines(json.dumps(e) + '\n' for e in [
-            dict(type='tool-start', tool='player_agenda', tool_call_id='agenda-edit', arguments={'text': secret}),
-            dict(type='tool-result', tool_call_id='agenda-edit', result={'structuredContent': {'id': secret}}),
-            dict(type='player-agenda', threads=[secret]),
+            dict(type='tool-start', tool='update_plan', tool_call_id='plan-edit', arguments={'text': secret}),
+            dict(type='tool-result', tool_call_id='plan-edit', result={'structuredContent': {'id': secret}}),
+            dict(type='working-state-commit', state={'situation': secret}),
+            dict(type='tail-notice', kinds=['pre-cut-watermark'], text=secret),
             dict(type='knowledge-delivery', kind='briefing', version='v1',
-                 text='BEGIN FALLIBLE KNOWLEDGE\n' + json.dumps({'leads': [], 'agenda': {'threads': [secret]}})
+                 text='BEGIN FALLIBLE KNOWLEDGE\n' + json.dumps({'leads': [], 'working_state': {'situation': secret}})
                       + '\nEND FALLIBLE KNOWLEDGE')])
         stream.write(rest)
     staged = stage(run, model, tmp_path, 1, 6)
     log = (staged.directory/'actors'/'actor-1'/'host.jsonl').read_text()
-    assert 'op-6' in log and all(v not in log for v in (secret, 'agenda-edit', 'player_agenda', 'player-agenda'))
+    assert 'op-6' in log and all(v not in log for v in (secret, 'plan-edit', 'update_plan', 'working-state-commit', 'tail-notice'))
     assert 'knowledge-delivery' in log
 
 

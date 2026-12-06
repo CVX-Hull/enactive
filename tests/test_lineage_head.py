@@ -26,7 +26,7 @@ NOTES = dict(session_id=SESSION, claim_id=CLAIM, parent_checkpoint_sha256=None, 
 
 def config(key):
     return dict(schema=heads.LINEAGE_CONFIG_SCHEMA, lineage_key=key, world='world',
-                live_knowledge_updates=False, reflection=None, curator=None, persistence={},
+                live_knowledge_updates=False, curator=None, persistence={},
                 storage=dict(DEFAULT_STORAGE_POLICY), recovery={}, finish_up={'grace_seconds': 60})
 
 
@@ -61,7 +61,7 @@ def test_genesis_freezes_config_and_rejects_changed_bytes(lineage_run):
     lineage, _ = lineage_run
     settings = config(lineage.key)
     digest = lineage.write_config(settings)
-    assert lineage.read()[0] == dict(schema='lineage-head/2', lineage_key=lineage.key,
+    assert lineage.read()[0] == dict(schema='lineage-head/3', lineage_key=lineage.key,
                                      config_sha256=digest, checkpoint_sha256=None, checkpoint=None, claim=None)
     assert lineage.read_config() == settings
     for change in (dict(labels={}), dict(contracts={}), dict(finish_up={'grace_seconds': True})):
@@ -230,7 +230,7 @@ def test_advance_requires_verified_terminal_and_captures_notes(lineage_run, outc
     head = lineage.advance_on_closeout(run, **CLOSEOUT)
     checkpoint = head['checkpoint']
     assert checkpoint == dict(session=SESSION, parent_checkpoint_sha256=None, **CLOSEOUT,
-                              board_commit=None, knowledge_commit=None, source_catalog_tip=None,
+                              board_tip=None, knowledge_commit=None, source_catalog_tip=None,
                               notes_tip=NOTES['new_notes_sha256'])
     assert head['checkpoint_sha256'] == hashlib.sha256(canonical(checkpoint, sort_keys=True).encode()).hexdigest()
     assert head['claim'] is None
@@ -338,3 +338,16 @@ def test_notes_cas_race_has_one_winner(lineage_run):
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(attempt, ('5' * 64, '6' * 64)))
     assert [result for result in results if result is not None] == [lineage.read_notes_head()]
+
+
+def test_current_lineage_refuses_old_versions_and_reflection_settings(lineage_run):
+    lineage, _ = lineage_run
+    current = config(lineage.key)
+    with pytest.raises(ValueError, match='lineage-config/2'):
+        heads.validate_lineage_config(dict(current, schema='lineage-config/1'))
+    with pytest.raises(ValueError, match='closed lineage fields'):
+        heads.validate_lineage_config(dict(current, reflection=None))
+
+    head, _ = lineage.read()
+    with pytest.raises(ValueError, match='lineage-head/3'):
+        heads.validate_head(dict(head, schema='lineage-head/2'))

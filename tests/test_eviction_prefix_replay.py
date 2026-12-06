@@ -49,7 +49,7 @@ def parts_for(letters, omitted='', cut=False):
 
 
 def fixture_route(sealed=False):
-    return dict(schema='player-host/14' if sealed else 'player-host/15', max_context_images=3, context_image_block=2,
+    return dict(schema='player-host/14' if sealed else 'player-host/16', max_context_images=3, context_image_block=2,
                 context_cut=dict(high_mark=6000, low_mark=2000, min_free=1),
                 model=dict(contextWindow=10000, maxTokens=1000,
                            cost=dict(input=1, cacheRead=0.05, cacheWrite=1.25, output=5)))
@@ -92,7 +92,7 @@ def write_run(run, *, sealed=False, number=1, start=BASE):
         emit('response-complete', request_id=request_id, purpose=purpose, usage_available=True, usage=tokens,
              reported_cost_usd=str(cost), spent_usd=str(spent), **({'counted_cost_usd': str(cost)} if sealed else {}))
 
-    emit('host-start', telemetry_version=14 if sealed else 15, actor_id=actor, session=SESSION, **{key: route[key] for key in (
+    emit('host-start', telemetry_version=14 if sealed else 16, actor_id=actor, session=SESSION, **{key: route[key] for key in (
         'schema', 'max_context_images', 'context_image_block', 'context_cut')})
     for number, (letters, omitted) in enumerate([
         ('a', ''), ('ab', ''), ('abc', ''), ('abcd', 'ab'), ('abcde', 'ab'), ('abcdef', 'abcd'),
@@ -101,7 +101,7 @@ def write_run(run, *, sealed=False, number=1, start=BASE):
         request_id = f'request-{number}'
         logical = 'request-7' if number == 8 else request_id
         cut = number >= 7
-        if number == 6:
+        if sealed and number == 6:
             emit('request-start', request_id='reflection-1', purpose='reflection')
             response('reflection-1', 'reflection', usage(300))
             emit('working-state-commit', cause='reflection', request_id=request_id)
@@ -165,7 +165,7 @@ def test_exact_manifest_diff_and_eviction_coincidence(tmp_path):
     report = read_runs([tmp_path], details=True)['runs'][0]
     requests = report['actor_breakdown']['actor-1']['requests']
     assert len(requests) == 8
-    opening, _, warm, eviction, append, reflection, cut, retry = requests
+    opening, _, warm, eviction, append, later_eviction, cut, retry = requests
     assert opening['first_change'] is None
     assert warm['reused_prefix_parts'] == warm['previous_part_count']
     assert eviction['event'] == 'image-eviction'
@@ -178,14 +178,12 @@ def test_exact_manifest_diff_and_eviction_coincidence(tmp_path):
     assert eviction['warm_reference_request_id'] == 'request-3'
     assert eviction['excess_fresh_tokens_vs_warm'] == 19_000
     assert append['first_change'] is None
-    assert reflection['event'] == 'image-eviction+reflection'
-    assert reflection['reflection_activity'] == ['reflection-1']
-    assert reflection['reflection_commits'] == ['request-6']
+    assert later_eviction['event'] == 'image-eviction'
     assert cut['event'] == 'image-eviction+cut'
     assert cut['first_change']['index'] == 1
     assert cut['evicted_images'] == 1
     assert retry['retry'] and retry['first_change'] is None and retry['cut'] is None
-    assert report['spend']['player_plus_reflection'] == Decimal('0.29')
+    assert report['spend']['reported_spend_usd'] == Decimal('0.24')
 
 
 def test_charge_uses_the_recorded_endpoint_and_warm_reference():
@@ -362,7 +360,7 @@ def test_a_current_and_a_sealed_run_are_never_replayed_together_or_with_the_othe
     with pytest.raises(ValueError, match='host-start and route disagree on schema'):
         read_runs([sealed], False)
     (current / 'route.json').write_text(json.dumps(fixture_route(sealed=True)))
-    with pytest.raises(ValueError, match='expected player-host/15|unsupported host trace version|disagree'):
+    with pytest.raises(ValueError, match='expected player-host/16|unsupported host trace version|disagree'):
         read_runs([current], False)
     # the command takes the schedule from a file and reports a refusal as an error
     (current / 'route.json').write_text(json.dumps(fixture_route()))
@@ -371,3 +369,103 @@ def test_a_current_and_a_sealed_run_are_never_replayed_together_or_with_the_othe
     with pytest.raises(SystemExit):
         main([str(current), '--schedule', str(path)])
     assert 'sealed historical schedule' in capsys.readouterr().err
+
+
+def test_wave6_1156_opening_and_applied_cut_briefings_match_provider_manifest(tmp_path):
+    """Reconstruct text with the sealed producer's renderer and the original public host inputs."""
+    from pathlib import Path
+    import subprocess
+
+    from harness.evaluation.core.context import replay_manifests
+    from harness.historical import iter_historical_host, run_archive_entry
+    from tools.evidence import default_store
+
+    run = default_store() / 'wave6-validation-1156-admission-01' / 'run'
+    if not run.is_dir():
+        pytest.skip('requires local sealed #1156 evidence')
+    directory = run / 'actors' / '001'
+    entry = run_archive_entry(run)
+    assert entry.combination.versions['host'] == 'player-host/14'
+    events = tuple(iter_historical_host(directory / 'host.jsonl', directory.name, entry))
+    manifests = replay_manifests(events)
+    cuts = [event.fields for event in events if event.type == 'context-cut' and event.fields['outcome'] == 'cut']
+    assert len(cuts) == 4
+
+    root = Path(__file__).resolve().parents[1]
+    source = json.loads((run / 'manifest.json').read_bytes())['source_commit']
+    for name in ('tools/player_host/knowledge.mjs', 'tools/player_host/working-state.mjs',
+                 'schemas/player-working-state.schema.json'):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(subprocess.check_output(['git', 'show', f'{source}:{name}'], cwd=root))
+
+    # The archived renderer is used as a pure function. Its host, MCP and provider code are never loaded.
+    script = """
+import {readFileSync as read} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {join} from 'node:path';
+import {cutKnowledge, openingBriefing, validateKnowledge} from './tools/player_host/knowledge.mjs';
+import {boardEvidence, parseWorkingState} from './tools/player_host/working-state.mjs';
+
+const directory = process.argv[1];
+const file = name => read(join(directory, name));
+const data = name => JSON.parse(file(name));
+const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+const prompt = file('prompt.txt').toString();
+const identify = briefing => {
+  const text = prompt + '\\n\\n' + briefing.text;
+  return {bytes:Buffer.byteLength(text), sha256:sha(text)};
+};
+const toolRecord = result => result.structuredContent
+  ?? JSON.parse(result.content?.find(part => part.type === 'text')?.text ?? 'null');
+const remember = (set, value, limit) => {
+  set.delete(value);
+  set.add(value);
+  if (set.size > limit) set.delete(set.values().next().value);
+};
+const sources = new Set(), recentIntents = new Set(), recentReadIds = new Set(), calls = new Map();
+let boundary = validateKnowledge(data('delivered-knowledge.json'));
+const opening = parseWorkingState(file('working-state.json'));
+const digests = {'request-1':identify(openingBriefing(boundary, {workingState:opening, evidence:boardEvidence(boundary)}))};
+for (const event of file('host.jsonl').toString().trim().split('\\n').map(line => JSON.parse(line))) {
+  const {type, tool_call_id, tool, result, arguments:args} = event;
+  if (type === 'tool-start') calls.set(tool_call_id, args);
+  if (type === 'tool-result' && result.isError !== true && tool !== 'player_handoff') {
+    let record;
+    try { record = toolRecord(result); } catch { record = null; }
+    const start = calls.get(tool_call_id);
+    if (['computer_input', 'computer_observe', 'computer_result'].includes(tool)
+        && record?.schema === 'player-computer-operation/1' && record.status === 'completed' && record.source?.source_id) {
+      sources.add(record.source.source_id);
+    }
+    if (tool === 'player_source' && record?.schema === 'player-source-read/2' && record.status === 'available') {
+      sources.add(record.source_id);
+    }
+    if (['refused', 'rejected'].includes(record?.status) || result.history) continue;
+    if (start?.intent?.trim()) remember(recentIntents, start.intent, 5);
+    if (record?.schema === 'player-knowledge/5' && record.resolution !== 'history') {
+      const rows = tool === 'player_knowledge_read' ? record.records : record.hits;
+      for (const row of rows?.slice(0, tool === 'player_knowledge_read' ? 8 : 3).reverse() ?? []) {
+        remember(recentReadIds, row.id, 8);
+      }
+    }
+  }
+  if (type === 'context-cut' && event.outcome === 'cut') {
+    const knowledge = validateKnowledge(data('knowledge/' + event.knowledge_version + '.json'));
+    const workingState = parseWorkingState(file('working-state-commits/v' + event.working_state_version + '.json'));
+    const {briefing} = cutKnowledge(boundary, knowledge, {workingState,
+      recentIntents:[...recentIntents], recentReadIds:[...recentReadIds], evidence:boardEvidence(knowledge, sources)});
+    digests[event.request_id] = identify(briefing);
+    boundary = knowledge;
+  }
+}
+console.log(JSON.stringify(digests));
+"""
+    reconstructed = json.loads(subprocess.check_output(
+        ['node', '--input-type=module', '-e', script, str(directory)], cwd=tmp_path))
+    expected = {}
+    for request in ('request-1', *(cut['request_id'] for cut in cuts)):
+        part = manifests[request]['parts'][1]
+        assert (part['role'], part['kind']) == ('user', 'text')
+        expected[request] = {field: part[field] for field in ('bytes', 'sha256')}
+    assert reconstructed == expected

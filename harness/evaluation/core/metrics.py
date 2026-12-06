@@ -179,7 +179,7 @@ def compute_metrics(timeline: Timeline, operations: Sequence[Operation], events:
     long_events = [e for e in events if e.kind == 'long_activity']
     rows.append(_row('pace.long_activities', dict(count=len(long_events),
         total_game_seconds=sum(e.payload['seconds'] for e in long_events)), len(long_events), None))
-    # The numerator includes every priced attempt, including reflection. Game decisions supply the denominator.
+    # The numerator includes every priced attempt. Game decisions supply the denominator.
     priced = [r for r in facts.requests if r.dollars is not None]
     dollars = sum(r.dollars for r in priced)
     if not facts.present:

@@ -230,7 +230,7 @@ def test_active_sleep_publishes_to_the_notes_head_without_touching_the_claimed_c
     summary = worker.consolidate(segment, candidate=notes_proposal(candidate))
     assert summary['schema'] == 'sleep-consolidation/2'
     assert (summary['disposition'], summary['reason']) == ('published', None)
-    assert fx.head_bytes() == before  # lineage-head/2 is not mutated
+    assert fx.head_bytes() == before  # lineage-head/3 is not mutated
     pointer = fx.lineage.read_notes_head()
     assert pointer['notes_cursor'] == segment.op_seq_range[1] == 11
     assert pointer['notes_sha256'] == summary['notes_sha256'] == hashlib.sha256(notes.encoded(candidate)).hexdigest()
@@ -888,7 +888,7 @@ def test_default_frozen_inputs_exist_and_the_pin_binds_the_claim():
 
 def write_production_trace(fixture, *, intent='Check the visible latch.', extra=None):
     directory = fixture.run.directory/'actors'/'actor-1'
-    rows = [dict(type='host-start', schema='player-host/15', telemetry_version=15,
+    rows = [dict(type='host-start', schema='player-host/16', telemetry_version=16,
                  actor_id='actor-1', session=fixture.session)]
     for op_seq in range(1, fixture.run.count + 1):
         request = f'request-{op_seq}'
@@ -1124,7 +1124,7 @@ def test_wake_advances_past_recollection_only_for_an_already_claimed_operation(t
 
     try:
         write_trace(trace, [
-            dict(type='host-start', schema='player-host/15', telemetry_version=15, actor_id='actor-1',
+            dict(type='host-start', schema='player-host/16', telemetry_version=16, actor_id='actor-1',
                  session=fixture.session),
             start(1), response('r1', usage()), result(1, 'op-1', 'computer_observe'), start(2),
         ])

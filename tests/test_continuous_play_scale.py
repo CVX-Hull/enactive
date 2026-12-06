@@ -675,7 +675,7 @@ def test_scale_terminal_rename_and_a_losing_pause_keep_one_bounded_disposition(t
 
     run, profile = package(tmp_path)
     digest = file_sha256(run / 'manifest.json')
-    receipt = dict(schema='campaign-receipt/10', session=SESSION, manifest_sha256=digest,
+    receipt = dict(schema='campaign-receipt/11', session=SESSION, manifest_sha256=digest,
         started_at=WALL0, ended_at=synthetic_wall(OPERATIONS), outcome='orderly_stop',
         custody=dict(deciding_hosts_quiescent=True), pause=False,
         driver_ref=dict(ref='driver.json', sha256='a' * 64, actor_count=ACTORS),
@@ -754,7 +754,7 @@ def test_rolling_sleep_claims_sixty_four_disjoint_closed_segments_below_settled_
     assert sum(segment.wake_tokens for segment in segments[-1:]) == (attempts[-1][1]) * 500  # incremental, not rescanned
     early, late = statistics.median(seconds[:8]), statistics.median(seconds[-8:-1])
     assert late <= 3 * early + 0.05  # a segment costs its own pages, never the history before it
-    assert lineage.read()[0] == before  # lineage-head/2 never changed: Sleep only moved notes-head.json
+    assert lineage.read()[0] == before  # lineage-head/3 never changed: Sleep only moved notes-head.json
     pointer = lineage.read_notes_head()
     assert pointer['notes_cursor'] == ranges[32][1] and (pointer['session_id'], pointer['claim_id']) == (SESSION, 'b' * 32)
     METRICS.update(sleep_segments=len(segments), sleep_segment_early_ms=round(early * 1000, 2),

@@ -10,7 +10,7 @@ from harness.evaluation.core.sources import read_json_file
 #: Admitted historical telemetry versions where `briefing` and `reminder` `knowledge-delivery` events predated `outcome`.
 HISTORICAL_DELIVERY_TELEMETRY = frozenset((5, 8, 9, 11))
 BOARD_ARCHIVE_MANIFEST_SCHEMA = 'campaign-run/15'
-BOARD_MANIFEST_SCHEMAS = ('campaign-run/16', BOARD_ARCHIVE_MANIFEST_SCHEMA)
+BOARD_MANIFEST_SCHEMAS = (BOARD_ARCHIVE_MANIFEST_SCHEMA,)
 AGENDA_MANIFEST_SCHEMA = 'campaign-run/14'
 #: These package versions use player-journal/1 and player-handoff-context/2.
 JOURNAL_MANIFEST_SCHEMAS = (*BOARD_MANIFEST_SCHEMAS, AGENDA_MANIFEST_SCHEMA, 'campaign-run/13', 'campaign-run/12', 'campaign-run/10')

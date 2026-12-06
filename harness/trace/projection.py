@@ -61,11 +61,10 @@ from . import journal_reader
 from .manifest import ProjectionError, SCHEMA
 from .stores import STAGED_SCHEMA, STAGED_USER_VERSION, STORE_SCHEMA, STORE_USER_VERSION, SealedStoreError, sealed
 
-LIVE_HOST = (PLAYER_HOST, 15)
+LIVE_HOST = (PLAYER_HOST, 16)
 HISTORY_MODES = ('history_id', 'history_key', 'history_topic')
-PRIVATE_TOOLS = ('player_agenda', 'working_state_reflection')
-PRIVATE_EVENTS = ('player-agenda', 'working-state-commit', 'working-state-reflection',
-                  'working-state-reflection-diagnostic', 'tail-notice')
+PRIVATE_TOOLS = ('update_plan',)
+PRIVATE_EVENTS = ('working-state-commit', 'tail-notice')
 
 PACKAGE_LABELS = ('world', 'lineage')
 PUBLIC_ACTOR_FILES = (('prompt.txt', 'received.txt'), ('context.txt', 'guide.txt'), ('player-final.txt', 'final.txt'))
@@ -96,7 +95,7 @@ TOOL_ARGUMENTS = {
 }
 RESULT_FIELDS = ('schema', 'operation_id', 'kind', 'status', 'reason', 'id', 'error', 'submission')
 NEVER = ('actor.json', 'route.json', 'mcp.json', 'mcp-template.json', 'host-process.json', 'frozen.json',
-         'agenda.json', 'agenda-final.json', 'working-state.json', 'working-state-final.json',
+         'working-state.json', 'working-state-final.json',
          'working-state-provenance.json', 'working-state-commits', 'source-index.json',
          'driver-receipt.json', 'host-stderr.log', 'host.jsonl (raw)', 'custodian-*', 'native-*', 'viewer-*',
          'watch-*', 'operational-notes.json', 'operational-notes-*', 'notes-head.json', 'receipt.json', 'started.json', 'ready.json', 'target.json', 'orderly-stop.json',
@@ -466,10 +465,10 @@ def _steps(session: Path, session_id: str) -> tuple[dict[str, list[dict]], dict[
     return per_actor, sources
 
 
-def _private_event(event: dict, private_calls: set[tuple[object, object]], reflections: set[str]) -> bool:
-    """Drop private lifecycle events and all traffic for a reflection attempt."""
+def _private_event(event: dict, private_calls: set[tuple[object, object]]) -> bool:
+    """Drop plan updates, their results, and private plan telemetry."""
     kind = event.get('type')
-    if kind in PRIVATE_EVENTS or event.get('purpose') == 'reflection' or event.get('request_id') in reflections:
+    if kind in PRIVATE_EVENTS:
         return True
     if kind in ('tool-start', 'tool-result', 'tool-refused'):
         call = (event.get('request_id'), event.get('tool_call_id'))
@@ -481,12 +480,12 @@ def _private_event(event: dict, private_calls: set[tuple[object, object]], refle
     return False
 
 
-def _tools(host: Path, expected=LIVE_HOST, arguments=_arguments) -> list[dict]:
+def _tools(host: Path, expected=LIVE_HOST, arguments=_arguments, *, omit_event=None) -> list[dict]:
     if not host.is_file():
         return []
     if host.is_symlink():
         raise ProjectionError(f'{host}: symbolic link in sealed evidence')
-    starts, calls, private_calls, reflections = {}, [], set(), set()
+    starts, calls, private_calls = {}, [], set()
     header_read = False
     for number, line in enumerate(host.read_text().splitlines(), 1):
         if not line.strip():
@@ -504,10 +503,9 @@ def _tools(host: Path, expected=LIVE_HOST, arguments=_arguments) -> list[dict]:
             if type(found[1]) is not int or found != expected:
                 raise ProjectionError(f'{host}:{number}: unsupported host trace version {found!r}; expected {expected!r}')
             header_read = True
-        if (event.get('type') == 'request-start' and event.get('purpose') == 'reflection'
-                and isinstance(event.get('request_id'), str)):
-            reflections.add(event['request_id'])
-        if _private_event(event, private_calls, reflections):
+        if omit_event is not None and omit_event(event):
+            continue
+        if _private_event(event, private_calls):
             continue
         kind = event.get('type')
         if kind == 'tool-start':
@@ -555,7 +553,7 @@ def _project_into(sessions: list[Path], out: Path, journal: Path | None, *, priv
         except _LabelEvidenceError:
             package = None
         schema = package.get('schema') if isinstance(package, dict) else None
-        fields, context_required, host, arguments, handoff_fields = package_contract(session, session_id, package)
+        fields, context_required, host, arguments, handoff_fields, omit_event = package_contract(session, session_id, package)
         per_actor, sources = read_steps(session, session_id)
         actors = []
         try:
@@ -604,7 +602,7 @@ def _project_into(sessions: list[Path], out: Path, journal: Path | None, *, priv
                                                            'frame_source', 'unverified_frame') if k in s}
                                                 for s in steps))
             record_file(target/'steps.jsonl')
-            tools = _tools(directory/'host.jsonl', host, arguments)
+            tools = _tools(directory/'host.jsonl', host, arguments, omit_event=omit_event)
             for call in tools:
                 call['arguments'] = redact_notes(call['arguments'], pattern, replacement)
             _write_jsonl(target/'tools.jsonl', tools)
@@ -670,7 +668,7 @@ def _live_package_contract(session, session_id, package):
     schema = package.get('schema') if isinstance(package, dict) else None
     if schema is not None and schema != LIVE_PACKAGE_SCHEMA:
         raise ProjectionError(f'{session / "manifest.json"}: unsupported {schema}; expected {LIVE_PACKAGE_SCHEMA}')
-    return PACKAGE_LABELS, True, LIVE_HOST, _arguments, HANDOFF_FIELDS
+    return PACKAGE_LABELS, True, LIVE_HOST, _arguments, HANDOFF_FIELDS, None
 
 
 def project(sessions: list[Path], out: Path, *, journal: Path | None = None) -> dict:
