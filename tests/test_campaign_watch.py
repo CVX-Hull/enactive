@@ -376,3 +376,26 @@ def test_gateway_refuses_a_hash_bound_archive_manifest(tmp_path):
         manifest_sha256=sha256(manifest.read_bytes()).hexdigest(), viewer_port=5000))
     with pytest.raises(ValueError, match='current exclusively reserved supervision'):
         watch.gateway(tmp_path, SESSION, COMMIT, 1, lambda _: None, viewer_port=5000)
+
+
+def _ledger_status(*holds):
+    return dict(holds=[dict(session=SESSION, lane=lane, state=state, settled_usd=usd) for lane, state, usd in holds])
+
+
+def test_spend_reconciliation_flags_a_driver_that_reports_nothing_beside_settled_provider_charges():
+    from tools.campaign_supervision import reconcile_session_spend
+    status = _ledger_status(('player', 'settled', '0.000038'), ('reflection', 'settled', '0.01'), ('curator', 'settled', '5'))
+    result = reconcile_session_spend(status, SESSION, dict(spend=dict(reported_usd='0')))
+    assert result['diverged'] and result['broker_actual_usd'] == '0.010038' and result['driver_reported_usd'] == '0'
+    assert 'driver reported 0' in result['reason']
+
+
+def test_spend_reconciliation_passes_matching_or_estimate_only_spend():
+    from tools.campaign_supervision import reconcile_session_spend
+    status = _ledger_status(('player', 'settled', '0.004'), ('player', 'settled', '0.006'))
+    matching = reconcile_session_spend(status, SESSION, dict(spend=dict(reported_usd='0.01')))
+    assert not matching['diverged'] and matching['reason'] is None and matching['broker_actual_usd'] == '0.01'
+    estimated = _ledger_status(('player', 'missing_usage', '0.5'), ('curator', 'settled', '2'))
+    assert not reconcile_session_spend(estimated, SESSION, dict(spend=dict(reported_usd='0')))['diverged']
+    other = dict(holds=[dict(session='b' * 32, lane='player', state='settled', settled_usd='1')])
+    assert not reconcile_session_spend(other, SESSION, dict(spend=dict(reported_usd='0')))['diverged']

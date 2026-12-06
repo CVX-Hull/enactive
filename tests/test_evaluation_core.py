@@ -172,12 +172,6 @@ class Run:
             fields.setdefault('purpose', 'player')
         if not self.historical and event_type == 'knowledge-delivery':
             fields.setdefault('delivered_knowledge_schema', 'delivered-knowledge/6')
-        if not self.historical and event_type == 'response-complete':
-            from decimal import Decimal
-            from harness.money import format_usd
-            amount = ((fields.get('usage') or {}).get('cost') or {}).get('total')
-            if amount is not None:
-                fields.setdefault('reported_cost_usd', format_usd(Decimal(str(amount))))
         self.monotonic += 1
         value = dict(type=event_type, monotonic_ms=self.monotonic, **fields)
         if wall is not None:

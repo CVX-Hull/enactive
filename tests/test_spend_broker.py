@@ -337,6 +337,40 @@ def test_json_cost_and_token_accounting_are_independent(stack, usage, state, set
     assert json.loads(row['diagnostic_json']).get('missing_usage') == missing
 
 
+# The player host (Node) and the curator read provider cost by the same rule, so all three consumers run one
+# file of usage records (#555, #1206): tools/player_host/test/reported-cost.test.mjs,
+# tests/test_curator_openrouter.py and this suite.
+SHARED_COSTS = json.loads((Path(__file__).parent/'fixtures'/'provider-usage-cost.json').read_text())['cases']
+SHARED_COST_CONSUMERS = ('tools/player_host/test/reported-cost.test.mjs', 'tests/test_curator_openrouter.py',
+                         'tests/test_spend_broker.py')
+
+
+def test_every_consumer_of_the_shared_usage_cost_records_still_reads_them():
+    root = Path(__file__).parent.parent
+    for consumer in SHARED_COST_CONSUMERS:
+        assert 'provider-usage-cost.json' in (root/consumer).read_text(), consumer
+
+
+@pytest.mark.parametrize('case', SHARED_COSTS, ids=[case['name'] for case in SHARED_COSTS])
+def test_the_broker_settles_the_shared_usage_records_as_the_other_parsers_read_them(stack, case):
+    def reply(handler, _number):
+        Upstream.reply(handler, json.dumps(dict(usage=case['usage'])).encode(), content_type='application/json')
+
+    ledger, broker, _ = stack(Upstream(reply), limit='1000')
+    assert post(broker, broker.issue_token('curator', 'c-session'))[0] == 200
+    (row,) = holds(ledger)
+    diagnostic = json.loads(row['diagnostic_json'])
+    if case['curator'] == 'error':
+        assert 'accounting_error' in diagnostic
+        assert row['state'] == 'missing_usage'
+    elif case['curator'] is None:
+        assert 'accounting_error' not in diagnostic
+        assert row['state'] == 'missing_usage'
+    else:
+        assert (row['state'], row['settled_usd']) == ('settled', case['curator'])
+        assert 'accounting_error' not in diagnostic
+
+
 @pytest.mark.parametrize(('usage', 'state', 'settled'), [
     (b'{"prompt_tokens":1000000,"completion_tokens":1000000}', 'missing_usage', '200'),
     (b'{"cost":0.0042}', 'settled', '0.0042'),

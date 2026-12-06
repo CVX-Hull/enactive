@@ -16,11 +16,14 @@ test('capability URLs require an explicit loopback port and exact capability pat
   assert.throws(() => validateConfiguration({...route(), broker_url, api_key_env:'KEY'}, model.id, 'off'));
 });
 
-test('reported USD accepts exact canonical strings only', () => {
-  for (const cost of ['0\n', '01', '1.0', '+1', '1e-3', 0.25]) {
-    assert.equal(reportedCostUsd([{cost}]), null);
+test('reported USD accepts finite non-negative JSON numbers only and writes plain decimal text', () => {
+  for (const cost of ['0.25', '0', '1e-3', -0.25, Infinity, NaN, true, {}, []]) {
+    assert.equal(reportedCostUsd([{cost}]), null, String(cost));
   }
-  assert.equal(reportedCostUsd([{cost:'0.00000000000000000023'}]), '0.00000000000000000023');
+  assert.equal(reportedCostUsd([{cost:2.3e-19}]), '0.00000000000000000023');
+  assert.equal(reportedCostUsd([{cost:3.8e-05}]), '0.000038');
+  assert.equal(reportedCostUsd([{cost:0}]), '0');
+  assert.equal(reportedCostUsd([{cost:2}]), '2');
 });
 
 test('sighting order is numeric and rejects fractional, exponent and unsafe JSON literals', () => {

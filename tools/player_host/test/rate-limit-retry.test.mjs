@@ -54,7 +54,7 @@ test('the first event is read the same wherever chunk boundaries fall',async t=>
   });
 });
 test('a retry retains the charge returned by the failed first attempt',async t=>{
-  const body=JSON.stringify({error:{message:'Upstream error',code:502},usage:{cost:'0.25'}});
+  const body=JSON.stringify({error:{message:'Upstream error',code:502},usage:{cost:0.25}});
   for (const failed of [eventStream(`data: ${body}\n\n`),new Response(body,{status:502,headers:{'retry-after-ms':'0'}})]) {
     const {result,events}=await scenario(t,[failed,reply()]);
     assert.equal(result.ok,true);
@@ -73,7 +73,7 @@ test('a stream error after delivered data is not retried',async t=>{
   assert.ok(!events.some(e=>e.type==='provider-retry'));
 });
 test('repeated stream-start errors stop after four charged attempts',async t=>{
-  const failed=()=>streamError({message:'Upstream error',code:502},{usage:{cost:'0.25'}});
+  const failed=()=>streamError({message:'Upstream error',code:502},{usage:{cost:0.25}});
   const {result,payloads,events}=await scenario(t,[failed,failed,failed,failed,reply()]);
   assert.equal(result.reason,'provider-error');assert.equal(result.requests,4);assert.equal(payloads.length,4);
   assert.deepEqual(events.filter(e=>e.type==='response-complete').map(e=>e.reported_cost_usd),['0.25','0.25','0.25','0.25']);

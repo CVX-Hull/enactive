@@ -292,6 +292,18 @@ def test_a_read_needs_the_configured_lock_and_yields_to_the_closing_marker_and_a
     assert refused.value.reason == 'no-read-lock'
 
 
+def test_a_run_without_a_store_is_a_retryable_startup_wait_and_a_store_without_the_lock_is_permanent(tmp_path):
+    empty = tmp_path/'empty-run'
+    empty.mkdir()
+    with pytest.raises(ReadRefused) as refused:
+        read_page(empty)
+    assert refused.value.reason == 'no-store'
+    (empty/snapshot.STORE).write_bytes(b'')
+    with pytest.raises(ReadRefused) as refused:
+        read_page(empty)
+    assert refused.value.reason == 'no-read-lock'
+
+
 def test_the_read_closes_its_connection_and_releases_the_lock_before_close_out_truncates_the_wal(run):
     for _ in range(3):
         run.settle()

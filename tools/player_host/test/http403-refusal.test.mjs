@@ -77,7 +77,7 @@ test('secret-bearing diagnostic fields are null even when surrounded by identifi
 
 test('an upstream HTTP 403 retries with the identical body and separate cost records', async t => {
   const configuration = route();
-  const {result, events, bodies} = await scenario(t, [response(upstream(), {usage:{cost:'0.03'}}), reply()],
+  const {result, events, bodies} = await scenario(t, [response(upstream(), {usage:{cost:0.03}}), reply()],
     {configuration});
   assert.equal(result.ok, true);
   assert.equal(result.requests, 2);

@@ -25,6 +25,7 @@ from harness.curator.proxy import Price
 from harness.curator.knowledge import Repository
 from harness.finish_up import CAUSE_BROKER_CRASH, CAUSE_ENVELOPE_EXPIRY, request_finish_up, sync_directory
 from harness.jsonio import canonical, file_sha256
+from harness.money import format_usd
 from harness.trace.stores import DRAIN_REQUEST, read_drain_request
 from harness.watch_terminal import (
     ADVANCE_ELIGIBLE_OUTCOMES, PAUSE_REQUESTED_FILE, RECEIPT_FILE, RECEIPT_SCHEMA, WATCH_START_FILE,
@@ -272,6 +273,21 @@ def _terminal(directory, profile, digest, receipt, outcome, reason, clock):
         pause_requested=outcome == 'paused', reason=reason))
 
 
+def reconcile_session_spend(ledger_status: dict, session: str, driver: dict) -> dict:
+    """Compare the broker's settled provider charges for the player lanes with the player driver's reported dollars.
+
+    The two read the same provider usage by separate parsers, so a driver that reports nothing while the broker
+    settled real charges means one parser dropped the provider's cost. `diverged` is that signature only."""
+    broker = sum((Decimal(hold['settled_usd']) for hold in ledger_status['holds']
+                  if hold['session'] == session and hold['lane'] in ('player', 'reflection') and hold['state'] == 'settled'),
+                 Decimal(0))
+    reported = Decimal(driver['spend']['reported_usd'])
+    diverged = broker > 0 and reported == 0
+    return dict(broker_actual_usd=format_usd(broker), driver_reported_usd=format_usd(reported), diverged=diverged,
+                reason=(f'Spend reconciliation failed: the broker settled {format_usd(broker)} USD of provider cost '
+                        'but the player driver reported 0') if diverged else None)
+
+
 def _receipt(directory, profile, digest):
     path = directory / RECEIPT_FILE
     if not os.path.lexists(path):
@@ -473,6 +489,11 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
         receipt = _receipt(directory, profile, digest)
         if not arbiter.won():
             planned = reason is None and _planned(receipt, child, directory)
+            if planned and broker is not None:
+                spend = reconcile_session_spend(broker.ledger.status(), profile['session'],
+                                                read_json(directory / 'driver.json', 262144))
+                if spend['diverged']:
+                    planned, reason = False, spend['reason']
             outcome = receipt['outcome'] if planned else (
                 'failed_post_actor' if list_actor_dirs(directory) else 'failed_pre_actor')
             terminal = _terminal(directory, profile, digest, receipt, outcome, reason, clock)

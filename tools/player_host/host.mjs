@@ -585,15 +585,18 @@ function refusalDiagnostic(error, secret) {
   };
 }
 
-// Provider usage is best-effort. Retain exact canonical cents and fractions
-// without allowing JSON numeric coercion or using configured rates as charges.
+// Provider usage is best-effort. OpenRouter reports costs as JSON numbers; the shortest decimal
+// that reads back as the same number is held exactly as [units, scale] (units / 10^scale, BigInt
+// units). Any other type, a negative or a non-finite value is malformed, and configured rates are
+// never used as charges. tests/fixtures/provider-usage-cost.json is shared with the other parsers.
 const MALFORMED_COST = Symbol('malformed-cost');
-const AMOUNT_TEXT = /^(?:0|[1-9][0-9]*)(?:\.[0-9]*[1-9])?$/;
 function decimalAmount(value) {
   if (value == null) return null;
-  if (typeof value !== 'string' || !AMOUNT_TEXT.test(value)) return MALFORMED_COST;
-  const [whole, fraction = ''] = value.split('.');
-  return [BigInt(whole + fraction), fraction.length];
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return MALFORMED_COST;
+  const [digits, exponent = '0'] = String(value).split('e');
+  const [whole, fraction = ''] = digits.split('.');
+  const scale = fraction.length - Number(exponent);
+  return scale < 0 ? [BigInt(whole + fraction) * 10n ** BigInt(-scale), 0] : [BigInt(whole + fraction), scale];
 }
 function alignedUnits([a, m], [b, n]) {
   const scale = Math.max(m, n);

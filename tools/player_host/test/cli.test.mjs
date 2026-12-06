@@ -63,7 +63,7 @@ test('CLI provider API error exits nonzero and redacts response detail',async t=
   assert.equal(await readFile(run.paths.final,'utf8'),'reserved');
 });
 test('CLI writes the driver-reserved final path only after terminal success',async t=>{
-  const run=await cli(t,(_req,res)=>{res.writeHead(200,{'content-type':'text/event-stream'});res.end('data: '+JSON.stringify({id:'fixture',model:'fixture-backend',choices:[{index:0,delta:{role:'assistant',tool_calls:[{index:0,id:'finish',type:'function',function:{name:'player_finish',arguments:JSON.stringify({summary:'',board:{mode:'confirm',base_version:0},intent:'Report the fixture result',disposition:'task_complete',report:'final answer',source_ids:[],control_id:null})}}]},finish_reason:'tool_calls'}],usage:{prompt_tokens:11,completion_tokens:5,total_tokens:16,cost:'0.000038'}})+'\n\ndata: [DONE]\n\n');});
+  const run=await cli(t,(_req,res)=>{res.writeHead(200,{'content-type':'text/event-stream'});res.end('data: '+JSON.stringify({id:'fixture',model:'fixture-backend',choices:[{index:0,delta:{role:'assistant',tool_calls:[{index:0,id:'finish',type:'function',function:{name:'player_finish',arguments:JSON.stringify({summary:'',board:{mode:'confirm',base_version:0},intent:'Report the fixture result',disposition:'task_complete',report:'final answer',source_ids:[],control_id:null})}}]},finish_reason:'tool_calls'}],usage:{prompt_tokens:11,completion_tokens:5,total_tokens:16,cost:0.000038}})+'\n\ndata: [DONE]\n\n');});
   const [code]=await run.finished;
   assert.equal(code,0);assert.equal(await readFile(run.paths.final,'utf8'),'final answer\n');
   const sink=run.read().events.at(-1).event_output;
@@ -72,7 +72,7 @@ test('CLI writes the driver-reserved final path only after terminal success',asy
 });
 
 test('CLI accepts the optional update list once, whether or not the file exists yet, and refuses it repeated or misnamed',async t=>{
-  const finish=(_req,res)=>{res.writeHead(200,{'content-type':'text/event-stream'});res.end('data: '+JSON.stringify({id:'fixture',model:'fixture-backend',choices:[{index:0,delta:{role:'assistant',tool_calls:[{index:0,id:'finish',type:'function',function:{name:'player_finish',arguments:JSON.stringify({summary:'',board:{mode:'confirm',base_version:0},intent:'Report the fixture result',disposition:'task_complete',report:'final answer',source_ids:[],control_id:null})}}]},finish_reason:'tool_calls'}],usage:{prompt_tokens:11,completion_tokens:5,total_tokens:16,cost:'0.000038'}})+'\n\ndata: [DONE]\n\n');};
+  const finish=(_req,res)=>{res.writeHead(200,{'content-type':'text/event-stream'});res.end('data: '+JSON.stringify({id:'fixture',model:'fixture-backend',choices:[{index:0,delta:{role:'assistant',tool_calls:[{index:0,id:'finish',type:'function',function:{name:'player_finish',arguments:JSON.stringify({summary:'',board:{mode:'confirm',base_version:0},intent:'Report the fixture result',disposition:'task_complete',report:'final answer',source_ids:[],control_id:null})}}]},finish_reason:'tool_calls'}],usage:{prompt_tokens:11,completion_tokens:5,total_tokens:16,cost:0.000038}})+'\n\ndata: [DONE]\n\n');};
   const list=dir=>['--knowledge-updates',join(dir,'knowledge-updates.jsonl')];
   const accepted=await cli(t,finish,{},['observe'],list);
   assert.equal((await accepted.finished)[0],0);
@@ -99,7 +99,7 @@ test('CLI completed handoff exits zero, leaves the reserved final path unchanged
   const args={summary:'Retain current context',intent:'Continue the fixture',board:{mode:'confirm',base_version:0}};
   const run=await cli(t,(_req,res)=>{
     requests++;res.writeHead(200,{'content-type':'text/event-stream'});
-    res.end('data: '+JSON.stringify({id:'fixture',model:'fixture-backend',choices:[{index:0,delta:{role:'assistant',tool_calls:[{index:0,id:'handoff-call',type:'function',function:{name:'player_handoff',arguments:JSON.stringify(args)}}]},finish_reason:'tool_calls'}],usage:{prompt_tokens:11,completion_tokens:5,total_tokens:16,cost:'0.000038'}})+'\n\ndata: [DONE]\n\n');
+    res.end('data: '+JSON.stringify({id:'fixture',model:'fixture-backend',choices:[{index:0,delta:{role:'assistant',tool_calls:[{index:0,id:'handoff-call',type:'function',function:{name:'player_handoff',arguments:JSON.stringify(args)}}]},finish_reason:'tool_calls'}],usage:{prompt_tokens:11,completion_tokens:5,total_tokens:16,cost:0.000038}})+'\n\ndata: [DONE]\n\n');
   },{},['player_handoff']);
   const [code]=await run.finished;
   assert.equal(code,0);assert.equal(requests,1);
@@ -228,7 +228,7 @@ async function cliWithCut(t, {terminal, held = false, refuseNext = false, obstru
   const run = await cli(t, async (_req, res) => {
     if (++requests <= 2) {
       const usage = {prompt_tokens:11, completion_tokens:5, total_tokens:16,
-        cost:'0'};
+        cost:0};
       await serveReply(res, reply(null, [['observe', {}]], usage, undefined, `look-${requests}`));
       return;
     }
@@ -301,7 +301,7 @@ async function cliWithReflection(t, obstruct = () => {}) {
       });
       const response = {id:'reflection-fixture', model:'fixture-backend', choices:[
         {index:0, delta:{role:'assistant', content}, finish_reason:'stop'},
-      ], usage:{prompt_tokens:11, completion_tokens:5, total_tokens:16, cost:'0'}};
+      ], usage:{prompt_tokens:11, completion_tokens:5, total_tokens:16, cost:0}};
       await serveReply(res, new Response(`data: ${JSON.stringify(response)}\n\ndata: [DONE]\n\n`));
     } else if (++requests === 1) await serveReply(res, reply(null, [['observe_source', {n:1}]]));
     // Keep the foreground open so a tool or lifecycle fence cannot win the race.
@@ -483,7 +483,7 @@ test('the CLI delivers hash-bound private Notes as a separate part across a cont
     for await (const chunk of req) chunks.push(chunk);
     payloads.push(JSON.parse(Buffer.concat(chunks)));
     if (payloads.length <= 2) {
-      await serveReply(res, reply(null, [['observe', {}]], {prompt_tokens:11, completion_tokens:5, total_tokens:16, cost:'0'}));
+      await serveReply(res, reply(null, [['observe', {}]], {prompt_tokens:11, completion_tokens:5, total_tokens:16, cost:0}));
     } else {
       await serveReply(res, reply(null, [['player_finish', {board:{mode:'confirm', base_version:1},
         disposition:'task_complete', report:'Done', source_ids:[], control_id:null}]]));

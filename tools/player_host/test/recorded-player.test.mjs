@@ -40,7 +40,7 @@ function reply(calls) {
   const chunks = [
     {id:'recorded-response',model:'offline-backend',choices:[{index:0,delta,finish_reason:null}]},
     {id:'recorded-response',model:'offline-backend',choices:[{index:0,delta:{},finish_reason:'tool_calls'}],
-      usage:{prompt_tokens:11,completion_tokens:5,total_tokens:16,cost:'0.000038'}},
+      usage:{prompt_tokens:11,completion_tokens:5,total_tokens:16,cost:0.000038}},
   ];
   return new Response(chunks.map(chunk=>'data: '+JSON.stringify(chunk)+'\n\n').join('')+'data: [DONE]\n\n',
     {headers:{'content-type':'text/event-stream'}});

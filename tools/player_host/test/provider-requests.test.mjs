@@ -85,7 +85,7 @@ test('partial field output and later heartbeat retain diagnostics without renewi
 // Hold a parsed HTTP 200 open until the host cancels that exact request.
 function stalledReply(delta = {content:'unfinished'}, finishReason = null) {
   const chunk = {model:'fixture-backend', choices:[{index:0, delta, finish_reason:finishReason}],
-    usage:{...usageRecord, cost:'0.02'}};
+    usage:{...usageRecord, cost:0.02}};
   return init => new Response(new ReadableStream({start(controller) {
     controller.enqueue(new TextEncoder().encode('data: ' + JSON.stringify(chunk) + '\n\n'));
     init.signal.addEventListener('abort', () => controller.error(new Error('aborted')), {once:true});
