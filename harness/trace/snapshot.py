@@ -525,7 +525,10 @@ class ReadModel:
 
     def _first_without_terminal_answer(self, actor: str, first: int, last: int) -> int | None:
         """Index the host log through `last` and read on for any earlier operation's missing terminal answer."""
-        path = self.run/'actors'/actor/'host.jsonl'
+        actors_dir = self.run/'actors'
+        if not actors_dir.is_dir():
+            return None
+        path = actors_dir/actor/'host.jsonl'
         if path.is_symlink() or not path.is_file():
             return first
 
