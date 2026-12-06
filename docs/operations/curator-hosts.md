@@ -428,6 +428,6 @@ suppression, deterministic paired probes (including Wave 6 step-153), bounded re
 ledgers, and loopback `lane: "sleep"` spend settlement at `$0`.
 `tests/test_curator_host.py`, `tests/test_curator_runner.py`, and
 `tests/test_wave4c_combined_rehearsal.py` cover the real Node host, broker, gate, live
-interleaved `hygiene`, Seatbelt sandbox, and `sleep-consolidation/2` → `spectator-view/8`
+interleaved `hygiene`, Seatbelt sandbox, and `sleep-consolidation/2` → `spectator-view/9`
 projection using loopback fixtures and no real credentials. Native host unit tests run
 with `npm test` in `tools/curator_host`. No paid run or store-size measurement is implied.

@@ -404,7 +404,7 @@ function WorkingStateCard({entry}) {
   const details = entry.event === 'working-state-commit' ? [workingStateText(entry), changedNodesText(entry)].filter(Boolean).join(' · ')
     : entry.event === 'working-state-reflection' ? [entry.reason && label(entry.reason), ...(entry.triggers || []).map(label)].filter(Boolean).join(' · ')
     : entry.event === 'working-state-reflection-diagnostic' ? entry.code
-    : entry.version == null ? null : `version ${entry.version} · ${(entry.kinds || []).map(label).join(', ')}`;
+    : entry.version == null ? null : [`version ${entry.version}`, ...(entry.kinds || []).length ? [(entry.kinds || []).map(label).join(', ')] : []].join(' · ');
   return html`<span class="mtitle">${workingStateLabel(entry)}</span>
     ${details ? html`<span class="num">${details}</span>` : null}
     ${sha ? html`<span class="meta mono wrapany" title=${sha}>SHA-256 ${sha.slice(0, 12)}</span>` : null}`;

@@ -536,6 +536,7 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
                 *[arg for value in curator_results for arg in ('--curator-results', value)],
                 *[arg for value in curator_sessions for arg in ('--curator-sessions', value)],
                 *[arg for value in curator_drafts for arg in ('--curator-drafts', value)],
+                '--sleep-consolidation', str(lineage.path / 'sleep' / profile['session'] / 'sleep-summary.json'),
                 *(['--curator-runner-status', str(directory / RUNNER_DIRECTORY / 'status.json')] if config else [])])
             if config and not arbiter.paused.is_set():
                 runner = auxiliary('curator-runner', [sys.executable, '-m', 'tools.curator_host.live_runner',

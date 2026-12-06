@@ -1,4 +1,4 @@
-"""Synthetic `spectator-view/8` projections for the page tests, built around the captured steps and requests.
+"""Synthetic `spectator-view/9` projections for the page tests, built around the captured steps and requests.
 
 The captured fixture run predates the trace fields these routes show, so nothing here is a real response: intents, costs,
 endpoints, cuts, coverage waits, knowledge deliveries, the player's working state, its source reads, the handoff and every
@@ -166,7 +166,7 @@ def board_history(steps):
 
 
 def board_snapshots(steps=None):
-    """The contracted `spectator-view/8` working-state body's snapshots: the opening, each actor's opening, verified
+    """The contracted `spectator-view/9` working-state body's snapshots: the opening, each actor's opening, verified
     intermediate commits (v1 at step 20, v3 at step 90), the handoff board and the final board, stamped with wall times."""
     return working_state_body(steps)['snapshots']
 

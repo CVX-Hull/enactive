@@ -72,10 +72,10 @@ mid-run fail-isolation does not weaken either: once play is live, a viewer failu
 <a id="spectator-view-api-spectator-view5"></a>
 <a id="spectator-view-api-spectator-view6"></a>
 
-## Spectator view API (`spectator-view/8`)
+## Spectator view API (`spectator-view/9`)
 
 All viewer routes are read-only and use `GET`. Every JSON response from the viewer
-under `/api/view/*`, including errors, carries `"schema": "spectator-view/8"`. The frame
+under `/api/view/*`, including errors, carries `"schema": "spectator-view/9"`. The frame
 route returns PNG on success. The 4 MiB cap applies to both formats. Use the session ID
 for `<run>`. Paginated lists accept `after` and `limit` (1–500).
 
@@ -237,16 +237,20 @@ the same limits and may not itself be a symlink; its directories are the operato
   `player_requests` and `reflection_requests` count the two purposes.
   For current traces, `unpriced_requests` covers both purposes and
   `unpriced_player_requests` and `unpriced_reflection_requests` count the
-  starts of each purpose without a priced response. A settlement count above
-  the observed total remains unattributed.
+  starts of each purpose without a priced response; they are counts, never `null`,
+  and a trace with no cost field counts every start. A settlement count above
+  the observed total remains unattributed. The custodian receipt's `accounting`
+  states the same gap as `unreported_attempts` of `observed_attempts`, which
+  Diagnostics shows when no host trace is present.
   `spend_complete` is true only when every directory under `actors/` has a readable trace,
   every actor has settled, its settlement equals the events read, every start has a priced
   response and every response a start. Otherwise the cost is a subtotal. A trace that
-  records no cost field has `null` unpriced counts and completeness. The summary's
+  records no cost field has `null` completeness. The summary's
   `dollars` stays the configured-rate estimate. `spend_reserve_reached` has the
   event `count` and the `latest` event in actor and trace order, or `null`. The latest
-  event has `actor`, recorded `actor_id`, `wall_time`, and decimal text or `null` for
-  `spent_usd`, `spend_limit_usd`, `finish_reserve_usd` and `unpriced_bound_usd`.
+  event has `actor`, recorded `actor_id`, `wall_time`, the refused `request_id` and
+  its HTTP `status`; Diagnostics shows spent, limit and finish-reserve amounts only
+  where an event states them.
 - **Routing.** `response_by_endpoint` counts responses by `reported_provider`, with
   `unknown` for a response without a label. It is empty when the trace records none.
   `latest_provider` is the label of the response that completed last by its own time.
@@ -261,7 +265,7 @@ the same limits and may not itself be a symlink; its directories are the operato
   and `rescue`). The latest cut includes the four result and count fields listed in
   [Story feed](#story-feed). `tail_notices.count` counts notice events and `by_kind`
   counts each recorded occurrence of `context-capacity`, `host-timeout` and
-  `spend-limit`, including repeated kinds in one event. Traces without reserve or
+  `spend-limit` and `orderly_stop`, including repeated kinds in one event. Traces without reserve or
   tail-notice events have zero counts.
   `token_summary` has the latest, median (`p50_prompt_tokens`) and largest prompt of the
   player's own requests. `cache_hit_share` covers every response with usage.
@@ -307,8 +311,8 @@ shown only when the run's session ID equals `wake_segment.session`. `source_stat
 is `not_configured`, `available`, `other_run`, or why the file cannot be used
 (`missing`, `unreadable`, `too_large`, `empty`, `malformed` or `unsupported`). The
 object always has the same fields: `source_status`, `sleep_id`, `disposition`,
-`reason`, `wake_segment`, `notes`, `pinned_inputs_sha256`, `tokens`, `started_wall`
-and `ended_wall`; every field but `source_status` is null unless it is `available`.
+`reason`, `wake_segment`, `notes`, `pinned_inputs_sha256`, `tokens`, `spend_usd`,
+`started_wall` and `ended_wall`; every field but `source_status` is null unless it is `available`.
 When `available`, `disposition` is `published`, `abstained`, `rejected` or `failed`,
 `reason` is a bounded identifier or null, and `wake_segment` is the closed segment
 `{segment_id, session, op_seq_range, attempt_range}` (inclusive ranges; the attempt
@@ -317,7 +321,12 @@ range may be empty). `notes` is `{base_sha256, cursor_before, published_sha256}`
 `wake_foreground_tokens` with its flag `wake_usage_complete`, the Sleep counts
 `sleep_tokens`, `sleep_attempts`, `sleep_retries` and `sleep_rejections` with their
 flag `sleep_usage_complete`, and the RSI Tax bound `rsi_tax_budget_tokens` and
-`rsi_tax_limit_ratio`. `started_wall` and `ended_wall` are wall clocks, the end not
+`rsi_tax_limit_ratio`, the observed `rsi_tax_ratio` (null or a finite non-negative
+number) and `rsi_tax_within_budget` (a boolean). `spend_usd` is the host-reported Sleep
+cost as a canonical non-negative decimal string, or null when unavailable; it is shown
+beside, never inside, the run's player + curator subtotal, because Sleep consolidates
+across segments on the shared envelope. A receipt that omits `spend_usd`, or carries a
+malformed one, is `unsupported`. `started_wall` and `ended_wall` are wall clocks, the end not
 before the start. A receipt refused before Sleep began (its launch claim was superseded
 or fenced) is `rejected` with a null `sleep_id`, null `tokens` and a null
 `notes.cursor_before`; every other receipt carries all three. A receipt that breaks
@@ -470,8 +479,8 @@ session. A new undecoded capture, scrubbing, holding, or leaving the live view
 brings the control frame back. Pause targets the live control session.
 
 The spend figures distinguish player and reflection (reported charges), live
-curator (host-reported session cost) and Sleep consolidation (not itemized; charged to the
-shared envelope).
+curator (host-reported session cost) and Sleep consolidation (its own host-reported `spend_usd` and observed RSI Tax, charged to
+the shared envelope and never added to the loop subtotal).
 Diagnostics labels the combined host figure **Player + reflection** when a run
 sends reflection requests. It shows the player and reflection priced subtotals,
 unpriced counts and cache shares separately, and a Purpose column on the

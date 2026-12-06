@@ -55,7 +55,7 @@ UNKNOWN_ENDPOINT = 'unknown'
 CUT_OUTCOMES = {'cut': 'applied', 'held-back': 'held_back', 'applied': 'applied'}
 CUT_RESULTS = ('target', 'best_effort', 'rescue')
 CUT_DETAIL_FIELDS = ('cut_result', 'cumulative_removed_turns', 'briefing_tokens', 'source_ids_count', 'uncovered_turns')
-TAIL_NOTICE_KINDS = ('context-capacity', 'host-timeout', 'spend-limit')
+TAIL_NOTICE_KINDS = ('context-capacity', 'host-timeout', 'spend-limit', 'orderly_stop')
 
 
 def count(value: object) -> int | None:
@@ -914,7 +914,8 @@ def spend(host: HostProjection) -> dict:
         if response.reported_usd is not None:
             reported[response.purpose].append(response.reported_usd)
     starts = sum((value for value in host.starts.values()), Counter())
-    gaps = sum(sum(value.values()) for value in host.unpriced.values())
+    unpriced = sum((value for value in host.unpriced.values()), Counter())
+    gaps = sum(unpriced.values())
     settled = [usd(row.get('spent_usd')) for row in host.settled.values()]
     settled = [amount for amount in settled if amount is not None]
     complete = (not host.untraced and not gaps and not any(host.unmatched.values())
@@ -925,7 +926,10 @@ def spend(host: HostProjection) -> dict:
            for purpose in ('player', 'reflection')},
         spent_usd=usd_text(usd_sum(settled)) if settled else None,
         player_requests=starts['player'], reflection_requests=starts['reflection'],
-        missing_usage=gaps, spend_complete=complete if host.prices_recorded else None)
+        unpriced_requests=gaps,
+        unpriced_player_requests=unpriced['player'],
+        unpriced_reflection_requests=unpriced['reflection'],
+        spend_complete=complete if host.prices_recorded else None)
 
 
 def token_summary(host: HostProjection) -> dict:
@@ -1087,7 +1091,9 @@ def telemetry(info: RunInfo, connection: sqlite3.Connection) -> dict:
         host_diagnostics_omitted=max(0, len(host.host_diagnostics) - MAX_CUTS) if host else 0,
         working_state_events_omitted=max(0, working_state_total - LIST_LIMIT),
         spend=dict(player_reported_usd=money.get('reported_cost_usd'), player_estimated_usd=info.dollars,
-            spend_complete=money.get('spend_complete'), missing_usage=money.get('missing_usage'),
+            spend_complete=money.get('spend_complete'), unpriced_requests=money.get('unpriced_requests'),
+            unpriced_player_requests=money.get('unpriced_player_requests'),
+            unpriced_reflection_requests=money.get('unpriced_reflection_requests'),
             player_reported_cost_usd=money.get('player_reported_cost_usd'),
             reflection_reported_cost_usd=money.get('reflection_reported_cost_usd'),
             curator_spent_usd=curator.get('spent_usd'), curator_spend_complete=curator.get('spend_complete'),
@@ -1150,7 +1156,13 @@ def _sleep_tokens(value) -> dict | None:
     limit = value.get('rsi_tax_limit_ratio')
     if type(limit) not in (int, float) or not math.isfinite(limit) or not 0 < limit < 1:
         return None
-    return {key: value[key] for key in (*TOKEN_COUNTS, *TOKEN_FLAGS)} | dict(rsi_tax_limit_ratio=limit)
+    ratio = value.get('rsi_tax_ratio')
+    if ratio is not None and (type(ratio) not in (int, float) or not math.isfinite(ratio) or ratio < 0):
+        return None
+    if type(value.get('rsi_tax_within_budget')) is not bool:
+        return None
+    return {key: value[key] for key in (*TOKEN_COUNTS, *TOKEN_FLAGS)} | dict(
+        rsi_tax_limit_ratio=limit, rsi_tax_ratio=ratio, rsi_tax_within_budget=value['rsi_tax_within_budget'])
 
 
 def _sleep_projection(value) -> dict | None:
@@ -1171,6 +1183,9 @@ def _sleep_projection(value) -> dict | None:
         return None
     if not all(value.get(key) is None or _sleep_digest(value[key]) for key in ('notes_base', 'notes_sha256', 'pinned_inputs_sha256')):
         return None
+    spend_usd = value.get('spend_usd', False)
+    if spend_usd is not None and not is_canonical_usd(spend_usd):
+        return None
     if not all(_sleep_wall(value.get(key)) for key in ('started_wall', 'ended_wall')) or value['ended_wall'] < value['started_wall']:
         return None
     sleep_id = value.get('sleep_id')
@@ -1185,7 +1200,7 @@ def _sleep_projection(value) -> dict | None:
     return dict(sleep_id=sleep_id, disposition=value['disposition'], reason=reason,
         wake_segment=dict(segment_id=segment['segment_id'], session=session, op_seq_range=ops, attempt_range=attempts),
         notes=dict(base_sha256=value.get('notes_base'), cursor_before=cursor, published_sha256=value.get('notes_sha256')),
-        pinned_inputs_sha256=value.get('pinned_inputs_sha256'), tokens=tokens,
+        pinned_inputs_sha256=value.get('pinned_inputs_sha256'), tokens=tokens, spend_usd=spend_usd,
         started_wall=value['started_wall'], ended_wall=value['ended_wall'])
 
 
@@ -1193,7 +1208,7 @@ def sleep_consolidation(info: RunInfo, path: Path | None) -> dict:
     """The configured Sleep consolidation summary, for a run whose session its closed Wake segment belongs to. Sleep
     writes outside every run package; no filesystem path is projected."""
     blank = dict(source_status='not_configured', sleep_id=None, disposition=None, reason=None, wake_segment=None,
-        notes=None, pinned_inputs_sha256=None, tokens=None, started_wall=None, ended_wall=None)
+        notes=None, pinned_inputs_sha256=None, tokens=None, spend_usd=None, started_wall=None, ended_wall=None)
     if path is None:
         return blank
     state, value = _document(read_file(path))

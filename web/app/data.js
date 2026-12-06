@@ -284,6 +284,7 @@ export async function stepOfSource(sourceId) {
   return found;
 }
 
+/** Resolves true once the selected run is not live and everything it has is held, so polling it can stop. */
 async function pollRunOnce(run, token) {
   const summary = await viewerGet(runPath(run, 'summary'));
   if (token !== generation) return;
@@ -293,6 +294,8 @@ async function pollRunOnce(run, token) {
   await pollAmendments(run, token, amended);
   announce();
   await pollFeed(run, token, summary);
+  // A run the viewer reports as not live (final or unfinished) whose feed has been read whole no longer changes.
+  return token === generation && summary.live === false && store.feedFinalized === summary.state;
 }
 
 let feedPolls = 0;
@@ -339,10 +342,13 @@ export function sessionOf(name) {
 let runsTimer = null, runTimer = null;
 /** True while one poll of the selected run is running: there is never a second chain of polls beside it. */
 let loopInFlight = false;
+/** True once the selected run is settled: its poll is not rescheduled until `loadRuns` finds a reason to resume it. */
+let loopSettled = false;
 async function loadRuns() {
   try {
     const listing = await pages('runs', 0, generation);
     const runs = listing ? listing.items : store.runs || [];
+    const recovered = !store.viewerOk;
     const patch = {runs};
     if (listing) Object.assign(patch, {runsTotal: listing.last.total ?? runs.length, skippedNonCurrent: listing.last.skipped_non_current || 0});
     const live = runs.find(r => r.state === 'live');
@@ -353,27 +359,34 @@ async function loadRuns() {
     }
     set(patch);
     announce();
+    // A stopped poll of a settled run resumes when another run is chosen, the viewer lists the run in a new state (an
+    // unfinished run that went live), or the viewer comes back from an outage.
+    const entry = runs.find(r => r.session === store.runId);
+    if (loopSettled && !loopInFlight && (patch.runId !== undefined || recovered || (entry && store.summary && entry.state !== store.summary.state))) {
+      clearTimeout(runTimer); void loop();
+    }
   } catch { /* viewerGet marked the outage */ }
   runsTimer = setTimeout(loadRuns, store.viewerOk ? RUNS_MS : 3000);
 }
 async function loop() {
   if (loopInFlight) return;
   loopInFlight = true;
+  loopSettled = false;
   clearTimeout(runTimer);
   try {
     if (store.runId) {
       const token = generation;
-      try { await pollRunOnce(store.runId, token); } catch { /* outage or missing run: keep what we have, greyed */ }
+      try { loopSettled = await pollRunOnce(store.runId, token); } catch { /* outage or missing run: keep what we have, greyed */ }
     }
   } finally {
     loopInFlight = false;
     clearTimeout(runTimer);
-    runTimer = setTimeout(loop, SUMMARY_MS);
+    if (!loopSettled) runTimer = setTimeout(loop, SUMMARY_MS);
   }
 }
 /** A page that becomes visible polls at once, unless a poll is already running; either way one chain continues. */
 function onVisible() {
-  if (document.visibilityState !== 'visible' || loopInFlight) return;
+  if (document.visibilityState !== 'visible' || loopInFlight || loopSettled) return;
   clearTimeout(runTimer);
   void loop();
 }

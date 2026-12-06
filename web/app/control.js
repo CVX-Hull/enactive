@@ -33,7 +33,7 @@ let loadingKey = null;     // a source being fetched; a slow fetch must not be r
 
 const short = id => (id.length > 12 ? `${id.slice(0, 8)}…` : id);
 const val = x => (x === null || x === undefined ? 'unreported' : String(x));
-const minutes = s => (Number.isFinite(s) ? (s >= 120 ? `${Math.round(s / 60)} min` : `${Math.round(s)} s`) : 'unreported');
+const bytes = n => (Number.isFinite(n) ? (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.round(n / 1e6)} MB`) : 'unreported');
 
 function stateLine(status) {
   const stop = status.stop || {};
@@ -60,20 +60,20 @@ function renderSub() {
     if (actors.length) parts.push(el('span', '', `${actors.map(a => a.actor_id).join(', ')} active`));
     const op = latest.last_operation;
     if (op) parts.push(el('span', '', `last ${val(op.kind)} ${val(op.status)}`));
-    const rem = latest.remaining;
-    if (rem) parts.push(el('span', '', `${minutes(rem.custodian_seconds)} left · ${val(rem.inputs)} inputs`));
-    const host = latest.host;
-    if (host) parts.push(el('span', '', `${val(host.model)} · ${val(host.observed_attempts)} observed attempts`));
+    if (Number.isFinite(latest.seq)) parts.push(el('span', '', `seq ${latest.seq} · settled through ${val(latest.settled_through)}`));
+    const st = latest.storage;
+    if (st) parts.push(el('span', '', `${val(st.evicted_count)} frames evicted · ${bytes(st.wal_bytes)} log`));
   }
   sub.replaceChildren(...parts);
 }
 
-/** What the control path reports as left of each allowance; one it does not report is said so, never guessed. */
+/** What the control path reports about its record and storage; a field it does not report is said so, never guessed. */
 function renderAllowances() {
-  const rem = latest && latest.remaining;
-  const rows = rem ? [['Spend', rem.spend_usd === undefined ? 'not reported by the control path (see the viewer’s Spend pill)' : `$${Number(rem.spend_usd).toFixed(2)} left`],
-    ['Wall', Number.isFinite(rem.custodian_seconds) ? `${minutes(rem.custodian_seconds)} left` : 'unreported'], ['Inputs', `${val(rem.inputs)} left`],
-    ['Requests', `${val(rem.requests)} left`], ['Frames', `${val(rem.frames)} left`]] : [['Status', 'No allowances reported.']];
+  const st = latest && latest.storage;
+  const rows = latest ? [['Sequence', `${val(latest.seq)} · settled through ${val(latest.settled_through)}`],
+    ['Frames evicted', val(st && st.evicted_count)], ['Free disk', bytes(st && st.available_bytes)],
+    ['Log size', bytes(st && st.wal_bytes)], ['Finish-up', st && st.finish_up_id ? String(st.finish_up_id) : 'not requested']]
+    : [['Status', 'No status reported.']];
   $('allowance-list').replaceChildren(...rows.flatMap(([name, text]) => [el('dt', '', name), el('dd', '', text)]));
 }
 

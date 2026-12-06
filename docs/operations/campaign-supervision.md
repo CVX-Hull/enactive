@@ -164,9 +164,9 @@ and viewer hold no key. The sections below own [launch](#freeze-launch-and-inspe
    Readiness and isolation are separate. Before Actor 1 is admitted, supervised launch
    requires the viewer and any configured curator to pass a bounded startup check, and a
    startup failure ends as `failed_pre_actor` at `$0`
-   ([#1211](https://github.com/CVX-Hull/enactive/issues/1211) implements the handshake;
-   [#1209](https://github.com/CVX-Hull/enactive/issues/1209) wires live
-   `--sleep-consolidation` attachment). Once play is live,
+   ([#1211](https://github.com/CVX-Hull/enactive/issues/1211) implements the handshake).
+   Every supervised viewer is started with `--sleep-consolidation` naming the session's
+   canonical `sleep/<session>/sleep-summary.json` under the lineage. Once play is live,
    [ADR 008](../decisions/008-evaluation-and-spectator.md)'s mid-run fail-isolation
    applies as described above. Until those issues land, the code does not yet perform the check.
 5. Use the page's **Pause** for immediate control and choose its reason (loop,

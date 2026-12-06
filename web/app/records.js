@@ -203,10 +203,11 @@ export function BoardHistory({run}) {
       <div class="tall" role="region" aria-label="Recorded Board events" tabindex="0">
         ${data.items.map(event => html`<details key=${`${event.actor}:${event.line}`} data-board-event=${event.event} data-outcome=${event.outcome}>
           <summary>${workingStateLabel(event)} <span class="note">${event.event === 'working-state-commit'
-            ? `v${event.base_version} → v${event.version} · ${changedNodesText(event)}` : event.rejection_code || event.reason || ''}</span></summary>
+            ? [event.version == null ? null : `v${event.version}`, changedNodesText(event)].filter(Boolean).join(' · ') : event.rejection_code || event.reason || ''}</span></summary>
           ${event.event === 'working-state-commit' ? html`<dl class="board-fields">
             <dt>Actor</dt><dd>${event.actor}</dd><dt>Request ID</dt><dd>${event.request_id ?? 'Not recorded'}</dd>
-            <dt>Cut count</dt><dd>${event.cut_count}</dd><dt>SHA-256 in trace</dt><dd><code>${event.working_state_sha256}</code></dd></dl>`
+            <dt>Ordinal</dt><dd>${event.ordinal ?? 'Not recorded'}</dd><dt>Tool call</dt><dd>${event.tool_call_id ?? 'Not recorded'}</dd>
+            <dt>Board SHA-256</dt><dd><code>${event.working_state_sha256}</code></dd><dt>Commit SHA-256</dt><dd><code>${event.commit_sha256 ?? 'Not recorded'}</code></dd></dl>`
             : html`<${ReflectionDetails} event=${event} />`}
         </details>`)}
       </div>

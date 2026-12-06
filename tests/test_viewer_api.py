@@ -1,4 +1,4 @@
-"""The read-only spectator viewer (ADR008, spectator-view/8) over synthetic runs and a pure fake binding.
+"""The read-only spectator viewer (ADR008, spectator-view/9) over synthetic runs and a pure fake binding.
 
 Every route is exercised through Starlette's TestClient: schema, bounds, pagination, frame digest refusal, no
 write methods, Pause conditions (met and clear) and incremental live evaluation. These tests establish the API
@@ -155,7 +155,7 @@ def test_curator_draft_sources_page_by_manifest_snapshot(tmp_path):
     client = TestClient(create_app(Catalog(tmp_path / 'evaluation'), frame_sources=sources))
     route = '/api/view/curator-sources/drafts'
     labels = client.get('/api/view/curator-sources/draft-sources?limit=1').json()
-    assert labels == dict(schema='spectator-view/8', items=[dict(label='drafts')], total=2, next=1, limit=1)
+    assert labels == dict(schema='spectator-view/9', items=[dict(label='drafts')], total=2, next=1, limit=1)
     assert client.get('/api/view/curator-sources/draft-sources?after=1&limit=1').json()['items'] == [dict(label='other')]
     assert client.get(route, params=dict(source='unknown')).json()['error'] == 'unknown_source'
 
@@ -173,7 +173,7 @@ def test_curator_draft_sources_page_by_manifest_snapshot(tmp_path):
     params = dict(source='drafts', limit=2)
     response = client.get(route, params=params)
     first = response.json()
-    assert first['schema'] == 'spectator-view/8' and first['source_status'] == 'available'
+    assert first['schema'] == 'spectator-view/9' and first['source_status'] == 'available'
     assert first['total'] == 4 and first['next'] == 2 and first['limit'] == 2
     assert [(r['id'], r['bucket'], r['state']) for r in first['items']] == [('a-open', 'active', 'open'), ('z-stale', 'active', 'stale')]
     assert first['items'][0] == dict(id='a-open', bucket='active', state='open', untouched_sessions=2,
@@ -324,7 +324,7 @@ def test_every_json_route_has_the_schema_and_stays_bounded(archive):
         response = client.get(route)
         assert response.status_code == 200, (route, response.text[:200])
         assert response.headers['content-type'] == 'application/json'
-        assert response.json()['schema'] == API == 'spectator-view/8'
+        assert response.json()['schema'] == API == 'spectator-view/9'
         assert len(response.content) < MAX_BYTES
     assert client.get(f'/api/view/run/base1/summary').json()['session'] == session  # the directory name works too
     assert client.get('/api/view/run/nope/summary').status_code == 404
@@ -1448,7 +1448,7 @@ def test_summary_reads_real_spend_endpoints_cuts_and_prompts_from_the_host_trace
     client, directory, _, _ = mission
     host = client.get('/api/view/run/mission/summary').json()['host_telemetry']
     assert host['reported_cost_usd'] == host['spent_usd'] == '0.0082000005'   # exact decimal text, no rounding and no exponent
-    assert (host['player_requests'], host['missing_usage']) == (4, 0)
+    assert (host['player_requests'], host['unpriced_requests']) == (4, 0)
     assert host['spend_complete'] is True
     assert host['response_by_endpoint'] == {'Endpoint A': 3, 'Endpoint B': 1}
     assert host['latest_provider'] == 'Endpoint A'      # the one that answered last, not the most frequent
@@ -1509,7 +1509,7 @@ def test_spend_is_complete_only_when_every_start_has_a_priced_response(tmp_path,
     spend_run(directory, starts, responses, player=player, spent='0.1')
     host = spend_of(directory, tmp_path / 'root')
     # The settlement claims nothing unpriced and the right total; the events decide.
-    assert (host['reported_cost_usd'], host['spent_usd'], host['spend_complete'], host['missing_usage']) == ('0.1', '0.1', complete, unpriced)
+    assert (host['reported_cost_usd'], host['spent_usd'], host['spend_complete'], host['unpriced_requests']) == ('0.1', '0.1', complete, unpriced)
 
 
 @pytest.mark.parametrize('damage', ['missing', 'empty', 'no_directory_entry'])
@@ -1712,7 +1712,7 @@ def test_a_trace_states_no_price_or_endpoint_it_does_not_record(archive):
     trace.write_text(''.join(json.dumps(event) + '\n' for event in events))
     host = client.get('/api/view/run/aid1/summary').json()['host_telemetry']
     assert host['reported_cost_usd'] is None and host['spend_complete'] is None and host['response_by_endpoint'] == {}
-    assert host['missing_usage'] == host['player_requests'] == 3        # every response lacked a recorded price
+    assert host['unpriced_requests'] == host['player_requests'] == 3        # every response lacked a recorded price
     assert host['player_requests'] > 0 and host['context_cuts'] == dict(applied=0, held_back=0, latest=None, uncovered_cuts=0, uncovered_turns_total=0,
         by_result=dict(target=0, best_effort=0, rescue=0))
     assert host['knowledge_updates'] == dict(count=0, latest_version=None)
@@ -1832,8 +1832,9 @@ def sleep_receipt(session=SESSION, **changes) -> dict:
         wake_segment=dict(segment_id='e' * 32, session=session, op_seq_range=[1, 11], attempt_range=[1, 12]),
         notes_base=None, notes_cursor_before=0, disposition='published', reason=None, notes_sha256='4' * 64,
         tokens=dict(sleep_tokens=40, sleep_attempts=2, sleep_retries=1, sleep_rejections=0, sleep_usage_complete=True,
-            wake_foreground_tokens=1000, wake_usage_complete=True, rsi_tax_budget_tokens=49, rsi_tax_limit_ratio=0.05),
-        started_wall=1.0, pinned_inputs_sha256='5' * 64, gate=dict(passed=True), ended_wall=2.0)
+            wake_foreground_tokens=1000, wake_usage_complete=True, rsi_tax_budget_tokens=49, rsi_tax_limit_ratio=0.05,
+            rsi_tax_ratio=0.04, rsi_tax_within_budget=True),
+        spend_usd='0.0001', started_wall=1.0, pinned_inputs_sha256='5' * 64, gate=dict(passed=True), ended_wall=2.0)
     return dict(value, **changes)
 
 
@@ -1856,8 +1857,9 @@ def test_a_real_sleep_consolidation_v2_summary_is_projected_for_its_own_session(
         pinned_inputs_sha256=published['pinned_inputs_sha256'],
         tokens={key: published['tokens'][key] for key in (
             'wake_foreground_tokens', 'sleep_tokens', 'sleep_attempts', 'sleep_retries', 'sleep_rejections',
-            'rsi_tax_budget_tokens', 'wake_usage_complete', 'sleep_usage_complete', 'rsi_tax_limit_ratio')},
-        started_wall=published['started_wall'], ended_wall=published['ended_wall'])
+            'rsi_tax_budget_tokens', 'wake_usage_complete', 'sleep_usage_complete', 'rsi_tax_limit_ratio',
+            'rsi_tax_ratio', 'rsi_tax_within_budget')},
+        spend_usd=published['spend_usd'], started_wall=published['started_wall'], ended_wall=published['ended_wall'])
     receipt.write_text(json.dumps(refused))
     shown = get()
     assert (shown['source_status'], shown['sleep_id'], shown['disposition'], shown['reason'], shown['tokens'], shown['notes']) == (
@@ -1872,7 +1874,7 @@ def test_sleep_consolidation_is_shown_only_from_a_configured_summary_for_this_ru
     client, directory, _, _ = mission
     absent = client.get('/api/view/run/mission/summary').json()['sleep_consolidation']
     assert absent == dict(source_status='not_configured', sleep_id=None, disposition=None, reason=None, wake_segment=None, notes=None,
-        pinned_inputs_sha256=None, tokens=None, started_wall=None, ended_wall=None)
+        pinned_inputs_sha256=None, tokens=None, spend_usd=None, started_wall=None, ended_wall=None)
     assert 'boundary_grooming' not in client.get('/api/view/run/mission/summary').json()
     receipt = tmp_path / 'sleep-summary.json'
     attached = TestClient(create_app(client.app.state.catalog, frame_sources=FrameSources(sleep_consolidation=receipt)))
@@ -1886,11 +1888,14 @@ def test_sleep_consolidation_is_shown_only_from_a_configured_summary_for_this_ru
         wake_segment=dict(segment_id='e' * 32, session=SESSION, op_seq_range=[1, 11], attempt_range=[1, 12]),
         notes=dict(base_sha256=None, cursor_before=0, published_sha256='4' * 64), pinned_inputs_sha256='5' * 64,
         tokens=dict(wake_foreground_tokens=1000, wake_usage_complete=True, sleep_tokens=40, sleep_attempts=2, sleep_retries=1,
-            sleep_rejections=0, sleep_usage_complete=True, rsi_tax_budget_tokens=49, rsi_tax_limit_ratio=0.05),
-        started_wall=1.0, ended_wall=2.0)
+            sleep_rejections=0, sleep_usage_complete=True, rsi_tax_budget_tokens=49, rsi_tax_limit_ratio=0.05,
+            rsi_tax_ratio=0.04, rsi_tax_within_budget=True),
+        spend_usd='0.0001', started_wall=1.0, ended_wall=2.0)
     assert str(tmp_path) not in attached.get('/api/view/run/mission/summary').text
     curator = attached.get('/api/view/run/mission/curator').json()
     assert curator['sleep_consolidation'] == shown and 'grooming' not in curator
+    receipt.write_text(json.dumps(sleep_receipt(spend_usd=None, tokens=dict(sleep_receipt()['tokens'], rsi_tax_ratio=None))))
+    assert get()['spend_usd'] is None and get()['tokens']['rsi_tax_ratio'] is None   # unavailable, never zero
     receipt.write_text(json.dumps(sleep_receipt(session='d' * 32)))        # a closed Wake segment of another session
     assert get() == dict(absent, source_status='other_run')
     # An empty attempt range (no foreground attempt closed in the segment) is still a closed segment.
@@ -1919,6 +1924,12 @@ def test_sleep_consolidation_is_shown_only_from_a_configured_summary_for_this_ru
                          (json.dumps(changed(sleep_id=None)), 'unsupported'),           # only a pre-start refusal has none
                          (json.dumps(changed(tokens=dict(sleep_tokens=-1))), 'unsupported'),
                          (json.dumps(changed(tokens=dict(rsi_tax_limit_ratio=0))), 'unsupported'),
+                         (json.dumps(changed(tokens=dict(rsi_tax_ratio=-0.1))), 'unsupported'),
+                         (json.dumps(changed(tokens=dict(rsi_tax_ratio='0.1'))), 'unsupported'),
+                         (json.dumps(changed(tokens=dict(rsi_tax_within_budget=1))), 'unsupported'),
+                         (json.dumps(changed(spend_usd='-1')), 'unsupported'),
+                         (json.dumps(changed(spend_usd=0.5)), 'unsupported'),
+                         (json.dumps(changed(spend_usd='1e-3')), 'unsupported'),
                          (json.dumps(changed(ended_wall=0.5)), 'unsupported')):
         receipt.write_text(text)
         assert get() == dict(absent, source_status=status), text[:60]
@@ -2145,7 +2156,7 @@ def test_telemetry_series_marks_cuts_at_their_requests_and_keeps_both_costs(miss
     assert [(c['outcome'], c['request_id'], c['index'], c['seq']) for c in body['cuts']] == [('held_back', 'request-2', 1, 1), ('applied', 'request-3', 2, 2)]
     assert body['response_by_endpoint'] == {'Endpoint A': 3, 'Endpoint B': 1}
     assert body['spend'] == dict(player_reported_usd='0.0082000005', player_estimated_usd=pytest.approx(0.04), spend_complete=True,
-        missing_usage=0, curator_spent_usd='1.62685395', curator_spend_complete=False, curator_sessions_settled=2,
+        unpriced_requests=0, unpriced_player_requests=0, unpriced_reflection_requests=0, curator_spent_usd='1.62685395', curator_spend_complete=False, curator_sessions_settled=2,
         curator_sessions_total=3, player_reported_cost_usd='0.0082000005', reflection_reported_cost_usd=None)
 
 
@@ -2196,7 +2207,7 @@ def test_current_cut_reserve_and_tail_notice_telemetry(tmp_path, monkeypatch):
     assert tuple(cuts['latest'][field] for field in fields) == expected[-1]
     latest = dict(actor=next_actor, actor_id=next_actor, request_id='request-2', status=402)
     assert host['spend_reserve_reached'] == dict(count=2, latest=dict(latest, wall_time=wall + 1))
-    notices = dict(count=2, by_kind={'context-capacity': 2, 'host-timeout': 1, 'spend-limit': 2})
+    notices = dict(count=2, by_kind={'context-capacity': 2, 'host-timeout': 1, 'spend-limit': 2, 'orderly_stop': 0})
     assert host['tail_notices'] == notices
 
     feed = [row for row in client.get(f'{url}/feed').json()['items'] if row['entry_kind'] == 'context_cut']
@@ -2222,7 +2233,7 @@ def test_telemetry_without_a_trace_or_curator_is_the_record_alone(archive):
     body = client.get('/api/view/run/base2/telemetry').json()
     assert body['source'] == 'evaluation_record' and body['requests'] and body['cuts'] == [] and body['response_by_endpoint'] == {}
     assert body['spend_reserve_reached'] == [] and body['spend_reserve_reached_omitted'] == 0
-    assert body['tail_notices'] == dict(count=0, by_kind={'context-capacity': 0, 'host-timeout': 0, 'spend-limit': 0})
+    assert body['tail_notices'] == dict(count=0, by_kind={'context-capacity': 0, 'host-timeout': 0, 'spend-limit': 0, 'orderly_stop': 0})
     assert all(r['reported_cost_usd'] is None and r['reported_provider'] is None for r in body['requests'])
     assert body['spend']['player_reported_usd'] is None and body['spend']['spend_complete'] is None and body['spend']['curator_spent_usd'] is None
 
@@ -2400,7 +2411,7 @@ def test_delivered_knowledge_shows_graph_flags_and_kinds_and_never_reads_private
     assert response.status_code == 200 and 'delivered' in opened and not any(private(p) for p in opened)
     assert 'farm-north' not in response.text and 'session_aliases' not in response.text
     body = response.json()
-    assert body['schema'] == 'spectator-view/8' and body['scope_counts'] == dict(world=3, game=3, unrecorded=0)
+    assert body['schema'] == 'spectator-view/9' and body['scope_counts'] == dict(world=3, game=3, unrecorded=0)
     assert body['statement_kind_counts'] == dict(state=2, observation=3, inference=1)
     assert body['history']['replaced']['tank-reading'] == dict(reason='changed', by=['tank-full'], by_omitted=0, premise='stale')
     assert body['tag_counts'] == [dict(tag='camp', count=4), dict(tag='fire', count=4), dict(tag='water', count=4)]
@@ -2604,7 +2615,7 @@ def test_a_settled_actor_whose_request_has_no_usage_marks_the_spend_incomplete(m
             player_requests=1, requests=1)),
     ]) + '\n')
     ht = client.get('/api/view/run/mission/summary').json()['host_telemetry']
-    assert ht is not None and ht['spend_complete'] is False and ht['missing_usage'] == 1
+    assert ht is not None and ht['spend_complete'] is False and ht['unpriced_requests'] == 1
 
 
 def test_latest_provider_uses_chronologically_last_response_even_if_unlabelled(mission):
@@ -3517,7 +3528,7 @@ def test_working_state_metadata_uses_bound_inputs_and_separates_reflection_and_h
     assert spend['reflection_route'] == dict(endpoint='reflection-endpoint', provider='fixture-router', model='fixture/reflection-model')
     assert (spend['player_requests'], spend['reflection_requests'], spend['reported_cost_usd'], spend['spend_complete']) == (
         4, 2, '0.2082000005', False)
-    money = dict(player_reported_cost_usd='0.0082000005', reflection_reported_cost_usd='0.2', missing_usage=1)
+    money = dict(player_reported_cost_usd='0.0082000005', reflection_reported_cost_usd='0.2', unpriced_requests=1)
     detail = series.json()
     for projection in (spend, detail['spend']):
         assert {key: projection[key] for key in money} == money
@@ -3535,6 +3546,10 @@ def test_working_state_metadata_uses_bound_inputs_and_separates_reflection_and_h
     first = client.get(f'{url}/working-state/events?limit=2').json()
     last = client.get(f'{url}/working-state/events?after={first["next"]}&limit=2').json()
     assert first['total'] == 4 and last['next'] is None
+    commit = first['items'][0]
+    assert commit['event'] == 'working-state-commit' and commit['ordinal'] == commit['version'] == 1
+    assert commit['cause'] in ('cut', 'reflection', 'handoff', 'finish') and len(commit['working_state_sha256']) == 64
+    assert len(commit['commit_sha256']) == 64 and not {'base_version', 'cut_count', 'changed_nodes'} & set(commit)
     discarded, diagnostic = last['items']
     assert discarded['outcome'] == 'discarded' and discarded['rejection_code'] == diagnostic['code'] == 'wire_shape'
     result = client.get(f'{url}/context/{reflection}?actor={actor}')
