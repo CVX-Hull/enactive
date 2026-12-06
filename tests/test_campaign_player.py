@@ -70,9 +70,34 @@ def test_host_totals_preserve_exact_reported_and_unknown_costs(tmp_path):
         rows.extend((dict(type='request-start', request_id=key, purpose='player'), cost(key, amount)))
     terminal = dict(type='settled', requests=3, player_requests=3, ok=True, spent_usd='0.8000000000000000004')
     result = finished(tmp_path, [*rows, terminal])
-    assert result['spend_complete'] is True
+    assert result['spend_complete'] is False
     assert (result['reported_usd'], result['unreported_attempts']) == ('0.8000000000000000004', 1)
     assert finished(tmp_path, [*rows, dict(terminal, spent_usd='0.8')])['spend_complete'] is False
+
+
+@pytest.mark.parametrize('status, code, dispatched', [
+    (402, 'spend-reserve-reached', False),
+    (413, 'body-size', False),
+    (502, 'upstream-failed', True),
+    (504, 'upstream-stall', True),
+])
+def test_broker_refusal_counts_the_attempt_and_requires_verified_zero(tmp_path, status, code, dispatched):
+    key = 'request-1'
+    rows = [START, dict(type='request-start', request_id=key, purpose='player'),
+            dict(type='broker-refusal', request_id=key, purpose='player', status=status, code=code),
+            dict(cost(key, None if dispatched else '0'), usage_available=False, upstream_dispatched=dispatched,
+                 cost_source=None if dispatched else 'pre-dispatch-refusal'),
+            dict(type='settled', ok=False, requests=1, player_requests=1, spent_usd='0')]
+    result = finished(tmp_path, rows)
+    assert result['observed_attempts'] == 1
+    assert result['reported_usd'] == '0'
+    assert result['usage_available_attempts'] == 0
+    assert result['missing_usage_attempts'] == result['unreported_attempts'] == int(dispatched)
+    assert result['accounting_complete'] == result['spend_complete'] == (not dispatched)
+    if not dispatched:
+        rows[-2]['upstream_dispatched'] = True
+        result = finished(tmp_path, rows)
+        assert result['unreported_attempts'] == 1 and result['accounting_complete'] is False
 
 
 def published(number,*,repository='d'*40,**change):

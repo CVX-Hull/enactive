@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 
 from harness.contracts import PLAYER_SOURCE_READ
 
@@ -13,12 +13,23 @@ from .records import EventRow, dumps
 from .sources import HostEvent, is_delivered_exposure
 
 
+def verified_pre_dispatch_refusal(fields: dict) -> bool:
+    return (fields.get('cost_source') == 'pre-dispatch-refusal'
+            and fields.get('upstream_dispatched') is False and fields.get('reported_cost_usd') == '0')
+
+
+@dataclass
+class LiveRequest(Request):
+    pre_dispatch_refusal: bool = False
+
+
 def _request_counts(request):
     priced = request.dollars is not None
     cost = request.dollars or 0.0
     large = (request.cache_write_tokens or 0) > LARGE_REWRITE_CACHE_TOKENS and priced
     player = request.role == 'player'
-    return dict(requests=1, priced=int(priced), cost=cost, missing_usage=int(not request.usage_available),
+    return dict(requests=1, priced=int(priced), cost=cost,
+        missing_usage=int(not request.usage_available and not request.pre_dispatch_refusal),
         cache=request.cache_write_dollars or 0.0 if priced else 0.0,
         cache_requests=int(priced and bool(request.cache_write_dollars)), large=int(large),
         large_cost=cost if large else 0.0, players=int(player), retry=int(player and request.retry),
@@ -62,8 +73,8 @@ class LiveHost:
                         latest = self.rows.get('logical', dumps([actor, key]))
                         return request_for(latest['key']) if latest else None
                     if data is not None:
-                        original[key] = Request(**data)
-                    requests[key] = Request(**data) if data is not None else None
+                        original[key] = LiveRequest(**data)
+                    requests[key] = LiveRequest(**data) if data is not None else None
                 return requests[key]
 
             for event in events:
@@ -88,8 +99,8 @@ class LiveHost:
                         self.state['decisions'] = decision = self.state.get('decisions', 0) + 1
                     attempt = previous['attempt'] + 1 if previous else 1
                     pending_retry = self.rows.get('retry', dumps([actor, key]))
-                    requests[key] = Request(key, logical, actor, decision,
-                                            event.monotonic_ms, event.wall, attempt, retry=bool(pending_retry))
+                    requests[key] = LiveRequest(key, logical, actor, decision,
+                                                event.monotonic_ms, event.wall, attempt, retry=bool(pending_retry))
                     self.rows.put('logical', identity, dict(key=key, attempt=attempt, decision=decision))
                 elif kind == 'provider-retry':
                     request = request_for(key, logical=fields.get('stage') == 'started')
@@ -106,6 +117,7 @@ class LiveHost:
                     if kind == 'response-complete':
                         tokens, dollars = request.tokens or 0, request.dollars or 0.0
                         complete_request(request, event)
+                        request.pre_dispatch_refusal = verified_pre_dispatch_refusal(fields)
                         self.state['tokens'] = self.state.get('tokens', 0) + (request.tokens or 0) - tokens
                         # Keep the order of addition identical to cumulative accounting on a sealed run.
                         self.state['dollars'] = self.state.get('dollars', 0.0) + ((request.dollars or 0.0) - dollars)

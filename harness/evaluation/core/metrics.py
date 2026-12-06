@@ -263,7 +263,7 @@ def compute_metrics(timeline: Timeline, operations: Sequence[Operation], events:
 
     # host.*
     input_count = len(inputs)
-    unknown_usage = sum(1 for r in facts.requests if not r.usage_available)
+    unknown_usage = sum(1 for r in facts.requests if not r.usage_available and not r.pre_dispatch_refusal)
     rows.append(_row('host.dollars_per_decision', dict(value=dollars / input_count if input_count and facts.present else None,
         excluded=unknown_usage), len(priced), input_count, no_host or ('missing_usage_excluded' if unknown_usage else None)))
     cache = sum(r.cache_write_dollars or 0.0 for r in priced)

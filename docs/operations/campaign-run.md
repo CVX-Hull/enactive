@@ -259,7 +259,8 @@ approved envelope against the frozen package before paid play.
 The host contract defines [spend accounting and stops](../contracts/player-host.md#spend). The
 provider may bill attempts with unknown charges. The driver sums the cost records the hosts return
 and reports unreported attempts separately; read the counted figures from the receipt's `spend`
-block ([Start and close](#start-and-close)).
+block ([Start and close](#start-and-close)). A confirmed pre-dispatch refusal counts as an
+observed attempt with zero spend. An unreported charge leaves receipt spend incomplete.
 
 The credit limit the owner sets on the provider key is the hard cap, and the code
 cannot read it. The [operator permissions](../operator-permissions.md#finite-gameplay-budget-delegation)

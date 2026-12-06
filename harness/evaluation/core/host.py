@@ -48,6 +48,7 @@ class Request:
     end_ms: float | None = None
     stop_reason: str | None = None
     usage_available: bool = False
+    pre_dispatch_refusal: bool = False
     tokens: int | None = None
     dollars: float | None = None
     input_tokens: int | None = None
@@ -215,6 +216,10 @@ def complete_request(request: Request, event: HostEvent, *, response_cost=None) 
     fields = event.fields
     request.end_ms = event.monotonic_ms
     request.stop_reason = fields.get('stop_reason')
+    if (fields.get('cost_source') == 'pre-dispatch-refusal'
+            and fields.get('upstream_dispatched') is False
+            and fields.get('reported_cost_usd') == '0'):
+        request.pre_dispatch_refusal = True
     if response_cost is not None:
         request.dollars = response_cost(fields)
     usage = fields.get('usage')

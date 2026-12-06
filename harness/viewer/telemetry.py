@@ -31,6 +31,7 @@ from jsonschema import Draft202012Validator
 
 from harness.contracts import PLAYER_WORKING_STATE, SLEEP_CONSOLIDATION as SLEEP_SCHEMA
 from harness.evaluation.core.host import HostFacts, ToolCall, host_facts
+from harness.evaluation.core.live_host import verified_pre_dispatch_refusal
 from harness.evaluation.core.metrics import nearest_rank
 from harness.evaluation.core.records import EvaluationError
 from harness.evaluation.core.sources import (CURRENT_INPUTS, MANIFEST_SCHEMA, MAX_JSON_FILE_BYTES, HOST_TELEMETRY, HostCursor, HostEvent,
@@ -175,9 +176,13 @@ def _response(actor: str, event: HostEvent, tier: str | None, purpose: str) -> R
     parts = [_tokens(usage, key) for key in ('input', 'cacheRead', 'cacheWrite')]
     cost = usage.get('cost') if isinstance(usage.get('cost'), dict) else {}
     total = cost.get('total')
+    reported = f.get('reported_cost_usd')
+    if (f.get('cost_source') == 'pre-dispatch-refusal' or f.get('upstream_dispatched') is False
+            ) and not verified_pre_dispatch_refusal(f):
+        reported = None
     return Response(actor, event.line, request_id, event.wall, purpose,
         None if not usage or any(p is None for p in parts) else sum(parts), *parts, _tokens(usage, 'output'),
-        identifier(f.get('reported_provider'), LABEL_LIMIT), usd(f.get('reported_cost_usd')), usd(f.get('spent_usd')),
+        identifier(f.get('reported_provider'), LABEL_LIMIT), usd(reported), usd(f.get('spent_usd')),
         float(total) if type(total) in (int, float) and math.isfinite(total) and total >= 0 else None, tier,
         model_id(f.get('model')), identifier(f.get('provider'), LABEL_LIMIT))
 

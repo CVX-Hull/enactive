@@ -322,13 +322,13 @@ cleanup share the host budget. SIGINT/SIGTERM use the same abort and closure pat
 ## Telemetry and accounting
 
 Events carry UTC `wall_time`, host-relative `monotonic_ms`, request IDs and tool
-call IDs where applicable. Telemetry version 15 retains request text/UTF-8 counts,
+call IDs where applicable. Telemetry version 16 retains request text/UTF-8 counts,
 image/decoded-byte counts, message count, complete serialized payload byte count,
 model/provider and logical request ID. `request-start.payload_sha256` hashes the
 **exact** serialized Fetch `init.body`. No raw request payload, prompt, history,
-private reasoning or image bytes are retained in events. The actual provider
-request remains unchanged, including SDK-required forwarded reasoning and images,
-stable prefix and Pi serialization.
+private reasoning or image bytes are retained in events. The host checks the
+complete serialized body against the [20 MiB ceiling](../../docs/contracts/player-host.md#delivered-knowledge-and-player-working-state-agenda)
+before fetch. Local oversize failures settle as `body-size` without an HTTP attempt.
 
 `tool-result` retains actual text, structured game JSON and `isError`, replacing
 each image content block with `{type:"image_reference",media_type,bytes,sha256,
@@ -353,6 +353,8 @@ available usage. Missing provider usage is `usage:null`
 with `usage_available:false`; a reported complete input/output count enables
 normalized usage. Its `usage.cost` is Pi's estimate from the route's configured rates,
 which `cost_source:"configured-rates"` says; Pi discards any cost the provider reports.
+A verified pre-dispatch broker refusal keeps usage unavailable and records zero
+spend. HTTP 413 and broker `body-size` refusals are terminal.
 
 ### Reported cost
 

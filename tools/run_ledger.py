@@ -65,7 +65,7 @@ RECEIPT_SPEND_FIELDS = frozenset({'reported_usd', 'observed_attempts', 'unreport
 
 
 def _validate_receipt_spend(name: str, raw_spend: object) -> dict | None:
-    """Validate the closed `campaign-receipt/10` spend block before projecting a ledger row."""
+    """Validate receipt spend. Observed attempts include the driver's verified zero-dispatch refusals."""
     if raw_spend is None:
         return None
     if type(raw_spend) is not dict or set(raw_spend) != RECEIPT_SPEND_FIELDS:

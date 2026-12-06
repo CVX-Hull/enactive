@@ -201,6 +201,20 @@ def test_loopback_override_binds_the_sentinel_key_and_never_reads_a_credential(t
     reader.assert_not_called()
 
 
+def test_flex_curator_broker_waits_for_headers_until_the_route_deadline():
+    from tools.curator_host import live_runner
+
+    runtime = live_runner.host_runtime
+    arm = next(name for name, route in runtime.ARMS.items() if route.flex_provider)
+    config = dict(prices=runtime.DEFAULT_PRICES, upstream='http://127.0.0.1:9', arm=arm,
+                  service_tier='flex', flex_escalation={},
+                  host={**runtime.HOST_DEFAULTS, 'request_timeout_seconds': 925})
+    routes = live_runner.broker_routes(config, Mock(side_effect=AssertionError('credential read')))
+    assert routes['curator'].header_timeout == routes['curator'].absolute_timeout == 925
+    assert routes['curator-default'].header_timeout == 60
+    assert routes['curator-default'].absolute_timeout == 925
+
+
 def test_pause_during_staging_and_second_pause_during_aborted_unlink(tmp_path, monkeypatch):
     directory, _ = _wire_fixture(tmp_path)
     entered_sync, release_sync, entered_unlink, release_unlink = [threading.Event() for _ in range(4)]
@@ -935,7 +949,7 @@ def test_broker_holds_dispatch_until_admitted_and_runner_poll_requires_fresh_tim
     """P2 #5 regression: broker refuses requests before admission; stale curator polls are ignored."""
     from tools.curator_host.providers import OPENROUTER
     from tools.spend_authorization import Ledger
-    from tools.spend_broker import ProviderRoute, SpendBroker
+    from tools.spend_broker import DISPATCHED_HEADER, ProviderRoute, SpendBroker
     from harness.curator.proxy import Price
     from decimal import Decimal
 
@@ -961,6 +975,7 @@ def test_broker_holds_dispatch_until_admitted_and_runner_poll_requires_fresh_tim
             resp = conn.getresponse()
             body = json.loads(resp.read())
             assert resp.status == 403 and body['error']['code'] == 'admission-pending'
+            assert resp.getheader(DISPATCHED_HEADER) == '0'
         finally:
             conn.close()
         assert ledger.status()['holds'] == []

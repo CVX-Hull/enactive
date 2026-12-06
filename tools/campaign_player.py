@@ -26,6 +26,7 @@ from harness.contracts import (
 )
 from harness.computer.protocol import ControlError,canonical,read_json
 from harness.curator.operational_notes import validate as validate_operational_notes
+from harness.evaluation.core.live_host import verified_pre_dispatch_refusal
 from harness.finish_up import finish_up_requested, read_finish_up_request, sync_directory
 from harness.money import format_usd, parse_usd
 from harness.watch_terminal import actor_id_ordinal
@@ -330,6 +331,7 @@ class HostEvents:
         self.abort=None
         self.successful_response=False
         self.commits=[]
+        self.pre_dispatch_refusals=set()
         # A present key with value None has a finished attempt and unknown provider cost.
         self.costs={}
 
@@ -346,12 +348,16 @@ class HostEvents:
                 or 'request_role' in value or 'reported_cost_usd' not in value):
             raise ControlError('Host cost record lacks its matching request or purpose')
         reported = value['reported_cost_usd']
+        if verified_pre_dispatch_refusal(value):
+            self.pre_dispatch_refusals.add(identity)
+        elif value.get('cost_source') == 'pre-dispatch-refusal' or value.get('upstream_dispatched') is False:
+            reported = None
         self.costs[identity] = parse_usd(reported, error=ControlError) if reported is not None else None
 
     def spend(self, complete: bool) -> dict:
+        unreported = len(self.requests) - sum(amount is not None for amount in self.costs.values())
         return dict(reported_usd=format_usd(self.counted_usd()),
-                    unreported_attempts=len(self.requests) - sum(amount is not None for amount in self.costs.values()),
-                    spend_complete=complete)
+                    unreported_attempts=unreported, spend_complete=complete and unreported == 0)
 
     def _host_agrees(self) -> bool:
         return parse_usd(self.settled.get('spent_usd'), error=ControlError) == self.counted_usd()
@@ -436,22 +442,24 @@ class HostEvents:
                 self.settled=value
         return True
 
-    def finish(self) -> dict:
-        while self.read():pass
-        observed=self.observations()
+    def settlement_complete(self) -> bool:
         counts=dict(requests=len(self.requests),player_requests=len(self.requests))
-        valid=(not self.buffer and self.settled is not None and self.requests==self.costs.keys()
+        return (not self.buffer and self.settled is not None and self.requests==self.costs.keys()
                and (self.started or self.settled.get('ok') is False)
                and all(type(self.settled.get(name)) is int and self.settled[name]==count for name,count in counts.items())
                and self._host_agrees())
-        return dict(accounting_complete=valid,settled=self.settled,handoff=self.handoff,player_finish=self.player_finish,
-                    **observed,**self.spend(valid))
+
+    def finish(self) -> dict:
+        while self.read():pass
+        spend = self.spend(self.settlement_complete())
+        return dict(accounting_complete=spend['spend_complete'],settled=self.settled,
+                    handoff=self.handoff,player_finish=self.player_finish,**self.observations(),**spend)
 
     def observations(self) -> dict:
         # These are lower bounds when the trace cannot be reconciled to settlement.
         return dict(observed_attempts=len(self.requests),
             configured_estimate_usd=configured_estimate(self.usage.values()),
-            usage_available_attempts=len(self.usage),missing_usage_attempts=len(self.requests)-len(self.usage))
+            usage_available_attempts=len(self.usage),missing_usage_attempts=len(self.requests - self.usage.keys() - self.pre_dispatch_refusals))
 
     def close(self):self.stream.close()
 
@@ -517,7 +525,7 @@ def _pre_dispatch(events: HostEvents, record: dict) -> bool:
     progress = abort.get('response_progress') if abort is not None else None
     terminal_request = f'request-{len(events.requests)}' if events.requests else None
     return (settled.get('ok') is False and settled.get('reason') in RECOVERABLE_REASONS
-            and record['accounting_complete'] and events.started and events.tool_trace_valid
+            and events.settlement_complete() and events.started and events.tool_trace_valid
             and not events.open_tools and not events.uncertain_input
             and terminal_request not in events.tool_requests
             and record['player_finish'] is None and record['handoff'] is None
@@ -719,7 +727,7 @@ def run_hosts(directory: Path, profile: dict, route: dict, application, capabili
                     if stopped.is_set():
                         outcome = 'interrupted'
                         break
-                    if not (record['accounting_complete'] and cleanup['process_absent'] and
+                    if not (events.settlement_complete() and cleanup['process_absent'] and
                             cleanup['group_absent'] and not cleanup['signals']):
                         raise ControlError('Host settlement or exact group quiescence is unresolved')
                     board_bytes, board_tip = _selected_board(directory, profile, actor_id, events, board_bytes, board_tip)

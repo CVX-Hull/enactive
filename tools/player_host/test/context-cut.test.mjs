@@ -2,12 +2,13 @@
 // uncovered operations, and a cut must still produce a usable player request.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { appendFile, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
+import { crc32, deflateSync } from 'node:zlib';
 import { McpClient } from '@earendil-works/pi-mcp';
 import { plan, item } from './plan-fixture.mjs';
 import { contextTokens, runHost, validateConfiguration } from '../host.mjs';
@@ -136,7 +137,7 @@ const markerText = payload => payload.messages.map(messageText).find(text => tex
 const cutEvents = events => events.filter(event => event.type === 'context-cut');
 
 async function play(t, playerFetch, {contextCut = imageCut, maxImages = 2, block = 1, onEvent, workingState, routeOverrides, startingKnowledge = knowledge('v1'),
-  prompt = 'Offline mission', toolResults = {}, persistCommits = false} = {}) {
+  prompt = 'Offline mission', toolResults = {}, persistCommits = false, observationImage = png, maxPayloadBytes} = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'player-context-cut-'));
   t.after(() => rm(dir, {recursive:true, force:true}));
   const actor = join(dir, 'actors', 'actor-1'), list = join(actor, 'knowledge-updates.jsonl');
@@ -160,7 +161,7 @@ async function play(t, playerFetch, {contextCut = imageCut, maxImages = 2, block
   t.mock.method(McpClient.prototype, 'callTool', async (name, args) => {
     if (Object.hasOwn(toolResults, name)) return toolResults[name](args);
     const n = ++operations;
-    return {content:[{type:'text', text:`Observation ${n}`}, {type:'image', data:png, mimeType:'image/png'}],
+    return {content:[{type:'text', text:`Observation ${n}`}, {type:'image', data:observationImage, mimeType:'image/png'}],
       structuredContent:{schema:'player-computer-operation/2', kind:'observe', status:'completed',
         actor_id:actorId, session:sessionId, operation_id:operationId(n), source:{source_id:sourceId(n)}}};
   });
@@ -170,7 +171,7 @@ async function play(t, playerFetch, {contextCut = imageCut, maxImages = 2, block
     // Give the off-path reader a polling interval while the provider holds its response.
     await realDelay(1200);
   };
-  const result = await runHost({configuration, workingState, knowledge:startingKnowledge, knowledgeUpdates:list,
+  const result = await runHost({configuration, workingState, knowledge:startingKnowledge, knowledgeUpdates:list, maxPayloadBytes,
     persistWorkingStateCommit:persistCommits ? (version, bytes) => {
       writeFileSync(join(commits, `v${version}.json`), bytes, {flag:'wx'});
     } : undefined,
@@ -185,6 +186,52 @@ async function play(t, playerFetch, {contextCut = imageCut, maxImages = 2, block
   assert.equal(result.ok, true, JSON.stringify([result.reason,cutEvents(events)]));
   return {result, events, payloads, commits};
 }
+
+// R-PROVIDER-FAILURE: dense screenshots can hit the wire ceiling before the image or token cap.
+test('dense frames omit the oldest pixels while coverage is pending, then trigger a covered cut', async t => {
+  const width = 300, height = 280, stride = width * 3 + 1;
+  const pixels = randomBytes(stride * height);
+  for (let row = 0; row < height; row++) pixels[row * stride] = 0;
+  const chunk = (type, data) => {
+    const typeAndData = Buffer.concat([Buffer.from(type), data]);
+    const result = Buffer.alloc(data.length + 12);
+    result.writeUInt32BE(data.length);
+    typeAndData.copy(result, 4);
+    result.writeUInt32BE(crc32(typeAndData), result.length - 4);
+    return result;
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8;
+  header[9] = 2;
+  const image = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', header),
+    chunk('IDAT', deflateSync(pixels)), chunk('IEND', Buffer.alloc(0))]);
+  assert.ok(image.length >= 200_000 && image.length <= 300_000);
+
+  const maxPayloadBytes = 750_000;
+  const {events, payloads} = await play(t, async (n, {publish}) => {
+    if (n === 4) await publish(publication(3));
+    return n === 5 ? reply() : observe(n, 1, 16);
+  }, {maxImages:12, maxPayloadBytes, observationImage:image.toString('base64'),
+    routeOverrides:{request_timeout_seconds:8}});
+  const requests = events.filter(event => event.type === 'request-start');
+  assert.equal(requests.length, 5);
+  assert.ok(requests.every(event => event.payload_bytes <= maxPayloadBytes));
+  assert.ok(requests[2].payload_bytes >= Math.floor(maxPayloadBytes * 0.85));
+  const held = cutEvents(events).find(event => event.outcome === 'held-back');
+  assert.deepEqual([held.request_id, held.triggers], ['request-3', ['wire_bytes']]);
+  const omission = events.find(event => event.type === 'context-image-projection' && event.request_id === 'request-4');
+  assert.deepEqual([omission.input_images, omission.retained_images, omission.omitted_images], [3, 2, 1]);
+  assert.equal(omission.omissions[0].sha256, createHash('sha256').update(image).digest('hex'));
+  const before = payloads[3].messages.map(messageText).join('\n');
+  assert.ok(before.includes(`source_id=${sourceId(1)}`));
+  assert.ok(!before.includes(`source_id=${sourceId(3)}`));
+  const cut = cutEvents(events).find(event => event.outcome === 'cut');
+  assert.deepEqual([cut.request_id, cut.triggers, cut.covered_through_operation_id, cut.uncovered_turns],
+    ['request-5', ['wire_bytes'], operationId(3), 0]);
+  assert.equal(requests[4].image_parts, 1);
+});
 
 async function assertPersistedCut({commits, events, result}, cut) {
   const bytes = await readFile(join(commits, `v${cut.working_state_revision}.json`));
