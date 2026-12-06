@@ -60,14 +60,56 @@ def read_ledger(path: Path = LEDGER) -> list[dict]:
     return rows
 
 
+RECEIPT_SPEND_FIELDS = frozenset({'reported_usd', 'observed_attempts', 'unreported_attempts', 'complete'})
+
+
+def _validate_receipt_spend(name: str, raw_spend: object) -> dict | None:
+    """Validate the closed `campaign-receipt/9` spend block before projecting a ledger row."""
+    if raw_spend is None:
+        return None
+    if type(raw_spend) is not dict or set(raw_spend) != RECEIPT_SPEND_FIELDS:
+        raise LedgerError(f'{name}: receipt spend must be a closed campaign-receipt/9 spend object or null')
+    parse_usd(raw_spend['reported_usd'], error=LedgerError)
+    observed, unreported, complete = (
+        raw_spend['observed_attempts'], raw_spend['unreported_attempts'], raw_spend['complete'],
+    )
+    if type(observed) is not int or observed < 0:
+        raise LedgerError(f'{name}: receipt observed_attempts must be a non-negative integer')
+    if type(unreported) is not int or not 0 <= unreported <= observed:
+        raise LedgerError(f'{name}: receipt unreported_attempts must be an integer between 0 and observed_attempts')
+    if type(complete) is not bool:
+        raise LedgerError(f'{name}: receipt complete must be a boolean')
+    return raw_spend
+
+
 def validate_accounting(row: dict) -> None:
+    attempts = row['attempts']
+    unreported = row['unreported_attempts']
+    complete = row['spend_complete']
     reported, spent = row['provider_usd'], row['spend_usd']
-    if spent is not None:
-        amount = parse_usd(spent, error=LedgerError)
-        if reported is not None and parse_usd(reported, error=LedgerError) > amount:
+    if attempts is not None and (type(attempts) is not int or attempts < 0):
+        raise LedgerError('attempts must be a non-negative integer')
+    if unreported is not None and (type(unreported) is not int or unreported < 0):
+        raise LedgerError('unreported_attempts must be a non-negative integer')
+    if complete is not None and type(complete) is not bool:
+        raise LedgerError('spend_complete must be a boolean')
+    if row['accounting_basis'] == 'terminal-only':
+        if any(value is not None for value in (attempts, unreported, complete, reported, spent)):
+            raise LedgerError('terminal-only row must carry null receipt accounting')
+        return
+    if attempts is None or unreported is None or complete is None or reported is None:
+        raise LedgerError('receipt row requires attempts, unreported_attempts, spend_complete and provider_usd')
+    if unreported > attempts:
+        raise LedgerError('unreported_attempts cannot exceed attempts')
+    reported_amount = parse_usd(reported, error=LedgerError)
+    verified = complete and unreported == 0
+    if verified:
+        if spent is None:
+            raise LedgerError('complete receipt accounting requires recorded spend_usd')
+        if reported_amount > parse_usd(spent, error=LedgerError):
             raise LedgerError('provider subtotal exceeds recorded spend')
-    elif reported is not None:
-        raise LedgerError('provider subtotal requires recorded spend')
+    elif spent is not None:
+        raise LedgerError('incomplete receipt accounting must leave spend_usd null')
 
 
 def _timestamp(value: object) -> datetime:
@@ -96,20 +138,19 @@ def package_row(package: Path, *, study: int, label: str) -> dict:
     overlay = manifest.get('experiment_overlay')
     arm = overlay.get('arm') if isinstance(overlay, dict) else None
     start = overlay.get('start') if isinstance(overlay, dict) else None
-    raw_spend = receipt.get('spend') if receipt else None
-    if raw_spend is not None and not isinstance(raw_spend, dict):
-        raise LedgerError(f'{name}: receipt spend must be an object or null')
-    spend = raw_spend
-    if spend is not None and spend.get('reported_usd') is None:
-        raise LedgerError(f'{name}: receipt spend requires reported_usd')
-    reported = spend.get('reported_usd') if spend is not None else None
-    attempts = spend.get('observed_attempts') if spend is not None else None
+    spend = _validate_receipt_spend(name, receipt.get('spend') if receipt else None)
+    reported = spend['reported_usd'] if spend is not None else None
+    attempts = spend['observed_attempts'] if spend is not None else None
+    unreported = spend['unreported_attempts'] if spend is not None else None
+    complete = spend['complete'] if spend is not None else None
+    verified = bool(complete and unreported == 0) if spend is not None else False
     elapsed = round((_timestamp(receipt['ended_at']) - _timestamp(receipt['started_at'])).total_seconds()) if receipt else None
     return dict(schema=SCHEMA, study=study, run=name, label=label, arm=arm, start=start,
         lineage=labels.get('lineage'), session=manifest['session'], source_commit=manifest['source_commit'],
         ended=ended.strftime('%Y-%m-%dT%H:%M:%SZ'), outcome=receipt['outcome'] if receipt else terminal['outcome'],
-        attempts=attempts, wall_seconds=elapsed, accounting_basis='receipt' if spend is not None else 'terminal-only',
-        spend_usd=reported, provider_usd=reported)
+        attempts=attempts, unreported_attempts=unreported, spend_complete=complete, wall_seconds=elapsed,
+        accounting_basis='receipt' if spend is not None else 'terminal-only',
+        spend_usd=reported if verified else None, provider_usd=reported)
 
 
 def record(arguments: argparse.Namespace) -> dict:
@@ -138,18 +179,27 @@ def totals(rows: list[dict], study: int, envelope: Decimal | None, forecast: Dec
     chosen = [r for r in rows if r['study'] == study]
     amounts = [Decimal(r['spend_usd']) for r in chosen if r['spend_usd'] is not None]
     reported = [Decimal(r['provider_usd']) for r in chosen if r['provider_usd'] is not None]
+    incomplete = sum(
+        1 for r in chosen
+        if r['accounting_basis'] == 'receipt' and (not r['spend_complete'] or (r['unreported_attempts'] or 0) > 0 or r['spend_usd'] is None)
+    )
     with localcontext(EXACT):
         admission_total = sum(amounts, Decimal(0))
         provider_subtotal = sum(reported, Decimal(0))
     largest = max(amounts, default=forecast or Decimal(0))
     result = dict(study=study, admissions=len(chosen), attempts=sum(r['attempts'] or 0 for r in chosen),
+                  unreported_attempts=sum(r['unreported_attempts'] or 0 for r in chosen),
                   wall_seconds=sum(r['wall_seconds'] or 0 for r in chosen), provider_usd=format_usd(provider_subtotal),
                   admissions_without_provider_subtotal=len(chosen)-len(reported),
+                  incomplete_admissions=incomplete, accounting_complete=incomplete == 0,
                   spend_usd=format_usd(admission_total), largest_run_usd=format_usd(largest))
     if envelope is not None:
-        with localcontext(EXACT):
-            headroom = envelope - admission_total - 2 * largest
-        result.update(envelope_usd=str(envelope), headroom_usd=str(headroom), admit=headroom >= 0)
+        if incomplete > 0:
+            result.update(envelope_usd=str(envelope), headroom_usd=None, admit=False)
+        else:
+            with localcontext(EXACT):
+                headroom = envelope - admission_total - 2 * largest
+            result.update(envelope_usd=str(envelope), headroom_usd=str(headroom), admit=headroom >= 0)
     return result
 
 

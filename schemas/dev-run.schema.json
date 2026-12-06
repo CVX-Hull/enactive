@@ -17,6 +17,8 @@
     "ended",
     "outcome",
     "attempts",
+    "unreported_attempts",
+    "spend_complete",
     "wall_seconds",
     "spend_usd",
     "provider_usd",
@@ -34,7 +36,7 @@
     "run": {
       "description": "The package directory name.",
       "type": "string",
-      "pattern": "^[A-Za-z][A-Za-z0-9-]*$"
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$"
     },
     "label": {
       "description": "The run's short name in its study's dated record (e.g. T1, or the run name).",
@@ -88,6 +90,21 @@
         "null"
       ],
       "minimum": 0
+    },
+    "unreported_attempts": {
+      "description": "Observed attempts without a usable provider charge, or null for terminal-only rows.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "spend_complete": {
+      "description": "Whether receipt trace reconciliation completed, or null for terminal-only rows.",
+      "type": [
+        "boolean",
+        "null"
+      ]
     },
     "wall_seconds": {
       "type": [

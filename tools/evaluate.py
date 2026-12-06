@@ -162,7 +162,7 @@ def headline(path: Path) -> dict:
     labels = meta.get('labels') or {}
     return dict(schema='run-metrics/2', session=meta['session'], run=meta.get('run', ''),
         core_version=int(meta['core_version']), binding_id=meta['binding_id'], binding_version=int(meta['binding_version']),
-        arm=labels.get('arm', meta.get('arm', '')) or '', start=labels.get('start', ''),
+        arm=labels.get('arm') or meta.get('arm') or '', start=labels.get('start') or '',
         decisions=connection.execute('SELECT COALESCE(MAX(decision), 0) FROM steps').fetchone()[0],
         metrics={name: metrics[(name, '')].value for name in HEADLINE_METRICS if (name, '') in metrics})
 

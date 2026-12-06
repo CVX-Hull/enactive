@@ -176,7 +176,7 @@ settled, and its accounting lives in the envelope ledger, not in a per-session s
   `spend-reservation-refused`, or `cleanup-unconfirmed`; a hygiene pass counts
   `spend-reservation-refused` as a failed hygiene pass (disabling hygiene after
   `hygiene.max_consecutive_failures` consecutive failures, default `2`) and stops the runner only on
-  `HARD_STOP_REASONS` (`cleanup-unconfirmed` from the live adapter).
+  `HARD_STOP_REASONS` (`broker-revoked` and `cleanup-unconfirmed` from the live adapter).
 
 **Two arms; each session pins one provider route with no fallback.**
 
