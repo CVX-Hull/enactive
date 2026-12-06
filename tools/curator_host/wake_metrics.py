@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import sqlite3
 
+from harness.curator.operational_notes import MAX_PERSISTED_BYTES
 from harness.jsonio import strict_loads
 from harness.trace import snapshot
 from harness.trace.projection import KEY_PATTERN, _result, notes_pattern, notes_text
@@ -112,6 +113,11 @@ def _already_settled(run, actor, ids, page_start):
     return True
 
 
+def _not_submitted(result):
+    """A typed refusal the service proved never reached the store names no operation to wait for."""
+    return result.get('schema') == 'player-error/2' and result.get('submission') == 'none'
+
+
 def closed_attempts(run, path, offset, operations, state, *, actor_ended, expected_host, session):
     """Fold complete foreground request batches whose computer results have all settled.
 
@@ -186,8 +192,9 @@ def closed_attempts(run, path, offset, operations, state, *, actor_ended, expect
                 if kind == 'response-complete' and event.get('purpose') == 'player':
                     response = event
                 elif kind == 'tool-result' and event.get('tool') in OPERATION_TOOLS:
-                    identity = _result(event.get('result')).get('operation_id')
-                    if isinstance(identity, str):
+                    result = _result(event.get('result'))
+                    identity = result.get('operation_id')
+                    if isinstance(identity, str) and not _not_submitted(result):
                         answered.add(identity)
     return end, safe_offset
 
@@ -383,7 +390,7 @@ def operation_evidence(run, operations, observations, evidence_dir, byte_range=N
         if not frozen_raw and (frozen_path.exists() or frozen_path.is_symlink()):
             raise ValueError('Frozen actor inputs are not a regular Wake evidence file')
         expected = frozen.get('operational_notes_sha256')
-        raw, delivered = _bounded_object(actor_dir/'operational-notes.json', 4 * 1024 * 1024)
+        raw, delivered = _bounded_object(actor_dir/'operational-notes.json', MAX_PERSISTED_BYTES)
         if expected is not None and (not raw or hashlib.sha256(raw).hexdigest() != expected):
             raise ValueError('Operational Notes are missing or differ from the frozen actor digest')
         private = notes_pattern(notes_text(delivered))

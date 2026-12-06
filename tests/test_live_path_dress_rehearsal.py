@@ -310,8 +310,9 @@ def long_context(kind: str, calls) -> dict:
 
 
 def sleep_reply(body: dict) -> dict:
-    """Keep the supplied next revision: a valid proposal that the Sleep gate can judge."""
-    return dict(notes=json.loads(body['messages'][1]['content'])['next_revision'], prunes=[], evidence_resolved=True)
+    """Return a valid compact Sleep delta (no-op resolved) that the host materializes for the gate."""
+    assert body['response_format']['type'] == 'json_schema'
+    return dict(evidence_resolved=True, upserts=[], prunes=[])
 
 
 def run_sleep(root: Path, run: Path, broker_url: str, out: Path) -> subprocess.CompletedProcess:

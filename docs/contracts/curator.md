@@ -651,7 +651,9 @@ default-ignorable stripping within code-point bounds (`precondition` 200, `guida
 renders the separately frozen Notes inside the `; NOT OPERATOR_CONTRACT` fence as a
 non-authoritative model input that survives context cuts. The token count is the full
 rendered block's UTF-8 byte length divided by four and rounded up, or zero with no
-rendered input when the record list is empty. Python publication validation is the
+rendered input when the record list is empty. Both the Python publication gate and the
+player-host startup reader enforce the same `262,144`-byte persisted document ceiling.
+Python publication validation is the
 authoritative gate; the player-host startup reader enforces the same rules as a second
 line of defence. The curator's public-file allowlist excludes the Notes. Staging carries
 a private guard containing only Notes prose from designated fields. The projection
@@ -673,12 +675,16 @@ pins a Notes digest, the worker requires the matching Notes file to filter priva
 prose. Typed input contributes its length. Publishing an `OBSERVED_VERIFIED` record
 or pruning one requires verified mechanical evidence from the cited operation.
 Actor interpretations use `AGENT_HYPOTHESIS`. Retained frames alone leave Sleep
-abstained. Packing prioritizes transition sources and grounded observations. At least
-one observation and a completion allowance must fit the remaining RSI budget. The
-completion floor is the UTF-8 byte length of the compact seed proposal envelope
-divided by four and rounded up, plus 256 tokens. The model returns a closed
-`notes`, `prunes`, `evidence_resolved` envelope. Every removed record needs one
-evidenced prune.
+abstained. Packing spreads bounded observations (`MAX_PROMPT_OBSERVATIONS = 32`) across
+the full segment span, prioritizing transitions and alternating distinct mechanical and
+fallible observations. At least one observation and a completion allowance must fit the
+remaining RSI budget. The completion floor is the UTF-8 byte length of a compact delta
+restating every active record divided by four and rounded up, plus 256 tokens. The model
+receives a strict JSON Schema `response_format` and returns a closed compact delta
+(`evidence_resolved`, `upserts`, `prunes`); the host deterministically materializes
+immutable document metadata, `temporal_anchor` fields from the cited supplied observation,
+`model_id`, and `token_count` into the closed `notes`, `prunes`, `evidence_resolved` gate
+envelope. Every removed record needs one evidenced prune.
 
 `tools.curator_host.sleep --run RUN --session SESSION --world WORLD --lineage LINEAGE`
 reads actor logs under `RUN/actors`. `--evidence-dir` names a separate directory with
