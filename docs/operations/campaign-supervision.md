@@ -179,8 +179,9 @@ separate. Repeated or older retained pixels do not become new captures.
 The supervisor holds `supervisor-live.lock` in the run directory for its whole lifetime, so
 `campaign_resume recover` and `advance` refuse while it runs. Launch is two-phase under the game and lineage
 locks: the head records a `starting` claim, the supervisor publishes `watch-start.json`, and the claim
-becomes `active`. A crash between the phases leaves a claim that `campaign_resume recover` clears only with
-no supervisor, listening gateway or child alive.
+becomes `active`. A crash between the phases leaves a claim that `campaign_resume recover` clears only
+after the shared game lock, `supervisor-live.lock`, loopback gateway/viewer port probes, and
+artifact checks in [clean-stop Resume](campaign-run.md#clean-stop-resume) pass.
 
 Pause is arbitrated before any I/O. The first of a clean terminal commit and an Emergency Pause wins; the
 terminal rename is the clean commit point. A Pause that wins revokes every broker capability, shuts the broker
@@ -232,7 +233,7 @@ refusal stays visible.
 | Close-out state | Recovery |
 | --- | --- |
 | Verified clean terminal with deferred lineage advancement | The supervisor waits briefly for the game lock after publishing the terminal. If advancement still fails, the terminal and receipt remain available and the claim stays active. Once the supervisor exits and the game lock is free, use [campaign resume advance](campaign-run.md#clean-stop-resume) to verify the evidence and advance the checkpoint. |
-| Stranded `starting` or pre-spawn `active` claim after a supervisor crash | [campaign resume recover](campaign-run.md#clean-stop-resume) clears it once no supervisor, gateway or child is alive. |
+| Stranded `starting` or pre-spawn `active` claim after a supervisor crash | [campaign resume recover](campaign-run.md#clean-stop-resume) clears it once the shared game lock, `supervisor-live.lock`, loopback gateway/viewer port probes, and pre-spawn artifact checks pass. |
 | Verified zero-actor `failed_pre_actor` terminal holding a claim | [campaign resume abandon](campaign-run.md#clean-stop-resume) releases it; prepare a fresh package. |
 | `paused` terminal | No recovery: the lineage is permanently fenced. Start a fresh lineage. |
 
