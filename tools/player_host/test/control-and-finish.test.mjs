@@ -257,8 +257,10 @@ test('production prompt and stop notices carry one obligation and no retired wor
   assert.doesNotMatch(text,/does not require Save/);
 });
 test('stop refusal carries the shared obligation',async t=>{
-  const {payloads}=await production(t,[reply(null,[['computer_observe',{}]]),finishStop()],{onEvent:(event,control)=>{if(event.type==='tool-start')send(control);}});
-  assert.ok(JSON.stringify(payloads[1].messages).includes(OBLIGATION));
+  const {payloads}=await production(t,[reply(null,[['computer_observe',{}],['computer_observe',{}]]),finishStop()],{onEvent:(event,control)=>{if(event.type==='tool-start')send(control);}});
+  const refused=payloads[1].messages.filter(message=>message.role==='tool').map(message=>JSON.stringify(message.content)).join('\n');
+  assert.match(refused,/Undelivered: the accepted automation stop supersedes/);
+  assert.ok(refused.includes(OBLIGATION));
 });
 test('stop (a): an unsent multi-call batch is refused without claiming only one call',async t=>{
   const {events,payloads,dispatched}=await production(t,[
@@ -277,9 +279,12 @@ test('stop (b): an uncertain input barrier is reported before the stop refusal a
     if(event.type==='tool-result'&&event.tool==='computer_input')send(control);}});
   assert.deepEqual(dispatched,['computer_input','computer_result']);
   assert.deepEqual(refusals(events),[['computer_observe','uncertain-input'],['player_handoff','uncertain-input']]);
-  const refused=payloads[1].messages.filter(message=>message.role==='tool').map(message=>JSON.stringify(message.content)).join('\n');
-  assert.match(refused,/Collect it with computer_result/);
-  assert.doesNotMatch(refused,/Ordinary tools remain available/);
+  const refused=payloads[1].messages.filter(message=>message.role==='tool').slice(1).map(message=>JSON.stringify(message.content));
+  assert.equal(refused.length,2);
+  for(const text of refused){
+    assert.match(text,/Not sent: an earlier computer_input in this turn has a partial or unknown delivery\. Collect it with computer_result/);
+    assert.doesNotMatch(text,/Ordinary tools (?:remain|stay) available/);
+  }
 });
 test('stop (c): context-capacity notice defers to the stop and omits handoff advice',async t=>{
   const configuration={...route(),model:{...model,contextWindow:20000},context_reserve_tokens:18000};

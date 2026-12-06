@@ -1503,7 +1503,7 @@ export async function runHost(options) {
       }};
     });
     tools.push({name:'player_finish', label:'player_finish',
-      description:`End automation when complete, unable to continue, or on accepted stop: ${STOP_OBLIGATION} Confirm/edit the displayed Board; summary becomes situation. ${BOARD_EDIT_GUIDANCE}`,
+      description:`End automation when complete, unable to continue, or finishing an accepted stop. When an orderly stop is active: ${STOP_OBLIGATION} Confirm/edit the displayed Board; summary becomes situation. ${BOARD_EDIT_GUIDANCE}`,
       parameters:Type.Unsafe(workingStateSchema('finish_arguments')),
       async execute(toolCallId, args) {
         fenceReflection('fenced', false);
