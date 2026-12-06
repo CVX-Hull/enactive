@@ -730,8 +730,14 @@ def test_rolling_sleep_claims_sixty_four_disjoint_closed_segments_below_settled_
         segments.append(segment)
         assert segment.observations
         if len(segments) in (1, 33):  # publish two consecutive revisions through the real CAS
+            from dataclasses import replace  # noqa: PLC0415
             source = max(segment.observations)
             observation = segment.observations[source]
+            grounded = replace(segment, observations={
+                **segment.observations,
+                source: replace(observation, mechanically_grounded=True,
+                                verified_evidence=('Closed Wake operation frame verified.',)),
+            })
             base = sleep_worker.read_binding(lineage, SESSION)[1]
             previous = sleep_worker.read_notes(lineage, base.notes_sha256, world=WORLD, label=LABEL)
             seed = worker._seed(previous, base.notes_sha256)
@@ -739,9 +745,11 @@ def test_rolling_sleep_claims_sixty_four_disjoint_closed_segments_below_settled_
             seed['records'] = [*seed['records'], record(
                 identity=f'note-{len(segments)}', revision=seed['revision'], session=SESSION,
                 op_seq=observation.op_seq, source_id=source, source_sha256=observation.source_sha256,
-                wall=observation.observed_wall, authority_tier='TENTATIVE_HYPOTHESIS')]
+                wall=observation.observed_wall)]
             seed['token_count'] = notes.estimate_tokens(seed)
-            assert worker.consolidate(segment, candidate=seed)['disposition'] == 'published'
+            assert worker.consolidate(
+                grounded, candidate=dict(notes=seed, prunes=[], evidence_resolved=True)
+            )['disposition'] == 'published'
         else:
             assert worker.consolidate(segment)['reason'] == 'noisy_or_unresolved_evidence'
     ranges = [segment.op_seq_range for segment in segments]
