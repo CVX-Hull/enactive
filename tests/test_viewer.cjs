@@ -107,7 +107,7 @@ for (const width of [1440, 1160]) {
       const prompt = words => S.until(page, w => document.getElementById('pill-context').innerText.replace(/\s+/g, ' ').startsWith(w), words);
       await page.click('#feed-hold'); await prompt('32.8k tok p50 · 5 cuts');
       await page.click('#feed-hold'); await prompt('35.0k tok 5 cuts');
-      await page.click('#feed-back'); await prompt('32.8k tok p50 · 5 cuts');
+      await click(page, '#feed-back'); await prompt('32.8k tok p50 · 5 cuts');
       await page.click('#backlive'); await prompt('35.0k tok 5 cuts');
       await page.click('[data-nav="memory"]'); await prompt('35.0k tok 5 cuts');
       for (const [tab, name] of [['memory', 'Memory'], ['curator', 'Curator'], ['diagnostics', 'Diagnostics'], ['watch', 'Watch']]) {
@@ -1845,7 +1845,7 @@ test('Watch holds a bounded step window of a long run, pages across its edges, a
     await scrub(page, held.first);
     await S.until(page, first => new RegExp(`Step ${first}(?!\\d)`).test(document.getElementById("playinfo")?.innerText || ""), held.first);
     assert.equal(await page.$eval('#feed-back', b => b.disabled), false, 'the first step of the window is not the run\'s first');
-    await page.click('#feed-back');
+    await click(page, '#feed-back');
     await S.until(page, first => new RegExp(`Step ${first - 1}(?!\\d)`).test(document.getElementById("playinfo")?.innerText || ""), held.first);
     const back = await data();
     assert.ok(back.first < held.first && back.length <= 2000 && back.cursor === held.first - 1, JSON.stringify(back));
