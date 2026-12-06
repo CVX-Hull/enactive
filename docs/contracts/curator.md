@@ -669,17 +669,30 @@ one session and inclusive operation and foreground attempt ranges. The worker jo
 settled operations strictly below the live watermark with completed player-host
 request batches. A later foreground request or actor settlement closes a batch.
 The worker verifies retained source bytes against the store's digests and supplies
-the matching operation observations to the model.
+bounded operation observations to the model. It keeps actions, settlement and receipts
+separate from fallible actor intents, errors and reports. If the actor's `frozen.json`
+pins a Notes digest, the worker requires the matching Notes file to filter private
+prose. Typed input contributes its length. Publishing an `OBSERVED_VERIFIED` record
+or pruning one requires verified mechanical evidence from the cited operation.
+Actor interpretations use `AGENT_HYPOTHESIS`. Retained frames alone leave Sleep
+abstained. Packing prioritizes transition sources and grounded observations. At least
+one observation and a completion allowance must fit the remaining RSI budget. The
+completion floor is the UTF-8 byte length of the compact seed proposal envelope
+divided by four and rounded up, plus 256 tokens. The model returns a closed
+`notes`, `prunes`, `evidence_resolved` envelope. Every removed record needs one
+evidenced prune.
 
 `tools.curator_host.sleep --run RUN --session SESSION --world WORLD --lineage LINEAGE`
 reads actor logs under `RUN/actors`. `--evidence-dir` names a separate directory with
 the same actor layout. Model work uses `--broker-url` and `--model` through the broker's
-`sleep` lane. `--candidate-notes` supplies a proposal directly for deterministic gate
-verification. The six-field Notes CAS binds the active lineage claim, Notes base and
-cursor, and frozen input digests. It refuses publication after close-out or Pause.
+`sleep` lane. `--candidate-notes` reads a JSON file with exactly the keys `notes`,
+`prunes` and `evidence_resolved` for deterministic gate verification. The six-field
+Notes CAS binds the active lineage claim, Notes base and cursor, and frozen input
+digests. It refuses publication after close-out or Pause.
 
-The `sleep-state.sqlite3` WAL database commits the segment cursor, claim lease, and
-token ledger transactionally. Expired claims can reopen the same range. An undispatched
+The `sleep-state.sqlite3` WAL database commits the segment cursor, closed actor-log
+byte range, claim lease and token ledger transactionally. Expired claims can reopen
+the same range. An undispatched
 reservation releases its tokens. If dispatch may have spent tokens, the ledger retains
 the reservation until usage is known. Completed or broker-refused ranges stay consumed.
 Rolling counters survive pruning of completed segment and attempt history. The cumulative allowance for attempts, retries and rejections is
@@ -694,6 +707,8 @@ deterministic `gate` result when evaluated. `notes_sha256` identifies a publishe
 revision when the attempt changes the head. `spend_usd` reports a canonical USD amount
 when available, or null for a model call whose charge is unknown. The broker maintains
 the authoritative spend settlement. A broker refusal or revocation consumes the segment.
+The `input_diagnostics` object records available and supplied observation and transition
+counts, the supplied operation sequence range, request byte count and completion limit.
 
 ## Drafts
 

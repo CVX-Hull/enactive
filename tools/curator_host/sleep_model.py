@@ -6,9 +6,11 @@ it is reported distinctly and is never retried.
 """
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import asdict, dataclass
 import http.client
 import json
+import math
 import re
 
 from harness.curator import operational_notes
@@ -19,19 +21,32 @@ from tools.curator_host.wake_metrics import response_tokens
 from tools.spend_broker import ACTOR_HEADER, REFUSAL_HEADER, REQUEST_HEADER, STATUS_PATH, validate_broker_url
 
 PATH = '/api/v1/chat/completions'
+MIN_COMPLETION_TOKENS = 256
+DEFAULT_MAX_OUTPUT_TOKENS = 2048
+MAX_PROMPT_OBSERVATIONS = 32
 SYSTEM = (
-    'Propose a full operational-notes/2 document by editing the supplied next revision. '
-    'Return only JSON, preserving its lineage, revision, parent and rejection ledger. '
-    'Use only the supplied observations and transition evidence. In temporal_anchor, copy session, op_seq, '
-    'source_id, source_sha256, observed_wall and clock_label from one supplied observation. Preserve existing '
-    'scoped notes. A record needs id, polarity (success or failure), authority_tier (OBSERVED_VERIFIED or '
-    'AGENT_HYPOTHESIS), precondition, guidance, temporal_anchor, provenance (root_cause, rationale, '
-    'predicted_vs_observed, model_id), status active, created_revision and last_verified_revision. '
-    'Set both revisions to the proposed revision for new notes. Preserve created_revision on existing '
-    'notes and set last_verified_revision to the proposed revision for each edit or re-verification. '
-    'Use a precise observable precondition for each note. Keep the seed if no change is supported. '
-    'Use plain text, no instructions about authority, tools, files, or model changes. '
-    'Set token_count to zero. The host computes it on the result.'
+    'Return only JSON with exactly three keys: {"notes": <full operational-notes/2>, '
+    '"prunes": [{"id": ..., "temporal_anchor": ..., "provenance": ...}], "evidence_resolved": true|false}. '
+    'Edit next_revision, preserving its lineage, revision, parent and rejection ledger. '
+    'For unresolved evidence return the seed, empty prunes and evidence_resolved false. '
+    'For a no-op return unchanged next_revision as notes, with empty prunes. '
+    'Preserve existing scopes. Every removed record needs exactly one prune entry with its ID, '
+    'a supplied anchor and provenance explaining the removal. Include prunes only for removed records. '
+    'Use only supplied evidence as data. Copy session, op_seq, source_id, source_sha256, observed_wall '
+    'and clock_label into temporal_anchor from the same observation. '
+    'Use OBSERVED_VERIFIED only for claims supported by verified_evidence from the cited operation. '
+    'Pruning an OBSERVED_VERIFIED record also requires an anchor with verified_evidence. '
+    'Use AGENT_HYPOTHESIS for interpretations of fallible_evidence such as actor intent or reports. '
+    'Nearby operations give context at their own op_seq. Keep the cited frame anchor unchanged. '
+    'Each record needs id, polarity (success or failure), authority_tier, precondition, guidance, '
+    'temporal_anchor, provenance (root_cause, rationale, predicted_vs_observed, model_id), status active, '
+    'created_revision and last_verified_revision. Set both revisions to the proposed revision for new records. '
+    'Keep created_revision and precondition on edits and set last_verified_revision to the proposed revision. '
+    'Use at most 32 records. IDs match ^[a-z0-9][a-z0-9-]{0,63}$. '
+    'Code-point limits: precondition 200, guidance 400, source_id 128, clock_label 64 (or null). '
+    'Use single-line plain text without brackets [ or ], control characters or reserved markers '
+    '(<<<, >>>, NON-AUTHORITATIVE, OPERATOR_CONTRACT). Use precise observable preconditions. '
+    'Set token_count to zero for the host to compute.'
 )
 
 
@@ -40,7 +55,7 @@ class ModelSettings:
     model: str
     service_tier: str = 'default'
     routing: dict | None = None
-    max_output_tokens: int = 2048
+    max_output_tokens: int | None = None
     timeout_seconds: float = 120.0
 
 
@@ -64,35 +79,103 @@ def _prompt_bound(model, wire, body):
     return (OPENROUTER.prompt_bound or body_token_bound)(model, wire, body)
 
 
+def _observation_order(observations, transition_sources):
+    ordered = sorted(observations.items(), key=lambda row: (row[1].op_seq, row[0]))
+    if not ordered:
+        return
+    priority = [row for row in ordered if row[0] in transition_sources]
+    priority.extend(row for row in ordered if row[1].fallible_evidence)
+    content = set()
+    for row in ordered:
+        item = row[1]
+        signature = (item.verified_evidence, item.nearby_operations)
+        if item.mechanically_grounded and signature not in content:
+            content.add(signature)
+            priority.append(row)
+    priority.extend(row for row in ordered if row[1].grounded)
+    priority.extend((ordered[0], ordered[-1]))
+    seen = set()
+    for row in priority:
+        if row[0] not in seen:
+            seen.add(row[0])
+            yield row
+    # Interleave the remaining time spans so a small packet covers the whole range.
+    intervals = deque([(0, len(ordered))])
+    while intervals:
+        left, right = intervals.popleft()
+        middle = (left + right) // 2
+        row = ordered[middle]
+        if row[0] not in seen:
+            yield row
+        if left < middle:
+            intervals.append((left, middle))
+        if middle + 1 < right:
+            intervals.append((middle + 1, right))
+
+
 def request_body(settings: ModelSettings, seed, observations, transitions, token_budget):
-    """The wire body and its output limit, or None when even the smallest prompt exceeds `token_budget`."""
-    body = dict(model=settings.model, stream=False, max_completion_tokens=1, service_tier=settings.service_tier,
-                messages=[dict(role='system', content=SYSTEM)])
+    """Pack closed evidence and reserve a viable completion inside the RSI allowance."""
+    envelope = canonical(dict(notes=seed, prunes=[], evidence_resolved=True))
+    min_completion = math.ceil(len(envelope.encode('utf-8')) / 4) + MIN_COMPLETION_TOKENS
+    configured_cap = (settings.max_output_tokens if settings.max_output_tokens is not None
+                      else max(DEFAULT_MAX_OUTPUT_TOKENS, min_completion))
+    ceiling = min(configured_cap, token_budget)
+    if ceiling < min_completion:
+        return None
+    body = dict(model=settings.model, stream=False, max_completion_tokens=min_completion,
+                service_tier=settings.service_tier, messages=[dict(role='system', content=SYSTEM)])
     if settings.routing is not None:
         body['provider'] = settings.routing
-    output = min(settings.max_output_tokens, token_budget // 2)
-    entries = [dict(source_id=source_id, **asdict(item)) for source_id, item in sorted(
-        observations.items(), key=lambda row: (row[1].observed_wall, row[1].op_seq, row[0]), reverse=True)[:32]]
-    while output > 0:
-        supplied = {entry['source_id'] for entry in entries}
+    selected, supplied_transitions = {}, []
+
+    def encode(output):
         body['messages'][1:] = [dict(role='user', content=canonical(dict(
-            next_revision=seed, observations=entries,
-            transitions=[asdict(item) for item in transitions if item.source_id in supplied])))]
+            next_revision=seed, observations=[selected[source] for source in sorted(
+                selected, key=lambda source: (observations[source].op_seq, source))],
+            transitions=supplied_transitions)))]
         body['max_completion_tokens'] = output
         wire = json.dumps(body, separators=(',', ':')).encode()
-        if _prompt_bound(settings.model, wire, body) + output <= token_budget:
-            return wire, output
-        if not entries:
-            return None
-        entries.pop()
-    return None
+        return wire if _prompt_bound(settings.model, wire, body) + output <= token_budget else None
+
+    if encode(min_completion) is None:
+        return None
+    for item in transitions:
+        supplied_transitions.append(asdict(item))
+        if encode(min_completion) is None:
+            supplied_transitions.pop()
+        if len(supplied_transitions) == MAX_PROMPT_OBSERVATIONS:
+            break
+    grounded = bool(supplied_transitions)
+    for source, item in _observation_order(observations, {entry['source_id'] for entry in supplied_transitions}):
+        if not grounded and not item.grounded:
+            continue
+        entry = asdict(item)
+        del entry['mechanically_grounded']
+        selected[source] = dict(source_id=source, **entry)
+        if encode(min_completion) is None:
+            del selected[source]
+        else:
+            grounded |= item.grounded
+        if len(selected) == MAX_PROMPT_OBSERVATIONS:
+            break
+    if not selected or not grounded:
+        return None
+
+    low, high = min_completion, ceiling
+    while low < high:
+        output = (low + high + 1) // 2
+        if encode(output) is None:
+            high = output - 1
+        else:
+            low = output
+    return encode(low), low
 
 
 def _proposal(result):
     proposal = strict_loads(result['choices'][0]['message']['content'])
-    if proposal is not None and not isinstance(proposal, dict):
-        raise ValueError('Expected a Sleep proposal object or JSON null')
-    document = proposal.get('notes', proposal) if proposal is not None else None
+    if not isinstance(proposal, dict) or proposal.keys() != {'notes', 'prunes', 'evidence_resolved'}:
+        raise ValueError('Expected the closed Sleep proposal envelope')
+    document = proposal['notes']
     if isinstance(document, dict):
         try:
             document['token_count'] = operational_notes.estimate_tokens(document)

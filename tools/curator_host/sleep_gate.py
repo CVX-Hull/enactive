@@ -40,7 +40,15 @@ class Observation:
     source_sha256: str
     observed_wall: float
     clock_label: str | None = None
-    evidence: tuple[str, ...] = ()
+    verified_evidence: tuple[str, ...] = ()
+    fallible_evidence: tuple[str, ...] = ()
+    mechanically_grounded: bool = False
+    frame_changed: bool | None = None
+    nearby_operations: tuple[str, ...] = ()
+
+    @property
+    def grounded(self) -> bool:
+        return self.mechanically_grounded or bool(self.fallible_evidence)
 
 
 @dataclass(frozen=True)
@@ -73,7 +81,12 @@ def _matches(record, observations):
     anchor = record['temporal_anchor']
     observation = observations.get(anchor['source_id'])
     if observation is None:
-        raise Refusal('unverified_source', f"{anchor['source_id']} is outside the verified Wake observations")
+        raise Refusal('unverified_source', 'Source is outside the closed Wake observations')
+    verified = observation.mechanically_grounded and bool(observation.verified_evidence)
+    if record['authority_tier'] == 'OBSERVED_VERIFIED' and not verified:
+        raise Refusal('unverified_source', 'Source has no verified mechanical evidence')
+    if not (verified or observation.fallible_evidence):
+        raise Refusal('unverified_source', 'Source has no Wake evidence')
     if (anchor['session'] != observation.session or anchor['op_seq'] != observation.op_seq
             or anchor['source_sha256'] != observation.source_sha256
             or anchor['observed_wall'] != observation.observed_wall
@@ -196,11 +209,16 @@ def evaluate(candidate, *, current, digest, world, lineage, lineage_key, observa
     old = {record['id']: record for record in current['records']} if current else {}
     history = current['rejection_ledger'] if current else []
     revision = current['revision'] + 1 if current else 1
-    document, prunes, resolved = candidate, [], True
-    if isinstance(candidate, dict) and 'notes' in candidate and set(candidate) <= {'notes', 'prunes', 'evidence_resolved'}:
-        document = candidate['notes']
-        prunes = candidate.get('prunes', [])
-        resolved = candidate.get('evidence_resolved', True)
+    if not isinstance(candidate, dict) or candidate.keys() != {'notes', 'prunes', 'evidence_resolved'}:
+        fingerprint = _fingerprint(dict(candidate=candidate))
+        gate['candidate_fingerprint'] = fingerprint
+        if any(entry['fingerprint'] == fingerprint for entry in history):
+            reason, detail = 'duplicate_rejected_fingerprint', 'The candidate delta already failed a Sleep gate'
+        else:
+            reason, detail = 'invalid_operational_notes', 'Expected the closed Sleep proposal envelope'
+        gate['reason_codes'].append(reason)
+        return None, 'rejected', reason, detail, gate
+    document, prunes, resolved = candidate['notes'], candidate['prunes'], candidate['evidence_resolved']
     records = document.get('records') if isinstance(document, dict) else None
     delta = dict(candidate=candidate)
     if isinstance(records, list) and isinstance(prunes, list) and isinstance(document, dict):

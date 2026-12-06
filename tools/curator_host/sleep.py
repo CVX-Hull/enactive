@@ -29,7 +29,7 @@ from harness.trace.stores import STORE_CLOSING_MARKER
 from tools import campaign_resume as boundary, lineage_head
 from tools.curator_host import sleep_gate, sleep_model, wake_metrics
 
-STATE_SCHEMA = 1
+STATE_SCHEMA = 2
 HISTORY_LIMIT = 64
 PENDING_LIMIT = 16
 MIN_LEASE_SECONDS = 300
@@ -44,7 +44,8 @@ _STATE_DDL = (
     'CREATE TABLE wake_offsets(actor TEXT PRIMARY KEY, offset INTEGER NOT NULL)',
     """CREATE TABLE segments(id TEXT PRIMARY KEY, first_op INTEGER NOT NULL, last_op INTEGER NOT NULL,
         first_attempt INTEGER NOT NULL, last_attempt INTEGER NOT NULL, wake_tokens INTEGER NOT NULL,
-        wake_complete INTEGER NOT NULL, status TEXT NOT NULL, lease_id TEXT, lease_until REAL,
+        wake_complete INTEGER NOT NULL, trace_start INTEGER, trace_end INTEGER,
+        status TEXT NOT NULL, lease_id TEXT, lease_until REAL,
         attempt_count INTEGER NOT NULL DEFAULT 0, disposition TEXT, reason TEXT)""",
     'CREATE INDEX segment_queue ON segments(status, first_op)',
     'CREATE INDEX segment_leases ON segments(status, lease_until)',
@@ -62,6 +63,7 @@ STATE_DIRECTORY = 'sleep'
 MAX_SEGMENT_OPS = 4096
 OP_PAGE_LIMIT = 256
 DISPOSITIONS = ('published', 'abstained', 'rejected', 'failed')
+_MODEL_PROPOSAL = object()
 ERRORS = (OSError, ValueError, TypeError, KeyError, sqlite3.Error, ArithmeticError, RecursionError,
           snapshot.SnapshotError, snapshot.ReadRefused)
 # Message fragments of `Lineage.publish_operational_notes` refusals, in matching order.
@@ -327,15 +329,16 @@ class Sleep:
                     self.run, start, session=self.session, one_actor=self.traces is None)
                 if not operations:
                     return None
-                end, observations = self._advance_wake(db, state, operations, observations, ended)
+                end, trace_range = self._advance_wake(db, state, operations, ended)
                 if end <= start:
                     return None
+                operations = [op for op in operations if op['seq'] <= end]
                 updated = progress(db)
                 identity = uuid4().hex
                 db.execute('INSERT INTO segments(id, first_op, last_op, first_attempt, last_attempt, '
-                           'wake_tokens, wake_complete, status) VALUES(?,?,?,?,?,?,?,?)',
+                           'wake_tokens, wake_complete, trace_start, trace_end, status) VALUES(?,?,?,?,?,?,?,?,?,?)',
                            (identity, start + 1, end, state['claimed_attempt'] + 1, updated['wake_attempts'],
-                            updated['wake_tokens'], updated['wake_complete'], 'open'))
+                            updated['wake_tokens'], updated['wake_complete'], *trace_range, 'open'))
                 db.execute('UPDATE progress SET claimed_through=?, claimed_attempt=wake_attempts', (end,))
                 row = db.execute('SELECT * FROM segments WHERE id=?', (identity,)).fetchone()
             else:
@@ -343,8 +346,9 @@ class Sleep:
                     self.run, row['first_op'] - 1, session=self.session, limit=row['last_op'] - row['first_op'] + 1)
                 if not operations or operations[-1]['seq'] != row['last_op']:
                     raise ValueError('Closed Wake segment is no longer readable')
-                if self.traces is None:
-                    observations = wake_metrics.operation_evidence(operations, observations)
+            trace_range = (row['trace_start'], row['trace_end']) if row['trace_start'] is not None else None
+            observations = wake_metrics.operation_evidence(self.run, operations, observations,
+                                                           self.evidence_dir, trace_range)
             lease = uuid4().hex
             db.execute("UPDATE segments SET status='open', lease_id=?, lease_until=? WHERE id=?",
                        (lease, time.time() + self.lease_seconds, row['id']))
@@ -352,8 +356,9 @@ class Sleep:
                            (row['first_attempt'], row['last_attempt']), row['wake_tokens'],
                            bool(row['wake_complete']), observations, lease)
 
-    def _advance_wake(self, db, state, operations, observations, ended):
+    def _advance_wake(self, db, state, operations, ended):
         end = operations[-1]['seq']
+        trace_range = (None, None)
         wake = dict(tokens=state['wake_tokens'], attempts=state['wake_attempts'], complete=bool(state['wake_complete']))
         if self.traces is not None:
             wake['offsets'] = dict(db.execute('SELECT actor, offset FROM wake_offsets'))
@@ -363,17 +368,16 @@ class Sleep:
             row = db.execute('SELECT offset FROM wake_offsets WHERE actor=?', (actor,)).fetchone()
             offset = row['offset'] if row else 0
             path = self.evidence_dir/actor/'host.jsonl'
-            end, offset = wake_metrics.closed_attempts(
+            end, safe_offset = wake_metrics.closed_attempts(
                 self.run, path, offset, operations, wake,
                 actor_ended=actor in ended, expected_host=LIVE_HOST, session=self.session)
-            wake['offsets'] = {actor: offset}
+            trace_range = (offset, safe_offset)
+            wake['offsets'] = {actor: safe_offset}
             db.execute('DELETE FROM wake_offsets WHERE actor!=?', (actor,))
-            observations = wake_metrics.operation_evidence(
-                [op for op in operations if op['seq'] <= end], observations)
         db.executemany('INSERT OR REPLACE INTO wake_offsets VALUES(?,?)', wake['offsets'].items())
         db.execute('UPDATE progress SET wake_tokens=?, wake_attempts=?, wake_complete=?',
                    (wake['tokens'], wake['attempts'], wake['complete']))
-        return end, observations
+        return end, trace_range
 
     def _renew(self, db, segment):
         changed = db.execute("UPDATE segments SET lease_until=? WHERE id=? AND lease_id=? AND status='open' "
@@ -383,12 +387,16 @@ class Sleep:
             raise ValueError('Sleep segment lease expired or was replaced')
 
     # -- one segment, end to end ---------------------------------------------------------------
-    def consolidate(self, segment: Segment, *, candidate=None, transitions=()) -> dict:
+    def consolidate(self, segment: Segment, *, candidate=_MODEL_PROPOSAL, transitions=()) -> dict:
         """Gate and publish one proposal for `segment`; every failure leaves the notes head untouched."""
         summary = dict(schema=SCHEMA, session=self.session, lineage_key=self.lineage.key,
                        wake_segment=segment.row(), disposition=None, reason=None, notes_sha256=None,
                        notes_base=None, notes_cursor_before=None, pinned_inputs_sha256=None,
                        started_wall=time.time(), gate=None, spend_usd='0',
+                       input_diagnostics=dict(observation_count=len(segment.observations),
+                                              supplied_observation_count=0, supplied_op_seq_range=None,
+                                              transition_count=len(transitions), supplied_transition_count=0,
+                                              prompt_bytes=0, max_completion_tokens=0),
                        provenance=dict(manifest_sha256=None, claim_id=None, parent_checkpoint_sha256=None,
                                        pinned_inputs_sha256=None, notes_base_sha256=None))
         attempt = None
@@ -430,13 +438,14 @@ class Sleep:
         observations = dict(segment.observations)
         if self.evidence is not None:
             observations = self.evidence(observations)
+        summary['input_diagnostics']['observation_count'] = len(observations)
         attempt = None
-        if candidate is None:
+        if candidate is _MODEL_PROPOSAL:
             if self.broker_url is None or self.settings is None:
                 return 'abstained', 'no_model_configured', None
             if not segment.wake_complete or segment.wake_tokens <= 0:
                 return 'abstained', 'wake_usage_unusable_or_zero', None
-            if not transitions and not any(item.evidence for item in observations.values()):
+            if not transitions and not any(item.grounded for item in observations.values()):
                 return 'abstained', 'noisy_or_unresolved_evidence', None
             attempt, candidate, failure = self._model(segment, binding, seed, observations, transitions, summary)
             if failure is not None:
@@ -487,6 +496,13 @@ class Sleep:
         if prepared is None:
             return None, None, 'sleep_prompt_exceeds_rsi_budget'
         body, bound = prepared
+        request = json.loads(body)
+        packet = json.loads(request['messages'][1]['content'])
+        seqs = [entry['op_seq'] for entry in packet['observations']]
+        summary['input_diagnostics'].update(
+            supplied_observation_count=len(seqs), supplied_op_seq_range=[min(seqs), max(seqs)] if seqs else None,
+            supplied_transition_count=len(packet['transitions']), prompt_bytes=len(body),
+            max_completion_tokens=request['max_completion_tokens'])
         attempt = f'{segment.segment_id}-{uuid4().hex[:8]}'
         with self.state.locked(binding.claim_id) as db:
             self._renew(db, segment)
@@ -573,7 +589,8 @@ def parser():
     command.add_argument('--broker-url')
     command.add_argument('--model')
     command.add_argument('--service-tier', default='default')
-    command.add_argument('--candidate-notes', type=Path)
+    command.add_argument('--candidate-notes', type=Path,
+                         help='JSON file with exactly notes, prunes and evidence_resolved')
     return command
 
 
@@ -589,7 +606,7 @@ def main(argv=None):
             print('sleep: no closed Wake segment')
             return 0
         candidate = (strict_loads(boundary._bytes(args.candidate_notes, 16 * 1024 * 1024))
-                     if args.candidate_notes else None)
+                     if args.candidate_notes else _MODEL_PROPOSAL)
         summary = worker.consolidate(segment, candidate=candidate)
         out = args.out or worker.state.directory
         path = out if out.suffix == '.json' else out/'sleep-summary.json'
