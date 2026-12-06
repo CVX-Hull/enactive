@@ -22,7 +22,7 @@ const FEED_WHOLE = 30;
 const subscribers = new Set();
 /** `feedFinalized` is the recorded state ('final', or 'live' for a run never finalized) in which a run that is no longer
  *  live had its whole feed read; null while it is live, so the last passes' findings are read once more when it ends. */
-const EMPTY_RUN = {summary: null, steps: [], stepsExtent: null, amendedThrough: 0, feed: [], feedMeta: null, feedFinalized: null, feedFinalCursor: null, cursor: null, inspect: null, held: false, boardFocus: null};
+const EMPTY_RUN = {summary: null, steps: [], stepsExtent: null, amendedThrough: 0, feed: [], feedMeta: null, feedFinalized: null, feedFinalCursor: null, cursor: null, inspect: null, held: false, planFocus: null};
 export const store = {
   viewerOk: true, viewerSeen: false, lastOk: null,
   runs: null, runId: null, // runId: the selected run's session, the only name two runs never share

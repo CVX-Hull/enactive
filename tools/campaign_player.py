@@ -515,7 +515,7 @@ def _pre_dispatch(events: HostEvents, record: dict) -> bool:
     settled = record['settled']
     abort = events.abort
     progress = abort.get('response_progress') if abort is not None else None
-    terminal_request = next((key for key in reversed(events.requests) if events.requests[key]=='player'), None)
+    terminal_request = f'request-{len(events.requests)}' if events.requests else None
     return (settled.get('ok') is False and settled.get('reason') in RECOVERABLE_REASONS
             and record['accounting_complete'] and events.started and events.tool_trace_valid
             and not events.open_tools and not events.uncertain_input

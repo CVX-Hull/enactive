@@ -35,7 +35,7 @@ function LineageRow({run, previous}) {
   const host = data && data.host_telemetry;
   const delivered = host?.knowledge_deliveries?.latest_version || host?.knowledge_updates?.latest_version;
   const head = delivered || data?.published_knowledge_head;
-  const board = data?.working_state?.latest || data?.working_state?.initial;
+  const plan = data?.working_state?.latest || data?.working_state?.initial;
   const admission = admissionOf(run);
   const name = runName(run);
   return html`<tr data-run-session=${run.session}><td><button type="button" class="link" onClick=${() => openRun(run)}>${admission === null ? name : `${admissionText(admission)} · ${name}`}</button></td>
@@ -43,7 +43,7 @@ function LineageRow({run, previous}) {
     <td class="num">${fmtH(run.outcome.hours)}</td><td class="num">${previous === null ? '—' : fmtH(previous)}</td>
     <td class="num">${!data ? (error ? 'unavailable' : '…') : p.sum !== null ? usd2(p.sum) : `~${usd2(data.dollars)} est`}</td>
     <td>${head ? html`<a href=${memoryHref(head, run.session)} title=${delivered ? 'Recorded player version' : 'Latest recorded publication'} onClick=${() => selectRun(run.session)}>${head}</a>` : '—'}</td>
-    <td>${board ? workingStateText(board) : '—'}</td></tr>`;
+    <td>${plan ? workingStateText(plan) : '—'}</td></tr>`;
 }
 
 function LineageTable({runs, itemLabel, ordered}) {

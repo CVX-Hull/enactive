@@ -5,7 +5,7 @@
 import {html, useState, useEffect, Panel, Pv, Waiting, Table, Insufficient, Callout, Disclosure, SubNav, bytes, fmtMoney, pct, shortId, trim, label, plural, clockTime} from './ui.js';
 import {CONTAINER_MANIFEST, CURATOR_RUNNER_STATUS} from './contracts.js';
 import {store, set, framePath, runPath, selectRun, sessionOf, setCursorSeq, stepOfSource, useStore, useView, API} from './data.js';
-import {sourceReadText, toolLabel, workingStateLabel, changedNodesText, hasWorkingState} from './continuity.js';
+import {sourceReadText, toolLabel, workingStateLabel, commitCauseText, planCountsText, hasWorkingState} from './continuity.js';
 
 const CURATOR_SOURCES = [['curator-drafts', 'Curator drafts'], ['results', 'Gate results'], ['sessions', 'Curator sessions']];
 const ARCHIVE_SOURCES = [['episodes', 'Forgetting episodes'], ['containers', 'Containers']];
@@ -27,50 +27,60 @@ export function Archive({section}) {
     ${operator.length ? html`<p class="note s12 curator-records">Operator curator sources cover the whole lineage, not one run.</p>` : null}<${body} />`;
 }
 
-const boardSource = board => ({
-  opening: 'Admission opening', 'actor-opening': `Actor ${board.actor_index} opening`,
-  'actor-final': `Actor ${board.actor_index} final (${board.sealed_at === 'handoff' ? 'handoff' : 'finish'})`,
+const planSource = plan => ({
+  opening: 'Admission opening', 'actor-opening': `Actor ${plan.actor_index} opening`,
+  'actor-final': `Actor ${plan.actor_index} final (${plan.sealed_at === 'handoff' ? 'handoff' : 'finish'})`,
   'admission-final': 'Admission final',
-  commit: `Actor ${board.actor_index} ${board.commit?.cause === 'reflection' ? 'reflection' : 'cut'} commit`,
-})[board.source];
-const boardLabel = board => `${boardSource(board)} · v${board.version}`;
+  commit: `Actor ${plan.actor_index} ${commitCauseText(plan.commit?.cause)} commit`,
+})[plan.source];
+const planLabel = plan => `${planSource(plan)} · r${plan.revision}`;
+const PREMISE_TONES = {ok: 'ok', uncertain: 'watch', stale: 'alert'};
 
-function BoardTree({nodes, parent = null}) {
-  const ids = new Set(nodes.map(node => node.id));
-  const children = nodes.filter(node => (ids.has(node.parent) ? node.parent : null) === parent);
-  if (!children.length) return null;
-  return html`<ul class="board-tree">${children.map(node => html`<li key=${node.id} data-board-node=${node.id}>
-    <details><summary><b>${node.title}</b> <span class="note">${node.id} · ${label(node.status)} · ${label(node.priority)}</span></summary>
-      <dl class="board-fields">
-        <dt>Kind</dt><dd>${node.kind}${node.join ? ` (${node.join.toUpperCase()})` : ''}</dd>
-        <dt>Parent</dt><dd>${node.parent ?? 'Root'}</dd>
-        ${node.group ? html`<dt>Group</dt><dd>${node.group}</dd>` : null}
-        ${node.after.length ? html`<dt>After</dt><dd>${node.after.join(', ')}</dd>` : null}
-        ${node.retained_after.length ? html`<dt>Retained prerequisites</dt><dd>${node.retained_after.map(edge => `${edge.id} (${edge.status})`).join(', ')}</dd>` : null}
-        ${node.retained_children.length ? html`<dt>Retained children</dt><dd>${node.retained_children.map(edge => `${edge.id} (${edge.status})`).join(', ')}</dd>` : null}
-        ${node.stop_when ? html`<dt>Stop when</dt><dd>${node.stop_when}</dd><dt>Recheck when</dt><dd>${node.recheck_when}</dd>` : null}
-        <dt>Premise references</dt><dd>${node.refs.length ? html`<ul>${node.refs.map(ref => html`<li key=${`${ref.kind}:${ref.id}`}>
-          ${label(ref.kind)} <code>${ref.id}</code>${ref.track ? ` · ${ref.track}` : ''}
-          ${ref.stamp?.readings.map(reading => html`<div class="note" key=${reading.id}>${reading.id} · <code>${reading.digest}</code></div>`)}
-        </li>`)}</ul>` : 'None recorded'}</dd>
-      </dl>
-    </details>
-    <${BoardTree} nodes=${nodes} parent=${node.id} />
+/** One typed reference: its premise as evaluated against the adopted knowledge, or provenance only for a source pin. */
+function PremiseRef({reference}) {
+  const premise = reference.premise;
+  return html`<li data-plan-ref=${`${reference.kind}:${reference.id}`}>
+    ${premise ? html`<span class=${`state ${PREMISE_TONES[premise] || 'watch'}`} data-premise=${premise}>${premise}</span>`
+      : html`<span class="tag quiet" data-premise="unevaluated">${reference.kind === 'source_id' ? 'provenance pin' : 'not evaluated'}</span>`}
+    ${' '}${label(reference.kind)} <code>${reference.id}</code>${reference.track ? ` · ${reference.track}` : ''}
+    ${(reference.stamp?.readings || []).map(reading => html`<div class="note" key=${reading.id}>${reading.id} · <code>${reading.digest}</code></div>`)}
+  </li>`;
+}
+
+/** The flat plan: the active item first, then parked items with their observable recheck and optional stop conditions. */
+function PlanItems({items}) {
+  const ordered = [...items.filter(item => item.status === 'active'), ...items.filter(item => item.status !== 'active')];
+  return html`<ul class="plan-items">${ordered.map(item => html`<li key=${item.id} data-plan-item=${item.id} data-status=${item.status}>
+    <div class="plan-row"><span class=${`state ${item.status === 'active' ? 'clear' : 'quiet'}`}>${item.status}</span>
+      <b class="plan-text">${item.text}</b> <span class="note">${item.id}</span></div>
+    ${item.recheck_when || item.stop_when || item.refs.length ? html`<dl class="plan-fields">
+      ${item.recheck_when ? html`<dt>Recheck when</dt><dd data-plan-recheck>${item.recheck_when}</dd>` : null}
+      ${item.stop_when ? html`<dt>Stop when</dt><dd data-plan-stop>${item.stop_when}</dd>` : null}
+      ${item.refs.length ? html`<dt>Premises</dt><dd><ul class="plan-refs">${item.refs.map(reference =>
+        html`<${PremiseRef} key=${`${reference.kind}:${reference.id}`} reference=${reference} />`)}</ul></dd>` : null}
+    </dl>` : null}
   </li>`)}</ul>`;
 }
 
-function BoardDiff({before, board}) {
-  const diff = board.diff_from_previous;
-  if (!diff) return null;
-  const changes = [['Added', diff.added], ['Removed', diff.removed], ['Changed', diff.changed]];
-  return html`<details class="board-diff"><summary>Changes since ${boardLabel(before)}</summary>
-    ${changes.map(([title, nodes]) => html`<div key=${title}>
-      <h4>${title} · ${nodes.length}</h4>
-      ${nodes.length ? html`<ul>${nodes.map(node => html`<li key=${node.id}>${node.id} · ${node.title}
-        ${node.fields ? html`<span class="note"> · ${node.fields.map(label).join(', ')}</span>` : null}</li>`)}</ul>` : null}
+function RecentClosed({rows}) {
+  return html`<ul class="plan-closed">${rows.map(row => html`<li key=${row.id} data-plan-closed=${row.id} data-closed-as=${row.closed_as}>
+    <span class=${`state ${row.closed_as === 'done' ? 'ok' : row.closed_as === 'omitted' ? 'watch' : 'quiet'}`}>${row.closed_as}</span>
+    ${' '}${row.text} <span class="note">${row.id} · ${row.cut_age === 0 ? 'since the last cut' : 'before the last cut'}</span></li>`)}</ul>`;
+}
+
+function PlanDiff({before, plan}) {
+  const diff = plan.diff_from_previous;
+  if (!diff || !before) return null;
+  const changes = [['Added', diff.added], ['Removed', diff.removed], ['Changed', diff.changed], ['Newly closed', diff.closed]];
+  return html`<details class="plan-diff"><summary>Changes since ${planLabel(before)}</summary>
+    ${changes.map(([title, rows]) => html`<div key=${title}>
+      <h4>${title} · ${rows.length}</h4>
+      ${rows.length ? html`<ul>${rows.map(row => html`<li key=${row.id}>${row.id} · ${row.text}
+        ${row.fields ? html`<span class="note"> · ${row.fields.map(label).join(', ')}</span>` : null}
+        ${row.closed_as ? html`<span class="note"> · ${row.closed_as}</span>` : null}</li>`)}</ul>` : null}
     </div>`)}
-    ${diff.situation_changed ? html`<h4>Situation changed</h4><dl class="board-fields"><dt>Before</dt><dd>${before.situation || '(empty)'}</dd>
-      <dt>After</dt><dd>${board.situation || '(empty)'}</dd></dl>` : html`<p class="note">Situation unchanged.</p>`}
+    ${diff.situation_changed ? html`<h4>Situation changed</h4><dl class="plan-fields"><dt>Before</dt><dd>${before.situation || '(empty)'}</dd>
+      <dt>After</dt><dd>${plan.situation || '(empty)'}</dd></dl>` : html`<p class="note">Situation unchanged.</p>`}
   </details>`;
 }
 
@@ -84,12 +94,12 @@ export function snapshotAt(snapshots, wall, exclude = null) {
   }
   let best = -1;
   for (let i = 0; i < snapshots.length; i += 1) {
-    const board = snapshots[i];
-    if (exclude?.(board)) continue;
-    if (typeof board.wall_time === 'number') {
-      if (board.wall_time > wall) break;
+    const plan = snapshots[i];
+    if (exclude?.(plan)) continue;
+    if (typeof plan.wall_time === 'number') {
+      if (plan.wall_time > wall) break;
       best = i;
-    } else if (board.source === 'opening' || (board.source === 'actor-opening' && (board.actor_index ?? 0) <= 1)) {
+    } else if (plan.source === 'opening' || (plan.source === 'actor-opening' && (plan.actor_index ?? 0) <= 1)) {
       best = i;
     }
   }
@@ -97,121 +107,115 @@ export function snapshotAt(snapshots, wall, exclude = null) {
 }
 
 /** A snapshot's identity, stable when polling adds or omits other snapshots. */
-const snapshotKey = item => [item.source, item.actor, item.actor_index, item.version, item.commit?.version, item.working_state_sha256].join('|');
+const snapshotKey = item => [item.source, item.actor, item.actor_index, item.revision, item.commit?.revision, item.working_state_sha256].join('|');
 
-function BoardSnapshots({run, handoff, asOf = null, focus = null, view = null}) {
+/** How many of a snapshot's evaluated references hold each premise; source pins are provenance only. */
+export function premiseCounts(plan) {
+  const counts = {ok: 0, uncertain: 0, stale: 0};
+  for (const item of plan?.items || []) for (const reference of item.refs) if (reference.premise in counts) counts[reference.premise] += 1;
+  return counts;
+}
+const premiseText = counts => Object.entries(counts).filter(([, n]) => n).map(([premise, n]) => `${n} ${premise}`).join(' · ');
+
+function PlanSnapshots({run, handoff, asOf = null, focus = null, view = null}) {
   const fetched = useView(view ? null : runPath(run, 'working-state'), store.summary?.live ? 5000 : 0);
   const {data, error} = view || fetched;
   // A manual choice holds only until the next explicit Continuity focus arrives.
   const [choice, setChoice] = useState(null);
   const pickedKey = choice && choice.nonce === (focus?.nonce ?? null) ? choice.key : null;
-  if (!data) return html`<${Waiting} store=${store} what="Board snapshots" error=${error} />`;
+  if (!data) return html`<${Waiting} store=${store} what="plan snapshots" error=${error} />`;
   const snapshots = data.snapshots || [];
-  const progression = snapshots.filter((board, i) => board.working_state_sha256 !== snapshots[i - 1]?.working_state_sha256);
-  if (!snapshots.length && !focus) return html`<${Insufficient}>No verified Board snapshot is available.<//>`;
-  const carried = handoff ? snapshots.findIndex(board => board.source === 'actor-final' && board.sealed_at === 'handoff'
-    && board.actor === handoff.actor && board.working_state_sha256 === handoff.working_state_sha256) : -1;
-  // A commit opened from Continuity names its own Board, whatever frame the story placed it on; when its body is absent or
-  // omitted, fall back to the nearest verified Board at the clicked commit's own time rather than an unrelated playhead.
+  const progression = snapshots.filter((plan, i) => plan.working_state_sha256 !== snapshots[i - 1]?.working_state_sha256);
+  if (!snapshots.length && !focus) return html`<${Insufficient}>No verified plan snapshot is available.<//>`;
+  const carried = handoff ? snapshots.findIndex(plan => plan.source === 'actor-final' && plan.sealed_at === 'handoff'
+    && plan.actor === handoff.actor && plan.working_state_sha256 === handoff.working_state_sha256) : -1;
+  // A commit opened from Continuity names its own plan, whatever frame the story placed it on; when its body is absent or
+  // omitted, fall back to the nearest verified plan at the clicked commit's own time rather than an unrelated playhead.
   const focused = focus ? snapshots.findIndex(item => item.source === 'commit' && item.actor === focus.actor
-    && item.commit?.version === focus.version && (!focus.sha || item.working_state_sha256 === focus.sha)) : -1;
+    && item.commit?.revision === focus.revision && (!focus.sha || item.working_state_sha256 === focus.sha)) : -1;
   const isConflict = focus && focused < 0 && focus.sha
     ? item => item.source === 'commit' && item.actor === focus.actor
-      && item.commit?.version === focus.version && item.working_state_sha256 !== focus.sha
+      && item.commit?.revision === focus.revision && item.working_state_sha256 !== focus.sha
     : null;
   const focusFallback = focus && focused < 0
     ? snapshotAt(snapshots, typeof focus.wall === 'number' ? focus.wall : asOf?.wall ?? null, isConflict)
     : null;
-  // A frame earlier than every verified snapshot has no Board: -1 is kept, never clamped to the first snapshot.
+  // A frame earlier than every verified snapshot has no plan: -1 is kept, never clamped to the first snapshot.
   const aligned = asOf && typeof asOf.wall === 'number' ? snapshotAt(snapshots, asOf.wall) : null;
   const pickedIndex = pickedKey === null ? -1 : snapshots.findIndex(item => snapshotKey(item) === pickedKey);
   const index = pickedIndex >= 0 ? pickedIndex : focused >= 0 ? focused : focusFallback !== null ? focusFallback
     : carried >= 0 && !asOf ? carried : aligned ?? snapshots.length - 1;
-  const board = snapshots[index] || null;
-  const later = board && asOf && typeof asOf.wall === 'number' && typeof board.wall_time === 'number' && board.wall_time > asOf.wall;
+  const plan = snapshots[index] || null;
+  const later = plan && asOf && typeof asOf.wall === 'number' && typeof plan.wall_time === 'number' && plan.wall_time > asOf.wall;
   const newer = aligned !== null && pickedIndex < 0 && !focus && aligned < snapshots.length - 1 ? snapshots[aligned + 1] : null;
-  const focusRow = focus ? (data.commits?.statuses || []).find(row => row.actor === focus.actor && row.version === focus.version
+  const focusRow = focus ? (data.commits?.statuses || []).find(row => row.actor === focus.actor && row.revision === focus.revision
     && (!focus.sha || row.working_state_sha256 === focus.sha)) : null;
   const focusUnknown = !!(focus && focused < 0 && !focusRow && (data.commits?.statuses_omitted || 0) > 0);
   const frameLabel = asOf ? (asOf.seq !== null && asOf.seq !== undefined ? `the frame at step ${asOf.seq}` : 'the live capture') : '';
   const covered = new Set(snapshots.map(item => item.working_state_sha256));
   const withoutBytes = (data.commits?.statuses || []).filter(row => row.status !== 'verified' && !covered.has(row.working_state_sha256));
-  return html`<section class="board-reader s12" aria-label="Persisted Board snapshots">
-    ${focus ? html`<p class="note" data-board-focus>${focused >= 0 ? `Opened from the Board commit v${focus.version} in Continuity.` : focusRow?.status === 'verified'
-        ? `The verified Board commit v${focus.version} body was omitted for response size${board ? '; showing the nearest verified Board' : ''}.`
+  const counts = premiseCounts(plan);
+  return html`<section class="plan-reader s12" aria-label="Persisted plan snapshots">
+    ${focus ? html`<p class="note" data-plan-focus>${focused >= 0 ? `Opened from the plan commit r${focus.revision} in Continuity.` : focusRow?.status === 'verified'
+        ? `The verified plan commit r${focus.revision} body was omitted for response size${plan ? '; showing the nearest verified plan' : ''}.`
         : focusUnknown
-        ? `The Board commit v${focus.version} is outside the status window, so its verification status is unknown${board ? '; showing the nearest verified Board' : ''}.`
-        : `The Board commit v${focus.version} has no verified bytes${board ? '; showing the nearest verified Board' : ''}.`}
-      <button type="button" class="btn" onClick=${() => { setChoice(null); set({boardFocus: null}); }}>Follow the playhead</button></p>` : null}
-    ${progression.length ? html`<p class="note" data-board-progression>Persisted progression · ${progression.map(item => `v${item.version}`).join(' → ')}</p>` : null}
-    ${data.snapshots_omitted > 0 ? html`<p class="note" data-board-snapshots-omitted>${plural(data.snapshots_omitted, 'older lifecycle Board snapshot')} omitted for response size.</p>` : null}
-    ${data.intermediate_commits_without_bytes > 0 ? html`<p class="note" data-board-gap>Mid-actor Board bytes are absent or failed verification for ${plural(data.intermediate_commits_without_bytes, 'commit')} (${withoutBytes.map(row => `v${row.version} ${row.status}`).join(', ') || 'see the commit list'}). Those commits are not shown as snapshots.</p>` : null}
-    ${data.commits?.omitted > 0 ? html`<p class="note" data-board-omitted>${plural(data.commits.omitted, 'older verified commit')} had the body omitted for response size (the digests stay in the commit list); the newest ${data.commits.shown} are shown.</p>` : null}
+        ? `The plan commit r${focus.revision} is outside the status window, so its verification status is unknown${plan ? '; showing the nearest verified plan' : ''}.`
+        : `The plan commit r${focus.revision} has no verified bytes${plan ? '; showing the nearest verified plan' : ''}.`}
+      <button type="button" class="btn" onClick=${() => { setChoice(null); set({planFocus: null}); }}>Follow the playhead</button></p>` : null}
+    ${progression.length ? html`<p class="note" data-plan-progression>Persisted progression · ${progression.map(item => `r${item.revision}`).join(' → ')}</p>` : null}
+    ${data.snapshots_omitted > 0 ? html`<p class="note" data-plan-snapshots-omitted>${plural(data.snapshots_omitted, 'older lifecycle plan snapshot')} omitted for response size.</p>` : null}
+    ${data.intermediate_commits_without_bytes > 0 ? html`<p class="note" data-plan-gap>Mid-actor plan bytes are absent or failed verification for ${plural(data.intermediate_commits_without_bytes, 'commit')} (${withoutBytes.map(row => `r${row.revision} ${row.status}`).join(', ') || 'see the commit list'}). Those commits are not shown as snapshots.</p>` : null}
+    ${data.commits?.omitted > 0 ? html`<p class="note" data-plan-omitted>${plural(data.commits.omitted, 'older verified commit')} had the body omitted for response size (the digests stay in the commit list); the newest ${data.commits.shown} are shown.</p>` : null}
     ${handoff?.working_state_sha256 && carried < 0 ? html`<p class="note">No verified snapshot matches this handoff digest.</p>` : null}
-    ${board && asOf && typeof asOf.wall === 'number' ? html`<p class="note num" data-board-asof>${later
-      ? `This Board was recorded at ${clockTime(board.wall_time * 1000)}, after ${frameLabel} (${clockTime(asOf.wall * 1000)}).`
-      : `Board as of ${frameLabel} (${clockTime(asOf.wall * 1000)})${typeof board.wall_time === 'number' ? ` · recorded ${clockTime(board.wall_time * 1000)}` : ''}.`}
-      ${newer ? ` A later ${boardSource(newer).toLowerCase()} is not shown for this frame.` : ''}</p>` : null}
-    ${board ? null : html`<p class="note" data-board-none>${focus
-      ? (snapshots.length ? 'No other verified Board snapshot is available for this Continuity focus.' : 'No verified Board snapshot is available for this Continuity focus.')
-      : `No verified Board snapshot at or before ${asOf ? frameLabel : 'this frame'}.`}${newer ? ` A later ${boardSource(newer).toLowerCase()} is not shown for this frame.` : ''}</p>`}
-    <label class="board-select">Snapshot <select aria-label="Board snapshot" value=${String(index)} onChange=${e => setChoice({key: snapshotKey(snapshots[Number(e.currentTarget.value)]), nonce: focus?.nonce ?? null})}>
-      ${board ? null : html`<option value="-1" disabled>${focus ? 'No snapshot for this focus' : 'No snapshot at this frame'}</option>`}
-      ${snapshots.map((item, i) => html`<option key=${`${item.source}-${item.actor_index}-${item.version}-${i}`} value=${String(i)}>${boardLabel(item)}</option>`)}
+    ${plan && asOf && typeof asOf.wall === 'number' ? html`<p class="note num" data-plan-asof>${later
+      ? `This plan was recorded at ${clockTime(plan.wall_time * 1000)}, after ${frameLabel} (${clockTime(asOf.wall * 1000)}).`
+      : `Plan as of ${frameLabel} (${clockTime(asOf.wall * 1000)})${typeof plan.wall_time === 'number' ? ` · recorded ${clockTime(plan.wall_time * 1000)}` : ''}.`}
+      ${newer ? ` A later ${planSource(newer).toLowerCase()} is not shown for this frame.` : ''}</p>` : null}
+    ${plan ? null : html`<p class="note" data-plan-none>${focus
+      ? (snapshots.length ? 'No other verified plan snapshot is available for this Continuity focus.' : 'No verified plan snapshot is available for this Continuity focus.')
+      : `No verified plan snapshot at or before ${asOf ? frameLabel : 'this frame'}.`}${newer ? ` A later ${planSource(newer).toLowerCase()} is not shown for this frame.` : ''}</p>`}
+    <label class="plan-select">Snapshot <select aria-label="Plan snapshot" value=${String(index)} onChange=${e => setChoice({key: snapshotKey(snapshots[Number(e.currentTarget.value)]), nonce: focus?.nonce ?? null})}>
+      ${plan ? null : html`<option value="-1" disabled>${focus ? 'No snapshot for this focus' : 'No snapshot at this frame'}</option>`}
+      ${snapshots.map((item, i) => html`<option key=${`${item.source}-${item.actor_index}-${item.revision}-${i}`} value=${String(i)}>${planLabel(item)}</option>`)}
     </select></label>
-    ${board ? html`<div class="board-snapshot" data-board-source=${board.source}>
-      <p class="note">${plural(board.cut_count, 'cut')} · ${plural(board.nodes.length, 'active node')}</p>
-      <p class="note wrapany">Verified SHA-256 <code data-board-sha>${board.working_state_sha256}</code></p>
-      <h3>Situation</h3><p class="board-situation">${board.situation || 'No situation recorded.'}</p>
-      <h3>Active goal tree</h3>
-      ${board.nodes.length ? html`<${BoardTree} nodes=${board.nodes} />` : html`<p class="note">No active nodes.</p>`}
-      <h3>Tombstones</h3>
-      ${board.tombstones.length ? html`<ul class="board-tombstones">${board.tombstones.map(node => html`
-        <li key=${node.id}>${node.id} · ${node.title} · ${label(node.status)} · cut ${node.terminal_cut}</li>`)}</ul>`
-        : html`<p class="note">No tombstones.</p>`}
-      <${BoardDiff} key=${index} before=${snapshots[board.diff_from_previous?.from_index]} board=${board} />
+    ${plan ? html`<div class="plan-snapshot" data-plan-source=${plan.source}>
+      <p class="note num" data-plan-counts>${planCountsText(plan)}</p>
+      <p class="note wrapany">Verified SHA-256 <code data-plan-sha>${plan.working_state_sha256}</code></p>
+      <p class="note" data-plan-premise-basis>${plan.premise_knowledge_version
+        ? `Premises evaluated against knowledge ${plan.premise_knowledge_version}${premiseText(counts) ? ` · ${premiseText(counts)}` : ''}.`
+        : 'Premises are not evaluated: the adopted knowledge is unavailable.'}</p>
+      <h3>Situation</h3><p class="plan-situation">${plan.situation || 'No situation recorded.'}</p>
+      <h3>Plan items</h3>
+      ${plan.items.length ? html`<${PlanItems} items=${plan.items} />` : html`<p class="note" data-plan-empty>No plan items.</p>`}
+      <h3>Recently closed</h3>
+      ${plan.recent_closed.length ? html`<${RecentClosed} rows=${plan.recent_closed} />` : html`<p class="note">No recently closed items.</p>`}
+      <${PlanDiff} key=${index} before=${snapshots[plan.diff_from_previous?.from_index]} plan=${plan} />
     </div>` : null}
   </section>`;
 }
 
-export function BoardReader({run, handoff, asOf = null, focus = null, view = null}) {
-  return html`<${Disclosure} title="Inspect Strategic Board snapshots" open=${!!focus}>${() => html`
-    <${BoardSnapshots} run=${run} handoff=${handoff} asOf=${asOf} focus=${focus} view=${view} />`}<//>`;
+export function PlanReader({run, handoff, asOf = null, focus = null, view = null}) {
+  return html`<${Disclosure} title="Inspect plan snapshots" open=${!!focus}>${() => html`
+    <${PlanSnapshots} run=${run} handoff=${handoff} asOf=${asOf} focus=${focus} view=${view} />`}<//>`;
 }
 
-export function ReflectionDetails({event}) {
-  return html`<dl class="board-fields" data-reflection-detail>
-    <dt>Actor</dt><dd>${event.actor}</dd>
-    <dt>Request ID</dt><dd>${event.request_id ?? 'No request sent'}</dd>
-    <dt>Base version</dt><dd>${event.base_version ?? 'Not recorded'}</dd>
-    <dt>Outcome</dt><dd>${event.outcome ?? 'Not recorded'}</dd>
-    ${event.reason ? html`<dt>Reason</dt><dd><code>${event.reason}</code></dd>` : null}
-    ${event.outcome === 'discarded' || event.rejection_code || event.code ? html`
-      <dt>Rejection code</dt><dd><code>${event.rejection_code || event.code || 'Not recorded'}</code></dd>` : null}
-    ${event.triggers?.length ? html`<dt>Triggers</dt><dd>${event.triggers.map(label).join(', ')}</dd>` : null}
-    ${event.reserved_usd != null ? html`<dt>Reserved</dt><dd>$${event.reserved_usd}</dd>` : null}
-  </dl>`;
-}
-
-export function BoardHistory({run}) {
+export function CommitHistory({run}) {
   const pageSize = 100;
   const [after, setAfter] = useState(0);
   const {data, error} = useView(runPath(run, `working-state/events?after=${after}&limit=${pageSize}`), store.summary?.live ? 5000 : 0);
-  return html`<section class="board-history s12" aria-label="Board commits and reflection events">
-    ${!data ? html`<${Waiting} store=${store} what="Board events" error=${error} />` : !data.items.length
-      ? html`<p class="note">No Board commits or reflection events recorded.</p>` : html`
-      <div class="tall" role="region" aria-label="Recorded Board events" tabindex="0">
-        ${data.items.map(event => html`<details key=${`${event.actor}:${event.line}`} data-board-event=${event.event} data-outcome=${event.outcome}>
-          <summary>${workingStateLabel(event)} <span class="note">${event.event === 'working-state-commit'
-            ? [event.version == null ? null : `v${event.version}`, changedNodesText(event)].filter(Boolean).join(' · ') : event.rejection_code || event.reason || ''}</span></summary>
-          ${event.event === 'working-state-commit' ? html`<dl class="board-fields">
+  return html`<section class="plan-history s12" aria-label="Plan commits">
+    ${!data ? html`<${Waiting} store=${store} what="plan commits" error=${error} />` : !data.items.length
+      ? html`<p class="note">No plan commits recorded.</p>` : html`
+      <div class="tall" role="region" aria-label="Recorded plan commits" tabindex="0">
+        ${data.items.map(event => html`<details key=${`${event.actor}:${event.line}`} data-plan-event=${event.event} data-cause=${event.cause}>
+          <summary>${workingStateLabel(event)} <span class="note">r${event.revision}</span></summary>
+          <dl class="plan-fields">
             <dt>Actor</dt><dd>${event.actor}</dd><dt>Request ID</dt><dd>${event.request_id ?? 'Not recorded'}</dd>
-            <dt>Ordinal</dt><dd>${event.ordinal ?? 'Not recorded'}</dd><dt>Tool call</dt><dd>${event.tool_call_id ?? 'Not recorded'}</dd>
-            <dt>Board SHA-256</dt><dd><code>${event.working_state_sha256}</code></dd><dt>Commit SHA-256</dt><dd><code>${event.commit_sha256 ?? 'Not recorded'}</code></dd></dl>`
-            : html`<${ReflectionDetails} event=${event} />`}
+            <dt>Revision</dt><dd>${event.revision}</dd><dt>Tool call</dt><dd>${event.tool_call_id ?? 'Not recorded'}</dd>
+            <dt>State SHA-256</dt><dd><code>${event.working_state_sha256}</code></dd><dt>Commit SHA-256</dt><dd><code>${event.commit_sha256}</code></dd></dl>
         </details>`)}
       </div>
-      ${after || data.next != null ? html`<div class="board-pages">
+      ${after || data.next != null ? html`<div class="plan-pages">
         <button type="button" class="btn" disabled=${!after} onClick=${() => setAfter(Math.max(0, after - pageSize))}>Previous events</button>
         <span class="note">${after + 1}–${after + data.items.length} of ${data.total}</span>
         <button type="button" class="btn" disabled=${data.next == null} onClick=${() => setAfter(data.next)}>Next events</button>
@@ -227,7 +231,7 @@ export function Handoffs({run}) {
   const list = data.handoffs || [];
   const current = hasWorkingState(store.summary);
   if (!list.length) return html`<${Panel} title="Handoffs" span="s12"><${Insufficient}>No handoffs in this run.<//>
-    ${current ? html`<${BoardReader} run=${run} key=${run} />` : null}<//>`;
+    ${current ? html`<${PlanReader} run=${run} key=${run} />` : null}<//>`;
   const h = list[Math.min(sel, list.length - 1)];
   return html`<${Panel} title=${`${list.length} handoff${list.length === 1 ? '' : 's'} in this run`} note="how much carried over and how fast the next actor resumed" span="s7">
       <${Table} columns=${[{title: 'At step', num: true, render: x => `#${x.seq}`}, {title: 'Actor', render: x => shortId(x.actor)}, {title: 'Decisions to resume', num: true, render: x => x.decisions_to_resume ?? '—'},
@@ -237,7 +241,7 @@ export function Handoffs({run}) {
     <${Panel} title=${`Handoff at step ${h.seq}`} span="s5" className="handoff-detail">
       ${h.working_state_sha256 ? html`<h3>Sealed working state <${Pv} source="recorded" detail="host trace" /></h3>
         <p class="mono wrapany" data-carried-working-state>${h.working_state_sha256}</p>` : null}
-      ${current ? html`<${BoardReader} run=${run} handoff=${h} key=${`${run}/${h.index}`} />` : null}<//>`;
+      ${current ? html`<${PlanReader} run=${run} handoff=${h} key=${`${run}/${h.index}`} />` : null}<//>`;
 }
 
 /* ---------------------------------------------------------------- configured curator sources */

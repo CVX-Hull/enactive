@@ -141,7 +141,7 @@ def create_app(catalog: Catalog, evaluator: LiveEvaluator | None = None, now: Ca
     def telemetry_(request: Request, info: RunInfo, connection) -> Response:
         return reply(telemetry.telemetry(info, connection))
 
-    def board_snapshots(request: Request, info: RunInfo, connection) -> Response:
+    def state_snapshots(request: Request, info: RunInfo, connection) -> Response:
         query = request.query_params
 
         def cursor(name: str, low: int, high: int | None) -> int | None:
@@ -162,9 +162,9 @@ def create_app(catalog: Catalog, evaluator: LiveEvaluator | None = None, now: Ca
             actor_limit=cursor('actor_limit', 1, working_state.ACTOR_LIMIT) or working_state.ACTOR_LIMIT,
             before_wall=wall_param(request, 'before_wall')))
 
-    def board_history(request: Request, info: RunInfo, connection) -> Response:
+    def commit_history(request: Request, info: RunInfo, connection) -> Response:
         after, limit = paging(request)
-        return reply(telemetry.board_history(telemetry.read(info), after, limit))
+        return reply(telemetry.commit_history(telemetry.read(info), after, limit))
 
     def delivered_knowledge(request: Request, info: RunInfo, connection) -> Response:
         after, limit = paging(request)
@@ -311,8 +311,8 @@ def create_app(catalog: Catalog, evaluator: LiveEvaluator | None = None, now: Ca
         Route(f'{prefix}/run/{{run}}/knowledge', with_run(knowledge_), methods=['GET']),
         Route(f'{prefix}/run/{{run}}/feed', with_run(feed), methods=['GET']),
         Route(f'{prefix}/run/{{run}}/telemetry', with_run(telemetry_), methods=['GET']),
-        Route(f'{prefix}/run/{{run}}/working-state', with_run(board_snapshots), methods=['GET']),
-        Route(f'{prefix}/run/{{run}}/working-state/events', with_run(board_history), methods=['GET']),
+        Route(f'{prefix}/run/{{run}}/working-state', with_run(state_snapshots), methods=['GET']),
+        Route(f'{prefix}/run/{{run}}/working-state/events', with_run(commit_history), methods=['GET']),
         Route(f'{prefix}/run/{{run}}/delivered-knowledge', with_run(delivered_knowledge), methods=['GET']),
         Route(f'{prefix}/run/{{run}}/curator', with_run(run_curator), methods=['GET']),
         Route(f'{prefix}/run/{{run}}/curator/session/{{session_id:path}}', with_run(run_curator_session), methods=['GET']),

@@ -287,20 +287,23 @@ details.disclosure > summary::before { content: "▸"; color: var(--muted); } de
 .tstat { display: inline-block; min-width: 56px; font: 650 .66rem/1.6 var(--body); text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
 .threads li[data-status="active"] .tstat { color: var(--ok); } .threads li[data-status="paused"] .tstat { color: var(--watch); }
 .threads li[data-status="done"], .threads li[data-status="dropped"] { opacity: .7; }
-.board-reader, .board-snapshot, .board-history, .reflection-context { display: grid; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
-.board-select, .board-pages { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; }
-.board-select select { min-width: 0; max-width: 100%; }
-.board-situation { white-space: pre-wrap; }
-.board-tree, .board-tombstones, .board-fields ul, .board-diff ul { margin: 0; padding-inline-start: 16px; }
-.board-tree { list-style: none; }
-.board-snapshot > .board-tree { padding-inline-start: 0; }
-.board-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 4px 10px; margin: 6px 0; font-size: .82rem; }
-.board-fields dt { color: var(--muted); }
-.board-fields dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
-.board-tree li, .board-history details, .board-diff, .story-reflection { padding: 5px 0; border-top: 1px solid var(--line); }
-.board-history details > * { padding-inline: 6px; }
-.board-diff h4 { margin: 8px 0 2px; }
-.story-reflection { grid-column: 1 / -1; margin-inline: 8px; overflow-wrap: anywhere; }
+.plan-reader, .plan-snapshot, .plan-history { display: grid; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
+.plan-select, .plan-pages { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; }
+.plan-select select { min-width: 0; max-width: 100%; }
+.plan-situation { white-space: pre-wrap; }
+.plan-items, .plan-closed { list-style: none; margin: 0; padding: 0; }
+.plan-refs, .plan-diff ul { margin: 0; padding-inline-start: 16px; }
+.plan-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.plan-text { font-weight: 600; overflow-wrap: anywhere; }
+.plan-items li[data-status="parked"] .plan-text { font-weight: 500; }
+.plan-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 4px 10px; margin: 6px 0; font-size: .82rem; }
+.plan-fields dt { color: var(--muted); }
+.plan-fields dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.plan-items > li, .plan-closed > li, .plan-history details, .plan-diff { padding: 5px 0; border-top: 1px solid var(--line); }
+.plan-history details > * { padding-inline: 6px; }
+.plan-diff h4 { margin: 8px 0 2px; }
+.state.ok { background: var(--ok-soft); color: var(--ok); } .state.ok::before { content: "●"; }
+.state.quiet { background: transparent; color: var(--muted); border: 1px dashed var(--line); }
 
 /* The continuity feed. */
 .story { padding: 0; gap: 0; grid-template-rows: auto minmax(0, 1fr); height: calc(100vh - var(--sticky-height) - 28px); min-height: 420px; overflow: hidden; }
@@ -318,7 +321,7 @@ details.disclosure > summary::before { content: "▸"; color: var(--muted); } de
 .storylist .card.cut { border-left-color: var(--teal); background: var(--teal-soft); } .storylist .card.cut.uncovered { border-left-color: var(--watch); }
 .storylist .card.wait { border-left-color: var(--watch); border-left-style: dashed; background: var(--surface); } .storylist .card.wait.active { background: var(--watch-soft); border-left-style: solid; }
 .storylist .card.memory { border-left-color: var(--violet); background: var(--violet-soft); } .storylist .card.memory.quiet { background: var(--surface); border-left-style: dashed; } .storylist .card.memory.bad { border-left-color: var(--alert); background: var(--surface); }
-.storylist .card.board { border-left-color: var(--ok); }
+.storylist .card.plan { border-left-color: var(--ok); }
 .storylist .card.step.read { border-left-color: color-mix(in srgb, var(--violet) 55%, var(--line)); }
 .storylist .card.handoff { border-left-color: var(--fg); }
 .storylist .card.alert { border-left-color: var(--watch); background: var(--watch-soft); } .storylist .card.alert.severe, .storylist .card.bad { border-left-color: var(--alert); } .storylist .card.alert.severe { background: var(--alert-soft); }
@@ -327,7 +330,7 @@ details.disclosure > summary::before { content: "▸"; color: var(--muted); } de
 .card > .acts { display: grid; align-content: start; justify-items: end; gap: 2px; padding: 4px 6px 0 0; }
 .intent { font-weight: 600; font-size: .86rem; line-height: 1.35; overflow-wrap: anywhere; } .intent.plain { font-weight: 500; }
 .mtitle { font-weight: 650; font-size: .84rem; overflow-wrap: anywhere; }
-.cut .mtitle { color: var(--teal); } .cut.uncovered .mtitle, .wait .mtitle { color: var(--watch); } .memory .mtitle { color: var(--violet); } .board .mtitle { color: var(--ok); }
+.cut .mtitle { color: var(--teal); } .cut.uncovered .mtitle, .wait .mtitle { color: var(--watch); } .memory .mtitle { color: var(--violet); } .plan .mtitle { color: var(--ok); }
 .alert .mtitle { color: var(--watch); } .alert.severe .mtitle, .memory.bad .mtitle { color: var(--alert); }
 .card .num { font-size: .8rem; } .card .meta { font-size: .74rem; color: var(--muted); overflow-wrap: anywhere; }
 .joined { display: grid; gap: 1px; margin-top: 2px; padding: 4px 8px; border-left: 2px solid var(--violet); background: color-mix(in srgb, var(--surface) 55%, transparent); border-radius: 0 4px 4px 0; }

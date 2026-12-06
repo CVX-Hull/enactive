@@ -17,6 +17,7 @@ import time
 import pytest
 from starlette.testclient import TestClient as StarletteTestClient
 
+from harness.contracts import CAMPAIGN_RECEIPT, CAMPAIGN_RUN, PLAYER_HOST_INPUTS, SPECTATOR_VIEW
 from harness.evaluation.core.pipeline import evaluate
 from harness.evaluation.core.records import CORE_VERSION, EvaluationError, open_readonly, read_metadata
 from harness.evaluation.core.sources import MANIFEST_SCHEMA, MAX_JSON_FILE_BYTES, RECEIPT_SCHEMA
@@ -155,7 +156,7 @@ def test_curator_draft_sources_page_by_manifest_snapshot(tmp_path):
     client = TestClient(create_app(Catalog(tmp_path / 'evaluation'), frame_sources=sources))
     route = '/api/view/curator-sources/drafts'
     labels = client.get('/api/view/curator-sources/draft-sources?limit=1').json()
-    assert labels == dict(schema='spectator-view/9', items=[dict(label='drafts')], total=2, next=1, limit=1)
+    assert labels == dict(schema=SPECTATOR_VIEW, items=[dict(label='drafts')], total=2, next=1, limit=1)
     assert client.get('/api/view/curator-sources/draft-sources?after=1&limit=1').json()['items'] == [dict(label='other')]
     assert client.get(route, params=dict(source='unknown')).json()['error'] == 'unknown_source'
 
@@ -173,7 +174,7 @@ def test_curator_draft_sources_page_by_manifest_snapshot(tmp_path):
     params = dict(source='drafts', limit=2)
     response = client.get(route, params=params)
     first = response.json()
-    assert first['schema'] == 'spectator-view/9' and first['source_status'] == 'available'
+    assert first['schema'] == SPECTATOR_VIEW and first['source_status'] == 'available'
     assert first['total'] == 4 and first['next'] == 2 and first['limit'] == 2
     assert [(r['id'], r['bucket'], r['state']) for r in first['items']] == [('a-open', 'active', 'open'), ('z-stale', 'active', 'stale')]
     assert first['items'][0] == dict(id='a-open', bucket='active', state='open', untouched_sessions=2,
@@ -324,7 +325,7 @@ def test_every_json_route_has_the_schema_and_stays_bounded(archive):
         response = client.get(route)
         assert response.status_code == 200, (route, response.text[:200])
         assert response.headers['content-type'] == 'application/json'
-        assert response.json()['schema'] == API == 'spectator-view/9'
+        assert response.json()['schema'] == API == SPECTATOR_VIEW
         assert len(response.content) < MAX_BYTES
     assert client.get(f'/api/view/run/base1/summary').json()['session'] == session  # the directory name works too
     assert client.get('/api/view/run/nope/summary').status_code == 404
@@ -577,7 +578,7 @@ def bind_receipt(directory: Path, session: str, outcome: str = 'orderly_stop', *
     """The supervisor's `campaign-watch-terminal/5` and, unless `receipt=None`, the `campaign-receipt/10` it binds."""
     manifest = hashlib.sha256((directory / 'manifest.json').read_bytes()).hexdigest()
     sha = ref = None
-    receipt = fields.pop('receipt', dict(schema='campaign-receipt/10', session=session, manifest_sha256=manifest, **fields))
+    receipt = fields.pop('receipt', dict(schema=CAMPAIGN_RECEIPT, session=session, manifest_sha256=manifest, **fields))
     if receipt is not None:
         (directory / 'receipt.json').write_text(json.dumps(receipt))
         sha, ref = hashlib.sha256((directory / 'receipt.json').read_bytes()).hexdigest(), 'receipt.json'
@@ -612,8 +613,8 @@ def test_summary_projects_only_the_receipt_the_verified_terminal_binds(archive):
     bind_receipt(directory, session, spend=spend, custody=flags)
     path.write_text(json.dumps(dict(json.loads(path.read_text()), reason='private fixture')))
     assert client.get(route).json()['custodian_receipt'] is None
-    for change in (dict(session='c' * 32), dict(manifest_sha256='f' * 64), dict(schema='campaign-receipt/8')):
-        bind_receipt(directory, session, receipt=dict(dict(schema='campaign-receipt/10', session=session,
+    for change in (dict(session='c' * 32), dict(manifest_sha256='f' * 64), dict(schema='campaign-receipt/10')):
+        bind_receipt(directory, session, receipt=dict(dict(schema=CAMPAIGN_RECEIPT, session=session,
             manifest_sha256=hashlib.sha256((directory / 'manifest.json').read_bytes()).hexdigest(), spend=spend), **change))
         assert client.get(route).json()['custodian_receipt'] is None
     bind_receipt(directory, session, spend=spend, custody=flags)
@@ -992,8 +993,8 @@ def test_the_viewer_reads_only_manifests_of_a_supported_version(tmp_path):
     (tmp_path / 'runs').mkdir()
     current, unversioned, future, replaced = (tmp_path / 'runs' / name for name in ('current', 'unversioned', 'future', 'replaced'))
     # The immediately prior manifest is refused for a session the closed archive does not list.
-    for directory, manifest in ((current, dict(schema='campaign-run/17', session='1' * 32, context={})), (unversioned, dict(session='2' * 32)),
-                (future, dict(schema='campaign-run/18', session='3' * 32, context={})), (replaced, dict(schema='campaign-run/16', session='4' * 32, context={}))):
+    for directory, manifest in ((current, dict(schema=CAMPAIGN_RUN, session='1' * 32, context={})), (unversioned, dict(session='2' * 32)),
+                (future, dict(schema='campaign-run/19', session='3' * 32, context={})), (replaced, dict(schema='campaign-run/17', session='4' * 32, context={}))):
         directory.mkdir()
         (directory / 'manifest.json').write_text(json.dumps(manifest))
     catalog = Catalog(tmp_path / 'root', (tmp_path / 'runs',), data_dir=data_directory(tmp_path))
@@ -1030,7 +1031,7 @@ def test_the_live_session_comes_from_a_supported_manifest(tmp_path):
     (run_dir / 'manifest.json').write_text(json.dumps(dict(session=SESSION)))
     evaluator = LiveEvaluator(run_dir, tmp_path / 'root', FakeBinding())
     assert evaluator.session() is None
-    (run_dir / 'manifest.json').write_text(json.dumps(dict(schema='campaign-run/17', session=SESSION, context={})))
+    (run_dir / 'manifest.json').write_text(json.dumps(dict(schema=CAMPAIGN_RUN, session=SESSION, context={})))
     assert evaluator.session() == SESSION
 
 
@@ -1125,7 +1126,7 @@ def test_recorded_knowledge_projection_keeps_selection_delivery_and_public_calls
     Knowledge.from_dict(knowledge)
     (actor_dir/'delivered-knowledge.json').write_text(json.dumps(knowledge))
     snapshot_path = actor_dir/'delivered-knowledge.json'
-    frozen = dict(schema='player-host-inputs/7',session=SESSION,actor_id=actor,knowledge_updates=None,files={'delivered-knowledge.json':hashlib.sha256(snapshot_path.read_bytes()).hexdigest()})
+    frozen = dict(schema=PLAYER_HOST_INPUTS,session=SESSION,actor_id=actor,knowledge_updates=None,files={'delivered-knowledge.json':hashlib.sha256(snapshot_path.read_bytes()).hexdigest()})
     (actor_dir/'frozen.json').write_text(json.dumps(frozen))
     evaluate(directory,FakeBinding(),tmp_path/'root',created_wall=1.0)
     client = TestClient(create_app(Catalog(tmp_path/'root',(tmp_path/'runs',),data_dir=data_directory(tmp_path))))
@@ -1208,7 +1209,7 @@ def test_knowledge_exact_source_anchors_and_omissions(tmp_path):
     path.write_text(json.dumps(delivered_document('v1', [article_record('article', [long_id, 'fact'], title='Example', lead='x'*1100,
             body=[dict(text='y'*1100, facts=[long_id, 'fact'])]*21)],
         [fact_record('fact', [source_id, f'{"c"*32}-1', long_id, *(f'{"c"*32}-{n}' for n in range(2, 20))])])))
-    (path.parent/'frozen.json').write_text(json.dumps(dict(schema='player-host-inputs/7',session=SESSION,actor_id=actor,knowledge_updates=None,files={'delivered-knowledge.json':hashlib.sha256(path.read_bytes()).hexdigest()})))
+    (path.parent/'frozen.json').write_text(json.dumps(dict(schema=PLAYER_HOST_INPUTS,session=SESSION,actor_id=actor,knowledge_updates=None,files={'delivered-knowledge.json':hashlib.sha256(path.read_bytes()).hexdigest()})))
     evaluate(runs/'other',FakeBinding(),tmp_path/'root',created_wall=1.0)
     evaluate(runs/'reader',FakeBinding(),tmp_path/'root',created_wall=1.0)
     client=TestClient(create_app(Catalog(tmp_path/'root',(runs,),data_dir=data_directory(tmp_path))))
@@ -1459,8 +1460,8 @@ def test_summary_reads_real_spend_endpoints_cuts_and_prompts_from_the_host_trace
     assert host['knowledge_updates'] == dict(count=2, latest_version='v2')     # the refused one is not an update the player holds
     # Prompt sizes are the player's own requests; the cache share is over every response with usage.
     assert host['token_summary'] == dict(latest_prompt_tokens=2100, p50_prompt_tokens=2100, max_prompt_tokens=2100,
-        cache_hit_share=pytest.approx(4000 / (4 * 2100)), player_cache_hit_share=pytest.approx(4000 / (4 * 2100)),
-        reflection_cache_hit_share=None)
+        cache_hit_share=pytest.approx(4000 / (4 * 2100)))
+    assert not any('reflection' in key for key in host)
     path = directory / 'actors' / 'actor-1' / 'host.jsonl'
     # A settlement that differs from the responses, or an actor that has not settled, leaves the spend open.
     lines = path.read_text().splitlines()
@@ -1623,19 +1624,19 @@ def test_the_host_projection_reads_only_the_actor_that_grew_and_the_board_pages_
     appended = traces[second].stat().st_size - sizes[second]
     assert tails == [(second, sizes[second], appended)]        # the grown actor only, from its decoded offset
     assert host['player_requests'] == 5                     # the new request is in the projection
-    # The Board commit index is built once per projection and reused by every Board page.
+    # The plan's commit index is built once per projection and reused by every snapshot page.
     projection = telemetry.read(client.app.state.catalog.find(SESSION))
     built = []
-    index = working_state.board_index
+    index = working_state.commit_index
 
     def tracked(host):
-        built.append(host.board_index is None)
+        built.append(host.commit_index is None)
         return index(host)
 
-    monkeypatch.setattr(working_state, 'board_index', tracked)
+    monkeypatch.setattr(working_state, 'commit_index', tracked)
     for _ in range(3):
         assert client.get(f'{url}/working-state?commit_limit=2').status_code == 200
-    assert built == [True, False, False] and projection.board_index is not None
+    assert built == [True, False, False] and projection.commit_index is not None
     run.store.close()
 
 
@@ -2156,8 +2157,8 @@ def test_telemetry_series_marks_cuts_at_their_requests_and_keeps_both_costs(miss
     assert [(c['outcome'], c['request_id'], c['index'], c['seq']) for c in body['cuts']] == [('held_back', 'request-2', 1, 1), ('applied', 'request-3', 2, 2)]
     assert body['response_by_endpoint'] == {'Endpoint A': 3, 'Endpoint B': 1}
     assert body['spend'] == dict(player_reported_usd='0.0082000005', player_estimated_usd=pytest.approx(0.04), spend_complete=True,
-        unpriced_requests=0, unpriced_player_requests=0, unpriced_reflection_requests=0, curator_spent_usd='1.62685395', curator_spend_complete=False, curator_sessions_settled=2,
-        curator_sessions_total=3, player_reported_cost_usd='0.0082000005', reflection_reported_cost_usd=None)
+        unpriced_requests=0, curator_spent_usd='1.62685395', curator_spend_complete=False, curator_sessions_settled=2,
+        curator_sessions_total=3)
 
 
 def test_a_trace_without_reported_costs_keeps_its_configured_rate_estimate(mission):
@@ -2191,12 +2192,13 @@ def test_current_cut_reserve_and_tail_notice_telemetry(tmp_path, monkeypatch):
     run.host[actor].append(run.event(actor, 'broker-refusal', wall, actor_id='x' * (ID_LIMIT + 1),
         code='spend-reserve-reached', purpose='player', request_id=request, status=402))
     run.host[actor].append(run.event(actor, 'tail-notice', wall, request_id=request,
-        kinds=['context-capacity', 'context-capacity', 'orderly_stop', 'spend-limit', 'host-timeout', 'invalid', {}], tokens=42))
+        kinds=['context-capacity', 'context-capacity', 'orderly_stop', 'spend-limit', 'host-timeout', 'invalid', {},
+               'premise-degraded', 'stall-detected'], tokens=42))
     next_actor = run.actor()
     run.host[next_actor].append(run.event(next_actor, 'broker-refusal', wall + 1,
         actor_id=next_actor, code='spend-reserve-reached', purpose='player', request_id='request-2', status=402))
     run.host[next_actor].append(run.event(next_actor, 'tail-notice', wall + 1, request_id='request-2',
-        kinds=['context-capacity', 'orderly_stop'], tokens=22))
+        kinds=['context-capacity', 'orderly_stop', 'parked-recheck', 'resume-degraded', 'pre-cut-watermark'], tokens=22))
     run.finish()
     evaluate(directory, FakeBinding(), tmp_path / 'root', created_wall=1.0)
     client = TestClient(create_app(Catalog(tmp_path / 'root', (directory.parent,), data_dir=data_directory(tmp_path))))
@@ -2207,10 +2209,15 @@ def test_current_cut_reserve_and_tail_notice_telemetry(tmp_path, monkeypatch):
     assert tuple(cuts['latest'][field] for field in fields) == expected[-1]
     latest = dict(actor=next_actor, actor_id=next_actor, request_id='request-2', status=402)
     assert host['spend_reserve_reached'] == dict(count=2, latest=dict(latest, wall_time=wall + 1))
-    notices = dict(count=2, by_kind={'context-capacity': 3, 'orderly_stop': 2})
+    notices = dict(count=2, by_kind={'context-capacity': 3, 'orderly_stop': 2, 'premise-degraded': 1, 'parked-recheck': 1,
+                                     'resume-degraded': 1, 'stall-detected': 1, 'pre-cut-watermark': 1})
     assert host['tail_notices'] == notices
+    # A notice about the plan joins the story as a working-state entry naming only its plan kinds.
+    story = client.get(f'{url}/feed').json()['items']
+    assert [row['kinds'] for row in story if row['entry_kind'] == 'working_state' and row['event'] == 'tail-notice'] == [
+        ['premise-degraded', 'stall-detected'], ['parked-recheck', 'resume-degraded', 'pre-cut-watermark']]
 
-    feed = [row for row in client.get(f'{url}/feed').json()['items'] if row['entry_kind'] == 'context_cut']
+    feed = [row for row in story if row['entry_kind'] == 'context_cut']
     series = client.get(f'{url}/telemetry').json()
     assert [row['outcome'] for row in feed] == ['applied', 'applied', 'applied']
     assert [tuple(row[field] for field in fields) for row in feed] == expected
@@ -2233,7 +2240,8 @@ def test_telemetry_without_a_trace_or_curator_is_the_record_alone(archive):
     body = client.get('/api/view/run/base2/telemetry').json()
     assert body['source'] == 'evaluation_record' and body['requests'] and body['cuts'] == [] and body['response_by_endpoint'] == {}
     assert body['spend_reserve_reached'] == [] and body['spend_reserve_reached_omitted'] == 0
-    assert body['tail_notices'] == dict(count=0, by_kind={'context-capacity': 0, 'orderly_stop': 0})
+    assert body['tail_notices'] == dict(count=0, by_kind=dict.fromkeys(('context-capacity', 'orderly_stop', 'premise-degraded',
+        'parked-recheck', 'resume-degraded', 'stall-detected', 'pre-cut-watermark'), 0))
     assert all(r['reported_cost_usd'] is None and r['reported_provider'] is None for r in body['requests'])
     assert body['spend']['player_reported_usd'] is None and body['spend']['spend_complete'] is None and body['spend']['curator_spent_usd'] is None
 
@@ -2411,7 +2419,7 @@ def test_delivered_knowledge_shows_graph_flags_and_kinds_and_never_reads_private
     assert response.status_code == 200 and 'delivered' in opened and not any(private(p) for p in opened)
     assert 'farm-north' not in response.text and 'session_aliases' not in response.text
     body = response.json()
-    assert body['schema'] == 'spectator-view/9' and body['scope_counts'] == dict(world=3, game=3, unrecorded=0)
+    assert body['schema'] == SPECTATOR_VIEW and body['scope_counts'] == dict(world=3, game=3, unrecorded=0)
     assert body['statement_kind_counts'] == dict(state=2, observation=3, inference=1)
     assert body['history']['replaced']['tank-reading'] == dict(reason='changed', by=['tank-full'], by_omitted=0, premise='stale')
     assert body['tag_counts'] == [dict(tag='camp', count=4), dict(tag='fire', count=4), dict(tag='water', count=4)]
@@ -2506,7 +2514,7 @@ def frozen_reader(tmp_path: Path, articles=(), facts=(), coverage=COVERAGE, *, s
     actor_dir = runs/'reader'/'actors'/'actor-1'
     path = actor_dir/'delivered-knowledge.json'
     path.write_text(json.dumps(document if document is not None else delivered_document('v1', articles, facts, coverage=coverage)))
-    (actor_dir/'frozen.json').write_text(json.dumps(dict(schema='player-host-inputs/7', session=session, actor_id=actor, knowledge_updates=None,
+    (actor_dir/'frozen.json').write_text(json.dumps(dict(schema=PLAYER_HOST_INPUTS, session=session, actor_id=actor, knowledge_updates=None,
         files={'delivered-knowledge.json': hashlib.sha256(path.read_bytes()).hexdigest()})))
     exported = runs/'reader'/'curator-runner'/'delivered'
     exported.mkdir(parents=True)
@@ -3455,187 +3463,130 @@ def test_delivered_knowledge_aliases_opening_version_without_duplicate_missing_r
     assert evicted.status_code == 404 and evicted.json()['error'] == 'unknown_version'
 
 
-def commit_record(actor: str, ordinal: int, board: bytes, *, cause: str = 'cut', parent: str | None = None,
+def commit_record(actor: str, ordinal: int, state: bytes, *, cause: str = 'update_plan', parent: str | None = None,
                   request: str | None = None, tool: str | None = None, session: str = SESSION) -> tuple[bytes, dict]:
-    """The durable `board-commit` record the host fsyncs before acknowledging a Board change, and the fields of the
-    `working-state-commit` event that points at it."""
-    state_sha = hashlib.sha256(board).hexdigest()
+    """The durable working-state commit record the host fsyncs before acknowledging a plan change, and the fields of
+    the `working-state-commit` event that points at it."""
+    state_sha = hashlib.sha256(state).hexdigest()
     record = dict(session=session, actor=actor, ordinal=ordinal, parent_sha256=parent, cause=cause, request_id=request,
-                  tool_call_id=tool, state_sha256=state_sha, state=json.loads(board))
+                  tool_call_id=tool, state_sha256=state_sha, state=json.loads(state))
     data = json.dumps(record, separators=(',', ':'), ensure_ascii=False).encode()
     return data, dict(cause=cause, request_id=request, tool_call_id=tool, ordinal=ordinal, state_sha256=state_sha,
                       commit_sha256=hashlib.sha256(data).hexdigest())
 
 
-def test_working_state_metadata_uses_bound_inputs_and_separates_reflection_and_history(mission):
+def plan_item(number: int, text: str, status: str = 'active', *, recheck: str | None = None, stop: str | None = None,
+              refs=()) -> dict:
+    """One `player-working-state/2` item; a parked item states its observable recheck condition."""
+    if status == 'parked' and recheck is None:
+        recheck = f'Recheck {text}'
+    return dict(id=f'p{number}', text=text, status=status, recheck_when=recheck, stop_when=stop, refs=list(refs))
+
+
+def plan_bytes(revision: int, situation: str = '', *, items=(), recent_closed=(), cut_count: int = 0) -> bytes:
+    """Canonical `player-working-state/2` bytes, serialized by the host's own Python serializer."""
     from tools.player_working_state import empty_working_state, serialize_working_state
 
+    rows = [*items, *recent_closed]
+    next_id = max((int(row['id'][1:]) for row in rows), default=0) + 1
+    return serialize_working_state(dict(empty_working_state(), revision=revision, cut_count=cut_count, next_id=next_id,
+        situation=situation, items=list(items), recent_closed=list(recent_closed)))
+
+
+def test_working_state_metadata_uses_bound_inputs_and_retires_reflection(mission):
     client, directory, _, actor = mission
     manifest_path = directory/'manifest.json'
     manifest = json.loads(manifest_path.read_bytes())
     private = 'private strategic situation sentinel'
-    board = serialize_working_state(dict(empty_working_state(), situation=private))
-    digest = hashlib.sha256(board).hexdigest()
-    (directory/'working-state.json').write_bytes(board)
+    opening = plan_bytes(0, private, items=[plan_item(1, 'Find water.'), plan_item(2, 'Map the trail.', 'parked')])
+    digest = hashlib.sha256(opening).hexdigest()
+    (directory/'working-state.json').write_bytes(opening)
     manifest.setdefault('files', {})['working-state.json'] = digest
     manifest_path.write_text(json.dumps(manifest))
     actor_dir = directory/'actors'/'actor-1'
-    (actor_dir/'working-state.json').write_bytes(board)
-    (actor_dir/'frozen.json').write_text(json.dumps(dict(schema='player-host-inputs/7', actor_id=actor,
+    (actor_dir/'working-state.json').write_bytes(opening)
+    (actor_dir/'frozen.json').write_text(json.dumps(dict(schema=PLAYER_HOST_INPUTS, actor_id=actor,
         session=SESSION, files={'working-state.json': digest})))
     trace = actor_dir/'host.jsonl'
     rows = [json.loads(line) for line in trace.read_text().splitlines()]
-    reflection, rejected, player = 'request-9', 'request-10', 'request-4'
+    player = 'request-4'
     rows[-1:-1] = [
-        dict(type='request-start', request_id=reflection, purpose='reflection'),
-        dict(type='response-complete', request_id=reflection, purpose='reflection', reported_cost_usd='0.2',
-             usage_available=True, usage=dict(input=100, cacheRead=300, cacheWrite=0)),
-        dict(type='working-state-commit', request_id=reflection, cause='reflection', ordinal=1, state_sha256=digest,
-             commit_sha256='c' * 64, tool_call_id=None, situation=private),
-        dict(type='working-state-reflection', request_id=reflection, outcome='applied', triggers=['decision_interval', private],
-             base_version=0, reserved_usd='0.2'),
-        dict(type='request-start', request_id=rejected, purpose='reflection'),
-        dict(type='response-complete', request_id=rejected, purpose='reflection', reported_cost_usd=None,
-             model='fixture/reflection-model', provider='fixture-router', reported_provider='reflection-endpoint'),
-        dict(type='working-state-reflection', request_id=rejected, outcome='discarded', reason='invalid_batch',
-             triggers=['cut_pending'], base_version=1, reserved_usd='0.2'),
-        dict(type='working-state-reflection-diagnostic', request_id=rejected, code='wire_shape', raw=private),
-        dict(type='working-state-reflection-diagnostic', request_id=rejected, code=private),
-        dict(type='context-manifest', request_id=rejected, parts=[dict(text=private, bytes=100)]),
-        dict(type='tail-notice', request_id=player, kinds=['orderly_stop'], tokens=10,
-             working_state_version=1, working_state_sha256=digest),
+        dict(type='working-state-commit', request_id=player, cause='update_plan', ordinal=1, state_sha256=digest,
+             commit_sha256='c' * 64, tool_call_id='plan', situation=private),
+        dict(type='working-state-commit', request_id=player, cause='reflection', ordinal=2, state_sha256=digest,
+             commit_sha256='d' * 64, tool_call_id=None),
+        dict(type='working-state-reflection', request_id=player, outcome='applied', triggers=['decision_interval', private]),
+        dict(type='tail-notice', request_id=player, kinds=['orderly_stop', 'premise-degraded', private], tokens=10,
+             text=private),
+        dict(type='tail-notice', request_id=player, kinds=['context-capacity'], tokens=12),
         dict(type='player-finish', request_id=player, working_state_sha256=digest, disposition='task_complete'),
         dict(type='tool-start', request_id=player, tool_call_id='history', tool='player_knowledge_read',
              arguments=dict(by='history_id', id_or_title=private, intent=private, cites=[private])),
         dict(type='tool-result', request_id=player, tool_call_id='history', tool='player_knowledge_read',
              result=dict(history=dict(version='v1', by='history_id', record_count=1, more=False, outcome='ok'))),
     ]
-    rows[-1].update(requests=6, spent_usd='0.2082000005')
     trace.write_text(''.join(json.dumps(dict(row, wall_time=row.get('wall_time', iso(BASE + 60)))) + '\n' for row in rows))
     url = '/api/view/run/mission'
     summary, feed, series, knowledge = [client.get(f'{url}/{route}') for route in (
         'summary', 'feed', 'telemetry', f'knowledge?actor={actor}&request={player}')]
     assert all(response.is_success and private not in response.text for response in (summary, feed, series, knowledge))
     about = summary.json()
-    assert 'agenda' not in about
-    board_view = about['working_state']
-    assert board_view['initial']['working_state_sha256'] == digest
-    assert board_view['latest']['ordinal'] == board_view['latest']['version'] == 1
-    assert board_view['latest']['commit_sha256'] == 'c' * 64
-    assert board_view['final']['working_state_sha256'] == digest
-    assert board_view['reflections'] == {'applied': 1, 'discarded': 1}
+    assert 'agenda' not in about and 'reflection' not in summary.text
+    plan = about['working_state']
+    assert plan['schema'] == 'player-working-state/2'
+    assert plan['initial'] == dict(revision=0, cut_count=0, item_count=2, active_count=1, parked_count=1,
+                                   recent_closed_count=0, working_state_sha256=digest)
+    assert plan['latest']['ordinal'] == plan['latest']['revision'] == 1 and plan['latest']['cause'] == 'update_plan'
+    assert plan['latest']['commit_sha256'] == 'c' * 64 and plan['latest']['tool_call_id'] == 'plan'
+    assert plan['final']['working_state_sha256'] == digest
+    assert plan['commits_count'] == 1 and plan['plan_notices'] == 1
+    assert plan['commits_by_cause'] == dict(update_plan=1, cut=0, handoff=0, finish=0)
     spend = about['host_telemetry']
-    assert spend['reflection_route'] == dict(endpoint='reflection-endpoint', provider='fixture-router', model='fixture/reflection-model')
-    assert (spend['player_requests'], spend['reflection_requests'], spend['reported_cost_usd'], spend['spend_complete']) == (
-        4, 2, '0.2082000005', False)
-    money = dict(player_reported_cost_usd='0.0082000005', reflection_reported_cost_usd='0.2', unpriced_requests=1)
-    detail = series.json()
-    for projection in (spend, detail['spend']):
-        assert {key: projection[key] for key in money} == money
-    assert spend['token_summary']['player_cache_hit_share'] == pytest.approx(4000 / 8400)
-    assert spend['token_summary']['reflection_cache_hit_share'] == .75
-    assert spend['token_summary']['cache_hit_share'] == pytest.approx(4300 / 8800)
+    assert (spend['player_requests'], spend['reported_cost_usd'], spend['spend_complete']) == (4, '0.0082000005', True)
+    assert spend['tail_notices']['by_kind'] == dict(about['host_telemetry']['tail_notices']['by_kind'],
+                                                   **{'context-capacity': 1, 'orderly_stop': 1, 'premise-degraded': 1})
     events = [row for row in feed.json()['items'] if row['entry_kind'] == 'working_state']
-    assert {row['event'] for row in events} == {'working-state-commit', 'working-state-reflection',
-        'working-state-reflection-diagnostic', 'tail-notice', 'player-finish'}
-    [diagnostic] = [row for row in events if row['event'] == 'working-state-reflection-diagnostic']
-    assert (diagnostic['code'], diagnostic['request_id'], diagnostic['base_version'], diagnostic['reason']) == (
-        'wire_shape', rejected, 1, 'invalid_batch')
-    assert [row.get('code', row.get('outcome', row.get('ordinal'))) for row in detail['working_state_events']] == [
-        1, 'applied', 'discarded', 'wire_shape']
-    first = client.get(f'{url}/working-state/events?limit=2').json()
-    last = client.get(f'{url}/working-state/events?after={first["next"]}&limit=2').json()
-    assert first['total'] == 4 and last['next'] is None
-    commit = first['items'][0]
-    assert commit['event'] == 'working-state-commit' and commit['ordinal'] == commit['version'] == 1
-    assert commit['cause'] in ('cut', 'reflection', 'handoff', 'finish') and len(commit['working_state_sha256']) == 64
-    assert len(commit['commit_sha256']) == 64 and not {'base_version', 'cut_count', 'changed_nodes'} & set(commit)
-    discarded, diagnostic = last['items']
-    assert discarded['outcome'] == 'discarded' and discarded['rejection_code'] == diagnostic['code'] == 'wire_shape'
-    result = client.get(f'{url}/context/{reflection}?actor={actor}')
-    assert result.is_success and private not in result.text
-    context = result.json()
-    assert context['context_limit'] == 'closed_reflection' and context['exact'] is False and context['parts'] == []
-    assert context['request_id'] == reflection and context['reflection']['prompt_tokens'] == 400
-    assert context['reflection']['reported_cost_usd'] == '0.2' and context['reflection']['outcome'] == 'applied'
-    result = client.get(f'{url}/context/{rejected}?actor={actor}')
-    assert result.is_success and private not in result.text
-    context = result.json()
-    assert context['parts'] == [] and context['reflection']['rejection_code'] == 'wire_shape'
-    assert context['reflection']['base_version'] == 1 and context['reflection']['reported_cost_usd'] is None
-    priced = detail['top_costliest'][0]
-    assert (priced['request_id'], priced['purpose'], priced['seq']) == (reflection, 'reflection', None)
-    assert detail['top_costliest'][1]['purpose'] == 'player'
+    assert [row['event'] for row in events] == ['working-state-commit', 'tail-notice', 'player-finish']
+    commit, notice, finish = events
+    assert (commit['cause'], commit['revision'], commit['tool_call_id']) == ('update_plan', 1, 'plan')
+    assert notice['kinds'] == ['premise-degraded'] and notice['tokens'] == 10 and 'working_state_sha256' not in notice
+    assert finish['working_state_sha256'] == digest
+    detail = series.json()
+    assert [row['revision'] for row in detail['working_state_events']] == [1]
+    assert not any('reflection' in key for key in detail['spend'])
+    page = client.get(f'{url}/working-state/events?limit=2').json()
+    assert page['total'] == 1 and page['next'] is None
+    [only] = page['items']
+    assert only['event'] == 'working-state-commit' and only['ordinal'] == only['revision'] == 1
+    assert len(only['working_state_sha256']) == 64 and len(only['commit_sha256']) == 64
+    assert not {'base_version', 'version', 'changed_nodes', 'outcome', 'code'} & set(only)
     reader = knowledge.json()
-    assert reader['initial_working_state']['version'] == 0
+    assert reader['initial_working_state']['revision'] == 0 and reader['initial_working_state']['item_count'] == 2
     call = next(row for row in reader['calls'] if row['tool_call_id'] == 'history')
     assert call['history']['record_count'] == 1 and call['returned_ids'] == []
+    # A retired reflection purpose is not the current player-only trace: the projection falls back to the record.
+    rows[-1:-1] = [dict(type='request-start', request_id='request-9', purpose='reflection')]
+    trace.write_text(''.join(json.dumps(dict(row, wall_time=row.get('wall_time', iso(BASE + 60)))) + '\n' for row in rows))
+    assert client.get(f'{url}/summary').json()['host_telemetry'] is None
 
 
-def test_persisted_board_snapshots_are_bound_to_opening_handoff_and_finish(tmp_path):
-    from tools.player_working_state import serialize_working_state
-
-    directory, root = tmp_path / 'runs' / 'boards', tmp_path / 'root'
-    opening, handoff, final = json.loads(r'''
-[
-  {
-    "schema": "player-working-state/1", "cut_count": 0, "version": 0, "next_id": 1,
-    "situation": "At the trailhead.", "situation_rev": 0, "nodes": [], "tombstones": []
-  },
-  {
-    "schema": "player-working-state/1", "cut_count": 1, "version": 2, "next_id": 3,
-    "situation": "Water is west of the trail.", "situation_rev": 2,
-    "nodes": [
-      {
-        "id": "b1", "rev": 1, "title": "Find drinking water", "parent": null, "join": null, "status": "blocked",
-        "band": "critical", "group": "Supplies", "after": ["b2"],
-        "blocker": {"stop_when": "The crossing is unsafe.", "recheck_when": "The water level falls."},
-        "refs": [{"kind": "fact_id", "id": "fact-water"}], "retained_after": [], "retained_children": [], "terminal_cut": null
-      },
-      {
-        "id": "b2", "rev": 1, "title": "Scout the trail", "parent": null, "join": null, "status": "open",
-        "band": "committed", "group": null, "after": [], "blocker": null,
-        "refs": [], "retained_after": [], "retained_children": [], "terminal_cut": null
-      }
-    ],
-    "tombstones": []
-  },
-  {
-    "schema": "player-working-state/1", "cut_count": 3, "version": 4, "next_id": 5,
-    "situation": "The west trail is clear. <img src=x onerror=window.boardExecuted=true>", "situation_rev": 4,
-    "nodes": [
-      {
-        "id": "b1", "rev": 2, "title": "Find drinking water", "parent": null, "join": null, "status": "blocked",
-        "band": "critical", "group": "Supplies", "after": [],
-        "blocker": {"stop_when": "The crossing is unsafe.", "recheck_when": "The water level falls."},
-        "refs": [{"kind": "fact_id", "id": "fact-water"}], "retained_after": [{"id": "b2", "status": "done"}],
-        "retained_children": [], "terminal_cut": null
-      },
-      {
-        "id": "b3", "rev": 1, "title": "Plan a route back", "parent": null, "join": "and", "status": null,
-        "band": "committed", "group": null, "after": [], "blocker": null,
-        "refs": [], "retained_after": [], "retained_children": [], "terminal_cut": null
-      },
-      {
-        "id": "b4", "rev": 1, "title": "Mark the trailhead", "parent": "b3", "join": null, "status": "open",
-        "band": "committed", "group": null, "after": [], "blocker": null,
-        "refs": [], "retained_after": [], "retained_children": [], "terminal_cut": null
-      }
-    ],
-    "tombstones": [{"id": "b2", "rev": 2, "title": "Scout the trail", "status": "done", "terminal_cut": 2}]
-  }
-]
-''')
-    final['situation'] += ' See /Users/private/board-note.'
-    start, middle, end = map(serialize_working_state, (opening, handoff, final))
+def test_persisted_plan_snapshots_are_bound_to_opening_handoff_and_finish_with_premises_as_of_adoption(tmp_path):
+    directory, root = tmp_path / 'runs' / 'plans', tmp_path / 'root'
+    source = f'{SESSION}-1'
+    water = plan_item(1, 'Find drinking water', 'parked', recheck='The water level falls.', stop='The crossing is unsafe.',
+                      refs=[dict(kind='fact_id', id='fact-water'), dict(kind='source_id', id=source)])
+    scout = plan_item(2, 'Scout the trail')
+    route = plan_item(3, 'Plan a route back')
+    start = plan_bytes(0, 'At the trailhead.')
+    middle = plan_bytes(2, 'Water is west of the trail.', items=[water, scout], cut_count=1)
+    end = plan_bytes(4, 'The west trail is clear. <img src=x onerror=window.planExecuted=true> See /Users/private/plan-note.',
+                     items=[dict(water, text='Find drinking water downstream'), route],
+                     recent_closed=[dict(id='p2', text='Scout the trail', closed_as='done', cut_age=0)], cut_count=3)
     start_sha, middle_sha, end_sha = (hashlib.sha256(data).hexdigest() for data in (start, middle, end))
     run = Run(directory)
     a = run.actor()
     run.step(a, 'input', [key('j')], F('in_play', 3600, fill=1))
     request = 'request-1'
-    for n in range(8):
-        run.host[a].append(run.event(a, 'working-state-reflection', BASE + 11 + n / 10,
-            request_id=f'reflection-{n}', outcome='discarded', reason='invalid_batch', base_version=0))
     run.host[a].append(run.event(a, 'working-state-commit', BASE + 12, request_id=request, cause='cut', ordinal=1,
         state_sha256='a'*64, commit_sha256='d'*64, tool_call_id=None))
     context = run.context(a, [])
@@ -3644,49 +3595,71 @@ def test_persisted_board_snapshots_are_bound_to_opening_handoff_and_finish(tmp_p
     run.host[a].append(run.event(a, 'handoff', BASE + 20, request_id=request, context_id=context, working_state_sha256=middle_sha))
     b = run.actor()
     run.step(b, 'input', [key('j')], F('in_play', 3660, fill=2))
+    # The successor adopts v2, in which the water fact is contested, before it finishes.
+    run.host[b].append(run.event(b, 'knowledge-delivery', BASE + 25, kind='update', outcome='delivered', version='v2',
+        previous_version='v1', receiving_player_request_id='request-2', article_ids=[], fact_ids=['fact-water']))
     run.host[b].append(run.event(b, 'player-finish', BASE + 31, request_id='request-3', working_state_sha256=end_sha))
     run.finish(files={'working-state.json': start_sha})
+    bind_opening_delivery(directory, delivered_document('v1', facts=[fact_record('fact-water', [source])]))
+    exported = directory / 'curator-runner' / 'delivered' / 'v2.json'
+    exported.parent.mkdir(parents=True)
+    exported.write_text(json.dumps(delivered_document('v2', facts=[fact_record('fact-water', [source], lifecycle_state='contested')])))
     (directory / 'working-state.json').write_bytes(start)
     for index, actor, initial, digest, terminal in ((1, a, start, start_sha, middle), (2, b, middle, middle_sha, end)):
         target = directory / 'actors' / f'actor-{index}'
         (target / 'working-state.json').write_bytes(initial)
         (target / 'working-state-final.json').write_bytes(terminal)
-        (target / 'frozen.json').write_text(json.dumps(dict(schema='player-host-inputs/7', actor_id=actor,
+        (target / 'frozen.json').write_text(json.dumps(dict(schema=PLAYER_HOST_INPUTS, actor_id=actor,
             session=SESSION, files={'working-state.json': digest})))
     evaluate(directory, FakeBinding(), root, created_wall=1.0)
     client = TestClient(create_app(Catalog(root, (directory.parent,), data_dir=data_directory(tmp_path))))
-    url = '/api/view/run/boards'
+    url = '/api/view/run/plans'
 
-    def snapshots():
-        response = client.get(f'{url}/working-state')
+    def snapshots(query=''):
+        response = client.get(f'{url}/working-state{query}')
         assert response.is_success and '/Users/private' not in response.text
         return response.json()
 
     body = snapshots()
-    boards = body['snapshots']
+    plans = body['snapshots']
     assert body['schema'] == API and body['intermediate_commits_without_bytes'] == 1
-    assert [(row['source'], row['version'], row['working_state_sha256']) for row in boards] == [
+    assert [(row['source'], row['revision'], row['working_state_sha256']) for row in plans] == [
         ('opening', 0, start_sha), ('actor-opening', 0, start_sha), ('actor-final', 2, middle_sha),
         ('actor-opening', 2, middle_sha), ('actor-final', 4, end_sha)]
     # The successor's opening is stamped with the predecessor's handoff time, so it never reads as earlier than that.
-    assert boards[3]['wall_time'] == BASE + 20 and boards[1]['wall_time'] is None
-    assert '[path withheld]' in boards[-1]['situation'] and boards[-1]['tombstones'] == final['tombstones']
-    node, branch, child = boards[-1]['nodes']
-    assert (node['priority'], node['group'], node['status'], node['refs']) == ('critical', 'Supplies', 'blocked', handoff['nodes'][0]['refs'])
-    assert (node['stop_when'], node['recheck_when']) == ('The crossing is unsafe.', 'The water level falls.')
-    assert branch['kind'] == 'branch' and child['parent'] == branch['id'] and boards[2]['nodes'][0]['after'] == ['b2']
-    diff = boards[-1]['diff_from_previous']
+    assert plans[3]['wall_time'] == BASE + 20 and plans[1]['wall_time'] is None
+    assert '[path withheld]' in plans[-1]['situation'] and '<img' in plans[-1]['situation']
+    assert not {'nodes', 'tombstones', 'version'} & set(plans[-1])
+    parked, active = plans[-1]['items']
+    assert (parked['id'], parked['status'], parked['text']) == ('p1', 'parked', 'Find drinking water downstream')
+    assert (parked['recheck_when'], parked['stop_when']) == ('The water level falls.', 'The crossing is unsafe.')
+    assert (active['id'], active['status'], active['recheck_when'], active['stop_when']) == ('p3', 'active', None, None)
+    assert plans[-1]['recent_closed'] == [dict(id='p2', text='Scout the trail', closed_as='done', cut_age=0)]
+    # Each reference's premise is the host's rule over the knowledge adopted when the snapshot was recorded; a source pin
+    # records provenance only.
+    premises = lambda plan: [(ref['kind'], ref['premise']) for item in plan['items'] for ref in item['refs']]
+    assert premises(plans[2]) == [('fact_id', 'ok'), ('source_id', None)] and plans[2]['premise_knowledge_version'] == 'v1'
+    assert premises(plans[-1]) == [('fact_id', 'uncertain'), ('source_id', None)] and plans[-1]['premise_knowledge_version'] == 'v2'
+    diff = plans[-1]['diff_from_previous']
     assert diff['from_index'] == 3 and diff['situation_changed']
-    assert [[item['id'] for item in diff[key]] for key in ('added', 'removed', 'changed')] == [['b3', 'b4'], ['b2'], ['b1']]
+    assert diff['added'] == [dict(id='p3', text='Plan a route back')]
+    assert diff['removed'] == [dict(id='p2', text='Scout the trail', closed_as='done')]
+    assert diff['changed'] == [dict(id='p1', text='Find drinking water downstream', fields=['text'])]
+    assert diff['closed'] == [dict(id='p2', text='Scout the trail', closed_as='done', cut_age=0)]
+    # The successor's opening, recorded before it adopted v2, is evaluated against v1.
+    assert premises(plans[3]) == [('fact_id', 'ok'), ('source_id', None)] and plans[3]['premise_knowledge_version'] == 'v1'
     [receipt] = client.get(f'{url}/handoffs').json()['handoffs']
-    assert receipt['working_state_sha256'] == boards[2]['working_state_sha256'] and receipt['actor'] == boards[2]['actor']
+    assert receipt['working_state_sha256'] == plans[2]['working_state_sha256'] and receipt['actor'] == plans[2]['actor']
     events = client.get(f'{url}/working-state/events').json()['items']
-    assert [e['outcome'] for e in events if 'outcome' in e] == ['discarded'] * 8
-    assert not any('rejection_code' in e for e in events)
+    assert [(e['event'], e['cause'], e['revision']) for e in events] == [('working-state-commit', 'cut', 1)]
+    # An unreadable adopted version is stated, never guessed: its references carry no premise.
+    exported.write_text('{')
+    unreadable = snapshots()['snapshots'][-1]
+    assert unreadable['premise_knowledge_version'] is None and premises(unreadable) == [('fact_id', None), ('source_id', None)]
 
     # Correct bytes behind a symlink and mismatched bytes each withhold their snapshot.
     actor_final = directory / 'actors/actor-1/working-state-final.json'
-    spare = tmp_path / 'otherwise-valid-board'
+    spare = tmp_path / 'otherwise-valid-plan'
     spare.write_bytes(middle)
     actor_final.unlink()
     actor_final.symlink_to(spare)
@@ -3695,30 +3668,78 @@ def test_persisted_board_snapshots_are_bound_to_opening_handoff_and_finish(tmp_p
     actor_final.write_bytes(end)
     assert not any(row['source'] == 'actor-final' and row['actor'] == a for row in snapshots()['snapshots'])
 
-    # A matching hash alone cannot establish canonical, schema-valid Board bytes.
+    # A matching hash alone cannot establish canonical, schema-valid plan bytes.
     manifest = directory / 'manifest.json'
-    for malformed in (start + b' ', start.replace(b'"cut_count":0', b'"cut_count":3'), b'x' * 32_770):
+    two_active = middle.replace(b'"status":"parked","recheck_when":"The water level falls.","stop_when":"The crossing is unsafe."',
+                                b'"status":"active","recheck_when":null,"stop_when":null')
+    assert two_active != middle
+    for malformed in (start + b' ', start.replace(b'"cut_count":0', b'"cut_count":3'), b'x' * 16_390, two_active,
+                      middle.replace(b'"next_id":3', b'"next_id":2')):
         (directory / 'working-state.json').write_bytes(malformed)
         manifest.write_text(json.dumps(dict(run.manifest, files={'working-state.json': hashlib.sha256(malformed).hexdigest()})))
         assert not any(row['source'] == 'opening' for row in snapshots()['snapshots'])
 
 
-def serialize_board(version, situation):
-    from tools.player_working_state import empty_working_state, serialize_working_state
-    return serialize_working_state(dict(empty_working_state(), version=version, situation=situation))
+PREMISE_PARITY = r'''
+import {boardEvidence} from './tools/player_host/working-state.mjs';
+const {first, later, refs, sources} = JSON.parse(process.argv[1]);
+const pinned = refs.map(ref => boardEvidence(first, new Set(sources)).pin(ref));
+const evidence = boardEvidence(later, new Set(sources));
+process.stdout.write(JSON.stringify({pinned, statuses:pinned.map(ref => evidence.evaluate(ref).status)}));
+'''
 
 
-def _live_board(version, situation=None):
-    return serialize_board(version, situation or f'Board {version}.')
+def test_viewer_premises_follow_the_player_hosts_own_evaluator():
+    """Each condition-tracking reference gets the premise the host's evaluator gives it over the same delivered
+    documents: pinned against one version, evaluated against a later one."""
+    import shutil
+    import subprocess
+    from harness.viewer.working_state import Premises
+
+    if shutil.which('node') is None:
+        pytest.skip('node is unavailable')
+    source = f'{SESSION}-1'
+    reading = lambda identity, key, text, **extra: fact_record(identity, [source], state_key=key, text=text, **extra)
+    first = delivered_document('v1', facts=[
+        fact_record('fact-plain', [source]), fact_record('fact-old', [source]), fact_record('fact-flag', [source]),
+        fact_record('fact-moved', [source]), reading('level-a', 'river-level', 'Low.'),
+        reading('level-b', 'river-level', 'Falling.'), reading('door-a', 'door', 'Shut.'), reading('gate-a', 'gate', 'Open.'),
+        reading('camp-a', 'camp', 'Pitched.'), reading('well-a', 'well', 'Full.')])
+    later = delivered_document('v2', facts=[
+        fact_record('fact-plain', [source]), fact_record('fact-new', [source]),
+        fact_record('fact-flag', [source], needs_review=True), fact_record('fact-next', [source]),
+        reading('level-a', 'river-level', 'Low.'), reading('level-c', 'river-level', 'Falling.'),
+        reading('door-a', 'door', 'Open.'), reading('camp-a', 'camp', 'Pitched.', lifecycle_state='contested'),
+        reading('well-a', 'well', 'Full.'), reading('well-b', 'well', 'Low.')])
+    later['history']['replaced'] = {
+        'fact-old': dict(reason='corrected', by=['fact-new'], premise='stale'),
+        'fact-moved': dict(reason='restated', by=['fact-next'], premise='uncertain'),
+        'level-b': dict(reason='restated', by=['level-c'], premise='ok')}
+    refs = [dict(kind='fact_id', id=identity) for identity in ('fact-plain', 'fact-old', 'fact-flag', 'fact-moved')]
+    refs += [dict(kind='state_key', id=key, track=track) for key in ('river-level', 'door', 'gate', 'camp', 'well')
+             for track in ('existence', 'value')]
+    refs.append(dict(kind='source_id', id=source))
+    done = subprocess.run(['node', '--input-type=module', '-e', PREMISE_PARITY,
+                           json.dumps(dict(first=first, later=later, refs=refs, sources=[source]))],
+                          cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, check=True, timeout=60)
+    host = json.loads(done.stdout)
+    viewer = Premises(later)
+    mine = [viewer.evaluate(ref) for ref in host['pinned']]
+    assert [status for ref, status in zip(host['pinned'], host['statuses']) if ref['kind'] != 'source_id'] == mine[:-1]
+    assert mine[-1] is None and host['statuses'][-1] == 'ok'     # a source pin is provenance; the viewer never guesses it
+    # Every premise appears, so the parity covers each rule rather than one outcome.
+    assert set(mine[:-1]) == {'ok', 'uncertain', 'stale'}
 
 
-def _board_run(tmp_path, name, commits, *, extra=None):
-    """One actor with recorded commit events `commits` = [(ordinal, board bytes, event overrides or None)] chained by
+def _live_plan(revision, situation=None):
+    return plan_bytes(revision, situation or f'Plan {revision}.')
+
+
+def _plan_run(tmp_path, name, commits, *, extra=None, cause='update_plan'):
+    """One actor with recorded commit events `commits` = [(ordinal, state bytes, event overrides or None)] chained by
     `parent_sha256`; returns (client, commit directory, {ordinal: record bytes}). No commit file is written yet."""
-    from tools.player_working_state import empty_working_state, serialize_working_state
-
     directory, root = tmp_path / name / 'runs' / name, tmp_path / name / 'root'
-    opening = serialize_working_state(empty_working_state())
+    opening = plan_bytes(0)
     start_sha = hashlib.sha256(opening).hexdigest()
     run = Run(directory)
     a = run.actor()
@@ -3726,7 +3747,8 @@ def _board_run(tmp_path, name, commits, *, extra=None):
     records, recorded, parent = {}, {}, None
     for ordinal, raw, overrides in commits:
         if ordinal not in records:        # a commit recorded again is the same commit
-            records[ordinal], recorded[ordinal] = commit_record(a, ordinal, raw, parent=parent, request=f'request-{ordinal}')
+            records[ordinal], recorded[ordinal] = commit_record(a, ordinal, raw, parent=parent, request=f'request-{ordinal}',
+                                                                cause=cause)
             parent = recorded[ordinal]['commit_sha256']
         fields = recorded[ordinal]
         run.host[a].append(run.event(a, 'working-state-commit', BASE + 10 + ordinal / 100, **dict(fields, **(overrides or {}))))
@@ -3736,16 +3758,16 @@ def _board_run(tmp_path, name, commits, *, extra=None):
     target = directory / 'actors' / 'actor-1'
     (directory / 'working-state.json').write_bytes(opening)
     (target / 'working-state.json').write_bytes(opening)
-    (target / 'frozen.json').write_text(json.dumps(dict(schema='player-host-inputs/7', actor_id=a, session=SESSION,
+    (target / 'frozen.json').write_text(json.dumps(dict(schema=PLAYER_HOST_INPUTS, actor_id=a, session=SESSION,
         files={'working-state.json': start_sha})))
     evaluate(directory, FakeBinding(), root, created_wall=1.0)
     client = TestClient(create_app(Catalog(root, (directory.parent,), data_dir=data_directory(tmp_path / name))))
     return client, directory / 'working-state-commits', records
 
 
-def test_live_board_commits_are_verified_individually_and_bounded(tmp_path):
-    boards = {version: _live_board(version) for version in range(1, 6)}
-    client, directory, records = _board_run(tmp_path, 'live', [(version, raw, None) for version, raw in boards.items()])
+def test_live_plan_commits_are_verified_individually_and_bounded(tmp_path):
+    plans = {version: _live_plan(version) for version in range(1, 6)}
+    client, directory, records = _plan_run(tmp_path, 'live', [(version, raw, None) for version, raw in plans.items()])
     directory.mkdir()
     for version in (1, 2):
         (directory / f'v{version}.json').write_bytes(records[version])
@@ -3758,36 +3780,44 @@ def test_live_board_commits_are_verified_individually_and_bounded(tmp_path):
     body = response.json()
     assert response.is_success and body['schema'] == API
     # Before any terminal event the live commits already appear after the opening, in recorded order.
-    assert [(row['source'], row['version'], (row['commit'] or {}).get('cause')) for row in body['snapshots']] == [
-        ('opening', 0, None), ('actor-opening', 0, None), ('commit', 1, 'cut'), ('commit', 2, 'cut')]
-    assert [(row['version'], row['status']) for row in body['commits']['statuses']] == [
+    assert [(row['source'], row['revision'], (row['commit'] or {}).get('cause')) for row in body['snapshots']] == [
+        ('opening', 0, None), ('actor-opening', 0, None), ('commit', 1, 'update_plan'), ('commit', 2, 'update_plan')]
+    assert [(row['revision'], row['status']) for row in body['commits']['statuses']] == [
         (1, 'verified'), (2, 'verified'), (3, 'rejected'), (4, 'rejected'), (5, 'absent')]
     assert body['intermediate_commits_without_bytes'] == 3
     assert body['commits']['total'] == 5 and body['commits']['omitted'] == 0
-    assert body['snapshots'][2]['commit']['digest'] == hashlib.sha256(boards[1]).hexdigest()
+    assert body['snapshots'][2]['commit']['digest'] == hashlib.sha256(plans[1]).hexdigest()
     assert body['snapshots'][3]['diff_from_previous']['situation_changed']
     # A record whose parent is not the actor's previous recorded commit is rejected, whatever else it holds.
     broken = json.loads(records[2])
     broken['parent_sha256'] = 'f' * 64
     (directory / 'v2.json').write_bytes(json.dumps(broken, separators=(',', ':')).encode())
     rows = client.get('/api/view/run/live/working-state').json()['commits']['statuses']
-    assert [(row['version'], row['status']) for row in rows][:2] == [(1, 'verified'), (2, 'rejected')]
+    assert [(row['revision'], row['status']) for row in rows][:2] == [(1, 'verified'), (2, 'rejected')]
+    # A record rewritten after its commit was recorded, to a retired cause or to another revision's state, is rejected.
+    for change in (dict(cause='reflection'), dict(state=json.loads(plans[2]))):
+        retired = dict(json.loads(records[1]), **change)
+        (directory / 'v1.json').write_bytes(json.dumps(retired, separators=(',', ':')).encode())
+        rows = client.get('/api/view/run/live/working-state').json()['commits']['statuses']
+        assert rows[0]['status'] == 'rejected'
 
 
-def test_live_board_commits_precede_the_handoff_terminal_board(tmp_path):
-    from tools.player_working_state import empty_working_state, serialize_working_state
-
+def test_live_plan_commits_of_every_cause_precede_the_handoff_terminal_plan(tmp_path):
     directory, root = tmp_path / 'runs' / 'handed', tmp_path / 'root'
-    opening = serialize_working_state(empty_working_state())
+    opening = plan_bytes(0)
     start_sha = hashlib.sha256(opening).hexdigest()
-    middle = serialize_working_state(dict(empty_working_state(), version=1, cut_count=1, situation='Cut.'))
-    handoff = serialize_working_state(dict(empty_working_state(), version=2, cut_count=1, situation='Handed off.'))
+    planned = plan_bytes(1, 'Planned.', items=[plan_item(1, 'Cross the river.')])
+    cut = plan_bytes(2, 'Planned.', items=[plan_item(1, 'Cross the river.')], cut_count=1)
+    handoff = plan_bytes(3, 'Handed off.', items=[plan_item(1, 'Cross the river.')], cut_count=1)
     handoff_sha = hashlib.sha256(handoff).hexdigest()
     run = Run(directory)
     a = run.actor()
     run.step(a, 'input', [key('j')], F('in_play', 3600, fill=1))
-    record, fields = commit_record(a, 1, middle, request='request-1')
-    run.host[a].append(run.event(a, 'working-state-commit', BASE + 11, **fields))
+    records, parent = {}, None
+    for ordinal, (raw, cause) in enumerate(((planned, 'update_plan'), (cut, 'cut'), (handoff, 'handoff')), 1):
+        records[ordinal], fields = commit_record(a, ordinal, raw, cause=cause, parent=parent, request=f'request-{ordinal}')
+        parent = fields['commit_sha256']
+        run.host[a].append(run.event(a, 'working-state-commit', BASE + 10 + ordinal, **fields))
     context = run.context(a, [])
     run.step(a, 'handoff', None, None, status='sealed', handoff=dict(schema='player-handoff/1', operation_id='x', session=SESSION,
         actor_id=a, context_id=context, context_sha256='b' * 64, sealed_wall=BASE, grants_authority=False))
@@ -3797,24 +3827,33 @@ def test_live_board_commits_precede_the_handoff_terminal_board(tmp_path):
     target = directory / 'actors' / 'actor-1'
     (target / 'working-state.json').write_bytes(opening)
     (target / 'working-state-final.json').write_bytes(handoff)
-    (target / 'frozen.json').write_text(json.dumps(dict(schema='player-host-inputs/7', actor_id=a, session=SESSION,
+    (target / 'frozen.json').write_text(json.dumps(dict(schema=PLAYER_HOST_INPUTS, actor_id=a, session=SESSION,
         files={'working-state.json': start_sha})))
     (directory / 'working-state-commits').mkdir()
-    (directory / 'working-state-commits' / 'v1.json').write_bytes(record)
+    for ordinal, record in records.items():
+        (directory / 'working-state-commits' / f'v{ordinal}.json').write_bytes(record)
     evaluate(directory, FakeBinding(), root, created_wall=1.0)
     client = TestClient(create_app(Catalog(root, (directory.parent,), data_dir=data_directory(tmp_path))))
     rows = client.get('/api/view/run/handed/working-state').json()['snapshots']
-    assert [(row['source'], row['version']) for row in rows] == [
-        ('opening', 0), ('actor-opening', 0), ('commit', 1), ('actor-final', 2)]
-    assert rows[-1]['diff_from_previous']['from_index'] == 2
+    assert [(row['source'], row['revision'], (row['commit'] or {}).get('cause')) for row in rows] == [
+        ('opening', 0, None), ('actor-opening', 0, None), ('commit', 1, 'update_plan'), ('commit', 2, 'cut'),
+        ('commit', 3, 'handoff'), ('actor-final', 3, None)]
+    # The update adds an item, the cut changes only the cut count, and the sealed final repeats the handoff commit's bytes.
+    assert rows[2]['diff_from_previous']['added'] == [dict(id='p1', text='Cross the river.')]
+    assert rows[3]['diff_from_previous'] == dict(situation_changed=False, added=[], removed=[], changed=[], closed=[], from_index=2)
+    assert rows[-1]['diff_from_previous']['from_index'] == 3 and rows[-1]['working_state_sha256'] == rows[-2]['working_state_sha256']
+    # As of a playhead between the update and the cut, the page's commits end at the update commit.
+    at = client.get(f'/api/view/run/handed/working-state?before_wall={BASE + 11.5}').json()
+    assert [row['revision'] for row in at['commits']['statuses']] == [1]
+    assert [row['revision'] for row in at['snapshots'] if row['source'] == 'commit'] == [1]
 
 
 def test_live_board_commit_response_stays_far_below_the_gateway_cap_and_pages_without_rereading_history(tmp_path, monkeypatch):
     from harness.viewer import working_state
 
     total = 230
-    raws = {version: serialize_board(version, 'x' * 2000 + str(version)) for version in range(1, total + 1)}
-    client, directory, records = _board_run(tmp_path, 'long', [(version, raw, None) for version, raw in raws.items()])
+    raws = {version: plan_bytes(version, 'x' * 1100 + str(version), items=[plan_item(1, 'y' * 150)]) for version in range(1, total + 1)}
+    client, directory, records = _plan_run(tmp_path, 'long', [(version, raw, None) for version, raw in raws.items()])
     directory.mkdir()
     for version, record in records.items():
         (directory / f'v{version}.json').write_bytes(record)
@@ -3827,7 +3866,7 @@ def test_live_board_commit_response_stays_far_below_the_gateway_cap_and_pages_wi
     shown = [row for row in body['snapshots'] if row['source'] == 'commit']
     assert len(shown) == working_state.COMMIT_SNAPSHOT_LIMIT == body['commits']['shown']
     assert body['commits']['total'] == total and body['commits']['omitted'] == total - len(shown)
-    assert [row['commit']['version'] for row in shown] == list(range(total - len(shown) + 1, total + 1))
+    assert [row['commit']['revision'] for row in shown] == list(range(total - len(shown) + 1, total + 1))
     assert body['intermediate_commits_without_bytes'] == 0
     # Only the newest page was read; its cursor names the page before it and there is none after it.
     assert verified == list(range(total - 23, total + 1)) and body['commits']['next'] is None
@@ -3835,9 +3874,9 @@ def test_live_board_commit_response_stays_far_below_the_gateway_cap_and_pages_wi
     verified.clear()
     page = client.get('/api/view/run/long/working-state?commit_after=10&commit_limit=5').json()
     assert verified == [11, 12, 13, 14, 15]
-    assert [row['version'] for row in page['commits']['statuses']] == [11, 12, 13, 14, 15]
+    assert [row['revision'] for row in page['commits']['statuses']] == [11, 12, 13, 14, 15]
     assert (page['commits']['previous'], page['commits']['next'], page['commits']['total']) == (5, 15, total)
-    assert [row['commit']['version'] for row in page['snapshots'] if row['source'] == 'commit'] == [11, 12, 13, 14, 15]
+    assert [row['commit']['revision'] for row in page['snapshots'] if row['source'] == 'commit'] == [11, 12, 13, 14, 15]
     assert client.get('/api/view/run/long/working-state?commit_limit=0').status_code == 400
     assert client.get('/api/view/run/long/working-state?commit_after=-1').status_code == 400
     assert client.get('/api/view/run/long/working-state?actor_limit=x').status_code == 400
@@ -3847,11 +3886,11 @@ def test_live_board_commit_response_stays_far_below_the_gateway_cap_and_pages_wi
     monkeypatch.setattr(working_state, '_mark_order', lambda mark: ordered.append(mark) or (mark.wall, mark.line))
     verified.clear()
     at = client.get(f'/api/view/run/long/working-state?before_wall={BASE + 10 + 50 / 100}').json()
-    assert [row['version'] for row in at['commits']['statuses']] == list(range(27, 51)) and verified == list(range(27, 51))
-    assert [row['commit']['version'] for row in at['snapshots'] if row['source'] == 'commit'][-1] == 50
+    assert [row['revision'] for row in at['commits']['statuses']] == list(range(27, 51)) and verified == list(range(27, 51))
+    assert [row['commit']['revision'] for row in at['snapshots'] if row['source'] == 'commit'][-1] == 50
     assert (at['commits']['previous'], at['commits']['next']) == (2, 50) and ordered == []
     early = client.get(f'/api/view/run/long/working-state?before_wall={BASE + 10 + 3 / 100}').json()
-    assert [row['version'] for row in early['commits']['statuses']] == [1, 2, 3]
+    assert [row['revision'] for row in early['commits']['statuses']] == [1, 2, 3]
     before_any = client.get('/api/view/run/long/working-state?before_wall=1').json()['commits']
     assert (before_any['statuses'], before_any['total']) == ([], total)       # a playhead before every commit shows none
     for bad in ('x', '-1', 'nan', 'inf'):
@@ -3862,8 +3901,8 @@ def test_working_state_response_is_trimmed_by_serialized_bytes(tmp_path, monkeyp
     from harness.viewer import working_state
 
     total = 26
-    raws = {version: _live_board(version, '界' * 600 + str(version)) for version in range(1, total + 1)}
-    client, commits, records = _board_run(tmp_path, 'wide', [(version, raw, None) for version, raw in raws.items()])
+    raws = {version: _live_plan(version, '界' * 390 + str(version)) for version in range(1, total + 1)}
+    client, commits, records = _plan_run(tmp_path, 'wide', [(version, raw, None) for version, raw in raws.items()])
     commits.mkdir()
     for version, record in records.items():
         (commits / f'v{version}.json').write_bytes(record)
@@ -3877,37 +3916,37 @@ def test_working_state_response_is_trimmed_by_serialized_bytes(tmp_path, monkeyp
     shown = [row for row in body['snapshots'] if row['source'] == 'commit']
     assert 0 < len(shown) < working_state.COMMIT_SNAPSHOT_LIMIT == 24
     assert body['commits']['shown'] == len(shown) and body['commits']['omitted'] == total - len(shown)
-    assert [row['commit']['version'] for row in shown] == list(range(total - len(shown) + 1, total + 1))  # the newest survive
+    assert [row['commit']['revision'] for row in shown] == list(range(total - len(shown) + 1, total + 1))  # the newest survive
     assert shown[0]['diff_from_previous']['from_index'] < body['snapshots'].index(shown[0])
     assert [row['included'] for row in body['commits']['statuses']].count(True) == len(shown)
 
 
 def test_unverified_commits_never_displace_verified_bodies_of_a_page(tmp_path):
-    commits = [(version, _live_board(version), None) for version in range(1, 27)]
-    client, directory, records = _board_run(tmp_path, 'gaps', commits)
+    commits = [(version, _live_plan(version), None) for version in range(1, 27)]
+    client, directory, records = _plan_run(tmp_path, 'gaps', commits)
     directory.mkdir()
     for version in (1, 2):
         (directory / f'v{version}.json').write_bytes(records[version])   # v3..v26 are absent
     body = client.get('/api/view/run/gaps/working-state?commit_after=0').json()
     assert body['commits']['shown'] == 2 and body['commits']['total'] == 26 and body['commits']['next'] == 24
     assert body['commits']['omitted'] == 2          # v25 and v26 wait on the next page, not hidden by the absent ones
-    assert [row['version'] for row in body['snapshots'] if row['source'] == 'commit'] == [1, 2]
+    assert [row['revision'] for row in body['snapshots'] if row['source'] == 'commit'] == [1, 2]
     newest = client.get('/api/view/run/gaps/working-state').json()
     assert newest['commits']['shown'] == 0 and [row['status'] for row in newest['commits']['statuses']] == ['absent'] * 24
 
 
-def test_commit_directory_symlink_mismatched_version_and_repeats(tmp_path):
-    # v2's record carries the version-1 Board: a Board whose version is not its commit's ordinal is rejected.
-    commits = [(1, _live_board(1), None), (2, _live_board(1), None), (1, _live_board(1), None)]  # and v1 recorded twice
-    client, directory, records = _board_run(tmp_path, 'odd', commits)
+def test_commit_directory_symlink_mismatched_revision_and_repeats(tmp_path):
+    # v2's record carries the revision-1 plan: a state whose revision is not its commit's ordinal is rejected.
+    commits = [(1, _live_plan(1), None), (2, _live_plan(1), None), (1, _live_plan(1), None)]  # and v1 recorded twice
+    client, directory, records = _plan_run(tmp_path, 'odd', commits)
     directory.mkdir()
     (directory / 'v1.json').write_bytes(records[1])
     (directory / 'v2.json').write_bytes(records[2])
     body = client.get('/api/view/run/odd/working-state').json()
-    assert [(row['version'], row['status']) for row in body['commits']['statuses']] == [(1, 'verified'), (2, 'rejected')]
-    assert [row['commit']['version'] for row in body['snapshots'] if row['source'] == 'commit'] == [1]
+    assert [(row['revision'], row['status']) for row in body['commits']['statuses']] == [(1, 'verified'), (2, 'rejected')]
+    assert [row['commit']['revision'] for row in body['snapshots'] if row['source'] == 'commit'] == [1]
 
-    linked, directory, records = _board_run(tmp_path, 'linked', [(1, _live_board(1), None)])
+    linked, directory, records = _plan_run(tmp_path, 'linked', [(1, _live_plan(1), None)])
     elsewhere = tmp_path / 'elsewhere'
     elsewhere.mkdir()
     (elsewhere / 'v1.json').write_bytes(records[1])
@@ -3918,45 +3957,42 @@ def test_commit_directory_symlink_mismatched_version_and_repeats(tmp_path):
 
 
 def test_working_state_conflicting_duplicate_marks_do_not_hide_verified_bytes(tmp_path):
-    raw = _live_board(1, 'Verified after bad duplicate.')
+    raw = _live_plan(1, 'Verified after bad duplicate.')
     bad_commit = 'f' * 64
-    client, directory, records = _board_run(tmp_path, 'conflict', [(1, raw, dict(commit_sha256=bad_commit)), (1, raw, None), (1, raw, None)])
+    client, directory, records = _plan_run(tmp_path, 'conflict', [(1, raw, dict(commit_sha256=bad_commit)), (1, raw, None), (1, raw, None)])
     directory.mkdir()
     (directory / 'v1.json').write_bytes(records[1])
     good_commit = hashlib.sha256(records[1]).hexdigest()
     body = client.get('/api/view/run/conflict/working-state').json()
     sha = hashlib.sha256(raw).hexdigest()
-    assert [(row['version'], row['working_state_sha256'], row['commit_sha256'], row['status'], row['included'])
+    assert [(row['revision'], row['working_state_sha256'], row['commit_sha256'], row['status'], row['included'])
             for row in body['commits']['statuses']] == [(1, sha, bad_commit, 'rejected', False), (1, sha, good_commit, 'verified', True)]
     commits = [row for row in body['snapshots'] if row['source'] == 'commit']
     assert len(commits) == 1 and commits[0]['working_state_sha256'] == sha
-    assert body['intermediate_commits_without_bytes'] == 0   # the verified duplicate covers the same Board
+    assert body['intermediate_commits_without_bytes'] == 0   # the verified duplicate covers the same plan
 
 
-def test_working_state_lifecycle_snapshots_respect_response_byte_budget(tmp_path):
+def test_working_state_lifecycle_snapshots_respect_response_byte_budget(tmp_path, monkeypatch):
     from harness.viewer import working_state
-    from tools.player_working_state import empty_working_state, serialize_working_state
 
     directory, root = tmp_path / 'many' / 'runs' / 'many', tmp_path / 'many' / 'root'
-    # Build schema-valid path-rich Unicode Boards whose redacted wire size expands significantly across 48 actors.
-    def big_board(version):
-        paths = ' '.join(f'/{chr(97 + (j % 26))}' for j in range(30))
-        blocker = dict(stop_when=paths, recheck_when=paths)
-        nodes = [dict(id=f'b{i}', rev=1, title=f'界 {paths} {version}-{i}', parent=None, join=None, status='blocked',
-            band='committed', group=None, after=[], blocker=blocker, refs=[], retained_after=[], retained_children=[],
-            terminal_cut=None) for i in range(1, 25)]
-        return serialize_working_state(dict(empty_working_state(), version=version, next_id=25,
-            situation=' '.join('/a' for _ in range(500)) + f' {version}', nodes=nodes))
+    # Schema-valid path-rich Unicode plans at their bounds, whose redacted wire size expands, across 48 actors.
+    def big_plan(revision):
+        paths = ' '.join(f'/{chr(97 + (j % 26))}' for j in range(24))
+        items = [plan_item(i, f'界 {paths} {revision}-{i}', 'active' if i == 1 else 'parked',
+                           recheck=None if i == 1 else paths, stop=None if i == 1 else paths) for i in range(1, 7)]
+        return plan_bytes(revision, ' '.join('/a' for _ in range(390)) + f' {revision}', items=items)
 
-    opening = big_board(0)
+    monkeypatch.setattr(working_state, 'RESPONSE_BYTE_BUDGET', 200_000)
+    opening = big_plan(0)
     start_sha = hashlib.sha256(opening).hexdigest()
     run = Run(directory)
     actors_data = []
     for idx in range(1, 49):
         actor = run.actor()
         run.step(actor, 'input', [key('j')], F('in_play', 3600 + idx, fill=1))
-        a_open = big_board(idx)
-        a_final = big_board(idx + 100)
+        a_open = big_plan(idx)
+        a_final = big_plan(idx + 100)
         final_sha = hashlib.sha256(a_final).hexdigest()
         event_kind = 'player-finish' if idx == 48 else 'handoff'
         run.host[actor].append(run.event(actor, event_kind, BASE + 100 + idx, request_id=f'r-{idx}', working_state_sha256=final_sha))
@@ -3967,13 +4003,13 @@ def test_working_state_lifecycle_snapshots_respect_response_byte_budget(tmp_path
         target = directory / 'actors' / dirname
         (target / 'working-state.json').write_bytes(a_open)
         (target / 'working-state-final.json').write_bytes(a_final)
-        (target / 'frozen.json').write_text(json.dumps(dict(schema='player-host-inputs/7', actor_id=actor, session=SESSION,
+        (target / 'frozen.json').write_text(json.dumps(dict(schema=PLAYER_HOST_INPUTS, actor_id=actor, session=SESSION,
             files={'working-state.json': hashlib.sha256(a_open).hexdigest()})))
     evaluate(directory, FakeBinding(), root, created_wall=1.0)
     client = TestClient(create_app(Catalog(root, (directory.parent,), data_dir=data_directory(tmp_path / 'many'))))
     response = client.get('/api/view/run/many/working-state')
     assert response.status_code == 200
-    assert len(response.content) <= working_state.RESPONSE_BYTE_BUDGET < 4 * 1024 * 1024
+    assert len(response.content) <= working_state.RESPONSE_BYTE_BUDGET
     body = response.json()
     assert body['snapshots_omitted'] > 0 and len(body['snapshots']) >= 1
     assert body['snapshots'][-1]['source'] == 'actor-final' and body['snapshots'][-1]['actor_index'] == 48
@@ -3981,16 +4017,12 @@ def test_working_state_lifecycle_snapshots_respect_response_byte_budget(tmp_path
         if item['diff_from_previous'] is not None:
             assert 0 <= item['diff_from_previous']['from_index'] < pos
     assert body['actors'] == dict(total=48, shown=48, omitted=0, previous=None, next=None)
-    # Actors page by ordinal: a page reads only its own actors' Boards, and names the cursors before and after it.
-    from harness.viewer import working_state
+    # Actors page by ordinal: a page reads only its own actors' plans, and names the cursors before and after it.
     reads = []
-    original = working_state.actor_board_input
-    working_state.actor_board_input = lambda *args: reads.append(args[1]) or original(*args)
-    try:
-        page = client.get('/api/view/run/many/working-state?actor_after=40&actor_limit=5').json()
-        assert reads == [f'actor-{n}' for n in range(41, 46)]
-    finally:
-        working_state.actor_board_input = original
+    original = working_state.actor_state_input
+    monkeypatch.setattr(working_state, 'actor_state_input', lambda *args: reads.append(args[1]) or original(*args))
+    page = client.get('/api/view/run/many/working-state?actor_after=40&actor_limit=5').json()
+    assert reads == [f'actor-{n}' for n in range(41, 46)]
     assert page['actors'] == dict(total=48, shown=5, omitted=40, previous=40, next=45)
     assert {row['actor_index'] for row in page['snapshots'] if row['actor_index'] is not None} == {41, 42, 43, 44, 45}
     newest = client.get('/api/view/run/many/working-state?actor_limit=3').json()['actors']
@@ -4006,12 +4038,10 @@ def test_the_union_page_reads_each_actors_positions_from_its_own_list():
     assert _union_page([[2], [0, 1], [3, 5], [4]], 1, 4, 6) == [1, 2, 3, 4]
 
 
-def _multi_actor_board_run(tmp_path):
-    """Three actors in order: the first records Board commits v1 and v2, the second v3, the newest none yet."""
-    from tools.player_working_state import empty_working_state, serialize_working_state
-
+def _multi_actor_plan_run(tmp_path):
+    """Three actors in order: the first records plan commits r1 and r2, the second r3, the newest none yet."""
     directory, root = tmp_path / 'multi' / 'runs' / 'multi', tmp_path / 'multi' / 'root'
-    opening = serialize_working_state(empty_working_state())
+    opening = plan_bytes(0)
     start_sha = hashlib.sha256(opening).hexdigest()
     run = Run(directory)
     records, actors, parent, ordinal = {}, [], None, 0
@@ -4021,7 +4051,7 @@ def _multi_actor_board_run(tmp_path):
         run.step(actor, 'input', [key('j')], F('in_play', 3600 + idx, fill=idx))
         for _ in range(count):
             ordinal += 1
-            records[ordinal], fields = commit_record(actor, ordinal, _live_board(ordinal), parent=parent,
+            records[ordinal], fields = commit_record(actor, ordinal, _live_plan(ordinal), parent=parent,
                                                      request=f'request-{ordinal}')
             parent = fields['commit_sha256']
             run.host[actor].append(run.event(actor, 'working-state-commit', BASE + 10 * idx + ordinal, **fields))
@@ -4030,7 +4060,7 @@ def _multi_actor_board_run(tmp_path):
     for idx, actor in enumerate(actors, start=1):
         target = directory / 'actors' / f'actor-{idx}'
         (target / 'working-state.json').write_bytes(opening)
-        (target / 'frozen.json').write_text(json.dumps(dict(schema='player-host-inputs/7', actor_id=actor, session=SESSION,
+        (target / 'frozen.json').write_text(json.dumps(dict(schema=PLAYER_HOST_INPUTS, actor_id=actor, session=SESSION,
             files={'working-state.json': start_sha})))
     (directory / 'working-state-commits').mkdir()
     for version, record in records.items():
@@ -4041,21 +4071,21 @@ def _multi_actor_board_run(tmp_path):
 
 def test_board_commit_pages_span_several_actors_in_recorded_order(tmp_path):
     """Pass 4 R3 #9: a commit page whose positions belong to more than one actor lists each actor's own commits."""
-    client, actors = _multi_actor_board_run(tmp_path)
+    client, actors = _multi_actor_plan_run(tmp_path)
     url = '/api/view/run/multi/working-state'
     every = client.get(url).json()['commits']
-    assert [(row['actor'], row['version'], row['status']) for row in every['statuses']] == [
+    assert [(row['actor'], row['revision'], row['status']) for row in every['statuses']] == [
         (actors[0], 1, 'verified'), (actors[0], 2, 'verified'), (actors[1], 3, 'verified')]
     spanning = client.get(f'{url}?commit_after=1&commit_limit=2').json()
-    assert [(row['actor'], row['version']) for row in spanning['commits']['statuses']] == [(actors[0], 2), (actors[1], 3)]
-    assert [row['commit']['version'] for row in spanning['snapshots'] if row['source'] == 'commit'] == [2, 3]
+    assert [(row['actor'], row['revision']) for row in spanning['commits']['statuses']] == [(actors[0], 2), (actors[1], 3)]
+    assert [row['commit']['revision'] for row in spanning['snapshots'] if row['source'] == 'commit'] == [2, 3]
     assert (spanning['commits']['previous'], spanning['commits']['next']) == (0, None)
 
 
 def test_a_page_that_omits_earlier_actors_says_so_and_the_playheads_board_is_found_before_it(tmp_path):
     """Pass 4 R3 #9: when actor paging leaves out the earlier actors that recorded the commits, the newest page shows
     no commit and omits none of its own, so it states the omitted actors; `before_wall` then reaches the Board."""
-    client, actors = _multi_actor_board_run(tmp_path)
+    client, actors = _multi_actor_plan_run(tmp_path)
     url = '/api/view/run/multi/working-state'
     newest = client.get(f'{url}?actor_limit=1').json()
     assert newest['actors'] == dict(total=3, shown=1, omitted=2, previous=2, next=None)
@@ -4063,14 +4093,14 @@ def test_a_page_that_omits_earlier_actors_says_so_and_the_playheads_board_is_fou
     assert not [row for row in newest['snapshots'] if row['source'] == 'commit']
     at = client.get(f'{url}?before_wall={BASE + 12.5}&actor_limit=1').json()
     assert at['actors']['omitted'] == 0
-    assert [row['commit']['version'] for row in at['snapshots'] if row['source'] == 'commit'][-1] == 2
+    assert [row['commit']['revision'] for row in at['snapshots'] if row['source'] == 'commit'][-1] == 2
     assert {row['actor'] for row in at['commits']['statuses']} == {actors[0]}
 
 
 def test_working_state_successor_opening_uses_recorded_actor_start_after_recovery(tmp_path):
     directory, root = tmp_path / 'rec' / 'runs' / 'rec', tmp_path / 'rec' / 'root'
-    opening = _live_board(0, 'Opening.')
-    recovered = _live_board(1, 'Recovered successor opening.')
+    opening = _live_plan(0, 'Opening.')
+    recovered = _live_plan(1, 'Recovered successor opening.')
     start_sha, rec_sha = hashlib.sha256(opening).hexdigest(), hashlib.sha256(recovered).hexdigest()
     run = Run(directory)
     # Pre-dispatch failure after an earlier handoff: actor 1 hands off at BASE+20, actor 2 aborts with no terminal mark,
@@ -4087,7 +4117,7 @@ def test_working_state_successor_opening_uses_recorded_actor_start_after_recover
     for dirname, actor, raw, sha in (('actor-1', a1, opening, start_sha), ('actor-2', a2, recovered, rec_sha), ('actor-3', a3, recovered, rec_sha)):
         target = directory / 'actors' / dirname
         (target / 'working-state.json').write_bytes(raw)
-        (target / 'frozen.json').write_text(json.dumps(dict(schema='player-host-inputs/7', actor_id=actor, session=SESSION,
+        (target / 'frozen.json').write_text(json.dumps(dict(schema=PLAYER_HOST_INPUTS, actor_id=actor, session=SESSION,
             files={'working-state.json': sha})))
     evaluate(directory, FakeBinding(), root, created_wall=1.0)
     client = TestClient(create_app(Catalog(root, (directory.parent,), data_dir=data_directory(tmp_path / 'rec'))))
@@ -4104,7 +4134,7 @@ def test_working_state_playhead_pages_actors_after_the_last_commit(tmp_path):
         run.host[actor].append(run.event(actor, 'request-start', BASE + 20 * index, request_id=f'request-{index}'))
     first, target = run.actors[0], run.actors[64]
     run.step(first, 'input', [key('j')], F('in_play', 3600, fill=1))
-    board = _live_board(1, 'Board from actor one.')
+    board = _live_plan(1, 'Board from actor one.')
     record, fields = commit_record(first, 1, board, request='request-1')
     run.host[first].append(run.event(first, 'working-state-commit', BASE + 25, **fields))
     run.finish()
@@ -4113,7 +4143,7 @@ def test_working_state_playhead_pages_actors_after_the_last_commit(tmp_path):
     opening = directory / 'actors' / target
     (opening / 'working-state.json').write_bytes(board)
     sha = hashlib.sha256(board).hexdigest()
-    (opening / 'frozen.json').write_text(json.dumps(dict(schema='player-host-inputs/7', actor_id=target, session=SESSION,
+    (opening / 'frozen.json').write_text(json.dumps(dict(schema=PLAYER_HOST_INPUTS, actor_id=target, session=SESSION,
         files={'working-state.json': sha})))
     evaluate(directory, FakeBinding(), root, created_wall=1.0)
     client = TestClient(create_app(Catalog(root, (directory.parent,), data_dir=data_directory(tmp_path))))
