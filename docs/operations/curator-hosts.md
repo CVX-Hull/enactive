@@ -392,7 +392,14 @@ admission-list Sleep runner (`--runs RUN [RUN ...] --out OUT`) are gone; live in
   rejection ledger, sets revisions, builds each `temporal_anchor` from the cited supplied
   observation, sets `model_id` and computes `token_count`. Citations must name a source the
   packet supplied as citable; any other source is refused as `unverified_source`. A reply
-  off the schema fails the attempt as `sleep_model_failed` and releases the segment.
+  off the schema fails the attempt as `sleep_model_failed`, and a pre-header socket timeout
+  fails as `sleep_model_transport_timeout`; both retain the conservative token reservation and
+  release the segment.
+- Supervised model work uses the `sleep` broker capability (`private/sleep-broker-url`) bound to
+  the non-Flex `player` route (omitted when the player route does not admit `/api/v1/chat/completions`),
+  so `--model` must match the player route's priced model id. The CLI sets the HTTP socket timeout
+  to `max(120, route.request_timeout_seconds + 30)` seconds so it never times out ahead of the
+  route's broker deadline.
 - The prompt packet lists the active records, citable grounded `observations`, ungrounded
   `context` frames and transitions. Its at most 32 observations are spread evenly across
   the segment's `op_seq` span after transition sources, alternating mechanical and
@@ -400,7 +407,9 @@ admission-list Sleep runner (`--runs RUN [RUN ...] --out OUT`) are gone; live in
 - `--candidate-notes FILE` gates and publishes a prepared closed `notes`, `prunes`,
   `evidence_resolved` JSON envelope with no model call and `$0` spend, for deterministic
   offline verification.
-- Without `--model` or `--candidate-notes`, the run abstains with `no_model_configured`.
+- The CLI validates its mode and parses `--candidate-notes` before claiming any Wake segment:
+  supplying neither (`--broker-url` + `--model`) nor `--candidate-notes` exits with status `2`
+  without creating a segment or taking a lease.
 
 Per-session state (claimed segments, leases, incremental host offsets, and cumulative
 Wake and Sleep token totals) lives in a bounded SQLite WAL database at

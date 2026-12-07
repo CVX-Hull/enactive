@@ -79,7 +79,7 @@ class ModelSettings:
     service_tier: str = 'default'
     routing: dict | None = None
     max_output_tokens: int | None = None
-    timeout_seconds: float = 120.0
+    timeout_seconds: float = 120.0  # Floor; CLI derives max(120.0, request_timeout_seconds + 30.0) from run/route.json.
 
 
 @dataclass(frozen=True)
@@ -339,11 +339,13 @@ def call(broker_url: str, body: bytes, *, request_id: str, actor_id: str | None 
         refusal = response.getheader(REFUSAL_HEADER)
         pre_dispatch = refusal is not None and response.getheader(DISPATCHED_HEADER) == '0'
         raw = b'' if pre_dispatch else response.read(MAX_RESPONSE + 1)
-    except (OSError, http.client.HTTPException):
+    except (OSError, http.client.HTTPException) as exc:
         if refusal is None and status != 402:
+            if status is None:
+                reason = 'sleep_model_transport_timeout' if isinstance(exc, TimeoutError) else 'sleep_model_failed'
+                return Reply(None, None, reason)
             client.close()
-            reason = 'sleep_model_failed' if status is None else _status_after_cut(host, port, base, timeout)
-            return Reply(None, None, reason, status)
+            return Reply(None, None, _status_after_cut(host, port, base, timeout), status)
         raw = b''
     finally:
         client.close()

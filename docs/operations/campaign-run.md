@@ -399,7 +399,7 @@ verified commit envelope to `.runtime/lineages/KEY/board-commits/<commit_sha256>
 re-checks an unchanged inherited tip in place, and rejects a missing inherited tip. The host
 writes compact state atomically with mode `0600`. Symlinks, nonregular files and files over
 32,769 raw bytes refuse. An interrupted or incomplete finish supplies no verified fallback.
-Supervised Emergency Pause pre-empts final-report grace.
+Supervised Emergency Pause pre-empts [post-fence report grace](../contracts/player-host.md#settlement-and-handoff).
 
 The spectator scopes status, activity, source and permanent-Pause facts to their
 actual sessions. A fresh admission establishes a new current target while a

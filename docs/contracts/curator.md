@@ -689,12 +689,12 @@ immutable document metadata, `temporal_anchor` fields from the cited supplied ob
 envelope. Every removed record needs one evidenced prune.
 
 `tools.curator_host.sleep --run RUN --session SESSION --world WORLD --lineage LINEAGE`
-reads actor logs under `RUN/actors`. `--evidence-dir` names a separate directory with
-the same actor layout. Model work uses `--broker-url` and `--model` through the broker's
-`sleep` lane. `--candidate-notes` reads a JSON file with exactly the keys `notes`,
-`prunes` and `evidence_resolved` for deterministic gate verification. The six-field
-Notes CAS binds the active lineage claim, Notes base and cursor, and frozen input
-digests. It refuses publication after close-out or Pause.
+reads actor logs under `RUN/actors` (`--evidence-dir` names a separate directory with
+the same actor layout). CLI mode validation, candidate parsing, non-Flex player-route
+binding, and socket-timeout derivation are documented in
+[inter-session Sleep consolidation](../operations/curator-hosts.md#inter-session-sleep-consolidation).
+The six-field Notes CAS binds the active lineage claim, Notes base and cursor, and
+frozen input digests. It refuses publication after close-out or Pause.
 
 The `sleep-state.sqlite3` WAL database commits the segment cursor, closed actor-log
 byte range, claim lease and token ledger transactionally. Expired claims can reopen

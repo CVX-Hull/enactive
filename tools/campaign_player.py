@@ -48,6 +48,7 @@ VERSION_FILE=re.compile(r'v(0|[1-9][0-9]*)\.json')
 HEX_ID=re.compile(r'[0-9a-f]{32}')
 #: The longest one host telemetry line may be.
 EVENT_LINE_LIMIT=32*1048576
+POST_FENCE_TURNS = 2
 EXACT = Context(prec=4000)
 
 
@@ -325,6 +326,7 @@ class HostEvents:
         self.usage={};self.error=None;self.started=False
         self.open_tools=set()
         self.tool_requests=set()
+        self.tool_use_pending=False
         self.tool_trace_valid=True
         self.uncertain_input=False
         self.abort=None
@@ -333,6 +335,10 @@ class HostEvents:
         self.pre_dispatch_refusals=set()
         # A present key with value None has a finished attempt and unknown provider cost.
         self.costs={}
+
+    def in_flight(self) -> bool:
+        settling = self.settled is None and (self.handoff is not None or self.player_finish is not None)
+        return bool(self.requests - self.costs.keys() or self.open_tools or self.tool_use_pending or settling)
 
     def counted_usd(self) -> Decimal:
         total = Decimal(0)
@@ -400,6 +406,7 @@ class HostEvents:
                         or (key in self.open_tools) != (kind == 'tool-result')):
                     self.tool_trace_valid=False
                 elif kind == 'tool-start':
+                    self.tool_use_pending=False
                     self.open_tools.add(key)
                     self.tool_requests.add(key[0])
                 else:
@@ -416,9 +423,11 @@ class HostEvents:
                 if (identity != f'request-{len(self.requests)+1}' or purpose != 'player'
                         or 'request_role' in value):
                     raise ControlError('Host request lacks current origin or purpose')
+                self.tool_use_pending=False
                 self.requests.add(identity)
             elif kind=='response-complete':
                 self._count(value)
+                self.tool_use_pending=value.get('stop_reason') == 'toolUse'
                 self.successful_response |= value.get('stop_reason') in ('stop', 'toolUse', 'length')
                 try:self.last_response_wall=datetime.fromisoformat(value['wall_time']).timestamp()
                 except (KeyError,ValueError,TypeError):pass
@@ -433,11 +442,14 @@ class HostEvents:
                     self.usage[value['request_id']]=estimate
             elif kind=='handoff':
                 if self.handoff is not None or self.player_finish is not None:raise ControlError('Conflicting host terminal signal')
+                self.tool_use_pending=False
                 self.handoff=value
             elif kind=='player-finish':
                 if self.player_finish is not None or self.handoff is not None:raise ControlError('Conflicting host terminal signal')
+                self.tool_use_pending=False
                 self.player_finish=value
             elif kind=='settled':
+                self.tool_use_pending=False
                 self.settled=value
         return True
 
@@ -765,8 +777,11 @@ def run_hosts(directory: Path, profile: dict, route: dict, application, capabili
                                 break
                             if runtime.process.poll() is not None or runtime.channel.stopped.is_set():
                                 if final_report_deadline is None:
-                                    final_report_deadline = now + 30
-                                if now >= final_report_deadline:
+                                    request_timeout = float(route['request_timeout_seconds'])
+                                    final_report_deadline = now + POST_FENCE_TURNS * request_timeout
+                                    final_report_hard_deadline = final_report_deadline + request_timeout + 10.0
+                                if (now >= final_report_hard_deadline
+                                        or (now >= final_report_deadline and not events.in_flight())):
                                     break
                             stopped.wait(.1)
                     cleanup = record['cleanup'] = close_group(child)
