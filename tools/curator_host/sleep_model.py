@@ -92,6 +92,9 @@ class Reply:
     spend_usd: str | None = None
 
 
+TRANSIENT_REFUSAL_CODES = frozenset({'rate-breaker-open', 'concurrency-limit'})
+
+
 def terminal_refusal(reason: str | None) -> bool:
     return isinstance(reason, str) and (reason.startswith('sleep_broker_refused:')
                                         or reason == 'claim_paused_terminal')
@@ -361,7 +364,9 @@ def call(broker_url: str, body: bytes, *, request_id: str, actor_id: str | None 
         code = refusal or 'payment-required'
         if not re.fullmatch(r'[a-z0-9_-]{1,80}', code):
             code = 'broker-refused'
-        kind = 'sleep_broker_refused' if 400 <= status < 500 else 'sleep_broker_transport'
+        kind = ('sleep_broker_refused'
+                if 400 <= status < 500 and code not in TRANSIENT_REFUSAL_CODES
+                else 'sleep_broker_transport')
         return Reply(None, tokens, f'{kind}:{code}', status, spend)
     if status != 200:
         return Reply(None, tokens, 'sleep_model_failed', status, spend)

@@ -13,6 +13,7 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 import hashlib
 import json
+import os
 from pathlib import Path
 import sqlite3
 import sys
@@ -423,7 +424,14 @@ class Sleep:
 
     def _record_summary(self, segment, summary):
         directory = self.state.directory / 'segments'
+        created = not directory.exists()
         directory.mkdir(exist_ok=True)
+        if created:
+            parent_fd = os.open(self.state.directory, os.O_RDONLY)
+            try:
+                os.fsync(parent_fd)
+            finally:
+                os.close(parent_fd)
         try:
             boundary.atomic_sidecar(directory / f'{segment.segment_id}.json', summary, durable=True)
         except FileExistsError:

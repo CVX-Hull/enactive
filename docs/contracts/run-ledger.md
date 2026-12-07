@@ -75,9 +75,12 @@ Development-run quantities live as data in git, and pages render them or cite th
 `spend-authorization/3` envelope and its holds from a read-only SQLite snapshot.
 The envelope limit must match `--envelope`, and the envelope supplies the finish
 reserve. Pass `--finish-reserve USD` to verify it against an independently
-specified reserve. The envelope must be unexpired and unrevoked, with zero active
-holds. Every incomplete admission must have a player hold for its session in
-that envelope.
+specified reserve, `--min-finish-reserve USD` to require
+`remaining_finish_reserve_usd >= max(USD, largest_prior_finish_spend_usd)`, and
+`--min-remaining-seconds SECONDS` to require `remaining_seconds > SECONDS`
+(otherwise expiry requires `remaining_seconds > 0`). The envelope must be
+unexpired and unrevoked, with zero active holds. Every incomplete admission must
+have a player hold for its session in that envelope.
 
 For each session, count exact settled amounts across all lanes, using the
 receipt provider subtotal as a lower bound on the player lane, then add unresolved exposure.
@@ -86,8 +89,9 @@ Each `missing_usage` hold contributes `max(0, hold_usd - settled_usd)` to
 spend. Subtract it, twice the largest conservative session amount and the remaining
 finish reserve from the envelope to get `conservative_headroom_usd`. Remaining
 reserve is the configured reserve minus settled finish-up amounts, floored at zero.
-The check admits at zero or positive conservative headroom. Failed envelope or
-session checks return null conservative headroom and `admit: false`.
+The check admits at zero or positive conservative headroom once all envelope,
+session, reserve-sufficiency and time-margin checks pass. Failed envelope,
+reserve, time or session checks return null conservative headroom and `admit: false`.
 
 This check preserves the original receipt totals, including
 `accounting_complete: false`, `unreported_attempts` and null receipt headroom

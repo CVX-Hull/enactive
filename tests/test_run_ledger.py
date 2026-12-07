@@ -382,6 +382,22 @@ def test_conservative_totals_rejects_unsupported_spend_ledger(tmp_path):
         totals([], 999, Decimal('16'), spend_ledger=ledger.path)
 
 
+def test_conservative_totals_enforces_finish_reserve_and_remaining_time_margins(tmp_path):
+    ledger = authorization(tmp_path, '16')
+    hold(ledger, '1.4', finish=True, cost='1.4')
+    rows = [row(spend_complete=True, provider_usd='1.4', spend_usd='1.4')]
+    # Remaining reserve is 2 - 1.4 = 0.6 (< max(0.50, largest_prior_finish_spend=1.4)).
+    low_reserve = totals(rows, 999, Decimal('16'), spend_ledger=ledger.path, min_finish_reserve=Decimal('0.50'))
+    assert low_reserve['remaining_finish_reserve_usd'] == '0.6'
+    assert low_reserve['largest_prior_finish_spend_usd'] == '1.4'
+    assert low_reserve['admit'] is False and low_reserve['conservative_headroom_usd'] is None
+    # Plenty of time passes, excessive min_remaining_seconds fails.
+    ok_time = totals(rows, 999, Decimal('16'), spend_ledger=ledger.path, min_remaining_seconds=60.0)
+    assert ok_time['admit'] is True and ok_time['remaining_seconds'] > 60.0
+    short_time = totals(rows, 999, Decimal('16'), spend_ledger=ledger.path, min_remaining_seconds=10_000.0)
+    assert short_time['admit'] is False and short_time['conservative_headroom_usd'] is None
+
+
 @pytest.mark.parametrize('overlay, extra_arm, expected_arm, expected_start', [
     (None, None, '', ''),
     (None, 'explicit-arm', 'explicit-arm', ''),

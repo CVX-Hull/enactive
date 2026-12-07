@@ -198,7 +198,9 @@ def _incomplete(row: dict) -> bool:
 
 
 def _conservative_totals(path: Path, rows: list[dict], envelope: Decimal, forecast: Decimal | None,
-                         expected_reserve: Decimal | None) -> dict:
+                         expected_reserve: Decimal | None,
+                         min_finish_reserve: Decimal | None = None,
+                         min_remaining_seconds: float | None = None) -> dict:
     # A read transaction sees committed WAL entries, including holds written since the last checkpoint.
     uri = path.resolve().as_uri() + '?mode=ro'
     with closing(sqlite3.connect(uri, uri=True)) as db, localcontext(EXACT):
@@ -215,6 +217,7 @@ def _conservative_totals(path: Path, rows: list[dict], envelope: Decimal, foreca
         settled = defaultdict(Decimal)
         player_settled = defaultdict(Decimal)
         exposure = defaultdict(Decimal)
+        finish_by_session = defaultdict(Decimal)
         player_sessions = set()
         finish_spent = Decimal(0)
         active = False
@@ -233,6 +236,7 @@ def _conservative_totals(path: Path, rows: list[dict], envelope: Decimal, foreca
                 player_settled[session] += amount
             if hold['finish_up']:
                 finish_spent += amount
+                finish_by_session[session] += amount
             if state == 'missing_usage':
                 exposure[session] += max(Decimal(0), parse_usd(hold['hold_usd'], error=LedgerError) - amount)
         # Count every lane and session in the authorization. Keep receipt spend as a floor.
@@ -243,24 +247,41 @@ def _conservative_totals(path: Path, rows: list[dict], envelope: Decimal, foreca
         conservative = [amount + exposure[session] for session, amount in settled.items()]
         total_exposure = sum(exposure.values(), Decimal(0))
         remaining_reserve = max(Decimal(0), reserve - finish_spent)
+        largest_prior_finish = max(finish_by_session.values(), default=Decimal(0))
+        remaining_seconds = max(0.0, float(authorization['expires_wall']) - time.time())
+        reserve_ok = (min_finish_reserve is None
+                      or remaining_reserve >= max(min_finish_reserve, largest_prior_finish))
+        time_ok = (remaining_seconds > min_remaining_seconds
+                   if min_remaining_seconds is not None else remaining_seconds > 0.0)
         largest = max(conservative, default=forecast or Decimal(0))
         headroom = envelope - sum(conservative, Decimal(0)) - 2 * largest - remaining_reserve
         verified = (envelope == limit and reserve <= limit
                     and (expected_reserve is None or expected_reserve == reserve)
-                    and authorization['revoked'] == 0 and time.time() < authorization['expires_wall']
+                    and authorization['revoked'] == 0 and time_ok and reserve_ok
                     and not active and all(not _incomplete(row) or row['session'] in player_sessions for row in rows))
     return dict(conservative_exposure_usd=format_usd(total_exposure),
                 conservative_headroom_usd=format(headroom, 'f') if verified else None,
+                remaining_finish_reserve_usd=format_usd(remaining_reserve),
+                largest_prior_finish_spend_usd=format_usd(largest_prior_finish),
+                remaining_seconds=round(remaining_seconds, 3),
                 admit=verified and headroom >= 0)
 
 
 def totals(rows: list[dict], study: int, envelope: Decimal | None, forecast: Decimal | None = None, *,
-           spend_ledger: Path | None = None, finish_reserve: Decimal | None = None) -> dict:
+           spend_ledger: Path | None = None, finish_reserve: Decimal | None = None,
+           min_finish_reserve: Decimal | None = None, min_remaining_seconds: float | None = None) -> dict:
     """Provider subtotal and separately the amounts used to calculate study headroom."""
     if spend_ledger is not None and envelope is None:
         raise LedgerError('--spend-ledger requires --envelope')
     if finish_reserve is not None and spend_ledger is None:
         raise LedgerError('--finish-reserve requires --spend-ledger')
+    if min_finish_reserve is not None and spend_ledger is None:
+        raise LedgerError('--min-finish-reserve requires --spend-ledger')
+    if min_remaining_seconds is not None:
+        if spend_ledger is None:
+            raise LedgerError('--min-remaining-seconds requires --spend-ledger')
+        if not (min_remaining_seconds >= 0):
+            raise LedgerError('--min-remaining-seconds must be non-negative')
     chosen = [r for r in rows if r['study'] == study]
     amounts = [Decimal(r['spend_usd']) for r in chosen if r['spend_usd'] is not None]
     reported = [Decimal(r['provider_usd']) for r in chosen if r['provider_usd'] is not None]
@@ -283,7 +304,9 @@ def totals(rows: list[dict], study: int, envelope: Decimal | None, forecast: Dec
                 headroom = envelope - admission_total - 2 * largest
             result.update(envelope_usd=str(envelope), headroom_usd=str(headroom), admit=headroom >= 0)
         if spend_ledger is not None:
-            result.update(_conservative_totals(spend_ledger, chosen, envelope, forecast, finish_reserve))
+            result.update(_conservative_totals(
+                spend_ledger, chosen, envelope, forecast, finish_reserve,
+                min_finish_reserve=min_finish_reserve, min_remaining_seconds=min_remaining_seconds))
     return result
 
 
@@ -300,6 +323,8 @@ def main(argv: list[str] | None = None) -> int:
     total.add_argument('--envelope', help='decimal envelope in dollars')
     total.add_argument('--spend-ledger', type=Path, help='read-only spend authorization ledger for conservative admission')
     total.add_argument('--finish-reserve', help='expected finish-up reserve in the spend authorization ledger')
+    total.add_argument('--min-finish-reserve', help='minimum remaining finish-up reserve in dollars (also checked against largest prior finish spend)')
+    total.add_argument('--min-remaining-seconds', type=float, help='minimum remaining seconds before envelope expiry')
     total.add_argument('--forecast-largest', help='decimal largest admission assumed before the first one completes')
     commands.add_parser('check', help='validate every row')
     arguments = parser.parse_args(argv)
@@ -312,8 +337,11 @@ def main(argv: list[str] | None = None) -> int:
                         if arguments.forecast_largest else None)
             reserve = (parse_usd(arguments.finish_reserve, error=LedgerError)
                        if arguments.finish_reserve is not None else None)
+            min_reserve = (parse_usd(arguments.min_finish_reserve, error=LedgerError)
+                           if arguments.min_finish_reserve is not None else None)
             result = totals(read_ledger(arguments.ledger), arguments.study, envelope, forecast,
-                            spend_ledger=arguments.spend_ledger, finish_reserve=reserve)
+                            spend_ledger=arguments.spend_ledger, finish_reserve=reserve,
+                            min_finish_reserve=min_reserve, min_remaining_seconds=arguments.min_remaining_seconds)
             print(json.dumps(result, sort_keys=True))
         else:
             print(f'Run ledger: {len(read_ledger(arguments.ledger))} rows valid.')

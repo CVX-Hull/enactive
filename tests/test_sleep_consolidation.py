@@ -1685,3 +1685,43 @@ def test_exact_cap_revision_abstains_noop_and_finishes_rejection_without_retry(f
     assert (summary['disposition'], summary['reason']) == ('rejected', 'invalid_operational_notes')
     assert fx.lineage.read_notes_head()['notes_sha256'] == head_digest
     assert worker.claim_segment() is None  # segment consumed rather than retried forever
+
+
+def test_sleep_rate_breaker_open_releases_segment_at_zero_tokens_for_retry(fx, monkeypatch):
+    import http.client  # noqa: PLC0415
+
+    class FakeResponse:
+        status = 402
+        headers = {'X-Enactive-Broker-Refusal': 'rate-breaker-open', 'X-Enactive-Broker-Dispatched': '0'}
+        def getheader(self, name, default=None):
+            return self.headers.get(name, default)
+        def read(self, _n=-1):
+            return b'{"error":{"code":"rate-breaker-open"}}'
+
+    class FakeConn:
+        def __init__(self, *args, **kwargs):
+            pass
+        def request(self, *args, **kwargs):
+            pass
+        def getresponse(self):
+            return FakeResponse()
+        def close(self):
+            pass
+
+    monkeypatch.setattr(http.client, 'HTTPConnection', FakeConn)
+    reply = sleep_model.call('http://127.0.0.1:9/cap/' + 'a' * 64, b'{}', request_id='req-1', timeout=5)
+    assert reply == sleep_model.Reply(None, 0, 'sleep_broker_transport:rate-breaker-open', 402, '0')
+    assert not sleep_model.terminal_refusal(reply.failure)
+
+    worker = fx.worker(broker_url='http://127.0.0.1:9/cap/' + 'a' * 64, settings=sleep_model.ModelSettings(MODEL))
+    segment = worker.claim_segment()
+    with worker.state.locked(CLAIM) as db:
+        db.execute('UPDATE progress SET wake_tokens=10000000')
+    summary = worker.consolidate(segment)
+    assert summary['disposition'] == 'failed'
+    assert summary['reason'] == 'sleep_broker_transport:rate-breaker-open'
+    assert summary['tokens']['sleep_tokens'] == 0
+    assert summary['tokens']['sleep_usage_complete'] is True
+    # Transient rate-breaker refusal releases the segment for bounded retry rather than consuming it.
+    reclaimed = worker.claim_segment()
+    assert reclaimed is not None and reclaimed.segment_id == segment.segment_id
