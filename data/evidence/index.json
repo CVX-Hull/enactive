@@ -2178,6 +2178,20 @@
       },
       "visibility": "private"
     },
+    "sleep-model-check-1239": {
+      "availability": "present",
+      "bytes": 95228,
+      "cited_by": [
+        "docs/acceptance/2026-12-06-continuous-play-live-validation-post-hardening-freeze-and-price-1170.md"
+      ],
+      "files": 10,
+      "manifest_sha256": "cfe521e229a5015b71b345ceffc9cb33a370fa235de41611f15e6a5235596070",
+      "note": "Owner-approved #1239 live Sleep C-MODEL-CHECK on archived 3d8b0a7c Wake segments ($0.007062375 of $1.00 ceiling, revoked with zero rollover: Segment 1 1..157 abstained + Segment 2 158..190 published a6d451d9)",
+      "sources": {
+        "check": ".runtime/evaluations/sleep-model-check-1239@a79fdbcf"
+      },
+      "visibility": "private"
+    },
     "spend-limit-run-555": {
       "availability": "present",
       "bytes": 5295241,
