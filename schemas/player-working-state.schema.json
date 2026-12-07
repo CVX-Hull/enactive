@@ -510,6 +510,7 @@
               "refs": {
                 "type": "array",
                 "maxItems": 6,
+                "description": "Optional premises: fact_id (fact row id), state_key (existence or value, e.g. {\"kind\":\"state_key\",\"id\":\"k\",\"track\":\"value\"}), or source_id (frame).",
                 "items": {
                   "$ref": "#/$defs/ref_input"
                 }

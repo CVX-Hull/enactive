@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { item, plan } from './plan-fixture.mjs';
-import { classifySourcePins, emptyWorkingState, parseWorkingState,
+import { classifySourcePins, emptyWorkingState, parseWorkingState, prepareLifecycleWorkingState,
   serializeWorkingState, workingStateSha256 } from '../working-state.mjs';
 
 test('Python and JS serialize identical canonical working-state bytes, digests, validation and source tiers', () => {
@@ -54,4 +54,37 @@ print(json.dumps(dict(rows=rows, pins={key:sorted(values) for key, values in pin
   assert.deepEqual(output.pins,Object.fromEntries(Object.entries(pins).map(([key,value])=>[key,[...value].sort()])));
   assert.deepEqual(parseWorkingState(Buffer.from(serializeWorkingState(value)+'\n')),value);
   assert.throws(()=>parseWorkingState(Buffer.from(' '+serializeWorkingState(value))),/invalid-working-state/);
+});
+
+test('lifecycle summary replacement at the state cap is deterministic and fails cleanly', () => {
+  const stamped = (n, readings) => ({kind:'state_key', track:'value', id:`key-${n}-${'x'.repeat(50)}`,
+    stamp:{readings:Array.from({length:readings}, (_, r) => ({id:`reading-${n}-${r}-${'y'.repeat(40)}`, digest:String(r).repeat(64).slice(0, 64)}))}});
+  // The first `doubled` refs carry two readings; the rest carry one.
+  const build = doubled => plan(Array.from({length:6}, (_, i) => item(i + 1,
+    {refs:Array.from({length:6}, (_, j) => stamped(i * 6 + j, i * 6 + j < doubled ? 2 : 1))})));
+  const roomy = build(0);
+  let full = roomy;
+  for (let doubled = 1; doubled <= 36; doubled += 1) {
+    try { full = build(doubled); } catch (error) { assert.equal(error.reason, 'working-state-capacity'); break; }
+  }
+  assert.ok(Buffer.byteLength(serializeWorkingState(full)) > 16_384 - 1_200, 'the fullest plan leaves no room for a full summary');
+  const fullBytes = Buffer.byteLength(serializeWorkingState(full));
+  const emptySitBytes = Buffer.byteLength(serializeWorkingState(prepareLifecycleWorkingState(full, '')));
+  const exactFitLen = 16_384 - emptySitBytes;
+  assert.ok(exactFitLen > 0 && exactFitLen < 1_200, `exact fit ${exactFitLen} B lies inside the 1,200 B summary cap (base ${fullBytes} B)`);
+  const summary = 'S'.repeat(1200);
+  const roomyBefore = serializeWorkingState(roomy), fullBefore = serializeWorkingState(full);
+  const replaced = prepareLifecycleWorkingState(roomy, summary);
+  assert.equal(replaced.situation, summary);
+  assert.equal(replaced.revision, roomy.revision + 1);
+  const exactFit = prepareLifecycleWorkingState(full, 'S'.repeat(exactFitLen));
+  assert.equal(Buffer.byteLength(serializeWorkingState(exactFit)), 16_384);
+  assert.throws(() => prepareLifecycleWorkingState(full, 'S'.repeat(exactFitLen + 1)), {reason:'working-state-capacity'});
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    assert.throws(() => prepareLifecycleWorkingState(full, summary), {reason:'working-state-capacity'});
+  }
+  assert.equal(serializeWorkingState(prepareLifecycleWorkingState(full, 'short')).includes('"situation":"short"'), true);
+  assert.throws(() => prepareLifecycleWorkingState(roomy, 'S'.repeat(1201)), {reason:'summary-too-long'});
+  assert.equal(serializeWorkingState(roomy), roomyBefore, 'the prior state is never mutated');
+  assert.equal(serializeWorkingState(full), fullBefore);
 });
