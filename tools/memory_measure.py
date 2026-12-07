@@ -692,7 +692,7 @@ def live_knowledge_updates(directory: Path, manifest: dict) -> bool:
     for actor_dir in actor_dirs:
         frozen = actor_dir / 'frozen.json'
         if not frozen.is_file():
-            if (actor_dir / 'host.jsonl').is_file() and not proven_false:
+            if (actor_dir / 'host.jsonl').is_file() and not proven_false and has_lineage:
                 raise MeasureError(f'{actor_dir}: missing frozen.json; cannot determine live_knowledge_updates policy')
             continue
         try:
