@@ -61,8 +61,9 @@ SCALE_PATHS = {"harness/computer/store.py", "harness/trace/snapshot.py", "harnes
 # Explicit demonstrated boundaries, not inferred dependency-impact analysis.
 COMPONENT_PATHS = {
     # Entries ending in "/" cover that whole tree (the spectator page, its modules and vendored libraries).
-    "viewer": {"web/", "harness/viewer/", "harness/spectator_assets.py", "tests/test_viewer.cjs",
-               "tests/test_investigation.cjs", "tests/test_investigation_session.cjs", "tests/fixtures/spectator/"},
+    "viewer": {"web/", "harness/viewer/", "harness/spectator_assets.py", "tools/spectator_probe.cjs",
+               "tests/test_viewer.cjs", "tests/test_investigation.cjs", "tests/test_investigation_session.cjs",
+               "tests/test_spectator_probe.cjs", "tests/fixtures/spectator/"},
 }
 COMPONENT_TESTS = {
     "viewer": ("tests/test_cli.py", *SMOKE_TESTS, "tests/test_viewer_api.py", "tests/test_viewer_frame.py",
@@ -88,7 +89,7 @@ LANES = PROFILE_LANES["full"]
 # The adapter lane runs exactly these files; the Python lane of the full profile runs every other test.
 ADAPTER_TESTS = ("tests/test_player_host_adapter.py",)
 # The browser lane's scripts, `tests/NAME.cjs`; the hosted job runs one per runner.
-BROWSER_SUITES = ("test_viewer", "test_investigation", "test_investigation_session")
+BROWSER_SUITES = ("test_viewer", "test_investigation", "test_investigation_session", "test_spectator_probe")
 
 
 def editorial(path: str) -> bool:

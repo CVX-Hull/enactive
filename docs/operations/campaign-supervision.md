@@ -191,6 +191,24 @@ taken from the custodian's status and source reads, never from the viewer. Human
 attention, physical paint, continuous capture and useful game effects remain
 separate. Repeated or older retained pixels do not become new captures.
 
+To record what a spectator sees without touching the run, point the read-only observer at the
+printed gateway URL:
+`node tools/spectator_probe.cjs --url http://127.0.0.1:PORT/ --out DIR [--session HEX32] [--sibling-session HEX32] [--claim-id HEX32] [--manifest-sha256 HEX64] [--source-commit HEX40]`.
+When `--session` is omitted, it defaults to the live session returned by `/api/status`; `--claim-id`,
+`--manifest-sha256` and `--source-commit` are record-only provenance fields echoed verbatim into
+`probe.json`. It drives the page in sandboxed Chrome with a request-interception guard that aborts any
+unexpected non-GET/HEAD or off-origin request before transmission, never clicks Pause or any control,
+and sends one intentional `POST /api/status` (`redirect: 'manual'`) that the gateway must refuse with
+403. Invalid CLI arguments exit `2` before creating files; once arguments validate, it always writes
+`probe.json` (`spectator-probe/1`, even on observation failure) alongside any screenshots captured
+before a failure (`watch.png`, `curator.png` with Sleep disclosure opened, and `diagnostics.png`),
+exiting nonzero unless the feed canvas drew pixels, the active session and run-picker selection matched,
+all required spectator endpoints answered HTTP 200 on current schemas with `intermediate_commits_without_bytes == 0`,
+rendered Sleep panels agreed with the API, the browser saw no unexpected failure or blocked mutation,
+and (with `--sibling-session`) the closed sibling run reported Sleep `other_run` in both API and UI.
+It is outside readiness, Pause, spend and [ADR 008](../decisions/008-evaluation-and-spectator.md)'s
+mid-run isolation: its result never gates admission or stops play.
+
 ## Failure and owned cleanup
 
 The supervisor holds `supervisor-live.lock` in the run directory for its whole lifetime, so

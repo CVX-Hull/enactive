@@ -107,7 +107,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [test_viewer, test_investigation, test_investigation_session]
+        suite: [test_viewer, test_investigation, test_investigation_session, test_spectator_probe]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
