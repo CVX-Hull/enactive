@@ -325,7 +325,9 @@ or a replacement ref recertifies it after review. A commit returns the normalize
 with per-ref premise status in the tool result. A rejected call leaves the state
 unchanged and returns `{error, diagnostic}` with a bounded non-secret code (such as
 `situation-too-long`, `too-many-active`, `missing-recheck-when`, `text-too-long`,
-`unknown-id`, `unearned-ref`, or `state-too-large`). Telemetry records only `intent` as the arguments.
+`unknown-id`, `unearned-ref`, or `state-too-large`); an `unearned-ref` refusal also
+includes the attempted `ref` (`{kind, id}`) and the host's `adopted_knowledge_version`
+(`string | null`). Telemetry records only `intent` as the arguments.
 
 **Whole-response gate.** Before dispatching any call, the host inspects the whole
 assistant response. When it contains `update_plan` with `computer_input`,
