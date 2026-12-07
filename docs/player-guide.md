@@ -185,8 +185,8 @@ may be available and no orderly stop is active, call `player_handoff` to continu
 handoff reports no successor, your task is complete, or you cannot continue. The host carries your
 committed working state and writes your lifecycle `summary` into `situation`.
 
-In a finite run, calling `player_finish` with disposition `cannot_continue` while the
-game is open leads to forced process cleanup without saving. When input custody is
+In a finite run, calling `player_finish` while the game is open leads to forced
+process cleanup without saving, whatever the disposition. When input custody is
 live and usable, attempt to save and quit with ordinary controls before finishing
 unless you are genuinely blocked. When input is fenced, finish from the evidence you have.
 

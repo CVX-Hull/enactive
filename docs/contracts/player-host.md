@@ -639,7 +639,7 @@ handoff successor and a new admission's first actor, with no provider call:
   The note scopes predecessor-only shutdown tasks and
   unknown quit-delivery blockers on the carried plan to the closed
   admission. It forbids replay of prior input and directs the actor to observe
-  the current screen, reassess actionable survival goals, and update the plan
+  the current screen, reassess active goals, and update the plan
   with `update_plan`. The package prompt stays byte-identical and
   the plan carries over byte for byte. Later actors in the same admission
   receive the general custody notice and the carried plan. Current-session delivery and
@@ -723,9 +723,9 @@ references of 1 to 128 characters each. Disposition is `task_complete`,
 `cannot_continue` or `external_stop_complete`. The external disposition sets
 `control_id` to the directly received command's ID. Other dispositions require
 null. The report and references remain fallible claims. A finite custodian forcibly
-closes an owned game left open at `cannot_continue` without saving. The tool directs
-the actor to attempt ordinary save and quit while input custody is usable, unless
-blocked.
+closes an owned game left open at `player_finish` without saving, whatever the
+disposition. The tool directs the actor to attempt ordinary save and quit while
+input custody is usable, unless blocked.
 
 The host validates and atomically persists the actor-final plan before accepting
 finish, and refuses while a handoff is unresolved. Only direct validated tool

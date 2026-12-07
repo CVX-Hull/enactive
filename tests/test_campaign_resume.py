@@ -312,7 +312,7 @@ def test_terminal_quit_input_lost_to_normal_exit_advances_and_resumes(tmp_path, 
     assert 'normal native exit zero without a forced signal' in opening
     assert 'save-manifest fingerprint matches' in opening
     assert 'apply only to that closed session. Never replay prior input.' in opening
-    assert 'Observe the live screen, reassess active survival goals, and update the plan with update_plan.' in opening
+    assert 'Observe the live screen, reassess active goals, and update the plan with update_plan.' in opening
     assert 'Verified clean Resume.' not in handoff
     assert (successor / 'prompt.txt').read_bytes() == mission
     assert (successor / 'working-state.json').read_bytes() == board

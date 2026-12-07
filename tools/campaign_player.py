@@ -628,7 +628,7 @@ def _actor_prompt(directory, profile, index):
                    'with normal native exit zero without a forced signal and that the save-manifest fingerprint '
                    'matches. Predecessor shutdown tasks and remarks about unknown quit delivery apply only to '
                    'that closed session. Never replay prior input. Observe the live screen, reassess active '
-                   'survival goals, and update the plan with update_plan.')
+                   'goals, and update the plan with update_plan.')
     return prompt
 
 

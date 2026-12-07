@@ -483,7 +483,7 @@ function uncertainDelivery(result, record) {
 /** Calls that may still follow an uncertain input in its turn: collection, reads and the input stop. */
 const AFTER_UNCERTAIN_INPUT = new Set(['computer_result', 'player_result', 'player_source', 'player_knowledge_read',
   'player_knowledge_query', 'computer_stop']);
-const LIFECYCLE_SUMMARY = 'Use summary for continuing game state and open work. It becomes situation (1200 UTF-8 bytes). Put closeout and delivery status in player_finish.report.';
+const LIFECYCLE_SUMMARY = 'Use summary for continuing game state and open work. It becomes situation (1200 UTF-8 bytes).';
 
 function assistantNarration(content) {
   const bytes = Buffer.from((content ?? []).filter(part => part.type === 'text').map(part => part.text).join('\n'));
@@ -1410,7 +1410,7 @@ export async function runHost(options) {
       requireThat(object(schema.inputSchema), 'invalid-mcp-schema');
       const isHandoff = name === 'player_handoff';
       return {name, label:name, description:isHandoff
-        ? `Seal this actor for a successor. ${LIFECYCLE_SUMMARY}`
+        ? `Seal this actor for a successor. ${LIFECYCLE_SUMMARY} Delivery status lives in operation records.`
         : schema.description ?? name, parameters:Type.Unsafe(schema.inputSchema),
         ...(PLAN_BARRED_TOOLS.has(name) ? {prepareArguments:guardPairedArguments} : {}),
         async execute(toolCallId, args, signal) {
@@ -1516,7 +1516,7 @@ export async function runHost(options) {
       }};
     });
     tools.push({name:'player_finish', label:'player_finish',
-      description:`End automation. In a finite run, cannot_continue with the game open forces cleanup without saving. If input custody is usable, try ordinary save and quit unless blocked. For orderly stop: ${STOP_OBLIGATION} ${LIFECYCLE_SUMMARY}`,
+      description:`End automation. In a finite run, calling player_finish with the game open forces cleanup without saving, whatever the disposition. If input custody is usable, try ordinary save and quit unless blocked. For orderly stop: ${STOP_OBLIGATION} ${LIFECYCLE_SUMMARY} Put closeout and delivery status in player_finish.report.`,
       parameters:Type.Unsafe(workingStateSchema('finish_arguments')), prepareArguments:guardPairedArguments,
       async execute(toolCallId, args) {
         let candidate;

@@ -41,7 +41,7 @@ def tool_specs() -> dict:
             obj(dict(query=dict(type='string',minLength=1)))),
         'player_hint':('Record a fallible hint and optional source references. This does not publish facts or grant authority.', obj(dict(text=dict(type='string',minLength=1,maxLength=8192),source_ids=dict(type='array',items=ID,maxItems=16,uniqueItems=True)),['text'])),
         'player_result':('Collect your original completed hint after lost transport without repeating it.',obj(dict(operation_id=ID))),
-        'player_handoff':('Seal this actor for a successor. Use summary for continuing game state and open work. Mechanical closeout and delivery status belong in the finish report and operation records. The successor receives its own custody.',obj(dict(summary=dict(type='string',maxLength=8192))))
+        'player_handoff':('Seal this actor for a successor. Use summary for continuing game state and open work. Delivery status lives in operation records. The successor receives its own custody.',obj(dict(summary=dict(type='string',maxLength=8192))))
     }
     for _, schema in specs.values():
         schema['properties'].update(intent=dict(type='string',minLength=1,maxLength=512,pattern=r'^(?=.*\S)[^\r\n]+$'),
