@@ -4253,3 +4253,22 @@ def test_malformed_sleep_receipts_return_unsupported_without_crashing(tmp_path):
     without_ratio = {k: v for k, v in valid['tokens'].items() if k != 'rsi_tax_ratio'}
     assert _sleep_projection(valid | dict(tokens=without_ratio)) is None
     assert _sleep_projection(valid | dict(tokens=valid['tokens'] | dict(rsi_tax_ratio=None)))['tokens']['rsi_tax_ratio'] is None
+
+
+def test_a_reused_run_directory_never_binds_another_sessions_raw_artifacts(archive, tmp_path):
+    client, catalog, runs = archive
+    older, newer = 'a' * 32, 'b' * 32
+    # The older store recorded a path that now holds the newer session's manifest: the manifest's session decides.
+    stale = {'run_dir': str(runs / 'base2')}
+    assert catalog.run_dir_for(newer, stale) == runs / 'base2'
+    assert catalog.run_dir_for(older, stale) == runs / 'base1'  # found by its own manifest, not by the recorded path
+    # With the older session's own directory gone, its raw artifacts are unavailable and nothing is borrowed.
+    (runs / 'base1').rename(tmp_path / 'moved-base1')
+    fresh = Catalog(catalog.root, (runs,), data_dir=catalog.data_dir)
+    assert fresh.run_dir_for(older, stale) is None
+    assert fresh.run_dir_for(newer, stale) == runs / 'base2'
+    # Both runs stay in the catalog, and the older one reports its directory unavailable instead of serving the newer one's.
+    assert {info.session for info in fresh.runs()} >= {older, newer}
+    with TestClient(create_app(fresh)) as moved:
+        assert moved.get(f'/api/view/run/{older}/summary').status_code == 200
+        assert moved.get(f'/api/view/run/{newer}/summary').status_code == 200

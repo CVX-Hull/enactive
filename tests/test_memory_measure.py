@@ -1110,3 +1110,22 @@ def test_agreement_reports_holds_agreement_and_kappa_beside_the_labels(tmp_path,
     rendered = capsys.readouterr().out
     assert 'label agreement 0.900, Cohen\'s kappa' in rendered
     assert 'holds agreement 0.900, Cohen\'s kappa 0.825, dispute rate 0.100' in rendered
+
+
+@pytest.mark.parametrize('live', ['overlay', 'actor-frozen', None])
+def test_build_facts_refuses_live_knowledge_updates_on_the_current_manifest_but_accepts_a_frozen_run(tmp_path, live):
+    """`campaign-run/18` keeps `live_knowledge_updates` in `lineage-config/2`: the overlay and the actors' frozen inputs show it."""
+    from harness.player.knowledge import empty
+    from test_evaluation_delivery import frozen_package
+    manifest = dict(experiment_overlay=dict(live_knowledge_updates=True)) if live == 'overlay' else {}
+    package = frozen_package(tmp_path, 'campaign-run/18', empty(), **manifest)
+    if live == 'actor-frozen':
+        actor = package / 'actors' / 'actor-1'
+        actor.mkdir()
+        save(actor / 'frozen.json', dict(schema='player-host-inputs/8', knowledge_updates='knowledge-updates.jsonl'))
+    run = tmp_path / 'memory-measure/result'
+    if live is None:
+        assert memory_measure.build_facts(run, [package])['admissions'] == {'package': {}}
+    else:
+        with pytest.raises(MeasureError, match='live_knowledge_updates delivers versions outside it'):
+            memory_measure.build_facts(run, [package])

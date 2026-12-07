@@ -127,9 +127,22 @@ class Catalog:
                     found.setdefault(session, package)
         return found
 
+    @staticmethod
+    def _manifest_session(directory: Path) -> str | None:
+        """The session a directory's supported manifest names (the directory itself or its nested `run`), else None."""
+        for package in (directory, directory / 'run'):
+            if (package / 'manifest.json').is_file():
+                try:
+                    session = read_manifest(package).get('session')
+                except (OSError, EvaluationError):
+                    continue
+                if isinstance(session, str):
+                    return session
+        return None
+
     def run_dir_for(self, session: str, meta: dict) -> Path | None:
         recorded = meta.get('run_dir')
-        if isinstance(recorded, str) and Path(recorded).is_dir():
+        if isinstance(recorded, str) and Path(recorded).is_dir() and self._manifest_session(Path(recorded)) == session:
             return Path(recorded)
         with self._lock:
             if session not in self._dirs:

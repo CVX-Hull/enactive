@@ -66,7 +66,10 @@ mid-run fail-isolation does not weaken either: once play is live, a viewer failu
   - Runs resolve by session ID or catalog run name. For an unavailable recorded
     package path, discovery checks each child of the configured run directories
     for a supported manifest at `<bundle>/manifest.json` or
-    `<bundle>/run/manifest.json`.
+    `<bundle>/run/manifest.json`. A recorded path binds a run's raw directory only
+    when its supported manifest names that run's session; a path reused by another
+    session is ignored, and a run with no matching directory keeps its record but reports
+    its run directory unavailable.
 
 <a id="spectator-view-api-spectator-view3"></a>
 <a id="spectator-view-api-spectator-view5"></a>

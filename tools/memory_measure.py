@@ -631,6 +631,24 @@ DELIVERY_MANIFESTS = (MANIFEST_SCHEMA, *ARCHIVED_DELIVERY_SCHEMAS)
 DELIVERY_VERSIONS = f'{MANIFEST_SCHEMA} or indexed historical /15, /14, /13, /10 or /7'
 
 
+def live_knowledge_updates(directory: Path, manifest: dict) -> bool:
+    """Whether the run adopted knowledge versions during play. `campaign-run/18` keeps the setting in `lineage-config/2`,
+    not the manifest, so it is read from the manifest (archived schemas), the experiment overlay, and the actors'
+    frozen inputs (`knowledge_updates` names the updates file when live updates were active), which a sealed copy keeps."""
+    if manifest.get('live_knowledge_updates') is True:
+        return True
+    overlay = manifest.get('experiment_overlay')
+    if isinstance(overlay, dict) and overlay.get('live_knowledge_updates') is True:
+        return True
+    for frozen in sorted((directory / 'actors').glob('*/frozen.json')):
+        try:
+            if read_json(frozen).get('knowledge_updates') is not None:
+                return True
+        except (OSError, ValueError, AttributeError):
+            continue
+    return False
+
+
 def build_facts(run: Path, runs: Sequence[Path]) -> dict:
     """Build judged-facts from delivered data and the order of actual player exposures."""
     from harness.evaluation.core.host import host_facts
@@ -647,7 +665,7 @@ def build_facts(run: Path, runs: Sequence[Path]) -> dict:
         if knowledge_schema is None:
             raise MeasureError(f'{directory}: delivery requires {DELIVERY_VERSIONS}')
         scoped = schema in (MANIFEST_SCHEMA, BOARD_ARCHIVE_MANIFEST_SCHEMA, 'campaign-run/14', 'campaign-run/13')
-        if scoped and manifest.get('live_knowledge_updates') is True:
+        if scoped and live_knowledge_updates(directory, manifest):
             # The judged facts are the frozen file's; a version adopted during play delivers facts outside it.
             raise MeasureError(f'{directory}: the facts to judge are those of the frozen delivered file; '
                                'a run with live_knowledge_updates delivers versions outside it')
