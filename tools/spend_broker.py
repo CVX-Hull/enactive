@@ -168,7 +168,7 @@ class _Request:
     headers: dict
     route_key: str
     deadline: float
-    upstream_started: bool = False
+    upstream_dispatched: bool = False
 
 
 @dataclass
@@ -541,7 +541,7 @@ class SpendBroker:
         except _Cancelled:
             self._refuse(handler, job, 402, 'broker-revoked', 'The broker is revoked')
         except TimeoutError:
-            handler.refuse(504, 'upstream-stall', 'Request deadline expired', dispatched=job.upstream_started)
+            handler.refuse(504, 'upstream-stall', 'Request deadline expired', dispatched=job.upstream_dispatched)
 
     def _check_pending(self, handler, job):
         if self._is_revoked(job.capability.token):
@@ -587,7 +587,7 @@ class SpendBroker:
     def _refuse(self, handler, job, status, code, message):
         self._event('broker-refusal', code=code, lane=job.capability.lane, session=job.capability.session,
                     actor_id=job.actor_id, request_id=job.request_id)
-        handler.refuse(status, code, message, dispatched=job.upstream_started)
+        handler.refuse(status, code, message, dispatched=job.upstream_dispatched)
 
     def _resolve(self, handler, job, deadline):
         """Share one pending OS lookup per origin and bound each request's wait."""
@@ -640,7 +640,6 @@ class SpendBroker:
                 sock.setblocking(False)
                 os.set_blocking(cancel_r, False)
                 os.set_blocking(cancel_w, False)
-                job.upstream_started = True
                 error = sock.connect_ex(info[4])
                 if error not in _PENDING_CONNECT:
                     raise OSError(error, os.strerror(error))
@@ -722,12 +721,12 @@ class SpendBroker:
                 return True
             if not attempt.sent_headers:
                 handler.refuse(504, 'upstream-stall', 'Upstream produced no output before its deadline',
-                               dispatched=job.upstream_started)
+                               dispatched=job.upstream_dispatched)
         except (OSError, http.client.HTTPException, ValueError, IndexError) as exc:
             self._finish_attempt(job, attempt, dict(transport=type(exc).__name__), release='connect-failed')
             self._record_outcome(job, attempt, False)
             if not attempt.sent_headers:
-                handler.refuse(502, 'upstream-failed', type(exc).__name__, dispatched=job.upstream_started)
+                handler.refuse(502, 'upstream-failed', type(exc).__name__, dispatched=job.upstream_dispatched)
         else:
             self._settle(job, attempt)
             self._record_outcome(job, attempt, True)
@@ -758,10 +757,10 @@ class SpendBroker:
     def _finish_attempt(self, job, attempt, diagnostic, *, release):
         if attempt.request_started:
             self._settle(job, attempt, diagnostic)
-        elif attempt.dispatched:
-            self.ledger.release_unsent(attempt.hold_id, reason=release)
         else:
-            self.ledger.release_pre_dispatch(attempt.hold_id, reason=release)
+            release_hold = self.ledger.release_unsent if attempt.dispatched else self.ledger.release_pre_dispatch
+            row = release_hold(attempt.hold_id, reason=release)
+            job.upstream_dispatched |= (row['state'], row['settled_usd']) != ('released', '0')
 
     def _tls(self, handle: _UpstreamHandle, route: ProviderRoute, io_: _Io) -> None:
         context = route.ssl_context or ssl.create_default_context()
@@ -894,6 +893,7 @@ class SpendBroker:
         handler.write_chunk(bytes(pending))
 
     def _settle(self, job: _Request, attempt: _Attempt, diagnostic: dict | None = None) -> None:
+        job.upstream_dispatched |= attempt.request_started
         route = job.route
         diagnostic = dict(diagnostic or {}, request_id=job.request_id, actor_id=job.actor_id, status=attempt.status)
         if attempt.provider_error is not None:

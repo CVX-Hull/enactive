@@ -523,7 +523,10 @@ def _pre_dispatch(events: HostEvents, record: dict) -> bool:
     abort = events.abort
     progress = abort.get('response_progress') if abort is not None else None
     terminal_request = f'request-{len(events.requests)}' if events.requests else None
-    return (settled.get('ok') is False and settled.get('reason') in RECOVERABLE_REASONS
+    reason = settled.get('reason')
+    recoverable = (reason in RECOVERABLE_REASONS
+                   or reason == 'upstream-stall' and terminal_request in events.pre_dispatch_refusals)
+    return (settled.get('ok') is False and recoverable
             and events.settlement_complete() and events.started and events.tool_trace_valid
             and not events.open_tools and not events.uncertain_input
             and terminal_request not in events.tool_requests

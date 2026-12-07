@@ -533,17 +533,17 @@ export async function runCurator(options) {
                   throw error;
                 }
                 httpStatus = response.status;
-                // A broker refusal is classified before any upstream retry logic and is never retried: no
-                // generation took place. A refusal other than revocation closes cleanly so the gate can check
-                // work the curator already wrote; the runner can retry an uncovered window.
+                // Policy refusals end this window. Gateway failures use the bounded HTTP retry path.
                 const refusalHeader = response.headers.get('x-enactive-broker-refusal');
                 if (refusalHeader !== null) {
                   const code = REFUSAL_CODE.test(refusalHeader) ? refusalHeader : 'broker-refused';
-                  void response.body?.cancel().catch(() => {});
                   emit('broker-refusal', { request_id: id, actor_id: actorId ?? null, code, status: httpStatus });
-                  if (httpStatus === 402 && code !== 'broker-revoked') brokerRefused = code;
-                  else stop(code === 'broker-revoked' ? 'broker-revoked' : 'broker-refusal');
-                  return response;
+                  if (httpStatus >= 400 && httpStatus < 500) {
+                    void response.body?.cancel().catch(() => {});
+                    if (httpStatus === 402 && code !== 'broker-revoked') brokerRefused = code;
+                    else stop(code === 'broker-revoked' ? 'broker-revoked' : 'broker-refusal');
+                    return response;
+                  }
                 }
                 const flexCapacity = httpStatus === 429 && configuration.service_tier === 'flex';
                 if (httpStatus >= 400 && attempt <= maxRetries && !signal.aborted && !fatal && !retryCrossesReadCutoff()

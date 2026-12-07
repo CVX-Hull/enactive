@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 import argparse
+from collections import defaultdict
+from contextlib import closing
 from datetime import datetime, timezone
 from decimal import Context, Decimal, DivisionByZero, Inexact, InvalidOperation, Overflow, localcontext
 import json
 from pathlib import Path
+import sqlite3
 import sys
+import time
 
 from harness.money import format_usd, parse_usd
 from harness.watch_terminal import RECEIPT_SCHEMA
+from tools import spend_authorization
 
 #: Dollar arithmetic never rounds: it runs in this context, which raises instead of dropping a digit.
 EXACT = Context(prec=4000, traps=[Inexact, InvalidOperation, DivisionByZero, Overflow])
@@ -186,16 +191,80 @@ def record(arguments: argparse.Namespace) -> dict:
     return row
 
 
-def totals(rows: list[dict], study: int, envelope: Decimal | None, forecast: Decimal | None = None) -> dict:
+def _incomplete(row: dict) -> bool:
+    return row['accounting_basis'] == 'unaccounted' or (
+        row['accounting_basis'] == 'receipt'
+        and (not row['spend_complete'] or row['unreported_attempts'] > 0 or row['spend_usd'] is None))
+
+
+def _conservative_totals(path: Path, rows: list[dict], envelope: Decimal, forecast: Decimal | None,
+                         expected_reserve: Decimal | None) -> dict:
+    # A read transaction sees committed WAL entries, including holds written since the last checkpoint.
+    uri = path.resolve().as_uri() + '?mode=ro'
+    with closing(sqlite3.connect(uri, uri=True)) as db, localcontext(EXACT):
+        db.row_factory = sqlite3.Row
+        db.execute('BEGIN')
+        if db.execute('PRAGMA user_version').fetchone()[0] != spend_authorization.USER_VERSION:
+            raise LedgerError(f'Expected {spend_authorization.SCHEMA} spend ledger')
+        envelopes = db.execute('SELECT * FROM envelopes LIMIT 2').fetchall()
+        if len(envelopes) != 1 or envelopes[0]['schema'] != spend_authorization.SCHEMA:
+            raise LedgerError(f'Expected one {spend_authorization.SCHEMA} envelope')
+        authorization = envelopes[0]
+        limit = parse_usd(authorization['limit_usd'], error=LedgerError)
+        reserve = parse_usd(authorization['finish_reserve_usd'], error=LedgerError)
+        settled = defaultdict(Decimal)
+        player_settled = defaultdict(Decimal)
+        exposure = defaultdict(Decimal)
+        player_sessions = set()
+        finish_spent = Decimal(0)
+        active = False
+        for hold in db.execute('SELECT session, lane, state, hold_usd, settled_usd, finish_up '
+                               'FROM holds WHERE envelope_id = ?', (authorization['id'],)):
+            session, lane, state = hold['session'], hold['lane'], hold['state']
+            if lane == 'player':
+                player_sessions.add(session)
+            if state in spend_authorization.LIVE_STATES:
+                active = True
+            if state not in spend_authorization.SETTLED_STATES:
+                continue
+            amount = parse_usd(hold['settled_usd'], error=LedgerError)
+            settled[session] += amount
+            if lane == 'player':
+                player_settled[session] += amount
+            if hold['finish_up']:
+                finish_spent += amount
+            if state == 'missing_usage':
+                exposure[session] += max(Decimal(0), parse_usd(hold['hold_usd'], error=LedgerError) - amount)
+        # Count every lane and session in the authorization. Keep receipt spend as a floor.
+        for row in rows:
+            if row['provider_usd'] is not None:
+                session = row['session']
+                settled[session] += max(Decimal(0), Decimal(row['provider_usd']) - player_settled[session])
+        conservative = [amount + exposure[session] for session, amount in settled.items()]
+        total_exposure = sum(exposure.values(), Decimal(0))
+        remaining_reserve = max(Decimal(0), reserve - finish_spent)
+        largest = max(conservative, default=forecast or Decimal(0))
+        headroom = envelope - sum(conservative, Decimal(0)) - 2 * largest - remaining_reserve
+        verified = (envelope == limit and reserve <= limit
+                    and (expected_reserve is None or expected_reserve == reserve)
+                    and authorization['revoked'] == 0 and time.time() < authorization['expires_wall']
+                    and not active and all(not _incomplete(row) or row['session'] in player_sessions for row in rows))
+    return dict(conservative_exposure_usd=format_usd(total_exposure),
+                conservative_headroom_usd=format(headroom, 'f') if verified else None,
+                admit=verified and headroom >= 0)
+
+
+def totals(rows: list[dict], study: int, envelope: Decimal | None, forecast: Decimal | None = None, *,
+           spend_ledger: Path | None = None, finish_reserve: Decimal | None = None) -> dict:
     """Provider subtotal and separately the amounts used to calculate study headroom."""
+    if spend_ledger is not None and envelope is None:
+        raise LedgerError('--spend-ledger requires --envelope')
+    if finish_reserve is not None and spend_ledger is None:
+        raise LedgerError('--finish-reserve requires --spend-ledger')
     chosen = [r for r in rows if r['study'] == study]
     amounts = [Decimal(r['spend_usd']) for r in chosen if r['spend_usd'] is not None]
     reported = [Decimal(r['provider_usd']) for r in chosen if r['provider_usd'] is not None]
-    incomplete = sum(
-        1 for r in chosen
-        if r['accounting_basis'] == 'unaccounted'
-        or (r['accounting_basis'] == 'receipt' and (not r['spend_complete'] or (r['unreported_attempts'] or 0) > 0 or r['spend_usd'] is None))
-    )
+    incomplete = sum(map(_incomplete, chosen))
     with localcontext(EXACT):
         admission_total = sum(amounts, Decimal(0))
         provider_subtotal = sum(reported, Decimal(0))
@@ -213,6 +282,8 @@ def totals(rows: list[dict], study: int, envelope: Decimal | None, forecast: Dec
             with localcontext(EXACT):
                 headroom = envelope - admission_total - 2 * largest
             result.update(envelope_usd=str(envelope), headroom_usd=str(headroom), admit=headroom >= 0)
+        if spend_ledger is not None:
+            result.update(_conservative_totals(spend_ledger, chosen, envelope, forecast, finish_reserve))
     return result
 
 
@@ -227,6 +298,8 @@ def main(argv: list[str] | None = None) -> int:
     total = commands.add_parser('totals', help="a study's provider subtotal and admission amounts, optionally against an envelope")
     total.add_argument('--study', type=int, required=True)
     total.add_argument('--envelope', help='decimal envelope in dollars')
+    total.add_argument('--spend-ledger', type=Path, help='read-only spend authorization ledger for conservative admission')
+    total.add_argument('--finish-reserve', help='expected finish-up reserve in the spend authorization ledger')
     total.add_argument('--forecast-largest', help='decimal largest admission assumed before the first one completes')
     commands.add_parser('check', help='validate every row')
     arguments = parser.parse_args(argv)
@@ -237,11 +310,15 @@ def main(argv: list[str] | None = None) -> int:
             envelope = parse_usd(arguments.envelope, error=LedgerError) if arguments.envelope else None
             forecast = (parse_usd(arguments.forecast_largest, error=LedgerError)
                         if arguments.forecast_largest else None)
-            print(json.dumps(totals(read_ledger(arguments.ledger), arguments.study, envelope, forecast), sort_keys=True))
+            reserve = (parse_usd(arguments.finish_reserve, error=LedgerError)
+                       if arguments.finish_reserve is not None else None)
+            result = totals(read_ledger(arguments.ledger), arguments.study, envelope, forecast,
+                            spend_ledger=arguments.spend_ledger, finish_reserve=reserve)
+            print(json.dumps(result, sort_keys=True))
         else:
             print(f'Run ledger: {len(read_ledger(arguments.ledger))} rows valid.')
         return 0
-    except (LedgerError, OSError, KeyError, TypeError, ArithmeticError) as error:
+    except (LedgerError, OSError, KeyError, TypeError, ArithmeticError, sqlite3.Error) as error:
         print(f'Run ledger: {error}', file=sys.stderr)
         return 1
 

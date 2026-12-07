@@ -14,7 +14,7 @@ import pytest
 from harness.computer.protocol import ControlError
 from harness.computer.channel import NATIVE_EOF_REASON
 from harness.player.knowledge import empty
-from tools.campaign_player import COVERED_PREFIX_FILE,UPDATES_FILE,HostEvents,LiveKnowledge,_actor_prompt,finish_interruption,run_hosts
+from tools.campaign_player import COVERED_PREFIX_FILE,UPDATES_FILE,HostEvents,LiveKnowledge,_actor_prompt,_pre_dispatch,finish_interruption,run_hosts
 from tools.configure_player_tools import configuration
 from tools.player_working_state import empty_working_state, serialize_working_state
 
@@ -116,6 +116,28 @@ def test_broker_refusal_counts_the_attempt_and_requires_verified_zero(tmp_path, 
         rows[-2]['upstream_dispatched'] = True
         result = finished(tmp_path, rows)
         assert result['unreported_attempts'] == 1 and result['accounting_complete'] is False
+
+
+@pytest.mark.parametrize('verified', [True, False])
+def test_upstream_stall_allows_in_lease_recovery_only_with_verified_zero(tmp_path, verified):
+    request = 'request-1'
+    rows = [
+        START, dict(type='request-start', request_id=request, purpose='player'),
+        dict(type='broker-refusal', request_id=request, purpose='player', status=504, code='upstream-stall'),
+        dict(cost(request, '0' if verified else None), usage_available=False, upstream_dispatched=not verified,
+             cost_source='pre-dispatch-refusal' if verified else None),
+        dict(type='settled', ok=False, reason='upstream-stall', requests=1, player_requests=1, spent_usd='0'),
+    ]
+    path = tmp_path / 'host.jsonl'
+    path.write_text(''.join(json.dumps(event) + '\n' for event in rows))
+    events = HostEvents(path)
+    try:
+        record = events.finish()
+        assert record['unreported_attempts'] == int(not verified)
+        assert record['spend_complete'] is verified
+        assert _pre_dispatch(events, record) is verified
+    finally:
+        events.close()
 
 
 def published(number,*,repository='d'*40,**change):

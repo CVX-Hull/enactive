@@ -160,8 +160,10 @@ bytes or data URLs, so the bodies stay unrecoverable from telemetry.
 ### Accounting
 
 The CLI exits nonzero on a final report write failure. No event follows `settled`.
-On a broker refusal, `X-Enactive-Broker-Dispatched: 0` confirms that no upstream
-connect or hold dispatch started for the HTTP attempt, including internal retries.
+On a broker refusal, `X-Enactive-Broker-Dispatched: 0` confirms that every hold for
+the HTTP request, including internal retries, ended `released` at `$0`. A connection
+or TLS handshake may have started. The header remains `1` across retries once
+upstream request bytes may have been sent.
 The host records `upstream_dispatched:false`, `cost_source:"pre-dispatch-refusal"`
 and `reported_cost_usd:"0"`. Readers require all three fields for verified zero.
 The refusal counts as an observed attempt and leaves the spend subtotal and usage

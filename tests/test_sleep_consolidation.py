@@ -178,6 +178,15 @@ def test_wake_meter_reads_only_appended_complete_lines_and_stops_at_the_attempt_
     assert state['complete'] is False and state['attempts'] == 4  # a missing foreground usage is never guessed
 
 
+def test_verified_pre_dispatch_refusal_is_complete_zero_wake_usage(tmp_path):
+    refused = dict(response('a'), cost_source='pre-dispatch-refusal', upstream_dispatched=False,
+                   reported_cost_usd='0')
+    trace = write_trace(tmp_path / 'actor-1' / 'host.jsonl', [refused])
+    state = wake_metrics.new_state()
+    wake_metrics.advance(state, {'actor-1': trace})
+    assert (state['tokens'], state['attempts'], state['complete']) == (0, 1, True)
+
+
 def test_wake_meter_orders_actors_numerically(tmp_path):
     two = write_trace(tmp_path / 'actor-2' / 'host.jsonl', [response('x', usage(1, 0))])
     ten = write_trace(tmp_path / 'actor-10' / 'host.jsonl', [response('y', usage(2, 0))])
@@ -644,6 +653,68 @@ def test_a_broker_refusal_is_reported_distinctly_and_never_retried(tmp_path):
     fixture.close()
 
 
+def test_presend_broker_gateway_refusal_keeps_sleep_complete_and_retains_retry_receipts(tmp_path, monkeypatch):
+    fixture, worker, broker, upstream = model_fixture(tmp_path)
+    connect = broker._connect
+
+    def stall(*args):
+        monkeypatch.setattr(broker, '_connect', connect)
+        raise TimeoutError
+
+    monkeypatch.setattr(broker, '_connect', stall)
+    try:
+        segment = worker.claim_segment()
+        failed = worker.consolidate(segment)
+        assert (failed['disposition'], failed['reason'], failed['spend_usd']) == (
+            'failed', 'sleep_broker_transport:upstream-stall', '0')
+        assert failed['tokens']['sleep_usage_complete'] and failed['tokens']['sleep_tokens'] == 0
+        assert not upstream.seen
+        directory = worker.state.directory / 'segments'
+        first = directory / f'{segment.segment_id}.json'
+        original = first.read_bytes()
+        assert json.loads(original) == failed
+
+        retry = worker.claim_segment()
+        assert retry.segment_id == segment.segment_id
+        published = worker.consolidate(retry)
+        assert published['disposition'] == 'published' and published['tokens']['sleep_retries'] == 1
+        assert published['tokens']['sleep_tokens'] == 40 and published['tokens']['sleep_usage_complete']
+        assert first.read_bytes() == original
+        assert json.loads((directory / f"{retry.segment_id}-{published['sleep_id']}.json").read_bytes()) == published
+
+        fixture.settle(1)
+        later = worker.claim_segment()
+        second = worker.consolidate(later, candidate=notes_proposal(
+            fixture.candidate(worker, later, seq=later.op_seq_range[0])))
+        assert later.segment_id != segment.segment_id
+        assert json.loads((directory / f'{later.segment_id}.json').read_bytes()) == second
+        assert first.read_bytes() == original
+    finally:
+        broker.shutdown()
+        upstream.close()
+        fixture.close()
+
+
+def test_postsend_broker_gateway_refusal_retains_unknown_sleep_usage_and_releases_segment(tmp_path, monkeypatch):
+    fixture, worker, broker, upstream = model_fixture(tmp_path)
+    segment = worker.claim_segment()
+
+    def stall(*args):
+        raise TimeoutError
+
+    monkeypatch.setattr(broker, '_stream', stall)
+    try:
+        summary = worker.consolidate(segment)
+        assert (summary['disposition'], summary['reason'], summary['spend_usd']) == (
+            'failed', 'sleep_broker_transport:upstream-stall', None)
+        assert summary['tokens']['sleep_usage_complete'] is False and summary['tokens']['sleep_tokens'] > 0
+        assert len(upstream.seen) == 1 and worker.claim_segment().segment_id == segment.segment_id
+    finally:
+        broker.shutdown()
+        upstream.close()
+        fixture.close()
+
+
 @pytest.mark.parametrize('broker_revokes', [True, False], ids=['broker-revocation', 'lineage-pause'])
 def test_sleep_does_not_release_a_segment_after_pause_cuts_the_response(tmp_path, monkeypatch, broker_revokes):
     fixture, worker, broker, upstream = model_fixture(tmp_path)
@@ -927,6 +998,27 @@ def write_production_trace(fixture, *, intent='Check the visible latch.', extra=
     write_trace(directory/'host.jsonl', rows)
 
 
+@pytest.mark.parametrize('verified', [True, False])
+def test_closed_wake_batches_use_positive_lower_bound_with_missing_usage(fx, monkeypatch, verified):
+    write_production_trace(fx)
+    path = fx.run.directory / 'actors' / 'actor-1' / 'host.jsonl'
+    header, *rows = [json.loads(line) for line in path.read_text().splitlines()]
+    refused = response('refused')
+    if verified:
+        refused.update(cost_source='pre-dispatch-refusal', upstream_dispatched=False, reported_cost_usd='0')
+    path.unlink()
+    write_trace(path, [header, dict(type='request-start', purpose='player', request_id='refused'), refused, *rows])
+    worker = sleep.Sleep(fx.lineage, fx.run.directory, session=fx.session, world=WORLD, label=LABEL,
+                         broker_url='unused', settings=sleep_model.ModelSettings(MODEL))
+    monkeypatch.setattr(sleep_model, 'call', lambda *args, **kwargs: sleep_model.Reply(
+        compact(resolved=False), 40, None, spend_usd='0'))
+    summary = worker.consolidate(worker.claim_segment())
+    assert summary['reason'] == 'noisy_or_unresolved_evidence'
+    tokens = summary['tokens']
+    assert tokens['wake_foreground_tokens'] == 11 * 50_000 and tokens['wake_usage_complete'] is verified
+    assert tokens['sleep_attempts'] == 1
+
+
 def test_grounded_empty_seed_joins_settled_store_and_closed_trace_on_reclaim(tmp_path, monkeypatch):
     fixture = Fixture(tmp_path, count=0)
     actor_dir = fixture.run.directory/'actors'/'actor-1'
@@ -1019,7 +1111,7 @@ def test_retained_frames_without_semantic_wake_evidence_abstain(fx, monkeypatch)
     monkeypatch.setattr(sleep_model, 'call', lambda *args, **kwargs: dispatched.append(args))
     summary = worker.consolidate(segment)
     assert (summary['disposition'], summary['reason'], summary['spend_usd']) == (
-        'abstained', 'noisy_or_unresolved_evidence', '0')
+        'abstained', 'no_grounded_wake_evidence', '0')
     assert not dispatched and summary['tokens']['sleep_attempts'] == 0
 
 
@@ -1202,6 +1294,9 @@ def test_sleep_cli_derives_closed_wake_evidence_and_writes_the_summary(tmp_path,
         assert sleep.main(arguments) == int(revoked)
         summary = json.loads((output/'sleep-summary.json').read_bytes())
         assert summary['schema'] == 'sleep-consolidation/2'
+        segment_id = summary['wake_segment']['segment_id']
+        receipt = fixture.lineage.path / 'sleep' / fixture.session / 'segments' / f'{segment_id}.json'
+        assert receipt.read_bytes() == (output/'sleep-summary.json').read_bytes()
         assert summary['wake_segment']['op_seq_range'] == summary['wake_segment']['attempt_range'] == [1, 11]
         assert summary['provenance']['manifest_sha256'] == MANIFEST and summary['provenance']['claim_id'] == CLAIM
         assert summary['tokens']['wake_foreground_tokens'] == 11 * 50_000
@@ -1209,9 +1304,9 @@ def test_sleep_cli_derives_closed_wake_evidence_and_writes_the_summary(tmp_path,
         if revoked:
             assert [reply.status for reply in replies] == [402]
             assert summary['disposition'] == 'failed' and summary['reason'] == 'sleep_broker_refused:broker-revoked'
-            assert summary['spend_usd'] is None
-            assert 0 < summary['tokens']['sleep_tokens'] <= summary['tokens']['rsi_tax_budget_tokens']
-            assert summary['tokens']['sleep_usage_complete'] is False
+            assert summary['spend_usd'] == '0'
+            assert summary['tokens']['sleep_tokens'] == 0
+            assert summary['tokens']['sleep_usage_complete'] is True
             assert upstream.seen == []
             assert sleep.main(arguments) == 0
             assert len(replies) == 1
