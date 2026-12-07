@@ -214,6 +214,16 @@ def test_resumed_driver_and_closeout_keep_the_tip_without_local_commits(tmp_path
     assert not (directory / 'working-state-commits').exists()
     assert checkpoint_board(lineage, directory, SESSION, driver) == tip
 
+    with pytest.raises(ValueError, match='Driver omitted the inherited Board tip'):
+        checkpoint_board(lineage, directory, SESSION, dict(driver, board_tip=None))
+    with pytest.raises(campaign_player.ControlError, match='Opening Board differs from the parent tip'):
+        campaign_player._parent_board_tip(lineage, profile, serialize_working_state(empty_working_state()), standalone=True)
+    monkeypatch.setattr(lineage, 'read',
+                        lambda: (dict(head, checkpoint=dict(checkpoint, board_tip=None), checkpoint_sha256=parent_sha), 0))
+    with pytest.raises(campaign_player.ControlError, match='Opening Board revision requires a parent tip'):
+        campaign_player._parent_board_tip(lineage, profile, (directory / 'working-state.json').read_bytes(), standalone=True)
+    monkeypatch.undo()
+
     redirected = canonical_commit.with_name('redirected.json')
     canonical_commit.rename(redirected)
     canonical_commit.symlink_to(redirected)

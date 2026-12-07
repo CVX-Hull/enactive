@@ -360,10 +360,15 @@ for (const update of [true, false]) {
 }
 
 test('CLI rejects a parent tip that differs from the opening state or a local commit', async t => {
-  for (const local of [false, true]) {
+  for (const [tip, local] of [
+    [{...inheritedTip, state_sha256:'0'.repeat(64)}, false],
+    [{...inheritedTip, ordinal:2}, false],
+    [{...inheritedTip, extra:true}, false],
+    [inheritedTip, true],
+  ]) {
     const run = await cli(t, () => assert.fail('a conflicting tip must fail before broker contact'),
       {}, ['observe'], parentTipArgs, async (paths, dir) => {
-        await writeParentTip(paths, dir, local ? inheritedTip : {...inheritedTip, state_sha256:'0'.repeat(64)});
+        await writeParentTip(paths, dir, tip);
         if (local) {
           await mkdir(commitDir(dir));
           await writeFile(join(commitDir(dir), 'v3.json'), serializeWorkingStateCommit({

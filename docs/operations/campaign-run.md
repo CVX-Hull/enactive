@@ -391,10 +391,12 @@ incomplete and blocks succession.
 A verified direct finish likewise requires exact actor-local `working-state-final.json`
 bytes matching the terminal digest. The player host writes plan commit envelopes under
 `working-state-commits/v<ordinal>.json`; the driver verifies them and records the latest
-`board_tip` (`ordinal`, `commit_sha256`, `state_sha256`) in `driver.json`. On clean closeout,
-`checkpoint_board` copies the verified commit envelope to
-`.runtime/lineages/KEY/board-commits/<commit_sha256>.json` (when the run recorded no new tip,
-closeout carries forward the prior checkpoint's `board_commit` or leaves it null). The host
+`board_tip` (`ordinal`, `commit_sha256`, `state_sha256`) in `driver.json`. On Clean Resume
+the driver carries the parent checkpoint's verified `board_tip` through `board-tip.json`
+([player-host contract](../contracts/player-host.md)) until the session's
+first commit links `parent_sha256` to it; on clean closeout, `checkpoint_board` copies a new
+verified commit envelope to `.runtime/lineages/KEY/board-commits/<commit_sha256>.json`,
+re-checks an unchanged inherited tip in place, and rejects a missing inherited tip. The host
 writes compact state atomically with mode `0600`. Symlinks, nonregular files and files over
 32,769 raw bytes refuse. An interrupted or incomplete finish supplies no verified fallback.
 Supervised Emergency Pause pre-empts final-report grace.

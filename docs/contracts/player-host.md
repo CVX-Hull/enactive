@@ -239,7 +239,7 @@ other:
 `player-host-inputs/8` (`actors/NNN/frozen.json`) has `schema`, `actor_id`,
 `session`, `operational_notes_sha256`, `files` (the SHA-256 of `actor.json`,
 `route.json`, `mcp.json`, `context.txt`, `prompt.txt`, `delivered-knowledge.json`,
-`working-state.json`, and `operational-notes.json` and `board-tip.json` when present), and `knowledge_updates`: `"knowledge-updates.jsonl"` in a run that delivers newer
+`working-state.json`, plus `operational-notes.json` and `board-tip.json` when present), and `knowledge_updates`: `"knowledge-updates.jsonl"` in a run that delivers newer
 versions, else `null`.
 
 `private/knowledge-full.json` holds the full selected facts, articles, history and archive before

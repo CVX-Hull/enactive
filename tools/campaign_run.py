@@ -17,7 +17,7 @@ from harness.computer.launch import OwnedTarget
 from harness.computer.protocol import read_json
 from harness.computer.runtime import ComputerRuntime
 from harness.finish_up import sync_directory
-from harness.jsonio import canonical, file_sha256, strict_loads
+from harness.jsonio import canonical, file_sha256
 from harness.player.journal import Journal
 from harness.player.knowledge import Knowledge
 from harness.player.source_index import SourceIndex
@@ -29,13 +29,13 @@ from tools.campaign_package import (
 )
 from tools.campaign_player import run_hosts
 from tools.campaign_resume import (
-    CLEAN_CUSTODY, _userdir_entries, atomic_sidecar, prepared_userdir, settled_closeout,
-    verify_terminal_input_in_store,
+    CLEAN_CUSTODY, _userdir_entries, atomic_sidecar, prepared_userdir, read_lineage_board_commit,
+    settled_closeout, verify_terminal_input_in_store,
 )
 from tools.lineage_head import Lineage
 from tools.source_index import board_source_pins, read_board
 from tools.spend_broker import validate_broker_url
-from tools.player_working_state import MAX_COMMIT_BYTES, empty_working_state, read_board_commit
+from tools.player_working_state import empty_working_state
 
 ADMISSION_POLL_SECONDS = 0.05
 
@@ -97,16 +97,7 @@ def _require_launch(directory, profile, manifest_sha, lineage, *, supervised):
             raise ValueError('Prepared saves differ from the frozen parent checkpoint')
         _, board = read_board(directory / 'working-state.json')
         if (tip := parent['board_tip']) is not None:
-            digest = tip['commit_sha256']
-            path = lineage.path / 'board-commits' / f'{digest}.json'
-            if path.parent.is_symlink() or path.is_symlink():
-                raise ValueError('Parent Board commit must be a regular lineage file')
-            with path.open('rb') as stream:
-                raw = stream.read(MAX_COMMIT_BYTES + 1)
-            if len(raw) > MAX_COMMIT_BYTES:
-                raise ValueError('Parent Board commit exceeds the bound')
-            value = strict_loads(raw)
-            if read_board_commit(path, session=value['session'], tip=tip) != board:
+            if read_lineage_board_commit(lineage, tip) != board:
                 raise ValueError('Frozen Board differs from the parent commit')
         elif board != empty_working_state():
             raise ValueError('Parent checkpoint without a Board tip requires an empty working state')
