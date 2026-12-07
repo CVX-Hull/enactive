@@ -72,6 +72,7 @@ import uuid
 
 import numpy as np
 
+from harness.contracts import PLAYER_HOST_INPUTS
 from harness.evaluation.core import judge
 from harness.evaluation.core.host import frame_source
 from harness.evaluation.core.records import EvaluationError, dumps, loads
@@ -631,21 +632,83 @@ DELIVERY_MANIFESTS = (MANIFEST_SCHEMA, *ARCHIVED_DELIVERY_SCHEMAS)
 DELIVERY_VERSIONS = f'{MANIFEST_SCHEMA} or indexed historical /15, /14, /13, /10 or /7'
 
 
-def live_knowledge_updates(directory: Path, manifest: dict) -> bool:
-    """Whether the run adopted knowledge versions during play. `campaign-run/18` keeps the setting in `lineage-config/2`,
-    not the manifest, so it is read from the manifest (archived schemas), the experiment overlay, and the actors'
-    frozen inputs (`knowledge_updates` names the updates file when live updates were active), which a sealed copy keeps."""
-    if manifest.get('live_knowledge_updates') is True:
-        return True
-    overlay = manifest.get('experiment_overlay')
-    if isinstance(overlay, dict) and overlay.get('live_knowledge_updates') is True:
-        return True
-    for frozen in sorted((directory / 'actors').glob('*/frozen.json')):
-        try:
-            if read_json(frozen).get('knowledge_updates') is not None:
-                return True
-        except (OSError, ValueError, AttributeError):
+def _bound_lineage_config(directory: Path, manifest: dict) -> dict | None:
+    """Read and digest-verify the lineage-config/2 bound by a current manifest when a `.runtime` tree is reachable."""
+    binding = manifest.get('lineage')
+    if not isinstance(binding, dict):
+        return None
+    key, digest = binding.get('key'), binding.get('config_sha256')
+    if not (isinstance(key, str) and isinstance(digest, str)):
+        return None
+    roots: list[Path] = []
+    for parent in directory.resolve().parents:
+        if parent.name == '.runtime':
+            roots.append(parent)
+            break
+    default_runtime = Path(__file__).resolve().parents[1] / '.runtime'
+    if default_runtime not in roots:
+        roots.append(default_runtime)
+    for runtime in roots:
+        config_path = runtime / 'lineages' / key / 'config.json'
+        if not config_path.is_file():
             continue
+        try:
+            if file_sha256(config_path) != digest:
+                continue
+            config = read_json(config_path)
+        except (OSError, ValueError, EvaluationError):
+            continue
+        if (isinstance(config, dict) and config.get('schema') == 'lineage-config/2'
+                and config.get('lineage_key') == key and isinstance(config.get('live_knowledge_updates'), bool)):
+            return config
+    return None
+
+
+def live_knowledge_updates(directory: Path, manifest: dict) -> bool:
+    """Whether the run adopted knowledge versions during play. Registered historical schemas store the flag at
+    manifest top level; real `campaign-run/18` packages bind `lineage-config/2` (repeated in `experiment_overlay`
+    and reflected in each actor's session-bound `frozen.json` `knowledge_updates` field)."""
+    if manifest['schema'] != MANIFEST_SCHEMA:
+        return manifest.get('live_knowledge_updates') is True
+    has_lineage = isinstance(manifest.get('lineage'), dict)
+    proven_false = False
+    if not has_lineage and isinstance(manifest.get('live_knowledge_updates'), bool):
+        if manifest['live_knowledge_updates'] is True:
+            return True
+        proven_false = True
+    overlay = manifest.get('experiment_overlay')
+    if isinstance(overlay, dict) and isinstance(overlay.get('live_knowledge_updates'), bool):
+        if overlay['live_knowledge_updates'] is True:
+            return True
+        proven_false = True
+    config = _bound_lineage_config(directory, manifest)
+    if config is not None:
+        if config['live_knowledge_updates'] is True:
+            return True
+        proven_false = True
+    actors_dir = directory / 'actors'
+    actor_dirs = sorted(p for p in actors_dir.iterdir() if p.is_dir()) if actors_dir.is_dir() else []
+    valid_actor_evidence = False
+    for actor_dir in actor_dirs:
+        frozen = actor_dir / 'frozen.json'
+        if not frozen.is_file():
+            if (actor_dir / 'host.jsonl').is_file() and not proven_false:
+                raise MeasureError(f'{actor_dir}: missing frozen.json; cannot determine live_knowledge_updates policy')
+            continue
+        try:
+            data = read_json(frozen)
+        except (OSError, ValueError, EvaluationError) as exc:
+            if not proven_false or has_lineage:
+                raise MeasureError(f'{frozen}: unreadable frozen actor inputs ({exc})') from exc
+            continue
+        if (not isinstance(data, dict) or data.get('schema') != PLAYER_HOST_INPUTS
+                or data.get('session') != manifest.get('session')):
+            raise MeasureError(f'{frozen}: invalid or wrong-session frozen actor inputs; cannot determine live_knowledge_updates policy')
+        if data.get('knowledge_updates') is not None:
+            return True
+        valid_actor_evidence = True
+    if not proven_false and not valid_actor_evidence and has_lineage:
+        raise MeasureError(f'{directory}: cannot determine live_knowledge_updates policy without verified lineage-config/2, experiment_overlay, or actor frozen.json')
     return False
 
 

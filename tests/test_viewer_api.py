@@ -4256,19 +4256,54 @@ def test_malformed_sleep_receipts_return_unsupported_without_crashing(tmp_path):
 
 
 def test_a_reused_run_directory_never_binds_another_sessions_raw_artifacts(archive, tmp_path):
+    """Warmed and cold catalogs revalidate manifest session identity on recorded and discovered paths,
+    resolve nested `bundle/run` recorded paths to the package root, and survive an unreadable discovery root."""
     client, catalog, runs = archive
     older, newer = 'a' * 32, 'b' * 32
-    # The older store recorded a path that now holds the newer session's manifest: the manifest's session decides.
-    stale = {'run_dir': str(runs / 'base2')}
-    assert catalog.run_dir_for(newer, stale) == runs / 'base2'
-    assert catalog.run_dir_for(older, stale) == runs / 'base1'  # found by its own manifest, not by the recorded path
-    # With the older session's own directory gone, its raw artifacts are unavailable and nothing is borrowed.
-    (runs / 'base1').rename(tmp_path / 'moved-base1')
-    fresh = Catalog(catalog.root, (runs,), data_dir=catalog.data_dir)
-    assert fresh.run_dir_for(older, stale) is None
-    assert fresh.run_dir_for(newer, stale) == runs / 'base2'
-    # Both runs stay in the catalog, and the older one reports its directory unavailable instead of serving the newer one's.
-    assert {info.session for info in fresh.runs()} >= {older, newer}
-    with TestClient(create_app(fresh)) as moved:
-        assert moved.get(f'/api/view/run/{older}/summary').status_code == 200
-        assert moved.get(f'/api/view/run/{newer}/summary').status_code == 200
+    older_db = next((catalog.root / older).glob('*.sqlite3'))
+    shared_path = runs / 'base1'
+    # Warm the catalog while base1 legitimately belongs to `older`.
+    with TestClient(create_app(catalog)) as warmed:
+        assert warmed.get(f'/api/view/run/{older}/summary').status_code == 200
+        assert catalog.find(older).run_dir == shared_path
+        # Move older's package away and replace the same path with newer's package + a newer-only curator status.
+        shared_path.rename(tmp_path / 'moved-older')
+        (runs / 'base2').rename(shared_path)
+        (shared_path / 'curator-runner').mkdir(exist_ok=True)
+        (shared_path / 'curator-runner' / 'status.json').write_text(json.dumps({
+            'schema': 'curator-runner-status/3', 'session': newer, 'state': 'polling',
+            'latest_version': 9, 'publication_count': 9, 'examined_ops': 99, 'unexamined_ops': 0,
+            'unconfirmed_ops': 0, 'baseline_published': True, 'drain': None,
+            'covered_prefix': {'end': None, 'restore': None, 'settled_through': 99},
+            'hygiene': {'state': 'no-work', 'pending_count': 3, 'last_version': None},
+            'rate_breaker': {'state': 'closed', 'failures': 0, 'open_until_wall': None},
+            'updated_wall': 100.0,
+        }))
+        # The warmed catalog must drop older's stale binding instead of leaking newer's curator/telemetry.
+        assert catalog.find(older).run_dir is None
+        assert catalog.find(newer).run_dir == shared_path
+        older_curator = warmed.get(f'/api/view/run/{older}/curator')
+        assert older_curator.status_code == 200
+        assert older_curator.json()['runner']['source_status'] != 'available'
+        older_tel = warmed.get(f'/api/view/run/{older}/telemetry')
+        assert older_tel.status_code == 200
+        assert older_tel.json().get('session') != newer
+
+    # Nested `bundle/run` recorded path must resolve to `bundle/run`, not the parent `bundle`.
+    bundle = tmp_path / 'nested-bundle'
+    bundle.mkdir()
+    (tmp_path / 'moved-older').rename(bundle / 'run')
+    assert catalog.run_dir_for(older, {'run_dir': str(bundle)}) == bundle / 'run'
+
+    # An unreadable configured discovery root must not break catalog listing or summaries.
+    unreadable = tmp_path / 'unreadable-root'
+    unreadable.mkdir()
+    unreadable.chmod(0o000)
+    try:
+        resilient = Catalog(catalog.root, (unreadable, runs), data_dir=catalog.data_dir)
+        with TestClient(create_app(resilient)) as api:
+            assert api.get('/api/view/runs').status_code == 200
+            assert api.get(f'/api/view/run/{newer}/summary').status_code == 200
+    finally:
+        unreadable.chmod(0o755)
+    assert older_db.is_file()

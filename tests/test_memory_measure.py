@@ -1112,20 +1112,46 @@ def test_agreement_reports_holds_agreement_and_kappa_beside_the_labels(tmp_path,
     assert 'holds agreement 0.900, Cohen\'s kappa 0.825, dispute rate 0.100' in rendered
 
 
-@pytest.mark.parametrize('live', ['overlay', 'actor-frozen', None])
+@pytest.mark.parametrize('live', ['overlay', 'lineage-config', 'actor-frozen', 'indeterminate', 'malformed-frozen', None])
 def test_build_facts_refuses_live_knowledge_updates_on_the_current_manifest_but_accepts_a_frozen_run(tmp_path, live):
-    """`campaign-run/18` keeps `live_knowledge_updates` in `lineage-config/2`: the overlay and the actors' frozen inputs show it."""
+    """`campaign-run/18` keeps `live_knowledge_updates` in digest-bound `lineage-config/2`, repeated in the overlay and
+    actors' session-bound `frozen.json`."""
+    from harness.jsonio import file_sha256
     from harness.player.knowledge import empty
     from test_evaluation_delivery import frozen_package
-    manifest = dict(experiment_overlay=dict(live_knowledge_updates=True)) if live == 'overlay' else {}
-    package = frozen_package(tmp_path, 'campaign-run/18', empty(), **manifest)
+    runtime = tmp_path / '.runtime'
+    pkg_parent = runtime / 'computer-sessions'
+    pkg_parent.mkdir(parents=True)
+    lineage_key = 'c' * 32
+    cfg_dir = runtime / 'lineages' / lineage_key
+    cfg_dir.mkdir(parents=True)
+    cfg_path = cfg_dir / 'config.json'
+    cfg_body = {'schema': 'lineage-config/2', 'lineage_key': lineage_key, 'world': 'w',
+                'live_knowledge_updates': live == 'lineage-config'}
+    cfg_path.write_text(json.dumps(cfg_body))
+    cfg_sha = file_sha256(cfg_path)
+
+    extra = {}
+    if live == 'overlay':
+        extra['experiment_overlay'] = dict(live_knowledge_updates=True)
+    elif live in ('lineage-config', 'indeterminate'):
+        extra['lineage'] = dict(key=lineage_key, config_sha256=cfg_sha if live == 'lineage-config' else '0' * 64)
+    package = frozen_package(pkg_parent, 'campaign-run/18', empty(), **extra)
     if live == 'actor-frozen':
         actor = package / 'actors' / 'actor-1'
         actor.mkdir()
-        save(actor / 'frozen.json', dict(schema='player-host-inputs/8', knowledge_updates='knowledge-updates.jsonl'))
+        save(actor / 'frozen.json', dict(schema='player-host-inputs/8', session='a' * 32,
+                                         knowledge_updates='knowledge-updates.jsonl'))
+    elif live == 'malformed-frozen':
+        actor = package / 'actors' / 'actor-1'
+        actor.mkdir()
+        (actor / 'frozen.json').write_text('[]')
     run = tmp_path / 'memory-measure/result'
     if live is None:
         assert memory_measure.build_facts(run, [package])['admissions'] == {'package': {}}
+    elif live in ('indeterminate', 'malformed-frozen'):
+        with pytest.raises(MeasureError, match='cannot determine live_knowledge_updates policy'):
+            memory_measure.build_facts(run, [package])
     else:
         with pytest.raises(MeasureError, match='live_knowledge_updates delivers versions outside it'):
             memory_measure.build_facts(run, [package])
