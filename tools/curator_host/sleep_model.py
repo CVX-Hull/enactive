@@ -79,7 +79,7 @@ class ModelSettings:
     service_tier: str = 'default'
     routing: dict | None = None
     max_output_tokens: int | None = None
-    timeout_seconds: float = 120.0  # Covers the default non-Flex player route's 60-second request timeout.
+    timeout_seconds: float = 120.0  # Floor; CLI derives max(120.0, request_timeout_seconds + 30.0) from run/route.json.
 
 
 @dataclass(frozen=True)

@@ -643,7 +643,14 @@ def main(argv=None):
                 raise ValueError('--candidate-notes requires a JSON object with notes, prunes and evidence_resolved')
             notes.validate(candidate['notes'], world=args.world, lineage=args.lineage, check_size=False)
         lineage = lineage_head.Lineage(args.runtime_root, lineage_head.lineage_key(args.world, args.lineage))
-        settings = sleep_model.ModelSettings(args.model, args.service_tier) if args.model else None
+        timeout_seconds = sleep_model.ModelSettings.timeout_seconds
+        route_path = args.run / 'route.json'
+        if route_path.is_file():
+            route_doc = strict_loads(boundary._bytes(route_path, 1024 * 1024))
+            req_timeout = route_doc.get('request_timeout_seconds') if isinstance(route_doc, dict) else None
+            if type(req_timeout) in (int, float) and req_timeout > 0:
+                timeout_seconds = max(timeout_seconds, float(req_timeout) + 30.0)
+        settings = sleep_model.ModelSettings(args.model, args.service_tier, timeout_seconds=timeout_seconds) if args.model else None
         worker = Sleep(lineage, args.run, session=args.session, world=args.world, label=args.lineage,
                        evidence_dir=args.evidence_dir, broker_url=args.broker_url, settings=settings)
         segment = worker.claim_segment()

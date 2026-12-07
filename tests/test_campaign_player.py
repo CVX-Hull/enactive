@@ -71,13 +71,18 @@ def test_host_events_in_flight_tracks_requests_and_tools(tmp_path):
         check(False, START)
         check(True, dict(request, type='request-start'))
         check(False, cost('request-1', None))
-        check(True, dict(tool, type='tool-start'))
-        check(False, dict(tool, type='tool-result'))
+        check(True, dict(request_id='request-2', purpose='player', type='request-start'))
+        check(True, dict(cost('request-2', '0'), stop_reason='toolUse'))
+        check(True, dict(tool, request_id='request-2', type='tool-start'))
+        check(False, dict(tool, request_id='request-2', type='tool-result'))
+        check(True, dict(type='player-finish', disposition='task_complete', control_id=None, working_state_sha256='0' * 64))
+        check(False, dict(type='settled', ok=True, reason='task_complete', requests=2, player_requests=2,
+                          spent_usd='0', board_tip=None, control_id=None))
     finally:
         events.close()
 
 
-def report_grace_case(tmp_path, monkeypatch, *, finish_limit=None, fence=False, idle=False, wedged=False):
+def report_grace_case(tmp_path, monkeypatch, *, finish_limit=None, fence=False, idle=False, wedged=False, settle_gap=False):
     """Run the real driver and telemetry reader with scripted child events on a deterministic clock."""
     session = 'a' * 32
     board = serialize_working_state(empty_working_state())
@@ -128,10 +133,22 @@ def report_grace_case(tmp_path, monkeypatch, *, finish_limit=None, fence=False, 
             emit(cost('request-1', '0'), dict(type='request-start', request_id='request-2', purpose='player'))
         if now == .8 and not (idle or wedged):
             disposition = 'cannot_continue' if fence else 'task_complete'
+            if settle_gap:
+                emit(dict(cost('request-2', '0'), stop_reason='toolUse'))
+            else:
+                (tmp_path / 'actors/actor-1/working-state-final.json').write_bytes(board)
+                emit(cost('request-2', '0'),
+                     dict(type='player-finish', disposition=disposition, control_id=None, working_state_sha256=digest),
+                     dict(type='settled', ok=True, reason=disposition, requests=2, player_requests=2,
+                          spent_usd='0', board_tip=None, control_id=None))
+                child.returncode = 0
+        if settle_gap and now == 1.0:
+            disposition = 'cannot_continue' if fence else 'task_complete'
             (tmp_path / 'actors/actor-1/working-state-final.json').write_bytes(board)
-            emit(cost('request-2', '0'),
-                 dict(type='player-finish', disposition=disposition, control_id=None, working_state_sha256=digest),
-                 dict(type='settled', ok=True, reason=disposition, requests=2, player_requests=2,
+            emit(dict(type='player-finish', disposition=disposition, control_id=None, working_state_sha256=digest))
+        if settle_gap and now == 1.2:
+            disposition = 'cannot_continue' if fence else 'task_complete'
+            emit(dict(type='settled', ok=True, reason=disposition, requests=2, player_requests=2,
                       spent_usd='0', board_tip=None, control_id=None))
             child.returncode = 0
 
@@ -152,6 +169,14 @@ def report_grace_case(tmp_path, monkeypatch, *, finish_limit=None, fence=False, 
 def test_native_exit_allows_in_flight_report_turn_to_finish(tmp_path, monkeypatch):
     result, record, runtime, elapsed = report_grace_case(tmp_path, monkeypatch, finish_limit=2)
     assert elapsed == .8
+    assert result['outcome'] == 'orderly_stop'
+    assert record['settled']['requests'] == 2 and record['cleanup']['signals'] == []
+    runtime.stop.assert_not_called()
+
+
+def test_native_exit_keeps_waiting_between_tool_use_response_player_finish_and_settled(tmp_path, monkeypatch):
+    result, record, runtime, elapsed = report_grace_case(tmp_path, monkeypatch, finish_limit=2, settle_gap=True)
+    assert elapsed == 1.2
     assert result['outcome'] == 'orderly_stop'
     assert record['settled']['requests'] == 2 and record['cleanup']['signals'] == []
     runtime.stop.assert_not_called()

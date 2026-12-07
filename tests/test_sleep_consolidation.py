@@ -717,29 +717,53 @@ def test_postsend_broker_gateway_refusal_retains_unknown_sleep_usage_and_release
 
 
 def test_sleep_timeout_before_response_headers_is_failed_with_unknown_usage(fx, monkeypatch):
+    import socket, threading
     write_trace(fx.trace, [response(f'r{n}', usage(40_000, 10_000)) for n in range(12)])
-    worker = fx.worker(broker_url=f"http://127.0.0.1:9/cap/{'c' * 64}", settings=sleep_model.ModelSettings(MODEL))
-    segment = worker.claim_segment()
-    client = Mock()
-    client.getresponse.side_effect = TimeoutError
-    monkeypatch.setattr(sleep_model.http.client, 'HTTPConnection', lambda *args, **kwargs: client)
-    settled = []
-    settle = sleep.settle_attempt
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(('127.0.0.1', 0))
+    listener.listen(1)
+    port = listener.getsockname()[1]
+    held = []
+    done = threading.Event()
 
-    def record_attempt(db, attempt, tokens, complete, phase):
-        reservation, = db.execute('SELECT tokens FROM attempts WHERE id=?', (attempt,)).fetchone()
-        settled.append((tokens, complete, phase))
-        assert tokens == reservation > 0
-        settle(db, attempt, tokens, complete, phase)
+    def stall():
+        try:
+            conn, _ = listener.accept()
+            held.append(conn)
+            done.wait(5)
+        except OSError:
+            pass
 
-    monkeypatch.setattr(sleep, 'settle_attempt', record_attempt)
-    summary = worker.consolidate(segment)
-    client.request.assert_called_once()
-    assert (summary['disposition'], summary['reason'], summary['spend_usd']) == (
-        'failed', 'sleep_model_transport_timeout', None)
-    assert settled == [(summary['tokens']['sleep_tokens'], False, 'failed')]
-    assert summary['tokens']['sleep_usage_complete'] is False
-    assert worker.claim_segment().segment_id == segment.segment_id
+    thread = threading.Thread(target=stall, daemon=True)
+    thread.start()
+    try:
+        worker = fx.worker(
+            broker_url=f"http://127.0.0.1:{port}/cap/{'c' * 64}",
+            settings=sleep_model.ModelSettings(MODEL, timeout_seconds=0.15),
+        )
+        segment = worker.claim_segment()
+        settled = []
+        settle = sleep.settle_attempt
+
+        def record_attempt(db, attempt, tokens, complete, phase):
+            reservation, = db.execute('SELECT tokens FROM attempts WHERE id=?', (attempt,)).fetchone()
+            settled.append((tokens, complete, phase))
+            assert tokens == reservation > 0
+            settle(db, attempt, tokens, complete, phase)
+
+        monkeypatch.setattr(sleep, 'settle_attempt', record_attempt)
+        summary = worker.consolidate(segment)
+        assert (summary['disposition'], summary['reason'], summary['spend_usd']) == (
+            'failed', 'sleep_model_transport_timeout', None)
+        assert settled == [(summary['tokens']['sleep_tokens'], False, 'failed')]
+        assert summary['tokens']['sleep_usage_complete'] is False
+        assert worker.claim_segment().segment_id == segment.segment_id
+    finally:
+        done.set()
+        for conn in held:
+            conn.close()
+        listener.close()
+        thread.join(timeout=2)
 
 
 @pytest.mark.parametrize('broker_revokes', [True, False], ids=['broker-revocation', 'lineage-pause'])

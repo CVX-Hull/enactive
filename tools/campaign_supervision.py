@@ -351,9 +351,10 @@ def _broker(profile, route, config, directory, *, root: Path = ROOT, upstream_ov
     broker = SpendBroker(ledger, routes, hold_until_admitted=True)
     broker.start()
     caps = {}
+    sleep_supported = '/api/v1/chat/completions' in player.provider.routes
     for lane, route_name, enabled in (
             ('player', 'player', True),
-            ('curator', 'curator', config is not None), ('sleep', 'player', True)):
+            ('curator', 'curator', config is not None), ('sleep', 'player', sleep_supported)):
         if enabled:
             caps[lane] = broker.issue_token(lane, profile['session'], session_dir=directory,
                                             route=route_name)['base_url']
@@ -753,9 +754,10 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
         admitted = False
         if released:
             admission_file.parent.mkdir(parents=True, exist_ok=True)
-            for staged_path, payload in (
-                    (staged_admission, (canonical(dict(session=profile['session'], token=admission_token)) + '\n').encode()),
-                    (staged_sleep, (caps['sleep'] + '\n').encode())):
+            staged_files = [(staged_admission, (canonical(dict(session=profile['session'], token=admission_token)) + '\n').encode())]
+            if 'sleep' in caps:
+                staged_files.append((staged_sleep, (caps['sleep'] + '\n').encode()))
+            for staged_path, payload in staged_files:
                 fd = os.open(staged_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
                 with os.fdopen(fd, 'wb') as stream:
                     stream.write(payload)
@@ -766,21 +768,23 @@ def _supervise(directory: Path, *, runs: Path | None = None, popen=subprocess.Po
 
             def commit_admission():
                 nonlocal sleep_published
-                # Publish Sleep capability first; open broker immediately before exposing release so Actor 1
-                # never races into 403 admission-pending, and roll back both if the final rename fails.
-                os.replace(staged_sleep, sleep_capability)
-                sleep_published = True
+                # Publish Sleep capability first when supported; open broker immediately before exposing release so
+                # Actor 1 never races into 403 admission-pending, and roll back both if the final rename fails.
+                if 'sleep' in caps:
+                    os.replace(staged_sleep, sleep_capability)
+                    sleep_published = True
                 if hasattr(broker, 'open_admission'):
                     broker.open_admission()
                 try:
                     os.replace(staged_admission, admission_file)
                 except BaseException:
                     broker.revoke_all()
-                    try:
-                        sleep_capability.unlink(missing_ok=True)
-                    except OSError:
-                        pass
-                    sleep_published = False
+                    if sleep_published:
+                        try:
+                            sleep_capability.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                        sleep_published = False
                     raise
 
             try:

@@ -726,11 +726,11 @@ need not close merely because a product player stops.
 ## Settlement and handoff
 
 After an input fence or native exit, the driver gives the host a report window
-of two request turns (`POST_FENCE_TURNS = 2` × `request_timeout_seconds`). A
-request or tool still in flight at the end of that window can finish within an
-additional `request_timeout_seconds` plus 10 seconds. During finish-up,
-`finish_deadline` always caps the window and any extension. Emergency Pause
-pre-empts the window immediately.
+of two × the route's `request_timeout_seconds`. A request, tool, pending tool
+dispatch, or terminal settlement still in flight at the end of that window can
+finish within an additional `request_timeout_seconds` plus 10 seconds. During
+finish-up, the finish-up hard deadline always caps the window and any extension.
+Emergency Pause pre-empts the window immediately.
 
 The host reserves `player_finish` beside the frozen MCP table and rejects an MCP
 tool with that name. The closed arguments require `disposition`, `report`,

@@ -689,15 +689,12 @@ immutable document metadata, `temporal_anchor` fields from the cited supplied ob
 envelope. Every removed record needs one evidenced prune.
 
 `tools.curator_host.sleep --run RUN --session SESSION --world WORLD --lineage LINEAGE`
-reads actor logs under `RUN/actors`. `--evidence-dir` names a separate directory with
-the same actor layout. The CLI requires both `--broker-url` and `--model` for model
-work, or `--candidate-notes` for deterministic gate verification. It reads and
-validates the candidate JSON envelope (`notes`, `prunes` and `evidence_resolved`)
-before claiming a segment. Supervised model work uses the broker's `sleep` lane
-on the non-Flex player route. Sleep's 120-second default socket timeout covers
-the player route's default 60-second request timeout. The six-field
-Notes CAS binds the active lineage claim, Notes base and cursor, and frozen input
-digests. It refuses publication after close-out or Pause.
+reads actor logs under `RUN/actors` (`--evidence-dir` names a separate directory with
+the same actor layout). CLI mode validation, candidate parsing, non-Flex player-route
+binding, and socket-timeout derivation are documented in
+[inter-session Sleep consolidation](../operations/curator-hosts.md#inter-session-sleep-consolidation).
+The six-field Notes CAS binds the active lineage claim, Notes base and cursor, and
+frozen input digests. It refuses publication after close-out or Pause.
 
 The `sleep-state.sqlite3` WAL database commits the segment cursor, closed actor-log
 byte range, claim lease and token ledger transactionally. Expired claims can reopen
