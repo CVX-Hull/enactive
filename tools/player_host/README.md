@@ -20,7 +20,7 @@ is independent of whether a particular model passes gameplay qualification.
 
 ## Invocation and settlement
 
-See the [adapter procedure](../../docs/operations/player-host.md#install-and-test-the-adapter) for installation, tests and invocation with the required mode and flags (`validate` with `--config`, `--mcp-config`, `--model` and `--effort`, and `run` with those flags plus `--context`, `--prompt`, `--session`, `--actor-id`, `--pending-control-id`, `--delivered-knowledge`, `--working-state`, `--working-state-out` and `-o`. Optional flags are `--knowledge-updates`, `--inputs-manifest` and `--operational-notes`).
+See the [adapter procedure](../../docs/operations/player-host.md#install-and-test-the-adapter) for installation, tests and invocation with the required mode and flags (`validate` with `--config`, `--mcp-config`, `--model` and `--effort`, and `run` with those flags plus `--context`, `--prompt`, `--session`, `--actor-id`, `--pending-control-id`, `--delivered-knowledge`, `--working-state`, `--working-state-out` and `-o`. Optional flags are `--knowledge-updates`, `--inputs-manifest`, `--operational-notes` and `--parent-board-tip`).
 
 The runner requires regular files of at most 1 MiB for the route, MCP table,
 context and prompt. The delivered knowledge file has no text-size cap. Stdin
@@ -552,6 +552,9 @@ session directory. The record contains `session`, `actor`, `ordinal`,
 `request_id`, `tool_call_id`, `state_sha256` and `state`. The file and commit
 directory are fsynced before acknowledgement. `working-state-commit` and
 `settled.board_tip` carry `commit_sha256`, `ordinal` and `state_sha256`; a
-confirmation without a mutation reuses the tip. Applied cuts age `recent_closed`.
+confirmation without a mutation reuses the tip. On Clean Resume,
+`--parent-board-tip PATH` supplies the frozen checkpoint tip until the session
+writes its own commit. The adapter verifies its ordinal and state digest against
+the opening state and rejects a conflict with a local commit. Applied cuts age `recent_closed`.
 Carried source pins stay fallible and non-clickable. Eligible source retrieval
 stays with the mechanical service.

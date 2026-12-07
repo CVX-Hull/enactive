@@ -9,7 +9,8 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { once } from 'node:events';
 import { readOperationalNotes } from '../operational-notes.mjs';
-import { advanceWorkingStateCut, emptyWorkingState, serializeWorkingState, workingStateSha256 } from '../working-state.mjs';
+import { advanceWorkingStateCut, emptyWorkingState, serializeWorkingState, serializeWorkingStateCommit,
+  workingStateSha256 } from '../working-state.mjs';
 import { plan, item } from './plan-fixture.mjs';
 import { brokerRefusal, brokerUrl, emptyKnowledge, png, reply } from './host-scenario.mjs';
 
@@ -318,6 +319,69 @@ test('CLI persists an update before emitting the update_plan result', async t =>
   const {events, commit} = await assertCommitFile(run, 'update_plan', state);
   assert.equal(events.at(-1).reason, 'envelope-exhausted');
   assert.ok(events.indexOf(commit) < events.findIndex(event => event.type === 'tool-result' && event.tool === 'update_plan'));
+});
+
+const resumedState = {...emptyWorkingState(), revision:3, situation:'Resumed at the checkpoint'};
+const inheritedTip = {ordinal:3, commit_sha256:'a'.repeat(64), state_sha256:workingStateSha256(resumedState)};
+const parentTipPath = dir => join(dir, 'board-tip.json');
+const parentTipArgs = dir => ['--parent-board-tip', parentTipPath(dir)];
+
+async function writeParentTip(paths, dir, tip = inheritedTip) {
+  await writeFile(paths.boardIn, serializeWorkingState(resumedState));
+  await writeFile(parentTipPath(dir), JSON.stringify(tip));
+}
+
+for (const update of [true, false]) {
+  test(`CLI ${update ? 'links its next commit to' : 'settles without a new commit and retains'} the inherited tip`, async t => {
+    let requests = 0;
+    const run = await cli(t, async (_req, res) => {
+      if (++requests === 1 && update) {
+        await serveReply(res, reply(null, [['update_plan', {
+          intent:'Update the resumed plan', situation:'Checked the new window', items:[],
+        }]]));
+        return;
+      }
+      const refusal = brokerRefusal('envelope-exhausted');
+      res.writeHead(refusal.status, Object.fromEntries(refusal.headers));
+      res.end(await refusal.text());
+    }, {}, ['observe'], parentTipArgs, writeParentTip);
+    assert.equal((await run.finished)[0], 1);
+    const {events} = run.read(), settled = events.at(-1);
+    assert.equal(settled.reason, 'envelope-exhausted');
+    if (update) {
+      const bytes = await readFile(join(commitDir(run.dir), 'v4.json'));
+      assert.equal(JSON.parse(bytes).parent_sha256, inheritedTip.commit_sha256);
+      assert.equal(settled.board_tip.commit_sha256, createHash('sha256').update(bytes).digest('hex'));
+    } else {
+      assert.deepEqual(settled.board_tip, inheritedTip);
+      await assert.rejects(stat(commitDir(run.dir)), {code:'ENOENT'});
+    }
+  });
+}
+
+test('CLI rejects a parent tip that differs from the opening state or a local commit', async t => {
+  for (const [tip, local] of [
+    [{...inheritedTip, state_sha256:'0'.repeat(64)}, false],
+    [{...inheritedTip, ordinal:2}, false],
+    [{...inheritedTip, extra:true}, false],
+    [inheritedTip, true],
+  ]) {
+    const run = await cli(t, () => assert.fail('a conflicting tip must fail before broker contact'),
+      {}, ['observe'], parentTipArgs, async (paths, dir) => {
+        await writeParentTip(paths, dir, tip);
+        if (local) {
+          await mkdir(commitDir(dir));
+          await writeFile(join(commitDir(dir), 'v3.json'), serializeWorkingStateCommit({
+            session:'2'.repeat(32), actor:'actor-2', ordinal:3, parent_sha256:'b'.repeat(64), cause:'update_plan',
+            request_id:'request-3', tool_call_id:'call-3', state_sha256:inheritedTip.state_sha256, state:resumedState,
+          }));
+        }
+      });
+    assert.equal((await run.finished)[0], 1);
+    const {events} = run.read();
+    assert.equal(events.length, 1);
+    assert.equal(events[0].reason, 'invalid-board-tip');
+  }
 });
 
 for (const [name, prepare, verify] of [

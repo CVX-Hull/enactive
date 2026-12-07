@@ -12,13 +12,13 @@ import pytest
 from harness.computer.channel import NATIVE_EOF_REASON
 from harness.computer.protocol import DEFAULT_STORAGE_POLICY, OPERATION_SCHEMA, ControlError
 from harness.computer.store import SessionStore
-from harness.jsonio import file_sha256
+from harness.jsonio import canonical, file_sha256
 from harness.player.knowledge import empty
 from harness.player.source_index import empty_source_index
 from harness.trace.stores import DRAIN_REQUEST, read_drain_request, sealed
 from tools import campaign_package as packages, campaign_run, campaign_supervision as supervision
-from tools.campaign_player import settled_tail
-from tools.campaign_resume import atomic_sidecar, read_closeout_driver, settled_closeout
+from tools.campaign_player import run_hosts, settled_tail
+from tools.campaign_resume import atomic_sidecar, checkpoint_board, read_closeout_driver, settled_closeout
 from tools.configure_player_tools import configuration
 from tools.knowledge_export import export
 from tools.lineage_head import Lineage, lineage_key
@@ -158,6 +158,77 @@ def test_save_stream_is_ordered_and_exactly_hash_bound(tmp_path):
     assert ref['file_count'] == 2
     assert [json.loads(line)['path'] for line in path.read_bytes().splitlines()] == ['a/x', 'z']
     assert json.loads(path.read_bytes().splitlines()[0])['sha256'] == hashlib.sha256(b'x').hexdigest()
+
+
+def test_resumed_driver_and_closeout_keep_the_tip_without_local_commits(tmp_path, monkeypatch):
+    from tools import campaign_player
+
+    directory, profile = package(tmp_path)
+    lineage = Lineage(tmp_path / '.runtime', profile['lineage']['key'])
+    state = dict(empty_working_state(), revision=3, situation='Inherited situation')
+    board = serialize_working_state(state)
+    (directory / 'working-state.json').write_bytes(board)
+    state_sha = file_sha256(directory / 'working-state.json')
+    profile['files']['working-state.json'] = state_sha
+    # A tip may survive multiple checkpoint advances, so its commit can be older than the previous session.
+    commit = dict(session='b' * 32, actor='actor-1', ordinal=3, parent_sha256='c' * 64, cause='finish',
+                  request_id='request-3', tool_call_id='call-3', state_sha256=state_sha, state=state)
+    raw = canonical(commit).encode()
+    tip = dict(ordinal=3, commit_sha256=hashlib.sha256(raw).hexdigest(), state_sha256=state_sha)
+    head, _ = lineage.read()
+    checkpoint = dict(session='d' * 32, parent_checkpoint_sha256='e' * 64, closeout_sha256='f' * 64,
+                      save_manifest_sha256='0' * 64, board_tip=tip, knowledge_commit=None, notes_tip=None,
+                      source_catalog_tip=None)
+    parent_sha = hashlib.sha256(canonical(checkpoint, sort_keys=True).encode()).hexdigest()
+    lineage._write_head(dict(head, checkpoint=checkpoint, checkpoint_sha256=parent_sha))
+    profile['lineage']['parent_checkpoint_sha256'] = parent_sha
+    canonical_commit = lineage.path / 'board-commits' / f'{tip["commit_sha256"]}.json'
+    canonical_commit.parent.mkdir()
+    atomic_sidecar(canonical_commit, raw)
+
+    def host(argv, *, stdout, **_):
+        path = Path(argv[argv.index('--parent-board-tip') + 1])
+        inherited = json.loads(path.read_bytes())
+        stdout.write(canonical(dict(type='settled', ok=False, reason='provider-error', requests=0,
+                                    player_requests=0, spent_usd='0', board_tip=inherited)) + '\n')
+        stdout.flush()
+        return SimpleNamespace(pid=99, poll=lambda: 1, returncode=1, stdin=None)
+
+    monkeypatch.setattr(campaign_player.subprocess, 'Popen', host)
+    monkeypatch.setattr(campaign_player, 'close_group',
+                        lambda _: dict(process_absent=True, group_absent=True, signals=[]))
+    store = SessionStore(directory, SESSION)
+    runtime = SimpleNamespace(store=store, lease_healthy=lambda: True,
+                              add_actor=lambda: dict(actor_id='actor-1'), stop=Mock())
+    try:
+        route = json.loads((directory / 'route.json').read_bytes())
+        driver = run_hosts(directory, profile, route, SimpleNamespace(runtime=runtime), CAPS,
+                           threading.Event(), lineage=lineage, standalone=True)
+    finally:
+        store.seal_and_close()
+    runtime.stop.assert_not_called()
+    atomic_sidecar(directory / 'driver.json', driver)
+    driver = json.loads((directory / 'driver.json').read_bytes())
+    evidence = json.loads((directory / driver['last_actor']['ref']).read_bytes())
+    assert driver['board_tip'] == evidence['settled']['board_tip'] == tip
+    assert not (directory / 'working-state-commits').exists()
+    assert checkpoint_board(lineage, directory, SESSION, driver) == tip
+
+    with pytest.raises(ValueError, match='Driver omitted the inherited Board tip'):
+        checkpoint_board(lineage, directory, SESSION, dict(driver, board_tip=None))
+    with pytest.raises(campaign_player.ControlError, match='Opening Board differs from the parent tip'):
+        campaign_player._parent_board_tip(lineage, profile, serialize_working_state(empty_working_state()), standalone=True)
+    monkeypatch.setattr(lineage, 'read',
+                        lambda: (dict(head, checkpoint=dict(checkpoint, board_tip=None), checkpoint_sha256=parent_sha), 0))
+    with pytest.raises(campaign_player.ControlError, match='Opening Board revision requires a parent tip'):
+        campaign_player._parent_board_tip(lineage, profile, (directory / 'working-state.json').read_bytes(), standalone=True)
+    monkeypatch.undo()
+
+    redirected = canonical_commit.with_name('redirected.json')
+    canonical_commit.rename(redirected)
+    canonical_commit.symlink_to(redirected)
+    with pytest.raises(OSError):
+        checkpoint_board(lineage, directory, SESSION, driver)
 
 
 def store_operation(store, n, *, actor='actor-1', kind='input', status='completed', delivered=(True,),

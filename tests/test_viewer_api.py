@@ -3785,16 +3785,16 @@ def _live_plan(revision, situation=None):
     return plan_bytes(revision, situation or f'Plan {revision}.')
 
 
-def _plan_run(tmp_path, name, commits, *, extra=None, cause='update_plan'):
+def _plan_run(tmp_path, name, commits, *, extra=None, cause='update_plan', opening=None, parent=None):
     """One actor with recorded commit events `commits` = [(ordinal, state bytes, event overrides or None)] chained by
     `parent_sha256`; returns (client, commit directory, {ordinal: record bytes}). No commit file is written yet."""
     directory, root = tmp_path / name / 'runs' / name, tmp_path / name / 'root'
-    opening = plan_bytes(0)
+    opening = plan_bytes(0) if opening is None else opening
     start_sha = hashlib.sha256(opening).hexdigest()
     run = Run(directory)
     a = run.actor()
     run.step(a, 'input', [key('j')], F('in_play', 3600, fill=1))
-    records, recorded, parent = {}, {}, None
+    records, recorded = {}, {}
     for ordinal, raw, overrides in commits:
         if ordinal not in records:        # a commit recorded again is the same commit
             records[ordinal], recorded[ordinal] = commit_record(a, ordinal, raw, parent=parent, request=f'request-{ordinal}',
@@ -3813,6 +3813,27 @@ def _plan_run(tmp_path, name, commits, *, extra=None, cause='update_plan'):
     evaluate(directory, FakeBinding(), root, created_wall=1.0)
     client = TestClient(create_app(Catalog(root, (directory.parent,), data_dir=data_directory(tmp_path / name))))
     return client, directory / 'working-state-commits', records
+
+
+def test_resumed_plan_commit_diffs_against_opening_without_local_parent_bytes(tmp_path):
+    opening = plan_bytes(3, 'Checkpoint plan.', items=[plan_item(1, 'Survey the area.')])
+    changed = plan_bytes(4, 'Resumed plan.', items=[plan_item(1, 'Survey the area.'),
+                                                   plan_item(2, 'Check the exit.', status='parked')])
+    client, directory, records = _plan_run(
+        tmp_path, 'resumed', [(4, changed, None)], opening=opening, parent='a' * 64)
+    directory.mkdir()
+    (directory / 'v4.json').write_bytes(records[4])
+
+    response = client.get('/api/view/run/resumed/working-state')
+    body = response.json()
+    assert response.is_success and body['schema'] == API
+    assert body['intermediate_commits_without_bytes'] == 0
+    assert [(row['revision'], row['status']) for row in body['commits']['statuses']] == [(4, 'verified')]
+    opening, actor_opening, commit = body['snapshots']
+    assert (opening['source'], actor_opening['source'], commit['source']) == ('opening', 'actor-opening', 'commit')
+    assert opening['working_state_sha256'] == actor_opening['working_state_sha256']
+    assert commit['diff_from_previous'] == dict(situation_changed=True, from_index=1,
+        added=[dict(id='p2', text='Check the exit.')], removed=[], changed=[], closed=[])
 
 
 def test_live_plan_commits_are_verified_individually_and_bounded(tmp_path):
