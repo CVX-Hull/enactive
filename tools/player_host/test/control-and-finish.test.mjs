@@ -8,6 +8,7 @@ import { resolve } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { McpClient } from '@earendil-works/pi-mcp';
 import { runHost } from '../host.mjs';
+import { emptyWorkingState } from '../working-state.mjs';
 import { realDelay, python, fixture, model, route, usageRecord, reply, scenario, handoffArgs, handoffTools, emptyKnowledge, png } from './host-scenario.mjs';
 import { knowledge } from './delivery-scenario.mjs';
 import { appendFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
@@ -206,7 +207,7 @@ const uncertainInput = {content:[{type:'text',text:'partial'}],structuredContent
 const retired = /host-timeout|final actor|Save & Quit|Save\/Quit|spend-reserve-reached/;
 const completedInput = {content:[{type:'text',text:'input done'}],structuredContent:{schema:'player-computer-operation/2',kind:'input',
   status:'completed',actor_id:stopCommand.actor_id,session:stopCommand.session,operation_id:'2'.repeat(32)}};
-async function production(t,sequence,{configuration=route(),onEvent,onStart,pendingControlId=null,inputResult=uncertainInput,observations=false,knowledgeUpdates,beforeFetch}={}) {
+async function production(t,sequence,{configuration=route(),onEvent,onStart,pendingControlId=null,inputResult=uncertainInput,observations=false,knowledgeUpdates,beforeFetch,workingState}={}) {
   const defs=realTools(),dispatched=[];let observed=0;
   t.mock.method(McpClient.prototype,'connect',async()=>{});
   t.mock.method(McpClient.prototype,'close',async()=>{});
@@ -225,7 +226,7 @@ async function production(t,sequence,{configuration=route(),onEvent,onStart,pend
   const control=new PassThrough(),events=[],payloads=[];let index=0;
   onStart?.(control,events,payloads);
   const result=await runHost({knowledge:knowledgeUpdates?knowledge('v1'):emptyKnowledge(),knowledgeUpdates,session:stopCommand.session,actorId:stopCommand.actor_id,pendingControlId,control,
-    configuration,context:await readFile(resolve(repoRoot,'docs/player-guide.md'),'utf8'),prompt:'Offline mission',model:model.id,effort:'off',
+    configuration,workingState,context:await readFile(resolve(repoRoot,'docs/player-guide.md'),'utf8'),prompt:'Offline mission',model:model.id,effort:'off',
     mcpConfig:{command:resolve(python),args:[],cwd:tmpdir(),enabled:true,required:true,enabled_tools:defs.map(def=>def.name),startup_timeout_sec:2,tool_timeout_sec:2},
     fetch:async(_url,init)=>{payloads.push(JSON.parse(init.body));await beforeFetch?.(payloads.length);return sequence[index++];},
     onEvent:event=>{events.push(event);onEvent?.(event,control,payloads);}});
@@ -272,19 +273,35 @@ test('stop (a): an unsent multi-call batch is refused without claiming only one 
   assert.match(second,/other unsent calls from the same batch may be refused too/);
   assert.doesNotMatch(second,/\bonly\b.*this call/i);
 });
-test('stop (b): an uncertain input barrier is reported before the stop refusal and never promises open tools',async t=>{
-  const {events,payloads,dispatched}=await production(t,[
+test('stop (b): carried Quit-EOF prose allows dispatch, while a current uncertain input takes precedence',async t=>{
+  const situation='Prior session Quit confirmation delivery unknown, operation '+ 'f'.repeat(32) + '; no replay.';
+  const {result,events,payloads,dispatched}=await production(t,[
     reply(null,[['computer_input',{actions:[{type:'key',key:'ESC',modifiers:[]}]}],['computer_observe',{}],['player_handoff',handoffArgs]]),
-    reply(null,[['computer_result',{operation_id:'1'.repeat(32)}]]),finishStop()],{onEvent:(event,control)=>{
+    reply(null,[['computer_result',{operation_id:'1'.repeat(32)}]]),finishStop()],{
+    workingState:{...emptyWorkingState(),situation},onEvent:(event,control)=>{
     if(event.type==='tool-result'&&event.tool==='computer_input')send(control);}});
+  assert.ok(JSON.stringify(payloads[0].messages).includes(situation));
   assert.deepEqual(dispatched,['computer_input','computer_result']);
   assert.deepEqual(refusals(events),[['computer_observe','uncertain-input'],['player_handoff','uncertain-input']]);
+  assert.equal(result.reason,'external_stop_complete');
+  assert.equal(result.control_id,stopCommand.id);
+  assert.equal(events.find(event=>event.type==='player-finish').control_id,stopCommand.id);
   const refused=payloads[1].messages.filter(message=>message.role==='tool').slice(1).map(message=>JSON.stringify(message.content));
   assert.equal(refused.length,2);
   for(const text of refused){
     assert.match(text,/Not sent: an earlier computer_input in this turn has a partial or unknown delivery\. Collect it with computer_result/);
     assert.doesNotMatch(text,/Ordinary tools (?:remain|stay) available/);
   }
+});
+test('pre-cut watermark calls for a plan update and continued play without a handoff',async t=>{
+  const observe=()=>reply(null,[['computer_observe',{}]]);
+  const configuration={...route(),context_cut:{high_mark:90_000,low_mark:80_000,min_free:1},max_context_images:5};
+  const {result,payloads}=await production(t,[observe(),observe(),observe(),observe(),reply()],{
+    configuration,observations:true});
+  assert.equal(result.reason,'task_complete');
+  const notice=payloads.at(-1).messages.at(-1).content[0].text;
+  assert.match(notice,/routine context cut.*not a handoff signal.*update_plan.*continue normal play/s);
+  assert.doesNotMatch(notice,/Host context capacity|player_handoff/);
 });
 test('stop (c): context-capacity notice defers to the stop and omits handoff advice',async t=>{
   const configuration={...route(),model:{...model,contextWindow:20000},context_reserve_tokens:18000};

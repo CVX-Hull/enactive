@@ -14,12 +14,30 @@ import pytest
 from harness.computer.protocol import ControlError
 from harness.computer.channel import NATIVE_EOF_REASON
 from harness.player.knowledge import empty
-from tools.campaign_player import COVERED_PREFIX_FILE,UPDATES_FILE,HostEvents,LiveKnowledge,finish_interruption,run_hosts
+from tools.campaign_player import COVERED_PREFIX_FILE,UPDATES_FILE,HostEvents,LiveKnowledge,_actor_prompt,finish_interruption,run_hosts
 from tools.configure_player_tools import configuration
 from tools.player_working_state import empty_working_state, serialize_working_state
 
 
 START=dict(type='host-start',telemetry_version=16,schema='player-host/16')
+
+
+def test_fresh_actor_prompts_scope_custody_without_rewriting_package(tmp_path):
+    mission = b'Observe the live screen.\n'
+    working_state = serialize_working_state(empty_working_state())
+    (tmp_path / 'prompt.txt').write_bytes(mission)
+    (tmp_path / 'working-state.json').write_bytes(working_state)
+    profile = dict(session='b' * 32, lineage=dict(parent_checkpoint_sha256=None))
+    for index in (1, 2):
+        prompt = _actor_prompt(tmp_path, profile, index)
+        assert prompt.encode().startswith(mission)
+        assert f'Current mechanical session={profile["session"]}; your actor=actor-{index}' in prompt
+        assert 'zero pending uncertain operations' in prompt
+        assert 'your own tools in this session' in prompt
+        assert 'prose cannot carry an input fence across a handoff or clean Resume' in prompt
+        assert 'Verified clean Resume.' not in prompt
+    assert (tmp_path / 'prompt.txt').read_bytes() == mission
+    assert (tmp_path / 'working-state.json').read_bytes() == working_state
 
 
 def cost(request, amount, purpose='player'):

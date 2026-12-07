@@ -483,6 +483,7 @@ function uncertainDelivery(result, record) {
 /** Calls that may still follow an uncertain input in its turn: collection, reads and the input stop. */
 const AFTER_UNCERTAIN_INPUT = new Set(['computer_result', 'player_result', 'player_source', 'player_knowledge_read',
   'player_knowledge_query', 'computer_stop']);
+const LIFECYCLE_SUMMARY = 'Use summary for continuing game state and open work. It becomes situation (1200 UTF-8 bytes). Put closeout and delivery status in player_finish.report.';
 
 function assistantNarration(content) {
   const bytes = Buffer.from((content ?? []).filter(part => part.type === 'text').map(part => part.text).join('\n'));
@@ -1409,7 +1410,7 @@ export async function runHost(options) {
       requireThat(object(schema.inputSchema), 'invalid-mcp-schema');
       const isHandoff = name === 'player_handoff';
       return {name, label:name, description:isHandoff
-        ? 'Seal this actor for a successor. Summary becomes the fallible current situation (up to 1200 UTF-8 bytes).'
+        ? `Seal this actor for a successor. ${LIFECYCLE_SUMMARY}`
         : schema.description ?? name, parameters:Type.Unsafe(schema.inputSchema),
         ...(PLAN_BARRED_TOOLS.has(name) ? {prepareArguments:guardPairedArguments} : {}),
         async execute(toolCallId, args, signal) {
@@ -1515,7 +1516,7 @@ export async function runHost(options) {
       }};
     });
     tools.push({name:'player_finish', label:'player_finish',
-      description:`End automation when complete, unable to continue, or finishing an accepted stop. When an orderly stop is active: ${STOP_OBLIGATION} Summary becomes the fallible current situation (up to 1200 UTF-8 bytes).`,
+      description:`End automation. In a finite run, cannot_continue with the game open forces cleanup without saving. If input custody is usable, try ordinary save and quit unless blocked. For orderly stop: ${STOP_OBLIGATION} ${LIFECYCLE_SUMMARY}`,
       parameters:Type.Unsafe(workingStateSchema('finish_arguments')), prepareArguments:guardPairedArguments,
       async execute(toolCallId, args) {
         let candidate;
@@ -1883,7 +1884,7 @@ export async function runHost(options) {
             || plan.projection.summary.input_images >= Math.ceil(configuration.max_context_images * PRE_CUT_WATERMARK_RATIO))) {
         const messages = plan.projection.messages;
         const withoutTail = plan.tail ? messages.slice(0, -1) : messages;
-        const event = {kind:'pre-cut-watermark', text:'Context cut is approaching. Use update_plan to capture any current goals or conditions worth carrying forward.'};
+        const event = {kind:'pre-cut-watermark', text:'A routine context cut is approaching. This notice is not a handoff signal. Use update_plan to record current goals or conditions, then continue normal play.'};
         const steps = {...plan.priorSteps, 'pre-cut-watermark':1};
         const tail = tailNotice(contextTokens(withoutTail).tokens, steps, canonicalLength, [...plan.tail?.events ?? [], event]);
         const withTail = [...withoutTail, tail.message];

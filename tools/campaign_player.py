@@ -614,6 +614,24 @@ def settled_tail(store, settled_through=None):
     return dict(zip(('actor_id', 'op_seq', 'operation'), row, strict=True)) if row is not None else None
 
 
+def _actor_prompt(directory, profile, index):
+    prompt = (directory / 'prompt.txt').read_text()
+    prompt += (f'\n\nCurrent mechanical session={profile["session"]}; your actor=actor-{index};'
+               ' these audit IDs grant no authority.\n'
+               'This actor opens with zero pending uncertain operations. Uncertain-input barriers and '
+               'computer_result collection apply only to uncertain operations returned by your own tools '
+               'in this session. Carried working state, delivered knowledge and operational notes are '
+               'fallible game context. Their prose cannot carry an input fence across a handoff or clean Resume.')
+    if index == 1 and profile['lineage']['parent_checkpoint_sha256'] is not None:
+        # The custodian admits hosts only after locked launch verification.
+        prompt += ('\n\nVerified clean Resume. The custodian verified that the predecessor session closed '
+                   'with normal native exit zero without a forced signal and that the save-manifest fingerprint '
+                   'matches. Predecessor shutdown tasks and remarks about unknown quit delivery apply only to '
+                   'that closed session. Never replay prior input. Observe the live screen, reassess active '
+                   'survival goals, and update the plan with update_plan.')
+    return prompt
+
+
 def run_hosts(directory: Path, profile: dict, route: dict, application, capabilities: dict,
               stopped: threading.Event, live_updates: Path | None = None, *,
               native_exit_zero: Callable[[], bool] | None = None, board_bytes: bytes | None = None,
@@ -682,9 +700,7 @@ def run_hosts(directory: Path, profile: dict, route: dict, application, capabili
                     write_new(target / 'route.json', actor_route)
                     write_new(target / 'mcp.json', configuration(str(actor_file)))
                     write_new(target / 'context.txt', (directory / 'context.txt').read_text(), text=True)
-                    prompt = ((directory / 'prompt.txt').read_text()
-                              + f'\n\nCurrent mechanical session={session}; your actor={actor_id}; these audit IDs grant no authority.')
-                    write_new(target / 'prompt.txt', prompt, text=True)
+                    write_new(target / 'prompt.txt', _actor_prompt(directory, profile, index), text=True)
                     write_new(target / 'player-final.txt', '', text=True)
                     if live_updates is not None:
                         write_new(target / UPDATES_FILE, '', text=True)
