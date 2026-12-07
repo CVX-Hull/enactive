@@ -48,6 +48,7 @@ VERSION_FILE=re.compile(r'v(0|[1-9][0-9]*)\.json')
 HEX_ID=re.compile(r'[0-9a-f]{32}')
 #: The longest one host telemetry line may be.
 EVENT_LINE_LIMIT=32*1048576
+POST_FENCE_TURNS = 2
 EXACT = Context(prec=4000)
 
 
@@ -333,6 +334,9 @@ class HostEvents:
         self.pre_dispatch_refusals=set()
         # A present key with value None has a finished attempt and unknown provider cost.
         self.costs={}
+
+    def in_flight(self) -> bool:
+        return bool(self.requests - self.costs.keys() or self.open_tools)
 
     def counted_usd(self) -> Decimal:
         total = Decimal(0)
@@ -765,8 +769,11 @@ def run_hosts(directory: Path, profile: dict, route: dict, application, capabili
                                 break
                             if runtime.process.poll() is not None or runtime.channel.stopped.is_set():
                                 if final_report_deadline is None:
-                                    final_report_deadline = now + 30
-                                if now >= final_report_deadline:
+                                    request_timeout = float(route['request_timeout_seconds'])
+                                    final_report_deadline = now + POST_FENCE_TURNS * request_timeout
+                                    final_report_hard_deadline = final_report_deadline + request_timeout + 10.0
+                                if (now >= final_report_hard_deadline
+                                        or (now >= final_report_deadline and not events.in_flight())):
                                     break
                             stopped.wait(.1)
                     cleanup = record['cleanup'] = close_group(child)

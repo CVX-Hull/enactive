@@ -245,7 +245,7 @@ declared classes, recorded as `provider-retry.retry_class`, are:
   a confirmed completed operation receipt disables this recovery. Pending ending
   control and cancellation take precedence. The
   custodian still fences native input immediately on permanent Pause, including
-  during the driver's bounded final-report grace.
+  during the driver's [post-fence report grace](../../docs/contracts/player-host.md#settlement-and-handoff).
 
 The pre-output retry budget is shared across the eligible classes. A provider
 `x-should-retry:false` suppresses recovery for every class. HTTP 500, 408, 409 and

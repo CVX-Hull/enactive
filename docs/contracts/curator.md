@@ -690,9 +690,12 @@ envelope. Every removed record needs one evidenced prune.
 
 `tools.curator_host.sleep --run RUN --session SESSION --world WORLD --lineage LINEAGE`
 reads actor logs under `RUN/actors`. `--evidence-dir` names a separate directory with
-the same actor layout. Model work uses `--broker-url` and `--model` through the broker's
-`sleep` lane. `--candidate-notes` reads a JSON file with exactly the keys `notes`,
-`prunes` and `evidence_resolved` for deterministic gate verification. The six-field
+the same actor layout. The CLI requires both `--broker-url` and `--model` for model
+work, or `--candidate-notes` for deterministic gate verification. It reads and
+validates the candidate JSON envelope (`notes`, `prunes` and `evidence_resolved`)
+before claiming a segment. Supervised model work uses the broker's `sleep` lane
+on the non-Flex player route. Sleep's 120-second default socket timeout covers
+the player route's default 60-second request timeout. The six-field
 Notes CAS binds the active lineage claim, Notes base and cursor, and frozen input
 digests. It refuses publication after close-out or Pause.
 

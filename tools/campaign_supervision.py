@@ -353,7 +353,7 @@ def _broker(profile, route, config, directory, *, root: Path = ROOT, upstream_ov
     caps = {}
     for lane, route_name, enabled in (
             ('player', 'player', True),
-            ('curator', 'curator', config is not None), ('sleep', 'curator' if config else 'player', True)):
+            ('curator', 'curator', config is not None), ('sleep', 'player', True)):
         if enabled:
             caps[lane] = broker.issue_token(lane, profile['session'], session_dir=directory,
                                             route=route_name)['base_url']

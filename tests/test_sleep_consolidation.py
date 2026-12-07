@@ -15,6 +15,7 @@ import math
 from pathlib import Path
 import subprocess
 from threading import Barrier
+from unittest.mock import Mock
 
 import pytest
 
@@ -715,6 +716,32 @@ def test_postsend_broker_gateway_refusal_retains_unknown_sleep_usage_and_release
         fixture.close()
 
 
+def test_sleep_timeout_before_response_headers_is_failed_with_unknown_usage(fx, monkeypatch):
+    write_trace(fx.trace, [response(f'r{n}', usage(40_000, 10_000)) for n in range(12)])
+    worker = fx.worker(broker_url=f"http://127.0.0.1:9/cap/{'c' * 64}", settings=sleep_model.ModelSettings(MODEL))
+    segment = worker.claim_segment()
+    client = Mock()
+    client.getresponse.side_effect = TimeoutError
+    monkeypatch.setattr(sleep_model.http.client, 'HTTPConnection', lambda *args, **kwargs: client)
+    settled = []
+    settle = sleep.settle_attempt
+
+    def record_attempt(db, attempt, tokens, complete, phase):
+        reservation, = db.execute('SELECT tokens FROM attempts WHERE id=?', (attempt,)).fetchone()
+        settled.append((tokens, complete, phase))
+        assert tokens == reservation > 0
+        settle(db, attempt, tokens, complete, phase)
+
+    monkeypatch.setattr(sleep, 'settle_attempt', record_attempt)
+    summary = worker.consolidate(segment)
+    client.request.assert_called_once()
+    assert (summary['disposition'], summary['reason'], summary['spend_usd']) == (
+        'failed', 'sleep_model_transport_timeout', None)
+    assert settled == [(summary['tokens']['sleep_tokens'], False, 'failed')]
+    assert summary['tokens']['sleep_usage_complete'] is False
+    assert worker.claim_segment().segment_id == segment.segment_id
+
+
 @pytest.mark.parametrize('broker_revokes', [True, False], ids=['broker-revocation', 'lineage-pause'])
 def test_sleep_does_not_release_a_segment_after_pause_cuts_the_response(tmp_path, monkeypatch, broker_revokes):
     fixture, worker, broker, upstream = model_fixture(tmp_path)
@@ -1266,6 +1293,26 @@ def test_wake_advances_past_recollection_only_for_an_already_claimed_operation(t
             assert second is None and current == previous
     finally:
         fixture.close()
+
+
+@pytest.mark.parametrize('mode', ['no-model', 'no-mode', 'invalid-json', 'invalid-envelope'])
+def test_sleep_cli_rejects_invalid_mode_or_candidate_before_claiming(fx, capsys, mode):
+    write_production_trace(fx)
+    args = ['--runtime-root', str(fx.lineage.runtime), '--run', str(fx.run.directory),
+            '--session', fx.session, '--world', WORLD, '--lineage', LABEL]
+    if mode in ('no-model', 'no-mode'):
+        if mode == 'no-model':
+            args.extend(['--broker-url', f"http://127.0.0.1:9/cap/{'c' * 64}"])
+        with pytest.raises(SystemExit) as exc:
+            sleep.main(args)
+        assert exc.value.code == 2
+        assert 'provide both --broker-url and --model, or provide --candidate-notes' in capsys.readouterr().err
+    else:
+        candidate = fx.tmp_path / 'invalid-notes.json'
+        candidate.write_text('{' if mode == 'invalid-json' else '{}')
+        assert sleep.main([*args, '--candidate-notes', str(candidate)]) == 2
+        assert capsys.readouterr().err.startswith('sleep: ')
+    assert not fx.worker().state.directory.exists()
 
 
 @pytest.mark.parametrize('revoked', [False, True], ids=['reaches-model', 'broker-402'])

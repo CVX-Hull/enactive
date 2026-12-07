@@ -201,8 +201,9 @@ def test_loopback_override_binds_the_sentinel_key_and_never_reads_a_credential(t
     reader.assert_not_called()
 
 
-def test_flex_curator_broker_waits_for_headers_until_the_route_deadline():
+def test_flex_curator_broker_waits_for_headers_until_the_route_deadline(tmp_path, monkeypatch):
     from tools.curator_host import live_runner
+    from tools.spend_authorization import Ledger
 
     runtime = live_runner.host_runtime
     arm = next(name for name, route in runtime.ARMS.items() if route.flex_provider)
@@ -213,6 +214,19 @@ def test_flex_curator_broker_waits_for_headers_until_the_route_deadline():
     assert routes['curator'].header_timeout == routes['curator'].absolute_timeout == 925
     assert routes['curator-default'].header_timeout == 60
     assert routes['curator-default'].absolute_timeout == 925
+    run, profile = package(tmp_path)
+    route = json.loads((run / 'route.json').read_bytes())
+    Ledger.create(profile['lineage']['key'], '1', '0', '2099-01-01T00:00:00Z',
+                  path=Ledger.path_for(tmp_path / '.runtime', profile['authorization']['id']),
+                  policy_sha256=profile['authorization']['policy_sha256'])
+    monkeypatch.setattr(guard, 'credential', Mock(side_effect=AssertionError('credential read')))
+    broker, caps, _ = guard._broker(profile, route, config, run, root=tmp_path, upstream_override=config['upstream'])
+    try:
+        assert {lane: broker._tokens[url.rsplit('/', 1)[-1]].route for lane, url in caps.items()} == {
+            'player': 'player', 'curator': 'curator', 'sleep': 'player', 'curator_default': 'curator-default',
+        }
+    finally:
+        broker.shutdown()
 
 
 def test_pause_during_staging_and_second_pause_during_aborted_unlink(tmp_path, monkeypatch):

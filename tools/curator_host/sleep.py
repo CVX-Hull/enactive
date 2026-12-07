@@ -552,7 +552,7 @@ class Sleep:
         reply = sleep_model.call(self.broker_url, body, request_id=attempt, timeout=self.settings.timeout_seconds)
         summary['spend_usd'] = reply.spend_usd
         failure = reply.failure
-        if failure == 'sleep_model_failed':
+        if failure in ('sleep_model_failed', 'sleep_model_transport_timeout'):
             head, _ = self.lineage.read()
             claim = head['claim']
             if claim and claim['claim_id'] == binding.claim_id and claim['state'] == 'paused_terminal':
@@ -560,7 +560,8 @@ class Sleep:
         with self.state.locked(binding.claim_id) as db:
             self._renew(db, segment)
             tokens = bound if reply.tokens is None else reply.tokens
-            settle_attempt(db, attempt, tokens, reply.tokens is not None, 'answered')
+            phase = 'failed' if reply.status is None else 'answered'
+            settle_attempt(db, attempt, tokens, reply.tokens is not None, phase)
             if sleep_model.terminal_refusal(failure):
                 db.execute("UPDATE attempts SET phase='done' WHERE id=?", (attempt,))
                 finish_segment(db, segment.segment_id, 'failed', failure)
@@ -628,8 +629,19 @@ def parser():
 
 
 def main(argv=None):
-    args = parser().parse_args(argv)
+    command = parser()
+    args = command.parse_args(argv)
+    if args.candidate_notes is None and not (args.broker_url and args.model):
+        command.error('provide both --broker-url and --model, or provide --candidate-notes')
     try:
+        candidate = _MODEL_PROPOSAL
+        if args.candidate_notes is not None:
+            candidate = strict_loads(boundary._bytes(args.candidate_notes, 16 * 1024 * 1024))
+            if (not isinstance(candidate, dict) or candidate.keys() != {'notes', 'prunes', 'evidence_resolved'}
+                    or not isinstance(candidate['prunes'], list)
+                    or not isinstance(candidate['evidence_resolved'], bool)):
+                raise ValueError('--candidate-notes requires a JSON object with notes, prunes and evidence_resolved')
+            notes.validate(candidate['notes'], world=args.world, lineage=args.lineage, check_size=False)
         lineage = lineage_head.Lineage(args.runtime_root, lineage_head.lineage_key(args.world, args.lineage))
         settings = sleep_model.ModelSettings(args.model, args.service_tier) if args.model else None
         worker = Sleep(lineage, args.run, session=args.session, world=args.world, label=args.lineage,
@@ -638,8 +650,6 @@ def main(argv=None):
         if segment is None:
             print('sleep: no closed Wake segment')
             return 0
-        candidate = (strict_loads(boundary._bytes(args.candidate_notes, 16 * 1024 * 1024))
-                     if args.candidate_notes else _MODEL_PROPOSAL)
         summary = worker.consolidate(segment, candidate=candidate)
         out = args.out or worker.state.directory
         path = out if out.suffix == '.json' else out/'sleep-summary.json'
