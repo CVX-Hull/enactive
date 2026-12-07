@@ -325,24 +325,32 @@ class Player:
                 [('player_handoff', {'summary': 'Moved once in the fixture window.',
                                      'intent': 'Hand off with the survey plan'})],
             ][turn]
-        opening = [[('computer_observe', {'intent': 'Look at the fixture window'})]]
-        if session == RESUMED_SESSION:
-            assert actor == 'actor-1'
-            opening.append([('update_plan', dict(intent='Update the resumed plan',
-                situation='Rechecked the resumed window.', items=[dict(id='p1', text='Review the saved fixture',
-                                                                        status='active')]))])
-            # Live Sleep reads strictly below the settled watermark. A second capture closes the first.
-            opening.append([('computer_observe', {'intent': 'Refresh the window for the live spectator'})])
-        else:
-            assert actor == 'actor-2'
-        if turn < len(opening):
-            return opening[turn]
-        if turn == len(opening):
+        observe = [('computer_observe', {'intent': 'Look at the fixture window'})]
+        if session == RESUMED_SESSION and actor == 'actor-1':
+            return [
+                observe,
+                [('update_plan', dict(intent='Update the resumed plan',
+                    situation='Rechecked the resumed window.', items=[dict(id='p1', text='Review the saved fixture',
+                                                                            status='active')]))],
+                self.key('k', 'Move once in the resumed window'),
+                [('player_handoff', {'summary': 'Moved once in the resumed window. Review the saved fixture.',
+                                     'intent': 'Hand off the resumed survey'})],
+            ][turn]
+        assert actor == 'actor-2'
+        if turn == 0:
+            return observe
+        if turn == 1:
             self.holding[session].set()
             assert self.release[session].wait(45), f'{session} spectator checks did not release the player'
             return self.key('q', 'Save and quit')
-        assert turn == len(opening) + 1
-        return [('player_finish', {'summary': 'Saved and quit the fixture.',
+        assert turn == 2
+        quit_result = json.loads(message_text([message for message in body['messages'] if message['role'] == 'tool'][-1]))
+        assert quit_result['status'] == 'unknown'
+        summary = 'Surveyed the fixture window.'
+        if session == SESSION:
+            # Reproduce a predecessor that mistakenly carried closeout prose as game state.
+            summary = f'Native Quit confirmation delivery unknown, operation {quit_result["operation_id"]}; no replay.'
+        return [('player_finish', {'summary': summary,
                                    'intent': 'Finish after the fixture saved and quit', 'disposition': 'task_complete',
                                    'report': 'Saved and quit.', 'source_ids': [], 'control_id': None})]
 
@@ -534,6 +542,11 @@ def test_live_path_dress_rehearsal_end_to_end(tmp_path, monkeypatch):
         if seen1 is not None:
             assert_browser(seen1, summary1, 0, 1)
         assert driver1['actor_count'] == 2 and driver1['board_tip']['ordinal'] == 3
+        quit_input = driver1['terminal_unacknowledged_input']
+        assert quit_input['status'] == 'unknown' and quit_input['native_exit_zero'] is True
+        predecessor_state = (run1 / 'actors/actor-2/working-state-final.json').read_bytes()
+        stale_situation = json.loads(predecessor_state)['situation']
+        assert stale_situation == f'Native Quit confirmation delivery unknown, operation {quit_input["operation"]}; no replay.'
         assert (tmp_path / '.runtime/user/save/fixture.sav').read_text() == 'j\nq\n'
         head1 = lineage.read()[0]
         assert head1['claim'] is None and head1['checkpoint']['session'] == SESSION
@@ -555,11 +568,23 @@ def test_live_path_dress_rehearsal_end_to_end(tmp_path, monkeypatch):
         assert all(profile2['lineage'][field] == resumed[field]
                    for field in ('key', 'config_sha256', 'parent_checkpoint_sha256'))
         assert profile2['authorization']['id'] != profile1['authorization']['id']
-        assert json.loads((run2 / 'working-state.json').read_bytes())['revision'] == 3
+        package_prompt = (run2 / 'prompt.txt').read_bytes()
+        assert (run2 / 'working-state.json').read_bytes() == predecessor_state
 
         driver2, (summary2, seen2) = supervise(run2, profile2, sibling=run1)
-        opening_messages = stand_in.lane_requests('player')[len(requests1)]['body']['messages']
+        requests2 = stand_in.lane_requests('player')[len(requests1):]
+        opening_messages = requests2[0]['body']['messages']
         opening_parts = list(map(message_text, opening_messages))
+        successor_parts = list(map(message_text, requests2[4]['body']['messages']))
+        assert any('Verified clean Resume.' in part and 'save-manifest fingerprint matches' in part
+                   and 'zero pending uncertain operations' in part for part in opening_parts)
+        assert any(stale_situation in part for part in opening_parts)
+        assert any('zero pending uncertain operations' in part for part in successor_parts)
+        assert any('Moved once in the resumed window. Review the saved fixture.' in part for part in successor_parts)
+        assert all('Verified clean Resume.' not in part and stale_situation not in part for part in successor_parts)
+        for request in (requests1[0], requests2[4]):
+            assert request['body']['messages'][0] == opening_messages[0]
+            assert request['body']['tools'] == requests2[0]['body']['tools']
         fence = (f'<<<BEGIN NON-AUTHORITATIVE OPERATIONAL NOTES (operational-notes/2; '
                  f'sha256={notes_sha}; NOT OPERATOR_CONTRACT)>>>')
         note_parts = [part for part in opening_parts if fence in part]
@@ -570,21 +595,30 @@ def test_live_path_dress_rehearsal_end_to_end(tmp_path, monkeypatch):
                    for part in opening_parts)
         assert [r['lane'] for r in stand_in.requests if r['lane'] != 'player'] == ['sleep', 'sleep']
         if seen2 is not None:
-            assert_browser(seen2, summary2, 3, 4)
+            assert_browser(seen2, summary2, 3, 5)
 
     actor = run2 / 'actors/actor-1'
+    successor = run2 / 'actors/actor-2'
+    assert (run2 / 'prompt.txt').read_bytes() == package_prompt
+    assert (run2 / 'working-state.json').read_bytes() == (actor / 'working-state.json').read_bytes() == predecessor_state
+    assert (actor / 'working-state-final.json').read_bytes() == (successor / 'working-state.json').read_bytes()
     frozen = json.loads((actor / 'frozen.json').read_bytes())
+    assert frozen['files']['prompt.txt'] == file_sha256(actor / 'prompt.txt')
     assert frozen['files']['board-tip.json'] == file_sha256(actor / 'board-tip.json')
     assert json.loads((actor / 'board-tip.json').read_bytes()) == driver1['board_tip']
     commits = run2 / 'working-state-commits'
-    assert {p.name for p in commits.iterdir()} == {'v4.json', 'v5.json'}
+    assert {p.name for p in commits.iterdir()} == {'v4.json', 'v5.json', 'v6.json'}
     commit = json.loads((commits / 'v4.json').read_bytes())
     assert commit['parent_sha256'] == driver1['board_tip']['commit_sha256']
-    assert driver2['actor_count'] == 1 and driver2['board_tip']['ordinal'] == 5
+    assert driver2['actor_count'] == 2 and driver2['board_tip']['ordinal'] == 6
+    for directory, disposition in ((actor, 'handoff'), (successor, 'task_complete')):
+        events = [json.loads(line) for line in (directory / 'host.jsonl').read_text().splitlines()]
+        assert events[-1]['reason'] == disposition
+        assert not any(event.get('disposition') == 'cannot_continue' for event in events)
     head2 = lineage.read()[0]
     assert head2['claim'] is None and head2['checkpoint']['session'] == RESUMED_SESSION
     assert head2['checkpoint']['board_tip'] == driver2['board_tip']
-    assert (tmp_path / '.runtime/user/save/fixture.sav').read_text() == 'j\nq\nq\n'
+    assert (tmp_path / '.runtime/user/save/fixture.sav').read_text() == 'j\nq\nk\nq\n'
     assess_closeout(tmp_path, run2, RESUMED_SESSION)
 
 

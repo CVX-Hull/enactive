@@ -348,12 +348,16 @@ degraded on opening), `stall-detected` (three consecutive identical tool errors 
 `computer_input` calls leaving the capture unchanged), `pre-cut-watermark`,
 `context-capacity` and the stop notice. `pre-cut-watermark` fires once per segment
 before a cut triggers, at 80% of `high_mark` or of the image peak, when `items` is empty
-or no plan update has followed twelve successful decisions. A request that crosses a
+or no plan update has followed twelve successful decisions. It asks the actor to
+update the plan and continue normal play through the routine cut.
+`context-capacity` is the sole capacity-based handoff signal. A request that crosses a
 threshold directly cuts without a stale warning. Cuts, handoffs and clean Resume fold
 the latest plan into the opening briefing.
 
-**Lifecycle floor.** `player_handoff` and `player_finish` carry `summary` (up to 1,200
-bytes, blank allowed) and `intent` and no item edits. The host writes `summary` into
+**Lifecycle floor.** `player_handoff` and `player_finish` carry `summary` of continuing
+game state and open work (up to 1,200 bytes, blank allowed), `intent` and no item edits.
+Mechanical closeout, end-of-stream and delivery status belong in the finish `report`
+and operation records. The host writes `summary` into
 `situation` as a `handoff` or `finish` commit, so prose continuity survives even with
 empty `items`. The finish `report` stays operator-facing. The host persists the pending
 commit and forwards only `{summary, intent, ?cites}` to MCP. It commits on the exact
@@ -622,20 +626,23 @@ handoff successor and a new admission's first actor, with no provider call:
 - **System prompt and tool table.** The system prompt is the frozen context plus the
   MCP server instructions, and holds no per-actor identity. Every actor of a package
   gets the same system prompt and the same tool table, so they are byte-identical
-  across actors. An actor's own session and
-  actor IDs (audit data granting no authority) are in the first user message.
+  across actors. The first user message contains the session and actor IDs
+  as audit data and a custody notice for every actor, including successors.
+  Each actor opens with zero pending uncertain operations. The notice scopes
+  uncertain-input barriers and `computer_result` collection to the actor's own
+  current-session calls. Carried working state, delivered knowledge and operational
+  notes are fallible game context and cannot impose an input fence.
 - **Verified Resume closure.** After [locked launch verification](../operations/campaign-run.md#clean-stop-resume),
   the driver adds one note to the new admission's first actor prompt before
-  hashing the actor inputs. The note distinguishes independently verified
-  native exit zero without a forced signal from explicit operator attestation
-  of save-to-title persistence. Both modes report the verified userdir
-  fingerprint match. The note scopes predecessor-only shutdown tasks and
+  hashing the actor inputs. The note reports verified normal native exit zero
+  without a forced signal and the verified save-manifest fingerprint match.
+  The note scopes predecessor-only shutdown tasks and
   unknown quit-delivery blockers on the carried plan to the closed
   admission. It forbids replay of prior input and directs the actor to observe
-  the current screen, reassess actionable survival goals, and update the plan
+  the current screen, reassess active goals, and update the plan
   with `update_plan`. The package prompt stays byte-identical and
   the plan carries over byte for byte. Later actors in the same admission
-  receive their own handoff context and plan. Current-session delivery and
+  receive the general custody notice and the carried plan. Current-session delivery and
   stop rules apply throughout the admission.
 - **Session affinity.** The host gives its provider serializer one session identifier
   per mechanical session, a digest of the session ID that every actor of the session
@@ -709,13 +716,16 @@ need not close merely because a product player stops.
 
 The host reserves `player_finish` beside the frozen MCP table and rejects an MCP
 tool with that name. The closed arguments require `disposition`, `report`,
-`source_ids`, `control_id`, `intent`, `summary` and `board`. They allow optional `cites` under the
+`source_ids`, `control_id`, `intent` and `summary`. They allow optional `cites` under the
 [common player tool rules](player-ports.md#player-knowledge-and-executable-proposals).
 The report is at most 8,192 characters. `source_ids` contains up to 16 unique
 references of 1 to 128 characters each. Disposition is `task_complete`,
 `cannot_continue` or `external_stop_complete`. The external disposition sets
 `control_id` to the directly received command's ID. Other dispositions require
-null. The report and references remain fallible claims.
+null. The report and references remain fallible claims. A finite custodian forcibly
+closes an owned game left open at `player_finish` without saving, whatever the
+disposition. The tool directs the actor to attempt ordinary save and quit while
+input custody is usable, unless blocked.
 
 The host validates and atomically persists the actor-final plan before accepting
 finish, and refuses while a handoff is unresolved. Only direct validated tool

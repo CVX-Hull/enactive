@@ -13,6 +13,8 @@ from harness.computer.channel import NATIVE_EOF_REASON
 from harness.watch_terminal import DRIVER_SCHEMA, RECEIPT_SCHEMA, WATCH_TERMINAL_SCHEMA
 from tests.test_lineage_head import CLAIM, CLOSEOUT, SESSION, config
 from tools import campaign_resume as resume, lineage_head
+from tools.campaign_player import _actor_prompt
+from tools.player_working_state import empty_working_state, serialize_working_state
 
 
 def put(path: Path, value: dict) -> None:
@@ -292,6 +294,28 @@ def test_terminal_quit_input_lost_to_normal_exit_advances_and_resumes(tmp_path, 
     assert head['claim'] is None and head['checkpoint']['session'] == SESSION
     binding = resume.prepare_resume(run, root=tmp_path)
     assert binding['parent_checkpoint_sha256'] == head['checkpoint_sha256']
+
+    successor = run.with_name('resumed')
+    successor.mkdir()
+    mission = b'Continue the survey.\n'
+    situation = f'Quit confirmation delivery unknown, operation {QUIT_TAIL["operation"]}.'
+    board = serialize_working_state(dict(empty_working_state(), situation=situation))
+    (successor / 'prompt.txt').write_bytes(mission)
+    (successor / 'working-state.json').write_bytes(board)
+    profile = dict(session='a1' * 16, lineage=binding)
+    opening = _actor_prompt(successor, profile, 1)
+    handoff = _actor_prompt(successor, profile, 2)
+    for prompt in (opening, handoff):
+        assert prompt.encode().startswith(mission)
+        assert 'zero pending uncertain operations' in prompt
+    assert 'Verified clean Resume.' in opening
+    assert 'normal native exit zero without a forced signal' in opening
+    assert 'save-manifest fingerprint matches' in opening
+    assert 'apply only to that closed session. Never replay prior input.' in opening
+    assert 'Observe the live screen, reassess active goals, and update the plan with update_plan.' in opening
+    assert 'Verified clean Resume.' not in handoff
+    assert (successor / 'prompt.txt').read_bytes() == mission
+    assert (successor / 'working-state.json').read_bytes() == board
 
 
 @pytest.mark.parametrize('driver_changes, receipt_changes', [

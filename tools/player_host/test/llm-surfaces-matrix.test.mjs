@@ -29,6 +29,14 @@ test('offline --dump exposes the production wire phase and overlay matrix', {tim
   const rows = JSON.parse(stdout);
   assert.equal(rows.length,5);
   const [plain,openingStop,steadyStop,cutUpdate,cutStop] = rows.map(row => row.requests);
+  const description = name => plain[0].tools.find(tool => tool.function.name === name).function.description;
+  for (const name of ['player_handoff','player_finish']) {
+    assert.match(description(name),/summary for continuing game state and open work/);
+  }
+  assert.match(description('player_handoff'),/Delivery status lives in operation records/);
+  assert.match(description('player_finish'),/closeout and delivery status in player_finish\.report/);
+  assert.match(description('player_finish'),
+    /player_finish.*game open.*forces cleanup without saving.*whatever the disposition.*input custody is usable.*ordinary save and quit/s);
   const players = requests => requests.filter(row => row.purpose === 'player');
   const afterCut = row => has(row,/^BEGIN CONTEXT CUT/m);
   for (const {case:name,requests} of rows) {
