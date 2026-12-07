@@ -267,6 +267,15 @@ def cited_facts(body):
                               for f in part['facts'] if isinstance(f, str)))
 
 
+def delivery_row(value):
+    row = fields(value, ('id', 'kind', 'title', 'lead', 'index', 'state_key'))
+    if 'kind' in row and row['kind'] not in ('article', 'fact'):
+        del row['kind']
+    if 'fact_ids' in value:
+        add_ids(row, 'fact_ids', value.get('fact_ids'))
+    return row
+
+
 def entry(value, kind, catalog, runs, facts=None):
     """Resolve a fact's cited frames or those of the facts in an article's body."""
     names = ('id', 'revision', 'title', 'subject', 'text', 'lead')
@@ -382,8 +391,7 @@ def projection(catalog, info, connection, actor, request_id, after, limit, entry
                         rows = briefing_rows(delivered, f.get('article_ids'), name)
                     else:
                         rows = rows if isinstance(rows, list) else []
-                    item[name] = [fields(v, ('id', 'title', 'lead', 'index', 'state_key')) for v in rows[:20]
-                                  if isinstance(v, dict)]
+                    item[name] = [delivery_row(v) for v in rows[:20] if isinstance(v, dict)]
                     item[name + '_omitted'] = len(rows)-len(item[name])
             except (ValueError, IndexError):
                 item['delivery_text_unavailable'] = True

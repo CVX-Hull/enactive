@@ -149,6 +149,23 @@ test('briefing orients the player to automatic delivery and all on-demand tools,
   }
 });
 
+test('briefing rows say which id is a fact_id: fact rows by kind, article rows by a bounded fact_ids list', () => {
+  const value = knowledge();
+  const extra = ['fact-c', 'fact-d', 'fact-e'];
+  value.facts.push(...extra.map(id => fact(id, {cited_by_articles:['article-a']})));
+  value.articles[0].body.push({text:'More claims.', facts:['fact-a', ...extra]});
+  validateKnowledge(value);
+  const data = payloadOf(openingBriefing(value));
+  const rows = [...data.leads, ...data.index, ...data.world_situation.rows];
+  const byId = id => rows.find(row => row.id === id);
+  assert.equal(byId('fact-alone').kind, 'fact');
+  assert.equal(byId('fact-alone').fact_ids, undefined);
+  assert.equal(byId('article-a').kind, 'article');
+  assert.deepEqual(byId('article-a').fact_ids, ['fact-a', 'fact-c', 'fact-d']);
+  assert.deepEqual(byId('article-b').fact_ids, ['fact-b']);
+  assert.ok(data.capabilities.includes('fact_ids'));
+});
+
 test('coverage, tag, link and verified one-to-one fact restatement churn yield zero substantive delivery', () => {
   const previous = knowledge(), next = knowledge('v3');
   next.coverage.last_step++;

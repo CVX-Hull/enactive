@@ -301,7 +301,9 @@ export function boardEvidence(knowledge, sources = new Set()) {
       const readings = keys.get(input.id);
       if (readings.size <= 8) return {...input, stamp:{readings:stampReadings(readings)}};
     }
-    fail('working-state-reference-unearned');
+    const error = new WorkingStateError('working-state-reference-unearned');
+    error.ref = {kind:input.kind, id:input.id};
+    throw error;
   }
   return {evaluate, pin};
 }

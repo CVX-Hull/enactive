@@ -533,8 +533,18 @@ function Omissions({value}) {
 }
 
 export function BriefingText({delivery}) {
-  return html`${(delivery.leads || []).map(v => html`<p class="wrapany">${delivery.outcome === 'undelivered' ? 'Attempted lead' : 'Delivered lead'}: ${v.title || v.id}${v.lead ? `: ${v.lead}` : ''}</p>`)}
-    ${(delivery.index || []).map(v => html`<p class="wrapany">${delivery.outcome === 'undelivered' ? 'Attempted index' : 'Delivered index'}: ${v.title || v.id}${v.index ? `: ${v.index}` : ''}</p>`)}`;
+  const meta = v => {
+    const parts = [];
+    if (v.kind) parts.push(v.kind);
+    if (v.fact_ids?.length) {
+      parts.push(`fact_ids: ${v.fact_ids.join(', ')}${v.fact_ids_omitted ? ` (+${v.fact_ids_omitted} omitted)` : ''}`);
+    } else if (v.fact_ids_omitted) {
+      parts.push(`${v.fact_ids_omitted} fact_ids omitted`);
+    }
+    return parts.length ? ` (${parts.join(' · ')})` : '';
+  };
+  return html`${(delivery.leads || []).map(v => html`<p class="wrapany">${delivery.outcome === 'undelivered' ? 'Attempted lead' : 'Delivered lead'}: ${v.title || v.id}${meta(v)}${v.lead ? `: ${v.lead}` : ''}</p>`)}
+    ${(delivery.index || []).map(v => html`<p class="wrapany">${delivery.outcome === 'undelivered' ? 'Attempted index' : 'Delivered index'}: ${v.title || v.id}${meta(v)}${v.index ? `: ${v.index}` : ''}</p>`)}`;
 }
 
 function SourceAnchors({anchors, clocks, depiction}) {

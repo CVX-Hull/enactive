@@ -518,6 +518,7 @@ request ID; hints and finish claims remain actor-wide. An unknown actor/request 
 
 - `events` allowlist `knowledge-delivery` and
   `knowledge-undelivered` fields, selected article/fact/index IDs, delivery leads/index
+  rows (including row `kind` and bounded article `fact_ids`)
   and original trace line (with `outcome: "undelivered"` rows labelled as attempted
   rather than delivered in the page). An update event also has `outcome`, `previous_version`,
   its coverage marker, `removed_ids` and the `added`, `updated` and `removed` rows of

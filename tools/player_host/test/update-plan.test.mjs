@@ -405,6 +405,20 @@ test('update_plan refusals provide bounded diagnostics from argument and transit
   }
 });
 
+test('an unearned-ref refusal names the attempted ref and the adopted knowledge version', async t => {
+  for (const [version, knowledge] of [[null, emptyKnowledge()], ['v2', delivery('v2', [])]]) {
+    const {payloads} = await replay(t, [
+      reply(null, [['update_plan', args([active({refs:[{kind:'state_key', id:'hidden', track:'value'}]})])],
+        ['update_plan', args([active({id:'p99'})])]], true, undefined, 'unearned'),
+      reply(null, [finish]),
+    ], {knowledge});
+    const refusal = index => JSON.parse(resultText(payloads[1].messages.find(row => row.tool_call_id === `unearned-${index}`)));
+    assert.deepEqual(refusal(0), {error:'working-state-reference-unearned', diagnostic:'unearned-ref',
+      ref:{kind:'state_key', id:'hidden'}, adopted_knowledge_version:version});
+    assert.deepEqual(Object.keys(refusal(1)), ['error', 'diagnostic']);
+  }
+});
+
 test('a failed plan commit takes precedence over the paired input barrier', async t => {
   const {calls, events, result} = await replay(t, [reply(null, [update(), input], true, undefined, 'failed')],
     {persistCommit() { throw new Error('Disk write failed'); }});

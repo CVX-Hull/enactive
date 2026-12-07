@@ -276,7 +276,7 @@ omissions within each counting domain.
 | System, tools and mission objective | Stable prefix. The mission text stays outside retrieval ranking. |
 | Memory Map | Allow 1,200 characters for envelope, map and overflow routing. Count game-wide and world-bound topics separately, and distinguish unlisted articles, standalone facts and filed facts. A citation alone does not list a fact. |
 | Working state | Reserve 4,000 characters for the situation, the active and parked items with their recheck cues and per-ref premise status, and `recent_closed`. Preserve item IDs and the revision in the bounded view. |
-| World Situation | Protect at least 800 characters with a 6,000-character target. Prefer exact plan pins, exception flags and current world readings ahead of mechanics. Use ID-only rows and explicit overflow when prose cannot fit. |
+| World Situation | Protect at least 800 characters with a 6,500-character target. Prefer exact plan pins, exception flags and current world readings ahead of mechanics. Use ID-only rows and explicit overflow when prose cannot fit. |
 | Tactical Working Set | Fill remaining space with leads and standalone index rows. Under pressure use deterministic `bm25_1hop` with current plan refs, stopword-filtered item text and cues, recent validated intents and current read IDs. Clip row text to 240 characters and deduplicate overflow IDs. |
 | Append-only tail deltas | Coalesce substantive changes and suppress empty updates. At a cut, give corrections first use of flexible space while preserving protected tiers. |
 
@@ -325,7 +325,9 @@ or a replacement ref recertifies it after review. A commit returns the normalize
 with per-ref premise status in the tool result. A rejected call leaves the state
 unchanged and returns `{error, diagnostic}` with a bounded non-secret code (such as
 `situation-too-long`, `too-many-active`, `missing-recheck-when`, `text-too-long`,
-`unknown-id`, `unearned-ref`, or `state-too-large`). Telemetry records only `intent` as the arguments.
+`unknown-id`, `unearned-ref`, or `state-too-large`); an `unearned-ref` refusal also
+includes the attempted `ref` (`{kind, id}`) and the host's `adopted_knowledge_version`
+(`string | null`). Telemetry records only `intent` as the arguments.
 
 **Whole-response gate.** Before dispatching any call, the host inspects the whole
 assistant response. When it contains `update_plan` with `computer_input`,

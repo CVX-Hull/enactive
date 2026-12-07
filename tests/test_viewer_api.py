@@ -2881,12 +2881,14 @@ def test_v4_feed_joins_post_cut_briefing_by_actor_and_keeps_delivery_ids(tmp_pat
              outcome='delivered', receiving_player_request_id='request-1')
     run.host[actor].append(run.event(actor, 'context-cut', start, outcome='cut', request_id='request-2',
         uncovered_turns=2, briefing_tokens=320, source_ids_count=4))
-    world_lead = dict(id='world-lead', title='Route', lead='Use the marked trail.')
-    article_pin = dict(id='pinned-lead')
-    world_fact = dict(id='world-fact', title='Water', index='The barrel is full.', state_key='water-state')
-    fact_pin = dict(id='pinned-fact', state_key='gear-state')
-    filed_fact = dict(id='filed-fact', index='The trail crosses a bridge.')
-    tactical_lead, tactical_fact = dict(id='lead-2'), dict(id='fact-2')
+    world_lead = dict(id='world-lead', kind='article', title='Route', lead='Use the marked trail.',
+                      fact_ids=['fact-1', 'fact-2'])
+    article_pin = dict(id='pinned-lead', kind='article')
+    world_fact = dict(id='world-fact', kind='fact', title='Water', index='The barrel is full.', state_key='water-state')
+    fact_pin = dict(id='pinned-fact', kind='fact', state_key='gear-state')
+    filed_fact = dict(id='filed-fact', kind='fact', index='The trail crosses a bridge.')
+    tactical_lead = dict(id='lead-2', kind='article', fact_ids=[f'f-{i}' for i in range(105)], extra='ignored')
+    tactical_fact = dict(id='fact-2', kind='bogus')
     delivery(actor, 'briefing', 'v1', dict(leads=[tactical_lead], index=[tactical_fact],
                  world_situation=dict(rows=[world_lead, article_pin, world_fact, fact_pin, filed_fact], unlisted=0, read_ids=[])),
              outcome='delivered', receiving_player_request_id='request-2',
@@ -2918,8 +2920,12 @@ def test_v4_feed_joins_post_cut_briefing_by_actor_and_keeps_delivery_ids(tmp_pat
     events = client.get(f'/api/view/run/{SESSION}/knowledge', params=dict(actor=actor)).json()['events']
     briefings = {event['version']: event for event in events if event['kind'] == 'briefing'}
     assert (briefings['v0']['leads'], briefings['v0']['index']) == ([dict(id='lead')], [dict(id='fact')])
-    assert briefings['v1']['leads'] == [world_lead, article_pin, tactical_lead]
-    assert briefings['v1']['index'] == [world_fact, fact_pin, filed_fact, tactical_fact]
+    assert briefings['v1']['leads'] == [
+        dict(world_lead, fact_ids_omitted=0),
+        article_pin,
+        dict(id='lead-2', kind='article', fact_ids=[f'f-{i}' for i in range(100)], fact_ids_omitted=5),
+    ]
+    assert briefings['v1']['index'] == [world_fact, fact_pin, filed_fact, dict(id='fact-2')]
     request = cut['briefing']['request_id']
     assert request == 'request-2'
     focused = client.get(f'/api/view/run/{SESSION}/knowledge', params=dict(actor=cut['actor'], request=request))
