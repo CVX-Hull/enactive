@@ -139,6 +139,8 @@ test('Memory links articles, facts, live citations and the host Usage & Claims r
   await S.visible(page, '[data-reader-request]');
   await S.until(page, () => document.querySelector('.knowledge-reader')?.innerText.includes('briefing · delivered'));
   assert.match(await text('#kb-usage'), /Recorded knowledge and public reports.*briefing · delivered/);
+  assert.match(await text('#kb-usage'), /Delivered lead: Finding water \(article · fact_ids: fact-water\): The stream is east of the trail\./);
+  assert.match(await text('#kb-usage'), /Delivered index: Stream location \(fact\): The stream is east of the trail\./);
 });
 
 test('Curator renders runner, session and gate records and reports the observed Sleep tax and spend', async () => {

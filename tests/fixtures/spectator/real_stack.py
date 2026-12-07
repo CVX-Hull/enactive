@@ -227,9 +227,16 @@ class LiveRun:
         latest = directory / 'curator-runner' / 'delivered' / 'v2.json'
         latest.parent.mkdir(parents=True)
         atomic_sidecar(latest, dict(opening, version='v2'))
+        briefing_payload = dict(
+            leads=[dict(id='article-water', kind='article', title='Finding water',
+                        lead='The stream is east of the trail.', fact_ids=['fact-water'])],
+            index=[dict(id='fact-water', kind='fact', title='Stream location',
+                        index='The stream is east of the trail.', state_key='water-location')],
+        )
         self.emit('knowledge-delivery', delivered_knowledge_schema=DELIVERED_KNOWLEDGE,
                   kind='briefing', outcome='delivered', version='v1', receiving_player_request_id='request-1',
-                  article_ids=['article-water'], fact_ids=['fact-water'])
+                  article_ids=['article-water'], fact_ids=['fact-water'],
+                  text=f'BEGIN BRIEFING\n{json.dumps(briefing_payload)}\nEND BRIEFING')
         self.advance(2)
         # The player replaces its plan with `update_plan`: the reached goal closes as done, the water goal becomes
         # active on the delivered fact, and the ridge is parked behind an observable recheck condition.

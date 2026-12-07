@@ -256,8 +256,11 @@ def briefing_world_rows(data):
 
 def briefing_rows(data, article_ids, name):
     articles = set(i for i in article_ids if isinstance(i, str)) if isinstance(article_ids, list) else set()
-    world = [row for row in briefing_world_rows(data)
-             if ('lead' in row or (isinstance(row.get('id'), str) and row['id'] in articles)) == (name == 'leads')]
+    def is_article(row):
+        if row.get('kind') in ('article', 'fact'):
+            return row['kind'] == 'article'
+        return 'lead' in row or (isinstance(row.get('id'), str) and row['id'] in articles)
+    world = [row for row in briefing_world_rows(data) if is_article(row) == (name == 'leads')]
     rows = data.get(name)
     return world + [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else world
 
