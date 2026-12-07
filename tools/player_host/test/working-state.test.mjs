@@ -68,11 +68,18 @@ test('lifecycle summary replacement at the state cap is deterministic and fails 
     try { full = build(doubled); } catch (error) { assert.equal(error.reason, 'working-state-capacity'); break; }
   }
   assert.ok(Buffer.byteLength(serializeWorkingState(full)) > 16_384 - 1_200, 'the fullest plan leaves no room for a full summary');
+  const fullBytes = Buffer.byteLength(serializeWorkingState(full));
+  const emptySitBytes = Buffer.byteLength(serializeWorkingState(prepareLifecycleWorkingState(full, '')));
+  const exactFitLen = 16_384 - emptySitBytes;
+  assert.ok(exactFitLen > 0 && exactFitLen < 1_200, `exact fit ${exactFitLen} B lies inside the 1,200 B summary cap (base ${fullBytes} B)`);
   const summary = 'S'.repeat(1200);
   const roomyBefore = serializeWorkingState(roomy), fullBefore = serializeWorkingState(full);
   const replaced = prepareLifecycleWorkingState(roomy, summary);
   assert.equal(replaced.situation, summary);
   assert.equal(replaced.revision, roomy.revision + 1);
+  const exactFit = prepareLifecycleWorkingState(full, 'S'.repeat(exactFitLen));
+  assert.equal(Buffer.byteLength(serializeWorkingState(exactFit)), 16_384);
+  assert.throws(() => prepareLifecycleWorkingState(full, 'S'.repeat(exactFitLen + 1)), {reason:'working-state-capacity'});
   for (let attempt = 0; attempt < 2; attempt += 1) {
     assert.throws(() => prepareLifecycleWorkingState(full, summary), {reason:'working-state-capacity'});
   }

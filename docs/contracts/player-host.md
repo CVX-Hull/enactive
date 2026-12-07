@@ -359,7 +359,9 @@ game state and open work (up to 1,200 bytes, blank allowed), `intent` and no ite
 Mechanical closeout, end-of-stream and delivery status belong in the finish `report`
 and operation records. The host writes `summary` into
 `situation` as a `handoff` or `finish` commit, so prose continuity survives even with
-empty `items`. The finish `report` stays operator-facing. The host persists the pending
+empty `items`; if a `summary` within 1,200 bytes would push the combined canonical state
+over the 16,384-byte cap, the host refuses locally with `working-state-capacity` without
+mutating state so the actor can retry with a shorter `summary`. The finish `report` stays operator-facing. The host persists the pending
 commit and forwards only `{summary, intent, ?cites}` to MCP. It commits on the exact
 matching successful seal from the direct result or `computer_result`. A definite refusal
 discards the pending commit, and an uncertain transport keeps it bound to the original
@@ -399,6 +401,15 @@ UTF-8 JSON over `statement_kind`, `text`, `subject`, `when`, `state_key`, `ancho
 pin survives ordinary value changes while a qualifying reading remains. Contested
 or unverified support is uncertain; missing, corrected or withdrawn support with
 no qualifying reading is stale.
+
+A `fact_id` pin is eligible when the fact exists in the host's adopted publication or
+resolves via its replacement chain to a current fact there (no prior `player_knowledge_read`
+is required). A `state_key` pin is eligible when the key has readings in the host's adopted
+publication, with `track:"value"` accepting at most eight current readings. Because
+application-served `player_knowledge_read` and `player_knowledge_query` answer from the
+driver's latest adopted version while `update_plan` validates against the host's adopted
+publication, an ID seen in a query/read can be refused until the host adopts that version
+(or remains unavailable if the host declined it for `context-capacity`).
 
 A new `source_id` pin must be earned through a successful ordinary source or
 computer result or a verified continuation. Classify carried source pins in
