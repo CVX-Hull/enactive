@@ -13,6 +13,7 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 import hashlib
 import json
+import os
 from pathlib import Path
 import sqlite3
 import sys
@@ -403,7 +404,8 @@ class Sleep:
         try:
             binding, base = read_binding(self.lineage, self.session)
         except ValueError as exc:
-            return dict(summary, disposition='rejected', reason=cas_reason(exc), ended_wall=time.time())
+            rejected = dict(summary, disposition='rejected', reason=cas_reason(exc), ended_wall=time.time())
+            return self._record_summary(segment, rejected)
         summary.update(sleep_id=uuid4().hex, notes_base=base.notes_sha256, notes_cursor_before=base.cursor)
         summary['provenance'].update(manifest_sha256=binding.manifest_sha256, claim_id=binding.claim_id,
                                      parent_checkpoint_sha256=binding.parent_checkpoint_sha256,
@@ -418,7 +420,26 @@ class Sleep:
             print(f'sleep: {exc}', file=sys.stderr)
             disposition, reason = 'failed', 'sleep_consolidation_failed'
         self._finish(binding, segment, attempt, disposition, reason)
-        return self._summary(summary, disposition, reason)
+        return self._record_summary(segment, self._summary(summary, disposition, reason))
+
+    def _record_summary(self, segment, summary):
+        directory = self.state.directory / 'segments'
+        created = not directory.exists()
+        directory.mkdir(exist_ok=True)
+        if created:
+            parent_fd = os.open(self.state.directory, os.O_RDONLY)
+            try:
+                os.fsync(parent_fd)
+            finally:
+                os.close(parent_fd)
+        try:
+            boundary.atomic_sidecar(directory / f'{segment.segment_id}.json', summary, durable=True)
+        except FileExistsError:
+            # A reclaimed segment retains its original receipt and each subsequent outcome.
+            receipt_id = summary['sleep_id'] if 'sleep_id' in summary else uuid4().hex
+            boundary.atomic_sidecar(directory / f'{segment.segment_id}-{receipt_id}.json',
+                                    summary, durable=True)
+        return summary
 
     def _summary(self, summary, disposition, reason):
         state = self.state.read()
@@ -443,10 +464,10 @@ class Sleep:
         if candidate is _MODEL_PROPOSAL:
             if self.broker_url is None or self.settings is None:
                 return 'abstained', 'no_model_configured', None
-            if not segment.wake_complete or segment.wake_tokens <= 0:
+            if segment.wake_tokens <= 0:
                 return 'abstained', 'wake_usage_unusable_or_zero', None
             if not transitions and not any(item.grounded for item in observations.values()):
-                return 'abstained', 'noisy_or_unresolved_evidence', None
+                return 'abstained', 'no_grounded_wake_evidence', None
             attempt, candidate, supplied, failure = self._model(segment, binding, seed, observations, transitions,
                                                                 summary)
             if failure is not None:
@@ -549,7 +570,7 @@ class Sleep:
         return attempt, candidate, supplied, 'sleep_model_failed' if candidate is None else None
 
     def _finish(self, binding, segment, attempt, disposition, reason):
-        """Settle the owned lease once. Broker refusal consumes its range."""
+        """Settle the owned lease once. Policy refusal consumes its range."""
         with self.state.locked(binding.claim_id) as db:
             owned = db.execute("SELECT 1 FROM segments WHERE id=? AND lease_id=? AND status='open'",
                                (segment.segment_id, segment.lease_id)).fetchone()

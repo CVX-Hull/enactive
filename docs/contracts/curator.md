@@ -22,7 +22,7 @@ Terms are in the [glossary](../glossary.md).
 | [`curator-runner-status/3`](#live-runner-status) | Live runner `status.json` | Live runner |
 | `container-manifest/1` | [Session](#session-close-out) and [draft](#drafts) manifests | Session runner |
 | [`operational-notes/2`](#operational-notes-operational-notes2) | `.runtime/lineages/<key>/operational-notes/<sha256>.json` | Sleep consolidation (`tools/curator_host/sleep.py`) |
-| [`sleep-consolidation/2`](#sleep-consolidation-sleep-consolidation2) | `sleep-summary.json` | Sleep consolidation (`tools/curator_host/sleep.py`) |
+| [`sleep-consolidation/2`](#sleep-consolidation-sleep-consolidation2) | `sleep-summary.json` and immutable segment receipts | Sleep consolidation (`tools/curator_host/sleep.py`) |
 
 ## Who decides what
 
@@ -674,8 +674,10 @@ separate from fallible actor intents, errors and reports. If the actor's `frozen
 pins a Notes digest, the worker requires the matching Notes file to filter private
 prose. Typed input contributes its length. Publishing an `OBSERVED_VERIFIED` record
 or pruning one requires verified mechanical evidence from the cited operation.
-Actor interpretations use `AGENT_HYPOTHESIS`. Retained frames alone leave Sleep
-abstained. Packing spreads bounded observations (`MAX_PROMPT_OBSERVATIONS = 32`) across
+Actor interpretations use `AGENT_HYPOTHESIS`. Sleep abstains with
+`no_grounded_wake_evidence` before a call when the segment has only retained
+frames. A model response with `evidence_resolved: false` abstains with
+`noisy_or_unresolved_evidence`. Packing spreads bounded observations (`MAX_PROMPT_OBSERVATIONS = 32`) across
 the full segment span, prioritizing transitions and alternating distinct mechanical and
 fallible observations. At least one observation and a completion allowance must fit the
 remaining RSI budget. The completion floor is the UTF-8 byte length of a compact delta
@@ -698,19 +700,35 @@ The `sleep-state.sqlite3` WAL database commits the segment cursor, closed actor-
 byte range, claim lease and token ledger transactionally. Expired claims can reopen
 the same range. An undispatched
 reservation releases its tokens. If dispatch may have spent tokens, the ledger retains
-the reservation until usage is known. Completed or broker-refused ranges stay consumed.
-Rolling counters survive pruning of completed segment and attempt history. The cumulative allowance for attempts, retries and rejections is
-`floor((W - 1) / 20)` for `W` foreground Wake tokens. If the provider exceeds its
-reservation, Sleep records the reported usage and rejects the proposal.
+the reservation when usage is unknown. Completed ranges and ranges with broker
+policy refusals stay consumed. Broker gateway failures release their ranges for retry
+within the remaining RSI budget. The Curator host applies its bounded HTTP retry
+policy to broker `502`, `503` and `504` responses. Exhausted gateway retries count as
+provider failures. Broker `4xx` responses use the policy refusal path.
+
+Rolling counters survive pruning of completed segment and attempt history.
+The cumulative allowance for attempts, retries and rejections is
+`floor((W - 1) / 20)` for positive foreground Wake tokens `W`. Unknown Wake usage
+contributes zero to this lower bound and marks `wake_usage_complete` false as a
+diagnostic. Verified pre-dispatch refusals contribute a known zero. Sleep abstains
+with `wake_usage_unusable_or_zero` when the lower bound is zero. If the provider
+exceeds its reservation, Sleep records the reported usage and rejects the proposal.
 
 Each consolidation atomically replaces `sleep-summary.json` in the lineage's session
-Sleep directory by default. `--out` selects a directory or a JSON file. The receipt
-records `wake_segment`, `disposition`, `reason`, `provenance` (the manifest, claim,
+Sleep directory by default. `--out` selects a directory or a JSON file for this
+latest summary. The first receipt for each segment is immutable at
+`sleep/<session>/segments/<segment_id>.json` under the lineage directory. Later
+receipts for a retried segment use `<segment_id>-<sleep_id>.json` alongside it. A retry rejected before binding uses
+a fresh receipt ID for the suffix.
+The receipt records `wake_segment`, `disposition`, `reason`, `provenance` (the manifest, claim,
 parent checkpoint, Notes base and frozen input pin), cumulative `tokens`, and the
 deterministic `gate` result when evaluated. `notes_sha256` identifies a published Notes
 revision when the attempt changes the head. `spend_usd` reports a canonical USD amount
 when available, or null for a model call whose charge is unknown. The broker maintains
-the authoritative spend settlement. A broker refusal or revocation consumes the segment.
+the authoritative spend settlement. A broker refusal with
+`X-Enactive-Broker-Dispatched: 0` settles Sleep usage at zero tokens and `$0`.
+When dispatch is possible and usage is unavailable, Sleep retains the token
+reservation and marks `sleep_usage_complete` false.
 The `input_diagnostics` object records available and supplied observation and transition
 counts, the supplied operation sequence range, request byte count and completion limit.
 

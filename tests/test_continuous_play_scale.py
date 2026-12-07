@@ -511,7 +511,8 @@ def test_pause_revokes_the_sleep_lane_like_every_other_and_sleep_reports_the_ref
     assert sleep_model.call(url, body, request_id='sleep-live').failure is None
     broker.revoke_all()  # Pause: every capability, the sleep lane included, is revoked at once
     refused = sleep_model.call(url, body, request_id='sleep-after-pause')
-    assert refused.failure == 'sleep_broker_refused:broker-revoked' and refused.status == 402 and refused.tokens is None
+    assert (refused.failure, refused.status, refused.tokens, refused.spend_usd) == (
+        'sleep_broker_refused:broker-revoked', 402, 0, '0')
     assert len(upstream.seen) == 1  # the refusal never reached the provider and was not retried
     assert [row['lane'] for row in broker.stand_in_ledger.status()['holds']] == ['sleep']
     broker.shutdown()
@@ -751,7 +752,7 @@ def test_rolling_sleep_claims_sixty_four_disjoint_closed_segments_below_settled_
                 grounded, candidate=dict(notes=seed, prunes=[], evidence_resolved=True)
             )['disposition'] == 'published'
         else:
-            assert worker.consolidate(segment)['reason'] == 'noisy_or_unresolved_evidence'
+            assert worker.consolidate(segment)['reason'] == 'no_grounded_wake_evidence'
     ranges = [segment.op_seq_range for segment in segments]
     closed = OPERATIONS if read_page(big.directory, OPERATIONS - 1, 0).sealed else OPERATIONS - 1
     # Strictly below settled_through while the custodian runs; through its last operation once the store is sealed.

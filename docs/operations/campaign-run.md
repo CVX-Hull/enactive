@@ -484,8 +484,12 @@ with `--forecast-largest USD` standing in for the largest run before any complet
 recorded run in the study has incomplete receipt accounting (`spend_complete: false` or
 `unreported_attempts > 0`, where `provider_usd` is preserved as a lower bound) or
 `unaccounted` accounting (no receipt spend where an actor may have incurred charges; see the
-[run ledger contract](../contracts/run-ledger.md#tracked-run-ledger-and-metrics-snapshot)), it
-withholds admission (`headroom_usd: null`, `admit: false`).
+[run ledger contract](../contracts/run-ledger.md#tracked-run-ledger-and-metrics-snapshot)), strict
+`totals` withholds admission (`headroom_usd: null`, `admit: false`). Passing
+`--spend-ledger PATH` (with optional `--finish-reserve`, `--min-finish-reserve`, and
+`--min-remaining-seconds`) preserves `accounting_complete: false` while computing bounded
+conservative headroom against the read-only `spend-authorization/3` ledger
+([conservative continuation](../contracts/run-ledger.md#conservative-continuation)).
 This tracked study record is separate from the runtime spend authority.
 
 Never reopen the selected package, delete markers to retry, replay uncertain input
