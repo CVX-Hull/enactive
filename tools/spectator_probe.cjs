@@ -1,54 +1,118 @@
 #!/usr/bin/env node
 // Read-only live spectator observer: drive the gateway page in sandboxed Chrome, record what a human sees.
-// It never clicks Pause or any other control. Its only non-GET request is one intentional `POST /api/status`,
-// which the gateway must refuse with HTTP 403. Always writes <out>/probe.json, even on failure.
+// It never clicks Pause or any other control, and aborts any unexpected non-GET/HEAD request before transmission.
+// Its only permitted non-GET request is one intentional `POST /api/status` (redirect: 'manual'), which the gateway
+// must refuse with HTTP 403. Writes <out>/probe.json after valid CLI arguments, even on observation failure.
 //   node tools/spectator_probe.cjs --url http://127.0.0.1:PORT/ --out DIR [--session HEX32] [--sibling-session HEX32]
 //        [--claim-id HEX32] [--manifest-sha256 HEX64] [--source-commit HEX40]
 const fs = require('node:fs');
 const path = require('node:path');
+const {pathToFileURL} = require('node:url');
 const S = require('../tests/fixtures/spectator/support.cjs');
 
 const PROBE_SCHEMA = 'spectator-probe/1';
+const FETCH_TIMEOUT_MS = 10000;
+const RETAINED_RESPONSES = 100;
+const SESSION_RE = /^[0-9a-f]{32}$/;
 
 const FLAGS = {
-  url: null, out: null, session: /^[0-9a-f]{32}$/, 'sibling-session': /^[0-9a-f]{32}$/,
-  'claim-id': /^[0-9a-f]{32}$/, 'manifest-sha256': /^[0-9a-f]{64}$/, 'source-commit': /^[0-9a-f]{40}$/,
+  url: null, out: null, session: SESSION_RE, 'sibling-session': SESSION_RE,
+  'claim-id': SESSION_RE, 'manifest-sha256': /^[0-9a-f]{64}$/, 'source-commit': /^[0-9a-f]{40}$/,
 };
 
 function parse(argv) {
   const args = {};
   for (let i = 0; i < argv.length; i += 2) {
-    const name = argv[i]?.replace(/^--/, '');
-    if (!(name in FLAGS) || !argv[i].startsWith('--') || argv[i + 1] === undefined) throw new Error(`Unknown or incomplete argument: ${argv[i]}`);
-    if (FLAGS[name] && !FLAGS[name].test(argv[i + 1])) throw new Error(`--${name} has the wrong form`);
-    args[name] = argv[i + 1];
+    const flag = argv[i];
+    const value = argv[i + 1];
+    const name = flag?.replace(/^--/, '');
+    if (!flag?.startsWith('--') || !(name in FLAGS) || value === undefined || value === '' || value.startsWith('--')) {
+      throw new Error(`Unknown or incomplete argument: ${flag}`);
+    }
+    if (FLAGS[name] && !FLAGS[name].test(value)) throw new Error(`--${name} has the wrong form`);
+    args[name] = value;
   }
   if (!args.url || !args.out) throw new Error('--url and --out are required');
   const {protocol, hostname} = new URL(args.url);
-  if (protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(hostname)) throw new Error('--url must be a loopback http URL');
+  if (protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(hostname)) {
+    throw new Error('--url must be a loopback http URL');
+  }
   return args;
 }
 
-const getJson = (page, route) => page.evaluate(async r => {
-  const response = await fetch(r, {cache: 'no-store'});
+const loadContracts = () => import(pathToFileURL(path.join(__dirname, '..', 'web', 'app', 'contracts.js')).href);
+
+const getJson = (page, route) => page.evaluate(async (r, timeoutMs) => {
+  const response = await fetch(r, {cache: 'no-store', signal: AbortSignal.timeout(timeoutMs)});
   let body = null;
   try { body = await response.json(); } catch { /* non-JSON body is recorded as null */ }
   return {status: response.status, body};
-}, route);
+}, route, FETCH_TIMEOUT_MS);
 
 const drawnPixels = page => page.evaluate(() => {
   const canvas = document.getElementById('feed');
-  if (!canvas || canvas.hidden || !canvas.width || !canvas.height) return {verified: false, width: canvas?.width ?? 0, height: canvas?.height ?? 0};
+  if (!canvas || canvas.hidden || !canvas.width || !canvas.height) {
+    return {verified: false, width: canvas?.width ?? 0, height: canvas?.height ?? 0};
+  }
   const {data} = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
   const seen = new Set();
-  for (let i = 0; i < data.length && seen.size < 64; i += 4 * 7) seen.add((data[i] << 16) | (data[i + 1] << 8) | data[i + 2]);
+  for (let i = 0; i < data.length && seen.size < 64; i += 4 * 7) {
+    seen.add((data[i] << 16) | (data[i + 1] << 8) | data[i + 2]);
+  }
   return {verified: seen.size > 1, width: canvas.width, height: canvas.height, distinct_colors_sampled: seen.size};
 });
 
 const options = page => page.$$eval('#runpick option', os => os.map(o => ({
-  value: o.value, label: o.textContent.trim(), optgroup: o.parentElement.tagName === 'OPTGROUP' ? o.parentElement.label : null, selected: o.selected})));
+  value: o.value, label: o.textContent.trim(),
+  optgroup: o.parentElement.tagName === 'OPTGROUP' ? o.parentElement.label : null, selected: o.selected,
+})));
 
-async function observe(page, args, record) {
+async function inspectRenderedSleep(page) {
+  await S.visible(page, '#cur-sleep');
+  await page.evaluate(() => {
+    const details = document.getElementById('cur-sleep');
+    if (details && details.tagName === 'DETAILS' && !details.open) details.open = true;
+  });
+  await S.until(page, () => document.querySelector('#cur-sleep-receipt, #cur-sleep-none'));
+  return page.evaluate(() => {
+    const receipt = document.getElementById('cur-sleep-receipt');
+    const none = document.getElementById('cur-sleep-none');
+    const tax = document.getElementById('cur-sleep-tax');
+    const spend = document.getElementById('cur-sleep-spend');
+    const segment = document.getElementById('cur-sleep-segment');
+    return {
+      open: Boolean(document.getElementById('cur-sleep')?.open),
+      mode: receipt ? 'receipt' : (none ? 'none' : 'missing'),
+      none_text: none ? none.innerText.replace(/\s+/g, ' ').trim() : null,
+      segment_text: segment ? segment.innerText.replace(/\s+/g, ' ').trim() : null,
+      tax_text: tax ? tax.innerText.replace(/\s+/g, ' ').trim() : null,
+      spend_text: spend ? spend.innerText.replace(/\s+/g, ' ').trim() : null,
+      spend_title: spend ? (spend.getAttribute('title') ?? null) : null,
+    };
+  });
+}
+
+function sleepMatchesRendered(apiSleep, rendered) {
+  if (!apiSleep || !rendered || !rendered.open) return false;
+  if (apiSleep.source_status !== 'available') {
+    if (rendered.mode !== 'none' || !rendered.none_text) return false;
+    if (apiSleep.source_status === 'not_configured' || apiSleep.source_status === 'other_run') {
+      return rendered.none_text.includes('No summary for this run is attached');
+    }
+    return rendered.none_text.startsWith('Summary ');
+  }
+  if (rendered.mode !== 'receipt' || !rendered.segment_text) return false;
+  const expectedTitle = apiSleep.spend_usd == null ? '' : String(apiSleep.spend_usd);
+  if (rendered.spend_title !== expectedTitle) return false;
+  if (apiSleep.tokens) {
+    if (!rendered.tax_text) return false;
+    const budgetText = apiSleep.tokens.rsi_tax_within_budget ? 'within budget' : 'over budget';
+    if (!rendered.tax_text.includes(budgetText)) return false;
+  }
+  return true;
+}
+
+async function observe(page, args, record, contracts) {
   await S.until(page, () => document.querySelector('#connection[data-state="ok"]'));
   await S.visible(page, '#feed');
   await S.until(page, () => {
@@ -63,38 +127,69 @@ async function observe(page, args, record) {
   record.feed.drawn_pixels_verified = Boolean(record.feed.pixels?.verified) && record.feed.width > 0 && record.feed.height > 0 && record.feed.box_height > 0;
   record.connection_ok = true;
   record.runpick = await options(page);
+  record.runpick_selected = record.runpick.find(o => o.selected)?.value ?? null;
   await page.screenshot({path: path.join(args.out, 'watch.png')});
 
   const status = await getJson(page, '/api/status');
   record.status = {http: status.status, session: status.body?.session ?? null, schema: status.body?.schema ?? null};
-  const session = args.session || status.body?.session;
-  record.session_matched = args.session ? status.body?.session === args.session : null;
+  const session = args.session || (SESSION_RE.test(status.body?.session || '') ? status.body.session : null);
+  record.resolved_session = session;
+  record.session_matched = args.session ? status.body?.session === args.session : Boolean(session);
+
   const runs = await getJson(page, '/api/view/runs');
   record.runs_http = runs.status;
-  const prefix = `/api/view/run/${session}`;
+  record.runs_schema = runs.body?.schema ?? null;
+
   const reads = {};
-  for (const name of ['summary', 'working-state', 'working-state/events', 'curator']) {
-    const {status: http, body} = await getJson(page, `${prefix}/${name}`);
-    reads[name] = {http, schema: body?.schema ?? null};
-    if (name === 'curator') {
-      const sleep = body?.sleep_consolidation ?? null;
-      record.curator = {
-        intermediate_commits_without_bytes: body?.intermediate_commits_without_bytes ?? null,
-        sleep_consolidation: sleep && {sleep_id: sleep.sleep_id ?? null, source_status: sleep.source_status ?? null,
-          spend_usd: sleep.spend_usd ?? null, tokens: sleep.tokens ?? null, wake_segment: sleep.wake_segment ?? null},
-      };
+  let apiSleep = null;
+  if (session) {
+    const prefix = `/api/view/run/${session}`;
+    for (const name of ['summary', 'working-state', 'working-state/events', 'curator']) {
+      const {status: http, body} = await getJson(page, `${prefix}/${name}`);
+      reads[name] = {http, schema: body?.schema ?? null};
+      if (name === 'working-state') {
+        record.working_state = {
+          available: body?.available ?? null,
+          intermediate_commits_without_bytes: body?.intermediate_commits_without_bytes ?? null,
+        };
+      }
+      if (name === 'curator') {
+        apiSleep = body?.sleep_consolidation ?? null;
+        record.curator = {
+          sleep_consolidation: apiSleep && {
+            sleep_id: apiSleep.sleep_id ?? null,
+            source_status: apiSleep.source_status ?? null,
+            spend_usd: apiSleep.spend_usd ?? null,
+            tokens: apiSleep.tokens ?? null,
+            wake_segment: apiSleep.wake_segment ?? null,
+          },
+          rendered_sleep: null,
+          rendered_sleep_matches_api: false,
+        };
+      }
     }
   }
   record.reads = reads;
 
-  // The one intentional mutation-shaped request: the gateway must refuse it.
+  // The one intentional mutation-shaped request: the gateway must refuse it with HTTP 403 without redirect.
   page.allowProbePostStatus = true;
   try {
-    record.post_status_http = (await page.evaluate(async () => (await fetch('/api/status', {method: 'POST', body: '{}'})).status));
+    record.post_status_http = await page.evaluate(async timeoutMs => {
+      const response = await fetch('/api/status', {
+        method: 'POST', body: '{}', redirect: 'manual', signal: AbortSignal.timeout(timeoutMs),
+      });
+      return response.status;
+    }, FETCH_TIMEOUT_MS);
   } finally { page.allowProbePostStatus = false; }
 
-  await S.go(page, '#curator', '#cur-sleep, #curator-empty, #cur-runner');
+  await S.go(page, '#curator', '#cur-sleep');
+  const renderedSleep = await inspectRenderedSleep(page);
+  if (record.curator) {
+    record.curator.rendered_sleep = renderedSleep;
+    record.curator.rendered_sleep_matches_api = sleepMatchesRendered(apiSleep, renderedSleep);
+  }
   await page.screenshot({path: path.join(args.out, 'curator.png'), fullPage: true});
+
   await S.go(page, '#diagnostics', '#app');
   await new Promise(r => setTimeout(r, 400));
   await page.screenshot({path: path.join(args.out, 'diagnostics.png'), fullPage: true});
@@ -102,50 +197,129 @@ async function observe(page, args, record) {
   if (args['sibling-session']) {
     const sibling = args['sibling-session'];
     await S.pickSession(page, sibling);
-    const {body} = await getJson(page, `/api/view/run/${sibling}/curator`);
-    record.sibling = {session: sibling, sleep_source_status: body?.sleep_consolidation?.source_status ?? null};
-    await S.pickSession(page, session);
+    const {status: sibHttp, body: sibBody} = await getJson(page, `/api/view/run/${sibling}/curator`);
+    const sibSleep = sibBody?.sleep_consolidation ?? null;
+    await S.go(page, '#curator', '#cur-sleep');
+    const sibRendered = await inspectRenderedSleep(page);
+    record.sibling = {
+      session: sibling,
+      http: sibHttp,
+      schema: sibBody?.schema ?? null,
+      sleep_source_status: sibSleep?.source_status ?? null,
+      rendered_sleep: sibRendered,
+      rendered_sleep_matches_api: sleepMatchesRendered(sibSleep, sibRendered),
+    };
+    if (session) await S.pickSession(page, session);
   }
   await S.go(page, '#watch', '#feed');
   record.final_hash = await page.evaluate(() => location.hash);
+  record.contracts_expected = {status: contracts.COMPUTER_STATUS, view: contracts.SPECTATOR_VIEW};
+}
+
+async function installReadOnlyGuard(page, origin) {
+  await page.setRequestInterception(true);
+  page.on('request', request => {
+    const target = new URL(request.url());
+    const method = request.method();
+    if (target.origin !== origin) {
+      page.problems.push(`external request: ${request.url()}`);
+      return void request.abort('blockedbyclient').catch(() => {});
+    }
+    const isSafeRead = method === 'GET' || method === 'HEAD';
+    const isAllowedProbe = method === 'POST' && target.pathname === '/api/status' && page.allowProbePostStatus === true;
+    if (!isSafeRead && !isAllowedProbe) {
+      page.problems.push(`blocked mutation: ${method} ${target.pathname}`);
+      if (page.diagnostics.blocked_mutations.length < 500) {
+        page.diagnostics.blocked_mutations.push({method, pathname: target.pathname});
+      }
+      return void request.abort('blockedbyclient').catch(() => {});
+    }
+    return void request.continue().catch(() => {});
+  });
+}
+
+function openReadOnlyPage(browser, url, diagnosticsOut = null) {
+  return S.open(browser, url, {strictConsole: true, diagnosticsOut, beforeNavigate: installReadOnlyGuard});
 }
 
 async function main() {
   const args = parse(process.argv.slice(2));
+  const contracts = await loadContracts();
   fs.mkdirSync(args.out, {recursive: true});
-  const record = {schema: PROBE_SCHEMA, captured_started_at: new Date().toISOString(), captured_ended_at: null,
+  const record = {
+    schema: PROBE_SCHEMA, captured_started_at: new Date().toISOString(), captured_ended_at: null,
     url: args.url, session: args.session ?? null, claim_id: args['claim-id'] ?? null,
-    manifest_sha256: args['manifest-sha256'] ?? null, source_commit: args['source-commit'] ?? null, ok: false, error: null};
+    manifest_sha256: args['manifest-sha256'] ?? null, source_commit: args['source-commit'] ?? null,
+    ok: false, error: null,
+  };
+  const diagBox = {};
   let browser, page;
   try {
     browser = await S.launch();
-    page = await S.open(browser, args.url);
-    await observe(page, args, record);
+    page = await openReadOnlyPage(browser, args.url, diagBox);
+    await observe(page, args, record, contracts);
   } catch (error) {
     record.error = String(error.message || error).slice(0, 2000);
   } finally {
-    const d = page?.diagnostics;
-    const unexpected = (d?.responses ?? []).filter(r => r.status >= 400);
-    record.console_errors = d?.console_errors ?? [];
-    record.page_errors = d?.page_errors ?? [];
-    record.request_failed = d?.request_failed ?? [];
-    record.allowed_probe_403 = d?.allowed_probe_403 ?? null;
-    record.unexpected_http_errors = (page?.problems ?? []).filter(p => p.startsWith('http '));
-    record.http_errors_seen = unexpected.length;
-    record.response_count = d?.responses.length ?? 0;
-    record.responses = (d?.responses ?? []).slice(0, 100);
-    record.problems = page?.problems ?? [];
-    record.ok = !record.error && record.problems.length === 0 && record.post_status_http === 403
-      && record.feed?.drawn_pixels_verified === true && record.session_matched !== false
-      && (!args['sibling-session'] || record.sibling?.sleep_source_status === 'other_run');
-    record.captured_ended_at = new Date().toISOString();
-    fs.writeFileSync(path.join(args.out, 'probe.json'), JSON.stringify(record, null, 2) + '\n');
-    await page?.close().catch(() => {});
-    await browser?.close().catch(() => {});
+    try {
+      await page?.close().catch(() => {});
+    } finally {
+      await browser?.close().catch(() => {});
+    }
   }
+  const d = page?.diagnostics ?? diagBox.diagnostics;
+  const problems = page?.problems ?? diagBox.problems ?? [];
+  const allResponses = d?.responses ?? [];
+  const retained = allResponses.slice(0, RETAINED_RESPONSES);
+  const responseTotal = d?.response_total ?? allResponses.length;
+  record.console_errors = d?.console_errors ?? [];
+  record.page_errors = d?.page_errors ?? [];
+  record.request_failed = d?.request_failed ?? [];
+  record.blocked_mutations = d?.blocked_mutations ?? [];
+  record.allowed_probe_403 = d?.allowed_probe_403 ?? null;
+  record.unexpected_http_errors = problems.filter(p => p.startsWith('http '));
+  record.http_errors_seen = allResponses.filter(r => r.status >= 400).length;
+  record.response_total = responseTotal;
+  record.response_count = responseTotal;
+  record.responses_retained = retained.length;
+  record.responses_truncated = Math.max(0, responseTotal - retained.length);
+  record.responses = retained;
+  record.problems = problems;
+
+  const requiredReads = ['summary', 'working-state', 'working-state/events', 'curator'];
+  const readsOk = requiredReads.every(name =>
+    record.reads?.[name]?.http === 200 && record.reads?.[name]?.schema === contracts.SPECTATOR_VIEW);
+  const statusOk = record.status?.http === 200 && record.status?.schema === contracts.COMPUTER_STATUS
+    && Boolean(record.resolved_session);
+  const runsOk = record.runs_http === 200 && record.runs_schema === contracts.SPECTATOR_VIEW;
+  const pickerOk = Boolean(record.resolved_session) && record.runpick_selected === record.resolved_session;
+  const workingStateOk = record.working_state?.intermediate_commits_without_bytes === 0;
+  const sleepOk = record.curator?.rendered_sleep_matches_api === true;
+  const siblingOk = !args['sibling-session'] || (
+    record.sibling?.http === 200
+    && record.sibling?.schema === contracts.SPECTATOR_VIEW
+    && record.sibling?.sleep_source_status === 'other_run'
+    && record.sibling?.rendered_sleep_matches_api === true
+  );
+  record.ok = !record.error
+    && record.problems.length === 0
+    && record.blocked_mutations.length === 0
+    && record.post_status_http === 403
+    && record.allowed_probe_403 !== null
+    && record.feed?.drawn_pixels_verified === true
+    && statusOk
+    && record.session_matched === true
+    && pickerOk
+    && runsOk
+    && readsOk
+    && workingStateOk
+    && sleepOk
+    && siblingOk;
+  record.captured_ended_at = new Date().toISOString();
+  fs.writeFileSync(path.join(args.out, 'probe.json'), JSON.stringify(record, null, 2) + '\n');
   console.log(JSON.stringify({ok: record.ok, out: path.join(args.out, 'probe.json')}));
   process.exitCode = record.ok ? 0 : 1;
 }
 
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 2; });
-module.exports = {PROBE_SCHEMA};
+module.exports = {PROBE_SCHEMA, parse, sleepMatchesRendered, openReadOnlyPage};

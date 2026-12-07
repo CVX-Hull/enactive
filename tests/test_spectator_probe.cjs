@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const S = require('./fixtures/spectator/support.cjs');
-const {PROBE_SCHEMA} = require('../tools/spectator_probe.cjs');
+const {PROBE_SCHEMA, openReadOnlyPage} = require('../tools/spectator_probe.cjs');
 
 let fx, out;
 before(async () => {
@@ -27,17 +27,28 @@ test('the probe observes the live run read-only and records a passing probe.json
   assert.equal(probe.schema, PROBE_SCHEMA);
   assert.equal(probe.ok, true);
   assert.equal(probe.session, fx.sessions.live);
+  assert.equal(probe.resolved_session, fx.sessions.live);
   assert.equal(probe.claim_id, claim);
   assert.equal(probe.manifest_sha256, sha);
   assert.equal(probe.source_commit, commit);
   assert.equal(probe.post_status_http, 403);
+  assert.deepEqual(probe.allowed_probe_403, {method: 'POST', pathname: '/api/status', status: 403});
   assert.equal(probe.feed.drawn_pixels_verified, true);
   assert.equal(probe.session_matched, true);
-  assert.equal(probe.sibling.sleep_source_status, 'other_run');
+  assert.equal(probe.runpick_selected, fx.sessions.live);
+  assert.equal(probe.working_state.intermediate_commits_without_bytes, 0);
   assert.equal(probe.curator.sleep_consolidation.source_status, 'available');
-  assert.deepEqual([probe.console_errors, probe.page_errors, probe.request_failed, probe.problems, probe.unexpected_http_errors],
-    [[], [], [], [], []]);
-  assert.ok(probe.response_count > 0);
+  assert.equal(probe.curator.rendered_sleep.open, true);
+  assert.equal(probe.curator.rendered_sleep_matches_api, true);
+  assert.equal(probe.sibling.sleep_source_status, 'other_run');
+  assert.equal(probe.sibling.rendered_sleep_matches_api, true);
+  assert.deepEqual(
+    [probe.console_errors, probe.page_errors, probe.request_failed, probe.blocked_mutations, probe.problems, probe.unexpected_http_errors],
+    [[], [], [], [], [], []],
+  );
+  assert.ok(probe.response_total > 0);
+  assert.equal(probe.response_count, probe.response_total);
+  assert.equal(probe.responses_retained + probe.responses_truncated, probe.response_total);
   assert.ok(probe.runpick.some(o => o.value === fx.sessions.live && o.selected));
   for (const shot of ['watch.png', 'curator.png', 'diagnostics.png']) assert.ok(fs.statSync(path.join(out, shot)).size > 0, shot);
 });
@@ -52,4 +63,34 @@ test('the probe fails honestly and still writes probe.json when the session does
     assert.equal(probe.ok, false);
     assert.equal(probe.session_matched, false);
   } finally { fs.rmSync(dir, {recursive: true, force: true}); }
+});
+
+test('the probe rejects flag-shaped argument values before writing files', () => {
+  const run = spawnSync(process.execPath, [path.join(__dirname, '..', 'tools', 'spectator_probe.cjs'),
+    '--url', fx.url, '--out', '--session'], {encoding: 'utf8', timeout: 30000});
+  assert.equal(run.status, 2);
+  assert.match(run.stderr, /incomplete argument/i);
+});
+
+test('readOnlyGuard aborts unexpected same-origin mutations before transmission', async () => {
+  const browser = await S.launch();
+  const diagBox = {};
+  try {
+    const page = await openReadOnlyPage(browser, fx.url, diagBox);
+    try {
+      const outcome = await page.evaluate(async () => {
+        try {
+          await fetch('/api/pause', {method: 'POST', body: JSON.stringify({reason: 'other'})});
+          return 'sent';
+        } catch (err) {
+          return String(err.name || err.message);
+        }
+      });
+      assert.notEqual(outcome, 'sent');
+      assert.ok(diagBox.diagnostics.blocked_mutations.some(m => m.method === 'POST' && m.pathname === '/api/pause'));
+      assert.ok(diagBox.problems.some(p => p.includes('blocked mutation: POST /api/pause')));
+      const state = await fx.state();
+      assert.equal(state.paused, false);
+    } finally { await page.close().catch(() => {}); }
+  } finally { await browser.close().catch(() => {}); }
 });

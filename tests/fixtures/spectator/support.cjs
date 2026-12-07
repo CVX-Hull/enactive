@@ -63,31 +63,48 @@ async function launch(options = {}) {
 }
 
 /** Track browser failures and production requests, allowing only deliberately induced viewer outages. */
-async function open(browser, url, {width = 1440, height = 900, scheme = 'light', mobile = false, expect503 = false} = {}) {
+async function open(browser, url, {width = 1440, height = 900, scheme = 'light', mobile = false, expect503 = false,
+  strictConsole = false, diagnosticsOut = null, beforeNavigate = null} = {}) {
   const page = await browser.newPage();
+  const origin = new URL(url).origin;
+  const problems = [];
+  // Bounded structured record beside `problems`, for the read-only spectator observer.
+  const KEEP = 500;
+  const diagnostics = {console_errors: [], page_errors: [], request_failed: [], blocked_mutations: [],
+    responses: [], response_total: 0, responses_truncated: 0, allowed_probe_403: null};
+  if (diagnosticsOut) {
+    diagnosticsOut.diagnostics = diagnostics;
+    diagnosticsOut.problems = problems;
+  }
   try {
     await page.setViewport({width, height, deviceScaleFactor: 1, isMobile: mobile, hasTouch: mobile});
     await page.emulateMediaFeatures([{name: 'prefers-color-scheme', value: scheme}]);
     await page.evaluateOnNewDocument(() => document.addEventListener('securitypolicyviolation',
       e => console.error(`CSP violation: ${e.violatedDirective} ${e.blockedURI}`)));
-    const origin = new URL(url).origin;
-    page.problems = [];
-    // Bounded structured record beside `problems`, for the read-only spectator observer.
-    const KEEP = 500;
-    page.diagnostics = {console_errors: [], page_errors: [], request_failed: [], responses: [], allowed_probe_403: null};
+    page.problems = problems;
+    page.diagnostics = diagnostics;
     page.allowProbePostStatus = false;
     const keep = (list, item) => { if (list.length < KEEP) list.push(item); };
     page.expect503 = expect503;
-    page.on('request', request => {
+    if (beforeNavigate) await beforeNavigate(page, origin);
+    else page.on('request', request => {
       const target = new URL(request.url());
       if (target.origin !== origin) page.problems.push(`external request: ${request.url()}`);
     });
     // The response listener independently checks HTTP statuses.
     page.on('console', m => {
-      if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) {
-        page.problems.push(`console: ${m.text()}`);
-        keep(page.diagnostics.console_errors, m.text());
+      if (m.type() !== 'error') return;
+      const text = m.text();
+      if (strictConsole) {
+        const locUrl = m.location()?.url || '';
+        const expectedProbe403 = page.allowProbePostStatus && /Failed to load resource:.*403/.test(text)
+          && locUrl === `${origin}/api/status`;
+        if (expectedProbe403) return;
+      } else if (/Failed to load resource/.test(text)) {
+        return;
       }
+      page.problems.push(`console: ${text}`);
+      keep(page.diagnostics.console_errors, text);
     });
     page.on('pageerror', e => { page.problems.push(`pageerror: ${e.message}`); keep(page.diagnostics.page_errors, e.message); });
     page.on('requestfailed', r => {
@@ -98,7 +115,9 @@ async function open(browser, url, {width = 1440, height = 900, scheme = 'light',
       const {pathname} = new URL(response.url());
       const status = response.status();
       const method = response.request().method();
-      keep(page.diagnostics.responses, {method, pathname, status});
+      page.diagnostics.response_total += 1;
+      if (page.diagnostics.responses.length < KEEP) page.diagnostics.responses.push({method, pathname, status});
+      else page.diagnostics.responses_truncated += 1;
       // Only the one flagged intentional `POST /api/status` probe may answer 403.
       if (status === 403 && method === 'POST' && pathname === '/api/status' && page.allowProbePostStatus) {
         page.diagnostics.allowed_probe_403 = {method, pathname, status};
@@ -112,7 +131,7 @@ async function open(browser, url, {width = 1440, height = 900, scheme = 'light',
     await page.goto(url, {waitUntil: 'load'});
     return page;
   } catch (error) {
-    await page.close();
+    await page.close().catch(() => {});
     throw error;
   }
 }
