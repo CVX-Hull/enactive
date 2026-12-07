@@ -809,6 +809,66 @@
       },
       "visibility": "private"
     },
+    "continuous-play-validation-1170-bd781801-campaign": {
+      "availability": "present",
+      "bytes": 6689687,
+      "cited_by": [
+        "docs/acceptance/2026-12-07-continuous-play-live-validation-bd781801-1170.md"
+      ],
+      "files": 300,
+      "manifest_sha256": "73049dea3be2e963b5847fc81c474de8380f796420e2467cdbb355db16fd91ff",
+      "note": "#1170 Stage 2 campaign bundle on clean bd781801 (lineage-head/3, curator-knowledge/7 v0..v23, revoked auth-1170, Sleep segments, dev-run/4, run-metrics/2, evaluations, trace-projection/4 check, live spectator-probe/1 + briefing-parity captures, final Stroud save)",
+      "sources": {
+        "auth-1170": ".runtime/spend-authorizations/auth-1170@bd781801",
+        "knowledge": ".runtime/knowledge/continuous-play-validation-1170@bd781801",
+        "lineage": ".runtime/lineages/e4e994403a60315a6dacc35120068650@bd781801",
+        "spectator-probes": ".runtime/spectator-probes@bd781801",
+        "staging": ".runtime/staging-1170@bd781801"
+      },
+      "visibility": "private"
+    },
+    "continuous-play-validation-1170-bd781801-s01": {
+      "availability": "present",
+      "bytes": 18953116,
+      "cited_by": [
+        "docs/acceptance/2026-12-07-continuous-play-live-validation-bd781801-1170.md"
+      ],
+      "files": 260,
+      "manifest_sha256": "eb8c21e2702c8e32e03c0881f4ca97ae9b0da60f3acc06ccac6739a3016caa8e",
+      "note": "#1170 Stage 2 Session 1 (29888a50, orderly_stop, Alex Vale / Stroud) on clean bd781801",
+      "sources": {
+        ".": ".runtime/computer-sessions/continuous-play-validation-1170-s01@bd781801"
+      },
+      "visibility": "private"
+    },
+    "continuous-play-validation-1170-bd781801-s02": {
+      "availability": "present",
+      "bytes": 8870605,
+      "cited_by": [
+        "docs/acceptance/2026-12-07-continuous-play-live-validation-bd781801-1170.md"
+      ],
+      "files": 140,
+      "manifest_sha256": "ad5641b4b29e9fea138986af737f41f07cf0925f3aa26ca088d09a60c372f860",
+      "note": "#1170 Stage 2 Session 2 (a0b969f9, completed Clean Resume, v13->v19) on clean bd781801",
+      "sources": {
+        ".": ".runtime/computer-sessions/continuous-play-validation-1170-s02@bd781801"
+      },
+      "visibility": "private"
+    },
+    "continuous-play-validation-1170-bd781801-s03": {
+      "availability": "present",
+      "bytes": 7465620,
+      "cited_by": [
+        "docs/acceptance/2026-12-07-continuous-play-live-validation-bd781801-1170.md"
+      ],
+      "files": 124,
+      "manifest_sha256": "4e6b97ed637d2e140a5b8252783a8a89f2d9c24d338994b7200e8f50a3a4f463",
+      "note": "#1170 Stage 2 Contingency Session 3 (82be4ac6, orderly_stop Clean Resume, v19->v23) on clean bd781801",
+      "sources": {
+        ".": ".runtime/computer-sessions/continuous-play-validation-1170-s03@bd781801"
+      },
+      "visibility": "private"
+    },
     "curated-memory-adoption-463": {
       "availability": "present",
       "bytes": 441043,
