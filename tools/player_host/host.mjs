@@ -1538,7 +1538,7 @@ export async function runHost(options) {
         }
       }});
     tools.push({name:'update_plan', label:'update_plan',
-      description:'Replace your fallible working plan. Situation is limited to 1,200 UTF-8 bytes. Keep existing IDs, omit IDs for new items, and explicitly close completed or dropped goals. Parked items need an observable recheck condition. Use reaffirm_refs to acknowledge changed evidence after reviewing it. Call before dependent input, handoff, or finish.',
+      description:'Replace your fallible working plan (situation <=1,200 UTF-8 B). Keep existing IDs, omit IDs for new items, close completed/dropped goals. Parked items need observable recheck_when. Optional refs pin adopted fact_id, state_key, or source_id premises. Use reaffirm_refs after reviewing changed evidence. Call before dependent input, handoff, or finish.',
       parameters:Type.Unsafe(workingStateSchema('update_plan_arguments')),
       prepareArguments(args) {
         if (fatal) throw new HostError(fatal);
