@@ -7,7 +7,7 @@ file and its WAL). Nothing here writes.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 import re
 import sqlite3
@@ -114,7 +114,11 @@ class Catalog:
         found: dict[str, Path] = {}
         candidates = [self.live_run] if self.live_run is not None else []
         for directory in self.runs_dirs:
-            candidates.extend(sorted(p for p in directory.iterdir() if p.is_dir())) if directory.is_dir() else None
+            try:
+                if directory.is_dir():
+                    candidates.extend(sorted(p for p in directory.iterdir() if p.is_dir()))
+            except OSError:
+                continue
         for candidate in candidates:
             for package in (candidate, candidate / 'run'):
                 if not (package / 'manifest.json').is_file():
@@ -127,20 +131,43 @@ class Catalog:
                     found.setdefault(session, package)
         return found
 
+    @staticmethod
+    def _package_for_session(directory: Path, session: str) -> Path | None:
+        """Return the exact package directory (`directory` or `directory / 'run'`) whose manifest names `session`."""
+        for package in (directory, directory / 'run'):
+            try:
+                if not (package / 'manifest.json').is_file():
+                    continue
+                if read_manifest(package).get('session') == session:
+                    return package
+            except (OSError, EvaluationError):
+                continue
+        return None
+
     def run_dir_for(self, session: str, meta: dict) -> Path | None:
         recorded = meta.get('run_dir')
-        if isinstance(recorded, str) and Path(recorded).is_dir():
-            return Path(recorded)
+        if isinstance(recorded, str):
+            matched = self._package_for_session(Path(recorded), session)
+            if matched is not None:
+                return matched
         with self._lock:
-            if session not in self._dirs:
-                self._dirs = self._directories()
+            cached_dir = self._dirs.get(session)
+            if cached_dir is not None and self._package_for_session(cached_dir, session) == cached_dir:
+                return cached_dir
+            self._dirs = self._directories()
             return self._dirs.get(session)
 
     def _load(self, path: Path) -> RunInfo | str | None:
         state = stamp(path)
         cached = self._cache.get(path)
         if cached is not None and cached[0] == state:
-            return cached[1]
+            item = cached[1]
+            if isinstance(item, RunInfo):
+                run_dir = self.run_dir_for(item.session, item.meta)
+                if run_dir != item.run_dir:
+                    item = replace(item, run_dir=run_dir)
+                    self._cache[path] = (state, item)
+            return item
         try:
             connection = open_readonly(path)
         except (EvaluationError, sqlite3.Error, OSError):
