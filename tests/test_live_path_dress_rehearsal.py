@@ -302,6 +302,7 @@ class Player:
 
     PLAN = dict(intent='Record the survey plan before handing off', situation='Moved once in the fixture window.',
                 items=[dict(text='Survey the fixture window', status='active')])
+    FACT = dict(kind='fact_id', id='fact-1')
 
     def __init__(self):
         self.holding = {session: threading.Event() for session in (SESSION, RESUMED_SESSION)}
@@ -331,7 +332,7 @@ class Player:
                 observe,
                 [('update_plan', dict(intent='Update the resumed plan',
                     situation='Rechecked the resumed window.', items=[dict(id='p1', text='Review the saved fixture',
-                                                                            status='active')]))],
+                                                                            status='active', refs=[self.FACT])]))],
                 self.key('k', 'Move once in the resumed window'),
                 [('player_handoff', {'summary': 'Moved once in the resumed window. Review the saved fixture.',
                                      'intent': 'Hand off the resumed survey'})],
@@ -343,13 +344,27 @@ class Player:
             self.holding[session].set()
             assert self.release[session].wait(45), f'{session} spectator checks did not release the player'
             return self.key('q', 'Save and quit')
-        assert turn == 2
-        quit_result = json.loads(message_text([message for message in body['messages'] if message['role'] == 'tool'][-1]))
-        assert quit_result['status'] == 'unknown'
+        result = json.loads(message_text([message for message in body['messages'] if message['role'] == 'tool'][-1]))
+        if turn == 2:
+            assert result['status'] == 'unknown'
+            return [('computer_result', dict(operation_id=result['operation_id'],
+                                             intent='Collect the original Quit delivery evidence'))]
+        if turn == 3:
+            assert result['kind'] == 'input' and result['status'] == 'unknown'
+            items = ([dict(id='p1', text='Review the saved fixture', status='active', refs=[self.FACT])]
+                     if session == RESUMED_SESSION else [dict(self.PLAN['items'][0], id='p1')])
+            return [('update_plan', dict(intent='Record the result of checking the Quit delivery',
+                                         situation='Quit delivery remains unknown. Do not replay it.', items=items))]
+        assert turn == 4
+        plan = result['working_state']
+        if session == RESUMED_SESSION:
+            assert plan['items'][0]['refs'] == [dict(self.FACT, premise='ok')]
         summary = 'Surveyed the fixture window.'
         if session == SESSION:
             # Reproduce a predecessor that mistakenly carried closeout prose as game state.
-            summary = f'Native Quit confirmation delivery unknown, operation {quit_result["operation_id"]}; no replay.'
+            collected = [json.loads(message_text(message)) for message in body['messages']
+                         if message['role'] == 'tool'][-2]
+            summary = f'Native Quit confirmation delivery unknown, operation {collected["operation_id"]}; no replay.'
         return [('player_finish', {'summary': summary,
                                    'intent': 'Finish after the fixture saved and quit', 'disposition': 'task_complete',
                                    'report': 'Saved and quit.', 'source_ids': [], 'control_id': None})]
@@ -436,6 +451,23 @@ def spectate(url: str, profile_dir: Path) -> dict:
     return json.loads(done.stdout.strip().splitlines()[-1])
 
 
+def assert_spectator_probe(url, out, *, session, sibling_session=None):
+    command = [NODE, 'tools/spectator_probe.cjs', '--url', url, '--out', str(out), '--session', session]
+    if sibling_session is not None:
+        command.extend(['--sibling-session', sibling_session])
+    out.mkdir(parents=True)
+    done = subprocess.run(command, cwd=ROOT, env=dict(os.environ, PUPPETEER_TMP_DIR=str(out)),
+                          capture_output=True, text=True, timeout=45, check=False)
+    probe_path = out / 'probe.json'
+    assert probe_path.exists(), done.stdout + done.stderr
+    probe = json.loads(probe_path.read_bytes())
+    assert done.returncode == 0 and probe['ok'] is True, probe
+    assert probe['working_state']['intermediate_commits_without_bytes'] == 0
+    assert probe['curator']['rendered_sleep_matches_api'] is True
+    if sibling_session is not None:
+        assert probe['sibling']['rendered_sleep_matches_api'] is True
+
+
 def assert_closeout(run, profile, terminal, launched):
     session = profile['session']
     assert terminal['outcome'] == 'completed', terminal
@@ -511,7 +543,12 @@ def test_live_path_dress_rehearsal_end_to_end(tmp_path, monkeypatch):
                 assert sleep['source_status'] == 'available' and sleep['disposition'] == summary['disposition']
             else:
                 assert sleep['source_status'] == 'other_run'
-        seen = spectate(f'http://127.0.0.1:{port}/', profile_dir / session) if use_browser else None
+        seen = None
+        if use_browser:
+            url = f'http://127.0.0.1:{port}/'
+            assert_spectator_probe(url, tmp_path / 'spectator-probe' / session, session=session,
+                                   sibling_session=SESSION if sibling is not None else None)
+            seen = spectate(url, profile_dir / session)
         return summary, seen
 
     def supervise(run, profile, *, sibling=None):
@@ -541,7 +578,7 @@ def test_live_path_dress_rehearsal_end_to_end(tmp_path, monkeypatch):
         assert notes['schema'] == 'operational-notes/2' and notes['records'][0]['guidance'] == NOTE_GUIDANCE
         if seen1 is not None:
             assert_browser(seen1, summary1, 0, 1)
-        assert driver1['actor_count'] == 2 and driver1['board_tip']['ordinal'] == 3
+        assert driver1['actor_count'] == 2 and driver1['board_tip']['ordinal'] == 4
         quit_input = driver1['terminal_unacknowledged_input']
         assert quit_input['status'] == 'unknown' and quit_input['native_exit_zero'] is True
         predecessor_state = (run1 / 'actors/actor-2/working-state-final.json').read_bytes()
@@ -595,7 +632,7 @@ def test_live_path_dress_rehearsal_end_to_end(tmp_path, monkeypatch):
                    for part in opening_parts)
         assert [r['lane'] for r in stand_in.requests if r['lane'] != 'player'] == ['sleep', 'sleep']
         if seen2 is not None:
-            assert_browser(seen2, summary2, 3, 5)
+            assert_browser(seen2, summary2, 4, 6)
 
     actor = run2 / 'actors/actor-1'
     successor = run2 / 'actors/actor-2'
@@ -607,10 +644,13 @@ def test_live_path_dress_rehearsal_end_to_end(tmp_path, monkeypatch):
     assert frozen['files']['board-tip.json'] == file_sha256(actor / 'board-tip.json')
     assert json.loads((actor / 'board-tip.json').read_bytes()) == driver1['board_tip']
     commits = run2 / 'working-state-commits'
-    assert {p.name for p in commits.iterdir()} == {'v4.json', 'v5.json', 'v6.json'}
-    commit = json.loads((commits / 'v4.json').read_bytes())
+    assert {p.name for p in commits.iterdir()} == {'v5.json', 'v6.json', 'v7.json', 'v8.json'}
+    commit = json.loads((commits / 'v5.json').read_bytes())
     assert commit['parent_sha256'] == driver1['board_tip']['commit_sha256']
-    assert driver2['actor_count'] == 2 and driver2['board_tip']['ordinal'] == 6
+    for path in commits.glob('v*.json'):
+        state = json.loads(path.read_bytes())['state']
+        assert state['items'][0]['refs'] == [Player.FACT]
+    assert driver2['actor_count'] == 2 and driver2['board_tip']['ordinal'] == 8
     for directory, disposition in ((actor, 'handoff'), (successor, 'task_complete')):
         events = [json.loads(line) for line in (directory / 'host.jsonl').read_text().splitlines()]
         assert events[-1]['reason'] == disposition

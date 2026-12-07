@@ -11,7 +11,7 @@ supervised admission. Use the browser’s
 [Pause control](campaign-supervision.md#freeze-launch-and-inspect). The gateway
 forwards `{}` to the custodian. The supervisor records `loop`, `fault`, `spend`
 or `other` as the operator’s reason, and records `unspecified` if the reason is
-missing or unknown. Emergency Pause pre-empts final-report grace. There is no
+missing or unknown. Emergency Pause pre-empts [post-fence report grace](../contracts/player-host.md#settlement-and-handoff). There is no
 manual save window or same-lineage recovery, including from an autosave.
 [Pause contract](../contracts/computer-control.md#passive-spectator-reads-and-operator-pause).
 

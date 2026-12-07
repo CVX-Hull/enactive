@@ -94,7 +94,7 @@ context. Only a completed reply reaches the agent or its tools. The broker admit
 the next attempt against the same spend envelope and reserve.
 A prior computer stop, unconfirmed computer operation, pending handoff, accepted
 ending control, cancellation or host timeout prevents recovery. The custodian
-permanently fences native input on Pause, including during final-report grace. Actor,
+permanently fences native input on Pause, including during [post-fence report grace](#settlement-and-handoff). Actor,
 session and custody deadlines stay fixed. Missing charges remain unknown. The
 [adapter reference](../../tools/player_host/README.md) defines the eligible failures.
 The original request deadline covers pre-output classification, backoff and all
@@ -724,6 +724,13 @@ custodian closes its owned processes under its frozen policy; a user-owned game
 need not close merely because a product player stops.
 
 ## Settlement and handoff
+
+After an input fence or native exit, the driver gives the host a report window
+of two × the route's `request_timeout_seconds`. A request, tool, pending tool
+dispatch, or terminal settlement still in flight at the end of that window can
+finish within an additional `request_timeout_seconds` plus 10 seconds. During
+finish-up, the finish-up hard deadline always caps the window and any extension.
+Emergency Pause pre-empts the window immediately.
 
 The host reserves `player_finish` beside the frozen MCP table and rejects an MCP
 tool with that name. The closed arguments require `disposition`, `report`,

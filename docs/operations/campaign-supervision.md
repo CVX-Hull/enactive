@@ -85,11 +85,11 @@ key, to three lanes:
   each player host;
 - `curator`, to the curator runner, whose sandboxed host uses it;
 - `sleep`, published in `private/sleep-broker-url` for the
-  [Sleep worker](curator-hosts.md#inter-session-sleep-consolidation). When a curator is
-  configured, the supervisor binds `sleep` to the curator OpenRouter route (`/api/v1/chat/completions`);
-  without a curator, it binds `sleep` to the `player` route, so model-backed Sleep requires either
-  a configured curator or an OpenRouter player route (a direct player route admits only
-  `/chat/completions`, which the broker rejects for Sleep's `/api/v1/chat/completions` path).
+  [Sleep worker](curator-hosts.md#inter-session-sleep-consolidation). The supervisor binds
+  `sleep` to the non-Flex `player` route so Sleep uses the standard foreground timeout budget
+  rather than queueing behind Flex curator timeouts; model-backed Sleep requires a `player` route
+  that admits `/api/v1/chat/completions` (a direct route admitting only `/chat/completions` is
+  rejected by the broker for Sleep's path).
 
 Every request takes a hold from the one shared rolling `spend-authorization/3` envelope
 and settles best-effort against it: the exact provider cost when reported, otherwise a

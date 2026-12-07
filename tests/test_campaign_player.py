@@ -14,6 +14,7 @@ import pytest
 from harness.computer.protocol import ControlError
 from harness.computer.channel import NATIVE_EOF_REASON
 from harness.player.knowledge import empty
+from tools import campaign_player
 from tools.campaign_player import COVERED_PREFIX_FILE,UPDATES_FILE,HostEvents,LiveKnowledge,_actor_prompt,_pre_dispatch,finish_interruption,run_hosts
 from tools.configure_player_tools import configuration
 from tools.player_working_state import empty_working_state, serialize_working_state
@@ -50,6 +51,158 @@ def finished(tmp_path,rows):
     events=HostEvents(path)
     try:return events.finish()
     finally:events.close()
+
+
+def test_host_events_in_flight_tracks_requests_and_tools(tmp_path):
+    path = tmp_path / 'host.jsonl'
+    path.touch()
+    events = HostEvents(path)
+    request = dict(request_id='request-1', purpose='player')
+    tool = dict(request_id='request-1', tool_call_id='tool-1', tool='update_plan')
+
+    def check(expected, *rows):
+        with path.open('a') as stream:
+            for row in rows:
+                stream.write(json.dumps(row) + '\n')
+        events.read()
+        assert events.in_flight() is expected
+
+    try:
+        check(False, START)
+        check(True, dict(request, type='request-start'))
+        check(False, cost('request-1', None))
+        check(True, dict(request_id='request-2', purpose='player', type='request-start'))
+        check(True, dict(cost('request-2', '0'), stop_reason='toolUse'))
+        check(True, dict(tool, request_id='request-2', type='tool-start'))
+        check(False, dict(tool, request_id='request-2', type='tool-result'))
+        check(True, dict(type='player-finish', disposition='task_complete', control_id=None, working_state_sha256='0' * 64))
+        check(False, dict(type='settled', ok=True, reason='task_complete', requests=2, player_requests=2,
+                          spent_usd='0', board_tip=None, control_id=None))
+    finally:
+        events.close()
+
+
+def report_grace_case(tmp_path, monkeypatch, *, finish_limit=None, fence=False, idle=False, wedged=False, settle_gap=False):
+    """Run the real driver and telemetry reader with scripted child events on a deterministic clock."""
+    session = 'a' * 32
+    board = serialize_working_state(empty_working_state())
+    digest = hashlib.sha256(board).hexdigest()
+    (tmp_path / 'prompt.txt').write_text('Observe the fixture.')
+    (tmp_path / 'context.txt').write_text('')
+    (tmp_path / 'delivered-knowledge.json').write_text(json.dumps(empty()))
+    profile = dict(session=session, files={'working-state.json': digest}, port=12345, effort='low',
+                   lineage=dict(parent_checkpoint_sha256=None), host=dict(argv=['fixture-host']),
+                   finish_up=dict(grace_seconds=5))
+    route = dict(model=dict(id='fixture', provider='fixture'), request_timeout_seconds=0.2)
+    lineage = Mock()
+    lineage.read.return_value = (dict(checkpoint_sha256=None, checkpoint=None, claim=None), None)
+    now = 0.0
+    fenced = threading.Event()
+    native = SimpleNamespace(poll=lambda: 0 if not fence and now >= .1 else None)
+    channel = SimpleNamespace(stopped=fenced, stop_origin=lambda: dict(reason='Test input fence'))
+    runtime = Mock(process=native, channel=channel)
+    runtime.add_actor.return_value = dict(actor_id='actor-1')
+    request = (None if finish_limit is None else
+               dict(observed_at=100, hard_deadline=100 + finish_limit, finish_up_id='b' * 32))
+    monkeypatch.setattr(campaign_player, 'read_finish_up_request', lambda *_: request)
+    monkeypatch.setattr(campaign_player, 'time', SimpleNamespace(monotonic=lambda: now, time=lambda: 100 + now))
+    monkeypatch.setattr(campaign_player, 'settled_tail', lambda _: None)
+    child = Mock(pid=123, returncode=None)
+    child.poll.side_effect = lambda: child.returncode
+    output = None
+
+    def emit(*rows):
+        for row in rows:
+            output.write(json.dumps(row) + '\n')
+        output.flush()
+
+    def popen(*_, stdout, **kwargs):
+        nonlocal output
+        output = stdout
+        emit(START)
+        return child
+
+    def wait(seconds):
+        nonlocal now
+        now = round(now + seconds, 2)
+        if now == .1 and fence:
+            fenced.set()
+        if now == .2 and not idle:
+            emit(dict(type='request-start', request_id='request-1', purpose='player'))
+        if now == .4 and not (idle or wedged):
+            emit(cost('request-1', '0'), dict(type='request-start', request_id='request-2', purpose='player'))
+        if now == .8 and not (idle or wedged):
+            disposition = 'cannot_continue' if fence else 'task_complete'
+            if settle_gap:
+                emit(dict(cost('request-2', '0'), stop_reason='toolUse'))
+            else:
+                (tmp_path / 'actors/actor-1/working-state-final.json').write_bytes(board)
+                emit(cost('request-2', '0'),
+                     dict(type='player-finish', disposition=disposition, control_id=None, working_state_sha256=digest),
+                     dict(type='settled', ok=True, reason=disposition, requests=2, player_requests=2,
+                          spent_usd='0', board_tip=None, control_id=None))
+                child.returncode = 0
+        if settle_gap and now == 1.0:
+            disposition = 'cannot_continue' if fence else 'task_complete'
+            (tmp_path / 'actors/actor-1/working-state-final.json').write_bytes(board)
+            emit(dict(type='player-finish', disposition=disposition, control_id=None, working_state_sha256=digest))
+        if settle_gap and now == 1.2:
+            disposition = 'cannot_continue' if fence else 'task_complete'
+            emit(dict(type='settled', ok=True, reason=disposition, requests=2, player_requests=2,
+                      spent_usd='0', board_tip=None, control_id=None))
+            child.returncode = 0
+
+    def close_group(process):
+        signals = [] if process.poll() is not None else ['SIGINT']
+        return dict(process_absent=True, group_absent=True, signals=signals)
+
+    monkeypatch.setattr(campaign_player, 'subprocess', SimpleNamespace(Popen=popen, PIPE=subprocess.PIPE))
+    monkeypatch.setattr(campaign_player, 'close_group', close_group)
+    result = run_hosts(tmp_path, profile, route, SimpleNamespace(runtime=runtime),
+                       dict(player=f"http://127.0.0.1:12345/cap/{'c' * 64}"),
+                       SimpleNamespace(is_set=lambda: False, wait=wait),
+                       board_bytes=board, lineage=lineage, standalone=True)
+    record = json.loads((tmp_path / result['last_actor']['ref']).read_bytes())
+    return result, record, runtime, now
+
+
+def test_native_exit_allows_in_flight_report_turn_to_finish(tmp_path, monkeypatch):
+    result, record, runtime, elapsed = report_grace_case(tmp_path, monkeypatch, finish_limit=2)
+    assert elapsed == .8
+    assert result['outcome'] == 'orderly_stop'
+    assert record['settled']['requests'] == 2 and record['cleanup']['signals'] == []
+    runtime.stop.assert_not_called()
+
+
+def test_native_exit_keeps_waiting_between_tool_use_response_player_finish_and_settled(tmp_path, monkeypatch):
+    result, record, runtime, elapsed = report_grace_case(tmp_path, monkeypatch, finish_limit=2, settle_gap=True)
+    assert elapsed == 1.2
+    assert result['outcome'] == 'orderly_stop'
+    assert record['settled']['requests'] == 2 and record['cleanup']['signals'] == []
+    runtime.stop.assert_not_called()
+
+
+@pytest.mark.parametrize(('wedged', 'deadline'), [(False, .5), (True, 10.7)], ids=['idle', 'in-flight-ceiling'])
+def test_unplanned_native_exit_has_bounded_report_grace(tmp_path, monkeypatch, wedged, deadline):
+    result, record, _, elapsed = report_grace_case(tmp_path, monkeypatch, idle=not wedged, wedged=wedged)
+    assert elapsed == deadline
+    assert result['finish_up'] is None and result['outcome'] == 'incomplete'
+    assert record['cleanup']['signals'] == ['SIGINT']
+
+
+def test_finish_deadline_pre_empts_in_flight_report_turn(tmp_path, monkeypatch):
+    result, record, runtime, elapsed = report_grace_case(tmp_path, monkeypatch, finish_limit=.65)
+    assert elapsed == .7
+    runtime.stop.assert_any_call('Finish-up grace expired')
+    assert result['outcome'] == 'incomplete' and record['cleanup']['signals'] == ['SIGINT']
+
+
+def test_non_eof_input_fence_allows_cannot_continue_report(tmp_path, monkeypatch):
+    result, record, runtime, elapsed = report_grace_case(tmp_path, monkeypatch, fence=True)
+    assert elapsed == .8 and runtime.process.poll() is None
+    assert result['outcome'] == 'interrupted'  # The report settles while the original fence still stands.
+    assert record['settled']['reason'] == 'cannot_continue' and record['cleanup']['signals'] == []
+    runtime.stop.assert_not_called()
 
 
 @pytest.mark.parametrize('header', [dict(START, schema='player-host/15', telemetry_version=15),
