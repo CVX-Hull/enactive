@@ -305,7 +305,7 @@ test('a high-mark cut delivers a bounded briefing, clears stale usage and warnin
   const briefing = briefings.at(-1);
   const data = JSON.parse(briefing.text.split('\n')[1]);
   assert.deepEqual([data.leads.map(lead => lead.id), data.index, data.unlisted_entries],
-    [['article-b', 'article-a'], [{id:'fact-alone', title:'Unfiled subject', index:'An unfiled claim'}], 0]);
+    [['article-b', 'article-a'], [{id:'fact-alone', kind:'fact', title:'Unfiled subject', index:'An unfiled claim'}], 0]);
   assert.equal(boardIn(after).revision, 1);
   assert.equal(data.working_state, undefined, 'Board is only rendered for the player');
   assert.ok(events.filter(event => event.type === 'request-start').every(event => event.purpose === 'player'));
@@ -393,10 +393,10 @@ test('a cut briefing is bounded: recent articles as leads and recent standalone 
   const kept = [2, 1, 0, ...Array.from({length:CUT_BRIEFING_ARTICLES - 3}, (_, n) => CUT_BRIEFING_ARTICLES + 2 - n)].map(n => `article-${n}`);
   assert.deepEqual([small.kind, small.article_ids, data.leads.map(lead => lead.id)],
     ['briefing', kept, kept]);
-  assert.deepEqual(data.leads[0], {id:'article-2', title:'Article 2', lead:'Lead 2. More detail.'});
+  assert.deepEqual(data.leads[0], {id:'article-2', kind:'article', title:'Article 2', lead:'Lead 2. More detail.', fact_ids:['filed-2']});
   const recent = Array.from({length:CUT_BRIEFING_FACTS}, (_, n) => `fact-${CUT_BRIEFING_FACTS + 4 - n}`);
   assert.deepEqual([small.index_ids, data.index[0], data.unlisted_entries],
-    [recent, {id:'fact-28', title:'Fact 28', index:'Standalone claim 28'}, 3 + 5]);
+    [recent, {id:'fact-28', kind:'fact', title:'Fact 28', index:'Standalone claim 28'}, 3 + 5]);
   const large = cutBriefing(store(5_000));
   assert.equal(JSON.parse(large.text.split('\n')[1]).unlisted_entries, 3 + 5_000 - CUT_BRIEFING_FACTS);
   assert.ok(large.text.length < small.text.length * 1.1, 'the briefing does not grow with the store');

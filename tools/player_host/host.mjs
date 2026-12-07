@@ -1346,7 +1346,10 @@ export async function runHost(options) {
           'invalid-plan-reaffirmation':'invalid-reaffirmation',
           'working-state-capacity':'state-too-large',
         })[reason] ?? 'invalid-arguments' : undefined;
-      return {content:[{type:'text', text:JSON.stringify({error:reason, diagnostic})}], isError:true};
+      // A refused pin names itself and the knowledge version held, which can trail a newer publication.
+      const unearned = diagnostic === 'unearned-ref'
+        ? {ref:error.ref, adopted_knowledge_version:knowledge?.version ?? null} : {};
+      return {content:[{type:'text', text:JSON.stringify({error:reason, diagnostic, ...unearned})}], isError:true};
     };
     const stageLifecycle = async (name, toolCallId, args) => {
       requireThat(!fatal && !handoff && !finish, 'host-already-stopped');
