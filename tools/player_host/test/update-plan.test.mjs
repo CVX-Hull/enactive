@@ -205,6 +205,29 @@ test('retention preserves value stamps and degradation even when a parked row be
     && event.ref.kind === 'state_key' && event.previous_status === 'uncertain' && event.status === 'uncertain'));
 });
 
+test('an ok fact_id pin degrades to uncertain when a newer snapshot raises needs_review or uncertain replacement', () => {
+  const before = boardEvidence(delivery('v1', [fact('water-well')]));
+  const state = applyUpdatePlan(initial, args([active({refs:[factRef('water-well')]})]), before).state;
+  const first = evaluateWorkingState(state, before);
+  assert.equal(first[0].status, 'ok');
+  assert.equal(first[0].refs[0].status, 'ok');
+
+  const flagged = boardEvidence(delivery('v2', [fact('water-well', {needs_review:true})]));
+  const second = evaluateWorkingState(state, flagged);
+  assert.equal(second[0].status, 'uncertain');
+  assert.equal(second[0].refs[0].status, 'uncertain');
+  const diff = diffPremiseEvaluations(first, second);
+  assert.ok(diff.some(event => event.kind === 'premise-degraded'
+    && event.ref.kind === 'fact_id' && event.ref.id === 'water-well'
+    && event.previous_status === 'ok' && event.status === 'uncertain'));
+
+  const replaced = delivery('v3', [fact('water-well-2')]);
+  replaced.history.replaced['water-well'] = {by:['water-well-2'], premise:'uncertain'};
+  const third = evaluateWorkingState(state, boardEvidence(replaced));
+  assert.equal(third[0].status, 'uncertain');
+  assert.equal(third[0].refs[0].status, 'uncertain');
+});
+
 for (const [name, calls, barredIndex, rejected] of [
   ['plan before input',[update(),input],1,false],
   ['input before plan',[input,update()],0,false],
