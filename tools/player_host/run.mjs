@@ -3,7 +3,7 @@ import { link, lstat, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/pro
 import { constants } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
-import { parseWorkingState, persistWorkingStateCommit, readBoardTip, serializeWorkingState, WORKING_STATE_MAX_BYTES } from './working-state.mjs';
+import { parseBoardTip, parseWorkingState, persistWorkingStateCommit, readBoardTip, serializeWorkingState, WORKING_STATE_MAX_BYTES } from './working-state.mjs';
 import { parseDeliveredKnowledgeJson } from './knowledge.mjs';
 import { readOperationalNotes } from './operational-notes.mjs';
 import { INPUT_LIMIT_BYTES, HostError, runHost, validateConfiguration, validateMcpConfiguration } from './host.mjs';
@@ -147,7 +147,8 @@ try {
   if (mode !== 'run') throw new HostError('invalid-arguments');
   const args = parseFlags(process.argv.slice(3), new Set(['--config', '--mcp-config', '--context', '--prompt',
     '--session', '--actor-id', '--pending-control-id', '--delivered-knowledge', '--model', '--effort',
-    '--working-state', '--working-state-out', '-o']), new Set(['--knowledge-updates', '--inputs-manifest', '--operational-notes']));
+    '--working-state', '--working-state-out', '-o']),
+    new Set(['--knowledge-updates', '--inputs-manifest', '--operational-notes', '--parent-board-tip']));
   const [route, mcp, context, prompt, knowledge, stateBytes, operationalNotes] = await Promise.all([
     readBounded(args['--config'], controller.signal), readBounded(args['--mcp-config'], controller.signal),
     readBounded(args['--context'], controller.signal), readBounded(args['--prompt'], controller.signal),
@@ -162,7 +163,17 @@ try {
   const outputDir = dirname(resolve(args['--working-state-out']));
   const actorsDir = dirname(outputDir);
   const commitDir = join(basename(actorsDir) === 'actors' ? dirname(actorsDir) : outputDir, 'working-state-commits');
-  const boardTip = readBoardTip(commitDir, args['--session'], workingState);
+  let boardTip;
+  try {
+    const localTip = readBoardTip(commitDir, args['--session'], workingState);
+    const parentTip = args['--parent-board-tip']
+      ? parseBoardTip(await readBounded(args['--parent-board-tip'], controller.signal, 1024, true), workingState) : null;
+    if (localTip && parentTip && localTip.commit_sha256 !== parentTip.commit_sha256) throw new HostError('invalid-board-tip');
+    boardTip = localTip ?? parentTip;
+  } catch (error) {
+    if (error instanceof HostError && error.reason === 'cancelled') throw error;
+    throw new HostError('invalid-board-tip');
+  }
   let settlement;
   const result = await runHost({configuration:JSON.parse(route), mcpConfig:JSON.parse(mcp), context, prompt,
     operationalNotes, workingState, workingStateSources, boardTip,

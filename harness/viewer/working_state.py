@@ -228,7 +228,8 @@ def _serialized_size(payload):
 def bound_commit(run_dir, mark, session, parents):
     """The working state of one `working-state-commit` record, or None. The record's own bytes must match the host's
     `commit_sha256`; it must name this session, actor, ordinal and cause. Its state must match the recorded digest, its
-    revision must be the ordinal and its parent must match the preceding recorded commit when available."""
+    revision must be the ordinal and its parent must match the preceding recorded commit when available.
+    A resumed run's first local commit can name a parent held in the lineage's checkpoint store."""
     fields = mark.fields
     name = f"v{fields['ordinal']}.json"
     state, snapshot, data = read_rooted(run_dir, 'working-state-commits', name, maximum=MAX_COMMIT_BYTES)

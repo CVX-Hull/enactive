@@ -141,7 +141,7 @@ def _verify_save_manifest(directory: Path, receipt: dict) -> None:
 
 def _read_bounded_regular(path: Path, limit: int) -> bytes:
     """Open a regular non-symlink file once and read at most `limit` bytes (rejecting overflow)."""
-    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     fd = os.open(path, flags)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
@@ -442,13 +442,28 @@ def validate_board_tip(tip):
     return tip
 
 
+def read_lineage_board_commit(lineage, tip):
+    """Read a checkpoint's content-addressed commit, which can predate the checkpoint session."""
+    path = lineage.path / 'board-commits' / f'{tip["commit_sha256"]}.json'
+    if path.parent.is_symlink():
+        raise ValueError('Lineage Board commit directory must be canonical')
+    record = strict_loads(_read_bounded_regular(path, MAX_COMMIT_BYTES))
+    return read_board_commit(path, session=record['session'], tip=tip)
+
+
 def checkpoint_board(lineage, directory, session, driver):
     """Keep a content-addressed Board commit available to the next session."""
     tip = validate_board_tip(driver['board_tip'])
+    head, _ = lineage.read()
+    parent_tip = head['checkpoint']['board_tip'] if head['checkpoint'] else None
     if tip is None:
-        head, _ = lineage.read()
-        return head['checkpoint']['board_tip'] if head['checkpoint'] else None
+        if parent_tip is not None:
+            raise ValueError('Driver omitted the inherited Board tip')
+        return None
     source = directory / 'working-state-commits' / f'v{tip["ordinal"]}.json'
+    if tip == parent_tip and not (source.exists() or source.is_symlink()):
+        read_lineage_board_commit(lineage, tip)
+        return tip
     read_board_commit(source, session=session, tip=tip)
     with source.open('rb') as stream:
         raw = stream.read(MAX_COMMIT_BYTES + 1)

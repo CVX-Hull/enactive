@@ -42,7 +42,9 @@ each, subject to the tighter working-state limit below. Delivered text has no ha
 Session IDs are 32 lowercase hexadecimal characters. Actor IDs are
 `actor-<positive decimal ordinal>`, with no leading zero. Successful direct
 reports write the reserved `FINAL` path. `--working-state` supplies the frozen plan
-and `--working-state-out` names its verified lifecycle output.
+and `--working-state-out` names its verified lifecycle output. On Clean Resume,
+the driver supplies `--parent-board-tip PATH` while the opening revision has no
+local commit.
 
 
 The driver starts a new session with project cwd, stdout JSONL, bounded stderr
@@ -237,7 +239,7 @@ other:
 `player-host-inputs/8` (`actors/NNN/frozen.json`) has `schema`, `actor_id`,
 `session`, `operational_notes_sha256`, `files` (the SHA-256 of `actor.json`,
 `route.json`, `mcp.json`, `context.txt`, `prompt.txt`, `delivered-knowledge.json`,
-`working-state.json` and `operational-notes.json` when present), and `knowledge_updates`: `"knowledge-updates.jsonl"` in a run that delivers newer
+`working-state.json`, and `operational-notes.json` and `board-tip.json` when present), and `knowledge_updates`: `"knowledge-updates.jsonl"` in a run that delivers newer
 versions, else `null`.
 
 `private/knowledge-full.json` holds the full selected facts, articles, history and archive before
@@ -369,7 +371,11 @@ the host syncs them. The envelope holds `session`, `actor`, `ordinal`, `parent_s
 `cause` (`update_plan`, `cut`, `handoff` or `finish`), `request_id`, `tool_call_id`,
 `state_sha256` and `state`. A write failure, symlink or existing target settles the host
 with `working-state-persist-failed`. Successors locate their predecessor's `board_tip` at
-the revision of the frozen plan, and curator snapshots and projections exclude the
+the revision of the frozen plan. On Clean Resume the driver verifies the lineage checkpoint
+commit and freezes its `ordinal`, `commit_sha256` and `state_sha256` as `board-tip.json`.
+The host binds the tip to the opening state, uses its commit digest as the first new
+commit's parent, and preserves the tip in settlement if there are no new commits.
+Curator snapshots and projections exclude the
 directory, `update_plan` and plan notices. Evidence readers report its absence in older
 runs as `not recorded`. See the [telemetry binding](player-host-telemetry.md#working-state-commit-evidence).
 

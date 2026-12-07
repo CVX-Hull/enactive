@@ -31,7 +31,7 @@ from harness.money import format_usd, parse_usd, verified_pre_dispatch_refusal
 from harness.watch_terminal import actor_id_ordinal
 from harness.jsonio import file_sha256,strict_loads
 from harness.player.knowledge import Knowledge,version_number
-from tools.campaign_resume import atomic_sidecar
+from tools.campaign_resume import atomic_sidecar, read_lineage_board_commit
 from tools.lineage_head import Lineage
 from tools.player_working_state import read_board_commit, serialize_working_state
 from tools.spend_broker import validate_broker_url
@@ -564,6 +564,29 @@ def _notes_for_actor(lineage: Lineage, profile: dict, *, standalone=False) -> tu
     return raw, digest
 
 
+def _parent_board_tip(lineage, profile, board_bytes, *, standalone=False):
+    """Bind the opening Board to the checkpoint selected for this admission."""
+    head, _ = lineage.read()
+    binding = profile['lineage']
+    claim = head['claim']
+    if (head['checkpoint_sha256'] != binding['parent_checkpoint_sha256']
+            or (claim is not None if standalone else
+                claim is None or (claim['state'], claim['session'], claim['claim_id'])
+                != ('active', profile['session'], binding['claim_id']))):
+        raise ControlError('Opening Board requires the selected lineage checkpoint and launch authority')
+    checkpoint = head['checkpoint']
+    tip = checkpoint['board_tip'] if checkpoint else None
+    state = strict_loads(board_bytes)
+    if tip is None:
+        if state['revision'] != 0:
+            raise ControlError('Opening Board revision requires a parent tip')
+    elif (tip['ordinal'] != state['revision']
+          or tip['state_sha256'] != hashlib.sha256(board_bytes).hexdigest()
+          or read_lineage_board_commit(lineage, tip) != state):
+        raise ControlError('Opening Board differs from the parent tip')
+    return tip
+
+
 def _selected_board(directory, profile, actor_id, events, board_bytes, tip):
     """Walk this actor's announced commits once and check its settlement pointer."""
     initial = strict_loads(board_bytes)
@@ -602,6 +625,7 @@ def run_hosts(directory: Path, profile: dict, route: dict, application, capabili
     if hashlib.sha256(board_bytes).hexdigest() != profile['files']['working-state.json']:
         raise ControlError('Frozen working state digest differs')
     lineage = lineage or Lineage(ROOT / '.runtime', profile['lineage']['key'])
+    board_tip = _parent_board_tip(lineage, profile, board_bytes, standalone=standalone)
     for url in capabilities.values():
         validate_broker_url(url)
     actors = directory / 'actors'
@@ -609,7 +633,7 @@ def run_hosts(directory: Path, profile: dict, route: dict, application, capabili
     runtime = application.runtime
     live = LiveKnowledge(live_updates, directory / 'delivered-knowledge.json', session=session)
     live.start(application)
-    outcome, board_tip, last_actor = 'incomplete', None, None
+    outcome, last_actor = 'incomplete', None
     actor_count = observed_attempts = unreported_attempts = consecutive_failures = 0
     last_failure = deque()
     total = Decimal(0)
@@ -667,6 +691,10 @@ def run_hosts(directory: Path, profile: dict, route: dict, application, capabili
                     atomically_frozen = {
                         'delivered-knowledge.json': live.begin(target), 'working-state.json': board_bytes,
                     }
+                    if board_tip is not None:
+                        local_commit = directory / 'working-state-commits' / f'v{board_tip["ordinal"]}.json'
+                        if not (local_commit.exists() or local_commit.is_symlink()):
+                            atomically_frozen['board-tip.json'] = board_tip
                     notes, notes_sha = _notes_for_actor(lineage, profile, standalone=standalone)
                     if notes is not None:
                         atomically_frozen['operational-notes.json'] = notes
@@ -687,6 +715,7 @@ def run_hosts(directory: Path, profile: dict, route: dict, application, capabili
                         str(target / 'working-state-final.json'), '--inputs-manifest', str(frozen),
                         '--session', session, '--actor-id', actor_id, '--model', route['model']['id'],
                         '--pending-control-id', control_id, '--effort', profile['effort'], '-o', str(target / 'player-final.txt'),
+                        *(['--parent-board-tip', str(target / 'board-tip.json')] if 'board-tip.json' in atomically_frozen else []),
                         *(['--operational-notes', str(target / 'operational-notes.json')] if notes is not None else []),
                         *(['--knowledge-updates', str(target / UPDATES_FILE)] if live_updates is not None else [])]
                     env = dict(PATH=os.environ.get('PATH', '/usr/bin:/bin'), LANG='en_US.UTF-8')

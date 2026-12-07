@@ -191,6 +191,18 @@ export function readBoardTip(directory, session, state) {
       || record.state_sha256 !== workingStateSha256(record.state)) fail('invalid-board-tip');
   return {ordinal:record.ordinal, state_sha256:record.state_sha256, commit_sha256:sha(bytes)};
 }
+
+export function parseBoardTip(bytes, state) {
+  let tip;
+  try { tip = JSON.parse(new TextDecoder('utf-8', {fatal:true}).decode(bytes)); }
+  catch { fail('invalid-board-tip'); }
+  if (!plainObject(tip) || Object.keys(tip).length !== 3
+      || !Number.isSafeInteger(tip.ordinal) || tip.ordinal < 1 || tip.ordinal !== state.revision
+      || ![tip.commit_sha256, tip.state_sha256].every(value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value))
+      || tip.state_sha256 !== workingStateSha256(state)) fail('invalid-board-tip');
+  return tip;
+}
+
 export function parseWorkingState(bytes) {
   if (bytes.length > WORKING_STATE_MAX_BYTES + 1) fail('working-state-capacity');
   const text = new TextDecoder('utf-8', {fatal:true, ignoreBOM:true}).decode(bytes);

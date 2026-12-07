@@ -2321,6 +2321,21 @@
       },
       "visibility": "private"
     },
+    "strategic-planning-layer2-probe-1227": {
+      "availability": "present",
+      "bytes": 8582949,
+      "cited_by": [
+        "docs/acceptance/2026-12-06-strategic-planning-layer2-probe-1227.md"
+      ],
+      "files": 21,
+      "manifest_sha256": "054203460773526323699347192d16ae7c338afe4d1013d40667a5ebc5781584",
+      "note": "Owner-approved #1227 Layer 2 pinned-route do_context steering gate (Run 1 frame-selection catch + Run 2 6/6 gates PASS across 8 held-out lineages, $2.16563630 combined broker-tracked spend)",
+      "sources": {
+        "run1": ".runtime/evaluations/layer2-probe-1227@3d8b0a7c",
+        "run2": ".runtime/evaluations/layer2-probe-1227-v2@3d8b0a7c"
+      },
+      "visibility": "private"
+    },
     "supervised-launch-check-558": {
       "availability": "present",
       "bytes": 4627061,

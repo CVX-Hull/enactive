@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import os
 from pathlib import Path
+from random import Random
 import socket
 import struct
 import sys
@@ -33,13 +34,22 @@ from harness.contracts import COMPUTER_RECEIPT, COMPUTER_TARGET  # noqa: E402
 WIDTH, HEIGHT = 960, 640
 
 
-def png(width: int, height: int, step: int) -> bytes:
-    """A valid RGBA PNG: a background and a band, both derived from `step`."""
+def png(width: int, height: int, step: int, *, realistic=False) -> bytes:
+    """A valid RGBA PNG with an optional high-entropy band sized like a live capture."""
     background = bytes(((step * 53) % 200 + 30, (step * 97) % 200 + 30, (step * 31) % 200 + 30, 255))
     band = bytes((240, 240, 240, 255))
     top = (step * 37) % (height - 40)
     plain, marked = b'\0' + background * width, b'\0' + band * width
-    raw = b''.join(marked if top <= y < top + 40 else plain for y in range(height))
+    rows = [marked if top <= y < top + 40 else plain for y in range(height)]
+    if realistic:
+        random = Random(step)
+        for y in range(72):
+            rgb = random.randbytes(width * 3)
+            row = bytearray(plain)
+            for channel in range(3):
+                row[1 + channel::4] = rgb[channel::3]
+            rows[y] = row
+    raw = b''.join(rows)
 
     def chunk(kind: bytes, data: bytes) -> bytes:
         return struct.pack('!I', len(data)) + kind + data + struct.pack('!I', zlib.crc32(kind + data))
@@ -63,6 +73,7 @@ def main(argv=None) -> int:
     parser.add_argument('--userdir', type=Path, required=True)
     parser.add_argument('--startup-delay-ms', type=int, default=0)
     parser.add_argument('--quit-key', default='q')
+    parser.add_argument('--realistic-png', action='store_true')
     args = parser.parse_args(argv)
     session = os.environ['ENACTIVE_COMPUTER_SESSION']
     wire = socket.socket(fileno=int(os.environ['ENACTIVE_COMPUTER_FD']))
@@ -84,7 +95,7 @@ def main(argv=None) -> int:
             kind, identity, value = request['kind'], request['id'], request['input']
             if kind == 'observe':
                 captures += 1
-                image = png(WIDTH, HEIGHT, captures + inputs)
+                image = png(WIDTH, HEIGHT, captures + inputs, realistic=args.realistic_png)
                 frame = dict(name=f'frame-{captures}.png', capture_id=captures, presented_ms=int(time.time() * 1000),
                              width=WIDTH, height=HEIGHT, window_width=WIDTH, window_height=HEIGHT,
                              viewport=[0, 0, WIDTH, HEIGHT])
