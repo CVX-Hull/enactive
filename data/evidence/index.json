@@ -758,6 +758,57 @@
       },
       "visibility": "private"
     },
+    "continuous-play-validation-1170-194b0cb1-campaign": {
+      "availability": "present",
+      "bytes": 3335783,
+      "cited_by": [
+        "docs/acceptance/2026-12-06-continuous-play-live-validation-194b0cb1-1170.md"
+      ],
+      "files": 192,
+      "manifest_sha256": "ffcc8c605480889578c9bfc8b45a93f36fcae59c64eb944410e583da7a169e2f",
+      "note": "Sealed #1170 Stage 2 campaign on 194b0cb1: lineage head cb19f94d, Sleep SQLite/summaries, knowledge v0..v18, revoked auth-1170 ($2.061557775 settled / $2.856526525 conservative), SDL build, evaluator DBs + run-metrics/2 snapshot, staging ledger, and S01/S02 spectator captures",
+      "sources": {
+        "build": ".runtime/computer-builds/194b0cb1b210e4901570ea28a72480b4b605adda@194b0cb1",
+        "evaluations/1170-194b0cb1-run-metrics.jsonl": ".runtime/evaluations/1170-194b0cb1-run-metrics.jsonl@194b0cb1",
+        "evaluations/71af90af3c2d417fa1fe21b2512b1b50": ".runtime/evaluations/71af90af3c2d417fa1fe21b2512b1b50@194b0cb1",
+        "evaluations/c96c06c712f1406986446ea7f56f9f7a": ".runtime/evaluations/c96c06c712f1406986446ea7f56f9f7a@194b0cb1",
+        "knowledge": ".runtime/knowledge/continuous-play-validation-1170@194b0cb1",
+        "ledger/staging-runs-1170.jsonl": ".runtime/staging-runs-1170.jsonl@194b0cb1",
+        "lineage": ".runtime/lineages/e4e994403a60315a6dacc35120068650@194b0cb1",
+        "spectator-shots/1170-s01-194b0cb1": ".runtime/spectator-shots/1170-s01-194b0cb1@194b0cb1",
+        "spectator-shots/1170-s02-194b0cb1": ".runtime/spectator-shots/1170-s02-194b0cb1@194b0cb1",
+        "spend-authorization": ".runtime/spend-authorizations/auth-1170@194b0cb1"
+      },
+      "visibility": "private"
+    },
+    "continuous-play-validation-1170-194b0cb1-s01": {
+      "availability": "present",
+      "bytes": 20517831,
+      "cited_by": [
+        "docs/acceptance/2026-12-06-continuous-play-live-validation-194b0cb1-1170.md"
+      ],
+      "files": 243,
+      "manifest_sha256": "e0ac70841280e9af0297f5301704136a85cbad2f0e704dd6982c2e85b812e871",
+      "note": "Sealed #1170 Stage 2 Session 1 on 194b0cb1 (71af90af3c2d417fa1fe21b2512b1b50, Morgan Hale / Gibson, orderly_stop, drained v6 163/163, 3 covered cuts, 0 unreported attempts, $0.79598005 player)",
+      "sources": {
+        "run": ".runtime/computer-sessions/continuous-play-validation-1170-s01@194b0cb1"
+      },
+      "visibility": "private"
+    },
+    "continuous-play-validation-1170-194b0cb1-s02": {
+      "availability": "present",
+      "bytes": 20663399,
+      "cited_by": [
+        "docs/acceptance/2026-12-06-continuous-play-live-validation-194b0cb1-1170.md"
+      ],
+      "files": 224,
+      "manifest_sha256": "faef77e73af86c947be3942525a840a3cafb8fd171d57017e5b7061dc233529d",
+      "note": "Sealed #1170 Stage 2 Session 2 on 194b0cb1 (c96c06c712f1406986446ea7f56f9f7a, exact 0 s Clean Resume, orderly_stop, drained v18 144/144, 2 covered cuts, 1 missing_usage request-94 HTTP 200 SSE 502, $0.81382725 settled player)",
+      "sources": {
+        "run": ".runtime/computer-sessions/continuous-play-validation-1170-s02@194b0cb1"
+      },
+      "visibility": "private"
+    },
     "curated-memory-adoption-463": {
       "availability": "present",
       "bytes": 441043,
