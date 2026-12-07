@@ -92,8 +92,14 @@ Keep `situation` concise (`<= 1,200` UTF-8 bytes) and hold at most 6 flat `items
 and any remaining items `parked` with a concrete observable `recheck_when` condition (plus optional
 `stop_when` when recording why a blocked attempt halted).
 
-Pin up to 6 earned `fact_id`, `state_key` (`existence` or `value`), or `source_id` refs per item to
+Pin up to 6 earned refs per item (optional; pin a premise because its change would affect the plan) to
 prioritize briefing retrieval and track premise health (`ok`, `uncertain`, `stale`) on every row.
+Choose by premise: a curated claim from delivered knowledge is `{"kind":"fact_id","id":"<fact row id>"}`;
+a named entity or state key still existing or its current reading is
+`{"kind":"state_key","id":"...","track":"existence"|"value"}`; a direct observation is
+`{"kind":"source_id","id":"..."}`. "Earned" means the fact or state key is in the host's adopted
+publication (no prior `player_knowledge_read` needed; a query or read may briefly show a newer
+publication), or the source is an eligible observation.
 Keeping an unchanged ref preserves its prior stamp; acknowledge a degraded ref with `reaffirm_refs`
 or replace it after reviewing current evidence. List removed items explicitly in `closed` (`done` or
 `dropped`); any silently omitted prior item is echoed back in `recent_closed` as `omitted` and survives
