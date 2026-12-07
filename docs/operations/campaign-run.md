@@ -190,10 +190,10 @@ coverage and takes the same selection options. Then run
 `python -m tools.source_index --package DIR [--world WORLD --lineage LINEAGE] [--extra-run PRIOR_RUN ...] [--prior-working-state FILE]`
 to freeze `source-index.json` (`player-source-index/2`). The command also writes
 `working-state.json`: an empty `player-working-state/2` when `--prior-working-state` is
-omitted (a fresh lineage, or a parent checkpoint whose `board_commit` is null), or a bare
+omitted (a fresh lineage, or a parent checkpoint whose `board_tip` is null), or a bare
 `player-working-state/2` JSON file passed through `--prior-working-state` when the parent
-checkpoint's `board_commit` is non-null. Verify `.runtime/lineages/KEY/board-commits/<board_commit>.json`
-with `tools.player_working_state.read_board_commit(path, session=envelope['session'], tip={'ordinal': envelope['ordinal'], 'commit_sha256': board_commit, 'state_sha256': envelope['state_sha256']})`
+checkpoint's `board_tip` is non-null. Verify `.runtime/lineages/KEY/board-commits/<board_tip.commit_sha256>.json`
+with `tools.player_working_state.read_board_commit(path, session=envelope['session'], tip=board_tip)`
 (the same binding the custodian uses, including when closeout carried an earlier session's commit
 forward) and serialize the returned bare working state dict with `serialize_working_state(...)` (or pass
 the originating actor-local `working-state-final.json` whose SHA-256 equals `state_sha256`; do not
@@ -515,8 +515,8 @@ the head (`advance_on_closeout`); if that advancement was deferred, run
 saves without touching them; before native launch of the successor, the custodian
 (`tools/campaign_run.py`) verifies the live userdir save inventory against
 `expected-save-manifest.jsonl` and the parent checkpoint's `save_manifest_sha256`, and verifies
-the successor's frozen `working-state.json` against the parent checkpoint's `board_commit`
-under `.runtime/lineages/KEY/board-commits/<board_commit>.json`.
+the successor's frozen `working-state.json` against the parent checkpoint's `board_tip`
+under `.runtime/lineages/KEY/board-commits/<board_tip.commit_sha256>.json`.
 Persistence is judged from the receipt-bound userdir inventory and normal native exit; the
 lineage configuration's `persistence` object has no further live effect.
 

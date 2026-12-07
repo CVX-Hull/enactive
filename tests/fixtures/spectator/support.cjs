@@ -72,6 +72,11 @@ async function open(browser, url, {width = 1440, height = 900, scheme = 'light',
       e => console.error(`CSP violation: ${e.violatedDirective} ${e.blockedURI}`)));
     const origin = new URL(url).origin;
     page.problems = [];
+    // Bounded structured record beside `problems`, for the read-only spectator observer.
+    const KEEP = 500;
+    page.diagnostics = {console_errors: [], page_errors: [], request_failed: [], responses: [], allowed_probe_403: null};
+    page.allowProbePostStatus = false;
+    const keep = (list, item) => { if (list.length < KEEP) list.push(item); };
     page.expect503 = expect503;
     page.on('request', request => {
       const target = new URL(request.url());
@@ -79,13 +84,26 @@ async function open(browser, url, {width = 1440, height = 900, scheme = 'light',
     });
     // The response listener independently checks HTTP statuses.
     page.on('console', m => {
-      if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) page.problems.push(`console: ${m.text()}`);
+      if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) {
+        page.problems.push(`console: ${m.text()}`);
+        keep(page.diagnostics.console_errors, m.text());
+      }
     });
-    page.on('pageerror', e => page.problems.push(`pageerror: ${e.message}`));
-    page.on('requestfailed', r => page.problems.push(`requestfailed: ${r.url()} ${r.failure()?.errorText}`));
+    page.on('pageerror', e => { page.problems.push(`pageerror: ${e.message}`); keep(page.diagnostics.page_errors, e.message); });
+    page.on('requestfailed', r => {
+      page.problems.push(`requestfailed: ${r.url()} ${r.failure()?.errorText}`);
+      keep(page.diagnostics.request_failed, {url: r.url(), error: r.failure()?.errorText});
+    });
     page.on('response', response => {
       const {pathname} = new URL(response.url());
       const status = response.status();
+      const method = response.request().method();
+      keep(page.diagnostics.responses, {method, pathname, status});
+      // Only the one flagged intentional `POST /api/status` probe may answer 403.
+      if (status === 403 && method === 'POST' && pathname === '/api/status' && page.allowProbePostStatus) {
+        page.diagnostics.allowed_probe_403 = {method, pathname, status};
+        return;
+      }
       if (status < 400 || (status === 503 && page.expect503 && pathname.startsWith('/api/view/'))
           || (status === 503 && page.expectPause503 && pathname === '/api/pause')
           || (status === 503 && page.expectClosedCustodian && pathname === '/api/status')) return;
@@ -141,7 +159,11 @@ async function ready(page) {
 }
 
 async function pick(page, fx, run) {
-  const session = fx.sessions[run];
+  return pickSession(page, fx.sessions[run] ?? run);
+}
+
+/** Select a run by its session id (or a `fx.sessions` key through `pick`). */
+async function pickSession(page, session) {
   await until(page, s => [...(document.getElementById('runpick')?.options || [])].some(o => o.value === s), session);
   await page.select('#runpick', session);
   await until(page, async s => (await import('/app/data.js')).store.summary?.session === s, session);
@@ -151,4 +173,4 @@ async function noOverflow(page) {
   return page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1);
 }
 
-module.exports = {startFixture, launch, open, shot, until, waitFor, visible, text, go, ready, pick, noOverflow};
+module.exports = {startFixture, launch, open, shot, until, waitFor, visible, text, go, ready, pick, pickSession, noOverflow};

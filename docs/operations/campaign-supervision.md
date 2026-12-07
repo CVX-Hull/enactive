@@ -191,6 +191,17 @@ taken from the custodian's status and source reads, never from the viewer. Human
 attention, physical paint, continuous capture and useful game effects remain
 separate. Repeated or older retained pixels do not become new captures.
 
+To record what a spectator sees without touching the run, point the read-only observer at the
+printed gateway URL:
+`node tools/spectator_probe.cjs --url http://127.0.0.1:PORT/ --out DIR [--session HEX32] [--sibling-session HEX32] [--claim-id HEX32] [--manifest-sha256 HEX64] [--source-commit HEX40]`.
+It drives the page in sandboxed Chrome, never clicks Pause or any control, and sends one
+intentional `POST /api/status` that the gateway must refuse with 403. It always writes
+`probe.json` (`spectator-probe/1`) and `watch.png`, `curator.png` and `diagnostics.png`, and exits
+nonzero unless the feed canvas drew pixels, the browser saw no unexpected failure and, with
+`--sibling-session`, a closed sibling run reports Sleep `other_run`. It is outside readiness,
+Pause, spend and [ADR 008](../decisions/008-evaluation-and-spectator.md)'s mid-run isolation:
+its result never gates admission or stops play.
+
 ## Failure and owned cleanup
 
 The supervisor holds `supervisor-live.lock` in the run directory for its whole lifetime, so
