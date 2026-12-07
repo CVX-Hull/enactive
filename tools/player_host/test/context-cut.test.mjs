@@ -1024,14 +1024,14 @@ test('repeated uncovered cuts track partial then full catch-up including read-on
 
 test('uncovered best-effort retains the largest fitting reducing prefix even when a longer prefix grows tokens', async t => {
   // With maxImages=3, block=3, T1=1 img, T2=1 img, T3=2 imgs + unknown op (fencing allCuttable to [T1, T2]),
-  // T4=1 img (protected=1): at request-5, uncut (5 imgs) omits 3 -> 2 sent (> uncoveredHighMark 4,350);
+  // T4=1 img (protected=1): at request-5, uncut (5 imgs) omits 3 -> 2 sent (before-briefing > uncoveredHighMark 4,484);
   // k=1 (4 imgs) omits 3 -> 1 sent (reduces!); k=2 (3 imgs, full prefix) omits 0 -> 3 sent (grows ~+1k!).
   // Uncovered best_effort must select k=1 instead of holding.
   const dir = await mkdtemp(join(tmpdir(), 'player-context-cut-nonmono-'));
   t.after(() => rm(dir, {recursive:true, force:true}));
   const actor = join(dir, 'actors', 'actor-1'), list = join(actor, 'knowledge-updates.jsonl');
   await mkdir(actor, {recursive:true});
-  const configuration = {...route(), context_cut:{high_mark:2_610, low_mark:1, min_free:1}, max_context_images:3, context_image_block:3};
+  const configuration = {...route(), context_cut:{high_mark:2_690, low_mark:1, min_free:1}, max_context_images:3, context_image_block:3};
   let calls = 0;
   t.mock.method(McpClient.prototype, 'connect', async () => {});
   t.mock.method(McpClient.prototype, 'close', async () => {});
