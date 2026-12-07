@@ -16,6 +16,7 @@ import sqlite3
 
 from harness.curator.operational_notes import MAX_PERSISTED_BYTES
 from harness.jsonio import strict_loads
+from harness.money import verified_pre_dispatch_refusal
 from harness.trace import snapshot
 from harness.trace.projection import KEY_PATTERN, _result, notes_pattern, notes_text
 from harness.watch_terminal import actor_id_ordinal
@@ -38,6 +39,13 @@ def count_fields(value, fields):
     if isinstance(value, dict) and all(type(value.get(key)) is int and value[key] >= 0 for key in fields):
         return sum(value[key] for key in fields)
     return None
+
+
+def _foreground_tokens(event):
+    if verified_pre_dispatch_refusal(event):
+        return 0
+    usage = event.get('usage') if event.get('usage_available') is True else None
+    return count_fields(usage, FOREGROUND)
 
 
 def response_tokens(body):
@@ -89,8 +97,7 @@ def advance(state: dict, traces: dict[str, Path], *, below_attempt: int | None =
                 if (not isinstance(event, dict) or event.get('type') != 'response-complete'
                         or event.get('purpose') != 'player'):
                     continue
-                usage = event.get('usage') if event.get('usage_available') is True else None
-                counted = count_fields(usage, FOREGROUND)
+                counted = _foreground_tokens(event)
                 state['attempts'] += 1
                 state['tokens'] += counted or 0
                 state['complete'] &= counted is not None
@@ -145,7 +152,7 @@ def closed_attempts(run, path, offset, operations, state, *, actor_ended, expect
         previously_claimed = answered - seq_by_id.keys()
         if previously_claimed and not _already_settled(run, actor, previously_claimed, page_start):
             return False
-        counted = count_fields(response.get('usage') if response.get('usage_available') is True else None, FOREGROUND)
+        counted = _foreground_tokens(response)
         state['tokens'] += counted or 0
         state['attempts'] += 1
         state['complete'] &= counted is not None

@@ -691,7 +691,7 @@ def test_pause_during_the_tls_handshake_cancels_it_and_releases_the_hold(stack, 
     broker._during_tls_handshake_hook = broker.revoke_all
     status, headers, data = post(broker, broker.issue_token('player', SESSION))
     assert status == 402 and refusal_code(headers, data) == 'broker-revoked'
-    assert headers[DISPATCHED_HEADER.lower()] == '1'
+    assert headers[DISPATCHED_HEADER.lower()] == '0'
     (row,) = holds(ledger)
     assert (row['state'], row['settled_usd']) == ('released', '0')
     assert upstream.seen == []
@@ -828,7 +828,7 @@ def test_a_stalled_sleep_call_takes_exactly_one_hold_and_upstream_attempt(stack)
     assert headers[DISPATCHED_HEADER.lower()] == '1'
     assert len(upstream.seen) == 1
     row, = holds(ledger)
-    assert row['state'] == 'missing_usage'
+    assert (row['state'], row['settled_usd']) == ('missing_usage', '0')
     assert ledger.rate_breaker_status('router:sleep')['failures'] == 1
 
 
@@ -875,6 +875,25 @@ def test_retry_and_backoff_share_the_original_absolute_deadline(stack, backoff):
     assert ledger.status()['active_holds'] == '0'
 
 
+def test_a_retry_that_never_connects_preserves_the_prior_dispatch_flag(stack, monkeypatch):
+    upstream = Upstream(lambda handler, number: time.sleep(0.6))
+    ledger, broker, _ = stack(upstream, route_kwargs=dict(header_timeout=0.15, retry_backoff=0.01))
+    connect = broker._connect
+    calls = []
+
+    def connect_once(*args):
+        calls.append(1)
+        if len(calls) > 1:
+            raise TimeoutError
+        return connect(*args)
+
+    monkeypatch.setattr(broker, '_connect', connect_once)
+    status, headers, body = post(broker, broker.issue_token('curator', 'c'))
+    assert (status, refusal_code(headers, body), headers[DISPATCHED_HEADER.lower()]) == (504, 'upstream-stall', '1')
+    assert len(upstream.seen) == 1
+    assert {(row['state'], row['settled_usd']) for row in holds(ledger)} == {('released', '0'), ('missing_usage', '0')}
+
+
 def test_a_blocked_dns_lookup_cannot_run_past_the_request_deadline(stack, monkeypatch):
     upstream = Upstream()
     ledger, broker, _ = stack(upstream, route_kwargs=dict(absolute_timeout=0.25))
@@ -892,7 +911,11 @@ def test_a_blocked_dns_lookup_cannot_run_past_the_request_deadline(stack, monkey
         status, headers, data = post(broker, broker.issue_token('sleep', 's'), timeout=2)
         assert resolving.is_set()
         assert status == 504 and refusal_code(headers, data) == 'upstream-stall'
+        assert headers[DISPATCHED_HEADER.lower()] == '0'
         assert upstream.connections == 0 and ledger.status()['active_holds'] == '0'
+        (row,) = holds(ledger)
+        assert (row['state'], row['settled_usd']) == ('released', '0')
+        assert json.loads(row['diagnostic_json'])['release'] == 'deadline-before-dispatch'
     finally:
         unblock.set()
 

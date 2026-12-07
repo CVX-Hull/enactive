@@ -22,6 +22,7 @@ from harness.curator.runner import (Coverage, FlexEscalation, HygieneSettings, L
 from harness.curator.window import Window
 from harness.trace.snapshot import BoundExceeded, ReadRefused, SnapshotError
 from harness.trace.stores import STORE_CLOSING_MARKER, write_drain_request
+from tools.curator_host.live_runner import _outcome
 
 RUN = 'run'
 SETTINGS = Settings(trigger_steps=20, ceiling_steps=40, poll_seconds=15, watch_seconds=60)
@@ -453,9 +454,22 @@ def test_a_sessions_own_hard_stop_stops_the_runner_for_the_rest_of_the_run(world
     assert runner.reason == reason and status(world)['state'] == 'stopped'
 
 
+def test_broker_gateway_exhaustion_counts_as_a_provider_failure_and_retries_the_window(world):
+    world.play(1, 20)
+    outcome = _outcome(dict(run_state='completed', session_state='sealed', broker_refusals=['upstream-stall'],
+                                 host_end=dict(reason='provider-error')))
+    assert outcome.provider_error and outcome.stop is None
+    world.outcomes = [lambda window: outcome, 'accepted']
+    runner = world.runner()
+    assert runner.poll() and runner.cursor == 0 and runner.session_failures() == 1
+    assert runner.poll() and runner.cursor > 0 and runner.session_failures() == 0
+
+
 def test_a_broker_reservation_refusal_stops_cleanly_without_moving_the_cursor(world):
     world.play(1, 20)
-    world.outcomes = [lambda window: Outcome('sealed', stop=live.SPEND_REFUSED)]
+    policy = _outcome(dict(run_state='broker-refusal', session_state='sealed',
+                                broker_refusals=['reserve-protected']))
+    world.outcomes = [lambda window: policy]
     runner = world.runner()
     assert not runner.poll()
     assert runner.reason == live.SPEND_REFUSED and runner.cursor == 0 and runner.session_failures() == 0

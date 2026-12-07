@@ -33,11 +33,11 @@ Development-run quantities live as data in git, and pages render them or cite th
   `unreported_attempts` copies `unreported_attempts`, and `spend_complete` copies `complete`.
   `spend_usd` equals `provider_usd` when reconciliation is complete and
   `unreported_attempts == 0`; otherwise `spend_usd` is `null` (preserving `provider_usd` as
-  the lower bound) and `totals` withholds admission (`headroom_usd: null`, `admit: false`).
+  the lower bound) and strict `totals` withholds admission (`headroom_usd: null`, `admit: false`).
   When no receipt exists or `spend` is `null`, all five accounting fields are `null`:
   `accounting_basis` is `terminal-only` only for pre-actor endings (`failed_pre_actor`,
   `cancelled_starting`) with no driver receipt, and `unaccounted` whenever an actor may have
-  incurred charges (which also withholds admission in `totals`). Rolling multi-lane spend
+  incurred charges (which also withholds admission in strict `totals`). Rolling multi-lane spend
   accounting lives in `spend-authorization/3` and `tools/spend_broker.py`.
   See the [campaign procedure](../operations/campaign-run.md#start-and-close).
 - **Historical rows.** The `192` rows recorded as `dev-run/3`, and their `run-metrics/1`
@@ -67,3 +67,33 @@ Development-run quantities live as data in git, and pages render them or cite th
   [seven-day lineage](../acceptance/2026-11-07-seven-day-397.md) and the
   [added held-out lineage](../acceptance/2026-11-09-held-out-lineage-522.md)); those tables
   are never rewritten (ADR008) and are not checked.
+
+
+## Conservative continuation
+
+`totals --study ISSUE --envelope USD --spend-ledger PATH` reads one
+`spend-authorization/3` envelope and its holds from a read-only SQLite snapshot.
+The envelope limit must match `--envelope`, and the envelope supplies the finish
+reserve. Pass `--finish-reserve USD` to verify it against an independently
+specified reserve, `--min-finish-reserve USD` to require
+`remaining_finish_reserve_usd >= max(USD, largest_prior_finish_spend_usd)`, and
+`--min-remaining-seconds SECONDS` to require `remaining_seconds > SECONDS`
+(otherwise expiry requires `remaining_seconds > 0`). The envelope must be
+unexpired and unrevoked, with zero active holds. Every incomplete admission must
+have a player hold for its session in that envelope.
+
+For each session, count exact settled amounts across all lanes, using the
+receipt provider subtotal as a lower bound on the player lane, then add unresolved exposure.
+Each `missing_usage` hold contributes `max(0, hold_usd - settled_usd)` to
+`conservative_exposure_usd`. Sum the session amounts for conservative tracked
+spend. Subtract it, twice the largest conservative session amount and the remaining
+finish reserve from the envelope to get `conservative_headroom_usd`. Remaining
+reserve is the configured reserve minus settled finish-up amounts, floored at zero.
+The check admits at zero or positive conservative headroom once all envelope,
+session, reserve-sufficiency and time-margin checks pass. Failed envelope,
+reserve, time or session checks return null conservative headroom and `admit: false`.
+
+This check preserves the original receipt totals, including
+`accounting_complete: false`, `unreported_attempts` and null receipt headroom
+when receipt accounting is incomplete. Without `--spend-ledger`, the strict
+receipt rule governs admission.

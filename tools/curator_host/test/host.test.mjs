@@ -272,7 +272,7 @@ test('a broker refusal ends cleanly and retains submitted work without a retry',
   assert.ok(events.every(event => event.type !== 'abort'));
 });
 
-test('a broker refusal is classified before upstream retry logic, whatever its status or Retry-After', async t => {
+test('a policy refusal is classified before upstream retry logic even with Retry-After', async t => {
   for (const [name, reply] of [
     ['402 with Retry-After', () => brokerRefusal('spend-reserve-reached', 402, { 'retry-after': '1' })],
     ['402 on a 5xx-looking code', () => brokerRefusal('upstream-unavailable', 402)],
@@ -869,6 +869,24 @@ test('one retry follows a gateway error, counted as a request', async t => {
   assert.equal(result.ok, true);
   assert.equal(result.requests, 2);
   assert.equal(events.filter(event => event.type === 'request-end' && event.retry).length, 1);
+});
+
+test('broker gateway refusals use transient retries and report exhaustion as a provider error', async t => {
+  for (const [status, code] of [[502, 'upstream-failed'], [503, 'upstream-unavailable'], [504, 'upstream-stall']]) {
+    await t.test(String(status), async sub => {
+      const { result, events } = await session(sub, [
+        () => brokerRefusal(code, status), sse([['finish', { summary: 'ok' }]]),
+      ]);
+      assert.deepEqual([result.ok, result.requests], [true, 2]);
+      assert.equal(events.find(event => event.type === 'broker-refusal').status, status);
+      assert.equal(events.filter(event => event.type === 'request-end' && event.retry).length, 1);
+    });
+  }
+  await t.test('exhausted', async sub => {
+    const refusal = () => brokerRefusal('upstream-stall', 504);
+    const { result } = await session(sub, [refusal, refusal]);
+    assert.deepEqual([result.ok, result.reason, result.requests], [false, 'provider-error', 2]);
+  });
 });
 
 test('a gateway error on the last request that may read is not retried into a note that would contradict the refusal', async t => {

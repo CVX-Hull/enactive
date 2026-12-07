@@ -220,7 +220,7 @@ def _outcome(summary: dict) -> Outcome:
     return Outcome(state=state, verdicts=tuple(summary.get('verdicts', ())), session_id=summary.get('session_id'),
         refused=transient and stop is None or state is None and bool(error and error.startswith('error: SessionError:')),
         stop=stop, error=error,
-        provider_error=sandbox.get('stopped') == 'provider-error',
+        provider_error=sandbox.get('stopped') == 'provider-error' or (summary.get('host_end') or {}).get('reason') == 'provider-error',
         details={k: summary.get(k) for k in ('host_reported_cost_usd', 'requested_service_tier',
                                              'applied_service_tiers', 'escalation_reason')})
 

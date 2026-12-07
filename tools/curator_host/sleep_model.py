@@ -1,8 +1,8 @@
 """One text-only Sleep proposal through the shared loopback spend broker, never holding a game or lineage lock.
 
 The broker owns the upstream key, the overall envelope and the pinned prices; this module holds only a
-`/cap/<token>` capability URL for the `sleep` lane. A broker refusal is a policy answer, not a rate limit:
-it is reported distinctly and is never retried.
+`/cap/<token>` capability URL for the `sleep` lane. Policy refusals consume the segment.
+Broker gateway failures leave its range available for retry.
 
 The model returns only a strict-JSON-Schema delta (`evidence_resolved`, `upserts`, `prunes`). The host
 materializes it into the closed `operational-notes/2` gate envelope: it copies every seed field, builds each
@@ -23,7 +23,7 @@ from harness.curator.proxy import MAX_RESPONSE, body_token_bound
 from harness.jsonio import canonical, strict_loads
 from tools.curator_host.providers import OPENROUTER, reported_cost_usd
 from tools.curator_host.wake_metrics import response_tokens
-from tools.spend_broker import ACTOR_HEADER, REFUSAL_HEADER, REQUEST_HEADER, STATUS_PATH, validate_broker_url
+from tools.spend_broker import ACTOR_HEADER, DISPATCHED_HEADER, REFUSAL_HEADER, REQUEST_HEADER, STATUS_PATH, validate_broker_url
 
 PATH = '/api/v1/chat/completions'
 MIN_COMPLETION_TOKENS = 256
@@ -92,10 +92,12 @@ class Reply:
     spend_usd: str | None = None
 
 
+TRANSIENT_REFUSAL_CODES = frozenset({'rate-breaker-open', 'concurrency-limit'})
+
+
 def terminal_refusal(reason: str | None) -> bool:
     return isinstance(reason, str) and (reason.startswith('sleep_broker_refused:')
-                                        or reason in ('402', 'broker-refusal', 'broker-revoked', 'revoked',
-                                                      'reserve-protected', 'claim_paused_terminal'))
+                                        or reason == 'claim_paused_terminal')
 
 
 def _prompt_bound(model, wire, body):
@@ -315,13 +317,11 @@ def _status_after_cut(host, port, base, timeout):
         response = client.getresponse()
         if response.getheader(REFUSAL_HEADER) == 'broker-revoked':
             return 'sleep_broker_refused:broker-revoked'
-        if response.status == 204:
-            return 'sleep_model_failed'
     except (OSError, http.client.HTTPException):
         pass
     finally:
         client.close()
-    return 'sleep_broker_refused:status-unavailable'
+    return 'sleep_model_failed'
 
 
 def call(broker_url: str, body: bytes, *, request_id: str, actor_id: str | None = None,
@@ -331,45 +331,46 @@ def call(broker_url: str, body: bytes, *, request_id: str, actor_id: str | None 
     if actor_id is not None:
         headers[ACTOR_HEADER] = actor_id
     client = http.client.HTTPConnection(host, port, timeout=timeout)
-    status = None
+    status, refusal, pre_dispatch = None, None, False
     try:
         client.request('POST', base + PATH, body, headers)
         response = client.getresponse()
         status = response.status
         refusal = response.getheader(REFUSAL_HEADER)
-        raw = response.read(MAX_RESPONSE + 1)
+        pre_dispatch = refusal is not None and response.getheader(DISPATCHED_HEADER) == '0'
+        raw = b'' if pre_dispatch else response.read(MAX_RESPONSE + 1)
     except (OSError, http.client.HTTPException):
-        client.close()
-        reason = 'sleep_model_failed' if status is None else _status_after_cut(host, port, base, timeout)
-        return Reply(None, None, reason, status)
+        if refusal is None and status != 402:
+            client.close()
+            reason = 'sleep_model_failed' if status is None else _status_after_cut(host, port, base, timeout)
+            return Reply(None, None, reason, status)
+        raw = b''
     finally:
         client.close()
-    if refusal is None and raw:
+    tokens, spend, result = None, None, None
+    if pre_dispatch:
+        tokens, spend = 0, '0'
+    elif len(raw) <= MAX_RESPONSE:
         try:
-            error = strict_loads(raw).get('error', {})
-            if (isinstance(error, dict) and isinstance(error.get('code'), str)
-                    and (error.get('type') in ('broker_refusal', 'broker-refusal') or terminal_refusal(error['code']))):
-                refusal = error['code']
-        except (AttributeError, ValueError, RecursionError):
+            spend = reported_cost_usd(raw)
+        except (ValueError, ArithmeticError, RecursionError):
+            pass
+        try:
+            result = strict_loads(raw)
+            tokens = response_tokens(result)
+        except (ValueError, RecursionError):
             pass
     if refusal is not None or status == 402:
         code = refusal or 'payment-required'
         if not re.fullmatch(r'[a-z0-9_-]{1,80}', code):
-            code = 'policy-refusal'
-        # Revocation can interrupt an upstream response. A 402 alone cannot establish zero usage.
-        pre_dispatch = code in ('reserve-protected', 'envelope-exhausted', 'unknown-capability', 'unpriced-model')
-        return Reply(None, 0 if pre_dispatch else None, f'sleep_broker_refused:{code}', status,
-                     '0' if pre_dispatch else None)
-    if status != 200 or len(raw) > MAX_RESPONSE:
-        return Reply(None, None, 'sleep_model_failed', status)
+            code = 'broker-refused'
+        kind = ('sleep_broker_refused'
+                if 400 <= status < 500 and code not in TRANSIENT_REFUSAL_CODES
+                else 'sleep_broker_transport')
+        return Reply(None, tokens, f'{kind}:{code}', status, spend)
+    if status != 200:
+        return Reply(None, tokens, 'sleep_model_failed', status, spend)
     try:
-        spend = reported_cost_usd(raw)
-    except (ValueError, ArithmeticError):
-        spend = None
-    tokens = None
-    try:
-        result = strict_loads(raw)
-        tokens = response_tokens(result)
         proposal = _proposal(result)
     except (ValueError, KeyError, IndexError, TypeError, RecursionError):
         return Reply(None, tokens, 'sleep_model_failed', status, spend)

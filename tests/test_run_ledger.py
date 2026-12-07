@@ -3,14 +3,17 @@
 The 192 sealed `dev-run/3` rows and their `run-metrics/1` snapshot are read only through `harness.historical`."""
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 from decimal import Decimal
 from pathlib import Path
+import sqlite3
+import time
 
 import pytest
 
-from tools import run_ledger
+from tools import run_ledger, spend_authorization
 from tools.evaluate import has_blocks, main as evaluate_main, read_snapshot, table
 from tools.run_ledger import LedgerError, main, read_ledger, totals
 
@@ -277,6 +280,122 @@ def test_totals_apply_the_actual_spend_admission_rule():
     first = totals([], 1, Decimal('150'), Decimal('6.50'))  # #382's forecast before any admission completes
     assert (first['largest_run_usd'], first['headroom_usd']) == ('6.5', '137.00')
     assert totals(rows, 999, Decimal('30'), Decimal('100'))['largest_run_usd'] == '7'
+
+
+def authorization(tmp_path, limit='16', reserve='2', *, expired=False):
+    now = datetime.now(timezone.utc)
+    deadline = now + timedelta(hours=-1 if expired else 1)
+    return spend_authorization.Ledger.create('lineage', limit, reserve, deadline.isoformat(),
+        path=tmp_path / 'ledger.sqlite3', now=(now - timedelta(hours=2)).timestamp())
+
+
+def hold(ledger, amount, *, session=SESSION, lane='player', state='settled', cost='0', finish=False):
+    decision = ledger.place_hold(ledger.envelope_id, session, lane, amount, 'broker', time.time() + 60,
+                                 finish_up=finish)
+    assert decision.admitted
+    if state == 'held':
+        return
+    if state == 'released':
+        ledger.release_pre_dispatch(decision.hold_id)
+        return
+    ledger.mark_dispatched(decision.hold_id)
+    if state == 'dispatched':
+        return
+    if state == 'missing_usage':
+        ledger.settle_hold(decision.hold_id, estimated_usd=Decimal(cost))
+    else:
+        ledger.settle_hold(decision.hold_id, Decimal(cost))
+
+
+@pytest.mark.parametrize('limit, headroom, admitted', [('21', '0', True), ('20', '-1', False)])
+def test_conservative_totals_count_all_lanes_and_keep_receipt_accounting_incomplete(tmp_path, capsys,
+                                                                                   limit, headroom, admitted):
+    ledger = authorization(tmp_path, limit)
+    hold(ledger, '2', cost='2')
+    hold(ledger, '3', state='missing_usage', cost='1')
+    hold(ledger, '1', finish=True, cost='1')
+    hold(ledger, '1', session='background-only', lane='curator', cost='1')
+    hold(ledger, '0.5', session='background-only', lane='sleep', state='missing_usage', cost='1')
+    hold(ledger, '1', state='released')
+    rows = [row(spend_complete=False, unreported_attempts=1, provider_usd='3', spend_usd=None),
+            row(run='second', session='b' * 32, spend_complete=False, provider_usd='0', spend_usd=None)]
+    hold(ledger, '2', session=rows[1]['session'], state='released')
+    run_path = write(tmp_path / 'runs.jsonl', *rows)
+    assert totals(rows, 999, Decimal(limit))['admit'] is False
+    assert main(['--ledger', str(run_path), 'totals', '--study', '999', '--envelope', limit,
+                 '--finish-reserve', '2', '--spend-ledger', str(ledger.path)]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result['conservative_exposure_usd'] == '2'
+    assert Decimal(result['conservative_headroom_usd']) == Decimal(headroom)
+    assert result['admit'] is admitted
+    assert (result['accounting_complete'], result['unreported_attempts'], result['headroom_usd']) == (False, 1, None)
+
+
+@pytest.mark.parametrize('blocked', ['held', 'dispatched', 'revoked', 'expired', 'limit', 'reserve', 'missing-session'])
+def test_conservative_totals_refuse_unverified_authorization(tmp_path, blocked):
+    ledger = authorization(tmp_path, expired=blocked == 'expired')
+    rows = [row(spend_complete=True, unreported_attempts=1, spend_usd=None)]
+    if blocked not in ('expired', 'missing-session'):
+        hold(ledger, '1', cost='1')
+    if blocked == 'missing-session':
+        hold(ledger, '1', lane='curator', cost='1')
+    if blocked in ('held', 'dispatched'):
+        hold(ledger, '1', state=blocked)
+    if blocked == 'revoked':
+        ledger.revoke()
+    result = totals(rows, 999, Decimal('17' if blocked == 'limit' else '16'), spend_ledger=ledger.path,
+                    finish_reserve=Decimal('3' if blocked == 'reserve' else '2'))
+    assert result['accounting_complete'] is False and result['unreported_attempts'] == 1
+    assert result['admit'] is False and result['conservative_headroom_usd'] is None
+
+
+def test_conservative_totals_preserve_receipt_subtotal_alongside_background_spend(tmp_path):
+    ledger = authorization(tmp_path)
+    hold(ledger, '2', lane='curator', cost='2')
+    result = totals([row()], 999, Decimal('16'), spend_ledger=ledger.path)
+    assert result['accounting_complete'] and result['admit']
+    assert result['conservative_headroom_usd'] == '5'  # 16 - 3 - 2 * 3 - 2
+
+
+def test_conservative_totals_reads_committed_wal_without_a_writer_transaction(tmp_path):
+    ledger = authorization(tmp_path)
+    with ledger._transaction() as writer:
+        assert writer.execute('PRAGMA journal_mode').fetchone()[0] == 'wal'
+    # Keep a reader open so the committed hold remains in the WAL.
+    reader = sqlite3.connect(ledger.path)
+    try:
+        reader.execute('BEGIN')
+        reader.execute('SELECT * FROM holds').fetchall()
+        hold(ledger, '1', state='held')
+        with ledger._transaction():
+            result = totals([], 999, Decimal('16'), spend_ledger=ledger.path)
+        assert result['admit'] is False
+    finally:
+        reader.close()
+
+
+def test_conservative_totals_rejects_unsupported_spend_ledger(tmp_path):
+    ledger = authorization(tmp_path)
+    with ledger._transaction() as db:
+        db.execute('PRAGMA user_version = 2')
+    with pytest.raises(LedgerError, match='Expected spend-authorization/3 spend ledger'):
+        totals([], 999, Decimal('16'), spend_ledger=ledger.path)
+
+
+def test_conservative_totals_enforces_finish_reserve_and_remaining_time_margins(tmp_path):
+    ledger = authorization(tmp_path, '16')
+    hold(ledger, '1.4', finish=True, cost='1.4')
+    rows = [row(spend_complete=True, provider_usd='1.4', spend_usd='1.4')]
+    # Remaining reserve is 2 - 1.4 = 0.6 (< max(0.50, largest_prior_finish_spend=1.4)).
+    low_reserve = totals(rows, 999, Decimal('16'), spend_ledger=ledger.path, min_finish_reserve=Decimal('0.50'))
+    assert low_reserve['remaining_finish_reserve_usd'] == '0.6'
+    assert low_reserve['largest_prior_finish_spend_usd'] == '1.4'
+    assert low_reserve['admit'] is False and low_reserve['conservative_headroom_usd'] is None
+    # Plenty of time passes, excessive min_remaining_seconds fails.
+    ok_time = totals(rows, 999, Decimal('16'), spend_ledger=ledger.path, min_remaining_seconds=60.0)
+    assert ok_time['admit'] is True and ok_time['remaining_seconds'] > 60.0
+    short_time = totals(rows, 999, Decimal('16'), spend_ledger=ledger.path, min_remaining_seconds=10_000.0)
+    assert short_time['admit'] is False and short_time['conservative_headroom_usd'] is None
 
 
 @pytest.mark.parametrize('overlay, extra_arm, expected_arm, expected_start', [
