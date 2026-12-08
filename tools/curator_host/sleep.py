@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import closing, contextmanager
+from itertools import groupby
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -21,12 +22,13 @@ import time
 from typing import Callable
 from uuid import uuid4
 
-from harness.contracts import SLEEP_CONSOLIDATION as SCHEMA, SLEEP_PINNED_INPUTS
+from harness.contracts import CAMPAIGN_RUN, SLEEP_CONSOLIDATION as SCHEMA, SLEEP_PINNED_INPUTS
 from harness.curator import operational_notes as notes
 from harness.jsonio import canonical, strict_loads
 from harness.trace import snapshot
 from harness.trace.projection import LIVE_HOST
-from harness.trace.stores import STORE_CLOSING_MARKER
+from harness.trace.stores import STORE_CLOSING_MARKER, STORE_SCHEMA, STORE_USER_VERSION, sealed
+from harness.watch_terminal import actor_id_ordinal, is_hex32
 from tools import campaign_resume as boundary, lineage_head
 from tools.curator_host import sleep_gate, sleep_model, wake_metrics
 
@@ -110,17 +112,21 @@ def _digest(value) -> str:
     return hashlib.sha256((canonical(value, sort_keys=True) + '\n').encode()).hexdigest()
 
 
-def pinned_inputs(binding: Binding, root: Path = boundary.ROOT) -> str:
-    """The authoritative attempt input pin: the frozen Sleep sources bound to one launch claim."""
+def frozen_digests(root: Path) -> dict:
     files = {}
     for name in FROZEN_FILES:
         path = root / name
         if path != path.resolve(strict=True) or not path.is_file():
             raise ValueError(f'{name}: frozen Sleep input is not a canonical regular file')
         files[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return files
+
+
+def pinned_inputs(binding: Binding, root: Path = boundary.ROOT) -> str:
+    """The authoritative attempt input pin: the frozen Sleep sources bound to one launch claim."""
     return _digest(dict(schema=SLEEP_PINNED_INPUTS, session=binding.session, claim_id=binding.claim_id,
                         manifest_sha256=binding.manifest_sha256,
-                        parent_checkpoint_sha256=binding.parent_checkpoint_sha256, files=files))
+                        parent_checkpoint_sha256=binding.parent_checkpoint_sha256, files=frozen_digests(root)))
 
 
 def cas_reason(error: ValueError) -> str:
@@ -504,12 +510,7 @@ class Sleep:
         return disposition, reason, attempt
 
     def _seed(self, previous, parent_sha):
-        document = dict(schema=notes.SCHEMA, lineage_key=self.lineage.key, world=self.world, lineage=self.label,
-                        revision=previous['revision'] + 1 if previous else 1, parent_sha256=parent_sha,
-                        max_tokens=notes.MAX_TOKENS, records=previous['records'] if previous else [],
-                        rejection_ledger=previous['rejection_ledger'] if previous else [])
-        document['token_count'] = notes.estimate_tokens(document)
-        return document
+        return notes_seed(previous, parent_sha, world=self.world, label=self.label, key=self.lineage.key)
 
     # -- the brokered model call, outside every game and lineage lock ---------------------------
     def _model(self, segment, binding, seed, observations, summary):
@@ -607,13 +608,236 @@ class Sleep:
         return dict(rejected=None, notes_sha256=pointer['notes_sha256'])
 
 
+def notes_seed(previous, parent_sha, *, world, label, key):
+    document = dict(schema=notes.SCHEMA, lineage_key=key, world=world, lineage=label,
+                    revision=previous['revision'] + 1 if previous else 1, parent_sha256=parent_sha,
+                    max_tokens=notes.MAX_TOKENS, records=previous['records'] if previous else [],
+                    rejection_ledger=previous['rejection_ledger'] if previous else [])
+    document['token_count'] = notes.estimate_tokens(document)
+    return document
+
+
+def closed_campaign(path: Path) -> tuple[Path, dict]:
+    """Resolve a campaign package or its sealed bundle's run subdirectory."""
+    run = path.resolve(strict=True)
+    if not (run/'manifest.json').exists() and (run/'run').is_dir():
+        run = (run/'run').resolve(strict=True)
+    manifest = boundary._object(run/'manifest.json', CAMPAIGN_RUN)
+    if not is_hex32(manifest.get('session')):
+        raise ValueError(f'{run}: invalid campaign session identity')
+    return run, manifest
+
+
+def sealed_wake_pages(run, session):
+    """Use the existing store projection against an immutable connection, with no lock sidecars."""
+    if (run/STORE_CLOSING_MARKER).exists():
+        raise ValueError(f'{run}: the store is still closing')
+    with sealed(run/snapshot.STORE) as db:
+        cursor = 0
+        while True:
+            page = snapshot._read_transaction(db, cursor, 0, OP_PAGE_LIMIT, 1)
+            if (page is None or page['version'] != STORE_USER_VERSION
+                    or strict_loads(page['metadata']['schema']) != STORE_SCHEMA
+                    or strict_loads(page['metadata']['session']) != session
+                    or page['state']['session'] != session or page['state']['sealed'] != 1):
+                raise ValueError(f'{run}: expected a sealed {STORE_SCHEMA} store matching the manifest')
+            if cursor == 0:
+                page['actors'] = snapshot._dicts(db, 'SELECT id, ordinal, stage FROM actors ORDER BY ordinal')
+            if cursor == 0 or page['operations']:
+                yield page
+            if not page['operations']:
+                break
+            cursor = page['operations'][-1]['seq']
+
+
+def sealed_actor_traces(run, session):
+    traces = {}
+    for path in (run/'actors').glob('*/host.jsonl'):
+        actor = path.parent.name
+        actor_id_ordinal(actor)
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f'{path}: expected a regular actor trace')
+        with path.open('rb') as stream:
+            header = strict_loads(stream.readline(wake_metrics.MAX_LINE_BYTES + 1))
+        if (not isinstance(header, dict) or header.get('type') != 'host-start'
+                or (header.get('schema'), header.get('telemetry_version')) != LIVE_HOST
+                or header.get('actor_id') != actor or header.get('session') != session):
+            raise ValueError(f'{path}: trace does not match the current actor and session')
+        traces[actor] = path
+    return dict(sorted(traces.items(), key=lambda pair: actor_id_ordinal(pair[0])))
+
+
+def _shadow_observations(run, operations, sources, session):
+    by_seq = {op['seq']: op for op in operations}
+    observations = {}
+    for source in sources:
+        identity, seq = source['id'], source['op_seq']
+        if (source['state'] != 'retained' or seq not in by_seq or identity not in by_seq[seq]['frames']):
+            continue
+        metadata = strict_loads(source['metadata'])
+        if not identity.startswith(session + '-') or not identity[len(session) + 1:].isdigit():
+            raise ValueError('Invalid sealed frame source identity')
+        path = run/'sources'/f'{identity}.png'
+        try:
+            with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC), 'rb') as stream:
+                digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+        except FileNotFoundError:
+            continue
+        if digest != metadata['sha256']:
+            raise ValueError(f'{path}: SHA-256 differs from the recorded source metadata')
+        observations[identity] = sleep_gate.Observation(
+            session, seq, digest, source['created_wall'], metadata.get('clock_label'))
+    return observations
+
+
+def _shadow_ranges(run, session, sources):
+    """Group bounded operation ranges by actor. The completed actor trace supplies their Wake evidence."""
+    ops, frames = [], {}
+    for page in sealed_wake_pages(run, session):
+        sources(page)
+        for actor, rows in groupby(page['operations'], key=lambda row: row['actor']):
+            rows = list(rows)
+            if ops and (actor != ops[0]['actor'] or len(ops) + len(rows) > MAX_SEGMENT_OPS):
+                yield ops, frames
+                ops, frames = [], {}
+            ops.extend(rows)
+            frames.update(_shadow_observations(run, rows, page['sources'], session))
+    if ops:
+        yield ops, frames
+
+
+def _read_shadow_seed(path, *, world, label, key, expected=None):
+    raw = boundary._bytes(path, notes.MAX_PERSISTED_BYTES)
+    digest = hashlib.sha256(raw).hexdigest()
+    if expected is not None and digest != expected:
+        raise ValueError(f'{path}: replay Notes base differs from its recorded digest')
+    return notes.validate(strict_loads(raw), world=world, lineage=label, lineage_key=key), digest
+
+
+def _shadow_base(manifest, lineage_dir, seed_path, *, world, label, key):
+    tip = None
+    if lineage_dir is not None:
+        head = lineage_head.validate_head(boundary._object(lineage_dir/'head.json', limit=16384))
+        if head['lineage_key'] != key:
+            raise ValueError('Replay lineage head differs from the campaign manifest')
+        parent = (manifest.get('lineage') or {}).get('parent_checkpoint_sha256')
+        if seed_path is None and parent is not None and head['checkpoint_sha256'] == parent:
+            tip = head['checkpoint']['notes_tip']
+            if tip is not None:
+                seed_path = lineage_dir / NOTES_DIRECTORY / f'{tip}.json'
+
+    if seed_path is None:
+        return None, None
+    return _read_shadow_seed(seed_path, world=world, label=label, key=key, expected=tip)
+
+
+def _shadow_candidate(candidate, body, observations, previous, digest, *, world, label, key):
+    packet = strict_loads(strict_loads(body)['messages'][1]['content'])
+    supplied = {row['source_id']: observations[row['source_id']] for row in packet['observations']}
+    # Accept either a recorded model delta or a fully materialized gate envelope.
+    if isinstance(candidate, dict) and set(candidate) == {'evidence_resolved', 'upserts', 'prunes'}:
+        candidate = sleep_model.materialize(candidate, seed=notes_seed(previous, digest, world=world, label=label,
+                                                                       key=key),
+                                            supplied=supplied, model=strict_loads(body)['model'])
+    document, disposition, reason, detail, gate = sleep_gate.evaluate(
+        candidate, current=previous, digest=digest, world=world, lineage=label, lineage_key=key,
+        observations=observations, supplied=supplied)
+    return dict(disposition=disposition, reason=reason, detail=detail, gate=gate, materialized_notes=document)
+
+
+def shadow_replay(run: Path, *, settings: sleep_model.ModelSettings, lineage_dir: Path | None = None,
+                  seed_path: Path | None = None, candidate=None, _on_page=lambda page: None) -> dict:
+    """Inspect sealed Wake ranges and optionally gate an offline proposal in memory."""
+    run, manifest = closed_campaign(run)
+    session = manifest['session']
+    world, label = (manifest['labels'][name] for name in ('world', 'lineage'))
+    key = lineage_head.lineage_key(world, label)
+    previous, digest = _shadow_base(manifest, lineage_dir, seed_path, world=world, label=label, key=key)
+    traces = sealed_actor_traces(run, session)
+    wake = wake_metrics.new_state()
+    attempts = {actor: wake_metrics.advance(wake, {actor: trace}) for actor, trace in traces.items()}
+    complete = wake['complete'] and all(wake['offsets'][actor] == path.stat().st_size
+                                        for actor, path in traces.items())
+    budget = wake_metrics.rsi_budget(wake['tokens'])
+    reserved, segments = 0, []
+    for ops, frames in _shadow_ranges(run, session, _on_page):
+        actor = ops[0]['actor']
+        complete &= actor in traces
+        delta = attempts.get(actor)
+        trace_range = (0, wake['offsets'][actor]) if actor in traces else None
+        observations = (wake_metrics.operation_evidence(run, ops, frames, run/'actors', trace_range)
+                        if trace_range is not None else {})
+        # A caller may provide a counterfactual base. Otherwise use only the actor's own verified frozen seed.
+        current, base = previous, digest
+        if base is None and trace_range is not None:
+            actor_dir = run/'actors'/actor
+            frozen = actor_dir/'frozen.json'
+            if frozen.is_file() and (base := boundary._object(frozen).get('operational_notes_sha256')):
+                current, base = _read_shadow_seed(actor_dir/'operational-notes.json', world=world, label=label,
+                                                  key=key, expected=base)
+        grounded = sum(item.grounded for item in observations.values())
+        reason = None
+        bound = 0
+        body = None
+        verdict = None
+        if trace_range is None:
+            reason = 'no_actor_trace'
+        elif not wake['tokens']:
+            reason = 'wake_usage_unusable_or_zero'
+        elif not grounded:
+            reason = 'no_grounded_wake_evidence'
+        elif prepared := sleep_model.prepare(
+                settings, seed=notes_seed(current, base, world=world, label=label, key=key),
+                observations=observations, token_budget=budget - reserved):
+            body, bound = prepared
+            reserved += bound
+            if candidate is not None:
+                verdict = _shadow_candidate(candidate, body, observations, current, base, world=world,
+                                            label=label, key=key)
+        else:
+            reason = 'sleep_prompt_exceeds_rsi_budget'
+        segments.append(dict(actor=actor, op_seq_range=[ops[0]['seq'], ops[-1]['seq']],
+                             actor_attempt_range=[delta['first_attempt'], delta['last_attempt']]
+                             if delta and delta['attempts'] else None,
+                             observation_count=len(observations), grounded_observations=grounded,
+                             notes_base_sha256=base, prompt_fits=body is not None, reason=reason,
+                             request_json=body.decode() if body is not None else None,
+                             request_token_bound=bound, verdict=verdict))
+    if not traces:
+        complete = False
+    return dict(schema='sleep-shadow-replay/1', session=session, lineage_key=key, spend_usd='0',
+                manifest_sha256=hashlib.sha256((run/'manifest.json').read_bytes()).hexdigest(),
+                frozen_files=frozen_digests(boundary.ROOT), wake_foreground_tokens=wake['tokens'],
+                wake_foreground_responses=wake['attempts'], wake_usage_complete=complete,
+                rsi_tax_limit_ratio=wake_metrics.THRESHOLD, rsi_tax_budget_tokens=budget,
+                reserved_token_bound=reserved, remaining_rsi_budget_tokens=budget - reserved,
+                reserved_rsi_tax_ratio=reserved / wake['tokens'] if wake['tokens'] else None,
+                actual_sleep_tokens=0, segments=segments)
+
+
+def write_offline_report(path: Path, content: str, *inputs: Path):
+    """Write a new report outside the recorded inputs, evidence stores and lineage directories."""
+    target = path.resolve()
+    evidence = {parent/'.runtime'/'evidence' for parent in (boundary.ROOT, *boundary.ROOT.parents)}
+    protected = evidence.union(item.resolve() for item in inputs)
+    if (any(target.is_relative_to(root) for root in protected)
+            or any(parent.name in {'lineage', 'lineages'} for parent in target.parents)):
+        raise ValueError('Offline report output must be outside evidence and lineage directories')
+    with path.open('x', encoding='utf-8') as stream:
+        stream.write(content)
+
+
+
 def parser():
     command = argparse.ArgumentParser(description=__doc__)
     command.add_argument('--runtime-root', type=Path, default=boundary.ROOT / '.runtime')
-    command.add_argument('--world', required=True)
-    command.add_argument('--lineage', required=True)
+    command.add_argument('--world')
+    command.add_argument('--lineage')
     command.add_argument('--run', type=Path, required=True)
-    command.add_argument('--session', required=True)
+    command.add_argument('--session')
+    command.add_argument('--shadow-replay', action='store_true', help='Inspect a sealed run offline')
+    command.add_argument('--lineage-dir', type=Path, help='Read a sealed lineage head in shadow mode')
+    command.add_argument('--base-notes', type=Path, help='Read a Notes seed in shadow mode')
     command.add_argument('--evidence-dir', type=Path, help='Directory containing actor-N/host.jsonl (default: RUN/actors)')
     command.add_argument('--out', type=Path, help='Summary file or directory (default: lineage Sleep directory)')
     command.add_argument('--broker-url')
@@ -627,6 +851,25 @@ def parser():
 def main(argv=None):
     command = parser()
     args = command.parse_args(argv)
+    if args.shadow_replay:
+        if not args.model or any((args.broker_url, args.evidence_dir, args.world, args.lineage, args.session)):
+            command.error('shadow replay requires --model and reads actor, session and lineage bindings from --run')
+        try:
+            candidate = (strict_loads(boundary._bytes(args.candidate_notes, 16 * 1024 * 1024))
+                         if args.candidate_notes is not None else None)
+            report = shadow_replay(args.run, settings=sleep_model.ModelSettings(args.model, args.service_tier),
+                                   lineage_dir=args.lineage_dir, seed_path=args.base_notes, candidate=candidate)
+            rendered = json.dumps(report, indent=2, sort_keys=True) + '\n'
+            if args.out is None:
+                sys.stdout.write(rendered)
+            else:
+                write_offline_report(args.out, rendered, args.run, *([args.lineage_dir] if args.lineage_dir else []))
+        except ERRORS as exc:
+            print(f'sleep: {exc}', file=sys.stderr)
+            return 2
+        return 0
+    if not all((args.world, args.lineage, args.session)) or args.lineage_dir or args.base_notes:
+        command.error('live Sleep requires --world, --lineage and --session')
     if args.candidate_notes is None and not (args.broker_url and args.model):
         command.error('provide both --broker-url and --model, or provide --candidate-notes')
     try:

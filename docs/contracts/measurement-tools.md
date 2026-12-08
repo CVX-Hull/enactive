@@ -1,6 +1,6 @@
 ---
 owner: lead
-review_trigger: Changes to tools/evaluate.py diagnostics, tools/memory_measure.py, tools/knowledge_export.py or tools/process_measures.py
+review_trigger: Changes to tools/evaluate.py diagnostics, tools/memory_measure.py, tools/knowledge_export.py or tools/process_measures.py, tools/endurance_eval.py or offline Sleep replay
 status: active
 ---
 
@@ -26,6 +26,88 @@ their numbers for latency and delivery counts.
 | `python -m tools.strategic_planning_probe` | JSON `strategic-planning-probe/1`; `dry-run` and `score` | The `$0` offline Layer 2 `do_context` probe from the [Strategic Planning gate](../design/strategic-planning-architecture.md). `dry-run` validates windows and prints the seeded trial plan; `score` replays recorded fixture responses. It rejects development lineages (`1156`, `1170-s01`) as held-out evidence, builds the `no_working_state`, `prompt_echo`, `prose_1d`, `flat_1a_prime`, `multi_front_1b` and successor-handoff arms, advances an `update_plan`-only response one host tool-result turn (non-action scores `0` and stays in the denominator), and classifies `q_rel`, `q_irr`, `q_risk`, adoption, boilerplate and handoff recovery as `pass`, `fail` or `inconclusive` from lineage-clustered bootstrap bounds. It opens no connection and calls no model. |
 | `python -m tools.memory_reads` | text, or `--json` | For sealed historical traces, per memory read (`player_memory_query`, `player_memory_read`, `player_memory_context`) in `player-host` traces: the records returned, whether the reading actor already held each, each record's age, and the actor's calls before and after, with later calls that type a record's words, fetch a source it cites or name it marked as references. It lists and counts; it does not judge use. |
 | `python -m tools.memory_screen_checks` | text, or `--json`; `schedule` writes `curator-coverage-schedule/2` (`/1` for a sealed historical run) | Four [subcommands](#memory-screen-checks) for the [coverage-gated cut](player-host.md#coverage-gated-context-cut): `store`, `replay`, `cut` and `schedule`. |
+
+### Endurance evaluation (`endurance-eval/1`)
+
+```sh
+python -m tools.endurance_eval --campaign-dir CAMPAIGN SESSION... --out REPORT.json --markdown SUMMARY.md
+```
+
+The command reads sealed `campaign-run/18` sessions from one lineage in admission
+order. Each path can name the run directory or a sealed bundle with a `run/`
+subdirectory. The report goes to standard output when `--out` is absent. Named
+outputs use new files outside the evidence and lineage directories. The tool
+opens SQLite with `mode=ro&immutable=1` and refuses a nonempty write-ahead log.
+It spends $0 and makes zero network or model calls.
+
+Per-session and lineage exposure includes completed foreground responses,
+foreground attempts, completed input operations (hands-on decisions), recorded
+non-wait actions, actor counts and boundaries, successful context cuts, handoffs,
+and session and Resume boundaries. Wall duration uses receipt timestamps. Game
+hours come from recorded `run-metrics/2` rows (also supplied via repeatable
+`--metrics`) or a finalized evaluation database in the campaign's evaluations
+directory. With neither metric, the reader uses comparable nondecreasing
+day-bearing clock readings from source metadata or adopted knowledge's frame
+clocks. Missing or incomparable readings give `null`. Lineage duration sums
+admission durations and is `null` when a session lacks that duration.
+
+The evidence tables follow the
+[preregistered endurance questions](../decisions/owner-decisions.md#pre-long-run-behavioral-package-and-endurance-questions-2026-12-07).
+
+- **Q1.** Recurrence requires a recorded signature in two exposure segments
+  separated by a successful cut, actor boundary or admission boundary. Signals
+  include typed refusals, adverse settlements, plan refusals, stall notices,
+  repeated unchanged captures and explicit actor reports. Each recurrence links
+  to the prior trace occurrence and, when available, to the closest same-segment
+  completed input within ten foreground attempts that changed its captured
+  frame and showed no recorded difficulty. The negative control expects advice
+  to be ignored. A Sleep packet from a later window does not enter the
+  counterfactual. `decision_effect` stays `null` until independently adjudicated.
+- **Q2.** Each delivered opening or cut briefing records which active world
+  facts in the adopted version are absent from its fact rows and lead citations.
+  The standalone fact limit is 24. Linked world articles are recorded even
+  when their bodies were omitted. The first later fact hit, read, article body,
+  explicit citation or earned working-state reference is evidence of discovery.
+  The next recorded completed input is linked when present. A hit establishes
+  exposure to a fact without establishing that it changed the decision. Prior
+  discovery and later briefing exposure are recorded separately. A missing adopted snapshot is marked separately. `--knowledge-dir` can supply
+  matching delivered `vN.json` snapshots from the actor's recorded repository.
+- **Q3.** Opening, committed and final working-state snapshots report parked
+  item IDs, recorded recheck and stop conditions, earned references by kind and
+  premise status, and paired lifecycle events. The report counts condition text
+  and leaves its real-world sufficiency to review. Across an actor or Resume
+  boundary, matching final and opening boards establish a carry opportunity.
+  A subsequent accepted plan change can resume, progress, or explicitly close
+  the carried item. Parked-recheck and premise-degraded notices are counted from
+  the trace. Unknown premise status remains explicit when the sealed evidence
+  cannot recover it.
+
+### Offline Sleep shadow replay (`sleep-shadow-replay/1`)
+
+```sh
+python -m tools.curator_host.sleep --shadow-replay --run SESSION --model MODEL --out REPLAY.json
+```
+
+The replay also runs for each endurance session. It reads the sealed store and
+actor traces without a launch claim or lineage lock. It uses the Sleep evidence
+join, input fences, request packer and proposal gate. The report identifies the
+Sleep source digests, digest-verified grounded observations in the exact
+packed request, and each range's eligibility. The session-wide counter is a
+lower bound when Wake token usage is incomplete. Prepared requests share the
+strictly below-5% allowance `floor((W - 1) / 20)` for positive recorded Wake
+tokens `W`. The named model setting labels the packet and determines the
+packing calculation. Actual Sleep spend and tokens are zero.
+
+`--lineage-dir` optionally reads a lineage head even when its claim is null,
+and supplies a checkpoint Notes seed only when the head matches the manifest's
+parent. The endurance command can discover this directory under
+`--campaign-dir`. `--base-notes` supplies an explicit seed, and in the absence
+of a supplied seed, replay can use the actor's digest-verified frozen Notes.
+`--candidate-notes` accepts a compact recorded delta or a complete proposal
+envelope and scores it against the observations visible in each fitting packet.
+Each verdict includes the gate result and reason or the notes that would
+publish. Shadow results remain report data. The replay creates no Sleep state
+database and makes no changes to the lineage, Notes head or sealed evidence.
 
 ### Host summary (`host-analysis/1`)
 

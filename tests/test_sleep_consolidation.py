@@ -1793,3 +1793,118 @@ def test_sleep_rate_breaker_open_releases_segment_at_zero_tokens_for_retry(fx, m
     # Transient rate-breaker refusal releases the segment for bounded retry rather than consuming it.
     reclaimed = worker.claim_segment()
     assert reclaimed is not None and reclaimed.segment_id == segment.segment_id
+
+
+def _shadow_snapshot(*roots):
+    return {path: (path.stat().st_mode, path.stat().st_mtime_ns,
+                   hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None)
+            for root in roots for path in (root, *root.rglob('*'))}
+
+
+def test_shadow_replay_is_read_only_with_no_claim_and_gates_the_supplied_sources(tmp_path, monkeypatch):
+    fixture = Fixture(tmp_path, count=3, with_claim=False)
+    run, lineage = fixture.run.directory, fixture.lineage.path
+    (run/'manifest.json').write_text(json.dumps(dict(schema='campaign-run/18', session=fixture.session,
+                                                    labels=dict(world=WORLD, lineage=LABEL))))
+    write_production_trace(fixture, intent='Check the visible latch.', extra=[])
+    actor_dir = run/'actors'/'actor-1'
+    private = 'A private diagnostic to redact from quoted Wake evidence.'
+    seed = notes.encoded(document(records=[record(identity='old-guidance', guidance=private)]))
+    (actor_dir/'operational-notes.json').write_bytes(seed)
+    (actor_dir/'frozen.json').write_text(json.dumps(dict(operational_notes_sha256=hashlib.sha256(seed).hexdigest())))
+    trace = actor_dir/'host.jsonl'
+    content = trace.read_text().replace('Check the visible latch.', private, 1)
+    trace.write_text(content)
+    # One operation records a mechanical action. The other cited frames carry fallible intent only.
+    with fixture.run.store.connection:
+        fixture.run.store.connection.execute(
+            "UPDATE operations SET kind='input', input_json=? WHERE seq=1",
+            (json.dumps([dict(type='text', text='SHADOW_PRIVATE_TYPED_TEXT')]),))
+    write_trace(run/'actors'/'actor-1'/'host.jsonl', [dict(type='settled')])
+    fixture.run.store.seal_and_close()
+    (run/'store-read.lock').unlink(missing_ok=True)
+    assert json.loads((lineage/'head.json').read_text())['claim'] is None
+    for root in (run, lineage):
+        for path in (*root.rglob('*'), root):
+            path.chmod(0o555 if path.is_dir() else 0o444)
+    before = _shadow_snapshot(run, lineage)
+
+    def prohibited(*args, **kwargs):
+        pytest.fail('Shadow replay reached a writable or network path')
+
+    monkeypatch.setattr(sleep.State, '__init__', prohibited)
+    monkeypatch.setattr(lineage_head.Lineage, 'locked', prohibited)
+    monkeypatch.setattr(sleep_model, 'call', prohibited)
+    kwargs = dict(settings=sleep_model.ModelSettings(MODEL), lineage_dir=lineage)
+    try:
+        report = sleep.shadow_replay(run, **kwargs)
+        assert report == sleep.shadow_replay(run, **kwargs)
+        assert report['actual_sleep_tokens'] == 0
+        assert report['wake_foreground_tokens'] == 150_000
+        assert report['rsi_tax_budget_tokens'] == 7499
+        row, = report['segments']
+        assert row['op_seq_range'] == [1, 3]
+        assert row['actor_attempt_range'] == [1, 3]
+        assert row['grounded_observations'] == 3
+        assert 0 < row['request_token_bound'] <= 7499
+        assert 'SHADOW_PRIVATE_TYPED_TEXT' not in row['request_json']
+        request = json.loads(row['request_json'])
+        assert row['notes_base_sha256'] == hashlib.sha256(seed).hexdigest()
+        assert request['model'] == MODEL and request['response_format'] == sleep_model.RESPONSE_FORMAT
+        packet = json.loads(request['messages'][1]['content'])
+        assert 'code points' in row['request_json']
+        assert [entry['op_seq'] for entry in packet['observations']] == [1, 2, 3]
+        assert private in packet['notes'][0]['guidance']
+        assert private not in json.dumps(packet['observations'])
+        for seq, tier, expected in ((1, 'OBSERVED_VERIFIED', 'published'),
+                                    (2, 'OBSERVED_VERIFIED', 'rejected'),
+                                    (2, 'AGENT_HYPOTHESIS', 'published'),
+                                    (10, 'AGENT_HYPOTHESIS', 'rejected')):
+            candidate = compact(upserts=[upsert(f'{fixture.session}-{seq}', authority_tier=tier)])
+            verdict = sleep.shadow_replay(run, candidate=candidate, **kwargs)['segments'][0]['verdict']
+            assert verdict['disposition'] == expected
+            assert verdict['gate']['passed'] == (expected == 'published')
+            if expected == 'rejected':
+                assert verdict['reason'] == 'unverified_source' and verdict['materialized_notes'] is None
+            else:
+                result = next(record for record in verdict['materialized_notes']['records']
+                              if record['id'] == 'check-access')
+                assert result['temporal_anchor']['op_seq'] == seq
+
+        proposal = tmp_path/'candidate.json'
+        proposal.write_text(json.dumps(compact(upserts=[upsert(f'{fixture.session}-1')])))
+        output = tmp_path/'shadow.json'
+        cli = ['--shadow-replay', '--run', str(run), '--model', MODEL, '--lineage-dir', str(lineage),
+               '--candidate-notes', str(proposal), '--out']
+        assert sleep.main([*cli, str(output)]) == 0
+        assert json.loads(output.read_text())['segments'][0]['verdict']['disposition'] == 'published'
+        assert sleep.main([*cli, str(lineage/'forbidden.json')]) == 2
+        assert _shadow_snapshot(run, lineage) == before
+    finally:
+        for root in (run, lineage):
+            for path in (root, *root.rglob('*')):
+                path.chmod(0o755 if path.is_dir() else 0o644)
+
+
+@pytest.mark.parametrize('input_tokens,intent,expected', [
+    (100, 'Check the visible latch.', 'sleep_prompt_exceeds_rsi_budget'),
+    (50_000, None, 'no_grounded_wake_evidence'),
+])
+def test_shadow_replay_abstains_for_budget_or_evidence(tmp_path, input_tokens, intent, expected):
+    fixture = Fixture(tmp_path, count=1, with_claim=False)
+    run = fixture.run.directory
+    (run/'manifest.json').write_text(json.dumps(dict(schema='campaign-run/18', session=fixture.session,
+                                                    labels=dict(world=WORLD, lineage=LABEL))))
+    write_production_trace(fixture, intent=intent)
+    trace = run/'actors'/'actor-1'/'host.jsonl'
+    rows = trace.read_text().replace('40000', str(input_tokens)).replace('10000', '0')
+    trace.write_text(rows)
+    with pytest.raises(ValueError, match='sealed'):
+        sleep.shadow_replay(run, settings=sleep_model.ModelSettings(MODEL))
+    fixture.run.store.seal_and_close()
+    before = _shadow_snapshot(run)
+    report = sleep.shadow_replay(run, settings=sleep_model.ModelSettings(MODEL), candidate=compact())
+    row, = report['segments']
+    assert not row['prompt_fits'] and row['request_json'] is None and row['verdict'] is None
+    assert row['reason'] == expected and report['actual_sleep_tokens'] == 0
+    assert _shadow_snapshot(run) == before
