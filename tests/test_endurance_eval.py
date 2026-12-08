@@ -1,0 +1,304 @@
+"""Synthetic scoring checks and read-only replay of the retained validation lineages."""
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+
+from tests.test_trace_stores import Run
+from tools import endurance_eval
+from tools.player_working_state import empty_working_state, serialize_working_state, working_state_sha256
+
+
+REPOSITORY = 'a' * 40
+WORLD = 'Test world'
+LABEL = 'Test lineage'
+KEY = dict(type='key', key='a', modifiers=[])
+PRESS = [KEY, dict(type='wait', seconds=1)]
+
+
+def write(path, data):
+    path.parent.mkdir(exist_ok=True, parents=True)
+    path.write_text(json.dumps(data))
+
+
+def snapshot(*roots):
+    return {path: (path.stat().st_mode, path.stat().st_mtime_ns,
+                   hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None)
+            for root in roots for path in (root, *root.rglob('*'))}
+
+
+class Campaign:
+    def __init__(self, root, session='1' * 32, *, resume=False, start=100):
+        root.mkdir(parents=True)
+        self.run = Run(root, session)
+        self.path = self.run.directory
+        self.session = session
+        self.traces = {}
+        write(self.path/'manifest.json', dict(schema='campaign-run/18', session=session,
+              labels=dict(world=WORLD, lineage=LABEL),
+              lineage=dict(parent_checkpoint_sha256='e' * 64 if resume else None)))
+        write(self.path/'receipt.json', dict(schema='campaign-receipt/11', session=session,
+                                             started_at=start, ended_at=start + 90))
+
+    def event(self, actor, **event):
+        if actor not in self.traces:
+            self.traces[actor] = [dict(type='host-start', schema='player-host/16', telemetry_version=16,
+                                       session=self.session, actor_id=actor)]
+        self.traces[actor].append(event)
+
+    def turn(self, actor, request, *, cut=None):
+        if cut is not None:
+            self.event(actor, type='context-cut', request_id=request, outcome=cut)
+        self.event(actor, type='request-start', request_id=request, purpose='player')
+        self.event(actor, type='response-complete', request_id=request, purpose='player', usage_available=True,
+                   usage=dict(input=60_000, output=1000, cacheRead=0, cacheWrite=0))
+
+    def result(self, actor, request, tool, value):
+        self.event(actor, type='tool-result', request_id=request, tool=tool,
+                   result=dict(structuredContent=value, isError=False))
+
+    def operation(self, actor, request, actions=None, *, clock=None):
+        tool = 'computer_input' if actions else 'computer_observe'
+        seq, op, source = self.run.begin(actor, frame=True)
+        if actions or clock:
+            with self.run.store.connection as db:
+                if actions:
+                    db.execute("UPDATE operations SET kind='input', input_json=? WHERE id=?", (json.dumps(actions), op))
+                if clock:
+                    raw, = db.execute('SELECT metadata FROM sources WHERE id=?', (source,)).fetchone()
+                    db.execute('UPDATE sources SET metadata=? WHERE id=?',
+                               (json.dumps(dict(json.loads(raw), clock_label=clock)), source))
+        self.run.finish(op, actor)
+        self.event(actor, type='tool-start', request_id=request, tool=tool, arguments=dict(intent='Inspect the panel.'))
+        self.result(actor, request, tool, dict(schema='player-computer-operation/2', status='completed',
+                                              operation_id=op, seq=seq, source=dict(source_id=source)))
+        return source
+
+    def delivery(self, actor, request, version, *, index=(), facts=(), articles=(), outcome='delivered'):
+        self.event(actor, type='knowledge-delivery', kind='briefing', receiving_player_request_id=request,
+                   outcome=outcome, version=version, delivered_knowledge_schema='delivered-knowledge/6',
+                   index_ids=list(index), fact_ids=list(facts), article_ids=list(articles))
+
+    def commit(self, actor, request, state, *, parent=None):
+        record = dict(session=self.session, actor=actor, ordinal=state['revision'], parent_sha256=parent,
+                      cause='update_plan', request_id=request, tool_call_id=f'call-{request}',
+                      state_sha256=working_state_sha256(state), state=state)
+        path = self.path/'working-state-commits'/f"v{record['ordinal']}.json"
+        write(path, record)
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        self.event(actor, type='working-state-commit', actor_id=actor, commit_sha256=digest,
+                   **{key: record[key] for key in ('ordinal', 'cause', 'request_id', 'tool_call_id', 'state_sha256')})
+        return digest
+
+    def board(self, relative, state):
+        path = self.path/relative
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_bytes(serialize_working_state(state) + b'\n')
+
+    def seal(self):
+        for actor, events in self.traces.items():
+            self.run.actor(actor)
+            path = self.path/'actors'/actor/'host.jsonl'
+            path.parent.mkdir(exist_ok=True, parents=True)
+            path.write_text(''.join(json.dumps(row) + '\n' for row in [*events, dict(type='settled')]))
+        self.run.store.seal_and_close()
+        return self.path
+
+
+def test_recurrence_pairs_same_epoch_control_and_counts_exposure(tmp_path):
+    campaign = Campaign(tmp_path/'admission')
+    actor = 'actor-1'
+
+    def refusal(request, wait):
+        campaign.result(actor, request, 'computer_input', dict(schema='player-error/2',
+                        reason=f'Input denied for {wait} seconds', submission='none'))
+
+    campaign.turn(actor, 'request-1')
+    campaign.operation(actor, 'request-1', clock='Day 1 8:00 AM')
+    refusal('request-1', 1)
+    campaign.turn(actor, 'request-2', cut='held-back')
+    refusal('request-2', 2)
+    campaign.turn(actor, 'request-3', cut='cut')
+    refusal('request-3', 3)
+    campaign.operation(actor, 'request-3')
+    campaign.turn(actor, 'request-4')
+    campaign.operation(actor, 'request-4', PRESS, clock='Day 1 10:30 AM')
+    campaign.event(actor, type='handoff', request_id='request-4')
+    campaign.run.store.set_actor_stage(actor, 'sealed')
+    campaign.turn('actor-2', 'request-1')
+    campaign.operation('actor-2', 'request-1', PRESS, clock='Day 1 11:00 AM')
+    path = campaign.seal()
+
+    before = snapshot(path)
+    report = endurance_eval.evaluate([path])
+    assert report == endurance_eval.evaluate([path])
+    assert snapshot(path) == before
+    exposure = report['exposure']
+    assert {key: exposure[key] for key in ('foreground_turns', 'hands_on_decisions', 'input_actions', 'actors',
+                                           'actor_boundaries', 'handoffs', 'context_cuts', 'wall_seconds',
+                                           'elapsed_game_hours')} == dict(
+        foreground_turns=5, hands_on_decisions=2, input_actions=2, actors=2, actor_boundaries=1, handoffs=1,
+        context_cuts=1, wall_seconds=90, elapsed_game_hours=3)
+    recurrence = report['difficulty_recurrence']
+    packet, = recurrence['recurrence_packets']
+    assert recurrence['signal_occurrences'] == 3 and recurrence['paired_negative_controls'] == 1
+    assert packet['boundary'] == 'context-cut' and packet['decision_effect'] is None
+    assert packet['prior_evidence']['at']['request_id'] == 'request-2'
+    assert packet['target']['at']['request_id'] == 'request-3'
+    assert packet['negative_control']['at']['request_id'] == 'request-4'
+    assert packet['negative_control']['expected'] == 'ignore_advice'
+    assert packet['prior_eligible_sleep_ranges'] == []
+
+
+def test_pre_request_stall_notice_and_same_epoch_repeats_deduplicate_per_epoch(tmp_path):
+    campaign = Campaign(tmp_path/'admission')
+    actor = 'actor-1'
+    # Host emits tail-notice before request-start.
+    campaign.event(actor, type='tail-notice', request_id='request-1', kinds=['stall-detected'])
+    campaign.turn(actor, 'request-1')
+    campaign.event(actor, type='tail-notice', request_id='request-2', kinds=['stall-detected'])
+    campaign.turn(actor, 'request-2', cut='cut')
+    campaign.event(actor, type='tail-notice', request_id='request-3', kinds=['stall-detected'])
+    campaign.turn(actor, 'request-3')
+    report = endurance_eval.evaluate([campaign.seal()])
+    recurrence = report['difficulty_recurrence']
+    assert recurrence['signal_occurrences'] == 3
+    # Same-epoch repeat (request-2 and request-3 in epoch 2) yields one cross-boundary recurrence packet.
+    packet, = recurrence['recurrence_packets']
+    assert packet['signature'] == ['stall-notice', None, '']
+    assert packet['prior_evidence']['at']['request_id'] == 'request-1'
+    assert packet['target']['at']['request_id'] == 'request-2'
+
+
+def test_briefing_overflow_distinguishes_query_article_ref_and_unseen_facts(tmp_path):
+    campaign = Campaign(tmp_path/'admission')
+    actor = 'actor-1'
+    ids = [f'fact-{index:02}' for index in range(31)]
+    facts = [dict(id=identity, scope={'world': None}, lifecycle_state='active') for identity in ids]
+    # Listed article cites 4 facts; host article rows display only the first 3 inline, leaving ids[27] omitted.
+    articles = [dict(id='article-a', scope={'world': None}, lifecycle_state='active',
+                     body=[dict(facts=[ids[24], ids[25], ids[26], ids[27]])])]
+    opening = dict(schema='delivered-knowledge/6', version='v1', repository_id=REPOSITORY, commit='a' * 40,
+                   facts=facts, articles=articles)
+    write(campaign.path/'delivered-knowledge.json', opening)
+    campaign.turn(actor, 'request-1')
+    campaign.delivery(actor, 'request-1', 'v1', index=ids[:24], articles=['article-a'])
+    campaign.turn(actor, 'request-2')
+    campaign.result(actor, 'request-2', 'player_knowledge_query',
+                    dict(schema='player-knowledge/5', hits=[dict(kind='fact', id=ids[28])]))
+    campaign.turn(actor, 'request-3')
+    campaign.result(actor, 'request-3', 'player_knowledge_read',
+                    dict(schema='player-knowledge/5', records=articles))
+    campaign.turn(actor, 'request-4')
+    campaign.event(actor, type='tool-start', request_id='request-4', tool='computer_input',
+                   arguments=dict(cites=[ids[29]]))
+    campaign.operation(actor, 'request-4', PRESS)
+    campaign.turn(actor, 'request-5', cut='cut')
+    campaign.delivery(actor, 'request-5', 'v2', outcome='delivered')
+    # Later-epoch query for ids[30] must not be credited to the opening epoch's omission.
+    campaign.result(actor, 'request-5', 'player_knowledge_query',
+                    dict(schema='player-knowledge/5', hits=[dict(kind='fact', id=ids[30])]))
+    path = campaign.seal()
+    result = endurance_eval.evaluate([path])
+    assert result['exposure']['elapsed_game_hours'] is None
+    omissions = result['briefing_omissions']
+    assert [b['boundary'] for b in omissions['briefings']] == ['opening', 'cut']
+    assert omissions['missing_snapshots'] == 1
+    assert (omissions['omission_instances'], omissions['discovered'], omissions['distinct_discovery_events'],
+            omissions['undiscovered']) == (4, 3, 3, 1)
+    omission = {row['fact_id']: row for row in omissions['briefings'][0]['omissions']}
+    for identity, method in zip((ids[28], ids[27], ids[29]), ('query-hit', 'article-read', 'explicit-cite'), strict=True):
+        discovery = omission[identity]['discovery']
+        assert discovery['method'] == method
+        assert discovery['next_decision']['at']['request_id'] == 'request-4'
+    assert omission[ids[27]]['citing_world_articles'] == ['article-a']
+    assert omission[ids[27]]['listed_world_articles'] == ['article-a']
+    assert omission[ids[30]]['discovery'] is None
+
+
+def test_working_state_park_recheck_and_resume_are_verified_across_sessions(tmp_path):
+    first = Campaign(tmp_path/'first')
+    second = Campaign(tmp_path/'second', '2' * 32, resume=True, start=200)
+    actor = 'actor-1'
+    source = f'{first.session}-1'
+    item = dict(id='p1', text='Open the access panel.', status='parked', recheck_when='When the status light turns green.',
+                stop_when='If the seal breaks.', refs=[dict(kind='source_id', id=source)])
+    active = dict(id='p2', text='Inspect the nearby entrance.', status='active', recheck_when=None, stop_when=None, refs=[])
+    initial = empty_working_state()
+    parked = dict(initial, revision=1, next_id=3, items=[item, active])
+    resumed = dict(parked, revision=2, items=[dict(item, status='active', recheck_when=None, stop_when=None)],
+                   recent_closed=[dict(id='p2', text=active['text'], closed_as='done', cut_age=0)])
+    first.board('working-state.json', initial)
+    first.turn(actor, 'request-1')
+    first.operation(actor, 'request-1')
+    prior = first.commit(actor, 'request-1', parked)
+    first.event(actor, type='player-finish', request_id='request-1', working_state_sha256=working_state_sha256(parked))
+    first.board('actors/actor-1/working-state-final.json', parked)
+    second.board('working-state.json', parked)
+    second.board('actors/actor-1/working-state.json', parked)
+    # Match real player_host order: tail-notice precedes request-start.
+    second.event(actor, type='tail-notice', request_id='request-1', kinds=['parked-recheck', 'premise-degraded'])
+    second.turn(actor, 'request-1')
+    second.commit(actor, 'request-1', resumed, parent=prior)
+    second.board('actors/actor-1/working-state-final.json', resumed)
+
+    report = endurance_eval.evaluate([first.seal(), second.seal()])
+    assert report['exposure']['resume_boundaries'] == 1
+    assert report['exposure']['session_boundaries'] == 1
+    goals = report['interrupted_goals']
+    assert (goals['distinct_parked_items'], goals['recheck_conditions'], goals['stop_conditions']) == (1, 1, 1)
+    assert (goals['parked_recheck_notices'], goals['premise_degraded_notices']) == (1, 1)
+    assert goals['successor_recoveries'] == 2
+    assert {row['item_id']: row['recovery']['kind'] for row in goals['carry_opportunities']} == {
+        'p1': 'resumed', 'p2': 'closed_done'}
+    assert {row['premise']: row['earned'] for row in goals['refs'] if row['kind'] == 'source_id'} == {
+        'ok': 1, 'unknown': 0}
+
+
+@pytest.mark.parametrize('label,count,turns,decisions,cuts,recurrences,omissions,discoveries', [
+    ('bd781801', 3, 353, 287, 4, 2, 50, 17),
+    ('194b0cb1', 2, 350, 293, 5, 1, 53, 19),
+])
+def test_retained_campaign_cli_reads_sealed_evidence_without_mutation(
+        label, count, turns, decisions, cuts, recurrences, omissions, discoveries, tmp_path):
+    repo = Path(__file__).resolve().parents[1]
+    name = f'continuous-play-validation-1170-{label}'
+    evidence = next((parent/'.runtime'/'evidence' for parent in (repo, *repo.parents)
+                     if (parent/'.runtime'/'evidence'/f'{name}-campaign').is_dir()), None)
+    if evidence is None:
+        pytest.skip(f'{label} sealed local evidence is absent')
+    campaign = evidence/f'{name}-campaign'
+    sessions = [evidence/f'{name}-s{ordinal:02}' for ordinal in range(1, count + 1)]
+    if not all(path.is_dir() for path in sessions):
+        pytest.skip(f'{label} sealed local session evidence is absent')
+    before = snapshot(campaign, *sessions)
+    markdown = tmp_path/'summary.md'
+    command = [sys.executable, '-m', 'tools.endurance_eval', '--campaign-dir', str(campaign),
+               '--markdown', str(markdown), *map(str, sessions)]
+    result = subprocess.run(command, cwd=repo, capture_output=True, text=True, check=True)
+    assert snapshot(campaign, *sessions) == before
+    report = json.loads(result.stdout)
+    assert report['schema'] == 'endurance-eval/1' and report['spend_usd'] == '0'
+    exposure = report['exposure']
+    assert (exposure['foreground_turns'], exposure['hands_on_decisions'], exposure['context_cuts']) == (
+        turns, decisions, cuts)
+    assert exposure['actors'] == count and exposure['resume_boundaries'] == count - 1
+    assert exposure['elapsed_game_hours'] > 0 and exposure['wall_seconds'] > 0
+    assert len(report['difficulty_recurrence']['recurrence_packets']) == recurrences
+    assert report['difficulty_recurrence']['paired_negative_controls'] == recurrences
+    assert (report['briefing_omissions']['omission_instances'],
+            report['briefing_omissions']['discovered'],
+            report['briefing_omissions']['distinct_discovery_events']) == (omissions, discoveries, discoveries)
+    assert report['interrupted_goals']['successor_recoveries'] == 0
+    assert '| Lineage |' in markdown.read_text()
+    completeness = [session['sleep_shadow']['wake_usage_complete'] for session in report['sessions']]
+    assert completeness == ([True, True, True] if label == 'bd781801' else [True, False])
+    for session in report['sessions']:
+        shadow = session['sleep_shadow']
+        assert shadow['actual_sleep_tokens'] == 0
+        assert 0 < shadow['reserved_token_bound'] <= shadow['rsi_tax_budget_tokens']
+        assert shadow['reserved_token_bound'] * 20 < shadow['wake_foreground_tokens']
+        assert all(segment['prompt_fits'] and segment['grounded_observations'] for segment in shadow['segments'])
