@@ -293,14 +293,15 @@ test('stop (b): carried Quit-EOF prose allows dispatch, while a current uncertai
     assert.doesNotMatch(text,/Ordinary tools (?:remain|stay) available/);
   }
 });
-test('pre-cut watermark calls for a plan update and continued play without a handoff',async t=>{
+test('pre-cut watermark calls for changed plan items only and continued play without a handoff',async t=>{
   const observe=()=>reply(null,[['computer_observe',{}]]);
   const configuration={...route(),context_cut:{high_mark:90_000,low_mark:80_000,min_free:1},max_context_images:5};
   const {result,payloads}=await production(t,[observe(),observe(),observe(),observe(),reply()],{
     configuration,observations:true});
   assert.equal(result.reason,'task_complete');
   const notice=payloads.at(-1).messages.at(-1).content[0].text;
-  assert.match(notice,/routine context cut.*not a handoff signal.*update_plan.*continue normal play/s);
+  assert.match(notice,/routine context cut.*not a handoff signal.*update_plan when a goal, premise, or recheck condition has changed/s);
+  assert.match(notice,/If the current plan still captures the work, continue normal play/);
   assert.doesNotMatch(notice,/Host context capacity|player_handoff/);
 });
 test('stop (c): context-capacity notice defers to the stop and omits handoff advice',async t=>{
@@ -334,7 +335,8 @@ test('stop (d): a demonstrably due context cut is fenced while the stop is visib
     const sequence=[observe(),observe(),observe(),observe(),finishStop()];
     const configuration={...route(),context_cut:{high_mark:90_000,low_mark:80_000,min_free:1},max_context_images:1};
     return production(t,sequence,{configuration,observations:true,knowledgeUpdates:list,beforeFetch:n=>n===2||n===3?publish(n-1):undefined,
-      onEvent:(event,control)=>{if(stop&&event.type==='tool-result'&&event.request_id==='request-3')send(control);}});
+      // Coverage first arrives during request 2. Accept the stop before the next projection can use it.
+      onEvent:(event,control)=>{if(stop&&event.type==='tool-result'&&event.request_id==='request-2')send(control);}});
   };
   const baseline=await run(false);
   const cuts=value=>value.events.filter(event=>event.type==='context-cut'&&event.outcome==='cut');

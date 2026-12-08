@@ -3,8 +3,11 @@ import json
 import struct
 import unittest
 
+from jsonschema import Draft202012Validator
+
 from harness.computer.protocol import (
-    ControlError, decode_json, encode_packet, source, state, validate_actions, wire_header,
+    ControlError, action_schema, decode_json, encode_packet, source, state, validate_actions,
+    validate_input, wire_header,
 )
 
 
@@ -54,6 +57,25 @@ class ComputerProtocolTests(unittest.TestCase):
             validate_actions([{'type': 'wait', 'seconds': 2}] * 6 + [{'type': 'wait', 'seconds': 0.5}])
         with self.assertRaises(ControlError):
             validate_actions([{'type': 'wait', 'seconds': 2}] * 8)
+
+    def test_key_schema_and_runtime_accept_the_same_basic_keys(self):
+        schema = action_schema()
+        Draft202012Validator.check_schema(schema)
+        validator = Draft202012Validator(schema)
+        named = ('ENTER', 'ESC', 'UP', 'DOWN', 'LEFT', 'RIGHT', 'TAB', 'BACKSPACE',
+                 'SPACE', 'PAGEUP', 'PAGEDOWN', 'HOME', 'END', 'DELETE')
+        for key in (*map(chr, range(32, 127)), *named):
+            with self.subTest(key=key):
+                action = {'type': 'key', 'key': key, 'modifiers': ['CTRL', 'ALT', 'SHIFT']}
+                validator.validate(action)
+                self.assertEqual(validate_input(action), action)
+        for key in (*map(chr, range(32)), '\x7f', 'CTRL', 'ALT', 'SHIFT', 'F1',
+                    'Enter', 'jj', '', 'j\n', 'é'):
+            with self.subTest(key=key):
+                action = {'type': 'key', 'key': key, 'modifiers': []}
+                self.assertFalse(validator.is_valid(action))
+                with self.assertRaisesRegex(ControlError, 'Unsupported basic key'):
+                    validate_input(action)
 
     def test_source_identity_has_original_receipt_time_and_no_per_read_field(self):
         value = {'schema': 'computer-source/1', 'session': 'a' * 32,

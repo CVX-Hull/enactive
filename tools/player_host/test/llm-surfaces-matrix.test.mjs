@@ -6,6 +6,8 @@ import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
+import { Type, validateToolArguments } from '@earendil-works/pi-ai';
+
 const execute = promisify(execFile);
 const script = fileURLToPath(new URL('./dump-payloads.mjs', import.meta.url));
 const bytes = value => Buffer.from(JSON.stringify(value));
@@ -29,7 +31,27 @@ test('offline --dump exposes the production wire phase and overlay matrix', {tim
   const rows = JSON.parse(stdout);
   assert.equal(rows.length,5);
   const [plain,openingStop,steadyStop,cutUpdate,cutStop] = rows.map(row => row.requests);
-  const description = name => plain[0].tools.find(tool => tool.function.name === name).function.description;
+  const tool = name => plain[0].tools.find(tool => tool.function.name === name).function;
+  const description = name => tool(name).description;
+  const {name,parameters} = tool('computer_input');
+  const input = {name,parameters:Type.Unsafe(parameters)};
+  const validateKey = (key, modifiers = []) => validateToolArguments(input, {
+    name,
+    arguments: {intent:'Send a fixture key', actions:[{type:'key',key,modifiers}]},
+  });
+  for (const key of ['j',' ','~','ENTER','ESC','UP','DOWN','LEFT','RIGHT','TAB','BACKSPACE',
+    'SPACE','PAGEUP','PAGEDOWN','HOME','END','DELETE']) {
+    assert.equal(validateKey(key, ['CTRL','ALT','SHIFT']).actions[0].key,key);
+  }
+  for (const key of ['CTRL','ALT','SHIFT','F1','Enter','jj','','\x00','\t','\n','\x7f','j\n','é']) {
+    assert.throws(() => validateKey(key),/Validation failed for tool "computer_input"/,JSON.stringify(key));
+  }
+  assert.match(description('computer_input'),/CTRL, ALT, and SHIFT belong only in modifiers/);
+  const update = description('update_plan');
+  assert.match(update,/Update when a goal, premise, or recheck condition has changed/);
+  assert.match(update,/Continue play if unchanged/);
+  assert.match(update,/At handoff or finish, summary suffices if items are unchanged/);
+  assert.match(update,/Never pair with computer_input, player_handoff, or player_finish/);
   for (const name of ['player_handoff','player_finish']) {
     assert.match(description(name),/summary for continuing game state and open work/);
   }
