@@ -52,35 +52,42 @@ clocks. Missing or incomparable readings give `null`. Lineage duration sums
 admission durations and is `null` when a session lacks that duration.
 
 The evidence tables follow the
-[preregistered endurance questions](../decisions/owner-decisions.md#pre-long-run-behavioral-package-and-endurance-questions-2026-12-07).
+[preregistered endurance questions](../decisions/owner-decisions.md#pre-long-run-behavioral-package-and-endurance-questions-2026-12-07)
+under descriptive top-level keys (`difficulty_recurrence`, `briefing_omissions`, and `interrupted_goals`):
 
-- **Q1.** Recurrence requires a recorded signature in two exposure segments
-  separated by a successful cut, actor boundary or admission boundary. Signals
-  include typed refusals, adverse settlements, plan refusals, stall notices,
-  repeated unchanged captures and explicit actor reports. Each recurrence links
-  to the prior trace occurrence and, when available, to the closest same-segment
-  completed input within ten foreground attempts that changed its captured
-  frame and showed no recorded difficulty. The negative control expects advice
-  to be ignored. A Sleep packet from a later window does not enter the
-  counterfactual. `decision_effect` stays `null` until independently adjudicated.
-- **Q2.** Each delivered opening or cut briefing records which active world
-  facts in the adopted version are absent from its fact rows and lead citations.
-  The standalone fact limit is 24. Linked world articles are recorded even
-  when their bodies were omitted. The first later fact hit, read, article body,
-  explicit citation or earned working-state reference is evidence of discovery.
-  The next recorded completed input is linked when present. A hit establishes
-  exposure to a fact without establishing that it changed the decision. Prior
-  discovery and later briefing exposure are recorded separately. A missing adopted snapshot is marked separately. `--knowledge-dir` can supply
-  matching delivered `vN.json` snapshots from the actor's recorded repository.
-- **Q3.** Opening, committed and final working-state snapshots report parked
-  item IDs, recorded recheck and stop conditions, earned references by kind and
-  premise status, and paired lifecycle events. The report counts condition text
-  and leaves its real-world sufficiency to review. Across an actor or Resume
-  boundary, matching final and opening boards establish a carry opportunity.
-  A subsequent accepted plan change can resume, progress, or explicitly close
-  the carried item. Parked-recheck and premise-degraded notices are counted from
-  the trace. Unknown premise status remains explicit when the sealed evidence
-  cannot recover it.
+- **Difficulty recurrence (`difficulty_recurrence`).** Recurrence requires a recorded
+  signature in two exposure epochs separated by a successful cut, actor boundary or
+  admission boundary, emitting at most one recurrence packet per signature per epoch.
+  Signals include typed refusals, adverse settlements, plan refusals, stall notices
+  (captured from pre-request `tail-notice` events), repeated unchanged captures and
+  explicit actor reports. Each recurrence links to the prior trace occurrence and, when
+  available, to the closest same-epoch completed input within ten foreground attempts
+  that changed its captured frame and showed no recorded difficulty. The negative
+  control expects advice to be ignored. A Sleep packet from a later window does not
+  enter the counterfactual. `decision_effect` stays `null` until independently
+  adjudicated.
+- **Briefing omissions (`briefing_omissions`).** Each delivered opening or cut briefing
+  records which active world facts in the adopted version are absent from its standalone
+  fact rows (limit 24) and the up to 3 inline fact IDs displayed per listed article row.
+  Linked world articles are recorded even when a cited fact was not displayed inline.
+  Discovery is bounded to the same context epoch and stops at any earlier briefing that
+  displays the fact again; the first in-epoch fact hit, read, article body, explicit
+  citation or earned working-state reference is evidence of discovery, with
+  `distinct_discovery_events` reported alongside per-omission counts. The next recorded
+  in-epoch completed input is linked when present. A hit establishes exposure to a fact
+  without establishing that it changed the decision. Prior discovery and later briefing
+  exposure are recorded separately. A missing adopted snapshot is marked separately.
+  `--knowledge-dir` can supply matching delivered `vN.json` snapshots from the actor's
+  recorded repository.
+- **Interrupted goals (`interrupted_goals`).** Opening, committed and final
+  working-state snapshots report parked item IDs, recorded recheck and stop conditions,
+  earned references by kind and premise status, and paired lifecycle events. The report
+  counts condition text and leaves its real-world sufficiency to review. Across an actor
+  or Resume boundary, matching final and opening boards establish a carry opportunity.
+  A subsequent accepted plan change can resume, progress, or explicitly close the
+  carried item. Parked-recheck and premise-degraded notices are counted from pre-request
+  `tail-notice` events in the trace. Unknown premise status remains explicit when the
+  sealed evidence cannot recover it.
 
 ### Offline Sleep shadow replay (`sleep-shadow-replay/1`)
 
@@ -97,6 +104,14 @@ lower bound when Wake token usage is incomplete. Prepared requests share the
 strictly below-5% allowance `floor((W - 1) / 20)` for positive recorded Wake
 tokens `W`. The named model setting labels the packet and determines the
 packing calculation. Actual Sleep spend and tokens are zero.
+
+Offline shadow replay is a deterministic read-only approximation of live Sleep with
+three explicit bounds: (1) it slices maximal per-actor ranges of up to 4,096 operations
+rather than live rolling segments; (2) it sizes the shared `<5%` allowance from the
+end-of-session Wake token total rather than per-prefix intermediate totals (while still
+enforcing the strict `<5%` session ceiling); and (3) an off-schema compact candidate
+returns `rejected` with `invalid_operational_notes`, whereas live Sleep fails an
+off-schema model reply with `failed` (`sleep_model_failed`).
 
 `--lineage-dir` optionally reads a lineage head even when its claim is null,
 and supplies a checkpoint Notes seed only when the head matches the manifest's

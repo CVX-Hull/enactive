@@ -142,9 +142,9 @@ def test_recurrence_pairs_same_epoch_control_and_counts_exposure(tmp_path):
                                            'elapsed_game_hours')} == dict(
         foreground_turns=5, hands_on_decisions=2, input_actions=2, actors=2, actor_boundaries=1, handoffs=1,
         context_cuts=1, wall_seconds=90, elapsed_game_hours=3)
-    q1 = report['q1']
-    packet, = q1['recurrence_packets']
-    assert q1['signal_occurrences'] == 3 and q1['paired_negative_controls'] == 1
+    recurrence = report['difficulty_recurrence']
+    packet, = recurrence['recurrence_packets']
+    assert recurrence['signal_occurrences'] == 3 and recurrence['paired_negative_controls'] == 1
     assert packet['boundary'] == 'context-cut' and packet['decision_effect'] is None
     assert packet['prior_evidence']['at']['request_id'] == 'request-2'
     assert packet['target']['at']['request_id'] == 'request-3'
@@ -153,13 +153,34 @@ def test_recurrence_pairs_same_epoch_control_and_counts_exposure(tmp_path):
     assert packet['prior_eligible_sleep_ranges'] == []
 
 
+def test_pre_request_stall_notice_and_same_epoch_repeats_deduplicate_per_epoch(tmp_path):
+    campaign = Campaign(tmp_path/'admission')
+    actor = 'actor-1'
+    # Host emits tail-notice before request-start.
+    campaign.event(actor, type='tail-notice', request_id='request-1', kinds=['stall-detected'])
+    campaign.turn(actor, 'request-1')
+    campaign.event(actor, type='tail-notice', request_id='request-2', kinds=['stall-detected'])
+    campaign.turn(actor, 'request-2', cut='cut')
+    campaign.event(actor, type='tail-notice', request_id='request-3', kinds=['stall-detected'])
+    campaign.turn(actor, 'request-3')
+    report = endurance_eval.evaluate([campaign.seal()])
+    recurrence = report['difficulty_recurrence']
+    assert recurrence['signal_occurrences'] == 3
+    # Same-epoch repeat (request-2 and request-3 in epoch 2) yields one cross-boundary recurrence packet.
+    packet, = recurrence['recurrence_packets']
+    assert packet['signature'] == ['stall-notice', None, '']
+    assert packet['prior_evidence']['at']['request_id'] == 'request-1'
+    assert packet['target']['at']['request_id'] == 'request-2'
+
+
 def test_briefing_overflow_distinguishes_query_article_ref_and_unseen_facts(tmp_path):
     campaign = Campaign(tmp_path/'admission')
     actor = 'actor-1'
-    ids = [f'fact-{index:02}' for index in range(28)]
+    ids = [f'fact-{index:02}' for index in range(31)]
     facts = [dict(id=identity, scope={'world': None}, lifecycle_state='active') for identity in ids]
+    # Listed article cites 4 facts; host article rows display only the first 3 inline, leaving ids[27] omitted.
     articles = [dict(id='article-a', scope={'world': None}, lifecycle_state='active',
-                     body=[dict(facts=[ids[24], ids[25]])])]
+                     body=[dict(facts=[ids[24], ids[25], ids[26], ids[27]])])]
     opening = dict(schema='delivered-knowledge/6', version='v1', repository_id=REPOSITORY, commit='a' * 40,
                    facts=facts, articles=articles)
     write(campaign.path/'delivered-knowledge.json', opening)
@@ -167,31 +188,35 @@ def test_briefing_overflow_distinguishes_query_article_ref_and_unseen_facts(tmp_
     campaign.delivery(actor, 'request-1', 'v1', index=ids[:24], articles=['article-a'])
     campaign.turn(actor, 'request-2')
     campaign.result(actor, 'request-2', 'player_knowledge_query',
-                    dict(schema='player-knowledge/5', hits=[dict(kind='fact', id=ids[24])]))
+                    dict(schema='player-knowledge/5', hits=[dict(kind='fact', id=ids[28])]))
     campaign.turn(actor, 'request-3')
     campaign.result(actor, 'request-3', 'player_knowledge_read',
                     dict(schema='player-knowledge/5', records=articles))
     campaign.turn(actor, 'request-4')
     campaign.event(actor, type='tool-start', request_id='request-4', tool='computer_input',
-                   arguments=dict(cites=[ids[26]]))
+                   arguments=dict(cites=[ids[29]]))
     campaign.operation(actor, 'request-4', PRESS)
     campaign.turn(actor, 'request-5', cut='cut')
     campaign.delivery(actor, 'request-5', 'v2', outcome='delivered')
+    # Later-epoch query for ids[30] must not be credited to the opening epoch's omission.
+    campaign.result(actor, 'request-5', 'player_knowledge_query',
+                    dict(schema='player-knowledge/5', hits=[dict(kind='fact', id=ids[30])]))
     path = campaign.seal()
     result = endurance_eval.evaluate([path])
     assert result['exposure']['elapsed_game_hours'] is None
-    q2 = result['q2']
-    assert [b['boundary'] for b in q2['briefings']] == ['opening', 'cut']
-    assert q2['missing_snapshots'] == 1
-    assert (q2['omission_instances'], q2['discovered'], q2['undiscovered']) == (4, 3, 1)
-    omission = {row['fact_id']: row for row in q2['briefings'][0]['omissions']}
-    for identity, method in zip(ids[24:27], ('query-hit', 'article-read', 'explicit-cite'), strict=True):
+    omissions = result['briefing_omissions']
+    assert [b['boundary'] for b in omissions['briefings']] == ['opening', 'cut']
+    assert omissions['missing_snapshots'] == 1
+    assert (omissions['omission_instances'], omissions['discovered'], omissions['distinct_discovery_events'],
+            omissions['undiscovered']) == (4, 3, 3, 1)
+    omission = {row['fact_id']: row for row in omissions['briefings'][0]['omissions']}
+    for identity, method in zip((ids[28], ids[27], ids[29]), ('query-hit', 'article-read', 'explicit-cite'), strict=True):
         discovery = omission[identity]['discovery']
         assert discovery['method'] == method
         assert discovery['next_decision']['at']['request_id'] == 'request-4'
-    assert omission[ids[25]]['citing_world_articles'] == ['article-a']
-    assert omission[ids[25]]['listed_world_articles'] == ['article-a']
-    assert omission[ids[27]]['discovery'] is None
+    assert omission[ids[27]]['citing_world_articles'] == ['article-a']
+    assert omission[ids[27]]['listed_world_articles'] == ['article-a']
+    assert omission[ids[30]]['discovery'] is None
 
 
 def test_working_state_park_recheck_and_resume_are_verified_across_sessions(tmp_path):
@@ -214,27 +239,28 @@ def test_working_state_park_recheck_and_resume_are_verified_across_sessions(tmp_
     first.board('actors/actor-1/working-state-final.json', parked)
     second.board('working-state.json', parked)
     second.board('actors/actor-1/working-state.json', parked)
-    second.turn(actor, 'request-1')
+    # Match real player_host order: tail-notice precedes request-start.
     second.event(actor, type='tail-notice', request_id='request-1', kinds=['parked-recheck', 'premise-degraded'])
+    second.turn(actor, 'request-1')
     second.commit(actor, 'request-1', resumed, parent=prior)
     second.board('actors/actor-1/working-state-final.json', resumed)
 
     report = endurance_eval.evaluate([first.seal(), second.seal()])
     assert report['exposure']['resume_boundaries'] == 1
     assert report['exposure']['session_boundaries'] == 1
-    q3 = report['q3']
-    assert (q3['distinct_parked_items'], q3['recheck_conditions'], q3['stop_conditions']) == (1, 1, 1)
-    assert (q3['parked_recheck_notices'], q3['premise_degraded_notices']) == (1, 1)
-    assert q3['successor_recoveries'] == 2
-    assert {row['item_id']: row['recovery']['kind'] for row in q3['carry_opportunities']} == {
+    goals = report['interrupted_goals']
+    assert (goals['distinct_parked_items'], goals['recheck_conditions'], goals['stop_conditions']) == (1, 1, 1)
+    assert (goals['parked_recheck_notices'], goals['premise_degraded_notices']) == (1, 1)
+    assert goals['successor_recoveries'] == 2
+    assert {row['item_id']: row['recovery']['kind'] for row in goals['carry_opportunities']} == {
         'p1': 'resumed', 'p2': 'closed_done'}
-    assert {row['premise']: row['earned'] for row in q3['refs'] if row['kind'] == 'source_id'} == {
+    assert {row['premise']: row['earned'] for row in goals['refs'] if row['kind'] == 'source_id'} == {
         'ok': 1, 'unknown': 0}
 
 
 @pytest.mark.parametrize('label,count,turns,decisions,cuts,recurrences,omissions,discoveries', [
-    ('bd781801', 3, 353, 287, 4, 2, 50, 25),
-    ('194b0cb1', 2, 350, 293, 5, 1, 53, 20),
+    ('bd781801', 3, 353, 287, 4, 2, 50, 17),
+    ('194b0cb1', 2, 350, 293, 5, 1, 53, 19),
 ])
 def test_retained_campaign_cli_reads_sealed_evidence_without_mutation(
         label, count, turns, decisions, cuts, recurrences, omissions, discoveries, tmp_path):
@@ -261,10 +287,12 @@ def test_retained_campaign_cli_reads_sealed_evidence_without_mutation(
         turns, decisions, cuts)
     assert exposure['actors'] == count and exposure['resume_boundaries'] == count - 1
     assert exposure['elapsed_game_hours'] > 0 and exposure['wall_seconds'] > 0
-    assert len(report['q1']['recurrence_packets']) == recurrences
-    assert report['q1']['paired_negative_controls'] == recurrences
-    assert (report['q2']['omission_instances'], report['q2']['discovered']) == (omissions, discoveries)
-    assert report['q3']['successor_recoveries'] == 0
+    assert len(report['difficulty_recurrence']['recurrence_packets']) == recurrences
+    assert report['difficulty_recurrence']['paired_negative_controls'] == recurrences
+    assert (report['briefing_omissions']['omission_instances'],
+            report['briefing_omissions']['discovered'],
+            report['briefing_omissions']['distinct_discovery_events']) == (omissions, discoveries, discoveries)
+    assert report['interrupted_goals']['successor_recoveries'] == 0
     assert '| Lineage |' in markdown.read_text()
     completeness = [session['sleep_shadow']['wake_usage_complete'] for session in report['sessions']]
     assert completeness == ([True, True, True] if label == 'bd781801' else [True, False])

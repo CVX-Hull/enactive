@@ -188,8 +188,7 @@ def _turns(admissions):
         admission.actors.update(traces)
         for actor, path in traces.items():
             epoch += 1
-            requests = {}
-            cuts = {}
+            requests, cuts, pending = {}, {}, defaultdict(list)
             turn = None
             for entry in sources.iter_host(path, actor, session=admission.session, partial_tail=True):
                 line, event, kind = entry.line, entry.fields, entry.type
@@ -205,11 +204,14 @@ def _turns(admissions):
                     if request in cuts:
                         epoch += 1
                     turn = Turn(len(turns), admission, actor, request, epoch)
+                    turn.events.extend(pending.pop(request, ()))
                     requests[request] = turn
                     turns.append(turn)
                 if request in requests:
                     requests[request].events.append((line, event))
-                elif kind == 'working-state-commit' and request is None and turn is not None:
+                elif request is not None:
+                    pending[request].append((line, event))
+                elif kind == 'working-state-commit' and turn is not None:
                     turn.events.append((line, event))
             admission.traces[actor] = list(requests.values())
         inputs = [op for op in admission.operations.values() if op['kind'] == 'input']
@@ -327,38 +329,40 @@ def _recurrence(turns):
             controls[turn.epoch].append(turn.index)
     packets = []
     for signature, occurrences in sorted(by_signature.items(), key=lambda item: str(item[0])):
-        previous, prior_epoch = None, None
+        prior_epoch = None
+        emitted_epochs = set()
         for turn, signal in occurrences:
-            if previous is not None and turn.epoch != previous[0].epoch:
-                prior_epoch = previous
-            if prior_epoch is not None and turn.epoch != prior_epoch[0].epoch:
-                prior_turn, prior = prior_epoch
-                nearby = controls[turn.epoch]
-                insert = bisect_right(nearby, turn.index)
-                control = min(nearby[max(0, insert - 1):insert + 1],
-                              key=lambda idx: (abs(turn.index - idx), idx), default=None)
-                negative = None
-                if control is not None and abs(turn.index - control) <= CONTROL_WINDOW:
-                    row = turns[control]
-                    negative = dict(at=row.where(), **row.control_input, expected='ignore_advice')
-                # A full closed session packet may have seen the target. Only name earlier sessions'
-                # packets or earlier actors' packets in the same session as prospective Sleep inputs.
-                eligible = []
-                for segment in prior_turn.admission.replay['segments']:
-                    actor_ord = actor_id_ordinal(segment['actor'])
-                    before_target = (prior_turn.admission is not turn.admission
-                                     or actor_ord < actor_id_ordinal(turn.actor))
-                    anchors_prior = (segment['actor'] == prior_turn.actor and
-                                     (prior['op_seq'] is None or segment['op_seq_range'][0] <= prior['op_seq']
-                                      <= segment['op_seq_range'][1]))
-                    if before_target and anchors_prior and segment['prompt_fits']:
-                        eligible.append(dict(session=prior_turn.admission.session, actor=segment['actor'],
-                                             op_seq_range=segment['op_seq_range']))
-                packets.append(dict(signature=list(signature), boundary=_boundary(prior['at'], signal['at']),
-                                    prior_evidence=prior, target=signal, negative_control=negative,
-                                    prior_eligible_sleep_ranges=eligible, target_decisions=turn.inputs,
-                                    decision_effect=None))
-            previous = (turn, signal)
+            if prior_epoch is None or turn.epoch == prior_epoch[0].epoch or turn.epoch in emitted_epochs:
+                prior_epoch = (turn, signal)
+                continue
+            emitted_epochs.add(turn.epoch)
+            prior_turn, prior = prior_epoch
+            nearby = controls[turn.epoch]
+            insert = bisect_right(nearby, turn.index)
+            control = min(nearby[max(0, insert - 1):insert + 1],
+                          key=lambda idx: (abs(turn.index - idx), idx), default=None)
+            negative = None
+            if control is not None and abs(turn.index - control) <= CONTROL_WINDOW:
+                row = turns[control]
+                negative = dict(at=row.where(), **row.control_input, expected='ignore_advice')
+            # A full closed session packet may have seen the target. Only name earlier sessions'
+            # packets or earlier actors' packets in the same session as prospective Sleep inputs.
+            eligible = []
+            for segment in prior_turn.admission.replay['segments']:
+                actor_ord = actor_id_ordinal(segment['actor'])
+                before_target = (prior_turn.admission is not turn.admission
+                                 or actor_ord < actor_id_ordinal(turn.actor))
+                anchors_prior = (segment['actor'] == prior_turn.actor and
+                                 (prior['op_seq'] is None or segment['op_seq_range'][0] <= prior['op_seq']
+                                  <= segment['op_seq_range'][1]))
+                if before_target and anchors_prior and segment['prompt_fits']:
+                    eligible.append(dict(session=prior_turn.admission.session, actor=segment['actor'],
+                                         op_seq_range=segment['op_seq_range']))
+            packets.append(dict(signature=list(signature), boundary=_boundary(prior['at'], signal['at']),
+                                prior_evidence=prior, target=signal, negative_control=negative,
+                                prior_eligible_sleep_ranges=eligible, target_decisions=turn.inputs,
+                                decision_effect=None))
+            prior_epoch = (turn, signal)
     return dict(signal_occurrences=sum(len(group) for group in by_signature.values()),
                 repeated_signatures=sum(len({turn.index for turn, _ in group}) > 1
                                         for group in by_signature.values()),
@@ -637,6 +641,38 @@ class BoardLifecycle:
         self.previous_final, self.previous_point = final, point
 
 
+ARTICLE_ROW_FACT_IDS = 3
+
+
+def _displayed_article_fact_ids(snapshot, listed_article_ids):
+    """Fact IDs actually printed inline on listed article rows (at most 3 per article, mirroring knowledge.mjs)."""
+    shown = set()
+    for article in snapshot['articles']:
+        if article['id'] not in listed_article_ids:
+            continue
+        seen = []
+        for claim in article.get('body', []):
+            for identity in claim.get('facts', []):
+                if identity not in seen:
+                    seen.append(identity)
+                    if len(seen) >= ARTICLE_ROW_FACT_IDS:
+                        break
+            if len(seen) >= ARTICLE_ROW_FACT_IDS:
+                break
+        shown.update(seen)
+    return shown
+
+
+def _briefing_shown_ids(event, snapshot):
+    shown = set(event.get('index_ids', []))
+    listed = set(event.get('article_ids', []))
+    if snapshot is not None:
+        shown |= _displayed_article_fact_ids(snapshot, listed)
+    else:
+        shown |= set(event.get('fact_ids', []))
+    return shown
+
+
 def _briefing_row(turn, line, event, snapshot, opening):
     row = dict(at=turn.where(line), boundary='opening' if opening else 'cut', version=event.get('version'),
                snapshot_available=snapshot is not None,
@@ -644,7 +680,7 @@ def _briefing_row(turn, line, event, snapshot, opening):
                shown_standalone_facts=len(event.get('index_ids', [])), omissions=[])
     if snapshot is None:
         return row
-    shown = set(event.get('fact_ids', [])) | set(event.get('index_ids', []))
+    shown = _briefing_shown_ids(event, snapshot)
     articles = _world_articles(snapshot)
     listed = set(event.get('article_ids', []))
     for identity, fact in sorted(_world_facts(snapshot).items()):
@@ -688,8 +724,8 @@ def _knowledge_and_board(admissions, turns, knowledge):
                             repository = snapshot['repository_id']
                         if event.get('kind') == 'briefing':
                             row = _briefing_row(turn, line, event, snapshot, opening)
-                            briefings.append(((turn.index, line), row))
-                            shown = set(event.get('fact_ids', [])) | set(event.get('index_ids', []))
+                            briefings.append(((turn.index, line), turn.epoch, row))
+                            shown = _briefing_shown_ids(event, snapshot)
                             for identity in shown:
                                 later_briefings[repository, identity].append(((turn.index, line), point))
                             opening = False
@@ -720,12 +756,17 @@ def _knowledge_and_board(admissions, turns, knowledge):
                 raise ValueError(f'{actor_dir}: final working state differs from the lifecycle event')
             board.end_actor(final, actor_point, snapshot)
 
+    epoch_last = {}
+    for turn in turns:
+        epoch_last[turn.epoch] = turn.index
     decisions = [(turn.index, turn.where(decision['trace_line']), decision['operation_id'])
                  for turn in turns for decision in turn.inputs]
     decision_positions = [(idx, at['trace_line']) for idx, at, _ in decisions]
     discovery_positions = {key: [pos for pos, _ in evidence] for key, evidence in discoveries.items()}
     briefing_positions = {key: [pos for pos, _ in evidence] for key, evidence in later_briefings.items()}
-    for position, briefing in briefings:
+    distinct_discoveries = set()
+    for position, epoch, briefing in briefings:
+        epoch_end = (epoch_last.get(epoch, position[0]), float('inf'))
         for omission in briefing['omissions']:
             identity = briefing['repository_id'], omission['fact_id']
             evidence = discoveries[identity]
@@ -733,24 +774,29 @@ def _knowledge_and_board(admissions, turns, knowledge):
             briefing_offset = bisect_right(briefing_positions.get(identity, []), position)
             later = later_briefings[identity]
             omission['prior_recorded_discovery'] = evidence[offset - 1][1] if offset else None
-            omission['later_briefing_exposure'] = later[briefing_offset][1] if briefing_offset < len(later) else None
+            later_exposure = later[briefing_offset] if briefing_offset < len(later) else None
+            omission['later_briefing_exposure'] = later_exposure[1] if later_exposure is not None else None
+            upper_bound = min(epoch_end, later_exposure[0]) if later_exposure is not None else epoch_end
             if offset < len(evidence):
                 found_at, found = evidence[offset]
-                next_decision = bisect_right(decision_positions, found_at)
-                omission['discovery'] = dict(found, next_decision=None)
-                if next_decision < len(decisions):
-                    _, at, operation = decisions[next_decision]
-                    omission['discovery']['next_decision'] = dict(at=at, operation_id=operation)
-    q2 = _omission_summary([briefing for _, briefing in briefings])
-    q3 = _board_summary(board.snapshots, board.carries, notices, lifecycle_events)
-    return q2, q3
+                if found_at < upper_bound:
+                    next_decision = bisect_right(decision_positions, found_at)
+                    omission['discovery'] = dict(found, next_decision=None)
+                    if next_decision < len(decisions) and decision_positions[next_decision] < upper_bound:
+                        _, at, operation = decisions[next_decision]
+                        omission['discovery']['next_decision'] = dict(at=at, operation_id=operation)
+                    distinct_discoveries.add((found_at, identity, found['method'], found['article_id']))
+    omissions_summary = _omission_summary([briefing for _, _, briefing in briefings], len(distinct_discoveries))
+    goals_summary = _board_summary(board.snapshots, board.carries, notices, lifecycle_events)
+    return omissions_summary, goals_summary
 
 
-def _omission_summary(briefings):
+def _omission_summary(briefings, distinct_discovery_events):
     omissions = [row for briefing in briefings for row in briefing['omissions']]
     return dict(briefings=briefings, missing_snapshots=sum(not row['snapshot_available'] for row in briefings),
                 omission_instances=len(omissions), distinct_omitted_facts=len({r['fact_id'] for r in omissions}),
                 discovered=sum(row['discovery'] is not None for row in omissions),
+                distinct_discovery_events=distinct_discovery_events,
                 undiscovered=sum(row['discovery'] is None for row in omissions),
                 shown_in_later_briefings=sum(row['later_briefing_exposure'] is not None for row in omissions),
                 discovered_before_a_decision=sum(bool((row['discovery'] or {}).get('next_decision'))
@@ -799,8 +845,9 @@ def _observed_hours(admission, knowledge):
                 if identity.startswith(admission.session + '-') and identity not in labels:
                     labels[identity] = clock.get('label') if isinstance(clock, dict) else clock
     for identity, source in admission.sources.items():
-        if source.get('clock_label'):
-            labels[identity] = source['clock_label']
+        candidate = source.get('clock_label')
+        if candidate and (identity not in labels or (_day_clock(candidate) and not _day_clock(labels[identity]))):
+            labels[identity] = candidate
     by_frame = sorted(labels, key=lambda identity: int(identity.rsplit('-', 1)[1]))
     hours = _clock_hours([labels[identity] for identity in by_frame])
     return hours, (dict(kind='observed-clock-labels', sources=by_frame) if hours is not None else None)
@@ -836,8 +883,8 @@ def evaluate(paths, *, campaign_dir=None, lineage_dir=None, knowledge_dir=None, 
                                                lineage_dir=lineage_dir, seed_path=seed_path, candidate=candidate,
                                                _on_page=admission.ingest_page)
     turns = _turns(admissions)
-    q1 = _recurrence(turns)
-    q2, q3 = _knowledge_and_board(admissions, turns, knowledge)
+    difficulty_recurrence = _recurrence(turns)
+    briefing_omissions, interrupted_goals = _knowledge_and_board(admissions, turns, knowledge)
     for admission in admissions:
         hours, provenance = (metrics[admission.session] if admission.session in metrics
                              else _observed_hours(admission, knowledge))
@@ -849,7 +896,9 @@ def evaluate(paths, *, campaign_dir=None, lineage_dir=None, knowledge_dir=None, 
         values = [admission.exposure[key] for admission in admissions]
         exposure[key] = sum(values) if None not in values else None
     exposure['sessions'] = len(admissions)
-    return dict(schema=SCHEMA, spend_usd='0', labels=labels, exposure=exposure, q1=q1, q2=q2, q3=q3,
+    return dict(schema=SCHEMA, spend_usd='0', labels=labels, exposure=exposure,
+                difficulty_recurrence=difficulty_recurrence, briefing_omissions=briefing_omissions,
+                interrupted_goals=interrupted_goals,
                 sessions=[dict(session=admission.session, directory=sources.run_name(admission.run),
                                exposure=admission.exposure, sleep_shadow=admission.replay)
                           for admission in admissions])
@@ -867,18 +916,20 @@ def markdown(report):
                  for value in values]
         return '| ' + ' | '.join([label, *cells]) + ' |'
 
-    q1, q2, q3 = (report[key] for key in ('q1', 'q2', 'q3'))
+    recurrence, omissions, goals = (report[key] for key in (
+        'difficulty_recurrence', 'briefing_omissions', 'interrupted_goals'))
     rows = [row(session['session'], session['exposure']) for session in report['sessions']]
     rows.append(row('Lineage', report['exposure']))
     replay = [segment for session in report['sessions'] for segment in session['sleep_shadow']['segments']]
     return '\n'.join(['# Endurance evaluation', '', header, *rows, '',
-                      f"- Q1 found {len(q1['recurrence_packets'])} recurrences with "
-                      f"{q1['paired_negative_controls']} paired negative controls. "
+                      f"- Difficulty recurrence found {len(recurrence['recurrence_packets'])} cross-boundary "
+                      f"recurrences with {recurrence['paired_negative_controls']} paired negative controls. "
                       f"{sum(segment['prompt_fits'] for segment in replay)} of {len(replay)} Sleep ranges fit.",
-                      f"- Q2 recorded {q2['omission_instances']} briefing omissions and "
-                      f"{q2['discovered']} later discoveries.",
-                      f"- Q3 recorded {q3['distinct_parked_items']} parked items and "
-                      f"{q3['successor_recoveries']} successor recoveries.", ''])
+                      f"- Briefing omissions recorded {omissions['omission_instances']} omission instances and "
+                      f"{omissions['discovered']} same-epoch discoveries "
+                      f"({omissions['distinct_discovery_events']} distinct discovery events).",
+                      f"- Interrupted goals recorded {goals['distinct_parked_items']} parked items and "
+                      f"{goals['successor_recoveries']} successor recoveries.", ''])
 
 
 def main(argv=None):
