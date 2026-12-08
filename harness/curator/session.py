@@ -13,6 +13,7 @@ is refused and never followed.
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
 import fcntl
@@ -33,7 +34,8 @@ from harness.trace.sidecar import validate
 from . import check, hygiene, sandbox, temporal, type_usage
 from .containers import Drafts, UnsafeTree, read_tree, write_tree
 from .gate import _history, gate, journal as gate_journal
-from .window import FULL, Window, coverage as window_coverage, restrict, positions, grooming_context, opening_frames
+from .window import (FULL, Window, coverage as window_coverage, restrict, positions, grooming_context, hint_sources,
+                     opening_frames)
 from .knowledge import Repository
 
 TRACE_PACKAGE = Path(__file__).resolve().parents[1]/'trace'
@@ -148,7 +150,8 @@ def _error(exc: BaseException) -> str:
 
 
 def brief(repo: Repository, version: str, trace_manifest: dict, drafts: list[dict], session_kind: str = 'admission',
-          *, history: temporal.PinnedHistory | None = None, window_frames: dict | None = None) -> str:
+          *, history: temporal.PinnedHistory | None = None, window_frames: dict | None = None,
+          hint_frames: Sequence[str] = ()) -> str:
     """Software-written brief: what is new, open and stale drafts, recent gate results, axes and tag usage.
 
     Names the curator chose (submission and draft directories) are shown `repr`-escaped, so a
@@ -165,10 +168,12 @@ def brief(repo: Repository, version: str, trace_manifest: dict, drafts: list[dic
                       f"(canonical `seq` {window['first']} to {window['last']}), and nothing else. "
                       'Frames outside it are not in the trace and cannot be cited. The step numbers are the store\'s '
                       'canonical `seq` in `steps.jsonl`.']
-        opening = opening_frames(window_frames or {})
+        opening = opening_frames(window_frames or {}, hint_frames=hint_frames)
         if opening:
-            lines += ['', 'Inspect these opening frames in order before spending the image budget on later steps:',
-                      *(f"- Step {position['step']}: `{frame}`" for frame, position in opening)]
+            lines += ['', 'Inspect these opening frames in order before spending the image budget on other steps:',
+                      *(f"- Step {position['step']}: `{frame}`"
+                        + (' (cited by a player hint)' if frame in hint_frames else '')
+                        for frame, position in opening)]
     if session_kind == 'hygiene':
         lines += ['', 'Follow `grooming.md` for this session; a text-only host already includes it in your instructions, '
                   'and it is also in the workspace. The trace contains the last admission\'s cited '
@@ -191,6 +196,11 @@ def brief(repo: Repository, version: str, trace_manifest: dict, drafts: list[dic
               'Check their source evidence before proposing knowledge. No additional operator hints.']
     records = repo.records(version)
     lines += ['', *_axes_section(trace_manifest, records), '', *type_usage.section(records)]
+    if session_kind == 'admission':
+        sessions = trace_manifest['sessions']
+        cues = hygiene.changed_reading_section(records, world=sessions[-1].get('world') if sessions else None)
+        if cues:
+            lines += ['', *cues]
     if session_kind == 'hygiene':
         lines += ['', *_grooming_worklist(records), '',
                   *hygiene.worklist_section(records, provenance=repo.provenance(version), version=version, history=history)]
@@ -424,8 +434,10 @@ def _run(repo: Repository, trace_sessions: list[Path], config: SessionConfig, pr
         drafts = Drafts(repo.state)
         before = drafts.checkout(workspace/'drafts')
         open_drafts = drafts.list()
+        hinted = (hint_sources(workspace/'trace', trace_manifest, window_frames)
+                  if trace_manifest.get('window') else [])
         (workspace/'brief.md').write_text(brief(repo, version, trace_manifest, open_drafts, session_kind,
-                                                history=history, window_frames=window_frames))
+                                                history=history, window_frames=window_frames, hint_frames=hinted))
         if session_kind == 'hygiene':
             if config.grooming_brief is None:
                 raise SessionError(f'{session_kind} needs a configured grooming brief')

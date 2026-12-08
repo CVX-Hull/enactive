@@ -9,12 +9,14 @@ import hashlib
 import json
 from pathlib import Path
 import sqlite3
+import subprocess
 
 import pytest
 
 from harness.curator import session
 from harness.curator.knowledge import Repository
-from harness.curator.window import FULL, Window, WindowError, coverage, grooming_context, opening_frames, positions, restrict, session_labels
+from harness.curator.window import (FULL, Window, WindowError, coverage, grooming_context, hint_sources, opening_frames,
+                                    positions, restrict, session_labels)
 from harness.trace.projection import ProjectionError, project
 from tests.test_trace_projection import SESSION_ID, frame_id, make_long_session, record_package
 
@@ -160,10 +162,64 @@ def test_opening_review_keeps_fourth_frame_before_later_samples(tmp_path):
         (frame_id(seq), seq) for seq in range(3, 7)]
     repo = Repository(tmp_path/'knowledge', 'test-game')
     repo.ensure()
-    title = 'Inspect these opening frames in order before spending the image budget on later steps:'
     brief_lines = session.brief(repo, 'v0', manifest, [], window_frames=reversed_frames).splitlines()
-    start = brief_lines.index(title) + 1
+    start = brief_lines.index(OPENING_TITLE) + 1
     assert brief_lines[start:start + 5] == [*(f'- Step {seq}: `{frame_id(seq)}`' for seq in range(3, 7)), '']
+
+
+OPENING_TITLE = 'Inspect these opening frames in order before spending the image budget on other steps:'
+
+
+def _positions(*sequences):
+    return {f'{"a" * 32}-{n}': dict(session='s', actor='actor-1', step=n, order=[1, 1, n]) for n in sequences}
+
+
+def _captures(opening):
+    return [int(frame.rsplit('-', 1)[1]) for frame, _ in opening]
+
+
+def test_hint_cited_frames_enter_the_opening_batch_without_displacing_the_earliest():
+    frames = _positions(1734, 1791, 1846, 1889, 1894, 2810, 2811, 2907)
+    def cited(*numbers):
+        return [f'{"a" * 32}-{n}' for n in numbers]
+
+    assert _captures(opening_frames(frames, hint_frames=cited(2810))) == [1734, 1791, 1846, 2810]
+    assert _captures(opening_frames(frames, hint_frames=cited(1894, 2810, 2811, 2907))) == [1734, 1894, 2810, 2811]
+    # The earliest frame, a repeat and a frame outside the window take no hint slot.
+    assert _captures(opening_frames(frames, hint_frames=cited(1734, 2810, 2810, 9, 2811))) == [1734, 1791, 2810, 2811]
+    assert opening_frames({}, hint_frames=cited(2810)) == []
+
+
+def test_hint_sources_take_each_answered_calls_first_frame_before_any_second(tmp_path):
+    frames = _positions(*range(1, 10))
+
+    def call(*numbers, tool='player_hint', outcome=dict(error=False)):
+        return dict(tool=tool, outcome=outcome, arguments=dict(source_ids=[f'{"a" * 32}-{n}' for n in numbers]))
+
+    directory = tmp_path/'s'/'actor-1'
+    directory.mkdir(parents=True)
+    rows = [call(5, 6), call(7, tool='player_source'), call(8, outcome=dict(error=True)), call(9, outcome=None),
+            call(99, 2, 5), dict(tool='player_hint', outcome=dict(error=False), arguments={})]
+    (directory/'tools.jsonl').write_text(''.join(json.dumps(row) + '\n' for row in rows))
+    manifest = dict(sessions=[dict(name='s', actors=[dict(directory='actor-1')])])
+    assert [source.rsplit('-', 1)[1] for source in hint_sources(tmp_path, manifest, frames)] == ['5', '2', '6']
+
+
+def test_sealed_second_session_of_the_continuous_play_validation_opens_on_its_hinted_frame(tmp_path):
+    """Reads the local sealed run bd781801; hosted runners do not have it."""
+    common = subprocess.run(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'],
+                            cwd=Path(__file__).parent, capture_output=True, text=True, check=True).stdout.strip()
+    sealed = Path(common).parent/'.runtime'/'evidence'/'continuous-play-validation-1170-bd781801-s02'
+    if not sealed.is_dir():
+        pytest.skip(f'local sealed evidence is absent: {sealed}')
+    out = tmp_path/'trace'
+    manifest = restrict(out, project([sealed], out), Window(sealed.name, 'actor-1', 42, 72))
+    frames = positions(out, manifest, {})
+    hinted = hint_sources(out, manifest, frames)
+    assert [source.rsplit('-', 1)[1] for source in hinted] == ['1894', '2810', '2811']
+    opening = opening_frames(frames, hint_frames=hinted)
+    assert [(pos['step'], frame.rsplit('-', 1)[1]) for frame, pos in opening] == [
+        (42, '1734'), (46, '1894'), (63, '2810'), (64, '2811')]
 
 
 def test_gate_input_keeps_session_labels_separate_from_the_four_frame_position_keys(tmp_path):

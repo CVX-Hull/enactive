@@ -306,6 +306,28 @@ def test_content_loss_checks_current_facts_and_churn_is_only_an_inspection_cue()
     assert sum(len(line.encode()) + 1 for line in bounded) <= budget
 
 
+def test_changed_reading_section_reuses_the_worklist_cues_for_one_world_and_stays_bounded():
+    def changed(old_id, new_id, text, key, **extra):
+        return _reading(old_id, text, state_key=key, lifecycle_state='ended',
+                        superseded_reason='changed', superseded_by=[new_id], **extra)
+
+    here = [changed('start', 'later', 'Lamp burned with amber glass.', 'lamp'),
+            _reading('later', 'Lamp is dark.', state_key='lamp')]
+    other = {'game': 'testgame', 'world': 'harbor'}
+    there = [changed('moored', 'gone', 'Skiff was moored.', 'skiff', scope=other),
+             _reading('gone', 'Skiff was missing.', state_key='skiff', scope=other)]
+    section = hygiene.changed_reading_section([*here, *there], world='camp')
+    assert section[0] == '## Changed world readings (advisory)'
+    assert any('`start` → `later`' in line and '`amber`' in line for line in section)
+    assert '- `lamp` (camp) has 1 changed transition.' in section
+    assert not any('skiff' in line for line in section)
+    assert any('skiff' in line for line in hygiene.changed_reading_section([*here, *there]))
+    assert set(line for line in section if line.startswith('- ')) <= set(worklist_section(here, provenance=PROVENANCE))
+    assert hygiene.changed_reading_section(here[1:]) == []
+    bounded = hygiene.changed_reading_section(here, max_bytes=250)
+    assert 'truncated' in bounded[-1] and sum(len(line.encode()) + 1 for line in bounded) <= 250
+
+
 def test_stale_world_premise_groups_dependents_and_does_not_retrigger_text_pass():
     support = _reading('prior', 'Cabinet is closed.', retired={}, lifecycle_state='ended')
     owners = [

@@ -883,6 +883,22 @@ def test_the_brief_escapes_names_the_curator_chose(tmp_path):
     assert '\n# Injected heading' not in text and "'s1\\n# Injected heading'" in text
 
 
+def test_only_an_admission_brief_adds_the_changed_reading_section_once_a_reading_changed(tmp_path):
+    repo = make_repo(tmp_path)
+    manifest = {'sessions': [dict(name='s1', world='pond', actors=[])]}
+    heading = '## Changed world readings (advisory)'
+    incoming = {SEALED: labels()}
+    first = world_fact('lamp-lit', statement_kind='state', state_key='lamp', citations=[FRAME1])
+    assert publish(repo, tmp_path, [dict(op='add_fact', fact=first)], session_labels=incoming)['status'] == 'published'
+    assert heading not in session.brief(repo, repo.published(), manifest, [])
+    assert publish(repo, tmp_path, [end_reading('lamp-lit', 'lamp-dark', 'lamp')],
+                   session_labels=incoming)['status'] == 'published'
+    admission = session.brief(repo, repo.published(), manifest, [])
+    assert heading in admission and '`lamp` (' in admission
+    hygiene_brief = session.brief(repo, repo.published(), manifest, [], 'hygiene')
+    assert heading not in hygiene_brief and '### Changed-reading inspection cues' in hygiene_brief
+
+
 def test_surviving_host_processes_stop_collection(tmp_path):
     repo = make_repo(tmp_path)
     workspace = tmp_path / 'ws'

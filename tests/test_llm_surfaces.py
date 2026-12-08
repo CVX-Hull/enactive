@@ -75,15 +75,15 @@ def test_curator_prompts_and_briefs_follow_live_tools_and_window(tmp_path):
     version = repo.ensure()
     source_id = "a" * 32 + "-1"
 
-    def window(first, last, kind):
+    def window(first, last, kind, hint_frames=()):
         manifest = dict(
             sessions=[dict(name="fixture", actors=[dict(directory="actor-1", steps=last-first+1, frames=1)])],
             window=dict(actor="actor-1", first=first, last=last, steps_available=last-first+1),
         )
         frames = {source_id: dict(session="fixture", actor="actor-1", step=first, order=[1, 1, first])}
-        return session.brief(repo, version, manifest, [], kind, window_frames=frames)
+        return session.brief(repo, version, manifest, [], kind, window_frames=frames, hint_frames=hint_frames)
 
-    briefs = {"rolling": window(1, 4, "admission"), "tail": window(5, 6, "admission"),
+    briefs = {"rolling": window(1, 4, "admission"), "tail": window(5, 6, "admission", [source_id]),
               "hygiene": window(1, 6, "hygiene")}
     (tmp_path / "briefs.json").write_text(json.dumps(briefs))
     captured = node_json("curator-surface-fixture.mjs", tmp_path)
@@ -108,6 +108,9 @@ def test_curator_prompts_and_briefs_follow_live_tools_and_window(tmp_path):
     assert "canonical `seq` 1 to 4" in briefs["rolling"]
     assert "canonical `seq` 5 to 6" in briefs["tail"]
     assert source_id in briefs["rolling"] and source_id in briefs["tail"]
+    assert f"`{source_id}` (cited by a player hint)" in briefs["tail"]
+    assert "player hint)" not in briefs["rolling"]
+    assert "`steps.jsonl`" in prompt and '`statement_kind: "state"` with a `state_key`' in prompt
     assert "hygiene" in briefs["hygiene"] and "grooming.md" in briefs["hygiene"]
     for mode, body in zip(briefs, (rolling, tail, hygiene), strict=True):
         sections = [part["text"] for message in body["messages"]

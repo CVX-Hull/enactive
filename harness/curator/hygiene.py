@@ -706,17 +706,38 @@ def worklist_section(records: list[dict], *, provenance: dict | None = None, ver
             for item in report['key_alias_candidates']
         ],
     )
-    _append_group(
-        'Changed-reading inspection cues',
-        [
-            *(f"- `{item['previous']}` → `{item['successor']}` on `{item['state_key']}` carries "
-              f"{item['containment']:.0%} of predecessor words. Missing terms: {', '.join(_code_span(word) for word in item['missing'])}."
-              for item in report['content_loss']),
-            *(f"- `{item['state_key']}` ({item['world']}) has {item['changes']} changed transition"
-              f"{'s' if item['changes'] != 1 else ''}."
-              for item in report['key_churn']),
-        ],
-    )
+    _append_group('Changed-reading inspection cues', _cue_rows(report['content_loss'], report['key_churn']))
+    return _bounded(lines, max_bytes)
+
+
+def _cue_rows(loss: list[dict], churn: list[dict]) -> list[str]:
+    return [
+        *(f"- `{item['previous']}` → `{item['successor']}` on `{item['state_key']}` carries "
+          f"{item['containment']:.0%} of predecessor words. Missing terms: {', '.join(_code_span(word) for word in item['missing'])}."
+          for item in loss),
+        *(f"- `{item['state_key']}` ({item['world']}) has {item['changes']} changed transition"
+          f"{'s' if item['changes'] != 1 else ''}."
+          for item in churn),
+    ]
+
+
+def changed_reading_section(records: list[dict], *, world: str | None = None,
+                            max_bytes: int = MAX_SECTION_BYTES) -> list[str]:
+    """The worklist's changed-reading cues for one world, for the admission brief; empty without any."""
+    if world is not None:
+        records = [row for row in records if row['scope'].get('world') == world]
+    facts = [row for row in records if row['record'] == 'fact' and check.current(row)]
+    loss, churn = _content_cues(records, facts)
+    rows = _cue_rows(loss[:MAX_ITEMS_PER_SECTION], churn[:MAX_ITEMS_PER_SECTION])
+    if not rows:
+        return []
+    return _bounded(['## Changed world readings (advisory)', '',
+                     'Past `changed` transitions: predecessor terms absent from the successor and from current facts '
+                     'in its scope, and the number of transitions on each state key.', '', *rows], max_bytes)
+
+
+def _bounded(lines: list[str], max_bytes: int) -> list[str]:
+    """`lines` cut at a whole line, with a marker, when they pass `max_bytes`."""
     sizes = [len(line.encode('utf-8')) + 1 for line in lines]
     if sum(sizes) <= max_bytes:
         return lines
