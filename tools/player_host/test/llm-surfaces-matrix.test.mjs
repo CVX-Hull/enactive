@@ -48,6 +48,7 @@ test('offline --dump exposes the production wire phase and overlay matrix', {tim
   }
   assert.match(description('computer_input'),/CTRL, ALT, and SHIFT belong only in modifiers/);
   const update = description('update_plan');
+  assert.match(update,/omit IDs for new items/);
   assert.match(update,/Update when a goal, premise, or recheck condition has changed/);
   assert.match(update,/Continue play if unchanged/);
   assert.match(update,/At handoff or finish, summary suffices if items are unchanged/);

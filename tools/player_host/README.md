@@ -286,10 +286,9 @@ The MCP child inherits only PATH and LANG. The maintained transport owns its
 child/process group and performs closure; no native cleanup is implied.
 
 Tool calls run sequentially. The adapter validates `computer_input` against the MCP
-schema. Its `key` field shares the [runtime key grammar](../../docs/contracts/computer-control.md#computer-operations-and-custody)
-for single printable ASCII characters and named keys. `CTRL`, `ALT` and `SHIFT`
-belong only in `modifiers`. The [player guide](../../docs/player-guide.md) describes
-bounded transition waits and when to continue play or finish.
+schema, whose `key` field shares the [runtime key grammar](../../docs/contracts/computer-control.md#computer-operations-and-custody).
+The [player guide](../../docs/player-guide.md) describes bounded transition waits and
+when to continue play or finish.
 SDK argument coercion or optional-null removal is a
 known zero-dispatch refusal; a later explicit correction can proceed. Full MCP
 text and image content pass through `toLlmContent` once; returned `isError: true`

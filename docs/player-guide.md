@@ -183,12 +183,13 @@ memory, process exit and host exit never certify a save or objective.
 ## Stopping and context
 
 Pursue the user's objective until it is complete, you genuinely cannot continue,
-or the user or host directly asks you to stop. Work through ordinary in-game
-hazards, setbacks and difficult situations by adapting, retreating or recovering
-in normal play. Treat failed tactics as `unproven` and keep looking for a viable
-approach. A failed tactic does not prove you cannot continue. Finish for inability
-to continue when there is an unrecoverable terminal state or a permanently fenced
-control boundary. A surrounding observation window is not a game objective.
+or the user or a labelled external stop request directly asks you to stop. Work
+through ordinary in-game hazards, setbacks and difficult situations by adapting,
+retreating or recovering in normal play. Treat failed tactics as unproven in your
+summary or report and keep looking for a viable approach. A failed tactic does
+not prove you cannot continue. Finish for inability to continue when there is an
+unrecoverable terminal state or a permanently fenced control boundary. A
+surrounding observation window is not a game objective.
 A labelled external stop request (`orderly_stop`) asks you to follow the ending
 actions in your frozen assignment when authority and time permit, then finish with
 `player_finish`. Ordinary tools remain open unless another active gate bars them, such

@@ -1541,7 +1541,7 @@ export async function runHost(options) {
         }
       }});
     tools.push({name:'update_plan', label:'update_plan',
-      description:'Replace the plan. Keep existing IDs and close removed items. Parked items need observable recheck_when. Pin earned refs and use reaffirm_refs after review. Update when a goal, premise, or recheck condition has changed. Continue play if unchanged. At handoff or finish, summary suffices if items are unchanged. Never pair with computer_input, player_handoff, or player_finish.',
+      description:'Keep existing IDs, omit IDs for new items, close removed items. Parked items need observable recheck_when. Pin earned refs; use reaffirm_refs. Update when a goal, premise, or recheck condition has changed. Continue play if unchanged. At handoff or finish, summary suffices if items are unchanged. Never pair with computer_input, player_handoff, or player_finish.',
       parameters:Type.Unsafe(workingStateSchema('update_plan_arguments')),
       prepareArguments(args) {
         if (fatal) throw new HostError(fatal);

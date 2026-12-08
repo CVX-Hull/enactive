@@ -127,7 +127,7 @@ Normal native exit 0 is sampled **before** forced cleanup, separately from Save 
 
 Public input is 1..32 key/text/click/wait actions. The public `key` schema and runtime
 validation use the same [grammar](../../harness/computer/protocol.py), which accepts one
-printable ASCII character (32..126) or one of 14 named keys. `CTRL`, `ALT` and
+printable ASCII character (32..126) or a named key from `NAMED_KEYS`. `CTRL`, `ALT` and
 `SHIFT` belong only in `modifiers`.
 Uppercase ASCII letters and shifted US-ANSI punctuation imply Shift in addition
 to any listed modifiers. Text is 1..31 UTF-8 bytes without controls. Waits are

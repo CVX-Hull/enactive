@@ -335,12 +335,13 @@ test('stop (d): a demonstrably due context cut is fenced while the stop is visib
     const sequence=[observe(),observe(),observe(),observe(),finishStop()];
     const configuration={...route(),context_cut:{high_mark:90_000,low_mark:80_000,min_free:1},max_context_images:1};
     return production(t,sequence,{configuration,observations:true,knowledgeUpdates:list,beforeFetch:n=>n===2||n===3?publish(n-1):undefined,
-      // Coverage first arrives during request 2. Accept the stop before the next projection can use it.
+      // Baseline triggers its first due cut on request-3; send the stop at the preceding tool result.
       onEvent:(event,control)=>{if(stop&&event.type==='tool-result'&&event.request_id==='request-2')send(control);}});
   };
   const baseline=await run(false);
   const cuts=value=>value.events.filter(event=>event.type==='context-cut'&&event.outcome==='cut');
   assert.ok(cuts(baseline).length>=1,'cut is due without the stop '+JSON.stringify(baseline.events.filter(event=>/cut|knowledge/.test(event.type))));
+  assert.equal(cuts(baseline)[0].request_id,'request-3');
   const stopped=await run(true);
   assert.equal(cuts(stopped).length,0);
   assert.ok(stopped.payloads.at(-1).messages.some(message=>JSON.stringify(message).includes('Automation control: orderly stop requested')));
