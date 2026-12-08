@@ -144,8 +144,8 @@ def test_sleep_grounding_and_frozen_notes_parity(player_wire):
         session=observation.session, op_seq=observation.op_seq,
         source_sha256=observation.source_sha256, observed_wall=observation.observed_wall,
     )
-    assert sleep_model.request_body(settings, notes, {source["source_id"]: ungrounded}, [], 16_000) is None
-    wire, _ = sleep_model.request_body(settings, notes, {source["source_id"]: observation}, [], 16_000)
+    assert sleep_model.request_body(settings, notes, {source["source_id"]: ungrounded}, 16_000) is None
+    wire, _ = sleep_model.request_body(settings, notes, {source["source_id"]: observation}, 16_000)
     payload = json.loads(wire)
     messages = payload["messages"]
     assert payload["response_format"] == sleep_model.RESPONSE_FORMAT

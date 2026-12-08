@@ -400,10 +400,10 @@ admission-list Sleep runner (`--runs RUN [RUN ...] --out OUT`) are gone; live in
   so `--model` must match the player route's priced model id. The CLI sets the HTTP socket timeout
   to `max(120, route.request_timeout_seconds + 30)` seconds so it never times out ahead of the
   route's broker deadline.
-- The prompt packet lists the active records, citable grounded `observations`, ungrounded
-  `context` frames and transitions. Its at most 32 observations are spread evenly across
-  the segment's `op_seq` span after transition sources, alternating mechanical and
-  fallible evidence.
+- The prompt packet lists the active records, citable grounded `observations`, and ungrounded
+  `context` frames. Its at most 32 entries are sampled across the segment's sorted
+  observations subject to the RSI budget (requiring at least one grounded observation
+  and a completion allowance to fit), alternating distinct mechanical and fallible evidence.
 - `--candidate-notes FILE` gates and publishes a prepared closed `notes`, `prunes`,
   `evidence_resolved` JSON envelope with no model call and `$0` spend, for deterministic
   offline verification.
@@ -436,7 +436,7 @@ Exit `2` reports a preflight refusal. The `sleep-consolidation/2` summary that
 
 - `sleep_id`, `session`, `lineage_key` and `wake_segment`.
 - The notes compare-and-swap: `notes_base`, `notes_cursor_before` and `notes_sha256`.
-- `pinned_inputs_sha256` and the deterministic/paired `gate` outcome.
+- `pinned_inputs_sha256` and the deterministic source-anchor and prune `gate` outcome.
 - `tokens`: Sleep attempt, retry and rejection totals, foreground Wake tokens with
   completeness flags, and the `RSI Tax` budget.
 - `started_wall` and `ended_wall`.
@@ -451,7 +451,7 @@ one such summary with `--sleep-consolidation FILE`
 `operational-notes/2` validation, `<= 2,048`-token bounds, non-operator `authority_tier`
 enforcement, Wake-boundary fenced prompt rendering, frozen-manifest hash checks, `RSI Tax`
 budget boundaries, offline Wake Error Token Density unique joins and incomplete-coverage
-suppression, deterministic paired probes (including Wave 6 step-153), bounded rejection
+suppression, deterministic source-anchor and prune probes, bounded rejection
 ledgers, and loopback `lane: "sleep"` spend settlement at `$0`.
 `tests/test_curator_host.py`, `tests/test_curator_runner.py`, and
 `tests/test_live_path_dress_rehearsal.py` cover the real Node host, broker, gate, live

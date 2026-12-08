@@ -388,7 +388,7 @@ class Sleep:
             raise ValueError('Sleep segment lease expired or was replaced')
 
     # -- one segment, end to end ---------------------------------------------------------------
-    def consolidate(self, segment: Segment, *, candidate=_MODEL_PROPOSAL, transitions=()) -> dict:
+    def consolidate(self, segment: Segment, *, candidate=_MODEL_PROPOSAL) -> dict:
         """Gate and publish one proposal for `segment`; every failure leaves the notes head untouched."""
         summary = dict(schema=SCHEMA, session=self.session, lineage_key=self.lineage.key,
                        wake_segment=segment.row(), disposition=None, reason=None, notes_sha256=None,
@@ -396,7 +396,6 @@ class Sleep:
                        started_wall=time.time(), gate=None, spend_usd='0',
                        input_diagnostics=dict(observation_count=len(segment.observations),
                                               supplied_observation_count=0, supplied_op_seq_range=None,
-                                              transition_count=len(transitions), supplied_transition_count=0,
                                               prompt_bytes=0, max_completion_tokens=0),
                        provenance=dict(manifest_sha256=None, claim_id=None, parent_checkpoint_sha256=None,
                                        pinned_inputs_sha256=None, notes_base_sha256=None))
@@ -415,7 +414,7 @@ class Sleep:
                 self._renew(db, segment)
             pin = self.pin_inputs(binding)
             summary['pinned_inputs_sha256'] = summary['provenance']['pinned_inputs_sha256'] = pin
-            disposition, reason, attempt = self._run(segment, binding, base, candidate, transitions, summary)
+            disposition, reason, attempt = self._run(segment, binding, base, candidate, summary)
         except ERRORS as exc:
             print(f'sleep: {exc}', file=sys.stderr)
             disposition, reason = 'failed', 'sleep_consolidation_failed'
@@ -453,7 +452,7 @@ class Sleep:
         summary.update(disposition=disposition, reason=reason, ended_wall=time.time())
         return summary
 
-    def _run(self, segment, binding, base, candidate, transitions, summary):
+    def _run(self, segment, binding, base, candidate, summary):
         previous = read_notes(self.lineage, base.notes_sha256, world=self.world, label=self.label)
         seed = self._seed(previous, base.notes_sha256)
         observations = dict(segment.observations)
@@ -466,10 +465,9 @@ class Sleep:
                 return 'abstained', 'no_model_configured', None
             if segment.wake_tokens <= 0:
                 return 'abstained', 'wake_usage_unusable_or_zero', None
-            if not transitions and not any(item.grounded for item in observations.values()):
+            if not any(item.grounded for item in observations.values()):
                 return 'abstained', 'no_grounded_wake_evidence', None
-            attempt, candidate, supplied, failure = self._model(segment, binding, seed, observations, transitions,
-                                                                summary)
+            attempt, candidate, supplied, failure = self._model(segment, binding, seed, observations, summary)
             if failure is not None:
                 return ('abstained' if failure in ('sleep_prompt_exceeds_rsi_budget', 'rsi_tax_budget_exhausted')
                         else 'failed'), failure, attempt
@@ -479,7 +477,7 @@ class Sleep:
                     return 'rejected', 'rsi_tax_exceeded', attempt
         document, disposition, reason, detail, gate = sleep_gate.evaluate(
             candidate, current=previous, digest=base.notes_sha256, world=self.world, lineage=self.label,
-            lineage_key=self.lineage.key, observations=observations, transitions=transitions, supplied=supplied)
+            lineage_key=self.lineage.key, observations=observations, supplied=supplied)
         summary['gate'] = gate
         if disposition == 'rejected' and reason != 'duplicate_rejected_fingerprint':
             entry = dict(fingerprint=gate['candidate_fingerprint'], reason_code=reason, detail=detail[:240],
@@ -514,13 +512,12 @@ class Sleep:
         return document
 
     # -- the brokered model call, outside every game and lineage lock ---------------------------
-    def _model(self, segment, binding, seed, observations, transitions, summary):
+    def _model(self, segment, binding, seed, observations, summary):
         with self.state.locked(binding.claim_id) as db:
             remaining = remaining_budget(progress(db))
         if remaining <= 0:
             return None, None, None, 'rsi_tax_budget_exhausted'
-        prepared = sleep_model.prepare(self.settings, seed=seed, observations=observations,
-                                       transitions=transitions, token_budget=remaining)
+        prepared = sleep_model.prepare(self.settings, seed=seed, observations=observations, token_budget=remaining)
         if prepared is None:
             return None, None, None, 'sleep_prompt_exceeds_rsi_budget'
         body, bound = prepared
@@ -531,8 +528,7 @@ class Sleep:
         seqs = [entry['op_seq'] for entry in (*packet['observations'], *packet['context'])]
         summary['input_diagnostics'].update(
             supplied_observation_count=len(seqs), supplied_op_seq_range=[min(seqs), max(seqs)] if seqs else None,
-            supplied_transition_count=len(packet['transitions']), prompt_bytes=len(body),
-            max_completion_tokens=request['max_completion_tokens'])
+            prompt_bytes=len(body), max_completion_tokens=request['max_completion_tokens'])
         attempt = f'{segment.segment_id}-{uuid4().hex[:8]}'
         with self.state.locked(binding.claim_id) as db:
             self._renew(db, segment)

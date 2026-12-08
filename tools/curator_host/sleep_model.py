@@ -11,9 +11,8 @@ temporal anchor from the supplied observation the delta cites, and computes the 
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 import http.client
-from itertools import chain
 import json
 import math
 import re
@@ -55,7 +54,7 @@ SYSTEM = (
     'Return only the sleep_proposal JSON: evidence_resolved, upserts and prunes. '
     'The host copies every other document field and builds each temporal anchor from the cited source_id. '
     'notes lists the active records. Cite only a source_id from observations; '
-    'context and transitions help interpretation and cannot be cited. '
+    'context helps interpretation and cannot be cited. '
     'For unresolved or noisy evidence set evidence_resolved false with empty upserts and prunes. '
     'For no change return empty upserts and prunes. '
     'An upsert with a new id creates a record. An upsert with an existing id replaces that record and keeps its '
@@ -142,20 +141,14 @@ def _dedupe(rows, key):
     return kept
 
 
-def _observation_order(observations, transition_sources):
-    """Transitions, unique mechanical/fallible evidence, and full-span spread interleaved across the segment."""
+def _observation_order(observations):
+    """Unique mechanical/fallible evidence and full-span spread interleaved across the segment."""
     ordered = sorted(observations.items(), key=lambda row: (row[1].op_seq, row[0]))
     mechanical = _dedupe(_spread([row for row in ordered if row[1].mechanically_grounded]),
                          lambda row: (row[1].verified_evidence, row[1].nearby_operations))
     fallible = _dedupe(_spread([row for row in ordered if row[1].fallible_evidence]),
                        lambda row: (row[1].fallible_evidence, row[1].nearby_operations))
-    primary = _interleave(_spread([row for row in ordered if row[0] in transition_sources]),
-                          mechanical, fallible, _spread(ordered))
-    seen = set()
-    for row in chain(primary, _spread([row for row in ordered if row[1].grounded]), _spread(ordered)):
-        if row[0] not in seen:
-            seen.add(row[0])
-            yield row
+    return _interleave(mechanical, fallible, _spread(ordered))
 
 
 def _cited(record):
@@ -180,7 +173,7 @@ def _packet_entry(source, item):
     return entry
 
 
-def request_body(settings: ModelSettings, seed, observations, transitions, token_budget):
+def request_body(settings: ModelSettings, seed, observations, token_budget):
     """Pack closed evidence and reserve a viable completion inside the RSI allowance.
 
     Grounded observations are the only citable sources; ungrounded frames travel separately as context."""
@@ -197,28 +190,21 @@ def request_body(settings: ModelSettings, seed, observations, transitions, token
     if settings.routing is not None:
         body['provider'] = {**settings.routing, 'require_parameters': True}
     notes = [dict(_cited(record), op_seq=record['temporal_anchor']['op_seq']) for record in seed['records']]
-    selected, supplied_transitions = {}, []
+    selected = {}
 
     def encode(output):
         order = sorted(selected, key=lambda source: (observations[source].op_seq, source))
         body['messages'][1:] = [dict(role='user', content=canonical(dict(
             notes=notes, observations=[selected[source] for source in order if observations[source].grounded],
-            context=[selected[source] for source in order if not observations[source].grounded],
-            transitions=supplied_transitions)))]
+            context=[selected[source] for source in order if not observations[source].grounded])))]
         body['max_completion_tokens'] = output
         wire = json.dumps(body, separators=(',', ':')).encode()
         return wire if _prompt_bound(settings.model, wire, body) + output <= token_budget else None
 
     if encode(min_completion) is None:
         return None
-    for item in transitions:
-        supplied_transitions.append(asdict(item))
-        if encode(min_completion) is None:
-            supplied_transitions.pop()
-        if len(supplied_transitions) == MAX_PROMPT_OBSERVATIONS:
-            break
-    grounded = bool(supplied_transitions)
-    for source, item in _observation_order(observations, {entry['source_id'] for entry in supplied_transitions}):
+    grounded = False
+    for source, item in _observation_order(observations):
         if not grounded and not item.grounded:
             continue
         selected[source] = _packet_entry(source, item)
@@ -379,9 +365,9 @@ def call(broker_url: str, body: bytes, *, request_id: str, actor_id: str | None 
     return Reply(proposal, tokens, None, status, spend)
 
 
-def prepare(settings: ModelSettings, *, seed, observations, transitions, token_budget: int):
+def prepare(settings: ModelSettings, *, seed, observations, token_budget: int):
     """The wire body and the most tokens the call can spend (prompt bound plus output limit), or None."""
-    built = request_body(settings, seed, observations, transitions, token_budget)
+    built = request_body(settings, seed, observations, token_budget)
     if built is None:
         return None
     body, output = built
