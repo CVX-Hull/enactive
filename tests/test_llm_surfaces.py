@@ -50,6 +50,8 @@ def test_player_guide_names_and_argument_keys_match_the_live_registry(player_wir
     assert registry.keys() <= wire.keys()
     for name, (_, schema) in registry.items():
         assert schema["properties"].keys() <= wire[name]["properties"].keys(), name
+    assert (wire["computer_input"]["properties"]["actions"]["items"]
+            == registry["computer_input"][1]["properties"]["actions"]["items"])
     # Only check names in the argument role; also quoted return fields and enum
     # values may be mentioned in the same row.
     for name, description in rows.items():

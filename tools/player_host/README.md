@@ -285,7 +285,11 @@ uses neither setting for dispatch or result projection.
 The MCP child inherits only PATH and LANG. The maintained transport owns its
 child/process group and performs closure; no native cleanup is implied.
 
-Tool calls run sequentially. SDK argument coercion or optional-null removal is a
+Tool calls run sequentially. The adapter validates `computer_input` against the MCP
+schema, whose `key` field shares the [runtime key grammar](../../docs/contracts/computer-control.md#computer-operations-and-custody).
+The [player guide](../../docs/player-guide.md) describes bounded transition waits and
+when to continue play or finish.
+SDK argument coercion or optional-null removal is a
 known zero-dispatch refusal; a later explicit correction can proceed. Full MCP
 text and image content pass through `toLlmContent` once; returned `isError: true`
 gets one explicit `MCP isError: true` text marker because the provider serializer
@@ -529,22 +533,25 @@ final artifact. The host stages a candidate privately and writes the accepted
 handoff or finish atomically at mode 0600. The accepted `summary` becomes the
 state's `situation`, so a clean closeout carries prose even with empty `items`.
 
-The foreground player rewrites the plan with `update_plan({intent, situation,
-items, closed?, reaffirm_refs?})`: up to six items, at most one `active`, parked
+The foreground player uses `update_plan({intent, situation, items, closed?, reaffirm_refs?})`
+when a goal, premise or recheck condition changes. The plan allows up to six items,
+at most one `active`, parked
 items with an observable `recheck_when` and optional `stop_when`, and up to six
 earned `refs` per item. The host assigns IDs, preserves the stamp of an unchanged
 ref, keeps the newest six removed rows as `recent_closed`, and returns the
 normalized view with per-ref premise status. The
 [schema](../../schemas/player-working-state.schema.json) defines the wire shapes.
 `player_handoff` and `player_finish` carry only `summary` and `intent` (plus the
-finish report fields); neither carries item edits.
+finish report fields). The summary suffices when no item needs editing.
 
 Before dispatching any call, the host inspects the whole response. `update_plan`
 paired with `computer_input`, `player_handoff` or `player_finish`, in either
 order, runs the plan update and refuses the paired call with `plan-update-barrier`.
 Tools still run sequentially. Event notices append at the tail and repeat only when
-their condition changes: `premise-degraded`, `parked-recheck`, `resume-degraded`,
-`stall-detected` and `pre-cut-watermark`.
+their condition changes. They include `premise-degraded`, `parked-recheck`,
+`resume-degraded`, `stall-detected` and `pre-cut-watermark`. The watermark announces
+a routine cut and calls for the same conditional plan update. When the plan still
+captures the work, the player continues normal play.
 
 Each mutation writes a file `working-state-commits/v<ordinal>.json` in the
 session directory. The record contains `session`, `actor`, `ordinal`,

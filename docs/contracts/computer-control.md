@@ -125,14 +125,17 @@ no replay or authority reconstruction after restart. User Pause bypasses executo
 and DB waits. Cleanup closes the channel and terminates/reaps exact owned children.
 Normal native exit 0 is sampled **before** forced cleanup, separately from Save claims.
 
-Public input is 1..32 key/text/click/wait actions. Keys are printable ASCII or the
-named keys in the [shared schema](../../harness/computer/protocol.py).
+Public input is 1..32 key/text/click/wait actions. The public `key` schema and runtime
+validation use the same [grammar](../../harness/computer/protocol.py), which accepts one
+printable ASCII character (32..126) or a named key from `NAMED_KEYS`. `CTRL`, `ALT` and
+`SHIFT` belong only in `modifiers`.
 Uppercase ASCII letters and shifted US-ANSI punctuation imply Shift in addition
 to any listed modifiers. Text is 1..31 UTF-8 bytes without controls. Waits are
 0..2 s each and at most 12 s combined. One operation has a 15 s wall horizon less a 0.25 s collection margin: no further work or capture starts at 14.75 s. Expiry at initial admission refuses without mutating input; reaching 14.75 s after all actions complete skips the capture (completed, no image, custody stays open); expiry after intent is recorded, before a remaining action, or during native emission permanently fences input custody.
-Wait delays the caller in wall time without sending an SDL input event; it is
-not an application command or settlement guarantee. Clicks use a source actually
-returned to that actor; keys/text need no source.
+Wait delays the caller in wall time without sending an SDL input event or
+certifying transition completion. The [player guide](../player-guide.md#calls-and-returned-evidence)
+describes using bounded waits followed by frame inspection during expected transitions.
+Clicks use a source actually returned to that actor. Keys and text need no source.
 Validate the complete sequence before its first effect. Partial/unknown delivery
 permanently stops new input; collection retains the original IDs, never repeats it.
 

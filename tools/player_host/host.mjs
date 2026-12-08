@@ -1541,7 +1541,7 @@ export async function runHost(options) {
         }
       }});
     tools.push({name:'update_plan', label:'update_plan',
-      description:'Replace your fallible working plan (situation <=1,200 UTF-8 B). Keep existing IDs, omit IDs for new items, close completed/dropped goals. Parked items need observable recheck_when. Optional refs pin adopted fact_id, state_key, or source_id premises. Use reaffirm_refs after reviewing changed evidence. Call before dependent input, handoff, or finish.',
+      description:'Keep existing IDs, omit IDs for new items, close removed items. Parked items need observable recheck_when. Pin earned refs; use reaffirm_refs. Update when a goal, premise, or recheck condition has changed. Continue play if unchanged. At handoff or finish, summary suffices if items are unchanged. Never pair with computer_input, player_handoff, or player_finish.',
       parameters:Type.Unsafe(workingStateSchema('update_plan_arguments')),
       prepareArguments(args) {
         if (fatal) throw new HostError(fatal);
@@ -1887,7 +1887,7 @@ export async function runHost(options) {
             || plan.projection.summary.input_images >= Math.ceil(configuration.max_context_images * PRE_CUT_WATERMARK_RATIO))) {
         const messages = plan.projection.messages;
         const withoutTail = plan.tail ? messages.slice(0, -1) : messages;
-        const event = {kind:'pre-cut-watermark', text:'A routine context cut is approaching. This notice is not a handoff signal. Use update_plan to record current goals or conditions, then continue normal play.'};
+        const event = {kind:'pre-cut-watermark', text:'A routine context cut is approaching. This notice is not a handoff signal. Update the plan with update_plan when a goal, premise, or recheck condition has changed. If the current plan still captures the work, continue normal play.'};
         const steps = {...plan.priorSteps, 'pre-cut-watermark':1};
         const tail = tailNotice(contextTokens(withoutTail).tokens, steps, canonicalLength, [...plan.tail?.events ?? [], event]);
         const withTail = [...withoutTail, tail.message];

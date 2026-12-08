@@ -34,6 +34,11 @@ COLLECTION_MARGIN_SECONDS = .25
 MAX_HEADER_BYTES = 65536
 MAX_FRAME_BYTES = 64 * 1024 * 1024
 GEOMETRY_KEYS = {"width", "height", "window_width", "window_height", "viewport"}
+NAMED_KEYS = (
+    "ENTER", "ESC", "UP", "DOWN", "LEFT", "RIGHT", "TAB", "BACKSPACE",
+    "SPACE", "PAGEUP", "PAGEDOWN", "HOME", "END", "DELETE",
+)
+PRINTABLE_ASCII_KEY_PATTERN = r"^[ -~]$"
 
 
 class ControlError(ValueError):
@@ -118,8 +123,9 @@ def validate_input(value: object) -> dict[str, Any]:
     if kind == "key":
         closed(value, {"type", "key", "modifiers"})
         key = value["key"]
-        if not isinstance(key, str) or not (len(key) == 1 and 32 <= ord(key) <= 126 or key in {
-            "ENTER", "ESC", "UP", "DOWN", "LEFT", "RIGHT", "TAB", "BACKSPACE", "SPACE", "PAGEUP", "PAGEDOWN", "HOME", "END", "DELETE"}):
+        if not isinstance(key, str) or not (
+            key in NAMED_KEYS or re.fullmatch(PRINTABLE_ASCII_KEY_PATTERN, key)
+        ):
             raise ControlError("Unsupported basic key")
         mods = value["modifiers"]
         if type(mods) is not list or len(mods) != len(set(mods)) or any(x not in ("CTRL", "ALT", "SHIFT") for x in mods):
@@ -192,8 +198,17 @@ def action_schema() -> dict[str, Any]:
         return {"type":"object", "properties":properties,
                 "required":list(properties) if required is None else required,
                 "additionalProperties":False}
+    key_schema = {
+        "type": "string",
+        "description": "One printable ASCII character or a named key. CTRL, ALT, and SHIFT belong only in modifiers.",
+        "anyOf": [
+            {"enum": list(NAMED_KEYS)},
+            # Python regex search can match $ before a final newline.
+            {"type": "string", "maxLength": 1, "pattern": PRINTABLE_ASCII_KEY_PATTERN},
+        ],
+    }
     return {"oneOf":[
-        obj({"type":{"const":"key"}, "key":{"type":"string", "minLength":1, "maxLength":16},
+        obj({"type":{"const":"key"}, "key":key_schema,
              "modifiers":{"type":"array", "items":{"enum":["CTRL","ALT","SHIFT"]}, "uniqueItems":True, "maxItems":3}}),
         obj({"type":{"const":"text"}, "text":{"type":"string", "minLength":1, "maxLength":31}}),
         obj({"type":{"const":"click"}, "x":{"type":"integer","minimum":0,"maximum":16383},

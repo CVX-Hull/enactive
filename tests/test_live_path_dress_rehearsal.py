@@ -320,7 +320,8 @@ class Player:
             return [
                 [('computer_observe', {'intent': 'Look at the fixture window'})],
                 self.key('j', 'Move once'),
-                self.key('CTRL', 'Try an unsupported standalone modifier'),
+                [('computer_input', dict(actions=[dict(type='wait', seconds=2) for _ in range(7)],
+                                         intent='Exercise the combined wait limit'))],
                 [('computer_observe', {'intent': 'See the effect of the move'})],
                 [('update_plan', self.PLAN)],
                 [('player_handoff', {'summary': 'Moved once in the fixture window.',
@@ -595,6 +596,7 @@ def test_live_path_dress_rehearsal_end_to_end(tmp_path, monkeypatch):
         refusal = [message_text(message) for message in requests1[3]['body']['messages']
                    if message['role'] == 'tool' and 'player-error/2' in message_text(message)]
         assert len(refusal) == 1 and re.search(r'"submission"\s*:\s*"none"', refusal[0]), refusal
+        assert 'Combined waits exceed the 12-second budget' in refusal[0]
         assert '"version":"v0"' in ''.join(map(message_text, requests1[0]['body']['messages']))
 
         resumed = campaign_resume.prepare_resume(run1, root=tmp_path)

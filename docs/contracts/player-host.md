@@ -314,7 +314,9 @@ state holds `schema`, `cut_count`, `revision`, `next_id`, `situation`, `items` a
 - `revision` increases by one on every commit. `cut_count` counts applied cuts.
 
 **`update_plan`.** The foreground player is the single writer. One call replaces the
-authored fields: `{intent, situation, items, closed?, reaffirm_refs?}`. A kept row echoes
+authored fields `{intent, situation, items, closed?, reaffirm_refs?}`. The player updates
+when a goal, premise or recheck condition changes and continues normal play when
+the plan still captures the work. A kept row echoes
 its `id`; a new row omits it. `closed` lists `{id, status}` with `done` or `dropped` for
 rows the player completes or abandons. A prior row neither kept nor closed becomes
 `omitted`, which the result echoes so an accidental omission never reads as completion.
@@ -350,14 +352,16 @@ degraded on opening), `stall-detected` (three consecutive identical tool errors 
 `computer_input` calls leaving the capture unchanged), `pre-cut-watermark`,
 `context-capacity` and the stop notice. `pre-cut-watermark` fires once per segment
 before a cut triggers, at 80% of `high_mark` or of the image peak, when `items` is empty
-or no plan update has followed twelve successful decisions. It asks the actor to
-update the plan and continue normal play through the routine cut.
+or no plan update has followed twelve successful decisions. It announces a routine
+cut and asks the actor to update the plan when a goal, premise or recheck condition
+has changed and to continue normal play when the plan still captures the work.
 `context-capacity` is the sole capacity-based handoff signal. A request that crosses a
 threshold directly cuts without a stale warning. Cuts, handoffs and clean Resume fold
 the latest plan into the opening briefing.
 
 **Lifecycle floor.** `player_handoff` and `player_finish` carry `summary` of continuing
 game state and open work (up to 1,200 bytes, blank allowed), `intent` and no item edits.
+The summary suffices for working-state continuity when no item needs editing.
 Mechanical closeout, end-of-stream and delivery status belong in the finish `report`
 and operation records. The host writes `summary` into
 `situation` as a `handoff` or `finish` commit, so prose continuity survives even with
